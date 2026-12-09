@@ -1,6 +1,6 @@
 use std::{fs, path::Path, process::Command};
 
-use monty_refcount_lint::{Finding, Mir, ScanMode, ScanOptions, discover_context_owners, scan, scan_with_options};
+use monty_refcount_lint::{Finding, Mir, ScanMode, discover_context_owners, scan};
 use tempfile::tempdir;
 
 #[test]
@@ -166,17 +166,17 @@ fn forwarding_requires_the_return_type_to_preserve_the_payload() {
 fn configured_storage_accepts_only_the_named_field() {
     let mir = Mir::parse(
         r"
-fn save(_1: Owner, _2: Owner) -> state::Saved {
-    let mut _0: state::Saved;
+fn save(_1: Owner, _2: Owner) -> state::Saved<'_> {
+    let mut _0: state::Saved<'_>;
     bb0: {
-        _0 = state::Saved { accepted: move _1, unchecked: move _2 };
+        _0 = state::Saved::<'_> { accepted: move _1, unchecked: move _2 };
         return;
     }
 }",
     )
     .unwrap();
     let policy = "owned = ['Owner']\n[aggregate_storage]\n'state::Saved' = { __struct__ = ['accepted'] }";
-    let findings = scan_with_options(&mir, Some(policy), ScanMode::WholeCrate, ScanOptions::default()).unwrap();
+    let findings = scan(&mir, policy, ScanMode::WholeCrate, false).unwrap();
     assert_eq!(findings.len(), 1, "{findings:?}");
     assert_eq!(findings[0].place, "_2");
     assert_eq!(findings[0].operation, "unmodeled ownership transfer");

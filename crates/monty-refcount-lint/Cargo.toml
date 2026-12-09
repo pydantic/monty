@@ -5,13 +5,12 @@ license = { workspace = true }
 rust-version = { workspace = true }
 edition = { workspace = true }
 authors = { workspace = true }
-description = "Reads stable rustc MIR for Monty's reference-count lint"
+description = "Checks Monty's reference-count ownership in rustc MIR"
 publish = false
 
 [dependencies]
 regex = "1"
 serde = { workspace = true }
-serde_json = { workspace = true }
 toml = { workspace = true }
 
 [dev-dependencies]

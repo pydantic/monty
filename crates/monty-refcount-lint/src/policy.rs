@@ -8,13 +8,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use regex::Regex;
-use serde::{Deserialize, Serialize};
-
 use super::Mir;
 
 /// An unfiltered ownership finding, identified by its original MIR coordinates.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Finding {
     pub line: usize,
     pub function: String,
@@ -23,28 +20,13 @@ pub struct Finding {
     pub place: String,
     pub ty: String,
     /// A derive visitor eligible for detached-origin analysis.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub snapshot: bool,
     /// Proven detached by the analysis; not a waiver for explicit discards.
-    #[serde(default)]
     pub detached: bool,
 }
 
-/// The source ignore applied to a finding, if any.
-#[derive(Debug, Serialize, PartialEq, Eq)]
-pub struct ReportEntry {
-    pub ignore_reason: Option<String>,
-}
-
-/// The ordered results and the exact-match policy error, if any.
 #[derive(Debug)]
-pub struct Audit {
-    pub entries: Vec<ReportEntry>,
-    pub validation_error: Option<AuditError>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub struct AuditError(String);
+struct AuditError(String);
 
 impl fmt::Display for AuditError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -54,124 +36,50 @@ impl fmt::Display for AuditError {
 
 impl Error for AuditError {}
 
-/// Match source annotations against existing findings, including explicit discard allowances.
-pub fn audit_findings(
-    mir: &Mir<'_>,
-    findings: &[Finding],
-    policy: &str,
-    source_root: &Path,
-) -> Result<Audit, AuditError> {
-    FindingPolicy::parse(policy)?;
-    let mut ignores = IgnorePolicy::load(source_root, true)?;
-    let findings: Vec<_> = findings
-        .iter()
-        .filter(|f| !f.detached || explicit_discard(&f.operation))
-        .collect();
-    let indices = ignores.match_findings(mir, &findings);
-    let entries = indices
-        .into_iter()
-        .map(|index| ReportEntry {
-            ignore_reason: ignores.reason(index).map(str::to_owned),
-        })
-        .collect();
-    Ok(Audit {
-        entries,
-        validation_error: ignores.validate(false).err(),
-    })
-}
-
-/// Render the same three finding streams used by the command-line lint.
-pub struct Reports<'a> {
-    pub mir_path: &'a Path,
-    pub color: bool,
-    pub color_policy_errors: bool,
-    pub source_root: &'a Path,
-    pub function: Option<&'a Regex>,
-    pub stdout: &'a mut dyn Write,
-    pub ignored: Option<&'a mut dyn Write>,
-    pub detached: Option<&'a mut dyn Write>,
-    pub details: Option<&'a mut dyn Write>,
-}
-
-/// Apply the active exact-match gates and emit their diagnostics.
+/// Print unwaived findings and a summary. Returns true if any findings block the gate.
 pub fn report_findings(
     mir: &Mir<'_>,
     findings: &[Finding],
-    policy_text: Option<&str>,
-    check_discards: bool,
-    mut reports: Reports<'_>,
+    mir_path: &Path,
+    source_root: &Path,
+    out: &mut impl Write,
+    color: bool,
 ) -> Result<bool, Box<dyn Error>> {
-    FindingPolicy::parse(policy_text.unwrap_or(""))?;
-    let include_ignores = reports.ignored.is_some();
-    let mut ignores = (include_ignores || check_discards && policy_text.is_some())
-        .then(|| IgnorePolicy::load(reports.source_root, include_ignores))
-        .transpose()?;
-    let findings: Vec<_> = findings.iter().collect();
-    let indices = ignores.as_mut().map(|ignores| ignores.match_findings(mir, &findings));
-    let mut found = false;
+    let mut policy = IgnorePolicy::load(source_root)?;
+    let findings: Vec<_> = findings
+        .iter()
+        .filter(|f| !(f.snapshot && f.detached) || explicit_discard(&f.operation))
+        .collect();
+    let indices = policy.match_findings(mir, &findings);
+    let (mut blocking, mut ignored, mut allowed) = (0, 0, 0);
     let mut sources = HashMap::new();
-    for (index, finding) in findings.into_iter().enumerate() {
-        if reports
-            .function
-            .is_some_and(|function| !function.is_match(&finding.function))
-        {
+    for (finding, index) in findings.into_iter().zip(indices) {
+        if index.is_some_and(|i| policy.ignores[i].matches == policy.ignores[i].expected) {
+            if explicit_discard(&finding.operation) {
+                allowed += 1;
+            } else {
+                ignored += 1;
+            }
             continue;
         }
-        let snapshot = finding.snapshot && !explicit_discard(&finding.operation);
-        if snapshot && finding.detached {
-            continue;
-        }
-        let qualifier = if finding.operation.starts_with("unmodeled") {
-            ""
-        } else {
-            "possible context-free "
-        };
+        blocking += 1;
         let span = mir.source_span(finding.line).and_then(SourceSpan::parse);
         let location = span.as_ref().map_or_else(
             || {
                 format!(
                     "{}:{} (MIR; source location unavailable)",
-                    reports.mir_path.display(),
+                    mir_path.display(),
                     finding.line
                 )
             },
             SourceSpan::location,
         );
-        let text = format!(
-            "{location}: {} ({}; MIR line {}): {qualifier}{} of {}: {}",
-            finding.function, finding.block, finding.line, finding.operation, finding.place, finding.ty
-        );
-        if let Some(ignores) = &ignores
-            && let Some(indices) = &indices
-            && let Some(reason) = ignores.reason(indices[index])
-        {
-            if let Some(report) = reports.ignored.as_deref_mut() {
-                writeln!(report, "{text} [{reason}]")?;
-            }
-            continue;
-        }
-        if snapshot && let Some(report) = reports.detached.as_deref_mut() {
-            writeln!(report, "{text}")?;
-        } else if let Some(details) = reports.details.as_deref_mut() {
-            writeln!(details, "{text}")?;
-        }
-        write_diagnostic(reports.stdout, finding, &location, span, &mut sources, reports.color)?;
-        found = true;
+        write_diagnostic(out, finding, &location, span, &mut sources, color)?;
     }
-    if let Some(report) = reports.ignored {
-        report.flush()?;
-    }
-    if let Some(report) = reports.detached {
-        report.flush()?;
-    }
-    if let Some(report) = reports.details {
-        report.flush()?;
-    }
-    reports.stdout.flush()?;
-    if let Some(ignores) = ignores {
-        ignores.validate(reports.color_policy_errors)?;
-    }
-    Ok(found)
+    writeln!(out, "{blocking} blocking; {ignored} ignored; {allowed} allowed")?;
+    out.flush()?;
+    policy.validate()?;
+    Ok(blocking != 0)
 }
 
 struct SourceSpan<'a> {
@@ -273,34 +181,10 @@ fn write_diagnostic<'a>(
     writeln!(out)
 }
 
-#[derive(Deserialize)]
-struct FindingPolicy {
-    finding_ignores: Option<toml::Value>,
-    discard_exceptions: Option<toml::Value>,
-}
-
-impl FindingPolicy {
-    fn parse(text: &str) -> Result<Self, AuditError> {
-        let policy: Self = toml::from_str(text).map_err(|error| AuditError(error.to_string()))?;
-        if policy.finding_ignores.is_some() {
-            Err(AuditError(
-                "TOML finding_ignores are no longer supported; audit findings in Rust source".to_owned(),
-            ))
-        } else if policy.discard_exceptions.is_some() {
-            Err(AuditError(
-                "use source `drop-lint: allow` annotations instead of TOML discard_exceptions".to_owned(),
-            ))
-        } else {
-            Ok(policy)
-        }
-    }
-}
-
 struct Ignore {
     operation: String,
     ty: String,
     location: String,
-    reason: String,
     expected: usize,
     matches: usize,
 }
@@ -312,18 +196,18 @@ struct IgnorePolicy {
 }
 
 impl IgnorePolicy {
-    fn load(root: &Path, include_ignores: bool) -> Result<Self, AuditError> {
+    fn load(root: &Path) -> Result<Self, AuditError> {
         let mut result = Self::default();
         let mut paths = Vec::new();
         source_paths(root, &mut paths).map_err(|error| AuditError(format!("{}: {error}", root.display())))?;
         paths.sort_unstable();
         for path in paths {
-            result.load_source(&path, include_ignores)?;
+            result.load_source(&path)?;
         }
         Ok(result)
     }
 
-    fn load_source(&mut self, path: &Path, include_ignores: bool) -> Result<(), AuditError> {
+    fn load_source(&mut self, path: &Path) -> Result<(), AuditError> {
         let io_error = |error| AuditError(format!("{}: {error}", path.display()));
         let text = fs::read_to_string(path).map_err(io_error)?;
         if !text.contains("// drop-lint:") {
@@ -354,20 +238,14 @@ impl IgnorePolicy {
                             "{location}: expected `ignore [count] <drop|call|transfer>` or `allow <explicit discard>` followed by `<type> -- <reason>`"
                         ))
                     })?;
-                let mut reason = reason.trim().to_owned();
+                let mut has_reason = !reason.trim().is_empty();
                 while let Some((_, continuation)) =
                     source.next_if(|(_, text)| text.starts_with("// ") && !text.starts_with("// drop-lint:"))
                 {
-                    if !reason.is_empty() {
-                        reason.push(' ');
-                    }
-                    reason.push_str(continuation[3..].trim());
+                    has_reason |= !continuation[3..].trim().is_empty();
                 }
-                if reason.is_empty() {
+                if !has_reason {
                     return Err(AuditError(format!("{location}: missing drop-lint ignore reason")));
-                }
-                if !include_ignores && !explicit_discard(operation) {
-                    continue;
                 }
                 if pending.iter().any(|&index: &usize| {
                     let prior = &self.ignores[index];
@@ -382,7 +260,6 @@ impl IgnorePolicy {
                     operation: operation.to_owned(),
                     ty: ty.to_owned(),
                     location,
-                    reason,
                     expected,
                     matches: 0,
                 });
@@ -409,9 +286,6 @@ impl IgnorePolicy {
                     operation if explicit_discard(operation) => operation,
                     _ => return None,
                 };
-                if finding.snapshot && finding.detached && !explicit_discard(operation) {
-                    return None;
-                }
                 let span = SourceSpan::parse(mir.source_span(finding.line)?)?;
                 let path = Path::new(span.path).canonicalize().ok()?;
                 let index = self.index.get(&path)?.get(&span.line)?.iter().copied().find(|&index| {
@@ -424,12 +298,7 @@ impl IgnorePolicy {
             .collect()
     }
 
-    fn reason(&self, index: Option<usize>) -> Option<&str> {
-        let entry = &self.ignores[index?];
-        (entry.matches == entry.expected).then_some(entry.reason.as_str())
-    }
-
-    fn validate(&self, color: bool) -> Result<(), AuditError> {
+    fn validate(&self) -> Result<(), AuditError> {
         let mut invalid = self
             .ignores
             .iter()
@@ -447,7 +316,6 @@ impl IgnorePolicy {
             } else {
                 format!("ambiguous ignore: {} findings matched", entry.matches)
             };
-            let problem = style(&problem, "1;33", color);
             write!(
                 message,
                 "\n  {problem}: {} ({} {})",
@@ -477,9 +345,6 @@ fn annotation_selector(selector: &str) -> Option<(usize, &str, &str)> {
 }
 
 fn source_paths(root: &Path, paths: &mut Vec<PathBuf>) -> io::Result<()> {
-    if !root.exists() {
-        return Ok(());
-    }
     for entry in fs::read_dir(root)? {
         let entry = entry?;
         if entry.file_type()?.is_dir() {

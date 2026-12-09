@@ -107,39 +107,8 @@ jobs:
       - name: Test the refcount checker
         run: cargo +"$REFCOUNT_NIGHTLY" test -p monty-refcount-lint
 
-      - name: Emit refcount-checking MIR
-        run: |
-          mir="$(mktemp -d)/monty.mir"
-          cargo +"$REFCOUNT_NIGHTLY" rustc -p monty --lib --features memory-model-checks -- \
-            -Zmir-include-spans=yes --emit=mir="$mir"
-          echo "MONTY_REFCOUNT_MIR=$mir" >> "$GITHUB_ENV"
-
       - name: Enforce refcount policy
-        id: refcount-gate
-        run: |
-          status=0
-          cargo +"$REFCOUNT_NIGHTLY" run --quiet --release -p monty-refcount-lint -- "$MONTY_REFCOUNT_MIR" \
-            --transfer-policy scripts/vm_exception_refcounts.toml --discover-owners \
-            --detached-report "$RUNNER_TEMP/refcount-detached-snapshots.txt" \
-            --ignored-report "$RUNNER_TEMP/refcount-ignored.txt" \
-            --details-report "$RUNNER_TEMP/refcount-findings.txt" || status=$?
-          for report in refcount-findings refcount-detached-snapshots refcount-ignored; do
-            file="$RUNNER_TEMP/$report.txt"
-            if [ -f "$file" ]; then
-              echo "$report: $(wc -l < "$file")" >> "$GITHUB_STEP_SUMMARY"
-            fi
-          done
-          exit "$status"
-
-      - uses: actions/upload-artifact@v7.0.2
-        if: ${{ !cancelled() && (steps.refcount-gate.outcome == 'success' || steps.refcount-gate.outcome == 'failure') }}
-        with:
-          name: refcount-findings
-          path: |
-            ${{ runner.temp }}/refcount-findings.txt
-            ${{ runner.temp }}/refcount-detached-snapshots.txt
-            ${{ runner.temp }}/refcount-ignored.txt
-          if-no-files-found: error
+        run: make lint-refcounts
 
       - name: Check vendored typeshed stubs are in sync
         run: make check-typeshed

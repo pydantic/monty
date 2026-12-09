@@ -2601,7 +2601,6 @@ version = "1.7.0"
 dependencies = [
  "regex",
  "serde",
- "serde_json",
  "tempfile",
  "toml",
 ]

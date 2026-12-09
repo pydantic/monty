@@ -18,8 +18,8 @@ mod syntax;
 mod tags;
 mod types;
 
-pub use policy::{Audit, AuditError, Finding, ReportEntry, Reports, audit_findings, report_findings};
-pub use scan::{ScanMode, ScanOptions, scan, scan_with_options};
+pub use policy::{Finding, report_findings};
+pub use scan::{ScanMode, scan};
 use syntax::{Invocation, parse_edges};
 pub use syntax::{Operand, OperandKind};
 pub use types::discover_context_owners;

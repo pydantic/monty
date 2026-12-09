@@ -139,6 +139,7 @@ pub enum ScanMode {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Policy {
     #[serde(default)]
     owned: Vec<String>,
@@ -173,41 +174,9 @@ struct BlockFacts<'a> {
 
 /// Produce findings before applying source annotations.
 pub fn scan(mir: &Mir<'_>, policy: &str, mode: ScanMode, include_unwind: bool) -> Result<Vec<Finding>, String> {
-    scan_with_options(
-        mir,
-        Some(policy),
-        mode,
-        ScanOptions {
-            discover_owners: mode != ScanMode::Drops,
-            include_unwind,
-            ..ScanOptions::default()
-        },
-    )
-}
-
-/// Command-line discovery, type and unwind options for a scan.
-#[derive(Clone, Copy, Default)]
-pub struct ScanOptions<'a> {
-    pub discover_owners: bool,
-    pub include_unwind: bool,
-    pub owned_types: &'a [String],
-}
-
-/// Scan without applying source annotations or audit exceptions.
-pub fn scan_with_options(
-    mir: &Mir<'_>,
-    policy: Option<&str>,
-    mode: ScanMode,
-    options: ScanOptions<'_>,
-) -> Result<Vec<Finding>, String> {
-    let include_unwind = options.include_unwind;
-    let transfers = policy.is_some() && mode != ScanMode::Drops;
-    let mut policy: Policy =
-        toml::from_str(policy.unwrap_or("owned = ['value::Value']")).map_err(|error| error.to_string())?;
-    if !options.owned_types.is_empty() {
-        policy.owned = options.owned_types.to_vec();
-    }
-    if options.discover_owners {
+    let transfers = mode != ScanMode::Drops;
+    let mut policy: Policy = toml::from_str(policy).map_err(|error| error.to_string())?;
+    if transfers {
         policy
             .owned
             .extend(discover_context_owners(mir).into_iter().map(str::to_owned));

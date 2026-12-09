@@ -140,17 +140,11 @@ REFCOUNT_NIGHTLY := nightly-2026-08-31
 .PHONY: lint-refcounts
 lint-refcounts: ## Check Monty's reference-count ownership against MIR (requires nightly-2026-08-31)
 	@set -eu; \
-		reports=playground/refcounts; \
-		mkdir -p "$$reports"; \
-		mir_dir=$$(mktemp -d "$$PWD/$$reports/mir.XXXXXX"); \
+		mir_dir=$$(mktemp -d); \
 		trap 'rm -rf "$$mir_dir"' EXIT; \
 		mir="$$mir_dir/monty.mir"; \
-		policy=scripts/vm_exception_refcounts.toml; \
 		cargo +$(REFCOUNT_NIGHTLY) rustc -p monty --lib --features memory-model-checks -- -Zmir-include-spans=yes --emit=mir="$$mir"; \
-		echo "Writing refcount reports to $$reports/"; \
-		cargo +$(REFCOUNT_NIGHTLY) run --quiet --release -p monty-refcount-lint -- "$$mir" --transfer-policy "$$policy" --discover-owners \
-			--ignored-report "$$reports/ignored.txt" --detached-report "$$reports/detached.txt" \
-			--details-report "$$reports/findings.txt"
+		cargo +$(REFCOUNT_NIGHTLY) run --quiet --release -p monty-refcount-lint -- "$$mir"
 
 .PHONY: clippy-fix
 clippy-fix: ## Fix Rust code with clippy
