@@ -112,14 +112,13 @@ impl LineError {
     }
 
     /// Preflights large copies made before the next batched memory poll.
-    fn check_text_allocation(&self, tracker: &ResourceTracker) -> Result<(), ResourceError> {
+    fn check_materialization(&self, tracker: &ResourceTracker) -> Result<(), ResourceError> {
         // Context conversion, message fields and replacement buffers can coexist.
-        let bytes = self
-            .loc
-            .iter()
-            .fold(self.error_type.context_text_size().saturating_mul(4), |sum, item| {
-                sum.saturating_add(item.text_len())
-            });
+        let ctx_bytes = self.error_type.context_text_size().saturating_mul(4);
+        let loc_bytes = self.loc.len().saturating_mul(size_of::<LocItem>());
+        let bytes = self.loc.iter().fold(ctx_bytes.saturating_add(loc_bytes), |sum, item| {
+            sum.saturating_add(item.text_len())
+        });
         // Keep 64 unchecked lines below the worker's hard-limit headroom.
         if bytes >= 32 * 1024 {
             tracker.check_allocation(bytes)?;
@@ -203,7 +202,7 @@ impl<C: ContainsHeap> DropWithContext<C> for LineError {
 }
 
 /// Builds the `ValidationError` for `lines`, snapshotting each input under one
-/// shared budget and checking bulk allocations before materializing error text.
+/// shared budget and preflighting the copies of messages and locations.
 fn build(
     title: &str,
     input_type: ValidationInputType,
@@ -219,7 +218,7 @@ fn build(
     let mut line_errors = Vec::with_capacity(lines.len());
     for (index, line) in lines.iter().enumerate() {
         vm.heap.tracker().check_memory_time_every(index)?;
-        line.check_text_allocation(vm.heap.tracker())?;
+        line.check_materialization(vm.heap.tracker())?;
         let error_type = &line.error_type;
         line_errors.push(ValidationLineError {
             msg: error_type.render_message(input_type, vm.heap.tracker())?,
@@ -782,14 +781,13 @@ fn line_from_dict(entry: &Value, vm: &mut VM<'_>) -> RunResult<LineError> {
 
 /// A `loc` list or tuple as innermost-first steps.
 fn loc_items(loc: &Value, vm: &mut VM<'_>) -> RunResult<Vec<PendingLoc>> {
-    let items = sequence_items(loc, vm)
-        .ok_or_else(|| ExcType::type_error("Location must be a list or tuple of strings and ints"))?;
+    let items = snapshot_loc_items(loc, vm)?;
     defer_drop!(items, vm);
-    items
-        .iter()
-        .rev()
-        .map(|item| loc_item(item, vm).map(PendingLoc::Item))
-        .collect()
+    let mut steps = Vec::with_capacity(items.len());
+    for item in items.iter().rev() {
+        steps.push(PendingLoc::Item(loc_item(item, vm)?));
+    }
+    Ok(steps)
 }
 
 /// One location step as pydantic keeps it: a string, an int (a bool as `0` /
@@ -805,13 +803,27 @@ fn loc_item(item: &Value, vm: &mut VM<'_>) -> RunResult<LocItem> {
     })
 }
 
-/// Owned copies of a list's or tuple's items; `None` for anything else.
-fn sequence_items(value: &Value, vm: &VM<'_>) -> Option<Vec<Value>> {
-    let Value::Ref(id) = value else { return None };
+/// Holds the input steps while `repr()` can run Python to convert them.
+fn snapshot_loc_items(value: &Value, vm: &VM<'_>) -> RunResult<Vec<Value>> {
+    let invalid_loc = || ExcType::type_error("Location must be a list or tuple of strings and ints");
+    let Value::Ref(id) = value else {
+        return Err(invalid_loc());
+    };
+    let preflight = |len: usize| {
+        vm.heap
+            .tracker()
+            .check_allocation(len.saturating_mul(size_of::<Value>() + size_of::<PendingLoc>()))
+    };
     match vm.heap.get(*id) {
-        HeapData::List(list) => Some(list.items().cloned(vm.heap).collect()),
-        HeapData::Tuple(tuple) => Some(tuple.as_slice().iter().map(|v| v.clone_with_heap(vm.heap)).collect()),
-        _ => None,
+        HeapData::List(list) => {
+            preflight(list.items().len())?;
+            Ok(list.items().cloned(vm.heap).collect())
+        }
+        HeapData::Tuple(tuple) => {
+            preflight(tuple.as_slice().len())?;
+            Ok(tuple.as_slice().iter().map(|v| v.clone_with_heap(vm.heap)).collect())
+        }
+        _ => Err(invalid_loc()),
     }
 }
 

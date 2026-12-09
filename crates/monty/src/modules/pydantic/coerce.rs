@@ -103,7 +103,7 @@ enum Digits {
 
 enum DigitsError {
     NotDigits,
-    /// A longer number than pydantic-core's `jiter` parser accepts (4300 bytes).
+    /// More than 4300 digits, excluding the optional sign.
     TooLong,
 }
 

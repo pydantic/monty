@@ -1849,6 +1849,11 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             "from pydantic import TypeAdapter\nfrom typing import Literal\nexpected = 'x' * (512 * 1024)\nTypeAdapter(list[list[Literal[expected]] | int]).validate_python([None] * 128)",
             24 * 1024 * 1024,
         ),
+        // The input and pending steps fit; materializing the integer-only location does not.
+        (
+            "from pydantic import ValidationError\nloc = [0] * 1_000_000\ntry:\n    ValidationError.from_exception_data('T', [{'type': 'missing', 'loc': loc}])\nexcept ValidationError:\n    pass",
+            55 * 1024 * 1024,
+        ),
         // Async cases carry storage the guest never sees: the wait input list,
         // one wait slot per input, fanned-out exception copies and timer
         // storage. Their payload is sized against their own budget so the

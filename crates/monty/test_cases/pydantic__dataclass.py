@@ -337,7 +337,9 @@ for args in [5, 'ab', b'ab']:
             'ctx': {'class_name': 'Point'},
         }
     ]
-assert set(PointAdapter.validate_python({1, 2}, strict=True)) == {1, 2}
+strict_set_result = PointAdapter.validate_python({1, 2}, strict=True)
+assert type(strict_set_result) is Point
+assert set(strict_set_result) == {1, 2}
 assert errors(PointAdapter, frozenset({1})) == [
     {'type': 'missing', 'loc': (1,), 'msg': 'Field required', 'input': frozenset({1})}
 ]
@@ -347,6 +349,10 @@ try:
     assert False, 'expected a ValidationError'
 except ValidationError as exc:
     assert exc.title == 'Point'
+assert errors(TypeAdapter(Point | int), {'x': 1}) == [
+    {'type': 'missing', 'loc': ('Point', 'y'), 'msg': 'Field required', 'input': {'x': 1}},
+    {'type': 'int_type', 'loc': ('int',), 'msg': 'Input should be a valid integer', 'input': {'x': 1}},
+]
 Defaulted = namedtuple('Defaulted', ['a', 'b'], defaults=[2])
 assert TypeAdapter(Defaulted).validate_python((1,)) == Defaulted(1, 2)
 assert TypeAdapter(Defaulted).validate_python({'a': 1}) == Defaulted(1, 2)

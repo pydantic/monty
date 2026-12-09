@@ -345,6 +345,7 @@ for ctx, message in [
 for gt, msg, reported in [
     (True, 'Input should be greater than 1', 1),
     (10**30, 'Input should be greater than 1000000000000000000000000000000', 10**30),
+    (2**63, 'Input should be greater than 9223372036854776000', 2**63),
     (Decimal('1.5'), 'Input should be greater than 1.5', 1.5),
     ('x', 'Input should be greater than x', 'x'),
 ]:
@@ -353,11 +354,12 @@ for gt, msg, reported in [
     ).errors()[0]
     assert entry['msg'] == msg
     assert entry.get('ctx') == {'gt': reported}
-try:
-    ValidationError.from_exception_data('T', [{'type': 'greater_than', 'loc': (), 'input': 1, 'ctx': {'gt': [1]}}])
-    assert False, 'expected TypeError'
-except TypeError as exc:
-    assert str(exc) == "GreaterThan: 'gt' context value must be a Number"
+for gt in [[1], 10**309]:
+    try:
+        ValidationError.from_exception_data('T', [{'type': 'greater_than', 'loc': (), 'input': 1, 'ctx': {'gt': gt}}])
+        assert False, 'expected TypeError'
+    except TypeError as exc:
+        assert str(exc) == "GreaterThan: 'gt' context value must be a Number"
 
 
 class FloatContext:

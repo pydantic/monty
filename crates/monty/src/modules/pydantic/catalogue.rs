@@ -426,8 +426,15 @@ fn replace_field(message: String, placeholder: &str, text: &str, tracker: &Resou
     out.finish_raw()
 }
 
-/// A numeric constraint such as `gt`, kept as the number the schema gave.
-pub(crate) type Number = MontyObject;
+/// A numeric constraint such as `gt`. A wide int is rendered as a float,
+/// but `errors()` preserves the original integer in `ctx`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Number {
+    Int(i64),
+    Float(f64),
+    WideInt { value: BigInt, float: f64 },
+    Text(String),
+}
 
 /// A context field's conversions: from a `from_exception_data` context dict,
 /// and to the `ctx` entry `errors()` reports.
@@ -574,33 +581,57 @@ fn unsigned_object(n: u64) -> MontyObject {
     i64::try_from(n).map_or_else(|_| MontyObject::bigint(BigInt::from(n)), MontyObject::int)
 }
 
-impl CtxField for MontyObject {
-    /// pydantic-core extracts an int (a bool as `0` / `1`), then a float
-    /// (anything with `__float__`, so a `Decimal` becomes one), then a str.
+impl CtxField for Number {
     fn from_context(ctx: &[(Value, Value)], field: &str, variant: &str, vm: &mut VM<'_>) -> RunResult<Self> {
         let value = find_context(ctx, field, variant, vm)?;
+        let not_number = || ExcType::type_error(format!("{variant}: '{field}' context value must be a Number"));
         match value {
-            Value::Int(n) => Ok(Self::int(*n)),
-            Value::Float(f) => Ok(Self::float(*f)),
-            Value::Bool(b) => Ok(Self::int(i64::from(*b))),
-            _ if let Some(n) = value.as_long_int(vm) => Ok(Self::bigint(n.clone())),
+            Value::Int(n) => Ok(Self::Int(*n)),
+            Value::Float(f) => Ok(Self::Float(*f)),
+            Value::Bool(b) => Ok(Self::Int(i64::from(*b))),
+            _ if let Some(n) = value.as_long_int(vm) => {
+                let float = n.to_f64().filter(|f| f.is_finite()).ok_or_else(not_number)?;
+                Ok(Self::WideInt {
+                    value: n.clone(),
+                    float,
+                })
+            }
             _ => match value.py_float(vm) {
-                Ok(Some(f)) => Ok(Self::float(f)),
-                Ok(None) | Err(RunError::Exc(_)) => value
-                    .as_str(vm)
-                    .map(Self::string)
-                    .ok_or_else(|| ExcType::type_error(format!("{variant}: '{field}' context value must be a Number"))),
+                Ok(Some(f)) => Ok(Self::Float(f)),
+                Ok(None) | Err(RunError::Exc(_)) => {
+                    let text = value.as_str(vm).ok_or_else(not_number)?;
+                    if text.len() >= LARGE_RESULT_THRESHOLD {
+                        vm.heap.tracker().check_allocation(text.len())?;
+                    }
+                    Ok(Self::Text(text.to_owned()))
+                }
                 Err(err) => Err(err),
             },
         }
     }
 
     fn to_context(&self) -> MontyObject {
-        self.clone()
+        match self {
+            Self::Int(value) => MontyObject::int(*value),
+            Self::Float(value) => MontyObject::float(*value),
+            Self::WideInt { value, .. } => MontyObject::bigint(value.clone()),
+            Self::Text(value) => MontyObject::string(value.clone()),
+        }
     }
 
     fn text_size(&self) -> usize {
-        self.as_ref().as_str().map_or(0, str::len)
+        match self {
+            Self::Text(value) => value.len(),
+            _ => 0,
+        }
+    }
+
+    fn display(&self) -> String {
+        match self {
+            Self::Int(value) => value.to_string(),
+            Self::Float(value) | Self::WideInt { float: value, .. } => value.to_string(),
+            Self::Text(value) => value.clone(),
+        }
     }
 }
 
