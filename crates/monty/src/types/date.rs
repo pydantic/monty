@@ -34,12 +34,12 @@ use crate::{
     py_value::PyValue,
     string_builder::StringBuilder,
     types::{
-        CmpOrder, LazyHeapSet, PyTrait, TimeDelta, Type, TypeRef, datetime,
+        CmpOrder, LazyHeapSet, NamedTuple, PyTrait, TimeDelta, Type, TypeRef, datetime,
         str::PyStr,
         timedelta,
         timezone::{format_offset_compact, format_offset_hms, tzname_string},
     },
-    value::Value,
+    value::{EitherStr, Value},
 };
 
 const MICROSECONDS_PER_DAY: i128 = 86_400_000_000;
@@ -195,6 +195,27 @@ pub(crate) fn to_monty_date(date: Date) -> MontyDate {
     }
 }
 
+/// The `datetime.IsoCalendarDate` that `isocalendar()` returns.
+///
+/// A tuple subclass in CPython; here an internal named tuple, so it has no
+/// class object (see `limitations/datetime.md`).
+pub(crate) fn isocalendar_value(date: Date, vm: &mut VM<'_>) -> Value {
+    let iso = date.0.iso_week_date();
+    let named_tuple = NamedTuple::new(
+        EitherStr::Interned(vm.interns.intern_static(StaticStrings::IsoCalendarDate)),
+        [StaticStrings::Year, StaticStrings::Week, StaticStrings::Weekday]
+            .into_iter()
+            .map(|name| EitherStr::Interned(vm.interns.intern_static(name)))
+            .collect(),
+        vec![
+            Value::Int(i64::from(iso.year())),
+            Value::Int(i64::from(iso.week())),
+            Value::Int(i64::from(iso.weekday().to_monday_one_offset())),
+        ],
+    );
+    Value::allocate(named_tuple, vm.heap)
+}
+
 /// Constructor for `date(year, month, day)`.
 pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let DateInitArgs { year, month, day } = DateInitArgs::from_args(args, vm)?;
@@ -327,21 +348,21 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Date> {
 }
 
 /// `date - date` returns a timedelta with the difference in days.
-pub(crate) fn py_sub_date(a: Date, b: Date, heap: &mut Heap) -> Option<Value> {
+pub(crate) fn py_sub_date(a: Date, b: Date, heap: &Heap) -> Option<Value> {
     let diff_days = i64::from(to_ordinal(a)) - i64::from(to_ordinal(b));
     let delta = timedelta::from_total_microseconds(i128::from(diff_days) * MICROSECONDS_PER_DAY).ok()?;
     Some(Value::allocate(delta, heap))
 }
 
 /// `date + timedelta` helper.
-pub(crate) fn py_add(date: Date, delta: TimeDelta, heap: &mut Heap) -> RunResult<Value> {
+pub(crate) fn py_add(date: Date, delta: TimeDelta, heap: &Heap) -> RunResult<Value> {
     let (days, _, _) = timedelta::components(&delta);
     let value = offset_days(date, days)?;
     Ok(Value::allocate(value, heap))
 }
 
 /// `date - timedelta` helper.
-pub(crate) fn py_sub_timedelta(date: Date, delta: TimeDelta, heap: &mut Heap) -> RunResult<Value> {
+pub(crate) fn py_sub_timedelta(date: Date, delta: TimeDelta, heap: &Heap) -> RunResult<Value> {
     let (days, _, _) = timedelta::components(&delta);
     let value = offset_days(date, -days)?;
     Ok(Value::allocate(value, heap))
@@ -659,6 +680,12 @@ impl<'heap> PyAttrs<'heap> for PyDateImpl {
     #[pymethod(Isoweekday)]
     fn isoweekday<'h>(value: &mut HeapObjectRead<'h, Date>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         value.get(vm.heap).isoweekday(args, vm.heap)
+    }
+
+    #[pymethod(Isocalendar)]
+    fn isocalendar<'h>(value: &mut HeapObjectRead<'h, Date>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("date.isocalendar", vm.heap)?;
+        Ok(isocalendar_value(*value.get(vm.heap), vm))
     }
 
     #[pymethod(Toordinal)]

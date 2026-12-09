@@ -11,10 +11,12 @@ use serde::ser::SerializeStruct;
 use super::{DictItemsView, DictKeysView, DictValuesView, LazyHeapSet, PyTrait, list::repr_should_truncate};
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
+    builtins::Builtins,
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     expressions::CmpOperator,
+    frozen::FrozenFunction,
     heap::{
         ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead,
         HeapReadMut, HeapReadOutput, HeapReader,
@@ -784,6 +786,29 @@ impl<'h> HeapReadMut<'h, Dict> {
     }
 }
 
+/// Validates and inserts each pair before advancing the source.
+pub(crate) const DICT_SOURCE: &str = r"
+def __monty_dict(object, extras, dict_type, value_error):
+    result = dict_type()
+    index = 0
+    for item in object:
+        length = 0
+        key = None
+        value = None
+        for part in item:
+            if length == 0:
+                key = part
+            elif length == 1:
+                value = part
+            length += 1
+        if length != 2:
+            raise value_error(f'dictionary update sequence element #{index} has length {length}; 2 is required')
+        result[key] = value
+        index += 1
+    result.update(extras)
+    return result
+";
+
 impl Dict {
     /// Returns the number of key-value pairs in the dict.
     #[must_use]
@@ -837,8 +862,55 @@ impl Dict {
     ///
     /// For now, only real `dict` values use mapping-copy semantics; other values
     /// are interpreted as iterables of pairs.
-    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         let DictInitArgs { source, extras } = DictInitArgs::from_args(args, vm)?;
+
+        // dict() or dict(**kwargs)
+        let Some(source) = source else {
+            return Self::init_sync(vm, None, extras).map(CallResult::Value);
+        };
+
+        let mut inputs = DropGuard::new((source, extras), vm);
+        let ((source, extras), vm) = inputs.as_parts_mut();
+
+        // Synchronous path
+        if let Some(value) = Self::try_init_sync(vm, source, extras)? {
+            return Ok(CallResult::Value(value));
+        }
+
+        // Suspendable path
+        // Unpacking a pair can also suspend.
+        let extra = Self::init_sync(vm, None, mem::replace(extras, KwargsValues::Empty))?;
+        let ((source, _), vm) = inputs.into_parts();
+        vm.call_frozen_exact(
+            FrozenFunction::Dict,
+            [
+                source,
+                extra,
+                Value::Builtin(Builtins::Type(Type::Dict)),
+                Value::Builtin(Builtins::Type(Type::ValueError)),
+            ],
+        )
+    }
+
+    /// Runs synchronously for a dict source, reusing cached hashes.
+    /// `Ok(None)` leaves the arguments for the fallback.
+    fn try_init_sync(vm: &mut VM<'_>, source: &mut Value, extras: &mut KwargsValues) -> RunResult<Option<Value>> {
+        if source.get_as::<Self>(vm.heap).is_some() {
+            let source = mem::replace(source, Value::Undefined);
+            let extras = mem::replace(extras, KwargsValues::Empty);
+            return Self::init_sync(vm, Some(source), extras).map(Some);
+        }
+        Ok(None)
+    }
+
+    /// Constructs a dict synchronously from already parsed arguments.
+    pub(crate) fn init_sync(vm: &mut VM<'_>, source: Option<Value>, extras: KwargsValues) -> RunResult<Value> {
+        let dict = Self::build_sync(vm, source, extras)?;
+        Ok(Value::allocate(dict, vm.heap))
+    }
+
+    pub(crate) fn build_sync(vm: &mut VM<'_>, source: Option<Value>, extras: KwargsValues) -> RunResult<Self> {
         let dict = Self::new();
         let mut dict_guard = DropGuard::new(dict, vm);
 
@@ -863,8 +935,7 @@ impl Dict {
             dict_merge_from_kwargs(dict, kwargs, vm)?;
         }
 
-        let dict = dict_guard.into_inner();
-        Ok(Value::allocate(dict, vm.heap))
+        Ok(dict_guard.into_inner())
     }
 }
 
@@ -875,11 +946,11 @@ impl Dict {
 /// into the dict after the source.
 #[derive(FromArgs)]
 #[from_args(name = "dict")]
-struct DictInitArgs {
+pub(crate) struct DictInitArgs {
     #[from_args(pos_only, default)]
-    source: Option<Value>,
+    pub(crate) source: Option<Value>,
     #[from_args(varkwargs)]
-    extras: KwargsValues,
+    pub(crate) extras: KwargsValues,
 }
 
 /// Heap-only equality for probe candidates, mirroring `py_eq` for pairs whose

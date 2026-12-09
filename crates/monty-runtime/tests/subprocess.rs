@@ -1080,6 +1080,19 @@ fn json_empty_arrays_do_not_write_indent() {
     child.shutdown();
 }
 
+#[test]
+fn replace_charges_actual_matches() {
+    let mut child = ChildProc::spawn();
+    child.create_repl_with(configure_with_max_memory(1024 * 1024));
+    for code in [
+        "len(('a' + 'b' * 8000).replace('a', 'x' * 60_000))",
+        "len((b'a' + b'b' * 8000).replace(b'a', b'x' * 60_000))",
+    ] {
+        assert_eq!(child.feed_complete(code), MontyObject::int(68_000));
+    }
+    child.shutdown();
+}
+
 /// Crossing the interpreter's soft limit raises an ordinary session error
 /// rather than killing the worker, and unwinding releases the incomplete result.
 #[test]
@@ -1415,9 +1428,9 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // A `%` presentation copies its digits into a builder to add the suffix, refused there.
         ("f'{0.5:.700000%}'", 1_444_525),
         ("'%.*d' % (2_000_000, 1)", 2_044_537),
-        ("s = 'x' * 400_000\n'%s%s' % (s, s)", 1_644_862),
+        ("s = 'x' * 400_000\n'%s%s' % (s, s)", 1_244_894),
         ("b'%*d' % (2_000_000, 1)", 2_052_755),
-        ("s = b'x' * 400_000\nb'%s%s' % (s, s)", 1_653_085),
+        ("s = b'x' * 400_000\nb'%s%s' % (s, s)", 1_253_085),
         ("b'x' * 10_000_000", 10_052_735),
         ("[None] * 1_000_000", 16_044_535),
         ("2 ** 10_000_000", 10_044_500),
@@ -1433,7 +1446,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ("import math\nmath.perm(4_000_000, 2_000_000)", 11_049_748),
         // `math.lcm` of two large coprime ints is a product, preflighted like `*`.
         ("import math\nx = 1 << 2_000_000\nmath.lcm(x + 1, x - 1)", 1_300_095),
-        ("('a' * 1000).replace('a', 'b' * 2000)", 2_047_795),
+        ("('a' * 1000).replace('a', 'b' * 2000)", 1_071_770),
         // Every `%Z` copies the zone name into a `StringBuilder`, refused at a
         // capacity doubling like the formatter cases above: fixed-size pushes
         // make that step deterministic. Formatting borrows the receiver's zone name.
@@ -1467,9 +1480,10 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             1_097_607,
         ),
         ("s = 'x' * 200\ng = list[(s,) * 5_000]\nlen(repr(g))", 1_813_070),
+        // The suspendable tuple constructor retains its compiled helper in the session.
         (
             "import typing\ns = 'x' * 600\nu = typing.Union[tuple(list[i, s] for i in range(2_000))]\nlen(repr(u))",
-            1_107_899,
+            1_109_803,
         ),
         // `dict | dict` snapshots the left pairs and builds the merged dict
         // while that snapshot is live, so both are preflighted together.
@@ -1666,7 +1680,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ),
         (
             "import csv\nclass S:\n    def write(self, t):\n        pass\nrow = {i: None for i in range(10_000)}\ncsv.DictWriter(S(), []).writerow(row)",
-            1_080_189,
+            1_056_349,
         ),
         // A key can return an existing repr; copying repeated reprs into the error
         // message must still respect the budget.
@@ -1722,6 +1736,8 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
 
     for (code, max_memory) in [
         ("(0).to_bytes(64 * 1024 * 1024)", 24 * 1024 * 1024),
+        ("s = 'x' * (16 * 1024 * 1024)\n'%s' % s", 24 * 1024 * 1024),
+        ("s = b'x' * (16 * 1024 * 1024)\nb'%s' % s", 24 * 1024 * 1024),
         ("a = [None] * 1_000_000\na *= 2", 24 * 1024 * 1024),
         ("a = [None] * 1_000_000\na += range(1_000_000)", 24 * 1024 * 1024),
         (
@@ -1731,6 +1747,47 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // A few large repr writes can hit the ceiling before the container polls.
         (
             "s = 'x' * (8 * 1024 * 1024)\nclass C:\n    def __repr__(self):\n        return s\nrepr([C(), C(), C()])",
+            24 * 1024 * 1024,
+        ),
+        (
+            "from dataclasses import dataclass\ns = 'x' * (8 * 1024 * 1024)\nclass C:\n    def __repr__(self):\n        return s\n@dataclass\nclass D:\n    a: object\n    b: object\n    c: object\nD(C(), C(), C()).__repr__()",
+            24 * 1024 * 1024,
+        ),
+        (
+            "from annotationlib import ForwardRef, Format\ns = 'x' * (8 * 1024 * 1024)\nclass C:\n    def __repr__(self):\n        return s\nForwardRef('Missing(a, a, a)').evaluate(globals={'a': C()}, format=Format.FORWARDREF)",
+            24 * 1024 * 1024,
+        ),
+        (
+            "from annotationlib import get_annotations, Format\ns = 'x' * (8 * 1024 * 1024)\nclass C:\n    def __repr__(self):\n        return s\nclass D:\n    pass\nD.__annotations__ = {'x': [C(), C(), C()]}\nget_annotations(D, format=Format.STRING)",
+            24 * 1024 * 1024,
+        ),
+        ("s = 'x' * (8 * 1024 * 1024)\n''.join([s, s, s])", 24 * 1024 * 1024),
+        ("s = b'x' * (8 * 1024 * 1024)\nb''.join([s, s, s])", 24 * 1024 * 1024),
+        ("(b'x' * (8 * 1024 * 1024)).hex()", 24 * 1024 * 1024),
+        (
+            "from os.path import join\ns = 'x' * (8 * 1024 * 1024)\njoin(s, s, s)",
+            24 * 1024 * 1024,
+        ),
+        (
+            "import csv\nclass S:\n    def write(self, t):\n        pass\ns = '\"' * (10 * 1024 * 1024)\ncsv.writer(S()).writerow([s])",
+            24 * 1024 * 1024,
+        ),
+        (
+            "s = b'x' * (8 * 1024 * 1024)\nb'aaa'.replace(b'a', s)",
+            24 * 1024 * 1024,
+        ),
+        // The formatted record fits, but the copy passed to write() does not.
+        (
+            "import csv\nclass S:\n    def write(self, t):\n        pass\ns = 'x' * (1024 * 1024)\ncsv.writer(S()).writerows([[s] * 12])",
+            24 * 1024 * 1024,
+        ),
+        (
+            "import csv\nclass S:\n    def write(self, t):\n        pass\ns = 'x' * (1024 * 1024)\nnames = list(range(12))\ncsv.DictWriter(S(), names).writerows([dict.fromkeys(names, s)])",
+            24 * 1024 * 1024,
+        ),
+        // The extra-field diagnostic fits on its own, but not alongside a second copy.
+        (
+            "import csv\nclass S:\n    def write(self, t):\n        pass\ns = 'x' * (1024 * 1024)\nclass Key:\n    def __repr__(self):\n        return s\ncsv.DictWriter(S(), []).writerow({Key(): None for _ in range(12)})",
             24 * 1024 * 1024,
         ),
         // JSON escaping, even for a single scalar or key, can amplify the input.
@@ -2120,9 +2177,48 @@ fn dict_writer_rows_are_rejected_before_the_hard_limit() {
     child.shutdown();
 }
 
-/// `os.path.expandvars` amplifies its input by the length of the values it
-/// substitutes, so the result's growth is charged like a `StringBuilder`'s:
-/// refused at a capacity doubling, before the worker reaches its hard ceiling.
+#[test]
+fn csv_file_writes_check_memory_before_dispatch() {
+    // The row fits in memory, but the payload copy, translation, or frame does not.
+    for (newline, fill, fields) in [("", "x", 15), ("\\r\\n", "\\n", 8), ("\\r\\n", "\\n", 7)] {
+        let code = format!(
+            "import csv\nf = open('/out.csv', 'w', newline='{newline}')\ns = '{fill}' * (1024 * 1024)\ncsv.writer(f).writerows([[s] * {fields}])"
+        );
+        let mut child = ChildProc::spawn();
+        child.create_repl_with(configure_with_max_memory(24 * 1024 * 1024));
+        let (_, event) = child.feed(&code);
+        let pb::worker_event::Kind::OsCall(call) = event else {
+            panic!("expected Open, got {event:?}");
+        };
+        let handle = MontyFileHandle {
+            path: "/out.csv".to_owned(),
+            mode: FileMode::Write(false),
+            position: 0,
+        };
+        let (_, event) = child.resume_return(call.call_id, MontyObject::file_handle(handle));
+        assert_eq!(expect_error(event).exc_type, "MemoryError", "{code}");
+        assert_eq!(child.feed_complete("f.tell()"), MontyObject::int(0));
+        child.shutdown();
+    }
+}
+
+#[test]
+fn percent_format_precision_copies_only_the_retained_prefix() {
+    for (code, expected) in [
+        ("s = 'é' * (8 * 1024 * 1024)\n'%.1s' % s", MontyObject::string("é")),
+        (
+            "s = b'x' * (16 * 1024 * 1024)\nb'%.1s' % s",
+            MontyObject::bytes(vec![b'x']),
+        ),
+    ] {
+        let mut child = ChildProc::spawn();
+        child.create_repl_with(configure_with_max_memory(24 * 1024 * 1024));
+        assert_eq!(child.feed_complete(code), expected);
+        child.shutdown();
+    }
+}
+
+/// Refuse `os.path.expandvars` output growth before it reaches the hard ceiling.
 #[test]
 fn expandvars_growth_is_rejected_before_the_hard_limit() {
     let code = "import os\nos.path.expandvars('$V' * 20_000)";
@@ -2137,7 +2233,7 @@ fn expandvars_growth_is_rejected_before_the_hard_limit() {
     let error = expect_error(event);
     assert_eq!(error.exc_type, "MemoryError", "{code}");
     let message = error.message.expect("MemoryError should have a message");
-    assert_reported_usage(&message, 1_374_228, code);
+    assert_reported_usage(&message, 1_118_207, code);
     assert_eq!(child.feed_complete("1 + 1"), MontyObject::int(2), "{code}");
     child.shutdown();
 }

@@ -394,6 +394,14 @@ pub(crate) fn ensure_python_modules_imported() {
     static INIT: OnceLock<()> = OnceLock::new();
     INIT.get_or_init(|| {
         Python::attach(|py| {
+            // Upstream tests launch child interpreters through sys.executable.
+            // Embedded CPython can initialize it to the datatest binary.
+            if let Some(executable) = option_env!("MONTY_TEST_PYTHON") {
+                py.import("sys")
+                    .and_then(|sys| sys.setattr("executable", executable))
+                    .expect("failed to set the CPython executable");
+            }
+
             // Import modules that are used by test_fixtures.py and can cause race conditions.
             // The order matters: import dependencies first.
             py.import("typing").expect("Failed to import typing");

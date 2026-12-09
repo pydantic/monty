@@ -25,15 +25,15 @@ use crate::{
     bytecode::{CallResult, VM},
     codecs::Codec,
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, checked_type_error},
     hash::{HashValue, hash_python_str},
     heap::{DropGuard, DropWithContext, Heap, HeapObjectRead, HeapReader},
     identity::Identity,
-    intern::{Interns, StaticStrings, StringId},
+    intern::{StaticStrings, StringId},
     percent_format::percent_format,
     py_attrs::PyAttrs,
     py_value::PyValue,
-    resource_checks::{check_estimated_size, check_replace_size, repeated_len},
+    resource_checks::{check_estimated_size, repeated_len},
     str_format::{str_format, str_format_map},
     string_builder::StringBuilder,
     types::{
@@ -376,7 +376,7 @@ impl<'h> PyTrait<'h> for PyStr<'h> {
     }
 
     fn py_contains_impl(&self, item: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        str_contains(self.as_str(vm), item, vm.heap, vm.interns).map(Some)
+        str_contains(self.as_str(vm), item, vm).map(Some)
     }
 
     fn py_mul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -703,9 +703,40 @@ fn dict_pairs(x: &Value, vm: &mut VM<'_>) -> RunResult<Vec<(Value, Value)>> {
     Ok(guard.into_inner())
 }
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(
+    __len__,
+    __iter__,
+    __repr__,
+    __str__,
+    __hash__,
+    __getitem__,
+    __contains__,
+    __eq__,
+    __lt__,
+    __le__,
+    __gt__,
+    __ge__,
+    __add__,
+    __mul__,
+    __rmul__,
+    __mod__
+))]
 impl<'h> PyAttrs<'h> for PyStr<'h> {
     type Receiver = PyStr<'h>;
+
+    #[pymethod(DunderFormat)]
+    fn __format__(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let spec = args
+            .reject_kwargs("str.__format__", vm.heap)?
+            .get_one_arg("str.__format__", vm.heap)?;
+        defer_drop!(spec, vm);
+        let Some(spec) = spec.as_str(vm) else {
+            let name = spec.py_type_name_ref(vm);
+            return checked_type_error(vm, format_args!("__format__() argument must be str, not {name}"));
+        };
+        let formatted = vm.format_runtime_string(s.as_str(vm), spec)?;
+        Ok(Value::from_str(formatted, vm.heap))
+    }
 
     /// Copies the receiver before lookups can run Python code that re-enters the heap.
     #[pymethod(Translate)]
@@ -1271,19 +1302,17 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         let old = old.as_str(vm);
         let new = new.as_str(vm);
         let s = s.as_str(vm);
-        let count = count.0;
-
-        check_replace_size(s.len(), old.len(), new.len(), count, vm.heap.tracker())?;
-
-        let result = if count < 0 {
-            s.replace(old, new)
-        } else {
-            // Safe cast: we've checked count >= 0
-            let n = usize::try_from(count).unwrap_or(usize::MAX);
-            s.replacen(old, new, n)
-        };
-
-        Ok(Value::from_str(result, vm.heap))
+        let limit = usize::try_from(count.0).unwrap_or(usize::MAX);
+        let tracker = vm.heap.tracker();
+        let mut result = StringBuilder::new(tracker);
+        let mut start = 0;
+        for (index, (pos, _)) in s.match_indices(old).take(limit).enumerate() {
+            tracker.check_time_every(index)?;
+            result.push_str_parts([&s[start..pos], new])?;
+            start = pos + old.len();
+        }
+        result.push_str(&s[start..])?;
+        result.finish(vm.heap)
     }
 
     /// Implements Python's `str.center(width, fillchar?)` method.
@@ -1573,29 +1602,25 @@ fn str_join<'h>(separator: &PyStr<'h>, iterable: Value, vm: &mut VM<'h>) -> RunR
     defer_drop!(iter, vm);
     let mut iter = iter.read(vm);
 
-    // Build result string, tracking index for error messages
-    let mut result = String::new();
+    let mut result = StringBuilder::new(vm.heap.tracker());
     let mut index = 0usize;
     let mut char_len = Some(0);
 
     while let Some(item) = iter.py_next(vm)? {
         defer_drop!(item, vm);
+        let text =
+            PyStr::from_value(item, vm).ok_or_else(|| ExcType::type_error_join_item(index, &item.py_type_name(vm)))?;
         if index > 0 {
-            result.push_str(separator.as_str(vm));
+            result.push_str_parts([separator.as_str(vm), text.as_str(vm)])?;
             char_len = char_len.and_then(|len| separator.known_char_len(vm).map(|count| len + count));
-        }
-
-        if let Some(text) = PyStr::from_value(item, vm) {
-            result.push_str(text.as_str(vm));
-            // Counts cannot exceed the byte length of the successfully appended text.
-            char_len = char_len.and_then(|len| text.known_char_len(vm).map(|count| len + count));
         } else {
-            let t = item.py_type_name(vm);
-            return Err(ExcType::type_error_join_item(index, &t));
+            result.push_str(text.as_str(vm))?;
         }
+        char_len = char_len.and_then(|len| text.known_char_len(vm).map(|count| len + count));
         index += 1;
     }
 
+    let result = result.finish_raw()?;
     match char_len {
         Some(char_len) if result.len() > 15 => Ok(Value::allocate(
             HeapStr::with_char_len(result.into_boxed_str(), char_len),
@@ -2041,14 +2066,19 @@ pub(crate) fn str_isidentifier(s: &str) -> bool {
 ///
 /// Shared by logical string views and concrete heap dispatch.
 /// A non-str probe reports its own type, as CPython does.
-pub(crate) fn str_contains(container_str: &str, item: &Value, heap: &Heap, interns: &Interns) -> RunResult<bool> {
-    if let Some(text) = item.as_str_heap(heap, interns) {
-        Ok(container_str.contains(text))
+pub(crate) fn str_contains(container_str: &str, item: &Value, vm: &VM<'_>) -> RunResult<bool> {
+    if let Some(text) = item.as_str_heap(vm.heap, vm.interns) {
+        Ok(super::bytes::contains_subsequence(
+            container_str.as_bytes(),
+            text.as_bytes(),
+            vm.heap.tracker(),
+        )?)
     } else {
-        Err(ExcType::type_error(format!(
-            "'in <string>' requires string as left operand, not {}",
-            item.py_type_name_heap(heap, interns)
-        )))
+        let name = item.py_type_name_ref(vm);
+        checked_type_error(
+            vm,
+            format_args!("'in <string>' requires string as left operand, not {name}"),
+        )
     }
 }
 
@@ -2061,6 +2091,7 @@ mod tests {
         builtins::{BuiltinsFunctions, BuiltinsFunctionsExt},
         defer_drop_mut,
         heap::TrackedHeap,
+        py_attrs::AttrDef,
         run::{Program, SessionTables},
         types::List,
     };
@@ -2200,6 +2231,34 @@ mod tests {
             assert_eq!(text.char_index_of(5, start, vm).unwrap(), 5);
             assert_eq!(text.known_char_len(vm), Some(128 * 1024));
             assert_eq!(text.char_index_of(10, start, vm).unwrap(), 10);
+        });
+    }
+
+    #[test]
+    fn string_scan_descriptors_propagate_the_execution_deadline() {
+        let limits = monty_types::ResourceLimits::default().max_feed_duration(Duration::ZERO);
+        let mut heap = TrackedHeap::new(16, ResourceTracker::new(limits));
+        let mut tables = SessionTables::default();
+        let program = Program::for_tests();
+        heap.tracker.on_execution_start();
+        program.with_test_vm(&mut heap, &mut tables, |vm| {
+            let value = allocate_string_on_heap("é".repeat(48_000), vm.heap);
+            defer_drop!(value, vm);
+            for (method, args) in [
+                (StaticStrings::DunderLen, ArgValues::Empty),
+                (
+                    StaticStrings::DunderContains,
+                    ArgValues::One(Value::from_str("x", vm.heap)),
+                ),
+            ] {
+                let Some(AttrDef::Method(call)) = (PyStr::TABLE.lookup)(method) else {
+                    panic!("missing str descriptor {method:?}");
+                };
+                let result = call(&mut value.py_value(vm), args, vm);
+                assert!(
+                    matches!(result, Err(RunError::UncatchableExc(e)) if e.exc.exc_type() == ExcType::TimeoutError)
+                );
+            }
         });
     }
 

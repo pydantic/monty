@@ -10,15 +10,16 @@
 //! `newline=None` stores `\r\n` and `\r` as `\n`, `'\r'` / `'\r\n'` store
 //! `\n` as that terminator.
 
-use std::{ffi::c_long, fmt::Write, iter, ops::Range};
+use std::{fmt::Write, iter, ops::Range};
 
 use monty_macros::pyattrs;
+use monty_types::ResourceTracker;
 use serde::{Deserialize, Serialize};
 
 use super::{
     buffer_growth,
     newline::{Newline, SeenNewlines, translate_newlines},
-    non_negative, optional_size, position_value, seek_args, stream_position, unsupported_no_args,
+    non_negative, optional_size, position_value, seek_args, stream_position, truncate_size, unsupported_no_args,
 };
 use crate::{
     args::{ArgValues, FromArgs},
@@ -97,7 +98,7 @@ impl StringIo {
                 };
                 let text = text.as_str(vm);
                 vm.heap.tracker().check_allocation(stream.translation_cost(text))?;
-                let text = stream.translate(text.to_owned());
+                let text = stream.translate(text.to_owned(), vm.heap.tracker())?;
                 vm.heap
                     .tracker()
                     .check_pending_allocation(stream.write_growth(&text)?)?;
@@ -165,17 +166,17 @@ impl StringIo {
 
     /// Applies the newline mode to `text` as `write()` stores it, recording
     /// its line endings for `newlines` in the universal modes.
-    fn translate(&mut self, text: String) -> String {
+    fn translate(&mut self, text: String, tracker: &ResourceTracker) -> RunResult<String> {
         match self.newline {
             Newline::Universal => {
                 self.seen.record(&text);
-                translate_newlines(&text)
+                Ok(translate_newlines(&text))
             }
             Newline::Passthrough => {
                 self.seen.record(&text);
-                text
+                Ok(text)
             }
-            newline => newline.translate_write(text).0,
+            newline => newline.translate_write(text, tracker).map(|(text, _)| text),
         }
     }
 
@@ -582,7 +583,8 @@ impl<'h> HeapObjectRead<'h, StringIo> {
         vm.heap.tracker().check_allocation(stream.translation_cost(text))?;
         let text = text.to_owned();
         let written = position_value(text.chars().count());
-        let text = self.get_mut(vm.heap).translate(text);
+        let tracker = vm.heap.tracker();
+        let text = self.get_mut(vm.heap).translate(text, tracker)?;
         let growth = self.get(vm.heap).write_growth(&text)?;
         vm.heap.tracker().check_pending_allocation(growth)?;
         self.get_mut(vm.heap).write(&text);
@@ -634,22 +636,11 @@ impl<'h> HeapObjectRead<'h, StringIo> {
         defer_drop!(size, vm);
         ensure_open(self.get(vm.heap))?;
         let size = match size {
-            None | Some(Value::None) => None,
-            Some(size) => {
-                let size = size.as_int_with_overflow(vm, ExcType::overflow_c_long)?;
-                if !(i128::from(c_long::MIN)..=i128::from(c_long::MAX)).contains(&i128::from(size)) {
-                    return Err(ExcType::overflow_c_long());
-                }
-                Some(size)
-            }
+            None | Some(Value::None) => self.get(vm.heap).pos,
+            Some(size) => truncate_size(size, "pos", vm)?,
         };
         let stream = self.get_mut(vm.heap);
         ensure_open(stream)?;
-        let size = match size {
-            None => stream.pos,
-            Some(size) if size < 0 => return Err(ExcType::value_error(format!("negative pos value {size}"))),
-            Some(size) => stream_position(size)?,
-        };
         stream.truncate(size);
         Ok(position_value(size))
     }

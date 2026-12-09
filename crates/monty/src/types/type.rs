@@ -91,6 +91,13 @@ impl Type {
         self.def().iterator
     }
 
+    /// Whether this native iterable can be drained without running Python or suspending.
+    /// Suspendable constructors use a frame for other types, including iterators that wrap callbacks or files.
+    #[must_use]
+    pub(crate) fn is_sync_iterable(self) -> bool {
+        self.def().sync_iterable
+    }
+
     /// Converts a callable type to a u8 for the `CallBuiltinType` opcode.
     ///
     /// The values are bytecode operands persisted in dumps, so this is an

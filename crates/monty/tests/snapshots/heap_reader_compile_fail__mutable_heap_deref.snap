@@ -1,0 +1,12 @@
+---
+source: crates/monty/tests/heap_reader_compile_fail.rs
+expression: actual
+---
+error[E0596]: cannot borrow data in dereference of `HeapReader<'_>` as mutable
+  --> crates/monty/src/../tests/heap_reader_compile_fail_cases/arena.rs:12:24
+   |
+12 |     let _: &mut Heap = reader;
+   |                        ^^^^^^ cannot borrow as mutable
+   |
+   = help: trait `DerefMut` is required to modify through a dereference, but it is not implemented for `HeapReader<'_>`
+For more information about this error, try `rustc --explain E0596`.

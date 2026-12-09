@@ -111,10 +111,8 @@ parameterizes:
 
 Divergences in the aliases themselves:
 
-- **No `types` module.** `type(list[int])` reprs as `<class 'types.GenericAlias'>`,
-    but `import types` raises `ModuleNotFoundError`, so
-    `isinstance(x, types.GenericAlias)` cannot be written; compare
-    `type(x) is type(list[int])` instead.
+- **No direct constructor.** `isinstance(x, types.GenericAlias)` works, but calling `types.GenericAlias(list, int)`
+    raises `TypeError`; build the alias with `list[int]` instead.
 - **Not iterable.** CPython iterates an alias to yield its starred form
     (`*tuple[int, ...]`); Monty raises `TypeError: 'types.GenericAlias' object is not iterable`.
 - **Argument reprs use Monty's type names.** A user class prints its bare name

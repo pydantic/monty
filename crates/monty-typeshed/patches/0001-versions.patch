@@ -2,7 +2,7 @@ Register only Monty's selected modules and their type-checking dependencies.
 
 --- a/VERSIONS
 +++ b/VERSIONS
-@@ -1,350 +1,55 @@
+@@ -1,350 +1,56 @@
 -# The structure of this file is as follows:
 -# - Blank lines and comments starting with `#` are ignored.
 -# - Lines contain the name of a module, followed by a colon,
@@ -301,7 +301,7 @@ Register only Monty's selected modules and their type-checking dependencies.
 -ssl: 3.0-
  stat: 3.0-
  statistics: 3.4-
--string: 3.0-
+ string: 3.0-
 -string.templatelib: 3.14-
 -stringprep: 3.0-
 -struct: 3.0-
