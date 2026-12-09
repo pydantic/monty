@@ -1,5 +1,7 @@
 //! Static attribute definitions for builtin types.
 
+pub(crate) mod pytrait_adapters;
+
 use std::mem;
 
 use crate::{
