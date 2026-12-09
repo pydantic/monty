@@ -2398,6 +2398,81 @@ fn a_refused_concatenation_releases_its_left_clones() {
     }
 }
 
+#[test]
+fn sequence_method_diagnostics_check_allocation() {
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        "cls = type('Example' + str(12345), (), {})\nobj = cls()",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+
+    for (expression, message) in [
+        (
+            "list.__mul__([], obj)",
+            "'Example12345' object cannot be interpreted as an integer",
+        ),
+        (
+            "list.__imul__([], obj)",
+            "'Example12345' object cannot be interpreted as an integer",
+        ),
+        (
+            "str.__rmul__('', obj)",
+            "'Example12345' object cannot be interpreted as an integer",
+        ),
+        (
+            "list.__add__([], obj)",
+            r#"can only concatenate list (not "Example12345") to list"#,
+        ),
+        (
+            "str.__add__('', obj)",
+            r#"can only concatenate str (not "Example12345") to str"#,
+        ),
+        (
+            "str.__contains__('', obj)",
+            "'in <string>' requires string as left operand, not Example12345",
+        ),
+        (
+            "obj in ''",
+            "'in <string>' requires string as left operand, not Example12345",
+        ),
+        (
+            "str.__format__('', obj)",
+            "__format__() argument must be str, not Example12345",
+        ),
+    ] {
+        *repl.tracker_mut() = ResourceTracker::new(ResourceLimits::default().max_memory(32));
+        let error = repl.feed_run(expression, vec![], PrintWriter::Disabled).unwrap_err();
+        assert_eq!(error.exc_type(), ExcType::MemoryError, "{expression}");
+
+        *repl.tracker_mut() = ResourceTracker::default();
+        let error = repl.feed_run(expression, vec![], PrintWriter::Disabled).unwrap_err();
+        assert_eq!(error.exc_type(), ExcType::TypeError, "{expression}");
+        assert_eq!(error.message(), Some(message));
+    }
+}
+
+#[test]
+fn native_repr_descriptor_checks_buffer_growth() {
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run("items = [1, 2, 3]", vec![], PrintWriter::Disabled)
+        .unwrap();
+
+    *repl.tracker_mut() = ResourceTracker::new(ResourceLimits::default().max_memory(3));
+    let error = repl
+        .feed_run("items.__repr__()", vec![], PrintWriter::Disabled)
+        .unwrap_err();
+    assert_eq!(error.exc_type(), ExcType::MemoryError);
+
+    *repl.tracker_mut() = ResourceTracker::default();
+    assert_eq!(
+        repl.feed_run("items.__repr__()", vec![], PrintWriter::Disabled)
+            .unwrap(),
+        MontyObject::string("[1, 2, 3]"),
+    );
+}
+
 /// `typing.assert_never` quotes at most 100 characters of the value's `repr`, and never builds the rest.
 ///
 /// The list costs about 48 KB but its full `repr` is over 3 MB, so with a 300 KB limit the

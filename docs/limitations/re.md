@@ -76,7 +76,6 @@ A search already running in the regex engine cannot be interrupted by a [duratio
 
 Attributes: `re`, `string`.
 Methods: `group`, `groups`, `groupdict`, `start`, `end`, `span`.
-`groups()` does not accept CPython's optional `default` argument; unmatched groups always produce `None`.
 
 Not implemented: `lastindex`, `lastgroup`, `expand`, `pos`, `endpos`,
 `regs`.

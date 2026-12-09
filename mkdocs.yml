@@ -23,7 +23,7 @@ edit_uri: ''
 
 nav:
   - Introduction: 'index.md'
-  - Commercial support: 'server.md'
+  - Agent Sandboxes: 'server.md'
   - Getting Started:
       - Python: 'quickstart/python.md'
       - JavaScript: 'quickstart/javascript.md'
