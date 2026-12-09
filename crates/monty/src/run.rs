@@ -594,8 +594,8 @@ impl Executor {
     /// reference counts (heap-allocated values only), any live-but-unreachable heap entries,
     /// and the total live heap population.
     ///
-    /// For strict-matching validation, assert that `unreachable` is empty: every live heap
-    /// object should be reachable from a named variable, so anything left over is a leak.
+    /// After the scheduler and module cache are released, a live heap object that
+    /// cannot be reached from a global or the return value is a leak.
     ///
     /// Only available when the `ref-count-return` feature is enabled.
     #[cfg(feature = "ref-count-return")]
@@ -622,11 +622,10 @@ impl Executor {
             // armed `hasattr()` / `getattr()` effect runs the module on.
             let frame_exit_result = answer_unserved_lookups(vm.run_external(), &mut vm);
 
-            // Tasks the module left running (a sibling detached from a failed
-            // gather, say) hold real references, and are not reachable from
-            // any name — so tear the scheduler down first and hold the
-            // leak check to what survives that.
+            // The scheduler and module cache can own references not reachable
+            // from globals or the result. Release both before checking for leaks.
             vm.__finalize_tasks_for_tests();
+            mem::take(vm.modules).drop_with(vm.heap);
             vm.__force_gc_for_tests();
 
             // Read refcounts BEFORE converting the return value, because
@@ -849,10 +848,8 @@ pub(crate) fn frame_exit_to_object(frame_exit_result: RunResult<FrameExit>, vm: 
 pub struct RefCountOutput {
     pub value: MontyObject,
     pub counts: ahash::AHashMap<String, usize>,
-    /// Live heap entries reachable from no named variable, described as
-    /// `"<type> (id N)"`. Non-empty means the run leaked: a missed `drop_with`
-    /// left an object alive that nothing can reach. Reachability is transitive,
-    /// so objects owned by another object are accounted for by their owner.
+    /// Live heap entries unreachable from globals or the result, described as
+    /// `"<type> (id N)"`. Measured after releasing the scheduler and module cache.
     pub unreachable: Vec<String>,
     pub heap_count: usize,
     /// Number of GC-tracked allocations since the last cycle collection.

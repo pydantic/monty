@@ -201,6 +201,21 @@ fn file_cache_queries_exclude_native_modules() {
     assert!(repl.is_file_module_cached("foo"));
 }
 
+#[cfg(feature = "ref-count-return")]
+#[test]
+fn one_shot_leak_check_releases_cached_modules() {
+    let mut run = MontyRun::new(
+        "from fnmatch import fnmatch\nfnmatch('a.py', '*.py')".to_owned(),
+        "main.py",
+        vec![],
+        CompileOptions::default(),
+    )
+    .unwrap();
+    let output = run.run_ref_counts(vec![]).unwrap();
+    assert_eq!(output.value, MontyObject::bool(true));
+    assert!(output.unreachable.is_empty(), "leaked {:?}", output.unreachable);
+}
+
 #[test]
 fn forward_ref_requires_a_prior_import_of_a_vendored_module() {
     let (repl, result) = feed(
