@@ -10,7 +10,6 @@
 //! right-aligns, integer precision zero-extends).
 
 use std::{
-    borrow::Cow,
     fmt::{self, Write},
     ops::Range,
 };
@@ -31,7 +30,10 @@ use crate::{
     resource_checks::check_repeat_size,
     string_builder::{BytesBuilder, StringBuilder},
     types::{
-        Bytes, LongInt, PyTrait, Type, bytes::bytes_repr_fmt, long_int::check_bits_str_digits_limit, str::StringRepr,
+        Bytes, LongInt, PyTrait, Type,
+        bytes::bytes_repr_fmt,
+        long_int::check_bits_str_digits_limit,
+        str::{PyStr, StringRepr},
     },
     value::{VALUE_SIZE, Value},
 };
@@ -486,9 +488,9 @@ impl Arguments {
 }
 
 impl Arguments {
-    fn positional_type<'h>(&self, vm: &VM<'h>) -> Cow<'h, str> {
+    fn positional_type<'h>(&self, vm: &VM<'h>) -> PyStr<'h> {
         if self.tuple {
-            Cow::Borrowed("tuple")
+            PyStr::Static("tuple", vm.interns)
         } else {
             self.positional[0].py_type_name(vm)
         }
@@ -1027,7 +1029,7 @@ fn char_text(value: &Value, argument: &FormatArgument, vm: &mut VM<'_>) -> RunRe
         PyValue::Int(integer) => integer.to_i64(vm).and_then(char_from_code).ok_or_else(range_error),
         PyValue::Bool(value) => Ok(char::from(u8::from(value)).to_string()),
         PyValue::Str(value) => {
-            let text = value.as_str(vm);
+            let text = value.as_str();
             let mut chars = text.chars();
             match (chars.next(), chars.next()) {
                 (Some(c), None) => Ok(c.to_string()),

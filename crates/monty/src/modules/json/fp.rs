@@ -108,7 +108,7 @@ impl FileTarget {
         {
             Ok(Self::Stream(*id))
         } else {
-            let attr = PyStr::Interned(vm.interns.intern_static(method));
+            let attr = PyStr::from_static(method, vm.interns);
             match fp.py_getattr(&attr, vm)? {
                 CallResult::Value(callable) => Ok(Self::Method(callable)),
                 // A host object's attribute would need a round trip the module
@@ -117,7 +117,7 @@ impl FileTarget {
                     suspended.drop_with(vm);
                     Err(SimpleException::new_msg(
                         ExcType::NotImplementedError,
-                        format!("json: `{}` of a host object is not supported", attr.as_str(vm)),
+                        format!("json: `{}` of a host object is not supported", attr.as_str()),
                     )
                     .into())
                 }

@@ -258,7 +258,7 @@ impl Bytes {
                 let errors = errors.map_or("strict", |e| e.as_str(vm));
                 let encoding = encoding.as_str(vm);
                 let codec = Codec::find(encoding).ok_or_else(|| ExcType::lookup_error_unknown_encoding(encoding))?;
-                let data = codec.encode(s.as_str(vm), errors, vm.heap.tracker())?;
+                let data = codec.encode(s.as_str(), errors, vm.heap.tracker())?;
                 return Ok(Some(Self::allocate(data, vm.heap)));
             }
             (PyValue::Bytes(_), None, None) => return Ok(Some(mem::replace(source, Value::Undefined))),
@@ -2021,7 +2021,7 @@ fn parse_bytes_hex_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Option<c
     };
 
     let sep_char = match sep_value.py_value(vm) {
-        PyValue::Str(sep) => match sep.as_str(vm).as_bytes() {
+        PyValue::Str(sep) => match sep.as_str().as_bytes() {
             [b] if b.is_ascii() => *b as char,
             _ => {
                 return Err(
@@ -2083,7 +2083,7 @@ pub fn bytes_fromhex(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
 
     let hex_value_py = hex_value.py_value(vm);
     let hex_str = match &hex_value_py {
-        PyValue::Str(value) => value.as_str(vm),
+        PyValue::Str(value) => value.as_str(),
         PyValue::Bytes(_) => {
             return Err(ExcType::type_error("fromhex() argument must be str, not bytes"));
         }

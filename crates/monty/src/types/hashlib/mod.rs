@@ -490,11 +490,11 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HashObject> {
         if readonly {
             value.drop_with(vm);
             let type_name = self.py_type(vm).name(vm.heap, vm.interns);
-            Err(ExcType::attribute_error_not_writable(name.as_str(vm), &type_name))
+            Err(ExcType::attribute_error_not_writable(name.as_str(), &type_name))
         } else {
             value.drop_with(vm);
             let type_name = self.py_type_name(vm);
-            Err(ExcType::attribute_error_no_setattr(&type_name, name.as_str(vm)))
+            Err(ExcType::attribute_error_no_setattr(&type_name, name.as_str()))
         }
     }
 }

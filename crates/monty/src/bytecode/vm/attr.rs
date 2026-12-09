@@ -80,7 +80,7 @@ impl VM<'_> {
         let obj = this.pop();
         defer_drop!(obj, this);
 
-        let attr = PyStr::Interned(name_id);
+        let attr = PyStr::Interned(name_id, this.interns);
         obj.py_getattr(&attr, this)
     }
 
@@ -93,7 +93,7 @@ impl VM<'_> {
         let obj = this.pop();
         defer_drop!(obj, this);
 
-        let attr = PyStr::Interned(name_id);
+        let attr = PyStr::Interned(name_id, this.interns);
         match obj.py_getattr(&attr, this) {
             Ok(result) => Ok(result),
             Err(RunError::Exc(exc)) if exc.exc.exc_type() == ExcType::AttributeError => {
@@ -127,7 +127,7 @@ impl VM<'_> {
         }
         let package = module_package(obj, this.heap);
         let is_builtin = package == Some(false);
-        let attr = PyStr::Interned(name_id);
+        let attr = PyStr::Interned(name_id, this.interns);
         match obj.py_getattr(&attr, this) {
             Ok(CallResult::Value(value)) if package.is_some() && module_package(&value, this.heap).is_some() => {
                 Ok(CallResult::Value(value))
@@ -208,7 +208,7 @@ impl VM<'_> {
             return Ok(CallResult::Value(Value::None));
         }
         // py_set_attr takes ownership of value and drops it on error
-        descriptor::set_attr(obj, &PyStr::Interned(name_id), value, this)
+        descriptor::set_attr(obj, &PyStr::Interned(name_id, this.interns), value, this)
     }
 }
 

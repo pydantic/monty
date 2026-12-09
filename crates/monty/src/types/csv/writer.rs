@@ -87,7 +87,7 @@ pub(crate) fn write_method(target: &Value, vm: &mut VM<'_>) -> RunResult<Option<
     if is_native_stream(target, vm.heap) {
         return Ok(Some(Value::None));
     }
-    let name = PyStr::Interned(vm.interns.intern_static(StaticStrings::Write));
+    let name = PyStr::from_static(StaticStrings::Write, vm.interns);
     match target.py_getattr(&name, vm) {
         Ok(CallResult::Value(method)) if method.is_callable(vm) => Ok(Some(method)),
         Ok(result) => {

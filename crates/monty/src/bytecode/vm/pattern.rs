@@ -247,12 +247,12 @@ impl VM<'_> {
         for earlier in 0..index {
             let earlier = names.clone_item(earlier, this);
             defer_drop!(earlier, this);
-            let repeated = earlier.as_str(this).is_some_and(|e| e == attr.as_str(this));
+            let repeated = earlier.as_str(this).is_some_and(|e| e == attr.as_str());
             if repeated {
                 let class = class_pattern_name(cls, this);
                 return Err(ExcType::type_error(format!(
                     "{class}() got multiple sub-patterns for attribute '{}'",
-                    attr.as_str(this)
+                    attr.as_str()
                 )));
             }
         }
@@ -495,9 +495,9 @@ fn positional_count_error(cls: &Value, allowed: usize, given: usize, vm: &VM<'_>
 }
 
 /// The class's `__name__`, as CPython's class pattern errors spell it.
-fn class_pattern_name(cls: &Value, vm: &VM<'_>) -> String {
+fn class_pattern_name<'h>(cls: &Value, vm: &VM<'h>) -> PyStr<'h> {
     match TypeRef::from_value(cls, vm.heap) {
-        Some(ty) => ty.dunder_name(vm.heap, vm.interns).into_owned(),
-        None => cls.py_type_name(vm).to_string(),
+        Some(ty) => ty.dunder_name(vm.heap, vm.interns),
+        None => cls.py_type_name(vm),
     }
 }

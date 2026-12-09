@@ -357,6 +357,18 @@ except TypeError as e:
     assert str(e) == "__init__() should return None, not 'str'"
 
 
+class InitReturnsTemporary:
+    def __init__(self):
+        return type(''.join(['Temporary', 'ReturnType']), (), {})()
+
+
+try:
+    InitReturnsTemporary()
+    assert False, 'expected InitReturnsTemporary() to raise'
+except TypeError as e:
+    assert str(e) == "__init__() should return None, not 'TemporaryReturnType'"
+
+
 class InitAsync:
     async def __init__(self):
         pass

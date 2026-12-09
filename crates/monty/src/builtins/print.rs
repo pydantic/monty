@@ -152,7 +152,7 @@ struct PrintArgs {
 fn extract_string_kwarg(value: &Value, name: &str, vm: &VM<'_>) -> RunResult<Option<String>> {
     match value.py_value(vm) {
         PyValue::None => Ok(None),
-        PyValue::Str(string) => Ok(Some(string.as_str(vm).to_owned())),
+        PyValue::Str(string) => Ok(Some(string.as_str().to_owned())),
         _ => Err(SimpleException::new_msg(
             ExcType::TypeError,
             format!("{} must be None or a string, not {}", name, value.py_type_name(vm)),

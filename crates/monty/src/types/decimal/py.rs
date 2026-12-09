@@ -633,7 +633,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Decimal> {
     }
 
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        let value = match attr.as_str(vm) {
+        let value = match attr.as_str() {
             "real" => self.clone_value(vm.heap),
             "imag" => decimal_value(Decimal::zero(false, 0), vm),
             _ => return Ok(None),
@@ -643,7 +643,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Decimal> {
 
     fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         value.drop_with(vm);
-        let name = name.as_str(vm);
+        let name = name.as_str();
         Err(match name {
             "real" | "imag" => ExcType::attribute_error_not_writable(name, &self.py_type_name(vm)),
             _ => ExcType::attribute_error_no_setattr(&self.py_type_name(vm), name),

@@ -329,13 +329,13 @@ fn getenv(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
             default: MontyObject::export(default_value.unwrap_or(Value::None), vm)?,
         })))
     } else {
-        let type_name = key_value.py_type_name_heap(vm.heap, vm.interns);
+        let error = ExcType::type_error(format!("str expected, not {}", key_value.py_type_name(vm)));
         key_value.drop_with(vm.heap);
 
         if let Some(d) = default_value {
             d.drop_with(vm.heap);
         }
-        Err(ExcType::type_error(format!("str expected, not {type_name}")))
+        Err(error)
     }
 }
 
@@ -617,9 +617,9 @@ fn fspath(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
             Ok(CallResult::Value(Value::from_str(text, vm.heap)))
         }
         _ => {
-            let type_name = path.py_type_name_heap(vm.heap, vm.interns).into_owned();
+            let error = ExcType::type_error_fspath(&path.py_type_name(vm));
             path.drop_with(vm.heap);
-            Err(ExcType::type_error_fspath(&type_name))
+            Err(error)
         }
     }
 }
@@ -655,7 +655,7 @@ pub(super) fn extract_accepted_path(
             .map(MontyPath::new)
             .ok_or_else(|| PathArgError::Type {
                 accepted: accepts.phrase_for(value, vm).to_owned(),
-                type_name: value.py_type_name_heap(vm.heap, vm.interns).into_owned(),
+                type_name: value.py_type_name(vm).to_string(),
             }),
     }
 }
@@ -759,7 +759,7 @@ impl PathAccepts {
 /// per-callsite wording (the `path_t` converter's or `os.fspath`'s).
 fn extract_path(value: &Value, vm: &VM<'_>, type_error: impl FnOnce(&str) -> RunError) -> RunResult<MontyPath> {
     value_to_owned_string(value, vm.heap, vm.interns).map_or_else(
-        || Err(type_error(&value.py_type_name_heap(vm.heap, vm.interns))),
+        || Err(type_error(&value.py_type_name(vm))),
         |path| Ok(MontyPath::new(path)),
     )
 }
@@ -784,9 +784,7 @@ fn dir_fd_specified(value: &Value, vm: &VM<'_>) -> RunResult<bool> {
         (Value::None, _) => Ok(false),
         (_, Some(PathArgError::FdOverflow { above })) => Err(fd_overflow_error(above)),
         (_, Some(_)) => Ok(true),
-        (_, None) => Err(ExcType::type_error_dir_fd(
-            &value.py_type_name_heap(vm.heap, vm.interns),
-        )),
+        (_, None) => Err(ExcType::type_error_dir_fd(&value.py_type_name(vm))),
     }
 }
 

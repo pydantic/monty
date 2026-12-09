@@ -99,7 +99,7 @@ pub(crate) fn task_call_method<'h>(
     let Some(name) = attr.static_string(vm) else {
         args.drop_with(vm);
 
-        return Err(ExcType::attribute_error(Type::Task.name(), attr.as_str(vm)));
+        return Err(ExcType::attribute_error(Type::Task.name(), attr.as_str()));
     };
 
     let value = match name {
@@ -182,7 +182,7 @@ pub(crate) fn task_call_method<'h>(
         }
         _ => {
             args.drop_with(vm);
-            return Err(ExcType::attribute_error(Type::Task.name(), attr.as_str(vm)));
+            return Err(ExcType::attribute_error(Type::Task.name(), attr.as_str()));
         }
     };
     Ok(CallResult::Value(value))

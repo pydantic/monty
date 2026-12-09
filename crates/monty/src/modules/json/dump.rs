@@ -358,7 +358,7 @@ fn parse_indent_value(value: &Value, vm: &mut VM<'_>) -> RunResult<Option<String
         PyValue::Int(integer) => {
             spaces_from_indent_count(integer.to_i64(vm).ok_or_else(ExcType::overflow_index_sized_int)?, vm)
         }
-        PyValue::Str(value) => Ok(Some(value.as_str(vm).to_owned())),
+        PyValue::Str(value) => Ok(Some(value.as_str().to_owned())),
         _ => Err(ExcType::type_error_sequence_repeat(value.py_type_name(vm))),
     }
 }
@@ -493,9 +493,7 @@ impl<'h> Encoder<'_, 'h> {
             PyValue::Bool(false) => Ok(self.out.push_str("false")?),
             PyValue::Int(integer) => integer.write_decimal(&mut self.out, self.vm),
             PyValue::Float(value) => serialize_float(value, &mut self.out, self.config),
-            PyValue::Str(string) => {
-                write_json_string(string.as_str(self.vm), &mut self.out, self.config.ensure_ascii())
-            }
+            PyValue::Str(string) => write_json_string(string.as_str(), &mut self.out, self.config.ensure_ascii()),
             PyValue::List(list) => self.with_entered_container(list.id(), |enc| {
                 let iter = list.iter(enc.vm)?;
                 defer_drop_mut!(iter, enc);
@@ -739,7 +737,7 @@ fn is_json_key_allowed(value: &Value, vm: &VM<'_>) -> bool {
 fn write_json_key(key: &Value, out: &mut StringBuilder<'_>, config: &JsonDumpsConfig, vm: &VM<'_>) -> RunResult<()> {
     let value = key.py_value(vm);
     if let PyValue::Str(value) = value {
-        return write_json_string(value.as_str(vm), out, config.ensure_ascii());
+        return write_json_string(value.as_str(), out, config.ensure_ascii());
     }
 
     out.push('"')?;

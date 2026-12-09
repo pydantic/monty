@@ -79,5 +79,5 @@ pub(crate) fn hash_or_culprit(value: &Value, vm: &mut VM<'_>) -> RunResult<Resul
         },
         _ => value.py_hash(vm)?,
     };
-    Ok(hash.ok_or_else(|| value.py_type_name(vm).into_owned()))
+    Ok(hash.ok_or_else(|| value.py_type_name(vm).to_string()))
 }

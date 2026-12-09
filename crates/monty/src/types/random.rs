@@ -7,7 +7,7 @@
 //! Module functions use the VM's generator ([`RandomTarget::Global`]);
 //! `random.Random(...)` instances use the heap.
 
-use std::{borrow::Cow, fmt::Write, mem};
+use std::{fmt::Write, mem};
 
 use monty_macros::pyattrs;
 use monty_types::{RandomSeed, RandomStart, ResourceTracker};
@@ -247,7 +247,7 @@ pub(crate) fn seed_key_from_value(value: &Value, version: i64, vm: &VM<'_>) -> R
         PyValue::Bool(value) => vec![u32::from(value)],
         PyValue::Int(value) => value.with_value(vm, |value| key_from_u64(value.unsigned_abs()), key_from_bigint),
         PyValue::Float(value) => key_from_u64(cpython_float_hash(value)),
-        PyValue::Str(value) => key_from_text(&SeedText::Str(value.as_str(vm)), version),
+        PyValue::Str(value) => key_from_text(&SeedText::Str(value.as_str()), version),
         PyValue::Bytes(value) => key_from_text(&SeedText::Bytes(value.as_slice(vm)), version),
         _ => return Err(ExcType::random_seed_type()),
     };
@@ -630,8 +630,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Random> {
         Type::Random.into()
     }
 
-    fn py_type_name(&self, _: &VM<'h>) -> Cow<'h, str> {
-        Cow::Borrowed("Random")
+    fn py_type_name(&self, vm: &VM<'h>) -> PyStr<'h> {
+        PyStr::Static("Random", vm.interns)
     }
 
     fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {

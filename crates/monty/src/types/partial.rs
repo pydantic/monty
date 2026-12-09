@@ -229,10 +229,7 @@ fn merge_keywords(bound: &mut Vec<(Value, Value)>, keywords: impl Iterator<Item 
             index = Some(keyword_index_map(bound, vm));
         }
         let position = match &index {
-            Some(index) => name
-                .try_as_str_heap(vm.heap, vm.interns)
-                .ok()
-                .and_then(|name| index.get(name).copied()),
+            Some(index) => name.as_str(vm).and_then(|name| index.get(name).copied()),
             None => keyword_index(bound, &name, vm),
         };
         if let Some(position) = position {
@@ -241,7 +238,7 @@ fn merge_keywords(bound: &mut Vec<(Value, Value)>, keywords: impl Iterator<Item 
             old_value.drop_with(vm);
         } else {
             if let Some(index) = &mut index
-                && let Ok(name) = name.try_as_str_heap(vm.heap, vm.interns)
+                && let Some(name) = name.as_str(vm)
             {
                 index.insert(name.to_owned(), bound.len());
             }
@@ -393,7 +390,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Partial> {
                 // CPython writes the name unquoted, as keyword syntax rather than
                 // as a dict key. The `repr` fallback is for a non-`str` name, which
                 // Monty rejects at the `**` unpack before it can reach a partial.
-                if let Ok(name) = name.try_as_str_heap(vm.heap, vm.interns) {
+                if let Some(name) = name.as_str(vm) {
                     write!(f, ", {name}=")?;
                 } else {
                     f.write_str(", ")?;
@@ -417,7 +414,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Partial> {
             Some(StaticStrings::Args) => "args",
             Some(StaticStrings::Keywords) => "keywords",
             Some(_) => return Ok(None),
-            None => attr.as_str(vm),
+            None => attr.as_str(),
         };
         match attr {
             "func" => {

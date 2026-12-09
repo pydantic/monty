@@ -57,7 +57,7 @@ pub(crate) fn call_unbound<'h>(
             args.drop_with(vm);
             return Err(ExcType::type_error(format!(
                 "Counter.{}() missing 1 required positional argument: 'self'",
-                attr.as_str(vm)
+                attr.as_str()
             )));
         }
     };

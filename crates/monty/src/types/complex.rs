@@ -743,7 +743,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Complex> {
         value.drop_with(vm);
         Err(match name.static_string(vm) {
             Some(StaticStrings::Real | StaticStrings::Imag) => ExcType::attribute_error_readonly(),
-            _ => ExcType::attribute_error_no_setattr(&self.py_type_name(vm), name.as_str(vm)),
+            _ => ExcType::attribute_error_no_setattr(&self.py_type_name(vm), name.as_str()),
         })
     }
 }

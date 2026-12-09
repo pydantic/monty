@@ -2027,9 +2027,8 @@ impl<'h> VM<'h> {
                             // CPython raises at the `Foo(...)` call site: the
                             // initializer frame is already popped, so the traceback
                             // matches (no `__init__` frame).
-                            let type_name = value.py_type_name(self);
+                            let err = ExcType::type_error_init_return(value.py_type_name(self));
                             value.drop_with(self);
-                            let err = ExcType::type_error_init_return(type_name);
                             if stop {
                                 // The initializer was driven by `evaluate_function`
                                 // and its frame boundary is already popped —

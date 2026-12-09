@@ -21,7 +21,7 @@ use serde::{de::Error as _, ser::SerializeStruct};
 
 use crate::{
     asyncio::{Awaiter, ExternalFutureState, GatherState, TaskFutureState, WaitFutureState},
-    types::{ExtFunction, HostClassType, TimeZone, Tuple, TypeRef, decimal::py_context::DecimalSlot},
+    types::{ExtFunction, HeapStr, HostClassType, TimeZone, Tuple, TypeRef, decimal::py_context::DecimalSlot},
     value::Value,
 };
 // Re-export items moved to `heap_traits` so that `crate::heap::DropGuard` etc. continue
@@ -513,6 +513,11 @@ pub(crate) trait HeapPayload: Sized {
     fn try_from_read(read: HeapReadOutput<'_>) -> Result<HeapObjectRead<'_, Self>, HeapReadOutput<'_>>;
 }
 
+macro_rules! object_capability {
+    (Str, $lt:lifetime, $payload:ty) => { HeapRead<$lt, $payload> };
+    ($variant:ident, $lt:lifetime, $payload:ty) => { HeapReadMut<$lt, $payload> };
+}
+
 macro_rules! define_heap_read_support {
     ($(
         $(#[$meta:meta])*
@@ -537,6 +542,14 @@ macro_rules! define_heap_read_support {
         }
 
         $(
+            impl<'a> Deref for HeapObjectRead<'a, $payload> {
+                type Target = object_capability!($variant, 'a, $payload);
+
+                fn deref(&self) -> &Self::Target {
+                    &self.read
+                }
+            }
+
             impl HeapPayload for $payload {
                 #[inline]
                 fn into_heap_data(self) -> HeapData {
@@ -621,7 +634,7 @@ impl<C: ContainsHeap, T> DropWithContext<C> for HeapAllocation<'_, T> {
 pub struct HeapObjectRead<'a, T: ?Sized> {
     /// Identity of the complete Python object exposed by `read`.
     id: HeapId,
-    /// Mutable capability; never exposed by value or mutable reference.
+    /// Only mutable payload types expose this capability; strings expose the inner `HeapRead`.
     read: HeapReadMut<'a, T>,
     /// Owned reader count, keeping this entry alive until the guard is dropped.
     readers: NonNull<Cell<usize>>,
@@ -640,11 +653,13 @@ impl<'a, T: ?Sized> HeapObjectRead<'a, T> {
     }
 }
 
-impl<'a, T: ?Sized> Deref for HeapObjectRead<'a, T> {
-    type Target = HeapReadMut<'a, T>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.read
+impl HeapObjectRead<'_, HeapStr> {
+    /// Lends the text across VM calls without granting access to the rest of the heap.
+    pub(crate) fn as_str(&self) -> &str {
+        // SAFETY: the guard's reader count keeps the entry live. All object handles for
+        // HeapStr dereference only to HeapRead, so none can replace the boxed text.
+        // The slice borrows this guard, not the reader brand.
+        unsafe { self.read.read.value.as_ref() }.as_str()
     }
 }
 
@@ -734,7 +749,7 @@ impl<'a, T: ?Sized> HeapReadMut<'a, T> {
     pub fn get_mut<'r>(&'r self, _: &'r mut HeapReader<'a>) -> &'r mut T {
         let mut value = self.read.value;
         // SAFETY: the owner guarantees a writable, live pointee. The mutable reader
-        // borrow excludes all other payload access until this reference expires.
+        // borrow excludes other borrows of that payload until this reference expires.
         unsafe { value.as_mut() }
     }
 
@@ -1044,7 +1059,9 @@ impl<'a> HeapPtr<'a> {
         let entry = self.entry(reader);
         // Increment the reader count for this entry. The corresponding decrement
         // happens in `HeapObjectRead::drop`.
-        entry.readers.set(entry.readers.get() + 1);
+        entry
+            .readers
+            .update(|n| n.checked_add(1).expect("heap reader count overflow"));
         let readers = NonNull::from(&entry.readers);
         // Get the raw pointer from the UnsafeCell — this has SharedReadWrite permission.
         let base: *mut HeapData = entry.data.0.get();
@@ -1671,31 +1688,32 @@ impl Heap {
         let interval = tracker.gc_interval().unwrap_or(GC_INTERVAL);
         (self.allocations_since_gc.get() as usize) >= interval
     }
+}
 
+impl HeapReader<'_> {
     fn collect_white(&mut self, roots: Vec<HeapId>) -> usize {
         let mut work_stack = roots;
         let mut freed = 0;
         while let Some(id) = work_stack.pop() {
-            let Some(mut entry) = self.entries.entry(id) else {
+            let Some(heap_entry) = self.read_ptr(id).try_entry(self) else {
                 // Already freed via another seed's traversal — ignore.
                 continue;
             };
-            let heap_entry = entry.get_mut();
             if heap_entry.color.get() != CcColor::White {
                 // Either resurrected to Black by `Scan` or never visited
                 // (still Black/Gray from somewhere). Don't free.
                 continue;
             }
-            debug_assert!(
+            assert!(
                 heap_entry.readers.get() == 0,
                 "collect_white: cannot free HeapId({}) with {} active reader(s)",
                 id.index(),
                 heap_entry.readers.get(),
             );
-            let mut value = entry.free();
+            let mut value = self.heap.entries.entry(id).expect("checked live").free();
             // Clear weak entries before freeing their slots, just as `dec_ref`.
-            let weak_key = Self::weak_index_key(value.data.0.get_mut());
-            self.remove_weak_index_entry(weak_key, id);
+            let weak_key = Heap::weak_index_key(value.data.0.get_mut());
+            self.heap.remove_weak_index_entry(weak_key, id);
             freed += 1;
             // Walk children, marking child `Value::Ref`s as `Dereferenced`
             // under `memory-model-checks` so dropping the freed entry's data
@@ -1715,7 +1733,7 @@ impl Heap {
 /// [`HeapPtr<'a>`] instead of [`HeapId`]: once an entry is reached, every
 /// subsequent access is a pointer deref rather than a paged-storage lookup.
 /// Entered only via [`HeapReader::collect_cycles`] using the reader's existing
-/// brand. [`Heap::collect_white`] is intentionally kept
+/// brand. [`HeapReader::collect_white`] is intentionally kept
 /// in `HeapId` space because freeing a slot requires consulting the free list,
 /// which is keyed by id.
 impl<'a> HeapReader<'a> {
@@ -1766,7 +1784,7 @@ impl<'a> HeapReader<'a> {
         // 3. Collect each root's White children as unreachable garbage. This phase
         //    keeps working in HeapId-space because `entry.free()` pushes to the
         //    free list, which is keyed by id.
-        let freed = self.heap.collect_white(roots);
+        let freed = self.collect_white(roots);
 
         // After this pass no Purple entries remain in the heap; zero the
         // counter so the next `dec_ref` event re-seeds from a clean baseline,

@@ -42,7 +42,7 @@ pub(crate) fn function_getattr<'h>(
     attr: &PyStr<'h>,
     vm: &mut VM<'h>,
 ) -> Option<RunResult<CallResult>> {
-    match attr.as_str(vm) {
+    match attr.as_str() {
         "__name__" | "__qualname__" => {
             let function = vm.interns.get_function(func_id);
             Some(Ok(CallResult::Value(Value::InternString(function.name.name_id))))

@@ -1262,8 +1262,7 @@ fn large_unnested_format_spec_preserves_the_worker() {
         let mut child = ChildProc::spawn();
         child.create_repl_with(configure_with_max_memory(16 * 1024 * 1024));
         let inputs = NamedValues::from(vec![("template".to_owned(), MontyObject::string(template.clone()))]);
-        // The smaller filler reaches tracked error rendering without room for
-        // another spec copy. The larger one requires a preflighted receiver copy.
+        // Rendering the invalid spec must respect the memory left after allocating the filler.
         let code = format!("junk = 'j' * {junk_len}\ntemplate.format(0)");
         let (_, event) = child.feed_with(&code, inputs);
         assert_eq!(expect_error(event).exc_type, "MemoryError", "junk_len {junk_len}");
@@ -3042,10 +3041,9 @@ fn refused_findall_leaves_no_partial_result() {
     }
 }
 
-/// `str.translate` validates its arguments before copying the receiver, so an
-/// invalid call on a string too large to copy raises `TypeError`, not `MemoryError`.
+/// Invalid `str.translate` arguments raise `TypeError` even when the output buffer would exceed the memory limit.
 #[test]
-fn translate_checks_args_before_copying_receiver() {
+fn translate_checks_args_before_allocating_output() {
     let mut child = ChildProc::spawn();
     child.create_repl_with(configure_with_max_memory(1024 * 1024));
     assert_eq!(

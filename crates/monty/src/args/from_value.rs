@@ -22,7 +22,7 @@ use crate::{
     bytecode::VM,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     heap::{ContainsHeap, DropWithContext},
-    types::PyTrait,
+    types::{PyTrait, str::PyStr},
     value::Value,
 };
 
@@ -399,6 +399,11 @@ impl FromValue for StrArg {
 }
 
 impl StrArg {
+    /// Returns text for callers that need to mutate the VM while reading it.
+    pub fn view<'h>(&self, vm: &VM<'h>) -> PyStr<'h> {
+        PyStr::from_value(&self.0, vm).expect("StrArg always holds a str")
+    }
+
     /// Borrows the text. Infallible: the constructor validated str-ness and a
     /// live value's type cannot change.
     pub fn as_str<'a>(&'a self, vm: &'a VM<'_>) -> &'a str {

@@ -637,13 +637,13 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ForwardRef> {
                 let mut text = String::new();
                 self.write_operand(Precedence::Atom, vm, &mut text);
                 text.push('.');
-                text.push_str(attr.as_str(vm));
+                text.push_str(attr.as_str());
                 self.compose(text, Precedence::Atom, vm)
             }
             // Let the native attribute lookup bind registered methods.
             _ if Type::ForwardRef.lookup_attr(attr, vm).is_some() => return Ok(None),
             // CPython uses the bare type name in this error.
-            _ => return Err(ExcType::attribute_error("ForwardRef", attr.as_str(vm))),
+            _ => return Err(ExcType::attribute_error("ForwardRef", attr.as_str())),
         };
         Ok(Some(CallResult::Value(value)))
     }
@@ -654,12 +654,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ForwardRef> {
             let mut text = String::new();
             self.write_operand(Precedence::Atom, vm, &mut text);
             text.push('.');
-            text.push_str(attr.as_str(vm));
+            text.push_str(attr.as_str());
             write_call(&mut text, args, vm)?;
             Ok(CallResult::Value(self.compose(text, Precedence::Atom, vm)))
         } else {
             args.drop_with(vm);
-            Err(ExcType::attribute_error("ForwardRef", attr.as_str(vm)))
+            Err(ExcType::attribute_error("ForwardRef", attr.as_str()))
         }
     }
 

@@ -1,5 +1,4 @@
 use std::{
-    borrow::Cow,
     cell::Cell,
     cmp::Ordering,
     collections::hash_map::DefaultHasher,
@@ -169,9 +168,7 @@ impl NamedTuple {
         self.name.as_str(heap, interns)
     }
 
-    /// Returns the type name unresolved, for callers that must produce a
-    /// `Cow` borrowing only `Interns` (error messages formatted after heap
-    /// cleanup) rather than a `&str` borrowing this entry too.
+    /// The type name with its original Python identity.
     #[must_use]
     pub fn name_either(&self) -> &EitherStr {
         &self.name
@@ -410,8 +407,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
     }
 
     /// The class name (`'Point'`, `'sys.version_info'`), not `'namedtuple'`.
-    fn py_type_name(&self, vm: &VM<'h>) -> Cow<'h, str> {
-        self.get(vm.heap).name_either().to_cow(vm.heap, vm.interns)
+    fn py_type_name(&self, vm: &VM<'h>) -> PyStr<'h> {
+        self.get(vm.heap).name_either().view(vm.heap, vm.interns)
     }
 
     fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
@@ -563,7 +560,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
     }
 
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        let attr_name = attr.as_str(vm);
+        let attr_name = attr.as_str();
         // `_fields` (and its alias `__match_args__`) is a data attribute, a tuple
         // of the field names; no field can shadow it since fields cannot start with `_`.
         // Gated on `class_id`: Monty's internal named tuples (`sys.version_info`,
@@ -930,16 +927,16 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTupleClass> {
                 Value::from_str(doc, vm.heap)
             }
             Some(StaticStrings::DunderModule) => self.get(vm.heap).module.clone_with_heap(vm.heap),
-            _ if attr.as_str(vm) == "__class__" => Value::from(Type::Type),
-            _ if attr.as_str(vm) == "__bases__" => Tuple::one(Value::from(Type::Tuple), vm.heap),
-            _ if attr.as_str(vm) == "__mro__" => {
+            _ if attr.as_str() == "__class__" => Value::from(Type::Type),
+            _ if attr.as_str() == "__bases__" => Tuple::one(Value::from(Type::Tuple), vm.heap),
+            _ if attr.as_str() == "__mro__" => {
                 let items = TypeRef::Class(self.id())
                     .mro(vm.heap)
                     .map(|ty| ty.to_value(vm.heap))
                     .collect();
                 Tuple::allocate(items, vm.heap)
             }
-            _ if attr.as_str(vm) == "mro" => BoundMethod::allocate(
+            _ if attr.as_str() == "mro" => BoundMethod::allocate(
                 self.clone_value(vm.heap),
                 Value::from(BuiltinsFunctions::TypeMro),
                 vm.heap,
@@ -947,7 +944,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTupleClass> {
             _ => {
                 return Err(ExcType::attribute_error_type(
                     self.get(vm.heap).name.as_str(vm.heap, vm.interns),
-                    attr.as_str(vm),
+                    attr.as_str(),
                 ));
             }
         };
@@ -957,13 +954,13 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTupleClass> {
     fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
         if attr.static_string(vm) == Some(StaticStrings::UnderMake) {
             make_namedtuple(self.id(), vm, args).map(CallResult::Value)
-        } else if attr.as_str(vm) == "mro" {
+        } else if attr.as_str() == "mro" {
             builtin_type_mro(vm, args.prepend(self.clone_value(vm.heap))).map(CallResult::Value)
         } else {
             args.drop_with(vm);
             Err(ExcType::attribute_error_type(
                 self.get(vm.heap).name.as_str(vm.heap, vm.interns),
-                attr.as_str(vm),
+                attr.as_str(),
             ))
         }
     }
@@ -1419,7 +1416,7 @@ pub(crate) fn call_tuple_descriptor<'h>(
             Some(StaticStrings::Index) => tuple.method_index(vm, args).map(CallResult::Value),
             _ => {
                 args.drop_with(vm);
-                Err(ExcType::attribute_error("tuple", attr.as_str(vm)))
+                Err(ExcType::attribute_error("tuple", attr.as_str()))
             }
         }
     } else {

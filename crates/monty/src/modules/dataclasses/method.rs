@@ -30,6 +30,7 @@ use crate::{
         instance::{class_dunder, class_name, instance_attr},
         key_hash::plain_hash,
         py_trait::PyObjectIdentity,
+        str::PyStr,
     },
     value::Value,
 };
@@ -529,8 +530,8 @@ fn snapshot_field_inits(method_id: HeapId, slots: &[Option<Value>], vm: &VM<'_>)
 /// value is discarded.
 fn run_post_init(instance_id: HeapId, vm: &mut VM<'_>) -> RunResult<()> {
     let Some(post_init) = instance_attr(instance_id, "__post_init__", vm)? else {
-        let class_name = class_name(instance_class(instance_id, vm), vm.heap, vm.interns).into_owned();
-        return Err(ExcType::attribute_error(&class_name, "__post_init__"));
+        let class_name = class_name(instance_class(instance_id, vm), vm.heap, vm.interns);
+        return Err(ExcType::attribute_error(class_name, "__post_init__"));
     };
     defer_drop!(post_init, vm);
     let result = vm.evaluate_function(post_init, ArgValues::Empty)?;
@@ -716,8 +717,8 @@ pub(crate) fn dataclass_eq(
             // The generated `__eq__` reads each field as an attribute, so one
             // that resolves nowhere raises rather than comparing unequal.
             _ => {
-                let class_name = class_name(class_id, vm.heap, vm.interns).into_owned();
-                return Err(ExcType::attribute_error(&class_name, &field_name));
+                let class_name = class_name(class_id, vm.heap, vm.interns);
+                return Err(ExcType::attribute_error(class_name, &field_name));
             }
         }
     }
@@ -742,8 +743,8 @@ pub(crate) fn dataclass_hash(self_id: HeapId, field_names: &[StringId], vm: &mut
         let value = instance_attr(self_id, &field_name, vm)?;
         defer_drop!(value, vm);
         let Some(value) = value else {
-            let class_name = class_name(class_id, vm.heap, vm.interns).into_owned();
-            return Err(ExcType::attribute_error(&class_name, &field_name));
+            let class_name = class_name(class_id, vm.heap, vm.interns);
+            return Err(ExcType::attribute_error(class_name, &field_name));
         };
         plain_hash(value, vm)?.hash(&mut hasher);
     }
@@ -765,7 +766,9 @@ pub(crate) fn dataclass_repr_fmt(
         return Ok(f.write_str("...")?);
     }
     let class_id = instance_class(self_id, vm);
-    let name = class_name(class_id, vm.heap, vm.interns).to_string();
+    let name = TypeRef::Class(class_id).name(vm.heap, vm.interns).clone_value(vm.heap);
+    defer_drop!(name, vm);
+    let name = PyStr::from_value(name, vm).expect("class name is a str");
     heap_ids.insert(self_id);
     // Each field is read as an attribute at the point it is written, so a field
     // whose `__repr__` mutates a later one is observed, exactly as CPython's

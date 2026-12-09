@@ -18,7 +18,7 @@ pub fn builtin_ord(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
     match value.py_value(vm) {
         PyValue::Str(string) => {
-            let s = string.as_str(vm);
+            let s = string.as_str();
             let mut chars = s.chars();
             match (chars.next(), chars.next()) {
                 (Some(c), None) => Ok(Value::Int(i64::from(u32::from(c)))),

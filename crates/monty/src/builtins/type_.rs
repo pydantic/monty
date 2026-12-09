@@ -144,7 +144,7 @@ fn create_class(
     let class_cell = match source.get_by_str("__classcell__", vm.heap, vm.interns) {
         Some(Value::Ref(id)) if matches!(vm.heap.get(*id), HeapData::Cell(_)) => Some(*id),
         Some(bad) => {
-            let bad_type = bad.py_type_name_heap(vm.heap, vm.interns);
+            let bad_type = bad.py_type_name(vm);
             return Err(ExcType::type_error(format!(
                 "__classcell__ must be a nonlocal cell, not <class '{bad_type}'>"
             )));
@@ -154,7 +154,7 @@ fn create_class(
     if let Some(qualname) = source.get_by_str("__qualname__", vm.heap, vm.interns)
         && !qualname.is_str(vm.heap)
     {
-        let bad_type = qualname.py_type_name_heap(vm.heap, vm.interns);
+        let bad_type = qualname.py_type_name(vm);
         return Err(ExcType::type_error(format!(
             "type __qualname__ must be a str, not {bad_type}"
         )));
@@ -307,7 +307,6 @@ fn class_bases(bases: &Tuple, vm: &VM<'_>) -> RunResult<Vec<TypeRef>> {
         let Some(base) = TypeRef::from_value(base, vm.heap) else {
             return Err(metaclass_conflict());
         };
-        let name = base.dunder_name(vm.heap, vm.interns);
         match base {
             TypeRef::Native(Type::Object | Type::Type) => {}
             TypeRef::Native(ty) if !ty.def().basetype => {
@@ -318,6 +317,7 @@ fn class_bases(bases: &Tuple, vm: &VM<'_>) -> RunResult<Vec<TypeRef>> {
             }
             TypeRef::Class(id) if matches!(vm.heap.get(id), HeapData::Class(_)) => {}
             _ => {
+                let name = base.dunder_name(vm.heap, vm.interns);
                 return Err(ExcType::type_error(format!(
                     "Monty does not support subclassing '{name}': classes can only inherit from classes \
                      defined in Python, object and type"
@@ -325,6 +325,7 @@ fn class_bases(bases: &Tuple, vm: &VM<'_>) -> RunResult<Vec<TypeRef>> {
             }
         }
         if out.contains(&base) {
+            let name = base.dunder_name(vm.heap, vm.interns);
             return Err(ExcType::type_error(format!("duplicate base class {name}")));
         }
         out.push(base);
@@ -340,10 +341,7 @@ fn linearize(bases: &[TypeRef], vm: &VM<'_>) -> RunResult<Vec<TypeRef>> {
     let mut sequences: Vec<Vec<TypeRef>> = bases.iter().map(|base| base.mro(vm.heap).collect()).collect();
     sequences.push(bases.to_vec());
     c3_merge(sequences, vm.heap.tracker())?.map_err(|pending| {
-        let names: Vec<String> = pending
-            .iter()
-            .map(|ty| ty.dunder_name(vm.heap, vm.interns).into_owned())
-            .collect();
+        let names: Vec<_> = pending.iter().map(|ty| ty.dunder_name(vm.heap, vm.interns)).collect();
         ExcType::type_error(format!(
             "Cannot create a consistent method resolution order (MRO) for bases {}",
             names.join(", ")

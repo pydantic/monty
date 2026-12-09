@@ -96,7 +96,7 @@ pub(crate) trait ExcTypeExt: Sized {
         vm: &mut VM<'h>,
     ) -> RunError {
         args.drop_with(vm);
-        Self::attribute_error(type_name, attr.as_str(vm))
+        Self::attribute_error(type_name, attr.as_str())
     }
 
     /// Creates an AttributeError for a missing attribute on a class object.
@@ -3086,7 +3086,7 @@ impl ExcTypeExt for ExcType {
         let exc = match args {
             ArgValues::Empty => Ok(SimpleException::new_none(self)),
             ArgValues::One(value) => match value.py_value(vm) {
-                PyValue::Str(string) => Ok(SimpleException::new_msg(self, string.as_str(vm))),
+                PyValue::Str(string) => Ok(SimpleException::new_msg(self, string.as_str())),
                 _ => Err(RunError::internal(
                     "exceptions can only be called with zero or one string argument",
                 )),
@@ -3113,7 +3113,7 @@ fn stop_iteration_call(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         }
     };
     let message = match value.as_ref().map(|value| value.py_value(vm)) {
-        Some(PyValue::Str(string)) => Some(string.as_str(vm).to_owned()),
+        Some(PyValue::Str(string)) => Some(string.as_str().to_owned()),
         _ => None,
     };
     let exception = SimpleException::new(ExcType::StopIteration, message);

@@ -1,0 +1,53 @@
+---
+source: crates/monty/tests/heap_reader_compile_fail.rs
+expression: actual
+---
+error[E0599]: no method named `get_mut` found for struct `HeapObjectRead<'_, heap_str::HeapStr>` in the current scope
+   --> crates/monty/src/heap/../../tests/heap_reader_compile_fail_cases/cases.rs:204:34
+    |
+204 |     let _: &mut HeapStr = string.get_mut(reader);
+    |                                  ^^^^^^^ method not found in `HeapObjectRead<'_, heap_str::HeapStr>`
+    |
+   ::: crates/monty/src/heap/mod.rs:634:1
+    |
+634 | pub struct HeapObjectRead<'a, T: ?Sized> {
+    | ---------------------------------------- method `get_mut` not found for this struct
+    |
+    = help: items from traits can only be used if the trait is implemented and in scope
+    = note: the following traits define an item `get_mut`, perhaps you need to implement one of them:
+            candidate #1: `SliceIndex`
+            candidate #2: `bitvec::slice::api::BitSliceIndex`
+            candidate #3: `radium::Radium`
+help: one of the expressions' fields has a method of the same name
+    |
+204 |     let _: &mut HeapStr = string.read.get_mut(reader);
+    |                                  +++++
+error[E0599]: no method named `get_mut` found for mutable reference `&mut HeapObjectRead<'_, heap_str::HeapStr>` in the current scope
+   --> crates/monty/src/heap/../../tests/heap_reader_compile_fail_cases/cases.rs:206:51
+    |
+206 |     let _: &mut HeapStr = allocation.read(reader).get_mut(reader);
+    |                                                   ^^^^^^^ method not found in `&mut HeapObjectRead<'_, heap_str::HeapStr>`
+    |
+    = help: items from traits can only be used if the trait is implemented and in scope
+    = note: the following traits define an item `get_mut`, perhaps you need to implement one of them:
+            candidate #1: `SliceIndex`
+            candidate #2: `bitvec::slice::api::BitSliceIndex`
+            candidate #3: `radium::Radium`
+help: one of the expressions' fields has a method of the same name
+    |
+206 |     let _: &mut HeapStr = allocation.read(reader).read.get_mut(reader);
+    |                                                   +++++
+error[E0277]: the trait bound `heap::HeapReader<'_>: DerefMut` is not satisfied
+   --> crates/monty/src/heap/../../tests/heap_reader_compile_fail_cases/cases.rs:207:43
+    |
+207 |     let _ = std::ops::DerefMut::deref_mut(reader);
+    |             ----------------------------- ^^^^^^ the trait `DerefMut` is not implemented for `heap::HeapReader<'_>`
+    |             |
+    |             required by a bound introduced by this call
+    |
+help: consider mutably borrowing here
+    |
+207 |     let _ = std::ops::DerefMut::deref_mut(&mut reader);
+    |                                           ++++
+Some errors have detailed explanations: E0277, E0599.
+For more information about an error, try `rustc --explain E0277`.

@@ -97,6 +97,7 @@ fn render(
     recursion_remaining: u8,
     vm: &mut VM<'_>,
 ) -> RunResult<String> {
+    vm.heap.tracker().check_time()?;
     let bytes = template.as_bytes();
     let mut output = String::new();
     let mut literal_start = 0;

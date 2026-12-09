@@ -1696,7 +1696,7 @@ fn validate_write_data(data: &Value, binary: bool, vm: &VM<'_>) -> RunResult<()>
 /// `open()`'s `newline` argument uses `None` to raise its `TypeError`.
 pub(crate) fn extract_str_payload(data: &Value, vm: &VM<'_>) -> Option<String> {
     match data.py_value(vm) {
-        PyValue::Str(text) => Some(text.as_str(vm).to_owned()),
+        PyValue::Str(text) => Some(text.as_str().to_owned()),
         _ => None,
     }
 }

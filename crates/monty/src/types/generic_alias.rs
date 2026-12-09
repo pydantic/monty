@@ -394,13 +394,13 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, GenericAlias> {
                 // CPython's `_BaseGenericAlias.__getattr__`: a dunder raises with
                 // the bare name, anything else is looked up on the origin.
                 AliasOrigin::Special(_) => {
-                    let name = attr.as_str(vm);
+                    let name = attr.as_str();
                     if is_dunder(name) {
                         Err(SimpleException::new_msg(ExcType::AttributeError, name).into())
                     } else {
                         let origin = self.get(vm.heap).origin_value(vm.heap);
                         defer_drop!(origin, vm);
-                        let name = attr.as_str(vm);
+                        let name = attr.as_str();
                         match origin {
                             // The forms standing in for a `collections.abc` class
                             // report it as the class CPython forwards to.
@@ -442,7 +442,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, GenericAlias> {
             // lookup may suspend for the host, which only a call-attr carries. A
             // form's own markers take the lookup path below, for its errors.
             AliasOrigin::Special(_)
-                if !own_attribute && !is_dunder(attr.as_str(vm)) && !matches!(origin, Value::Marker(_)) =>
+                if !own_attribute && !is_dunder(attr.as_str()) && !matches!(origin, Value::Marker(_)) =>
             {
                 origin.py_value(vm).py_call_attr(vm, attr, args)
             }
@@ -855,7 +855,7 @@ pub(crate) fn repr_type_arg(
         Value::Ellipsis => Ok(f.write_str("...")?),
         Value::Builtin(Builtins::Type(ty)) => Ok(f.write_str(ty.name())?),
         Value::Ref(id) => match vm.heap.get(*id) {
-            HeapData::Class(_) => Ok(f.write_str(&class_name(*id, vm.heap, vm.interns))?),
+            HeapData::Class(_) => Ok(f.write_str(class_name(*id, vm.heap, vm.interns))?),
             HeapData::NamedTupleClass(class) => Ok(f.write_str(class.name(vm.heap, vm.interns))?),
             HeapData::HostClassType(class) => Ok(f.write_str(class.name(vm.heap, vm.interns))?),
             _ => item.py_repr_fmt(f, vm, heap_ids),

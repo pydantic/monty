@@ -5,6 +5,7 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::RunResult,
+    types::str::PyStr,
     value::Value,
 };
 
@@ -32,9 +33,7 @@ pub fn builtin_format(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let FormatArgs { value, format_spec } = FormatArgs::from_args(args, vm)?;
     defer_drop!(value, vm);
     defer_drop!(format_spec, vm);
-    // The spec borrows `vm`, which the formatter needs mutably; it is already
-    // tracked so copying it out is bounded.
-    let spec = format_spec.as_ref().map(|spec| spec.as_str(vm).to_owned());
-    let formatted = vm.format_runtime_value(value, 0, spec.as_deref())?;
+    let spec = format_spec.as_ref().map(|spec| spec.view(vm));
+    let formatted = vm.format_runtime_value(value, 0, spec.as_ref().map(PyStr::as_str))?;
     Ok(Value::from_str(formatted, vm.heap))
 }

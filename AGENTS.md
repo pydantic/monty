@@ -422,8 +422,10 @@ Key borrowing rules:
 - `get(&self, &HeapReader)` → `&T` — immutable access, prevents heap mutation while reference lives
 - `get_mut(&self, &mut HeapReader)` → `&mut T` — mutable access through `HeapReadMut`, exclusive via the reader
 - Both accessors borrow the capability and reader for the returned reference's lifetime, retaining the owner or protected source
+- A `HeapObjectRead<HeapStr>` exposes only `HeapRead`. Its `as_str()` slice borrows the guard, not the reader.
+    Keep a Python reference alive until the guard drops. Never expose `&mut Heap` through a live reader.
 - Multiple capability aliases can coexist; their payload borrows cannot conflict
-- `dec_ref()` panics if any reader is active — prevents use-after-free
+- `dec_ref()` panics if releasing the last reference would free an entry with an active reader.
 
 #### Implementing type methods with HeapRead
 

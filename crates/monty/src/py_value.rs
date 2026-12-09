@@ -2,10 +2,7 @@
 //!
 //! Protocol dispatch converts heap reads to this view without copying their payloads.
 
-use std::{
-    borrow::Cow,
-    fmt::{self, Write},
-};
+use std::fmt::{self, Write};
 
 use num_bigint::BigInt;
 
@@ -368,19 +365,19 @@ impl<'h> PyValue<'h> {
                     Some(StaticStrings::FromBytes) => int_from_bytes(args, true, vm).map(CallResult::Value),
                     _ => {
                         args.drop_with(vm);
-                        Err(ExcType::attribute_error("bool", attr.as_str(vm)))
+                        Err(ExcType::attribute_error("bool", attr.as_str()))
                     }
                 }
             }
             Self::DefFunction(func_id) => {
                 match annotations::function_call_attr(*func_id, None, &[], attr, args, vm) {
                     Some(result) => result,
-                    None => Err(ExcType::attribute_error(self.py_type_name(vm), attr.as_str(vm))),
+                    None => Err(ExcType::attribute_error(self.py_type_name(vm), attr.as_str())),
                 }
             }
             _ => {
                 args.drop_with(vm);
-                Err(ExcType::attribute_error(self.py_type_name(vm), attr.as_str(vm)))
+                Err(ExcType::attribute_error(self.py_type_name(vm), attr.as_str()))
             }
         })
     }
@@ -567,7 +564,7 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
                 let type_name = self.py_type_name(vm);
                 Err(ExcType::attribute_error_no_setattr(
                     &type_name,
-                    name.as_str(vm),
+                    name.as_str(),
                 ))
             }
         )
@@ -643,7 +640,7 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
         })
     }
 
-    fn py_type_name(&self, vm: &VM<'h>) -> Cow<'h, str> {
+    fn py_type_name(&self, vm: &VM<'h>) -> PyStr<'h> {
         forward_py_value!(self, |value| value.py_type_name(vm), else self.py_type(vm).name(vm.heap, vm.interns))
     }
 
@@ -1118,7 +1115,7 @@ mod tests {
     #[test]
     fn native_method_descriptor_preserves_its_value_semantics() {
         with_vm(|vm, _| {
-            let name = PyStr::Interned(vm.interns.intern_static(StaticStrings::Append));
+            let name = PyStr::from_static(StaticStrings::Append, vm.interns);
             let descriptor = Type::List.class_getattr(&name, vm).unwrap();
             defer_drop!(descriptor, vm);
             let view = descriptor.py_value(vm);
@@ -1150,7 +1147,7 @@ mod tests {
                 assert!(!view.py_is_iterator(vm));
                 let (expected, iterator_type, bytes): (Vec<String>, _, _) = match &view {
                     PyValue::Str(string) => (
-                        string.as_str(vm).chars().map(|c| c.to_string()).collect(),
+                        string.as_str().chars().map(|c| c.to_string()).collect(),
                         Type::StrIterator,
                         false,
                     ),

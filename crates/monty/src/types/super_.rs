@@ -144,7 +144,7 @@ enum Member {
 impl<'h> HeapRead<'h, Super> {
     /// Looks up a member directly on each class after `start`, bypassing instance attributes.
     fn lookup_member(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<Member> {
-        let name = attr.as_str(vm);
+        let name = attr.as_str();
         // CPython always reads the proxy's own `__class__`, not the receiver's.
         if name == "__class__" {
             return Some(Member::Value(Value::from(Type::Super)));
@@ -167,7 +167,7 @@ impl<'h> HeapRead<'h, Super> {
                             return Some(match definition {
                                 AttrDef::Value(get) => {
                                     let value = get(vm);
-                                    self.bind_value(value, attr.as_str(vm), receiver_type, vm)
+                                    self.bind_value(value, attr.as_str(), receiver_type, vm)
                                 }
                                 AttrDef::Method(call) => Member::Method(ty, key, call, receiver_type),
                                 AttrDef::ClassMethod(call) => Member::ClassMethod(ty, key, call, receiver_type),
@@ -253,7 +253,7 @@ impl<'h> HeapRead<'h, Super> {
 impl<'h> PyDeepCopy<'h> for HeapRead<'h, Super> {
     #[inline(never)]
     fn py_deep_copy(&self, _source: &Value, memo: &mut Memo, vm: &mut VM<'h>) -> RunResult<Value> {
-        let attr = PyStr::Interned(vm.interns.intern_static(StaticStrings::DunderDeepcopy));
+        let attr = PyStr::from_static(StaticStrings::DunderDeepcopy, vm.interns);
         let hook = match self
             .getattr(&attr, vm)
             .and_then(|result| result.map(|result| result.require_synchronous(vm)).transpose())
@@ -337,7 +337,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Super> {
             Some(Member::ClassMethod(_, _, call, receiver_type)) => call(receiver_type, args, vm),
             None => {
                 args.drop_with(vm);
-                Err(ExcType::attribute_error("super", attr.as_str(vm)))
+                Err(ExcType::attribute_error("super", attr.as_str()))
             }
         }
     }

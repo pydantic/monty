@@ -602,7 +602,7 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
             Some(StaticStrings::FromBytes) => int_from_bytes(args, false, vm).map(CallResult::Value),
             _ => {
                 args.drop_with(vm.heap);
-                Err(ExcType::attribute_error("int", attr.as_str(vm)))
+                Err(ExcType::attribute_error("int", attr.as_str()))
             }
         }
     }
@@ -620,9 +620,9 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
         value.drop_with(vm);
         Err(match name.static_string(vm) {
             Some(StaticStrings::Real | StaticStrings::Imag | StaticStrings::Numerator | StaticStrings::Denominator) => {
-                ExcType::attribute_error_not_writable(name.as_str(vm), "int")
+                ExcType::attribute_error_not_writable(name.as_str(), "int")
             }
-            _ => ExcType::attribute_error_no_setattr("int", name.as_str(vm)),
+            _ => ExcType::attribute_error_no_setattr("int", name.as_str()),
         })
     }
 }
@@ -735,9 +735,9 @@ impl FromValue for SsizeArg {
                 idx
             }
             Ok(None) => {
-                let got = value.py_type_name(vm);
+                let error = ExcType::type_error_not_integer(&value.py_type_name(vm));
                 value.drop_with(vm);
-                return Err(FromValueFail::Raise(ExcType::type_error_not_integer(&got)));
+                return Err(FromValueFail::Raise(error));
             }
             Err(err) => {
                 value.drop_with(vm);
@@ -1450,7 +1450,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, LongInt> {
             }
             _ => {
                 args.drop_with(vm.heap);
-                Err(ExcType::attribute_error("int", attr.as_str(vm)))
+                Err(ExcType::attribute_error("int", attr.as_str()))
             }
         }
     }

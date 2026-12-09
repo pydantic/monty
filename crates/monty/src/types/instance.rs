@@ -1,4 +1,4 @@
-use std::{borrow::Cow, fmt::Write, mem};
+use std::{fmt::Write, mem};
 
 use monty_types::MontyUuid;
 
@@ -360,7 +360,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
     fn py_contains_impl(&self, item: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         let class_id = self.get(vm.heap).class();
         if matches!(class_dunder(class_id, "__contains__", vm), Some(Value::None)) {
-            Err(ExcType::type_error_object_not_container(&class_name(
+            Err(ExcType::type_error_object_not_container(class_name(
                 class_id, vm.heap, vm.interns,
             )))
         } else {
@@ -395,7 +395,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
     }
 
     fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
-        if let Some(member) = descriptor::data_member(self.get(vm.heap).class(), name.as_str(vm), vm) {
+        if let Some(member) = descriptor::data_member(self.get(vm.heap).class(), name.as_str(), vm) {
             defer_drop!(member, vm);
             vm.heap.inc_ref(self.id());
             let object = Value::Ref(self.id());
@@ -559,7 +559,7 @@ impl HeapItem for Instance {
 
 /// Call the selected value, binding native methods without allocating a bound method.
 fn instance_call_attr<'h>(id: HeapId, attr: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
-    let name = attr.as_str(vm);
+    let name = attr.as_str();
     match descriptor::resolve_instance(id, name, vm) {
         descriptor::AttributeResolution::Getter(member) => {
             let member = member.clone_with_heap(vm.heap);
@@ -580,7 +580,7 @@ fn instance_call_attr<'h>(id: HeapId, attr: &PyStr<'h>, args: ArgValues, vm: &mu
                 args.drop_with(vm);
                 Err(ExcType::attribute_error(
                     class_name(instance_class(id, vm), vm.heap, vm.interns),
-                    attr.as_str(vm),
+                    attr.as_str(),
                 ))
             }
         }
@@ -589,14 +589,14 @@ fn instance_call_attr<'h>(id: HeapId, attr: &PyStr<'h>, args: ArgValues, vm: &mu
 
 /// Read the shared resolver's selection; getters run through ordinary suspendable frames.
 pub(crate) fn instance_getattr<'h>(id: HeapId, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<CallResult> {
-    match descriptor::resolve_instance(id, attr.as_str(vm), vm) {
+    match descriptor::resolve_instance(id, attr.as_str(), vm) {
         descriptor::AttributeResolution::Getter(member) => {
             let member = member.clone_with_heap(vm.heap);
             defer_drop!(member, vm);
             descriptor::get(member, Some(id), instance_class(id, vm), vm)
         }
         resolution => resolution.into_value(vm).map(CallResult::Value).ok_or_else(|| {
-            ExcType::attribute_error(class_name(instance_class(id, vm), vm.heap, vm.interns), attr.as_str(vm))
+            ExcType::attribute_error(class_name(instance_class(id, vm), vm.heap, vm.interns), attr.as_str())
         }),
     }
 }
@@ -621,7 +621,7 @@ pub(crate) fn lookup_attribute_fast<'h>(object: &Value, attr: &PyStr<'h>, vm: &V
 
     match vm.heap.get(*id) {
         HeapData::HostClass(_) | HeapData::HostClassType(_) => FastAttributeLookupResult::HostLookup,
-        HeapData::Instance(_) => match descriptor::resolve_instance(*id, attr.as_str(vm), vm) {
+        HeapData::Instance(_) => match descriptor::resolve_instance(*id, attr.as_str(), vm) {
             descriptor::AttributeResolution::Getter(_) => FastAttributeLookupResult::Inconclusive,
             resolution => match resolution.into_value(vm) {
                 Some(value) => FastAttributeLookupResult::Found(value),
@@ -968,19 +968,13 @@ pub(crate) fn class_member(class_id: HeapId, name: &str, vm: &VM<'_>) -> Option<
 
 /// Returns a class object's name for error messages / repr.
 ///
-/// Takes `heap` + `interns` rather than a `&VM` so heap-only contexts (e.g.
-/// `Type::name`) can resolve names. The result borrows only the interner —
-/// interned names are `Cow::Borrowed`, while heap-owned names (classes created
-/// by the 3-arg `type()` form) are cloned into `Cow::Owned` here, so either way
-/// the result survives subsequent heap mutation.
-///
 /// # Panics
 /// If `class_id` does not refer to a `Class` heap entry — every producer of a
 /// class id (`Instance.class`, class values) guarantees it does, so this is a
 /// programmer-error tripwire.
-pub(crate) fn class_name<'i>(class_id: HeapId, heap: &Heap, interns: &'i Interns) -> Cow<'i, str> {
+pub(crate) fn class_name<'a>(class_id: HeapId, heap: &'a Heap, interns: &'a Interns) -> &'a str {
     match heap.get(class_id) {
-        HeapData::Class(class) => class.name().to_cow(heap, interns),
+        HeapData::Class(class) => class.name().as_str(heap, interns),
         _ => unreachable!("class_name called with a non-class heap id"),
     }
 }

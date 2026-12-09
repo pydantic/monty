@@ -390,7 +390,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BuiltinDescriptor> {
 
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let descriptor = self.get(vm.heap);
-        let name = attr.as_str(vm);
+        let name = attr.as_str();
         let method = match descriptor {
             BuiltinDescriptor::Property {
                 fget,
@@ -443,7 +443,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BuiltinDescriptor> {
         let mut guard = DropGuard::new(args, vm);
         let (_, vm) = guard.as_parts_mut();
         let Some(CallResult::Value(callable)) = self.py_getattr(attr, vm)? else {
-            return Err(ExcType::attribute_error(self.get(vm.heap).kind(), attr.as_str(vm)));
+            return Err(ExcType::attribute_error(self.get(vm.heap).kind(), attr.as_str()));
         };
         let (args, vm) = guard.into_parts();
         defer_drop!(callable, vm);

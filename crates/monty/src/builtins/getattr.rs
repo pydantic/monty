@@ -60,7 +60,7 @@ pub fn builtin_getattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult
         FastAttributeLookupResult::Missing => {
             return default
                 .map(|default| CallResult::Value(default.clone_with_heap(vm.heap)))
-                .ok_or_else(|| ExcType::attribute_error(object.py_type_name(vm), attr.as_str(vm)));
+                .ok_or_else(|| ExcType::attribute_error(object.py_type_name(vm), attr.as_str()));
         }
         FastAttributeLookupResult::HostLookup => true,
         FastAttributeLookupResult::Inconclusive => false,

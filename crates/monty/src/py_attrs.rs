@@ -56,14 +56,21 @@ impl NativeMethod {
     /// Reuses class-attribute dispatch when calling a saved method descriptor.
     /// A bound method prepends its receiver, so both call forms share argument handling and validation.
     pub(crate) fn call_unbound(self, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        self.owner.call_on_class(&PyStr::Interned(self.name), args, vm)
+        self.owner
+            .call_on_class(&PyStr::Interned(self.name, vm.interns), args, vm)
     }
 
     /// Implements instance binding for the descriptor's `__get__`.
     /// A compatible receiver is retained by the bound method for `__self__` and later calls.
     pub(crate) fn bind(self, receiver: &Value, vm: &VM<'_>) -> RunResult<Value> {
         let receiver_type = receiver.py_type(vm);
-        check_receiver(self.owner, &PyStr::Interned(self.name), receiver_type, receiver, vm)?;
+        check_receiver(
+            self.owner,
+            &PyStr::Interned(self.name, vm.interns),
+            receiver_type,
+            receiver,
+            vm,
+        )?;
         Ok(BoundMethod::allocate(
             receiver.clone_with_heap(vm),
             Value::NativeMethod(self),
@@ -163,7 +170,7 @@ pub(crate) fn call_unbound<'h>(
             return Err(ExcType::type_error(format!(
                 "unbound method {}.{}() needs an argument",
                 owner.dunder_name(),
-                attr.as_str(vm),
+                attr.as_str(),
             )));
         }
     };
@@ -193,7 +200,7 @@ fn check_receiver<'h>(
     if !receiver_type.is_subclass_of(owner.into(), vm.heap) {
         return Err(ExcType::type_error(format!(
             "descriptor '{}' for '{}' objects doesn't apply to a '{}' object",
-            attr.as_str(vm),
+            attr.as_str(),
             owner.name(),
             receiver.py_type_name(vm),
         )));

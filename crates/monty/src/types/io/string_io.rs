@@ -95,7 +95,7 @@ impl StringIo {
                         &value.py_type_name(vm),
                     ));
                 };
-                let text = text.as_str(vm);
+                let text = text.as_str();
                 vm.heap.tracker().check_allocation(stream.translation_cost(text))?;
                 let text = stream.translate(text.to_owned());
                 vm.heap
@@ -576,7 +576,7 @@ impl<'h> HeapObjectRead<'h, StringIo> {
         let Some(text) = PyStr::from_value(text, vm) else {
             return Err(ExcType::type_error_string_argument_expected(&text.py_type_name(vm)));
         };
-        let text = text.as_str(vm);
+        let text = text.as_str();
         let stream = self.get(vm.heap);
         ensure_open(stream)?;
         vm.heap.tracker().check_allocation(stream.translation_cost(text))?;
@@ -656,7 +656,7 @@ fn parse_newline(newline: Option<Value>, vm: &mut VM<'_>) -> RunResult<Newline> 
     let Some(text) = PyStr::from_value(newline, vm) else {
         return Err(ExcType::type_error_str_or_none("newline", &newline.py_type_name(vm)));
     };
-    let text = text.as_str(vm);
+    let text = text.as_str();
     Newline::parse(text).ok_or_else(|| ExcType::value_error_illegal_newline(text))
 }
 

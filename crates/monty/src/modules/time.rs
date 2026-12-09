@@ -258,11 +258,12 @@ pub(crate) fn apply_clock_reading(reading: ClockReading, reply: Value, vm: &mut 
         Value::Float(seconds) => Ok(seconds),
         Value::Int(seconds) => Ok(seconds as f64),
         other => {
-            let type_name = other.py_type_name(vm);
+            let error = ExcType::type_error(format!(
+                "'time.time' must be answered with a float, not {}",
+                other.py_type_name(vm)
+            ));
             other.drop_with(vm);
-            Err(ExcType::type_error(format!(
-                "'time.time' must be answered with a float, not {type_name}"
-            )))
+            Err(error)
         }
     }?;
     reading.apply(instant_from_seconds(seconds)?, vm)

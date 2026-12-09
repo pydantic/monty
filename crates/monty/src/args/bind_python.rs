@@ -424,7 +424,7 @@ impl Signature {
             }
 
             let func = vm.interns.get_str(func_name.name_id);
-            let key_str = keyword_name.as_str(vm);
+            let key_str = keyword_name.as_str();
             let pos_only = self.pos_args.iter().flatten().map(|&id| vm.interns.get_str(id));
             return Err(keyword_args
                 .positional_only_error(func, key_str, pos_only, vm)

@@ -122,7 +122,7 @@ pub(crate) fn add<'h>(receiver: &impl Sequence<'h>, other: &Value, vm: &mut VM<'
         Ok(result)
     } else {
         let lhs = receiver.py_type_name(vm);
-        let rhs = other.py_type_name_ref(vm);
+        let rhs = other.py_type_name(vm);
         checked_type_error(vm, format_args!("can only concatenate {lhs} (not \"{rhs}\") to {lhs}"))
     }
 }
@@ -135,7 +135,7 @@ pub(crate) fn repeat(result: Option<Value>, count: &Value, vm: &VM<'_>) -> RunRe
 }
 
 fn invalid_repeat_count(count: &Value, vm: &VM<'_>) -> RunResult<Value> {
-    let name = count.py_type_name_ref(vm);
+    let name = count.py_type_name(vm);
     checked_type_error(vm, format_args!("'{name}' object cannot be interpreted as an integer"))
 }
 

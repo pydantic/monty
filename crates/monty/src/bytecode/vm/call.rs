@@ -424,7 +424,7 @@ impl<'h> VM<'h> {
     /// dispatch table here without touching individual types.
     pub(crate) fn call_attr(&mut self, obj: Value, name_id: StringId, args: ArgValues) -> Result<CallResult, RunError> {
         let this = self;
-        let attr = PyStr::Interned(name_id);
+        let attr = PyStr::Interned(name_id, this.interns);
 
         // Centralised dunder dispatch — see `dispatch_dunder`. Wrap `args`
         // in an `Option` so the helper can `take()` it only when it
@@ -1281,10 +1281,10 @@ impl<'h> VM<'h> {
                     match this.evaluate_function(init_func, init_args) {
                         Ok(Value::None) => Ok(CallResult::Value(Value::Ref(instance_id))),
                         Ok(result) => {
-                            let type_name = result.py_type_name(this);
+                            let error = ExcType::type_error_init_return(result.py_type_name(this));
                             result.drop_with(this);
                             Value::Ref(instance_id).drop_with(this);
-                            Err(ExcType::type_error_init_return(type_name))
+                            Err(error)
                         }
                         Err(e) => {
                             Value::Ref(instance_id).drop_with(this);

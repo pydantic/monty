@@ -137,6 +137,16 @@ fn heap_mutation_while_reading() {
 }
 
 #[test]
+fn string_guard() {
+    check_compile_fail("string_guard");
+}
+
+#[test]
+fn string_slice_escape() {
+    check_compile_fail("string_slice_escape");
+}
+
+#[test]
 fn double_get_mut() {
     check_compile_fail("double_get_mut");
 }

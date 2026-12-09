@@ -1,5 +1,4 @@
 use std::{
-    borrow::Cow,
     fmt::Write,
     hash::{DefaultHasher, Hash, Hasher},
     iter::once,
@@ -138,13 +137,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClass> {
         TypeRef::Class(self.get(vm.heap).class_id())
     }
 
-    /// The real class name (`'Point'`), not the `Type::HostClass` placeholder.
-    fn py_type_name(&self, vm: &VM<'h>) -> Cow<'h, str> {
-        host_class_type(vm.heap, self.get(vm.heap).class_id())
-            .name_either()
-            .to_cow(vm.heap, vm.interns)
-    }
-
     fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         let mut value_guard = DropGuard::new(value, vm);
         let name = name.clone_value(value_guard.ctx().heap);
@@ -230,7 +222,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClass> {
     ///   instance attribute on a user class); a non-callable one raises `TypeError`
     /// - Private/dunder attributes that aren't in attrs produce `AttributeError`
     fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
-        let attr_str = attr.as_str(vm);
+        let attr_str = attr.as_str();
         // Only public methods (no underscore prefix = no dunders, no private)
         if !attr_str.starts_with('_')
             && self
@@ -242,13 +234,13 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClass> {
             // The receiver is not passed along — the host resolves it by id.
             let object_id = self.get(vm.heap).instance_id();
             Ok(CallResult::MethodCall {
-                name: attr.as_str(vm).to_owned(),
+                name: attr.as_str().to_owned(),
                 args,
                 object_id,
             })
         } else {
             // Not a method call — handle directly
-            let method_name = attr.as_str(vm);
+            let method_name = attr.as_str();
 
             // An eager attr (e.g. a sandbox-set lambda) is called as-is;
             // `call_function` raises `TypeError` if it is not callable.
@@ -277,7 +269,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClass> {
     /// is always the shared type object (`x.__class__ is type(x)`), whatever
     /// the attrs hold under that name.
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        let attr_name = attr.as_str(vm);
+        let attr_name = attr.as_str();
         // Checked before attrs so a host-sent or sandbox-assigned `__class__`
         // entry cannot shadow the type object.
         if attr_name == "__class__" {
@@ -288,7 +280,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClass> {
         match self.get(vm.heap).attrs.get_by_str(attr_name, vm.heap, vm.interns) {
             Some(value) => Ok(Some(CallResult::Value(value.clone_with_heap(vm.heap)))),
             None if !attr_name.starts_with('_') => Ok(Some(CallResult::AttrLookup {
-                name: attr.as_str(vm).to_owned(),
+                name: attr.as_str().to_owned(),
                 class_name: self.get(vm.heap).name(vm.heap, vm.interns).to_owned(),
                 object_id: self.get(vm.heap).instance_id(),
                 type_object: false,
@@ -534,7 +526,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClassType> {
     /// `__qualname__` falling back to the class name), then a lazy host lookup
     /// for public names.
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        let attr_name = attr.as_str(vm);
+        let attr_name = attr.as_str();
         if attr_name == "__name__" {
             let name = self.get(vm.heap).name.clone_with_heap(vm.heap).into_value();
             return Ok(Some(CallResult::Value(name)));
@@ -546,7 +538,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClassType> {
                 Ok(Some(CallResult::Value(name)))
             }
             None if !attr_name.starts_with('_') => Ok(Some(CallResult::AttrLookup {
-                name: attr.as_str(vm).to_owned(),
+                name: attr.as_str().to_owned(),
                 class_name: self.get(vm.heap).name(vm.heap, vm.interns).to_owned(),
                 object_id: self.get(vm.heap).type_id(),
                 type_object: true,
@@ -564,7 +556,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClassType> {
     /// public name missing from the eager class attrs suspends to the host
     /// (routed by the class uuid); an eager class attr is called as-is.
     fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
-        let attr_str = attr.as_str(vm);
+        let attr_str = attr.as_str();
         if !attr_str.starts_with('_')
             && self
                 .get(vm.heap)
@@ -574,7 +566,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClassType> {
         {
             let object_id = self.get(vm.heap).type_id();
             Ok(CallResult::MethodCall {
-                name: attr.as_str(vm).to_owned(),
+                name: attr.as_str().to_owned(),
                 args,
                 object_id,
             })

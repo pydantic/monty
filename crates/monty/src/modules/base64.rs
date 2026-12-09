@@ -1206,7 +1206,7 @@ impl<'h> DecoderInput<'h> {
         match value.py_value(vm) {
             PyValue::Bytes(bytes) => Ok(Self::Bytes(bytes)),
             PyValue::Str(text) => {
-                ascii_bytes(text.as_str(vm))?;
+                ascii_bytes(text.as_str())?;
                 Ok(Self::Ascii(text))
             }
             _ => Err(decode_type_error(value, vm, DECODE_INPUT_TYPES)),
@@ -1216,7 +1216,7 @@ impl<'h> DecoderInput<'h> {
     fn as_slice<'a>(&'a self, vm: &'a VM<'h>) -> &'a [u8] {
         match self {
             Self::Bytes(bytes) => bytes.as_slice(vm),
-            Self::Ascii(text) => text.as_str(vm).as_bytes(),
+            Self::Ascii(text) => text.as_str().as_bytes(),
         }
     }
 }
