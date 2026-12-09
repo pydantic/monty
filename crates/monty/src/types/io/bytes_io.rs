@@ -9,7 +9,9 @@ use std::{fmt::Write, ops::Range};
 use monty_macros::pyattrs;
 use serde::{Deserialize, Serialize};
 
-use super::{buffer_growth, non_negative, optional_size, position_value, seek_args, unsupported_no_args};
+use super::{
+    buffer_growth, non_negative, optional_size, position_value, seek_args, truncate_size, unsupported_no_args,
+};
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
@@ -69,8 +71,7 @@ impl BytesIo {
 
     /// The bytes [`Self::write`] will allocate for `data`, for callers to preflight.
     ///
-    /// CPython's `OverflowError` if the write would end past `ssize_t`, which
-    /// also keeps [`Self::write`]'s arithmetic from wrapping on 32-bit targets.
+    /// CPython requires room for a trailing NUL beyond the logical end.
     fn write_growth(&self, data: &[u8]) -> RunResult<usize> {
         if data.is_empty() {
             return Ok(0);
@@ -78,7 +79,7 @@ impl BytesIo {
         let end = self
             .pos
             .checked_add(data.len())
-            .filter(|&end| isize::try_from(end).is_ok())
+            .filter(|&end| end < isize::MAX as usize)
             .ok_or_else(ExcType::overflow_new_buffer_size_too_large)?;
         Ok(buffer_growth(end.max(self.buf.len()), self.buf.capacity()))
     }
@@ -448,16 +449,10 @@ impl<'h> HeapObjectRead<'h, BytesIo> {
         ensure_open(self.get(vm.heap))?;
         let size = match size {
             None | Some(Value::None) => self.get(vm.heap).pos,
-            Some(size) => match size.as_int_with_overflow(vm, ExcType::overflow_c_long)? {
-                size if size < 0 => return Err(ExcType::value_error(format!("negative size value {size}"))),
-                // A C `long` is `ssize_t`-sized on the targets that bound it below `i64`.
-                size => isize::try_from(size)
-                    .ok()
-                    .and_then(|size| usize::try_from(size).ok())
-                    .ok_or_else(ExcType::overflow_c_long)?,
-            },
+            Some(size) => truncate_size(size, "size", vm)?,
         };
         let stream = self.get_mut(vm.heap);
+        ensure_open(stream)?;
         if size < stream.buf.len() {
             stream.buf.truncate(size);
         }
