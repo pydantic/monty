@@ -7,13 +7,14 @@ any code runs.
 
 ## Statements rejected at parse time
 
-- **Metaclasses** (`class Foo(metaclass=M):`) and **`**kwargs` in a class statement**. See [classes.md](classes.md).
+- **`**kwargs` in a class statement**. See [classes.md](classes.md).
 - **`async with` statements** — not yet supported.
 - **Async generator functions and expressions** — rejected with `NotImplementedError`.
     See [generators.md](generators.md).
 - **`try*` / `except*` exception groups** — PEP 654 syntax rejected.
 - **`type` aliases** (PEP 695 `type Foo = int`).
 - **`async for` loops** and **async comprehensions**.
+- **Lazy imports** — `lazy import x` and `lazy from x import y` are rejected rather than run eagerly.
 
 ## Expressions rejected at parse time
 
@@ -30,14 +31,14 @@ Passing a non-iterable to a call, `f(*1)`, reports
 list literal. CPython instead names the callable by its module-qualified
 `__qualname__`: `__main__.f() argument after * must be an iterable, not int`,
 and correspondingly `__main__.C.m()`, `__main__.<lambda>()` or
-`__main__.outer.<locals>.inner()`. Monty has neither function `__qualname__`
-nor module-qualified names (see the class-name note in [collections.md](collections.md)), so
+`__main__.outer.<locals>.inner()`. Monty's function `__qualname__` lacks module
+and enclosing-scope qualification (see the class-name note in [collections.md](collections.md)), so
 it reports the generic form.
 
 Unpacking a named tuple into too few targets reports its total length, for example
 `ValueError: too many values to unpack (expected 1, got 2)`. CPython omits `got 2` for named tuples.
 
-See [comprehensions.md](comprehensions.md) for the comprehension target restriction.
+See [comprehensions.md](comprehensions.md) for restrictions on comprehension targets and result expressions.
 
 ## Deletion
 
@@ -83,6 +84,14 @@ Invalid targets such as `del *x` raise `SyntaxError: Invalid delete target`, whe
     parsed.
 - Only Rust hosts can change the threshold, with `CompileOptions { source_scan_threshold: n, ..CompileOptions::default() }`
     (`0` scans every source, `usize::MAX` never scans); Python and JavaScript sessions use the default.
+
+## Compilation size limits
+
+- Source larger than 4,294,967,295 UTF-8 bytes raises `SyntaxError`.
+- Monty limits each scope to 65,535 distinct names, each call to 255 explicit positional and 255 explicit keyword arguments, and each unpacking level to 255 targets.
+    See [comprehensions](comprehensions.md) and [pattern matching](match.md#parse-time-checks) for their separate limits.
+- A `finally` block that needs more than 1,024 copies of its body at compile time raises `SyntaxError`.
+    CPython has no equivalent limit.
 
 ## Imports
 
@@ -188,20 +197,17 @@ nor safe to surface in the sandbox.
 
 ## Function objects
 
-A function exposes only `__annotations__`, `__annotate__` (see [typing.md](typing.md#annotations)), `__defaults__` and
-`__kwdefaults__`.
-Both `__defaults__` and `__kwdefaults__` are read-only and built on each access (`f.__defaults__ is f.__defaults__` is
-`False` when non-`None`); CPython caches them on the function object and permits assignment.
-`__name__`, `__doc__`, `__qualname__` and `__module__` all raise
-`AttributeError: 'function' object has no attribute '<name>'`, and attributes cannot be set —
-`fn.tag = True` raises
-`AttributeError: 'function' object has no attribute 'tag' and no __dict__ for setting new attributes`. CPython supports
-all of these.
+Functions support read-only `__name__`, `__qualname__`, `__doc__`, `__module__`, `__annotate__`, `__annotations__`,
+`__defaults__`, and `__kwdefaults__` (see [typing.md](typing.md#annotations) for annotations).
 
-This bounds what a decorator can do: it can call, wrap, store or replace the
-function it receives, but cannot ask the function about itself, so
-`functools.wraps`-style metadata copying, registries keyed by `fn.__name__`, and
-attribute tagging for later discovery all have no equivalent.
+Divergences from CPython:
+
+- `__qualname__`: returns only the function's base identifier (`fn.__name__`). Monty does not track enclosing scopes at compile time, so nested functions and methods do not carry scope prefixes (`outer.<locals>.inner` or `Class.method`).
+- `__doc__`: always returns `None`. Docstrings in function bodies are discarded at compile time.
+- `__module__`: resolved on each access from the defining module's `__name__` global, rather than snapshotted at definition time.
+- `__defaults__` and `__kwdefaults__`: built on each access (`f.__defaults__ is f.__defaults__` is `False` when non-`None`); CPython caches them on the function object and permits assignment.
+- Functions in the `os` module report `__module__ == 'os'` across all platforms rather than CPython's underlying platform module (`'posix'` or `'nt'`).
+- Attributes cannot be set on functions — `fn.tag = True` raises `AttributeError: 'function' object has no attribute 'tag' and no __dict__ for setting new attributes`. Functions have no `__dict__`.
 
 ## Walrus assignments in lambda defaults
 
@@ -265,6 +271,13 @@ direct `x == x` (`False` on both). Named tuples inherit all of this from `tuple`
 tuple comparison, so the same `NaN` held as several counts can come back in
 another order (`Counter(a=x, b=x, c=x).most_common(2)` is
 `[('a', x), ('b', x)]` in CPython, `[('b', x), ('a', x)]` in Monty).
+
+## Augmented assignment errors
+
+A failed augmented assignment other than `+=` names the binary operator in its `TypeError`:
+`x = None; x -= None` raises `unsupported operand type(s) for -: 'NoneType' and 'NoneType'` (CPython:
+`for -=:`), and `x **= None` says `for ** or pow():` (CPython: `for **=:`).
+A failed sequence repeat such as `x = [1]; x *= None` is not affected.
 
 ## What *does* work
 

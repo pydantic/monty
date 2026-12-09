@@ -18,13 +18,11 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
     heap::{DropGuard, DropWithContext, HeapData, HeapReadOutput},
-    modules::ModuleFunctions,
     types::{
-        Dict, PyTrait, Tuple, Type, TypeRef, descriptor,
+        Dict, PyTrait, Tuple, TupleVec, Type, TypeRef, descriptor,
         instance::{FastAttributeLookupResult, class_dunder, lookup_attribute_fast},
         key_hash::set_element_hash,
         str::PyStr,
-        tuple::allocate_tuple,
         type_ref::is_class_like,
     },
     value::Value,
@@ -100,8 +98,7 @@ impl VM<'_> {
         vm.push(subject);
         vm.push(keys);
         if let Some(values) = values {
-            let tuple = allocate_tuple(values.into_iter().collect(), vm.heap);
-            vm.push(tuple);
+            vm.push(Tuple::allocate(values, vm.heap));
             vm.push(Value::Bool(true));
         } else {
             vm.push(Value::None);
@@ -140,7 +137,7 @@ impl VM<'_> {
         defer_drop!(cls, this);
         defer_drop!(subject, this);
         if !is_class_object(cls, this) {
-            return Err(ExcType::type_error("called match pattern must be a class"));
+            return Err(ExcType::type_error("class pattern must refer to a class"));
         }
         if !isinstance_check(subject, cls, this)? {
             this.push(Value::None);
@@ -156,8 +153,7 @@ impl VM<'_> {
             return this.match_descriptor_class(cls, kwd_names, nargs);
         }
         let names = class_pattern_names(cls, kwd_names, nargs, None, this)?;
-        let tuple = allocate_tuple(names.into_iter().collect(), this.heap);
-        this.push(tuple);
+        this.push(Tuple::allocate(names, this.heap));
         this.push(Value::Bool(true));
         Ok(())
     }
@@ -171,7 +167,7 @@ impl VM<'_> {
                 descriptor::attribute_helper(),
                 subject.clone_with_heap(this.heap),
                 name.clone_with_heap(this.heap),
-                Value::Builtin(Builtins::Type(ExcType::AttributeError.into())),
+                Value::from(Type::AttributeError),
             ],
         )?;
         this.current_frame_mut().result = FrameResult::MatchAttr;
@@ -185,11 +181,11 @@ impl VM<'_> {
             FrozenFunction::DescriptorMatchClass,
             [
                 descriptor::attribute_helper(),
-                Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::MatchClassNames)),
+                Value::from(FrozenFunctions::MatchClassNames),
                 cls.clone_with_heap(this.heap),
                 kwd_names.clone_with_heap(this.heap),
                 Value::Int(i64::try_from(nargs).expect("pattern count is a byte")),
-                Value::Builtin(Builtins::Type(ExcType::AttributeError.into())),
+                Value::from(Type::AttributeError),
             ],
         )?
         else {
@@ -220,10 +216,7 @@ impl VM<'_> {
             ));
         }
         let names = class_pattern_names(cls, keywords, usize::from(nargs), Some(match_args), this)?;
-        Ok(CallResult::Value(allocate_tuple(
-            names.into_iter().collect(),
-            this.heap,
-        )))
+        Ok(CallResult::Value(Tuple::allocate(names, this.heap)))
     }
 
     /// `MatchAttr`: `[subject, cls, names] -> [subject, cls, names, value, bool]`.
@@ -316,12 +309,12 @@ impl VM<'_> {
 /// `seen` set: a key equal to an earlier one is a `ValueError`, unless an
 /// earlier key was already found missing. Only keys with equal hashes are
 /// compared, so large distinct keys never cost a full `==` each.
-fn lookup_pattern_keys(subject: &Value, keys: &Value, vm: &mut VM<'_>) -> RunResult<Option<Vec<Value>>> {
+fn lookup_pattern_keys(subject: &Value, keys: &Value, vm: &mut VM<'_>) -> RunResult<Option<TupleVec>> {
     let (Some(dict), Some(keys)) = (subject.read_as::<Dict>(vm.heap), keys.read_as::<Tuple>(vm.heap)) else {
         return Ok(None);
     };
     let len = keys.get(vm.heap).as_slice().len();
-    let mut guard = DropGuard::new(Vec::with_capacity(len), vm);
+    let mut guard = DropGuard::new(TupleVec::with_capacity(len), vm);
     let (values, vm) = guard.as_parts_mut();
     let mut hashes = Vec::with_capacity(len);
     for i in 0..len {
@@ -377,8 +370,8 @@ fn class_pattern_names(
     nargs: usize,
     resolved: Option<&Value>,
     vm: &mut VM<'_>,
-) -> RunResult<Vec<Value>> {
-    let mut guard = DropGuard::new(Vec::with_capacity(nargs), vm);
+) -> RunResult<TupleVec> {
+    let mut guard = DropGuard::new(TupleVec::with_capacity(nargs), vm);
     let (names, vm) = guard.as_parts_mut();
     if nargs > 0 {
         match if let Some(value) = resolved {

@@ -1032,6 +1032,50 @@ fn rename_of_mount_root_is_refused_in_both_modes() {
     }
 }
 
+/// A failed rename names both paths, as CPython's `OSError` does for
+/// `os.rename`, whichever end caused the failure and in every mount mode.
+#[test]
+fn rename_errors_name_source_and_destination_in_both_modes() {
+    for (mode, direct) in [
+        (MountMode::ReadWrite, true),
+        (MountMode::OverlayMemory(OverlayState::new()), false),
+    ] {
+        let dir = create_test_dir();
+        let mut mt = mount_at_mnt(&dir, mode);
+
+        let cases = [
+            // Missing source.
+            (
+                "/mnt/nope",
+                "/mnt/x",
+                ExcType::FileNotFoundError,
+                "[Errno 2] No such file or directory: '/mnt/nope' -> '/mnt/x'",
+            ),
+            // Missing destination parent.
+            (
+                "/mnt/hello.txt",
+                "/mnt/no_such_dir/file.txt",
+                ExcType::FileNotFoundError,
+                "[Errno 2] No such file or directory: '/mnt/hello.txt' -> '/mnt/no_such_dir/file.txt'",
+            ),
+            // File onto an existing directory.
+            (
+                "/mnt/hello.txt",
+                "/mnt/subdir",
+                ExcType::IsADirectoryError,
+                "[Errno 21] Is a directory: '/mnt/hello.txt' -> '/mnt/subdir'",
+            ),
+        ];
+        for (src, dst, exc_type, msg) in cases {
+            // Windows answers a file renamed onto a directory with access denied.
+            if direct && cfg!(windows) && exc_type == ExcType::IsADirectoryError {
+                continue;
+            }
+            assert_exc(&call_err(&mut mt, &rename(src, dst)), exc_type, msg);
+        }
+    }
+}
+
 /// `rmdir` of the mount root must be refused in every mode, like rename.
 ///
 /// Without the guard, overlay mode tombstoned the root in memory while writes
@@ -1367,7 +1411,7 @@ fn ovl_mem_rename_deleted_file_fails() {
     assert_exc(
         &err,
         ExcType::FileNotFoundError,
-        "[Errno 2] No such file or directory: '/mnt/hello.txt'",
+        "[Errno 2] No such file or directory: '/mnt/hello.txt' -> '/mnt/other.txt'",
     );
 }
 
@@ -1384,7 +1428,7 @@ fn ovl_mem_rename_nonexistent_file_fails() {
     assert_exc(
         &err,
         ExcType::FileNotFoundError,
-        "[Errno 2] No such file or directory: '/mnt/no_such_file.txt'",
+        "[Errno 2] No such file or directory: '/mnt/no_such_file.txt' -> '/mnt/other.txt'",
     );
 }
 
@@ -1401,7 +1445,7 @@ fn ovl_mem_rename_into_nonexistent_parent_fails() {
     assert_exc(
         &err,
         ExcType::FileNotFoundError,
-        "[Errno 2] No such file or directory: '/mnt/no_such_dir/file.txt'",
+        "[Errno 2] No such file or directory: '/mnt/hello.txt' -> '/mnt/no_such_dir/file.txt'",
     );
 }
 

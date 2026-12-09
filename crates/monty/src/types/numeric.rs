@@ -4,17 +4,16 @@ use monty_macros::pyattrs;
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{Pow, ToPrimitive, float::FloatCore};
-use smallvec::smallvec;
 
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
-    heap::Heap,
+    heap::{Heap, HeapReader},
     intern::StaticStrings,
     py_attrs::PyAttrs,
-    types::{LongInt, TypeRef, allocate_tuple, long_int::bigint_true_divide},
+    types::{LongInt, Tuple, TypeRef, long_int::bigint_true_divide},
     value::Value,
 };
 
@@ -71,7 +70,7 @@ pub(crate) fn round_bigint(n: &BigInt, k: u64, heap: &Heap) -> Value {
 }
 
 /// Rounds a float, returning an integer only when precision is omitted or `None`.
-pub(crate) fn round_float(value: f64, digits: Option<i64>, heap: &Heap) -> RunResult<Value> {
+pub(crate) fn round_float(value: f64, digits: Option<i64>, heap: &HeapReader<'_>) -> RunResult<Value> {
     if let Some(digits) = digits {
         round_float_to_digits(value, digits, heap).map(Value::Float)
     } else {
@@ -95,7 +94,7 @@ fn bankers_round(value: f64) -> f64 {
 }
 
 /// Rounds the exact binary value on a decimal grid before converting back to `f64`.
-fn round_float_to_digits(value: f64, digits: i64, heap: &Heap) -> RunResult<f64> {
+fn round_float_to_digits(value: f64, digits: i64, heap: &HeapReader<'_>) -> RunResult<f64> {
     // Beyond binary64's decimal precision bounds, rounding cannot change a finite value
     // or must produce zero. Bound the powers before handling arbitrary-sized precision.
     if !value.is_finite() || value == 0.0 || digits > 323 {
@@ -133,7 +132,7 @@ fn round_float_to_digits(value: f64, digits: i64, heap: &Heap) -> RunResult<f64>
         quotient += 1u8;
     }
     let rounded = if digits >= 0 {
-        bigint_true_divide(&quotient, &factor, &heap.tracker)?
+        bigint_true_divide(&quotient, &factor, heap.tracker())?
     } else {
         (quotient * factor)
             .to_f64()
@@ -218,7 +217,7 @@ pub(crate) fn float_as_integer_ratio(value: f64, heap: &Heap) -> RunResult<Value
         return Err(ExcType::value_error("cannot convert NaN to integer ratio"));
     }
     if value == 0.0 {
-        return Ok(allocate_tuple(smallvec![Value::Int(0), Value::Int(1)], heap));
+        return Ok(Tuple::two([Value::Int(0), Value::Int(1)], heap));
     }
     let (mut numerator, k) = float_as_ratio(value.abs());
     if value.is_sign_negative() {
@@ -232,7 +231,7 @@ pub(crate) fn float_as_integer_ratio(value: f64, heap: &Heap) -> RunResult<Value
     } else {
         LongInt::new(BigInt::from(1u8) << k).into_value(heap)
     };
-    Ok(allocate_tuple(smallvec![num_val, den_val], heap))
+    Ok(Tuple::two([num_val, den_val], heap))
 }
 
 pub(crate) struct PyFloatImpl;

@@ -257,7 +257,7 @@ impl VM<'_> {
             Ok(CallResult::Value(module))
         } else if let Some(vendored) = VendoredSource::find(&name) {
             // TODO(#1275): compile vendored modules once rather than in every session.
-            self.run_file_module(name, &vendored.path(), &Arc::from(vendored.source()))?;
+            self.run_file_module(&name, &vendored.path(), &Arc::from(vendored.source()))?;
             Ok(CallResult::FramePushed)
         } else if !SANDBOX_MODULE_NAMES.contains(&name.as_str())
             && let Some(dirs) = search_path(self)
@@ -290,7 +290,7 @@ impl VM<'_> {
     ) -> Result<FrameExit, RunError> {
         match (result, eager_call_id) {
             (ExtFunctionResult::Return(obj), None) => self.resume(obj),
-            (ExtFunctionResult::ModuleFile(file), None) => self.resume_import_file(pending.name, file),
+            (ExtFunctionResult::ModuleFile(file), None) => self.resume_import_file(&pending.name, file),
             (ExtFunctionResult::Error(exc), None) => {
                 let mut raise = ExceptionRaise::from(exc);
                 raise.hide_caret = true;
@@ -307,12 +307,16 @@ impl VM<'_> {
     }
 
     /// Runs the file the host found as the module `name`.
-    fn resume_import_file(&mut self, name: String, file: ModuleFile) -> Result<FrameExit, RunError> {
+    fn resume_import_file(&mut self, name: &str, file: ModuleFile) -> Result<FrameExit, RunError> {
+        if file.is_stub() {
+            let message = format!("import of '{name}' cannot execute a type stub");
+            return self.resume_with_exception(SimpleException::new_msg(ExcType::RuntimeError, message).into());
+        }
         let source = Arc::from(file.source);
         // Compiling is execution: it counts against the time limits.
-        self.heap.tracker.on_execution_start();
+        self.heap.tracker().on_execution_start();
         let result = self.run_file_module(name, &file.path, &source);
-        self.heap.tracker.on_execution_stop();
+        self.heap.tracker().on_execution_stop();
         match result {
             Ok(()) => self.run_external(),
             Err(err) => self.resume_with_exception(err),
@@ -363,11 +367,11 @@ impl VM<'_> {
     /// Runs `source`, read from `path`, as the module `name`: caches the module,
     /// pushes it as the import's result, then pushes its body's frame, which
     /// leaves it there on return (see `CallFrame::is_initializer`).
-    fn run_file_module(&mut self, name: String, path: &str, source: &Arc<str>) -> RunResult<()> {
-        let namespace = self.module_namespace(&name, path);
-        let module = Module::file(name.clone(), namespace, path.to_owned());
+    fn run_file_module(&mut self, name: &str, path: &str, source: &Arc<str>) -> RunResult<()> {
+        let namespace = self.module_namespace(name, path);
+        let module = Module::file(name.to_owned(), namespace, path.to_owned());
         let module_id = self.heap.allocate(HeapData::Module(Box::new(module)));
-        self.modules.insert(name, module_id, self.heap);
+        self.modules.insert(name.to_owned(), module_id, self.heap);
         self.may_have_unfinished_imports = true;
         self.push(Value::Ref(module_id));
 
@@ -382,7 +386,9 @@ impl VM<'_> {
         // package otherwise recompiles every module in every session.
         let kind = SnippetSource::File { path };
         match compile_and_push(kind, source, SnippetNames::NameOverDict, frame_namespace, self) {
-            Ok(_) => {
+            Ok(function) => {
+                self.modules
+                    .set_source(name, self.interns.get_function(function).name.position.filename);
                 self.current_frame_mut().is_initializer = true;
                 Ok(())
             }
@@ -411,7 +417,7 @@ impl VM<'_> {
         ];
         if let Some(dir) = package_dir {
             let dir = Value::from_str(dir, self.heap);
-            entries.push(("__path__", Value::allocate(List::new(vec![dir]), self.heap)));
+            entries.push(("__path__", List::allocate(vec![dir], self.heap)));
         }
         let mut dict = Dict::new();
         for (key, value) in entries {

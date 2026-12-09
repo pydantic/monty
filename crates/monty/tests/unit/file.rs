@@ -3,13 +3,14 @@ use monty_types::ResourceTracker;
 use super::*;
 use crate::{
     defer_drop_mut,
+    heap::TrackedHeap,
     intern::CompileInterns,
     run::{Program, SessionTables},
 };
 
 #[test]
 fn binary_file_reads_interned_bytes_from_buffer() {
-    let mut heap = Heap::new(16, ResourceTracker::default());
+    let mut heap = TrackedHeap::new(16, ResourceTracker::default());
     let mut tables = SessionTables::default();
     let program = Program::for_tests();
     let id = CompileInterns::direct(&mut tables.interns).intern_bytes(b"\xff\n");

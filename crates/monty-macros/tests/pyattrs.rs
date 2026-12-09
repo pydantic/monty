@@ -206,12 +206,41 @@ fn rejects_invalid_attribute_declarations() {
         ),
     ] {
         let input = syn::parse_str(&format!("impl PyAttrs for Methods {{ {members} }}")).unwrap();
-        assert_eq!(expansion::expand(input).unwrap_err().to_string(), expected, "{members}");
+        assert_eq!(
+            expansion::expand(quote::quote!(), input).unwrap_err().to_string(),
+            expected,
+            "{members}"
+        );
     }
 
     let inherent = syn::parse_quote!(impl Methods {});
     assert_eq!(
-        expansion::expand(inherent).unwrap_err().to_string(),
+        expansion::expand(quote::quote!(), inherent).unwrap_err().to_string(),
         "#[pyattrs] requires a trait implementation"
     );
+}
+
+#[test]
+fn rejects_invalid_pytrait_adapters() {
+    for (options, members, expected) in [
+        ("other(__iter__)", "", "expected pytrait_adapters(...)"),
+        ("pytrait_adapters(__missing__)", "", "unknown PyTrait adapter"),
+        (
+            "pytrait_adapters(__iter__, __iter__)",
+            "",
+            "duplicate Python attribute name",
+        ),
+        (
+            "pytrait_adapters(__eq__)",
+            "#[pymethod(DunderEq)] fn equal() {}",
+            "duplicate Python attribute name",
+        ),
+    ] {
+        let input = syn::parse_str(&format!(
+            "impl PyAttrs for Methods {{ type Receiver = PyInt<'h>; {members} }}"
+        ))
+        .unwrap();
+        let error = expansion::expand(options.parse().unwrap(), input).unwrap_err();
+        assert_eq!(error.to_string(), expected, "{options}");
+    }
 }

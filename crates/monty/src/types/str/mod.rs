@@ -5,15 +5,14 @@ mod heap_str;
 mod inline_str;
 mod iterator;
 
-use std::{fmt::Write, iter, mem, str, str::FromStr};
+use std::{fmt::Write, iter, mem, ops::Range, str, str::FromStr};
 
 pub(crate) use heap_str::HeapStr;
 pub(crate) use inline_str::InlineStr;
 pub(crate) use iterator::StringIterator;
 use monty_macros::pyattrs;
-use monty_types::{ResourceError, ResourceTracker};
+use monty_types::ResourceTracker;
 pub use monty_types::{StringRepr, string_repr_fmt};
-use smallvec::smallvec;
 
 use self::fast_offsets::Anchor;
 use super::{
@@ -26,23 +25,24 @@ use crate::{
     bytecode::{CallResult, VM},
     codecs::Codec,
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, checked_type_error},
     hash::{HashValue, hash_python_str},
     heap::{DropGuard, DropWithContext, Heap, HeapObjectRead, HeapReader},
     identity::Identity,
-    intern::{Interns, StaticStrings, StringId},
+    intern::{StaticStrings, StringId},
     percent_format::percent_format,
     py_attrs::PyAttrs,
     py_value::PyValue,
-    resource_checks::{check_estimated_size, check_replace_size, collect_checked, push_checked, repeated_len},
+    resource_checks::{check_estimated_size, check_replace_size, repeated_len},
     str_format::{str_format, str_format_map},
     string_builder::StringBuilder,
     types::{
         LazyHeapSet, Slice, Tuple, Type, TypeRef,
+        list::ListBuilder,
         py_trait::PyObjectIdentity,
         slice::{SearchRange, search_range, slice_collect_iterator},
     },
-    value::{VALUE_SIZE, Value, eq_str},
+    value::{Value, eq_str},
 };
 
 /// A string view that preserves Python identity.
@@ -93,7 +93,7 @@ impl<'h> PyStr<'h> {
         let encoding = ctor_str_arg(encoding.as_ref(), "utf-8", vm)?;
         let errors = ctor_str_arg(errors.as_ref(), "strict", vm)?;
         let codec = Codec::find(encoding).ok_or_else(|| ExcType::lookup_error_unknown_encoding(encoding))?;
-        let s = codec.decode(bytes, errors)?;
+        let s = codec.decode(bytes, errors, vm.heap.tracker())?;
         Ok(Value::from_str(s, vm.heap))
     }
 
@@ -155,6 +155,16 @@ impl<'h> PyStr<'h> {
         }
     }
 
+    fn checked_is_ascii(&self, vm: &VM<'h>) -> RunResult<bool> {
+        let tracker = vm.heap.tracker();
+        match self {
+            Self::Heap(value) if tracker.has_time_limit() => {
+                Ok(value.get(vm.heap).checked_is_ascii(|| tracker.check_time())?)
+            }
+            _ => Ok(self.is_ascii(vm)),
+        }
+    }
+
     /// Reuses cached counts and counts short strings on demand.
     fn known_char_len(&self, vm: &VM<'h>) -> Option<usize> {
         match self {
@@ -165,7 +175,7 @@ impl<'h> PyStr<'h> {
     }
 
     fn checked_char_len(&self, vm: &VM<'h>) -> RunResult<usize> {
-        let check_time = || vm.heap.tracker.check_time();
+        let check_time = || vm.heap.tracker().check_time();
         match self {
             Self::Heap(value) => Ok(value.get(vm.heap).checked_char_len(check_time)?),
             Self::Interned(id) => match vm.interns.known_str_char_len(*id) {
@@ -218,7 +228,7 @@ impl<'h> PyStr<'h> {
         if matches!(self, Self::Inline(_)) {
             return Ok(text.chars().nth(index));
         }
-        let byte = fast_offsets::byte_offset(text, characters, None, index, || vm.heap.tracker.check_time())?;
+        let byte = fast_offsets::byte_offset(text, characters, None, index, || vm.heap.tracker().check_time())?;
         Ok(text[byte..].chars().next())
     }
 
@@ -241,7 +251,7 @@ impl<'h> PyStr<'h> {
                 end,
             ));
         }
-        let check_time = || vm.heap.tracker.check_time();
+        let check_time = || vm.heap.tracker().check_time();
         let start_byte = fast_offsets::byte_offset(text, characters, None, start, check_time)?;
         let start = Anchor {
             character: start,
@@ -253,6 +263,28 @@ impl<'h> PyStr<'h> {
         Ok((start, end_byte))
     }
 
+    /// The byte range of the characters `pos..endpos`, clamped into the string as `re`'s
+    /// `pos` and `endpos` are, or `None` when `pos` is past `endpos`.
+    ///
+    /// A range covering the whole string needs only the byte length; others reuse the
+    /// cached character count and the fast offset scan.
+    pub(crate) fn clamped_byte_range(&self, pos: i64, endpos: i64, vm: &VM<'h>) -> RunResult<Option<Range<usize>>> {
+        let bytes = self.as_str(vm).len();
+        // A string has no more characters than bytes, so these bounds cover all of it.
+        if pos <= 0 && i64::try_from(bytes).is_ok_and(|bytes| endpos >= bytes) {
+            return Ok(Some(0..bytes));
+        }
+        let characters = self.checked_char_len(vm)?;
+        Ok(match clamped_range(pos, endpos, characters) {
+            None => None,
+            Some(range) if range == (0..characters) => Some(0..bytes),
+            Some(range) => {
+                let (start, end) = self.byte_range(range.start, range.end, vm)?;
+                Some(start.byte..end)
+            }
+        })
+    }
+
     /// Converts a search match at or after the search start to a character index.
     /// Both offsets lie on UTF-8 boundaries.
     fn char_index_of(&self, byte_offset: usize, start: Anchor, vm: &VM<'h>) -> RunResult<usize> {
@@ -261,12 +293,8 @@ impl<'h> PyStr<'h> {
             return Ok(start.character);
         }
         let text = self.as_str(vm);
-        let check_time = || vm.heap.tracker.check_time();
-        let ascii = match self {
-            Self::Heap(value) => value.get(vm.heap).checked_is_ascii(check_time)?,
-            _ => self.is_ascii(vm),
-        };
-        if ascii {
+        let check_time = || vm.heap.tracker().check_time();
+        if self.checked_is_ascii(vm)? {
             return Ok(byte_offset);
         }
         // The shorter suffix saves work only when we can subtract it from a cached total.
@@ -348,7 +376,7 @@ impl<'h> PyTrait<'h> for PyStr<'h> {
     }
 
     fn py_contains_impl(&self, item: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        str_contains(self.as_str(vm), item, vm.heap, vm.interns).map(Some)
+        str_contains(self.as_str(vm), item, vm).map(Some)
     }
 
     fn py_mul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -371,7 +399,7 @@ impl<'h> PyTrait<'h> for PyStr<'h> {
     }
 
     fn py_mod_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let template = copy_format_template(self.as_str(vm), &vm.heap.tracker)?;
+        let template = copy_format_template(self.as_str(vm), vm.heap.tracker())?;
         percent_format(&template, other, vm).map(Some)
     }
 
@@ -460,7 +488,7 @@ impl Value {
     fn from_str_fragments<'a>(
         fragments: impl IntoIterator<Item = &'a str>,
         ascii: Option<bool>,
-        heap: &Heap,
+        heap: &HeapReader<'_>,
     ) -> RunResult<Self> {
         let mut fragments = fragments.into_iter().fuse();
         let mut bytes = [0; InlineStr::CAPACITY];
@@ -484,7 +512,7 @@ impl Value {
         // Reserve room for both operands in a two-string concatenation.
         let next = fragments.next().unwrap_or_default();
         let capacity = len.saturating_add(fragment.len()).saturating_add(next.len());
-        check_estimated_size(capacity, &heap.tracker)?;
+        check_estimated_size(capacity, heap.tracker())?;
         let mut text = String::new();
         text.try_reserve_exact(capacity)
             .map_err(|_| ExcType::allocation_too_large())?;
@@ -492,7 +520,7 @@ impl Value {
         text.push_str(fragment);
         text.push_str(next);
 
-        let mut builder = StringBuilder::from_existing(text, &heap.tracker);
+        let mut builder = StringBuilder::from_existing(text, heap.tracker());
         for fragment in fragments {
             builder.push_str(fragment)?;
         }
@@ -516,7 +544,7 @@ fn repeat_str<'h>(value: &PyStr<'h>, count: usize, vm: &VM<'h>) -> RunResult<Val
         return Value::from_str_fragments(iter::repeat_n(text, count), None, vm.heap);
     }
 
-    check_estimated_size(total, &vm.heap.tracker)?;
+    check_estimated_size(total, vm.heap.tracker())?;
     let mut repeated = String::new();
     repeated
         .try_reserve_exact(total)
@@ -675,9 +703,40 @@ fn dict_pairs(x: &Value, vm: &mut VM<'_>) -> RunResult<Vec<(Value, Value)>> {
     Ok(guard.into_inner())
 }
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(
+    __len__,
+    __iter__,
+    __repr__,
+    __str__,
+    __hash__,
+    __getitem__,
+    __contains__,
+    __eq__,
+    __lt__,
+    __le__,
+    __gt__,
+    __ge__,
+    __add__,
+    __mul__,
+    __rmul__,
+    __mod__
+))]
 impl<'h> PyAttrs<'h> for PyStr<'h> {
     type Receiver = PyStr<'h>;
+
+    #[pymethod(DunderFormat)]
+    fn __format__(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let spec = args
+            .reject_kwargs("str.__format__", vm.heap)?
+            .get_one_arg("str.__format__", vm.heap)?;
+        defer_drop!(spec, vm);
+        let Some(spec) = spec.as_str(vm) else {
+            let name = spec.py_type_name_ref(vm);
+            return checked_type_error(vm, format_args!("__format__() argument must be str, not {name}"));
+        };
+        let formatted = vm.format_runtime_string(s.as_str(vm), spec)?;
+        Ok(Value::from_str(formatted, vm.heap))
+    }
 
     /// Copies the receiver before lookups can run Python code that re-enters the heap.
     #[pymethod(Translate)]
@@ -689,11 +748,11 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         }
         let table = args.get_one_arg("str.translate", vm.heap)?;
         defer_drop!(table, vm);
-        let text = copy_format_template(s.as_str(vm), &vm.heap.tracker)?;
-        // The builder borrows the tracker, which the lookups need `vm` for, so it only lives within one append.
-        let mut out = StringBuilder::with_capacity(text.len(), &vm.heap.tracker)?.finish_raw()?;
+        let tracker = vm.heap.tracker();
+        let text = copy_format_template(s.as_str(vm), tracker)?;
+        let mut builder = StringBuilder::with_capacity(text.len(), tracker)?;
         for (i, c) in text.chars().enumerate() {
-            vm.heap.tracker.check_time_every(i)?;
+            tracker.check_time_every(i)?;
             let key = Value::Int(i64::from(u32::from(c)));
             // `None` is a lookup miss, which keeps the character.
             let mapped = match table.py_getitem(&key, vm) {
@@ -702,14 +761,12 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
                 Err(error) => return Err(error),
             };
             defer_drop!(mapped, vm);
-            let mut builder = StringBuilder::from_existing(out, &vm.heap.tracker);
             match mapped {
                 Some(mapped) => push_mapped(&mut builder, mapped, vm)?,
                 None => builder.push(c)?,
             }
-            out = builder.finish_raw()?;
         }
-        Ok(Value::from_str(out, vm.heap))
+        builder.finish(vm.heap)
     }
 
     #[pyclassmethod(Maketrans)]
@@ -727,21 +784,20 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
             }
             None => dict_pairs(x, vm)?,
         };
-        let dict = Dict::from_pairs(pairs, vm)?;
-        Ok(CallResult::Value(Value::allocate(dict, vm.heap)))
+        Ok(CallResult::Value(Dict::allocate_from_pairs(pairs, vm)?))
     }
 
     #[pymethod(Lower)]
     fn lower(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.lower", vm.heap)?;
-        let result = lowercase(s.as_str(vm), &vm.heap.tracker)?;
+        let result = lowercase(s.as_str(vm), vm.heap.tracker())?;
         Ok(Value::from_str(result, vm.heap))
     }
 
     #[pymethod(Upper)]
     fn upper(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.upper", vm.heap)?;
-        let result = uppercase(s.as_str(vm), &vm.heap.tracker)?;
+        let result = uppercase(s.as_str(vm), vm.heap.tracker())?;
         Ok(Value::from_str(result, vm.heap))
     }
 
@@ -749,7 +805,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     fn capitalize(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.capitalize", vm.heap)?;
         let s = s.as_str(vm);
-        let result = map_case(s, &vm.heap.tracker, |out, i, c| {
+        let result = map_case(s, vm.heap.tracker(), |out, i, c| {
             if i == 0 {
                 type_record(c).push_title(out, c);
             } else {
@@ -764,7 +820,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         args.check_zero_args("str.title", vm.heap)?;
         let s = s.as_str(vm);
         let mut prev_is_cased = false;
-        let result = map_case(s, &vm.heap.tracker, |out, i, c| {
+        let result = map_case(s, vm.heap.tracker(), |out, i, c| {
             let record = type_record(c);
             if prev_is_cased {
                 record.push_lower(out, s, i, c);
@@ -780,7 +836,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     fn swapcase(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.swapcase", vm.heap)?;
         let s = s.as_str(vm);
-        let result = map_case(s, &vm.heap.tracker, |out, i, c| {
+        let result = map_case(s, vm.heap.tracker(), |out, i, c| {
             let record = type_record(c);
             if record.is_upper() {
                 record.push_lower(out, s, i, c);
@@ -796,7 +852,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     #[pymethod(Casefold)]
     fn casefold(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.casefold", vm.heap)?;
-        let result = casefold(s.as_str(vm), &vm.heap.tracker)?;
+        let result = casefold(s.as_str(vm), vm.heap.tracker())?;
         Ok(Value::from_str(result, vm.heap))
     }
 
@@ -866,7 +922,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     #[pymethod(Isascii)]
     fn isascii(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.isascii", vm.heap)?;
-        Ok(Value::Bool(s.is_ascii(vm)))
+        Ok(Value::Bool(s.checked_is_ascii(vm)?))
     }
 
     #[pymethod(Isdecimal)]
@@ -1095,51 +1151,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     fn split(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let SplitArgs { sep, maxsplit } = SplitArgs::from_args(args, vm)?;
         let (sep, maxsplit) = coerce_split_args(sep, maxsplit, vm)?;
-        // Guarded before the subject borrow, so a limit error mid-loop releases the pieces built so far.
-        let mut items_guard = DropGuard::new(Vec::new(), vm);
-        let (list_items, vm) = items_guard.as_parts_mut();
-        let s = s.as_str(vm);
-
-        let parts: Vec<&str> = match &sep {
-            Some(sep) => {
-                // Empty separator raises ValueError
-                if sep.is_empty() {
-                    return Err(ExcType::value_error_empty_separator());
-                }
-                if maxsplit < 0 {
-                    collect_checked(s.split(sep.as_str()), &vm.heap.tracker)?
-                } else {
-                    // Safe cast: we've checked maxsplit >= 0
-                    let max = usize::try_from(maxsplit).unwrap_or(usize::MAX);
-                    collect_checked(s.splitn(max.saturating_add(1), sep.as_str()), &vm.heap.tracker)?
-                }
-            }
-            None => {
-                // Split on whitespace, filtering empty strings
-                if maxsplit < 0 {
-                    collect_checked(s.split(is_space).filter(|part| !part.is_empty()), &vm.heap.tracker)?
-                } else {
-                    // Safe cast: we've checked maxsplit >= 0
-                    let max = usize::try_from(maxsplit).unwrap_or(usize::MAX);
-                    split_whitespace_n(s, max, &vm.heap.tracker)?
-                }
-            }
-        };
-
-        // Convert to list of strings (using interned empty string when applicable)
-        vm.heap
-            .tracker
-            .check_allocation(parts.len().saturating_mul(VALUE_SIZE))?;
-        // `with_capacity` allocates directly; `reserve` on the empty guarded `Vec` takes the grow path.
-        *list_items = Vec::with_capacity(parts.len());
-        for (i, part) in parts.into_iter().enumerate() {
-            vm.heap.tracker.check_memory_time_every(i)?;
-            list_items.push(Value::from_str(part, vm.heap));
-        }
-
-        let (list_items, vm) = items_guard.into_parts();
-        let list = super::List::new(list_items);
-        Ok(Value::allocate(list, vm.heap))
+        split_parts(s, sep.as_deref(), maxsplit, false, vm)
     }
 
     /// Implements Python's `str.rsplit(sep?, maxsplit?)` method.
@@ -1150,55 +1162,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     fn rsplit(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let RsplitArgs { sep, maxsplit } = RsplitArgs::from_args(args, vm)?;
         let (sep, maxsplit) = coerce_split_args(sep, maxsplit, vm)?;
-        // Guarded before the subject borrow, so a limit error mid-loop releases the pieces built so far.
-        let mut items_guard = DropGuard::new(Vec::new(), vm);
-        let (list_items, vm) = items_guard.as_parts_mut();
-        let s = s.as_str(vm);
-
-        let parts: Vec<&str> = match &sep {
-            Some(sep) => {
-                // Empty separator raises ValueError
-                if sep.is_empty() {
-                    return Err(ExcType::value_error_empty_separator());
-                }
-                if maxsplit < 0 {
-                    let mut parts = collect_checked(s.rsplit(sep.as_str()), &vm.heap.tracker)?;
-                    parts.reverse();
-                    parts
-                } else {
-                    // Safe cast: we've checked maxsplit >= 0
-                    let max = usize::try_from(maxsplit).unwrap_or(usize::MAX);
-                    let mut parts = collect_checked(s.rsplitn(max.saturating_add(1), sep.as_str()), &vm.heap.tracker)?;
-                    parts.reverse();
-                    parts
-                }
-            }
-            None => {
-                // Split on whitespace from right
-                if maxsplit < 0 {
-                    collect_checked(s.split(is_space).filter(|part| !part.is_empty()), &vm.heap.tracker)?
-                } else {
-                    // Safe cast: we've checked maxsplit >= 0
-                    let max = usize::try_from(maxsplit).unwrap_or(usize::MAX);
-                    rsplit_whitespace_n(s, max, &vm.heap.tracker)?
-                }
-            }
-        };
-
-        // Convert to list of strings (using interned empty string when applicable)
-        vm.heap
-            .tracker
-            .check_allocation(parts.len().saturating_mul(VALUE_SIZE))?;
-        // `with_capacity` allocates directly; `reserve` on the empty guarded `Vec` takes the grow path.
-        *list_items = Vec::with_capacity(parts.len());
-        for (i, part) in parts.into_iter().enumerate() {
-            vm.heap.tracker.check_memory_time_every(i)?;
-            list_items.push(Value::from_str(part, vm.heap));
-        }
-
-        let (list_items, vm) = items_guard.into_parts();
-        let list = super::List::new(list_items);
-        Ok(Value::allocate(list, vm.heap))
+        split_parts(s, sep.as_deref(), maxsplit, true, vm)
     }
 
     /// Implements Python's `str.splitlines(keepends?)` method.
@@ -1220,8 +1184,8 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         };
 
         let keepends = parse_splitlines_args(args, vm)?;
-        // Guarded before the subject borrow, so a limit error mid-loop releases the lines built so far.
-        let mut lines_guard = DropGuard::new(Vec::new(), vm);
+        let tracker = vm.heap.tracker();
+        let mut lines_guard = DropGuard::new(ListBuilder::new(tracker), vm);
         let (lines, vm) = lines_guard.as_parts_mut();
         let s = s.as_str(vm);
 
@@ -1230,7 +1194,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         let len = bytes.len();
 
         while start < len {
-            vm.heap.tracker.check_memory_time_every(lines.len())?;
+            tracker.check_memory_time_every(lines.len())?;
 
             // Find the next line ending
             let mut end = start;
@@ -1264,19 +1228,12 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
 
             let line = if keepends { &s[start..end] } else { &s[start..line_end] };
 
-            // Empty and short lines cost no heap entry, so the per-item poll alone
-            // cannot stop the buffer's own doubling crossing the hard limit.
-            vm.heap
-                .tracker
-                .check_growth(lines.len(), lines.capacity(), VALUE_SIZE)?;
-            lines.push(Value::from_str(line, vm.heap));
-
+            lines.push_with(|| Ok(Value::from_str(line, vm.heap)))?;
             start = end;
         }
 
         let (lines, vm) = lines_guard.into_parts();
-        let list = super::List::new(lines);
-        Ok(Value::allocate(list, vm.heap))
+        Ok(lines.finish(vm.heap))
     }
 
     /// Implements Python's `str.partition(sep)` method.
@@ -1303,10 +1260,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         let sep_val = Value::from_str(sep_found, vm.heap);
         let after_val = Value::from_str(after, vm.heap);
 
-        Ok(super::allocate_tuple(
-            smallvec![before_val, sep_val, after_val],
-            vm.heap,
-        ))
+        Ok(Tuple::three([before_val, sep_val, after_val], vm.heap))
     }
 
     /// Implements Python's `str.rpartition(sep)` method.
@@ -1333,10 +1287,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         let sep_val = Value::from_str(sep_found, vm.heap);
         let after_val = Value::from_str(after, vm.heap);
 
-        Ok(super::allocate_tuple(
-            smallvec![before_val, sep_val, after_val],
-            vm.heap,
-        ))
+        Ok(Tuple::three([before_val, sep_val, after_val], vm.heap))
     }
 
     /// Implements Python's `str.replace(old, new, count?)` method.
@@ -1353,7 +1304,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         let s = s.as_str(vm);
         let count = count.0;
 
-        check_replace_size(s.len(), old.len(), new.len(), count, &vm.heap.tracker)?;
+        check_replace_size(s.len(), old.len(), new.len(), count, vm.heap.tracker())?;
 
         let result = if count < 0 {
             s.replace(old, new)
@@ -1384,7 +1335,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
             // `width * fillchar.len_utf8()` would mis-charge the `s`-slot bytes.
             let total_pad = width - len;
             let capacity = s.len().saturating_add(total_pad.saturating_mul(fillchar.len_utf8()));
-            let mut builder = StringBuilder::with_capacity(capacity, &vm.heap.tracker)?;
+            let mut builder = StringBuilder::with_capacity(capacity, vm.heap.tracker())?;
             // CPython puts the odd fill unit on the left only when `width` is also odd.
             let left_pad = total_pad / 2 + (total_pad & width & 1);
             let right_pad = total_pad - left_pad;
@@ -1413,7 +1364,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         } else {
             let pad = width - len;
             let capacity = s.len().saturating_add(pad.saturating_mul(fillchar.len_utf8()));
-            let mut builder = StringBuilder::with_capacity(capacity, &vm.heap.tracker)?;
+            let mut builder = StringBuilder::with_capacity(capacity, vm.heap.tracker())?;
             builder.push_str(s)?;
             for _ in 0..pad {
                 builder.push(fillchar)?;
@@ -1436,7 +1387,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         } else {
             let pad = width - len;
             let capacity = s.len().saturating_add(pad.saturating_mul(fillchar.len_utf8()));
-            let mut builder = StringBuilder::with_capacity(capacity, &vm.heap.tracker)?;
+            let mut builder = StringBuilder::with_capacity(capacity, vm.heap.tracker())?;
             for _ in 0..pad {
                 builder.push(fillchar)?;
             }
@@ -1472,7 +1423,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
             // rather than `width` (character count).
             let pad = width - len;
             let capacity = s.len().saturating_add(pad);
-            let mut builder = StringBuilder::with_capacity(capacity, &vm.heap.tracker)?;
+            let mut builder = StringBuilder::with_capacity(capacity, vm.heap.tracker())?;
             let mut chars = s.chars();
             let first = chars.next();
 
@@ -1520,7 +1471,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         // unbounded builder — its 2× growth policy rejects the build at the first
         // push that would exceed the memory limit, capping wasted intermediate
         // allocation to `O(limit)`.
-        let mut builder = StringBuilder::new(&vm.heap.tracker);
+        let mut builder = StringBuilder::new(vm.heap.tracker());
         let mut column = 0;
 
         for c in s.chars() {
@@ -1547,7 +1498,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
 
     #[pymethod(Format)]
     fn format(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let template = match copy_format_template(s.as_str(vm), &vm.heap.tracker) {
+        let template = match copy_format_template(s.as_str(vm), vm.heap.tracker()) {
             Ok(template) => template,
             Err(error) => {
                 args.drop_with(vm);
@@ -1562,15 +1513,14 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         let args = args.reject_kwargs("str.format_map", vm.heap)?;
         let mapping = args.get_one_arg("str.format_map", vm.heap)?;
         defer_drop!(mapping, vm);
-        let template = copy_format_template(s.as_str(vm), &vm.heap.tracker)?;
+        let template = copy_format_template(s.as_str(vm), vm.heap.tracker())?;
         str_format_map(&template, mapping, vm)
     }
 
     /// Implements Python's `str.encode(encoding='utf-8', errors='strict')` method.
     ///
     /// Returns an encoded version of the string as a bytes object. Encoding-name
-    /// resolution and the codec implementations (UTF-8, ASCII, UTF-16/32
-    /// families) live in [`crate::codecs`]. Like CPython, the error handler name
+    /// resolution and the codec implementations live in [`crate::codecs`]. Like CPython, the error handler name
     /// is only looked up (and validated) when an actual encoding error occurs —
     /// `'hello'.encode('ascii', 'bogus')` succeeds because there's nothing for
     /// the handler to do.
@@ -1583,8 +1533,8 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         let errors = errors.as_ref().map_or("strict", |e| e.as_str(vm));
 
         let codec = Codec::find(encoding).ok_or_else(|| ExcType::lookup_error_unknown_encoding(encoding))?;
-        let bytes = codec.encode(s.as_str(vm), errors, &vm.heap.tracker)?;
-        Ok(Value::allocate(Bytes::new(bytes), vm.heap))
+        let bytes = codec.encode(s.as_str(vm), errors, vm.heap.tracker())?;
+        Ok(Bytes::allocate(bytes, vm.heap))
     }
 
     #[pymethod(Isidentifier)]
@@ -1907,60 +1857,75 @@ struct RsplitArgs {
     maxsplit: Value,
 }
 
-/// Split string on whitespace, returning at most `maxsplit + 1` parts.
-fn split_whitespace_n<'a>(
-    s: &'a str,
-    maxsplit: usize,
-    tracker: &ResourceTracker,
-) -> Result<Vec<&'a str>, ResourceError> {
-    let mut parts = Vec::new();
-    let mut remaining = s.trim_start_matches(is_space);
-    let mut count = 0;
-
-    while !remaining.is_empty() && count < maxsplit {
-        if let Some(end) = remaining.find(is_space) {
-            push_checked(&mut parts, &remaining[..end], tracker)?;
-            remaining = remaining[end..].trim_start_matches(is_space);
-            count += 1;
-        } else {
-            break;
-        }
+/// Builds the result directly from the split iterator, without buffering slices.
+fn split_parts<'h>(
+    s: &PyStr<'h>,
+    sep: Option<&str>,
+    maxsplit: i64,
+    reverse: bool,
+    vm: &mut VM<'h>,
+) -> RunResult<Value> {
+    let mut items_guard = DropGuard::new(ListBuilder::new(vm.heap.tracker()), vm);
+    let (items, vm) = items_guard.as_parts_mut();
+    let s = s.as_str(vm);
+    let max = usize::try_from(maxsplit).unwrap_or(usize::MAX);
+    match (sep, maxsplit < 0, reverse) {
+        (Some(""), _, _) => return Err(ExcType::value_error_empty_separator()),
+        (Some(sep), true, false) => push_str_parts(items, s.split(sep), vm.heap)?,
+        (Some(sep), true, true) => push_str_parts(items, s.rsplit(sep), vm.heap)?,
+        (Some(sep), false, false) => push_str_parts(items, s.splitn(max.saturating_add(1), sep), vm.heap)?,
+        (Some(sep), false, true) => push_str_parts(items, s.rsplitn(max.saturating_add(1), sep), vm.heap)?,
+        (None, true, _) => push_str_parts(items, s.split(is_space).filter(|part| !part.is_empty()), vm.heap)?,
+        (None, false, _) => push_str_parts(items, split_whitespace_n(s, max, reverse), vm.heap)?,
     }
-
-    if !remaining.is_empty() {
-        push_checked(&mut parts, remaining, tracker)?;
+    if reverse && (sep.is_some() || maxsplit >= 0) {
+        items.reverse();
     }
-
-    Ok(parts)
+    let (items, vm) = items_guard.into_parts();
+    Ok(items.finish(vm.heap))
 }
 
-/// Split string on whitespace from the right, returning at most `maxsplit + 1` parts.
-fn rsplit_whitespace_n<'a>(
-    s: &'a str,
-    maxsplit: usize,
-    tracker: &ResourceTracker,
-) -> Result<Vec<&'a str>, ResourceError> {
-    let mut parts = Vec::new();
-    let mut remaining = s.trim_end_matches(is_space);
-    let mut count = 0;
+fn push_str_parts<'s>(
+    items: &mut ListBuilder<'_>,
+    parts: impl Iterator<Item = &'s str>,
+    heap: &HeapReader<'_>,
+) -> RunResult<()> {
+    for (i, part) in parts.enumerate() {
+        heap.tracker().check_memory_time_every(i)?;
+        items.push_with(|| {
+            check_estimated_size(part.len(), heap.tracker())?;
+            Ok(Value::from_str(part, heap))
+        })?;
+    }
+    Ok(())
+}
 
-    while !remaining.is_empty() && count < maxsplit {
-        if let Some(start) = remaining.rfind(is_space) {
-            let ws_len = remaining[start..].chars().next().unwrap().len_utf8();
-            push_checked(&mut parts, &remaining[start + ws_len..], tracker)?;
-            remaining = remaining[..start].trim_end_matches(is_space);
-            count += 1;
+/// Yields whitespace-delimited parts from the chosen end, leaving the last remainder intact.
+fn split_whitespace_n(mut remaining: &str, mut maxsplit: usize, reverse: bool) -> impl Iterator<Item = &str> {
+    iter::from_fn(move || {
+        remaining = if reverse {
+            remaining.trim_end_matches(is_space)
         } else {
-            break;
+            remaining.trim_start_matches(is_space)
+        };
+        if remaining.is_empty() {
+            return None;
         }
-    }
-
-    if !remaining.is_empty() {
-        push_checked(&mut parts, remaining, tracker)?;
-    }
-
-    parts.reverse();
-    Ok(parts)
+        if maxsplit > 0 {
+            if reverse {
+                if let Some((rest, part)) = remaining.rsplit_once(is_space) {
+                    remaining = rest;
+                    maxsplit -= 1;
+                    return Some(part);
+                }
+            } else if let Some((part, rest)) = remaining.split_once(is_space) {
+                remaining = rest;
+                maxsplit -= 1;
+                return Some(part);
+            }
+        }
+        Some(mem::take(&mut remaining))
+    })
 }
 
 /// Parses arguments for splitlines method.
@@ -2107,14 +2072,19 @@ pub(crate) fn str_isidentifier(s: &str) -> bool {
 ///
 /// Shared by logical string views and concrete heap dispatch.
 /// A non-str probe reports its own type, as CPython does.
-pub(crate) fn str_contains(container_str: &str, item: &Value, heap: &Heap, interns: &Interns) -> RunResult<bool> {
-    if let Some(text) = item.as_str_heap(heap, interns) {
-        Ok(container_str.contains(text))
+pub(crate) fn str_contains(container_str: &str, item: &Value, vm: &VM<'_>) -> RunResult<bool> {
+    if let Some(text) = item.as_str_heap(vm.heap, vm.interns) {
+        Ok(super::bytes::contains_subsequence(
+            container_str.as_bytes(),
+            text.as_bytes(),
+            vm.heap.tracker(),
+        )?)
     } else {
-        Err(ExcType::type_error(format!(
-            "'in <string>' requires string as left operand, not {}",
-            item.py_type_name_heap(heap, interns)
-        )))
+        let name = item.py_type_name_ref(vm);
+        checked_type_error(
+            vm,
+            format_args!("'in <string>' requires string as left operand, not {name}"),
+        )
     }
 }
 
@@ -2126,6 +2096,8 @@ mod tests {
     use crate::{
         builtins::{BuiltinsFunctions, BuiltinsFunctionsExt},
         defer_drop_mut,
+        heap::TrackedHeap,
+        py_attrs::AttrDef,
         run::{Program, SessionTables},
         types::List,
     };
@@ -2133,7 +2105,7 @@ mod tests {
     #[test]
     fn string_hashes_and_iterators_agree_across_storage_kinds() {
         let texts = ["", "ascii", "aé🐍b"];
-        let mut heap = Heap::new(16, ResourceTracker::default());
+        let mut heap = TrackedHeap::new(16, ResourceTracker::default());
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
         let ids: Vec<_> = {
@@ -2197,7 +2169,7 @@ mod tests {
 
     #[test]
     fn string_fragments_across_storage_boundary() {
-        let mut heap = Heap::new(16, ResourceTracker::default());
+        let mut heap = TrackedHeap::new(16, ResourceTracker::default());
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
         program.with_test_vm(&mut heap, &mut tables, |vm| {
@@ -2220,7 +2192,7 @@ mod tests {
 
     #[test]
     fn heap_addition_preserves_metadata_across_storage_kinds() {
-        let mut heap = Heap::new(16, ResourceTracker::default());
+        let mut heap = TrackedHeap::new(16, ResourceTracker::default());
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
         program.with_test_vm(&mut heap, &mut tables, |vm| {
@@ -2253,7 +2225,7 @@ mod tests {
 
     #[test]
     fn ascii_search_offsets_cache_the_heap_character_count() {
-        let mut heap = Heap::new(16, ResourceTracker::default());
+        let mut heap = TrackedHeap::new(16, ResourceTracker::default());
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
         program.with_test_vm(&mut heap, &mut tables, |vm| {
@@ -2269,9 +2241,37 @@ mod tests {
     }
 
     #[test]
+    fn string_scan_descriptors_propagate_the_execution_deadline() {
+        let limits = monty_types::ResourceLimits::default().max_feed_duration(Duration::ZERO);
+        let mut heap = TrackedHeap::new(16, ResourceTracker::new(limits));
+        let mut tables = SessionTables::default();
+        let program = Program::for_tests();
+        heap.tracker.on_execution_start();
+        program.with_test_vm(&mut heap, &mut tables, |vm| {
+            let value = allocate_string_on_heap("é".repeat(48_000), vm.heap);
+            defer_drop!(value, vm);
+            for (method, args) in [
+                (StaticStrings::DunderLen, ArgValues::Empty),
+                (
+                    StaticStrings::DunderContains,
+                    ArgValues::One(Value::from_str("x", vm.heap)),
+                ),
+            ] {
+                let Some(AttrDef::Method(call)) = (PyStr::TABLE.lookup)(method) else {
+                    panic!("missing str descriptor {method:?}");
+                };
+                let result = call(&mut value.py_value(vm), args, vm);
+                assert!(
+                    matches!(result, Err(RunError::UncatchableExc(e)) if e.exc.exc_type() == ExcType::TimeoutError)
+                );
+            }
+        });
+    }
+
+    #[test]
     fn len_checks_deadline_before_counting_uncached_unicode() {
         let limits = monty_types::ResourceLimits::default().max_feed_duration(Duration::ZERO);
-        let mut heap = Heap::new(16, ResourceTracker::new(limits));
+        let mut heap = TrackedHeap::new(16, ResourceTracker::new(limits));
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
         heap.tracker.on_execution_start();
@@ -2291,7 +2291,7 @@ mod tests {
     #[test]
     fn small_indices_skip_the_uncached_count() {
         let limits = monty_types::ResourceLimits::default().max_feed_duration(Duration::ZERO);
-        let mut heap = Heap::new(16, ResourceTracker::new(limits));
+        let mut heap = TrackedHeap::new(16, ResourceTracker::new(limits));
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
         heap.tracker.on_execution_start();
@@ -2315,7 +2315,7 @@ mod tests {
     #[test]
     fn search_offsets_reuse_known_boundaries() {
         let limits = monty_types::ResourceLimits::default().max_feed_duration(Duration::ZERO);
-        let mut heap = Heap::new(16, ResourceTracker::new(limits));
+        let mut heap = TrackedHeap::new(16, ResourceTracker::new(limits));
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
         heap.tracker.on_execution_start();
@@ -2349,7 +2349,7 @@ mod tests {
 
     #[test]
     fn joining_heap_strings_reuses_only_known_character_counts() {
-        let mut heap = Heap::new(16, ResourceTracker::default());
+        let mut heap = TrackedHeap::new(16, ResourceTracker::default());
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
         program.with_test_vm(&mut heap, &mut tables, |vm| {
@@ -2364,8 +2364,10 @@ mod tests {
                     assert_eq!(text.checked_char_len(vm).unwrap(), 16);
                     assert_eq!(separator.checked_char_len(vm).unwrap(), 8);
                 }
-                let items = List::new(vec![value.clone_with_heap(vm.heap), value.clone_with_heap(vm.heap)]);
-                let iterable = Value::allocate(items, vm.heap);
+                let iterable = List::allocate(
+                    vec![value.clone_with_heap(vm.heap), value.clone_with_heap(vm.heap)],
+                    vm.heap,
+                );
                 let result = str_join(&separator, iterable, vm).unwrap();
                 defer_drop!(result, vm);
                 let joined = PyStr::from_value(result, vm).unwrap();
@@ -2404,7 +2406,7 @@ mod tests {
 
     #[test]
     fn characters_use_reserved_or_inline_storage() {
-        let heap = Heap::new(16, ResourceTracker::default());
+        let heap = TrackedHeap::new(16, ResourceTracker::default());
         for character in ['\0', 'a', '\x7f'] {
             assert!(
                 matches!(Value::from_char(character, &heap), Value::InternString(id) if id == StringId::from_ascii(character as u8))
@@ -2438,7 +2440,7 @@ mod tests {
             "\u{e000}",
             "\u{10000}",
         ];
-        let mut heap = Heap::new(16, ResourceTracker::default());
+        let mut heap = TrackedHeap::new(16, ResourceTracker::default());
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
         let ids: Vec<_> = {
@@ -2481,7 +2483,7 @@ mod tests {
 
     #[test]
     fn string_views_preserve_identity_and_content_across_storage_kinds() {
-        let mut heap = Heap::new(16, ResourceTracker::default());
+        let mut heap = TrackedHeap::new(16, ResourceTracker::default());
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
 
@@ -2511,6 +2513,15 @@ mod tests {
             }
         });
     }
+}
+
+/// Clamps `pos..endpos` into `0..len` as `re`'s `pos` and `endpos` are, or `None` when `pos` is past `endpos`.
+///
+/// Negative offsets clamp to 0, and offsets beyond `usize` (`i64::MAX` on 32-bit targets) to `len`.
+pub(crate) fn clamped_range(pos: i64, endpos: i64, len: usize) -> Option<Range<usize>> {
+    let clamp = |offset: i64| usize::try_from(offset.max(0)).map_or(len, |offset| offset.min(len));
+    let (start, end) = (clamp(pos), clamp(endpos));
+    (start <= end).then_some(start..end)
 }
 
 #[cfg(test)]

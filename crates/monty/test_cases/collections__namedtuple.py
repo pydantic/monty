@@ -30,6 +30,7 @@ assert p[-1] == 22, 'negative index access [-1]'
 assert type(p).__name__ == 'Point', 'type name is the bare user name'
 assert type(p) is Point, 'instance type is the class object the factory returned'
 assert type(Point(1, 2)) is type(Point(3, 4)), 'all instances share one class'
+assert Point.__bases__ == (tuple,)
 
 # === __doc__ / __module__ ===
 # CPython synthesises the docstring from `repr(field_names)` with the quotes
@@ -344,6 +345,15 @@ assert type(tri + (4,)) is tuple, 'concatenation returns a plain tuple'
 assert (0,) + tri == (0, 1, 2, 3), 'tuple + namedtuple'
 assert tri + tri == (1, 2, 3, 1, 2, 3), 'namedtuple + namedtuple'
 assert pt + tri == (11, 22, 1, 2, 3), 'concatenating two different namedtuple classes'
+
+
+class ReflectedAdd:
+    def __radd__(self, other):
+        return other
+
+
+assert tri + ReflectedAdd() is tri
+
 
 assert tri * 2 == (1, 2, 3, 1, 2, 3), 'repetition'
 assert type(tri * 2) is tuple, 'repetition returns a plain tuple'

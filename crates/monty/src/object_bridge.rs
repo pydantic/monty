@@ -21,12 +21,12 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::{ExceptionValue, RunError, RunResult, SimpleException},
-    heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapReadOutput},
+    heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput, HeapReader},
     intern::StringId,
     modules::dataclasses,
     types::{
-        Complex, HostClass, HostClassType, LongInt, Module, NamedTuple, OpenFile, Path, PyTrait, TimeZone, Type,
-        allocate_tuple,
+        Complex, HostClass, HostClassType, LongInt, Module, NamedTuple, OpenFile, Path, PyTrait, TimeZone, Tuple,
+        TupleVec, Type,
         bytes::Bytes,
         date as date_type, datetime as datetime_type, decimal as decimal_type,
         decimal::py as py_decimal,
@@ -939,14 +939,15 @@ fn import_node(
         MontyNode::Float(f) => Ok(Value::Float(f)),
         MontyNode::Complex(c) => Ok(Complex::new(c.real, c.imag).into_value(vm.heap)),
         MontyNode::String(s) => Ok(Value::from_str(s, vm.heap)),
-        MontyNode::Bytes(b) => Ok(Value::allocate(Bytes::new(b), vm.heap)),
+        MontyNode::Bytes(b) => Ok(Bytes::allocate(b, vm.heap)),
         MontyNode::List(ids) => {
-            let values = clone_children(&ids, built, vm);
-            Ok(Value::allocate(List::new(values), vm.heap))
+            let values = clone_children(&ids, built, vm.heap).collect();
+            Ok(List::allocate(values, vm.heap))
         }
         MontyNode::Tuple(ids) => {
-            let values = clone_children(&ids, built, vm);
-            Ok(allocate_tuple(values.into(), vm.heap))
+            let mut values = TupleVec::with_capacity(ids.len());
+            values.extend(clone_children(&ids, built, vm.heap));
+            Ok(Tuple::allocate(values, vm.heap))
         }
         MontyNode::NamedTuple {
             type_name,
@@ -960,7 +961,7 @@ fn import_node(
                     "NamedTuple field_names and values must have the same length",
                 ));
             }
-            let values = clone_children(&values, built, vm);
+            let values = clone_children(&values, built, vm.heap).collect();
             let field_name_strs = field_names
                 .into_iter()
                 .map(|name| EitherStr::new(name, vm.heap))
@@ -970,9 +971,7 @@ fn import_node(
         }
         MontyNode::Dict(pairs) => {
             let pairs = clone_pairs(&pairs, built, vm);
-            let dict =
-                Dict::from_pairs(pairs, vm).map_err(|_| InvalidInputError::invalid_type("unhashable dict keys"))?;
-            Ok(Value::allocate(dict, vm.heap))
+            Dict::allocate_from_pairs(pairs, vm).map_err(|_| InvalidInputError::invalid_type("unhashable dict keys"))
         }
         MontyNode::Set(ids) => {
             let set = import_set(&ids, built, vm, "unhashable set element")?;
@@ -1073,8 +1072,7 @@ fn import_node(
             }
         }
         MontyNode::Exception { exc_type, arg } => {
-            let exc = SimpleException::new(exc_type, arg);
-            Ok(Value::allocate(ExceptionValue::from(exc), vm.heap))
+            Ok(ExceptionValue::allocate(SimpleException::new(exc_type, arg), vm.heap))
         }
         // A sandbox class the host hands back resolves to the class object
         // itself; a host class resolves to its single `HostClassType` entry,
@@ -1143,13 +1141,13 @@ fn import_node(
             let module = Module::host(name, id, dict);
             Ok(Value::allocate(module, vm.heap))
         }
-        MontyNode::Path(s) => Ok(Value::allocate(Path::new(s), vm.heap)),
+        MontyNode::Path(s) => Ok(Path::allocate(s, vm.heap)),
         MontyNode::FileHandle(handle) => {
             let file = OpenFile::with_state(handle.path, handle.mode, handle.position);
             Ok(Value::allocate(file, vm.heap))
         }
-        MontyNode::Type(t) => Ok(Value::Builtin(Builtins::Type(t.to_internal()))),
-        MontyNode::BuiltinFunction(f) => Ok(Value::Builtin(Builtins::Function(f))),
+        MontyNode::Type(t) => Ok(Value::from(t.to_internal())),
+        MontyNode::BuiltinFunction(f) => Ok(Value::from(f)),
         MontyNode::Function { name, is_async, .. } => Ok(vm.heap.get_ext_function(&name, is_async)),
         MontyNode::Repr(_) => Err(InvalidInputError::invalid_type("'Repr' is not a valid input value")),
         MontyNode::Cycle(_) => Err(InvalidInputError::invalid_type("'Cycle' is not a valid input value")),
@@ -1157,10 +1155,12 @@ fn import_node(
 }
 
 /// Owned clones of already-imported children.
-fn clone_children(ids: &[NodeId], built: &[Value], vm: &VM<'_>) -> Vec<Value> {
-    ids.iter()
-        .map(|id| built[id.index()].clone_with_heap(vm.heap))
-        .collect()
+fn clone_children<'a>(
+    ids: &'a [NodeId],
+    built: &'a [Value],
+    heap: &'a HeapReader<'_>,
+) -> impl ExactSizeIterator<Item = Value> + 'a {
+    ids.iter().map(|id| built[id.index()].clone_with_heap(heap))
 }
 
 /// Owned clones of already-imported `(key, value)` children.
@@ -1228,7 +1228,7 @@ fn intern_host_class_type(
 
 /// Clones every `(key, value)` pair out of a dict (or dataclass attrs) so
 /// recursive conversion cannot be invalidated by user code mutating it.
-fn snapshot_dict_pairs(dict: &Dict, heap: &Heap) -> Vec<(Value, Value)> {
+fn snapshot_dict_pairs(dict: &Dict, heap: &HeapReader<'_>) -> Vec<(Value, Value)> {
     dict.iter()
         .map(|(key, value)| (key.clone_with_heap(heap), value.clone_with_heap(heap)))
         .collect()

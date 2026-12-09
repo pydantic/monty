@@ -18,7 +18,7 @@ description: "A secure Python sandbox written in Rust for code written by AI. St
 A minimal, secure Python sandbox written in Rust for code written by AI.
 
 Monty avoids the latency, complexity and cost of a container based sandbox for running LLM generated code.
-It comes in two forms: **OSS Monty**, the MIT licensed Python 3.14 sandbox you install as a package, and
+It comes in two forms: **OSS Monty**, the MIT licensed Python 3.15 sandbox you install as a package, and
 [**Commercial Support**](server.md), the server that runs the same sandbox behind a gRPC stream as a service.
 
 ## Latency

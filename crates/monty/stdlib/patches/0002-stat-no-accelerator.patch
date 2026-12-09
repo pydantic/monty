@@ -3,10 +3,10 @@ Permanent: Importing stat must not ask the host for an optional accelerator.
 
 --- a/stat.py
 +++ b/stat.py
-@@ -203,10 +203,3 @@
- FILE_ATTRIBUTE_SYSTEM = 4
- FILE_ATTRIBUTE_TEMPORARY = 256
- FILE_ATTRIBUTE_VIRTUAL = 65536
+@@ -218,10 +218,3 @@
+ STATX_ATTR_VERITY = 0x00100000
+ STATX_ATTR_DAX = 0x00200000
+ STATX_ATTR_WRITE_ATOMIC = 0x00400000
 -
 -
 -# If available, use C implementation

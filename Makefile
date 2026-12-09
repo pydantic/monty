@@ -185,9 +185,9 @@ test-cases: ## Run Monty's test cases on both interpreters
 .PHONY: test-cpython
 test-cpython: prepare-cpython-tests ## Type-check and run the enabled upstream CPython suites
 	# Avoid CPU contention with the type checker while Monty's wall-clock watchdog is active.
-	cargo run -p monty-datatest --features cpython-tests -- run_test_cases_monty_stdlib --nocapture
-	cargo run -p monty-datatest --features cpython-tests -- run_test_cases_cpython_stdlib --nocapture
-	cargo run -p monty-datatest --features cpython-tests -- run_type_check_stdlib --nocapture
+	cargo --config profile.dev.package.monty.opt-level=1 run -p monty-datatest --features cpython-tests -- run_test_cases_monty_stdlib --nocapture
+	cargo --config profile.dev.package.monty.opt-level=1 run -p monty-datatest --features cpython-tests -- run_test_cases_cpython_stdlib --nocapture
+	cargo --config profile.dev.package.monty.opt-level=1 run -p monty-datatest --features cpython-tests -- run_type_check_stdlib --nocapture
 
 .PHONY: prepare-cpython-tests
 prepare-cpython-tests: ## Fetch the pinned CPython archive if needed and prepare the upstream test tree

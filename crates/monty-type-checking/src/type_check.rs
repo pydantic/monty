@@ -1,6 +1,11 @@
-use std::fmt::{self, Write as _};
+use std::{
+    collections::BTreeMap,
+    fmt::{self, Write as _},
+    io::ErrorKind,
+    mem,
+};
 
-use monty_types::{ModuleStub, TypeCheckingConfig, TypeCheckingFormat};
+use monty_types::{ModuleFile, ModuleStub, TypeCheckingConfig, TypeCheckingFormat};
 use ruff_db::{
     Db as _,
     diagnostic::{
@@ -12,14 +17,17 @@ use ruff_db::{
     },
     file_revision::FileRevision,
     files::{File, system_path_to_file},
-    system::{DbWithWritableSystem as _, SystemPath, SystemPathBuf},
+    system::{DbWithTestSystem as _, DbWithWritableSystem as _, SystemPath, SystemPathBuf},
 };
 use ruff_python_stdlib::identifiers::is_identifier;
 use ruff_text_size::{TextRange, TextSize};
 use salsa::Setter as _;
 use ty_python_semantic::{Db as _, check_file_unwrap};
 
-use crate::db::{MemoryDb, SRC_ROOT};
+use crate::{
+    db::{MemoryDb, SRC_ROOT},
+    import_files::package_dir,
+};
 
 /// Snippet checked by [`TypeChecker::warm_up`].
 const WARM_UP_SOURCE: &str = include_str!("warm_up.py");
@@ -58,6 +66,8 @@ pub struct TypeCheckContext<'a> {
 pub struct TypeChecker {
     db: MemoryDb,
     next_revision: u128,
+    /// Paths of file dependencies installed for the previous check.
+    import_paths: Vec<SystemPathBuf>,
 }
 
 impl TypeChecker {
@@ -108,9 +118,22 @@ impl TypeChecker {
         context: &TypeCheckContext<'_>,
         config: TypeCheckingConfig,
     ) -> Result<Option<TypeCheckingDiagnostics<'a>>, String> {
+        self.run_with_imports(python_source, context, &BTreeMap::new(), config)
+    }
+
+    /// Checks the snippet with resolved file modules available for type inference.
+    /// `modules` is keyed by dotted module name; imported bodies are not checked separately.
+    pub fn run_with_imports<'a>(
+        &'a mut self,
+        python_source: &SourceFile<'_>,
+        context: &TypeCheckContext<'_>,
+        modules: &BTreeMap<String, ModuleFile>,
+        config: TypeCheckingConfig,
+    ) -> Result<Option<TypeCheckingDiagnostics<'a>>, String> {
         let src_root = SystemPathBuf::from(SRC_ROOT);
         let main_path = src_root.join(python_source.path);
         let main_source = python_source.source_code;
+        self.install_imports(&src_root, &main_path, modules)?;
 
         for (path, source) in stub_files(context.module_stubs)? {
             self.write_root_file(&src_root.join(path), source)?;
@@ -190,6 +213,59 @@ impl TypeChecker {
                 config,
             }))
         }
+    }
+
+    /// Replaces the previous check's file imports rather than retaining unresolved modules.
+    fn install_imports(
+        &mut self,
+        root: &SystemPath,
+        main: &SystemPath,
+        modules: &BTreeMap<String, ModuleFile>,
+    ) -> Result<(), String> {
+        let paths = modules
+            .iter()
+            .map(|(name, file)| {
+                ModuleStub::validate_module(name).map_err(to_string)?;
+                let stem = name.replace('.', "/");
+                let extension = if file.is_stub() { "pyi" } else { "py" };
+                let path = if package_dir(&file.path).is_some() {
+                    root.join(format!("{stem}/__init__.{extension}"))
+                } else {
+                    root.join(format!("{stem}.{extension}"))
+                };
+                Ok((path, file.source.as_str()))
+            })
+            .collect::<Result<BTreeMap<_, _>, String>>()?;
+        if paths.contains_key(&SystemPath::absolute(main, root)) {
+            return Err(format!("script `{main}` collides with an imported module"));
+        }
+        for path in mem::take(&mut self.import_paths) {
+            if !paths.contains_key(&path) {
+                self.remove_import(root, &path)?;
+            }
+        }
+        for (path, source) in paths {
+            self.write_root_file(&path, source)?;
+            self.import_paths.push(path);
+        }
+        Ok(())
+    }
+
+    /// Removes empty ancestor directories so ty cannot resolve a stale namespace package.
+    fn remove_import(&mut self, root: &SystemPath, path: &SystemPath) -> Result<(), String> {
+        self.db.remove_file(path).map_err(to_string)?;
+        let fs = self.db.test_system().memory_file_system();
+        let mut ancestor = path.parent();
+        while let Some(dir) = ancestor.filter(|dir| *dir != root) {
+            match fs.remove_directory(dir) {
+                Ok(()) => ancestor = dir.parent(),
+                Err(err) if err.kind() == ErrorKind::DirectoryNotEmpty => break,
+                Err(err) => return Err(to_string(err)),
+            }
+        }
+        File::sync_path(&mut self.db, path);
+        self.bump_revisions(path);
+        Ok(())
     }
 
     /// Write a source file and invalidate cached queries for its path.
