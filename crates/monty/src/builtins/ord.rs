@@ -1,9 +1,8 @@
 //! Implementation of the ord() builtin function.
 
 use crate::{
-    args::ArgValues,
+    args::{ArgValues, One},
     bytecode::VM,
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     py_value::PyValue,
     value::Value,
@@ -13,10 +12,7 @@ use crate::{
 ///
 /// Returns the Unicode code point of a one-character string, or the value of a one-byte `bytes`.
 pub fn builtin_ord(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let value = args.get_one_arg("ord", vm.heap)?;
-    defer_drop!(value, vm);
-
-    match value.py_value(vm) {
+    args.bind_pos("ord", vm, |One(value), vm| match value.py_value(vm) {
         PyValue::Str(string) => {
             let s = string.as_str(vm);
             let mut chars = s.chars();
@@ -33,7 +29,7 @@ pub fn builtin_ord(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
             "ord() expected string of length 1, but {} found",
             value.py_type_name(vm)
         ))),
-    }
+    })
 }
 
 /// The error for a `str` or `bytes` argument that is not exactly one character long.

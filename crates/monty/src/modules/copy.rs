@@ -65,9 +65,7 @@ struct CopyArgs {
 
 /// `copy.copy(x)`: a new object holding the *same* items as `x`.
 fn call_copy(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let CopyArgs { x } = CopyArgs::from_args(args, vm)?;
-    defer_drop!(x, vm);
-    shallow_copy(x, vm)
+    args.bind(vm, |CopyArgs { x }, vm| shallow_copy(x, vm))
 }
 
 /// Arguments to `copy.deepcopy(x, memo=None)`.
@@ -81,12 +79,11 @@ struct DeepcopyArgs {
 
 /// `copy.deepcopy(x, memo=None)`: rebuilds `x` and everything it holds.
 fn call_deepcopy(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let DeepcopyArgs { x, memo } = DeepcopyArgs::from_args(args, vm)?;
-    defer_drop!(x, vm);
-    let memo = Memo::new(memo, vm)?;
-    let mut guard = DropGuard::new(memo, vm);
-    let (memo, vm) = guard.as_parts_mut();
-    deep_copy(x, memo, vm)
+    args.bind_mut(vm, |args: &mut DeepcopyArgs, vm| {
+        let memo = Memo::new(args.memo.take(), vm)?;
+        defer_drop_mut!(memo, vm);
+        deep_copy(&args.x, memo, vm)
+    })
 }
 
 // ===========================================================================

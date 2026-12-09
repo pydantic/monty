@@ -94,13 +94,13 @@ struct TomlLoadsArgs {
 /// Only `str` input is accepted; anything else raises CPython's
 /// `Expected str object, not '{type}'` `TypeError`.
 fn call_loads(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let TomlLoadsArgs { s } = TomlLoadsArgs::from_args(args, vm)?;
-    defer_drop!(s, vm);
-    let source = s
-        .as_str(vm)
-        .ok_or_else(|| ExcType::toml_loads_type_error(&s.py_type_name(vm)))?;
-    let table = parse_document(source, vm.heap.tracker())?;
-    value::table_into_value(table, vm)
+    args.bind(vm, |TomlLoadsArgs { s }, vm| {
+        let source = s
+            .as_str(vm)
+            .ok_or_else(|| ExcType::toml_loads_type_error(&s.py_type_name(vm)))?;
+        let table = parse_document(source, vm.heap.tracker())?;
+        value::table_into_value(table, vm)
+    })
 }
 
 /// Argument shape for `tomllib.load(fp, /, *, parse_float=float)`; see
@@ -119,26 +119,26 @@ struct TomlLoadArgs {
 /// then finds the buffer in place. Anything that is not a file object raises
 /// the `AttributeError` CPython's `fp.read()` would.
 fn call_load(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let TomlLoadArgs { fp } = TomlLoadArgs::from_args(args, vm)?;
-    defer_drop!(fp, vm);
-    let Some(mut file) = fp.read_as::<OpenFile>(vm.heap) else {
-        return Err(ExcType::attribute_error(fp.py_type_name(vm), "read"));
-    };
-    file.check_readable(vm)?;
-    if !file.is_binary(vm) {
-        return Err(ExcType::toml_load_text_mode_error());
-    }
-    if file.needs_buffer_load(vm) {
-        let effect = PostConversionEffect::LoadThenCall {
-            file_id: file.id(),
-            callable: Value::ModuleFunction(ModuleFunctions::Tomllib(TomllibFunctions::Load)),
-            args: ArgValues::One(fp.clone_with_heap(vm.heap)),
+    args.bind(vm, |TomlLoadArgs { fp }, vm| {
+        let Some(mut file) = fp.read_as::<OpenFile>(vm.heap) else {
+            return Err(ExcType::attribute_error(fp.py_type_name(vm), "read"));
         };
-        Ok(file.buffer_load_call(vm, effect))
-    } else {
-        let content = file.read_all(vm)?;
-        parse_file_content(content, vm).map(CallResult::Value)
-    }
+        file.check_readable(vm)?;
+        if !file.is_binary(vm) {
+            return Err(ExcType::toml_load_text_mode_error());
+        }
+        if file.needs_buffer_load(vm) {
+            let effect = PostConversionEffect::LoadThenCall {
+                file_id: file.id(),
+                callable: Value::ModuleFunction(ModuleFunctions::Tomllib(TomllibFunctions::Load)),
+                args: ArgValues::One(fp.clone_with_heap(vm.heap)),
+            };
+            Ok(file.buffer_load_call(vm, effect))
+        } else {
+            let content = file.read_all(vm)?;
+            parse_file_content(content, vm).map(CallResult::Value)
+        }
+    })
 }
 
 /// Decodes the `bytes` a binary `read()` produced as UTF-8 (CPython's

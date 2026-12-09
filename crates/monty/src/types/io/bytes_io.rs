@@ -13,7 +13,7 @@ use super::{
     buffer_growth, non_negative, optional_size, position_value, seek_args, truncate_size, unsupported_no_args,
 };
 use crate::{
-    args::{ArgValues, FromArgs},
+    args::{ArgValues, FromArgs, ZeroOrOne},
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
@@ -68,11 +68,11 @@ pub(crate) fn append_byte(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> 
 impl BytesIo {
     /// The `io.BytesIO(initial_bytes=b'')` constructor; the position starts at 0.
     pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-        let BytesIoArgs { initial_bytes } = BytesIoArgs::from_args(args, vm)?;
-        defer_drop!(initial_bytes, vm);
-        let buf = initial_payload(initial_bytes, vm)?;
-        let stream = Self { buf, ..Self::default() };
-        Ok(Value::Ref(vm.heap.allocate(HeapData::BytesIo(Box::new(stream)))))
+        args.bind(vm, |BytesIoArgs { initial_bytes }, vm| {
+            let buf = initial_payload(initial_bytes, vm)?;
+            let stream = Self { buf, ..Self::default() };
+            Ok(Value::Ref(vm.heap.allocate(HeapData::BytesIo(Box::new(stream)))))
+        })
     }
 
     /// What `copy.copy` builds: the data and position; a closed stream refuses.
@@ -226,11 +226,11 @@ impl<'heap> PyAttrs<'heap> for PyBytesIoImpl {
     /// before checking the payload, so a rejected payload leaves it empty.
     #[pymethod(DunderInit)]
     fn __init__<'h>(this: &mut HeapObjectRead<'h, BytesIo>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let BytesIoArgs { initial_bytes } = BytesIoArgs::from_args(args, vm)?;
-        defer_drop!(initial_bytes, vm);
-        *this.get_mut(vm.heap) = BytesIo::default();
-        this.get_mut(vm.heap).buf = initial_payload(initial_bytes, vm)?;
-        Ok(Value::None)
+        args.bind(vm, |BytesIoArgs { initial_bytes }, vm| {
+            *this.get_mut(vm.heap) = BytesIo::default();
+            this.get_mut(vm.heap).buf = initial_payload(initial_bytes, vm)?;
+            Ok(Value::None)
+        })
     }
 
     #[pymethod(Read)]
@@ -368,34 +368,34 @@ impl<'h> HeapObjectRead<'h, BytesIo> {
     /// `hint`. CPython checks for closure before converting the hint, and
     /// accepts only real `int`s, not `__index__` objects.
     fn readlines(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let hint = args.reject_kwargs("BytesIO.readlines", vm.heap)?;
-        let hint = hint.get_zero_one_arg("readlines", vm.heap)?;
-        defer_drop!(hint, vm);
-        ensure_open(self.get(vm.heap))?;
-        let hint = match hint {
-            None | Some(Value::None) => None,
-            Some(value @ (Value::Int(_) | Value::Bool(_))) => non_negative(Some(value.as_int(vm)?)),
-            Some(value) if value.as_long_int(vm).is_some() => return Err(ExcType::overflow_c_ssize_t()),
-            Some(value) => return Err(ExcType::type_error_integer_argument_expected(&value.py_type_name(vm))),
-        };
-        let tracker = vm.heap.tracker();
-        let mut lines_guard = DropGuard::new(ListBuilder::new(tracker), vm);
-        let (lines, vm) = lines_guard.as_parts_mut();
-        let stream = self.get(vm.heap);
-        let start = stream.pos;
-        let mut pos = start;
-        while pos < stream.buf.len() {
-            tracker.check_memory_time_every(lines.len())?;
-            let end = stream.line_end(pos, None);
-            lines.push_with(|| self.copy_out(pos..end, vm))?;
-            pos = end;
-            if hint.is_some_and(|hint| hint > 0 && pos - start >= hint) {
-                break;
-            }
-        }
-        let (lines, vm) = lines_guard.into_parts();
-        self.get_mut(vm.heap).pos = pos;
-        Ok(lines.finish(vm.heap))
+        args.reject_kwargs("BytesIO.readlines", vm.heap)?
+            .bind_pos("readlines", vm, |ZeroOrOne(hint), vm| {
+                ensure_open(self.get(vm.heap))?;
+                let hint = match hint {
+                    None | Some(Value::None) => None,
+                    Some(value @ (Value::Int(_) | Value::Bool(_))) => non_negative(Some(value.as_int(vm)?)),
+                    Some(value) if value.as_long_int(vm).is_some() => return Err(ExcType::overflow_c_ssize_t()),
+                    Some(value) => return Err(ExcType::type_error_integer_argument_expected(&value.py_type_name(vm))),
+                };
+                let tracker = vm.heap.tracker();
+                let mut lines_guard = DropGuard::new(ListBuilder::new(tracker), vm);
+                let (lines, vm) = lines_guard.as_parts_mut();
+                let stream = self.get(vm.heap);
+                let start = stream.pos;
+                let mut pos = start;
+                while pos < stream.buf.len() {
+                    tracker.check_memory_time_every(lines.len())?;
+                    let end = stream.line_end(pos, None);
+                    lines.push_with(|| self.copy_out(pos..end, vm))?;
+                    pos = end;
+                    if hint.is_some_and(|hint| hint > 0 && pos - start >= hint) {
+                        break;
+                    }
+                }
+                let (lines, vm) = lines_guard.into_parts();
+                self.get_mut(vm.heap).pos = pos;
+                Ok(lines.finish(vm.heap))
+            })
     }
 
     /// Writes one `bytes` value, returning its length; the type is checked first.
@@ -459,20 +459,20 @@ impl<'h> HeapObjectRead<'h, BytesIo> {
 
     /// `truncate(size=None, /)`: `None` truncates at the position, which is unchanged.
     fn truncate(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let size = args.reject_kwargs("BytesIO.truncate", vm.heap)?;
-        let size = size.get_zero_one_arg("truncate", vm.heap)?;
-        defer_drop!(size, vm);
-        ensure_open(self.get(vm.heap))?;
-        let size = match size {
-            None | Some(Value::None) => self.get(vm.heap).pos,
-            Some(size) => truncate_size(size, "size", vm)?,
-        };
-        let stream = self.get_mut(vm.heap);
-        ensure_open(stream)?;
-        if size < stream.buf.len() {
-            stream.buf.truncate(size);
-        }
-        Ok(position_value(size))
+        args.reject_kwargs("BytesIO.truncate", vm.heap)?
+            .bind_pos("truncate", vm, |ZeroOrOne(size), vm| {
+                ensure_open(self.get(vm.heap))?;
+                let size = match size {
+                    None | Some(Value::None) => self.get(vm.heap).pos,
+                    Some(size) => truncate_size(size, "size", vm)?,
+                };
+                let stream = self.get_mut(vm.heap);
+                ensure_open(stream)?;
+                if size < stream.buf.len() {
+                    stream.buf.truncate(size);
+                }
+                Ok(position_value(size))
+            })
     }
 }
 

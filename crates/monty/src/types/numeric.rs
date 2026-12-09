@@ -6,9 +6,8 @@ use num_integer::Integer;
 use num_traits::{Pow, ToPrimitive, float::FloatCore};
 
 use crate::{
-    args::ArgValues,
+    args::{ArgValues, One},
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     heap::{Heap, HeapReader},
     intern::StaticStrings,
@@ -280,26 +279,24 @@ impl<'heap> PyAttrs<'heap> for PyFloatImpl {
     #[pyclassmethod(Fromhex)]
     fn fromhex(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
         let args = args.reject_kwargs("float.fromhex", vm.heap)?;
-        let arg = args.get_one_arg("float.fromhex", vm.heap)?;
-        defer_drop!(arg, vm);
-        let Some(s) = arg.as_str(vm) else {
-            return Err(ExcType::type_error("bad argument type for built-in operation"));
-        };
-        Ok(CallResult::Value(Value::Float(parse_float_fromhex(s)?)))
+        args.bind_pos("float.fromhex", vm, |One(arg), vm| {
+            let Some(s) = arg.as_str(vm) else {
+                return Err(ExcType::type_error("bad argument type for built-in operation"));
+            };
+            Ok(CallResult::Value(Value::Float(parse_float_fromhex(s)?)))
+        })
     }
 
     #[pyclassmethod(FromNumber)]
     fn from_number(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
         let args = args.reject_kwargs("float.from_number", vm.heap)?;
-        let value = args.get_one_arg("float.from_number", vm.heap)?;
-        defer_drop!(value, vm);
-        match value.py_float(vm)? {
+        args.bind_pos("float.from_number", vm, |One(value), vm| match value.py_float(vm)? {
             Some(f) => Ok(CallResult::Value(Value::Float(f))),
             None => Err(ExcType::type_error(format!(
                 "must be real number, not {}",
                 value.py_type_name(vm)
             ))),
-        }
+        })
     }
 }
 

@@ -79,33 +79,33 @@ impl StringIo {
 
     /// A fresh, open stream from the constructor's arguments, shared with `__init__`.
     fn from_init_args(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Self> {
-        let StringIoArgs { initial_value, newline } = StringIoArgs::from_args(args, vm)?;
-        defer_drop!(initial_value, vm);
-        let newline = parse_newline(newline, vm)?;
-        let mut stream = Self {
-            newline,
-            ..Self::default()
-        };
-        match initial_value {
-            Value::None => {}
-            value => {
-                let Some(text) = PyStr::from_value(value, vm) else {
-                    return Err(ExcType::type_error_str_or_none(
-                        "initial_value",
-                        &value.py_type_name(vm),
-                    ));
-                };
-                let text = text.as_str(vm);
-                vm.heap.tracker().check_allocation(stream.translation_cost(text))?;
-                let text = stream.translate(text.to_owned());
-                vm.heap
-                    .tracker()
-                    .check_pending_allocation(stream.write_growth(&text)?)?;
-                stream.write(&text);
-                stream.seek_to(0);
+        args.bind_mut(vm, |StringIoArgs { initial_value, newline }, vm| {
+            let newline = parse_newline(newline.take(), vm)?;
+            let mut stream = Self {
+                newline,
+                ..Self::default()
+            };
+            match initial_value {
+                Value::None => {}
+                value => {
+                    let Some(text) = PyStr::from_value(value, vm) else {
+                        return Err(ExcType::type_error_str_or_none(
+                            "initial_value",
+                            &value.py_type_name(vm),
+                        ));
+                    };
+                    let text = text.as_str(vm);
+                    vm.heap.tracker().check_allocation(stream.translation_cost(text))?;
+                    let text = stream.translate(text.to_owned());
+                    vm.heap
+                        .tracker()
+                        .check_pending_allocation(stream.write_growth(&text)?)?;
+                    stream.write(&text);
+                    stream.seek_to(0);
+                }
             }
-        }
-        Ok(stream)
+            Ok(stream)
+        })
     }
 
     /// What `copy.copy` builds: the text, position and newline mode.

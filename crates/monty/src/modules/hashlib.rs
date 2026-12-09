@@ -636,46 +636,46 @@ struct Pbkdf2HmacArgs {
 /// algorithm, checked in CPython's order — the algorithm, then `iterations`,
 /// then `dklen`.
 fn call_pbkdf2_hmac(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let Pbkdf2HmacArgs {
-        hash_name,
-        password,
-        salt,
-        iterations,
-        dklen,
-    } = Pbkdf2HmacArgs::from_args(args, vm)?;
-    defer_drop!(hash_name, vm);
-    defer_drop!(password, vm);
-    defer_drop!(salt, vm);
-    defer_drop!(iterations, vm);
-    defer_drop!(dklen, vm);
-    let password = password.try_as_bytes(vm)?;
-    let salt = salt.try_as_bytes(vm)?;
-    let iterations = c_long(iterations, vm)?;
-    let name = hash_name.as_str(vm);
-    let algorithm = HashAlgorithm::from_name(name).ok_or_else(|| unsupported_hash_type(name))?;
-    if iterations < 1 {
-        return Err(ExcType::value_error("iteration value must be greater than 0."));
-    }
-    // OpenSSL takes both as C ints.
-    let iterations = i32::try_from(iterations).map_err(|_| overflow_error("iteration value is too great."))?;
-    let dklen = if matches!(dklen, Value::None) {
-        // A SHAKE's digest size is zero, which fails the same check an
-        // explicit zero does.
-        algorithm.digest_size()
-    } else {
-        let dklen = c_long(dklen, vm)?;
-        let dklen = i32::try_from(dklen.max(0)).map_err(|_| overflow_error("key length is too great."))?;
-        usize::try_from(dklen).expect("non-negative")
-    };
-    if dklen == 0 {
-        return Err(ExcType::value_error("key length must be greater than 0."));
-    }
-    if algorithm.is_xof() {
-        return Err(ExcType::value_error("[Provider routines] xof digests not allowed"));
-    }
-    vm.heap.tracker().check_allocation(dklen)?;
-    let key = pbkdf2(algorithm, password, salt, iterations, dklen, vm.heap.tracker())?;
-    Ok(Bytes::allocate(key, vm.heap))
+    args.bind(
+        vm,
+        |Pbkdf2HmacArgs {
+             hash_name,
+             password,
+             salt,
+             iterations,
+             dklen,
+         },
+         vm| {
+            let password = password.try_as_bytes(vm)?;
+            let salt = salt.try_as_bytes(vm)?;
+            let iterations = c_long(iterations, vm)?;
+            let name = hash_name.as_str(vm);
+            let algorithm = HashAlgorithm::from_name(name).ok_or_else(|| unsupported_hash_type(name))?;
+            if iterations < 1 {
+                return Err(ExcType::value_error("iteration value must be greater than 0."));
+            }
+            // OpenSSL takes both as C ints.
+            let iterations = i32::try_from(iterations).map_err(|_| overflow_error("iteration value is too great."))?;
+            let dklen = if matches!(dklen, Value::None) {
+                // A SHAKE's digest size is zero, which fails the same check an
+                // explicit zero does.
+                algorithm.digest_size()
+            } else {
+                let dklen = c_long(dklen, vm)?;
+                let dklen = i32::try_from(dklen.max(0)).map_err(|_| overflow_error("key length is too great."))?;
+                usize::try_from(dklen).expect("non-negative")
+            };
+            if dklen == 0 {
+                return Err(ExcType::value_error("key length must be greater than 0."));
+            }
+            if algorithm.is_xof() {
+                return Err(ExcType::value_error("[Provider routines] xof digests not allowed"));
+            }
+            vm.heap.tracker().check_allocation(dklen)?;
+            let key = pbkdf2(algorithm, password, salt, iterations, dklen, vm.heap.tracker())?;
+            Ok(Bytes::allocate(key, vm.heap))
+        },
+    )
 }
 
 /// PBKDF2 with HMAC-`algorithm` as the pseudorandom function.

@@ -89,7 +89,7 @@ use super::{
     str::allocate_string_on_heap,
 };
 use crate::{
-    args::ArgValues,
+    args::{ArgValues, One},
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
@@ -669,23 +669,23 @@ impl<'h> HeapObjectRead<'h, OpenFile> {
     /// As with [`Self::read`], the first OS-call argument is the file object
     /// itself, delivered to the host as a `MontyNode::FileHandle`.
     fn write(&mut self, vm: &mut VM<'h>, args: ArgValues) -> RunResult<CallResult> {
-        let data = args.get_one_arg("write", vm.heap)?;
-        defer_drop!(data, vm);
-        let binary = self.get(vm.heap).mode.is_binary();
-        validate_write_data(data, binary, vm)?;
-        self.check_writable(vm)?;
-        // Extract the data payload into an owned `String` / `Vec<u8>` so the
-        // OS-call args struct can own it across the snapshot/resume boundary.
-        // `validate_write_data` already gated the variant — `binary` selects
-        // bytes vs str.
-        let payload = if binary {
-            let bytes = extract_bytes_payload(data, vm).expect("validate_write_data accepted a bytes-shaped value");
-            WritePayload::Bytes(bytes)
-        } else {
-            let text = extract_str_payload(data, vm).expect("validate_write_data accepted a str-shaped value");
-            WritePayload::Text(text)
-        };
-        self.dispatch_write(vm, payload, false)
+        args.bind_pos("write", vm, |One(data), vm| {
+            let binary = self.get(vm.heap).mode.is_binary();
+            validate_write_data(data, binary, vm)?;
+            self.check_writable(vm)?;
+            // Extract the data payload into an owned `String` / `Vec<u8>` so the
+            // OS-call args struct can own it across the snapshot/resume boundary.
+            // `validate_write_data` already gated the variant — `binary` selects
+            // bytes vs str.
+            let payload = if binary {
+                let bytes = extract_bytes_payload(data, vm).expect("validate_write_data accepted a bytes-shaped value");
+                WritePayload::Bytes(bytes)
+            } else {
+                let text = extract_str_payload(data, vm).expect("validate_write_data accepted a str-shaped value");
+                WritePayload::Text(text)
+            };
+            self.dispatch_write(vm, payload, false)
+        })
     }
 
     /// `json.dump`'s `fp.write(text)`: the same host write as [`Self::write`],

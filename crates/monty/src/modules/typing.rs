@@ -20,7 +20,7 @@ use smallvec::SmallVec;
 
 use crate::{
     annotations::{self, empty_dict},
-    args::{ArgValues, FromArgs},
+    args::{ArgValues, FromArgs, One},
     builtins::{BuiltinsFunctions, eval_exec},
     bytecode::{CallResult, MissingNames, VM},
     defer_drop,
@@ -131,9 +131,7 @@ struct CastArgs {
 
 /// `typing.cast()`: returns `val`; `typ` is any object, a string forward reference included.
 fn cast(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let CastArgs { typ, val } = CastArgs::from_args(args, vm)?;
-    defer_drop!(typ, vm);
-    Ok(CallResult::Value(val))
+    args.bind_mut(vm, |args: &mut CastArgs, _vm| Ok(CallResult::Value(args.val.take())))
 }
 
 /// Arguments of `typing.assert_type(val, typ, /)`.
@@ -148,9 +146,9 @@ struct AssertTypeArgs {
 
 /// `typing.assert_type()`: returns `val`; only a static type checker looks at `typ`.
 fn assert_type(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let AssertTypeArgs { val, typ } = AssertTypeArgs::from_args(args, vm)?;
-    defer_drop!(typ, vm);
-    Ok(CallResult::Value(val))
+    args.bind_mut(vm, |args: &mut AssertTypeArgs, _vm| {
+        Ok(CallResult::Value(args.val.take()))
+    })
 }
 
 /// Arguments of `typing.assert_never(arg, /)`.
@@ -195,24 +193,24 @@ impl fmt::Write for CappedRepr {
 
 /// `typing.assert_never()`: always raises `AssertionError` quoting a bounded `repr(arg)`.
 fn assert_never(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let AssertNeverArgs { arg } = AssertNeverArgs::from_args(args, vm)?;
-    defer_drop!(arg, vm);
-    // The repr is written into a capped buffer that refuses text past the limit, so a huge or
-    // deeply nested value never has its whole repr built in host memory.
-    let mut capped = CappedRepr::default();
-    let result = arg.py_repr_fmt(&mut capped, vm, &mut LazyHeapSet::default());
-    if !capped.truncated {
-        result?;
-    }
-    let mut shown = capped.text;
-    if capped.truncated {
-        shown.push_str("...");
-    }
-    Err(SimpleException::new_msg(
-        ExcType::AssertionError,
-        format!("Expected code to be unreachable, but got: {shown}"),
-    )
-    .into())
+    args.bind(vm, |AssertNeverArgs { arg }, vm| {
+        // The repr is written into a capped buffer that refuses text past the limit, so a huge or
+        // deeply nested value never has its whole repr built in host memory.
+        let mut capped = CappedRepr::default();
+        let result = arg.py_repr_fmt(&mut capped, vm, &mut LazyHeapSet::default());
+        if !capped.truncated {
+            result?;
+        }
+        let mut shown = capped.text;
+        if capped.truncated {
+            shown.push_str("...");
+        }
+        Err(SimpleException::new_msg(
+            ExcType::AssertionError,
+            format!("Expected code to be unreachable, but got: {shown}"),
+        )
+        .into())
+    })
 }
 
 /// Evaluates annotations as CPython 3.14's `annotationlib.get_annotations` and
@@ -416,39 +414,38 @@ struct GetTypeHintsArgs {
 
 /// `typing.get_type_hints()`: see [`collect_hints`].
 fn get_type_hints(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let GetTypeHintsArgs {
-        obj,
-        globalns,
-        localns,
-        include_extras,
-        format,
-    } = GetTypeHintsArgs::from_args(args, vm)?;
-    defer_drop!(obj, vm);
-    defer_drop!(globalns, vm);
-    defer_drop!(localns, vm);
-    defer_drop!(include_extras, vm);
-    defer_drop!(format, vm);
-
-    // CPython reads `__no_type_check__` before it looks at anything else.
-    if let HintSource::Class(class_id) = hint_source(obj, vm)
-        && class_attr_is_true(class_id, "__no_type_check__", vm)?
-    {
-        return Ok(CallResult::Value(empty_dict(vm)));
-    }
-    let format = HintFormat::parse(format, true, vm)?;
-    let globalns = namespace_dict(globalns, "get_type_hints", "globalns", vm)?;
-    let localns = namespace_dict(localns, "get_type_hints", "localns", vm)?;
-    let include_extras = include_extras.py_bool(vm)?;
-    collect_hints(
-        obj,
-        &HintsRequest {
-            format,
-            globalns,
-            localns,
-            include_extras,
-            task: HintsTask::TypeHints,
-        },
+    args.bind(
         vm,
+        |GetTypeHintsArgs {
+             obj,
+             globalns,
+             localns,
+             include_extras,
+             format,
+         },
+         vm| {
+            // CPython reads `__no_type_check__` before it looks at anything else.
+            if let HintSource::Class(class_id) = hint_source(obj, vm)
+                && class_attr_is_true(class_id, "__no_type_check__", vm)?
+            {
+                return Ok(CallResult::Value(empty_dict(vm)));
+            }
+            let format = HintFormat::parse(format, true, vm)?;
+            let globalns = namespace_dict(globalns, "get_type_hints", "globalns", vm)?;
+            let localns = namespace_dict(localns, "get_type_hints", "localns", vm)?;
+            let include_extras = include_extras.py_bool(vm)?;
+            collect_hints(
+                obj,
+                &HintsRequest {
+                    format,
+                    globalns,
+                    localns,
+                    include_extras,
+                    task: HintsTask::TypeHints,
+                },
+                vm,
+            )
+        },
     )
 }
 
@@ -713,11 +710,11 @@ fn resolve_hints(
 /// Frozen helper: CPython's `annotationlib.type_repr`, a type by its name and
 /// anything else by its repr, for `STRING` format.
 pub(crate) fn call_type_repr(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
-    let value = args.get_one_arg("type_repr", vm.heap)?;
-    defer_drop!(value, vm);
-    let mut text = String::new();
-    repr_type_arg(value, &mut text, vm, &mut LazyHeapSet::default())?;
-    Ok(Value::from_str(text, vm.heap))
+    args.bind_pos("type_repr", vm, |One(value), vm| {
+        let mut text = String::new();
+        repr_type_arg(value, &mut text, vm, &mut LazyHeapSet::default())?;
+        Ok(Value::from_str(text, vm.heap))
+    })
 }
 
 /// Where an object's annotations come from.

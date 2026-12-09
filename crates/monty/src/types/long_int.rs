@@ -795,86 +795,90 @@ struct IntFromBytesArgs {
 
 /// Implements `int.from_bytes(bytes, byteorder='big', *, signed=False)` and `bool.from_bytes(...)`.
 pub(crate) fn int_from_bytes(args: ArgValues, as_bool: bool, vm: &mut VM<'_>) -> RunResult<Value> {
-    let IntFromBytesArgs {
-        bytes,
-        byteorder,
-        signed,
-    } = IntFromBytesArgs::from_args(args, vm)?;
-    defer_drop!(bytes, vm);
-    defer_drop!(byteorder, vm);
-    let signed = signed.bool();
+    args.bind(
+        vm,
+        |IntFromBytesArgs {
+             bytes,
+             byteorder,
+             signed,
+         },
+         vm| {
+            let signed = *signed;
+            let signed = signed.bool();
 
-    // CPython validates `byteorder` BEFORE inspecting/converting `bytes`.
-    let order = parse_byteorder(byteorder.as_ref(), vm)?;
+            // CPython validates `byteorder` BEFORE inspecting/converting `bytes`.
+            let order = parse_byteorder(byteorder.as_ref(), vm)?;
 
-    let (borrowed_bytes, owned_bytes);
-    let slice: &[u8] = if let Some(py_bytes) = PyBytes::from_value(bytes, vm) {
-        borrowed_bytes = py_bytes;
-        borrowed_bytes.as_slice(vm)
-    } else if matches!(bytes.py_value(vm), PyValue::Str(_)) {
-        return Err(ExcType::type_error_bytes_init(&bytes.py_type_name(vm)));
-    } else {
-        let iterator = match bytes.py_iter(vm).and_then(|call| call.require_synchronous(vm)) {
-            Ok(iter) => iter,
-            Err(e) if e.is_catchable(ExcType::TypeError) => {
+            let (borrowed_bytes, owned_bytes);
+            let slice: &[u8] = if let Some(py_bytes) = PyBytes::from_value(bytes, vm) {
+                borrowed_bytes = py_bytes;
+                borrowed_bytes.as_slice(vm)
+            } else if matches!(bytes.py_value(vm), PyValue::Str(_)) {
                 return Err(ExcType::type_error_bytes_init(&bytes.py_type_name(vm)));
-            }
-            Err(e) => return Err(e),
-        };
-        owned_bytes = collect_bytes_from_iterator(iterator, vm)?;
-        &owned_bytes
-    };
+            } else {
+                let iterator = match bytes.py_iter(vm).and_then(|call| call.require_synchronous(vm)) {
+                    Ok(iter) => iter,
+                    Err(e) if e.is_catchable(ExcType::TypeError) => {
+                        return Err(ExcType::type_error_bytes_init(&bytes.py_type_name(vm)));
+                    }
+                    Err(e) => return Err(e),
+                };
+                owned_bytes = collect_bytes_from_iterator(iterator, vm)?;
+                &owned_bytes
+            };
 
-    if as_bool {
-        for chunk in slice.chunks(BYTE_CONV_CHUNK) {
-            if slice.len() >= BYTE_CONV_CHUNK {
-                vm.heap.tracker().check_time()?;
-            }
-            if chunk.iter().any(|&b| b != 0) {
-                return Ok(Value::Bool(true));
-            }
-        }
-        return Ok(Value::Bool(false));
-    }
-
-    if slice.is_empty() {
-        return Ok(Value::Int(0));
-    }
-
-    // Fast path: fits in Value::Int(i64).
-    // - Length < 8: always fits in 64 bits (signed or unsigned).
-    // - Length == 8 && signed: fits in i64::MIN..=i64::MAX.
-    // - Length == 8 && !signed && MSB < 0x80: fits in 0..=i64::MAX.
-    let msb = match order {
-        ByteOrder::Big => slice[0],
-        ByteOrder::Little => slice[slice.len() - 1],
-    };
-    if slice.len() < 8 || (slice.len() == 8 && (signed || (msb & 0x80) == 0)) {
-        let sign_ext = if signed && (msb & 0x80) != 0 { 0xff_u8 } else { 0x00_u8 };
-        let mut le = [sign_ext; 8];
-        match order {
-            ByteOrder::Little => le[..slice.len()].copy_from_slice(slice),
-            ByteOrder::Big => {
-                for (i, &b) in slice.iter().rev().enumerate() {
-                    le[i] = b;
+            if as_bool {
+                for chunk in slice.chunks(BYTE_CONV_CHUNK) {
+                    if slice.len() >= BYTE_CONV_CHUNK {
+                        vm.heap.tracker().check_time()?;
+                    }
+                    if chunk.iter().any(|&b| b != 0) {
+                        return Ok(Value::Bool(true));
+                    }
                 }
+                return Ok(Value::Bool(false));
             }
-        }
-        return Ok(Value::Int(i64::from_le_bytes(le)));
-    }
 
-    // Preflight peak allocation: big-endian and signed decode allocate temporary
-    // reversed and negated byte buffers alongside the BigInt digit vector.
-    vm.heap
-        .tracker()
-        .check_allocation(slice.len().saturating_mul(3).saturating_add(8))?;
-    let big = match (order, signed) {
-        (ByteOrder::Big, false) => BigInt::from_bytes_be(num_bigint::Sign::Plus, slice),
-        (ByteOrder::Little, false) => BigInt::from_bytes_le(num_bigint::Sign::Plus, slice),
-        (ByteOrder::Big, true) => BigInt::from_signed_bytes_be(slice),
-        (ByteOrder::Little, true) => BigInt::from_signed_bytes_le(slice),
-    };
-    Ok(LongInt::new(big).into_value(vm.heap))
+            if slice.is_empty() {
+                return Ok(Value::Int(0));
+            }
+
+            // Fast path: fits in Value::Int(i64).
+            // - Length < 8: always fits in 64 bits (signed or unsigned).
+            // - Length == 8 && signed: fits in i64::MIN..=i64::MAX.
+            // - Length == 8 && !signed && MSB < 0x80: fits in 0..=i64::MAX.
+            let msb = match order {
+                ByteOrder::Big => slice[0],
+                ByteOrder::Little => slice[slice.len() - 1],
+            };
+            if slice.len() < 8 || (slice.len() == 8 && (signed || (msb & 0x80) == 0)) {
+                let sign_ext = if signed && (msb & 0x80) != 0 { 0xff_u8 } else { 0x00_u8 };
+                let mut le = [sign_ext; 8];
+                match order {
+                    ByteOrder::Little => le[..slice.len()].copy_from_slice(slice),
+                    ByteOrder::Big => {
+                        for (i, &b) in slice.iter().rev().enumerate() {
+                            le[i] = b;
+                        }
+                    }
+                }
+                return Ok(Value::Int(i64::from_le_bytes(le)));
+            }
+
+            // Preflight peak allocation: big-endian and signed decode allocate temporary
+            // reversed and negated byte buffers alongside the BigInt digit vector.
+            vm.heap
+                .tracker()
+                .check_allocation(slice.len().saturating_mul(3).saturating_add(8))?;
+            let big = match (order, signed) {
+                (ByteOrder::Big, false) => BigInt::from_bytes_be(num_bigint::Sign::Plus, slice),
+                (ByteOrder::Little, false) => BigInt::from_bytes_le(num_bigint::Sign::Plus, slice),
+                (ByteOrder::Big, true) => BigInt::from_signed_bytes_be(slice),
+                (ByteOrder::Little, true) => BigInt::from_signed_bytes_le(slice),
+            };
+            Ok(LongInt::new(big).into_value(vm.heap))
+        },
+    )
 }
 
 pub(crate) struct PyIntImpl;

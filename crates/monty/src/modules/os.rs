@@ -171,15 +171,15 @@ struct ScandirArgs {
 /// Implementation of `os.scandir(path=None)`: one depth-one host scan,
 /// answered with a `ScandirIterator` whose entries need no further host calls.
 fn scandir(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let ScandirArgs { path } = ScandirArgs::from_args(args, vm)?;
-    defer_drop!(path, vm);
-    let path = if matches!(path, Value::None) {
-        MontyPath::from(".")
-    } else {
-        extract_os_path(path, "scandir", "path", PathAccepts::FdOrNone, vm)?
-    };
-    // An empty path fails with ENOENT at the VM's OS-call exit, as in CPython.
-    Ok(scandir_call(path))
+    args.bind(vm, |ScandirArgs { path }, vm| {
+        let path = if matches!(path, Value::None) {
+            MontyPath::from(".")
+        } else {
+            extract_os_path(path, "scandir", "path", PathAccepts::FdOrNone, vm)?
+        };
+        // An empty path fails with ENOENT at the VM's OS-call exit, as in CPython.
+        Ok(scandir_call(path))
+    })
 }
 
 /// `os.walk(top, topdown=True, onerror=None, followlinks=False)` argument
@@ -242,18 +242,18 @@ struct UrandomFnArgs {
 /// still cap it themselves). The reply must be exactly `size` bytes,
 /// enforced by [`PreConversionEffect::UrandomLength`] before it is converted.
 fn urandom(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let UrandomFnArgs { size } = UrandomFnArgs::from_args(args, vm)?;
-    defer_drop!(size, vm);
-    let size = size.as_int_with_overflow(vm, ExcType::overflow_c_ssize_t)?;
-    if size < 0 {
-        return Err(ExcType::value_error("size cannot be negative"));
-    }
-    // `ssize_t` is the platform's word, so a 32-bit target rejects here as CPython does.
-    let len = usize::try_from(size).map_err(|_| ExcType::overflow_c_ssize_t())?;
-    vm.heap.tracker().check_allocation(len)?;
-    Ok(CallResult::OsCallWithEffect {
-        call: OsFunctionCall::Urandom(UrandomArgs { size: len as u64 }),
-        effect: PreConversionEffect::UrandomLength { size: len }.into(),
+    args.bind(vm, |UrandomFnArgs { size }, vm| {
+        let size = size.as_int_with_overflow(vm, ExcType::overflow_c_ssize_t)?;
+        if size < 0 {
+            return Err(ExcType::value_error("size cannot be negative"));
+        }
+        // `ssize_t` is the platform's word, so a 32-bit target rejects here as CPython does.
+        let len = usize::try_from(size).map_err(|_| ExcType::overflow_c_ssize_t())?;
+        vm.heap.tracker().check_allocation(len)?;
+        Ok(CallResult::OsCallWithEffect {
+            call: OsFunctionCall::Urandom(UrandomArgs { size: len as u64 }),
+            effect: PreConversionEffect::UrandomLength { size: len }.into(),
+        })
     })
 }
 
@@ -288,26 +288,26 @@ struct ChdirArgs {
 /// `FileNotFoundError` therefore comes from the host, `NotADirectoryError`
 /// from the resume side.
 fn chdir(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let ChdirArgs { path } = ChdirArgs::from_args(args, vm)?;
-    defer_drop!(path, vm);
-    let spelled = extract_os_path(path, "chdir", "path", PathAccepts::Fd, vm)?;
-    if spelled.is_empty() {
-        // CPython's `chdir("")` fails with ENOENT; the host would otherwise stat the root.
-        return Err(ExcType::file_not_found_error(""));
-    }
-    if spelled.contains('\0') {
-        // The VM's generic NUL check names the `Path.stat` call this becomes; CPython names `chdir`.
-        return Err(ExcType::value_error("chdir: embedded null character in path"));
-    }
-    // Keep every component until the host validates the target; normalize on success.
-    let path = posix_join(vm.cwd, &spelled);
-    Ok(CallResult::OsCallWithEffect {
-        call: OsFunctionCall::Stat(MontyPath::new(path.clone())),
-        effect: PreConversionEffect::Chdir {
-            path,
-            spelled: spelled.into_string(),
+    args.bind(vm, |ChdirArgs { path }, vm| {
+        let spelled = extract_os_path(path, "chdir", "path", PathAccepts::Fd, vm)?;
+        if spelled.is_empty() {
+            // CPython's `chdir("")` fails with ENOENT; the host would otherwise stat the root.
+            return Err(ExcType::file_not_found_error(""));
         }
-        .into(),
+        if spelled.contains('\0') {
+            // The VM's generic NUL check names the `Path.stat` call this becomes; CPython names `chdir`.
+            return Err(ExcType::value_error("chdir: embedded null character in path"));
+        }
+        // Keep every component until the host validates the target; normalize on success.
+        let path = posix_join(vm.cwd, &spelled);
+        Ok(CallResult::OsCallWithEffect {
+            call: OsFunctionCall::Stat(MontyPath::new(path.clone())),
+            effect: PreConversionEffect::Chdir {
+                path,
+                spelled: spelled.into_string(),
+            }
+            .into(),
+        })
     })
 }
 
@@ -355,16 +355,16 @@ struct ListdirArgs {
 /// resume reduces them to bare entry names. `None` maps to `'.'` like
 /// CPython, which the VM resolves to the working directory on its way out.
 fn listdir(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let ListdirArgs { path } = ListdirArgs::from_args(args, vm)?;
-    defer_drop!(path, vm);
-    let path = if matches!(path, Value::None) {
-        MontyPath::from(".")
-    } else {
-        extract_os_path(path, "listdir", "path", PathAccepts::FdOrNone, vm)?
-    };
-    Ok(CallResult::OsCallWithEffect {
-        call: OsFunctionCall::Iterdir(path),
-        effect: PreConversionEffect::ListdirNames.into(),
+    args.bind(vm, |ListdirArgs { path }, vm| {
+        let path = if matches!(path, Value::None) {
+            MontyPath::from(".")
+        } else {
+            extract_os_path(path, "listdir", "path", PathAccepts::FdOrNone, vm)?
+        };
+        Ok(CallResult::OsCallWithEffect {
+            call: OsFunctionCall::Iterdir(path),
+            effect: PreConversionEffect::ListdirNames.into(),
+        })
     })
 }
 
@@ -384,20 +384,24 @@ struct StatArgs {
 /// Implementation of `os.stat(path)` — yields the same `Stat` OS call as
 /// `Path.stat()`. `follow_symlinks=False` (lstat) is not supported.
 fn stat(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let StatArgs {
-        path,
-        dir_fd,
-        follow_symlinks,
-    } = StatArgs::from_args(args, vm)?;
-    defer_drop!(path, vm);
-    defer_drop!(dir_fd, vm);
-    let path = extract_os_path(path, "stat", "path", PathAccepts::Fd, vm)?;
-    check_dir_fd(dir_fd, vm)?;
-    if follow_symlinks.bool() {
-        Ok(CallResult::OsCall(OsFunctionCall::Stat(path)))
-    } else {
-        Err(ExcType::not_implemented_os_arg(Some("stat"), "follow_symlinks"))
-    }
+    args.bind(
+        vm,
+        |StatArgs {
+             path,
+             dir_fd,
+             follow_symlinks,
+         },
+         vm| {
+            let follow_symlinks = *follow_symlinks;
+            let path = extract_os_path(path, "stat", "path", PathAccepts::Fd, vm)?;
+            check_dir_fd(dir_fd, vm)?;
+            if follow_symlinks.bool() {
+                Ok(CallResult::OsCall(OsFunctionCall::Stat(path)))
+            } else {
+                Err(ExcType::not_implemented_os_arg(Some("stat"), "follow_symlinks"))
+            }
+        },
+    )
 }
 
 /// `os.mkdir(path, mode=0o777, *, dir_fd=None)` argument shape.
@@ -415,18 +419,16 @@ struct MkdirArgs {
 /// exist-tolerance. `mode` is validated but ignored: Monty's filesystem
 /// backends do not model POSIX permission bits.
 fn mkdir(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let MkdirArgs { path, mode, dir_fd } = MkdirArgs::from_args(args, vm)?;
-    defer_drop!(path, vm);
-    defer_drop!(mode, vm);
-    defer_drop!(dir_fd, vm);
-    let path = extract_os_path(path, "mkdir", "path", PathAccepts::NoFd, vm)?;
-    check_mode(mode, vm)?;
-    check_dir_fd(dir_fd, vm)?;
-    Ok(CallResult::OsCall(OsFunctionCall::Mkdir(MkdirCallArgs {
-        path,
-        parents: false,
-        exist_ok: false,
-    })))
+    args.bind(vm, |MkdirArgs { path, mode, dir_fd }, vm| {
+        let path = extract_os_path(path, "mkdir", "path", PathAccepts::NoFd, vm)?;
+        check_mode(mode, vm)?;
+        check_dir_fd(dir_fd, vm)?;
+        Ok(CallResult::OsCall(OsFunctionCall::Mkdir(MkdirCallArgs {
+            path,
+            parents: false,
+            exist_ok: false,
+        })))
+    })
 }
 
 /// `os.makedirs(name, mode=0o777, exist_ok=False)` argument shape — a pure
@@ -445,18 +447,18 @@ struct MakedirsArgs {
 /// Implementation of `os.makedirs(name, mode=0o777, exist_ok=False)` —
 /// recursive `mkdir` via the `parents=True` flag on the `Mkdir` OS call.
 fn makedirs(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let MakedirsArgs { name, mode, exist_ok } = MakedirsArgs::from_args(args, vm)?;
-    defer_drop!(name, vm);
-    defer_drop!(mode, vm);
-    // CPython's `makedirs` body starts with `path.split(name)`, whose
-    // `fspath` call produces this wording (not the `mkdir` converter's).
-    let path = extract_path(name, vm, ExcType::type_error_fspath)?;
-    check_mode(mode, vm)?;
-    Ok(CallResult::OsCall(OsFunctionCall::Mkdir(MkdirCallArgs {
-        path,
-        parents: true,
-        exist_ok: exist_ok.bool(),
-    })))
+    args.bind(vm, |MakedirsArgs { name, mode, exist_ok }, vm| {
+        // CPython's `makedirs` body starts with `path.split(name)`, whose
+        // `fspath` call produces this wording (not the `mkdir` converter's).
+        let exist_ok = *exist_ok;
+        let path = extract_path(name, vm, ExcType::type_error_fspath)?;
+        check_mode(mode, vm)?;
+        Ok(CallResult::OsCall(OsFunctionCall::Mkdir(MkdirCallArgs {
+            path,
+            parents: true,
+            exist_ok: exist_ok.bool(),
+        })))
+    })
 }
 
 /// `os.remove(path, *, dir_fd=None)` argument shape.

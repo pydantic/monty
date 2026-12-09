@@ -1,6 +1,12 @@
 //! Implementation of the repr() builtin function.
 
-use crate::{args::ArgValues, bytecode::VM, defer_drop, exception_private::RunResult, types::PyTrait, value::Value};
+use crate::{
+    args::{ArgValues, One},
+    bytecode::VM,
+    exception_private::RunResult,
+    types::PyTrait,
+    value::Value,
+};
 
 /// Implementation of the repr() builtin function.
 ///
@@ -8,7 +14,5 @@ use crate::{args::ArgValues, bytecode::VM, defer_drop, exception_private::RunRes
 /// `py_repr` already yields a heap `str` `Value`, so it is returned as-is
 /// without an intermediate `String` round-trip.
 pub fn builtin_repr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let value = args.get_one_arg("repr", vm.heap)?;
-    defer_drop!(value, vm);
-    value.py_repr(vm)
+    args.bind_pos("repr", vm, |One(value), vm| value.py_repr(vm))
 }

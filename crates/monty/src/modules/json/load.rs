@@ -117,9 +117,7 @@ struct JsonLoadsArgs {
 /// loaded one parses the rest of its buffer at once. Any other object has
 /// its `read` attribute called synchronously.
 pub(super) fn call_load(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let JsonLoadArgs { fp } = JsonLoadArgs::from_args(args, vm)?;
-    defer_drop!(fp, vm);
-    match FileTarget::reader(fp, vm)? {
+    args.bind(vm, |JsonLoadArgs { fp }, vm| match FileTarget::reader(fp, vm)? {
         FileTarget::OpenFile(file_id) => {
             let HeapReadOutput::OpenFile(mut file) = vm.heap.read(file_id) else {
                 unreachable!("FileTarget::OpenFile points to an OpenFile")
@@ -138,7 +136,7 @@ pub(super) fn call_load(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResul
             let text = vm.evaluate_function(read, ArgValues::Empty)?;
             parse_owned(text, vm).map(CallResult::Value)
         }
-    }
+    })
 }
 
 /// `JsonLoad` resume: installs the host's content as the file buffer, exactly

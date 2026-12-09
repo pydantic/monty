@@ -6,7 +6,7 @@ use smallvec::smallvec;
 
 use super::{BoundMethod, LazyHeapSet, PyTrait, Type, bind_method, str::PyStr};
 use crate::{
-    args::{ArgValues, FromArgs},
+    args::{ArgPosIter, ArgValues, FromArgs},
     builtins::type_of_ref,
     bytecode::{CallResult, RunReentryGuard, VM},
     defer_drop,
@@ -319,33 +319,33 @@ impl DescriptorMethod {
         } else {
             "descriptor"
         };
-        let args = args.into_pos_only(keyword_name, vm.heap)?;
-        defer_drop!(args, vm);
-        let Some(Value::Ref(id)) = args.as_slice().first() else {
-            return Err(ExcType::type_error("invalid descriptor receiver"));
-        };
-        if !matches!(vm.heap.get(*id), HeapData::BuiltinDescriptor(_)) {
-            return Err(ExcType::type_error("invalid descriptor receiver"));
-        }
-        let given = args.len() - 1;
-        match (self, args.as_slice()) {
-            (Self::Get, [_, instance, owner]) => protocol_get(*id, instance, Some(owner), vm),
-            (Self::Get, [_, instance]) => protocol_get(*id, instance, None, vm),
-            (Self::Set, [_, object, value]) => mutate(*id, object, Some(value.clone_with_heap(vm.heap)), vm),
-            (Self::Delete, [_, object]) => mutate(*id, object, None, vm),
-            (Self::SetName, [_, _, name]) => {
-                set_name(*id, name, vm)?;
-                Ok(CallResult::Value(Value::None))
+        args.bind_pos(keyword_name, vm, |args: &ArgPosIter, vm| {
+            let Some(Value::Ref(id)) = args.as_slice().first() else {
+                return Err(ExcType::type_error("invalid descriptor receiver"));
+            };
+            if !matches!(vm.heap.get(*id), HeapData::BuiltinDescriptor(_)) {
+                return Err(ExcType::type_error("invalid descriptor receiver"));
             }
-            _ => Err(match self {
-                Self::Get if given < 1 => ExcType::type_error_at_least("__get__", 1, given),
-                Self::Get => ExcType::type_error_at_most("__get__", 2, given),
-                Self::Set => ExcType::type_error_arg_count("__set__", 2, given),
-                Self::Delete => ExcType::type_error(format!("expected 1 argument, got {given}")),
-                Self::SetName => ExcType::type_error_too_many_positional_range("__set_name__", 2, 2, given, 0),
-                _ => ExcType::type_error("invalid descriptor method"),
-            }),
-        }
+            let given = args.len() - 1;
+            match (self, args.as_slice()) {
+                (Self::Get, [_, instance, owner]) => protocol_get(*id, instance, Some(owner), vm),
+                (Self::Get, [_, instance]) => protocol_get(*id, instance, None, vm),
+                (Self::Set, [_, object, value]) => mutate(*id, object, Some(value.clone_with_heap(vm.heap)), vm),
+                (Self::Delete, [_, object]) => mutate(*id, object, None, vm),
+                (Self::SetName, [_, _, name]) => {
+                    set_name(*id, name, vm)?;
+                    Ok(CallResult::Value(Value::None))
+                }
+                _ => Err(match self {
+                    Self::Get if given < 1 => ExcType::type_error_at_least("__get__", 1, given),
+                    Self::Get => ExcType::type_error_at_most("__get__", 2, given),
+                    Self::Set => ExcType::type_error_arg_count("__set__", 2, given),
+                    Self::Delete => ExcType::type_error(format!("expected 1 argument, got {given}")),
+                    Self::SetName => ExcType::type_error_too_many_positional_range("__set_name__", 2, 2, given, 0),
+                    _ => ExcType::type_error("invalid descriptor method"),
+                }),
+            }
+        })
     }
 }
 

@@ -52,34 +52,26 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
 /// Dispatches a call to one of the module's functions.
 pub(super) fn call(vm: &mut VM<'_>, function: FnmatchFunctions, args: ArgValues) -> RunResult<Value> {
     match function {
-        FnmatchFunctions::Fnmatch => {
-            let FnmatchArgs { name, pat } = FnmatchArgs::from_args(args, vm)?;
-            defer_drop!(name, vm);
-            defer_drop!(pat, vm);
+        FnmatchFunctions::Fnmatch => args.bind(vm, |FnmatchArgs { name, pat }, vm| {
             // `normcase` runs `os.fspath` on both, so a `Path` is accepted and a bad type gets its wording.
             let name = Text::from_path_like(name, vm)?;
             let pat = Text::from_path_like(pat, vm)?;
             Ok(Value::Bool(fnmatchcase(&name, &pat, vm.heap.tracker())?))
-        }
-        FnmatchFunctions::Fnmatchcase => {
-            let FnmatchcaseArgs { name, pat } = FnmatchcaseArgs::from_args(args, vm)?;
-            defer_drop!(name, vm);
-            defer_drop!(pat, vm);
+        }),
+        FnmatchFunctions::Fnmatchcase => args.bind(vm, |FnmatchcaseArgs { name, pat }, vm| {
             // The pattern compiles first, then the subject gets `re`'s wording.
             let pat = Text::from_pattern(pat, vm)?;
             let name = Text::from_subject(name, vm)?;
             Ok(Value::Bool(fnmatchcase(&name, &pat, vm.heap.tracker())?))
-        }
+        }),
         FnmatchFunctions::Filter => {
             let FilterArgs { names, pat } = FilterArgs::from_args(args, vm)?;
             filter(names, pat, vm)
         }
-        FnmatchFunctions::Translate => {
-            let TranslateArgs { pat } = TranslateArgs::from_args(args, vm)?;
-            defer_drop!(pat, vm);
+        FnmatchFunctions::Translate => args.bind(vm, |TranslateArgs { pat }, vm| {
             let pat = Text::from_pattern_str(pat, vm)?;
             Ok(Value::from_str(translate(&compile(&pat)), vm.heap))
-        }
+        }),
     }
 }
 

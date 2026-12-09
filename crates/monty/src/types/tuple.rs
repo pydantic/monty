@@ -28,7 +28,7 @@ use smallvec::{SmallVec, smallvec};
 
 use super::{CmpOrder, PyTrait, iter::collect_owned_iterable};
 use crate::{
-    args::ArgValues,
+    args::{ArgValues, One, ZeroOrOne},
     builtins::Builtins,
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},
     defer_drop, defer_drop_mut,
@@ -155,25 +155,18 @@ impl Tuple {
 
     /// Returns the empty tuple singleton when called without an argument.
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-        // Just tuple()
-        let Some(source) = args.get_zero_one_arg("tuple", vm.heap)? else {
-            return Ok(CallResult::Value(Self::empty(vm.heap)));
-        };
-
-        let mut input = DropGuard::new(source, vm);
-        let (source, vm) = input.as_parts_mut();
-
-        // Synchronous path
-        if let Some(value) = Self::try_init_sync(vm, source)? {
-            return Ok(CallResult::Value(value));
-        }
-
-        // Suspendable path
-        let (source, vm) = input.into_parts();
-        vm.call_frozen_exact(
-            FrozenFunction::Tuple,
-            [source, Value::Builtin(Builtins::Type(Type::Tuple))],
-        )
+        args.bind_pos_mut("tuple", vm, |ZeroOrOne(source), vm| {
+            let Some(source) = source else {
+                return Ok(CallResult::Value(Self::empty(vm.heap)));
+            };
+            if let Some(value) = Self::try_init_sync(vm, source)? {
+                return Ok(CallResult::Value(value));
+            }
+            vm.call_frozen_exact(
+                FrozenFunction::Tuple,
+                [source.take(), Value::Builtin(Builtins::Type(Type::Tuple))],
+            )
+        })
     }
 
     /// Runs synchronously in these cases. `Ok(None)` leaves the source for the fallback.
@@ -182,10 +175,10 @@ impl Tuple {
     /// - An iterable that needs no Python execution or suspension.
     fn try_init_sync(vm: &mut VM<'_>, source: &mut Value) -> RunResult<Option<Value>> {
         if source.get_as::<Self>(vm.heap).is_some() {
-            return Ok(Some(mem::replace(source, Value::Undefined)));
+            return Ok(Some(source.take()));
         }
         if source.py_type(vm).is_sync_iterable() {
-            let source = mem::replace(source, Value::Undefined);
+            let source = source.take();
             let items = collect_owned_iterable(source, vm)?;
             return Ok(Some(Self::allocate(items, vm.heap)));
         }
@@ -757,19 +750,18 @@ impl<'heap> PyAttrs<'heap> for PyTupleImpl {
     /// Returns the number of occurrences of value in the tuple.
     #[pymethod(Count)]
     fn count<'h>(tuple: &HeapRead<'h, Tuple>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let value = args.get_one_arg("tuple.count", vm.heap)?;
-        defer_drop!(value, vm);
-
-        let mut count = 0usize;
-        let iter = tuple.iter(vm)?;
-        defer_drop_mut!(iter, vm);
-        while let Some(item) = iter.next(vm)? {
-            if value.py_eq(item, vm)? {
-                count += 1;
+        args.bind_pos("tuple.count", vm, |One(value), vm| {
+            let mut count = 0usize;
+            let iter = tuple.iter(vm)?;
+            defer_drop_mut!(iter, vm);
+            while let Some(item) = iter.next(vm)? {
+                if value.py_eq(item, vm)? {
+                    count += 1;
+                }
             }
-        }
 
-        let count_i64 = i64::try_from(count).expect("count exceeds i64::MAX");
-        Ok(Value::Int(count_i64))
+            let count_i64 = i64::try_from(count).expect("count exceeds i64::MAX");
+            Ok(Value::Int(count_i64))
+        })
     }
 }

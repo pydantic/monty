@@ -5,7 +5,7 @@
 //! attributes. The rest of the `asyncio` surface lives in the parent module.
 
 use crate::{
-    args::{ArgValues, FromArgs},
+    args::{ArgValues, FromArgs, One},
     asyncio::{Awaiter, ExternalFutureState, TaskFuture, TaskFutureState},
     bytecode::{CallResult, VM},
     defer_drop,
@@ -135,15 +135,11 @@ pub(crate) fn task_call_method<'h>(
             }
             Value::from_str(name.as_str(), vm.heap)
         }
-        StaticStrings::SetName => {
-            let name = args.get_one_arg("Task.set_name", vm.heap)?;
-            defer_drop!(name, vm);
-
+        StaticStrings::SetName => args.bind_pos("Task.set_name", vm, |One(name), vm| {
             let name = value_to_string(name, vm)?;
             task.get_mut(vm.heap).name = name;
-
-            Value::None
-        }
+            Ok(Value::None)
+        })?,
         StaticStrings::GetCoro => {
             args.check_zero_args("Task.get_coro", vm.heap)?;
             let id = task.get(vm.heap).coroutine_id;

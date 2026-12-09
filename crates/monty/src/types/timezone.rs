@@ -14,7 +14,7 @@ use monty_macros::pyattrs;
 pub(crate) use monty_types::{MAX_TIMEZONE_OFFSET_SECONDS, MIN_TIMEZONE_OFFSET_SECONDS};
 
 use crate::{
-    args::{ArgValues, FromArgs},
+    args::{ArgValues, FromArgs, One},
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
@@ -340,12 +340,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TimeZone> {
 /// argument`) but names the bare method in the type error, so the qualified
 /// name is split apart here rather than passed as two literals per call site.
 fn take_dt_arg(qualified_name: &'static str, args: ArgValues, vm: &mut VM<'_>) -> RunResult<()> {
-    let dt = args.get_one_arg(qualified_name, vm.heap)?;
-    defer_drop!(dt, vm);
-    let (_, method) = qualified_name
-        .split_once('.')
-        .expect("tzinfo method names are qualified as `timezone.<method>`");
-    check_tzinfo_dt_arg(method, dt, vm.heap, vm.interns)
+    args.bind_pos(qualified_name, vm, |One(dt), vm| {
+        let (_, method) = qualified_name
+            .split_once('.')
+            .expect("tzinfo method names are qualified as `timezone.<method>`");
+        check_tzinfo_dt_arg(method, dt, vm.heap, vm.interns)
+    })
 }
 
 pub(crate) struct PyTimeZoneImpl;

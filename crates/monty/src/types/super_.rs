@@ -43,20 +43,19 @@ struct SuperArgs {
 
 /// Constructs a bound or unbound `super` proxy.
 pub(crate) fn super_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let SuperArgs { start, receiver } = SuperArgs::from_args(args, vm)?;
-    defer_drop!(start, vm);
-    defer_drop!(receiver, vm);
-    let unbound = Value::None;
-    let (start, receiver) = if let Some(start) = start {
-        let start_type = TypeRef::from_value(start, vm.heap).ok_or_else(|| {
-            let got = start.py_type(vm).cpython_arg_name(vm.heap, vm.interns);
-            ExcType::type_error_bad_arg_pos("super", 1, "a type", got)
-        })?;
-        (start_type, receiver.as_ref().unwrap_or(&unbound))
-    } else {
-        implicit_super_args(vm)?
-    };
-    allocate_super(start, receiver, vm)
+    args.bind(vm, |SuperArgs { start, receiver }, vm| {
+        let unbound = Value::None;
+        let (start, receiver) = if let Some(start) = start {
+            let start_type = TypeRef::from_value(start, vm.heap).ok_or_else(|| {
+                let got = start.py_type(vm).cpython_arg_name(vm.heap, vm.interns);
+                ExcType::type_error_bad_arg_pos("super", 1, "a type", got)
+            })?;
+            (start_type, receiver.as_ref().unwrap_or(&unbound))
+        } else {
+            implicit_super_args(vm)?
+        };
+        allocate_super(start, receiver, vm)
+    })
 }
 
 /// Binds the proxy to the receiver's current type, or leaves it unbound for `None`.

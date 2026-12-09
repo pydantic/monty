@@ -12,7 +12,7 @@ use std::{
 
 use super::LazyHeapSet;
 use crate::{
-    args::{ArgValues, FromArgs},
+    args::{ArgPosIter, ArgValues, FromArgs, One},
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
@@ -57,30 +57,29 @@ impl Slice {
     ///
     /// Each argument can be None to indicate "use default".
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-        let pos_args = args.into_pos_only("slice", vm.heap)?;
-        defer_drop!(pos_args, vm);
+        args.bind_pos("slice", vm, |pos_args: &ArgPosIter, vm| {
+            let slice = match pos_args.as_slice() {
+                [] => return Err(ExcType::type_error_at_least("slice", 1, 0)),
+                [first_arg] => {
+                    let stop = value_to_option_i64(first_arg, vm)?;
+                    Self::new(None, stop, None)
+                }
+                [first_arg, second_arg] => {
+                    let start = value_to_option_i64(first_arg, vm)?;
+                    let stop = value_to_option_i64(second_arg, vm)?;
+                    Self::new(start, stop, None)
+                }
+                [first_arg, second_arg, third_arg] => {
+                    let start = value_to_option_i64(first_arg, vm)?;
+                    let stop = value_to_option_i64(second_arg, vm)?;
+                    let step = value_to_option_i64(third_arg, vm)?;
+                    Self::new(start, stop, step)
+                }
+                _ => return Err(ExcType::type_error_at_most("slice", 3, pos_args.len())),
+            };
 
-        let slice = match pos_args.as_slice() {
-            [] => return Err(ExcType::type_error_at_least("slice", 1, 0)),
-            [first_arg] => {
-                let stop = value_to_option_i64(first_arg, vm)?;
-                Self::new(None, stop, None)
-            }
-            [first_arg, second_arg] => {
-                let start = value_to_option_i64(first_arg, vm)?;
-                let stop = value_to_option_i64(second_arg, vm)?;
-                Self::new(start, stop, None)
-            }
-            [first_arg, second_arg, third_arg] => {
-                let start = value_to_option_i64(first_arg, vm)?;
-                let stop = value_to_option_i64(second_arg, vm)?;
-                let step = value_to_option_i64(third_arg, vm)?;
-                Self::new(start, stop, step)
-            }
-            _ => return Err(ExcType::type_error_at_most("slice", 3, pos_args.len())),
-        };
-
-        Ok(Value::allocate(slice, vm.heap))
+            Ok(Value::allocate(slice, vm.heap))
+        })
     }
 
     /// Computes concrete indices for a sequence of the given length.
@@ -304,19 +303,19 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Slice> {
         match attr.static_string(vm) {
             Some(StaticStrings::Indices) => {
                 let args = args.reject_kwargs("slice.indices", vm.heap)?;
-                let len_val = args.get_one_arg("slice.indices", vm.heap)?;
-                defer_drop!(len_val, vm);
-                let index = len_val.saturating_index(vm)?;
-                if index < 0 {
-                    return Err(ExcType::value_error("length should not be negative"));
-                }
-                let len_usize = usize::try_from(index).unwrap_or(usize::MAX);
-                let this = self.get(vm.heap);
-                let (start, stop, step) = this.indices(len_usize)?;
-                Ok(CallResult::Value(Tuple::three(
-                    [Value::Int(start), Value::Int(stop), Value::Int(step)],
-                    vm.heap,
-                )))
+                args.bind_pos("slice.indices", vm, |One(len_val), vm| {
+                    let index = len_val.saturating_index(vm)?;
+                    if index < 0 {
+                        return Err(ExcType::value_error("length should not be negative"));
+                    }
+                    let len_usize = usize::try_from(index).unwrap_or(usize::MAX);
+                    let this = self.get(vm.heap);
+                    let (start, stop, step) = this.indices(len_usize)?;
+                    Ok(CallResult::Value(Tuple::three(
+                        [Value::Int(start), Value::Int(stop), Value::Int(step)],
+                        vm.heap,
+                    )))
+                })
             }
             _ => Err(ExcType::attribute_error_method(Type::Slice, attr, args, vm)),
         }

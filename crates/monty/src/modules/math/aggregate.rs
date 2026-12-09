@@ -30,13 +30,13 @@ struct HypotArgs {
 /// Computes a norm without overflowing intermediate squares.
 pub(super) fn hypot(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let args = args.reject_kwargs("math.hypot", vm.heap)?;
-    let HypotArgs { coordinates } = HypotArgs::from_args(args, vm)?;
-    defer_drop!(coordinates, vm);
-    let mut values = coordinates
-        .iter()
-        .map(|value| value_to_float(value, vm).map(f64::abs))
-        .collect::<RunResult<SmallVec<[f64; 16]>>>()?;
-    Ok(Value::Float(vector_norm(&mut values)))
+    args.bind(vm, |HypotArgs { coordinates }, vm| {
+        let mut values = coordinates
+            .iter()
+            .map(|value| value_to_float(value, vm).map(f64::abs))
+            .collect::<RunResult<SmallVec<[f64; 16]>>>()?;
+        Ok(Value::Float(vector_norm(&mut values)))
+    })
 }
 
 /// Positional-only points; CPython qualifies only the keyword error.
@@ -51,26 +51,25 @@ struct DistArgs {
 
 /// Collects both points before checking dimensions and converting coordinates.
 pub(super) fn dist(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let DistArgs { p, q } = DistArgs::from_args(args, vm)?;
-    defer_drop!(p, vm);
-    defer_drop!(q, vm);
-    let p = collect_iterable(p, vm)?;
-    defer_drop!(p, vm);
-    let q = collect_iterable(q, vm)?;
-    defer_drop!(q, vm);
-    if p.len() != q.len() {
-        return Err(SimpleException::new_msg(
-            ExcType::ValueError,
-            "both points must have the same number of dimensions",
-        )
-        .into());
-    }
-    let mut differences = p
-        .iter()
-        .zip(q.iter())
-        .map(|(p, q)| Ok((value_to_float(p, vm)? - value_to_float(q, vm)?).abs()))
-        .collect::<RunResult<SmallVec<[f64; 16]>>>()?;
-    Ok(Value::Float(vector_norm(&mut differences)))
+    args.bind(vm, |DistArgs { p, q }, vm| {
+        let p = collect_iterable(p, vm)?;
+        defer_drop!(p, vm);
+        let q = collect_iterable(q, vm)?;
+        defer_drop!(q, vm);
+        if p.len() != q.len() {
+            return Err(SimpleException::new_msg(
+                ExcType::ValueError,
+                "both points must have the same number of dimensions",
+            )
+            .into());
+        }
+        let mut differences = p
+            .iter()
+            .zip(q.iter())
+            .map(|(p, q)| Ok((value_to_float(p, vm)? - value_to_float(q, vm)?).abs()))
+            .collect::<RunResult<SmallVec<[f64; 16]>>>()?;
+        Ok(Value::Float(vector_norm(&mut differences)))
+    })
 }
 
 /// Scales by powers of two, compensates squares and sums, then corrects the square root.
@@ -230,20 +229,18 @@ struct ProdArgs {
 
 /// Multiplies through Python's numeric protocol, retaining arbitrary-size integer results.
 pub(super) fn prod(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let ProdArgs { iterable, start } = ProdArgs::from_args(args, vm)?;
-    let mut result = DropGuard::new(start, vm);
-    {
-        let (total, vm) = result.as_parts_mut();
-        let iterator = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
+    args.bind_mut(vm, |args: &mut ProdArgs, vm| {
+        let iterator = args.iterable.take().into_py_iter(vm)?.require_synchronous(vm)?;
         defer_drop!(iterator, vm);
         let mut iterator = iterator.read(vm);
+        let total = &mut args.start;
         while let Some(item) = iterator.py_next(vm)? {
             defer_drop!(item, vm);
             let next = multiply(total, item, vm)?;
             mem::replace(total, next).drop_with(vm);
         }
-    }
-    Ok(result.into_inner())
+        Ok(total.take())
+    })
 }
 
 /// Dot-product compensation keeps three floating-point components.
@@ -290,67 +287,66 @@ struct SumprodArgs {
 
 /// Uses exact integer arithmetic and compensated float products before generic arithmetic.
 pub(crate) fn sumprod(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let SumprodArgs { p, q } = SumprodArgs::from_args(args, vm)?;
-    defer_drop!(p, vm);
-    defer_drop!(q, vm);
-    let p = p.py_iter(vm)?.require_synchronous(vm)?;
-    defer_drop!(p, vm);
-    let q = q.py_iter(vm)?.require_synchronous(vm)?;
-    defer_drop!(q, vm);
-    let mut p = p.read(vm);
-    let mut q = q.read(vm);
-    let mut result = DropGuard::new(Value::Int(0), vm);
-    let (total, vm) = result.as_parts_mut();
-    let mut integer_total = Some(0_i64);
-    let mut float_total = Some(Triple::default());
-    let mut float_used = false;
-    loop {
-        let a = p.py_next(vm)?;
-        defer_drop!(a, vm);
-        let b = q.py_next(vm)?;
-        defer_drop!(b, vm);
-        if a.is_some() != b.is_some() {
-            return Err(SimpleException::new_msg(ExcType::ValueError, "Inputs are not the same length").into());
-        }
-        let pair = a.as_ref().zip(b.as_ref());
-        if let Some(accumulator) = integer_total {
-            if let Some((Value::Int(a), Value::Int(b))) = pair
-                && let Some(next) = a.checked_mul(*b).and_then(|product| accumulator.checked_add(product))
-            {
-                integer_total = Some(next);
-                continue;
+    args.bind(vm, |SumprodArgs { p, q }, vm| {
+        let p = p.py_iter(vm)?.require_synchronous(vm)?;
+        defer_drop!(p, vm);
+        let q = q.py_iter(vm)?.require_synchronous(vm)?;
+        defer_drop!(q, vm);
+        let mut p = p.read(vm);
+        let mut q = q.read(vm);
+        let mut result = DropGuard::new(Value::Int(0), vm);
+        let (total, vm) = result.as_parts_mut();
+        let mut integer_total = Some(0_i64);
+        let mut float_total = Some(Triple::default());
+        let mut float_used = false;
+        loop {
+            let a = p.py_next(vm)?;
+            defer_drop!(a, vm);
+            let b = q.py_next(vm)?;
+            defer_drop!(b, vm);
+            if a.is_some() != b.is_some() {
+                return Err(SimpleException::new_msg(ExcType::ValueError, "Inputs are not the same length").into());
             }
-            integer_total = None;
-            let next = add(total, &Value::Int(accumulator), vm)?;
-            mem::replace(total, next).drop_with(vm);
-        }
-        if let Some(accumulator) = float_total {
-            if let Some((a, b)) = pair
-                && let Ok(Some((a, b))) = float_pair(a, b, vm)
-            {
-                let next = accumulator.add_product(a, b);
-                if next.hi.is_finite() {
-                    float_total = Some(next);
-                    float_used = true;
+            let pair = a.as_ref().zip(b.as_ref());
+            if let Some(accumulator) = integer_total {
+                if let Some((Value::Int(a), Value::Int(b))) = pair
+                    && let Some(next) = a.checked_mul(*b).and_then(|product| accumulator.checked_add(product))
+                {
+                    integer_total = Some(next);
                     continue;
                 }
-            }
-            float_total = None;
-            if float_used {
-                let next = add(total, &Value::Float(accumulator.to_float()), vm)?;
+                integer_total = None;
+                let next = add(total, &Value::Int(accumulator), vm)?;
                 mem::replace(total, next).drop_with(vm);
             }
+            if let Some(accumulator) = float_total {
+                if let Some((a, b)) = pair
+                    && let Ok(Some((a, b))) = float_pair(a, b, vm)
+                {
+                    let next = accumulator.add_product(a, b);
+                    if next.hi.is_finite() {
+                        float_total = Some(next);
+                        float_used = true;
+                        continue;
+                    }
+                }
+                float_total = None;
+                if float_used {
+                    let next = add(total, &Value::Float(accumulator.to_float()), vm)?;
+                    mem::replace(total, next).drop_with(vm);
+                }
+            }
+            if let Some((a, b)) = pair {
+                let product = multiply(a, b, vm)?;
+                defer_drop!(product, vm);
+                let next = add(total, product, vm)?;
+                mem::replace(total, next).drop_with(vm);
+            } else {
+                break;
+            }
         }
-        if let Some((a, b)) = pair {
-            let product = multiply(a, b, vm)?;
-            defer_drop!(product, vm);
-            let next = add(total, product, vm)?;
-            mem::replace(total, next).drop_with(vm);
-        } else {
-            break;
-        }
-    }
-    Ok(result.into_inner())
+        Ok(result.into_inner())
+    })
 }
 
 /// The compensated path accepts float/float and float/int pairs, including booleans.
@@ -397,19 +393,17 @@ struct FmaArgs {
 
 /// Performs one rounding and raises CPython's errors for invalid operations and overflow.
 pub(super) fn fma(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let FmaArgs { x, y, z } = FmaArgs::from_args(args, vm)?;
-    defer_drop!(x, vm);
-    defer_drop!(y, vm);
-    defer_drop!(z, vm);
-    let x = value_to_float(x, vm)?;
-    let y = value_to_float(y, vm)?;
-    let z = value_to_float(z, vm)?;
-    let result = x.mul_add(y, z);
-    if result.is_nan() && !x.is_nan() && !y.is_nan() && !z.is_nan() {
-        Err(SimpleException::new_msg(ExcType::ValueError, "invalid operation in fma").into())
-    } else if result.is_infinite() && x.is_finite() && y.is_finite() && z.is_finite() {
-        Err(SimpleException::new_msg(ExcType::OverflowError, "overflow in fma").into())
-    } else {
-        Ok(Value::Float(result))
-    }
+    args.bind(vm, |FmaArgs { x, y, z }, vm| {
+        let x = value_to_float(x, vm)?;
+        let y = value_to_float(y, vm)?;
+        let z = value_to_float(z, vm)?;
+        let result = x.mul_add(y, z);
+        if result.is_nan() && !x.is_nan() && !y.is_nan() && !z.is_nan() {
+            Err(SimpleException::new_msg(ExcType::ValueError, "invalid operation in fma").into())
+        } else if result.is_infinite() && x.is_finite() && y.is_finite() && z.is_finite() {
+            Err(SimpleException::new_msg(ExcType::OverflowError, "overflow in fma").into())
+        } else {
+            Ok(Value::Float(result))
+        }
+    })
 }

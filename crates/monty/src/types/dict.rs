@@ -10,7 +10,7 @@ use serde::ser::SerializeStruct;
 
 use super::{DictItemsView, DictKeysView, DictValuesView, LazyHeapSet, PyTrait, list::repr_should_truncate};
 use crate::{
-    args::{ArgValues, FromArgs, KwargsValues, OneOrTwo},
+    args::{ArgValues, FromArgs, KwargsValues, One, OneOrTwo},
     builtins::Builtins,
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},
     defer_drop, defer_drop_mut,
@@ -836,41 +836,35 @@ impl Dict {
     /// For now, only real `dict` values use mapping-copy semantics; other values
     /// are interpreted as iterables of pairs.
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-        let DictInitArgs { source, extras } = DictInitArgs::from_args(args, vm)?;
+        args.bind_mut(vm, |args: &mut DictInitArgs, vm| {
+            let Some(source) = &mut args.source else {
+                let extras = mem::replace(&mut args.extras, KwargsValues::Empty);
+                return Self::init_sync(vm, None, extras).map(CallResult::Value);
+            };
 
-        // dict() or dict(**kwargs)
-        let Some(source) = source else {
-            return Self::init_sync(vm, None, extras).map(CallResult::Value);
-        };
+            if let Some(value) = Self::try_init_sync(vm, source, &mut args.extras)? {
+                return Ok(CallResult::Value(value));
+            }
 
-        let mut inputs = DropGuard::new((source, extras), vm);
-        let ((source, extras), vm) = inputs.as_parts_mut();
-
-        // Synchronous path
-        if let Some(value) = Self::try_init_sync(vm, source, extras)? {
-            return Ok(CallResult::Value(value));
-        }
-
-        // Suspendable path
-        // Unpacking a pair can also suspend.
-        let extra = Self::init_sync(vm, None, mem::replace(extras, KwargsValues::Empty))?;
-        let ((source, _), vm) = inputs.into_parts();
-        vm.call_frozen_exact(
-            FrozenFunction::Dict,
-            [
-                source,
-                extra,
-                Value::Builtin(Builtins::Type(Type::Dict)),
-                Value::Builtin(Builtins::Type(Type::ValueError)),
-            ],
-        )
+            // Unpacking a pair can also suspend.
+            let extra = Self::init_sync(vm, None, mem::replace(&mut args.extras, KwargsValues::Empty))?;
+            vm.call_frozen_exact(
+                FrozenFunction::Dict,
+                [
+                    source.take(),
+                    extra,
+                    Value::Builtin(Builtins::Type(Type::Dict)),
+                    Value::Builtin(Builtins::Type(Type::ValueError)),
+                ],
+            )
+        })
     }
 
     /// Runs synchronously for a dict source, reusing cached hashes.
     /// `Ok(None)` leaves the arguments for the fallback.
     fn try_init_sync(vm: &mut VM<'_>, source: &mut Value, extras: &mut KwargsValues) -> RunResult<Option<Value>> {
         if source.get_as::<Self>(vm.heap).is_some() {
-            let source = mem::replace(source, Value::Undefined);
+            let source = source.take();
             let extras = mem::replace(extras, KwargsValues::Empty);
             return Self::init_sync(vm, Some(source), extras).map(Some);
         }
@@ -1761,18 +1755,14 @@ fn dict_or<'h>(left: &HeapRead<'h, Dict>, right: &Value, vm: &mut VM<'h>) -> Run
 /// If `other` is an iterable, expects pairs of (key, value).
 /// Keyword arguments are also added to the dict.
 pub(crate) fn dict_update<'h>(dict: &HeapReadMut<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-    let DictUpdateArgs { source, extras } = DictUpdateArgs::from_args(args, vm)?;
-    let mut kwargs_guard = DropGuard::new(extras, vm);
-
-    if let Some(other_value) = source {
-        let other_value_guard = DropGuard::new(other_value, kwargs_guard.ctx());
-        let other_value = other_value_guard.into_inner();
-        dict.merge_from_value(other_value, kwargs_guard.ctx())?;
-    }
-
-    let kwargs = kwargs_guard.into_inner();
-    dict.merge_from_kwargs(kwargs, vm)?;
-    Ok(Value::None)
+    args.bind_mut(vm, |args: &mut DictUpdateArgs, vm| {
+        if let Some(other) = args.source.take() {
+            dict.merge_from_value(other, vm)?;
+        }
+        let kwargs = mem::replace(&mut args.extras, KwargsValues::Empty);
+        dict.merge_from_kwargs(kwargs, vm)?;
+        Ok(Value::None)
+    })
 }
 
 /// Argument shape for `dict.update([other], **kwargs)`.
@@ -2185,18 +2175,19 @@ impl<'heap> PyAttrs<'heap> for PyDictImpl {
 
     #[pymethod(DunderContains)]
     fn __contains__<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let key = args.get_one_arg("dict.__contains__", vm.heap)?;
-        defer_drop!(key, vm);
-        Ok(Value::Bool(this.contains_key(key, vm)?))
+        args.bind_pos("dict.__contains__", vm, |One(key), vm| {
+            Ok(Value::Bool(this.contains_key(key, vm)?))
+        })
     }
 
     #[pymethod(Get)]
     fn get<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        args.bind_pos_mut("get", vm, |OneOrTwo(key, default), vm| {
-            Ok(this
-                .dict_get(key, vm)?
-                .unwrap_or_else(|| default.take().unwrap_or(Value::None)))
-        })
+        args.reject_kwargs("dict.get", vm.heap)?
+            .bind_pos_mut("get", vm, |OneOrTwo(key, default), vm| {
+                Ok(this
+                    .dict_get(key, vm)?
+                    .unwrap_or_else(|| default.take().unwrap_or(Value::None)))
+            })
     }
 
     #[pymethod(Keys)]
@@ -2225,17 +2216,18 @@ impl<'heap> PyAttrs<'heap> for PyDictImpl {
 
     #[pymethod(Pop)]
     fn pop<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        args.bind_pos_mut("pop", vm, |OneOrTwo(key, default), vm| {
-            // CPython skips hashing the key when popping from an empty dict.
-            if !this.get(vm.heap).is_empty()
-                && let Some((stored_key, value)) = this.pop(key, vm)?
-            {
-                stored_key.drop_with(vm);
-                Ok(value)
-            } else {
-                default.take().ok_or_else(|| ExcType::key_error(key, vm))
-            }
-        })
+        args.reject_kwargs("dict.pop", vm.heap)?
+            .bind_pos_mut("pop", vm, |OneOrTwo(key, default), vm| {
+                // CPython skips hashing the key when popping from an empty dict.
+                if !this.get(vm.heap).is_empty()
+                    && let Some((stored_key, value)) = this.pop(key, vm)?
+                {
+                    stored_key.drop_with(vm);
+                    Ok(value)
+                } else {
+                    default.take().ok_or_else(|| ExcType::key_error(key, vm))
+                }
+            })
     }
 
     #[pymethod(Clear)]
@@ -2259,26 +2251,27 @@ impl<'heap> PyAttrs<'heap> for PyDictImpl {
 
     #[pymethod(Setdefault)]
     fn setdefault<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        args.bind_pos_mut("setdefault", vm, |OneOrTwo(key, default), vm| {
-            let (found, hash) = this.find_index_hash(key, vm)?;
-            if let Some(slot) = found {
-                Ok(this.get(vm.heap).table.entry(&slot).value.clone_with_heap(vm.heap))
-            } else {
-                // No Python code runs after the probe, so insertion can reuse its hash without another lookup.
-                this.get(vm.heap).table.check_growth(vm.heap.tracker())?;
-                let key = key.take();
-                let default = default.take().unwrap_or(Value::None);
-                let result = default.clone_with_heap(vm.heap);
-                let dict = this.get_mut(vm.heap);
-                dict.contains_refs |= matches!(key, Value::Ref(_)) || matches!(default, Value::Ref(_));
-                dict.table.push(DictEntry {
-                    key,
-                    value: default,
-                    hash,
-                });
-                Ok(result)
-            }
-        })
+        args.reject_kwargs("dict.setdefault", vm.heap)?
+            .bind_pos_mut("setdefault", vm, |OneOrTwo(key, default), vm| {
+                let (found, hash) = this.find_index_hash(key, vm)?;
+                if let Some(slot) = found {
+                    Ok(this.get(vm.heap).table.entry(&slot).value.clone_with_heap(vm.heap))
+                } else {
+                    // No Python code runs after the probe, so insertion can reuse its hash without another lookup.
+                    this.get(vm.heap).table.check_growth(vm.heap.tracker())?;
+                    let key = key.take();
+                    let default = default.take().unwrap_or(Value::None);
+                    let result = default.clone_with_heap(vm.heap);
+                    let dict = this.get_mut(vm.heap);
+                    dict.contains_refs |= matches!(key, Value::Ref(_)) || matches!(default, Value::Ref(_));
+                    dict.table.push(DictEntry {
+                        key,
+                        value: default,
+                        hash,
+                    });
+                    Ok(result)
+                }
+            })
     }
 
     #[pymethod(Popitem)]
@@ -2347,9 +2340,7 @@ impl<'heap> PyAttrs<'heap> for PyDefaultDictImpl {
 
     #[pymethod(DunderMissing)]
     fn __missing__<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let key = args.get_one_arg("__missing__", vm.heap)?;
-        defer_drop!(key, vm);
-        defaultdict_missing(this, key, vm)
+        args.bind_pos("__missing__", vm, |One(key), vm| defaultdict_missing(this, key, vm))
     }
 }
 

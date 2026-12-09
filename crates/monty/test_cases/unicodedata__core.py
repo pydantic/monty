@@ -62,6 +62,10 @@ assert u.is_normalized('NFC', NFC_E) is True
 assert u.is_normalized('NFC', NFD_E) is False
 assert u.is_normalized('NFD', NFD_E) is True
 assert u.is_normalized('NFD', NFC_E) is False
+assert u.is_normalized('NFKC', FI) is False
+assert u.is_normalized('NFKC', 'fi') is True
+assert u.is_normalized('NFKD', FI) is False
+assert u.is_normalized('NFKD', 'fi') is True
 
 # === error cases ===
 # A well-typed but unrecognised form is a *value* error, distinct from the

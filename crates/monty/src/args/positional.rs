@@ -26,7 +26,7 @@ impl FromPosArgs for () {
 impl FromPosArgs for ZeroOrOne {
     #[inline]
     fn from_pos_args(args: ArgValues, name: &str, heap: &mut HeapReader<'_>) -> RunResult<Self> {
-        args.get_zero_one_arg(name, heap).map(Self)
+        args.reject_kwargs(name, heap)?.get_zero_one_arg(name, heap).map(Self)
     }
 }
 
@@ -40,7 +40,7 @@ impl FromPosArgs for One {
 impl FromPosArgs for OneOrTwo {
     #[inline]
     fn from_pos_args(args: ArgValues, name: &str, heap: &mut HeapReader<'_>) -> RunResult<Self> {
-        let (first, second) = args.get_one_two_args(name, heap)?;
+        let (first, second) = args.reject_kwargs(name, heap)?.get_one_two_args(name, heap)?;
         Ok(Self(first, second))
     }
 }
@@ -48,7 +48,7 @@ impl FromPosArgs for OneOrTwo {
 impl FromPosArgs for Two {
     #[inline]
     fn from_pos_args(args: ArgValues, name: &str, heap: &mut HeapReader<'_>) -> RunResult<Self> {
-        let (first, second) = args.get_two_args(name, heap)?;
+        let (first, second) = args.reject_kwargs(name, heap)?.get_two_args(name, heap)?;
         Ok(Self(first, second))
     }
 }

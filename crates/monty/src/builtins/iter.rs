@@ -10,19 +10,17 @@ use crate::{
 
 /// Acquires an iterator or creates a callable iterator which stops at its sentinel.
 pub(crate) fn builtin_iter(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let IterArgs { object, sentinel } = IterArgs::from_args(args, vm)?;
-    if let Some(sentinel) = sentinel {
-        if object.is_callable(vm) {
-            let iter = CallableIterator::new(object, sentinel);
+    args.bind_mut(vm, |args: &mut IterArgs, vm| {
+        if let Some(sentinel) = &mut args.sentinel {
+            if !args.object.is_callable(vm) {
+                return Err(ExcType::type_error("iter(v, w): v must be callable"));
+            }
+            let iter = CallableIterator::new(args.object.take(), sentinel.take());
             Ok(CallResult::Value(Value::allocate(iter, vm.heap)))
         } else {
-            object.drop_with(vm);
-            sentinel.drop_with(vm);
-            Err(ExcType::type_error("iter(v, w): v must be callable"))
+            args.object.take().into_py_iter(vm)
         }
-    } else {
-        object.into_py_iter(vm)
-    }
+    })
 }
 
 /// Argument shape for `iter(object, /)` and `iter(object, sentinel, /)`.

@@ -21,7 +21,7 @@ use super::{
     unicode_type_data::TypeRecord,
 };
 use crate::{
-    args::{ArgValues, FromArgs, FromValue, FromValueFail, StrArg},
+    args::{ArgPosIter, ArgValues, FromArgs, FromValue, FromValueFail, One, StrArg},
     bytecode::{CallResult, VM},
     codecs::Codec,
     defer_drop,
@@ -62,39 +62,41 @@ impl<'h> PyStr<'h> {
     /// - `str(x)` converts x to its string representation using `py_str`
     /// - `str(b, encoding, errors)` decodes a bytes object via the codec registry
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-        let StrInitArgs {
-            object,
-            encoding,
-            errors,
-        } = StrInitArgs::from_args(args, vm)?;
-        defer_drop!(object, vm);
-        defer_drop!(encoding, vm);
-        defer_drop!(errors, vm);
-        if encoding.is_none() && errors.is_none() {
-            return match object {
-                None => Ok(Value::InternString(StringId::EMPTY)),
-                Some(v) => v.py_str(vm),
-            };
-        }
-        // Decoding mode. Type-check `encoding` then `errors` first — CPython's
-        // clinic converters run before the constructor body sees the object.
-        str_ctor_arg_check(encoding.as_ref(), "encoding", vm)?;
-        str_ctor_arg_check(errors.as_ref(), "errors", vm)?;
-        let Some(object) = object else {
-            // A missing object wins over the decoding args: `str(encoding='utf-8')` is ''.
-            return Ok(Value::InternString(StringId::EMPTY));
-        };
-        if object.is_str(vm.heap) {
-            return Err(ExcType::type_error_decoding_str_not_supported());
-        }
-        let bytes = object
-            .as_bytes(vm)
-            .ok_or_else(|| ExcType::type_error_decoding_need_bytes(object.py_type_name(vm)))?;
-        let encoding = ctor_str_arg(encoding.as_ref(), "utf-8", vm)?;
-        let errors = ctor_str_arg(errors.as_ref(), "strict", vm)?;
-        let codec = Codec::find(encoding).ok_or_else(|| ExcType::lookup_error_unknown_encoding(encoding))?;
-        let s = codec.decode(bytes, errors, vm.heap.tracker())?;
-        Ok(Value::from_str(s, vm.heap))
+        args.bind(
+            vm,
+            |StrInitArgs {
+                 object,
+                 encoding,
+                 errors,
+             },
+             vm| {
+                if encoding.is_none() && errors.is_none() {
+                    return match object {
+                        None => Ok(Value::InternString(StringId::EMPTY)),
+                        Some(v) => v.py_str(vm),
+                    };
+                }
+                // Decoding mode. Type-check `encoding` then `errors` first — CPython's
+                // clinic converters run before the constructor body sees the object.
+                str_ctor_arg_check(encoding.as_ref(), "encoding", vm)?;
+                str_ctor_arg_check(errors.as_ref(), "errors", vm)?;
+                let Some(object) = object else {
+                    // A missing object wins over the decoding args: `str(encoding='utf-8')` is ''.
+                    return Ok(Value::InternString(StringId::EMPTY));
+                };
+                if object.is_str(vm.heap) {
+                    return Err(ExcType::type_error_decoding_str_not_supported());
+                }
+                let bytes = object
+                    .as_bytes(vm)
+                    .ok_or_else(|| ExcType::type_error_decoding_need_bytes(object.py_type_name(vm)))?;
+                let encoding = ctor_str_arg(encoding.as_ref(), "utf-8", vm)?;
+                let errors = ctor_str_arg(errors.as_ref(), "strict", vm)?;
+                let codec = Codec::find(encoding).ok_or_else(|| ExcType::lookup_error_unknown_encoding(encoding))?;
+                let s = codec.decode(bytes, errors, vm.heap.tracker())?;
+                Ok(Value::from_str(s, vm.heap))
+            },
+        )
     }
 
     /// Extracts a string without copying its contents.
@@ -746,45 +748,45 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
             args.drop_with(vm);
             return Err(ExcType::type_error_no_kwargs("str.translate"));
         }
-        let table = args.get_one_arg("str.translate", vm.heap)?;
-        defer_drop!(table, vm);
-        let tracker = vm.heap.tracker();
-        let text = copy_format_template(s.as_str(vm), tracker)?;
-        let mut builder = StringBuilder::with_capacity(text.len(), tracker)?;
-        for (i, c) in text.chars().enumerate() {
-            tracker.check_time_every(i)?;
-            let key = Value::Int(i64::from(u32::from(c)));
-            // `None` is a lookup miss, which keeps the character.
-            let mapped = match table.py_getitem(&key, vm) {
-                Ok(mapped) => Some(mapped),
-                Err(RunError::Exc(raise)) if Type::from(raise.exc.exc_type()).is_subclass_of(Type::LookupError) => None,
-                Err(error) => return Err(error),
-            };
-            defer_drop!(mapped, vm);
-            match mapped {
-                Some(mapped) => push_mapped(&mut builder, mapped, vm)?,
-                None => builder.push(c)?,
+        args.bind_pos("str.translate", vm, |One(table), vm| {
+            let tracker = vm.heap.tracker();
+            let text = copy_format_template(s.as_str(vm), tracker)?;
+            let mut builder = StringBuilder::with_capacity(text.len(), tracker)?;
+            for (i, c) in text.chars().enumerate() {
+                tracker.check_time_every(i)?;
+                let key = Value::Int(i64::from(u32::from(c)));
+                // `None` is a lookup miss, which keeps the character.
+                let mapped = match table.py_getitem(&key, vm) {
+                    Ok(mapped) => Some(mapped),
+                    Err(RunError::Exc(raise)) if Type::from(raise.exc.exc_type()).is_subclass_of(Type::LookupError) => {
+                        None
+                    }
+                    Err(error) => return Err(error),
+                };
+                defer_drop!(mapped, vm);
+                match mapped {
+                    Some(mapped) => push_mapped(&mut builder, mapped, vm)?,
+                    None => builder.push(c)?,
+                }
             }
-        }
-        builder.finish(vm.heap)
+            builder.finish(vm.heap)
+        })
     }
 
     #[pyclassmethod(Maketrans)]
     fn maketrans(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        let MaketransArgs { x, y, z } = MaketransArgs::from_args(args, vm)?;
-        defer_drop!(x, vm);
-        defer_drop!(y, vm);
-        defer_drop!(z, vm);
-        let pairs = match y {
-            Some(y) => {
-                let from = x.as_str(vm).ok_or_else(ExcType::type_error_maketrans_first_str)?;
-                let to = y.as_str(vm);
-                let deleted = z.as_ref().map_or("", |z| z.as_str(vm));
-                code_point_pairs(from, to, deleted)?
-            }
-            None => dict_pairs(x, vm)?,
-        };
-        Ok(CallResult::Value(Dict::allocate_from_pairs(pairs, vm)?))
+        args.bind(vm, |MaketransArgs { x, y, z }, vm| {
+            let pairs = match y {
+                Some(y) => {
+                    let from = x.as_str(vm).ok_or_else(ExcType::type_error_maketrans_first_str)?;
+                    let to = y.as_str(vm);
+                    let deleted = z.as_ref().map_or("", |z| z.as_str(vm));
+                    code_point_pairs(from, to, deleted)?
+                }
+                None => dict_pairs(x, vm)?,
+            };
+            Ok(CallResult::Value(Dict::allocate_from_pairs(pairs, vm)?))
+        })
     }
 
     #[pymethod(Lower)]
@@ -1120,13 +1122,13 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     /// Otherwise, return a copy of the original string.
     #[pymethod(Removeprefix)]
     fn removeprefix(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let prefix_value = args.get_one_arg("str.removeprefix", vm.heap)?;
-        defer_drop!(prefix_value, vm);
-        let prefix = extract_string_arg(prefix_value, vm)?;
+        args.bind_pos("str.removeprefix", vm, |One(prefix_value), vm| {
+            let prefix = extract_string_arg(prefix_value, vm)?;
 
-        let s = s.as_str(vm);
-        let result = s.strip_prefix(&prefix).unwrap_or(s).to_owned();
-        Ok(Value::from_str(result, vm.heap))
+            let s = s.as_str(vm);
+            let result = s.strip_prefix(&prefix).unwrap_or(s).to_owned();
+            Ok(Value::from_str(result, vm.heap))
+        })
     }
 
     /// Implements Python's `str.removesuffix(suffix)` method.
@@ -1135,13 +1137,13 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     /// Otherwise, return a copy of the original string.
     #[pymethod(Removesuffix)]
     fn removesuffix(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let suffix_value = args.get_one_arg("str.removesuffix", vm.heap)?;
-        defer_drop!(suffix_value, vm);
-        let suffix = extract_string_arg(suffix_value, vm)?;
+        args.bind_pos("str.removesuffix", vm, |One(suffix_value), vm| {
+            let suffix = extract_string_arg(suffix_value, vm)?;
 
-        let s = s.as_str(vm);
-        let result = s.strip_suffix(&suffix).unwrap_or(s).to_owned();
-        Ok(Value::from_str(result, vm.heap))
+            let s = s.as_str(vm);
+            let result = s.strip_suffix(&suffix).unwrap_or(s).to_owned();
+            Ok(Value::from_str(result, vm.heap))
+        })
     }
 
     /// Implements Python's `str.split(sep?, maxsplit?)` method.
@@ -1242,25 +1244,25 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     /// containing the part before the separator, the separator itself, and the part after.
     #[pymethod(Partition)]
     fn partition(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let sep_value = args.get_one_arg("str.partition", vm.heap)?;
-        defer_drop!(sep_value, vm);
-        let sep = extract_string_arg(sep_value, vm)?;
+        args.bind_pos("str.partition", vm, |One(sep_value), vm| {
+            let sep = extract_string_arg(sep_value, vm)?;
 
-        if sep.is_empty() {
-            return Err(ExcType::value_error_empty_separator());
-        }
+            if sep.is_empty() {
+                return Err(ExcType::value_error_empty_separator());
+            }
 
-        let s = s.as_str(vm);
-        let (before, sep_found, after) = match s.find(&sep) {
-            Some(pos) => (&s[..pos], &sep[..], &s[pos + sep.len()..]),
-            None => (s, "", ""),
-        };
+            let s = s.as_str(vm);
+            let (before, sep_found, after) = match s.find(&sep) {
+                Some(pos) => (&s[..pos], &sep[..], &s[pos + sep.len()..]),
+                None => (s, "", ""),
+            };
 
-        let before_val = Value::from_str(before, vm.heap);
-        let sep_val = Value::from_str(sep_found, vm.heap);
-        let after_val = Value::from_str(after, vm.heap);
+            let before_val = Value::from_str(before, vm.heap);
+            let sep_val = Value::from_str(sep_found, vm.heap);
+            let after_val = Value::from_str(after, vm.heap);
 
-        Ok(Tuple::three([before_val, sep_val, after_val], vm.heap))
+            Ok(Tuple::three([before_val, sep_val, after_val], vm.heap))
+        })
     }
 
     /// Implements Python's `str.rpartition(sep)` method.
@@ -1269,25 +1271,25 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     /// containing the part before the separator, the separator itself, and the part after.
     #[pymethod(Rpartition)]
     fn rpartition(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let sep_value = args.get_one_arg("str.rpartition", vm.heap)?;
-        defer_drop!(sep_value, vm);
-        let sep = extract_string_arg(sep_value, vm)?;
+        args.bind_pos("str.rpartition", vm, |One(sep_value), vm| {
+            let sep = extract_string_arg(sep_value, vm)?;
 
-        if sep.is_empty() {
-            return Err(ExcType::value_error_empty_separator());
-        }
+            if sep.is_empty() {
+                return Err(ExcType::value_error_empty_separator());
+            }
 
-        let s = s.as_str(vm);
-        let (before, sep_found, after) = match s.rfind(&sep) {
-            Some(pos) => (&s[..pos], &sep[..], &s[pos + sep.len()..]),
-            None => ("", "", s),
-        };
+            let s = s.as_str(vm);
+            let (before, sep_found, after) = match s.rfind(&sep) {
+                Some(pos) => (&s[..pos], &sep[..], &s[pos + sep.len()..]),
+                None => ("", "", s),
+            };
 
-        let before_val = Value::from_str(before, vm.heap);
-        let sep_val = Value::from_str(sep_found, vm.heap);
-        let after_val = Value::from_str(after, vm.heap);
+            let before_val = Value::from_str(before, vm.heap);
+            let sep_val = Value::from_str(sep_found, vm.heap);
+            let after_val = Value::from_str(after, vm.heap);
 
-        Ok(Tuple::three([before_val, sep_val, after_val], vm.heap))
+            Ok(Tuple::three([before_val, sep_val, after_val], vm.heap))
+        })
     }
 
     /// Implements Python's `str.replace(old, new, count?)` method.
@@ -1402,47 +1404,47 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     /// string of length width. A sign prefix is handled correctly.
     #[pymethod(Zfill)]
     fn zfill(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let width_value = args.get_one_arg("str.zfill", vm.heap)?;
-        defer_drop!(width_value, vm);
-        let width_i64 = extract_int_arg(width_value, vm)?;
+        args.bind_pos("str.zfill", vm, |One(width_value), vm| {
+            let width_i64 = extract_int_arg(width_value, vm)?;
 
-        // Safe cast: treat negative as 0, saturate large positive values
-        let width = if width_i64 < 0 {
-            0
-        } else {
-            usize::try_from(width_i64).unwrap_or(usize::MAX)
-        };
-        let s = s.as_str(vm);
-        let len = bytecount::num_chars(s.as_bytes());
-
-        if width <= len {
-            Ok(Value::from_str(s, vm.heap))
-        } else {
-            // Exact byte capacity: zfill pads with ASCII '0' (1 byte each), so the
-            // result is `s.len() + pad` bytes — `s.len()` (possibly multibyte)
-            // rather than `width` (character count).
-            let pad = width - len;
-            let capacity = s.len().saturating_add(pad);
-            let mut builder = StringBuilder::with_capacity(capacity, vm.heap.tracker())?;
-            let mut chars = s.chars();
-            let first = chars.next();
-
-            if matches!(first, Some('+' | '-')) {
-                builder.push(first.unwrap())?;
-                for _ in 0..pad {
-                    builder.push('0')?;
-                }
-                for c in chars {
-                    builder.push(c)?;
-                }
+            // Safe cast: treat negative as 0, saturate large positive values
+            let width = if width_i64 < 0 {
+                0
             } else {
-                for _ in 0..pad {
-                    builder.push('0')?;
+                usize::try_from(width_i64).unwrap_or(usize::MAX)
+            };
+            let s = s.as_str(vm);
+            let len = bytecount::num_chars(s.as_bytes());
+
+            if width <= len {
+                Ok(Value::from_str(s, vm.heap))
+            } else {
+                // Exact byte capacity: zfill pads with ASCII '0' (1 byte each), so the
+                // result is `s.len() + pad` bytes — `s.len()` (possibly multibyte)
+                // rather than `width` (character count).
+                let pad = width - len;
+                let capacity = s.len().saturating_add(pad);
+                let mut builder = StringBuilder::with_capacity(capacity, vm.heap.tracker())?;
+                let mut chars = s.chars();
+                let first = chars.next();
+
+                if matches!(first, Some('+' | '-')) {
+                    builder.push(first.unwrap())?;
+                    for _ in 0..pad {
+                        builder.push('0')?;
+                    }
+                    for c in chars {
+                        builder.push(c)?;
+                    }
+                } else {
+                    for _ in 0..pad {
+                        builder.push('0')?;
+                    }
+                    builder.push_str(s)?;
                 }
-                builder.push_str(s)?;
+                builder.finish(vm.heap)
             }
-            builder.finish(vm.heap)
-        }
+        })
     }
 
     /// Implements Python's `str.expandtabs(tabsize=8)` method.
@@ -1511,10 +1513,10 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     #[pymethod(FormatMap)]
     fn format_map(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let args = args.reject_kwargs("str.format_map", vm.heap)?;
-        let mapping = args.get_one_arg("str.format_map", vm.heap)?;
-        defer_drop!(mapping, vm);
-        let template = copy_format_template(s.as_str(vm), vm.heap.tracker())?;
-        str_format_map(&template, mapping, vm)
+        args.bind_pos("str.format_map", vm, |One(mapping), vm| {
+            let template = copy_format_template(s.as_str(vm), vm.heap.tracker())?;
+            str_format_map(&template, mapping, vm)
+        })
     }
 
     /// Implements Python's `str.encode(encoding='utf-8', errors='strict')` method.
@@ -1526,15 +1528,14 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     /// the handler to do.
     #[pymethod(Encode)]
     fn encode(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let EncodeArgs { encoding, errors } = EncodeArgs::from_args(args, vm)?;
-        defer_drop!(encoding, vm);
-        defer_drop!(errors, vm);
-        let encoding = encoding.as_ref().map_or("utf-8", |e| e.as_str(vm));
-        let errors = errors.as_ref().map_or("strict", |e| e.as_str(vm));
+        args.bind(vm, |EncodeArgs { encoding, errors }, vm| {
+            let encoding = encoding.as_ref().map_or("utf-8", |e| e.as_str(vm));
+            let errors = errors.as_ref().map_or("strict", |e| e.as_str(vm));
 
-        let codec = Codec::find(encoding).ok_or_else(|| ExcType::lookup_error_unknown_encoding(encoding))?;
-        let bytes = codec.encode(s.as_str(vm), errors, vm.heap.tracker())?;
-        Ok(Bytes::allocate(bytes, vm.heap))
+            let codec = Codec::find(encoding).ok_or_else(|| ExcType::lookup_error_unknown_encoding(encoding))?;
+            let bytes = codec.encode(s.as_str(vm), errors, vm.heap.tracker())?;
+            Ok(Bytes::allocate(bytes, vm.heap))
+        })
     }
 
     #[pymethod(Isidentifier)]
@@ -1662,27 +1663,27 @@ fn str_starts_ends_with<'h>(
     args: ArgValues,
     vm: &mut VM<'h>,
 ) -> RunResult<Value> {
-    let pos = args.into_pos_only(method, vm.heap)?;
-    defer_drop!(pos, vm);
-    let [affix, rest @ ..] = pos.as_slice() else {
-        return Err(ExcType::type_error_at_least(method, 1, 0));
-    };
-    if rest.len() > 2 {
-        return Err(ExcType::type_error_at_most(method, 3, pos.len()));
-    }
-    let Some((start, end)) = string_search_range(s, rest, vm)? else {
-        // `start` past `end` matches nothing, but each affix is still type-checked
-        return Ok(Value::Bool(affix_matches(affix, "", method, |_, _| false, vm)?));
-    };
-    let text = s.as_str(vm);
-    let (start, end) = s.byte_range(start, end, vm)?;
-    Ok(Value::Bool(affix_matches(
-        affix,
-        &text[start.byte..end],
-        method,
-        matcher,
-        vm,
-    )?))
+    args.bind_pos(method, vm, |pos: &ArgPosIter, vm| {
+        let [affix, rest @ ..] = pos.as_slice() else {
+            return Err(ExcType::type_error_at_least(method, 1, 0));
+        };
+        if rest.len() > 2 {
+            return Err(ExcType::type_error_at_most(method, 3, pos.len()));
+        }
+        let Some((start, end)) = string_search_range(s, rest, vm)? else {
+            // `start` past `end` matches nothing, but each affix is still type-checked
+            return Ok(Value::Bool(affix_matches(affix, "", method, |_, _| false, vm)?));
+        };
+        let text = s.as_str(vm);
+        let (start, end) = s.byte_range(start, end, vm)?;
+        Ok(Value::Bool(affix_matches(
+            affix,
+            &text[start.byte..end],
+            method,
+            matcher,
+            vm,
+        )?))
+    })
 }
 
 /// Tests `matcher(slice, affix)` (`str::starts_with` or `str::ends_with`) against
@@ -1738,9 +1739,7 @@ fn parse_search_args<'h>(
     args: ArgValues,
     vm: &mut VM<'h>,
 ) -> RunResult<(String, SearchRange)> {
-    let pos = args.into_pos_only(method, vm.heap)?;
-    defer_drop!(pos, vm);
-    match pos.as_slice() {
+    args.bind_pos(method, vm, |pos: &ArgPosIter, vm| match pos.as_slice() {
         [sub_value, bounds @ ..] if bounds.len() <= 2 => {
             let sub = extract_string_arg(sub_value, vm)?;
             let range = string_search_range(s, bounds, vm)?;
@@ -1748,7 +1747,7 @@ fn parse_search_args<'h>(
         }
         [] => Err(ExcType::type_error_at_least(method, 1, 0)),
         _ => Err(ExcType::type_error_at_most(method, 3, pos.len())),
-    }
+    })
 }
 
 /// Normalizes explicit character bounds; entirely omitted/`None` bounds return `(0, usize::MAX)`.
@@ -1932,10 +1931,9 @@ fn split_whitespace_n(mut remaining: &str, mut maxsplit: usize, reverse: bool) -
 ///
 /// Supports both positional and keyword arguments for keepends.
 fn parse_splitlines_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<bool> {
-    let SplitlinesArgs { keepends } = SplitlinesArgs::from_args(args, vm)?;
-    let result = keepends.as_ref().is_some_and(value_is_truthy);
-    keepends.drop_with(vm.heap);
-    Ok(result)
+    args.bind(vm, |SplitlinesArgs { keepends }, _vm| {
+        Ok(keepends.as_ref().is_some_and(value_is_truthy))
+    })
 }
 
 /// Argument shape for `str.splitlines(keepends=False)`. CPython evaluates
@@ -1999,10 +1997,7 @@ struct ReplaceArgs {
 
 /// Parses arguments for justify methods (center, ljust, rjust).
 fn parse_justify_args(method: &str, args: ArgValues, vm: &mut VM<'_>) -> RunResult<(usize, char)> {
-    let pos = args.into_pos_only(method, vm.heap)?;
-    defer_drop!(pos, vm);
-
-    match pos.as_slice() {
+    args.bind_pos(method, vm, |pos: &ArgPosIter, vm| match pos.as_slice() {
         [width_value] => {
             let w = extract_int_arg(width_value, vm)?;
             let width = if w < 0 {
@@ -2027,7 +2022,7 @@ fn parse_justify_args(method: &str, args: ArgValues, vm: &mut VM<'_>) -> RunResu
         }
         [] => Err(ExcType::type_error_at_least(method, 1, 0)),
         _ => Err(ExcType::type_error_at_most(method, 2, pos.len())),
-    }
+    })
 }
 
 /// Argument shape for `str.expandtabs(tabsize=8)`. `tabsize` is `Option<Value>`

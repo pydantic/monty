@@ -233,12 +233,12 @@ fn call_writer(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
 /// `csv.get_dialect(name)`: one of the built-in dialects.
 fn call_get_dialect(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let GetDialectArgs { name } = GetDialectArgs::from_args(args, vm)?;
-    defer_drop!(name, vm);
-    let dialect = name.as_str(vm).and_then(Dialect::by_name);
-    dialect
-        .map(|dialect| CsvObject::Dialect(dialect).allocate(vm))
-        .ok_or_else(ExcType::csv_unknown_dialect)
+    args.bind(vm, |GetDialectArgs { name }, vm| {
+        let dialect = name.as_str(vm).and_then(Dialect::by_name);
+        dialect
+            .map(|dialect| CsvObject::Dialect(dialect).allocate(vm))
+            .ok_or_else(ExcType::csv_unknown_dialect)
+    })
 }
 
 /// `csv.list_dialects()`: the built-in dialect names.
@@ -260,9 +260,7 @@ struct GetDialectArgs {
 
 /// `csv.field_size_limit([new_limit])`: reports CPython's default; the limit cannot change.
 fn call_field_size_limit(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let FieldSizeLimitArgs { new_limit: limit } = FieldSizeLimitArgs::from_args(args, vm)?;
-    defer_drop!(limit, vm);
-    match limit {
+    args.bind(vm, |FieldSizeLimitArgs { new_limit: limit }, vm| match limit {
         None => Ok(Value::Int(
             i64::try_from(FIELD_SIZE_LIMIT).expect("the limit fits an int"),
         )),
@@ -270,7 +268,7 @@ fn call_field_size_limit(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
             Err(ExcType::not_implemented("field_size_limit(): changing the limit is not supported").into())
         }
         Some(_) => Err(ExcType::type_error("limit must be an integer")),
-    }
+    })
 }
 
 /// `field_size_limit(new_limit=<unrepresentable>)`: Argument Clinic, so the keyword form works.
@@ -344,8 +342,8 @@ struct DictReaderArgs {
     restkey: Value,
     #[from_args(default = Value::None)]
     restval: Value,
-    #[from_args(default = None)]
-    dialect: Option<Value>,
+    #[from_args(default = excel_name(vm))]
+    dialect: Value,
     #[from_args(varargs)]
     args: Vec<Value>,
     #[from_args(varkwargs)]
@@ -354,37 +352,28 @@ struct DictReaderArgs {
 
 /// Builds a `csv.DictReader`; the wrapped `_csv.reader` gets `f`, `dialect` and the extras.
 pub(crate) fn dict_reader_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let DictReaderArgs {
-        f,
-        fieldnames,
-        restkey,
-        restval,
-        dialect,
-        args,
-        kwds,
-    } = DictReaderArgs::from_args(args, vm)?;
-    let dialect = dialect.unwrap_or_else(|| excel_name(vm));
-    // Everything is guarded before the first fallible step, so any rejection releases it all.
-    let dialect_arg = dialect.clone_with_heap(vm.heap);
-    let mut owned = DropGuard::new(
-        (
-            [fieldnames, restkey, restval, dialect],
-            forwarded_args(f, dialect_arg, args, kwds),
-        ),
-        vm,
-    );
-    let (([fieldnames, ..], _), vm) = owned.as_parts_mut();
-    materialize_fieldnames(fieldnames, vm)?;
-    let ((owned_values, reader_args), vm) = owned.into_parts();
-    let mut owned = DropGuard::new(owned_values, vm);
-    let (_, vm) = owned.as_parts_mut();
-    let reader = reader_init(vm, reader_args)?;
-    let ([fieldnames, restkey, restval, dialect], vm) = owned.into_parts();
-    let fieldnames = match fieldnames {
-        Value::None => None,
-        names => Some(names),
-    };
-    Ok(CsvObject::DictReader(DictReader::new(reader, fieldnames, restkey, restval, dialect)).allocate(vm))
+    args.bind_mut(vm, |args: &mut DictReaderArgs, vm| {
+        materialize_fieldnames(&mut args.fieldnames, vm)?;
+        let reader_args = forwarded_args(
+            args.f.take(),
+            args.dialect.clone_with_heap(vm.heap),
+            mem::take(&mut args.args),
+            mem::replace(&mut args.kwds, KwargsValues::Empty),
+        );
+        let reader = reader_init(vm, reader_args)?;
+        let fieldnames = match args.fieldnames.take() {
+            Value::None => None,
+            names => Some(names),
+        };
+        let dict_reader = DictReader::new(
+            reader,
+            fieldnames,
+            args.restkey.take(),
+            args.restval.take(),
+            args.dialect.take(),
+        );
+        Ok(CsvObject::DictReader(dict_reader).allocate(vm))
+    })
 }
 
 /// The arguments the wrapped `reader()` / `writer()` receives: `f`, `dialect`, then `*args` and `**kwds`.

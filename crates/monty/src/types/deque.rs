@@ -4,7 +4,7 @@ use monty_macros::pyattrs;
 
 use super::{CmpOrder, PyTrait, iter::collect_owned_iterable};
 use crate::{
-    args::{ArgValues, FromArgs},
+    args::{ArgValues, FromArgs, One},
     builtins::Builtins,
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
@@ -203,52 +203,35 @@ impl Deque {
             return Err(ExcType::type_error_deque_too_many_args(given));
         }
 
-        let DequeArgs { iterable, maxlen } = DequeArgs::from_args(args, vm)?;
-
-        // `maxlen` is validated before the iterable is consumed (CPython order), so
-        // the guard releases the already-bound `iterable` on every failing branch.
-        // An explicit `None` is unbounded; a big int out of range is `OverflowError`.
-        let mut iterable = DropGuard::new(iterable, vm);
-        let vm = iterable.ctx();
-        let raw_maxlen = if let Value::None = maxlen {
-            None
-        } else {
-            let parsed = read_ssize(&maxlen, vm, ExcType::overflow_c_ssize_t);
-            maxlen.drop_with(vm);
-            match parsed {
-                Some(Ok(i)) => Some(i),
-                Some(Err(e)) => return Err(e),
-                None => return Err(ExcType::type_error_integer_required()),
-            }
-        };
-        let maxlen = raw_maxlen.map(check_maxlen).transpose()?;
-        let (source, vm) = iterable.into_parts();
-
-        // deque() with an optional maxlen
-        let Some(source) = source else {
-            let deque = Self {
-                maxlen,
-                ..Self::default()
+        args.bind_mut(vm, |args: &mut DequeArgs, vm| {
+            let raw_maxlen = match &args.maxlen {
+                Value::None => None,
+                maxlen => match read_ssize(maxlen, vm, ExcType::overflow_c_ssize_t) {
+                    Some(result) => Some(result?),
+                    None => return Err(ExcType::type_error_integer_required()),
+                },
             };
-            return Ok(CallResult::Value(Value::allocate(deque, vm.heap)));
-        };
+            let maxlen = raw_maxlen.map(check_maxlen).transpose()?;
 
-        let mut input = DropGuard::new(source, vm);
-        let (source, vm) = input.as_parts_mut();
+            let Some(source) = &mut args.iterable else {
+                let deque = Self {
+                    maxlen,
+                    ..Self::default()
+                };
+                return Ok(CallResult::Value(Value::allocate(deque, vm.heap)));
+            };
 
-        // Synchronous path
-        if let Some(value) = Self::try_init_sync(vm, source, maxlen)? {
-            return Ok(CallResult::Value(value));
-        }
+            if let Some(value) = Self::try_init_sync(vm, source, maxlen)? {
+                return Ok(CallResult::Value(value));
+            }
 
-        // Suspendable path
-        // Apply maxlen as each item arrives.
-        let (source, vm) = input.into_parts();
-        let maxlen = raw_maxlen.map_or(Value::None, Value::Int);
-        vm.call_frozen_exact(
-            FrozenFunction::Deque,
-            [source, Value::Builtin(Builtins::Type(Type::Deque)), maxlen],
-        )
+            // Apply maxlen as each item arrives.
+            let maxlen = raw_maxlen.map_or(Value::None, Value::Int);
+            vm.call_frozen_exact(
+                FrozenFunction::Deque,
+                [source.take(), Value::Builtin(Builtins::Type(Type::Deque)), maxlen],
+            )
+        })
     }
 
     /// Runs synchronously when iteration needs no Python execution or suspension.
@@ -257,7 +240,7 @@ impl Deque {
     /// Buffers all items before applying `maxlen`.
     fn try_init_sync(vm: &mut VM<'_>, source: &mut Value, maxlen: Option<usize>) -> RunResult<Option<Value>> {
         if source.py_type(vm).is_sync_iterable() {
-            let source = mem::replace(source, Value::Undefined);
+            let source = source.take();
             let items = collect_owned_iterable(source, vm)?;
             let (deque, evicted) = Self::new(items, maxlen);
             evicted.drop_with(vm);
@@ -1082,28 +1065,28 @@ impl<'heap> PyAttrs<'heap> for PyDequeImpl {
     #[pymethod(Rotate)]
     /// `deque.rotate([n=1])` — rotates right by `n` (left if negative), wrapping.
     fn rotate<'h>(deque: &HeapReadMut<'h, Deque>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let RotateArgs { n } = RotateArgs::from_args(args, vm)?;
-        defer_drop!(n, vm);
-        // A big int is a valid rotation count; only one out of `i64` range is an
-        // `OverflowError`, matching CPython's `PyNumber_AsSsize_t`.
-        let n = match read_ssize(n, vm, ExcType::overflow_c_ssize_t) {
-            Some(res) => res?,
-            None => return Err(ExcType::type_error_not_an_integer(&n.py_type_name(vm))),
-        };
-        let this = deque.get_mut(vm.heap);
-        let len = this.items.len();
-        // CPython bails for len <= 1 without touching state (no iterator invalidation);
-        // above that it bumps unconditionally — even `rotate(0)`, hence no `shift != 0`
-        // guard.
-        if len <= 1 {
-            return Ok(Value::None);
-        }
-        this.bump_state();
-        // Reduce modulo len so a huge n doesn't spin; rem_euclid keeps it non-negative.
-        let shift = usize::try_from(n.rem_euclid(i64::try_from(len).expect("len fits in i64")))
-            .expect("rem_euclid is non-negative");
-        this.items.rotate_right(shift);
-        Ok(Value::None)
+        args.bind(vm, |RotateArgs { n }, vm| {
+            // A big int is a valid rotation count; only one out of `i64` range is an
+            // `OverflowError`, matching CPython's `PyNumber_AsSsize_t`.
+            let n = match read_ssize(n, vm, ExcType::overflow_c_ssize_t) {
+                Some(res) => res?,
+                None => return Err(ExcType::type_error_not_an_integer(&n.py_type_name(vm))),
+            };
+            let this = deque.get_mut(vm.heap);
+            let len = this.items.len();
+            // CPython bails for len <= 1 without touching state (no iterator invalidation);
+            // above that it bumps unconditionally — even `rotate(0)`, hence no `shift != 0`
+            // guard.
+            if len <= 1 {
+                return Ok(Value::None);
+            }
+            this.bump_state();
+            // Reduce modulo len so a huge n doesn't spin; rem_euclid keeps it non-negative.
+            let shift = usize::try_from(n.rem_euclid(i64::try_from(len).expect("len fits in i64")))
+                .expect("rem_euclid is non-negative");
+            this.items.rotate_right(shift);
+            Ok(Value::None)
+        })
     }
 
     #[pymethod(Insert)]
@@ -1153,97 +1136,96 @@ impl<'heap> PyAttrs<'heap> for PyDequeImpl {
     #[pymethod(Remove)]
     /// `deque.remove(x)` — removes the first item equal to `x`.
     fn remove<'h>(deque: &HeapReadMut<'h, Deque>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let target = args.get_one_arg("deque.remove", vm.heap)?;
-        defer_drop!(target, vm);
-
-        let (len, start_state) = {
-            let this = deque.get(vm.heap);
-            (this.len(), this.state())
-        };
-        for i in 0..len {
-            let item = deque.get(vm.heap).items[i].clone_with_heap(vm.heap);
-            defer_drop!(item, vm);
-            let eq = item.py_eq(target, vm)?;
-            // CPython checks for mutation by the user `__eq__` before acting on the
-            // comparison — even a matching one — and quirkily raises IndexError here.
-            if deque.get(vm.heap).state() != start_state {
-                return Err(ExcType::index_error_deque_mutated());
+        args.bind_pos("deque.remove", vm, |One(target), vm| {
+            let (len, start_state) = {
+                let this = deque.get(vm.heap);
+                (this.len(), this.state())
+            };
+            for i in 0..len {
+                let item = deque.get(vm.heap).items[i].clone_with_heap(vm.heap);
+                defer_drop!(item, vm);
+                let eq = item.py_eq(target, vm)?;
+                // CPython checks for mutation by the user `__eq__` before acting on the
+                // comparison — even a matching one — and quirkily raises IndexError here.
+                if deque.get(vm.heap).state() != start_state {
+                    return Err(ExcType::index_error_deque_mutated());
+                }
+                if eq {
+                    let this = deque.get_mut(vm.heap);
+                    let removed = this.items.remove(i).expect("index in range");
+                    // Only a successful removal bumps: a `remove()` that raises ValueError
+                    // leaves CPython's iterators valid (verified against CPython 3.14).
+                    this.bump_state();
+                    removed.drop_with(vm);
+                    return Ok(Value::None);
+                }
             }
-            if eq {
-                let this = deque.get_mut(vm.heap);
-                let removed = this.items.remove(i).expect("index in range");
-                // Only a successful removal bumps: a `remove()` that raises ValueError
-                // leaves CPython's iterators valid (verified against CPython 3.14).
-                this.bump_state();
-                removed.drop_with(vm);
-                return Ok(Value::None);
-            }
-        }
-        Err(ExcType::value_error_deque_remove())
+            Err(ExcType::value_error_deque_remove())
+        })
     }
 
     #[pymethod(Index)]
     /// `deque.index(x[, start[, stop]])` — index of the first item equal to `x`.
     fn index<'h>(deque: &HeapRead<'h, Deque>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let IndexArgs {
-            value: target,
-            start,
-            stop,
-        } = IndexArgs::from_args(args, vm)?;
-        defer_drop!(target, vm);
-        defer_drop!(start, vm);
-        defer_drop!(stop, vm);
+        args.bind(
+            vm,
+            |IndexArgs {
+                 value: target,
+                 start,
+                 stop,
+             },
+             vm| {
+                // Both bounds are coerced before the length is read, because coercion can run a
+                // user `__index__` that mutates this deque. Reading the length first would
+                // resolve a negative bound against a stale size and let the walk below index
+                // past the end of a shortened deque, which panics.
+                let start_arg = coerce_bound(start.as_ref(), vm)?;
+                let stop_arg = coerce_bound(stop.as_ref(), vm)?;
 
-        // Both bounds are coerced before the length is read, because coercion can run a
-        // user `__index__` that mutates this deque. Reading the length first would
-        // resolve a negative bound against a stale size and let the walk below index
-        // past the end of a shortened deque, which panics.
-        let start_arg = coerce_bound(start.as_ref(), vm)?;
-        let stop_arg = coerce_bound(stop.as_ref(), vm)?;
+                let len = deque.get(vm.heap).len();
+                let start = start_arg.map_or(0, |i| normalize_sequence_index(i, len));
+                let stop = stop_arg.map_or(len, |i| normalize_sequence_index(i, len));
 
-        let len = deque.get(vm.heap).len();
-        let start = start_arg.map_or(0, |i| normalize_sequence_index(i, len));
-        let stop = stop_arg.map_or(len, |i| normalize_sequence_index(i, len));
-
-        let start_state = deque.get(vm.heap).state();
-        for i in start..stop {
-            let item = deque.get(vm.heap).items[i].clone_with_heap(vm.heap);
-            defer_drop!(item, vm);
-            if item.py_eq(target, vm)? {
-                return Ok(Value::Int(i64::try_from(i).expect("index fits in i64")));
-            }
-            // A user `__eq__` mutating the deque invalidates the walk; CPython
-            // raises, checking only after a false compare.
-            if deque.get(vm.heap).state() != start_state {
-                return Err(ExcType::runtime_error_deque_mutated());
-            }
-        }
-        Err(ExcType::value_error_deque_index())
+                let start_state = deque.get(vm.heap).state();
+                for i in start..stop {
+                    let item = deque.get(vm.heap).items[i].clone_with_heap(vm.heap);
+                    defer_drop!(item, vm);
+                    if item.py_eq(target, vm)? {
+                        return Ok(Value::Int(i64::try_from(i).expect("index fits in i64")));
+                    }
+                    // A user `__eq__` mutating the deque invalidates the walk; CPython
+                    // raises, checking only after a false compare.
+                    if deque.get(vm.heap).state() != start_state {
+                        return Err(ExcType::runtime_error_deque_mutated());
+                    }
+                }
+                Err(ExcType::value_error_deque_index())
+            },
+        )
     }
 
     #[pymethod(Count)]
     /// `deque.count(x)` — number of items equal to `x`.
     fn count<'h>(deque: &HeapRead<'h, Deque>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let target = args.get_one_arg("deque.count", vm.heap)?;
-        defer_drop!(target, vm);
-
-        let (len, start_state) = {
-            let this = deque.get(vm.heap);
-            (this.len(), this.state())
-        };
-        let mut total: i64 = 0;
-        for i in 0..len {
-            let item = deque.get(vm.heap).items[i].clone_with_heap(vm.heap);
-            defer_drop!(item, vm);
-            if item.py_eq(target, vm)? {
-                total += 1;
+        args.bind_pos("deque.count", vm, |One(target), vm| {
+            let (len, start_state) = {
+                let this = deque.get(vm.heap);
+                (this.len(), this.state())
+            };
+            let mut total: i64 = 0;
+            for i in 0..len {
+                let item = deque.get(vm.heap).items[i].clone_with_heap(vm.heap);
+                defer_drop!(item, vm);
+                if item.py_eq(target, vm)? {
+                    total += 1;
+                }
+                // A user `__eq__` mutating the deque invalidates the walk; CPython
+                // checks after counting each compare.
+                if deque.get(vm.heap).state() != start_state {
+                    return Err(ExcType::runtime_error_deque_mutated());
+                }
             }
-            // A user `__eq__` mutating the deque invalidates the walk; CPython
-            // checks after counting each compare.
-            if deque.get(vm.heap).state() != start_state {
-                return Err(ExcType::runtime_error_deque_mutated());
-            }
-        }
-        Ok(Value::Int(total))
+            Ok(Value::Int(total))
+        })
     }
 }

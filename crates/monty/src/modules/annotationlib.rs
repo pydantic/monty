@@ -9,7 +9,6 @@
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     intern::StaticStrings,
     modules::{
@@ -94,37 +93,36 @@ struct GetAnnotationsArgs {
 /// `annotationlib.get_annotations()`: `obj`'s annotations evaluated where they were
 /// written (or as stored, in `STRING` format), without resolving forward references.
 fn get_annotations(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let GetAnnotationsArgs {
-        obj,
-        globals,
-        locals,
-        eval_str,
-        format,
-    } = GetAnnotationsArgs::from_args(args, vm)?;
-    defer_drop!(obj, vm);
-    defer_drop!(globals, vm);
-    defer_drop!(locals, vm);
-    defer_drop!(eval_str, vm);
-    defer_drop!(format, vm);
-
-    let eval_str = eval_str.py_bool(vm)?;
-    if eval_str && format_code(format) != Some(1) {
-        return Err(ExcType::value_error(
-            "eval_str=True is only supported with format=Format.VALUE",
-        ));
-    }
-    let format = HintFormat::parse(format, false, vm)?;
-    let globalns = namespace_dict(globals, "get_annotations", "globals", vm)?;
-    let localns = namespace_dict(locals, "get_annotations", "locals", vm)?;
-    collect_hints(
-        obj,
-        &HintsRequest {
-            format,
-            globalns,
-            localns,
-            include_extras: true,
-            task: HintsTask::Annotations { eval_str },
-        },
+    args.bind(
         vm,
+        |GetAnnotationsArgs {
+             obj,
+             globals,
+             locals,
+             eval_str,
+             format,
+         },
+         vm| {
+            let eval_str = eval_str.py_bool(vm)?;
+            if eval_str && format_code(format) != Some(1) {
+                return Err(ExcType::value_error(
+                    "eval_str=True is only supported with format=Format.VALUE",
+                ));
+            }
+            let format = HintFormat::parse(format, false, vm)?;
+            let globalns = namespace_dict(globals, "get_annotations", "globals", vm)?;
+            let localns = namespace_dict(locals, "get_annotations", "locals", vm)?;
+            collect_hints(
+                obj,
+                &HintsRequest {
+                    format,
+                    globalns,
+                    localns,
+                    include_extras: true,
+                    task: HintsTask::Annotations { eval_str },
+                },
+                vm,
+            )
+        },
     )
 }

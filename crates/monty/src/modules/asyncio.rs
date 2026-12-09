@@ -21,10 +21,8 @@ use crate::{
     args::{ArgValues, FromArgs},
     asyncio::GatherFuture,
     bytecode::{CallResult, VM},
-    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     heap::{HeapData, HeapReader},
-    heap_traits::DropGuard,
     intern::StaticStrings,
     modules::{
         ModuleFunctions,
@@ -119,19 +117,13 @@ pub(super) fn call(vm: &mut VM<'_>, functions: AsyncioFunctions, args: ArgValues
 /// or inline; [`host_sleep`] determines the destination and delay.
 /// `Zero` and zero-length system sleeps settle immediately. See `limitations/asyncio.md`.
 fn sleep(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let SleepArgs { delay, result } = SleepArgs::from_args(args, vm)?;
-    // `result` outlives `delay`: it moves into the awaitable once the delay is valid.
-    let mut result_guard = DropGuard::new(result, vm);
-    let delay = {
-        let (_, vm) = result_guard.as_parts_mut();
-        defer_drop!(delay, vm);
-        let seconds = delay_seconds(delay, vm)?;
+    let (delay, result) = args.bind_mut(vm, |args: &mut SleepArgs, vm| {
+        let seconds = delay_seconds(&args.delay, vm)?;
         // NaN is the one delay CPython refuses; the rest clamp.
         let delay = sleep_duration_saturating(seconds)
             .map_err(|_| ExcType::value_error("Invalid delay: NaN (not a number)"))?;
-        host_sleep(vm, delay)
-    };
-    let (result, vm) = result_guard.into_parts();
+        Ok((host_sleep(vm, delay), args.result.take()))
+    })?;
     let call = match delay {
         Some(HostSleep::CallHost(delay)) => OsFunctionCall::AsyncSleep(delay),
         // Avoid a host round trip for a zero-length system sleep.
@@ -216,36 +208,35 @@ pub(crate) fn gather(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // kwarg is rejected up front by the macro's `kwargs_not_supported_yet`
     // flag with a `NotImplementedError: gather() does not yet support keyword
     // arguments` (CPython would have given a TypeError naming the bad kwarg).
-    let GatherArgs { awaitables } = GatherArgs::from_args(args, vm)?;
-    defer_drop_mut!(awaitables, vm);
-
-    // Validate every argument before transferring any references to the gather,
-    // so an invalid later argument needs no raw-HeapId rollback.
-    for arg in awaitables.iter() {
-        if !matches!(
-            arg,
-            Value::Ref(id)
-                if matches!(
-                    vm.heap.get(*id),
-                    HeapData::Coroutine(_)
-                        | HeapData::ExternalFuture(_)
-                        | HeapData::GatherFuture(_)
-                        | HeapData::Task(_)
-                        | HeapData::WaitFuture(_)
-                )
-        ) {
-            return Err(ExcType::type_error(
-                "An asyncio.Future, a coroutine or an awaitable is required",
-            ));
+    args.bind_mut(vm, |GatherArgs { awaitables }, vm| {
+        // Validate every argument before transferring any references to the gather,
+        // so an invalid later argument needs no raw-HeapId rollback.
+        for arg in awaitables.iter() {
+            if !matches!(
+                arg,
+                Value::Ref(id)
+                    if matches!(
+                        vm.heap.get(*id),
+                        HeapData::Coroutine(_)
+                            | HeapData::ExternalFuture(_)
+                            | HeapData::GatherFuture(_)
+                            | HeapData::Task(_)
+                            | HeapData::WaitFuture(_)
+                    )
+            ) {
+                return Err(ExcType::type_error(
+                    "An asyncio.Future, a coroutine or an awaitable is required",
+                ));
+            }
         }
-    }
 
-    let items = awaitables
-        .drain(..)
-        .map(|arg| arg.into_ref_id().expect("validated gather awaitable is heap-backed"))
-        .collect();
-    let gather_future = GatherFuture::new(items);
-    Ok(Value::allocate(gather_future, vm.heap))
+        let items = awaitables
+            .drain(..)
+            .map(|arg| arg.into_ref_id().expect("validated gather awaitable is heap-backed"))
+            .collect();
+        let gather_future = GatherFuture::new(items);
+        Ok(Value::allocate(gather_future, vm.heap))
+    })
 }
 
 /// `asyncio.gather(*awaitables)` — variadic positional, no kwargs accepted.

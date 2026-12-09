@@ -7,7 +7,7 @@
 //! uses to call an annotate function in each `annotationlib.Format`.
 
 use crate::{
-    args::{ArgValues, FromArgs},
+    args::{ArgValues, FromArgs, Two},
     bytecode::{CallResult, MissingNames, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
@@ -280,25 +280,24 @@ struct CallAnnotateArgs {
 /// Frozen helper: caches a class's evaluated annotations under
 /// `__annotations_cache__`, rejecting a non-dict as CPython's `type.__annotations__` does.
 pub(crate) fn cache_class_annotations_helper(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
-    let (cls, annotations) = args.get_two_args("cache", vm.heap)?;
-    defer_drop!(cls, vm);
-    defer_drop!(annotations, vm);
-    let Value::Ref(class_id) = cls else {
-        unreachable!("frozen code passes the class")
-    };
-    if !matches!(annotations, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Dict(_))) {
-        let type_name = annotations.py_type_name(vm);
-        return Err(ExcType::type_error(format!(
-            "__annotate__() must return a dict, not {type_name}"
-        )));
-    }
-    set_class_attr(
-        *class_id,
-        StaticStrings::DunderAnnotationsCache,
-        annotations.clone_with_heap(vm),
-        vm,
-    )?;
-    Ok(Value::None)
+    args.bind_pos("cache", vm, |Two(cls, annotations), vm| {
+        let Value::Ref(class_id) = cls else {
+            unreachable!("frozen code passes the class")
+        };
+        if !matches!(annotations, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Dict(_))) {
+            let type_name = annotations.py_type_name(vm);
+            return Err(ExcType::type_error(format!(
+                "__annotate__() must return a dict, not {type_name}"
+            )));
+        }
+        set_class_attr(
+            *class_id,
+            StaticStrings::DunderAnnotationsCache,
+            annotations.clone_with_heap(vm),
+            vm,
+        )?;
+        Ok(Value::None)
+    })
 }
 
 /// An owned clone of the class namespace member `name`, if bound.

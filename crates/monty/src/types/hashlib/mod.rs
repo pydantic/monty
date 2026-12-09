@@ -32,9 +32,8 @@ use self::{
     rustcrypto::{Sha1, Sha224, Sha256, Sha384, Sha512},
 };
 use crate::{
-    args::{ArgValues, FromArgs},
+    args::{ArgValues, FromArgs, One},
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::{HashValue, identity_hash},
     heap::{DropWithContext, Heap, HeapId, HeapItem, HeapObjectRead, HeapRead},
@@ -550,15 +549,15 @@ impl<'heap> PyAttrs<'heap> for PyHashImpl {
                 args.drop_with(vm);
                 return Err(ExcType::type_error_no_kwargs(&method("update")));
             }
-            let data = args.get_one_arg(&method("update"), vm.heap)?;
-            defer_drop!(data, vm);
-            let data = data.py_value(vm);
-            // The input borrows the heap, so the state is lifted out while
-            // it is absorbed and put back on every path.
-            let mut hash = mem::take(this.get_mut(vm.heap));
-            let absorbed = hash_input(&data, vm).and_then(|input| hash.update(input, vm.heap.tracker()));
-            *this.get_mut(vm.heap) = hash;
-            absorbed.map(|()| CallResult::Value(Value::None))
+            args.bind_pos(&method("update"), vm, |One(data), vm| {
+                let data = data.py_value(vm);
+                // The input borrows the heap, so the state is lifted out while
+                // it is absorbed and put back on every path.
+                let mut hash = mem::take(this.get_mut(vm.heap));
+                let absorbed = hash_input(&data, vm).and_then(|input| hash.update(input, vm.heap.tracker()));
+                *this.get_mut(vm.heap) = hash;
+                absorbed.map(|()| CallResult::Value(Value::None))
+            })
         }
     }
 

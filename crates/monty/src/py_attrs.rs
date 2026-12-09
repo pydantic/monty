@@ -5,9 +5,8 @@ pub(crate) mod pytrait_adapters;
 use std::mem;
 
 use crate::{
-    args::ArgValues,
+    args::{ArgValues, OneOrTwo},
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     heap::{DropGuard, DropWithContext},
     intern::{StaticStrings, StringId},
@@ -107,13 +106,12 @@ impl PyAttrs<'_> for NativeMethod {
 
     #[pymethod(DunderGet)]
     fn __get__(method: NativeMethod, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
-        let pair = args.get_one_two_args("__get__", vm.heap)?;
-        defer_drop!(pair, vm);
-        match pair {
-            (Value::None, None | Some(Value::None)) => Err(ExcType::type_error("__get__(None, None) is invalid")),
-            (Value::None, _) => Ok(Value::NativeMethod(method)),
-            (instance, _) => method.bind(instance, vm),
-        }
+        args.reject_kwargs("wrapper __get__", vm.heap)?
+            .bind_pos("__get__", vm, |OneOrTwo(instance, owner), vm| match (instance, owner) {
+                (Value::None, None | Some(Value::None)) => Err(ExcType::type_error("__get__(None, None) is invalid")),
+                (Value::None, _) => Ok(Value::NativeMethod(method)),
+                (instance, _) => method.bind(instance, vm),
+            })
     }
 }
 

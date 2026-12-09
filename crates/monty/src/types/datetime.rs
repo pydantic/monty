@@ -240,33 +240,35 @@ pub(crate) fn to_monty_datetime(datetime: &DateTime) -> Option<MontyDateTime> {
 
 /// Constructor for `datetime(...)`.
 pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let DatetimeInitArgs {
-        year,
-        month,
-        day,
-        hour,
-        minute,
-        second,
-        microsecond,
-        tzinfo,
-        fold,
-    } = DatetimeInitArgs::from_args(args, vm)?;
-    let fields = [year, month, day, hour, minute, second, microsecond, tzinfo, fold];
-    defer_drop!(fields, vm);
-    let [year, month, day, hour, minute, second, microsecond, tzinfo, fold] = fields;
-    let year = date::c_int(year, vm)?;
-    let month = date::c_int(month, vm)?;
-    let day = date::c_int(day, vm)?;
-    let hour = date::c_int(hour, vm)?;
-    let minute = date::c_int(minute, vm)?;
-    let second = date::c_int(second, vm)?;
-    let microsecond = date::c_int(microsecond, vm)?;
-    let fold = date::c_int(fold, vm)?;
+    args.bind(
+        vm,
+        |DatetimeInitArgs {
+             year,
+             month,
+             day,
+             hour,
+             minute,
+             second,
+             microsecond,
+             tzinfo,
+             fold,
+         },
+         vm| {
+            let year = date::c_int(year, vm)?;
+            let month = date::c_int(month, vm)?;
+            let day = date::c_int(day, vm)?;
+            let hour = date::c_int(hour, vm)?;
+            let minute = date::c_int(minute, vm)?;
+            let second = date::c_int(second, vm)?;
+            let microsecond = date::c_int(microsecond, vm)?;
+            let fold = date::c_int(fold, vm)?;
 
-    let naive = civil_datetime(year, month, day, hour, minute, second, microsecond, fold)?;
-    let (tz, tz_ref) = tzinfo_from_value(tzinfo, vm.heap, vm.interns)?;
-    let dt = datetime_with_zone(naive, tz, tz_ref, vm.heap)?;
-    Ok(Value::allocate(dt, vm.heap))
+            let naive = civil_datetime(year, month, day, hour, minute, second, microsecond, fold)?;
+            let (tz, tz_ref) = tzinfo_from_value(tzinfo, vm.heap, vm.interns)?;
+            let dt = datetime_with_zone(naive, tz, tz_ref, vm.heap)?;
+            Ok(Value::allocate(dt, vm.heap))
+        },
+    )
 }
 
 /// Argument shape for `datetime(year, month, day, hour=0, minute=0, second=0,
@@ -306,24 +308,24 @@ struct DatetimeInitArgs {
 /// Naive results use the session zone. A `CallHost` clock yields `DateTimeNow`
 /// with a validated [`Option<MontyTimeZone>`] for the host to answer.
 pub(crate) fn class_now(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let NowArgs { tz } = NowArgs::from_args(args, vm)?;
-    defer_drop!(tz, vm);
-    let (tz, tz_ref) = tzinfo_from_value(tz, vm.heap, vm.interns)?;
-    // Invalid fixed instants raise; only CallHost falls back to the host's clock.
-    let Some(utc) = sandbox_instant(vm)? else {
-        let tz = tz.map(|tz| MontyTimeZone {
-            offset_seconds: tz.offset_seconds,
-            name: tz.name,
-        });
-        return Ok(CallResult::OsCall(OsFunctionCall::DateTimeNow(tz)));
-    };
-    let mut dt = match &tz {
-        Some(tz) => from_utc_naive_with_timezone_parts(utc, tz.offset_seconds, tz.name.clone()),
-        None => from_local_naive(sandbox_local_wall_clock(vm, utc)?),
-    }
-    .ok_or_else(date_out_of_range)?;
-    attach_or_allocate_tzinfo_ref(&mut dt, tz_ref, vm.heap);
-    Ok(CallResult::Value(Value::allocate(dt, vm.heap)))
+    args.bind(vm, |NowArgs { tz }, vm| {
+        let (tz, tz_ref) = tzinfo_from_value(tz, vm.heap, vm.interns)?;
+        // Invalid fixed instants raise; only CallHost falls back to the host's clock.
+        let Some(utc) = sandbox_instant(vm)? else {
+            let tz = tz.map(|tz| MontyTimeZone {
+                offset_seconds: tz.offset_seconds,
+                name: tz.name,
+            });
+            return Ok(CallResult::OsCall(OsFunctionCall::DateTimeNow(tz)));
+        };
+        let mut dt = match &tz {
+            Some(tz) => from_utc_naive_with_timezone_parts(utc, tz.offset_seconds, tz.name.clone()),
+            None => from_local_naive(sandbox_local_wall_clock(vm, utc)?),
+        }
+        .ok_or_else(date_out_of_range)?;
+        attach_or_allocate_tzinfo_ref(&mut dt, tz_ref, vm.heap);
+        Ok(CallResult::Value(Value::allocate(dt, vm.heap)))
+    })
 }
 
 /// Argument shape for `datetime.fromtimestamp(timestamp, tz=None)`, a
@@ -474,30 +476,30 @@ pub(crate) fn epoch_duration(datetime: CivilDateTime) -> SignedDuration {
 /// zone at that instant when `tz` is `None`. A naive value is read as sandbox-local
 /// wall time, as CPython reads it in the host's zone.
 fn astimezone(dt: &DateTime, vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let AstimezoneArgs { tz } = AstimezoneArgs::from_args(args, vm)?;
-    defer_drop!(tz, vm);
-    let (tz, tz_ref) = tzinfo_from_value(tz, vm.heap, vm.interns)?;
-    let zone = &vm.env.os_policy.timezone;
-    // CPython forms `self - utcoffset()` as a datetime, so the UTC intermediate
-    // must be in range as well as the result.
-    let utc = if dt.offset_seconds.is_some() {
-        to_utc_naive(dt).filter(|utc| year_in_python_range(utc.year()))
-    } else {
-        probe_neighbouring_days(dt.naive.date())?;
-        zone.utc_from_local(dt.naive)
-    }
-    .ok_or_else(date_out_of_range)?;
-    let target = match tz {
-        Some(tz) => MontyTimeZone {
-            offset_seconds: tz.offset_seconds,
-            name: tz.name,
-        },
-        None => zone.at(utc),
-    };
-    let mut converted =
-        from_utc_naive_with_timezone_parts(utc, target.offset_seconds, target.name).ok_or_else(date_out_of_range)?;
-    attach_or_allocate_tzinfo_ref(&mut converted, tz_ref, vm.heap);
-    Ok(CallResult::Value(Value::allocate(converted, vm.heap)))
+    args.bind(vm, |AstimezoneArgs { tz }, vm| {
+        let (tz, tz_ref) = tzinfo_from_value(tz, vm.heap, vm.interns)?;
+        let zone = &vm.env.os_policy.timezone;
+        // CPython forms `self - utcoffset()` as a datetime, so the UTC intermediate
+        // must be in range as well as the result.
+        let utc = if dt.offset_seconds.is_some() {
+            to_utc_naive(dt).filter(|utc| year_in_python_range(utc.year()))
+        } else {
+            probe_neighbouring_days(dt.naive.date())?;
+            zone.utc_from_local(dt.naive)
+        }
+        .ok_or_else(date_out_of_range)?;
+        let target = match tz {
+            Some(tz) => MontyTimeZone {
+                offset_seconds: tz.offset_seconds,
+                name: tz.name,
+            },
+            None => zone.at(utc),
+        };
+        let mut converted = from_utc_naive_with_timezone_parts(utc, target.offset_seconds, target.name)
+            .ok_or_else(date_out_of_range)?;
+        attach_or_allocate_tzinfo_ref(&mut converted, tz_ref, vm.heap);
+        Ok(CallResult::Value(Value::allocate(converted, vm.heap)))
+    })
 }
 
 /// CPython finds a naive value's local offset by rendering the days either side
@@ -1222,17 +1224,16 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
 
     #[pymethod(Isoformat)]
     fn isoformat<'h>(this: &mut HeapObjectRead<'h, DateTime>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let IsoformatArgs { sep, timespec } = IsoformatArgs::from_args(args, vm)?;
-        defer_drop!(sep, vm);
-        defer_drop!(timespec, vm);
-        let separator = isoformat_separator(sep.as_ref(), vm)?;
-        let spec = match timespec {
-            Some(timespec) => TimeSpec::parse(timespec.as_str(vm))?,
-            None => TimeSpec::Auto,
-        };
-        let dt = this.get(vm.heap);
-        let s = format_isoformat(dt, separator, spec);
-        Ok(Value::from_str(s, vm.heap))
+        args.bind(vm, |IsoformatArgs { sep, timespec }, vm| {
+            let separator = isoformat_separator(sep.as_ref(), vm)?;
+            let spec = match timespec {
+                Some(timespec) => TimeSpec::parse(timespec.as_str(vm))?,
+                None => TimeSpec::Auto,
+            };
+            let dt = this.get(vm.heap);
+            let s = format_isoformat(dt, separator, spec);
+            Ok(Value::from_str(s, vm.heap))
+        })
     }
 
     pub(crate) fn strftime<'h>(
@@ -1240,11 +1241,11 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
         args: ArgValues,
         vm: &mut VM<'h>,
     ) -> RunResult<Value> {
-        let StrftimeArgs { format } = StrftimeArgs::from_args(args, vm)?;
-        defer_drop!(format, vm);
-        let dt = this.get(vm.heap);
-        let formatted = format_datetime_strftime(dt, format.as_str(vm), vm.heap.tracker())?;
-        Ok(Value::from_str(formatted, vm.heap))
+        args.bind(vm, |StrftimeArgs { format }, vm| {
+            let dt = this.get(vm.heap);
+            let formatted = format_datetime_strftime(dt, format.as_str(vm), vm.heap.tracker())?;
+            Ok(Value::from_str(formatted, vm.heap))
+        })
     }
 
     #[pymethod(Ctime)]
@@ -1385,38 +1386,37 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
 
     #[pyclassmethod(Fromtimestamp)]
     fn fromtimestamp(_name: StaticStrings, _class: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        let FromtimestampArgs { timestamp, tz } = FromtimestampArgs::from_args(args, vm)?;
-        defer_drop!(timestamp, vm);
-        defer_drop!(tz, vm);
-        let (tz, tz_ref) = tzinfo_from_value(tz, vm.heap, vm.interns)?;
-        let (seconds, micros) = timestamp_parts(timestamp, TimestampRounding::HalfEven, vm)?
-            .ok_or_else(|| ExcType::type_error_not_real_number(&timestamp.py_type_name(vm)))?;
-        let mut dt = if let Some(tz) = tz {
-            // CPython builds the UTC value first, so its year error comes first, and a
-            // shifted result that leaves the range is `fromutc()`'s overflow.
-            if !(1..=9999).contains(&civil_year(seconds)) {
-                return Err(beyond_civil_range(seconds));
-            }
-            DateTime {
-                naive: timestamp_wall_clock(seconds, micros, tz.offset_seconds).map_err(|_| date_out_of_range())?,
-                offset_seconds: Some(tz.offset_seconds),
-                timezone_name: tz.name,
-                tzinfo_ref: None,
-            }
-        } else {
-            let offset = timestamp_zone(seconds, micros, &vm.env.os_policy.timezone).offset_seconds;
-            let naive = timestamp_wall_clock(seconds, micros, offset)?;
-            // CPython probes a day earlier to detect a DST fold, which can raise at year 1.
-            timestamp_wall_clock(seconds - 86_400, micros, offset)?;
-            DateTime {
-                naive,
-                offset_seconds: None,
-                timezone_name: None,
-                tzinfo_ref: None,
-            }
-        };
-        attach_or_allocate_tzinfo_ref(&mut dt, tz_ref, vm.heap);
-        Ok(CallResult::Value(Value::allocate(dt, vm.heap)))
+        args.bind(vm, |FromtimestampArgs { timestamp, tz }, vm| {
+            let (tz, tz_ref) = tzinfo_from_value(tz, vm.heap, vm.interns)?;
+            let (seconds, micros) = timestamp_parts(timestamp, TimestampRounding::HalfEven, vm)?
+                .ok_or_else(|| ExcType::type_error_not_real_number(&timestamp.py_type_name(vm)))?;
+            let mut dt = if let Some(tz) = tz {
+                // CPython builds the UTC value first, so its year error comes first, and a
+                // shifted result that leaves the range is `fromutc()`'s overflow.
+                if !(1..=9999).contains(&civil_year(seconds)) {
+                    return Err(beyond_civil_range(seconds));
+                }
+                DateTime {
+                    naive: timestamp_wall_clock(seconds, micros, tz.offset_seconds).map_err(|_| date_out_of_range())?,
+                    offset_seconds: Some(tz.offset_seconds),
+                    timezone_name: tz.name,
+                    tzinfo_ref: None,
+                }
+            } else {
+                let offset = timestamp_zone(seconds, micros, &vm.env.os_policy.timezone).offset_seconds;
+                let naive = timestamp_wall_clock(seconds, micros, offset)?;
+                // CPython probes a day earlier to detect a DST fold, which can raise at year 1.
+                timestamp_wall_clock(seconds - 86_400, micros, offset)?;
+                DateTime {
+                    naive,
+                    offset_seconds: None,
+                    timezone_name: None,
+                    tzinfo_ref: None,
+                }
+            };
+            attach_or_allocate_tzinfo_ref(&mut dt, tz_ref, vm.heap);
+            Ok(CallResult::Value(Value::allocate(dt, vm.heap)))
+        })
     }
 
     #[pyclassmethod(Now)]
@@ -1484,30 +1484,27 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
     /// Uses the time's zone when `tzinfo` is omitted. Passing `None` drops the zone.
     #[pyclassmethod(Combine)]
     fn combine(_name: StaticStrings, _class: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        let CombineArgs { date, time, tzinfo } = CombineArgs::from_args(args, vm)?;
-        defer_drop!(date, vm);
-        defer_drop!(time, vm);
-        // Guarded before the two type checks below, since both can fail while
-        // holding the caller's `tzinfo` reference.
-        defer_drop!(tzinfo, vm);
+        args.bind(vm, |CombineArgs { date, time, tzinfo }, vm| {
+            // Guarded before the two type checks below, since both can fail while
+            // holding the caller's `tzinfo` reference.
+            let date_part = combine_date_part(date, vm)?;
+            let time_part = combine_time_part(time, vm)?;
 
-        let date_part = combine_date_part(date, vm)?;
-        let time_part = combine_time_part(time, vm)?;
-
-        // Absent keeps the time's zone; present (including `None`) replaces it.
-        // Either way the zone is borrowed, so the guard above has to outlive
-        // `combine_allocate` — which takes its own ref via `from_components`.
-        match tzinfo.as_ref() {
-            None => {
-                let tz = (time::attached_timezone(&time_part, vm.heap), time_part.tzinfo_ref());
-                combine_allocate(vm, date_part, &time_part, tz)
+            // Absent keeps the time's zone; present (including `None`) replaces it.
+            // Either way the zone is borrowed, so the guard above has to outlive
+            // `combine_allocate` — which takes its own ref via `from_components`.
+            match tzinfo.as_ref() {
+                None => {
+                    let tz = (time::attached_timezone(&time_part, vm.heap), time_part.tzinfo_ref());
+                    combine_allocate(vm, date_part, &time_part, tz)
+                }
+                Some(tzinfo) => {
+                    let tz = tzinfo_from_value(tzinfo, vm.heap, vm.interns)?;
+                    combine_allocate(vm, date_part, &time_part, tz)
+                }
             }
-            Some(tzinfo) => {
-                let tz = tzinfo_from_value(tzinfo, vm.heap, vm.interns)?;
-                combine_allocate(vm, date_part, &time_part, tz)
-            }
-        }
-        .map(CallResult::Value)
+            .map(CallResult::Value)
+        })
     }
 }
 

@@ -16,7 +16,7 @@ use monty_types::{MontyPath, scan::SegmentPattern};
 use smallvec::SmallVec;
 
 use crate::{
-    args::{ArgValues, FromArgs, LaxBool},
+    args::{ArgPosIter, ArgValues, FromArgs, LaxBool},
     builtins::open::builtin_open,
     bytecode::{CallResult, VM},
     defer_drop,
@@ -322,24 +322,23 @@ impl Path {
     /// - `Path('a', 'b', 'c')` returns `Path('a/b/c')`
     /// - If an absolute path appears, it replaces everything before it.
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-        let pos_args = args.into_pos_only("Path", vm.heap)?;
-        defer_drop!(pos_args, vm);
-
-        let path = match pos_args.as_slice() {
-            [] => {
-                // No arguments, return Path('.')
-                Self::new(".".to_owned())
-            }
-            [single] => {
-                // Single argument, just convert to Path
-                Self::new(extract_path_string(single, vm)?.to_owned())
-            }
-            [first_arg, rest @ ..] => {
-                let base = Self::new(extract_path_string(first_arg, vm)?.to_owned());
-                fold_joinpath(base, rest, vm)?
-            }
-        };
-        Ok(Value::allocate(path, vm.heap))
+        args.bind_pos("Path", vm, |pos_args: &ArgPosIter, vm| {
+            let path = match pos_args.as_slice() {
+                [] => {
+                    // No arguments, return Path('.')
+                    Self::new(".".to_owned())
+                }
+                [single] => {
+                    // Single argument, just convert to Path
+                    Self::new(extract_path_string(single, vm)?.to_owned())
+                }
+                [first_arg, rest @ ..] => {
+                    let base = Self::new(extract_path_string(first_arg, vm)?.to_owned());
+                    fold_joinpath(base, rest, vm)?
+                }
+            };
+            Ok(Value::allocate(path, vm.heap))
+        })
     }
 }
 
@@ -697,31 +696,32 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
 
     #[pymethod(Match)]
     fn matches<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let PathMatchArgs {
-            path_pattern,
-            case_sensitive,
-        } = PathMatchArgs::from_args(args, vm)?;
-        defer_drop!(path_pattern, vm);
-        defer_drop!(case_sensitive, vm);
-        let case_sensitive = match case_sensitive {
-            Value::None => true,
-            value => value.py_bool(vm)?,
-        };
-        let Some(pattern_text) = value_as_path_str(path_pattern, vm.heap, vm.interns) else {
-            return Err(ExcType::type_error(format!(
-                "argument should be a str or an os.PathLike object where __fspath__ returns a str, not '{}'",
-                path_pattern.py_type_name(vm)
-            )));
-        };
-        let matched = this.get(vm.heap).match_pattern(pattern_text, case_sensitive)?;
-        Ok(Value::Bool(matched))
+        args.bind(
+            vm,
+            |PathMatchArgs {
+                 path_pattern,
+                 case_sensitive,
+             },
+             vm| {
+                let case_sensitive = match case_sensitive {
+                    Value::None => true,
+                    value => value.py_bool(vm)?,
+                };
+                let Some(pattern_text) = value_as_path_str(path_pattern, vm.heap, vm.interns) else {
+                    return Err(ExcType::type_error(format!(
+                        "argument should be a str or an os.PathLike object where __fspath__ returns a str, not '{}'",
+                        path_pattern.py_type_name(vm)
+                    )));
+                };
+                let matched = this.get(vm.heap).match_pattern(pattern_text, case_sensitive)?;
+                Ok(Value::Bool(matched))
+            },
+        )
     }
 
     #[pymethod(Joinpath)]
     fn joinpath<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        ({
-            let pos_args = args.into_pos_only("joinpath", vm.heap)?;
-            defer_drop!(pos_args, vm);
+        args.bind_pos("joinpath", vm, |pos_args: &ArgPosIter, vm| {
             let path = fold_joinpath(this.get(vm.heap).clone(), pos_args.as_slice(), vm)?;
             Ok(Value::allocate(path, vm.heap))
         })
@@ -730,9 +730,7 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
 
     #[pymethod(WithName)]
     fn with_name<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        ({
-            let PathWithNameArgs { name: name_val } = PathWithNameArgs::from_args(args, vm)?;
-            defer_drop!(name_val, vm);
+        args.bind(vm, |PathWithNameArgs { name: name_val }, vm| {
             let name = name_val.try_as_str(vm)?.to_owned();
             let result = this
                 .get(vm.heap)
@@ -745,9 +743,7 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
 
     #[pymethod(WithStem)]
     fn with_stem<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        ({
-            let PathWithStemArgs { stem: stem_val } = PathWithStemArgs::from_args(args, vm)?;
-            defer_drop!(stem_val, vm);
+        args.bind(vm, |PathWithStemArgs { stem: stem_val }, vm| {
             let stem = stem_val.try_as_str(vm)?.to_owned();
             let result = this
                 .get(vm.heap)
@@ -760,9 +756,7 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
 
     #[pymethod(WithSuffix)]
     fn with_suffix<'h>(this: &mut HeapObjectRead<'h, Path>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        ({
-            let PathWithSuffixArgs { suffix: suffix_val } = PathWithSuffixArgs::from_args(args, vm)?;
-            defer_drop!(suffix_val, vm);
+        args.bind(vm, |PathWithSuffixArgs { suffix: suffix_val }, vm| {
             let suffix = suffix_val.try_as_str(vm)?.to_owned();
             let result = this
                 .get(vm.heap)

@@ -5,7 +5,7 @@ use monty_types::{ResourceError, ResourceTracker};
 
 use super::{PyTrait, iter::checked_preallocation_hint};
 use crate::{
-    args::{ArgPosIter, ArgValues},
+    args::{ArgPosIter, ArgValues, One, ZeroOrOne},
     builtins::Builtins,
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},
     defer_drop, defer_drop_mut,
@@ -882,30 +882,23 @@ impl Set {
     /// - `set()` with no args returns an empty set
     /// - `set(iterable)` creates a set from any iterable (list, tuple, set, dict, range, str, bytes)
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-        // Just set()
-        let Some(source) = args.get_zero_one_arg("set", vm.heap)? else {
-            return Ok(CallResult::Value(Value::allocate(Self::new(), vm.heap)));
-        };
-
-        let mut input = DropGuard::new(source, vm);
-        let (source, vm) = input.as_parts_mut();
-
-        // Synchronous path
-        if let Some(value) = Self::try_init_sync(vm, source)? {
-            return Ok(CallResult::Value(value));
-        }
-
-        // Suspendable path
-        // Hash each item before advancing the iterator again.
-        let (source, vm) = input.into_parts();
-        vm.call_frozen_exact(FrozenFunction::Set, [source])
+        args.bind_pos_mut("set", vm, |ZeroOrOne(source), vm| {
+            let Some(source) = source else {
+                return Ok(CallResult::Value(Value::allocate(Self::new(), vm.heap)));
+            };
+            if let Some(value) = Self::try_init_sync(vm, source)? {
+                return Ok(CallResult::Value(value));
+            }
+            // Hash each item before advancing the iterator again.
+            vm.call_frozen_exact(FrozenFunction::Set, [source.take()])
+        })
     }
 
     /// Runs synchronously when iteration needs no Python execution or suspension.
     /// `Ok(None)` leaves the source for the fallback.
     fn try_init_sync(vm: &mut VM<'_>, source: &mut Value) -> RunResult<Option<Value>> {
         if source.py_type(vm).is_sync_iterable() {
-            let source = mem::replace(source, Value::Undefined);
+            let source = source.take();
             let set = Self::from_iterable(source, vm)?;
             return Ok(Some(Value::allocate(set, vm.heap)));
         }
@@ -1507,26 +1500,19 @@ impl FrozenSet {
     /// - `frozenset()` with no args returns an empty frozenset
     /// - `frozenset(iterable)` creates a frozenset from any iterable (list, tuple, set, dict, range, str, bytes)
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-        // Just frozenset()
-        let Some(source) = args.get_zero_one_arg("frozenset", vm.heap)? else {
-            return Ok(CallResult::Value(Value::allocate(Self::new(), vm.heap)));
-        };
-
-        let mut input = DropGuard::new(source, vm);
-        let (source, vm) = input.as_parts_mut();
-
-        // Synchronous path
-        if let Some(value) = Self::try_init_sync(vm, source)? {
-            return Ok(CallResult::Value(value));
-        }
-
-        // Suspendable path
-        // Build a temporary set before converting it to a frozenset.
-        let (source, vm) = input.into_parts();
-        vm.call_frozen_exact(
-            FrozenFunction::FrozenSet,
-            [source, Value::Builtin(Builtins::Type(Type::FrozenSet))],
-        )
+        args.bind_pos_mut("frozenset", vm, |ZeroOrOne(source), vm| {
+            let Some(source) = source else {
+                return Ok(CallResult::Value(Value::allocate(Self::new(), vm.heap)));
+            };
+            if let Some(value) = Self::try_init_sync(vm, source)? {
+                return Ok(CallResult::Value(value));
+            }
+            // Build a temporary set before converting it to a frozenset.
+            vm.call_frozen_exact(
+                FrozenFunction::FrozenSet,
+                [source.take(), Value::Builtin(Builtins::Type(Type::FrozenSet))],
+            )
+        })
     }
 
     /// Runs synchronously in these cases. `Ok(None)` leaves the source for the fallback.
@@ -1535,10 +1521,10 @@ impl FrozenSet {
     /// - An iterable that needs no Python execution or suspension.
     fn try_init_sync(vm: &mut VM<'_>, source: &mut Value) -> RunResult<Option<Value>> {
         if source.get_as::<Self>(vm.heap).is_some() {
-            return Ok(Some(mem::replace(source, Value::Undefined)));
+            return Ok(Some(source.take()));
         }
         if source.py_type(vm).is_sync_iterable() {
-            let source = mem::replace(source, Value::Undefined);
+            let source = source.take();
             let set = Set::from_iterable(source, vm)?;
             return Ok(Some(Value::allocate(Self::from_set(set), vm.heap)));
         }
@@ -1885,9 +1871,9 @@ impl<'heap> PyAttrs<'heap> for PyFrozenSetImpl {
         args: ArgValues,
         vm: &mut VM<'h>,
     ) -> RunResult<Value> {
-        let value = args.get_one_arg("frozenset.__contains__", vm.heap)?;
-        defer_drop!(value, vm);
-        Ok(Value::Bool(this.contains(value, vm)?))
+        args.bind_pos("frozenset.__contains__", vm, |One(value), vm| {
+            Ok(Value::Bool(this.contains(value, vm)?))
+        })
     }
 
     #[pymethod(Copy)]
@@ -1930,35 +1916,35 @@ impl<'heap> PyAttrs<'heap> for PyFrozenSetImpl {
 
     #[pymethod(Issubset)]
     fn issubset<'h>(this: &mut HeapObjectRead<'h, FrozenSet>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let other = args.get_one_arg("frozenset.issubset", vm.heap)?;
-        defer_drop!(other, vm);
-        Ok(Value::Bool(this.storage().comparison_op(
-            other,
-            SetComparison::Subset,
-            vm,
-        )?))
+        args.bind_pos("frozenset.issubset", vm, |One(other), vm| {
+            Ok(Value::Bool(this.storage().comparison_op(
+                other,
+                SetComparison::Subset,
+                vm,
+            )?))
+        })
     }
 
     #[pymethod(Issuperset)]
     fn issuperset<'h>(this: &mut HeapObjectRead<'h, FrozenSet>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let other = args.get_one_arg("frozenset.issuperset", vm.heap)?;
-        defer_drop!(other, vm);
-        Ok(Value::Bool(this.storage().comparison_op(
-            other,
-            SetComparison::Superset,
-            vm,
-        )?))
+        args.bind_pos("frozenset.issuperset", vm, |One(other), vm| {
+            Ok(Value::Bool(this.storage().comparison_op(
+                other,
+                SetComparison::Superset,
+                vm,
+            )?))
+        })
     }
 
     #[pymethod(Isdisjoint)]
     fn isdisjoint<'h>(this: &mut HeapObjectRead<'h, FrozenSet>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let other = args.get_one_arg("frozenset.isdisjoint", vm.heap)?;
-        defer_drop!(other, vm);
-        Ok(Value::Bool(this.storage().comparison_op(
-            other,
-            SetComparison::Disjoint,
-            vm,
-        )?))
+        args.bind_pos("frozenset.isdisjoint", vm, |One(other), vm| {
+            Ok(Value::Bool(this.storage().comparison_op(
+                other,
+                SetComparison::Disjoint,
+                vm,
+            )?))
+        })
     }
 }
 
@@ -1970,9 +1956,9 @@ impl<'heap> PyAttrs<'heap> for PySetImpl {
 
     #[pymethod(DunderContains)]
     fn __contains__<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let value = args.get_one_arg("set.__contains__", vm.heap)?;
-        defer_drop!(value, vm);
-        Ok(Value::Bool(this.contains(value, vm)?))
+        args.bind_pos("set.__contains__", vm, |One(value), vm| {
+            Ok(Value::Bool(this.contains(value, vm)?))
+        })
     }
 
     #[pymethod(Add)]
@@ -1984,18 +1970,18 @@ impl<'heap> PyAttrs<'heap> for PySetImpl {
 
     #[pymethod(Remove)]
     fn remove<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let value = args.get_one_arg("set.remove", vm.heap)?;
-        defer_drop!(value, vm);
-        this.remove(value, vm)?;
-        Ok(Value::None)
+        args.bind_pos("set.remove", vm, |One(value), vm| {
+            this.remove(value, vm)?;
+            Ok(Value::None)
+        })
     }
 
     #[pymethod(Discard)]
     fn discard<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let value = args.get_one_arg("set.discard", vm.heap)?;
-        defer_drop!(value, vm);
-        this.discard(value, vm)?;
-        Ok(Value::None)
+        args.bind_pos("set.discard", vm, |One(value), vm| {
+            this.discard(value, vm)?;
+            Ok(Value::None)
+        })
     }
 
     #[pymethod(Pop)]
@@ -2021,12 +2007,12 @@ impl<'heap> PyAttrs<'heap> for PySetImpl {
 
     #[pymethod(Update)]
     fn update<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let others = args.into_pos_only("set.update", vm.heap)?;
-        defer_drop_mut!(others, vm);
-        for other in others.by_ref() {
-            this.hr_update(other, vm)?;
-        }
-        Ok(Value::None)
+        args.bind_pos_mut("set.update", vm, |others: &mut ArgPosIter, vm| {
+            for other in others.by_ref() {
+                this.hr_update(other, vm)?;
+            }
+            Ok(Value::None)
+        })
     }
 
     #[pymethod(Union)]
@@ -2059,46 +2045,46 @@ impl<'heap> PyAttrs<'heap> for PySetImpl {
 
     #[pymethod(Issubset)]
     fn issubset<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let other = args.get_one_arg("set.issubset", vm.heap)?;
-        defer_drop!(other, vm);
-        Ok(Value::Bool(this.storage().comparison_op(
-            other,
-            SetComparison::Subset,
-            vm,
-        )?))
+        args.bind_pos("set.issubset", vm, |One(other), vm| {
+            Ok(Value::Bool(this.storage().comparison_op(
+                other,
+                SetComparison::Subset,
+                vm,
+            )?))
+        })
     }
 
     #[pymethod(Issuperset)]
     fn issuperset<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let other = args.get_one_arg("set.issuperset", vm.heap)?;
-        defer_drop!(other, vm);
-        Ok(Value::Bool(this.storage().comparison_op(
-            other,
-            SetComparison::Superset,
-            vm,
-        )?))
+        args.bind_pos("set.issuperset", vm, |One(other), vm| {
+            Ok(Value::Bool(this.storage().comparison_op(
+                other,
+                SetComparison::Superset,
+                vm,
+            )?))
+        })
     }
 
     #[pymethod(Isdisjoint)]
     fn isdisjoint<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let other = args.get_one_arg("set.isdisjoint", vm.heap)?;
-        defer_drop!(other, vm);
-        Ok(Value::Bool(this.storage().comparison_op(
-            other,
-            SetComparison::Disjoint,
-            vm,
-        )?))
+        args.bind_pos("set.isdisjoint", vm, |One(other), vm| {
+            Ok(Value::Bool(this.storage().comparison_op(
+                other,
+                SetComparison::Disjoint,
+                vm,
+            )?))
+        })
     }
 
     /// Removes all elements found in each positional iterable.
     #[pymethod(DifferenceUpdate)]
     fn difference_update<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let others = args.into_pos_only("set.difference_update", vm.heap)?;
-        defer_drop_mut!(others, vm);
-        for other in others {
-            this.difference_update_one(other, vm)?;
-        }
-        Ok(Value::None)
+        args.bind_pos_mut("set.difference_update", vm, |others: &mut ArgPosIter, vm| {
+            for other in others {
+                this.difference_update_one(other, vm)?;
+            }
+            Ok(Value::None)
+        })
     }
 
     /// Keeps only elements found in every positional iterable.
@@ -2108,33 +2094,33 @@ impl<'heap> PyAttrs<'heap> for PySetImpl {
         args: ArgValues,
         vm: &mut VM<'h>,
     ) -> RunResult<Value> {
-        let others = args.into_pos_only("set.intersection_update", vm.heap)?;
-        defer_drop_mut!(others, vm);
-        // With no operands there is nothing to intersect, so skip copying the receiver.
-        if others.len() == 0 {
-            return Ok(Value::None);
-        }
-        let result = this.storage().copy(vm)?;
-        let mut result_guard = DropGuard::new(result, vm);
-        for other in others {
-            if other.ref_id() == Some(this.id()) {
-                other.drop_with(result_guard.ctx());
-                continue;
+        args.bind_pos_mut("set.intersection_update", vm, |others: &mut ArgPosIter, vm| {
+            // With no operands there is nothing to intersect, so skip copying the receiver.
+            if others.len() == 0 {
+                return Ok(Value::None);
             }
-            let result = {
-                let (running, vm) = result_guard.as_parts();
-                vm.heap
-                    .protect(running)
-                    .algebra_from_value(other, SetAlgebra::Intersection, vm)?
-            };
-            let (running, vm) = result_guard.as_parts_mut();
-            let old = mem::replace(running, result);
+            let result = this.storage().copy(vm)?;
+            let mut result_guard = DropGuard::new(result, vm);
+            for other in others {
+                if other.ref_id() == Some(this.id()) {
+                    other.drop_with(result_guard.ctx());
+                    continue;
+                }
+                let result = {
+                    let (running, vm) = result_guard.as_parts();
+                    vm.heap
+                        .protect(running)
+                        .algebra_from_value(other, SetAlgebra::Intersection, vm)?
+                };
+                let (running, vm) = result_guard.as_parts_mut();
+                let old = mem::replace(running, result);
+                old.drop_with(vm);
+            }
+            let (result, vm) = result_guard.into_parts();
+            let old = mem::replace(&mut this.get_mut(vm.heap).0, result);
             old.drop_with(vm);
-        }
-        let (result, vm) = result_guard.into_parts();
-        let old = mem::replace(&mut this.get_mut(vm.heap).0, result);
-        old.drop_with(vm);
-        Ok(Value::None)
+            Ok(Value::None)
+        })
     }
 
     /// Toggles elements found in the positional iterable.

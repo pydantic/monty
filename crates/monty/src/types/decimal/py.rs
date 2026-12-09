@@ -22,7 +22,7 @@ use super::{
     py_context::{apply_status, as_context, current_context, settings_of},
 };
 use crate::{
-    args::{ArgValues, FromArgs},
+    args::{ArgValues, FromArgs, One, ZeroOrOne},
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
@@ -1416,33 +1416,33 @@ pub(crate) fn call_context_method(
                 args.drop_with(vm);
                 return Err(ExcType::type_error_at_most("create_decimal", 1, count));
             }
-            let num = args.get_zero_one_arg("create_decimal", vm.heap)?;
-            defer_drop!(num, vm);
-            let exact = match num {
-                Some(num) => {
-                    // A float converts silently-unless-trapped; everything else as `Decimal()`.
-                    if let PyValue::Float(f) = num.py_value(vm) {
-                        with_ctx(vm, ctx_id, |ctx, _| {
-                            ctx.raise(Condition::FloatOperation);
-                            Ok(parse::from_float(f))
-                        })?
-                    } else {
-                        construct(num, ctx_id, vm)?
+            args.bind_pos("create_decimal", vm, |ZeroOrOne(num), vm| {
+                let exact = match num {
+                    Some(num) => {
+                        // A float converts silently-unless-trapped; everything else as `Decimal()`.
+                        if let PyValue::Float(f) = num.py_value(vm) {
+                            with_ctx(vm, ctx_id, |ctx, _| {
+                                ctx.raise(Condition::FloatOperation);
+                                Ok(parse::from_float(f))
+                            })?
+                        } else {
+                            construct(num, ctx_id, vm)?
+                        }
                     }
-                }
-                None => Decimal::zero(false, 0),
-            };
-            // Unlike `Decimal()`, the result is rounded to the context.
-            let result = with_ctx(vm, ctx_id, |ctx, _| create_fix(&exact, ctx))?;
-            Ok(decimal_value(result, vm))
+                    None => Decimal::zero(false, 0),
+                };
+                // Unlike `Decimal()`, the result is rounded to the context.
+                let result = with_ctx(vm, ctx_id, |ctx, _| create_fix(&exact, ctx))?;
+                Ok(decimal_value(result, vm))
+            })
         }
         ContextMethod::CreateDecimalFromFloat => {
             let f = args.reject_kwargs("Context.create_decimal_from_float", vm.heap)?;
-            let f = f.get_one_arg("Context.create_decimal_from_float", vm.heap)?;
-            defer_drop!(f, vm);
-            let exact = from_float_arg(f, vm)?;
-            let result = with_ctx(vm, ctx_id, |ctx, _| create_fix(&exact, ctx))?;
-            Ok(decimal_value(result, vm))
+            f.bind_pos("Context.create_decimal_from_float", vm, |One(f), vm| {
+                let exact = from_float_arg(f, vm)?;
+                let result = with_ctx(vm, ctx_id, |ctx, _| create_fix(&exact, ctx))?;
+                Ok(decimal_value(result, vm))
+            })
         }
         ContextMethod::Radix => {
             args.check_zero_args("Context.radix", vm.heap)?;
@@ -1833,10 +1833,10 @@ impl<'heap> PyAttrs<'heap> for PyDecimalImpl {
 
     #[pyclassmethod(FromFloat)]
     fn from_float(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        let value = args.get_one_arg("Decimal.from_float", vm.heap)?;
-        defer_drop!(value, vm);
-        let decimal = from_float_arg(value, vm)?;
-        Ok(CallResult::Value(decimal_value(decimal, vm)))
+        args.bind_pos("Decimal.from_float", vm, |One(value), vm| {
+            let decimal = from_float_arg(value, vm)?;
+            Ok(CallResult::Value(decimal_value(decimal, vm)))
+        })
     }
 
     #[pyclassmethod(FromNumber)]

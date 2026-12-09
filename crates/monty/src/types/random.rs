@@ -18,7 +18,6 @@ use sha2::{Digest, Sha512};
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     hash::{HashValue, hash_python_bytes, hash_python_str, identity_hash},
     heap::{HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput},
@@ -143,14 +142,14 @@ impl Random {
     /// `random.Random(x=None)`: `x` seeds like `seed(x)`; `None` (the default)
     /// leaves the instance unseeded until its first draw.
     pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-        let RandomInitArgs { x } = RandomInitArgs::from_args(args, vm)?;
-        defer_drop!(x, vm);
-        let random = if matches!(x, Value::None) {
-            Self::default()
-        } else {
-            Self::seeded(Mt19937::from_key(&seed_key_from_value(x, SEED_VERSION_DEFAULT, vm)?))
-        };
-        Ok(Value::allocate(random, vm.heap))
+        args.bind(vm, |RandomInitArgs { x }, vm| {
+            let random = if matches!(x, Value::None) {
+                Self::default()
+            } else {
+                Self::seeded(Mt19937::from_key(&seed_key_from_value(x, SEED_VERSION_DEFAULT, vm)?))
+            };
+            Ok(Value::allocate(random, vm.heap))
+        })
     }
 }
 

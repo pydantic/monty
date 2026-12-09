@@ -321,14 +321,13 @@ struct LookupArgs {
 
 /// Resolve an attribute for a frozen continuation, rejecting malformed helper arguments.
 pub(crate) fn get_attribute(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-    let LookupArgs { object, name } = LookupArgs::from_args(args, vm)?;
-    defer_drop!(object, vm);
-    defer_drop!(name, vm);
-    let Some(name) = PyStr::from_value(name, vm) else {
-        return Err(ExcType::type_error("attribute name must be a string"));
-    };
-    let name = name.resolve_interned(vm);
-    object.py_getattr(&name, vm)
+    args.bind(vm, |LookupArgs { object, name }, vm| {
+        let Some(name) = PyStr::from_value(name, vm) else {
+            return Err(ExcType::type_error("attribute name must be a string"));
+        };
+        let name = name.resolve_interned(vm);
+        object.py_getattr(&name, vm)
+    })
 }
 
 /// Preserve arguments while a getter runs, including across host calls and snapshots.
@@ -367,26 +366,28 @@ fn pack_kwargs(kwargs: KwargsValues, vm: &mut VM<'_>) -> RunResult<Value> {
 
 /// Bind the member selected by a frozen continuation after checking its receiver and owner.
 pub(crate) fn bind_descriptor(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-    let BindingArgs {
-        member,
-        instance,
-        owner,
-    } = BindingArgs::from_args(args, vm)?;
-    defer_drop!(member, vm);
-    defer_drop!(instance, vm);
-    defer_drop!(owner, vm);
-    let instance = match instance {
-        Value::None => None,
-        Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Instance(_)) => Some(*id),
-        _ => return Err(ExcType::type_error("descriptor binding requires an instance or None")),
-    };
-    if let Value::Ref(owner) = owner
-        && matches!(vm.heap.get(*owner), HeapData::Class(_))
-    {
-        get(member, instance, *owner, vm)
-    } else {
-        Err(ExcType::type_error("descriptor binding requires a class"))
-    }
+    args.bind(
+        vm,
+        |BindingArgs {
+             member,
+             instance,
+             owner,
+         },
+         vm| {
+            let instance = match instance {
+                Value::None => None,
+                Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Instance(_)) => Some(*id),
+                _ => return Err(ExcType::type_error("descriptor binding requires an instance or None")),
+            };
+            if let Value::Ref(owner) = owner
+                && matches!(vm.heap.get(*owner), HeapData::Class(_))
+            {
+                get(member, instance, *owner, vm)
+            } else {
+                Err(ExcType::type_error("descriptor binding requires a class"))
+            }
+        },
+    )
 }
 
 /// Explicit frozen-helper arguments, with no references supplied through user globals.
@@ -568,24 +569,23 @@ pub(crate) fn init_subclass(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallR
 
 /// Earlier name hooks may replace a later descriptor type's hook.
 pub(crate) fn lookup_set_name(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-    let NameHookArgs { descriptor, missing } = NameHookArgs::from_args(args, vm)?;
-    defer_drop!(descriptor, vm);
-    defer_drop!(missing, vm);
-    if let Value::Ref(id) = descriptor
-        && let HeapData::BuiltinDescriptor(d) = vm.heap.get(*id)
-        && d.kind() == Type::Property
-    {
-        let function = Value::ModuleFunction(ModuleFunctions::Descriptor(DescriptorMethod::SetName));
-        Ok(CallResult::Value(bind_method(&function, *id, vm)))
-    } else if let Value::Ref(instance) = descriptor
-        && let Some(owner) = descriptor_class(descriptor, vm)
-        && let Some(function) = class_member(owner, "__set_name__", vm)
-    {
-        defer_drop!(function, vm);
-        get(function, Some(*instance), owner, vm)
-    } else {
-        Ok(CallResult::Value(missing.clone_with_heap(vm.heap)))
-    }
+    args.bind(vm, |NameHookArgs { descriptor, missing }, vm| {
+        if let Value::Ref(id) = descriptor
+            && let HeapData::BuiltinDescriptor(d) = vm.heap.get(*id)
+            && d.kind() == Type::Property
+        {
+            let function = Value::ModuleFunction(ModuleFunctions::Descriptor(DescriptorMethod::SetName));
+            Ok(CallResult::Value(bind_method(&function, *id, vm)))
+        } else if let Value::Ref(instance) = descriptor
+            && let Some(owner) = descriptor_class(descriptor, vm)
+            && let Some(function) = class_member(owner, "__set_name__", vm)
+        {
+            defer_drop!(function, vm);
+            get(function, Some(*instance), owner, vm)
+        } else {
+            Ok(CallResult::Value(missing.clone_with_heap(vm.heap)))
+        }
+    })
 }
 
 /// The next namespace descriptor and the caller's unique missing sentinel.

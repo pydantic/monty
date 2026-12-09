@@ -368,29 +368,22 @@ impl List {
     /// - `list()` with no args returns an empty list
     /// - `list(iterable)` creates a list from any iterable (list, tuple, range, str, bytes, dict)
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-        // Just list()
-        let Some(source) = args.get_zero_one_arg("list", vm.heap)? else {
-            return Ok(CallResult::Value(Self::empty(vm.heap)));
-        };
-
-        let mut input = DropGuard::new(source, vm);
-        let (source, vm) = input.as_parts_mut();
-
-        // Synchronous path
-        if let Some(value) = Self::try_init_sync(vm, source)? {
-            return Ok(CallResult::Value(value));
-        }
-
-        // Suspendable path
-        let (source, vm) = input.into_parts();
-        vm.call_frozen_exact(FrozenFunction::List, [source])
+        args.bind_pos_mut("list", vm, |ZeroOrOne(source), vm| {
+            let Some(source) = source else {
+                return Ok(CallResult::Value(Self::empty(vm.heap)));
+            };
+            if let Some(value) = Self::try_init_sync(vm, source)? {
+                return Ok(CallResult::Value(value));
+            }
+            vm.call_frozen_exact(FrozenFunction::List, [source.take()])
+        })
     }
 
     /// Runs synchronously when iteration needs no Python execution or suspension.
     /// `Ok(None)` leaves the source for the fallback.
     fn try_init_sync(vm: &mut VM<'_>, source: &mut Value) -> RunResult<Option<Value>> {
         if source.py_type(vm).is_sync_iterable() {
-            let source = mem::replace(source, Value::Undefined);
+            let source = source.take();
             return Self::init_sync(vm, source).map(Some);
         }
         Ok(None)
@@ -1134,15 +1127,15 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
 
     #[pymethod(DunderInit)]
     fn __init__<'h>(list: &mut HeapObjectRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let iterable = args.get_zero_one_arg("list", vm.heap)?;
-        defer_drop!(iterable, vm);
-        let items = mem::take(&mut list.get_mut(vm.heap).items);
-        list.get_mut(vm.heap).contains_refs = false;
-        items.drop_with(vm);
-        if let Some(iterable) = iterable {
-            list.py_iadd_impl(iterable, vm)?;
-        }
-        Ok(Value::None)
+        args.bind_pos("list", vm, |ZeroOrOne(iterable), vm| {
+            let items = mem::take(&mut list.get_mut(vm.heap).items);
+            list.get_mut(vm.heap).contains_refs = false;
+            items.drop_with(vm);
+            if let Some(iterable) = iterable {
+                list.py_iadd_impl(iterable, vm)?;
+            }
+            Ok(Value::None)
+        })
     }
 
     #[cfg(feature = "test-hooks")]
@@ -1162,24 +1155,25 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
     /// Implements Python's `list.insert(index, item)` method.
     #[pymethod(Insert)]
     fn insert<'h>(list: &HeapReadMut<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        args.bind_pos_mut("insert", vm, |Two(index_obj, item), vm| {
-            // Python's insert() handles negative indices by adding len
-            // If still negative after adding len, clamps to 0
-            // If >= len, appends to end
-            let index_i64 = index_obj.as_int(vm)?;
-            let len = list.get(vm.heap).items.len();
-            let len_i64 = i64::try_from(len).expect("list length exceeds i64::MAX");
-            let index = if index_i64 < 0 {
-                // Negative index: add length, clamp to 0 if still negative
-                let adjusted = index_i64 + len_i64;
-                usize::try_from(adjusted).unwrap_or(0)
-            } else {
-                // Positive index: clamp to len if too large
-                usize::try_from(index_i64).unwrap_or(len)
-            };
-            list.insert(vm, index, item.take())?;
-            Ok(Value::None)
-        })
+        args.reject_kwargs("list.insert", vm.heap)?
+            .bind_pos_mut("insert", vm, |Two(index_obj, item), vm| {
+                // Python's insert() handles negative indices by adding len
+                // If still negative after adding len, clamps to 0
+                // If >= len, appends to end
+                let index_i64 = index_obj.as_int(vm)?;
+                let len = list.get(vm.heap).items.len();
+                let len_i64 = i64::try_from(len).expect("list length exceeds i64::MAX");
+                let index = if index_i64 < 0 {
+                    // Negative index: add length, clamp to 0 if still negative
+                    let adjusted = index_i64 + len_i64;
+                    usize::try_from(adjusted).unwrap_or(0)
+                } else {
+                    // Positive index: clamp to len if too large
+                    usize::try_from(index_i64).unwrap_or(len)
+                };
+                list.insert(vm, index, item.take())?;
+                Ok(Value::None)
+            })
     }
 
     /// Implements Python's `list.pop([index])` method.
@@ -1318,20 +1312,19 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
     /// Returns the number of occurrences of value in the list.
     #[pymethod(Count)]
     fn count<'h>(list: &HeapRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let value = args.get_one_arg("list.count", vm.heap)?;
-        defer_drop!(value, vm);
-
-        let mut count: usize = 0;
-        let iter = list.iter(vm)?;
-        defer_drop_mut!(iter, vm);
-        while let Some(item) = iter.next(vm)? {
-            if value.py_eq(item, vm)? {
-                count += 1;
+        args.bind_pos("list.count", vm, |One(value), vm| {
+            let mut count: usize = 0;
+            let iter = list.iter(vm)?;
+            defer_drop_mut!(iter, vm);
+            while let Some(item) = iter.next(vm)? {
+                if value.py_eq(item, vm)? {
+                    count += 1;
+                }
             }
-        }
 
-        let count_i64 = i64::try_from(count).expect("count exceeds i64::MAX");
-        Ok(Value::Int(count_i64))
+            let count_i64 = i64::try_from(count).expect("count exceeds i64::MAX");
+            Ok(Value::Int(count_i64))
+        })
     }
 
     #[pymethod(Reverse)]

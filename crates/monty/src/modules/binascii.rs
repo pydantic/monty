@@ -163,82 +163,72 @@ fn call_unhexlify(vm: &mut VM<'_>, args: ArgValues, name: &str) -> RunResult<Val
 /// `binascii.b2a_base64(data, *, newline=True)` — base64 with the trailing
 /// newline `encodebytes` relies on.
 fn call_b2a_base64(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let B2aBase64Args { data, newline } = B2aBase64Args::from_args(args, vm)?;
-    defer_drop!(data, vm);
-    defer_drop!(newline, vm);
-
-    // Resolved before encoding so the newline is reserved with the rest, which
-    // is also where CPython's Argument Clinic `p` converter reads it.
-    let newline = newline.py_bool(vm)?;
-    let mut encoded = b64_encode_reserving(data.try_as_bytes(vm)?, usize::from(newline), vm.heap.tracker())?;
-    if newline {
-        encoded.push(b'\n');
-    }
-    Ok(Bytes::allocate(encoded, vm.heap))
+    args.bind(vm, |B2aBase64Args { data, newline }, vm| {
+        // Resolved before encoding so the newline is reserved with the rest, which
+        // is also where CPython's Argument Clinic `p` converter reads it.
+        let newline = newline.py_bool(vm)?;
+        let mut encoded = b64_encode_reserving(data.try_as_bytes(vm)?, usize::from(newline), vm.heap.tracker())?;
+        if newline {
+            encoded.push(b'\n');
+        }
+        Ok(Bytes::allocate(encoded, vm.heap))
+    })
 }
 
 /// `binascii.a2b_base64(data, *, strict_mode=False)` — the decoder every
 /// `base64` decode path funnels into.
 fn call_a2b_base64(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let A2bBase64Args { data, strict_mode } = A2bBase64Args::from_args(args, vm)?;
-    defer_drop!(data, vm);
-    defer_drop!(strict_mode, vm);
-
-    let strict = strict_mode.py_bool(vm)?;
-    let decoded = b64_decode(
-        decode_input_described(data, vm, "bytes, buffer or ASCII string")?,
-        strict,
-        None,
-    )?;
-    Ok(Bytes::allocate(decoded, vm.heap))
+    args.bind(vm, |A2bBase64Args { data, strict_mode }, vm| {
+        let strict = strict_mode.py_bool(vm)?;
+        let decoded = b64_decode(
+            decode_input_described(data, vm, "bytes, buffer or ASCII string")?,
+            strict,
+            None,
+        )?;
+        Ok(Bytes::allocate(decoded, vm.heap))
+    })
 }
 
 /// `binascii.crc32(data, crc=0)` — CRC-32 as used by zip and png, resumable
 /// by feeding the previous result back in as `crc`.
 fn call_crc32(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let Crc32Args { data, crc } = Crc32Args::from_args(args, vm)?;
-    defer_drop!(data, vm);
-    defer_drop!(crc, vm);
-
-    // CPython converts `crc` with the `I` format, which takes any int modulo
-    // 2**32 rather than rejecting one out of range.
-    let seed = match crc {
-        None => 0,
-        Some(value) => {
-            // CPython validates the buffer before calling the seed's __index__.
-            data.try_as_bytes(vm)?;
-            wrapping_u32(value, vm)?
-        }
-    };
-    let checksum = crc32(data.try_as_bytes(vm)?, seed);
-    Ok(Value::Int(i64::from(checksum)))
+    args.bind(vm, |Crc32Args { data, crc }, vm| {
+        // CPython converts `crc` with the `I` format, which takes any int modulo
+        // 2**32 rather than rejecting one out of range.
+        let seed = match crc {
+            None => 0,
+            Some(value) => {
+                // CPython validates the buffer before calling the seed's __index__.
+                data.try_as_bytes(vm)?;
+                wrapping_u32(value, vm)?
+            }
+        };
+        let checksum = crc32(data.try_as_bytes(vm)?, seed);
+        Ok(Value::Int(i64::from(checksum)))
+    })
 }
 
 /// `binascii.crc_hqx(data, crc)` — the CRC-16 the classic BinHex format used,
 /// resumable through `crc` exactly as `crc32` is.
 fn call_crc_hqx(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let CrcHqxArgs { data, crc } = CrcHqxArgs::from_args(args, vm)?;
-    defer_drop!(data, vm);
-    defer_drop!(crc, vm);
-
-    data.try_as_bytes(vm)?;
-    // The `I` format takes the seed modulo 2**32, then the body narrows it to
-    // the 16 bits the register holds — so `-1` and `0xffff` seed alike.
-    let seed = u16::try_from(wrapping_u32(crc, vm)? & 0xffff).expect("masked below 2**16");
-    let checksum = crc_hqx(data.try_as_bytes(vm)?, seed);
-    Ok(Value::Int(i64::from(checksum)))
+    args.bind(vm, |CrcHqxArgs { data, crc }, vm| {
+        data.try_as_bytes(vm)?;
+        // The `I` format takes the seed modulo 2**32, then the body narrows it to
+        // the 16 bits the register holds — so `-1` and `0xffff` seed alike.
+        let seed = u16::try_from(wrapping_u32(crc, vm)? & 0xffff).expect("masked below 2**16");
+        let checksum = crc_hqx(data.try_as_bytes(vm)?, seed);
+        Ok(Value::Int(i64::from(checksum)))
+    })
 }
 
 /// `binascii.b2a_uu(data, *, backtick=False)` — one uuencoded line, newline
 /// included, for at most the 45 bytes the line-length byte can describe.
 fn call_b2a_uu(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let B2aUuArgs { data, backtick } = B2aUuArgs::from_args(args, vm)?;
-    defer_drop!(data, vm);
-    defer_drop!(backtick, vm);
-
-    let backtick = backtick.py_bool(vm)?;
-    let encoded = uu_encode(data.try_as_bytes(vm)?, backtick)?;
-    Ok(Bytes::allocate(encoded, vm.heap))
+    args.bind(vm, |B2aUuArgs { data, backtick }, vm| {
+        let backtick = backtick.py_bool(vm)?;
+        let encoded = uu_encode(data.try_as_bytes(vm)?, backtick)?;
+        Ok(Bytes::allocate(encoded, vm.heap))
+    })
 }
 
 /// `binascii.a2b_uu(data)` — the inverse, tolerant of either padding
@@ -259,39 +249,37 @@ fn call_a2b_uu(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `binascii.b2a_qp(data, quotetabs=False, istext=True, header=False)` —
 /// quoted-printable encoding, soft-wrapped to 76 columns.
 fn call_b2a_qp(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let B2aQpArgs {
-        data,
-        quotetabs,
-        istext,
-        header,
-    } = B2aQpArgs::from_args(args, vm)?;
-    defer_drop!(data, vm);
-    defer_drop!(quotetabs, vm);
-    defer_drop!(istext, vm);
-    defer_drop!(header, vm);
-
-    let options = QpOptions {
-        quotetabs: quotetabs.py_bool(vm)?,
-        istext: istext.py_bool(vm)?,
-        header: header.py_bool(vm)?,
-    };
-    let encoded = qp_encode(data.try_as_bytes(vm)?, options, vm.heap.tracker())?;
-    Ok(Bytes::allocate(encoded, vm.heap))
+    args.bind(
+        vm,
+        |B2aQpArgs {
+             data,
+             quotetabs,
+             istext,
+             header,
+         },
+         vm| {
+            let options = QpOptions {
+                quotetabs: quotetabs.py_bool(vm)?,
+                istext: istext.py_bool(vm)?,
+                header: header.py_bool(vm)?,
+            };
+            let encoded = qp_encode(data.try_as_bytes(vm)?, options, vm.heap.tracker())?;
+            Ok(Bytes::allocate(encoded, vm.heap))
+        },
+    )
 }
 
 /// `binascii.a2b_qp(data, header=False)` — quoted-printable decoding, which
 /// never fails: anything malformed is copied through verbatim.
 fn call_a2b_qp(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let A2bQpArgs { data, header } = A2bQpArgs::from_args(args, vm)?;
-    defer_drop!(data, vm);
-    defer_drop!(header, vm);
-
-    let header = header.py_bool(vm)?;
-    let decoded = qp_decode(
-        decode_input_described(data, vm, "bytes, buffer or ASCII string")?,
-        header,
-    );
-    Ok(Bytes::allocate(decoded, vm.heap))
+    args.bind(vm, |A2bQpArgs { data, header }, vm| {
+        let header = header.py_bool(vm)?;
+        let decoded = qp_decode(
+            decode_input_described(data, vm, "bytes, buffer or ASCII string")?,
+            header,
+        );
+        Ok(Bytes::allocate(decoded, vm.heap))
+    })
 }
 
 /// Argument shape for `hexlify(data, sep, bytes_per_sep=1)`.

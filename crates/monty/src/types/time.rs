@@ -618,25 +618,25 @@ impl<'heap> PyAttrs<'heap> for PyTimeImpl {
 
     #[pymethod(Isoformat)]
     fn isoformat<'h>(value: &mut HeapObjectRead<'h, Time>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let IsoformatArgs { timespec } = IsoformatArgs::from_args(args, vm)?;
-        defer_drop!(timespec, vm);
-        let spec = match timespec {
-            Some(timespec) => TimeSpec::parse(timespec.as_str(vm))?,
-            None => TimeSpec::Auto,
-        };
-        let time = value.get(vm.heap);
-        let s = format_isoformat(time, attached_offset(time, vm.heap), spec);
-        Ok(Value::from_str(s, vm.heap))
+        args.bind(vm, |IsoformatArgs { timespec }, vm| {
+            let spec = match timespec {
+                Some(timespec) => TimeSpec::parse(timespec.as_str(vm))?,
+                None => TimeSpec::Auto,
+            };
+            let time = value.get(vm.heap);
+            let s = format_isoformat(time, attached_offset(time, vm.heap), spec);
+            Ok(Value::from_str(s, vm.heap))
+        })
     }
 
     #[pymethod(Strftime)]
     fn strftime<'h>(value: &mut HeapObjectRead<'h, Time>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let StrftimeArgs { format } = StrftimeArgs::from_args(args, vm)?;
-        defer_drop!(format, vm);
-        let time = value.get(vm.heap).clone();
-        let tz = attached_timezone(&time, vm.heap);
-        let formatted = format_time_strftime(&time, tz.as_ref(), format.as_str(vm), vm.heap.tracker())?;
-        Ok(Value::from_str(formatted, vm.heap))
+        args.bind(vm, |StrftimeArgs { format }, vm| {
+            let time = value.get(vm.heap).clone();
+            let tz = attached_timezone(&time, vm.heap);
+            let formatted = format_time_strftime(&time, tz.as_ref(), format.as_str(vm), vm.heap.tracker())?;
+            Ok(Value::from_str(formatted, vm.heap))
+        })
     }
 
     #[pymethod(Replace)]

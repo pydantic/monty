@@ -114,9 +114,9 @@ args.bind(vm, |args: &NormalizeArgs, vm| {
 - Field names that aren't single ASCII chars need a `StaticStrings` variant
     (in `crate::intern`) for kwarg matching — add one, or point
     `static_string = "ExistingVariant"` at an existing one.
-- `Value` / `StrArg` / `Option<Value>` fields hold heap references: bind
-    them with `defer_drop!` in the body, or otherwise guarantee
-    `drop_with` on every path.
+- Use `args.bind` to borrow bound fields and `args.bind_mut` to take or update them.
+    Both release what the argument struct still owns when the closure returns.
+    For positional extractors, `bind_pos` and `bind_pos_mut` use the existing arity checks and error messages.
 - `varargs` fields must be `Vec<Value>`; convert elements in the body.
 
 ### 4. Tests and docs

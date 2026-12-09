@@ -9,7 +9,6 @@ use crate::{
     args::{ArgValues, FromArgs},
     builtins::BuiltinsFunctions,
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::RunResult,
     frozen::FrozenFunction,
     intern::StaticStrings,
@@ -155,20 +154,19 @@ struct LruCacheArgs {
 
 /// Returns a configured decorator, or wraps a callable passed as the first argument.
 fn call_lru_cache_factory(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let LruCacheArgs { maxsize, typed } = LruCacheArgs::from_args(args, vm)?;
-    defer_drop!(maxsize, vm);
-    defer_drop!(typed, vm);
-    let typed_flag = typed.py_bool(vm)?;
-    match maxsize {
-        Value::Int(size) => {
-            let size = u64::try_from(*size).unwrap_or(0);
-            lru_cache::allocate(None, Some(size), typed_flag, vm)
+    args.bind(vm, |LruCacheArgs { maxsize, typed }, vm| {
+        let typed_flag = typed.py_bool(vm)?;
+        match maxsize {
+            Value::Int(size) => {
+                let size = u64::try_from(*size).unwrap_or(0);
+                lru_cache::allocate(None, Some(size), typed_flag, vm)
+            }
+            Value::Bool(flag) => lru_cache::allocate(None, Some(u64::from(*flag)), typed_flag, vm),
+            Value::None => lru_cache::allocate(None, None, typed_flag, vm),
+            _ if maxsize.is_callable(vm) => {
+                lru_cache::allocate(Some(maxsize.clone_with_heap(vm)), Some(128), typed_flag, vm)
+            }
+            _ => Err(lru_cache::bad_maxsize_error()),
         }
-        Value::Bool(flag) => lru_cache::allocate(None, Some(u64::from(*flag)), typed_flag, vm),
-        Value::None => lru_cache::allocate(None, None, typed_flag, vm),
-        _ if maxsize.is_callable(vm) => {
-            lru_cache::allocate(Some(maxsize.clone_with_heap(vm)), Some(128), typed_flag, vm)
-        }
-        _ => Err(lru_cache::bad_maxsize_error()),
-    }
+    })
 }

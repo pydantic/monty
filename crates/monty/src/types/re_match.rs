@@ -8,9 +8,8 @@ use monty_macros::pyattrs;
 use smallvec::smallvec;
 
 use crate::{
-    args::{ArgValues, FromArgs},
+    args::{ArgPosIter, ArgValues, FromArgs},
     bytecode::{CallResult, VM},
-    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     heap::{DropGuard, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReader},
     intern::StaticStrings,
@@ -464,9 +463,7 @@ impl<'heap> PyAttrs<'heap> for PyReMatchImpl {
                 v.drop_with(vm);
                 result
             }
-            other => {
-                let pos = other.into_pos_only("re.Match.group", vm.heap)?;
-                defer_drop_mut!(pos, vm);
+            other => other.bind_pos("re.Match.group", vm, |pos: &ArgPosIter, vm| {
                 let mut elements_guard = DropGuard::new(smallvec::smallvec![], vm);
                 let (elements, vm) = elements_guard.as_parts_mut();
                 for val in pos.as_slice() {
@@ -474,24 +471,22 @@ impl<'heap> PyAttrs<'heap> for PyReMatchImpl {
                 }
                 let (elements, vm) = elements_guard.into_parts();
                 Ok(Tuple::allocate(elements, vm.heap))
-            }
+            }),
         }
     }
 
     #[pymethod(Groups)]
     fn groups<'h>(m: &HeapRead<'h, ReMatch>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let GroupsArgs { default } = GroupsArgs::from_args(args, vm)?;
-        let default = default.unwrap_or(Value::None);
-        defer_drop!(default, vm);
-        m.get_groups(default, vm)
+        args.bind(vm, |GroupsArgs { default }, vm| {
+            m.get_groups(default.as_ref().unwrap_or(&Value::None), vm)
+        })
     }
 
     #[pymethod(Groupdict)]
     fn groupdict<'h>(m: &HeapRead<'h, ReMatch>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let GroupdictArgs { default } = GroupdictArgs::from_args(args, vm)?;
-        let default = default.unwrap_or(Value::None);
-        defer_drop!(default, vm);
-        m.get_groupdict(default, vm)
+        args.bind(vm, |GroupdictArgs { default }, vm| {
+            m.get_groupdict(default.as_ref().unwrap_or(&Value::None), vm)
+        })
     }
 
     #[pymethod(Start)]

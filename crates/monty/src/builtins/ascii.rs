@@ -5,8 +5,13 @@ use std::fmt::Write as _;
 use monty_types::ResourceTracker;
 
 use crate::{
-    args::ArgValues, bytecode::VM, defer_drop, exception_private::RunResult, heap::DropGuard,
-    string_builder::StringBuilder, types::PyTrait, value::Value,
+    args::{ArgValues, One},
+    bytecode::VM,
+    exception_private::RunResult,
+    heap::DropGuard,
+    string_builder::StringBuilder,
+    types::PyTrait,
+    value::Value,
 };
 
 /// Implementation of `ascii(object, /)`.
@@ -14,17 +19,17 @@ use crate::{
 /// Like `repr()`, returns a string containing a printable representation of an
 /// object, but escapes non-ASCII characters using `\x`, `\u`, or `\U` escapes.
 pub fn builtin_ascii(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let value = args.reject_kwargs("ascii", vm.heap)?.get_one_arg("ascii", vm.heap)?;
-    defer_drop!(value, vm);
-
-    let mut repr_guard = DropGuard::new(value.py_repr(vm)?, vm);
-    let (repr_val, vm) = repr_guard.as_parts();
-    let text = repr_val.as_str(vm).expect("py_repr returns a str Value");
-    if text.is_ascii() {
-        Ok(repr_guard.into_inner())
-    } else {
-        Ok(Value::from_str(escape_non_ascii(text, vm.heap.tracker())?, vm.heap))
-    }
+    args.reject_kwargs("ascii", vm.heap)?
+        .bind_pos("ascii", vm, |One(value), vm| {
+            let mut repr_guard = DropGuard::new(value.py_repr(vm)?, vm);
+            let (repr_val, vm) = repr_guard.as_parts();
+            let text = repr_val.as_str(vm).expect("py_repr returns a str Value");
+            if text.is_ascii() {
+                Ok(repr_guard.into_inner())
+            } else {
+                Ok(Value::from_str(escape_non_ascii(text, vm.heap.tracker())?, vm.heap))
+            }
+        })
 }
 
 /// Escapes non-ASCII characters in `text` into `\xNN`, `\uNNNN`, or `\UNNNNNNNN` sequences.

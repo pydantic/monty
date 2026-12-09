@@ -1,7 +1,7 @@
 //! Implementation of the isinstance() builtin function.
 
 use crate::{
-    args::ArgValues,
+    args::{ArgValues, Two},
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
@@ -14,11 +14,9 @@ use crate::{
 ///
 /// Checks if an object is an instance of a class or a tuple of classes.
 pub fn builtin_isinstance(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let (obj, classinfo) = args.get_two_args("isinstance", vm.heap)?;
-    defer_drop!(obj, vm);
-    defer_drop!(classinfo, vm);
-
-    isinstance_check(obj, classinfo, vm).map(Value::Bool)
+    args.bind_pos("isinstance", vm, |Two(obj, classinfo), vm| {
+        isinstance_check(obj, classinfo, vm).map(Value::Bool)
+    })
 }
 
 /// Checks if `obj` matches a single classinfo entry.

@@ -13,7 +13,7 @@ use super::{
     recursion::RunReentryGuard,
 };
 use crate::{
-    args::{ArgValues, KwargsValues},
+    args::{ArgPosIter, ArgValues, KwargsValues},
     asyncio::Coroutine,
     builtins::{BuiltinsFunctions, BuiltinsFunctionsExt, object::takes_no_arguments},
     bytecode::FrameExit,
@@ -1429,17 +1429,17 @@ fn dispatch_dunder(
 /// type from `val` and Monty has no traceback objects (see
 /// `limitations/with.md`).
 fn dispatch_exit(heap_id: HeapId, vm: &mut VM<'_>, args: ArgValues) -> Result<CallResult, RunError> {
-    let positional = args.into_pos_only("__exit__", vm.heap)?;
-    defer_drop!(positional, vm);
-    let [typ, val, tb] = positional.as_slice() else {
-        return Err(ExcType::type_error_arg_count("__exit__", 3, positional.len()));
-    };
-    let _ = (typ, tb);
-    let exc = match val {
-        Value::Ref(id) => Some(*id),
-        _ => None,
-    };
-    PyValue::from_heap(heap_id, vm.heap).py_exit(vm, exc)
+    args.bind_pos("__exit__", vm, |positional: &ArgPosIter, vm| {
+        let [typ, val, tb] = positional.as_slice() else {
+            return Err(ExcType::type_error_arg_count("__exit__", 3, positional.len()));
+        };
+        let _ = (typ, tb);
+        let exc = match val {
+            Value::Ref(id) => Some(*id),
+            _ => None,
+        };
+        PyValue::from_heap(heap_id, vm.heap).py_exit(vm, exc)
+    })
 }
 
 /// What a Python function value is called with: its id, captured cells, owned

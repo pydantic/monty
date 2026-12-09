@@ -77,10 +77,10 @@ struct OpenCodeArgs {
 /// `_io.open_code(path)`: `open(path, 'rb')` for a `str` path, as CPython's
 /// default hook does.
 fn open_code(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let OpenCodeArgs { path } = OpenCodeArgs::from_args(args, vm)?;
-    defer_drop!(path, vm);
-    let path = Value::from_str(path.as_str(vm), vm.heap);
-    builtin_open(vm, ArgValues::Two(path, Value::from_str("rb", vm.heap)))
+    args.bind(vm, |OpenCodeArgs { path }, vm| {
+        let path = Value::from_str(path.as_str(vm), vm.heap);
+        builtin_open(vm, ArgValues::Two(path, Value::from_str("rb", vm.heap)))
+    })
 }
 
 /// `_io.text_encoding(encoding, stacklevel=2, /)`: `encoding` unless it is

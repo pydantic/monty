@@ -5,14 +5,12 @@
 //! stubbed, so they raise `AttributeError` up front. See
 //! [`crate::types::itertools`] for why the family shares one `HeapData` variant.
 
-use std::mem;
-
 use monty_macros::pyattrs;
 
 use crate::{
     args::{ArgValues, FromArgs, LaxBool},
     bytecode::VM,
-    defer_drop, defer_drop_mut,
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{DropGuard, DropWithContext, HEAP_ENTRY_SIZE, HeapRead},
     intern::StaticStrings,
@@ -194,23 +192,11 @@ struct RepeatArgs {
 
 /// `itertools.repeat(object, times=?)` — `object` forever, or `times` times.
 fn call_repeat(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let RepeatArgs { object, times } = RepeatArgs::from_args(args, vm)?;
-    let remaining = match times {
-        None => None,
-        Some(times) => {
-            let count = repeat_times(&times, vm);
-            times.drop_with(vm);
-            match count {
-                Ok(count) => Some(count),
-                Err(error) => {
-                    object.drop_with(vm);
-                    return Err(error);
-                }
-            }
-        }
-    };
-    let iter = ItertoolsIter::Repeat(Repeat::new(object, remaining));
-    Ok(Value::allocate(iter, vm.heap))
+    args.bind_mut(vm, |args: &mut RepeatArgs, vm| {
+        let remaining = args.times.as_ref().map(|times| repeat_times(times, vm)).transpose()?;
+        let iter = ItertoolsIter::Repeat(Repeat::new(args.object.take(), remaining));
+        Ok(Value::allocate(iter, vm.heap))
+    })
 }
 
 /// Whether `value` satisfies CPython's `PyNumber_Check` for `count()`.
@@ -287,17 +273,15 @@ struct CompressArgs {
 
 /// `itertools.compress(data, selectors)` — data items with a truthy selector.
 fn call_compress(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let CompressArgs { data, selectors } = CompressArgs::from_args(args, vm)?;
-    // `into_py_iter` consumes its receiver, so each conversion guards the other
-    // argument: whichever is not being converted is released if this one raises.
-    let mut guard = DropGuard::new(selectors, vm);
-    let data = data.into_py_iter(guard.ctx())?.require_synchronous(guard.ctx())?;
-    let (selectors, vm) = guard.into_parts();
-    let mut guard = DropGuard::new(data, vm);
-    let selectors = selectors.into_py_iter(guard.ctx())?.require_synchronous(guard.ctx())?;
-    let (data, vm) = guard.into_parts();
-    let iter = ItertoolsIter::Compress(Compress::new(data, selectors));
-    Ok(Value::allocate(iter, vm.heap))
+    args.bind_mut(vm, |args: &mut CompressArgs, vm| {
+        let data = args.data.take().into_py_iter(vm)?.require_synchronous(vm)?;
+        let mut data = DropGuard::new(data, vm);
+        let vm = data.ctx();
+        let selectors = args.selectors.take().into_py_iter(vm)?.require_synchronous(vm)?;
+        let (data, vm) = data.into_parts();
+        let iter = ItertoolsIter::Compress(Compress::new(data, selectors));
+        Ok(Value::allocate(iter, vm.heap))
+    })
 }
 
 /// Argument shape for `islice(iterable, [start,] stop[, step])`.
@@ -320,24 +304,10 @@ struct IsliceArgs {
 
 /// `itertools.islice(iterable, [start,] stop[, step])` — a slice of an iterator.
 fn call_islice(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let IsliceArgs {
-        iterable,
-        first,
-        second,
-        third,
-    } = IsliceArgs::from_args(args, vm)?;
-
-    // `iterable` is guarded across the bounds check so an invalid slot raises
-    // only after the three overloaded arguments have been released.
-    let mut guard = DropGuard::new(iterable, vm);
-    let vm = guard.ctx();
-    let bounds = islice_bounds(&first, second.as_ref(), third.as_ref(), vm);
-    first.drop_with(vm);
-    second.drop_with(vm);
-    third.drop_with(vm);
-    let (start, stop, step) = bounds?;
-    let (iterable, vm) = guard.into_parts();
-
+    let ((start, stop, step), iterable) = args.bind_mut(vm, |args: &mut IsliceArgs, vm| {
+        let bounds = islice_bounds(&args.first, args.second.as_ref(), args.third.as_ref(), vm)?;
+        Ok((bounds, args.iterable.take()))
+    })?;
     let source = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
     let iter = ItertoolsIter::Islice(Islice::new(source, start, stop, step));
     Ok(Value::allocate(iter, vm.heap))
@@ -524,27 +494,15 @@ struct AccumulateArgs {
 
 /// `itertools.accumulate(iterable, func=None, *, initial=None)` — running totals.
 fn call_accumulate(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let AccumulateArgs {
-        iterable,
-        func,
-        initial,
-    } = AccumulateArgs::from_args(args, vm)?;
-    // `func` is held across the resolve so a non-iterable releases it too.
-    let (func, source) = match resolve_source(func, iterable, vm) {
-        Ok(resolved) => resolved,
-        Err(error) => {
-            initial.drop_with(vm);
-            return Err(error);
-        }
-    };
-    // An explicit `initial=None` is no initial at all, as CPython's `!= Py_None`
-    // check makes it — so `accumulate([], initial=None)` yields nothing.
-    let initial = match initial {
-        Value::None => None,
-        initial => Some(initial),
-    };
-    let iter = ItertoolsIter::Accumulate(Box::new(Accumulate::new(source, func, initial)));
-    Ok(Value::allocate(iter, vm.heap))
+    args.bind_mut(vm, |args: &mut AccumulateArgs, vm| {
+        let (func, source) = resolve_source(args.func.take(), args.iterable.take(), vm)?;
+        let initial = match args.initial.take() {
+            Value::None => None,
+            initial => Some(initial),
+        };
+        let iter = ItertoolsIter::Accumulate(Box::new(Accumulate::new(source, func, initial)));
+        Ok(Value::allocate(iter, vm.heap))
+    })
 }
 
 /// Argument shape for `batched(iterable, n, *, strict=False)`.
@@ -568,20 +526,10 @@ struct BatchedArgs {
 
 /// `itertools.batched(iterable, n, *, strict=False)` — consecutive n-tuples.
 fn call_batched(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let BatchedArgs { iterable, n, strict } = BatchedArgs::from_args(args, vm)?;
-    let strict = strict.bool();
-    // `n` is validated before the iterable is resolved, matching CPython's
-    // clinic converter, which runs over every argument before the body.
-    let size = batched_n(&n, vm);
-    n.drop_with(vm);
-    let size = match size {
-        Ok(size) => size,
-        Err(error) => {
-            iterable.drop_with(vm);
-            return Err(error);
-        }
-    };
-
+    let (iterable, size, strict) = args.bind_mut(vm, |args: &mut BatchedArgs, vm| {
+        let size = batched_n(&args.n, vm)?;
+        Ok((args.iterable.take(), size, args.strict.bool()))
+    })?;
     let source = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
     let iter = ItertoolsIter::Batched(Batched::new(source, size, strict));
     Ok(Value::allocate(iter, vm.heap))
@@ -630,27 +578,16 @@ struct ZipLongestArgs {
 
 /// `itertools.zip_longest(*iterables, fillvalue=None)` — zip to the longest.
 fn call_zip_longest(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let ZipLongestArgs { iterables, fillvalue } = ZipLongestArgs::from_args(args, vm)?;
-    // Every argument is resolved up front, unlike `chain`'s lazy ones, so a
-    // later non-iterable must release the arguments never reached as well. The
-    // `Value::None` swap leaves those in the guard's vec: draining it instead
-    // would hand the tail to a Rust `Drop`, which cannot `drop_with`.
-    defer_drop_mut!(iterables, vm);
-    let mut guard = DropGuard::new(Vec::with_capacity(iterables.len()), vm);
-    for slot in iterables.iter_mut() {
-        let iterable = mem::replace(slot, Value::None);
-        let (resolved, vm) = guard.as_parts_mut();
-        match iterable.into_py_iter(vm).and_then(|call| call.require_synchronous(vm)) {
-            Ok(source) => resolved.push(source),
-            Err(error) => {
-                fillvalue.drop_with(vm);
-                return Err(error);
-            }
+    args.bind_mut(vm, |args: &mut ZipLongestArgs, vm| {
+        let mut guard = DropGuard::new(Vec::with_capacity(args.iterables.len()), vm);
+        for slot in &mut args.iterables {
+            let (resolved, vm) = guard.as_parts_mut();
+            resolved.push(slot.take().into_py_iter(vm)?.require_synchronous(vm)?);
         }
-    }
-    let (sources, vm) = guard.into_parts();
-    let iter = ItertoolsIter::ZipLongest(ZipLongest::new(sources, fillvalue));
-    Ok(Value::allocate(iter, vm.heap))
+        let (sources, vm) = guard.into_parts();
+        let iter = ItertoolsIter::ZipLongest(ZipLongest::new(sources, args.fillvalue.take()));
+        Ok(Value::allocate(iter, vm.heap))
+    })
 }
 
 /// Argument shape for `combinations(iterable, r)` and its
@@ -733,16 +670,15 @@ struct PermutationsArgs {
 
 /// `itertools.permutations(iterable, r=None)` — `r`-length orderings.
 fn call_permutations(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let PermutationsArgs { iterable, r } = PermutationsArgs::from_args(args, vm)?;
-    let mut r_guard = DropGuard::new(r, vm);
-    let pool: Vec<Value> = collect_owned_iterable(iterable, r_guard.ctx())?;
-    let (r, vm) = r_guard.into_parts();
-    let mut pool_guard = DropGuard::new(pool, vm);
-    let (pool, vm) = pool_guard.as_parts_mut();
-    let r = permutations_r(r, pool.len(), vm)?;
-    let (pool, vm) = pool_guard.into_parts();
-    let iter = ItertoolsIter::Permutations(Box::new(Permutations::new(pool, r)));
-    Ok(Value::allocate(iter, vm.heap))
+    args.bind_mut(vm, |args: &mut PermutationsArgs, vm| {
+        let pool: Vec<Value> = collect_owned_iterable(args.iterable.take(), vm)?;
+        let mut pool_guard = DropGuard::new(pool, vm);
+        let (pool, vm) = pool_guard.as_parts_mut();
+        let r = permutations_r(args.r.take(), pool.len(), vm)?;
+        let (pool, vm) = pool_guard.into_parts();
+        let iter = ItertoolsIter::Permutations(Box::new(Permutations::new(pool, r)));
+        Ok(Value::allocate(iter, vm.heap))
+    })
 }
 
 /// Resolves `permutations`' `r`: `None` means every item, and only a real
@@ -780,39 +716,34 @@ struct ProductArgs {
 
 /// `itertools.product(*iterables, repeat=1)` — the cartesian product.
 fn call_product(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let ProductArgs { iterables, repeat } = ProductArgs::from_args(args, vm)?;
-    // Each argument is moved out of the vec as it is collected; the ones a
-    // `repeat` of zero never reaches stay in it and are released by the guard,
-    // as `zip_longest` does — see there for why not `drain`.
-    defer_drop_mut!(iterables, vm);
-    let converted = ssize_arg(&repeat, vm);
-    repeat.drop_with(vm);
-    let repeat = usize::try_from(converted?).map_err(|_| ExcType::product_negative_repeat())?;
+    args.bind_mut(vm, |ProductArgs { iterables, repeat }, vm| {
+        let repeat = usize::try_from(ssize_arg(repeat, vm)?).map_err(|_| ExcType::product_negative_repeat())?;
 
-    // `repeat=0` never touches the arguments: CPython skips collecting them,
-    // so `product(5, repeat=0)` is the single empty tuple, not a `TypeError`.
-    let width = if repeat == 0 { 0 } else { iterables.len() };
-    let slots = product_slots(width, repeat)?;
+        // `repeat=0` never touches the arguments: CPython skips collecting them,
+        // so `product(5, repeat=0)` is the single empty tuple, not a `TypeError`.
+        let width = if repeat == 0 { 0 } else { iterables.len() };
+        let slots = product_slots(width, repeat)?;
 
-    let mut pools_guard = DropGuard::new(Vec::with_capacity(width), vm);
-    for slot in iterables.iter_mut().take(width) {
-        let iterable = mem::replace(slot, Value::None);
+        let mut pools_guard = DropGuard::new(Vec::with_capacity(width), vm);
+        for slot in iterables.iter_mut().take(width) {
+            let iterable = slot.take();
+            let (pools, vm) = pools_guard.as_parts_mut();
+            let pool: Vec<Value> = collect_owned_iterable(iterable, vm)?;
+            pools.push(pool);
+        }
+        // The index vector and every result tuple scale with `repeat` alone, so
+        // they are preflighted (`product('ab', repeat=10**9)`). An empty pool
+        // empties the product, and `Product::new` then allocates nothing at all —
+        // so `product([], repeat=10**9)` must not be refused for a cost it never
+        // pays.
         let (pools, vm) = pools_guard.as_parts_mut();
-        let pool: Vec<Value> = collect_owned_iterable(iterable, vm)?;
-        pools.push(pool);
-    }
-    // The index vector and every result tuple scale with `repeat` alone, so
-    // they are preflighted (`product('ab', repeat=10**9)`). An empty pool
-    // empties the product, and `Product::new` then allocates nothing at all —
-    // so `product([], repeat=10**9)` must not be refused for a cost it never
-    // pays.
-    let (pools, vm) = pools_guard.as_parts_mut();
-    if pools.iter().all(|pool| !pool.is_empty()) {
-        check_estimated_size(slots.saturating_mul(size_of::<usize>() + VALUE_SIZE), vm.heap.tracker())?;
-    }
-    let (pools, vm) = pools_guard.into_parts();
-    let iter = ItertoolsIter::Product(Box::new(Product::new(pools, slots)));
-    Ok(Value::allocate(iter, vm.heap))
+        if pools.iter().all(|pool| !pool.is_empty()) {
+            check_estimated_size(slots.saturating_mul(size_of::<usize>() + VALUE_SIZE), vm.heap.tracker())?;
+        }
+        let (pools, vm) = pools_guard.into_parts();
+        let iter = ItertoolsIter::Product(Box::new(Product::new(pools, slots)));
+        Ok(Value::allocate(iter, vm.heap))
+    })
 }
 
 /// The number of slots `product` will step, rejecting a `repeat` that puts the
@@ -898,44 +829,30 @@ struct TeeArgs {
 
 /// `itertools.tee(iterable, n=2)` — `n` iterators over one source.
 fn call_tee(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let TeeArgs { iterable, n } = TeeArgs::from_args(args, vm)?;
-    let consumers = match n {
-        None => Ok(2),
-        Some(n) => {
-            let converted = tee_n(&n, vm);
-            n.drop_with(vm);
-            converted
-        }
-    };
-    let consumers = match consumers {
-        Ok(consumers) => consumers,
-        Err(error) => {
-            iterable.drop_with(vm);
-            return Err(error);
-        }
-    };
+    args.bind_mut(vm, |args: &mut TeeArgs, vm| {
+        let consumers = args.n.as_ref().map_or(Ok(2), |n| tee_n(n, vm))?;
 
-    // No consumers means nothing to read from, and CPython never looks at the
-    // iterable in that case: `tee(5, 0)` is the empty tuple, not a `TypeError`.
-    if consumers == 0 {
-        iterable.drop_with(vm);
-        return Ok(Tuple::empty(vm.heap));
-    }
+        // No consumers means nothing to read from, and CPython never looks at the
+        // iterable in that case: `tee(5, 0)` is the empty tuple, not a `TypeError`.
+        if consumers == 0 {
+            return Ok(Tuple::empty(vm.heap));
+        }
 
-    // Resolved first, then tested: CPython calls `iter()` before it reaches for
-    // `__copy__`, so an object whose `__iter__` hands back an existing `_tee`
-    // is copied too rather than being drained into a second buffer.
-    let source = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
-    // An existing `_tee` is copied rather than drained, so the copies replay
-    // from where it stands — CPython reaches for `__copy__` for the same
-    // reason. Anything else becomes the source of a fresh group.
-    let tees = if let Some(tees) = tee::fork_group(&source, consumers, vm) {
-        source.drop_with(vm);
-        tees
-    } else {
-        tee::new_group(source, consumers, vm)
-    };
-    Ok(Tuple::allocate(tees, vm.heap))
+        // Resolved first, then tested: CPython calls `iter()` before it reaches for
+        // `__copy__`, so an object whose `__iter__` hands back an existing `_tee`
+        // is copied too rather than being drained into a second buffer.
+        let source = args.iterable.take().into_py_iter(vm)?.require_synchronous(vm)?;
+        // An existing `_tee` is copied rather than drained, so the copies replay
+        // from where it stands — CPython reaches for `__copy__` for the same
+        // reason. Anything else becomes the source of a fresh group.
+        let tees = if let Some(tees) = tee::fork_group(&source, consumers, vm) {
+            source.drop_with(vm);
+            tees
+        } else {
+            tee::new_group(source, consumers, vm)
+        };
+        Ok(Tuple::allocate(tees, vm.heap))
+    })
 }
 
 /// Coerces `tee`'s `n` and enforces CPython's "not negative" floor.

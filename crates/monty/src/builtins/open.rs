@@ -15,7 +15,6 @@ use monty_types::{MontyPath, OpenCallArgs, OsFunctionCall};
 use crate::{
     args::{ArgValues, FromArgs, StrArg},
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     os_dispatch::{PostConversionEffect, value_as_path_str},
     py_value::PyValue,
@@ -32,66 +31,63 @@ use crate::{
 /// The resume effect preserves the supplied filename for `.name` and `repr()`;
 /// subsequent I/O uses the handle's path, independent of later directory changes.
 pub(crate) fn builtin_open(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let OpenArgs {
-        file,
-        mode,
-        buffering,
-        encoding,
-        errors,
-        newline,
-        closefd,
-        opener,
-    } = OpenArgs::from_args(args, vm)?;
+    args.bind(
+        vm,
+        |OpenArgs {
+             file,
+             mode,
+             buffering,
+             encoding,
+             errors,
+             newline,
+             closefd,
+             opener,
+         },
+         vm| {
+            // `file` and the unsupported kwargs are raw `Value`s; `mode` holds a
+            // borrowed str — all need cleanup on every path.
+            // Reject non-default values for ignored kwargs so caller code can't
+            // silently rely on (e.g.) `buffering=0` semantics Monty doesn't model.
+            validate_ignored_open_kwarg("buffering", buffering, vm)?;
+            validate_ignored_open_kwarg("encoding", encoding, vm)?;
+            validate_ignored_open_kwarg("errors", errors, vm)?;
+            let newline = newline_argument(newline, vm)?;
+            validate_ignored_open_kwarg("closefd", closefd, vm)?;
+            validate_ignored_open_kwarg("opener", opener, vm)?;
 
-    // `file` and the unsupported kwargs are raw `Value`s; `mode` holds a
-    // borrowed str — all need cleanup on every path.
-    defer_drop!(file, vm);
-    defer_drop!(mode, vm);
-    defer_drop!(buffering, vm);
-    defer_drop!(encoding, vm);
-    defer_drop!(errors, vm);
-    defer_drop!(newline, vm);
-    defer_drop!(closefd, vm);
-    defer_drop!(opener, vm);
+            let path = extract_path_string(file, vm)?;
+            // Parse here purely to reject malformed modes before the OS round-trip;
+            // the file wrapper itself is built from the host's returned FileHandle.
+            let file_mode = mode
+                .as_ref()
+                .map_or("r", |m| m.as_str(vm))
+                .parse::<FileMode>()
+                .map_err(|e| RunError::from(SimpleException::new_msg(ExcType::ValueError, e)))?;
+            // CPython rejects this pairing before opening; the value itself it checks
+            // only after (see `apply_open_name`).
+            if file_mode.is_binary() && newline.is_some() {
+                return Err(ExcType::value_error("binary mode doesn't take a newline argument"));
+            }
+            if vm.env.legacy_binary_writes && matches!(file_mode, FileMode::WriteUpdate(true)) {
+                return Err(
+                    ExcType::not_implemented("binary update mode requires positional filesystem writes").into(),
+                );
+            }
 
-    // Reject non-default values for ignored kwargs so caller code can't
-    // silently rely on (e.g.) `buffering=0` semantics Monty doesn't model.
-    validate_ignored_open_kwarg("buffering", buffering, vm)?;
-    validate_ignored_open_kwarg("encoding", encoding, vm)?;
-    validate_ignored_open_kwarg("errors", errors, vm)?;
-    let newline = newline_argument(newline, vm)?;
-    validate_ignored_open_kwarg("closefd", closefd, vm)?;
-    validate_ignored_open_kwarg("opener", opener, vm)?;
-
-    let path = extract_path_string(file, vm)?;
-    // Parse here purely to reject malformed modes before the OS round-trip;
-    // the file wrapper itself is built from the host's returned FileHandle.
-    let file_mode = mode
-        .as_ref()
-        .map_or("r", |m| m.as_str(vm))
-        .parse::<FileMode>()
-        .map_err(|e| RunError::from(SimpleException::new_msg(ExcType::ValueError, e)))?;
-    // CPython rejects this pairing before opening; the value itself it checks
-    // only after (see `apply_open_name`).
-    if file_mode.is_binary() && newline.is_some() {
-        return Err(ExcType::value_error("binary mode doesn't take a newline argument"));
-    }
-    if vm.env.legacy_binary_writes && matches!(file_mode, FileMode::WriteUpdate(true)) {
-        return Err(ExcType::not_implemented("binary update mode requires positional filesystem writes").into());
-    }
-
-    let name = if file.py_type(vm) == Type::Bytes {
-        FileName::Bytes(path.as_bytes().to_vec())
-    } else {
-        FileName::Str(path.clone())
-    };
-    Ok(CallResult::OsCallWithEffect {
-        call: OsFunctionCall::Open(OpenCallArgs {
-            path: MontyPath::new(path),
-            mode: file_mode,
-        }),
-        effect: PostConversionEffect::OpenName { name, newline }.into(),
-    })
+            let name = if file.py_type(vm) == Type::Bytes {
+                FileName::Bytes(path.as_bytes().to_vec())
+            } else {
+                FileName::Str(path.clone())
+            };
+            Ok(CallResult::OsCallWithEffect {
+                call: OsFunctionCall::Open(OpenCallArgs {
+                    path: MontyPath::new(path),
+                    mode: file_mode,
+                }),
+                effect: PostConversionEffect::OpenName { name, newline }.into(),
+            })
+        },
+    )
 }
 
 /// Argument shape for `open(file, mode='r', buffering=-1, encoding=None,

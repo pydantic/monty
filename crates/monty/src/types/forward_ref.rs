@@ -162,46 +162,46 @@ struct EvaluateArgs {
 impl ForwardRef {
     /// `ForwardRef(arg, ...)`: `arg` must be a `str`; the keywords are stored as given.
     pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-        let ForwardRefArgs {
-            arg,
-            module,
-            owner,
-            is_argument,
-            is_class,
-        } = ForwardRefArgs::from_args(args, vm)?;
-        defer_drop!(is_argument, vm);
-        defer_drop!(is_class, vm);
-        defer_drop!(arg, vm);
-        defer_drop!(module, vm);
-        defer_drop!(owner, vm);
-        let Some(text) = arg.as_str(vm) else {
-            let repr = arg.py_repr(vm)?;
-            defer_drop!(repr, vm);
-            return Err(ExcType::type_error(format!(
-                "Forward reference must be a string -- got {}",
-                repr.as_str(vm).unwrap_or_default()
-            )));
-        };
-        // Text from the constructor has no known shape, so it is always parenthesized
-        // when composed, unless it is a bare name.
-        let precedence = if is_identifier(text) {
-            Precedence::Atom
-        } else {
-            Precedence::Tuple
-        };
-        // Converted before any field is cloned, so a failing `__bool__` leaks nothing.
-        let is_argument = is_argument.py_bool(vm)?;
-        let is_class = is_class.py_bool(vm)?;
-        let forward_ref = Self {
-            arg: arg.clone_with_heap(vm),
-            module: module.clone_with_heap(vm),
-            owner: owner.clone_with_heap(vm),
-            is_argument,
-            is_class,
-            precedence,
-            globals: None,
-        };
-        Ok(Value::allocate(forward_ref, vm.heap))
+        args.bind(
+            vm,
+            |ForwardRefArgs {
+                 arg,
+                 module,
+                 owner,
+                 is_argument,
+                 is_class,
+             },
+             vm| {
+                let Some(text) = arg.as_str(vm) else {
+                    let repr = arg.py_repr(vm)?;
+                    defer_drop!(repr, vm);
+                    return Err(ExcType::type_error(format!(
+                        "Forward reference must be a string -- got {}",
+                        repr.as_str(vm).unwrap_or_default()
+                    )));
+                };
+                // Text from the constructor has no known shape, so it is always parenthesized
+                // when composed, unless it is a bare name.
+                let precedence = if is_identifier(text) {
+                    Precedence::Atom
+                } else {
+                    Precedence::Tuple
+                };
+                // Converted before any field is cloned, so a failing `__bool__` leaks nothing.
+                let is_argument = is_argument.py_bool(vm)?;
+                let is_class = is_class.py_bool(vm)?;
+                let forward_ref = Self {
+                    arg: arg.clone_with_heap(vm),
+                    module: module.clone_with_heap(vm),
+                    owner: owner.clone_with_heap(vm),
+                    is_argument,
+                    is_class,
+                    precedence,
+                    globals: None,
+                };
+                Ok(Value::allocate(forward_ref, vm.heap))
+            },
+        )
     }
 
     /// The stringifier a `FORWARDREF` evaluation against `globals` loads for the
@@ -379,90 +379,90 @@ impl<'h> HeapObjectRead<'h, ForwardRef> {
     /// `ForwardRef.evaluate(...)`: resolves the namespaces, then hands the text to the
     /// frozen evaluator, which applies the `VALUE` / `FORWARDREF` failure rules.
     fn evaluate(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        let EvaluateArgs {
-            globals,
-            locals,
-            type_params,
-            owner,
-            format,
-        } = EvaluateArgs::from_args(args, vm)?;
-        defer_drop!(globals, vm);
-        defer_drop!(locals, vm);
-        defer_drop!(type_params, vm);
-        defer_drop!(owner, vm);
-        defer_drop!(format, vm);
-        let (arg, module, own_owner, is_class, own_globals) = {
-            let this = self.get(vm.heap);
-            (
-                this.arg.clone_with_heap(vm.heap),
-                this.module.clone_with_heap(vm.heap),
-                this.owner.clone_with_heap(vm.heap),
-                this.is_class,
-                this.globals,
-            )
-        };
-        defer_drop!(arg, vm);
-        defer_drop!(module, vm);
-        defer_drop!(own_owner, vm);
-        let forwardref = match format_code(format) {
-            Some(4) => return Ok(CallResult::Value(arg.clone_with_heap(vm))),
-            Some(1) => false,
-            Some(3) => true,
-            _ => {
-                let repr = format.py_repr(vm)?;
-                defer_drop!(repr, vm);
-                return Err(SimpleException::new_msg(
-                    ExcType::NotImplementedError,
-                    repr.as_str(vm).unwrap_or_default(),
-                )
-                .into());
-            }
-        };
-        let globals = typing::namespace_dict(globals, "ForwardRef.evaluate", "globals", vm)?;
-        let locals = typing::namespace_dict(locals, "ForwardRef.evaluate", "locals", vm)?;
-        let owner = if matches!(owner, Value::None) { own_owner } else { owner };
-        // As CPython: explicit globals, then `__forward_module__`'s namespace, then
-        // `__globals__` (the dict a stringifier was composed against), then the owner's.
-        let globals = if let Some(id) = globals {
-            vm.heap.inc_ref(id);
-            Value::Ref(id)
-        } else if let Some(module_globals) = module_globals(module, vm)? {
-            module_globals
-        } else {
-            match own_globals {
-                Some(FrameGlobals::Dict(id)) => {
+        args.bind(
+            vm,
+            |EvaluateArgs {
+                 globals,
+                 locals,
+                 type_params: _,
+                 owner,
+                 format,
+             },
+             vm| {
+                let (arg, module, own_owner, is_class, own_globals) = {
+                    let this = self.get(vm.heap);
+                    (
+                        this.arg.clone_with_heap(vm.heap),
+                        this.module.clone_with_heap(vm.heap),
+                        this.owner.clone_with_heap(vm.heap),
+                        this.is_class,
+                        this.globals,
+                    )
+                };
+                defer_drop!(arg, vm);
+                defer_drop!(module, vm);
+                defer_drop!(own_owner, vm);
+                let forwardref = match format_code(format) {
+                    Some(4) => return Ok(CallResult::Value(arg.clone_with_heap(vm))),
+                    Some(1) => false,
+                    Some(3) => true,
+                    _ => {
+                        let repr = format.py_repr(vm)?;
+                        defer_drop!(repr, vm);
+                        return Err(SimpleException::new_msg(
+                            ExcType::NotImplementedError,
+                            repr.as_str(vm).unwrap_or_default(),
+                        )
+                        .into());
+                    }
+                };
+                let globals = typing::namespace_dict(globals, "ForwardRef.evaluate", "globals", vm)?;
+                let locals = typing::namespace_dict(locals, "ForwardRef.evaluate", "locals", vm)?;
+                let owner = if matches!(owner, Value::None) { own_owner } else { owner };
+                // As CPython: explicit globals, then `__forward_module__`'s namespace, then
+                // `__globals__` (the dict a stringifier was composed against), then the owner's.
+                let globals = if let Some(id) = globals {
                     vm.heap.inc_ref(id);
                     Value::Ref(id)
-                }
-                Some(FrameGlobals::Slots) => Value::None,
-                None => typing::owner_globals(owner, vm),
-            }
-        };
-        defer_drop!(globals, vm);
-        let locals = match locals {
-            Some(id) => {
-                vm.heap.inc_ref(id);
-                Value::Ref(id)
-            }
-            None => typing::owner_locals(owner, vm)?,
-        };
-        defer_drop!(locals, vm);
-        vm.call_frozen_exact(
-            FrozenFunction::ForwardRefEvaluate,
-            [
-                self.clone_value(vm.heap),
-                arg.clone_with_heap(vm),
-                globals.clone_with_heap(vm),
-                locals.clone_with_heap(vm),
-                owner.clone_with_heap(vm),
-                Value::Bool(is_class),
-                Value::Bool(forwardref),
-                Value::from(FrozenFunctions::EvalHint),
-                Value::from(Type::ForwardRef),
-                Value::from(BuiltinsFunctions::Isinstance),
-                Value::from(Type::Exception),
-                Value::from(Type::SyntaxError),
-            ],
+                } else if let Some(module_globals) = module_globals(module, vm)? {
+                    module_globals
+                } else {
+                    match own_globals {
+                        Some(FrameGlobals::Dict(id)) => {
+                            vm.heap.inc_ref(id);
+                            Value::Ref(id)
+                        }
+                        Some(FrameGlobals::Slots) => Value::None,
+                        None => typing::owner_globals(owner, vm),
+                    }
+                };
+                defer_drop!(globals, vm);
+                let locals = match locals {
+                    Some(id) => {
+                        vm.heap.inc_ref(id);
+                        Value::Ref(id)
+                    }
+                    None => typing::owner_locals(owner, vm)?,
+                };
+                defer_drop!(locals, vm);
+                vm.call_frozen_exact(
+                    FrozenFunction::ForwardRefEvaluate,
+                    [
+                        self.clone_value(vm.heap),
+                        arg.clone_with_heap(vm),
+                        globals.clone_with_heap(vm),
+                        locals.clone_with_heap(vm),
+                        owner.clone_with_heap(vm),
+                        Value::Bool(is_class),
+                        Value::Bool(forwardref),
+                        Value::from(FrozenFunctions::EvalHint),
+                        Value::from(Type::ForwardRef),
+                        Value::from(BuiltinsFunctions::Isinstance),
+                        Value::from(Type::Exception),
+                        Value::from(Type::SyntaxError),
+                    ],
+                )
+            },
         )
     }
 }

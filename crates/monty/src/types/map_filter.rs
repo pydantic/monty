@@ -5,7 +5,7 @@ use std::{fmt::Write, mem};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    args::{ArgValues, FromArgs},
+    args::{ArgValues, FromArgs, Two},
     builtins::BuiltinsFunctions,
     bytecode::{CallResult, RunReentryGuard, VM},
     defer_drop,
@@ -348,24 +348,23 @@ pub(crate) fn build_filter(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value>
 
 /// Raises the exact strict-map mismatch for a zero-based source index.
 pub(crate) fn map_length_error(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
-    let (index, longer) = args.get_two_args("map_length_error", vm.heap)?;
-    defer_drop!(index, vm);
-    defer_drop!(longer, vm);
-    let Value::Int(index) = index else {
-        unreachable!("frozen map counts sources with integers")
-    };
-    let relation = if matches!(longer, Value::Bool(true)) {
-        "longer"
-    } else {
-        "shorter"
-    };
-    let others = if *index == 1 {
-        "argument 1".to_owned()
-    } else {
-        format!("arguments 1-{index}")
-    };
-    Err(ExcType::value_error(format!(
-        "map() argument {} is {relation} than {others}",
-        index + 1
-    )))
+    args.bind_pos("map_length_error", vm, |Two(index, longer), _vm| {
+        let Value::Int(index) = index else {
+            unreachable!("frozen map counts sources with integers")
+        };
+        let relation = if matches!(longer, Value::Bool(true)) {
+            "longer"
+        } else {
+            "shorter"
+        };
+        let others = if *index == 1 {
+            "argument 1".to_owned()
+        } else {
+            format!("arguments 1-{index}")
+        };
+        Err(ExcType::value_error(format!(
+            "map() argument {} is {relation} than {others}",
+            index + 1
+        )))
+    })
 }

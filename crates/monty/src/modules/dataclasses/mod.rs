@@ -115,85 +115,39 @@ pub(super) fn call(vm: &mut VM<'_>, func: DataclassesFunctions, args: ArgValues)
 /// arrives here directly, while `@dataclass(...)` has none yet and gets back a
 /// [`DataclassesFunctions::Configured`] that receives it on the next call.
 fn dataclass_decorator(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let DataclassArgs {
-        cls,
-        init,
-        repr,
-        eq,
-        order,
-        unsafe_hash,
-        frozen,
-        match_args,
-        kw_only,
-        slots,
-        weakref_slot,
-    } = DataclassArgs::from_args(args, vm)?;
-    // CPython's `dataclass` is a `def`, so it type-checks nothing and takes each
-    // option's truthiness. That runs user code — a `__bool__` may raise — so
-    // `cls` and all ten flags are guarded before the first read.
-    let mut guard = DropGuard::new(
-        [
-            cls,
-            init,
-            repr,
-            eq,
-            order,
-            unsafe_hash,
-            frozen,
-            match_args,
-            kw_only,
-            slots,
-            weakref_slot,
-        ],
-        vm,
-    );
-    let (values, vm) = guard.as_parts();
-    let mut truthy = [false; 10];
-    for (slot, flag) in truthy.iter_mut().zip(&values[1..]) {
-        *slot = flag.py_bool(vm)?;
-    }
-    let [
-        init,
-        repr,
-        eq,
-        order,
-        unsafe_hash,
-        frozen,
-        match_args,
-        kw_only,
-        slots,
-        weakref_slot,
-    ] = truthy;
-    let options = DataclassOptions { eq, frozen };
-    // Options Monty does not implement are refused when set away from their
-    // CPython default, rather than accepted and ignored.
-    let unimplemented = [
-        ("init", init, true),
-        ("repr", repr, true),
-        ("order", order, false),
-        ("unsafe_hash", unsafe_hash, false),
-        ("match_args", match_args, true),
-        ("kw_only", kw_only, false),
-        ("slots", slots, false),
-        ("weakref_slot", weakref_slot, false),
-    ]
-    .into_iter()
-    .find(|&(_, given, default)| given != default);
-    // Only truthiness is kept, so the flags are released here; `cls` alone lives
-    // on, into the return value.
-    let (values, vm) = guard.into_parts();
-    let [cls, flags @ ..] = values;
-    flags.drop_with(vm);
-    match unimplemented {
-        Some((name, _, _)) => {
-            cls.drop_with(vm);
-            Err(ExcType::not_implemented(format!("dataclass() does not yet support the {name} option")).into())
+    let (cls, options) = args.bind_mut(vm, |args: &mut DataclassArgs, vm| {
+        let init = args.init.py_bool(vm)?;
+        let repr = args.repr.py_bool(vm)?;
+        let eq = args.eq.py_bool(vm)?;
+        let order = args.order.py_bool(vm)?;
+        let unsafe_hash = args.unsafe_hash.py_bool(vm)?;
+        let frozen = args.frozen.py_bool(vm)?;
+        let match_args = args.match_args.py_bool(vm)?;
+        let kw_only = args.kw_only.py_bool(vm)?;
+        let slots = args.slots.py_bool(vm)?;
+        let weakref_slot = args.weakref_slot.py_bool(vm)?;
+        let unimplemented = [
+            ("init", init, true),
+            ("repr", repr, true),
+            ("order", order, false),
+            ("unsafe_hash", unsafe_hash, false),
+            ("match_args", match_args, true),
+            ("kw_only", kw_only, false),
+            ("slots", slots, false),
+            ("weakref_slot", weakref_slot, false),
+        ]
+        .into_iter()
+        .find(|&(_, given, default)| given != default);
+        if let Some((name, _, _)) = unimplemented {
+            return Err(ExcType::not_implemented(format!("dataclass() does not yet support the {name} option")).into());
         }
-        // `@dataclass(...)`: no class yet, so hand back the configured decorator.
-        None if matches!(cls, Value::None) => Ok(Value::ModuleFunction(ModuleFunctions::Dataclasses(
+        Ok((args.cls.take(), DataclassOptions { eq, frozen }))
+    })?;
+    match cls {
+        Value::None => Ok(Value::ModuleFunction(ModuleFunctions::Dataclasses(
             DataclassesFunctions::Configured(options),
         ))),
-        None => apply_dataclass(vm, cls, options),
+        cls => apply_dataclass(vm, cls, options),
     }
 }
 

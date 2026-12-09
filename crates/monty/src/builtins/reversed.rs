@@ -25,24 +25,14 @@ struct ReversedArgs {
 /// Returns a list with elements in reverse order.
 /// Note: In Python this returns an iterator, but we return a list for simplicity.
 pub fn builtin_reversed(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let ReversedArgs { sequence } = ReversedArgs::from_args(args, vm)?;
-
-    // Being iterable is not enough: CPython needs `__reversed__`, or
-    // `__len__` + `__getitem__`. Check before iterating so unordered and
-    // one-shot iterables are rejected rather than silently reversed.
-    if !is_reversible(&sequence, vm) {
-        let err = ExcType::type_error_not_reversible(&sequence.py_type_name(vm));
-        sequence.drop_with(vm);
-        return Err(err);
-    }
-
-    // Collect all items
-    let mut items: Vec<_> = collect_owned_iterable(sequence, vm)?;
-
-    // Reverse in place
-    items.reverse();
-
-    Ok(List::allocate(items, vm.heap))
+    args.bind_mut(vm, |args: &mut ReversedArgs, vm| {
+        if !is_reversible(&args.sequence, vm) {
+            return Err(ExcType::type_error_not_reversible(&args.sequence.py_type_name(vm)));
+        }
+        let mut items: Vec<_> = collect_owned_iterable(args.sequence.take(), vm)?;
+        items.reverse();
+        Ok(List::allocate(items, vm.heap))
+    })
 }
 
 /// Whether `reversed()` accepts this value, mirroring CPython's requirement of

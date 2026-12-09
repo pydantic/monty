@@ -13,9 +13,8 @@ use monty_macros::pyattrs;
 use num_integer::div_ceil;
 
 use crate::{
-    args::ArgValues,
+    args::{ArgPosIter, ArgValues, One},
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::HashValue,
     heap::{Heap, HeapId, HeapItem, HeapObjectRead},
@@ -120,33 +119,32 @@ impl Range {
     /// - `range(start, stop)` - range from start to stop
     /// - `range(start, stop, step)` - range with custom step
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-        let pos_args = args.into_pos_only("range", vm.heap)?;
-        defer_drop!(pos_args, vm);
-
-        let range = match pos_args.as_slice() {
-            [] => return Err(ExcType::type_error_at_least("range", 1, 0)),
-            [first_arg] => {
-                let stop = first_arg.as_int(vm)?;
-                Self::from_stop(stop)
-            }
-            [first_arg, second_arg] => {
-                let start = first_arg.as_int(vm)?;
-                let stop = second_arg.as_int(vm)?;
-                Self::from_start_stop(start, stop)
-            }
-            [first_arg, second_arg, third_arg] => {
-                let start = first_arg.as_int(vm)?;
-                let stop = second_arg.as_int(vm)?;
-                let step = third_arg.as_int(vm)?;
-                if step == 0 {
-                    return Err(ExcType::value_error_range_step_zero());
+        args.bind_pos("range", vm, |pos_args: &ArgPosIter, vm| {
+            let range = match pos_args.as_slice() {
+                [] => return Err(ExcType::type_error_at_least("range", 1, 0)),
+                [first_arg] => {
+                    let stop = first_arg.as_int(vm)?;
+                    Self::from_stop(stop)
                 }
-                Self::new(start, stop, step)
-            }
-            _ => return Err(ExcType::type_error_at_most("range", 3, pos_args.len())),
-        };
+                [first_arg, second_arg] => {
+                    let start = first_arg.as_int(vm)?;
+                    let stop = second_arg.as_int(vm)?;
+                    Self::from_start_stop(start, stop)
+                }
+                [first_arg, second_arg, third_arg] => {
+                    let start = first_arg.as_int(vm)?;
+                    let stop = second_arg.as_int(vm)?;
+                    let step = third_arg.as_int(vm)?;
+                    if step == 0 {
+                        return Err(ExcType::value_error_range_step_zero());
+                    }
+                    Self::new(start, stop, step)
+                }
+                _ => return Err(ExcType::type_error_at_most("range", 3, pos_args.len())),
+            };
 
-        Ok(Value::allocate(range, vm.heap))
+            Ok(Value::allocate(range, vm.heap))
+        })
     }
 
     /// Handles slice-based indexing for ranges.
@@ -357,28 +355,27 @@ impl<'heap> PyAttrs<'heap> for PyRangeImpl {
     #[pymethod(Count)]
     fn count<'h>(range: &HeapObjectRead<'h, Range>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let args = args.reject_kwargs("range.count", vm.heap)?;
-        let value = args.get_one_arg("range.count", vm.heap)?;
-        defer_drop!(value, vm);
-
-        let range = *range.get(vm.heap);
-        match value {
-            Value::Int(value) => Ok(Value::Int(i64::from(range.contains(*value)))),
-            Value::Bool(value) => Ok(Value::Int(i64::from(range.contains(i64::from(*value))))),
-            _ if value.as_long_int(vm).is_some() => Ok(Value::Int(0)),
-            _ => {
-                let mut count = 0_i128;
-                for index in 0..range.len_i128() {
-                    let check_index = usize::try_from(index).unwrap_or(usize::MAX);
-                    vm.heap.tracker().check_time_every(check_index)?;
-                    let item = i128::from(range.start) + index * i128::from(range.step);
-                    let item = Value::Int(i64::try_from(item).expect("range element must fit in i64"));
-                    if value.py_eq(&item, vm)? {
-                        count += 1;
+        args.bind_pos("range.count", vm, |One(value), vm| {
+            let range = *range.get(vm.heap);
+            match value {
+                Value::Int(value) => Ok(Value::Int(i64::from(range.contains(*value)))),
+                Value::Bool(value) => Ok(Value::Int(i64::from(range.contains(i64::from(*value))))),
+                _ if value.as_long_int(vm).is_some() => Ok(Value::Int(0)),
+                _ => {
+                    let mut count = 0_i128;
+                    for index in 0..range.len_i128() {
+                        let check_index = usize::try_from(index).unwrap_or(usize::MAX);
+                        vm.heap.tracker().check_time_every(check_index)?;
+                        let item = i128::from(range.start) + index * i128::from(range.step);
+                        let item = Value::Int(i64::try_from(item).expect("range element must fit in i64"));
+                        if value.py_eq(&item, vm)? {
+                            count += 1;
+                        }
                     }
+                    Ok(i64::try_from(count).map_or_else(|_| wide_i128_into_value(count, vm.heap), Value::Int))
                 }
-                Ok(i64::try_from(count).map_or_else(|_| wide_i128_into_value(count, vm.heap), Value::Int))
             }
-        }
+        })
     }
 
     /// Finds ints/bools in O(1), rejects out-of-span big ints early, and uses
@@ -386,45 +383,44 @@ impl<'heap> PyAttrs<'heap> for PyRangeImpl {
     #[pymethod(Index)]
     fn index<'h>(range: &HeapObjectRead<'h, Range>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let args = args.reject_kwargs("range.index", vm.heap)?;
-        let value = args.get_one_arg("range.index", vm.heap)?;
-        defer_drop!(value, vm);
-
-        let range = *range.get(vm.heap);
-        let int_value = match value {
-            Value::Int(value) => Some(*value),
-            Value::Bool(value) => Some(i64::from(*value)),
-            _ => None,
-        };
-        match int_value {
-            Some(value) if range.contains(value) => {
-                let index = (i128::from(value) - i128::from(range.start)) / i128::from(range.step);
-                Ok(i64::try_from(index).map_or_else(|_| wide_i128_into_value(index, vm.heap), Value::Int))
-            }
-            Some(_) => Err(ExcType::value_error_not_in_range()),
-            None if value.as_long_int(vm).is_some() => Err(ExcType::value_error_not_in_range()),
-            None => {
-                let mut index = 0_i128;
-                let found = loop {
-                    if index == range.len_i128() {
-                        break None;
+        args.bind_pos("range.index", vm, |One(value), vm| {
+            let range = *range.get(vm.heap);
+            let int_value = match value {
+                Value::Int(value) => Some(*value),
+                Value::Bool(value) => Some(i64::from(*value)),
+                _ => None,
+            };
+            match int_value {
+                Some(value) if range.contains(value) => {
+                    let index = (i128::from(value) - i128::from(range.start)) / i128::from(range.step);
+                    Ok(i64::try_from(index).map_or_else(|_| wide_i128_into_value(index, vm.heap), Value::Int))
+                }
+                Some(_) => Err(ExcType::value_error_not_in_range()),
+                None if value.as_long_int(vm).is_some() => Err(ExcType::value_error_not_in_range()),
+                None => {
+                    let mut index = 0_i128;
+                    let found = loop {
+                        if index == range.len_i128() {
+                            break None;
+                        }
+                        let check_index = usize::try_from(index).unwrap_or(usize::MAX);
+                        vm.heap.tracker().check_time_every(check_index)?;
+                        let item = i128::from(range.start) + index * i128::from(range.step);
+                        let item = Value::Int(i64::try_from(item).expect("range element must fit in i64"));
+                        if value.py_eq(&item, vm)? {
+                            break Some(index);
+                        }
+                        index += 1;
+                    };
+                    match found {
+                        Some(index) => {
+                            Ok(i64::try_from(index).map_or_else(|_| wide_i128_into_value(index, vm.heap), Value::Int))
+                        }
+                        None => Err(ExcType::value_error_not_in_sequence()),
                     }
-                    let check_index = usize::try_from(index).unwrap_or(usize::MAX);
-                    vm.heap.tracker().check_time_every(check_index)?;
-                    let item = i128::from(range.start) + index * i128::from(range.step);
-                    let item = Value::Int(i64::try_from(item).expect("range element must fit in i64"));
-                    if value.py_eq(&item, vm)? {
-                        break Some(index);
-                    }
-                    index += 1;
-                };
-                match found {
-                    Some(index) => {
-                        Ok(i64::try_from(index).map_or_else(|_| wide_i128_into_value(index, vm.heap), Value::Int))
-                    }
-                    None => Err(ExcType::value_error_not_in_sequence()),
                 }
             }
-        }
+        })
     }
 }
 

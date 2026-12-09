@@ -23,7 +23,7 @@ use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    heap::{DropWithContext, HeapReadOutput},
+    heap::HeapReadOutput,
     intern::StaticStrings,
     modules::ModuleFunctions,
     os_dispatch::PostConversionEffect,
@@ -401,10 +401,7 @@ fn asctime(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 
 /// `time.strftime(format, t=None)`, formatting `t` or the clock.
 fn strftime(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let StrftimeArgs { format, t } = StrftimeArgs::from_args(args, vm)?;
-    let result = strftime_result(&format, &t, vm);
-    (format, t).drop_with(vm.heap);
-    result
+    args.bind(vm, |StrftimeArgs { format, t }, vm| strftime_result(format, t, vm))
 }
 
 /// `time.strftime(format, t=None)`; `PyArg_ParseTuple` in CPython.
@@ -433,10 +430,9 @@ fn strftime_result(format: &Value, t: &Value, vm: &mut VM<'_>) -> RunResult<Call
 /// CPython's is the pure-Python `_strptime_time`, which is why the binding
 /// errors name that function rather than `strptime`.
 fn strptime(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let StrptimeArgs { data_string, format } = StrptimeArgs::from_args(args, vm)?;
-    let result = strptime_result(&data_string, &format, vm);
-    (data_string, format).drop_with(vm.heap);
-    result.map(CallResult::Value)
+    args.bind(vm, |StrptimeArgs { data_string, format }, vm| {
+        strptime_result(data_string, format, vm).map(CallResult::Value)
+    })
 }
 
 /// `time.strptime(data_string, format)` — the pure-Python `_strptime_time`.

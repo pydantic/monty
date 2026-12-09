@@ -17,7 +17,7 @@ use super::{
     py::{self, ContextMethod},
 };
 use crate::{
-    args::{ArgValues, FromArgs},
+    args::{ArgValues, FromArgs, One},
     builtins::Builtins,
     bytecode::{CallResult, VM},
     defer_drop,
@@ -167,11 +167,11 @@ pub(crate) fn getcontext(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
 /// `decimal.setcontext(context)`.
 pub(crate) fn setcontext(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let value = args.get_one_arg("_decimal.setcontext", vm.heap)?;
-    defer_drop!(value, vm);
-    let id = as_context(value, vm).ok_or_else(|| ExcType::type_error("argument must be a context"))?;
-    set_current(vm, id);
-    Ok(Value::None)
+    args.bind_pos("_decimal.setcontext", vm, |One(value), vm| {
+        let id = as_context(value, vm).ok_or_else(|| ExcType::type_error("argument must be a context"))?;
+        set_current(vm, id);
+        Ok(Value::None)
+    })
 }
 
 /// Arguments of `decimal.localcontext(ctx=None, **kwargs)`.
@@ -274,30 +274,30 @@ pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
 /// `decimal.IEEEContext(bits)`: the context of an IEEE 754 decimal interchange format.
 pub(crate) fn ieee_context(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let bits = args.get_one_arg("IEEEContext", vm.heap)?;
-    defer_drop!(bits, vm);
-    let bits = match bits {
-        Value::Int(n) => *n,
-        Value::Bool(b) => i64::from(*b),
-        _ => return Err(ExcType::type_error_integer_required()),
-    };
-    if bits <= 0 || bits > IEEE_CONTEXT_MAX_BITS || bits % 32 != 0 {
-        return Err(ExcType::value_error(format!(
-            "argument must be a multiple of 32, with a maximum of {IEEE_CONTEXT_MAX_BITS}"
-        )));
-    }
-    let emax = 3 * (1i64 << (bits / 16 + 3));
-    let settings = DecContext {
-        prec: 9 * (bits / 32) - 2,
-        rounding: Rounding::HalfEven,
-        emin: 1 - emax,
-        emax,
-        capitals: true,
-        clamp: true,
-        flags: Conditions::EMPTY,
-        traps: Conditions::EMPTY,
-    };
-    Ok(Value::allocate(settings, vm.heap))
+    args.bind_pos("IEEEContext", vm, |One(bits), vm| {
+        let bits = match bits {
+            Value::Int(n) => *n,
+            Value::Bool(b) => i64::from(*b),
+            _ => return Err(ExcType::type_error_integer_required()),
+        };
+        if bits <= 0 || bits > IEEE_CONTEXT_MAX_BITS || bits % 32 != 0 {
+            return Err(ExcType::value_error(format!(
+                "argument must be a multiple of 32, with a maximum of {IEEE_CONTEXT_MAX_BITS}"
+            )));
+        }
+        let emax = 3 * (1i64 << (bits / 16 + 3));
+        let settings = DecContext {
+            prec: 9 * (bits / 32) - 2,
+            rounding: Rounding::HalfEven,
+            emin: 1 - emax,
+            emax,
+            capitals: true,
+            clamp: true,
+            flags: Conditions::EMPTY,
+            traps: Conditions::EMPTY,
+        };
+        Ok(Value::allocate(settings, vm.heap))
+    })
 }
 
 /// `decimal.IEEE_CONTEXT_MAX_BITS` on 64-bit builds.

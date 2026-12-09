@@ -6,7 +6,7 @@ use std::{mem, sync::Arc};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    args::ArgValues,
+    args::{ArgValues, One},
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
@@ -267,13 +267,13 @@ pub(super) fn writer_writerow<'h>(
     args: ArgValues,
     vm: &mut VM<'h>,
 ) -> RunResult<CallResult> {
-    let rowdict = args.get_one_arg("DictWriter.writerow", vm.heap)?;
-    defer_drop!(rowdict, vm);
-    let spec: Option<RowSpec> = None;
-    defer_drop_mut!(spec, vm);
-    let items = dict_to_list(obj, spec, rowdict, vm)?;
-    defer_drop!(items, vm);
-    write_items(obj, items, vm)
+    args.bind_pos("DictWriter.writerow", vm, |One(rowdict), vm| {
+        let spec: Option<RowSpec> = None;
+        defer_drop_mut!(spec, vm);
+        let items = dict_to_list(obj, spec, rowdict, vm)?;
+        defer_drop!(items, vm);
+        write_items(obj, items, vm)
+    })
 }
 
 /// `DictWriter.writeheader()`: `self.writerow(dict(zip(self.fieldnames, self.fieldnames)))`,
@@ -315,49 +315,49 @@ pub(super) fn writer_writerows<'h>(
     args: ArgValues,
     vm: &mut VM<'h>,
 ) -> RunResult<CallResult> {
-    let rowdicts = args.get_one_arg("DictWriter.writerows", vm.heap)?;
-    defer_drop!(rowdicts, vm);
-    let writer = dict_writer_part(obj, vm, |writer| writer.writer.clone_with_heap(vm.heap));
-    defer_drop!(writer, vm);
-    let Some((targets_file, target, write, dialect)) = writer_parts(writer, vm) else {
-        return Err(RunError::internal("DictWriter: writer is not a _csv.writer"));
-    };
-    defer_drop!(target, vm);
-    defer_drop!(write, vm);
-    // Filled by the first row and refreshed whenever an attribute changes between rows.
-    let spec: Option<RowSpec> = None;
-    defer_drop_mut!(spec, vm);
-    if targets_file {
-        let rows = collect_iterable(rowdicts, vm)?;
-        defer_drop!(rows, vm);
-        let mut lists_guard = DropGuard::new(Vec::with_capacity(rows.len()), vm);
-        let (flattened, vm) = lists_guard.as_parts_mut();
-        for rowdict in rows {
-            let items = dict_to_list(obj, spec, rowdict, vm)?;
-            flattened.push(List::allocate(items, vm.heap));
+    args.bind_pos("DictWriter.writerows", vm, |One(rowdicts), vm| {
+        let writer = dict_writer_part(obj, vm, |writer| writer.writer.clone_with_heap(vm.heap));
+        defer_drop!(writer, vm);
+        let Some((targets_file, target, write, dialect)) = writer_parts(writer, vm) else {
+            return Err(RunError::internal("DictWriter: writer is not a _csv.writer"));
+        };
+        defer_drop!(target, vm);
+        defer_drop!(write, vm);
+        // Filled by the first row and refreshed whenever an attribute changes between rows.
+        let spec: Option<RowSpec> = None;
+        defer_drop_mut!(spec, vm);
+        if targets_file {
+            let rows = collect_iterable(rowdicts, vm)?;
+            defer_drop!(rows, vm);
+            let mut lists_guard = DropGuard::new(Vec::with_capacity(rows.len()), vm);
+            let (flattened, vm) = lists_guard.as_parts_mut();
+            for rowdict in rows {
+                let items = dict_to_list(obj, spec, rowdict, vm)?;
+                flattened.push(List::allocate(items, vm.heap));
+            }
+            let (lists, vm) = lists_guard.into_parts();
+            let rows = List::allocate(lists, vm.heap);
+            defer_drop!(rows, vm);
+            with_writer(writer, vm, |writer_obj, vm| {
+                let rows = rows.clone_with_heap(vm.heap);
+                super::writer::writerows(writer_obj, ArgValues::One(rows), vm)
+            })
+        } else {
+            let iterator = rowdicts.py_iter(vm)?.require_synchronous(vm)?;
+            defer_drop!(iterator, vm);
+            let terminator_chars = terminator_chars(&dialect.lineterminator);
+            let mut line = String::new();
+            // One view across the loop: its step count is what polls the time limit.
+            let mut rows = iterator.read(vm);
+            while let Some(rowdict) = rows.py_next(vm)? {
+                defer_drop!(rowdict, vm);
+                let items = dict_to_list(obj, spec, rowdict, vm)?;
+                defer_drop!(items, vm);
+                writerow_now(target, write, &dialect, &terminator_chars, items, &mut line, vm)?;
+            }
+            Ok(CallResult::Value(Value::None))
         }
-        let (lists, vm) = lists_guard.into_parts();
-        let rows = List::allocate(lists, vm.heap);
-        defer_drop!(rows, vm);
-        with_writer(writer, vm, |writer_obj, vm| {
-            let rows = rows.clone_with_heap(vm.heap);
-            super::writer::writerows(writer_obj, ArgValues::One(rows), vm)
-        })
-    } else {
-        let iterator = rowdicts.py_iter(vm)?.require_synchronous(vm)?;
-        defer_drop!(iterator, vm);
-        let terminator_chars = terminator_chars(&dialect.lineterminator);
-        let mut line = String::new();
-        // One view across the loop: its step count is what polls the time limit.
-        let mut rows = iterator.read(vm);
-        while let Some(rowdict) = rows.py_next(vm)? {
-            defer_drop!(rowdict, vm);
-            let items = dict_to_list(obj, spec, rowdict, vm)?;
-            defer_drop!(items, vm);
-            writerow_now(target, write, &dialect, &terminator_chars, items, &mut line, vm)?;
-        }
-        Ok(CallResult::Value(Value::None))
-    }
+    })
 }
 
 /// What flattening a row needs: `fieldnames` as a list, the set CPython subtracts them

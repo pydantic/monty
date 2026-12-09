@@ -274,57 +274,56 @@ struct NamedtupleArgs {
 /// Divergence from CPython: non-string `typename`/`field_names` elements are not
 /// `str()`-coerced beyond what the checks below require.
 fn namedtuple(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let NamedtupleArgs {
-        typename,
-        field_names,
-        rename,
-        defaults,
-        module,
-    } = NamedtupleArgs::from_args(args, vm)?;
-    defer_drop!(typename, vm);
-    defer_drop!(field_names, vm);
-    defer_drop!(rename, vm);
-    defer_drop!(defaults, vm);
-    defer_drop!(module, vm);
-
-    // CPython applies `str(typename)` before validating, so any object whose
-    // `__str__` yields a valid identifier is accepted. `validate_names` below
-    // then rejects the non-identifier cases with CPython's own message.
-    let type_name = typename.py_str(vm)?;
-    defer_drop!(type_name, vm);
-
-    // CPython tests `if rename:`, so any truthy value enables it — not just `True`.
-    let rename = rename.py_bool(vm)?;
-    let mut names_guard = DropGuard::new(parse_field_names(field_names, vm)?, vm);
-    let (names, vm) = names_guard.as_parts_mut();
-    if rename {
-        apply_rename(names, vm);
-    }
-    validate_names(
-        type_name.as_str(vm).expect("py_str returns a string"),
-        names,
-        rename,
+    args.bind(
         vm,
-    )?;
+        |NamedtupleArgs {
+             typename,
+             field_names,
+             rename,
+             defaults,
+             module,
+         },
+         vm| {
+            // CPython applies `str(typename)` before validating, so any object whose
+            // `__str__` yields a valid identifier is accepted. `validate_names` below
+            // then rejects the non-identifier cases with CPython's own message.
+            let type_name = typename.py_str(vm)?;
+            defer_drop!(type_name, vm);
 
-    // Collect defaults (rightmost fields), then validate the count.
-    let default_values = collect_defaults(defaults, vm)?;
-    if default_values.len() > names.len() {
-        default_values.drop_with(vm);
-        return Err(ExcType::type_error("Got more default values than field names"));
-    }
+            // CPython tests `if rename:`, so any truthy value enables it — not just `True`.
+            let rename = rename.py_bool(vm)?;
+            let mut names_guard = DropGuard::new(parse_field_names(field_names, vm)?, vm);
+            let (names, vm) = names_guard.as_parts_mut();
+            if rename {
+                apply_rename(names, vm);
+            }
+            validate_names(
+                type_name.as_str(vm).expect("py_str returns a string"),
+                names,
+                rename,
+                vm,
+            )?;
 
-    // CPython substitutes the calling module's `__name__` for a `None` module, and
-    // otherwise stores the argument unvalidated (it need not be a string).
-    let module = match module {
-        Value::None => Value::InternString(vm.interns.intern_static(StaticStrings::DunderMain)),
-        other => other.clone_with_heap(vm.heap),
-    };
+            // Collect defaults (rightmost fields), then validate the count.
+            let default_values = collect_defaults(defaults, vm)?;
+            if default_values.len() > names.len() {
+                default_values.drop_with(vm);
+                return Err(ExcType::type_error("Got more default values than field names"));
+            }
 
-    let type_name = type_name.clone_either_str(vm.heap).expect("py_str returns a string");
-    let (field_names, vm) = names_guard.into_parts();
-    let class = NamedTupleClass::new(type_name, field_names, default_values, module);
-    Ok(Value::allocate(class, vm.heap))
+            // CPython substitutes the calling module's `__name__` for a `None` module, and
+            // otherwise stores the argument unvalidated (it need not be a string).
+            let module = match module {
+                Value::None => Value::InternString(vm.interns.intern_static(StaticStrings::DunderMain)),
+                other => other.clone_with_heap(vm.heap),
+            };
+
+            let type_name = type_name.clone_either_str(vm.heap).expect("py_str returns a string");
+            let (field_names, vm) = names_guard.into_parts();
+            let class = NamedTupleClass::new(type_name, field_names, default_values, module);
+            Ok(Value::allocate(class, vm.heap))
+        },
+    )
 }
 
 /// Parses field names, retaining existing string identities where possible.

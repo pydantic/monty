@@ -1,4 +1,4 @@
-use std::{array, cell::Cell, fmt::Write, mem, ops, str};
+use std::{array, cell::Cell, fmt::Write, ops, str};
 
 use memchr::memmem::{Finder, FinderRev};
 use monty_macros::pyattrs;
@@ -73,7 +73,7 @@ use super::{CmpOrder, LazyHeapSet, PyTrait, Type, TypeRef};
 /// - `maketrans(frm, to)` - Create translation table (staticmethod)
 /// - `translate(table[, delete])` - Character translation
 use crate::{
-    args::{ArgValues, FromArgs, StrArg},
+    args::{ArgPosIter, ArgValues, FromArgs, One, StrArg, Two, ZeroOrOne},
     builtins::{Builtins, BuiltinsFunctions},
     bytecode::{CallResult, VM},
     codecs::Codec,
@@ -196,48 +196,35 @@ impl Bytes {
     /// - `bytes(bytes)` returns the existing bytes object
     /// - `bytes(iterable)` builds bytes from an iterable of integers in `0..256`
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-        let BytesInitArgs {
-            source,
-            encoding,
-            errors,
-        } = BytesInitArgs::from_args(args, vm)?;
-        defer_drop!(encoding, vm);
-        defer_drop!(errors, vm);
+        args.bind_mut(vm, |args: &mut BytesInitArgs, vm| {
+            let Some(source) = &mut args.source else {
+                if args.encoding.is_some() {
+                    return Err(ExcType::type_error_encoding_without_string());
+                }
+                if args.errors.is_some() {
+                    return Err(ExcType::type_error_errors_without_string());
+                }
+                return Ok(CallResult::Value(Self::allocate(Vec::new(), vm.heap)));
+            };
 
-        // bytes() with no source
-        let Some(source) = source else {
-            if encoding.is_some() {
-                return Err(ExcType::type_error_encoding_without_string());
+            if let Some(value) = Self::try_init_sync(vm, source, args.encoding.as_ref(), args.errors.as_ref())? {
+                return Ok(CallResult::Value(value));
             }
-            if errors.is_some() {
-                return Err(ExcType::type_error_errors_without_string());
-            }
-            return Ok(CallResult::Value(Self::allocate(Vec::new(), vm.heap)));
-        };
 
-        let mut input = DropGuard::new(source, vm);
-        let (source, vm) = input.as_parts_mut();
-
-        // Synchronous path
-        if let Some(value) = Self::try_init_sync(vm, source, encoding.as_ref(), errors.as_ref())? {
-            return Ok(CallResult::Value(value));
-        }
-
-        // Suspendable path
-        let (source, vm) = input.into_parts();
-        vm.call_frozen_exact(
-            FrozenFunction::Bytes,
-            [
-                source,
-                Value::Builtin(Builtins::Type(Type::Iterator)),
-                Value::Builtin(Builtins::Type(Type::BytesIo)),
-                Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::AppendByte)),
-                Value::Builtin(Builtins::Type(Type::TypeError)),
-                Value::Builtin(Builtins::Type(Type::Type)),
-                Value::Builtin(Builtins::Function(BuiltinsFunctions::Next)),
-                Value::Builtin(Builtins::Type(Type::StopIteration)),
-            ],
-        )
+            vm.call_frozen_exact(
+                FrozenFunction::Bytes,
+                [
+                    source.take(),
+                    Value::Builtin(Builtins::Type(Type::Iterator)),
+                    Value::Builtin(Builtins::Type(Type::BytesIo)),
+                    Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::AppendByte)),
+                    Value::Builtin(Builtins::Type(Type::TypeError)),
+                    Value::Builtin(Builtins::Type(Type::Type)),
+                    Value::Builtin(Builtins::Function(BuiltinsFunctions::Next)),
+                    Value::Builtin(Builtins::Type(Type::StopIteration)),
+                ],
+            )
+        })
     }
 
     /// Runs synchronously in these cases. `Ok(None)` leaves the source for the fallback.
@@ -261,7 +248,7 @@ impl Bytes {
                 let data = codec.encode(s.as_str(vm), errors, vm.heap.tracker())?;
                 return Ok(Some(Self::allocate(data, vm.heap)));
             }
-            (PyValue::Bytes(_), None, None) => return Ok(Some(mem::replace(source, Value::Undefined))),
+            (PyValue::Bytes(_), None, None) => return Ok(Some(source.take())),
             (PyValue::Str(_), None, _) => return Err(ExcType::type_error_string_without_encoding()),
             (_, Some(_), _) => return Err(ExcType::type_error_encoding_without_string()),
             (_, None, Some(_)) => return Err(ExcType::type_error_errors_without_string()),
@@ -924,10 +911,7 @@ fn parse_bytes_prefix_suffix_args(
     args: ArgValues,
     vm: &mut VM<'_>,
 ) -> RunResult<(PrefixSuffixArg, SearchRange)> {
-    let pos = args.into_pos_only(method, vm.heap)?;
-    defer_drop!(pos, vm);
-
-    match pos.as_slice() {
+    args.bind_pos(method, vm, |pos: &ArgPosIter, vm| match pos.as_slice() {
         [prefix_value, bounds @ ..] if bounds.len() <= 2 => {
             let prefix = extract_bytes_for_prefix_suffix(prefix_value, method, vm)?;
             let range = search_range(bounds.first(), bounds.get(1), len, vm)?;
@@ -935,7 +919,7 @@ fn parse_bytes_prefix_suffix_args(
         }
         [] => Err(ExcType::type_error_at_least(method, 1, 0)),
         _ => Err(ExcType::type_error_at_most(method, 3, pos.len())),
-    }
+    })
 }
 
 /// Extracts bytes (or tuple of bytes) for startswith/endswith methods.
@@ -1013,21 +997,20 @@ fn parse_bytes_sub_args(
     args: ArgValues,
     vm: &mut VM<'_>,
 ) -> RunResult<(Vec<u8>, SearchRange)> {
-    let pos = args.into_pos_only(method, vm.heap)?;
-    defer_drop!(pos, vm);
-
-    // The bounds convert before `sub` is inspected, as in CPython, whose parser
-    // runs the index converters and leaves the buffer check to the function body.
-    // A raising `__index__` bound then costs no copy; `pos` keeps `sub` alive.
-    let (sub_value, range) = match pos.as_slice() {
-        [sub_value, bounds @ ..] if bounds.len() <= 2 => {
-            (sub_value, search_range(bounds.first(), bounds.get(1), len, vm)?)
-        }
-        [] => return Err(ExcType::type_error_at_least(method, 1, 0)),
-        _ => return Err(ExcType::type_error_at_most(method, 3, pos.len())),
-    };
-    let sub = extract_bytes_only(sub_value, vm)?.to_owned();
-    Ok((sub, range))
+    args.bind_pos(method, vm, |pos: &ArgPosIter, vm| {
+        // The bounds convert before `sub` is inspected, as in CPython, whose parser
+        // runs the index converters and leaves the buffer check to the function body.
+        // A raising `__index__` bound then costs no copy; `pos` keeps `sub` alive.
+        let (sub_value, range) = match pos.as_slice() {
+            [sub_value, bounds @ ..] if bounds.len() <= 2 => {
+                (sub_value, search_range(bounds.first(), bounds.get(1), len, vm)?)
+            }
+            [] => return Err(ExcType::type_error_at_least(method, 1, 0)),
+            _ => return Err(ExcType::type_error_at_most(method, 3, pos.len())),
+        };
+        let sub = extract_bytes_only(sub_value, vm)?.to_owned();
+        Ok((sub, range))
+    })
 }
 
 // =============================================================================
@@ -1094,39 +1077,39 @@ fn bytes_rindex<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut V
 /// Returns a copy of the bytes with leading and trailing bytes removed.
 /// If chars is not specified, ASCII whitespace bytes are removed.
 fn bytes_strip<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-    let value = args.get_zero_one_arg("bytes.strip", vm.heap)?;
-    defer_drop!(value, vm);
-    let result = match value {
-        None | Some(Value::None) => bytes_strip_whitespace_both(bytes.get(vm.heap)),
-        Some(v) => bytes_strip_both(bytes.get(vm.heap), extract_bytes_only(v, vm)?),
-    };
-    Ok(Bytes::allocate(result.to_vec(), vm.heap))
+    args.bind_pos("bytes.strip", vm, |ZeroOrOne(value), vm| {
+        let result = match value {
+            None | Some(Value::None) => bytes_strip_whitespace_both(bytes.get(vm.heap)),
+            Some(v) => bytes_strip_both(bytes.get(vm.heap), extract_bytes_only(v, vm)?),
+        };
+        Ok(Bytes::allocate(result.to_vec(), vm.heap))
+    })
 }
 
 /// Implements Python's `bytes.lstrip([chars])` method.
 ///
 /// Returns a copy of the bytes with leading bytes removed.
 fn bytes_lstrip<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-    let value = args.get_zero_one_arg("bytes.lstrip", vm.heap)?;
-    defer_drop!(value, vm);
-    let result = match value {
-        None | Some(Value::None) => bytes_strip_whitespace_start(bytes.get(vm.heap)),
-        Some(v) => bytes_strip_start(bytes.get(vm.heap), extract_bytes_only(v, vm)?),
-    };
-    Ok(Bytes::allocate(result.to_vec(), vm.heap))
+    args.bind_pos("bytes.lstrip", vm, |ZeroOrOne(value), vm| {
+        let result = match value {
+            None | Some(Value::None) => bytes_strip_whitespace_start(bytes.get(vm.heap)),
+            Some(v) => bytes_strip_start(bytes.get(vm.heap), extract_bytes_only(v, vm)?),
+        };
+        Ok(Bytes::allocate(result.to_vec(), vm.heap))
+    })
 }
 
 /// Implements Python's `bytes.rstrip([chars])` method.
 ///
 /// Returns a copy of the bytes with trailing bytes removed.
 fn bytes_rstrip<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-    let value = args.get_zero_one_arg("bytes.rstrip", vm.heap)?;
-    defer_drop!(value, vm);
-    let result = match value {
-        None | Some(Value::None) => bytes_strip_whitespace_end(bytes.get(vm.heap)),
-        Some(v) => bytes_strip_end(bytes.get(vm.heap), extract_bytes_only(v, vm)?),
-    };
-    Ok(Bytes::allocate(result.to_vec(), vm.heap))
+    args.bind_pos("bytes.rstrip", vm, |ZeroOrOne(value), vm| {
+        let result = match value {
+            None | Some(Value::None) => bytes_strip_whitespace_end(bytes.get(vm.heap)),
+            Some(v) => bytes_strip_end(bytes.get(vm.heap), extract_bytes_only(v, vm)?),
+        };
+        Ok(Bytes::allocate(result.to_vec(), vm.heap))
+    })
 }
 
 /// Strips bytes in `chars` from both ends of the byte slice.
@@ -1181,17 +1164,17 @@ fn bytes_strip_whitespace_end(bytes: &[u8]) -> &[u8] {
 /// If the bytes start with the prefix, return bytes[len(prefix):].
 /// Otherwise, return a copy of the original bytes.
 fn bytes_removeprefix<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-    let prefix_value = args.get_one_arg("bytes.removeprefix", vm.heap)?;
-    defer_drop!(prefix_value, vm);
-    let prefix = extract_bytes_only(prefix_value, vm)?;
+    args.bind_pos("bytes.removeprefix", vm, |One(prefix_value), vm| {
+        let prefix = extract_bytes_only(prefix_value, vm)?;
 
-    let bytes = bytes.get(vm.heap);
-    let result = if bytes.starts_with(prefix) {
-        bytes[prefix.len()..].to_vec()
-    } else {
-        bytes.to_vec()
-    };
-    Ok(Bytes::allocate(result, vm.heap))
+        let bytes = bytes.get(vm.heap);
+        let result = if bytes.starts_with(prefix) {
+            bytes[prefix.len()..].to_vec()
+        } else {
+            bytes.to_vec()
+        };
+        Ok(Bytes::allocate(result, vm.heap))
+    })
 }
 
 /// Implements Python's `bytes.removesuffix(suffix)` method.
@@ -1199,17 +1182,17 @@ fn bytes_removeprefix<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: 
 /// If the bytes end with the suffix, return bytes[:-len(suffix)].
 /// Otherwise, return a copy of the original bytes.
 fn bytes_removesuffix<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-    let suffix_value = args.get_one_arg("bytes.removesuffix", vm.heap)?;
-    defer_drop!(suffix_value, vm);
-    let suffix = extract_bytes_only(suffix_value, vm)?;
+    args.bind_pos("bytes.removesuffix", vm, |One(suffix_value), vm| {
+        let suffix = extract_bytes_only(suffix_value, vm)?;
 
-    let bytes = bytes.get(vm.heap);
-    let result = if bytes.ends_with(suffix) && !suffix.is_empty() {
-        bytes[..bytes.len() - suffix.len()].to_vec()
-    } else {
-        bytes.to_vec()
-    };
-    Ok(Bytes::allocate(result, vm.heap))
+        let bytes = bytes.get(vm.heap);
+        let result = if bytes.ends_with(suffix) && !suffix.is_empty() {
+            bytes[..bytes.len() - suffix.len()].to_vec()
+        } else {
+            bytes.to_vec()
+        };
+        Ok(Bytes::allocate(result, vm.heap))
+    })
 }
 
 // =============================================================================
@@ -1471,50 +1454,50 @@ struct BytesSplitlinesArgs {
 ///
 /// Splits the bytes at the first occurrence of sep, and returns a 3-tuple.
 fn bytes_partition<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-    let sep_value = args.get_one_arg("bytes.partition", vm.heap)?;
-    defer_drop!(sep_value, vm);
-    let sep = extract_bytes_only(sep_value, vm)?;
+    args.bind_pos("bytes.partition", vm, |One(sep_value), vm| {
+        let sep = extract_bytes_only(sep_value, vm)?;
 
-    if sep.is_empty() {
-        return Err(ExcType::value_error_empty_separator());
-    }
+        if sep.is_empty() {
+            return Err(ExcType::value_error_empty_separator());
+        }
 
-    let bytes = bytes.get(vm.heap);
-    let (before, sep_found, after) = match find_subsequence(bytes, sep, vm.heap.tracker())? {
-        Some(pos) => (bytes[..pos].to_vec(), sep.to_vec(), bytes[pos + sep.len()..].to_vec()),
-        None => (bytes.to_vec(), Vec::new(), Vec::new()),
-    };
+        let bytes = bytes.get(vm.heap);
+        let (before, sep_found, after) = match find_subsequence(bytes, sep, vm.heap.tracker())? {
+            Some(pos) => (bytes[..pos].to_vec(), sep.to_vec(), bytes[pos + sep.len()..].to_vec()),
+            None => (bytes.to_vec(), Vec::new(), Vec::new()),
+        };
 
-    let before_val = Bytes::allocate(before, vm.heap);
-    let sep_val = Bytes::allocate(sep_found, vm.heap);
-    let after_val = Bytes::allocate(after, vm.heap);
+        let before_val = Bytes::allocate(before, vm.heap);
+        let sep_val = Bytes::allocate(sep_found, vm.heap);
+        let after_val = Bytes::allocate(after, vm.heap);
 
-    Ok(Tuple::three([before_val, sep_val, after_val], vm.heap))
+        Ok(Tuple::three([before_val, sep_val, after_val], vm.heap))
+    })
 }
 
 /// Implements Python's `bytes.rpartition(sep)` method.
 ///
 /// Splits the bytes at the last occurrence of sep, and returns a 3-tuple.
 fn bytes_rpartition<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-    let sep_value = args.get_one_arg("bytes.rpartition", vm.heap)?;
-    defer_drop!(sep_value, vm);
-    let sep = extract_bytes_only(sep_value, vm)?;
+    args.bind_pos("bytes.rpartition", vm, |One(sep_value), vm| {
+        let sep = extract_bytes_only(sep_value, vm)?;
 
-    if sep.is_empty() {
-        return Err(ExcType::value_error_empty_separator());
-    }
+        if sep.is_empty() {
+            return Err(ExcType::value_error_empty_separator());
+        }
 
-    let bytes = bytes.get(vm.heap);
-    let (before, sep_found, after) = match rfind_subsequence(bytes, sep, vm.heap.tracker())? {
-        Some(pos) => (bytes[..pos].to_vec(), sep.to_vec(), bytes[pos + sep.len()..].to_vec()),
-        None => (Vec::new(), Vec::new(), bytes.to_vec()),
-    };
+        let bytes = bytes.get(vm.heap);
+        let (before, sep_found, after) = match rfind_subsequence(bytes, sep, vm.heap.tracker())? {
+            Some(pos) => (bytes[..pos].to_vec(), sep.to_vec(), bytes[pos + sep.len()..].to_vec()),
+            None => (Vec::new(), Vec::new(), bytes.to_vec()),
+        };
 
-    let before_val = Bytes::allocate(before, vm.heap);
-    let sep_val = Bytes::allocate(sep_found, vm.heap);
-    let after_val = Bytes::allocate(after, vm.heap);
+        let before_val = Bytes::allocate(before, vm.heap);
+        let sep_val = Bytes::allocate(sep_found, vm.heap);
+        let after_val = Bytes::allocate(after, vm.heap);
 
-    Ok(Tuple::three([before_val, sep_val, after_val], vm.heap))
+        Ok(Tuple::three([before_val, sep_val, after_val], vm.heap))
+    })
 }
 
 // =============================================================================
@@ -1543,15 +1526,12 @@ fn bytes_replace<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut 
 
 /// Parses arguments for bytes.replace method.
 fn parse_bytes_replace_args(_method: &str, args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Vec<u8>, Vec<u8>, i64)> {
-    let BytesReplaceArgs { old, new, count } = BytesReplaceArgs::from_args(args, vm)?;
-    defer_drop!(old, vm);
-    defer_drop!(new, vm);
-    defer_drop!(count, vm);
-
-    let old_b = extract_bytes_only(old, vm)?.to_owned();
-    let new_b = extract_bytes_only(new, vm)?.to_owned();
-    let count_i = count.as_int(vm)?;
-    Ok((old_b, new_b, count_i))
+    args.bind(vm, |BytesReplaceArgs { old, new, count }, vm| {
+        let old_b = extract_bytes_only(old, vm)?.to_owned();
+        let new_b = extract_bytes_only(new, vm)?.to_owned();
+        let count_i = count.as_int(vm)?;
+        Ok((old_b, new_b, count_i))
+    })
 }
 
 /// Argument shape for `bytes.replace(old, new, count=-1)`.
@@ -1751,22 +1731,21 @@ fn bytes_rjust<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM
 
 /// Parses arguments for bytes justify methods (center, ljust, rjust).
 fn parse_bytes_justify_args(method: &str, args: ArgValues, vm: &mut VM<'_>) -> RunResult<(usize, u8)> {
-    let pos = args.into_pos_only(method, vm.heap)?;
-    defer_drop!(pos, vm);
-
-    // Free functions rather than closures: `extract_width` needs `&mut VM` for a
-    // user `__index__`, which cannot coexist with a second closure capturing the
-    // same `vm` immutably.
-    match pos.as_slice() {
-        [width_value] => Ok((extract_justify_width(width_value, vm)?, b' ')),
-        [width_value, fillbyte_value] => {
-            // Width first, so its error wins for `center('x', 'y')` as in CPython.
-            let width = extract_justify_width(width_value, vm)?;
-            Ok((width, extract_justify_fill(method, fillbyte_value, vm)?))
+    args.bind_pos(method, vm, |pos: &ArgPosIter, vm| {
+        // Free functions rather than closures: `extract_width` needs `&mut VM` for a
+        // user `__index__`, which cannot coexist with a second closure capturing the
+        // same `vm` immutably.
+        match pos.as_slice() {
+            [width_value] => Ok((extract_justify_width(width_value, vm)?, b' ')),
+            [width_value, fillbyte_value] => {
+                // Width first, so its error wins for `center('x', 'y')` as in CPython.
+                let width = extract_justify_width(width_value, vm)?;
+                Ok((width, extract_justify_fill(method, fillbyte_value, vm)?))
+            }
+            [] => Err(ExcType::type_error_at_least(method, 1, 0)),
+            _ => Err(ExcType::type_error_at_most(method, 2, pos.len())),
         }
-        [] => Err(ExcType::type_error_at_least(method, 1, 0)),
-        _ => Err(ExcType::type_error_at_most(method, 2, pos.len())),
-    }
+    })
 }
 
 /// Reads a justify method's `width`, clamping negatives to zero as CPython does.
@@ -1796,39 +1775,39 @@ fn extract_justify_fill(method: &str, value: &Value, vm: &VM<'_>) -> RunResult<u
 ///
 /// Returns a copy of the bytes left filled with ASCII '0' digits.
 fn bytes_zfill<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-    let width_value = args.get_one_arg("bytes.zfill", vm.heap)?;
-    defer_drop!(width_value, vm);
-    let width_i64 = width_value.as_int(vm)?;
+    args.bind_pos("bytes.zfill", vm, |One(width_value), vm| {
+        let width_i64 = width_value.as_int(vm)?;
 
-    let width = if width_i64 < 0 {
-        0
-    } else {
-        usize::try_from(width_i64).unwrap_or(usize::MAX)
-    };
-
-    let bytes = bytes.get(vm.heap);
-    let len = bytes.len();
-
-    let result = if width <= len {
-        bytes.to_vec()
-    } else {
-        check_repeat_size(width, 1, vm.heap.tracker())?;
-        let pad = width - len;
-        let mut result = Vec::with_capacity(width);
-
-        // Handle sign prefix
-        if !bytes.is_empty() && (bytes[0] == b'+' || bytes[0] == b'-') {
-            result.push(bytes[0]);
-            result.resize(pad + 1, b'0');
-            result.extend_from_slice(&bytes[1..]);
+        let width = if width_i64 < 0 {
+            0
         } else {
-            result.resize(pad, b'0');
-            result.extend_from_slice(bytes);
-        }
-        result
-    };
+            usize::try_from(width_i64).unwrap_or(usize::MAX)
+        };
 
-    Ok(Bytes::allocate(result, vm.heap))
+        let bytes = bytes.get(vm.heap);
+        let len = bytes.len();
+
+        let result = if width <= len {
+            bytes.to_vec()
+        } else {
+            check_repeat_size(width, 1, vm.heap.tracker())?;
+            let pad = width - len;
+            let mut result = Vec::with_capacity(width);
+
+            // Handle sign prefix
+            if !bytes.is_empty() && (bytes[0] == b'+' || bytes[0] == b'-') {
+                result.push(bytes[0]);
+                result.resize(pad + 1, b'0');
+                result.extend_from_slice(&bytes[1..]);
+            } else {
+                result.resize(pad, b'0');
+                result.extend_from_slice(bytes);
+            }
+            result
+        };
+
+        Ok(Bytes::allocate(result, vm.heap))
+    })
 }
 
 /// Argument shape for `bytes.expandtabs(tabsize=8)`.
@@ -2008,44 +1987,42 @@ fn bytes_hex<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM<'
 
 /// Parses arguments for bytes.hex method.
 fn parse_bytes_hex_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Option<char>, i64)> {
-    let BytesHexArgs { sep, bytes_per_sep } = BytesHexArgs::from_args(args, vm)?;
-    defer_drop!(sep, vm);
-    defer_drop!(bytes_per_sep, vm);
+    args.bind(vm, |BytesHexArgs { sep, bytes_per_sep }, vm| {
+        let Some(sep_value) = (match &sep {
+            Value::None => None,
+            v => Some(v),
+        }) else {
+            // CPython treats absent `sep` as "no separator", regardless of `bytes_per_sep`.
+            return Ok((None, 1));
+        };
 
-    let Some(sep_value) = (match &sep {
-        Value::None => None,
-        v => Some(v),
-    }) else {
-        // CPython treats absent `sep` as "no separator", regardless of `bytes_per_sep`.
-        return Ok((None, 1));
-    };
+        let sep_char = match sep_value.py_value(vm) {
+            PyValue::Str(sep) => match sep.as_str(vm).as_bytes() {
+                [b] if b.is_ascii() => *b as char,
+                _ => {
+                    return Err(
+                        SimpleException::new_msg(ExcType::ValueError, "sep must be a single ASCII character").into(),
+                    );
+                }
+            },
+            PyValue::Bytes(sep) => match sep.as_slice(vm) {
+                [b] if b.is_ascii() => *b as char,
+                _ => {
+                    return Err(
+                        SimpleException::new_msg(ExcType::ValueError, "sep must be a single ASCII character").into(),
+                    );
+                }
+            },
+            _ => return Err(ExcType::type_error("sep must be str or bytes")),
+        };
 
-    let sep_char = match sep_value.py_value(vm) {
-        PyValue::Str(sep) => match sep.as_str(vm).as_bytes() {
-            [b] if b.is_ascii() => *b as char,
-            _ => {
-                return Err(
-                    SimpleException::new_msg(ExcType::ValueError, "sep must be a single ASCII character").into(),
-                );
-            }
-        },
-        PyValue::Bytes(sep) => match sep.as_slice(vm) {
-            [b] if b.is_ascii() => *b as char,
-            _ => {
-                return Err(
-                    SimpleException::new_msg(ExcType::ValueError, "sep must be a single ASCII character").into(),
-                );
-            }
-        },
-        _ => return Err(ExcType::type_error("sep must be str or bytes")),
-    };
+        let bytes_per_sep = match bytes_per_sep {
+            Value::None => 1,
+            bps_value => bps_value.as_int_with_overflow(vm, ExcType::overflow_c_ssize_t)?,
+        };
 
-    let bytes_per_sep = match bytes_per_sep {
-        Value::None => 1,
-        bps_value => bps_value.as_int_with_overflow(vm, ExcType::overflow_c_ssize_t)?,
-    };
-
-    Ok((Some(sep_char), bytes_per_sep))
+        Ok((Some(sep_char), bytes_per_sep))
+    })
 }
 
 /// `bytes.hex([sep[, bytes_per_sep]])` — CPython accepts `sep` and
@@ -2078,75 +2055,74 @@ struct BytesHexArgs {
 /// Creates bytes from a hexadecimal string. Whitespace is allowed between byte pairs,
 /// but not between the two digits of a byte.
 pub fn bytes_fromhex(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
-    let hex_value = args.get_one_arg("bytes.fromhex", vm.heap)?;
-    defer_drop!(hex_value, vm);
+    args.bind_pos("bytes.fromhex", vm, |One(hex_value), vm| {
+        let hex_value_py = hex_value.py_value(vm);
+        let hex_str = match &hex_value_py {
+            PyValue::Str(value) => value.as_str(vm),
+            PyValue::Bytes(_) => {
+                return Err(ExcType::type_error("fromhex() argument must be str, not bytes"));
+            }
+            _ => {
+                let t = hex_value.py_type_name(vm);
+                return Err(ExcType::type_error(format!("fromhex() argument must be str, not {t}")));
+            }
+        };
 
-    let hex_value_py = hex_value.py_value(vm);
-    let hex_str = match &hex_value_py {
-        PyValue::Str(value) => value.as_str(vm),
-        PyValue::Bytes(_) => {
-            return Err(ExcType::type_error("fromhex() argument must be str, not bytes"));
+        // CPython allows whitespace BETWEEN byte pairs, but NOT within a pair.
+        // - "de ad" is valid (whitespace between pairs)
+        // - "d e" or "0 1" are NOT valid (whitespace within a pair)
+        // - " 01 " is valid (whitespace before/after)
+        //
+        // Error messages:
+        // - Invalid char (including whitespace in wrong place): "non-hexadecimal number found ... at position X"
+        // - Odd number of valid hex digits: "must contain an even number of hexadecimal digits"
+
+        let mut result = Vec::new();
+        let mut chars = hex_str.chars().enumerate().peekable();
+
+        loop {
+            // Skip whitespace BETWEEN byte pairs (before the high nibble)
+            while chars.peek().is_some_and(|(_, c)| c.is_whitespace()) {
+                chars.next();
+            }
+
+            // Get high nibble
+            let Some((hi_pos, hi_char)) = chars.next() else {
+                break; // End of string - we're done
+            };
+
+            let Some(hi_val) = hex_char_to_value(hi_char) else {
+                return Err(SimpleException::new_msg(
+                    ExcType::ValueError,
+                    format!("non-hexadecimal number found in fromhex() arg at position {hi_pos}"),
+                )
+                .into());
+            };
+
+            // Get low nibble - must be IMMEDIATELY after high nibble (no whitespace)
+            let Some((lo_pos, lo_char)) = chars.next() else {
+                // End of string after high nibble = odd number of hex digits
+                return Err(SimpleException::new_msg(
+                    ExcType::ValueError,
+                    "fromhex() arg must contain an even number of hexadecimal digits",
+                )
+                .into());
+            };
+
+            let Some(lo_val) = hex_char_to_value(lo_char) else {
+                // Invalid character (including whitespace) in low nibble position
+                return Err(SimpleException::new_msg(
+                    ExcType::ValueError,
+                    format!("non-hexadecimal number found in fromhex() arg at position {lo_pos}"),
+                )
+                .into());
+            };
+
+            result.push((hi_val << 4) | lo_val);
         }
-        _ => {
-            let t = hex_value.py_type_name(vm);
-            return Err(ExcType::type_error(format!("fromhex() argument must be str, not {t}")));
-        }
-    };
 
-    // CPython allows whitespace BETWEEN byte pairs, but NOT within a pair.
-    // - "de ad" is valid (whitespace between pairs)
-    // - "d e" or "0 1" are NOT valid (whitespace within a pair)
-    // - " 01 " is valid (whitespace before/after)
-    //
-    // Error messages:
-    // - Invalid char (including whitespace in wrong place): "non-hexadecimal number found ... at position X"
-    // - Odd number of valid hex digits: "must contain an even number of hexadecimal digits"
-
-    let mut result = Vec::new();
-    let mut chars = hex_str.chars().enumerate().peekable();
-
-    loop {
-        // Skip whitespace BETWEEN byte pairs (before the high nibble)
-        while chars.peek().is_some_and(|(_, c)| c.is_whitespace()) {
-            chars.next();
-        }
-
-        // Get high nibble
-        let Some((hi_pos, hi_char)) = chars.next() else {
-            break; // End of string - we're done
-        };
-
-        let Some(hi_val) = hex_char_to_value(hi_char) else {
-            return Err(SimpleException::new_msg(
-                ExcType::ValueError,
-                format!("non-hexadecimal number found in fromhex() arg at position {hi_pos}"),
-            )
-            .into());
-        };
-
-        // Get low nibble - must be IMMEDIATELY after high nibble (no whitespace)
-        let Some((lo_pos, lo_char)) = chars.next() else {
-            // End of string after high nibble = odd number of hex digits
-            return Err(SimpleException::new_msg(
-                ExcType::ValueError,
-                "fromhex() arg must contain an even number of hexadecimal digits",
-            )
-            .into());
-        };
-
-        let Some(lo_val) = hex_char_to_value(lo_char) else {
-            // Invalid character (including whitespace) in low nibble position
-            return Err(SimpleException::new_msg(
-                ExcType::ValueError,
-                format!("non-hexadecimal number found in fromhex() arg at position {lo_pos}"),
-            )
-            .into());
-        };
-
-        result.push((hi_val << 4) | lo_val);
-    }
-
-    Ok(Bytes::allocate(result, vm.heap))
+        Ok(Bytes::allocate(result, vm.heap))
+    })
 }
 
 /// Converts a hex character to its numeric value.
@@ -2321,15 +2297,14 @@ impl<'h> PyAttrs<'h> for PyBytes<'h> {
     #[pymethod(Decode)]
     fn decode(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let bytes = this.view(vm);
-        let BytesDecodeArgs { encoding, errors } = BytesDecodeArgs::from_args(args, vm)?;
-        defer_drop!(errors, vm);
-        defer_drop!(encoding, vm);
-        let encoding = encoding.as_ref().map_or("utf-8", |e| e.as_str(vm));
-        let errors = errors.as_ref().map_or("strict", |e| e.as_str(vm));
+        args.bind(vm, |BytesDecodeArgs { encoding, errors }, vm| {
+            let encoding = encoding.as_ref().map_or("utf-8", |e| e.as_str(vm));
+            let errors = errors.as_ref().map_or("strict", |e| e.as_str(vm));
 
-        let codec = Codec::find(encoding).ok_or_else(|| ExcType::lookup_error_unknown_encoding(encoding))?;
-        let s = codec.decode(bytes.get(vm.heap), errors, vm.heap.tracker())?;
-        Ok(Value::from_str(s, vm.heap))
+            let codec = Codec::find(encoding).ok_or_else(|| ExcType::lookup_error_unknown_encoding(encoding))?;
+            let s = codec.decode(bytes.get(vm.heap), errors, vm.heap.tracker())?;
+            Ok(Value::from_str(s, vm.heap))
+        })
     }
 
     #[pymethod(Lower)]
@@ -2703,87 +2678,83 @@ impl<'h> PyAttrs<'h> for PyBytes<'h> {
     #[pymethod(Translate)]
     fn translate(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let bytes = this.view(vm);
-        let BytesTranslateArgs { table, delete } = BytesTranslateArgs::from_args(args, vm)?;
-        defer_drop!(table, vm);
-        defer_drop!(delete, vm);
-
-        let table_arr: Option<[u8; 256]> = match table {
-            Value::None => None,
-            v => {
-                let slice = v.try_as_bytes(vm)?;
-                let Ok(arr) = <[u8; 256]>::try_from(slice) else {
-                    return Err(ExcType::value_error("translation table must be 256 characters long"));
-                };
-                Some(arr)
-            }
-        };
-
-        let mut delete_mask = [false; 256];
-        let has_delete = match delete {
-            None => false,
-            Some(v) => {
-                let slice = v.try_as_bytes(vm)?;
-                for &b in slice {
-                    delete_mask[usize::from(b)] = true;
+        args.bind(vm, |BytesTranslateArgs { table, delete }, vm| {
+            let table_arr: Option<[u8; 256]> = match table {
+                Value::None => None,
+                v => {
+                    let slice = v.try_as_bytes(vm)?;
+                    let Ok(arr) = <[u8; 256]>::try_from(slice) else {
+                        return Err(ExcType::value_error("translation table must be 256 characters long"));
+                    };
+                    Some(arr)
                 }
-                !slice.is_empty()
-            }
-        };
+            };
 
-        let src = bytes.get(vm.heap);
-        check_repeat_size(src.len(), 1, vm.heap.tracker())?;
-        let mut result = Vec::with_capacity(src.len());
+            let mut delete_mask = [false; 256];
+            let has_delete = match delete {
+                None => false,
+                Some(v) => {
+                    let slice = v.try_as_bytes(vm)?;
+                    for &b in slice {
+                        delete_mask[usize::from(b)] = true;
+                    }
+                    !slice.is_empty()
+                }
+            };
 
-        for chunk in src.chunks(SCAN_CHUNK) {
-            vm.heap.tracker().check_time()?;
-            match (&table_arr, has_delete) {
-                (None, false) => result.extend_from_slice(chunk),
-                (None, true) => {
-                    for &b in chunk {
-                        if !delete_mask[usize::from(b)] {
-                            result.push(b);
+            let src = bytes.get(vm.heap);
+            check_repeat_size(src.len(), 1, vm.heap.tracker())?;
+            let mut result = Vec::with_capacity(src.len());
+
+            for chunk in src.chunks(SCAN_CHUNK) {
+                vm.heap.tracker().check_time()?;
+                match (&table_arr, has_delete) {
+                    (None, false) => result.extend_from_slice(chunk),
+                    (None, true) => {
+                        for &b in chunk {
+                            if !delete_mask[usize::from(b)] {
+                                result.push(b);
+                            }
                         }
                     }
-                }
-                (Some(tab), false) => {
-                    for &b in chunk {
-                        result.push(tab[usize::from(b)]);
-                    }
-                }
-                (Some(tab), true) => {
-                    for &b in chunk {
-                        if !delete_mask[usize::from(b)] {
+                    (Some(tab), false) => {
+                        for &b in chunk {
                             result.push(tab[usize::from(b)]);
                         }
                     }
+                    (Some(tab), true) => {
+                        for &b in chunk {
+                            if !delete_mask[usize::from(b)] {
+                                result.push(tab[usize::from(b)]);
+                            }
+                        }
+                    }
                 }
             }
-        }
 
-        Ok(Bytes::allocate(result, vm.heap))
+            Ok(Bytes::allocate(result, vm.heap))
+        })
     }
 
     #[pyclassmethod(Maketrans)]
     fn maketrans(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
         let args = args.reject_kwargs("bytes.maketrans", vm.heap)?;
-        let (frm_val, to_val) = args.get_two_args("maketrans", vm.heap)?;
-        defer_drop!(frm_val, vm);
-        defer_drop!(to_val, vm);
+        args.bind_pos("maketrans", vm, |Two(frm_val, to_val), vm| {
+            let frm = frm_val.try_as_bytes(vm)?;
+            let to = to_val.try_as_bytes(vm)?;
 
-        let frm = frm_val.try_as_bytes(vm)?;
-        let to = to_val.try_as_bytes(vm)?;
+            if frm.len() != to.len() {
+                return Err(ExcType::value_error("maketrans arguments must have same length"));
+            }
 
-        if frm.len() != to.len() {
-            return Err(ExcType::value_error("maketrans arguments must have same length"));
-        }
+            let mut table: [u8; 256] = array::from_fn(|i| u8::try_from(i).unwrap_or(0));
+            for (i, (&f, &t)) in frm.iter().zip(to.iter()).enumerate() {
+                vm.heap.tracker().check_time_every(i)?;
+                table[usize::from(f)] = t;
+            }
 
-        let mut table: [u8; 256] = array::from_fn(|i| u8::try_from(i).unwrap_or(0));
-        for (i, (&f, &t)) in frm.iter().zip(to.iter()).enumerate() {
-            vm.heap.tracker().check_time_every(i)?;
-            table[usize::from(f)] = t;
-        }
-
-        Ok(CallResult::Value(Bytes::allocate(table.to_vec(), vm.heap)))
+            Ok(CallResult::Value(Bytes::allocate(table.to_vec(), vm.heap)))
+        })
     }
 
     #[pyclassmethod(Fromhex)]

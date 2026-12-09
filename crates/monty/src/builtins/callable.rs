@@ -3,9 +3,8 @@
 use monty_types::ExcType;
 
 use crate::{
-    args::ArgValues,
+    args::{ArgPosIter, ArgValues},
     bytecode::VM,
-    defer_drop,
     exception_private::{ExcTypeExt, RunResult},
     value::Value,
 };
@@ -18,13 +17,12 @@ use crate::{
 ///
 /// Signature: `callable(obj, /)`
 pub fn builtin_callable(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let positional = args.into_pos_only("callable", vm.heap)?;
-    defer_drop!(positional, vm);
+    args.bind_pos("callable", vm, |positional: &ArgPosIter, vm| {
+        let object = match positional.as_slice() {
+            [object] => object,
+            other => return Err(ExcType::type_error_arg_count("callable", 1, other.len())),
+        };
 
-    let object = match positional.as_slice() {
-        [object] => object,
-        other => return Err(ExcType::type_error_arg_count("callable", 1, other.len())),
-    };
-
-    Ok(Value::Bool(object.is_callable(vm)))
+        Ok(Value::Bool(object.is_callable(vm)))
+    })
 }

@@ -11,7 +11,7 @@
 use std::{cmp::Ordering, mem};
 
 use crate::{
-    args::{ArgValues, KwargsValues},
+    args::{ArgValues, KwargsValues, ZeroOrOne},
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
@@ -475,16 +475,14 @@ pub(crate) fn counter_most_common<'h>(
     vm: &mut VM<'h>,
 ) -> RunResult<Value> {
     // Huge positive limits return every item; negative limits return none.
-    let limit = {
-        let n_arg = args.get_zero_one_arg("most_common", vm.heap)?;
-        defer_drop!(n_arg, vm);
-        match n_arg.as_ref().map(|value| value.py_value(vm)) {
-            None | Some(PyValue::None) => None,
-            Some(PyValue::Int(integer)) => Some(integer.collection_limit(vm)),
-            Some(PyValue::Bool(value)) => Some(usize::from(value)),
-            Some(other) => return Err(ExcType::type_error_not_integer(&other.py_type_name(vm))),
+    let limit = args.bind_pos("most_common", vm, |ZeroOrOne(n), vm| {
+        match n.as_ref().map(|value| value.py_value(vm)) {
+            None | Some(PyValue::None) => Ok(None),
+            Some(PyValue::Int(integer)) => Ok(Some(integer.collection_limit(vm))),
+            Some(PyValue::Bool(value)) => Ok(Some(usize::from(value))),
+            Some(other) => Err(ExcType::type_error_not_integer(&other.py_type_name(vm))),
         }
-    };
+    })?;
 
     // CPython's `heapq.nlargest(0, ...)` returns before comparing anything.
     if limit == Some(0) {

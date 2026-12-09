@@ -22,7 +22,7 @@ use monty_macros::pyattrs;
 use monty_types::{OsFunctionCall, ResourceTracker};
 
 use crate::{
-    args::{ArgValues, FromArgs, StrArg},
+    args::{ArgValues, FromArgs, One, StrArg},
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
@@ -207,12 +207,10 @@ pub(crate) fn isocalendar_value(date: Date, vm: &mut VM<'_>) -> Value {
 
 /// Constructor for `date(year, month, day)`.
 pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let DateInitArgs { year, month, day } = DateInitArgs::from_args(args, vm)?;
-    let fields = [year, month, day];
-    defer_drop!(fields, vm);
-    let [year, month, day] = fields;
-    let date = from_ymd(c_int(year, vm)?, c_int(month, vm)?, c_int(day, vm)?)?;
-    Ok(Value::allocate(date, vm.heap))
+    args.bind(vm, |DateInitArgs { year, month, day }, vm| {
+        let date = from_ymd(c_int(year, vm)?, c_int(month, vm)?, c_int(day, vm)?)?;
+        Ok(Value::allocate(date, vm.heap))
+    })
 }
 
 /// Arguments to `date(year, month, day)`.
@@ -632,10 +630,10 @@ impl<'heap> PyAttrs<'heap> for PyDateImpl {
     #[pymethod(Strftime)]
     fn strftime<'h>(value: &mut HeapObjectRead<'h, Date>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let date = *value.get(vm.heap);
-        let StrftimeArgs { format } = StrftimeArgs::from_args(args, vm)?;
-        defer_drop!(format, vm);
-        let formatted = format_date_strftime(date, format.as_str(vm), vm.heap.tracker())?;
-        Ok(Value::from_str(formatted, vm.heap))
+        args.bind(vm, |StrftimeArgs { format }, vm| {
+            let formatted = format_date_strftime(date, format.as_str(vm), vm.heap.tracker())?;
+            Ok(Value::from_str(formatted, vm.heap))
+        })
     }
 
     #[pymethod(Ctime)]
@@ -760,9 +758,8 @@ impl<'heap> PyAttrs<'heap> for PyDateImpl {
 
 /// Reads the single positional ordinal accepted by `date` and `datetime`.
 pub(crate) fn ordinal(args: ArgValues, name: &str, vm: &mut VM<'_>) -> RunResult<i32> {
-    let value = args.reject_kwargs(name, vm.heap)?.get_one_arg(name, vm.heap)?;
-    defer_drop!(value, vm);
-    c_int(value, vm)
+    args.reject_kwargs(name, vm.heap)?
+        .bind_pos(name, vm, |One(value), vm| c_int(value, vm))
 }
 
 /// Reads a C `int` using `PyLong_AsInt`'s overflow wording.

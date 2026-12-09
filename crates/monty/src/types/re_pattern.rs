@@ -985,10 +985,10 @@ impl<'heap> PyAttrs<'heap> for PyRePatternImpl {
 
     #[pymethod(Findall)]
     fn findall<'h>(value: &HeapRead<'h, RePattern>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let PatternFindallArgs { string: arg } = PatternFindallArgs::from_args(args, vm)?;
-        defer_drop!(arg, vm);
-        let pattern = value.get(vm.heap);
-        pattern.findall(pattern.method_subject(arg, vm)?, vm.heap)
+        args.bind(vm, |PatternFindallArgs { string: arg }, vm| {
+            let pattern = value.get(vm.heap);
+            pattern.findall(pattern.method_subject(arg, vm)?, vm.heap)
+        })
     }
 
     /// Handles `pattern.sub(repl, string, count=0)` argument extraction and dispatch.
@@ -1028,10 +1028,10 @@ impl<'heap> PyAttrs<'heap> for PyRePatternImpl {
 
     #[pymethod(Finditer)]
     fn finditer<'h>(value: &HeapRead<'h, RePattern>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let PatternFinditerArgs { string: arg } = PatternFinditerArgs::from_args(args, vm)?;
-        defer_drop!(arg, vm);
-        let pattern = value.get(vm.heap);
-        pattern.finditer(arg, pattern.method_subject(arg, vm)?, vm.heap)
+        args.bind(vm, |PatternFinditerArgs { string: arg }, vm| {
+            let pattern = value.get(vm.heap);
+            pattern.finditer(arg, pattern.method_subject(arg, vm)?, vm.heap)
+        })
     }
 }
 
