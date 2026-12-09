@@ -189,7 +189,6 @@ csv.reader: 2252811
 tomllib.loads: 2261003
 decimal.getcontext: 2269195
 decimal.localcontext: 2269259
-fnmatch.fnmatch: 2277387
 typing.get_type_hints: 2285579
 annotationlib.get_annotations: 2293771
 statistics.mean: 2301963

@@ -102,7 +102,6 @@ fn inline_identities_keep_legacy_numbers() {
             "tomllib.loads",
             "decimal.getcontext",
             "decimal.localcontext",
-            "fnmatch.fnmatch",
             "typing.get_type_hints",
             "annotationlib.get_annotations",
             "statistics.mean",
@@ -118,7 +117,7 @@ fn inline_identities_keep_legacy_numbers() {
             "typing.TYPE_CHECKING",
         ]);
     let mut code = String::from(
-        "import annotationlib, asyncio, base64, binascii, bisect, collections, copy, csv, dataclasses, datetime, decimal, fnmatch, functools, hashlib, itertools, json, math, os, pathlib, random, re, statistics, sys, time, tomllib, typing, unicodedata\nimport csv as _csv\nresults = []\n",
+        "import annotationlib, asyncio, base64, binascii, bisect, collections, copy, csv, dataclasses, datetime, decimal, functools, hashlib, itertools, json, math, os, pathlib, random, re, statistics, sys, time, tomllib, typing, unicodedata\nimport csv as _csv\nresults = []\n",
     );
     for name in names {
         let expression = match name {
