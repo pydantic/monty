@@ -607,6 +607,7 @@ native_types! {
     Ellipsis("ellipsis"),
     NotImplementedType("NotImplementedType"),
     Type("type")
+        .attrs(<Type as PyAttrs<'static>>::TABLE)
         .builtin()
         .class_getitem()
         .ctor(Constructor::Call(builtin_type)),

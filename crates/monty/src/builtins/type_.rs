@@ -4,13 +4,19 @@ use std::mem;
 
 use super::object::builtin_object_init_subclass;
 use crate::{
-    args::{ArgValues, FromArgs, KwargsValues},
+    args::{ArgPosIter, ArgValues, FromArgs, KwargsValues},
+    builtins::BuiltinsFunctions,
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    frozen::{FrozenFunction, FrozenFunctions},
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
+    heap_data::CellValue,
     intern::StaticStrings,
-    types::{Class, Dict, List, PyTrait, Tuple, Type, TypeRef, bind_method, descriptor, type_ref::c3_merge},
+    types::{
+        Class, Dict, List, PyTrait, Tuple, Type, TypeRef, bind_method, class::lookup_type_hook, descriptor,
+        type_ref::c3_merge,
+    },
     value::Value,
 };
 
@@ -25,41 +31,134 @@ use crate::{
 /// expressible by any of the binder families — CPython special-cases `type`'s
 /// argument parsing in `type_new`/`type_init` for the same reason.
 pub fn builtin_type(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    call_type(Type::Type.into(), vm, args)
+    let (mut pos, kwargs) = args.into_parts();
+    if pos.len() == 1 {
+        let value = pos.next().expect("length checked");
+        if kwargs.is_empty() {
+            Ok(CallResult::Value(type_of(vm, value)))
+        } else {
+            value.drop_with(vm);
+            kwargs.drop_with(vm);
+            Err(ExcType::type_error_no_kwargs("type"))
+        }
+    } else if pos.len() == 3 {
+        create_class(Type::Type.into(), pos, kwargs, true, vm)
+    } else {
+        pos.drop_with(vm);
+        kwargs.drop_with(vm);
+        Err(ExcType::type_error("type() takes 1 or 3 arguments"))
+    }
 }
 
-/// The inherited `type` constructor. Only the built-in `type` accepts the one-argument query.
-pub(crate) fn call_type(metaclass: TypeRef, vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let (mut pos, kwargs) = args.into_parts();
-    match pos.len() {
-        1 if metaclass == Type::Type => {
-            let value = pos.next().expect("length checked");
-            if kwargs.is_empty() {
-                Ok(CallResult::Value(type_of(vm, value)))
-            } else {
-                value.drop_with(vm);
-                kwargs.drop_with(vm);
-                Err(ExcType::type_error_no_kwargs("type"))
-            }
+/// Call a Python metaclass, looking up its allocator before interpreting the arguments.
+pub(crate) fn call_type(id: HeapId, vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+    let mut pending = DropGuard::new(args, vm);
+    let vm = pending.ctx();
+    if lookup_type_hook(id, "__new__", vm)?.is_some() {
+        let (args, vm) = pending.into_parts();
+        call_custom_new(id, args, Some(TypeRef::Class(id)), vm)
+    } else {
+        let (args, vm) = pending.into_parts();
+        let (pos, kwargs) = args.into_parts();
+        create_class(TypeRef::Class(id), pos, kwargs, true, vm)
+    }
+}
+
+/// A custom allocator receives the original arguments, including a non-dict prepared mapping.
+fn call_custom_new(id: HeapId, args: ArgValues, caller: Option<TypeRef>, vm: &mut VM<'_>) -> RunResult<CallResult> {
+    let (pos, kwargs) = descriptor::pack_args(args, vm)?;
+    vm.call_frozen_exact(
+        FrozenFunction::MetaclassNew,
+        [
+            TypeRef::Class(id).to_value(vm.heap),
+            pos,
+            kwargs,
+            caller.map_or(Value::None, |ty| ty.to_value(vm.heap)),
+            Value::from(FrozenFunctions::FinishMetaclassNew),
+        ],
+    )
+}
+
+pub(crate) const METACLASS_NEW_SOURCE: &str = r"
+def _new(meta, args, kwargs, caller, finish):
+    cls = meta.__new__(meta, *args, **kwargs)
+    if caller is not None:
+        finish(caller, cls, args, kwargs)
+    return cls
+";
+
+#[derive(FromArgs)]
+#[from_args(name = "type.__call__", style = unpack)]
+struct MetaclassInitArgs {
+    #[from_args(pos_only)]
+    caller: Value,
+    #[from_args(pos_only)]
+    result: Value,
+    #[from_args(pos_only)]
+    args: Value,
+    #[from_args(pos_only)]
+    kwargs: Value,
+}
+
+/// `type.__call__` initializes a result only when it is an instance of the called metaclass.
+pub(crate) fn finish_metaclass_new(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+    let MetaclassInitArgs {
+        caller,
+        result,
+        args,
+        kwargs,
+    } = MetaclassInitArgs::from_args(args, vm)?;
+    defer_drop!(caller, vm);
+    defer_drop!(result, vm);
+    defer_drop!(args, vm);
+    defer_drop!(kwargs, vm);
+    let caller = TypeRef::from_value(caller, vm.heap).ok_or_else(|| RunError::internal("expected metaclass"))?;
+    let actual = result.py_class(vm);
+    if actual.try_is_subclass_of(caller, vm.heap, || vm.heap.tracker().check_time())? {
+        if let TypeRef::Class(id) = actual {
+            reject_metaclass_hooks(id, &["__init__"], vm)?;
         }
-        3 => {
-            let name = pos.next().expect("length checked");
-            let bases = pos.next().expect("length checked");
-            let namespace = pos.next().expect("length checked");
-            create_class(metaclass, vm, name, bases, namespace, kwargs)
-        }
-        count => {
-            pos.drop_with(vm);
-            kwargs.drop_with(vm);
-            if metaclass == Type::Type {
-                Err(ExcType::type_error("type() takes 1 or 3 arguments"))
-            } else {
-                Err(ExcType::type_error(format!(
-                    "type.__new__() takes exactly 3 arguments ({count} given)"
-                )))
-            }
+        let count = args
+            .get_as::<Tuple>(vm.heap)
+            .ok_or_else(|| RunError::internal("expected positional arguments"))?
+            .as_slice()
+            .len();
+        let kwargs = kwargs
+            .get_as::<Dict>(vm.heap)
+            .ok_or_else(|| RunError::internal("expected keyword arguments"))?;
+        match count {
+            1 if !kwargs.is_empty() => return Err(ExcType::type_error_no_kwargs("type.__init__")),
+            1 | 3 => {}
+            _ => return Err(ExcType::type_error("type.__init__() takes 1 or 3 arguments")),
         }
     }
+    Ok(Value::None)
+}
+
+/// Explicit `type.__new__` uses the native allocator even when the metaclass overrides it.
+pub(crate) fn builtin_type_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+    let (mut args, kwargs) = args.into_parts();
+    let cls = args.next();
+    defer_drop!(cls, vm);
+    let mut pending = DropGuard::new((args, kwargs), vm);
+    let vm = pending.ctx();
+    let cls = cls
+        .as_ref()
+        .ok_or_else(|| ExcType::type_error("type.__new__(): not enough arguments"))?;
+    let meta = TypeRef::from_value(cls, vm.heap).ok_or_else(|| {
+        ExcType::type_error(format!(
+            "type.__new__(X): X is not a type object ({})",
+            cls.py_type_name(vm)
+        ))
+    })?;
+    if !meta.is_metaclass(vm.heap) {
+        let name = meta.dunder_name(vm.heap, vm.interns);
+        return Err(ExcType::type_error(format!(
+            "type.__new__({name}): {name} is not a subtype of type"
+        )));
+    }
+    let ((args, kwargs), vm) = pending.into_parts();
+    create_class(meta, args, kwargs, false, vm)
 }
 
 /// The 1-arg `type(obj)` form.
@@ -93,12 +192,22 @@ pub(crate) fn type_of_ref(vm: &mut VM<'_>, value: &Value) -> Value {
 /// the parent's `__init_subclass__`.
 fn create_class(
     initial_metaclass: TypeRef,
-    vm: &mut VM<'_>,
-    name: Value,
-    bases: Value,
-    namespace: Value,
+    mut args: ArgPosIter,
     kwargs: KwargsValues,
+    initialize: bool,
+    vm: &mut VM<'_>,
 ) -> RunResult<CallResult> {
+    let count = args.len();
+    if count != 3 {
+        args.drop_with(vm);
+        kwargs.drop_with(vm);
+        return Err(ExcType::type_error(format!(
+            "type.__new__() takes exactly 3 arguments ({count} given)"
+        )));
+    }
+    let name = args.next().expect("length checked");
+    let bases = args.next().expect("length checked");
+    let namespace = args.next().expect("length checked");
     defer_drop!(name, vm);
     defer_drop!(bases, vm);
     defer_drop!(namespace, vm);
@@ -108,7 +217,7 @@ fn create_class(
         let got = name.py_type(vm).cpython_arg_name(vm.heap, vm.interns);
         return Err(ExcType::type_error_bad_arg_pos("type.__new__", 1, "str", got));
     };
-    let Some(bases) = bases.get_as::<Tuple>(vm.heap) else {
+    let Some(base_tuple) = bases.get_as::<Tuple>(vm.heap) else {
         let got = bases.py_type(vm).cpython_arg_name(vm.heap, vm.interns);
         return Err(ExcType::type_error_bad_arg_pos("type.__new__", 2, "tuple", got));
     };
@@ -123,12 +232,26 @@ fn create_class(
     };
     // A class statement selects its metaclass before the body runs. A direct call like
     // `M(name, bases, namespace)` starts with `M`, and a base can supply a more-derived metaclass.
-    let metaclass = select_metaclass(initial_metaclass, bases, vm)?;
-    if let TypeRef::Class(metaclass_id) = metaclass {
-        // The selected metaclass defines how the new class is allocated and initialized.
-        reject_metaclass_hooks(metaclass_id, &["__new__", "__init__", "mro"], vm)?;
+    let metaclass = select_metaclass(initial_metaclass, base_tuple, vm)?;
+    if let TypeRef::Class(id) = metaclass {
+        if metaclass != initial_metaclass && lookup_type_hook(id, "__new__", vm)?.is_some() {
+            let args = ArgValues::from_parts(
+                vec![
+                    name.clone_with_heap(vm.heap),
+                    bases.clone_with_heap(vm.heap),
+                    namespace.clone_with_heap(vm.heap),
+                ],
+                mem::replace(kwargs, KwargsValues::Empty),
+            );
+            return call_custom_new(id, args, initialize.then_some(initial_metaclass), vm);
+        }
+        if initialize {
+            reject_metaclass_hooks(id, &["__init__", "mro"], vm)?;
+        } else {
+            reject_metaclass_hooks(id, &["mro"], vm)?;
+        }
     }
-    let bases = class_bases(bases, vm)?;
+    let bases = class_bases(base_tuple, vm)?;
     let mro = linearize(&bases, vm)?;
 
     // Monty divergence: CPython only emits a `RuntimeWarning` for non-string
@@ -256,16 +379,158 @@ fn metaclass_conflict() -> RunError {
     )
 }
 
-/// Select before the class body can run Python or suspend.
-pub(crate) fn prepare_metaclass(initial_metaclass: &Value, bases: &Value, vm: &VM<'_>) -> RunResult<Value> {
-    let Some(initial_metaclass) = TypeRef::from_value(initial_metaclass, vm.heap).filter(|ty| ty.is_metaclass(vm.heap))
-    else {
-        return Err(ExcType::not_implemented("Monty requires a metaclass derived from type").into());
+/// The names used inside this function are parameters so user globals cannot replace them.
+pub(crate) const BUILD_CLASS_SOURCE: &str = r"
+def _build(meta, name, bases, kwargs, body, check, get, finish):
+    missing = []
+    prepare = get(meta, '__prepare__', missing)
+    namespace = {} if prepare is missing else check(meta, prepare(name, bases, **kwargs))
+    cell = body(namespace)
+    cls = meta(name, bases, namespace, **kwargs)
+    if cell is not None:
+        finish(cell, cls, name)
+    return cls
+";
+
+#[derive(FromArgs)]
+#[from_args(name = "__build_class__")]
+struct BuildClassArgs {
+    #[from_args(pos_only)]
+    body: Value,
+    #[from_args(pos_only)]
+    name: Value,
+    #[from_args(pos_only)]
+    bases: Value,
+    #[from_args(pos_only)]
+    candidate: Value,
+    #[from_args(varkwargs)]
+    kwargs: KwargsValues,
+}
+
+pub(crate) fn build_class(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+    let BuildClassArgs {
+        body,
+        name,
+        bases,
+        candidate,
+        kwargs,
+    } = BuildClassArgs::from_args(args, vm)?;
+    defer_drop!(candidate, vm);
+    let mut pending = DropGuard::new([body, name, bases], vm);
+    let ([_, _, bases], vm) = pending.as_parts_mut();
+    let kwargs = Dict::allocate_from_pairs(kwargs.into_iter().collect(), vm)?;
+    let mut guarded = DropGuard::new(kwargs, vm);
+    let (_, vm) = guarded.as_parts();
+    let meta = selected_metaclass(candidate, bases, vm)?.to_value(vm.heap);
+    let (kwargs, _) = guarded.into_parts();
+    let ([body, name, bases], vm) = pending.into_parts();
+    vm.call_frozen_exact(
+        FrozenFunction::BuildClass,
+        [
+            meta,
+            name,
+            bases,
+            kwargs,
+            body,
+            Value::from(FrozenFunctions::ClassNamespace),
+            Value::from(BuiltinsFunctions::Getattr),
+            Value::from(FrozenFunctions::CheckClassCell),
+        ],
+    )
+}
+
+pub(crate) fn class_namespace(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+    let (meta, namespace) = args.get_two_args("__prepare__", vm.heap)?;
+    defer_drop!(meta, vm);
+    let mut guard = DropGuard::new(namespace, vm);
+    let (namespace, vm) = guard.as_parts();
+    let mapping = match namespace.py_type(vm) {
+        TypeRef::Class(id) => {
+            let HeapData::Class(class) = vm.heap.get(id) else {
+                unreachable!("class type refers to a Class")
+            };
+            class
+                .try_lookup("__getitem__", vm.heap, vm.interns, |i| {
+                    vm.heap.tracker().check_time_every(i)
+                })?
+                .is_some()
+        }
+        TypeRef::Native(ty) => matches!(
+            ty,
+            Type::Dict
+                | Type::List
+                | Type::Tuple
+                | Type::Str
+                | Type::Bytes
+                | Type::Range
+                | Type::NamedTuple
+                | Type::DefaultDict
+                | Type::Counter
+                | Type::DecimalSignalDict
+                | Type::GenericAlias
+                | Type::Union
+                | Type::ReMatch
+        ),
     };
-    let bases = bases
-        .get_as::<Tuple>(vm.heap)
-        .expect("compiler builds class bases as a tuple");
-    let metaclass = select_metaclass(initial_metaclass, bases, vm)?;
+    if mapping {
+        Ok(guard.into_parts().0)
+    } else {
+        let name = TypeRef::from_value(meta, vm.heap).map(|ty| ty.dunder_name(vm.heap, vm.interns));
+        let got = namespace.py_type_name(vm);
+        Err(ExcType::type_error(format!(
+            "{}.__prepare__() must return a mapping, not {got}",
+            name.as_deref().unwrap_or("<metaclass>")
+        )))
+    }
+}
+
+#[derive(FromArgs)]
+#[from_args(name = "__build_class__", style = unpack)]
+struct ClassCellArgs {
+    #[from_args(pos_only)]
+    cell: Value,
+    #[from_args(pos_only)]
+    cls: Value,
+    #[from_args(pos_only)]
+    name: Value,
+}
+
+/// The metaclass may have discarded the original cell or passed it to a second allocator.
+pub(crate) fn check_class_cell(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+    let ClassCellArgs { cell, cls, name } = ClassCellArgs::from_args(args, vm)?;
+    defer_drop!(cell, vm);
+    defer_drop!(cls, vm);
+    defer_drop!(name, vm);
+    let Some(actual) = TypeRef::from_value(cls, vm.heap) else {
+        return Ok(Value::None);
+    };
+    let Some(cell) = cell.get_as::<CellValue>(vm.heap) else {
+        return Err(RunError::internal("class body returned an invalid cell"));
+    };
+    if TypeRef::from_value(&cell.0, vm.heap) == Some(actual) {
+        return Ok(Value::None);
+    }
+    let stored = cell.0.clone_with_heap(vm.heap);
+    defer_drop!(stored, vm);
+    let cls = cls.py_repr_string(vm)?;
+    let name = name.py_repr_string(vm)?;
+    if matches!(stored, Value::Undefined) {
+        Err(SimpleException::new_msg(
+            ExcType::RuntimeError,
+            format!("__class__ not set defining {name} as {cls}. Was __classcell__ propagated to type.__new__?"),
+        )
+        .into())
+    } else {
+        let stored = stored.py_repr_string(vm)?;
+        Err(ExcType::type_error(format!(
+            "__class__ set to {stored} defining {name} as {cls}"
+        )))
+    }
+}
+
+/// Older class-body bytecode builds its own dict after selection.
+pub(crate) fn prepare_metaclass(initial_metaclass: &Value, bases: &Value, vm: &VM<'_>) -> RunResult<Value> {
+    let metaclass = selected_metaclass(initial_metaclass, bases, vm)?;
     if let TypeRef::Class(metaclass_id) = metaclass {
         // Ordinary attribute lookup for `M.__prepare__` can find the hook on `M` or `type(M)`.
         reject_metaclass_hooks(metaclass_id, &["__prepare__"], vm)?;
@@ -276,6 +541,17 @@ pub(crate) fn prepare_metaclass(initial_metaclass: &Value, bases: &Value, vm: &V
         }
     }
     Ok(metaclass.to_value(vm.heap))
+}
+
+fn selected_metaclass(initial_metaclass: &Value, bases: &Value, vm: &VM<'_>) -> RunResult<TypeRef> {
+    let Some(initial_metaclass) = TypeRef::from_value(initial_metaclass, vm.heap).filter(|ty| ty.is_metaclass(vm.heap))
+    else {
+        return Err(ExcType::not_implemented("Monty requires a metaclass derived from type").into());
+    };
+    let bases = bases
+        .get_as::<Tuple>(vm.heap)
+        .ok_or_else(|| ExcType::type_error("class bases must be a tuple"))?;
+    select_metaclass(initial_metaclass, bases, vm)
 }
 
 /// Rejects unsupported overrides in the given metaclass's Python MRO.

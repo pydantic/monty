@@ -50,6 +50,12 @@ pub enum NameScope {
     /// reuses the `LoadGlobal` machinery.
     #[serde(rename = "N")]
     Name,
+    /// Read the class namespace before falling back to the module globals.
+    #[serde(rename = "M")]
+    ClassGlobal,
+    /// Read the class namespace before falling back to a captured cell.
+    #[serde(rename = "F")]
+    ClassCell,
 }
 
 /// Identifies where an enclosing scope stores a cell captured by a callable.
@@ -680,6 +686,10 @@ impl ExprLoc {
 pub enum Node<F> {
     /// No-op statement. Only present in parsed form, filtered out during prepare.
     Pass,
+    /// Initialize postponed annotations only when the class namespace has no entry.
+    SetupClassAnnotations(StringId),
+    /// Implicit `__module__` initialization does not itself capture an enclosing `__name__`.
+    SetupClassModule(Identifier),
     Expr(ExprLoc),
     /// Deletion targets, evaluated from left to right without unpacking a value.
     Delete(Vec<UnpackTarget>),
@@ -834,12 +844,8 @@ pub enum Node<F> {
     },
     /// Class definition (e.g. `class Foo: ...`).
     ///
-    /// Modelled on CPython's class-body code object: the class body is a
-    /// synthetic zero-argument function ([`body`](Self::ClassDef::body), riding
-    /// the same `F` = Raw→Prepared pipeline as [`Node::FunctionDef`]) that
-    /// executes the class statements top-to-bottom into its own scope, then
-    /// assembles and returns the class namespace. The enclosing scope selects the
-    /// metaclass, constructs the class and applies its decorators.
+    /// The enclosing scope prepares the namespace, calls the body with it, then
+    /// passes it to the metaclass and applies the decorators.
     ClassDef {
         /// The class name identifier (resolved to an enclosing-scope slot at prepare time).
         name: Identifier,
@@ -847,14 +853,8 @@ pub enum Node<F> {
         bases: Vec<SequenceItem>,
         /// Keyword arguments passed to the class definition (e.g. `class Sub(Base, extra="val"):`).
         keywords: Vec<Kwarg>,
-        /// The synthetic class-body function: its body is the class statements
-        /// in source order. Prepared and compiled exactly like a function; its
-        /// emitted code ends by building the namespace `Dict` and returning the
-        /// `Class` object.
+        /// The class statements compiled as a function taking the namespace mapping.
         body: F,
-        /// Surviving class-body members in insertion order, filled by prepare.
-        /// The compiler uses their local slots to assemble the namespace dict.
-        members: Vec<Identifier>,
         /// In source order; evaluated in the enclosing scope and applied
         /// bottom-up (`cls = deco(cls)`), like CPython.
         decorators: Vec<ExprLoc>,

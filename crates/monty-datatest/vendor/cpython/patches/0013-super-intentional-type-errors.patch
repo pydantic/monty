@@ -12,7 +12,34 @@ Suppress missing modules and type information in cases excluded from Monty execu
              def f():
                  __class__
          self.assertIs(X.x, type(self))
-@@ -126,13 +126,13 @@
+@@ -133,7 +133,7 @@
+             def __new__(cls, name, bases, namespace):
+                 nonlocal test_class
+                 self = super().__new__(cls, name, bases, namespace)
+-                test_class = self.f()
++                test_class = self.f()  # ty: ignore[missing-attribute]
+                 return self
+ 
+         class A(metaclass=Meta):
+@@ -160,7 +160,7 @@
+ 
+         self.assertIs(A, None)
+ 
+-        B = type("B", (), test_namespace)
++        B = type("B", (), test_namespace)  # ty: ignore[invalid-argument-type]
+         self.assertIs(B.f(), B)
+ 
+     def test___classcell___expected_behaviour(self):
+@@ -189,7 +189,7 @@
+         self.assertIn("__classcell__", namespace_snapshot)
+         # Ensure the cell reference *doesn't* get turned into an attribute
+         with self.assertRaises(AttributeError):
+-            WithClassRef.__classcell__
++            WithClassRef.__classcell__  # ty: ignore[missing-attribute]
+ 
+     def test___classcell___missing(self):
+         # See issue #23722
+@@ -244,13 +244,13 @@
  
      def test_obscure_super_errors(self):
          def f():
@@ -28,7 +55,7 @@ Suppress missing modules and type information in cases excluded from Monty execu
          with self.assertRaisesRegex(RuntimeError, r"no arguments"):
              C.f()
  
-@@ -166,11 +166,11 @@
+@@ -284,11 +284,11 @@
  
      def test_super_argcount(self):
          with self.assertRaisesRegex(TypeError, "expected at most"):
@@ -42,7 +69,7 @@ Suppress missing modules and type information in cases excluded from Monty execu
  
      def test_shadowed_global(self):
          source = textwrap.dedent(
-@@ -203,7 +203,7 @@
+@@ -321,7 +321,7 @@
  
          class C:
              def method(self):
@@ -51,7 +78,7 @@ Suppress missing modules and type information in cases excluded from Monty execu
  
          original = super
          replace_super(MySuper)
-@@ -221,7 +221,7 @@
+@@ -339,7 +339,7 @@
  
          class C:
              def method(self):
@@ -60,7 +87,7 @@ Suppress missing modules and type information in cases excluded from Monty execu
  
          original = super
          replace_super(MySuper)
-@@ -234,7 +234,7 @@
+@@ -352,7 +352,7 @@
      def test_attribute_error(self):
          class C:
              def method(self):
@@ -69,7 +96,7 @@ Suppress missing modules and type information in cases excluded from Monty execu
  
          with self.assertRaisesRegex(AttributeError, "'super' object has no attribute 'msg'"):
              C().method()
-@@ -242,7 +242,7 @@
+@@ -360,7 +360,7 @@
      def test_bad_first_arg(self):
          class C:
              def method(self):
@@ -78,7 +105,7 @@ Suppress missing modules and type information in cases excluded from Monty execu
  
          with self.assertRaisesRegex(TypeError, "argument 1 must be a type"):
              C().method()
-@@ -300,7 +300,7 @@
+@@ -418,7 +418,7 @@
          def test(name):
              mytype = MyType(name, (MyType,), {})
              super(MyType, type(mytype)).__setattr__(mytype, "bar", 1)
@@ -87,7 +114,7 @@ Suppress missing modules and type information in cases excluded from Monty execu
  
          _testinternalcapi = import_helper.import_module("_testinternalcapi")
          for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
-@@ -315,7 +315,7 @@
+@@ -433,7 +433,7 @@
  
              def __init_subclass__(cls):
                  if "__new__" not in cls.__dict__:
@@ -96,7 +123,7 @@ Suppress missing modules and type information in cases excluded from Monty execu
  
          class B(A):
              pass
-@@ -360,7 +360,7 @@
+@@ -478,7 +478,7 @@
          This should be the case anyways as our test suite sets
          an audit hook.
          """
@@ -105,7 +132,7 @@ Suppress missing modules and type information in cases excluded from Monty execu
  
          class Foo:
              pass
-@@ -400,10 +400,10 @@
+@@ -518,10 +518,10 @@
              self.assertNotHasAttr(s, '__deepcopy__')
  
      def test_pickling(self):
@@ -118,7 +145,7 @@ Suppress missing modules and type information in cases excluded from Monty execu
          s = super(C, e)
          for proto in range(pickle.HIGHEST_PROTOCOL + 1):
              with self.subTest(proto=proto):
-@@ -434,18 +434,18 @@
+@@ -552,18 +552,18 @@
  
      def test_deep_copying(self):
          e = E()
@@ -144,7 +171,7 @@ Suppress missing modules and type information in cases excluded from Monty execu
  
          s = super(C, E)
          u = copy.deepcopy(s)
-@@ -453,9 +453,9 @@
+@@ -571,9 +571,9 @@
          self.assertEqual(u.f, s.f)
          self.assertIsNot(u, s)
          self.assertIs(type(u), type(s))

@@ -1493,14 +1493,8 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             "import functools\ndef f(**k):\n    return 0\np = functools.partial(f, **{str(i): i for i in range(6_000)})\njunk = [0] * 30_000\np.keywords",
             1_104_703,
         ),
-        // A `typing` alias copies its subscript into its `__args__`, and a class's
-        // `__annotations__` copies the namespace into the dict the annotations
-        // evaluate under; both are preflighted like any container copy.
+        // A `typing` alias copies its subscript into its `__args__`.
         ("from typing import Tuple\nTuple[(None,) * 40_000]", 1_325_337),
-        (
-            "class C:\n    x: int\nfor i in range(16_000):\n    setattr(C, str(i), i)\nC.__annotations__",
-            1_179_753,
-        ),
         // `Literal` copies its values to deduplicate them, `Callable` its
         // parameter list; both copies are preflighted.
         ("from typing import Literal\nLiteral[(None,) * 40_000]", 1_325_349),
@@ -2025,6 +2019,21 @@ fn regex_replacement_budgets_capture_names() {
     assert_eq!(child.feed_complete(numbered), MontyObject::string("untouched"));
     let (_, event) = child.feed(named);
     assert_eq!(expect_error(event).exc_type, "MemoryError");
+    assert_eq!(child.feed_complete("1 + 1"), MontyObject::int(2));
+    child.shutdown();
+}
+
+/// Reading annotations preflights a copy of the populated class namespace.
+#[test]
+fn class_annotations_preflight_namespace_copy() {
+    let mut child = ChildProc::spawn();
+    child.create_repl_with(configure_with_max_memory(1024 * 1024));
+    child.feed_complete("class C:\n    x: int\nfor i in range(8_000):\n    setattr(C, str(i), i)");
+    let code = "C.__annotations__";
+    let (_, event) = child.feed(code);
+    let error = expect_error(event);
+    assert_eq!(error.exc_type, "MemoryError");
+    assert_reported_usage(&error.message.unwrap(), 1_246_602, code);
     assert_eq!(child.feed_complete("1 + 1"), MontyObject::int(2));
     child.shutdown();
 }

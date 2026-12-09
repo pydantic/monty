@@ -147,6 +147,7 @@ fn project_receiver(ty: &Type) -> syn::Result<TokenStream> {
     };
     let segment = path.path.segments.last().expect("type paths are nonempty");
     let (variant, value) = match segment.ident.to_string().as_str() {
+        "PyValue" => return Ok(quote!(Some(this))),
         "PyStr" => (quote!(Str), quote!(value)),
         "PyBytes" => (quote!(Bytes), quote!(value)),
         "PyInt" => (quote!(Int), quote!(value)),

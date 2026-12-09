@@ -18,7 +18,8 @@ use super::{
     code::{Code, HandlerKind},
     op::{
         FORMAT_VALUE_HAS_SPEC, FORMAT_VALUE_STATIC_SPEC, IMPORT_STAR_BIND, IMPORT_STAR_LOAD, IMPORT_STAR_NAMES,
-        NAME_CALLABLE, NAME_GLOBAL_ONLY, NAME_REQUIRE_BINDING, Opcode, YIELD_FROM, YIELD_VALUE, assert_flags,
+        NAME_CALLABLE, NAME_CLASS, NAME_CLASS_CELL, NAME_GLOBAL_ONLY, NAME_IF_MISSING, NAME_REQUIRE_BINDING, Opcode,
+        YIELD_FROM, YIELD_VALUE, assert_flags,
     },
 };
 use crate::{
@@ -30,6 +31,7 @@ use crate::{
         ImportName, Literal, NameScope, Node, Operator, PreparedFunctionDef, PreparedGeneratorExpression, PreparedNode,
         SequenceItem, Submodule, UnpackTarget,
     },
+    frozen::FrozenFunctions,
     fstring::{ConversionFlag, FStringPart, FormatSpec},
     function::Function,
     intern::{CompileInterns, FunctionId, StaticStrings, StringId},
@@ -822,10 +824,9 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 bases,
                 keywords,
                 body,
-                members,
                 decorators,
                 position,
-            } => self.compile_class_def(name, bases, keywords, body, members, decorators, *position)?,
+            } => self.compile_class_def(name, bases, keywords, body, decorators, *position)?,
             Node::Try(try_block) => self.compile_try(try_block)?,
             Node::Match {
                 subject,
@@ -855,6 +856,17 @@ impl<'a, 'i> Compiler<'a, 'i> {
             Node::Break { position } => self.compile_break(*position)?,
             Node::Continue { position } => self.compile_continue(*position)?,
             // These are handled during the prepare phase and produce no bytecode
+            Node::SetupClassModule(name) => {
+                self.code.set_location(name.position, None);
+                self.compile_name(name)?;
+                let module = self.interns.intern_static(StaticStrings::DunderModule);
+                self.code.emit_name_op(Opcode::StoreName, 0, module, NAME_CLASS)?;
+            }
+            Node::SetupClassAnnotations(name) => {
+                self.code.emit_u16(Opcode::BuildDict, 0)?;
+                self.code
+                    .emit_name_op(Opcode::StoreName, 0, *name, NAME_CLASS | NAME_IF_MISSING)?;
+            }
             Node::Pass | Node::Global { .. } | Node::Nonlocal { .. } => {}
         }
         Ok(())
@@ -928,8 +940,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
     /// `compile_body` is the only thing that varies: ordinary functions/lambdas
     /// use [`compile_function_body`](Self::compile_function_body) (implicit
     /// `return None` tail), while a class body uses
-    /// [`compile_class_body`](Self::compile_class_body) (assemble-namespace +
-    /// return-class tail). It receives the intern tables (nested functions are
+    /// [`compile_class_body`](Self::compile_class_body) (returns the implicit class cell). It receives the intern tables (nested functions are
     /// appended to them first, so they get lower ids) and this body's namespace
     /// size; it returns the compiled body code.
     fn emit_make_callable(
@@ -1059,21 +1070,14 @@ impl<'a, 'i> Compiler<'a, 'i> {
 
     /// Compiles a `class Foo: ...` definition.
     ///
-    /// Modelled on CPython's class-body code object: the class body is compiled
-    /// to a synthetic zero-arg function (via
-    /// [`emit_make_class_body`](Self::emit_make_class_body)) that runs the class
-    /// statements in its own scope and returns the namespace `Dict`. We evaluate
-    /// decorator expressions, bases and class keywords, select the metaclass, run
-    /// the class body, build the `Class` object, invoke `__init_subclass__`, apply
-    /// decorators, and bind the result to the class name.
-    #[expect(clippy::too_many_arguments)]
+    /// Header expressions run in the enclosing frame. The body runs in the
+    /// selected metaclass's namespace before decorators receive the class.
     fn compile_class_def(
         &mut self,
         name: &Identifier,
         bases: &[SequenceItem],
         keywords: &[Kwarg],
         body: &PreparedFunctionDef,
-        members: &[Identifier],
         decorators: &[ExprLoc],
         position: CodeRange,
     ) -> Result<(), CompileError> {
@@ -1085,6 +1089,11 @@ impl<'a, 'i> Compiler<'a, 'i> {
 
         let name_const = self.code.add_const(Value::InternString(name.name_id))?;
         let default_header = bases.is_empty() && keywords.is_empty();
+        if !default_header {
+            let build = self.code.add_const(Value::from(FrozenFunctions::BuildClass))?;
+            self.code.emit_u16(Opcode::LoadConst, build)?;
+            self.emit_make_class_body(body, position)?;
+        }
         self.code.emit_u16(Opcode::LoadConst, name_const)?;
         // Evaluate bases and class keywords in source order in the enclosing scope.
         self.compile_tuple_sequence(bases, position)?;
@@ -1105,7 +1114,16 @@ impl<'a, 'i> Compiler<'a, 'i> {
         let kw_count = u8::try_from(kw_names.len())
             .map_err(|_| CompileError::new("too many keyword arguments in class definition", position))?;
         self.code.set_location(position, None);
-        if !default_header {
+        if default_header {
+            self.code.emit_u16(Opcode::BuildDict, 0)?;
+            self.code.emit(Opcode::Dup)?;
+            self.emit_make_class_body(body, position)?;
+            self.code.emit(Opcode::Rot2)?;
+            self.code.set_location(position, None);
+            self.code.emit_u8(Opcode::CallFunction, 1)?;
+            self.code.emit(Opcode::Pop)?;
+            self.code.emit_call_builtin_function(BuiltinsFunctions::Type as u8, 3)?;
+        } else {
             if let Some(index) = metaclass_index {
                 // `index` counts the keywords before `metaclass=`, so the difference
                 // is the number of values above it. Lift the metaclass while
@@ -1119,31 +1137,15 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 let type_const = self.code.add_const(Value::from(Type::Type))?;
                 self.code.emit_u16(Opcode::LoadConst, type_const)?;
             }
-            // A metaclass conflict must raise before the class body runs.
-            // Selection also puts the callable below its arguments, leaving
-            // `[metaclass, name, bases, keyword values...]` on the stack.
-            self.code.emit_u8(Opcode::SelectMetaclass, kw_count)?;
-        }
-
-        // The zero-argument body call leaves the class header on the stack, even
-        // if the body suspends. When the body returns, it pushes the namespace `dict`.
-        self.emit_make_class_body(body, members, position)?;
-        // Record the class statement as the call site for tracebacks from the body.
-        self.code.set_location(position, None);
-        self.code.emit_u8(Opcode::CallFunction, 0)?;
-        self.code.set_location(position, None);
-        if default_header {
-            // A header without bases or keywords always uses the built-in `type`.
-            // The opcode encodes the callable and consumes just the three arguments.
-            self.code.emit_call_builtin_function(BuiltinsFunctions::Type as u8, 3)?;
-        } else if kw_names.is_empty() {
-            self.code.emit_u8(Opcode::CallFunction, 3)?;
-        } else {
-            // The body returned the namespace above the keyword values. Move it into
-            // the third positional slot so the call sees
-            // `[metaclass, name, bases, namespace, keyword values...]`.
-            self.code.emit_u8(Opcode::SinkTop, kw_count)?;
-            self.code.emit_call_function_kw(3, &kw_names)?;
+            // The helper receives the candidate after name and bases, before the remaining keywords.
+            if kw_count != 0 {
+                self.code.emit_u8(Opcode::SinkTop, kw_count)?;
+            }
+            if kw_names.is_empty() {
+                self.code.emit_u8(Opcode::CallFunction, 4)?;
+            } else {
+                self.code.emit_call_function_kw(4, &kw_names)?;
+            }
         }
 
         // Each call consumes the callable below the current value: `deco(value)`.
@@ -1161,16 +1163,8 @@ impl<'a, 'i> Compiler<'a, 'i> {
     /// Emits the class-body function value (a `MakeFunction`/`MakeClosure`),
     /// leaving it on the operand stack (net stack effect `+1`).
     ///
-    /// Sibling of [`emit_make_function`](Self::emit_make_function): identical
-    /// closure/cell handling, but compiles the body with
-    /// [`compile_class_body`](Self::compile_class_body) so the emitted code ends
-    /// by assembling and returning the namespace `Dict`.
-    fn emit_make_class_body(
-        &mut self,
-        body: &PreparedFunctionDef,
-        members: &[Identifier],
-        position: CodeRange,
-    ) -> Result<(), CompileError> {
+    /// The body receives the prepared mapping as its only argument.
+    fn emit_make_class_body(&mut self, body: &PreparedFunctionDef, position: CodeRange) -> Result<(), CompileError> {
         let flags = ScopeFlags {
             await_scope: AwaitScope::OutsideFunction,
             ..self.flags
@@ -1181,15 +1175,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         );
         let class_cell_slot = body.cell_var_slots.first().copied();
         self.emit_make_callable(body, "class body", |interns, namespace_size| {
-            Self::compile_class_body(
-                &body.body,
-                members,
-                class_cell_slot,
-                position,
-                interns,
-                namespace_size,
-                flags,
-            )
+            Self::compile_class_body(&body.body, class_cell_slot, position, interns, namespace_size, flags)
         })
     }
 
@@ -1225,20 +1211,9 @@ impl<'a, 'i> Compiler<'a, 'i> {
         Ok(())
     }
 
-    /// Compiles a class body, mirroring
-    /// [`compile_function_body`](Self::compile_function_body) but replacing the
-    /// implicit `LoadNone; ReturnValue` tail with code that builds the namespace
-    /// `Dict` and returns it: for each member (in source order) push
-    /// `LoadConst <name>` and the member's value from its class-body slot, build
-    /// the namespace dict, then `ReturnValue`.
-    ///
-    /// Members are plain locals (the prepare phase forces class-body locals to
-    /// never be cells — see `prepare_class_def`), so [`compile_name`](Self::compile_name)
-    /// emits `LoadLocal`; it would transparently emit `LoadCell` if that ever
-    /// changed, so no assumption is hard-coded here.
+    /// Execute the body against its namespace and return the compiler-owned __class__ cell, if any.
     fn compile_class_body(
         body: &[PreparedNode],
-        members: &[Identifier],
         class_cell_slot: Option<NamespaceId>,
         position: CodeRange,
         interns: &mut CompileInterns<'_>,
@@ -1249,28 +1224,22 @@ impl<'a, 'i> Compiler<'a, 'i> {
         compiler.is_class_scope = true;
         compiler.compile_block(body)?;
 
-        // Assembly errors (e.g. resource limits while building the dict)
-        // should point at the class statement, not the last member's line.
+        // Attribute implicit writes to the class statement.
         compiler.code.set_location(position, None);
 
-        // Build the namespace dict: (name, value) for each member in order.
-        for member in members {
-            let name_const = compiler.code.add_const(Value::InternString(member.name_id))?;
-            compiler.code.emit_u16(Opcode::LoadConst, name_const)?;
-            compiler.compile_name(member)?;
-        }
         if let Some(cell_slot) = class_cell_slot {
-            let classcell_id = compiler.interns.intern_static(StaticStrings::DunderClasscell);
-            let name_const = compiler.code.add_const(Value::InternString(classcell_id))?;
-            compiler.code.emit_u16(Opcode::LoadConst, name_const)?;
             compiler.code.emit_load_local(cell_slot.as_u16())?;
+            compiler.code.emit(Opcode::Dup)?;
+            let classcell_id = compiler.interns.intern_static(StaticStrings::DunderClasscell);
+            compiler
+                .code
+                .emit_name_op(Opcode::StoreName, 0, classcell_id, NAME_CLASS)?;
+        } else {
+            compiler.code.emit(Opcode::LoadNone)?;
         }
-        let dict_len = members.len() + usize::from(class_cell_slot.is_some());
-        let member_count = check_collection_size_u16(dict_len, position)?;
-        compiler.code.emit_u16(Opcode::BuildDict, member_count)?;
         compiler.code.emit(Opcode::ReturnValue)?;
 
-        Ok(compiler.finish())
+        Ok(compiler.finish().with_class_namespace())
     }
 
     /// Compiles an import, resolving the module only when execution reaches it.
@@ -1723,6 +1692,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
     fn compile_name(&mut self, ident: &Identifier) -> Result<(), CompileError> {
         let slot = ident.namespace_id().as_u16();
         match ident.scope {
+            NameScope::ClassGlobal | NameScope::ClassCell => self.compile_class_name(ident, 0),
             NameScope::Local => {
                 // True local - register name and mark as assigned for UnboundLocalError
                 self.code.register_local_name(slot, ident.name_id);
@@ -1767,6 +1737,20 @@ impl<'a, 'i> Compiler<'a, 'i> {
         }
     }
 
+    fn compile_class_name(&mut self, ident: &Identifier, flags: u8) -> Result<(), CompileError> {
+        let mut flags = flags | NAME_CLASS;
+        if ident.scope == NameScope::ClassCell {
+            self.code
+                .register_local_name(ident.namespace_id().as_u16(), ident.name_id);
+            flags |= NAME_CLASS_CELL;
+        }
+        if self.class_annotations_global(ident) {
+            flags |= NAME_REQUIRE_BINDING;
+        }
+        self.code
+            .emit_name_op(Opcode::LoadName, ident.namespace_id().as_u16(), ident.name_id, flags)
+    }
+
     /// Compiles loading a variable in call context (e.g., `foo()` loads `foo`).
     ///
     /// For `Global` scope, emits a callable-aware load opcode that pushes
@@ -1779,6 +1763,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
     fn compile_name_callable(&mut self, ident: &Identifier) -> Result<(), CompileError> {
         let slot = ident.namespace_id().as_u16();
         match ident.scope {
+            NameScope::ClassGlobal | NameScope::ClassCell => self.compile_class_name(ident, NAME_CALLABLE),
             NameScope::Global if self.class_annotations_global(ident) => self.compile_name(ident),
             NameScope::Global if self.flags.globals_by_name => {
                 self.code
@@ -1813,6 +1798,11 @@ impl<'a, 'i> Compiler<'a, 'i> {
     pub(super) fn compile_store(&mut self, target: &Identifier) -> Result<(), CompileError> {
         let slot = target.namespace_id().as_u16();
         match target.scope {
+            NameScope::ClassGlobal | NameScope::ClassCell => unreachable!("class fallback scopes are read-only"),
+            NameScope::Local if self.is_class_scope => {
+                self.code
+                    .emit_name_op(Opcode::StoreName, slot, target.name_id, NAME_CLASS)
+            }
             NameScope::Local => {
                 // Module-level `Local` binds the global namespace; function-level
                 // `Local` is a genuine local that may freely shadow a dunder name.
@@ -4208,6 +4198,11 @@ impl<'a, 'i> Compiler<'a, 'i> {
     fn compile_delete(&mut self, target: &Identifier) -> Result<(), CompileError> {
         let slot = target.namespace_id().as_u16();
         match target.scope {
+            NameScope::ClassGlobal | NameScope::ClassCell => unreachable!("class fallback scopes are read-only"),
+            NameScope::Local if self.is_class_scope => {
+                self.code
+                    .emit_name_op(Opcode::DeleteName, slot, target.name_id, NAME_CLASS)?;
+            }
             NameScope::Local => {
                 if self.is_module_scope {
                     self.code.emit_u16(Opcode::DeleteGlobal, slot)?;

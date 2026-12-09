@@ -13,6 +13,7 @@ use ruff_python_ast::{
     visitor::{Visitor, walk_expr},
 };
 use ruff_python_parser::{Mode, parse_expression_range};
+use ruff_source_file::LineIndex;
 use ruff_text_size::{Ranged, TextRange, TextSize};
 
 use crate::{
@@ -429,6 +430,8 @@ pub struct Parser<'a, 'i> {
     /// class's traceback frame needs the concrete position. Read only by
     /// [`Parser::class_keyword_range`].
     class_keyword_offsets: Vec<TextSize>,
+    /// Shared by all classes to resolve their first source line.
+    line_index: Option<LineIndex>,
     /// Whether the module runs under `from __future__ import annotations`:
     /// inherited by an `exec()` snippet or REPL feed, or set by the import.
     future_annotations: bool,
@@ -481,6 +484,7 @@ impl<'a, 'i> Parser<'a, 'i> {
             interner,
             depth_remaining: MAX_NESTING_DEPTH,
             class_keyword_offsets,
+            line_index: None,
             future_annotations,
             future_allowed: true,
             yield_scope: YieldScope::Outside,
@@ -1361,14 +1365,8 @@ impl<'a, 'i> Parser<'a, 'i> {
 
     /// Parses a `class Foo: ...` definition into a [`Node::ClassDef`].
     ///
-    /// The class body is modelled as a synthetic zero-argument function (like
-    /// CPython's class-body code object): the class statements are collected in
-    /// source order into a [`RawFunctionDef`] that, when prepared and compiled,
-    /// runs in its own scope and returns the namespace `Dict` that
-    /// `type(name, bases, dict, **kw)` turns into the class. Methods become nested
-    /// `FunctionDef`s, nested classes become `ClassDef`s, and class variables become
-    /// `Assign`s with arbitrary expressions (`name = <expr>` / `name: T = <expr>`).
-    /// Every member name is collected during preparation for namespace assembly.
+    /// The class body runs in a separate scope with the mapping supplied by the
+    /// metaclass. Methods, nested classes and assignments write to it in source order.
     ///
     /// `pass` and `...` are ignored; a leading docstring becomes a `__doc__`
     /// member, and annotated names the class's `__annotate__` function. Class
@@ -1376,6 +1374,11 @@ impl<'a, 'i> Parser<'a, 'i> {
     /// unsupported class-body statements are rejected during parsing.
     fn parse_class_def(&mut self, class: ast::StmtClassDef) -> Result<ParseNode, ParseError> {
         let position = self.class_keyword_range(&class);
+        let first_line = self
+            .line_index
+            .get_or_insert_with(|| LineIndex::from_source_text(self.code))
+            .line_index(class.range.start())
+            .get();
         let decorators = self.parse_decorators(class.decorator_list)?;
         let mut bases = Vec::new();
         let mut keywords = Vec::new();
@@ -1401,26 +1404,31 @@ impl<'a, 'i> Parser<'a, 'i> {
         }
 
         let name = self.identifier(&class.name.id, class.name.range);
-        let mut body = Vec::new();
+        let mut body = vec![Node::SetupClassModule(Identifier::new(
+            self.interner.intern("__name__"),
+            position,
+        ))];
+        for (attr, expr) in [
+            ("__qualname__", Expr::Literal(Literal::Str(name.name_id))),
+            (
+                "__firstlineno__",
+                Expr::Literal(Literal::Int(i64::try_from(first_line).expect("source offsets fit u32"))),
+            ),
+        ] {
+            body.push(Node::Assign {
+                target: Identifier::new(self.interner.intern(attr), position),
+                object: ExprLoc::new(position, expr),
+            });
+        }
         // CPython's SETUP_ANNOTATIONS creates this dict before any class-body statement.
         let future_annotations_target =
             (self.future_annotations && class.body.iter().any(|stmt| matches!(stmt, Stmt::AnnAssign(_)))).then(|| {
                 let target = Identifier::new(self.interner.intern("__annotations__"), position);
-                body.push(Node::Assign {
-                    target,
-                    object: ExprLoc::new(position, Expr::Dict(Vec::new())),
-                });
+                body.push(Node::SetupClassAnnotations(target.name_id));
                 target
             });
         let mut annotations = Vec::new();
 
-        // CPython stores the class docstring as a real `__doc__` entry in the
-        // class dict (`None` when absent), so synthesize a `__doc__ = <docstring
-        // or None>` binding as the first class-body statement — `Foo.__doc__` and
-        // `obj.__doc__` then work through ordinary namespace lookup. An explicit
-        // `__doc__ = ...` later in the body overwrites it, as in CPython.
-        let doc_target = Identifier::new(self.interner.intern("__doc__"), self.convert_range(class.name.range));
-        let mut doc_value = ExprLoc::new(self.convert_range(class.name.range), Expr::Literal(Literal::None));
         // Prepare only borrows the interner. Intern `__class__` here because a
         // `super` reference can capture it even if no method names it explicitly.
         self.interner.intern("__class__");
@@ -1546,7 +1554,10 @@ impl<'a, 'i> Parser<'a, 'i> {
                     if matches!(*value, AstExpr::StringLiteral(_) | AstExpr::EllipsisLiteral(_)) =>
                 {
                     if i == 0 && matches!(*value, AstExpr::StringLiteral(_)) {
-                        doc_value = self.parse_expression(*value)?;
+                        body.push(Node::Assign {
+                            target: Identifier::new(self.interner.intern("__doc__"), position),
+                            object: self.parse_expression(*value)?,
+                        });
                     }
                 }
                 // CPython's own error comes before Monty's class-body restriction.
@@ -1572,14 +1583,6 @@ impl<'a, 'i> Parser<'a, 'i> {
         }
         self.yield_scope = outer_yield_scope;
 
-        body.insert(
-            usize::from(future_annotations_target.is_some()),
-            Node::Assign {
-                target: doc_target,
-                object: doc_value,
-            },
-        );
-
         if !annotations.is_empty() {
             let annotate_id = self.interner.intern("__annotate_func__");
             let def = self.synthesize_annotate(annotations, annotate_id, position)?;
@@ -1589,10 +1592,7 @@ impl<'a, 'i> Parser<'a, 'i> {
             });
         }
 
-        // Wrap the body statements in a synthetic zero-arg function. The class
-        // name's `name_id` is reused for nicer tracebacks; this function is never
-        // registered in any scope (`prepare_class_def` prepares it directly,
-        // without binding a function name).
+        // Reuse the class name for the body's traceback frame.
         let body = RawFunctionDef {
             name,
             signature: ParsedSignature::default(),
@@ -1608,7 +1608,6 @@ impl<'a, 'i> Parser<'a, 'i> {
             bases,
             keywords,
             body,
-            members: Vec::new(),
             decorators,
             position,
         })
@@ -1664,10 +1663,7 @@ impl<'a, 'i> Parser<'a, 'i> {
     ///
     /// A walrus target in such an expression binds in the class body, so in
     /// CPython it becomes a class member (`class C: x = (y := 5)` gives `C.y`).
-    /// Monty's namespace assembly only records directly-assigned names, so the
-    /// binding would be silently dropped — reject the syntax until class-scope
-    /// walrus is implemented. A walrus inside a lambda *body* binds in the
-    /// lambda's own scope and is allowed (see [`contains_class_scope_walrus`]).
+    /// A walrus inside a lambda body binds in the lambda's own scope and is allowed.
     /// The depth check comes first: the search recurses over the raw ruff AST,
     /// which `parse_expression` has not yet bounded.
     fn reject_class_body_walrus(&self, expr: &AstExpr) -> Result<(), ParseError> {

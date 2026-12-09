@@ -1124,6 +1124,12 @@ pub enum StaticStrings {
     /// `__args__` of a `types.GenericAlias`.
     #[strum(serialize = "__args__")]
     DunderArgs,
+    /// The call operator on a callable object.
+    #[strum(serialize = "__call__")]
+    DunderCall,
+    /// Class namespace preparation.
+    #[strum(serialize = "__prepare__")]
+    DunderPrepare,
     /// `__cause__` of an exception, set by `raise ... from`.
     #[strum(serialize = "__cause__")]
     DunderCause,
