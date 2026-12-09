@@ -8,9 +8,9 @@ use std::{
     process::ExitCode,
 };
 
-use monty_refcount_lint::{BodyKind, Finding, Mir, ScanMode, audit_findings, scalar_reachability, scan};
+use monty_refcount_lint::{BodyKind, Finding, Mir, ScanMode, audit_findings, scan};
 
-const USAGE: &str = "usage: monty-refcount-lint <mir> [--layout | --flow | --flow-layout | --audit <policy> <source-dir> <findings.json> | --scan-{drops,discards,whole} <policy> [--include-unwind]]";
+const USAGE: &str = "usage: monty-refcount-lint <mir> [--layout | --audit <policy> <source-dir> <findings.json> | --scan-{drops,discards,whole} <policy> [--include-unwind]]";
 
 fn main() -> ExitCode {
     match run() {
@@ -27,7 +27,7 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
     let diagnostic = args.get(1).and_then(|flag| flag.to_str()).is_some_and(|flag| {
         matches!(
             flag,
-            "--layout" | "--flow" | "--flow-layout" | "--audit" | "--scan-drops" | "--scan-discards" | "--scan-whole"
+            "--layout" | "--audit" | "--scan-drops" | "--scan-discards" | "--scan-whole"
         )
     });
     if !diagnostic {
@@ -102,44 +102,10 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
             mir.operands.len()
         )?,
         Some("--layout") => write_layout(&mir, &mut out)?,
-        Some("--flow") => write_flow(&mir, &mut out, false)?,
-        Some("--flow-layout") => write_flow(&mir, &mut out, true)?,
         _ => return Err(USAGE.into()),
     }
     out.flush()?;
     Ok(ExitCode::SUCCESS)
-}
-
-fn write_flow(mir: &Mir<'_>, out: &mut impl Write, layout: bool) -> io::Result<()> {
-    let mut unsupported = 0;
-    let mut reachable = 0;
-    for body in &mir.bodies {
-        let result = scalar_reachability(mir, body);
-        if let Some(blocks) = &result {
-            reachable += blocks.len();
-        } else {
-            unsupported += 1;
-        }
-        if layout {
-            write!(out, "{}", body.lines.start)?;
-            if let Some(blocks) = result {
-                for block in blocks {
-                    write!(out, "\t{block}")?;
-                }
-                writeln!(out)?;
-            } else {
-                writeln!(out, "\t-")?;
-            }
-        }
-    }
-    if !layout {
-        writeln!(
-            out,
-            "scalar flow: {reachable} reachable blocks in {} bodies, {unsupported} unsupported bodies",
-            mir.bodies.len() - unsupported,
-        )?;
-    }
-    Ok(())
 }
 
 fn write_layout(mir: &Mir<'_>, out: &mut impl Write) -> io::Result<()> {

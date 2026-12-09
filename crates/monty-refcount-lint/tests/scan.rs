@@ -68,6 +68,18 @@ fn scans_rustc_emitted_context_owners_and_discards() {
     );
 
     let whole_crate = scan(&mir, policy, ScanMode::WholeCrate, false).unwrap();
+    let operations = |function| {
+        whole_crate
+            .iter()
+            .filter(|f| f.function == function)
+            .map(|f| f.operation.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(operations("take_option"), [] as [&str; 0]);
+    assert_eq!(operations("discard_taken_option"), ["drop"]);
+    assert_eq!(operations("take_either"), ["drop", "drop"]);
+    assert_eq!(operations("box_owner"), [] as [&str; 0]);
+    assert_eq!(operations("discard_boxed_owner"), ["drop"]);
     for finding in &explicit {
         assert_eq!(
             whole_crate
@@ -77,6 +89,76 @@ fn scans_rustc_emitted_context_owners_and_discards() {
             1,
             "{finding:?}"
         );
+    }
+}
+
+#[test]
+fn table_removal_transfers_entries_but_only_take_entries_empties_the_table() {
+    let check = |method, result| {
+        let text = format!(
+            "\
+fn discard(_1: PyHashTable<Owner>) -> () {{
+    let mut _0: ();
+    let mut _2: &mut PyHashTable<Owner>;
+    let mut _3: {result};
+    bb0: {{
+        _2 = &mut _1;
+        _3 = PyHashTable::<Owner>::{method}(move _2) -> [return: bb1, unwind continue];
+    }}
+    bb1: {{
+        drop(_3) -> [return: bb2, unwind continue];
+    }}
+    bb2: {{
+        drop(_1) -> [return: bb3, unwind continue];
+    }}
+    bb3: {{
+        return;
+    }}
+}}"
+        );
+        let mir = Mir::parse(&text).unwrap();
+        let policy = "owned = ['Owner', 'PyHashTable']\ncalls = ['PyHashTable::<Owner>::pop_last']";
+        scan(&mir, policy, ScanMode::WholeCrate, false)
+            .unwrap()
+            .into_iter()
+            .map(|f| (f.operation, f.place))
+            .collect::<Vec<_>>()
+    };
+    let drop_site = |place: &str| ("drop".to_owned(), place.to_owned());
+    assert_eq!(check("take_entries", "std::vec::Vec<Owner>"), [drop_site("_3")]);
+    assert_eq!(check("pop_last", "Option<Owner>"), [drop_site("_3"), drop_site("_1")]);
+}
+
+#[test]
+fn forwarding_requires_the_return_type_to_preserve_the_payload() {
+    for (callee, input, output) in [
+        ("Box::<Owner>::new", "Owner", "Box<Option<Owner>>"),
+        (
+            "PyHashTable::<Owner>::take_entries",
+            "&mut PyHashTable<Owner>",
+            "Vec<Option<Owner>>",
+        ),
+    ] {
+        let text = format!(
+            "fn wrap(_1: {input}) -> {output} {{
+    let mut _0: {output};
+    bb0: {{
+        _0 = {callee}(move _1) -> [return: bb1, unwind continue];
+    }}
+    bb1: {{
+        return;
+    }}
+}}"
+        );
+        let mir = Mir::parse(&text).unwrap();
+        let policy = if input.starts_with("&mut") {
+            "owned = ['Owner', 'PyHashTable']"
+        } else {
+            "owned = ['Owner']"
+        };
+        let findings = scan(&mir, policy, ScanMode::WholeCrate, false).unwrap();
+        assert_eq!(findings.len(), 1, "{callee}: {findings:?}");
+        assert_eq!(findings[0].operation, format!("unmodeled call {callee}"));
     }
 }
 

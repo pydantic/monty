@@ -150,7 +150,7 @@ pub(super) fn enum_owners<'a>(mir: &Mir<'a>, known: &Owners) -> BTreeSet<&'a str
 }
 
 /// Infer concrete struct and enum owners from the typed operands of MIR constructors.
-pub(super) fn aggregate_owners<'a>(mir: &Mir<'a>, mut known: Owners, excluded: &BTreeSet<String>) -> Vec<&'a str> {
+pub(super) fn aggregate_owners<'a>(mir: &Mir<'a>, mut known: Owners) -> Vec<&'a str> {
     let mut edges = HashSet::new();
     for body in &mir.bodies {
         let Some(locals) = locals(mir, body) else {
@@ -170,12 +170,7 @@ pub(super) fn aggregate_owners<'a>(mir: &Mir<'a>, mut known: Owners, excluded: &
                 let Cow::Borrowed(ty) = place_type(place, &locals) else {
                     continue;
                 };
-                if !TYPE_PATH.is_match(ty)
-                    || container(ty)
-                    || excluded.contains(ty)
-                    || excluded.contains(basename(ty))
-                    || known.may_own(ty, false)
-                {
+                if !TYPE_PATH.is_match(ty) || container(ty) || known.may_own(ty, false) {
                     continue;
                 }
                 if !same_spelling(head, ty)

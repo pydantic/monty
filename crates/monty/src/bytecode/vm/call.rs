@@ -186,11 +186,10 @@ impl<C: ContainsHeap> DropWithContext<C> for CallResult {
             Self::External { args, .. } | Self::MethodCall { args, .. } => {
                 args.drop_with(heap);
             }
-            Self::OsCall(call) => call.drop_with(heap),
             Self::AttrLookup { effect, .. } => effect.drop_with(heap),
+            Self::OsCall(call) => drop(call),
             Self::FramePushed | Self::CallerRestored => {}
-            Self::OsCallWithEffect { call, effect } => {
-                call.drop_with(heap);
+            Self::OsCallWithEffect { effect, .. } => {
                 // Discarded before it ever became a `FrameExit`.
                 release_pending_effect(Some(effect), heap);
             }

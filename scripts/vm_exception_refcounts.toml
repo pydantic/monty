@@ -1,5 +1,3 @@
-# Its DropWithContext impl only delegates to ordinary drop: it contains host values, not VM references.
-discovery_non_owners = ['OsFunctionCall']
 guards = ['heap_traits::DropGuard']
 
 calls = [
@@ -7,9 +5,6 @@ calls = [
     '''<.+ as DropWithContext<.+>>::drop_with''',
     # Construction defers cleanup, accessors lend, and into_* transfers ownership back to the caller.
     '''heap_traits::DropGuard::<.+>::(?:new|as_parts|as_parts_mut|ctx|into_inner|into_parts)''',
-    # These standard-library operations return the input owner, either wrapped or removed from its slot.
-    '''(?:std::boxed::)?Box::<.+>::new''',
-    '''(?:std::option::)?Option::<.+>::take''',
     # Coercion owns the raw input on both the success and the error paths.
     '''<.+ as (?:args::(?:from_value::)?)?FromValue>::(?:extract|from_value|report_extract_fail)''',
     # These extracted owners override ordinary drop; Option delegates to its payload.
@@ -23,10 +18,9 @@ calls = [
     '''<(?:(?:args::)?ArgPosIter|(?:args::)?KwargsValuesIter) as (?:std::iter::)?Iterator>::collect::<std::vec::Vec<.+>>''',
     '''<&mut (?:(?:args::)?ArgPosIter|(?:args::)?KwargsValuesIter) as (?:std::iter::)?IntoIterator>::into_iter''',
     '''<(?:(?:args::)?ArgPosIter|(?:args::)?KwargsValuesIter) as (?:std::iter::)?Iterator>::by_ref''',
-    # Read-only table access and growth preflight borrow the existing entries.
-    '''(?:types::hash_table::)?PyHashTable::<.+>::(?:entry|entry_mut|live|len|is_empty|check_growth|step)''',
-    # They return the live entries themselves; only non-owning tombstones are discarded.
-    '''(?:types::hash_table::)?PyHashTable::<.+>::(?:take_entries|remove|pop_last)''',
+    # entry_mut lends a live entry; removal transfers it to the caller.
+    '''(?:types::hash_table::)?PyHashTable::<.+>::entry_mut''',
+    '''(?:types::hash_table::)?PyHashTable::<.+>::(?:remove|pop_last)''',
     # The allocation handle retains ownership while a read borrows it, or transfers it as a Value.
     '''(?:heap::)?HeapAllocation::<'_, .+>::(?:read|into_value)''',
     # Allocation moves the payload into the heap; protect_mut only lends existing storage.

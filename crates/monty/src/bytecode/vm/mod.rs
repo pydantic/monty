@@ -303,10 +303,7 @@ impl<C: ContainsHeap> DropWithContext<C> for FrameExit {
             Self::ExternalCall { args, .. } | Self::MethodCall { args, .. } => {
                 args.drop_with(heap);
             }
-            Self::OsCall {
-                function_call, effect, ..
-            } => {
-                function_call.drop_with(heap);
+            Self::OsCall { effect, .. } => {
                 // Never reached the host, so no `resume` will consume it.
                 release_pending_effect(effect, heap);
             }

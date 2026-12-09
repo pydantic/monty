@@ -18,6 +18,7 @@ use super::{
     predicates::{proven_sites, read_reference_tag, then_some_type},
     return_summaries::summarize,
     snapshot::{Factories, detached_place},
+    storage::{OPTION_TAKE, TABLE_TAKE_ENTRIES},
     syntax::{fields, split_top_level},
     tags::RuntimeTags,
     types::{
@@ -33,6 +34,7 @@ pub(super) static IMMEDIATE: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 static SCALAR: LazyLock<Regex> = LazyLock::new(|| regex(r"\Aconst (?:true|false|\d+(?:_\w+)?)\z"));
+static BOX_NEW: LazyLock<Regex> = LazyLock::new(|| regex(r"\A(?:std::boxed::)?Box::<.+>::new\z"));
 static BOX_DEREF: LazyLock<Regex> = LazyLock::new(|| {
     regex(r"\A_(?:\d+) = copy \((_\d+)\.0: std::ptr::Unique<.+>\) as \*(?:const|mut) .+ \(BoxDerefTransmute\);\z")
 });
@@ -141,8 +143,6 @@ struct Policy {
     #[serde(default)]
     owned: Vec<String>,
     #[serde(default)]
-    discovery_non_owners: BTreeSet<String>,
-    #[serde(default)]
     guards: HashSet<String>,
     #[serde(default)]
     calls: Vec<String>,
@@ -208,42 +208,22 @@ pub fn scan_with_options(
         policy.owned = options.owned_types.to_vec();
     }
     if options.discover_owners {
-        let discovered: BTreeSet<_> = discover_context_owners(mir).into_iter().map(str::to_owned).collect();
-        let stale: Vec<_> = policy
-            .discovery_non_owners
-            .difference(&discovered)
-            .map(String::as_str)
-            .collect();
-        if !stale.is_empty() {
-            return Err(format!(
-                "non-owner exclusions not found in discovery: {}",
-                stale.join(", ")
-            ));
-        }
         policy
             .owned
-            .extend(discovered.difference(&policy.discovery_non_owners).cloned());
+            .extend(discover_context_owners(mir).into_iter().map(str::to_owned));
         let owners = Owners::new(policy.owned.iter().cloned(), HashSet::new());
-        policy.owned.extend(
-            enum_owners(mir, &owners)
-                .into_iter()
-                .filter(|owner| !policy.discovery_non_owners.contains(*owner))
-                .map(str::to_owned),
-        );
+        policy
+            .owned
+            .extend(enum_owners(mir, &owners).into_iter().map(str::to_owned));
         if mode == ScanMode::WholeCrate {
             let owners = Owners::new(policy.owned.iter().cloned(), HashSet::new());
-            policy.owned.extend(
-                native_arg_owners(mir, &owners)
-                    .into_iter()
-                    .filter(|owner| !policy.discovery_non_owners.contains(*owner))
-                    .map(str::to_owned),
-            );
+            policy
+                .owned
+                .extend(native_arg_owners(mir, &owners).into_iter().map(str::to_owned));
             let known = Owners::new(policy.owned.iter().cloned(), HashSet::new());
-            policy.owned.extend(
-                aggregate_owners(mir, known, &policy.discovery_non_owners)
-                    .into_iter()
-                    .map(str::to_owned),
-            );
+            policy
+                .owned
+                .extend(aggregate_owners(mir, known).into_iter().map(str::to_owned));
         }
     }
     let mut missing: BTreeSet<_> = policy.owned.iter().map(String::as_str).collect();
@@ -551,6 +531,23 @@ impl<'a> Verifier<'a> {
     }
 
     fn forwards(&self, callee: &str, ty: &str, destination: &str) -> bool {
+        if BOX_NEW.is_match(callee) {
+            return matches!(generic(destination), Some(("Box" | "std::boxed::Box", inner)) if same_spelling(inner, ty))
+                && self.owners.may_own(destination, true);
+        }
+        if TABLE_TAKE_ENTRIES.is_match(callee) {
+            let Some(("PyHashTable" | "types::hash_table::PyHashTable", entry)) = mutable_borrow(ty).and_then(generic)
+            else {
+                return false;
+            };
+            return matches!(generic(destination), Some(("Vec" | "std::vec::Vec", item)) if same_spelling(entry, item))
+                && self.owners.may_own(destination, true);
+        }
+        if OPTION_TAKE.is_match(callee) {
+            return mutable_borrow(ty).and_then(option_arg).is_some()
+                && option_arg(destination).is_some()
+                && self.owners.may_own(destination, true);
+        }
         if FORWARD.is_match(callee)
             || (PAYLOAD_MAP.is_match(callee)
                 && (PAYLOAD_MAPPER.is_match(callee)

@@ -18,7 +18,6 @@ mod syntax;
 mod tags;
 mod types;
 
-pub use flow::scalar_reachability;
 pub use policy::{Audit, AuditError, Finding, ReportEntry, Reports, audit_findings, report_findings};
 pub use scan::{ScanMode, ScanOptions, scan, scan_with_options};
 use syntax::{Invocation, parse_edges};

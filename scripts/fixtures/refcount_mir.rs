@@ -498,6 +498,31 @@ pub fn nested(values: Vec<Option<OwnedException>>) {
     drop(values);
 }
 
+pub fn take_option(mut slot: Option<OwnedException>) -> Option<OwnedException> {
+    slot.take()
+}
+
+pub fn discard_taken_option(slot: &mut Option<OwnedException>) {
+    let _ = slot.take();
+}
+
+pub fn take_either(
+    mut left: Option<OwnedException>,
+    mut right: Option<OwnedException>,
+    first: bool,
+) -> Option<OwnedException> {
+    let slot = if first { &mut left } else { &mut right };
+    slot.take()
+}
+
+pub fn box_owner(value: OwnedException) -> Box<OwnedException> {
+    Box::new(value)
+}
+
+pub fn discard_boxed_owner(value: OwnedException) {
+    let _ = Box::new(value);
+}
+
 pub fn discard_error(result: Result<(), OwnedException>) {
     result.ok();
 }

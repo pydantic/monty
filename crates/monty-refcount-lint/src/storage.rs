@@ -25,9 +25,11 @@ static STORAGE_READ: LazyLock<Regex> = LazyLock::new(|| {
         r"(?:std::option::)?Option::<.+>::(is_none|is_some))\z"
     ))
 });
+/// Returns the receiver's former value and leaves it `None` on the normal return edge.
+pub(super) static OPTION_TAKE: LazyLock<Regex> = LazyLock::new(|| regex(r"\A(?:std::option::)?Option::<.+>::take\z"));
 static STORAGE_WRITE: LazyLock<Regex> = LazyLock::new(|| {
     regex(
-        r"\A(?:(?:std::vec::)?Vec::<.+>::pop|(?:std::option::)?Option::<.+>::take|std::mem::take::<(?:(?:std::vec::)?Vec|(?:std::option::)?Option)<.+>>|std::mem::replace::<.+>)\z",
+        r"\A(?:(?:std::vec::)?Vec::<.+>::pop|std::mem::take::<(?:(?:std::vec::)?Vec|(?:std::option::)?Option)<.+>>|std::mem::replace::<.+>)\z",
     )
 });
 static FULL_DRAIN: LazyLock<Regex> =
@@ -42,7 +44,7 @@ static SEQUENCE_RESERVE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static GUARDED_VEC: LazyLock<Regex> =
     LazyLock::new(|| regex(r"\Aheap_traits::DropGuard::<.+, (?:std::vec::)?Vec<.+>>::(new|as_parts_mut)\z"));
-static TABLE_TAKE_ENTRIES: LazyLock<Regex> =
+pub(super) static TABLE_TAKE_ENTRIES: LazyLock<Regex> =
     LazyLock::new(|| regex(r"\A(?:types::hash_table::)?PyHashTable::<.+>::take_entries\z"));
 static BORROWED_MAP: LazyLock<Regex> =
     LazyLock::new(|| regex(r"\A<std::slice::Iter<'_, value::Value> as (?:std::iter::)?Iterator>::map::<.+>\z"));
@@ -209,8 +211,9 @@ pub(super) fn storage_effects<'a>(
             } else {
                 Effect::Take
             })
-        } else if callee == "std::mem::take::<ModuleCache>"
-            && defaults.default("<ModuleCache as std::default::Default>::default")
+        } else if OPTION_TAKE.is_match(callee)
+            || (callee == "std::mem::take::<ModuleCache>"
+                && defaults.default("<ModuleCache as std::default::Default>::default"))
         {
             Some(Effect::Take)
         } else {
