@@ -2090,6 +2090,11 @@ pub enum StaticStrings {
     Isnan,
     /// `str.isnumeric()` method.
     Isnumeric,
+    /// Named-tuple type name of the `isocalendar()` result.
+    #[strum(serialize = "datetime.IsoCalendarDate")]
+    IsoCalendarDate,
+    /// `date.isocalendar()` / `datetime.isocalendar()` method.
+    Isocalendar,
     /// `date.isoformat()` / `datetime.isoformat()` method.
     Isoformat,
     /// `sys.flags.isolated` field.
@@ -3344,6 +3349,8 @@ pub enum StaticStrings {
     WarnDefaultEncoding,
     /// `@dataclass(weakref_slot=...)`.
     WeakrefSlot,
+    /// `IsoCalendarDate.week` field.
+    Week,
     /// `date.weekday()` / `datetime.weekday()` method.
     Weekday,
     /// `timedelta(weeks=...)` constructor kwarg.
