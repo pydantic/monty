@@ -32,7 +32,7 @@ pub type RunResult<T> = Result<T, RunError>;
 pub use monty_types::{ExcType, unicode_decode_error_msg};
 
 /// Charges diagnostic growth to the tracker and transfers the buffer to the exception.
-pub(crate) fn checked_type_error(vm: &VM<'_>, args: fmt::Arguments<'_>) -> RunResult<Value> {
+pub(crate) fn checked_type_error<T>(vm: &VM<'_>, args: fmt::Arguments<'_>) -> RunResult<T> {
     let mut message = StringBuilder::new(vm.heap.tracker());
     message.push_fmt(args)?;
     Err(SimpleException::new(ExcType::TypeError, Some(message.finish_raw()?)).into())

@@ -2430,6 +2430,14 @@ fn sequence_method_diagnostics_check_allocation() {
             r#"can only concatenate str (not "Example12345") to str"#,
         ),
         (
+            "str.__contains__('', obj)",
+            "'in <string>' requires string as left operand, not Example12345",
+        ),
+        (
+            "obj in ''",
+            "'in <string>' requires string as left operand, not Example12345",
+        ),
+        (
             "str.__format__('', obj)",
             "__format__() argument must be str, not Example12345",
         ),

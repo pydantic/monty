@@ -2160,10 +2160,11 @@ pub(crate) fn str_contains(container_str: &str, item: &Value, vm: &VM<'_>) -> Ru
             vm.heap.tracker(),
         )?)
     } else {
-        Err(ExcType::type_error(format!(
-            "'in <string>' requires string as left operand, not {}",
-            item.py_type_name_heap(vm.heap, vm.interns)
-        )))
+        let name = item.py_type_name_ref(vm);
+        checked_type_error(
+            vm,
+            format_args!("'in <string>' requires string as left operand, not {name}"),
+        )
     }
 }
 
