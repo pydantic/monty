@@ -2278,7 +2278,11 @@ impl<'h> VM<'h> {
                 apply_open_name(name, newline, value, self)
             }
             Some(PendingEffect::Post(PostConversionEffect::SeedRandom { target, retry })) => {
-                apply_seed_random(target, retry, value, self)
+                // The retried draw can call Python before `run_external`.
+                self.heap.tracker().on_execution_start();
+                let result = apply_seed_random(target, retry, value, self);
+                self.heap.tracker().on_execution_stop();
+                result
             }
             Some(PendingEffect::Post(PostConversionEffect::ClockReading { reading })) => {
                 apply_clock_reading(reading, value, self)
