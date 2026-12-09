@@ -542,6 +542,8 @@ fn randbytes(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResul
     let n = usize::try_from(n).map_err(|_| ExcType::overflow_index_sized_int())?;
     // The word buffer plus the exactly-sized byte buffer built from it.
     let words = n.div_ceil(4);
+    // Vec allocations must fit in isize bytes, including a partial final word.
+    std::alloc::Layout::array::<u32>(words).map_err(|_| ExcType::overflow_index_sized_int())?;
     vm.heap
         .tracker
         .check_allocation(words.saturating_mul(4).saturating_add(n))?;
