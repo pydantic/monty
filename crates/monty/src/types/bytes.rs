@@ -1,4 +1,4 @@
-use std::{array, cell::Cell, fmt::Write, ops, str};
+use std::{array, cell::Cell, fmt::Write, mem, ops, str};
 
 use memchr::memmem::{Finder, FinderRev};
 use monty_macros::pyattrs;
@@ -74,14 +74,17 @@ use super::{CmpOrder, LazyHeapSet, PyTrait, Type, TypeRef};
 /// - `translate(table[, delete])` - Character translation
 use crate::{
     args::{ArgValues, FromArgs, StrArg},
+    builtins::{Builtins, BuiltinsFunctions},
     bytecode::{CallResult, VM},
     codecs::Codec,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
+    frozen::{FrozenFunction, FrozenFunctions},
     hash::{HashValue, hash_python_bytes},
     heap::{DropGuard, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReader, HeapView, heap_read_ref_as_field},
     identity::Identity,
     intern::{BytesId, StaticStrings},
+    modules::ModuleFunctions,
     percent_format::{copy_bytes_template, percent_format_bytes},
     py_attrs::PyAttrs,
     py_value::PyValue,
@@ -149,6 +152,23 @@ impl PartialEq for Bytes {
     }
 }
 
+/// Validates each byte before advancing the source.
+pub(crate) const BYTES_SOURCE: &str = r#"
+def __monty_bytes(object, iter_type, buffer_type, append_byte, type_error, type_type, next_fn, stop_iteration):
+    try:
+        iterator = iter_type(object)
+    except type_error:
+        raise type_error(f"cannot convert '{type_type(object).__name__}' object to bytes")
+    result = buffer_type()
+    while True:
+        try:
+            item = next_fn(iterator)
+        except stop_iteration:
+            break
+        append_byte(result, item)
+    return result.getvalue()
+"#;
+
 impl Bytes {
     /// Takes ownership of the byte buffer and allocates its Python value.
     pub(crate) fn allocate(bytes: Vec<u8>, heap: &Heap) -> Value {
@@ -175,46 +195,95 @@ impl Bytes {
     ///   like CPython, a str source *requires* an encoding
     /// - `bytes(bytes)` returns the existing bytes object
     /// - `bytes(iterable)` builds bytes from an iterable of integers in `0..256`
-    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         let BytesInitArgs {
             source,
             encoding,
             errors,
         } = BytesInitArgs::from_args(args, vm)?;
-        defer_drop!(source, vm);
         defer_drop!(encoding, vm);
         defer_drop!(errors, vm);
 
-        let new_data = match (source.as_ref().map(|v| v.py_value(vm)), encoding, errors) {
-            (None, None, None) => Vec::new(),
-            (Some(PyValue::Str(s)), Some(encoding), errors) => {
-                let errors = errors.as_ref().map_or("strict", |e| e.as_str(vm));
+        // bytes() with no source
+        let Some(source) = source else {
+            if encoding.is_some() {
+                return Err(ExcType::type_error_encoding_without_string());
+            }
+            if errors.is_some() {
+                return Err(ExcType::type_error_errors_without_string());
+            }
+            return Ok(CallResult::Value(Self::allocate(Vec::new(), vm.heap)));
+        };
+
+        let mut input = DropGuard::new(source, vm);
+        let (source, vm) = input.as_parts_mut();
+
+        // Synchronous path
+        if let Some(value) = Self::try_init_sync(vm, source, encoding.as_ref(), errors.as_ref())? {
+            return Ok(CallResult::Value(value));
+        }
+
+        // Suspendable path
+        let (source, vm) = input.into_parts();
+        vm.call_frozen_exact(
+            FrozenFunction::Bytes,
+            [
+                source,
+                Value::Builtin(Builtins::Type(Type::Iterator)),
+                Value::Builtin(Builtins::Type(Type::BytesIo)),
+                Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::AppendByte)),
+                Value::Builtin(Builtins::Type(Type::TypeError)),
+                Value::Builtin(Builtins::Type(Type::Type)),
+                Value::Builtin(Builtins::Function(BuiltinsFunctions::Next)),
+                Value::Builtin(Builtins::Type(Type::StopIteration)),
+            ],
+        )
+    }
+
+    /// Runs synchronously in these cases. `Ok(None)` leaves the source for the fallback.
+    ///
+    /// - Existing bytes, returned as-is.
+    /// - Text with an encoding.
+    /// - A size from an integer or `__index__`.
+    /// - An iterable that needs no Python execution or suspension.
+    /// - Invalid encoding arguments or non-iterable input.
+    fn try_init_sync(
+        vm: &mut VM<'_>,
+        source: &mut Value,
+        encoding: Option<&StrArg>,
+        errors: Option<&StrArg>,
+    ) -> RunResult<Option<Value>> {
+        match (source.py_value(vm), encoding, errors) {
+            (PyValue::Str(s), Some(encoding), errors) => {
+                let errors = errors.map_or("strict", |e| e.as_str(vm));
                 let encoding = encoding.as_str(vm);
                 let codec = Codec::find(encoding).ok_or_else(|| ExcType::lookup_error_unknown_encoding(encoding))?;
-                codec.encode(s.as_str(vm), errors, vm.heap.tracker())?
+                let data = codec.encode(s.as_str(vm), errors, vm.heap.tracker())?;
+                return Ok(Some(Self::allocate(data, vm.heap)));
             }
-            (Some(PyValue::Bytes(_)), None, None) => return Ok(source.as_ref().unwrap().clone_with_heap(vm.heap)),
-            (Some(PyValue::Str(_)), None, _) => return Err(ExcType::type_error_string_without_encoding()),
+            (PyValue::Bytes(_), None, None) => return Ok(Some(mem::replace(source, Value::Undefined))),
+            (PyValue::Str(_), None, _) => return Err(ExcType::type_error_string_without_encoding()),
             (_, Some(_), _) => return Err(ExcType::type_error_encoding_without_string()),
             (_, None, Some(_)) => return Err(ExcType::type_error_errors_without_string()),
-            (Some(py_val), None, None) => {
-                drop(py_val);
-                let source_val = source.as_ref().unwrap();
-                if let Some(data) = try_bytes_from_size(source_val, vm)? {
-                    data
-                } else {
-                    let iterator = match source_val.py_iter(vm).and_then(|call| call.require_synchronous(vm)) {
-                        Ok(iter) => iter,
-                        Err(e) if e.is_catchable(ExcType::TypeError) => {
-                            return Err(ExcType::type_error_bytes_init(&source_val.py_type_name(vm)));
-                        }
-                        Err(e) => return Err(e),
-                    };
-                    collect_bytes_from_iterator(iterator, vm)?
-                }
-            }
-        };
-        Ok(Self::allocate(new_data, vm.heap))
+            (_, None, None) => {}
+        }
+
+        if let Some(data) = try_bytes_from_size(source, vm)? {
+            return Ok(Some(Self::allocate(data, vm.heap)));
+        }
+        if source.py_type(vm).is_sync_iterable() {
+            return Self::init_sync(vm, source).map(Some);
+        }
+        if !source.py_is_iterable(vm) {
+            return Err(ExcType::type_error_bytes_init(&source.py_type_name(vm)));
+        }
+        Ok(None)
+    }
+
+    fn init_sync(vm: &mut VM<'_>, source: &Value) -> RunResult<Value> {
+        let iterator = source.py_iter(vm)?.require_synchronous(vm)?;
+        let data = collect_bytes_from_iterator(iterator, vm)?;
+        Ok(Self::allocate(data, vm.heap))
     }
 }
 
@@ -272,16 +341,7 @@ pub(crate) fn collect_bytes_from_iterator(iterator: Value, vm: &mut VM<'_>) -> R
     while let Some(item) = iterator.py_next(vm)? {
         let byte = {
             defer_drop!(item, vm);
-            let index_val = item.py_index(vm)?;
-            defer_drop!(index_val, vm);
-            match index_val {
-                Value::Int(n) => u8::try_from(*n).map_err(|_| ExcType::value_error_bytes_range())?,
-                Value::Bool(b) => u8::from(*b),
-                _ => index_val
-                    .as_long_int(vm)
-                    .and_then(ToPrimitive::to_u8)
-                    .ok_or_else(ExcType::value_error_bytes_range)?,
-            }
+            index_byte(item, vm)?
         };
         vm.heap.tracker().check_growth(bytes.len(), bytes.capacity(), 1)?;
         bytes.push(byte);
@@ -290,6 +350,20 @@ pub(crate) fn collect_bytes_from_iterator(iterator: Value, vm: &mut VM<'_>) -> R
     }
 
     Ok(bytes)
+}
+
+/// Converts one item from an iterable passed to `bytes()`.
+pub(crate) fn index_byte(item: &Value, vm: &mut VM<'_>) -> RunResult<u8> {
+    let index = item.py_index(vm)?;
+    defer_drop!(index, vm);
+    match index {
+        Value::Int(n) => u8::try_from(*n).map_err(|_| ExcType::value_error_bytes_range()),
+        Value::Bool(b) => Ok(u8::from(*b)),
+        _ => index
+            .as_long_int(vm)
+            .and_then(ToPrimitive::to_u8)
+            .ok_or_else(ExcType::value_error_bytes_range),
+    }
 }
 
 /// Argument shape for `bytes(source=..., encoding=..., errors=...)`, all
