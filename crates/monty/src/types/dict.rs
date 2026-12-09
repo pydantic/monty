@@ -583,6 +583,8 @@ impl Dict {
     }
 
     /// Looks up a string when its canonical hash is already available.
+    ///
+    /// `hash` must be `hash_python_str(key_str)`; any other value silently misses.
     pub(crate) fn get_by_str_hashed(
         &self,
         key_str: &str,
@@ -590,6 +592,7 @@ impl Dict {
         heap: &Heap,
         interns: &Interns,
     ) -> Option<&Value> {
+        debug_assert_eq!(hash, hash_python_str(key_str), "hash does not belong to {key_str:?}");
         self.table
             .find(hash.raw(), |entry| {
                 json_key_equals_str(&entry.key, key_str, heap, interns)

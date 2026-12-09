@@ -128,6 +128,15 @@ impl<'h> PyStr<'h> {
         }
     }
 
+    /// The Python string hash, reusing the interned or heap cache when there is one.
+    pub(crate) fn str_hash(&self, vm: &VM<'h>) -> HashValue {
+        match self {
+            Self::Interned(id) => vm.interns.str_hash(*id),
+            Self::Inline(text) => hash_python_str(text.as_str()),
+            Self::Heap(heap_string) => heap_string.get(vm.heap).hash(),
+        }
+    }
+
     /// Matches a parameter name, retaining the fast path for two interned strings.
     pub(crate) fn matches(&self, target: StringId, vm: &VM<'h>) -> bool {
         match self {
@@ -344,11 +353,7 @@ impl<'h> PyTrait<'h> for PyStr<'h> {
     }
 
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
-        match self {
-            Self::Interned(id) => Ok(Some(vm.interns.str_hash(*id))),
-            Self::Inline(text) => Ok(Some(hash_python_str(text.as_str()))),
-            Self::Heap(heap_string) => Ok(Some(heap_string.get(vm.heap).hash())),
-        }
+        Ok(Some(self.str_hash(vm)))
     }
 
     fn py_type(&self, _vm: &VM<'h>) -> TypeRef {

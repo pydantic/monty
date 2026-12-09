@@ -7,7 +7,7 @@
 use super::{
     Dict, TupleVec, Type, bind_method,
     builtin_descriptor::{self, DescriptorMethod},
-    instance::{class_defines, class_dunder, class_member, implicit_receiver, is_method_value},
+    instance::{class_defines, class_dunder, class_dunder_hashed, class_member, implicit_receiver, is_method_value},
     str::PyStr,
 };
 use crate::{
@@ -200,8 +200,8 @@ pub(crate) fn resolve_instance_hashed<'a>(
         // `__qualname__` belongs to the type object, never inherited by instances.
         "__qualname__" => None,
         // Each class defines its own `__module__`; older dumps without one fall back below.
-        "__module__" => class.namespace().get_by_str(name, vm.heap, vm.interns),
-        _ => class_dunder(class_id, name, vm),
+        "__module__" => class.namespace().get_by_str_hashed(name, hash, vm.heap, vm.interns),
+        _ => class_dunder_hashed(class_id, name, hash, vm),
     };
     let getter = !class.descriptor_free() && member.is_some_and(|member| has_get(member, vm));
     // A setter alone never overrides a read; only a data descriptor with a getter does.

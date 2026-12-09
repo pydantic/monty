@@ -631,13 +631,9 @@ pub(crate) fn lookup_attribute_fast<'h>(object: &Value, attr: &PyStr<'h>, vm: &V
     }
 }
 
-/// Bytecode attribute names are interned, so their cached hash can be reused.
+/// Interned and heap names carry a cached hash, so the lookup reuses it.
 fn resolve_instance_attr<'a, 'h>(id: HeapId, attr: &PyStr<'h>, vm: &'a VM<'h>) -> descriptor::AttributeResolution<'a> {
-    let name = attr.as_str(vm);
-    match attr {
-        PyStr::Interned(name_id) => descriptor::resolve_instance_hashed(id, name, vm.interns.str_hash(*name_id), vm),
-        _ => descriptor::resolve_instance(id, name, vm),
-    }
+    descriptor::resolve_instance_hashed(id, attr.as_str(vm), attr.str_hash(vm), vm)
 }
 
 /// Native consumers use the same resolver, requiring getters to complete synchronously.
@@ -878,6 +874,19 @@ pub(crate) fn namespace_member<'v>(
 pub(crate) fn class_lookup<'v>(class_id: HeapId, name: &str, heap: &'v Heap, interns: &Interns) -> Option<&'v Value> {
     match heap.get(class_id) {
         HeapData::Class(class) => class.lookup(name, heap, interns),
+        _ => None,
+    }
+}
+
+/// [`class_dunder`] with `name`'s canonical string hash already computed.
+pub(crate) fn class_dunder_hashed<'v>(
+    class_id: HeapId,
+    name: &str,
+    hash: HashValue,
+    vm: &'v VM<'_>,
+) -> Option<&'v Value> {
+    match vm.heap.get(class_id) {
+        HeapData::Class(class) => class.lookup_hashed(name, hash, vm.heap, vm.interns),
         _ => None,
     }
 }
