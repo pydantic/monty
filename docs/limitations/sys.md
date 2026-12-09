@@ -5,9 +5,9 @@ access raises `AttributeError`.
 
 ## Attributes
 
-- `sys.version` — the string `"3.15.2 (Monty)"`.
-- `sys.version_info` — named tuple `(major=3, minor=15, micro=2, releaselevel='final', serial=0)`.
-- `sys.hexversion` — `0x030F02F0`, the packed form of that `version_info`.
+- `sys.version` — the string `"3.15.3 (Monty)"`.
+- `sys.version_info` — named tuple `(major=3, minor=15, micro=3, releaselevel='final', serial=0)`.
+- `sys.hexversion` — `0x030F03F0`, the packed form of that `version_info`.
 - `sys.api_version` — `1013`, CPython 3.15's C API version. Monty has no C API,
     so nothing can be loaded against it; the number is reported only so
     version-gated code reads what it expects.

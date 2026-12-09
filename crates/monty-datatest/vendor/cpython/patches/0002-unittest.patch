@@ -1,13 +1,13 @@
 Load unittest assertion helpers from a mount without running discovery or collecting TestResults.
-Monty lacks generators, contextlib, ChainMap, exception subclassing, object(), and super().
+Monty lacks contextlib, ChainMap and exception subclassing.
 Use a context manager that propagates subtest failures; the fixture runner does not run class fixtures.
-Use optional method docstrings and store exceptions without calling with_traceback(), which Monty lacks.
+Store exceptions without calling with_traceback(), which Monty lacks.
 Guard optional imports: without difflib and pprint, assertion failures still raise without a detailed diff;
 without traceback or warnings, skip frame cleanup and reject warning assertions. Avoid the types dependency.
 
 --- a/unittest/case.py
 +++ b/unittest/case.py
-@@ -2,44 +2,39 @@
+@@ -2,20 +2,29 @@
  
  import sys
  import functools
@@ -22,12 +22,10 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
 -import types
 -
 -from . import result
--from .util import (strclass, safe_repr, _count_diff_all_purpose,
--                   _count_diff_hashable, _common_shorten_repr)
 +
-+from unittest.util import (strclass, safe_repr, _count_diff_all_purpose,
-+                           _count_diff_hashable, _common_shorten_repr)
-+
+ from .util import (strclass, safe_repr, _count_diff_all_purpose,
+                    _count_diff_hashable, _common_shorten_repr)
+
 +try:
 +    import difflib
 +    import pprint
@@ -43,12 +41,11 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
 +    import warnings
 +except ImportError:
 +    warnings = None
- 
++
  __unittest = True
  
--_subtest_msg_sentinel = object()
-+_subtest_msg_sentinel = []
- 
+ _subtest_msg_sentinel = object()
+@@ -23,23 +32,9 @@
  DIFF_OMITTED = ('\nDiff is %s characters long. '
                   'Set self.maxDiff to None to see it.')
  
@@ -187,24 +184,6 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
  
  
  class TestCase(object):
-@@ -437,7 +403,7 @@
-         # Attribute used by TestSuite for classSetUp
-         cls._classSetupFailed = False
-         cls._class_cleanups = []
--        super().__init_subclass__(*args, **kwargs)
-+        object.__init_subclass__(*args, **kwargs)
-
-     def __init__(self, methodName='runTest'):
-         """Create an instance of the class that will use the named test
-@@ -456,7 +422,7 @@
-                 raise ValueError("no such test method in %s: %s" %
-                       (self.__class__, methodName))
-         else:
--            self._testMethodDoc = testMethod.__doc__
-+            self._testMethodDoc = getattr(testMethod, '__doc__', None)
-         self._cleanups = []
-         self._subtest = None
- 
 @@ -533,7 +499,7 @@
          return 1
  
@@ -264,24 +243,6 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
                  result.addFailure(self, sys.exc_info())
          else:
              addUnexpectedSuccess(self)
-@@ -896,7 +835,7 @@
-                                          'ERROR:foo.bar:second message'])
-         """
-         # Lazy import to avoid importing logging if it is not needed.
--        from ._log import _AssertLogsContext
-+        from unittest._log import _AssertLogsContext
-         return _AssertLogsContext(self, logger, level, no_logs=False, formatter=formatter)
- 
-     def assertNoLogs(self, logger=None, level=None):
-@@ -905,7 +844,7 @@
- 
-         This method must be used as a context manager.
-         """
--        from ._log import _AssertLogsContext
-+        from unittest._log import _AssertLogsContext
-         return _AssertLogsContext(self, logger, level, no_logs=True)
- 
-     def _getAssertEqualityFunc(self, first, second):
 @@ -1128,11 +1067,11 @@
                      differing += ('Unable to index element %d '
                                    'of second %s\n' % (len1, seq_type_name))
@@ -344,14 +305,3 @@ without traceback or warnings, skip frame cleanup and reject warning assertions.
                  standardMsg = f'module {obj.__name__!r} has unexpected attribute {name!r}'
              elif isinstance(obj, type):
                  standardMsg = f'type object {obj.__name__!r} has unexpected attribute {name!r}'
---- a/unittest/util.py
-+++ b/unittest/util.py
-@@ -140,7 +140,7 @@
-     # elements need not be hashable
-     s, t = list(actual), list(expected)
-     m, n = len(s), len(t)
--    NULL = object()
-+    NULL = []
-     result = []
-     for i, elem in enumerate(s):
-         if elem is NULL:

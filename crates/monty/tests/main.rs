@@ -1,4 +1,4 @@
-use std::{ffi::c_long, mem};
+use std::mem;
 
 use insta::assert_snapshot;
 use monty::{Dump, MontyRun, RunProgress, Session, SessionRef, dump};
@@ -56,24 +56,21 @@ fn test_get_interned_string() {
     assert_eq!(int_value, "foobar");
 }
 
-/// `StringIO.truncate` takes a C long even on hosts with a wider `isize`.
 #[test]
-fn string_io_truncate_uses_c_long_range() {
-    let mut runner = MontyRun::new(
-        "from io import StringIO\nStringIO('x').truncate(2**31)".to_owned(),
-        "test.py",
-        vec![],
-        CompileOptions::default(),
-    )
-    .unwrap();
-
-    let result = runner.run_no_limits(vec![]);
-    if size_of::<c_long>() == 4 {
-        let error = result.unwrap_err();
-        assert_eq!(error.exc_type(), ExcType::OverflowError);
-        assert_snapshot!(error.message().unwrap(), @"Python int too large to convert to C long");
-    } else {
-        assert_eq!(result.unwrap(), MontyObject::int(1 << 31));
+fn memory_io_truncate_uses_index_sized_range() {
+    for code in [
+        "from io import BytesIO\nBytesIO(b'x').truncate(2**31)",
+        "from io import StringIO\nStringIO('x').truncate(2**31)",
+    ] {
+        let mut runner = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+        let result = runner.run_no_limits(vec![]);
+        if isize::BITS == 32 {
+            let error = result.unwrap_err();
+            assert_eq!(error.exc_type(), ExcType::OverflowError);
+            assert_eq!(error.message(), Some("cannot fit 'int' into an index-sized integer"));
+        } else {
+            assert_eq!(result.unwrap(), MontyObject::int(1 << 31));
+        }
     }
 }
 
