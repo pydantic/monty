@@ -185,8 +185,33 @@ assert b.getvalue() == b'ab\x00\x00\x00x'
 check(ValueError, 'negative size value -1', lambda: BytesIO(b'abc').truncate(-1))
 check(TypeError, "'str' object cannot be interpreted as an integer", lambda: BytesIO(b'abc').truncate('1'))
 check(TypeError, "'float' object cannot be interpreted as an integer", lambda: BytesIO(b'a').truncate(1.0))
-check(OverflowError, 'Python int too large to convert to C long', lambda: BytesIO(b'a').truncate(2**70))
+check(OverflowError, "cannot fit 'int' into an index-sized integer", lambda: BytesIO(b'a').truncate(2**70))
+
+
+class OversizedTruncateIndex:
+    def __index__(self):
+        return 2**70
+
+
+check(
+    OverflowError,
+    "cannot fit 'OversizedTruncateIndex' into an index-sized integer",
+    lambda: BytesIO(b'a').truncate(OversizedTruncateIndex()),
+)
 check(TypeError, 'BytesIO.truncate() takes no keyword arguments', lambda: BytesIO().truncate(size=1))
+
+
+b = BytesIO(b'abc')
+
+
+class ClosingTruncateIndex:
+    def __index__(self):
+        b.close()
+        return 0
+
+
+check(ValueError, 'I/O operation on closed file.', lambda: b.truncate(ClosingTruncateIndex()))
+assert b.closed
 
 # === attributes and capability checks ===
 b = BytesIO()

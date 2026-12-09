@@ -9,7 +9,7 @@ use crate::{
     expressions::CmpOperator,
     heap::HeapReadOutput,
     truthiness::call_not,
-    types::{CmpOrder, PyTrait, long_int::i64_cmp_f64},
+    types::{PyTrait, long_int::i64_cmp_f64},
     value::Value,
 };
 
@@ -126,22 +126,9 @@ impl VM<'_> {
             return Ok(result);
         }
 
-        match lhs.py_cmp(rhs, self)? {
-            CmpOrder::Ordered(ordering) => Ok(match op {
-                CmpOperator::Lt => ordering.is_lt(),
-                CmpOperator::LtE => ordering.is_le(),
-                CmpOperator::Gt => ordering.is_gt(),
-                CmpOperator::GtE => ordering.is_ge(),
-                // `cmp_values` calls this only for ordering operators.
-                _ => unreachable!("cmp_ordering reached with a non-ordering operator"),
-            }),
-            CmpOrder::Unordered => Ok(false),
-            CmpOrder::Incomparable => {
-                let left_type = lhs.py_type_name(self);
-                let right_type = rhs.py_type_name(self);
-                Err(ExcType::type_error_ordering(op.as_str(), &left_type, &right_type))
-            }
-        }
+        lhs.py_cmp(rhs, self)?
+            .test_order(op)
+            .ok_or_else(|| ExcType::type_error_ordering(op.as_str(), &lhs.py_type_name(self), &rhs.py_type_name(self)))
     }
 
     /// Compares immediate int/float pairs without owning heap references.
