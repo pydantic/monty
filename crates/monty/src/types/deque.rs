@@ -906,6 +906,7 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Deque> {
     /// Copies a deque, keeping its `maxlen`.
     #[inline(never)]
     fn py_deep_copy(&self, source: &Value, memo: &mut Memo, vm: &mut VM<'h>) -> RunResult<Value> {
+        vm.heap.tracker().check_time()?;
         let copy = self.allocate_like(Vec::new(), vm);
         let copy_id = copy.ref_id().expect("deque is heap allocated");
         let mut guard = DropGuard::new(copy, vm);

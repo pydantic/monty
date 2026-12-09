@@ -1446,9 +1446,8 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ("x = [None] * 40_000\nx += x", 1_964_739),
         ("t = (None,) * 40_000\nt + t", 1_324_867),
         ("x = [None] * 40_000\nx.copy()", 1_324_869),
-        // Tuple elements take the index-sort path, preflighting indices then merge scratch.
+        // Tuple elements take the index-sort path.
         ("x = [()] * 45_000\nx.sort()", 1_124_869),
-        ("x = [()] * 35_000\nx.sort()", 1_164_869),
         // Container repr preflights output growth.
         ("x = [None] * 50_000\nlen(repr(x))", 1_107_067),
         (
@@ -1718,6 +1717,26 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
     }
 
     for (code, max_memory) in [
+        // The first comparison retains memory. The ensuing merge compares only native values,
+        // so the VM cannot see the temporary scratch allocation at a bytecode checkpoint.
+        (
+            r"class Allocate:
+    def __eq__(self, other):
+        global retained
+        if retained is None:
+            retained = b'x' * 280_000
+        return True
+
+retained = None
+low = (0, None)
+x = [(2, None)] * 40_000
+x[0] = (1, Allocate())
+x[1] = (1, None)
+for i in range(20_000, 40_000):
+    x[i] = low
+x.sort()",
+            1_365_000,
+        ),
         ("a = [None] * 1_000_000\na *= 2", 24 * 1024 * 1024),
         ("a = [None] * 1_000_000\na += range(1_000_000)", 24 * 1024 * 1024),
         (

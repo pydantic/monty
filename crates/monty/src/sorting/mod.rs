@@ -12,16 +12,16 @@
 
 mod timsort;
 
-use std::{cmp::Ordering, mem::size_of_val};
+use std::cmp::Ordering;
 
 use smallvec::SmallVec;
-use timsort::{SortAborted, sort_short, timsort};
+use timsort::{SortAborted, SortContext, sort_short, timsort};
 
 use crate::{
     args::{ArgValues, FromArgs, LaxBool},
     bytecode::VM,
     defer_drop, defer_drop_mut,
-    exception_private::{RunError, RunResult},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     types::long_int::i64_cmp_f64,
     value::Value,
 };
@@ -121,16 +121,15 @@ pub fn sort_indices_by<'h>(
     indices: &mut [usize],
     reverse: bool,
     vm: &mut VM<'h>,
-    mut lt: impl FnMut(usize, usize, &mut VM<'h>) -> RunResult<bool>,
+    lt: impl FnMut(usize, usize, &mut VM<'h>) -> RunResult<bool>,
 ) -> RunResult<()> {
-    if indices.len() >= SHORT_SORT_LEN {
-        // Run scratch can grow geometrically to at most one full index buffer.
-        vm.heap.tracker().check_allocation(size_of_val(indices))?;
-    }
     with_reversal(indices, reverse, |indices| {
-        let mut cmp = Comparer::new(vm);
-        let sorted = timsort(indices, |a, b| cmp.lt(|vm| lt(a, b, vm)));
-        cmp.finish(sorted)
+        let mut context = IndexSort {
+            cmp: Comparer::new(vm),
+            lt,
+        };
+        let sorted = timsort(indices, &mut context);
+        context.cmp.finish(sorted)
     })
 }
 
@@ -207,6 +206,37 @@ impl TotalOrder {
     }
 }
 
+/// The VM state shared by index comparisons and merge scratch growth.
+struct IndexSort<'v, 'h, F> {
+    cmp: Comparer<'v, 'h>,
+    lt: F,
+}
+
+impl<'h, F: FnMut(usize, usize, &mut VM<'h>) -> RunResult<bool>> SortContext for IndexSort<'_, 'h, F> {
+    fn lt(&mut self, a: usize, b: usize) -> Result<bool, SortAborted> {
+        self.cmp.lt(|vm| (self.lt)(a, b, vm))
+    }
+
+    fn grow_scratch(&mut self, scratch: &mut Vec<usize>, len: usize) -> Result<(), SortAborted> {
+        let cap = scratch.capacity();
+        let target = len.max(cap.saturating_mul(2));
+        let bytes = (target - cap).saturating_mul(size_of::<usize>());
+        let result = self
+            .cmp
+            .vm
+            .heap
+            .tracker()
+            .check_allocation(bytes)
+            .map_err(Into::into)
+            .and_then(|()| {
+                scratch
+                    .try_reserve_exact(target - scratch.len())
+                    .map_err(|_| ExcType::allocation_too_large())
+            });
+        self.cmp.record(result)
+    }
+}
+
 /// The comparison a sort makes, Python's `<`, with the sort's time checks.
 ///
 /// A failed comparison is kept here and the sort told only to stop, which keeps each comparison's result small.
@@ -238,7 +268,12 @@ impl<'v, 'h> Comparer<'v, 'h> {
             Ok(()) => lt(self.vm),
             Err(e) => Err(e.into()),
         };
-        lt.map_err(|e| {
+        self.record(lt)
+    }
+
+    /// Saves the VM error without passing it through the sort's hot path.
+    fn record<T>(&mut self, result: RunResult<T>) -> Result<T, SortAborted> {
+        result.map_err(|e| {
             self.error = Some(e);
             SortAborted
         })
@@ -246,10 +281,7 @@ impl<'v, 'h> Comparer<'v, 'h> {
 
     /// Turns the sort's outcome back into the error that stopped it, if any.
     fn finish(self, sorted: Result<(), SortAborted>) -> RunResult<()> {
-        sorted.map_err(|SortAborted| {
-            self.error
-                .expect("only `Comparer::lt` aborts a sort, and it stashes its error first")
-        })
+        sorted.map_err(|SortAborted| self.error.expect("a sort abort stashes its error first"))
     }
 }
 

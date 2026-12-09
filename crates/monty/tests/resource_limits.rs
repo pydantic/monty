@@ -1347,21 +1347,17 @@ class Begin:
     def __eq__(self, other):
         print('entered', end='')
         return other is None
-class End:
-    def __eq__(self, other):
-        print('missed', end='')
-        return False
 
 x = b'x' * 4096
 y = b'x' * 4096
 assert x is not y
-left = [Begin()] + [x] * 128 + [End()]
+last = b'x' * 4095 + b'y'
+left = [Begin()] + [x] * 128 + [last]
 right = [None] + [y] * 129
 a, b = deque(left), deque(right)
 Wide = namedtuple('Wide', [f'f{i}' for i in range(len(left))])
 p, q = Wide(*left), Wide(*right)
 r = tuple(right)
-missing = b'x' * 4095 + b'y'
 ",
         vec![],
         PrintWriter::Disabled,
@@ -1375,20 +1371,77 @@ missing = b'x' * 4095 + b'y'
         "a < b",
         "p < q",
         "p < r",
-        "missing in a",
-        "a.index(missing)",
-        "a.count(missing)",
-        "a.remove(missing)",
+        "last in a",
+        "a.index(last)",
+        "a.count(last)",
+        "a.remove(last)",
     ] {
         let mut printed = CpuConsumingOutput {
             output: String::new(),
             burn: Some(budget * 2),
         };
         let exc = repl
-            .feed_run(expr, vec![], PrintWriter::Callback(&mut printed))
-            .expect_err("the walk must stop before reaching the final comparison");
+            .feed_run(
+                &format!("{expr}\nprint('missed', end='')"),
+                vec![],
+                PrintWriter::Callback(&mut printed),
+            )
+            .expect_err("the walk must stop before returning to Python");
         assert_eq!(exc.exc_type(), ExcType::TimeoutError, "{expr}: {exc}");
         assert_eq!(printed.output, "entered", "{expr}: expected timeout between callbacks");
+    }
+}
+
+#[test]
+fn timeout_on_entry_to_native_deque_copy_and_comparison() {
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        r"
+from collections import deque
+from copy import deepcopy
+
+class Begin:
+    def __deepcopy__(self, memo):
+        print('entered', end='')
+        return None
+
+    def __lt__(self, other):
+        print('entered', end='')
+        return False
+
+    def __iter__(self):
+        print('missed', end='')
+        return iter([1])
+
+class End:
+    def __deepcopy__(self, memo):
+        print('missed', end='')
+        return None
+
+class Native:
+    __lt__ = min
+
+begin = Begin()
+d = deque([begin, deque([None] * 62 + [End()])])
+xs = [begin, begin, Native()]
+",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+
+    let budget = Duration::from_millis(50);
+    repl.tracker_mut().set_max_feed_duration(budget);
+    for expr in ["deepcopy(d)", "min(xs)"] {
+        let mut printed = CpuConsumingOutput {
+            output: String::new(),
+            burn: Some(budget * 2),
+        };
+        let exc = repl
+            .feed_run(expr, vec![], PrintWriter::Callback(&mut printed))
+            .unwrap_err();
+        assert_eq!(exc.exc_type(), ExcType::TimeoutError, "{expr}");
+        assert_eq!(printed.output, "entered", "{expr}");
     }
 }
 
@@ -2375,11 +2428,7 @@ next(source)
     );
 }
 
-/// Ordering deeply nested namedtuples must raise `RecursionError`, not overflow
-/// the native stack. Ordering compares detached item vecs via `cmp_item_seqs`
-/// rather than a token-bearing iterator, so it charges its own recursion level;
-/// without it, nested namedtuples aborted the process. Covers both the
-/// namedtuple-vs-namedtuple and mixed namedtuple-vs-tuple dispatch paths.
+/// Ordering deeply nested namedtuples must raise `RecursionError` in both tuple pairings.
 #[test]
 fn nested_namedtuple_ordering_is_bounded_by_the_recursion_limit() {
     for build in [
@@ -2428,6 +2477,27 @@ fn recursive_rich_comparisons_are_bounded() {
             assert_snapshot!(exc.message().unwrap(), @"maximum recursion depth exceeded");
         }
     }
+}
+
+/// Comparison methods can recurse without pushing a Python frame.
+#[test]
+fn recursive_native_comparisons_are_bounded() {
+    let code = r"
+class Native:
+    __lt__ = min
+    __gt__ = min
+
+x = Native()
+items = [0, 1]
+for _ in range(14):
+    items = [items, x]
+min(items)
+";
+    let mut run = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let exc = run
+        .run(vec![], ResourceTracker::default(), PrintWriter::Disabled)
+        .unwrap_err();
+    assert_eq!(exc.exc_type(), ExcType::RecursionError);
 }
 
 /// Every `itertools` adaptor whose `next` can loop natively without yielding.

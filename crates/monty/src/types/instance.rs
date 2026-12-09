@@ -422,8 +422,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
         let result = if op == RichCompareOp::Eq {
             instance_user_eq(self.id(), other, vm)?
         } else {
-            let arg = other.clone_with_heap(vm.heap);
-            instance_call_dunder_sync(self.id(), op.dunder(), Some(arg), vm)?
+            call_comparison_dunder(self.id(), op.dunder(), other, vm)?
         };
         if let Some(result) = result {
             Ok(result)
@@ -952,17 +951,32 @@ fn instance_class(self_id: HeapId, vm: &VM<'_>) -> HeapId {
 /// The user's value is preserved so direct equality can return it unchanged;
 /// callers interpret `NotImplemented` according to their comparison mode. A
 /// `@dataclass`-generated `__eq__` runs natively rather than through a call.
-pub(crate) fn instance_user_eq(self_id: HeapId, other: &Value, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
-    if !matches!(vm.heap.get(self_id), HeapData::Instance(_)) {
-        return Ok(None);
-    }
+fn instance_user_eq(self_id: HeapId, other: &Value, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
     let class_id = instance_class(self_id, vm);
     if let Some(field_names) = dataclasses::generated_fields(class_id, "__eq__", vm) {
         let equal = dataclasses::dataclass_eq(self_id, &field_names, other, vm)?;
         Ok(Some(equal.map_or(Value::NotImplemented, Value::Bool)))
-    } else if class_defines(class_id, "__eq__", vm) {
-        let other = other.clone_with_heap(vm.heap);
-        instance_call_dunder_sync(self_id, "__eq__", Some(other), vm)
+    } else {
+        call_comparison_dunder(self_id, "__eq__", other, vm)
+    }
+}
+
+/// Calls a comparison slot under a stack guard even if its callable never pushes a frame.
+fn call_comparison_dunder(
+    self_id: HeapId,
+    dunder: &'static str,
+    other: &Value,
+    vm: &mut VM<'_>,
+) -> RunResult<Option<Value>> {
+    let class_id = instance_class(self_id, vm);
+    if let Some(member) = class_member(class_id, dunder, vm) {
+        defer_drop!(member, vm);
+        vm.heap.tracker().check_time()?;
+        vm.evaluate_call(|vm| {
+            let args = ArgValues::One(other.clone_with_heap(vm.heap));
+            call_member_bound(member, self_id, args, vm)
+        })
+        .map(Some)
     } else {
         Ok(None)
     }

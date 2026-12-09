@@ -18,24 +18,27 @@ const MIN_GALLOP: usize = 7;
 /// Upper bound of the minimum run length; a power of two, as `merge_compute_minrun` requires.
 const MAX_MINRUN: usize = 64;
 
-/// Returned by the comparison to stop the sort; the caller keeps the actual error.
+/// Stops the sort; the caller keeps the actual error.
 ///
 /// Zero-sized so a comparison's result fits in a register: comparisons dominate the sort's cost.
 #[derive(Clone, Copy)]
 pub(super) struct SortAborted;
 
-/// Sorts `ids` stably, ordering by `lt`, which is called with two element ids and answers "is the first less than
-/// the second". The first [`SortAborted`] from `lt` aborts the sort; `ids` is then some permutation of its input.
-pub(super) fn timsort(
-    ids: &mut [usize],
-    lt: impl FnMut(usize, usize) -> Result<bool, SortAborted>,
-) -> Result<(), SortAborted> {
+/// Supplies comparison and scratch allocation for an index sort.
+pub(super) trait SortContext {
+    fn lt(&mut self, a: usize, b: usize) -> Result<bool, SortAborted>;
+
+    fn grow_scratch(&mut self, scratch: &mut Vec<usize>, len: usize) -> Result<(), SortAborted>;
+}
+
+/// Sorts `ids` stably. On abort, `ids` is still a permutation of the input.
+pub(super) fn timsort(ids: &mut [usize], context: &mut impl SortContext) -> Result<(), SortAborted> {
     let list_len = ids.len();
     if list_len < 2 {
         return Ok(());
     }
     let mut state = MergeState {
-        lt,
+        context,
         min_gallop: MIN_GALLOP,
         tmp: Vec::new(),
         pending: Vec::new(),
@@ -45,7 +48,7 @@ pub(super) fn timsort(
     let mut lo = 0;
     while lo < list_len {
         let remaining = list_len - lo;
-        let lt = &mut |x: &usize, y: &usize| (state.lt)(*x, *y);
+        let lt = &mut |x: &usize, y: &usize| state.context.lt(*x, *y);
         let mut n = count_run(&mut ids[lo..], lt)?;
         // Extend a short natural run to `minrun` with binary insertion.
         if n < minrun {
@@ -168,8 +171,8 @@ enum MergeEnd {
 }
 
 /// State shared by one sort's helpers, mirroring CPython's `MergeState`.
-struct MergeState<F> {
-    lt: F,
+struct MergeState<'a, C> {
+    context: &'a mut C,
     /// Adaptive galloping threshold, nudged by each merge.
     min_gallop: usize,
     /// Scratch space holding the smaller run while it is merged.
@@ -179,7 +182,7 @@ struct MergeState<F> {
     list_len: usize,
 }
 
-impl<F: FnMut(usize, usize) -> Result<bool, SortAborted>> MergeState<F> {
+impl<C: SortContext> MergeState<'_, C> {
     /// Records a new run of length `n2` after the top of the stack, first merging any pending runs whose powersort
     /// level is deeper than the boundary the new run creates.
     fn found_new_run(&mut self, ids: &mut [usize], n2: usize) -> Result<(), SortAborted> {
@@ -235,6 +238,11 @@ impl<F: FnMut(usize, usize) -> Result<bool, SortAborted>> MergeState<F> {
         if nb == 0 {
             return Ok(());
         }
+        self.tmp.clear();
+        let scratch_len = na.min(nb);
+        if scratch_len > self.tmp.capacity() {
+            self.context.grow_scratch(&mut self.tmp, scratch_len)?;
+        }
         if na <= nb {
             self.merge_lo(ids, base_a, na, nb)
         } else {
@@ -249,11 +257,11 @@ impl<F: FnMut(usize, usize) -> Result<bool, SortAborted>> MergeState<F> {
         let n = a.len();
         let mut last_ofs = 0;
         let mut ofs = 1;
-        let (mut lo, hi) = if (self.lt)(a[hint], key)? {
+        let (mut lo, hi) = if self.context.lt(a[hint], key)? {
             // a[hint] < key: gallop right until a[hint + last_ofs] < key <= a[hint + ofs].
             let max_ofs = n - hint;
             while ofs < max_ofs {
-                if (self.lt)(a[hint + ofs], key)? {
+                if self.context.lt(a[hint + ofs], key)? {
                     last_ofs = ofs;
                     ofs = (ofs << 1) + 1;
                 } else {
@@ -266,7 +274,7 @@ impl<F: FnMut(usize, usize) -> Result<bool, SortAborted>> MergeState<F> {
             // key <= a[hint]: gallop left until a[hint - ofs] < key <= a[hint - last_ofs].
             let max_ofs = hint + 1;
             while ofs < max_ofs {
-                if (self.lt)(a[hint - ofs], key)? {
+                if self.context.lt(a[hint - ofs], key)? {
                     break;
                 }
                 last_ofs = ofs;
@@ -278,7 +286,7 @@ impl<F: FnMut(usize, usize) -> Result<bool, SortAborted>> MergeState<F> {
         let mut hi = hi;
         while lo < hi {
             let m = lo + ((hi - lo) >> 1);
-            if (self.lt)(a[m], key)? {
+            if self.context.lt(a[m], key)? {
                 lo = m + 1;
             } else {
                 hi = m;
@@ -292,11 +300,11 @@ impl<F: FnMut(usize, usize) -> Result<bool, SortAborted>> MergeState<F> {
         let n = a.len();
         let mut last_ofs = 0;
         let mut ofs = 1;
-        let (mut lo, hi) = if (self.lt)(key, a[hint])? {
+        let (mut lo, hi) = if self.context.lt(key, a[hint])? {
             // key < a[hint]: gallop left until a[hint - ofs] <= key < a[hint - last_ofs].
             let max_ofs = hint + 1;
             while ofs < max_ofs {
-                if (self.lt)(key, a[hint - ofs])? {
+                if self.context.lt(key, a[hint - ofs])? {
                     last_ofs = ofs;
                     ofs = (ofs << 1) + 1;
                 } else {
@@ -308,7 +316,7 @@ impl<F: FnMut(usize, usize) -> Result<bool, SortAborted>> MergeState<F> {
             // a[hint] <= key: gallop right until a[hint + last_ofs] <= key < a[hint + ofs].
             let max_ofs = n - hint;
             while ofs < max_ofs {
-                if (self.lt)(key, a[hint + ofs])? {
+                if self.context.lt(key, a[hint + ofs])? {
                     break;
                 }
                 last_ofs = ofs;
@@ -319,7 +327,7 @@ impl<F: FnMut(usize, usize) -> Result<bool, SortAborted>> MergeState<F> {
         let mut hi = hi;
         while lo < hi {
             let m = lo + ((hi - lo) >> 1);
-            if (self.lt)(key, a[m])? {
+            if self.context.lt(key, a[m])? {
                 hi = m;
             } else {
                 lo = m + 1;
@@ -331,7 +339,6 @@ impl<F: FnMut(usize, usize) -> Result<bool, SortAborted>> MergeState<F> {
     /// Merges run A (`ids[base_a..base_a + na]`) with the run B that follows it, copying A to scratch and filling
     /// from the left. Used when `na <= nb`; requires A's first element to belong first and B's last to belong last.
     fn merge_lo(&mut self, ids: &mut [usize], base_a: usize, na: usize, nb: usize) -> Result<(), SortAborted> {
-        self.tmp.clear();
         self.tmp.extend_from_slice(&ids[base_a..base_a + na]);
         let mut cur = LoCursor {
             dest: base_a,
@@ -375,7 +382,7 @@ impl<F: FnMut(usize, usize) -> Result<bool, SortAborted>> MergeState<F> {
             let mut acount = 0;
             let mut bcount = 0;
             loop {
-                if (self.lt)(ids[c.pb], self.tmp[c.pa])? {
+                if self.context.lt(ids[c.pb], self.tmp[c.pa])? {
                     ids[c.dest] = ids[c.pb];
                     c.dest += 1;
                     c.pb += 1;
@@ -464,7 +471,6 @@ impl<F: FnMut(usize, usize) -> Result<bool, SortAborted>> MergeState<F> {
     /// and filling from the right. Used when `na > nb`; same preconditions as [`merge_lo`](Self::merge_lo).
     fn merge_hi(&mut self, ids: &mut [usize], base_a: usize, na: usize, nb: usize) -> Result<(), SortAborted> {
         let base_b = base_a + na;
-        self.tmp.clear();
         self.tmp.extend_from_slice(&ids[base_b..base_b + nb]);
         // Cursors point one past the next element to move, so they never go below zero.
         let mut cur = HiCursor {
@@ -507,7 +513,7 @@ impl<F: FnMut(usize, usize) -> Result<bool, SortAborted>> MergeState<F> {
             let mut acount = 0;
             let mut bcount = 0;
             loop {
-                if (self.lt)(self.tmp[c.pb - 1], ids[c.pa - 1])? {
+                if self.context.lt(self.tmp[c.pb - 1], ids[c.pa - 1])? {
                     c.dest -= 1;
                     c.pa -= 1;
                     ids[c.dest] = ids[c.pa];
