@@ -19,7 +19,7 @@ A minimal, secure Python sandbox written in Rust for code written by AI.
 
 Monty avoids the latency, complexity and cost of a container based sandbox for running LLM generated code.
 It comes in two forms: **OSS Monty**, the MIT licensed Python 3.15 sandbox you install as a package, and
-[**Commercial Support**](server.md), the server that runs the same sandbox behind a gRPC stream as a service.
+[**Agent Sandboxes**](server.md), the same sandbox hosted in Pydantic Logfire.
 
 ## Latency
 
@@ -49,10 +49,9 @@ It comes in two forms: **OSS Monty**, the MIT licensed Python 3.15 sandbox you i
 
 Learn more in the [comparison to alternatives](alternatives.md).
 
-!!! tip "Commercial support"
+!!! tip "Agent Sandboxes"
 
-    If you're interested in running Monty in the most secure and scalable setup, please see
-    [Commercial Support](server.md).
+    If you want Monty hosted and traced for you, see [Agent Sandboxes](server.md).
     If you're interested in being a design partner for Monty development in any deployment setup, please
     [get in touch](https://pydantic.dev/contact).
 
@@ -73,8 +72,8 @@ Learn more in the [comparison to alternatives](alternatives.md).
     See [resource limits](resource-limits.md).
 1. **Local package for development, commercial option for scale.** OSS Monty provides packages for Python, JS and Rust,
     making it trivial to get started with Monty. For greater security guards and larger scale deployments,
-    [Commercial Support](server.md) runs the same workers behind gRPC as a container image, adding OS-level isolation
-    and horizontal scaling.
+    [Agent Sandboxes](server.md) runs the same workers in Pydantic Logfire, keeping sandboxed code off your machines
+    and tracing every run.
 
 ## Example
 
@@ -165,7 +164,7 @@ All of them need somewhere safe to run the generated code, and Monty is that pla
 
 - Getting started with [Python](quickstart/python.md), [JavaScript](quickstart/javascript.md) or
     [Rust](quickstart/rust.md).
-- [Commercial support](server.md): the same workers behind gRPC as a container image.
+- [Agent Sandboxes](server.md): the same workers hosted in Pydantic Logfire.
 - [Security model](security.md) for what "secure" does and does not mean here.
 - [Examples](examples.md), including Code Mode in Pydantic AI.
 - [Limitations](limitations/index.md): the Python subset, and every known divergence from CPython.

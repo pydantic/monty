@@ -11,7 +11,7 @@ A pool of remote `monty` workers reached over gRPC instead of local subprocesses
 `monty-server`.
 The pool holds one HTTP/2 connection to the server and each checkout opens one `MontySession.Session` stream on it;
 a stream is never reused.
-See [running monty-server](../../server.md) and the [remote-worker trust boundary](../../security.md#remote-workers).
+See [Agent Sandboxes](../../server.md) and the [remote-worker trust boundary](../../security.md#remote-workers).
 A remote peer may be CPython rather than a Monty sandbox; the transport does not provide isolation.
 [`AsyncMontyWebsocket`][pydantic_monty.AsyncMontyRemote] is the same class under its deprecated former name, and a `ws://` or
 `wss://` URL is read as `http://` or `https://`.
