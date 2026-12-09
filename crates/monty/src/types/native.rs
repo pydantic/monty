@@ -161,13 +161,9 @@ impl TypeDef {
     }
 
     /// One of CPython's concrete iterator types.
-    const fn iterator(self) -> Self {
-        self.iterator_with_attrs(IteratorMethods::TABLE)
-    }
-
-    const fn iterator_with_attrs(mut self, attrs: AttrTable) -> Self {
+    const fn iterator(mut self) -> Self {
         self.iterator = true;
-        self.attrs(attrs)
+        self
     }
 
     /// Iteration can be collected without calling Python or suspending.
@@ -783,36 +779,44 @@ native_types! {
         .ctor(Constructor::Call(builtin_iter)),
     ListIterator("list_iterator")
         .iterator()
-        .sync_iterable(),
+        .sync_iterable()
+        .attrs(IteratorMethods::TABLE),
     CallableIterator("callable_iterator")
-        .iterator(),
+        .iterator()
+        .attrs(IteratorMethods::TABLE),
     /// Coroutine type for async functions and external futures.
     Coroutine("coroutine"),
     Module("module"),
     /// Marker types like stdout/stderr - displays as "_io.TextIOWrapper"
     TextIOWrapper("_io.TextIOWrapper")
-        .iterator_with_attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE),
+        .iterator()
+        .attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE),
     /// Binary file object returned by `open(..., "rb")`.
     BufferedReader("_io.BufferedReader")
-        .iterator_with_attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE),
+        .iterator()
+        .attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE),
     /// Binary file object returned by write-only binary modes.
     BufferedWriter("_io.BufferedWriter")
-        .iterator_with_attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE),
+        .iterator()
+        .attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE),
     /// Binary file object returned by read/write binary modes.
     BufferedRandom("_io.BufferedRandom")
-        .iterator_with_attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE),
+        .iterator()
+        .attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE),
     /// `io.StringIO`, an in-memory text stream.
     StringIo("_io.StringIO")
         .basetype()
         .sync_iterable()
         .ctor(Constructor::Value(StringIo::init))
-        .iterator_with_attrs(<PyStringIoImpl as PyAttrs<'static>>::TABLE),
+        .iterator()
+        .attrs(<PyStringIoImpl as PyAttrs<'static>>::TABLE),
     /// `io.BytesIO`, an in-memory binary stream.
     BytesIo("_io.BytesIO")
         .basetype()
         .sync_iterable()
         .ctor(Constructor::Value(BytesIo::init))
-        .iterator_with_attrs(<PyBytesIoImpl as PyAttrs<'static>>::TABLE),
+        .iterator()
+        .attrs(<PyBytesIoImpl as PyAttrs<'static>>::TABLE),
     /// typing module special forms (Any, Optional, Union, etc.) - displays as "typing._SpecialForm"
     SpecialForm("typing._SpecialForm"),
     /// A filesystem path from `pathlib.Path` - displays as "PosixPath"
@@ -839,45 +843,58 @@ native_types! {
     /// The iterator `os.scandir()` returns.
     ScandirIterator("posix.ScandirIterator")
         .sync_iterable()
-        .iterator_with_attrs(<super::dir_scan::PyScandirImpl as PyAttrs<'static>>::TABLE),
+        .iterator()
+        .attrs(<super::dir_scan::PyScandirImpl as PyAttrs<'static>>::TABLE),
     /// CPython's `generator`: a generator object, and the iterator `os.walk()` and
     /// `Path.walk()` return. The variant name predates generator functions; dumps store it.
     WalkGenerator("generator")
-        .iterator_with_attrs(<PyGeneratorImpl as PyAttrs<'static>>::TABLE),
+        .iterator()
+        .attrs(<PyGeneratorImpl as PyAttrs<'static>>::TABLE),
     TupleIterator("tuple_iterator")
         .iterator()
-        .sync_iterable(),
+        .sync_iterable()
+        .attrs(IteratorMethods::TABLE),
     StrAsciiIterator("str_ascii_iterator")
         .iterator()
-        .sync_iterable(),
+        .sync_iterable()
+        .attrs(IteratorMethods::TABLE),
     StrIterator("str_iterator")
         .iterator()
-        .sync_iterable(),
+        .sync_iterable()
+        .attrs(IteratorMethods::TABLE),
     BytesIterator("bytes_iterator")
         .iterator()
-        .sync_iterable(),
+        .sync_iterable()
+        .attrs(IteratorMethods::TABLE),
     RangeIterator("range_iterator")
         .iterator()
-        .sync_iterable(),
+        .sync_iterable()
+        .attrs(IteratorMethods::TABLE),
     DictKeyIterator("dict_keyiterator")
         .iterator()
-        .sync_iterable(),
+        .sync_iterable()
+        .attrs(IteratorMethods::TABLE),
     DictItemIterator("dict_itemiterator")
         .iterator()
-        .sync_iterable(),
+        .sync_iterable()
+        .attrs(IteratorMethods::TABLE),
     DictValueIterator("dict_valueiterator")
         .iterator()
-        .sync_iterable(),
+        .sync_iterable()
+        .attrs(IteratorMethods::TABLE),
     SetIterator("set_iterator")
         .iterator()
-        .sync_iterable(),
+        .sync_iterable()
+        .attrs(IteratorMethods::TABLE),
     ItertoolsCount("itertools.count")
         .iterator()
         .sync_iterable()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     ItertoolsRepeat("itertools.repeat")
         .iterator()
         .sync_iterable()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     /// A `dataclasses.Field` from a class's `__dataclass_fields__` — displays
     /// as "Field", the name CPython's `Field.__name__` reports.
@@ -895,22 +912,28 @@ native_types! {
     /// `iter(deque(...))` — CPython's `_collections._deque_iterator`.
     DequeIterator("_collections._deque_iterator")
         .iterator()
-        .sync_iterable(),
+        .sync_iterable()
+        .attrs(IteratorMethods::TABLE),
     ItertoolsPairwise("itertools.pairwise")
         .iterator()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     ItertoolsCompress("itertools.compress")
         .iterator()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     ItertoolsIslice("itertools.islice")
         .iterator()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     ItertoolsChain("itertools.chain")
-        .iterator_with_attrs(<itertools::PyChainImpl as PyAttrs<'static>>::TABLE)
+        .iterator()
+        .attrs(<itertools::PyChainImpl as PyAttrs<'static>>::TABLE)
         .class_getitem()
         .ctor(Constructor::Typed(itertools::construct)),
     ItertoolsCycle("itertools.cycle")
         .iterator()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     /// The `__dataclass_params__` of a `@dataclass`, named as CPython's
     /// private `dataclasses._DataclassParams` reports itself.
@@ -919,15 +942,19 @@ native_types! {
     MissingType("dataclasses._MISSING_TYPE"),
     ItertoolsTakeWhile("itertools.takewhile")
         .iterator()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     ItertoolsDropWhile("itertools.dropwhile")
         .iterator()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     ItertoolsFilterFalse("itertools.filterfalse")
         .iterator()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     ItertoolsStarMap("itertools.starmap")
         .iterator()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     /// `object`, the root of every class.
     Object("object")
@@ -948,12 +975,15 @@ native_types! {
         .ctor(Constructor::Value(Partial::init)),
     ItertoolsAccumulate("itertools.accumulate")
         .iterator()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     ItertoolsBatched("itertools.batched")
         .iterator()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     ItertoolsZipLongest("itertools.zip_longest")
         .iterator()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     /// `types.GenericAlias`, the type of `list[int]`; qualified like
     /// `functools.partial`, so `type(list[int])` reads `<class 'types.GenericAlias'>`.
@@ -966,31 +996,38 @@ native_types! {
     ItertoolsCombinations("itertools.combinations")
         .iterator()
         .sync_iterable()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     ItertoolsCombinationsWithReplacement("itertools.combinations_with_replacement")
         .iterator()
         .sync_iterable()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     ItertoolsPermutations("itertools.permutations")
         .iterator()
         .sync_iterable()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     ItertoolsProduct("itertools.product")
         .iterator()
         .sync_iterable()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     ItertoolsGroupBy("itertools.groupby")
         .iterator()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     /// The sub-iterator `groupby` yields for each group — CPython's private
     /// `itertools._grouper`, named as such so `type()` matches.
     ItertoolsGrouper("itertools._grouper")
         .iterator()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     /// The iterator `tee()` hands out — CPython's private `itertools._tee`,
     /// which it nonetheless exposes on the module.
     ItertoolsTee("itertools._tee")
         .iterator()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     /// The read-ahead buffer those iterators share, CPython's
     /// `itertools._tee_dataobject`. Never reachable from Python except as
@@ -1023,13 +1060,15 @@ native_types! {
         .ctor(Constructor::Value(hashlib::blake2s_init)),
     /// The iterator `csv.reader()` returns, CPython's `_csv.reader`.
     CsvReader("_csv.reader")
-        .iterator(),
+        .iterator()
+        .attrs(IteratorMethods::TABLE),
     /// The object `csv.writer()` returns, CPython's `_csv.writer`.
     CsvWriter("_csv.writer")
         .attrs(<super::csv::PyCsvWriterImpl as PyAttrs<'static>>::TABLE),
     /// `csv.DictReader`, a class in CPython and so callable here.
     CsvDictReader("csv.DictReader")
         .iterator()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Call(csv::dict_reader_call)),
     /// `csv.DictWriter`, a class in CPython and so callable here.
     CsvDictWriter("csv.DictWriter")
@@ -1297,8 +1336,10 @@ native_types! {
     /// `statistics.StatisticsError`, raised for empty or too-small data sets.
     StatisticsError("statistics.StatisticsError", ValueError)
         .exc(ExcType::StatisticsError),
-    Map("map").builtin().iterator().ctor(Constructor::Call(builtin_map)),
-    Filter("filter").builtin().iterator().ctor(Constructor::Call(builtin_filter)),
+    Map("map").builtin().iterator()
+        .attrs(IteratorMethods::TABLE).ctor(Constructor::Call(builtin_map)),
+    Filter("filter").builtin().iterator()
+        .attrs(IteratorMethods::TABLE).ctor(Constructor::Call(builtin_filter)),
     /// `asyncio.Task`, whose `tp_name` is `_asyncio.Task`. Monty builds tasks only
     /// through `create_task`; calling the class directly is unsupported.
     Task("_asyncio.Task"),
