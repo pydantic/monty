@@ -1201,7 +1201,7 @@ fn translate(data: &mut [u8], from: &[u8], to: &[u8]) {
 }
 
 /// Holds immutable input across Python calls without borrowing the VM.
-enum DecoderInput<'h> {
+pub(super) enum DecoderInput<'h> {
     Bytes(PyBytes<'h>),
     Ascii(PyStr<'h>),
 }
@@ -1211,7 +1211,7 @@ impl<'h> DecoderInput<'h> {
         Self::new_described(value, vm, DECODE_INPUT_TYPES)
     }
 
-    fn new_described(value: &Value, vm: &VM<'h>, expected: &str) -> RunResult<Self> {
+    pub(super) fn new_described(value: &Value, vm: &VM<'h>, expected: &str) -> RunResult<Self> {
         match value.py_value(vm) {
             PyValue::Bytes(bytes) => Ok(Self::Bytes(bytes)),
             PyValue::Str(text) => {
@@ -1222,7 +1222,7 @@ impl<'h> DecoderInput<'h> {
         }
     }
 
-    fn as_slice<'a>(&'a self, vm: &'a VM<'h>) -> &'a [u8] {
+    pub(super) fn as_slice<'a>(&'a self, vm: &'a VM<'h>) -> &'a [u8] {
         match self {
             Self::Bytes(bytes) => bytes.as_slice(vm),
             Self::Ascii(text) => text.as_str(vm).as_bytes(),

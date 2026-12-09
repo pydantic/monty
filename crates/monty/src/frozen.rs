@@ -95,15 +95,18 @@ pub(crate) enum FrozenFunction {
     /// Validate a user length after both length and index hooks return.
     #[serde(rename = "builtins.len")]
     Len,
-    /// Call a suspendable protocol helper and validate its result.
-    #[serde(rename = "builtins.call_and_validate")]
-    CallAndValidate,
+    /// Resolve and run a user truth hook with length fallback.
+    #[serde(rename = "builtins.bool")]
+    Bool,
+    /// Test the result of the length slot when there is no boolean slot.
+    #[serde(rename = "builtins.len_truth")]
+    LenTruth,
     /// Negate a suspendable truth test.
     #[serde(rename = "builtins.not")]
     Not,
-    /// Validate a protocol result with its receiver available for error messages.
-    #[serde(rename = "builtins.call_and_validate_with_receiver")]
-    CallAndValidateWithReceiver,
+    /// Validate the result of a user index hook.
+    #[serde(rename = "builtins.index")]
+    Index,
 }
 
 impl FrozenFunction {
@@ -134,8 +137,9 @@ impl FrozenFunction {
             Self::LruCacheMiss => lru_cache::CACHE_MISS_SOURCE,
             Self::NextDefault => next::NEXT_DEFAULT_SOURCE,
             Self::Len => truthiness::LEN_SOURCE,
-            Self::CallAndValidate => truthiness::CALL_AND_VALIDATE_SOURCE,
-            Self::CallAndValidateWithReceiver => truthiness::CALL_AND_VALIDATE_WITH_RECEIVER_SOURCE,
+            Self::Bool => truthiness::BOOL_SOURCE,
+            Self::LenTruth => truthiness::LEN_TRUTH_SOURCE,
+            Self::Index => truthiness::INDEX_SOURCE,
             Self::Not => truthiness::NOT_SOURCE,
             Self::GetAnnotations => typing::GET_ANNOTATIONS_SOURCE,
             Self::ForwardRefEvaluate => forward_ref::EVALUATE_SOURCE,
@@ -180,7 +184,7 @@ impl FrozenFunction {
 
 /// Native primitives passed directly to internal Python functions.
 /// These identities and their signatures are part of the captured bytecode's ABI.
-#[monty_macros::explicit_discriminants(checksum = 0x4d3b_657f_2fd0_a2bf)]
+#[monty_macros::explicit_discriminants(checksum = 0x3380_47ba_fae3_db94)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, strum::Display)]
 #[strum(serialize_all = "snake_case")]
 pub(crate) enum FrozenFunctions {
@@ -218,24 +222,18 @@ pub(crate) enum FrozenFunctions {
     MatchClassNames = 15,
     /// Run __init_subclass__ after descriptor name hooks.
     InitSubclass = 16,
-    /// Complete a length protocol, including index coercion and validation.
-    Len = 17,
-    /// Complete truth testing, including validation or a length fallback.
-    Bool = 18,
     /// Complete and validate an index conversion without narrowing its magnitude.
     Index = 19,
-    /// Call a class-only `__len__` without validating its result yet.
-    GetLen = 20,
-    /// Call a class-only `__bool__` without validating its result yet.
-    GetBool = 21,
-    /// Call a class-only `__index__` without validating its result yet.
-    GetIndex = 22,
     /// Check a coerced length's sign and range.
     ValidateLength = 23,
     /// Require a boolean result from `__bool__`.
     ValidateBool = 24,
     /// Require an integer result from `__index__`.
     ValidateIndex = 25,
+    /// Resolve and bind a class-only truth, length, or index hook.
+    BindTruthHook = 26,
+    /// Invoke a bound truth hook, treating `None` as an opt-out.
+    InvokeBoolHook = 27,
 }
 
 /// Dispatches private helpers using the same argument ownership rules as public natives.
@@ -256,12 +254,9 @@ pub(crate) fn call_helper(function: FrozenFunctions, args: ArgValues, vm: &mut V
         FrozenFunctions::Store => lru_cache::call_store(args, vm).map(CallResult::Value),
         FrozenFunctions::TypeRepr => typing::call_type_repr(args, vm).map(CallResult::Value),
         FrozenFunctions::ValidateIterator => iter::call_validate_iterator(args, vm).map(CallResult::Value),
-        FrozenFunctions::Len
-        | FrozenFunctions::Bool
+        FrozenFunctions::BindTruthHook
+        | FrozenFunctions::InvokeBoolHook
         | FrozenFunctions::Index
-        | FrozenFunctions::GetLen
-        | FrozenFunctions::GetBool
-        | FrozenFunctions::GetIndex
         | FrozenFunctions::ValidateLength
         | FrozenFunctions::ValidateBool
         | FrozenFunctions::ValidateIndex => truthiness::call_helper(function, args, vm),

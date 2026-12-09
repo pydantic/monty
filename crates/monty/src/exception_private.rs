@@ -1905,11 +1905,6 @@ pub(crate) trait ExcTypeExt: Sized {
         Self::type_error(format!("'{type_name}' cannot be interpreted as a boolean"))
     }
 
-    /// `__bool__` must return an actual bool rather than another truth-testable value.
-    fn type_error_non_bool_return(type_name: &str) -> RunError {
-        Self::type_error(format!("__bool__ should return bool, returned {type_name}"))
-    }
-
     /// Creates an OverflowError for an int too large for an index-sized integer.
     ///
     /// This is CPython's `PyNumber_AsSsize_t` wording, used wherever a count or

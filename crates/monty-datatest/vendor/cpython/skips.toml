@@ -330,7 +330,6 @@
 "test.test_bool.BoolTest.test_fileclosed" = "Requires CPython os_helper and a writable fixture directory."
 "test.test_bool.BoolTest.test_from_bytes" = "Monty does not expose bool.from_bytes."
 "test.test_bool.BoolTest.test_invert_warnings" = "Monty does not emit DeprecationWarning for bool inversion."
-"test.test_bool.BoolTest.test_len_when_bool_raises_attributeerror" = "Monty does not fall back to __len__ when a __bool__ descriptor raises AttributeError."
 "test.test_bool.BoolTest.test_marshal" = "Monty does not provide marshal."
 "test.test_bool.BoolTest.test_operator" = "Monty does not provide operator."
 "test.test_bool.BoolTest.test_pickle" = "Monty does not provide pickle."

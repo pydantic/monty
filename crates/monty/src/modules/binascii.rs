@@ -22,7 +22,7 @@ use crate::{
     intern::StaticStrings,
     modules::{
         ModuleFunctions,
-        base64::{b64_decode, b64_encode_reserving, binascii_error, decode_input_described},
+        base64::{DecoderInput, b64_decode, b64_encode_reserving, binascii_error, decode_input_described},
     },
     py_value::PyValue,
     resource_checks::check_estimated_size,
@@ -167,7 +167,7 @@ fn call_b2a_base64(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(data, vm);
     defer_drop!(newline, vm);
 
-    let input = PyBytes::from_value(data, vm).ok_or_else(|| ExcType::type_error_bytes_like(data.py_type_name(vm)))?;
+    let input = encode_input(data, vm)?;
     let newline = newline.py_bool_sync(vm)?;
     let mut encoded = b64_encode_reserving(input.as_slice(vm), usize::from(newline), vm.heap.tracker())?;
     if newline {
@@ -183,12 +183,9 @@ fn call_a2b_base64(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(data, vm);
     defer_drop!(strict_mode, vm);
 
+    let input = DecoderInput::new_described(data, vm, "bytes, buffer or ASCII string")?;
     let strict = strict_mode.py_bool_sync(vm)?;
-    let decoded = b64_decode(
-        decode_input_described(data, vm, "bytes, buffer or ASCII string")?,
-        strict,
-        None,
-    )?;
+    let decoded = b64_decode(input.as_slice(vm), strict, None)?;
     Ok(Bytes::allocate(decoded, vm.heap))
 }
 
@@ -235,8 +232,9 @@ fn call_b2a_uu(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(data, vm);
     defer_drop!(backtick, vm);
 
+    let input = encode_input(data, vm)?;
     let backtick = backtick.py_bool_sync(vm)?;
-    let encoded = uu_encode(data.try_as_bytes(vm)?, backtick)?;
+    let encoded = uu_encode(input.as_slice(vm), backtick)?;
     Ok(Bytes::allocate(encoded, vm.heap))
 }
 
@@ -269,12 +267,13 @@ fn call_b2a_qp(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(istext, vm);
     defer_drop!(header, vm);
 
+    let input = encode_input(data, vm)?;
     let options = QpOptions {
         quotetabs: quotetabs.py_bool_sync(vm)?,
         istext: istext.py_bool_sync(vm)?,
         header: header.py_bool_sync(vm)?,
     };
-    let encoded = qp_encode(data.try_as_bytes(vm)?, options, vm.heap.tracker())?;
+    let encoded = qp_encode(input.as_slice(vm), options, vm.heap.tracker())?;
     Ok(Bytes::allocate(encoded, vm.heap))
 }
 
@@ -285,12 +284,15 @@ fn call_a2b_qp(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(data, vm);
     defer_drop!(header, vm);
 
+    let input = DecoderInput::new_described(data, vm, "bytes, buffer or ASCII string")?;
     let header = header.py_bool_sync(vm)?;
-    let decoded = qp_decode(
-        decode_input_described(data, vm, "bytes, buffer or ASCII string")?,
-        header,
-    );
+    let decoded = qp_decode(input.as_slice(vm), header);
     Ok(Bytes::allocate(decoded, vm.heap))
+}
+
+/// Validates an encoder buffer before flag hooks can run.
+fn encode_input<'h>(data: &Value, vm: &VM<'h>) -> RunResult<PyBytes<'h>> {
+    PyBytes::from_value(data, vm).ok_or_else(|| ExcType::type_error_bytes_like(data.py_type_name(vm)))
 }
 
 /// Argument shape for `hexlify(data, sep, bytes_per_sep=1)`.

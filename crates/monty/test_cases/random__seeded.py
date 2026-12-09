@@ -37,6 +37,31 @@ x = list(range(20))
 assert random.shuffle(x) is None
 assert x == [12, 7, 18, 11, 14, 19, 16, 9, 6, 15, 1, 17, 3, 2, 4, 10, 13, 5, 0, 8]
 
+
+class ChangingLength:
+    def __init__(self, next_length):
+        self.calls = 0
+        self.next_length = next_length
+
+    def __len__(self):
+        self.calls += 1
+        if self.calls == 1:
+            return 1
+        if self.next_length is None:
+            raise ValueError('second length failed')
+        return self.next_length
+
+    def __getitem__(self, index):
+        return index
+
+
+assert random.Random(0).choice(ChangingLength(2)) == 1
+try:
+    random.Random(0).choice(ChangingLength(None))
+    assert False, 'expected ValueError on the second length check'
+except ValueError as exc:
+    assert str(exc) == 'second length failed'
+
 # === sample(): the pool branch (small populations) and the set branch ===
 assert random.sample(range(100), 3) == [68, 15, 48]
 assert random.sample([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 8) == [2, 9, 5, 7, 6, 8, 3, 4]

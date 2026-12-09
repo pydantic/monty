@@ -4,47 +4,67 @@ use num_traits::Signed;
 
 use crate::{
     args::ArgValues,
+    builtins::BuiltinsFunctions,
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
     heap::{HeapObjectRead, HeapReadOutput},
-    modules::ModuleFunctions,
     types::{
-        PyTrait,
-        instance::{Instance, class_defines, class_dunder, validate_int_result},
+        Type, descriptor,
+        instance::{Instance, class_defines, class_member, validate_int_result},
     },
     value::Value,
 };
 
 /// Keeps length coercion and validation live across either user protocol call.
 pub(crate) const LEN_SOURCE: &str = r"
-def __monty_len(obj, get_len, index, validate):
-    return validate(index(get_len(obj)))
+def __monty_len(obj, bind, index, validate):
+    return validate(index(bind(obj, '__len__')()))
 ";
 
-/// Applies a second protocol step after the first one returns, possibly after suspension.
-pub(crate) const CALL_AND_VALIDATE_SOURCE: &str = r"
-def __monty_call_and_validate(obj, get_value, validate):
-    return validate(get_value(obj))
+pub(crate) const INDEX_SOURCE: &str = r"
+def __monty_index(obj, bind, validate):
+    return validate(bind(obj, '__index__')(), obj)
 ";
 
-/// Supplies the owner of a protocol method when validating its result.
-pub(crate) const CALL_AND_VALIDATE_WITH_RECEIVER_SOURCE: &str = r"
-def __monty_call_and_validate_with_receiver(obj, get_value, validate):
-    return validate(get_value(obj), obj)
+/// Only lookup failures trigger fallback, not exceptions from the bound hook.
+pub(crate) const BOOL_SOURCE: &str = r"
+def __monty_bool(obj, bind, invoke, validate_bool, index, validate_length, attribute_error):
+    try:
+        method = bind(obj, '__bool__')
+    except attribute_error:
+        pass
+    else:
+        return validate_bool(invoke(method, obj), obj)
+    try:
+        length = bind(obj, '__len__')
+    except attribute_error:
+        return True
+    return validate_length(index(length())) != 0
 ";
 
-/// Negates an arbitrary comparison result only after its truth test completes.
+pub(crate) const LEN_TRUTH_SOURCE: &str = r"
+def __monty_len_truth(obj, len):
+    return len(obj) != 0
+";
+
 pub(crate) const NOT_SOURCE: &str = r"
-def __monty_not(value, truth):
-    return not truth(value)
+def __monty_not(value):
+    return not value
 ";
 
 impl<'h> HeapObjectRead<'h, Instance> {
     /// Calls and validates `__index__` without narrowing its magnitude.
     pub(crate) fn call_index(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        self.call_and_validate(FrozenFunctions::GetIndex, FrozenFunctions::ValidateIndex, vm)
+        vm.call_frozen_exact(
+            FrozenFunction::Index,
+            [
+                self.clone_value(vm.heap),
+                Value::from(FrozenFunctions::BindTruthHook),
+                Value::from(FrozenFunctions::ValidateIndex),
+            ],
+        )
     }
 
     /// Calls and validates `__len__` using a resumable internal frame.
@@ -53,43 +73,37 @@ impl<'h> HeapObjectRead<'h, Instance> {
             FrozenFunction::Len,
             [
                 self.clone_value(vm.heap),
-                helper(FrozenFunctions::GetLen),
-                helper(FrozenFunctions::Index),
-                helper(FrozenFunctions::ValidateLength),
+                Value::from(FrozenFunctions::BindTruthHook),
+                Value::from(FrozenFunctions::Index),
+                Value::from(FrozenFunctions::ValidateLength),
             ],
         )
     }
 
-    /// Selects `__bool__`, then `__len__`, then default truth without testing a hook twice.
+    /// Uses the boolean slot if present, otherwise the ordinary length slot.
     pub(crate) fn call_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
         let class = self.get(vm.heap).class();
-        let hooks = if class_defines(class, "__bool__", vm) {
-            Some((FrozenFunctions::GetBool, FrozenFunctions::ValidateBool))
+        if class_defines(class, "__bool__", vm) {
+            vm.call_frozen_exact(
+                FrozenFunction::Bool,
+                [
+                    self.clone_value(vm.heap),
+                    Value::from(FrozenFunctions::BindTruthHook),
+                    Value::from(FrozenFunctions::InvokeBoolHook),
+                    Value::from(FrozenFunctions::ValidateBool),
+                    Value::from(FrozenFunctions::Index),
+                    Value::from(FrozenFunctions::ValidateLength),
+                    Value::from(Type::AttributeError),
+                ],
+            )
         } else if class_defines(class, "__len__", vm) {
-            Some((FrozenFunctions::Len, FrozenFunctions::Bool))
-        } else {
-            None
-        };
-        if let Some((get, validate)) = hooks {
-            self.call_and_validate(get, validate, vm)
+            vm.call_frozen_exact(
+                FrozenFunction::LenTruth,
+                [self.clone_value(vm.heap), Value::from(BuiltinsFunctions::Len)],
+            )
         } else {
             Ok(CallResult::Value(Value::Bool(true)))
         }
-    }
-
-    /// Keeps the validation step live across suspension in the getter.
-    fn call_and_validate(
-        &self,
-        get: FrozenFunctions,
-        validate: FrozenFunctions,
-        vm: &mut VM<'h>,
-    ) -> RunResult<CallResult> {
-        let function = if validate == FrozenFunctions::Bool {
-            FrozenFunction::CallAndValidate
-        } else {
-            FrozenFunction::CallAndValidateWithReceiver
-        };
-        vm.call_frozen_exact(function, [self.clone_value(vm.heap), helper(get), helper(validate)])
     }
 }
 
@@ -98,49 +112,34 @@ pub(crate) fn call_not(value: Value, vm: &mut VM<'_>) -> RunResult<CallResult> {
     if let Value::Bool(value) = value {
         Ok(CallResult::Value(Value::Bool(!value)))
     } else {
-        vm.call_frozen_exact(FrozenFunction::Not, [value, helper(FrozenFunctions::Bool)])
+        vm.call_frozen_exact(FrozenFunction::Not, [value])
     }
 }
 
 /// Dispatches the private protocol and validation helpers captured by frozen frames.
 pub(crate) fn call_helper(function: FrozenFunctions, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-    if matches!(function, FrozenFunctions::ValidateBool | FrozenFunctions::ValidateIndex) {
-        return validate_hook_result(function, args, vm).map(CallResult::Value);
-    }
-    let value = args.get_one_arg("truth protocol", vm.heap)?;
-    defer_drop!(value, vm);
     match function {
-        FrozenFunctions::Bool => value.py_bool(vm),
-        FrozenFunctions::Len => value.py_len(vm),
-        FrozenFunctions::Index => value.py_index(vm),
-        FrozenFunctions::GetBool | FrozenFunctions::GetLen | FrozenFunctions::GetIndex => {
-            let Some(HeapReadOutput::Instance(instance)) = value.read_heap(vm) else {
-                unreachable!("only user instances need protocol wrappers")
-            };
-            let dunder = match function {
-                FrozenFunctions::GetBool => {
-                    if matches!(
-                        class_dunder(instance.get(vm.heap).class(), "__bool__", vm),
-                        Some(Value::None)
-                    ) {
-                        return Err(ExcType::type_error_not_boolean(&value.py_type_name(vm)));
-                    }
-                    "__bool__"
-                }
-                FrozenFunctions::GetLen => "__len__",
-                _ => "__index__",
-            };
-            instance.call_dunder(dunder, vm)?.ok_or_else(|| {
-                if function == FrozenFunctions::GetLen {
-                    ExcType::type_error_no_len(&value.py_type_name(vm))
-                } else {
-                    ExcType::type_error_not_integer(&value.py_type_name(vm))
-                }
-            })
+        FrozenFunctions::BindTruthHook => bind_hook(args, vm),
+        FrozenFunctions::InvokeBoolHook => {
+            let (method, receiver) = args.get_two_args("invoke __bool__", vm.heap)?;
+            defer_drop!(receiver, vm);
+            defer_drop!(method, vm);
+            if matches!(method, Value::None) {
+                Err(ExcType::type_error_not_boolean(&receiver.py_type_name(vm)))
+            } else {
+                vm.call_function(method, ArgValues::Empty)
+            }
         }
-        FrozenFunctions::ValidateLength => {
-            // Negative lengths raise ValueError even when their magnitude exceeds i64.
-            if matches!(value, Value::Int(n) if *n < 0) || value.as_long_int(vm).is_some_and(Signed::is_negative) {
+        FrozenFunctions::ValidateBool | FrozenFunctions::ValidateIndex => {
+            validate_hook_result(function, args, vm).map(CallResult::Value)
+        }
+        FrozenFunctions::Index | FrozenFunctions::ValidateLength => {
+            let value = args.get_one_arg("length conversion", vm.heap)?;
+            defer_drop!(value, vm);
+            if function == FrozenFunctions::Index {
+                value.py_index(vm)
+            } else if matches!(value, Value::Int(n) if *n < 0) || value.as_long_int(vm).is_some_and(Signed::is_negative)
+            {
                 Err(ExcType::value_error_negative_len())
             } else {
                 value
@@ -152,27 +151,38 @@ pub(crate) fn call_helper(function: FrozenFunctions, args: ArgValues, vm: &mut V
     }
 }
 
-/// Validates a hook result. Older captured frames did not pass the receiver.
-fn validate_hook_result(function: FrozenFunctions, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
-    let (result, receiver) = args.get_one_two_args("truth protocol", vm.heap)?;
+/// Binds a class-only protocol method without invoking it.
+fn bind_hook(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+    let (receiver, name) = args.get_two_args("bind truth hook", vm.heap)?;
     defer_drop!(receiver, vm);
-    let owner = receiver.as_ref().map(|receiver| receiver.py_type_name(vm));
+    defer_drop!(name, vm);
+    let Some(HeapReadOutput::Instance(instance)) = receiver.read_heap(vm) else {
+        unreachable!("only user instances need protocol wrappers")
+    };
+    let class = instance.get(vm.heap).class();
+    let name = name.as_str(vm).expect("hook names are strings");
+    let member =
+        class_member(class, name, vm).ok_or_else(|| ExcType::attribute_error(receiver.py_type_name(vm), name))?;
+    defer_drop!(member, vm);
+    descriptor::get(member, Some(instance.id()), class, vm)
+}
+
+/// Checks the completed hook result without re-entering its protocol.
+fn validate_hook_result(function: FrozenFunctions, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+    let (result, receiver) = args.get_two_args("truth protocol", vm.heap)?;
+    defer_drop!(receiver, vm);
     if function == FrozenFunctions::ValidateIndex {
-        validate_int_result(result, "__index__", owner.as_deref(), vm)
+        let owner = receiver.py_type_name(vm);
+        validate_int_result(result, "__index__", &owner, vm)
     } else if matches!(result, Value::Bool(_)) {
         Ok(result)
     } else {
         defer_drop!(result, vm);
-        let got = result.py_type_name(vm);
-        Err(if let Some(owner) = owner {
-            ExcType::type_error_bad_dunder_return(owner, "__bool__", "a bool", got)
-        } else {
-            ExcType::type_error_non_bool_return(&got)
-        })
+        Err(ExcType::type_error_bad_dunder_return(
+            receiver.py_type_name(vm),
+            "__bool__",
+            "a bool",
+            result.py_type_name(vm),
+        ))
     }
-}
-
-/// Private helpers are passed as values so user globals cannot replace them.
-fn helper(function: FrozenFunctions) -> Value {
-    Value::ModuleFunction(ModuleFunctions::Frozen(function))
 }

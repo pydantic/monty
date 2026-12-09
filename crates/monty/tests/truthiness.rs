@@ -117,6 +117,42 @@ fn length_and_index_suspend() {
     }
 }
 
+#[test]
+fn only_suspended_binding_errors_trigger_length_fallback() {
+    let code = "\
+class Fallback:
+    @property
+    def __bool__(self):
+        ext_fn('lookup')
+        raise AttributeError('lookup failed')
+
+    def __len__(self):
+        return ext_fn('length')
+
+class FailedCall(Fallback):
+    def __bool__(self):
+        ext_fn('body')
+        raise AttributeError('body failed')
+
+try:
+    bool(FailedCall())
+    raise AssertionError('expected AttributeError')
+except AttributeError as exc:
+    assert str(exc) == 'body failed'
+
+bool(Fallback())";
+    let result = complete_calls(
+        start(code, CompileOptions::default()),
+        [
+            ("body", MontyObject::none()),
+            ("lookup", MontyObject::none()),
+            ("length", MontyObject::int(0)),
+        ],
+    )
+    .unwrap();
+    assert_eq!(result, MontyObject::bool(false));
+}
+
 /// Invalid returns are checked after resume, without leaking internal frames into tracebacks.
 #[test]
 fn resumed_hook_results_are_validated() {

@@ -709,7 +709,12 @@ struct ChoiceArgs {
 fn choice(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     let ChoiceArgs { seq } = ChoiceArgs::from_args(args, vm)?;
     defer_drop!(seq, vm);
-    let len = seq.py_len_sync(vm)?;
+    let len = if seq.py_len_sync(vm)? == 0 {
+        0
+    } else {
+        seq.py_len_sync(vm)?
+    };
+    // The second length can also be zero; rejection sampling would never finish.
     if len == 0 {
         return Err(ExcType::index_error("Cannot choose from an empty sequence"));
     }

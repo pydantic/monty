@@ -93,6 +93,33 @@ class BadBool:
 check_error(bool, BadBool(), TypeError, 'BadBool.__bool__() must return a bool, not int')
 
 
+class MissingMethod:
+    def __get__(self, obj, owner):
+        raise AttributeError('lookup failed')
+
+
+class MissingLength:
+    __len__ = MissingMethod()
+
+
+class MissingBoth(MissingLength):
+    __bool__ = MissingMethod()
+
+
+assert bool(MissingBoth()) is True
+check_error(bool, MissingLength(), AttributeError, 'lookup failed')
+check_error(len, MissingBoth(), AttributeError, 'lookup failed')
+
+
+class BlockedBool(Sized):
+    @property
+    def __bool__(self):
+        return None
+
+
+check_error(bool, BlockedBool(0), TypeError, "'BlockedBool' cannot be interpreted as a boolean")
+
+
 # === Missing hooks, noncallable hooks, and class-only lookup ===
 class Plain:
     pass
@@ -252,6 +279,23 @@ check_error(
     TypeError,
     "a bytes-like object is required, not 'str'",
 )
+for operation in [
+    lambda obj: binascii.b2a_uu('bad', backtick=obj),
+    lambda obj: binascii.b2a_qp('bad', quotetabs=obj),
+]:
+    check_error(operation, Raising(), TypeError, "a bytes-like object is required, not 'str'")
+for operation in [
+    lambda obj: binascii.a2b_base64([], strict_mode=obj),
+    lambda obj: binascii.a2b_qp([], header=obj),
+]:
+    check_error(operation, Raising(), TypeError, "argument should be bytes, buffer or ASCII string, not 'list'")
+check_error(
+    lambda obj: binascii.a2b_base64('é', strict_mode=obj),
+    Raising(),
+    ValueError,
+    'string argument should contain only ASCII characters',
+)
+check_error(lambda obj: binascii.b2a_uu(b'a' * 46, backtick=obj), Raising(), ValueError, 'truth failed')
 
 # === Range lengths use the Python index width, not allocation size ===
 assert len(range(sys.maxsize)) == sys.maxsize

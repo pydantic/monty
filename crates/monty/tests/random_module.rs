@@ -7,7 +7,7 @@ use insta::assert_snapshot;
 use monty::{Dump, MontyRepl, MontyRun, ReplProgress, RunProgress, Session, SessionRef, dump};
 use monty_types::{
     CompileOptions, ExcType, ExtFunctionResult, MontyException, MontyObject, MontyType, OsFunctionCall, OsPolicy,
-    PrintWriter, PrintWriterCallback, RandomSeed, RandomStart, ResourceTracker, UrandomArgs,
+    PrintWriter, PrintWriterCallback, RandomSeed, RandomStart, ResourceLimits, ResourceTracker, UrandomArgs,
     unstable::{self, MontyNode},
 };
 
@@ -172,6 +172,31 @@ fn explicit_seed_with_no_argument_reseeds_from_entropy() {
         .into_complete()
         .unwrap();
     assert_ne!(result, MontyObject::float(0.639_426_798_457_883_7));
+}
+
+#[test]
+fn choice_rejects_a_zero_draw_bound() {
+    let code = "\
+import random
+
+class Shrinking:
+    size = 2
+
+    def __len__(self):
+        self.size -= 1
+        return self.size
+
+random.choice(Shrinking())";
+    let mut runner = runner_with(code, RandomStart::Seed(RandomSeed::Int(0.into())));
+    let error = runner
+        .run(
+            vec![],
+            ResourceTracker::new(ResourceLimits::default().max_feed_duration(Duration::from_secs(1))),
+            PrintWriter::Disabled,
+        )
+        .unwrap_err();
+    assert_eq!(error.exc_type(), ExcType::IndexError);
+    assert_snapshot!(error.message().unwrap(), @"Cannot choose from an empty sequence");
 }
 
 // ---------------------------------------------------------------------------

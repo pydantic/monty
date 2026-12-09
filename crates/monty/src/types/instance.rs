@@ -82,16 +82,6 @@ impl Instance {
 }
 
 impl<'h> HeapObjectRead<'h, Instance> {
-    /// Calls a class-only special method without imposing a synchronous boundary.
-    pub(crate) fn call_dunder(&self, name: &str, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        if let Some(member) = class_member(self.get(vm.heap).class(), name, vm) {
-            defer_drop!(member, vm);
-            call_member_bound(member, self.id(), ArgValues::Empty, vm).map(Some)
-        } else {
-            Ok(None)
-        }
-    }
-
     /// Returns a synchronous containment hook's raw result so its truth test can suspend separately.
     pub(crate) fn contains_result(&self, item: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         let class_id = self.get(vm.heap).class();
@@ -734,18 +724,13 @@ fn call_int_dunder(self_id: HeapId, dunder: &'static str, vm: &mut VM<'_>) -> Ru
     instance_call_dunder_sync(self_id, dunder, None, vm)?
         .map(|result| {
             let owner = class_name(instance_class(self_id, vm), vm.heap, vm.interns);
-            validate_int_result(result, dunder, Some(&owner), vm)
+            validate_int_result(result, dunder, &owner, vm)
         })
         .transpose()
 }
 
 /// Validates integer protocol results without invoking another conversion hook.
-pub(crate) fn validate_int_result(
-    result: Value,
-    dunder: &str,
-    owner: Option<&str>,
-    vm: &mut VM<'_>,
-) -> RunResult<Value> {
+pub(crate) fn validate_int_result(result: Value, dunder: &str, owner: &str, vm: &mut VM<'_>) -> RunResult<Value> {
     if let Value::Bool(b) = result {
         Ok(Value::Int(i64::from(b)))
     } else if matches!(result, Value::Int(_) | Value::InternLongInt(_))
@@ -755,11 +740,7 @@ pub(crate) fn validate_int_result(
     } else {
         defer_drop!(result, vm);
         let got = result.py_type_name(vm);
-        Err(if let Some(owner) = owner {
-            ExcType::type_error_bad_dunder_return(owner, dunder, "an int", got)
-        } else {
-            ExcType::type_error(format!("{dunder} returned non-int (type {got})"))
-        })
+        Err(ExcType::type_error_bad_dunder_return(owner, dunder, "an int", got))
     }
 }
 
