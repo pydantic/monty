@@ -10,6 +10,7 @@ container inputs and indexed errors.
 Two `tests/types/unions/test_union.py` cases check unions of containers; two `tests/test_errors.py` rows check
 whether a `ValidationError` message includes the input.
 Both interpreters use the upstream assertions and expected error messages.
+The [public API test triage](TRIAGE.md) identifies the next cohorts, their blockers, and which cases have passed outside CI.
 
 ## Collection and execution
 
