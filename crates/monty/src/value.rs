@@ -1912,6 +1912,13 @@ impl Value {
         }
     }
 
+    /// Moves the value out, leaving `Undefined` in its slot.
+    #[must_use]
+    #[inline]
+    pub(crate) fn take(&mut self) -> Self {
+        mem::replace(self, Self::Undefined)
+    }
+
     /// Clones a value with proper heap reference counting.
     ///
     /// For immediate values (Int, Bool, None, etc.), this performs a simple copy.

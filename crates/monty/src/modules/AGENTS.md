@@ -88,16 +88,14 @@ struct NormalizeArgs {
 }
 ```
 
-Calling and consuming — sketch; see `unicodedata.rs` for the real body (note
-`defer_drop!` for fields that hold heap refs):
+The normalization handler borrows both fields with `bind`.
+The guard releases both strings if parsing the form raises.
 
 ```rust
-fn call_normalize(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let NormalizeArgs { form, unistr } = NormalizeArgs::from_args(args, vm)?;
-    defer_drop!(unistr, vm);
-    let normalized = form.apply(unistr.as_str(vm)); // sketch — do the work here
-    // ... allocate and return the result; the guard releases `unistr`
-}
+args.bind(vm, |args: &NormalizeArgs, vm| {
+    let form = NormForm::parse(args.form.as_str(vm))?;
+    normalize_with(form, args.unistr.as_str(vm), vm.heap)
+})
 ```
 
 ### 3. Field rules

@@ -2,6 +2,8 @@ use monty_types::ResourceTracker;
 use num_bigint::BigInt;
 
 use super::*;
+#[cfg(feature = "ref-count-return")]
+use crate::args::ArgPosIter;
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
     bytecode::VM,
@@ -66,6 +68,63 @@ fn positional_only_name_retains_heap_keyword_identity() {
         assert_eq!(pairs.len(), 1);
         assert_eq!(pairs[0].0.ref_id(), Some(key_id));
         assert!(matches!(pairs[0].1, Value::Int(2)));
+    });
+}
+
+#[cfg(feature = "ref-count-return")]
+#[test]
+fn bound_args_release_remaining_fields_on_error() {
+    with_test_vm(|vm| {
+        let value = Value::from_str("as_integer_ratio", vm.heap);
+        let id = value.ref_id().unwrap();
+        let args = ArgValues::from_parts(
+            vec![value.clone_with_heap(vm.heap)],
+            KwargsValues::Pairs(vec![(value.clone_with_heap(vm.heap), value)]),
+        );
+        let mut taken = Value::Undefined;
+        let result: RunResult<()> = args.bind_mut(vm, |args: &mut HeapKeywordArgs, _| {
+            taken = args.as_integer_ratio.take();
+            Err(ExcType::value_error("handler failed"))
+        });
+        defer_drop!(taken, vm);
+        assert!(result.is_err());
+        assert_eq!(taken.ref_id(), Some(id));
+        assert_eq!(vm.heap.get_refcount(id), 1);
+    });
+}
+
+#[test]
+fn bind_pos_checks_zero_arguments_before_calling_handler() {
+    with_test_vm(|vm| {
+        let result = ArgValues::Empty.bind_pos("empty", vm, |(), _| Ok(42));
+        assert_eq!(result.unwrap(), 42);
+        let value = Value::from_str("as_integer_ratio", vm.heap);
+        let result: RunResult<()> = ArgValues::One(value).bind_pos("empty", vm, |(), _| {
+            panic!("arity check should reject the argument");
+        });
+        assert!(result.is_err());
+    });
+}
+
+#[cfg(feature = "ref-count-return")]
+#[test]
+fn bind_pos_mut_drops_unconsumed_values_on_error() {
+    with_test_vm(|vm| {
+        let value = Value::from_str("as_integer_ratio", vm.heap);
+        let id = value.ref_id().unwrap();
+        let args = ArgValues::from_parts(
+            vec![value.clone_with_heap(vm.heap), value.clone_with_heap(vm.heap), value],
+            KwargsValues::Empty,
+        );
+        let mut taken = Value::Undefined;
+        let result: RunResult<()> = args.bind_pos_mut("variadic", vm, |args: &mut ArgPosIter, _| {
+            taken = args.next().expect("first argument");
+            Err(ExcType::value_error("handler failed"))
+        });
+        defer_drop!(taken, vm);
+        assert!(result.is_err());
+        assert_eq!(taken.ref_id(), Some(id));
+        assert_eq!(vm.heap.get_refcount(id), 1);
     });
 }
 

@@ -31,9 +31,14 @@ struct DatetimeArgs {
     tzinfo: Value,
 }
 
-let DatetimeArgs { year, month, day, hour, tzinfo } =
-    DatetimeArgs::from_args(args, vm)?;
+let year = args.bind(vm, |args: &DatetimeArgs, _vm| Ok(args.year))?;
 ```
+
+`ArgValues::bind` binds to the type of the closure's first parameter and lends it to the closure.
+Use `bind_mut` with `|args: &mut DatetimeArgs, vm|` to modify or take fields.
+On a field of type `Value`, `take()` moves out the value and leaves `Value::Undefined`.
+If binding fails, the closure is skipped.
+When the closure returns, including on error, the guard drops whatever the argument struct still owns.
 
 Fields must appear in Python signature order:
 `[pos_only…] [pos_or_keyword…] [varargs] [kw_only…] [varkwargs]`, with
@@ -121,6 +126,23 @@ variant used for kwarg matching; neither applies to `varargs`/`varkwargs`
 fields). All are documented inline in
 [`src/from_args.rs`](src/from_args.rs), which also carries `#[cfg(test)]`
 unit tests for every attribute-validation error.
+
+## Positional arguments
+
+For a positional signature, `bind_pos` and `bind_pos_mut` take the function name for error messages.
+The closure parameter selects the existing positional extractor.
+
+| Closure parameter type | Arity |
+| --- | --- |
+| `()` | Exactly zero |
+| `ZeroOrOne` | Zero or one |
+| `One` | Exactly one |
+| `OneOrTwo` | One or two |
+| `Two` | Exactly two |
+| `ArgPosIter` | Any number |
+
+For example, the dictionary methods that take a key and an optional default use
+`args.bind_pos_mut("pop", vm, |OneOrTwo(key, default), vm| { ... })`.
 
 ## `#[derive(ToArgs)]`
 
