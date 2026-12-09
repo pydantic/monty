@@ -363,6 +363,11 @@ mod tests {
                 "duplicate Python attribute name",
             ),
             (
+                "pytrait_adapters(__next__)",
+                "#[pymethod(DunderNext)] fn next() {}",
+                "duplicate Python attribute name",
+            ),
+            (
                 "pytrait_adapters(__eq__)",
                 "#[pymethod(DunderEq)] fn equal() {}",
                 "duplicate Python attribute name",
