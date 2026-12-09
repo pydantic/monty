@@ -111,6 +111,9 @@ assert Any_.dump_python(
 assert error(lambda: Any_.dump_python(b'\xff', mode='json')) == (
     "'utf-8' codec can't decode byte 0xff in position 0: invalid utf-8"
 )
+assert error(lambda: Any_.dump_python(b'a\xe2\x82', mode='json')) == (
+    "'utf-8' codec can't decode byte 0xe2 in position 1: invalid utf-8"
+)
 # the class in the message is `<class '__main__.Plain'>` on pydantic and `<class 'Plain'>` on Monty
 assert error(lambda: Any_.dump_python(plain, mode='json')).startswith('Unable to serialize unknown type: <class ')
 assert error(lambda: Any_.dump_python([plain], mode='json')).endswith("Plain'>")
@@ -123,6 +126,7 @@ assert error(lambda: Any_.dump_python(len, mode='json')) == (
 assert Any_.dump_python(
     {1: 1, None: 3, 1.5: 4, 'a': 5, b'b': 6, date(2020, 1, 1): 7, Decimal('2.5'): 8, (1, 2): 9}, mode='json'
 ) == {'1': 1, 'None': 3, '1.5': 4, 'a': 5, 'b': 6, '2020-01-01': 7, '2.5': 8, '1,2': 9}
+assert Any_.dump_python({('a', (2, (), 'é')): 1}, mode='json') == {'a,2,,é': 1}
 assert Any_.dump_python({True: 1, False: 2}, mode='json') == {'true': 1, 'false': 2}
 assert Any_.dump_python({float('inf'): 1}, mode='json') == {'None': 1}
 assert TypeAdapter(dict[float, int]).dump_python({float('inf'): 1}, mode='json') == {'inf': 1}
@@ -335,6 +339,30 @@ assert NodeAdapter.dump_python(chain(2)) == {'next': {'next': {'next': None}}}
 # === exclude_none applies to a dataclass's typed fields only ===
 assert FooAdapter.dump_python(Foo(1), exclude_none=True) == {'x': 1, 'z': []}
 assert FooAdapter.dump_json(Foo(1), exclude_none=True) == b'{"x":1,"z":[]}'
+
+
+class FooChild(Foo):
+    pass
+
+
+assert FooAdapter.dump_python(FooChild(1), exclude_none=True) == {'x': 1, 'z': []}
+assert FooAdapter.dump_json(FooChild(1), exclude_none=True) == b'{"x":1,"z":[]}'
+assert TypeAdapter(Foo | int).dump_python(FooChild(1), exclude_none=True) == {'x': 1, 'z': []}
+
+
+@dataclass
+class Parent:
+    value: int
+
+
+@dataclass
+class Child(Parent):
+    value: int
+    name: str
+
+
+assert TypeAdapter(Parent).dump_python(Child(1, 'child')) == {'value': 1}
+assert TypeAdapter(Parent | Child).dump_python(Child(1, 'child')) == {'value': 1, 'name': 'child'}
 assert TypeAdapter(list[Foo]).dump_python([Foo(1)], exclude_none=True) == [{'x': 1, 'z': []}]
 assert Any_.dump_python(Foo(1), exclude_none=True) == {'x': 1, 'y': None, 'z': []}
 assert TypeAdapter(dict[str, Any]).dump_python({'a': None, 'b': 1}, exclude_none=True) == {'a': None, 'b': 1}

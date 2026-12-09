@@ -32,7 +32,7 @@ use crate::{
         input::{ArgumentsShape, Input, InputKind, Mapping, Match, SeqKind, Sequence},
     },
     types::{
-        Bytes,
+        Bytes, TypeRef,
         decimal::{self as decimal_type, context::Rounding, py as py_decimal},
         hash_table::{TableCursor, TableScan},
     },
@@ -414,9 +414,14 @@ impl Input for PyInput {
             Some(HeapData::NamedTuple(tuple)) => {
                 (Some(SeqKind::Tuple), PySequence::indexed(self, tuple.items().len(), vm))
             }
-            Some(HeapData::Set(set)) => (Some(SeqKind::Set), PySequence::items(set.iter(), vm)),
-            Some(HeapData::FrozenSet(set)) => (Some(SeqKind::FrozenSet), PySequence::items(set.storage().iter(), vm)),
-            Some(HeapData::Deque(deque)) => (None, PySequence::items(deque.iter(), vm)),
+            Some(HeapData::Set(set)) if !strict || kind == SeqKind::Set => {
+                (Some(SeqKind::Set), PySequence::items(set.len(), set.iter(), vm)?)
+            }
+            Some(HeapData::FrozenSet(set)) if !strict || kind == SeqKind::FrozenSet => (
+                Some(SeqKind::FrozenSet),
+                PySequence::items(set.len(), set.storage().iter(), vm)?,
+            ),
+            Some(HeapData::Deque(deque)) if !strict => (None, PySequence::items(deque.len(), deque.iter(), vm)?),
             _ => return self.error(sequence_error(kind), vm),
         };
         let exact = actual == Some(kind);
@@ -448,7 +453,11 @@ impl Input for PyInput {
 
     fn instance_of(&self, class_id: HeapId, vm: &VM<'_>) -> Option<Value> {
         match self.heap_data(vm) {
-            Some(HeapData::Instance(instance)) if instance.class() == class_id => Some(self.clone_value(vm)),
+            Some(HeapData::Instance(instance))
+                if TypeRef::Class(instance.class()).is_subclass_of(TypeRef::Class(class_id), vm.heap) =>
+            {
+                Some(self.clone_value(vm))
+            }
             _ => None,
         }
     }
@@ -523,11 +532,16 @@ impl PySequence {
     }
 
     /// Snapshots `items`, taking a reference to each.
-    fn items<'v>(items: impl Iterator<Item = &'v Value>, vm: &VM<'_>) -> Self {
-        Self::Items {
-            items: items.map(|item| item.clone_with_heap(vm.heap)).collect(),
+    fn items<'v>(len: usize, items: impl Iterator<Item = &'v Value>, vm: &VM<'_>) -> ValResult<Self> {
+        vm.heap
+            .tracker()
+            .check_allocation(len.saturating_mul(size_of::<Value>()))?;
+        let mut snapshot = Vec::with_capacity(len);
+        snapshot.extend(items.map(|item| item.clone_with_heap(vm.heap)));
+        Ok(Self::Items {
+            items: snapshot,
             index: 0,
-        }
+        })
     }
 }
 

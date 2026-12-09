@@ -38,12 +38,17 @@ pub(crate) enum InfNan {
 /// `ValidationError.json()`.
 pub(crate) const RECURSION_LIMIT: usize = 255;
 
+/// Bounds the uninterruptible decimal conversion while accepting more digits than `str(int)`.
+const MAX_JSON_INTEGER_BITS: u64 = 128 * 1024;
+
 /// What `ValidationError.json()` writes for a value its recursion guard stops.
 const RECURSION_PLACEHOLDER: &str = "...";
 
 /// Accumulates one JSON document.
 pub(crate) struct JsonWriter<'t> {
     out: StringBuilder<'t>,
+    tracker: &'t ResourceTracker,
+    key_steps: usize,
     /// Spaces per nesting level, `None` for compact output.
     indent: Option<usize>,
     inf_nan: InfNan,
@@ -57,6 +62,8 @@ impl<'t> JsonWriter<'t> {
     pub(crate) fn new(indent: Option<usize>, inf_nan: InfNan, tracker: &'t ResourceTracker) -> Self {
         Self {
             out: StringBuilder::new(tracker),
+            tracker,
+            key_steps: 0,
             indent,
             inf_nan,
             ensure_ascii: false,
@@ -88,6 +95,14 @@ impl<'t> JsonWriter<'t> {
     }
 
     pub(crate) fn bigint(&mut self, value: &BigInt) -> RunResult<()> {
+        if value.bits() > MAX_JSON_INTEGER_BITS {
+            let surface = if self.inf_nan == InfNan::Constants {
+                Surface::ErrorJson
+            } else {
+                Surface::DumpJson
+            };
+            return Err(surface.serde_error(format_args!("integer exceeds {MAX_JSON_INTEGER_BITS}-bit limit")));
+        }
         Ok(self.out.push_str(&value.to_string())?)
     }
 
@@ -233,7 +248,9 @@ impl<'t> JsonWriter<'t> {
             MontyNode::Dict(pairs) => {
                 self.begin_object()?;
                 for (key, item) in pairs {
-                    self.key(&node_key(unstable::child(value, *key), self.inf_nan)?)?;
+                    let mut text = StringBuilder::new(self.tracker);
+                    self.node_key(unstable::child(value, *key), depth + 1, &mut text)?;
+                    self.key(&text.finish_raw()?)?;
                     self.node(unstable::child(value, *item), depth + 1)?;
                 }
                 self.end_object()
@@ -249,6 +266,42 @@ impl<'t> JsonWriter<'t> {
             self.node(unstable::child(holder, *item), depth + 1)?;
         }
         self.end_array()
+    }
+
+    /// Writes a payload dict key, joining tuple items with commas.
+    fn node_key(&mut self, key: ObjectRef<'_>, depth: usize, out: &mut StringBuilder<'_>) -> RunResult<()> {
+        self.key_steps += 1;
+        self.tracker.check_memory_time_every(self.key_steps)?;
+        if depth > RECURSION_LIMIT {
+            return Ok(out.push_str(RECURSION_PLACEHOLDER)?);
+        }
+        let surface = Surface::ErrorJson;
+        match unstable::node(key) {
+            MontyNode::None => out.push_str("None")?,
+            MontyNode::Bool(b) => out.push_str(bool_text(*b))?,
+            MontyNode::Int(i) => out.push_str(itoa::Buffer::new().format(*i))?,
+            MontyNode::BigInt(b) => out.push_str(&surface.bigint_key(b)?)?,
+            MontyNode::Float(f) => out.push_str(&float_key(*f, self.inf_nan))?,
+            MontyNode::Cycle(_) => out.push_str(RECURSION_PLACEHOLDER)?,
+            MontyNode::Bytes(b) => out.push_str(surface.utf8_key(b)?)?,
+            MontyNode::String(s) | MontyNode::Repr(s) | MontyNode::Path(s) | MontyNode::Decimal(s) => {
+                out.push_str(s)?;
+            }
+            MontyNode::Tuple(items) | MontyNode::NamedTuple { values: items, .. } => {
+                for (index, item) in items.iter().enumerate() {
+                    if index != 0 {
+                        out.push(',')?;
+                    }
+                    self.node_key(unstable::child(key, *item), depth + 1, out)?;
+                }
+            }
+            MontyNode::List(_) => return Err(surface.invalid_key("list")),
+            MontyNode::Set(_) => return Err(surface.invalid_key("set")),
+            MontyNode::FrozenSet(_) => return Err(surface.invalid_key("frozenset")),
+            MontyNode::Dict(_) => return Err(surface.invalid_key("dict")),
+            other => out.push_str(&node_text(key, other))?,
+        }
+        Ok(())
     }
 }
 
@@ -273,33 +326,6 @@ fn node_text(value: ObjectRef<'_>, node: &MontyNode) -> String {
         MontyNode::Ellipsis => "Ellipsis".to_owned(),
         MontyNode::NotImplemented => "NotImplemented".to_owned(),
         _ => value.py_repr(),
-    }
-}
-
-/// A payload dict key as pydantic's `json()` writes it: a tuple's items
-/// joined by commas, containers refused, scalars as their text.
-fn node_key(key: ObjectRef<'_>, inf_nan: InfNan) -> RunResult<String> {
-    let surface = Surface::ErrorJson;
-    match unstable::node(key) {
-        MontyNode::None => Ok("None".to_owned()),
-        MontyNode::Bool(b) => Ok(bool_text(*b).to_owned()),
-        MontyNode::Int(i) => Ok(i.to_string()),
-        MontyNode::BigInt(b) => surface.bigint_key(b),
-        MontyNode::Float(f) => Ok(float_key(*f, inf_nan)),
-        MontyNode::Cycle(_) => Ok(RECURSION_PLACEHOLDER.to_owned()),
-        MontyNode::Bytes(b) => surface.utf8_key(b).map(str::to_owned),
-        MontyNode::Tuple(items) | MontyNode::NamedTuple { values: items, .. } => {
-            let parts = items
-                .iter()
-                .map(|item| node_key(unstable::child(key, *item), inf_nan))
-                .collect::<RunResult<Vec<_>>>()?;
-            Ok(parts.join(","))
-        }
-        MontyNode::List(_) => Err(surface.invalid_key("list")),
-        MontyNode::Set(_) => Err(surface.invalid_key("set")),
-        MontyNode::FrozenSet(_) => Err(surface.invalid_key("frozenset")),
-        MontyNode::Dict(_) => Err(surface.invalid_key("dict")),
-        other => Ok(node_text(key, other)),
     }
 }
 

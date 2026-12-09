@@ -35,9 +35,10 @@ use crate::{
             json_writer::{InfNan, JsonWriter, RECURSION_LIMIT, Surface, bool_text, complex_text, float_key},
         },
     },
+    string_builder::StringBuilder,
     types::{
-        Bytes, Dict, List, Set, Tuple, date as date_type, datetime as datetime_type, set::FrozenSet, time as time_type,
-        timedelta as timedelta_type,
+        Bytes, Dict, List, Set, Tuple, TypeRef, date as date_type, datetime as datetime_type, set::FrozenSet,
+        time as time_type, timedelta as timedelta_type,
     },
     value::Value,
 };
@@ -220,7 +221,7 @@ impl<'a> Serializer<'a> {
                 _ => self.infer(value, sink, vm),
             },
             Validator::Dataclass(dataclass) => match heap_data(value, vm) {
-                Some((id, HeapData::Instance(instance))) if is_class(dataclass, instance.class()) => {
+                Some((id, HeapData::Instance(instance))) if matches_class(dataclass, instance.class(), vm) => {
                     self.dataclass(id, dataclass, sink, vm)
                 }
                 _ => self.infer(value, sink, vm),
@@ -259,12 +260,15 @@ impl<'a> Serializer<'a> {
         }
     }
 
-    /// The member under `id` that takes `value` in the lax retry, which only
-    /// a number reaches: an `int` takes a bool, a `float` a bool or an int it can hold.
+    /// The member under `id` that accepts a numeric conversion or a dataclass subclass.
     fn lax_fit(&self, id: ValidatorId, value: &Value, vm: &VM<'_>) -> Option<ValidatorId> {
         match self.arena.get(id) {
             Validator::Int => matches!(value, Value::Bool(_)).then_some(id),
             Validator::Float => matches!(int_as_float(value, vm), Some(Ok(_))).then_some(id),
+            Validator::Dataclass(dataclass) => match heap_data(value, vm) {
+                Some((_, HeapData::Instance(instance))) if matches_class(dataclass, instance.class(), vm) => Some(id),
+                _ => None,
+            },
             Validator::Nullable(inner) => self.lax_fit(*inner, value, vm),
             Validator::Union(choices) => choices.iter().find_map(|choice| self.lax_fit(*choice, value, vm)),
             _ => None,
@@ -301,7 +305,9 @@ impl<'a> Serializer<'a> {
             Validator::Union(choices) => choices.iter().any(|choice| self.fits(*choice, value, vm)),
             Validator::Nullable(inner) => matches!(value, Value::None) || self.fits(*inner, value, vm),
             Validator::Dataclass(dataclass) => match data {
-                Some(HeapData::Instance(instance)) => is_class(dataclass, instance.class()),
+                Some(HeapData::Instance(instance)) => {
+                    matches!(dataclass.class, Value::Ref(id) if id == instance.class())
+                }
                 _ => false,
             },
         }
@@ -656,8 +662,9 @@ impl<'a> Serializer<'a> {
                 sink.key(Key::Text(&float_key(*f, InfNan::Constants)), vm)
             }
             (Mode::Json, _) => {
-                let text = self.key_text(key, vm)?;
-                sink.key(Key::Text(&text), vm)
+                let mut text = StringBuilder::new(vm.heap.tracker());
+                self.write_key_text(key, self.depth, &mut text, vm)?;
+                sink.key(Key::Text(&text.finish_raw()?), vm)
             }
         }
     }
@@ -665,43 +672,56 @@ impl<'a> Serializer<'a> {
     /// pydantic's JSON object key for a value: strings as they are, `None`
     /// for `None` and non-finite floats, `true` / `false`, a number's text,
     /// ISO text for temporal values, a tuple's keys joined by commas.
-    fn key_text(&mut self, key: &Value, vm: &VM<'_>) -> RunResult<String> {
+    fn write_key_text(&mut self, key: &Value, depth: usize, out: &mut StringBuilder<'_>, vm: &VM<'_>) -> RunResult<()> {
         // A tuple key shared within itself expands once per reference, so keys count as steps too.
         self.step(vm)?;
-        match key.as_str(vm) {
-            Some(text) => Ok(text.to_owned()),
-            None => match key {
-                Value::None => Ok("None".to_owned()),
-                Value::Bool(b) => Ok(bool_text(*b).to_owned()),
-                Value::Int(i) => Ok(i.to_string()),
-                Value::Float(f) => Ok(float_key(*f, InfNan::Null)),
-                Value::InternBytes(id) => self.surface.utf8_key(vm.interns.get_bytes(*id)).map(str::to_owned),
-                Value::InternLongInt(id) => self.surface.bigint_key(vm.interns.get_long_int(*id)),
-                Value::Ref(id) => match vm.heap.get(*id) {
-                    HeapData::Bytes(bytes) => self.surface.utf8_key(bytes.as_slice()).map(str::to_owned),
-                    HeapData::LongInt(big) => self.surface.bigint_key(big.inner()),
-                    HeapData::Decimal(decimal) => Ok(decimal.to_sci_string(false, self.options.capitals)),
-                    HeapData::Complex(complex) => Ok(complex_text(complex.real, complex.imag)),
-                    HeapData::Date(_) | HeapData::DateTime(_) | HeapData::Time(_) | HeapData::TimeDelta(_) => {
-                        temporal_text(*id, vm).ok_or_else(|| Self::unknown_type(key, vm))
-                    }
-                    HeapData::Tuple(tuple) => self.joined_keys(tuple.as_slice(), vm),
-                    HeapData::NamedTuple(nt) => self.joined_keys(nt.items(), vm),
-                    HeapData::FrozenSet(_) => Err(self.surface.invalid_key("frozenset")),
-                    _ => Err(Self::unknown_type(key, vm)),
-                },
-                _ => Err(Self::unknown_type(key, vm)),
-            },
+        if depth >= RECURSION_LIMIT {
+            return Err(self.circular("depth exceeded"));
         }
+        if let Some(text) = key.as_str(vm) {
+            out.push_str(text)?;
+        } else {
+            match key {
+                Value::None => out.push_str("None")?,
+                Value::Bool(b) => out.push_str(bool_text(*b))?,
+                Value::Int(i) => out.push_str(itoa::Buffer::new().format(*i))?,
+                Value::Float(f) => out.push_str(&float_key(*f, InfNan::Null))?,
+                Value::InternBytes(id) => out.push_str(self.surface.utf8_key(vm.interns.get_bytes(*id))?)?,
+                Value::InternLongInt(id) => out.push_str(&self.surface.bigint_key(vm.interns.get_long_int(*id))?)?,
+                Value::Ref(id) => match vm.heap.get(*id) {
+                    HeapData::Bytes(bytes) => out.push_str(self.surface.utf8_key(bytes.as_slice())?)?,
+                    HeapData::LongInt(big) => out.push_str(&self.surface.bigint_key(big.inner())?)?,
+                    HeapData::Decimal(decimal) => out.push_str(&decimal.to_sci_string(false, self.options.capitals))?,
+                    HeapData::Complex(complex) => out.push_str(&complex_text(complex.real, complex.imag))?,
+                    HeapData::Date(_) | HeapData::DateTime(_) | HeapData::Time(_) | HeapData::TimeDelta(_) => {
+                        out.push_str(&temporal_text(*id, vm).ok_or_else(|| Self::unknown_type(key, vm))?)?;
+                    }
+                    HeapData::Tuple(tuple) => self.write_tuple_key(tuple.as_slice(), depth, out, vm)?,
+                    HeapData::NamedTuple(nt) => self.write_tuple_key(nt.items(), depth, out, vm)?,
+                    HeapData::FrozenSet(_) => return Err(self.surface.invalid_key("frozenset")),
+                    _ => return Err(Self::unknown_type(key, vm)),
+                },
+                _ => return Err(Self::unknown_type(key, vm)),
+            }
+        }
+        Ok(())
     }
 
     /// A tuple key's items as keys, comma-separated.
-    fn joined_keys(&mut self, items: &[Value], vm: &VM<'_>) -> RunResult<String> {
-        let parts: Vec<String> = items
-            .iter()
-            .map(|item| self.key_text(item, vm))
-            .collect::<RunResult<_>>()?;
-        Ok(parts.join(","))
+    fn write_tuple_key(
+        &mut self,
+        items: &[Value],
+        depth: usize,
+        out: &mut StringBuilder<'_>,
+        vm: &VM<'_>,
+    ) -> RunResult<()> {
+        for (index, item) in items.iter().enumerate() {
+            if index != 0 {
+                out.push(',')?;
+            }
+            self.write_key_text(item, depth + 1, out, vm)?;
+        }
+        Ok(())
     }
 }
 
@@ -716,9 +736,9 @@ fn borrowed_ref(id: HeapId) -> ManuallyDrop<Value> {
     ManuallyDrop::new(Value::Ref(id))
 }
 
-/// Whether `class_id` is the class a dataclass validator was built for.
-fn is_class(dataclass: &DataclassValidator, class_id: HeapId) -> bool {
-    matches!(dataclass.class, Value::Ref(id) if id == class_id)
+/// Whether the instance class inherits the dataclass serializer's declared type.
+fn matches_class(dataclass: &DataclassValidator, class_id: HeapId, vm: &VM<'_>) -> bool {
+    matches!(dataclass.class, Value::Ref(id) if TypeRef::Class(class_id).is_subclass_of(TypeRef::Class(id), vm.heap))
 }
 
 /// The heap entry `value` names, with its id.

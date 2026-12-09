@@ -482,6 +482,7 @@ FooAdapter = TypeAdapter(Foo)
 assert FooAdapter.validate_json('{"x": 1}') == Foo(1)
 assert FooAdapter.validate_json('{"z": [1, "2"], "y": "b", "x": "3", "q": 5}') == Foo(3, 'b', [1, 2])
 assert FooAdapter.validate_json('{"x": 1}', strict=True) == Foo(1)
+assert FooAdapter.validate_json('{"z": [1, 2], "x": 1, "q": [{"a": [1]}]}') == Foo(1, 'a', [1, 2])
 assert FooAdapter.validate_json('{"x": 1, "x": 2}') == Foo(2)
 assert FooAdapter.validate_json('{"x": "bad", "x": 2}') == Foo(2)
 assert errors(FooAdapter, '{"x": 2, "x": "bad"}')[0]['input'] == 'bad'

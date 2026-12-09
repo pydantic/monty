@@ -1622,8 +1622,6 @@ pub enum StaticStrings {
     ExcelTab,
     /// `asyncio.Task.exception()` method.
     Exception,
-    #[strum(serialize = "EXDEV")]
-    Exdev,
     /// Kwarg name `exclude` — `TypeAdapter.dump_*`.
     Exclude,
     /// Kwarg name `exclude_computed_fields` — `TypeAdapter.dump_*`.
@@ -1634,6 +1632,8 @@ pub enum StaticStrings {
     ExcludeNone,
     /// Kwarg name `exclude_unset` — `TypeAdapter.dump_*`.
     ExcludeUnset,
+    #[strum(serialize = "EXDEV")]
+    Exdev,
     /// `sys.exec_prefix` attribute.
     ExecPrefix,
     /// `sys.executable` attribute.
@@ -1782,14 +1782,14 @@ pub enum StaticStrings {
     Fp,
     /// `math.frexp()` function.
     Frexp,
-    /// `int.from_bytes()` classmethod.
-    FromBytes,
-    /// `Decimal.from_float()`.
-    FromFloat,
     /// Kwarg name `from_attributes` — `TypeAdapter.validate_python()`.
     FromAttributes,
+    /// `int.from_bytes()` classmethod.
+    FromBytes,
     /// `from_exception_data()` class method of `pydantic.ValidationError`.
     FromExceptionData,
+    /// `Decimal.from_float()`.
+    FromFloat,
     /// `chain.from_iterable` — the one attribute an `itertools` type carries.
     #[strum(serialize = "from_iterable")]
     FromIterable,
@@ -2920,10 +2920,10 @@ pub enum StaticStrings {
     Sequence,
     /// `sys.version_info.serial` field.
     Serial,
-    /// `asyncio.Task.set_name()` method.
-    SetName,
     /// Kwarg name `serialize_as_any` — `TypeAdapter.dump_*`.
     SerializeAsAny,
+    /// `asyncio.Task.set_name()` method.
+    SetName,
     /// `typing.Set` marker.
     #[strum(serialize = "Set")]
     SetType,
@@ -3264,12 +3264,12 @@ pub enum StaticStrings {
     /// `pydantic.TypeAdapter` class.
     #[strum(serialize = "TypeAdapter")]
     TypeAdapter,
-    /// `type` key of a `ValidationError.errors()` entry.
-    #[strum(serialize = "type")]
-    TypeKey,
     /// `typing.TYPE_CHECKING` constant.
     #[strum(serialize = "TYPE_CHECKING")]
     TypeChecking,
+    /// `type` key of a `ValidationError.errors()` entry.
+    #[strum(serialize = "type")]
+    TypeKey,
     /// `type_params` parameter of `ForwardRef.evaluate()`.
     TypeParams,
     /// `typing.TypeVar` marker.

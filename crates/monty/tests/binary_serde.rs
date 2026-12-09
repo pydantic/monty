@@ -393,11 +393,11 @@ except ValidationError as exc:
 value_err = ValidationError.from_exception_data(
     'T', [{'type': 'value_error', 'loc': ('x',), 'input': {'k': (1, 2)}, 'ctx': {'error': ValueError('boom')}}]
 )
-before = (str(err), err.errors(), err.json(), value_err.errors(include_url=False), str(value_err), err.args)
+def observe():
+    return (str(err), repr(err.errors()), err.json(), repr(value_err.errors(include_url=False)), str(value_err), err.args, value_err.args)
+
 ext_fn()
-after = (str(err), err.errors(), err.json(), value_err.errors(include_url=False), str(value_err), err.args)
-assert repr(after) == repr(before)
-str(err) + '\\n' + repr(value_err.errors(include_url=False))
+observe()
 ";
     let runner = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
     let progress = runner
@@ -415,7 +415,9 @@ str(err) + '\\n' + repr(value_err.errors(include_url=False))
     let result = call.resume(MontyObject::none(), PrintWriter::Disabled).unwrap();
     let result = result.into_complete().unwrap();
     assert_eq!(result, from_original);
-    assert_snapshot!(result.as_ref().as_str().unwrap(), @"
+    let items = result.as_ref().items().unwrap();
+    let display = format!("{}\n{}", items[0].as_str().unwrap(), items[3].as_str().unwrap());
+    assert_snapshot!(display, @"
     2 validation errors for list[int]
     1
       Input should be a valid integer, unable to parse string as an integer [type=int_parsing, input_value='a', input_type=str]

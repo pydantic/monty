@@ -50,15 +50,12 @@ for the same object (see [classes.md](classes.md)).
 Both `copy.copy` and `copy.deepcopy` return the same object for `datetime`,
 `date`, `time`, `timedelta`, `timezone`, `Path`, exception instances, generic
 aliases (`list[int]`) and unions (`int | None`), where CPython builds an equal
-new one through the pickle protocol. `Literal[...]` and `Annotated[...]` are
-shared in both, except an `Annotated` whose metadata is unhashable
-(`Annotated[int, [1]]`), which CPython alone rebuilds, `deepcopy` copying the
-metadata. `timezone.utc` is the exception, a
-singleton in both, so only other offsets show it. `deepcopy` of a `slice`
-diverges the same way; `copy.copy` of one does not, CPython sharing slices too.
-Nothing in Monty can mutate any of these, so only `is` can tell the difference, with one exception: a
-`StopIteration`'s `.value` can be mutable, and since `copy.deepcopy(e)` is `e`, mutating the copy's `.value` changes the
-original's, where CPython copies it.
+new one through the pickle protocol.
+`timezone.utc` is a singleton in both, so only other offsets show the difference.
+`deepcopy` of a `slice` also returns the same object, where CPython rebuilds it.
+Monty also shares aliases such as `Literal[[1]]` and `Annotated[int, [1]]`, which CPython rebuilds for both copy operations.
+CPython's `deepcopy` copies their lists, so changing a list in the copy changes the original only in Monty.
+Likewise, Monty shares a `StopIteration`'s mutable `.value`, which CPython copies in `deepcopy`.
 `copy.copy` of a named tuple *does* build a new object, matching CPython.
 
 The cases where sharing is CPython's behaviour too — `str`, `bytes`, `int`,

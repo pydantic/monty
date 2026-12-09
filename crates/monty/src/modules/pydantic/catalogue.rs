@@ -7,11 +7,12 @@
 //! reports them in declaration order, which is the order `errors()` shows.
 
 use monty_types::{MontyObject, ValidationInputType};
+use num_bigint::BigInt;
+use num_traits::ToPrimitive;
 
 use crate::{
     bytecode::VM,
-    exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
-    heap::HeapData,
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     modules::pydantic::snapshot::{snapshot_value, str_string},
     value::Value,
 };
@@ -99,6 +100,7 @@ error_types! {
     StringTooLong "string_too_long" { max_length: usize },
     StringPatternMismatch "string_pattern_mismatch" { pattern: String },
     StringNotAscii "string_not_ascii" {},
+    StringSubType "string_sub_type" {},
     Enum "enum" { expected: String },
     DictType "dict_type" {},
     FrozenDictType "frozen_dict_type" {},
@@ -226,6 +228,7 @@ impl ErrorType {
             Self::StringTooLong { .. } => "String should have at most {max_length} character{expected_plural}",
             Self::StringPatternMismatch { .. } => "String should match pattern '{pattern}'",
             Self::StringNotAscii { .. } => "String should contain only ASCII characters",
+            Self::StringSubType { .. } => "Input should be a string, not an instance of a subclass of str",
             Self::Enum { .. } => "Input should be {expected}",
             Self::DictType { .. } => "Input should be a valid dictionary",
             Self::FrozenDictType { .. } => "Input should be a valid frozendict",
@@ -423,8 +426,8 @@ fn required_context<T>(
     field: &str,
     variant: &str,
     type_name: &str,
-    vm: &mut VM<'_>,
-    convert: impl FnOnce(&Value, &mut VM<'_>) -> Option<T>,
+    vm: &VM<'_>,
+    convert: impl FnOnce(&Value, &VM<'_>) -> Option<T>,
 ) -> RunResult<T> {
     convert(find_context(ctx, field, variant, vm)?, vm)
         .ok_or_else(|| ExcType::type_error(format!("{variant}: '{field}' context value must be a {type_name}")))
@@ -452,27 +455,24 @@ impl CtxField for String {
 
 impl CtxField for usize {
     fn from_context(ctx: &[(Value, Value)], field: &str, variant: &str, vm: &mut VM<'_>) -> RunResult<Self> {
-        required_context(ctx, field, variant, "usize", vm, |value, _| match value {
-            Value::Int(n) => Self::try_from(*n).ok(),
-            _ => None,
-        })
+        required_context(ctx, field, variant, "usize", vm, unsigned_context)
     }
 
     fn to_context(&self) -> MontyObject {
-        MontyObject::int(i64::try_from(*self).unwrap_or(i64::MAX))
+        unsigned_object(*self as u64)
     }
 }
 
 impl CtxField for u64 {
     fn from_context(ctx: &[(Value, Value)], field: &str, variant: &str, vm: &mut VM<'_>) -> RunResult<Self> {
-        required_context(ctx, field, variant, "u64", vm, |value, _| match value {
+        required_context(ctx, field, variant, "u64", vm, |value, vm| match value {
             Value::Int(n) => Self::try_from(*n).ok(),
-            _ => None,
+            _ => value.as_long_int(vm)?.to_u64(),
         })
     }
 
     fn to_context(&self) -> MontyObject {
-        MontyObject::int(i64::try_from(*self).unwrap_or(i64::MAX))
+        unsigned_object(*self)
     }
 }
 
@@ -491,36 +491,47 @@ impl CtxField for i64 {
 
 impl CtxField for Option<usize> {
     fn from_context(ctx: &[(Value, Value)], field: &str, variant: &str, vm: &mut VM<'_>) -> RunResult<Self> {
-        required_context(ctx, field, variant, "Option<usize>", vm, |value, _| match value {
+        required_context(ctx, field, variant, "Option<usize>", vm, |value, vm| match value {
             Value::None => Some(None),
-            Value::Int(n) => usize::try_from(*n).ok().map(Some),
-            _ => None,
+            _ => unsigned_context(value, vm).map(Some),
         })
     }
 
     fn to_context(&self) -> MontyObject {
-        self.map_or_else(MontyObject::none, |n| {
-            MontyObject::int(i64::try_from(n).unwrap_or(i64::MAX))
-        })
+        self.map_or_else(MontyObject::none, |n| unsigned_object(n as u64))
     }
+}
+
+fn unsigned_context(value: &Value, vm: &VM<'_>) -> Option<usize> {
+    match value {
+        Value::Int(n) => usize::try_from(*n).ok(),
+        _ => value.as_long_int(vm)?.to_usize(),
+    }
+}
+
+fn unsigned_object(n: u64) -> MontyObject {
+    i64::try_from(n).map_or_else(|_| MontyObject::bigint(BigInt::from(n)), MontyObject::int)
 }
 
 impl CtxField for MontyObject {
     /// pydantic-core extracts an int (a bool as `0` / `1`), then a float
     /// (anything with `__float__`, so a `Decimal` becomes one), then a str.
     fn from_context(ctx: &[(Value, Value)], field: &str, variant: &str, vm: &mut VM<'_>) -> RunResult<Self> {
-        required_context(ctx, field, variant, "Number", vm, |value, vm| match value {
-            Value::Int(n) => Some(Self::int(*n)),
-            Value::Float(f) => Some(Self::float(*f)),
-            Value::InternLongInt(id) => Some(Self::bigint(vm.interns.get_long_int(*id).clone())),
-            Value::Bool(b) => Some(Self::int(i64::from(*b))),
-            Value::Ref(id) => match vm.heap.get(*id) {
-                HeapData::LongInt(li) => Some(Self::bigint(li.inner().clone())),
-                HeapData::Decimal(decimal) => decimal.to_f64().ok().map(Self::float),
-                _ => value.as_str(vm).map(|text| Self::string(text.to_owned())),
+        let value = find_context(ctx, field, variant, vm)?;
+        match value {
+            Value::Int(n) => Ok(Self::int(*n)),
+            Value::Float(f) => Ok(Self::float(*f)),
+            Value::Bool(b) => Ok(Self::int(i64::from(*b))),
+            _ if let Some(n) = value.as_long_int(vm) => Ok(Self::bigint(n.clone())),
+            _ => match value.py_float(vm) {
+                Ok(Some(f)) => Ok(Self::float(f)),
+                Ok(None) | Err(RunError::Exc(_)) => value
+                    .as_str(vm)
+                    .map(Self::string)
+                    .ok_or_else(|| ExcType::type_error(format!("{variant}: '{field}' context value must be a Number"))),
+                Err(err) => Err(err),
             },
-            _ => value.as_str(vm).map(|text| Self::string(text.to_owned())),
-        })
+        }
     }
 
     fn to_context(&self) -> MontyObject {

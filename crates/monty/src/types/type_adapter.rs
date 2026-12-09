@@ -351,14 +351,14 @@ fn json_document(data: &Value, vm: &VM<'_>) -> Option<Vec<u8>> {
 fn finish_document(result: ValResult<Value>, input: &mut JsonInput<'_, '_>, vm: &mut VM<'_>) -> ValResult<Value> {
     match result {
         Err(err @ (ValError::Run(_) | ValError::Json(_))) => Err(err),
-        result => match input.finish() {
+        result => match input.finish(vm) {
             Ok(()) => result,
             Err(err) => {
                 match result {
                     Ok(value) => value.drop_with(vm),
                     Err(failure) => failure.drop_with(vm),
                 }
-                Err(ValError::Json(err))
+                Err(err)
             }
         },
     }

@@ -7,8 +7,11 @@ T = TypeVar('T')
 VERSION: str
 __version__: str
 
-class PydanticUserError(RuntimeError): ...
-class PydanticSchemaGenerationError(PydanticUserError): ...
+class PydanticUserError(RuntimeError):
+    def __init__(self, message: Any, *, code: Any) -> None: ...
+
+class PydanticSchemaGenerationError(PydanticUserError):
+    def __init__(self, message: Any) -> None: ...
 
 class ValidationError(ValueError):
     @property
@@ -40,8 +43,22 @@ class TypeAdapter(Generic[T]):
     # special forms (`list[int]`, `int | None`, `Literal[...]`) have no `type[T]`, as in pydantic's stub
     @overload
     def __init__(self, type: Any, *, config: None = None, _parent_depth: int = 2, module: None = None) -> None: ...
-    def validate_python(self, object: Any, /, *, strict: bool | None = None) -> T: ...
-    def validate_json(self, data: str | bytes, /, *, strict: bool | None = None) -> T: ...
+    def validate_python(
+        self,
+        object: Any,
+        /,
+        *,
+        strict: bool | None = None,
+        experimental_allow_partial: Literal[False, 'off'] = False,
+    ) -> T: ...
+    def validate_json(
+        self,
+        data: str | bytes,
+        /,
+        *,
+        strict: bool | None = None,
+        experimental_allow_partial: Literal[False, 'off'] = False,
+    ) -> T: ...
     def dump_python(
         self,
         instance: T,

@@ -16,7 +16,7 @@
 use std::cell::RefCell;
 
 use jiter::{Jiter, JiterError, JiterErrorType, JsonErrorType, NumberAny, NumberInt, Peek};
-use monty_types::ValidationInputType;
+use monty_types::{ResourceTracker, ValidationInputType};
 
 use crate::{
     bytecode::VM,
@@ -89,10 +89,10 @@ impl<'j, 'a> JsonInput<'j, 'a> {
 
     /// Consumes whatever of the document is left: the root itself if no
     /// validator read it, then the trailing input, which must be empty.
-    pub(crate) fn finish(&mut self) -> Result<(), JiterError> {
-        self.skip_unread()?;
+    pub(crate) fn finish(&mut self, vm: &VM<'_>) -> ValResult<()> {
+        self.skip_unread(vm)?;
         match self {
-            Self::Token { parser, .. } => parser.borrow_mut().finish(),
+            Self::Token { parser, .. } => parser.borrow_mut().finish().map_err(ValError::Json),
             Self::Key(_) => Ok(()),
         }
     }
@@ -125,12 +125,12 @@ impl<'j, 'a> JsonInput<'j, 'a> {
     }
 
     /// Skips the token if no validator consumed it.
-    fn skip_unread(&mut self) -> Result<(), JiterError> {
+    fn skip_unread(&mut self, vm: &VM<'_>) -> ValResult<()> {
         let unread = !self.consumed();
         match self {
             Self::Token {
                 parser, peek, depth, ..
-            } if unread => skip(&mut parser.borrow_mut(), *peek, *depth),
+            } if unread => skip(&mut parser.borrow_mut(), *peek, *depth, vm.heap.tracker(), &mut 0),
             _ => Ok(()),
         }
     }
@@ -240,27 +240,35 @@ fn check_depth(depth: usize, index: usize) -> Result<(), JiterError> {
 /// Skips the token `peek`, `depth` containers down, without building it.
 /// `Jiter::known_skip` counts nesting from the token it starts at, so it
 /// only skips scalars here and containers are walked to apply the document's limit.
-fn skip(jiter: &mut Jiter<'_>, peek: Peek, depth: usize) -> Result<(), JiterError> {
-    check_depth(depth, jiter.current_index())?;
+fn skip(
+    jiter: &mut Jiter<'_>,
+    peek: Peek,
+    depth: usize,
+    tracker: &ResourceTracker,
+    steps: &mut usize,
+) -> ValResult<()> {
+    *steps += 1;
+    tracker.check_time_every(*steps)?;
+    check_depth(depth, jiter.current_index()).map_err(ValError::Json)?;
     match peek {
         Peek::Array => {
-            let mut next = jiter.known_array()?;
+            let mut next = jiter.known_array().map_err(ValError::Json)?;
             while let Some(item) = next {
-                skip(jiter, item, depth + 1)?;
-                next = jiter.array_step()?;
+                skip(jiter, item, depth + 1, tracker, steps)?;
+                next = jiter.array_step().map_err(ValError::Json)?;
             }
             Ok(())
         }
         Peek::Object => {
-            let mut entry = jiter.known_object()?.is_some();
+            let mut entry = jiter.known_object().map_err(ValError::Json)?.is_some();
             while entry {
-                let value = jiter.peek()?;
-                skip(jiter, value, depth + 1)?;
-                entry = jiter.next_key()?.is_some();
+                let value = jiter.peek().map_err(ValError::Json)?;
+                skip(jiter, value, depth + 1, tracker, steps)?;
+                entry = jiter.next_key().map_err(ValError::Json)?.is_some();
             }
             Ok(())
         }
-        _ => jiter.known_skip(peek),
+        _ => jiter.known_skip(peek).map_err(ValError::Json),
     }
 }
 
@@ -531,8 +539,8 @@ pub(crate) struct JsonSequence<'j, 'a> {
     /// The items' depth.
     depth: usize,
     started: bool,
-    /// A parse failure while skipping an unread item, reported by the next step.
-    pending: Option<JiterError>,
+    /// A parse or resource error while skipping an unread item, reported by the next step.
+    pending: Option<ValError>,
 }
 
 impl<'j, 'a> JsonSequence<'j, 'a> {
@@ -557,7 +565,7 @@ impl<'j, 'a> Sequence<JsonInput<'j, 'a>> for JsonSequence<'j, 'a> {
 
     fn next(&mut self, _vm: &mut VM<'_>) -> ValResult<Option<JsonInput<'j, 'a>>> {
         if let Some(err) = self.pending.take() {
-            return Err(ValError::Json(err));
+            return Err(err);
         }
         let first = !self.started;
         self.started = true;
@@ -577,8 +585,8 @@ impl<'j, 'a> Sequence<JsonInput<'j, 'a>> for JsonSequence<'j, 'a> {
         }
     }
 
-    fn finish_item(&mut self, mut item: JsonInput<'j, 'a>, _vm: &mut VM<'_>) {
-        if let Err(err) = item.skip_unread() {
+    fn finish_item(&mut self, mut item: JsonInput<'j, 'a>, vm: &mut VM<'_>) {
+        if let Err(err) = item.skip_unread(vm) {
             self.pending = Some(err);
         }
     }
@@ -590,8 +598,8 @@ pub(crate) struct JsonMapping<'j, 'a> {
     /// The values' depth.
     depth: usize,
     started: bool,
-    /// A parse failure while skipping an unread value, reported by the next step.
-    pending: Option<JiterError>,
+    /// A parse or resource error while skipping an unread value, reported by the next step.
+    pending: Option<ValError>,
 }
 
 impl<'j, 'a> JsonMapping<'j, 'a> {
@@ -612,7 +620,7 @@ impl<C> DropWithContext<C> for JsonMapping<'_, '_> {
 impl<'j, 'a> Mapping<JsonInput<'j, 'a>> for JsonMapping<'j, 'a> {
     fn next(&mut self, vm: &mut VM<'_>) -> ValResult<Option<(JsonInput<'j, 'a>, JsonInput<'j, 'a>)>> {
         if let Some(err) = self.pending.take() {
-            return Err(ValError::Json(err));
+            return Err(err);
         }
         let first = !self.started;
         self.started = true;
@@ -639,7 +647,7 @@ impl<'j, 'a> Mapping<JsonInput<'j, 'a>> for JsonMapping<'j, 'a> {
         if let JsonInput::Key(key) = key {
             key.drop_with(vm);
         }
-        if let Err(err) = value.skip_unread() {
+        if let Err(err) = value.skip_unread(vm) {
             self.pending = Some(err);
         }
     }

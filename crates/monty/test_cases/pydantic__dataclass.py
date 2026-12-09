@@ -117,6 +117,7 @@ class PlainSub(Foo):
 
 sub = TypeAdapter(PlainSub).validate_python({'x': '1', 'y': 'b'})
 assert type(sub) is PlainSub
+assert TypeAdapter(Foo).validate_python(sub, strict=True) is sub
 assert (sub.x, sub.y, sub.z) == (1, 'b', [])
 assert repr(TypeAdapter(PlainSub)) == 'TypeAdapter(PlainSub)'
 assert errors(TypeAdapter(PlainSub), {}) == [{'type': 'missing', 'loc': ('x',), 'msg': 'Field required', 'input': {}}]

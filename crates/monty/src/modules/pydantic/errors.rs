@@ -20,7 +20,8 @@ use monty_types::{
     ValidationInputType, ValidationLineError,
     unstable::{self, MontyNode},
 };
-use num_bigint::{BigInt, Sign};
+use num_bigint::Sign;
+use num_traits::ToPrimitive;
 use smallvec::SmallVec;
 
 use crate::{
@@ -434,8 +435,8 @@ pub(crate) fn call_method<'h>(
 
 /// An `indent=` argument as PyO3 extracts a `usize`: `None`, a bool or a non-negative int.
 pub(crate) fn json_indent(indent: &Value, vm: &VM<'_>) -> RunResult<Option<usize>> {
-    let too_big = |value: &BigInt| {
-        if value.sign() == Sign::Minus {
+    let overflow = |negative| {
+        if negative {
             ExcType::overflow_error_negative_unsigned()
         } else {
             ExcType::overflow_error("int too big to convert")
@@ -444,12 +445,11 @@ pub(crate) fn json_indent(indent: &Value, vm: &VM<'_>) -> RunResult<Option<usize
     match indent {
         Value::None => Ok(None),
         Value::Bool(b) => Ok(Some(usize::from(*b))),
-        Value::Int(n) => usize::try_from(*n)
-            .map(Some)
-            .map_err(|_| ExcType::overflow_error_negative_unsigned()),
-        Value::InternLongInt(id) => Err(too_big(vm.interns.get_long_int(*id))),
-        Value::Ref(id) if let HeapData::LongInt(li) = vm.heap.get(*id) => Err(too_big(li.inner())),
-        other => Err(ExcType::type_error_arg_not_integer("indent", &other.py_type_name(vm))),
+        Value::Int(n) => usize::try_from(*n).map(Some).map_err(|_| overflow(*n < 0)),
+        other => match other.as_long_int(vm) {
+            Some(n) => n.to_usize().map(Some).ok_or_else(|| overflow(n.sign() == Sign::Minus)),
+            None => Err(ExcType::type_error_arg_not_integer("indent", &other.py_type_name(vm))),
+        },
     }
 }
 
@@ -480,9 +480,13 @@ pub(crate) fn bool_arg(name: &str, value: &Value, vm: &VM<'_>) -> RunResult<bool
 /// `errors()`: one dict per line error with `type`, `loc`, `msg` and the
 /// optional `input`, `ctx` and `url` entries.
 fn errors_list(data: &ValidationErrorData, includes: &Includes, vm: &mut VM<'_>) -> RunResult<Value> {
+    vm.heap
+        .tracker()
+        .check_allocation(data.line_errors.len().saturating_mul(size_of::<Value>()))?;
     let mut guard = DropGuard::new(Vec::with_capacity(data.line_errors.len()), vm);
     let (items, vm) = guard.as_parts_mut();
-    for line in &data.line_errors {
+    for (index, line) in data.line_errors.iter().enumerate() {
+        vm.heap.tracker().check_memory_time_every(index)?;
         items.push(line_dict(line, includes, vm)?);
     }
     let (items, vm) = guard.into_parts();
@@ -551,7 +555,8 @@ fn errors_json(
 ) -> RunResult<Value> {
     let mut writer = JsonWriter::new(indent, InfNan::Constants, vm.heap.tracker());
     writer.begin_array()?;
-    for line in &data.line_errors {
+    for (index, line) in data.line_errors.iter().enumerate() {
+        vm.heap.tracker().check_memory_time_every(index)?;
         writer.element()?;
         writer.begin_object()?;
         writer.key("type")?;

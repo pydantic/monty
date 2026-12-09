@@ -315,6 +315,23 @@ Late.__post_init__ = never
 assert Late().a == 1
 
 
+# === An inherited descriptor can hide __post_init__ ===
+class MissingHook:
+    def __get__(self, obj, owner):
+        raise AttributeError('no hook')
+
+
+class HookBase:
+    __post_init__ = MissingHook()
+
+
+@dataclass
+class NoHook(HookBase):
+    x: int
+
+
+assert NoHook(2).x == 2
+
 # === An inherited __post_init__ runs ===
 post_init_log = []
 

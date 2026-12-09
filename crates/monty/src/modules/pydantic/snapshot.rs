@@ -19,6 +19,7 @@ use monty_types::{
     MontyObject, ResourceTracker,
     unstable::{self, MontyNode},
 };
+use num_bigint::BigInt;
 
 use crate::{
     bytecode::VM,
@@ -33,7 +34,7 @@ use crate::{
 /// Nodes one exception's snapshots may hold before the rest is cut off.
 const NODE_BUDGET: usize = 32_768;
 
-/// Bytes of string, bytes and repr text one exception's snapshots may copy;
+/// Bytes of text and numeric payload one exception's snapshots may copy;
 /// the leaf that crosses it is kept whole.
 const TEXT_BUDGET: usize = 4 * 1024 * 1024;
 
@@ -113,11 +114,11 @@ impl Snapshotter {
             Value::InternString(id) => self.string(vm.interns.get_str(*id), tracker)?,
             Value::InlineString(text) => self.string(text.as_str(), tracker)?,
             Value::InternBytes(id) => self.bytes(vm.interns.get_bytes(*id), tracker)?,
-            Value::InternLongInt(id) => MontyObject::bigint(vm.interns.get_long_int(*id).clone()),
+            Value::InternLongInt(id) => self.bigint(vm.interns.get_long_int(*id), tracker)?,
             Value::Ref(id) => match vm.heap.read(*id) {
                 HeapReadOutput::Str(s) => self.string(s.get(vm.heap).as_str(), tracker)?,
                 HeapReadOutput::Bytes(b) => self.bytes(b.get(vm.heap).as_slice(), tracker)?,
-                HeapReadOutput::LongInt(li) => MontyObject::bigint(li.get(vm.heap).inner().clone()),
+                HeapReadOutput::LongInt(li) => self.bigint(li.get(vm.heap).inner(), tracker)?,
                 HeapReadOutput::List(list) => {
                     let items = list.get(vm.heap).items();
                     let (len, children) = (items.len(), items.cloned(vm.heap).take(self.nodes).collect());
@@ -168,16 +169,32 @@ impl Snapshotter {
                     }
                 }
                 HeapReadOutput::Date(d) => MontyObject::date(date_type::to_monty_date(*d.get(vm.heap))),
-                HeapReadOutput::DateTime(dt) => match datetime_type::to_monty_datetime(dt.get(vm.heap)) {
-                    Some(datetime) => MontyObject::datetime(datetime),
-                    None => self.repr(value, vm)?,
-                },
-                HeapReadOutput::Time(t) => MontyObject::time(time_type::to_monty_time(t.get(vm.heap), vm.heap)),
+                HeapReadOutput::DateTime(dt) => {
+                    let dt = dt.get(vm.heap);
+                    self.copy_text(dt.timezone_name().map_or(0, str::len), tracker)?;
+                    match datetime_type::to_monty_datetime(dt) {
+                        Some(datetime) => MontyObject::datetime(datetime),
+                        None => self.repr(value, vm)?,
+                    }
+                }
+                HeapReadOutput::Time(t) => {
+                    let t = t.get(vm.heap);
+                    if let Some(id) = t.tzinfo_ref()
+                        && let HeapData::TimeZone(tz) = vm.heap.get(id)
+                    {
+                        self.copy_text(tz.name.as_ref().map_or(0, String::len), tracker)?;
+                    }
+                    MontyObject::time(time_type::to_monty_time(t, vm.heap))
+                }
                 HeapReadOutput::TimeDelta(td) => {
                     MontyObject::timedelta(timedelta_type::to_monty_timedelta(td.get(vm.heap)))
                 }
                 HeapReadOutput::Decimal(d) => {
-                    let text = d.get(vm.heap).to_sci_string(false, true);
+                    let decimal = d.get(vm.heap);
+                    let digits = usize::try_from(decimal.digits()).unwrap_or(usize::MAX);
+                    // Scientific notation adds at most a sign, point and an i64 exponent.
+                    check_large_text(digits.saturating_add(24), tracker)?;
+                    let text = decimal.to_sci_string(false, true);
                     self.charge(text.len());
                     MontyObject::decimal(text)
                 }
@@ -254,6 +271,15 @@ impl Snapshotter {
         Ok(MontyObject::bytes(bytes.to_owned()))
     }
 
+    fn bigint(&mut self, value: &BigInt, tracker: &ResourceTracker) -> RunResult<MontyObject> {
+        let words = value.bits().div_ceil(u64::from(usize::BITS));
+        let bytes = usize::try_from(words)
+            .unwrap_or(usize::MAX)
+            .saturating_mul(size_of::<usize>());
+        self.copy_text(bytes, tracker)?;
+        Ok(MontyObject::bigint(value.clone()))
+    }
+
     /// Charges a leaf about to be copied, first checking a large one against the memory limit.
     fn copy_text(&mut self, len: usize, tracker: &ResourceTracker) -> RunResult<()> {
         check_large_text(len, tracker)?;
@@ -306,7 +332,9 @@ pub(crate) fn try_repr_string(value: &Value, vm: &mut VM<'_>) -> RunResult<Strin
     match value.py_repr(vm) {
         Ok(repr) => {
             defer_drop!(repr, vm);
-            Ok(repr.as_str(vm).map_or_else(String::new, str::to_owned))
+            let text = repr.as_str(vm).unwrap_or_default();
+            check_large_text(text.len(), vm.heap.tracker())?;
+            Ok(text.to_owned())
         }
         Err(RunError::Exc(_)) => Ok(format!("<unprintable {} object>", value.py_type_name(vm))),
         Err(err) => Err(err),

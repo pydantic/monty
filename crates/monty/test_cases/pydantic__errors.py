@@ -221,6 +221,11 @@ assert exc.json(include_url=False) == (
     '"1.50",NaN,Infinity,"é\\"\\n\\u0001"]}]'
 )
 
+named_zone = datetime.timezone(datetime.timedelta(hours=1), 'Example')
+zoned = [datetime.time(1, tzinfo=named_zone), datetime.datetime(2020, 1, 1, tzinfo=named_zone)]
+restored_zones = ValidationError.from_exception_data('T', [{'type': 'missing', 'input': zoned}]).errors()[0]['input']
+assert [value.tzname() for value in restored_zones] == ['Example', 'Example']
+
 # === Every catalogue type renders ===
 for error_type, msg, ctx in [
     ('json_invalid', 'Invalid JSON: eof', {'error': 'eof'}),
@@ -354,6 +359,21 @@ try:
 except TypeError as exc:
     assert str(exc) == "GreaterThan: 'gt' context value must be a Number"
 
+
+class FloatContext:
+    def __float__(self):
+        return 1.25
+
+
+float_entry = from_data('T', [{'type': 'greater_than', 'ctx': {'gt': FloatContext()}}]).errors()[0]
+assert float_entry['msg'] == 'Input should be greater than 1.25'
+
+for error_type, message in [
+    ('string_sub_type', 'Input should be a string, not an instance of a subclass of str'),
+    ('string_not_ascii', 'String should contain only ASCII characters'),
+]:
+    assert from_data('T', [{'type': error_type}]).errors()[0]['msg'] == message
+
 # === Non-finite float keys in json() ===
 nan_keys = ValidationError.from_exception_data(
     'T', [{'type': 'missing', 'loc': (), 'input': {float('nan'): 1, float('inf'): 2, float('-inf'): 3}}]
@@ -362,6 +382,10 @@ assert (
     nan_keys.json(include_url=False)
     == '[{"type":"missing","loc":[],"msg":"Field required","input":{"nan":1,"inf":2,"-inf":3}}]'
 )
+
+
+tuple_key = from_data('T', [{'type': 'missing', 'input': {('a', (2, (), 'é')): 1}}])
+assert tuple_key.json(include_url=False) == '[{"type":"missing","loc":[],"msg":"Field required","input":{"a,2,,é":1}}]'
 
 
 # === Inputs with no snapshot form print as their repr ===

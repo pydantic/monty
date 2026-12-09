@@ -15,7 +15,7 @@ The messages, `errors()` output and `str()` format are copied from pydantic-core
 ## Not implemented
 
 - `BaseModel`, `Field`, `ConfigDict`, `validate_call`, `pydantic.dataclasses`, `field_validator`,
-    `model_validator`, `computed_field`, `TypeAdapter.json_schema()` and the rest of the package raise
+    `model_validator`, `computed_field` and the rest of the package raise
     `AttributeError` or `ImportError`.
 - `TypeAdapter.validate_strings()` and `TypeAdapter.json_schema()` raise `NotImplementedError`.
 - `dump_python(..., include=, exclude=, fallback=, polymorphic_serialization=, context=)`, the same on
@@ -50,6 +50,7 @@ The messages, `errors()` output and `str()` format are copied from pydantic-core
 `collections.namedtuple` class, and `typing.List`, `Set`, `FrozenSet`, `Tuple`, `Dict` and `Mapping` (bare
 or parameterised, validated as the builtin; `Mapping[K, V]` builds a `dict`), at any nesting, including a dataclass whose fields name the class again.
 The bare `list`, `set`, `frozenset`, `tuple` and `dict` take `Any` items.
+For a namedtuple, `validate_json` reads an object as keyword arguments or an array as positional arguments.
 Any other hint raises `PydanticSchemaGenerationError` with pydantic's message, and a generic with the wrong
 number of arguments (`dict[int]`) the `TypeError` pydantic raises. Divergences:
 
@@ -61,7 +62,6 @@ number of arguments (`dict[int]`) the `TypeError` pydantic raises. Divergences:
 - **A plain subclass of a dataclass validates with the fields of the dataclass it inherits from**, as in
     pydantic, but a `@dataclass` that derives from another dataclass only has its own fields (see
     [dataclasses.md](dataclasses.md)).
-- **A `TypeAdapter` used as a hint** raises `PydanticSchemaGenerationError`, as in pydantic.
 - **The hint repr in the message uses Monty's names**: `<class 'Foo'>` where pydantic prints `<class '__main__.Foo'>`.
 - **A dataclass's field hints are evaluated when the adapter is built**, through `typing.get_type_hints`,
     so its divergences apply (see [typing.md](typing.md#get_type_hints)); an undefined forward reference raises
@@ -79,8 +79,8 @@ A dataclass instance passes through unchanged; a dict builds a new instance, cal
 `validate_json(data, strict=None)` takes a `str` or `bytes` document (any other type is a `json_type`
 error, a document that is not JSON a `json_invalid` one, including one nested more than 200 non-empty
 containers deep) and applies pydantic-core's JSON rules: a string is accepted for every type that reads
-text, a JSON number is a `float` in both modes while the other number and boolean conversions (`1` for
-`bool`, `1.0` for `int`) are lax only, object keys are text whatever `strict` says, a key given twice
+text, integer and floating-point tokens are distinct (`1` is accepted for a `float` in either mode,
+whereas `1.0` for an `int` or `1` for a `bool` requires lax mode), object keys are text whatever `strict` says, a key given twice
 keeps its last value, and the document is streamed through the validators without building it first, so
 an error names the same input pydantic would show.
 Divergences:
@@ -121,11 +121,13 @@ Divergences:
 
 - **No `PydanticSerializationUnexpectedValue` warning.** A value that does not match its hint is serialized
     silently; pydantic emits a `UserWarning`, and `warnings='error'` raises there but not in Monty.
-- **The serializer's depth limit is 255 levels on every platform**, as pydantic-core has on Linux and macOS;
-    pydantic-core on Windows stops at a shallower depth.
+- **The serializer's depth limit is 255 levels on every platform**; pydantic-core on Windows stops sooner.
+    In JSON mode, Monty counts nesting inside tuple keys as well.
 - **Dataclasses are guarded more widely in Python mode.** `dump_python(mode='python')` guards every dataclass
     written through its declared type against cycles and nesting past 255 levels; pydantic guards only
     recursive types, so a non-recursive dataclass inside deep `Any` nesting can hit the limit a little sooner.
+- **JSON documents reject integer values wider than 131,072 bits** in `dump_json()` and `ValidationError.json()`.
+    This limit does not apply to `dump_python(mode='json')`, which returns integer values without converting them to text.
 - **A frozen-dataclass dict key** raises `Unable to serialize unknown type` in `dump_json` and
     `dump_python(mode='json')`, where pydantic writes `str(key)`.
 - **The unknown-type message uses Monty's class name**: `Unable to serialize unknown type: <class 'Foo'>`
@@ -142,10 +144,9 @@ Divergences:
     containers, temporal values and decimals come back as equal new objects, not the same ones, and an
     instance, function or other object with no snapshot form comes back as its `repr()` string; an exception
     input or `ctx` value comes back as an equal new exception.
-    A `str` or `bytes` input of 1 MiB or more is checked against `max_memory` before it is copied, so it can
-    raise `MemoryError` where pydantic keeps a reference.
-    One exception's snapshots share a budget of about 32,000 nodes and 4 MiB of text; past it, the rest of each
-    container and every later input is cut off as the string `'...'`.
+    Text and number payloads of 1 MiB or more can raise `MemoryError` when snapshotted, where pydantic keeps a reference.
+    One exception's snapshots share a budget of about 32,000 nodes and 4 MiB of text and integer payloads.
+    Past that budget, Monty cuts off the rest of each container and every later input as the string `'...'`.
 - **`exc.args` is `()`**, as for a `ValidationError` pydantic raises; one built by `from_exception_data` also
     has `()`, where pydantic's is `(title, line_errors, input_type, hide_input)`.
 - **An input's `__repr__` runs when the error is raised**, not when `str(exc)` is first read, because the
@@ -161,11 +162,10 @@ Divergences:
 - **`ValidationError('msg')` builds a plain exception** with no line errors; its `errors()` raises
     `AttributeError`, where pydantic refuses the call with `TypeError`.
 - **Unknown keys in a `from_exception_data` `ctx` are dropped**, where pydantic keeps them in `errors()`.
+    When a numeric context entry is converted by `__float__`, `errors()` returns the converted number, not the original object.
 - **`exc.json()` writes a value with no JSON form** (an instance, a function, a custom exception subclass)
     as the `repr()` stored when the error was raised, where pydantic calls `str()` on it; the two differ only
     for a class that defines its own `__str__`.
-- **`exc.json()` writes a float's shortest form**, as pydantic does, so `1e16` is `1e+16` either way; a
-    non-finite float is `NaN` or `Infinity`, as in pydantic.
 - **A `ValidationError` reaching the host keeps only its message.** The line errors stay in the worker:
     a Python host sees a `ValueError` carrying the rendered `str(exc)` (a `RuntimeError` for
     `PydanticUserError` and `PydanticSchemaGenerationError`), with no `errors()`, `title` or pydantic class,
@@ -174,6 +174,7 @@ Divergences:
     `ValueError`, so `except ValidationError` in the sandbox does not catch it.
     An `ExternalExceptionData` naming `pydantic_core._pydantic_core.ValidationError` builds one with no line
     errors, like `ValidationError('msg')` above.
-- **`PydanticUserError(message, *, code)`** stores `message` and `code` as `str()` of what was passed, so
-    `PydanticUserError(1, code=None).message` is `'1'`. The positional-overflow error does not count `self`:
+- **`PydanticUserError(message, *, code)`** converts `message` and a non-`None` `code` with `str()`;
+    `code=None` stays `None`.
+    The positional-overflow error does not count `self`:
     `PydanticErrorMixin.__init__() takes 1 positional argument but 2 ...`, where pydantic says `takes 2 ... but 3`.

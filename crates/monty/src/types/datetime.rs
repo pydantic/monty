@@ -74,6 +74,11 @@ impl DateTime {
     pub(crate) fn tzinfo_ref(&self) -> Option<HeapId> {
         self.tzinfo_ref
     }
+
+    /// The name of the attached time zone, if it has one.
+    pub(crate) fn timezone_name(&self) -> Option<&str> {
+        self.timezone_name.as_deref()
+    }
 }
 
 impl Hash for DateTime {
