@@ -566,12 +566,14 @@ impl<'h> HeapObjectRead<'h, Time> {
             fold,
         } = TimeReplaceArgs::from_args(args, vm)?;
 
-        let hour = hour.unwrap_or_else(|| i32::from(current_hour));
-        let minute = minute.unwrap_or_else(|| i32::from(current_minute));
-        let second = second.unwrap_or_else(|| i32::from(current_second));
-        let microsecond = microsecond
-            .unwrap_or_else(|| i32::try_from(current_microsecond).expect("microsecond is always in 0..=999_999"));
-        let fold = fold.unwrap_or_else(|| i32::from(current_fold));
+        let hour = hour.map_or_else(|| i32::from(current_hour), |CInt(new)| new);
+        let minute = minute.map_or_else(|| i32::from(current_minute), |CInt(new)| new);
+        let second = second.map_or_else(|| i32::from(current_second), |CInt(new)| new);
+        let microsecond = microsecond.map_or_else(
+            || i32::try_from(current_microsecond).expect("microsecond is always in 0..=999_999"),
+            |CInt(new)| new,
+        );
+        let fold = fold.map_or_else(|| i32::from(current_fold), |CInt(new)| new);
 
         match tzinfo {
             // Absent kwarg: carry the current zone over.
@@ -597,17 +599,17 @@ impl<'h> HeapObjectRead<'h, Time> {
 #[from_args(name = "replace")]
 struct TimeReplaceArgs {
     #[from_args(kw_only, default)]
-    hour: Option<i32>,
+    hour: Option<CInt>,
     #[from_args(kw_only, default)]
-    minute: Option<i32>,
+    minute: Option<CInt>,
     #[from_args(kw_only, default)]
-    second: Option<i32>,
+    second: Option<CInt>,
     #[from_args(kw_only, default)]
-    microsecond: Option<i32>,
+    microsecond: Option<CInt>,
     #[from_args(kw_only, default)]
     tzinfo: Option<Value>,
     #[from_args(kw_only, default)]
-    fold: Option<i32>,
+    fold: Option<CInt>,
 }
 
 pub(crate) struct PyTimeImpl;

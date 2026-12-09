@@ -22,7 +22,7 @@ use monty_macros::pyattrs;
 use monty_types::{OsFunctionCall, ResourceTracker};
 
 use crate::{
-    args::{ArgValues, FromArgs, StrArg},
+    args::{ArgValues, CInt, FromArgs, StrArg},
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
@@ -545,11 +545,11 @@ pub(crate) struct StrftimeArgs {
 #[from_args(name = "replace", style = c_named, at_most_total)]
 struct DateReplaceArgs {
     #[from_args(default)]
-    year: Option<i32>,
+    year: Option<CInt>,
     #[from_args(default)]
-    month: Option<i32>,
+    month: Option<CInt>,
     #[from_args(default)]
-    day: Option<i32>,
+    day: Option<CInt>,
 }
 
 /// Adapts date descriptors to the datetime payload while preserving method-specific results.
@@ -654,9 +654,9 @@ impl<'heap> PyAttrs<'heap> for PyDateImpl {
             day: new_day,
         } = DateReplaceArgs::from_args(args, vm)?;
         let new_date = from_ymd(
-            new_year.unwrap_or(year),
-            new_month.unwrap_or(i32::try_from(month).expect("month in 1..=12")),
-            new_day.unwrap_or(i32::try_from(day).expect("day in 1..=31")),
+            new_year.map_or(year, |CInt(new)| new),
+            new_month.map_or(i32::try_from(month).expect("month in 1..=12"), |CInt(new)| new),
+            new_day.map_or(i32::try_from(day).expect("day in 1..=31"), |CInt(new)| new),
         )?;
         Ok(Value::allocate(new_date, vm.heap))
     }

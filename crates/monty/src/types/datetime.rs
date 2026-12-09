@@ -19,7 +19,7 @@ use monty_types::{
 };
 
 use crate::{
-    args::{ArgValues, FromArgs, StrArg},
+    args::{ArgValues, CInt, FromArgs, StrArg},
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
@@ -1174,13 +1174,13 @@ impl<'h> HeapObjectRead<'h, DateTime> {
         };
 
         let new_dt = from_components(
-            year.unwrap_or_else(|| i32::from(naive.date().year())),
-            month.unwrap_or_else(|| i32::from(naive.month())),
-            day.unwrap_or_else(|| i32::from(naive.day())),
-            hour.unwrap_or_else(|| i32::from(naive.hour())),
-            minute.unwrap_or_else(|| i32::from(naive.minute())),
-            second.unwrap_or_else(|| i32::from(naive.second())),
-            microsecond.unwrap_or_else(|| naive.subsec_nanosecond() / 1_000),
+            year.map_or_else(|| i32::from(naive.date().year()), |CInt(new)| new),
+            month.map_or_else(|| i32::from(naive.month()), |CInt(new)| new),
+            day.map_or_else(|| i32::from(naive.day()), |CInt(new)| new),
+            hour.map_or_else(|| i32::from(naive.hour()), |CInt(new)| new),
+            minute.map_or_else(|| i32::from(naive.minute()), |CInt(new)| new),
+            second.map_or_else(|| i32::from(naive.second()), |CInt(new)| new),
+            microsecond.map_or_else(|| naive.subsec_nanosecond() / 1_000, |CInt(new)| new),
             new_tz,
             new_tz_ref,
             vm.heap,
@@ -1190,26 +1190,26 @@ impl<'h> HeapObjectRead<'h, DateTime> {
 }
 
 /// Keyword arguments for `datetime.replace()`. All keyword-only; absent fields
-/// inherit the existing datetime component via `unwrap_or_else` at the call
+/// inherit the existing datetime component via `map_or_else` at the call
 /// site. `tzinfo` uses `Option<Value>` to distinguish "kwarg absent" (preserve
 /// existing) from "tzinfo=None" (clear).
 #[derive(FromArgs)]
 #[from_args(name = "replace")]
 struct DatetimeReplaceArgs {
     #[from_args(kw_only, default)]
-    year: Option<i32>,
+    year: Option<CInt>,
     #[from_args(kw_only, default)]
-    month: Option<i32>,
+    month: Option<CInt>,
     #[from_args(kw_only, default)]
-    day: Option<i32>,
+    day: Option<CInt>,
     #[from_args(kw_only, default)]
-    hour: Option<i32>,
+    hour: Option<CInt>,
     #[from_args(kw_only, default)]
-    minute: Option<i32>,
+    minute: Option<CInt>,
     #[from_args(kw_only, default)]
-    second: Option<i32>,
+    second: Option<CInt>,
     #[from_args(kw_only, default)]
-    microsecond: Option<i32>,
+    microsecond: Option<CInt>,
     #[from_args(kw_only, default)]
     tzinfo: Option<Value>,
 }

@@ -1353,6 +1353,21 @@ try:
 except TypeError as e:
     assert str(e) == "'str' object cannot be interpreted as an integer", f'date.replace bad type: {e}'
 
+# date.replace and datetime.replace read each field as a C int, like their constructors
+for replace, kwargs in [
+    (base_date.replace, {'year': 2**31}),
+    (base_date.replace, {'month': -(2**31) - 1}),
+    (base_date.replace, {'day': 2**100}),
+    (base_dt.replace, {'hour': 2**31}),
+    (base_dt.replace, {'microsecond': -(2**63)}),
+    (base_dt.replace, {'year': 2**100}),
+]:
+    try:
+        replace(**kwargs)
+        assert False, 'expected OverflowError'
+    except OverflowError as e:
+        assert str(e) == 'Python int too large to convert to C int'
+
 # datetime constructor: missing required positional (yields a precise message,
 # shared with CPython's `PyArg_ParseTupleAndKeywords`)
 try:
