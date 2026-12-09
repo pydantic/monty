@@ -28,6 +28,7 @@ use crate::{
     modules::ModuleFunctions,
     py_attrs::{self, NativeMethod},
     py_value::PyValue,
+    string_builder::StringBuilder,
     types::{
         Bytes, BytesIterator, CmpOrder, Complex, HeapStr, LazyHeapSet, LongInt, Property, PyTrait, Tuple, Type,
         TypeRef,
@@ -1495,6 +1496,18 @@ impl Value {
             .ok_or_else(|| ExcType::type_error_not_integer(&self.py_type_name(vm)))
     }
 
+    /// Converts through `__index__` to a platform-sized integer.
+    pub(crate) fn as_ssize_index(&self, vm: &mut VM<'_>) -> RunResult<isize> {
+        let index = self.py_index(vm)?;
+        if let Some(size) = Self::narrow_index_to_i64(index, vm).and_then(|size| isize::try_from(size).ok()) {
+            return Ok(size);
+        }
+        let name = self.py_type_name_ref(vm);
+        let mut message = StringBuilder::new(vm.heap.tracker());
+        message.push_fmt(format_args!("cannot fit '{name}' into an index-sized integer"))?;
+        Err(SimpleException::new(ExcType::OverflowError, Some(message.finish_raw()?)).into())
+    }
+
     /// Converts an index to `i64`, saturating rather than raising on overflow.
     pub(crate) fn saturating_index(&self, vm: &mut VM<'_>) -> RunResult<i64> {
         let index = self.py_index(vm)?;
@@ -1541,7 +1554,7 @@ impl Value {
             // answers which without this arm inspecting the heap.
             _ => {
                 if let Some(index) = self.py_index_impl(vm)? {
-                    Self::narrow_index_to_i64(index, vm, on_overflow)
+                    Self::narrow_index_to_i64(index, vm).ok_or_else(on_overflow)
                 } else {
                     let msg = format!("'{}' object cannot be interpreted as an integer", self.py_type_name(vm));
                     Err(SimpleException::new_msg(ExcType::TypeError, msg).into())
@@ -1568,14 +1581,8 @@ impl Value {
             Self::Int(i) => Ok(*i),
             // Shaped like [`Self::as_int`]'s fallback, differing only in messages.
             _ => match self.py_index_impl(vm)? {
-                Some(index) => {
-                    // Resolved before narrowing because the closure cannot hold
-                    // `vm` while `narrow_index_to_i64` borrows it mutably. CPython
-                    // names the *original* object, so an over-large `__index__`
-                    // result reports the class, not the `int` it returned.
-                    let name = self.py_type_name(vm).into_owned();
-                    Self::narrow_index_to_i64(index, vm, move || ExcType::index_error_cannot_fit(&name))
-                }
+                Some(index) => Self::narrow_index_to_i64(index, vm)
+                    .ok_or_else(|| ExcType::index_error_cannot_fit(&self.py_type_name(vm))),
                 None => Err(ExcType::type_error_indices(container_type, &self.py_type_name(vm))),
             },
         }
@@ -1583,20 +1590,15 @@ impl Value {
 
     /// Narrows an `__index__` result to `i64`, consuming it.
     ///
-    /// Shared by [`Self::as_int`] and [`Self::as_index`], which disagree on the
-    /// overflow message (`OverflowError` vs `IndexError`), hence `on_overflow`.
-    /// The value is already validated as an int by [`PyTrait::py_index_impl`],
-    /// so the non-int arms are unreachable.
-    fn narrow_index_to_i64(index: Self, vm: &mut VM<'_>, on_overflow: impl FnOnce() -> RunError) -> RunResult<i64> {
+    fn narrow_index_to_i64(index: Self, vm: &mut VM<'_>) -> Option<i64> {
         defer_drop!(index, vm);
         match index {
-            Self::Int(i) => Ok(*i),
-            Self::Bool(b) => Ok(i64::from(*b)),
+            Self::Int(i) => Some(*i),
+            Self::Bool(b) => Some(i64::from(*b)),
             _ => index
                 .as_long_int(vm)
                 .expect("py_index_impl validated the result is an int")
-                .to_i64()
-                .ok_or_else(on_overflow),
+                .to_i64(),
         }
     }
 

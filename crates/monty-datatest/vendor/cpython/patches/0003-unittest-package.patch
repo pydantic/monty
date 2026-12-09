@@ -15,7 +15,7 @@ Declare main for type checking the suites' guarded entry points without exposing
 -           'addModuleCleanup', 'doModuleCleanups', 'enterModuleContext']
 +from typing import TYPE_CHECKING
 +
-+from unittest.case import SkipTest, TestCase
++from .case import SkipTest, TestCase
 +
 +__all__ = ['SkipTest', 'TestCase']
 +

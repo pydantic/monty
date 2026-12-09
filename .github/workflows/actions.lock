@@ -5,6 +5,7 @@ version: 'v0.0.3'
 workflows:
     '.github/workflows/branch-diff.yml':
         - 'actions/checkout@v7.0.1'
+        - 'actions/setup-python@v7.1.0'
         - 'astral-sh/setup-uv@v10.4.0'
     '.github/workflows/ci.yml':
         - 'actions/cache@caa296126883cff596d87d8935842f9db880ef25'

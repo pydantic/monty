@@ -3,7 +3,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
 
 --- a/test/test_base64.py
 +++ b/test/test_base64.py
-@@ -45,9 +45,9 @@
+@@ -48,9 +48,9 @@
          self.assertRaises(TypeError, f, [])
  
      def check_buffer_type_errors(self, f):
@@ -15,7 +15,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
          self.assertRaises(TypeError, f, int_data)
  
      def test_encodebytes(self):
-@@ -69,8 +69,8 @@
+@@ -72,8 +72,8 @@
  
      def test_encodebytes_buffers(self):
          eq = self.assertEqual
@@ -26,7 +26,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
          eq(base64.encodebytes(array('B', b'abc')), b'YWJj\n')
          self.check_buffer_type_errors(base64.encodebytes)
  
-@@ -93,8 +93,8 @@
+@@ -96,8 +96,8 @@
  
      def test_decodebytes_buffers(self):
          eq = self.assertEqual
@@ -37,7 +37,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
          eq(base64.decodebytes(array('B', b'YWJj\n')), b'abc')
          self.check_buffer_type_errors(base64.decodebytes)
  
-@@ -112,26 +112,26 @@
+@@ -116,26 +116,26 @@
                         b'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
                         b'0123456789!@#0^&*();:<>,. []{}')
          outfp = BytesIO()
@@ -72,7 +72,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
      @given(lambda: hypothesis.given(payload=hypothesis.strategies.binary()))
      @given(lambda: hypothesis.example(b'abcdefghijklmnopqrstuvwxyz'))
-@@ -139,10 +139,10 @@
+@@ -144,10 +144,10 @@
          from io import BytesIO
          payload_file_r = BytesIO(payload)
          encoded_file_w = BytesIO()
@@ -85,7 +85,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
          decoded = decoded_file_w.getvalue()
          self.assertEqual(payload, decoded)
  
-@@ -160,11 +160,11 @@
+@@ -165,11 +165,11 @@
  
      def check_other_types(self, f, bytes_data, expected):
          eq = self.assertEqual
@@ -99,7 +99,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
          eq(f(array('B', bytes_data)), expected)
          # XXX why is b64encode hardcoded here?
          self.check_nonbyte_element_format(base64.b64encode, bytes_data)
-@@ -174,13 +174,13 @@
+@@ -179,13 +179,13 @@
          padding = b"\x00" if len(data) % 2 else b""
          bytes_data = data + padding # Make sure cast works
          shape = (len(bytes_data) // 2, 2)
@@ -115,7 +115,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
          self.assertEqual(f(int_data), f(bytes_data))
  
  
-@@ -223,9 +223,9 @@
+@@ -228,9 +228,9 @@
  
      def test_b64encode_buffers(self):
          eq = self.assertEqual
@@ -127,7 +127,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
             b'01a*b$cd')
          eq(base64.b64encode(b'\xd3V\xbeo\xf7\x1d', altchars=array('B', b'*$')),
             b'01a*b$cd')
-@@ -237,14 +237,14 @@
+@@ -242,14 +242,14 @@
  
      def test_b64encode_padded(self):
          b64encode = base64.b64encode
@@ -149,7 +149,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
                           b'-_-_')
  
          urlsafe_b64encode = base64.urlsafe_b64encode
-@@ -280,9 +280,9 @@
+@@ -285,9 +285,9 @@
          eq = self.assertEqual
          b = b'www.python.org'
          self._common_test_wrapcol(base64.b64encode, b)
@@ -162,7 +162,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
      def test_b64decode(self):
          eq = self.assertEqual
-@@ -340,14 +340,14 @@
+@@ -345,14 +345,14 @@
              eq(base64.b64decode(data_str, altchars=altchars), res)
              eq(base64.b64decode(data, altchars=altchars_str), res)
              eq(base64.b64decode(data_str, altchars=altchars_str), res)
@@ -185,7 +185,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
          self.assertRaises(ValueError, base64.b64decode, b'', altchars=b'+')
          self.assertRaises(ValueError, base64.b64decode, b'', altchars=b'+/-')
-@@ -364,14 +364,14 @@
+@@ -369,14 +369,14 @@
          def check(data, expected, padded=0):
              if b'=' in data:
                  with self.assertRaisesRegex(binascii.Error, 'Padding not allowed'):
@@ -204,7 +204,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
                               expected)
              self.assertEqual(urlsafe_b64decode(data), expected)
  
-@@ -425,8 +425,8 @@
+@@ -430,8 +430,8 @@
                   (b'YW=Jj', b'abc', b'='),
                   (b'YWJj=', b'abc', b'='),
                   (b'YW\nJj', b'abc', b'\n'),
@@ -215,7 +215,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
          )
          funcs = (
              base64.b64decode,
-@@ -444,8 +444,8 @@
+@@ -449,8 +449,8 @@
                  base64.b64decode(bstr.decode('ascii'), validate=True)
              with self.assertRaises(binascii.Error):
                  # Even empty ignorechars enables the strict mode.
@@ -226,7 +226,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
              self.assertEqual(r, res)
  
          self._common_test_ignorechars(base64.b64decode)
-@@ -455,55 +455,55 @@
+@@ -460,55 +460,55 @@
                       "will be discarded in future Python versions")
          error = ("invalid character %a in Base64 data with %s "
                   "will be an error in future Python versions")
@@ -299,7 +299,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
              self.assertEqual(base64.urlsafe_b64decode(b'////'), b'\xff\xff\xff')
          self.assertEqual(str(cm.warning),
                           "invalid character '/' in URL-safe Base64 data "
-@@ -550,20 +550,20 @@
+@@ -558,20 +558,20 @@
  
      def test_b32encode_padded(self):
          b32encode = base64.b32encode
@@ -329,7 +329,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
      def test_b32encode_buffers(self):
          self.check_other_types(base64.b32encode, b'abcd', b'MFRGGZA=')
-@@ -648,11 +648,11 @@
+@@ -656,11 +656,11 @@
          def check(data, expected):
              if b'=' in data:
                  with self.assertRaisesRegex(binascii.Error, 'Padding not allowed'):
@@ -344,7 +344,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
          check(b'', b'')
          check(b'ME======', b'a')
-@@ -671,26 +671,26 @@
+@@ -679,26 +679,26 @@
      def test_b32decode_ignorechars(self):
          self._common_test_ignorechars(base64.b32decode)
          eq = self.assertEqual
@@ -388,7 +388,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
             b'c\x8a\x88\xb8\xc83\xb2\x81\xb8\xa8')
  
      def test_b32decode_error(self):
-@@ -736,7 +736,7 @@
+@@ -745,7 +745,7 @@
          for to_encode, expected in test_cases:
              with self.subTest(to_decode=to_encode):
                  self.assertEqual(base64.b32hexencode(to_encode), expected)
@@ -397,7 +397,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
                                   expected.rstrip(b'='))
  
      def test_b32hexencode_other_types(self):
-@@ -747,9 +747,9 @@
+@@ -756,9 +756,9 @@
          eq = self.assertEqual
          b = b'www.python.org'
          self._common_test_wrapcol(base64.b32hexencode, b)
@@ -410,7 +410,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
      def test_b32hexdecode(self):
          test_cases = [
-@@ -790,11 +790,11 @@
+@@ -799,11 +799,11 @@
          def check(data, expected):
              if b'=' in data:
                  with self.assertRaisesRegex(binascii.Error, 'Padding not allowed'):
@@ -425,7 +425,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
          check(b'', b'')
          check(b'C4======', b'a')
-@@ -813,23 +813,23 @@
+@@ -822,23 +822,23 @@
      def test_b32hexdecode_ignorechars(self):
          self._common_test_ignorechars(base64.b32hexdecode)
          eq = self.assertEqual
@@ -464,7 +464,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
             b'abcdefgh')
  
      def test_b32hexdecode_error(self):
-@@ -872,9 +872,9 @@
+@@ -882,9 +882,9 @@
          eq = self.assertEqual
          b = b'\x01\x02\xab\xcd\xef'
          self._common_test_wrapcol(base64.b16encode, b)
@@ -477,7 +477,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
      def test_b16decode(self):
          eq = self.assertEqual
-@@ -898,9 +898,9 @@
+@@ -908,9 +908,9 @@
          eq = self.assertEqual
          self.check_other_types(base64.b16decode, b"0102ABCDEF",
                                 b'\x01\x02\xab\xcd\xef')
@@ -489,7 +489,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
             b'\x01\x02\xab\xcd\xef')
          eq(base64.b16decode(array('B', b"0102abcdef"), True),
             b'\x01\x02\xab\xcd\xef')
-@@ -908,10 +908,10 @@
+@@ -918,10 +918,10 @@
      def test_b16decode_ignorechars(self):
          self._common_test_ignorechars(base64.b16decode)
          eq = self.assertEqual
@@ -504,7 +504,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
      @given(lambda: hypothesis.given(
          payload=hypothesis.strategies.binary(),
-@@ -1028,9 +1028,9 @@
+@@ -1039,9 +1039,9 @@
          eq = self.assertEqual
          b = b'www.python.org'
          self._common_test_wrapcol(base64.b85encode, b)
@@ -517,7 +517,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
      def test_z85encode(self):
          eq = self.assertEqual
-@@ -1072,9 +1072,9 @@
+@@ -1083,9 +1083,9 @@
          eq = self.assertEqual
          b = b'www.python.org'
          self._common_test_wrapcol(base64.z85encode, b)
@@ -530,7 +530,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
      def test_a85decode(self):
          eq = self.assertEqual
-@@ -1236,11 +1236,11 @@
+@@ -1247,11 +1247,11 @@
      def test_z85_padding(self):
          eq = self.assertEqual
  
@@ -547,7 +547,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
          eq(base64.z85decode(b'CMmZz'), b"x\x00\x00\x00")
          eq(base64.z85decode(b'CZ6h*'), b"xx\x00\x00")
-@@ -1297,7 +1297,7 @@
+@@ -1308,7 +1308,7 @@
              b = bytes([c])
              with self.assertRaises(ValueError, msg=b):
                  base64.b85decode(b'0000' + b)
@@ -556,7 +556,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
                               b'\x00\x00\x00')
  
          self._common_test_ignorechars(base64.b85decode)
-@@ -1316,7 +1316,7 @@
+@@ -1327,7 +1327,7 @@
              b = bytes([c])
              with self.assertRaises(ValueError, msg=b):
                  base64.z85decode(b'0000' + b)
@@ -567,7 +567,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
          self._common_test_ignorechars(base64.z85decode)
 --- a/test/test_binascii.py
 +++ b/test/test_binascii.py
-@@ -56,37 +56,37 @@
+@@ -59,37 +59,37 @@
          self.assertIsSubclass(binascii.Incomplete, Exception)
  
      def test_constants(self):
@@ -616,7 +616,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
                           b'0123456789ABCDEFGHIJKLMNOPQRSTUV')
  
      def test_functions(self):
-@@ -138,7 +138,7 @@
+@@ -141,7 +141,7 @@
              a = binascii.b2a_base64(b)
              lines.append(a)
  
@@ -625,7 +625,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
          valid = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/"
          for i in range(256):
              if i not in valid:
-@@ -146,7 +146,7 @@
+@@ -149,7 +149,7 @@
          def addnoise(line):
              noise = fillers
              ratio = len(line) // len(noise)
@@ -634,7 +634,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
              while line and noise:
                  if len(line) // len(noise) > ratio:
                      c, line = line[0], line[1:]
-@@ -154,7 +154,7 @@
+@@ -157,7 +157,7 @@
                      c, noise = noise[0], noise[1:]
                  res.append(c)
              return res + noise + line
@@ -643,7 +643,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
          for line in map(addnoise, lines):
              a = self.type2test(line)
              b = binascii.a2b_base64(a)
-@@ -175,7 +175,7 @@
+@@ -178,7 +178,7 @@
              self.assertEqual(binascii.a2b_base64(data, strict_mode=False),
                               non_strict_mode_expected_result)
              self.assertEqual(binascii.a2b_base64(data, strict_mode=True,
@@ -652,7 +652,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
                               non_strict_mode_expected_result)
              self.assertEqual(binascii.a2b_base64(data),
                               non_strict_mode_expected_result)
-@@ -248,12 +248,12 @@
+@@ -251,12 +251,12 @@
          def check(data, expected):
              if b'=' in data:
                  with self.assertRaisesRegex(binascii.Error, 'Padding not allowed'):
@@ -669,7 +669,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
                               expected)
  
          check(b'', b'')
-@@ -295,10 +295,10 @@
+@@ -298,10 +298,10 @@
              with self.assertRaisesRegex(binascii.Error, assert_regex):
                  binascii.a2b_base64(data, strict_mode=True)
              with self.assertRaisesRegex(binascii.Error, assert_regex):
@@ -683,7 +683,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
                               expected)
  
          assertNonBase64Data(b'\nab==', b'i', ignorechars=b'\n')
-@@ -310,25 +310,25 @@
+@@ -313,25 +313,25 @@
          assertNonBase64Data(b'ab==:', b'i', ignorechars=b':')
          assertNonBase64Data(b'abc=:', b'i\xb7', ignorechars=b':')
          assertNonBase64Data(b'ab==\n', b'i', ignorechars=b'\n')
@@ -719,7 +719,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
      def test_base64_excess_data(self):
          # Test excess data exceptions
-@@ -340,7 +340,7 @@
+@@ -343,7 +343,7 @@
              self.assertEqual(binascii.a2b_base64(data, strict_mode=False),
                               expected)
              self.assertEqual(binascii.a2b_base64(data, strict_mode=True,
@@ -728,7 +728,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
                               expected)
              self.assertEqual(binascii.a2b_base64(data), expected)
  
-@@ -404,25 +404,25 @@
+@@ -407,25 +407,25 @@
          # 2 data chars + "==": last char has 4 padding bits
          # 'A' = 0, 'B' = 1 -> leftover 0001 (non-zero)
          with self.assertRaises(binascii.Error):
@@ -761,7 +761,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
      @given(lambda: hypothesis.given(payload=hypothesis.strategies.binary()))
      @given(lambda: hypothesis.example(b''))
-@@ -432,35 +432,35 @@
+@@ -436,35 +436,35 @@
      def test_base64_canonical_roundtrip(self, payload):
          # The encoder must always produce canonical output.
          encoded = binascii.b2a_base64(payload, newline=False)
@@ -809,7 +809,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
      def test_ascii85_valid(self):
          # Test Ascii85 with valid data
-@@ -468,7 +468,7 @@
+@@ -472,7 +472,7 @@
          ASCII85_SUFFIX = b"~>"
  
          # Interleave blocks of 4 null bytes and 4 spaces into test data
@@ -818,7 +818,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
          rawlines, i = [], 0
          for k in range(1, len(self.rawdata) + 1):
              b = b"\0\0\0\0" if k & 1 else b"    "
-@@ -486,12 +486,12 @@
+@@ -490,12 +490,12 @@
              lines = []
              for rawline in rawlines:
                  b = self.type2test(rawline)
@@ -834,7 +834,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
                  res += b
              self.assertEqual(res, rawdata)
  
-@@ -510,48 +510,48 @@
+@@ -514,48 +514,48 @@
          for a, foldspaces, adobe, ignorechars in error_params:
              kwargs = {"foldspaces": foldspaces, "adobe": adobe, "ignorechars": ignorechars}
              with self.assertRaises(binascii.Error):
@@ -891,7 +891,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
          def assertMissingDelimiter(data):
              _assertRegexTemplate(r"(?i)end with b'~>'", data, adobe=True)
-@@ -622,16 +622,16 @@
+@@ -626,16 +626,16 @@
  
      def test_ascii85_wrapcol(self):
          # Test Ascii85 splitting lines
@@ -911,7 +911,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
              self.assertEqual(b, b_expected)
  
          tests = [
-@@ -664,15 +664,15 @@
+@@ -668,15 +668,15 @@
          for i in range(1, len(rawdata) + 1):
              padding = -i % 4
              b = rawdata[:i]
@@ -930,7 +930,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
              self.assertEqual(res, expected)
  
          assertShortPad(b"\0", b"!!", pad=False)
-@@ -694,8 +694,8 @@
+@@ -698,8 +698,8 @@
              data = self.type2test(data)
              ignore = self.type2test(ignorechars)
              with self.assertRaisesRegex(binascii.Error, r"(?i)Non-Ascii85 digit"):
@@ -941,7 +941,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
              self.assertEqual(res, expected)
  
          assertIgnore(b"\n", b"", ignorechars=b"\n")
-@@ -711,7 +711,7 @@
+@@ -715,7 +715,7 @@
          lines, i = [], 0
          for k in range(1, len(self.rawdata) + 1):
              b = self.type2test(self.rawdata[i:i + k])
@@ -950,7 +950,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
              lines.append(a)
              i += k
              if i >= len(self.rawdata):
-@@ -719,30 +719,30 @@
+@@ -723,30 +723,30 @@
          res = bytes()
          for line in lines:
              a = self.type2test(line)
@@ -990,7 +990,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
          def assertNonBase85Data(data):
              _assertRegexTemplate(r"(?i)bad base85 character", data)
-@@ -765,13 +765,13 @@
+@@ -769,13 +769,13 @@
          assertOverflow(b"|NsC0|NsC0|NsD0")
  
      def test_base85_wrapcol(self):
@@ -1008,7 +1008,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
                           b'cXxL#\naCvlS\nZ*DGc\na%T')
  
      def test_base85_pad(self):
-@@ -780,38 +780,38 @@
+@@ -784,38 +784,38 @@
          for i in range(1, len(rawdata) + 1):
              padding = -i % 4
              b = rawdata[:i]
@@ -1061,7 +1061,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
              with self.assertRaises(TypeError):
                  func(data, alphabet=None)
              with self.assertRaises(TypeError):
-@@ -821,24 +821,24 @@
+@@ -825,24 +825,24 @@
              with self.assertRaises(ValueError):
                  func(data, alphabet=alphabet+b'?')
          with self.assertRaises(TypeError):
@@ -1093,7 +1093,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
              self.assertEqual(decoded, data)
  
          # Test non-canonical rejection for each partial group size
-@@ -848,27 +848,27 @@
+@@ -852,27 +852,27 @@
          # output byte, so we use b'ab\x00' whose canonical form allows
          # a +1 that still decodes to the same 3 bytes.
          for data in [b'a', b'ab', b'ab\x00']:
@@ -1128,9 +1128,9 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
      @given(lambda: hypothesis.given(payload=hypothesis.strategies.binary()))
      @given(lambda: hypothesis.example(b''))
-@@ -876,8 +876,8 @@
-     @given(lambda: hypothesis.example(b'\xff\xff'))
+@@ -881,8 +881,8 @@
      @given(lambda: hypothesis.example(b'abc'))
+     @mark_hypothesis
      def test_base85_canonical_roundtrip(self, payload):
 -        encoded = binascii.b2a_base85(payload)
 -        decoded = binascii.a2b_base85(encoded, canonical=True)
@@ -1139,7 +1139,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
          self.assertEqual(decoded, payload)
  
      @given(lambda: hypothesis.given(payload=hypothesis.strategies.binary(min_size=1, max_size=3)))
-@@ -889,13 +889,13 @@
+@@ -895,13 +895,13 @@
          # yield exactly one encoding that both decodes to the original
          # payload AND passes canonical=True.
          hypothesis.assume(len(payload) % 4 != 0)
@@ -1156,7 +1156,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
                  if result == payload:
                      accepted.append(candidate)
              except binascii.Error:
-@@ -904,56 +904,56 @@
+@@ -910,56 +910,56 @@
  
      def test_ascii85_canonical(self):
          # Non-canonical encodings are accepted without canonical=True
@@ -1232,9 +1232,9 @@ The type checker sees CPython-only methods even when Monty excludes them.
              b'abcd')
  
      @given(lambda: hypothesis.given(payload=hypothesis.strategies.binary()))
-@@ -963,8 +963,8 @@
-     @given(lambda: hypothesis.example(b'\xff\xff'))
+@@ -970,8 +970,8 @@
      @given(lambda: hypothesis.example(b'abc'))
+     @mark_hypothesis
      def test_ascii85_canonical_roundtrip(self, payload):
 -        encoded = binascii.b2a_ascii85(payload)
 -        decoded = binascii.a2b_ascii85(encoded, canonical=True)
@@ -1243,8 +1243,8 @@ The type checker sees CPython-only methods even when Monty excludes them.
          self.assertEqual(decoded, payload)
  
      @given(lambda: hypothesis.given(payload=hypothesis.strategies.binary(min_size=1, max_size=3)))
-@@ -973,13 +973,13 @@
-     @given(lambda: hypothesis.example(b'ab\x00'))
+@@ -981,13 +981,13 @@
+     @mark_hypothesis
      def test_ascii85_canonical_unique(self, payload):
          hypothesis.assume(len(payload) % 4 != 0)
 -        canonical_enc = binascii.b2a_ascii85(payload)
@@ -1259,7 +1259,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
                  if result == payload:
                      accepted.append(candidate)
              except binascii.Error:
-@@ -993,14 +993,14 @@
+@@ -1001,14 +1001,14 @@
          i = 0
          while i < len(self.rawdata):
              b = self.type2test(self.rawdata[i:i + step])
@@ -1276,7 +1276,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
              res += b
          self.assertEqual(res, self.rawdata)
  
-@@ -1013,10 +1013,10 @@
+@@ -1021,10 +1021,10 @@
  
          def _assertRegexTemplate(assert_regex, data, good_padding_result=None, **kwargs):
              with self.assertRaisesRegex(binascii.Error, assert_regex):
@@ -1289,7 +1289,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
          def assertNonBase32Data(*args):
              _assertRegexTemplate(r"(?i)Only base32 data", *args)
-@@ -1159,39 +1159,39 @@
+@@ -1167,39 +1167,39 @@
          # Decoders MAY reject encoded data if the pad bits are not zero.
  
          # Without canonical=True, non-zero padding bits are accepted
@@ -1345,9 +1345,9 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
      @given(lambda: hypothesis.given(payload=hypothesis.strategies.binary()))
      @given(lambda: hypothesis.example(b''))
-@@ -1199,12 +1199,12 @@
-     @given(lambda: hypothesis.example(b'\xff\xff'))
+@@ -1208,12 +1208,12 @@
      @given(lambda: hypothesis.example(b'abc'))
+     @mark_hypothesis
      def test_base32_canonical_roundtrip(self, payload):
 -        encoded = binascii.b2a_base32(payload)
 -        decoded = binascii.a2b_base32(encoded, canonical=True)
@@ -1361,7 +1361,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
          t = self.type2test
          def check(data, expected):
              if b'=' in data:
-@@ -1230,7 +1230,7 @@
+@@ -1239,7 +1239,7 @@
          check(b'MFRGGZD=F', b'abcde')
  
      def test_b2a_base32_padded(self):
@@ -1370,7 +1370,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
          t = self.type2test
          self.assertEqual(b2a_base32(t(b''), padded=False), b'')
          self.assertEqual(b2a_base32(t(b'a'), padded=False), b'ME')
-@@ -1240,21 +1240,21 @@
+@@ -1249,21 +1249,21 @@
          self.assertEqual(b2a_base32(t(b'abcde'), padded=False), b'MFRGGZDF')
  
      def test_base32_wrapcol(self):
@@ -1398,7 +1398,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
          eq(a2b_base32(b'M=======FRGGZDF', ignorechars=b'='), b'abcde')
          eq(a2b_base32(b'MF======RGGZDF', ignorechars=b'='), b'abcde')
          eq(a2b_base32(b'MFR=====GGZDF', ignorechars=b'='), b'abcde')
-@@ -1267,23 +1267,23 @@
+@@ -1276,23 +1276,23 @@
  
          eq(a2b_base32(b'A1B3C5W7Z9', ignorechars=b'19WZ'), b'\x00v.\xdb\xf9')
          eq(a2b_base32(b'A1B3C5W7Z9', ignorechars=b'19WZ',
@@ -1432,7 +1432,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
              with self.assertRaises(TypeError):
                  func(data, alphabet=None)
              with self.assertRaises(TypeError):
-@@ -1293,7 +1293,7 @@
+@@ -1302,7 +1302,7 @@
              with self.assertRaises(ValueError):
                  func(data, alphabet=alphabet+b'?')
          with self.assertRaises(TypeError):
@@ -1441,7 +1441,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
      def test_uu(self):
          MAX_UU = 45
-@@ -1334,7 +1334,7 @@
+@@ -1343,7 +1343,7 @@
          self.assertEqual(binascii.a2b_uu(b'$`$-A=```\n'),
                           binascii.a2b_uu(b'$ $-A=   \n'))
          with self.assertRaises(TypeError):
@@ -1450,7 +1450,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
      @given(lambda: hypothesis.given(
          binary=hypothesis.strategies.binary(max_size=45),
-@@ -1405,9 +1405,9 @@
+@@ -1416,9 +1416,9 @@
          self._common_test_ignorechars(a2b_hex)
          self._common_test_ignorechars(binascii.unhexlify)
          eq = self.assertEqual
@@ -1463,7 +1463,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
      def test_qp(self):
          type2test = self.type2test
-@@ -1418,7 +1418,7 @@
+@@ -1429,7 +1429,7 @@
  
          # A test for SF bug 534347 (segfaults without the proper fix)
          try:
@@ -1472,7 +1472,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
          except TypeError:
              pass
          else:
-@@ -1591,24 +1591,24 @@
+@@ -1603,24 +1603,24 @@
      def test_b2a_base64_padded(self):
          b2a_base64 = binascii.b2a_base64
          t = self.type2test
@@ -1506,7 +1506,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
      @given(lambda: hypothesis.given(
          binary=hypothesis.strategies.binary(),
-@@ -1620,9 +1620,9 @@
+@@ -1633,9 +1633,9 @@
          self.assertConversion(binary, converted, restored, newline=newline)
  
      def test_c_contiguity(self):

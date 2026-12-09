@@ -1,9 +1,9 @@
 Keep CPython test support importable on Monty without running CPython-only setup.
-Use equivalent deletion calls and move the symlink platform check into a method so Monty can parse the file.
+Move the symlink platform check out of the class body.
 
 --- a/test/support/__init__.py
 +++ b/test/support/__init__.py
-@@ -4,22 +4,32 @@
+@@ -4,22 +4,31 @@
      raise ImportError('support must be imported from the test package')
  
  import annotationlib
@@ -14,7 +14,7 @@ Use equivalent deletion calls and move the symlink platform check into a method 
 -import _opcode
  import os
  import re
--import shlex
+ import shlex
  import stat
  import sys
 -import sysconfig
@@ -29,8 +29,6 @@ Use equivalent deletion calls and move the symlink platform check into a method 
 +    import inspect
 +    import logging
 +    import _opcode
-+    import operator
-+    import shlex
 +    import sysconfig
 +    import types
 +    import warnings
@@ -146,8 +144,8 @@ Use equivalent deletion calls and move the symlink platform check into a method 
  else:
      unix_shell = None
 @@ -637,7 +650,7 @@
- def requires_fork():
-     return unittest.skipUnless(has_fork_support, "requires working os.fork()")
+     return skipUnless(has_fork_support, "requires working os.fork()",
+                       label='requires_fork')
  
 -has_subprocess_support = not (
 +has_subprocess_support = sys.platform != 'monty' and not (
@@ -155,7 +153,7 @@ Use equivalent deletion calls and move the symlink platform check into a method 
      is_emscripten
      or is_wasi
 @@ -654,7 +667,7 @@
-     return unittest.skipUnless(has_subprocess_support, "requires subprocess support")
+                       label='requires_subprocess')
  
  # Emscripten's socket emulation and WASI sockets have limitations.
 -has_socket_support = not (
@@ -229,15 +227,15 @@ Use equivalent deletion calls and move the symlink platform check into a method 
  def run_with_locale(catstr, *locales):
      try:
          import locale
-@@ -1214,7 +1229,7 @@
-                 return func(*args, **kwds)
-             finally:
-                 if orig_tz is None:
--                    del os.environ['TZ']
-+                    operator.delitem(os.environ, 'TZ')
-                 else:
-                     os.environ['TZ'] = orig_tz
-                 time.tzset()
+@@ -1333,6 +1347,8 @@
+
+ def nomemtest(test):
+     """Check that we can use this test with `_testcapi.set_nomemory`."""
++    if sys.platform == 'monty':
++        return test  # The runner excludes tests that need CPython allocator fault injection.
+     from .import_helper import import_module
+
+     @functools.wraps(test)
 @@ -1470,7 +1485,8 @@
  
  # Windows build doesn't support --disable-test-modules feature, so there's no
@@ -312,15 +310,6 @@ Use equivalent deletion calls and move the symlink platform check into a method 
  def swap_item(obj, item, new_val):
      """Temporary swap out an item with a new object.
  
-@@ -1636,7 +1655,7 @@
-             yield
-         finally:
-             if item in obj:
--                del obj[item]
-+                operator.delitem(obj, item)
- 
- def args_from_interpreter_flags():
-     """Return a list of command-line arguments reproducing the current
 @@ -1721,8 +1740,8 @@
  
          self._platform_specific()
@@ -426,15 +415,6 @@ Use equivalent deletion calls and move the symlink platform check into a method 
  
  # Return mean and sdev of number of collisions when tossing nballs balls
  # uniformly at random into nbins bins.  By definition, the number of
-@@ -2398,7 +2416,7 @@
- 
-     def __exit__(self, *exc_info):
-         sys.unraisablehook = self._old_hook
--        del self.unraisable
-+        delattr(self, 'unraisable')
- 
- 
- def wait_process(pid, *, exitcode, timeout=None):
 @@ -2530,7 +2548,7 @@
      depth = get_recursion_depth()
      return limit - depth
@@ -552,10 +532,10 @@ Use equivalent deletion calls and move the symlink platform check into a method 
  def inject_memory_error_cm(start=0, stop=0):
      """
      Similar to inject_memory_error() but can be used as a context manager.
-@@ -3501,3 +3524,8 @@
-         yield
-     finally:
-         _testcapi.remove_mem_hooks()
+@@ -3510,3 +3533,8 @@
+     if not perf_trampoline:
+         return False
+     return int(perf_trampoline) == 1
 +
 +
 +if sys.platform == 'monty':

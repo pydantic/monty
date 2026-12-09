@@ -1,11 +1,11 @@
 Let test_heapq load and run on Monty with the same calls and assertions.
-On Monty (`sys.platform == "monty"`), which cannot load test.support, doctest or operator and whose unittest has no skip decorators, `c_heapq` is `None` (Monty has no `_heapq`, so skips.toml excludes the C classes), `skipUnless` is a no-op and `itemgetter` is a local equivalent; skips.toml also excludes the tests that need more.
+Monty has no `_heapq`, `doctest` or `operator`; it runs the Python classes with a local `itemgetter` and no-op `skipUnless`.
 The merge doctests that `load_tests` adds are dropped: the Monty runner needs module-level TestCases.
 Monty does not parse chained class-variable assignment, so `CmpErr` assigns its comparison aliases one per line.
 
 --- a/test/test_heapq.py
 +++ b/test/test_heapq.py
-@@ -1,15 +1,30 @@
+@@ -1,15 +1,29 @@
  """Unittests for heapq."""
  
  import random
@@ -23,7 +23,6 @@ Monty does not parse chained class-variable assignment, so `CmpErr` assigns its 
 +from unittest import TestCase
 +
 +if sys.platform == 'monty':
-+    # Monty cannot load test.support, doctest or operator, and its unittest has no skip decorators.
 +    # Monty has no _heapq; skips.toml excludes the C classes.
 +    import heapq as py_heapq
 +    c_heapq = None
@@ -60,7 +59,7 @@ Monty does not parse chained class-variable assignment, so `CmpErr` assigns its 
 -    class HeapqMergeDocTestFinder:
 -        def find(self, *args, **kwargs):
 -            dtf = doctest.DocTestFinder()
--            return dtf.find(py_heapq.merge)
+-            return dtf.find(py_heapq.merge, globs=py_heapq.__dict__)
 -
 -    tests.addTests(doctest.DocTestSuite(py_heapq,
 -                                        test_finder=HeapqMergeDocTestFinder()))
