@@ -61,6 +61,13 @@ pub(crate) fn optional_size(arg: Option<Value>, vm: &mut VM<'_>) -> RunResult<Op
     Ok(Some(size))
 }
 
+/// A `truncate` argument must fit `Py_ssize_t` before its sign is checked.
+fn truncate_size(value: &Value, name: &str, vm: &mut VM<'_>) -> RunResult<usize> {
+    let size = value.as_int_with_overflow(vm, overflow_index_sized)?;
+    let size = isize::try_from(size).map_err(|_| overflow_index_sized())?;
+    usize::try_from(size).map_err(|_| ExcType::value_error(format!("negative {name} value {size}")))
+}
+
 /// The `OverflowError` CPython's `PyNumber_AsSsize_t(obj, OverflowError)` raises.
 fn overflow_index_sized() -> RunError {
     ExcType::overflow_index_sized_int().into()

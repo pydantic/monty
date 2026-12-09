@@ -251,7 +251,7 @@ assert s.truncate(3) == 3
 assert s.getvalue() == 'ünï'
 check(ValueError, 'negative pos value -1', lambda: StringIO('abc').truncate(-1))
 check(TypeError, "'str' object cannot be interpreted as an integer", lambda: StringIO('abc').truncate('1'))
-check(OverflowError, 'Python int too large to convert to C long', lambda: StringIO('a').truncate(2**70))
+check(OverflowError, "cannot fit 'int' into an index-sized integer", lambda: StringIO('a').truncate(2**70))
 check(TypeError, 'StringIO.truncate() takes no keyword arguments', lambda: StringIO().truncate(size=1))
 
 # === newline translation ===
