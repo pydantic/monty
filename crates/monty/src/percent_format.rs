@@ -28,7 +28,7 @@ use crate::{
     fstring::{MAX_FLOAT_PRECISION, ParsedFormatSpec, Sign, TypeChar, format_float_e, format_float_f, format_float_g},
     heap::{ContainsHeap, DropWithContext, Heap, HeapData},
     py_value::PyValue,
-    resource_checks::check_repeat_size,
+    resource_checks::{check_estimated_size, check_repeat_size},
     string_builder::{BytesBuilder, StringBuilder},
     types::{
         Bytes, LongInt, PyTrait, Type, bytes::bytes_repr_fmt, long_int::check_bits_str_digits_limit, str::StringRepr,
@@ -163,21 +163,9 @@ impl Target for StrTarget {
     }
 
     fn text_from_string(mut text: String, spec: &Directive) -> Text<Self> {
-        if spec.precision.is_none() && spec.width == 0 {
-            Text { body: text, len: 0 }
-        } else {
-            let mut len = 0;
-            let mut end = text.len();
-            for (offset, _) in text.char_indices() {
-                if spec.precision == Some(len) {
-                    end = offset;
-                    break;
-                }
-                len += 1;
-            }
-            text.truncate(end);
-            Text { body: text, len }
-        }
+        let (prefix, len) = str_text_prefix(&text, spec);
+        text.truncate(prefix.len());
+        Text { body: text, len }
     }
 
     /// `str()` of any value.
@@ -187,7 +175,15 @@ impl Target for StrTarget {
         _argument: &FormatArgument,
         vm: &mut VM<'_>,
     ) -> RunResult<Text<Self>> {
-        Ok(Self::text_from_string(vm.convert_value(value, 1)?, spec))
+        let text = value.py_str(vm)?;
+        defer_drop!(text, vm);
+        let text = text.as_str(vm).expect("py_str returns str");
+        let (prefix, len) = str_text_prefix(text, spec);
+        check_estimated_size(prefix.len(), vm.heap.tracker())?;
+        Ok(Text {
+            body: prefix.to_owned(),
+            len,
+        })
     }
 
     fn char_operand(value: &Value, argument: &FormatArgument, vm: &mut VM<'_>) -> RunResult<Text<Self>> {
@@ -220,6 +216,21 @@ impl Target for StrTarget {
     fn allocate(output: String, heap: &Heap) -> Value {
         Value::from_str(output, heap)
     }
+}
+
+/// Cuts text to the directive's precision and counts characters for padding.
+fn str_text_prefix<'s>(text: &'s str, spec: &Directive) -> (&'s str, usize) {
+    if spec.precision.is_none() && spec.width == 0 {
+        return (text, 0);
+    }
+    let mut len = 0;
+    for (offset, _) in text.char_indices() {
+        if spec.precision == Some(len) {
+            return (&text[..offset], len);
+        }
+        len += 1;
+    }
+    (text, len)
 }
 
 /// `bytes % args`.
@@ -255,7 +266,11 @@ impl Target for BytesTarget {
     /// Only ASCII text reaches a `bytes` template (`ascii()` output), so
     /// bytes and characters coincide.
     fn text_from_string(text: String, spec: &Directive) -> Text<Self> {
-        Self::from_bytes(text.as_bytes(), spec.precision)
+        let body = match spec.precision {
+            Some(precision) if precision < text.len() => text.as_bytes()[..precision].to_vec(),
+            _ => text.into_bytes(),
+        };
+        Text { len: body.len(), body }
     }
 
     /// Only `bytes` values; Monty has no `bytearray`, `memoryview` or `__bytes__`.
@@ -265,23 +280,31 @@ impl Target for BytesTarget {
         argument: &FormatArgument,
         vm: &mut VM<'_>,
     ) -> RunResult<Text<Self>> {
-        value
-            .as_bytes(vm)
-            .map(|bytes| Self::from_bytes(bytes, spec.precision))
-            .ok_or_else(|| {
-                argument.error(
-                    ExcType::TypeError,
-                    format_args!(
-                        "%b requires a bytes-like object, or an object that implements __bytes__, not {}",
-                        value.py_type_name(vm)
-                    ),
-                    vm,
-                )
-            })
+        let bytes = value.as_bytes(vm).ok_or_else(|| {
+            argument.error(
+                ExcType::TypeError,
+                format_args!(
+                    "%b requires a bytes-like object, or an object that implements __bytes__, not {}",
+                    value.py_type_name(vm)
+                ),
+                vm,
+            )
+        })?;
+        let len = spec
+            .precision
+            .map_or(bytes.len(), |precision| precision.min(bytes.len()));
+        check_estimated_size(len, vm.heap.tracker())?;
+        Ok(Text {
+            body: bytes[..len].to_vec(),
+            len,
+        })
     }
 
     fn char_operand(value: &Value, argument: &FormatArgument, vm: &mut VM<'_>) -> RunResult<Text<Self>> {
-        Ok(Self::from_bytes(&[byte_char(value, argument, vm)?], None))
+        Ok(Text {
+            body: vec![byte_char(value, argument, vm)?],
+            len: 1,
+        })
     }
 
     fn position(_template: &[u8], index: usize) -> usize {
@@ -306,17 +329,6 @@ impl Target for BytesTarget {
 
     fn allocate(output: Vec<u8>, heap: &Heap) -> Value {
         Bytes::allocate(output, heap)
-    }
-}
-
-impl BytesTarget {
-    /// A `bytes` fragment, copying only the first `precision` bytes.
-    fn from_bytes(bytes: &[u8], precision: Option<usize>) -> Text<Self> {
-        let len = precision.map_or(bytes.len(), |precision| precision.min(bytes.len()));
-        Text {
-            body: bytes[..len].to_vec(),
-            len,
-        }
     }
 }
 

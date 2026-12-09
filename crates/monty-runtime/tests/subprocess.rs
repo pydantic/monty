@@ -1428,9 +1428,9 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // A `%` presentation copies its digits into a builder to add the suffix, refused there.
         ("f'{0.5:.700000%}'", 1_444_525),
         ("'%.*d' % (2_000_000, 1)", 2_044_537),
-        ("s = 'x' * 400_000\n'%s%s' % (s, s)", 1_644_862),
+        ("s = 'x' * 400_000\n'%s%s' % (s, s)", 1_244_894),
         ("b'%*d' % (2_000_000, 1)", 2_052_755),
-        ("s = b'x' * 400_000\nb'%s%s' % (s, s)", 1_653_085),
+        ("s = b'x' * 400_000\nb'%s%s' % (s, s)", 1_253_085),
         ("b'x' * 10_000_000", 10_052_735),
         ("[None] * 1_000_000", 16_044_535),
         ("2 ** 10_000_000", 10_044_500),
@@ -1728,6 +1728,8 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
     }
 
     for (code, max_memory) in [
+        ("s = 'x' * (16 * 1024 * 1024)\n'%s' % s", 24 * 1024 * 1024),
+        ("s = b'x' * (16 * 1024 * 1024)\nb'%s' % s", 24 * 1024 * 1024),
         ("a = [None] * 1_000_000\na *= 2", 24 * 1024 * 1024),
         ("a = [None] * 1_000_000\na += range(1_000_000)", 24 * 1024 * 1024),
         (
@@ -2130,6 +2132,47 @@ fn dict_writer_rows_are_rejected_before_the_hard_limit() {
     assert_reported_usage(&message, 1_208_620, code);
     assert_eq!(child.feed_complete("1 + 1"), MontyObject::int(2), "{code}");
     child.shutdown();
+}
+
+#[test]
+fn csv_file_writes_check_memory_before_dispatch() {
+    // The row fits in memory, but the payload copy, translation, or frame does not.
+    for (newline, fill, fields) in [("", "x", 15), ("\\r\\n", "\\n", 8), ("\\r\\n", "\\n", 7)] {
+        let code = format!(
+            "import csv\nf = open('/out.csv', 'w', newline='{newline}')\ns = '{fill}' * (1024 * 1024)\ncsv.writer(f).writerows([[s] * {fields}])"
+        );
+        let mut child = ChildProc::spawn();
+        child.create_repl_with(configure_with_max_memory(24 * 1024 * 1024));
+        let (_, event) = child.feed(&code);
+        let pb::worker_event::Kind::OsCall(call) = event else {
+            panic!("expected Open, got {event:?}");
+        };
+        let handle = MontyFileHandle {
+            path: "/out.csv".to_owned(),
+            mode: FileMode::Write(false),
+            position: 0,
+        };
+        let (_, event) = child.resume_return(call.call_id, MontyObject::file_handle(handle));
+        assert_eq!(expect_error(event).exc_type, "MemoryError", "{code}");
+        assert_eq!(child.feed_complete("f.tell()"), MontyObject::int(0));
+        child.shutdown();
+    }
+}
+
+#[test]
+fn percent_format_precision_copies_only_the_retained_prefix() {
+    for (code, expected) in [
+        ("s = 'é' * (8 * 1024 * 1024)\n'%.1s' % s", MontyObject::string("é")),
+        (
+            "s = b'x' * (16 * 1024 * 1024)\nb'%.1s' % s",
+            MontyObject::bytes(vec![b'x']),
+        ),
+    ] {
+        let mut child = ChildProc::spawn();
+        child.create_repl_with(configure_with_max_memory(24 * 1024 * 1024));
+        assert_eq!(child.feed_complete(code), expected);
+        child.shutdown();
+    }
 }
 
 /// Refuse `os.path.expandvars` output growth before it reaches the hard ceiling.
