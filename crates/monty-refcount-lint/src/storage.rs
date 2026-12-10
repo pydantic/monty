@@ -7,9 +7,9 @@ use std::{
 use regex::Regex;
 
 use super::{
-    Block, Call, Mir, OperandKind, StatementKind,
+    BodyView, Call, Mir, Operand, OperandKind, StatementKind,
     callees::{call_stem, sequence_try_into_array},
-    flow::local_mentions,
+    flow::{NormalGraph, local_mentions},
     places::{DIRECT_DEREF, EscapedFields, Facts, escaped, forget_place, place_path},
     snapshot::Factories,
     tags::RuntimeTags,
@@ -123,18 +123,15 @@ pub(super) struct Storage<'a> {
 
 /// Associate a modeled call with the place borrowed by its single-use receiver.
 pub(super) fn storage_effects<'a>(
-    mir: &Mir<'a>,
-    blocks: &[&Block],
+    view: BodyView<'_, 'a>,
+    graph: &NormalGraph<'_, 'a>,
     locals: &Locals<'a>,
     tags: &RuntimeTags<'_>,
     defaults: &Factories<'_>,
     shared_tags: &HashMap<&str, &str>,
 ) -> Storage<'a> {
-    let statements = || {
-        blocks
-            .iter()
-            .flat_map(|block| &mir.statements[block.statements.clone()])
-    };
+    let mir = view.mir;
+    let statements = || view.normal_statements();
     let mut uses = HashMap::new();
     for line in statements() {
         for local in local_mentions(line.text) {
@@ -148,7 +145,7 @@ pub(super) fn storage_effects<'a>(
         })
         .collect();
     let mut modeled = HashSet::new();
-    let raw = has_exposing_raw_pointers(mir, blocks, locals);
+    let raw = has_exposing_raw_pointers(view, locals);
     let mut storage = Storage::default();
     if !raw {
         storage.projected.extend(
@@ -157,17 +154,13 @@ pub(super) fn storage_effects<'a>(
                 .filter_map(|(&place, ty)| mutable_borrow(ty).map(|_| place)),
         );
     }
-    for block in blocks {
-        let Some(tail) = mir.statements[block.statements.clone()].last() else {
+    for block in view.normal_blocks() {
+        let Some(tail) = mir.rows(block).last() else {
             continue;
         };
-        let call = if let StatementKind::Terminator { call: Some(index), .. } = tail.kind {
-            Some(&mir.calls[index])
-        } else {
-            None
-        };
+        let call = mir.call(tail);
         let callee = call.map_or("", |call| call.callee);
-        let operands = call.map_or(&[][..], |call| &mir.operands[call.operands.clone()]);
+        let operands = call.map_or(&[][..], |call| mir.arguments(call));
         let guard_parts = GUARDED_VEC
             .captures(callee)
             .is_some_and(|guard| &guard[1] == "as_parts_mut")
@@ -226,10 +219,7 @@ pub(super) fn storage_effects<'a>(
                 }
             })
         };
-        let first = operands
-            .first()
-            .filter(|arg| matches!(arg.kind, OperandKind::Copy | OperandKind::Move) && is_local(arg.text))
-            .map(|arg| arg.text);
+        let first = operands.first().and_then(Operand::local);
         let direct = effect.is_some_and(|effect| match effect {
             Effect::Replace | Effect::Push => operands.len() == 2,
             Effect::Pop | Effect::Take => operands.len() == 1,
@@ -246,7 +236,7 @@ pub(super) fn storage_effects<'a>(
                 .insert(block.number, (effect, Cow::Owned(format!("(*{first})"))));
         }
         if !storage.projected.is_empty() {
-            for line in &mir.statements[block.statements.clone()] {
+            for line in mir.rows(block) {
                 let source = if let Some((destination, rhs)) = line.text.split_once(" = ")
                     && is_local(destination)
                 {
@@ -365,10 +355,9 @@ pub(super) fn storage_effects<'a>(
         if *effect != Effect::Element {
             return true;
         }
-        let destination = blocks
-            .iter()
-            .find(|block| block.number == *label)
-            .and_then(|block| mir.statements[block.statements.clone()].last())
+        let destination = graph
+            .rows(*label)
+            .and_then(|rows| rows.last())
             .and_then(|statement| statement.text.split_once(" = "))
             .map(|(destination, _)| destination);
         if destination.is_some_and(|destination| storage.projected.contains(destination)) {
@@ -397,7 +386,7 @@ pub(super) fn storage_return<'a>(
 ) {
     let destination = call.destination;
     let callee = call.callee;
-    let args = &mir.operands[call.operands.clone()];
+    let args = mir.arguments(call);
     let safe_destination = is_local(destination) && !escaped(destination, &storage.addresses, &storage.escaped_fields);
     let old_value = |index: usize| {
         args.get(index)
@@ -588,7 +577,7 @@ fn nonowning_sequence_call(
     {
         return false;
     }
-    match &mir.operands[call.operands.clone()] {
+    match mir.arguments(call) {
         [_, mapper] if BORROWED_MAP.is_match(callee) => {
             mapper.kind == OperandKind::Other
                 && mapper.text == "value::Value::copy_immediate"
@@ -643,7 +632,7 @@ pub(super) fn bool_tag(value: bool) -> &'static str {
     if value { "1" } else { "0" }
 }
 
-pub(super) fn has_exposing_raw_pointers(mir: &Mir<'_>, blocks: &[&Block], locals: &Locals<'_>) -> bool {
+pub(super) fn has_exposing_raw_pointers(view: BodyView<'_, '_>, locals: &Locals<'_>) -> bool {
     let raw: HashSet<_> = locals
         .iter()
         .filter_map(|(&local, ty)| (ty.starts_with("*mut ") || ty.starts_with("*const ")).then_some(local))
@@ -652,10 +641,7 @@ pub(super) fn has_exposing_raw_pointers(mir: &Mir<'_>, blocks: &[&Block], locals
         return false;
     }
     let mut definitions = HashMap::new();
-    for statement in blocks
-        .iter()
-        .flat_map(|block| &mir.statements[block.statements.clone()])
-    {
+    for statement in view.normal_statements() {
         let mentioned: HashSet<_> = local_mentions(statement.text)
             .filter(|place| raw.contains(place))
             .collect();

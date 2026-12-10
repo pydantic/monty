@@ -6,7 +6,7 @@ use std::{
 use regex::{Regex, RegexSet};
 
 use super::{
-    Body, BodyKind, Mir, OperandKind, StatementKind,
+    Body, BodyKind, Mir, StatementKind,
     callees::Callees,
     flow::local_mentions,
     ownership::reachable_blocks,
@@ -14,7 +14,7 @@ use super::{
     snapshot::Factories,
     storage::local_lend,
     tags::RuntimeTags,
-    types::{Owners, is_local, locals, regex, result_args, same_spelling, signature},
+    types::{Owners, locals, regex, result_args, same_spelling, signature},
 };
 
 static CLEAR_TARGETS: LazyLock<RegexSet> = LazyLock::new(|| {
@@ -122,9 +122,7 @@ fn inline_sequence_generators<'a>(mir: &Mir<'a>, tags: &RuntimeTags<'a>, default
                 .captures(body.header)
                 .and_then(|capture| capture.get(1))
         {
-            let mut rows = mir.blocks[body.blocks.clone()]
-                .iter()
-                .flat_map(|block| &mir.statements[block.statements.clone()]);
+            let mut rows = mir.view(body).statements();
             let safe = rows.next().is_some_and(|assign| matches!(assign.kind, StatementKind::Assign { place: "_0", value } if OPTION_NONE.is_match(value)))
                 && rows.next().is_some_and(|ret| ret.text == "return;") && rows.next().is_none();
             (closure.as_str(), safe)
@@ -194,28 +192,21 @@ fn datetime_clone_is_borrowed(mir: &Mir<'_>) -> bool {
         .collect();
     let mut borrows = HashMap::new();
     let mut cloned = HashMap::new();
-    for statement in mir.blocks[body.blocks.clone()]
-        .iter()
-        .flat_map(|block| &mir.statements[block.statements.clone()])
-    {
+    for statement in mir.view(body).statements() {
         if let Some((local, false, place)) = local_lend(statement.text)
             && let Some(ty) = places.get(place)
         {
             borrows.insert(local, *ty);
             continue;
         }
-        if let StatementKind::Terminator { call: Some(index), .. } = statement.kind {
-            let call = &mir.calls[index];
-            if let Some(clone) = CLONE.captures(call.callee)
-                && let [source] = &mir.operands[call.operands.clone()]
-                && matches!(source.kind, OperandKind::Move | OperandKind::Copy)
-                && is_local(source.text)
-                && let Some(ty) = borrows.get(source.text)
-                && same_spelling(&clone[1], ty)
-            {
-                cloned.insert(call.destination, *ty);
-                continue;
-            }
+        if let Some(call) = mir.call(statement)
+            && let Some(clone) = CLONE.captures(call.callee)
+            && let [source] = mir.arguments(call)
+            && let Some(ty) = source.local().and_then(|local| borrows.get(local))
+            && same_spelling(&clone[1], ty)
+        {
+            cloned.insert(call.destination, *ty);
+            continue;
         }
         if let StatementKind::Assign { place: "_0", value } = statement.kind
             && value.starts_with("types::datetime::DateTime {")

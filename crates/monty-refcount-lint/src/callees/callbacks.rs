@@ -10,8 +10,8 @@ use super::{Callees, call_stem, lookup, matches_name, same_shape, tracks_paramet
 use crate::{
     Block, Body, Call, EdgeKind, Mir, Operand, OperandKind, Statement, StatementKind,
     flow::{local_mentions, normal_targets},
-    syntax::{fields, split_top_level},
-    types::{Locals, Owners, generic, is_local, locals, option_arg, place_type, regex, result_args, same_spelling},
+    syntax::{copied_local, fields, split_top_level},
+    types::{Locals, Owners, generic, locals, option_arg, place_type, regex, result_args, same_spelling},
 };
 
 static FN_ONCE: LazyLock<Regex> = LazyLock::new(|| regex(r"\Aimpl (?:for<[^>]+> )?FnOnce\("));
@@ -60,8 +60,8 @@ pub(super) fn callback_invoker(mir: &Mir<'_>, body: &Body<'_>, parameters: &[&st
 fn consumes_callback<'a>(mir: &Mir<'a>, body: &Body<'a>, locals: &Locals<'a>, parameter: &str, ty: &str) -> bool {
     let mut blocks = HashMap::new();
     let mut uses: HashMap<_, Vec<_>> = HashMap::new();
-    for block in mir.blocks[body.blocks.clone()].iter().filter(|block| !block.cleanup) {
-        let statements = &mir.statements[block.statements.clone()];
+    for block in mir.view(body).normal_blocks() {
+        let statements = mir.rows(block);
         let Some(tail) = statements.last() else {
             return false;
         };
@@ -99,10 +99,10 @@ fn consumes_callback<'a>(mir: &Mir<'a>, body: &Body<'a>, locals: &Locals<'a>, pa
             }
             place = dest;
             moved = true;
-        } else if let Some(call) = call(mir, statement)
+        } else if let Some(call) = mir.call(statement)
             && CALL_ONCE.is_match(call.callee)
-            && let [arg, _] = arguments(mir, call)
-            && operand_local(arg) == Some(place)
+            && let [arg, _] = mir.arguments(call)
+            && arg.local() == Some(place)
         {
             break *label;
         } else {
@@ -137,7 +137,7 @@ impl<'a> Callees<'a> {
         locals: &Locals<'a>,
         owners: &Owners,
     ) -> CallbackSites {
-        let blocks = &mir.blocks[body.blocks.clone()];
+        let blocks = mir.view(body).blocks();
         let mut proofs = CallbackSites::default();
         self.collected_map_calls(mir, blocks, locals, owners, &mut proofs.collected_maps);
         self.invoked_captures(mir, blocks, locals, &mut proofs.invoked_captures);
@@ -154,20 +154,20 @@ impl<'a> Callees<'a> {
     ) {
         let mut uses = None;
         for block in blocks.iter().filter(|block| !block.cleanup) {
-            let statements = &mir.statements[block.statements.clone()];
+            let statements = mir.rows(block);
             let Some((tail, previous)) = statements.split_last() else {
                 continue;
             };
-            let Some(invoke) = call(mir, tail) else {
+            let Some(invoke) = mir.call(tail) else {
                 continue;
             };
             if !invoke.callee.contains("Iterator>::map::<") && !invoke.callee.contains("Iterator>::for_each::<") {
                 continue;
             }
-            let [source, mapper] = arguments(mir, invoke) else {
+            let [source, mapper] = mir.arguments(invoke) else {
                 continue;
             };
-            let Some(source) = operand_local(source) else {
+            let Some(source) = source.local() else {
                 continue;
             };
             let Some(iterator) = locals.get(source).copied() else {
@@ -178,7 +178,7 @@ impl<'a> Callees<'a> {
                 if iterator_payload(iterator)
                     .is_some_and(|payload| owners.may_own(payload, false) && self.mapper_takes(closure, payload, "()"))
                     && (zero_sized(mapper) == Some(closure)
-                        || operand_local(mapper).and_then(|local| locals.get(local).copied()) == Some(closure))
+                        || mapper.local().and_then(|local| locals.get(local).copied()) == Some(closure))
                 {
                     proven.insert(tail.line);
                 }
@@ -190,7 +190,7 @@ impl<'a> Callees<'a> {
             let uses = uses.get_or_insert_with(|| {
                 let mut uses = HashMap::new();
                 for block in blocks.iter().filter(|block| !block.cleanup) {
-                    for statement in &mir.statements[block.statements.clone()] {
+                    for statement in mir.rows(block) {
                         for local in local_mentions(statement.text) {
                             *uses.entry(local).or_insert(0) += 1;
                         }
@@ -213,15 +213,15 @@ impl<'a> Callees<'a> {
             let Some(collector) = blocks
                 .iter()
                 .find(|block| block.number == target && !block.cleanup)
-                .and_then(|block| mir.statements[block.statements.clone()].last())
-                .and_then(|tail| call(mir, tail))
+                .and_then(|block| mir.rows(block).last())
+                .and_then(|tail| mir.call(tail))
             else {
                 continue;
             };
             let Some(conversion) = ITERATOR_COLLECT.captures(collector.callee) else {
                 continue;
             };
-            let [collection] = arguments(mir, collector) else {
+            let [collection] = mir.arguments(collector) else {
                 continue;
             };
             if collection.kind != OperandKind::Move || collection.text != invoke.destination {
@@ -276,7 +276,7 @@ impl<'a> Callees<'a> {
 
     fn invoked_captures(&self, mir: &Mir<'a>, blocks: &[Block], locals: &Locals<'a>, proven: &mut HashSet<usize>) {
         for block in blocks {
-            let [.., previous, invoke] = &mir.statements[block.statements.clone()] else {
+            let [.., previous, invoke] = mir.rows(block) else {
                 continue;
             };
             let StatementKind::Assign { place, value } = previous.kind else {
@@ -293,7 +293,7 @@ impl<'a> Callees<'a> {
             {
                 continue;
             }
-            if let Some(invoke) = call(mir, invoke)
+            if let Some(invoke) = mir.call(invoke)
                 && self.forwards_capture(mir, invoke, place, captures, locals)
             {
                 proven.insert(previous.line);
@@ -309,7 +309,7 @@ impl<'a> Callees<'a> {
         captures: &str,
         locals: &Locals<'a>,
     ) -> bool {
-        let args = arguments(mir, invoke);
+        let args = mir.arguments(invoke);
         let mut indices = args
             .iter()
             .enumerate()
@@ -374,7 +374,7 @@ impl<'a> Callees<'a> {
         let Some(adapter) = PAYLOAD_ADAPTER.captures(invoke.callee) else {
             return false;
         };
-        let [source, mapper] = arguments(mir, invoke) else {
+        let [source, mapper] = mir.arguments(invoke) else {
             return false;
         };
         if source.text != *place {
@@ -414,7 +414,7 @@ impl<'a> Callees<'a> {
         }
         let output = if method == "and_then" { destination } else { output };
         if let Some(closure) =
-            zero_sized(mapper).or_else(|| operand_local(mapper).and_then(|place| borrowing.get(place).copied()))
+            zero_sized(mapper).or_else(|| mapper.local().and_then(|place| borrowing.get(place).copied()))
         {
             let candidates = lookup(&self.closures, closure);
             return !candidates.is_empty() && candidates.iter().all(|&id| {
@@ -460,7 +460,7 @@ fn borrow_only_mapper<'a>(
     if zero_sized(operand) == Some(mapper) {
         return true;
     }
-    let Some(local) = operand_local(operand) else {
+    let Some(local) = operand.local() else {
         return false;
     };
     if locals.get(local).copied() != Some(mapper) {
@@ -495,26 +495,6 @@ fn item_signature_ends_with(signature: &str, item: &str) -> bool {
         .is_some_and(|head| head.ends_with(" {"))
 }
 
-fn call<'m, 'a>(mir: &'m Mir<'a>, statement: &Statement<'a>) -> Option<&'m Call<'a>> {
-    let StatementKind::Terminator { call: Some(index), .. } = statement.kind else {
-        return None;
-    };
-    mir.calls.get(index)
-}
-
-fn arguments<'m, 'a>(mir: &'m Mir<'a>, call: &Call<'a>) -> &'m [Operand<'a>] {
-    &mir.operands[call.operands.clone()]
-}
-
 fn zero_sized<'a>(arg: &Operand<'a>) -> Option<&'a str> {
     (arg.kind == OperandKind::Constant).then(|| arg.text.strip_prefix("ZeroSized: "))?
-}
-
-fn copied_local(value: &str) -> Option<&str> {
-    let local = value.strip_prefix("move ").or_else(|| value.strip_prefix("copy "))?;
-    is_local(local).then_some(local)
-}
-
-fn operand_local<'a>(arg: &Operand<'a>) -> Option<&'a str> {
-    (matches!(arg.kind, OperandKind::Move | OperandKind::Copy) && is_local(arg.text)).then_some(arg.text)
 }

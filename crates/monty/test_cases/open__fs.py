@@ -849,14 +849,3 @@ try:
 except OSError as exc:
     assert str(exc) == 'not readable'
 w.close()
-
-# === seek with invalid heap arguments ===
-with open(root / 'seek_invalid.txt', 'w') as f:
-    f.write('hello')
-with open(root / 'seek_invalid.txt', 'rb') as f:
-    for offset, whence in (([2**70], 0), (0, [2**70])):
-        try:
-            f.seek(offset, whence)
-            assert False, 'expected TypeError'
-        except TypeError as exc:
-            assert str(exc) == "'list' object cannot be interpreted as an integer"

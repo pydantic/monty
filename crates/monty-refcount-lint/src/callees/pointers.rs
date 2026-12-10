@@ -23,8 +23,8 @@ impl<'a> Callees<'a> {
         let mut opaque = HashSet::new();
         for body in &mir.bodies {
             let mut types = None;
-            for block in &mir.blocks[body.blocks.clone()] {
-                for statement in &mir.statements[block.statements.clone()] {
+            for block in mir.view(body).blocks() {
+                for statement in mir.rows(block) {
                     if !statement.text.contains("ArgValues") {
                         continue;
                     }
@@ -123,7 +123,7 @@ impl<'a> Callees<'a> {
         if !self.native_pointers.iter().any(|known| same_spelling(&key, known)) {
             return false;
         }
-        let args = &mir.operands[call.operands.clone()];
+        let args = mir.arguments(call);
         args.len() == params.len()
             && args.iter().zip(params).any(|(arg, param)| {
                 native_args(param) && matches!(arg.kind, OperandKind::Copy | OperandKind::Move) && arg.text == *place

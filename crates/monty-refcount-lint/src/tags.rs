@@ -239,7 +239,7 @@ fn immediate_value_results<'a>(mir: &Mir<'a>, tags: &RuntimeTags<'_>) -> HashSet
             continue;
         }
         let mut assigned = false;
-        let valid = mir.blocks[body.blocks.clone()].iter().flat_map(|block| &mir.statements[block.statements.clone()])
+        let valid = mir.view(body).statements()
             .filter(|statement| local_mentions(statement.text).any(|local| local == "_0")).all(|statement| {
                 let direct = matches!(statement.kind, StatementKind::Assign { place: "_0", value } if tags.immediate_value(value));
                 assigned |= direct;
@@ -325,10 +325,7 @@ fn inline_array_constants(mir: &Mir<'_>) -> HashSet<String> {
         let Some(header) = INLINE_ARRAY.captures(body.header) else {
             continue;
         };
-        let statements = mir.blocks[body.blocks.clone()]
-            .iter()
-            .flat_map(|block| &mir.statements[block.statements.clone()])
-            .map(|statement| statement.text);
+        let statements = mir.view(body).statements().map(|statement| statement.text);
         if statements.eq(["_0 = std::option::Option::<value::Value>::None;", "return;"]) {
             let name = &header[1];
             let suffix = name.rsplit("::").next().unwrap_or(name);

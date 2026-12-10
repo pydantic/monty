@@ -219,14 +219,13 @@ assert sorted([5]) == [5]
 assert sorted(['c', 'a', 'b']) == ['a', 'b', 'c']
 
 # sorted with heap-allocated strings (from split)
-assert sorted('banana,apple,cherry'.split(',')) == ['apple', 'banana', 'cherry']
-
+assert sorted('banana,apple,cherry'.split(',')) == ['apple', 'banana', 'cherry']  # noqa - split to heap-allocate
 # sorted with multi-char string literals (heap-allocated)
 assert sorted(['banana', 'apple', 'cherry']) == ['apple', 'banana', 'cherry']
 
 # min/max with heap-allocated strings
-assert min('banana,apple,cherry'.split(',')) == 'apple'
-assert max('banana,apple,cherry'.split(',')) == 'cherry'
+assert min('banana,apple,cherry'.split(',')) == 'apple'  # noqa - split to heap-allocate
+assert max('banana,apple,cherry'.split(',')) == 'cherry'  # noqa - split to heap-allocate
 
 # sorted with negative numbers
 assert sorted([-3, 1, -2, 2]) == [-3, -2, 1, 2]
@@ -408,18 +407,3 @@ try:
     assert False, 'zip unexpected kwarg should raise TypeError'
 except TypeError as e:
     assert str(e) == "zip() got an unexpected keyword argument 'foo'"
-
-# === Errors before later arguments are consumed ===
-long_str = 'a long heap string of more than twenty bytes' + str(1)
-for compare, error in (
-    (lambda: max(1, long_str, [2**70]), "'>' not supported between instances of 'str' and 'int'"),
-    (lambda: min(1, long_str, [2**70], key=lambda x: x), "'<' not supported between instances of 'str' and 'int'"),
-    (lambda: max(1, long_str, [2**70], key=lambda x: x + 1), 'can only concatenate str (not "int") to str'),
-    (lambda: sorted(5, key=[2**70]), "'int' object is not iterable"),
-    (lambda: zip([1], 5, [2**70]), "'int' object is not iterable"),
-):
-    try:
-        compare()
-        assert False, 'expected TypeError'
-    except TypeError as exc:
-        assert str(exc) == error

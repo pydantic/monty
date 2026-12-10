@@ -1,6 +1,6 @@
 use std::{iter, mem};
 
-use super::{Edge, EdgeKind};
+use super::{Edge, EdgeKind, types::is_local};
 
 pub(super) fn parse_edges<'a>(text: &'a str, edges: &mut Vec<Edge<'a>>) {
     if let Some(target) = block_number(text) {
@@ -103,6 +103,17 @@ impl<'a> Invocation<'a> {
 pub struct Operand<'a> {
     pub kind: OperandKind,
     pub text: &'a str,
+}
+
+impl<'a> Operand<'a> {
+    pub(super) fn local(&self) -> Option<&'a str> {
+        (matches!(self.kind, OperandKind::Move | OperandKind::Copy) && is_local(self.text)).then_some(self.text)
+    }
+}
+
+pub(super) fn copied_local(value: &str) -> Option<&str> {
+    let place = value.strip_prefix("move ").or_else(|| value.strip_prefix("copy "))?;
+    is_local(place).then_some(place)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

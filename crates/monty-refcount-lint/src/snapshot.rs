@@ -6,7 +6,7 @@ use std::{
 use regex::Regex;
 
 use super::{
-    Body, BodyKind, Call, EdgeKind, Mir, Statement, StatementKind,
+    Body, BodyKind, EdgeKind, Mir, StatementKind,
     scan::{RESULT_RESIDUAL, RESULT_TRY, is_aggregate},
     syntax::split_top_level,
     types::{Locals, Owners, is_local, operands, place_type, regex, same_spelling, signature},
@@ -86,10 +86,10 @@ impl<'a> Factories<'a> {
                 else {
                     continue;
                 };
-                let good = if let [block] = &mir.blocks[body.blocks.clone()]
+                let good = if let [block] = mir.view(body).blocks()
                     && block.number == 0
                     && !block.cleanup
-                    && let [assign, ret] = &mir.statements[block.statements.clone()]
+                    && let [assign, ret] = mir.rows(block)
                 {
                     ret.text == "return;"
                         && FIELD
@@ -156,9 +156,9 @@ impl<'a> Factories<'a> {
             return false;
         }
         let mut origin = false;
-        for block in &mir.blocks[body.blocks.clone()] {
-            for statement in &mir.statements[block.statements.clone()] {
-                if let Some(call) = call(mir, statement) {
+        for block in mir.view(body).blocks() {
+            for statement in mir.rows(block) {
+                if let Some(call) = mir.call(statement) {
                     let callee = call.callee;
                     if ACCESS.is_match(callee) || self.default(callee) {
                         origin = true;
@@ -190,14 +190,14 @@ impl<'a> Factories<'a> {
         locals: &Locals<'a>,
         owners: &Owners,
     ) -> Option<HashMap<usize, HashSet<&'a str>>> {
-        let blocks: HashMap<_, _> = mir.blocks[body.blocks.clone()]
-            .iter()
-            .filter(|block| !block.cleanup)
+        let blocks: HashMap<_, _> = mir
+            .view(body)
+            .normal_blocks()
             .map(|block| (block.number, block))
             .collect();
         let addresses: HashSet<_> = blocks
             .values()
-            .flat_map(|block| &mir.statements[block.statements.clone()])
+            .flat_map(|block| mir.rows(block))
             .flat_map(|statement| ADDRESS.captures_iter(statement.text))
             .filter_map(|m| m.get(1).map(|m| m.as_str()))
             .collect();
@@ -213,7 +213,7 @@ impl<'a> Factories<'a> {
                 } else {
                     origins.insert(statement.line, present.clone());
                 }
-                let invoke = call(mir, statement);
+                let invoke = mir.call(statement);
                 let (destination, value) = if let Some(call) = invoke {
                     (call.destination, statement.text)
                 } else if let StatementKind::Assign { place, value } = statement.kind {
@@ -312,22 +312,22 @@ fn visitor_name(name: &str) -> bool {
 }
 
 fn empty_default(mir: &Mir<'_>, body: &Body<'_>, ty: &str) -> bool {
-    let blocks = &mir.blocks[body.blocks.clone()];
+    let blocks = mir.view(body).blocks();
     if ty == "ModuleCache" {
         let [first, second] = blocks else {
             return false;
         };
-        let [allocate] = &mir.statements[first.statements.clone()] else {
+        let [allocate] = mir.rows(first) else {
             return false;
         };
-        let [wrap, ret] = &mir.statements[second.statements.clone()] else {
+        let [wrap, ret] = mir.rows(second) else {
             return false;
         };
         return first.number == 0
             && second.number == 1
             && !first.cleanup
             && !second.cleanup
-            && call(mir, allocate).is_some_and(|call| {
+            && mir.call(allocate).is_some_and(|call| {
                 call.destination == "_1" && call.operands.is_empty() && EMPTY_MAP.is_match(call.callee)
             })
             && allocate.text.ends_with("() -> [return: bb1, unwind continue];")
@@ -337,7 +337,7 @@ fn empty_default(mir: &Mir<'_>, body: &Body<'_>, ty: &str) -> bool {
     let [block] = blocks else {
         return false;
     };
-    let [assign, ret] = &mir.statements[block.statements.clone()] else {
+    let [assign, ret] = mir.rows(block) else {
         return false;
     };
     let variant = match ty {
@@ -347,13 +347,6 @@ fn empty_default(mir: &Mir<'_>, body: &Body<'_>, ty: &str) -> bool {
         _ => return false,
     };
     block.number == 0 && !block.cleanup && ret.text == "return;" && assign.text == format!("_0 = {ty}::{variant};")
-}
-
-fn call<'a, 'm>(mir: &'m Mir<'a>, statement: &Statement<'a>) -> Option<&'m Call<'a>> {
-    let StatementKind::Terminator { call: Some(index), .. } = statement.kind else {
-        return None;
-    };
-    mir.calls.get(index)
 }
 
 fn forwarded(callee: &str) -> bool {

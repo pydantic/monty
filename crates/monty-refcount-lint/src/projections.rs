@@ -7,8 +7,8 @@ use std::{
 use regex::{Captures, Regex};
 
 use super::{
-    Body, Call, EdgeKind, Mir, Operand, OperandKind, Statement, StatementKind,
-    flow::{local_mentions, normal_targets},
+    BodyView, Call, Mir, OperandKind, Statement, StatementKind,
+    flow::{NormalGraph, local_mentions},
     places::{Facts, forget_place, place_path},
     storage::{Effect, has_exposing_raw_pointers, local_lend},
     types::{Locals, is_local, regex},
@@ -47,7 +47,6 @@ static NON_MUTATING: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 type Dependencies = HashMap<String, (String, HashSet<String>)>;
-type Blocks = Vec<(u32, Vec<(usize, String)>)>;
 
 #[derive(Default)]
 pub(super) struct Projections {
@@ -55,122 +54,44 @@ pub(super) struct Projections {
     pub(super) payload: Option<(String, String)>,
 }
 
+#[derive(Default)]
 pub(super) struct Normalized {
-    pub(super) text: String,
-    pub(super) prefix: usize,
+    pub(super) edits: HashMap<usize, String>,
+    pub(super) synthetic: Vec<(String, String)>,
     pub(super) projections: Projections,
 }
 
-/// Reconstruct the analyzed MIR body only when alias normalization changes it.
-pub(super) fn normalize(mir: &Mir<'_>, body: &Body<'_>, locals: &Locals<'_>) -> Option<Normalized> {
-    let blocks: Vec<_> = mir.blocks[body.blocks.clone()]
-        .iter()
-        .filter(|block| !block.cleanup)
-        .collect();
-    let (uses, projected) = counts(
-        blocks
-            .iter()
-            .flat_map(|block| &mir.statements[block.statements.clone()])
-            .map(|statement| statement.text),
-    );
-    let mut replacements = HashMap::new();
-    let mut synthetic = Vec::new();
-    let mut projections = Projections::default();
-    if !has_raw_local(locals) {
-        collapse_projected_reborrows(mir, body, &uses, &projected, &mut replacements);
+/// Collect the changed rows and additional locals needed for alias analysis.
+pub(super) fn normalize(view: BodyView<'_, '_>, locals: &Locals<'_>) -> Option<Normalized> {
+    let mut changes = Normalized::default();
+    let raw = has_raw_local(locals);
+    if !raw {
+        collapse_projected_reborrows(view, &mut changes.edits);
     }
-    let indexes = blocks.iter().any(|block| {
-        mir.statements[block.statements.clone()]
+    if view.normal_blocks().any(|block| {
+        view.mir
+            .rows(block)
             .last()
             .is_some_and(|tail| tail.text.contains(" as Index") || tail.text.contains(" as std::ops::Index"))
-    }) && !has_exposing_raw_pointers(mir, &blocks, locals);
-    let payloads = !has_raw_local(locals) && locals.values().any(|ty| ASYNC_TYPE.is_match(unborrow(ty)));
-    if replacements.is_empty() && !indexes && !payloads {
-        return None;
+    }) && !has_exposing_raw_pointers(view, locals)
+    {
+        canonical_index_projections(view, locals, &mut changes);
     }
-    let mut lines: Blocks = blocks
-        .iter()
-        .map(|block| {
-            (
-                block.number,
-                mir.statements[block.statements.clone()]
-                    .iter()
-                    .map(|line| {
-                        (
-                            line.line,
-                            replacements
-                                .get(&line.line)
-                                .cloned()
-                                .unwrap_or_else(|| line.text.to_owned()),
-                        )
-                    })
-                    .collect(),
-            )
-        })
-        .collect();
-    if indexes {
-        canonical_index_projections(mir, body, locals, &mut lines, &mut synthetic, &mut projections);
+    if !raw && locals.values().any(|ty| ASYNC_TYPE.is_match(unborrow(ty))) {
+        canonical_heap_payload(view, locals, &mut changes);
     }
-    if payloads {
-        canonical_heap_payload(mir, body, locals, &mut lines, &mut synthetic, &mut projections);
-    }
-    if replacements.is_empty() && synthetic.is_empty() {
-        return None;
-    }
-    let mut source = vec![String::new(); body.lines.len()];
-    let offset = body.lines.start;
-    body.header.clone_into(&mut source[0]);
-    for local in &mir.locals[body.locals.clone()] {
-        source[local.line - offset] = format!("    let mut {}: {};", local.name, local.ty);
-    }
-    for block in &mir.blocks[body.blocks.clone()] {
-        source[block.lines.start - offset] = if block.cleanup {
-            format!("    bb{} (cleanup): {{", block.number)
-        } else {
-            format!("    bb{}: {{", block.number)
-        };
-        "    }".clone_into(&mut source[block.lines.end - 1 - offset]);
-        if block.cleanup {
-            for statement in &mir.statements[block.statements.clone()] {
-                source[statement.line - offset] = format!("        {}", statement.text);
-            }
-        }
-    }
-    for (_, statements) in lines {
-        for (line, text) in statements {
-            if !text.is_empty() {
-                source[line - offset] = format!("        {text}");
-            }
-        }
-    }
-    "}".clone_into(source.last_mut()?);
-    let prefix = synthetic.len();
-    source.splice(
-        1..1,
-        synthetic
-            .into_iter()
-            .map(|(local, ty)| format!("    let mut {local}: {ty};")),
-    );
-    Some(Normalized {
-        text: source.join("\n"),
-        prefix,
-        projections,
-    })
+    (!changes.edits.is_empty()).then_some(changes)
 }
 
-fn collapse_projected_reborrows(
-    mir: &Mir<'_>,
-    body: &Body<'_>,
-    counts: &HashMap<&str, usize>,
-    projected: &HashMap<&str, usize>,
-    replacements: &mut HashMap<usize, String>,
-) {
-    let statements = || {
-        mir.blocks[body.blocks.clone()]
-            .iter()
-            .filter(|block| !block.cleanup)
-            .flat_map(|block| &mir.statements[block.statements.clone()])
-    };
+impl Normalized {
+    fn text<'a>(&'a self, row: &Statement<'a>) -> &'a str {
+        self.edits.get(&row.line).map_or(row.text, String::as_str)
+    }
+}
+
+fn collapse_projected_reborrows(view: BodyView<'_, '_>, replacements: &mut HashMap<usize, String>) {
+    let statements = || view.normal_statements();
+    let (counts, projected) = counts(statements().map(|row| row.text));
     let mut definitions: HashMap<_, Vec<_>> = HashMap::new();
     for row in statements() {
         if let Some((local, _, place)) = local_lend(row.text)
@@ -207,52 +128,25 @@ fn collapse_projected_reborrows(
     }
 }
 
-fn canonical_index_projections(
-    mir: &Mir<'_>,
-    body: &Body<'_>,
-    locals: &Locals<'_>,
-    blocks: &mut Blocks,
-    synthetic: &mut Vec<(String, String)>,
-    info: &mut Projections,
-) {
-    let statements = || {
-        blocks
-            .iter()
-            .flat_map(|(_, block)| block.iter().map(|(_, row)| row.as_str()))
-    };
+fn canonical_index_projections(view: BodyView<'_, '_>, locals: &Locals<'_>, changes: &mut Normalized) {
+    let mir = view.mir;
+    let statements = || view.normal_statements().map(|row| changes.text(row));
     let (uses, projected) = counts(statements());
     let defs = definitions(statements());
     let lent: HashSet<_> = statements()
         .filter_map(local_lend)
         .filter_map(|(_, mutable, place)| (mutable && is_local(place)).then_some(place))
         .collect();
-    let mut predecessors: HashMap<_, Vec<_>> = HashMap::new();
-    let mut successors = HashMap::new();
-    let original: HashMap<_, _> = mir.blocks[body.blocks.clone()]
-        .iter()
-        .filter(|block| !block.cleanup)
-        .filter_map(|block| {
-            mir.statements[block.statements.clone()]
-                .last()
-                .map(|tail| (block.number, tail))
-        })
-        .collect();
-    for (&label, tail) in &original {
-        let Some(next) = normal_targets(mir, &tail.kind) else {
-            return;
-        };
-        for target in &next {
-            predecessors.entry(*target).or_default().push(label);
-        }
-        successors.insert(label, next);
-    }
-    let by_label: HashMap<_, _> = blocks.iter().map(|(label, rows)| (*label, rows)).collect();
+    let Some(graph) = NormalGraph::new(view) else {
+        return;
+    };
     let mut groups: HashMap<_, Vec<_>> = HashMap::new();
-    for (label, _) in blocks.iter() {
-        let Some(tail) = original.get(label) else {
+    for block in view.normal_blocks() {
+        let label = block.number;
+        let Some(tail) = mir.rows(block).last() else {
             continue;
         };
-        let Some(call) = call(mir, tail) else {
+        let Some(call) = mir.call(tail) else {
             continue;
         };
         let Some(method) = VEC_INDEX.captures(call.callee) else {
@@ -266,16 +160,16 @@ fn canonical_index_projections(
         {
             continue;
         }
-        let [receiver, offset] = &mir.operands[call.operands.clone()] else {
+        let [receiver, offset] = mir.arguments(call) else {
             continue;
         };
-        let Some(mut base) = operand_local(receiver) else {
+        let Some(mut base) = receiver.local() else {
             continue;
         };
         let index = if offset.kind == OperandKind::Constant && INDEX_CONST.is_match(offset.text) {
             format!("const {}", offset.text)
-        } else if let Some(local) = operand_local(offset) {
-            symbolic_index(local, *label, &defs, &by_label, &predecessors)
+        } else if let Some(local) = offset.local() {
+            symbolic_index(local, label, &defs, &graph, changes)
                 .or_else(|| (locals.get(local) == Some(&"usize")).then(|| local.to_owned()))
                 .unwrap_or_default()
         } else {
@@ -296,17 +190,17 @@ fn canonical_index_projections(
         if defs.contains_key(base)
             || locals.get(base).copied() != Some(format!("&mut std::vec::Vec<{}>", &method[1]).as_str())
             || !deps.is_disjoint(&lent)
-            || !index_stays_current(dest, *label, &deps, &by_label, &successors)
+            || !index_stays_current(dest, label, &deps, &graph, changes)
         {
             continue;
         }
-        let Some(target) = return_target(mir, tail) else {
+        let Some(target) = mir.return_target(tail) else {
             continue;
         };
         groups
             .entry((base.to_owned(), index, method[1].to_owned()))
             .or_default()
-            .push((dest.to_owned(), *label, target, source));
+            .push((dest.to_owned(), label, target, source));
     }
     let mut aliases = HashMap::new();
     let mut calls = HashMap::new();
@@ -317,9 +211,11 @@ fn canonical_index_projections(
         if accesses.len() < 2 {
             continue;
         }
-        let local = next_local(locals, synthetic);
-        synthetic.push((local.clone(), format!("&mut {element}")));
-        info.indexed
+        let local = next_local(locals, &changes.synthetic);
+        changes.synthetic.push((local.clone(), format!("&mut {element}")));
+        changes
+            .projections
+            .indexed
             .insert(local.clone(), (base, local_mentions(&key).map(str::to_owned).collect()));
         for (alias, label, target, source) in accesses {
             aliases.insert(alias, local.clone());
@@ -327,17 +223,18 @@ fn canonical_index_projections(
             reborrows.extend(source);
         }
     }
-    for (label, rows) in blocks {
-        if let Some(line) = calls.get(label)
-            && let Some((_, tail)) = rows.last_mut()
+    for block in view.normal_blocks() {
+        let rows = mir.rows(block);
+        if let Some(line) = calls.remove(&block.number)
+            && let Some(tail) = rows.last()
         {
-            tail.clone_from(line);
+            changes.edits.insert(tail.line, line);
         }
-        for (_, line) in rows {
-            if reborrows.contains(line) {
-                line.clear();
+        for row in rows {
+            if reborrows.contains(changes.text(row)) {
+                changes.edits.insert(row.line, String::new());
             } else {
-                substitute(line, &aliases);
+                substitute(changes, row, &aliases);
             }
         }
     }
@@ -347,8 +244,8 @@ fn symbolic_index(
     local: &str,
     label: u32,
     defs: &HashMap<&str, Vec<&str>>,
-    blocks: &HashMap<u32, &Vec<(usize, String)>>,
-    predecessors: &HashMap<u32, Vec<u32>>,
+    graph: &NormalGraph<'_, '_>,
+    changes: &Normalized,
 ) -> Option<String> {
     let [projection] = defs.get(local)?.as_slice() else {
         return None;
@@ -358,18 +255,20 @@ fn symbolic_index(
     let [sum] = defs.get(source)?.as_slice() else {
         return None;
     };
-    let [previous] = predecessors.get(&label)?.as_slice() else {
+    let [previous] = graph.predecessors.get(&label)?.as_slice() else {
         return None;
     };
-    let [.., (_, add), (_, assertion)] = blocks.get(previous)?.as_slice() else {
+    let [.., add, assertion] = graph.rows(*previous)? else {
         return None;
     };
-    let [.., (_, copy), _] = blocks.get(&label)?.as_slice() else {
+    let [.., copy, _] = graph.rows(label)? else {
         return None;
     };
-    if *add != format!("{source} = {sum}")
-        || !assertion.starts_with(&format!("assert(!move ({source}.1: bool),"))
-        || *copy != format!("{local} = {projection}")
+    if changes.text(add) != format!("{source} = {sum}")
+        || !changes
+            .text(assertion)
+            .starts_with(&format!("assert(!move ({source}.1: bool),"))
+        || changes.text(copy) != format!("{local} = {projection}")
     {
         return None;
     }
@@ -381,9 +280,10 @@ fn index_stays_current(
     reference: &str,
     call: u32,
     deps: &HashSet<&str>,
-    blocks: &HashMap<u32, &Vec<(usize, String)>>,
-    successors: &HashMap<u32, Vec<u32>>,
+    graph: &NormalGraph<'_, '_>,
+    changes: &Normalized,
 ) -> bool {
+    let successors = &graph.successors;
     let projection = format!("(*{reference})");
     let mut pending: Vec<_> = successors
         .get(&call)
@@ -396,17 +296,15 @@ fn index_stays_current(
         if !visited.insert((label, changed)) {
             continue;
         }
-        let Some(rows) = blocks.get(&label) else {
+        let Some(rows) = graph.rows(label) else {
             continue;
         };
-        for (_, line) in *rows {
+        for row in rows {
+            let line = changes.text(row);
             if changed && line.contains(&projection) {
                 return false;
             }
-            if deps.contains(
-                line.split_once(" = ")
-                    .map_or(line.as_str(), |(destination, _)| destination),
-            ) {
+            if deps.contains(line.split_once(" = ").map_or(line, |(destination, _)| destination)) {
                 changed = true;
             }
         }
@@ -423,25 +321,14 @@ fn index_stays_current(
     true
 }
 
-fn canonical_heap_payload(
-    mir: &Mir<'_>,
-    body: &Body<'_>,
-    locals: &Locals<'_>,
-    blocks: &mut Blocks,
-    synthetic: &mut Vec<(String, String)>,
-    info: &mut Projections,
-) {
-    let statements = || {
-        blocks
-            .iter()
-            .flat_map(|(_, block)| block.iter().map(|(_, row)| row.as_str()))
-    };
+fn canonical_heap_payload(view: BodyView<'_, '_>, locals: &Locals<'_>, changes: &mut Normalized) {
+    let mir = view.mir;
+    let statements = || view.normal_statements().map(|row| changes.text(row));
     let (counts, projections) = counts(statements());
     let definitions = definitions(statements());
-    let calls: HashMap<_, _> = mir.blocks[body.blocks.clone()]
-        .iter()
-        .filter(|block| !block.cleanup)
-        .filter_map(|block| call(mir, mir.statements[block.statements.clone()].last()?))
+    let calls: HashMap<_, _> = view
+        .normal_blocks()
+        .filter_map(|block| mir.call(mir.rows(block).last()?))
         .filter(|call| HEAP_DEREF.is_match(call.callee) || HEAP_GET.is_match(call.callee))
         .map(|call| (call.destination, call))
         .collect();
@@ -456,10 +343,11 @@ fn canonical_heap_payload(
         else {
             continue;
         };
-        let [owner, _] = &mir.operands[call.operands.clone()] else {
+        let [owner, _] = mir.arguments(call) else {
             return;
         };
-        let Some(root) = operand_local(owner)
+        let Some(root) = owner
+            .local()
             .and_then(|owner| capability(mir, locals, owner, &definitions, &calls, &mut HashSet::new()))
         else {
             return;
@@ -486,20 +374,19 @@ fn canonical_heap_payload(
     else {
         return;
     };
-    let local = next_local(locals, synthetic);
+    let local = next_local(locals, &changes.synthetic);
     let Some(root) = payloads.values().next() else {
         return;
     };
-    info.payload = Some((local.clone(), (*root).to_owned()));
-    synthetic.push((local.clone(), format!("&mut {ty}")));
+    let payload = (local.clone(), (*root).to_owned());
     let aliases: HashMap<_, _> = payloads
         .keys()
         .map(|name| ((*name).to_owned(), local.clone()))
         .collect();
-    for (_, rows) in blocks {
-        for (_, line) in rows {
-            substitute(line, &aliases);
-        }
+    changes.projections.payload = Some(payload);
+    changes.synthetic.push((local, format!("&mut {ty}")));
+    for row in view.normal_statements() {
+        substitute(changes, row, &aliases);
     }
 }
 
@@ -527,10 +414,10 @@ fn capability<'a>(
                 .get(local)
                 .filter(|call| HEAP_DEREF.is_match(call.callee) && rhs.starts_with(call.callee))
             {
-                let [operand] = &mir.operands[call.operands.clone()] else {
+                let [operand] = mir.arguments(call) else {
                     return None;
                 };
-                capability(mir, locals, operand_local(operand)?, defs, calls, seen)
+                capability(mir, locals, operand.local()?, defs, calls, seen)
             } else {
                 Some(local)
             }
@@ -561,12 +448,7 @@ pub(super) fn invalidate_index_projections(
         .iter()
         .filter_map(|root| info.indexed.get(*root).map(|(base, _)| base.as_str()))
         .collect();
-    if terminator
-        && let StatementKind::Terminator { operation, .. } = statement.kind
-        && let Some(place) = operation
-            .strip_prefix("drop(")
-            .and_then(|value| value.strip_suffix(')'))
-    {
+    if terminator && let Some(place) = statement.dropped() {
         for local in local_mentions(place) {
             used.remove(local);
         }
@@ -598,7 +480,7 @@ pub(super) fn can_change_heap_payload(
     }) {
         return false;
     }
-    call(mir, statement).is_some_and(|call| {
+    mir.call(statement).is_some_and(|call| {
         !HEAP_GET.is_match(call.callee) && !HEAP_DEREF.is_match(call.callee) && !NON_MUTATING.is_match(call.callee)
     })
 }
@@ -640,16 +522,18 @@ fn next_local(locals: &Locals<'_>, synthetic: &[(String, String)]) -> String {
     format!("_{}", high + synthetic.len() + 1)
 }
 
-fn substitute(line: &mut String, aliases: &HashMap<String, String>) {
+fn substitute(changes: &mut Normalized, row: &Statement<'_>, aliases: &HashMap<String, String>) {
     if aliases.is_empty() {
         return;
     }
+    let line = changes.text(row);
     if let Cow::Owned(replaced) = DEREF.replace_all(line, |captures: &Captures<'_>| {
         aliases
             .get(&captures[1])
             .map_or_else(|| captures[0].to_owned(), |alias| format!("(*{alias})"))
-    }) {
-        *line = replaced;
+    }) && replaced != line
+    {
+        changes.edits.insert(row.line, replaced);
     }
 }
 
@@ -660,24 +544,4 @@ fn has_raw_local(locals: &Locals<'_>) -> bool {
 }
 fn unborrow(ty: &str) -> &str {
     ty.strip_prefix("&mut ").or_else(|| ty.strip_prefix('&')).unwrap_or(ty)
-}
-fn operand_local<'a>(arg: &Operand<'a>) -> Option<&'a str> {
-    (matches!(arg.kind, OperandKind::Move | OperandKind::Copy) && is_local(arg.text)).then_some(arg.text)
-}
-
-fn call<'a, 'm>(mir: &'m Mir<'a>, statement: &Statement<'a>) -> Option<&'m Call<'a>> {
-    let StatementKind::Terminator { call: Some(index), .. } = statement.kind else {
-        return None;
-    };
-    mir.calls.get(index)
-}
-
-fn return_target(mir: &Mir<'_>, statement: &Statement<'_>) -> Option<u32> {
-    let StatementKind::Terminator { edges, .. } = &statement.kind else {
-        return None;
-    };
-    mir.edges[edges.clone()]
-        .iter()
-        .find(|edge| edge.kind == EdgeKind::Return)?
-        .target
 }

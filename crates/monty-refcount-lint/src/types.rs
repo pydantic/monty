@@ -98,11 +98,9 @@ pub fn discover_context_owners<'a>(mir: &Mir<'a>) -> BTreeSet<&'a str> {
         } else if (body.header.contains("::py_dec_ref_ids(_1: &mut ")
             || body.header.starts_with("fn py_dec_ref_ids_for_data(_1: &mut "))
             && let Some((_, receiver)) = body.header.split_once("(_1: &mut ")
-            && mir.blocks[body.blocks.clone()].iter().any(|block| {
-                mir.statements[block.statements.clone()]
-                    .iter()
-                    .any(|statement| statement.text != "return;")
-            })
+            && mir.blocks[body.blocks.clone()]
+                .iter()
+                .any(|block| mir.rows(block).iter().any(|statement| statement.text != "return;"))
         {
             owners.extend(owner_name(receiver));
         }
@@ -137,7 +135,7 @@ pub(super) fn enum_owners<'a>(mir: &Mir<'a>, known: &Owners) -> BTreeSet<&'a str
         if let Some(declaration) = mir.locals[body.locals.clone()].iter().find(|local| local.name == "_0")
             && same_spelling(declaration.ty, result)
             && mir.blocks[body.blocks.clone()].iter().any(|block| {
-                mir.statements[block.statements.clone()].iter().any(|statement| {
+                mir.rows(block).iter().any(|statement| {
                     matches!(statement.kind, StatementKind::Assign { place: "_0", value }
                         if value.strip_prefix(name).is_some_and(|tail| tail.starts_with('(') && tail.ends_with(')')))
                 })
@@ -156,8 +154,8 @@ pub(super) fn aggregate_owners<'a>(mir: &Mir<'a>, mut known: Owners) -> Vec<&'a 
         let Some(locals) = locals(mir, body) else {
             continue;
         };
-        for block in &mir.blocks[body.blocks.clone()] {
-            for statement in &mir.statements[block.statements.clone()] {
+        for block in mir.view(body).blocks() {
+            for statement in mir.rows(block) {
                 let StatementKind::Assign { place, value } = statement.kind else {
                     continue;
                 };

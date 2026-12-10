@@ -3,24 +3,66 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
 };
 
-use super::{Block, EdgeKind, Mir, Statement, StatementKind, types::is_local};
+use super::{Block, BodyView, EdgeKind, Mir, Statement, StatementKind, types::is_local};
+
+/// Normal control-flow edges, retaining repeated switch targets. Unknown edges preclude a proof.
+#[derive(Default)]
+pub(super) struct NormalGraph<'m, 'a> {
+    blocks: HashMap<u32, (usize, &'m [Statement<'a>])>,
+    pub(super) predecessors: HashMap<u32, Vec<u32>>,
+    pub(super) successors: HashMap<u32, Vec<u32>>,
+}
+
+impl<'m, 'a> NormalGraph<'m, 'a> {
+    pub(super) fn new(view: BodyView<'m, 'a>) -> Option<Self> {
+        let mut graph = Self::default();
+        for (index, block) in view.blocks().iter().enumerate().filter(|(_, block)| !block.cleanup) {
+            let rows = view.mir.rows(block);
+            let targets = normal_targets(view.mir, &rows.last()?.kind)?;
+            for target in &targets {
+                graph.predecessors.entry(*target).or_default().push(block.number);
+            }
+            graph.successors.insert(block.number, targets);
+            if graph.blocks.insert(block.number, (index, rows)).is_some() {
+                return None;
+            }
+        }
+        graph
+            .predecessors
+            .keys()
+            .all(|target| graph.blocks.contains_key(target))
+            .then_some(graph)
+    }
+
+    pub(super) fn rows(&self, label: u32) -> Option<&'m [Statement<'a>]> {
+        Some(self.blocks.get(&label)?.1)
+    }
+
+    pub(super) fn index(&self, label: u32) -> Option<usize> {
+        Some(self.blocks.get(&label)?.0)
+    }
+
+    pub(super) fn blocks(&self) -> impl Iterator<Item = (u32, &'m [Statement<'a>])> {
+        self.blocks.iter().map(|(&label, &(_, rows))| (label, rows))
+    }
+
+    pub(super) fn only_predecessor(&self, label: u32) -> Option<u32> {
+        let (first, rest) = self.predecessors.get(&label)?.split_first()?;
+        rest.iter().all(|other| other == first).then_some(*first)
+    }
+}
 
 pub(super) fn live_at_entry<'a>(
-    mir: &Mir<'a>,
+    graph: &NormalGraph<'_, 'a>,
     blocks: &[Block],
-    offsets: &HashMap<u32, usize>,
     observe_return: bool,
 ) -> Option<Vec<HashSet<&'a str>>> {
     let mut live = vec![HashSet::new(); blocks.len()];
     let mut definitions = vec![HashSet::new(); blocks.len()];
-    let mut predecessors = vec![Vec::new(); blocks.len()];
     let mut pending = VecDeque::new();
     for (index, block) in blocks.iter().enumerate().rev().filter(|(_, block)| !block.cleanup) {
-        let statements = &mir.statements[block.statements.clone()];
+        let statements = graph.rows(block.number)?;
         let tail = statements.last()?;
-        for target in normal_targets(mir, &tail.kind)? {
-            predecessors[*offsets.get(&target)?].push(index);
-        }
         block_uses(statements, &mut live[index], &mut definitions[index]);
         if observe_return && tail.text == "return;" {
             live[index].extend(
@@ -34,7 +76,8 @@ pub(super) fn live_at_entry<'a>(
     while let Some(index) = pending.pop_front() {
         let (before, from) = live.split_at_mut(index);
         let (target, after) = from.split_first_mut()?;
-        for &predecessor in &predecessors[index] {
+        for label in graph.predecessors.get(&blocks[index].number).into_iter().flatten() {
+            let predecessor = graph.index(*label)?;
             let incoming = match predecessor.cmp(&index) {
                 Ordering::Less => &mut before[predecessor],
                 Ordering::Greater => &mut after[predecessor - index - 1],

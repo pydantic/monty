@@ -9,7 +9,7 @@ use regex::Regex;
 use super::{
     Body, BodyKind, EdgeKind, Mir, OperandKind, Statement, StatementKind,
     callees::impl_identity,
-    syntax::fields,
+    syntax::{copied_local, fields},
     tags::RuntimeTags,
     types::{is_local, regex, signature},
 };
@@ -115,18 +115,15 @@ fn sites(mir: &Mir<'_>, ref_tag: u32) -> (HashSet<usize>, HashSet<String>) {
     }
     let mut safe = HashSet::new();
     for body in &mir.bodies {
-        let blocks = &mir.blocks[body.blocks.clone()];
+        let blocks = mir.view(body).blocks();
         let mut then_some = Vec::new();
         for block in blocks {
-            let statements = &mir.statements[block.statements.clone()];
+            let statements = mir.rows(block);
             let Some(last) = statements.last() else {
                 continue;
             };
-            let StatementKind::Terminator { call: Some(call), .. } = last.kind else {
-                continue;
-            };
-            let call = &mir.calls[call];
-            let args = &mir.operands[call.operands.clone()];
+            let Some(call) = mir.call(last) else { continue };
+            let args = mir.arguments(call);
             let [_, predicate] = args else {
                 continue;
             };
@@ -146,7 +143,7 @@ fn sites(mir: &Mir<'_>, ref_tag: u32) -> (HashSet<usize>, HashSet<String>) {
         let mut borrowed = HashSet::new();
         let mut parents = HashMap::new();
         for block in blocks {
-            let statements = &mir.statements[block.statements.clone()];
+            let statements = mir.rows(block);
             borrowed.extend(
                 statements
                     .iter()
@@ -228,14 +225,7 @@ fn sites(mir: &Mir<'_>, ref_tag: u32) -> (HashSet<usize>, HashSet<String>) {
                                 place != condition.text && place != source && SCALAR.is_match(value)
                             })
                         })
-                        && guard_call(
-                            mir,
-                            &mir.statements[parent.statements.clone()],
-                            label,
-                            &negated[1],
-                            source,
-                            &verdicts,
-                        )
+                        && guard_call(mir, mir.rows(parent), label, &negated[1], source, &verdicts)
                 }
                 _ => false,
             };
@@ -260,7 +250,7 @@ fn evaluate(mir: &Mir<'_>, body: &Body<'_>, input: &str, ref_tag: u32) -> Option
         let block = mir.blocks[body.blocks.clone()]
             .iter()
             .find(|block| block.number == label)?;
-        let (last, statements) = mir.statements[block.statements.clone()].split_last()?;
+        let (last, statements) = mir.rows(block).split_last()?;
         for statement in statements {
             let (destination, value) = assignment(statement)?;
             if destination == input {
@@ -353,7 +343,7 @@ fn guard_call(
         return false;
     };
     let call = &mir.calls[*call];
-    let [arg] = &mir.operands[call.operands.clone()] else {
+    let [arg] = mir.arguments(call) else {
         return false;
     };
     call.destination == result
@@ -387,11 +377,4 @@ fn assignment<'a>(statement: &Statement<'a>) -> Option<(&'a str, &'a str)> {
         return None;
     };
     is_local(place).then_some((place, value))
-}
-
-fn copied_local(operand: &str) -> Option<&str> {
-    let place = operand
-        .strip_prefix("copy ")
-        .or_else(|| operand.strip_prefix("move "))?;
-    is_local(place).then_some(place)
 }

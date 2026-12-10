@@ -151,7 +151,7 @@ impl<'a> Callees<'a> {
             }
             name = Cow::Owned(format!("<{} as From<{}>>::from", &conversion[2], &conversion[1]));
         }
-        let arguments = &mir.operands[call.operands.clone()];
+        let arguments = mir.arguments(call);
         if let Some(method) = PY_TRAIT.captures(call.callee) {
             let declaration = format!("PyTrait::{}", &method[1]);
             if let Some(ids) = self.direct.get(declaration.as_str())

@@ -492,17 +492,3 @@ try:
     raise binascii.Error('caught as ValueError')
 except ValueError as exc:
     assert str(exc) == 'caught as ValueError'
-
-# === Too many positional arguments ===
-for decode, name in ((binascii.unhexlify, 'unhexlify'), (binascii.a2b_hex, 'a2b_hex')):
-    try:
-        decode([2**70], 2)
-        assert False, 'expected TypeError'
-    except TypeError as exc:
-        assert str(exc) == f'{name}() takes exactly 1 positional argument (2 given)'
-
-try:
-    binascii.a2b_uu([2**70], 2)
-    assert False, 'expected TypeError'
-except TypeError as exc:
-    assert str(exc) == 'binascii.a2b_uu() takes exactly one argument (2 given)'

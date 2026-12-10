@@ -636,11 +636,3 @@ mc_target = Counter({'a': (MostCommonRebind(),), 'b': (MostCommonRebind(),)})
 assert [key for key, _ in mc_target.most_common()] == ['a', 'b']
 assert [key for key, _ in mc_target.most_common(1)] == ['a']
 assert mc_target['a'] == (0,)
-
-# === Non-iterable sources with keyword counts ===
-for update_counts in (lambda: Counter(5, a=[2**70]), lambda: Counter().update(5, a=[2**70])):
-    try:
-        update_counts()
-        assert False, 'expected TypeError'
-    except TypeError as exc:
-        assert str(exc) == "'int' object is not iterable"

@@ -1,6 +1,6 @@
 //! Indexed textual MIR for the reference-count checker.
 
-use std::{error::Error, fmt, ops::Range};
+use std::{collections::HashMap, error::Error, fmt, ops::Range};
 
 mod callees;
 mod flow;
@@ -26,7 +26,7 @@ pub use types::discover_context_owners;
 
 /// A MIR dump and its structural index. Ranges index the corresponding flat
 /// arrays, and source coordinates are one-based.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Mir<'a> {
     pub source: &'a str,
     pub bodies: Vec<Body<'a>>,
@@ -39,7 +39,7 @@ pub struct Mir<'a> {
 }
 
 /// An emitted body. Identical function names, including CTFE copies, remain separate.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Body<'a> {
     pub header: &'a str,
     pub kind: BodyKind<'a>,
@@ -55,14 +55,14 @@ pub enum BodyKind<'a> {
     Static,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Local<'a> {
     pub name: &'a str,
     pub ty: &'a str,
     pub line: usize,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Block {
     pub number: u32,
     pub cleanup: bool,
@@ -76,6 +76,15 @@ pub struct Statement<'a> {
     pub line: usize,
     pub source_span: Option<&'a str>,
     pub kind: StatementKind<'a>,
+}
+
+impl<'a> Statement<'a> {
+    fn dropped(&self) -> Option<&'a str> {
+        let StatementKind::Terminator { operation, .. } = self.kind else {
+            return None;
+        };
+        operation.strip_prefix("drop(")?.strip_suffix(')')
+    }
 }
 
 /// Syntax only: an unrecognized operation remains visible to the analysis.
@@ -95,13 +104,13 @@ pub enum StatementKind<'a> {
 }
 
 /// A MIR control-flow edge. Unwind exits have no in-body target.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Edge<'a> {
     pub kind: EdgeKind<'a>,
     pub target: Option<u32>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EdgeKind<'a> {
     Jump,
     Return,
@@ -121,6 +130,78 @@ pub struct Call<'a> {
     pub destination: &'a str,
     pub callee: &'a str,
     pub operands: Range<usize>,
+}
+
+/// One body and the MIR tables its ranges refer to.
+#[derive(Clone, Copy)]
+struct BodyView<'m, 'a> {
+    mir: &'m Mir<'a>,
+    body: &'m Body<'a>,
+}
+
+impl<'m, 'a> BodyView<'m, 'a> {
+    fn blocks(self) -> &'m [Block] {
+        &self.mir.blocks[self.body.blocks.clone()]
+    }
+
+    fn normal_blocks(self) -> impl Iterator<Item = &'m Block> {
+        self.blocks().iter().filter(|block| !block.cleanup)
+    }
+
+    fn normal_statements(self) -> impl Iterator<Item = &'m Statement<'a>> {
+        self.normal_blocks().flat_map(move |block| self.mir.rows(block))
+    }
+
+    fn statements(self) -> impl Iterator<Item = &'m Statement<'a>> {
+        self.blocks().iter().flat_map(move |block| self.mir.rows(block))
+    }
+
+    /// Index a projected body at its original coordinates. An empty replacement removes the row.
+    fn project<'p>(self, edits: &'p HashMap<usize, String>, synthetic: &'p [(String, String)]) -> Mir<'p>
+    where
+        'a: 'p,
+    {
+        let mut mir = Mir {
+            source: self.mir.source,
+            ..Mir::default()
+        };
+        mir.locals.extend_from_slice(&self.mir.locals[self.body.locals.clone()]);
+        mir.locals.extend(synthetic.iter().map(|(name, ty)| Local {
+            name,
+            ty,
+            line: self.body.lines.start,
+        }));
+        for block in self.blocks() {
+            let start = mir.statements.len();
+            for statement in self.mir.rows(block) {
+                let (text, kind) = if let Some(text) = edits.get(&statement.line) {
+                    if text.is_empty() {
+                        continue;
+                    }
+                    (text.as_str(), mir.statement_kind(text))
+                } else {
+                    (statement.text, mir.copy_kind(self.mir, statement))
+                };
+                mir.statements.push(Statement {
+                    text,
+                    kind,
+                    ..*statement
+                });
+            }
+            mir.blocks.push(Block {
+                statements: start..mir.statements.len(),
+                ..block.clone()
+            });
+        }
+        let body = Body {
+            locals: 0..mir.locals.len(),
+            blocks: 0..mir.blocks.len(),
+            ..self.body.clone()
+        };
+        mir.normalize_unwind_only(&body);
+        mir.bodies.push(body);
+        mir
+    }
 }
 
 /// A structural error in textual rustc MIR.
@@ -143,13 +224,7 @@ impl<'a> Mir<'a> {
     pub fn parse(source: &'a str) -> Result<Self, ParseError> {
         let mut mir = Self {
             source,
-            bodies: Vec::new(),
-            locals: Vec::new(),
-            blocks: Vec::new(),
-            statements: Vec::new(),
-            edges: Vec::new(),
-            calls: Vec::new(),
-            operands: Vec::new(),
+            ..Self::default()
         };
         let mut lines = source.lines().enumerate().map(|(index, text)| (index + 1, text));
         let mut ctfe = false;
@@ -172,6 +247,35 @@ impl<'a> Mir<'a> {
             });
         }
         Ok(mir)
+    }
+
+    fn view<'m>(&'m self, body: &'m Body<'a>) -> BodyView<'m, 'a> {
+        BodyView { mir: self, body }
+    }
+
+    fn rows(&self, block: &Block) -> &[Statement<'a>] {
+        &self.statements[block.statements.clone()]
+    }
+
+    fn call(&self, statement: &Statement<'_>) -> Option<&Call<'a>> {
+        let StatementKind::Terminator { call: Some(index), .. } = statement.kind else {
+            return None;
+        };
+        self.calls.get(index)
+    }
+
+    fn arguments(&self, call: &Call<'_>) -> &[Operand<'a>] {
+        &self.operands[call.operands.clone()]
+    }
+
+    fn return_target(&self, statement: &Statement<'_>) -> Option<u32> {
+        let StatementKind::Terminator { edges, .. } = &statement.kind else {
+            return None;
+        };
+        self.edges[edges.clone()]
+            .iter()
+            .find(|edge| edge.kind == EdgeKind::Return)?
+            .target
     }
 
     fn parse_body(
@@ -315,23 +419,51 @@ impl<'a> Mir<'a> {
         })
     }
 
+    fn copy_kind(&mut self, original: &Self, statement: &Statement<'a>) -> StatementKind<'a> {
+        let StatementKind::Terminator { operation, edges, call } = &statement.kind else {
+            return statement.kind.clone();
+        };
+        let start = self.edges.len();
+        self.edges.extend_from_slice(&original.edges[edges.clone()]);
+        let call = call.map(|index| {
+            let original_call = &original.calls[index];
+            self.index_call(
+                original_call.destination,
+                original_call.callee,
+                original.arguments(original_call).iter().copied(),
+            )
+        });
+        StatementKind::Terminator {
+            operation,
+            edges: start..self.edges.len(),
+            call,
+        }
+    }
+
+    fn index_call(
+        &mut self,
+        destination: &'a str,
+        callee: &'a str,
+        arguments: impl Iterator<Item = Operand<'a>>,
+    ) -> usize {
+        let start = self.operands.len();
+        self.operands.extend(arguments);
+        self.calls.push(Call {
+            destination,
+            callee,
+            operands: start..self.operands.len(),
+        });
+        self.calls.len() - 1
+    }
+
     fn statement_kind(&mut self, text: &'a str) -> StatementKind<'a> {
         if let Some((operation, edges)) = text
             .strip_suffix(';')
             .and_then(|text| text.rsplit_once(" -> "))
             .filter(|(_, edges)| edges.starts_with('[') || edges.starts_with("bb") || edges.starts_with("unwind "))
         {
-            let call = Invocation::parse(operation).map(|invocation| {
-                let start = self.operands.len();
-                self.operands.extend(invocation.operands());
-                let index = self.calls.len();
-                self.calls.push(Call {
-                    destination: invocation.destination,
-                    callee: invocation.callee,
-                    operands: start..self.operands.len(),
-                });
-                index
-            });
+            let call = Invocation::parse(operation)
+                .map(|invocation| self.index_call(invocation.destination, invocation.callee, invocation.operands()));
             let start = self.edges.len();
             parse_edges(edges, &mut self.edges);
             StatementKind::Terminator {

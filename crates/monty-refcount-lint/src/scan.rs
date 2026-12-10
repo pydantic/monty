@@ -301,7 +301,7 @@ impl<'a> Verifier<'a> {
         let origins = visitor
             .filter(|_| !include_unwind)
             .and_then(|factory| factory.origins(mir, body, locals, &self.owners));
-        for block in &mir.blocks[body.blocks.clone()] {
+        for block in mir.view(body).blocks() {
             if block.cleanup && !include_unwind {
                 continue;
             }
@@ -327,7 +327,7 @@ impl<'a> Verifier<'a> {
                     });
                 }
             };
-            for statement in &mir.statements[block.statements.clone()] {
+            for statement in mir.rows(block) {
                 if let Some((place, pending)) = box_alias {
                     if BOX_DEREF
                         .captures(statement.text)
@@ -393,11 +393,7 @@ impl<'a> Verifier<'a> {
         if self.proven_sites.contains(&statement.line) {
             return;
         }
-        let call = if let StatementKind::Terminator { call: Some(index), .. } = statement.kind {
-            Some(&mir.calls[index])
-        } else {
-            None
-        };
+        let call = mir.call(statement);
         if let Some((operation, place, ty)) = discard(mir, statement, locals, call) {
             if self.owners.may_own(&ty, operation == "std::mem::forget") {
                 emit(statement.line, operation, &place, &ty);
@@ -610,15 +606,11 @@ fn discard<'a>(
     locals: &Locals<'a>,
     call: Option<&Call<'a>>,
 ) -> Option<Candidate<'a>> {
-    if let StatementKind::Terminator { operation, .. } = statement.kind
-        && let Some(place) = operation
-            .strip_prefix("drop(")
-            .and_then(|operation| operation.strip_suffix(')'))
-    {
+    if let Some(place) = statement.dropped() {
         return Some(("drop", Cow::Borrowed(place), place_type(place, locals)));
     }
     let call = call?;
-    let operands = &mir.operands[call.operands.clone()];
+    let operands = mir.arguments(call);
     if let Some(ty) = then_some_type(call.callee) {
         return Some(("bool::then_some", operand_place(operands.get(1)?), Cow::Borrowed(ty)));
     }
@@ -702,7 +694,7 @@ fn native_arg_owners<'a>(mir: &Mir<'a>, owners: &Owners) -> BTreeSet<&'a str> {
         };
         let Some(locals) = locals(mir, body) else { continue };
         let destination = mir.blocks[body.blocks.clone()].iter().find_map(|block| {
-            mir.statements[block.statements.clone()].iter().find_map(|statement| {
+            mir.rows(block).iter().find_map(|statement| {
                 let StatementKind::Assign { place, value } = statement.kind else {
                     return None;
                 };

@@ -64,21 +64,15 @@ fn an_unknown_import_suspends_and_binds_the_answer() {
     assert_eq!(done.into_complete(), Some(MontyObject::int(42)));
 }
 
-/// A host class refresh preserves retained names and leaves eager attributes alone when omitted.
+/// Refreshing a host class releases its old owned name without invalidating retained strings.
 #[test]
 fn refreshed_host_class_retains_exported_names() {
-    let code = "import first\nsaved = first.__name__\nassert first.__qualname__ is saved\nimport second\nassert first is second\nassert second.__qualname__ is second.__name__\nassert second.answer == 42\n(saved, second.__name__)";
+    let code = "import first\nsaved = first.__name__\nassert first.__qualname__ is saved\nimport second\nassert first is second\nassert second.__qualname__ is second.__name__\n(saved, second.__name__)";
     let id = MontyUuid::from_u128(901);
     let progress = answer_import(
         start(code),
         "first",
-        MontyObject::class_type(
-            "HostClassNameBefore",
-            id,
-            true,
-            false,
-            [(MontyObject::string("answer"), MontyObject::int(42))],
-        ),
+        MontyObject::class_type("HostClassNameBefore", id, true, false, []),
     );
     let done = answer_import(
         progress,

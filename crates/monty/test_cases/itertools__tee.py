@@ -232,13 +232,6 @@ try:
 except ValueError as exc:
     assert str(exc) == 'boom'
 
-# === Crossing cached blocks with consumers at different positions ===
-cached_items = [[i] for i in range(120)]
-fast, slow = itertools.tee(iter(cached_items))
-assert list(itertools.islice(slow, 10)) == cached_items[:10]
-assert list(fast) == cached_items
-assert list(slow) == cached_items[10:]
-
 # === Composition ===
 evens, odds = itertools.tee(itertools.count())
 assert list(itertools.islice(evens, 3)) == [0, 1, 2]

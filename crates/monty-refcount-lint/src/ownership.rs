@@ -6,8 +6,8 @@ use std::{
 use regex::Regex;
 
 use super::{
-    Block, Body, EdgeKind, Mir, Statement, StatementKind,
-    flow::{live_at_entry, local_mentions},
+    Body, BodyView, EdgeKind, Mir, Statement, StatementKind,
+    flow::{NormalGraph, live_at_entry, local_mentions},
     ownership_proofs::{checked_option_overwrites, exhausted_iterator_drops, raw_heap_handoffs},
     places::{Facts, escaped, forget_place, paths_overlap, place_path, trackable_place},
     projections::{Projections, can_change_heap_payload, invalidate_index_projections, normalize},
@@ -70,46 +70,23 @@ pub(super) fn reachable_blocks<'a>(
     entry_facts: Facts,
     observe_return: bool,
 ) -> Option<Analysis> {
-    if let Some(normalized) = normalize(mir, body, locals) {
-        let rewritten = Mir::parse(&normalized.text).ok()?;
-        let normalized_body = rewritten.bodies.first()?;
-        let normalized_locals = body_locals(&rewritten, normalized_body)?;
-        let mut result = analyze(
-            &rewritten,
-            normalized_body,
-            &normalized_locals,
-            tags,
-            defaults,
-            &normalized.projections,
-            entry_facts,
-            observe_return,
-        )?;
-        let original = |line: usize| line + body.lines.start - 1 - normalized.prefix;
-        result.empty_drops = result.empty_drops.into_iter().map(original).collect();
-        result.empty_moves = result
-            .empty_moves
-            .into_iter()
-            .map(|(line, places)| (original(line), places))
-            .collect();
-        Some(result)
+    let rewritten;
+    let rewritten_locals;
+    let view = mir.view(body);
+    let normalized = normalize(view, locals);
+    let (view, locals, projections) = if let Some(normalized) = &normalized {
+        rewritten = view.project(&normalized.edits, &normalized.synthetic);
+        let body = rewritten.bodies.first()?;
+        rewritten_locals = body_locals(&rewritten, body)?;
+        (rewritten.view(body), &rewritten_locals, &normalized.projections)
     } else {
-        analyze(
-            mir,
-            body,
-            locals,
-            tags,
-            defaults,
-            &Projections::default(),
-            entry_facts,
-            observe_return,
-        )
-    }
+        (view, locals, &Projections::default())
+    };
+    analyze(view, locals, tags, defaults, projections, entry_facts, observe_return)
 }
 
-#[expect(clippy::too_many_arguments)]
 fn analyze<'a>(
-    mir: &Mir<'a>,
-    body: &Body<'a>,
+    view: BodyView<'_, 'a>,
     locals: &Locals<'a>,
     tags: &RuntimeTags<'a>,
     defaults: &Factories<'a>,
@@ -117,22 +94,14 @@ fn analyze<'a>(
     entry_facts: Facts,
     observe_return: bool,
 ) -> Option<Analysis> {
-    let all = &mir.blocks[body.blocks.clone()];
-    let blocks: Vec<_> = all.iter().filter(|block| !block.cleanup).collect();
-    let offsets: HashMap<_, _> = all
-        .iter()
-        .enumerate()
-        .filter(|(_, block)| !block.cleanup)
-        .map(|(index, block)| (block.number, index))
-        .collect();
-    if offsets.len() != blocks.len() {
-        return None;
-    }
-    let shared_tags = value_tag_borrows(mir, &blocks, locals);
-    let mut storage = storage_effects(mir, &blocks, locals, tags, defaults, &shared_tags);
+    let mir = view.mir;
+    let all = view.blocks();
+    let graph = NormalGraph::new(view)?;
+    let shared_tags = value_tag_borrows(view, locals);
+    let mut storage = storage_effects(view, &graph, locals, tags, defaults, &shared_tags);
     storage.projected.extend(projections.indexed.keys().map(String::as_str));
     let raw = if tags.raw_handoffs {
-        raw_heap_handoffs(mir, body, &blocks, locals)
+        raw_heap_handoffs(view, &graph, locals)
     } else {
         HashMap::new()
     };
@@ -143,16 +112,16 @@ fn analyze<'a>(
         shared_tags,
         projections,
     };
-    let live = live_at_entry(mir, all, &offsets, observe_return)?;
+    let live = live_at_entry(&graph, all, observe_return)?;
     let mut inputs: Vec<_> = (0..all.len()).map(|_| Inputs::default()).collect();
-    let entry = *offsets.get(&0)?;
+    let entry = graph.index(0)?;
     let mut pending = VecDeque::from([(entry, inputs[entry].admit(entry_facts)?)]);
     while let Some((index, incoming)) = pending.pop_front() {
         if !inputs[index].states.contains(&incoming) {
             continue;
         }
         let block = &all[index];
-        let (tail, statements) = mir.statements[block.statements.clone()].split_last()?;
+        let (tail, statements) = mir.rows(block).split_last()?;
         let mut before = incoming;
         for statement in statements {
             context.flow_step(statement, &mut before);
@@ -165,10 +134,10 @@ fn analyze<'a>(
             {
                 forget_place(&mut state, payload);
             }
-            if let StatementKind::Terminator { call: Some(call), .. } = tail.kind {
+            if let Some(call) = mir.call(tail) {
                 storage_return(
                     mir,
-                    &mir.calls[call],
+                    call,
                     effect,
                     &before,
                     &mut state,
@@ -185,7 +154,7 @@ fn analyze<'a>(
                 state.insert((*place).to_owned(), "yes".to_owned());
             }
             context.record_variant_moves(tail, &mut state);
-            let next = *offsets.get(&target)?;
+            let next = graph.index(target)?;
             let details: HashSet<_> = live[next]
                 .iter()
                 .filter_map(|name| state.get(*name))
@@ -213,14 +182,9 @@ fn analyze<'a>(
             continue;
         };
         analysis.reachable.insert(block.number);
-        let statements = &mir.statements[block.statements.clone()];
+        let statements = mir.rows(block);
         let (tail, before) = statements.split_last()?;
-        let drop_place = match tail.kind {
-            StatementKind::Terminator { operation, .. } => operation
-                .strip_prefix("drop(")
-                .and_then(|place| place.strip_suffix(')')),
-            _ => None,
-        };
+        let drop_place = tail.dropped();
         let mut check = |input: &Facts| {
             if drop_place.is_none() && !observe_return {
                 return false;
@@ -266,8 +230,8 @@ fn analyze<'a>(
         }
     }
     if !observe_return {
-        exhausted_iterator_drops(mir, &blocks, &mut analysis.empty_drops);
-        checked_option_overwrites(mir, &blocks, locals, &mut analysis.empty_drops);
+        exhausted_iterator_drops(mir, &graph, &mut analysis.empty_drops);
+        checked_option_overwrites(mir, &graph, locals, &mut analysis.empty_drops);
     }
     analysis.returns = returns.unwrap_or_default();
     Some(analysis)
@@ -821,11 +785,11 @@ fn switch_storage_return(statement: &Statement<'_>, before: &Facts, state: &mut 
     }
 }
 
-fn value_tag_borrows<'a>(mir: &Mir<'a>, blocks: &[&Block], locals: &Locals<'a>) -> HashMap<&'a str, &'a str> {
+fn value_tag_borrows<'a>(view: BodyView<'_, 'a>, locals: &Locals<'a>) -> HashMap<&'a str, &'a str> {
     let mut reads = HashMap::new();
-    for block in blocks {
+    for block in view.normal_blocks() {
         let mut lends = HashMap::new();
-        for statement in &mir.statements[block.statements.clone()] {
+        for statement in view.mir.rows(block) {
             if let StatementKind::Assign { value, .. } = statement.kind
                 && let Some(test) = SHARED_TAG.captures(value)
                 && let Some(owner) = lends.get(&test[1])
@@ -845,8 +809,8 @@ fn value_tag_borrows<'a>(mir: &Mir<'a>, blocks: &[&Block], locals: &Locals<'a>) 
         }
     }
     let mut definitions = HashMap::new();
-    for block in blocks {
-        for statement in &mir.statements[block.statements.clone()] {
+    for block in view.normal_blocks() {
+        for statement in view.mir.rows(block) {
             let mut text = statement.text;
             if let StatementKind::Assign { place, value } = statement.kind
                 && is_local(place)

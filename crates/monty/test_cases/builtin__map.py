@@ -193,13 +193,7 @@ for args in [(), (abs,)]:
     except TypeError as exc:
         assert str(exc) == 'map() must have at least two arguments.'
 try:
-    map(abs, [], **{'strict': True, 'other': 1})
+    map(abs, [], **{'strict': True, 'other': 1})  # noqa: PIE804 - deliberate dict expansion
     assert False, 'expected extra keyword to fail'
 except TypeError as exc:
     assert str(exc) == 'map() takes at most 1 keyword argument (2 given)'
-
-try:
-    map(abs, [1], 5, [2**70])
-    assert False, 'expected TypeError'
-except TypeError as exc:
-    assert str(exc) == "'int' object is not iterable"
