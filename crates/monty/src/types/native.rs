@@ -732,6 +732,7 @@ native_types! {
         .attrs(<super::dict_view::PyDictItemsViewImpl as PyAttrs<'static>>::TABLE)
         .sync_iterable(),
     DictValues("dict_values")
+        .attrs(<super::dict_view::PyDictValuesViewImpl as PyAttrs<'static>>::TABLE)
         .sync_iterable(),
     Set("set")
         .attrs(<super::set::PySetImpl as PyAttrs<'static>>::TABLE)

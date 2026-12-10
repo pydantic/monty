@@ -879,7 +879,7 @@ pub(crate) fn int_from_bytes(args: ArgValues, as_bool: bool, vm: &mut VM<'_>) ->
 
 pub(crate) struct PyIntImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__index__))]
 impl<'h> PyAttrs<'h> for PyIntImpl {
     type Receiver = PyInt<'h>;
 

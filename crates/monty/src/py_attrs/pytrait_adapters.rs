@@ -7,12 +7,16 @@ use monty_types::{ResourceError, ResourceTracker};
 use crate::{
     args::ArgValues,
     bytecode::VM,
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, checked_type_error},
     expressions::CmpOperator,
     heap::{DropWithContext, HeapObjectRead},
     py_value::PyValue,
     string_builder::StringBuilder,
-    types::{LazyHeapSet, List, PyTrait, Type, str::PyStr},
+    types::{
+        Deque, FrozenSet, LazyHeapSet, List, NamedTuple, PyTrait, Set, Tuple, Type, TypeRef, bytes::PyBytes,
+        sequence::SequenceItems, str::PyStr,
+    },
     value::Value,
 };
 
@@ -27,12 +31,13 @@ pub(crate) fn wrong_args<'h>(
     let count = args.count();
     let keywords = args.has_kwargs();
     args.drop_with(vm);
-    // CPython exposes list.__getitem__ as a method descriptor with its own argument errors.
-    if method == "__getitem__" && receiver.py_type(vm) == Type::List {
+    // CPython defines these as one-argument methods rather than slot wrappers, with their own argument errors.
+    if let Some(owner) = method_owner(receiver.py_type(vm), method) {
+        let name = format!("{owner}.{method}");
         return if keywords {
-            ExcType::type_error_no_kwargs("list.__getitem__")
+            ExcType::type_error_no_kwargs(&name)
         } else {
-            ExcType::type_error_arg_count("list.__getitem__", expected, count)
+            ExcType::type_error_arg_count(&name, expected, count)
         };
     }
     if keywords {
@@ -45,21 +50,165 @@ pub(crate) fn wrong_args<'h>(
     }
 }
 
-/// Sequence ordering accepts a second receiver of the same native type.
-pub(crate) trait Sequence<'h>: PyTrait<'h> + Sized {
-    fn operand(value: &Value, vm: &VM<'h>) -> Option<Self>;
-}
-
-impl<'h> Sequence<'h> for HeapObjectRead<'h, List> {
-    fn operand(value: &Value, vm: &VM<'h>) -> Option<Self> {
-        value.read_as(vm.heap)
+/// The type defining `method` as a one-argument method, for a receiver of type `ty` or a native subtype.
+fn method_owner(ty: TypeRef, method: &str) -> Option<&'static str> {
+    let native = ty.native()?;
+    let is = |base: Type| native.mro().any(|owner| owner == base);
+    match method {
+        "__getitem__" if is(Type::List) => Some("list"),
+        "__getitem__" | "__contains__" if is(Type::Dict) => Some("dict"),
+        "__contains__" if is(Type::Set) => Some("set"),
+        "__contains__" if is(Type::FrozenSet) => Some("frozenset"),
+        _ => None,
     }
 }
 
-impl<'h> Sequence<'h> for PyStr<'h> {
-    fn operand(value: &Value, vm: &VM<'h>) -> Option<Self> {
-        Self::from_value(value, vm)
+/// The ordering special methods (`__lt__`, `__le__`, `__gt__`, `__ge__`) of a native type.
+pub(crate) trait Ordered<'h>: PyTrait<'h> {
+    fn order(&self, other: &Value, op: CmpOperator, vm: &mut VM<'h>) -> RunResult<Value>;
+}
+
+/// The concatenation special method (`__add__`) of a native sequence.
+pub(crate) trait Concat<'h>: PyTrait<'h> {
+    fn concat(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
+        if let Some(result) = self.py_add_impl(other, vm)? {
+            Ok(result)
+        } else {
+            let rhs = other.py_type_name_ref(vm);
+            match self.py_type(vm).native() {
+                Some(Type::Bytes) => checked_type_error(vm, format_args!("can't concat {rhs} to bytes")),
+                // CPython names the deque without its module here.
+                Some(Type::Deque) => concat_error("deque", other, vm),
+                _ => concat_error(&self.py_type_name(vm), other, vm),
+            }
+        }
     }
+}
+
+impl<'h> Ordered<'h> for HeapObjectRead<'h, List> {
+    fn order(&self, other: &Value, op: CmpOperator, vm: &mut VM<'h>) -> RunResult<Value> {
+        same_type_order(self, other.read_as(vm.heap), op, vm)
+    }
+}
+
+impl<'h> Ordered<'h> for PyStr<'h> {
+    fn order(&self, other: &Value, op: CmpOperator, vm: &mut VM<'h>) -> RunResult<Value> {
+        same_type_order(self, Self::from_value(other, vm), op, vm)
+    }
+}
+
+impl<'h> Ordered<'h> for PyBytes<'h> {
+    fn order(&self, other: &Value, op: CmpOperator, vm: &mut VM<'h>) -> RunResult<Value> {
+        same_type_order(self, Self::from_value(other, vm), op, vm)
+    }
+}
+
+impl<'h> Ordered<'h> for HeapObjectRead<'h, Deque> {
+    fn order(&self, other: &Value, op: CmpOperator, vm: &mut VM<'h>) -> RunResult<Value> {
+        same_type_order(self, other.read_as(vm.heap), op, vm)
+    }
+}
+
+impl<'h> Ordered<'h> for HeapObjectRead<'h, Tuple> {
+    fn order(&self, other: &Value, op: CmpOperator, vm: &mut VM<'h>) -> RunResult<Value> {
+        tuple_order(self.clone_value(vm.heap), other, op, vm)
+    }
+}
+
+impl<'h> Ordered<'h> for HeapObjectRead<'h, NamedTuple> {
+    fn order(&self, other: &Value, op: CmpOperator, vm: &mut VM<'h>) -> RunResult<Value> {
+        tuple_order(self.clone_value(vm.heap), other, op, vm)
+    }
+}
+
+impl<'h> Ordered<'h> for HeapObjectRead<'h, Set> {
+    fn order(&self, other: &Value, op: CmpOperator, vm: &mut VM<'h>) -> RunResult<Value> {
+        set_order(self, other, op, vm)
+    }
+}
+
+impl<'h> Ordered<'h> for HeapObjectRead<'h, FrozenSet> {
+    fn order(&self, other: &Value, op: CmpOperator, vm: &mut VM<'h>) -> RunResult<Value> {
+        set_order(self, other, op, vm)
+    }
+}
+
+impl<'h> Concat<'h> for HeapObjectRead<'h, List> {}
+impl<'h> Concat<'h> for PyStr<'h> {}
+impl<'h> Concat<'h> for PyBytes<'h> {}
+impl<'h> Concat<'h> for HeapObjectRead<'h, Deque> {}
+
+impl<'h> Concat<'h> for HeapObjectRead<'h, Tuple> {
+    fn concat(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
+        tuple_concat(self.clone_value(vm.heap), other, vm)
+    }
+}
+
+impl<'h> Concat<'h> for HeapObjectRead<'h, NamedTuple> {
+    fn concat(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
+        tuple_concat(self.clone_value(vm.heap), other, vm)
+    }
+}
+
+/// Orders a sequence against another of its own type; any other operand is `NotImplemented`.
+fn same_type_order<'h, T: PyTrait<'h>>(
+    this: &T,
+    other: Option<T>,
+    op: CmpOperator,
+    vm: &mut VM<'h>,
+) -> RunResult<Value> {
+    let Some(other) = other else {
+        return Ok(Value::NotImplemented);
+    };
+    this.py_cmp(&other, vm)?
+        .test_order(op)
+        .map(Value::Bool)
+        .ok_or_else(|| ExcType::type_error_ordering(op.as_str(), &this.py_type_name(vm), &other.py_type_name(vm)))
+}
+
+/// Tuples and named tuples order against any tuple, as CPython's shared `tuple` slots do.
+fn tuple_order(this: Value, other: &Value, op: CmpOperator, vm: &mut VM<'_>) -> RunResult<Value> {
+    defer_drop!(this, vm);
+    if !is_tuple(other, vm) {
+        return Ok(Value::NotImplemented);
+    }
+    this.py_cmp(other, vm)?
+        .test_order(op)
+        .map(Value::Bool)
+        .ok_or_else(|| ExcType::type_error_ordering(op.as_str(), &this.py_type_name(vm), &other.py_type_name(vm)))
+}
+
+/// Sets order by subset tests against another `set` or `frozenset` only; the operators also accept dict views.
+fn set_order<'h>(this: &impl PyTrait<'h>, other: &Value, op: CmpOperator, vm: &mut VM<'h>) -> RunResult<Value> {
+    Ok(
+        if matches!(other.py_type(vm).native(), Some(Type::Set | Type::FrozenSet)) {
+            this.py_cmp_op(other, op, vm)?
+                .map_or(Value::NotImplemented, Value::Bool)
+        } else {
+            Value::NotImplemented
+        },
+    )
+}
+
+/// Tuples and named tuples concatenate any tuple into a plain tuple.
+fn tuple_concat(this: Value, other: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
+    defer_drop!(this, vm);
+    if is_tuple(other, vm) {
+        this.py_add(other, vm)
+    } else {
+        concat_error("tuple", other, vm)
+    }
+}
+
+fn concat_error(lhs: &str, other: &Value, vm: &VM<'_>) -> RunResult<Value> {
+    let rhs = other.py_type_name_ref(vm);
+    checked_type_error(vm, format_args!("can only concatenate {lhs} (not \"{rhs}\") to {lhs}"))
+}
+
+fn is_tuple(value: &Value, vm: &VM<'_>) -> bool {
+    value
+        .ref_id()
+        .is_some_and(|id| SequenceItems::from_tuple(vm.heap.get(id)).is_some())
 }
 
 pub(crate) fn length<'h>(receiver: &impl PyTrait<'h>, vm: &VM<'h>) -> RunResult<Value> {
@@ -72,8 +221,17 @@ pub(crate) fn length<'h>(receiver: &impl PyTrait<'h>, vm: &VM<'h>) -> RunResult<
 }
 
 pub(crate) fn repr<'h>(receiver: &PyValue<'h>, vm: &mut VM<'h>) -> RunResult<Value> {
-    let mut output = ReprWriter::new(vm.heap.tracker());
-    let result = receiver.py_repr_fmt(&mut output, vm, &mut LazyHeapSet::default());
+    repr_with(vm, |output, vm, heap_ids| receiver.py_repr_fmt(output, vm, heap_ids))
+}
+
+/// Formats a repr into a tracked buffer, polling the deadline as it writes.
+pub(crate) fn repr_with<'h>(
+    vm: &mut VM<'h>,
+    format: impl FnOnce(&mut ReprWriter<'_>, &mut VM<'h>, &mut LazyHeapSet) -> RunResult<()>,
+) -> RunResult<Value> {
+    let tracker = vm.heap.tracker();
+    let mut output = ReprWriter::new(tracker);
+    let result = format(&mut output, vm, &mut LazyHeapSet::default());
     if let Some(error) = output.error {
         return Err(error.into());
     }
@@ -81,11 +239,15 @@ pub(crate) fn repr<'h>(receiver: &PyValue<'h>, vm: &mut VM<'h>) -> RunResult<Val
     output.buffer.finish(vm.heap)
 }
 
-pub(crate) fn hash<'h>(receiver: &impl PyTrait<'h>, vm: &mut VM<'h>) -> RunResult<Value> {
-    receiver
-        .py_hash(vm)?
-        .map(|hash| Value::Int(hash.raw().cast_signed()))
-        .ok_or_else(|| ExcType::type_error_unhashable(&receiver.py_type_name(vm)))
+/// Reports the first unhashable item, as `hash()` does, rather than the container holding it.
+pub(crate) fn hash<'h>(receiver: &PyValue<'h>, vm: &mut VM<'h>) -> RunResult<Value> {
+    let hash = match receiver {
+        PyValue::Tuple(tuple) => tuple.hash_or_culprit(vm)?,
+        PyValue::NamedTuple(tuple) => tuple.hash_or_culprit(vm)?,
+        other => other.py_hash(vm)?.ok_or_else(|| other.py_type_name(vm).into_owned()),
+    };
+    hash.map(|hash| Value::Int(hash.raw().cast_signed()))
+        .map_err(|culprit| ExcType::type_error_unhashable(&culprit))
 }
 
 pub(crate) fn contains<'h>(receiver: &impl PyTrait<'h>, item: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
@@ -101,30 +263,29 @@ pub(crate) fn equal<'h>(receiver: &impl PyTrait<'h>, other: &Value, vm: &mut VM<
         .map_or(Value::NotImplemented, Value::Bool))
 }
 
-pub(crate) fn order<'h, S: Sequence<'h>>(
-    receiver: &S,
+pub(crate) fn not_equal<'h>(receiver: &impl PyTrait<'h>, other: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
+    Ok(receiver
+        .py_eq_impl(other, vm)?
+        .map_or(Value::NotImplemented, |equal| Value::Bool(!equal)))
+}
+
+pub(crate) fn index<'h>(receiver: &impl PyTrait<'h>, vm: &mut VM<'h>) -> RunResult<Value> {
+    receiver
+        .py_index_impl(vm)?
+        .ok_or_else(|| ExcType::type_error_not_integer(&receiver.py_type_name(vm)))
+}
+
+pub(crate) fn order<'h>(
+    receiver: &impl Ordered<'h>,
     other: &Value,
     op: CmpOperator,
     vm: &mut VM<'h>,
 ) -> RunResult<Value> {
-    let Some(other) = S::operand(other, vm) else {
-        return Ok(Value::NotImplemented);
-    };
-    receiver
-        .py_cmp(&other, vm)?
-        .test_order(op)
-        .map(Value::Bool)
-        .ok_or_else(|| ExcType::type_error_ordering(op.as_str(), &receiver.py_type_name(vm), &other.py_type_name(vm)))
+    receiver.order(other, op, vm)
 }
 
-pub(crate) fn add<'h>(receiver: &impl Sequence<'h>, other: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
-    if let Some(result) = receiver.py_add_impl(other, vm)? {
-        Ok(result)
-    } else {
-        let lhs = receiver.py_type_name(vm);
-        let rhs = other.py_type_name_ref(vm);
-        checked_type_error(vm, format_args!("can only concatenate {lhs} (not \"{rhs}\") to {lhs}"))
-    }
+pub(crate) fn add<'h>(receiver: &impl Concat<'h>, other: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
+    receiver.concat(other, vm)
 }
 
 pub(crate) fn repeat(result: Option<Value>, count: &Value, vm: &VM<'_>) -> RunResult<Value> {
@@ -170,7 +331,7 @@ where
 }
 
 // One writer spans all nested repr calls, so small containers share the same deadline cadence.
-struct ReprWriter<'t> {
+pub(crate) struct ReprWriter<'t> {
     buffer: StringBuilder<'t>,
     tracker: &'t ResourceTracker,
     writes: usize,

@@ -35,7 +35,10 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::FrozenFunction,
     hash::HashValue,
-    heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead},
+    heap::{
+        DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput,
+        HeapReader,
+    },
     modules::copy::{Memo, PyDeepCopy, deep_copy_slots},
     py_attrs::PyAttrs,
     resource_checks::{check_repeat_size, repeated_len},
@@ -209,6 +212,28 @@ impl<'h> HeapRead<'h, Tuple> {
     /// Clones the item at the given index with proper refcount management.
     pub(crate) fn clone_item(&self, index: usize, vm: &mut VM<'h>) -> Value {
         self.get(vm.heap).items[index].clone_with_heap(vm)
+    }
+
+    /// Compares this tuple's items with those of another tuple or named tuple.
+    fn eq_items(
+        &self,
+        other_len: usize,
+        other_item: impl Fn(usize, &mut VM<'h>) -> Value,
+        vm: &mut VM<'h>,
+    ) -> RunResult<bool> {
+        if self.get(vm.heap).items.len() != other_len {
+            return Ok(false);
+        }
+        let iter = self.iter(vm)?;
+        defer_drop_mut!(iter, vm);
+        while let Some((i, a)) = iter.next_with_index(vm)? {
+            let b = other_item(i, vm);
+            defer_drop!(b, vm);
+            if !a.py_eq(b, vm)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Clones every item into a plain `Vec`, for the namedtuple orderings in
@@ -402,24 +427,18 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        // A tuple equals another tuple; `tuple == namedtuple` is handled by the
-        // reflected pass via `NamedTuple::py_eq_impl`.
-        let Some(other) = other.read_as::<Tuple>(vm.heap) else {
-            return Ok(None);
-        };
-        if self.get(vm.heap).items.len() != other.get(vm.heap).items.len() {
-            return Ok(Some(false));
-        }
-        let iter = self.iter(vm)?;
-        defer_drop_mut!(iter, vm);
-        while let Some((i, a)) = iter.next_with_index(vm)? {
-            let b = other.clone_item(i, vm);
-            defer_drop!(b, vm);
-            if !a.py_eq(b, vm)? {
-                return Ok(Some(false));
+        // A tuple equals any tuple with the same items, a named tuple included.
+        match other.read_heap(vm) {
+            Some(HeapReadOutput::Tuple(other)) => {
+                let len = other.get(vm.heap).items.len();
+                self.eq_items(len, |i, vm| other.clone_item(i, vm), vm).map(Some)
             }
+            Some(HeapReadOutput::NamedTuple(other)) => {
+                let len = other.get(vm.heap).len();
+                self.eq_items(len, |i, vm| other.clone_item(i, vm), vm).map(Some)
+            }
+            _ => Ok(None),
         }
-        Ok(Some(true))
     }
 
     /// Hashes the tuple as the combined hash of its elements.
@@ -530,33 +549,39 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
-        let len = self.get(vm.heap).as_slice().len();
-
-        if len == 1 {
-            // Special case for single-element tuples: include the trailing comma
-            //
-            // Match `repr_sequence_fmt`'s depth handling so nested one-element
-            // tuples can't bypass `max_recursion_depth` and overflow the stack.
-            let Ok(mut guard) = vm.recursion_guard() else {
-                return Ok(f.write_str("...")?);
-            };
-            let vm = &mut *guard;
-            write!(f, "(")?;
-            let item = self.clone_item(0, vm);
-            defer_drop!(item, vm);
-            item.py_repr_fmt(f, vm, heap_ids)?;
-            write!(f, ",)")?;
-            return Ok(());
-        }
-
-        repr_sequence_fmt(
-            '(',
-            ')',
+        repr_tuple_fmt(
+            self.get(vm.heap).as_slice().len(),
             |heap, i| self.get(heap).as_slice().get(i).map(|item| item.clone_with_heap(heap)),
             f,
             vm,
             heap_ids,
         )
+    }
+}
+
+/// Writes the repr of a tuple's items, shared by `tuple` and `tuple.__repr__` on a named tuple.
+pub(crate) fn repr_tuple_fmt<'h>(
+    len: usize,
+    get_item: impl Fn(&HeapReader<'h>, usize) -> Option<Value>,
+    f: &mut impl Write,
+    vm: &mut VM<'h>,
+    heap_ids: &mut LazyHeapSet,
+) -> RunResult<()> {
+    if len == 1 {
+        // A one-item tuple takes a trailing comma. Match `repr_sequence_fmt`'s depth handling so
+        // nested one-item tuples can't bypass `max_recursion_depth` and overflow the stack.
+        let Ok(mut guard) = vm.recursion_guard() else {
+            return Ok(f.write_str("...")?);
+        };
+        let vm = &mut *guard;
+        f.write_char('(')?;
+        if let Some(item) = get_item(vm.heap, 0) {
+            defer_drop!(item, vm);
+            item.py_repr_fmt(f, vm, heap_ids)?;
+        }
+        Ok(f.write_str(",)")?)
+    } else {
+        repr_sequence_fmt('(', ')', get_item, f, vm, heap_ids)
     }
 }
 
@@ -718,9 +743,24 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Tuple> {
 
 pub(crate) struct PyTupleImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(
+    __len__,
+    __getitem__,
+    __contains__,
+    __hash__,
+    __eq__,
+    __ne__,
+    __lt__,
+    __le__,
+    __gt__,
+    __ge__,
+    __add__,
+    __mul__,
+    __rmul__,
+    __repr__
+))]
 impl<'heap> PyAttrs<'heap> for PyTupleImpl {
-    type Receiver = HeapRead<'heap, Tuple>;
+    type Receiver = HeapObjectRead<'heap, Tuple>;
 
     /// Implements Python's `tuple.index(value[, start[, end]])` method.
     ///

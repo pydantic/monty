@@ -32,7 +32,10 @@ use crate::{
         },
         copy::{Memo, PyDeepCopy, deep_copy, deep_copy_pair},
     },
-    py_attrs::PyAttrs,
+    py_attrs::{
+        PyAttrs,
+        pytrait_adapters::{repr_with, wrong_args},
+    },
     types::{
         Tuple, Type, TypeRef,
         hash_table::{
@@ -2179,15 +2182,44 @@ mod tests {
 
 pub(crate) struct PyDictImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__len__, __setitem__, __delitem__, __contains__))]
 impl<'heap> PyAttrs<'heap> for PyDictImpl {
     type Receiver = HeapObjectRead<'heap, Dict>;
 
-    #[pymethod(DunderContains)]
-    fn __contains__<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let key = args.get_one_arg("dict.__contains__", vm.heap)?;
+    /// Calls a subclass's `__missing__` as subscription does.
+    #[pymethod(DunderGetitem)]
+    fn __getitem__<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let key = one_operand(this, "__getitem__", args, vm)?;
         defer_drop!(key, vm);
-        Ok(Value::Bool(this.contains_key(key, vm)?))
+        match this.dict_get(key, vm)? {
+            Some(value) => Ok(value),
+            None if this.get(vm.heap).is_defaultdict() => defaultdict_missing(this, key, vm),
+            None if this.get(vm.heap).is_counter() => Ok(Value::Int(0)),
+            None => Err(ExcType::key_error(key, vm)),
+        }
+    }
+
+    /// Compares plain mappings, even when both operands are `Counter`s.
+    #[pymethod(DunderEq)]
+    fn __eq__<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        mapping_eq(this, "__eq__", args, MappingEq::Dict, false, vm)
+    }
+
+    #[pymethod(DunderNe)]
+    fn __ne__<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        mapping_eq(this, "__ne__", args, MappingEq::Dict, true, vm)
+    }
+
+    /// Formats the plain mapping, without a subclass's wrapper.
+    #[pymethod(DunderRepr)]
+    fn __repr__<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        if !matches!(args, ArgValues::Empty) {
+            return Err(wrong_args(&*this, "__repr__", 0, args, vm));
+        }
+        repr_with(vm, |f, vm, heap_ids| {
+            heap_ids.insert(this.id());
+            this.write_map_repr(f, vm, heap_ids)
+        })
     }
 
     #[pymethod(Get)]
@@ -2353,9 +2385,52 @@ impl<'heap> PyAttrs<'heap> for PyDictImpl {
     }
 }
 
+/// Which class's `__eq__` an unbound mapping comparison runs.
+#[derive(Clone, Copy)]
+enum MappingEq {
+    Dict,
+    /// Multiset equality against another `Counter`; anything else is `NotImplemented`.
+    Counter,
+}
+
+/// Backs `dict.__eq__`/`__ne__` and the `Counter` overrides, which ignore the receiver's subclass.
+fn mapping_eq<'h>(
+    this: &HeapObjectRead<'h, Dict>,
+    method: &str,
+    args: ArgValues,
+    kind: MappingEq,
+    negate: bool,
+    vm: &mut VM<'h>,
+) -> RunResult<Value> {
+    let other = one_operand(this, method, args, vm)?;
+    defer_drop!(other, vm);
+    let Some(other) = other.read_as::<Dict>(vm.heap) else {
+        return Ok(Value::NotImplemented);
+    };
+    let equal = match kind {
+        MappingEq::Dict => this.eq_dict(&other, vm)?,
+        MappingEq::Counter if other.get(vm.heap).is_counter() => this.eq_counter(&other, vm)?,
+        MappingEq::Counter => return Ok(Value::NotImplemented),
+    };
+    Ok(Value::Bool(equal != negate))
+}
+
+/// Takes the single operand of a special method, as the slot wrappers check it.
+fn one_operand<'h>(
+    this: &HeapObjectRead<'h, Dict>,
+    method: &str,
+    args: ArgValues,
+    vm: &mut VM<'h>,
+) -> RunResult<Value> {
+    match args {
+        ArgValues::One(value) => Ok(value),
+        args => Err(wrong_args(this, method, 1, args, vm)),
+    }
+}
+
 pub(crate) struct PyDefaultDictImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__repr__))]
 impl<'heap> PyAttrs<'heap> for PyDefaultDictImpl {
     type Receiver = HeapObjectRead<'heap, Dict>;
 
@@ -2376,9 +2451,19 @@ impl<'heap> PyAttrs<'heap> for PyDefaultDictImpl {
 
 pub(crate) struct PyCounterImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__repr__))]
 impl<'heap> PyAttrs<'heap> for PyCounterImpl {
     type Receiver = HeapObjectRead<'heap, Dict>;
+
+    #[pymethod(DunderEq)]
+    fn __eq__<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        mapping_eq(this, "__eq__", args, MappingEq::Counter, false, vm)
+    }
+
+    #[pymethod(DunderNe)]
+    fn __ne__<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        mapping_eq(this, "__ne__", args, MappingEq::Counter, true, vm)
+    }
 
     #[pymethod(Copy)]
     fn copy<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {

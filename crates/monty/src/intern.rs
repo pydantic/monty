@@ -1141,7 +1141,6 @@ pub enum StaticStrings {
     /// `Decimal.__complex__()`.
     #[strum(serialize = "__complex__")]
     DunderComplex,
-    /// `dict.__contains__()`, `set.__contains__()` and `frozenset.__contains__()`.
     #[strum(serialize = "__contains__")]
     DunderContains,
     /// `__context__` of an exception: the one being handled when it was raised.
@@ -1206,6 +1205,8 @@ pub enum StaticStrings {
     DunderIadd,
     #[strum(serialize = "__imul__")]
     DunderImul,
+    #[strum(serialize = "__index__")]
+    DunderIndex,
     /// `__init__` — written into a class namespace by `@dataclass`.
     #[strum(serialize = "__init__")]
     DunderInit,
@@ -1245,6 +1246,8 @@ pub enum StaticStrings {
     /// `__name__` attribute of a type.
     #[strum(serialize = "__name__")]
     DunderName,
+    #[strum(serialize = "__ne__")]
+    DunderNe,
     /// `object.__new__` instance construction hook.
     #[strum(serialize = "__new__")]
     DunderNew,

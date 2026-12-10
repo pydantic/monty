@@ -28,7 +28,10 @@ use monty_macros::pyattrs;
 ///
 /// This type is used for `sys.version_info` and similar structured tuples where
 /// named access improves usability and readability.
-use super::{CmpOrder, PyTrait, tuple::TupleIterator};
+use super::{
+    CmpOrder, PyTrait,
+    tuple::{TupleIterator, repr_tuple_fmt},
+};
 use crate::{
     args::{ArgValues, KwargsValues},
     builtins::{BuiltinsFunctions, type_::builtin_type_mro},
@@ -43,7 +46,10 @@ use crate::{
     },
     intern::{Interns, StaticStrings, StringId},
     modules::copy::{Memo, PyDeepCopy, deep_copy_slots},
-    py_attrs::{MethodCall, PyAttrs, native_method_value},
+    py_attrs::{
+        AttrDef, MethodCall, PyAttrs, native_method_value,
+        pytrait_adapters::{repr_with, wrong_args},
+    },
     py_value::PyValue,
     resource_checks::{check_repeat_size, repeated_len},
     types::{
@@ -504,9 +510,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         // A namedtuple equals another namedtuple element-wise, and also equals a
-        // plain tuple with the same elements (class name is ignored). Both
-        // directions of the tuple case are covered here, so `Tuple::py_eq_impl`
-        // need not know about namedtuples.
+        // plain tuple with the same elements (class name is ignored).
         match other.read_heap(vm) {
             Some(HeapReadOutput::NamedTuple(other)) => {
                 if self.get(vm.heap).len() != other.get(vm.heap).len() {
@@ -1339,7 +1343,22 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, NamedTuple> {
 
 pub(crate) struct PyNamedTupleImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(
+    __len__,
+    __getitem__,
+    __contains__,
+    __hash__,
+    __eq__,
+    __ne__,
+    __lt__,
+    __le__,
+    __gt__,
+    __ge__,
+    __add__,
+    __mul__,
+    __rmul__,
+    __repr__
+))]
 impl<'heap> PyAttrs<'heap> for PyNamedTupleImpl {
     type Receiver = HeapObjectRead<'heap, NamedTuple>;
 
@@ -1406,6 +1425,7 @@ impl<'heap> PyAttrs<'heap> for PyNamedTupleImpl {
 }
 
 /// Tuple descriptors use the namedtuple's existing item storage.
+/// Special methods reuse the namedtuple's own, apart from `__repr__`, which formats a plain tuple.
 pub(crate) fn call_tuple_descriptor<'h>(
     receiver: &mut PyValue<'h>,
     attr: &PyStr<'h>,
@@ -1413,16 +1433,35 @@ pub(crate) fn call_tuple_descriptor<'h>(
     args: ArgValues,
     vm: &mut VM<'h>,
 ) -> RunResult<CallResult> {
-    if let PyValue::NamedTuple(tuple) = receiver {
-        match attr.static_string(vm) {
-            Some(StaticStrings::Count) => tuple.method_count(vm, args).map(CallResult::Value),
-            Some(StaticStrings::Index) => tuple.method_index(vm, args).map(CallResult::Value),
-            _ => {
-                args.drop_with(vm);
-                Err(ExcType::attribute_error("tuple", attr.as_str(vm)))
-            }
+    let PyValue::NamedTuple(tuple) = receiver else {
+        return call(receiver, args, vm);
+    };
+    match attr.static_string(vm) {
+        Some(StaticStrings::Count) => tuple.method_count(vm, args).map(CallResult::Value),
+        Some(StaticStrings::Index) => tuple.method_index(vm, args).map(CallResult::Value),
+        Some(StaticStrings::DunderRepr) => match args {
+            ArgValues::Empty => tuple_repr(tuple, vm).map(CallResult::Value),
+            args => Err(wrong_args(&*tuple, "__repr__", 0, args, vm)),
+        },
+        Some(key) if let Some(AttrDef::Method(call)) = (PyNamedTupleImpl::TABLE.lookup)(key) => {
+            call(receiver, args, vm)
         }
-    } else {
-        call(receiver, args, vm)
+        _ => {
+            args.drop_with(vm);
+            Err(ExcType::attribute_error("tuple", attr.as_str(vm)))
+        }
     }
+}
+
+/// Formats a namedtuple's items as `tuple.__repr__` does, without its field names.
+fn tuple_repr<'h>(tuple: &HeapObjectRead<'h, NamedTuple>, vm: &mut VM<'h>) -> RunResult<Value> {
+    repr_with(vm, |f, vm, heap_ids| {
+        repr_tuple_fmt(
+            tuple.get(vm.heap).items().len(),
+            |heap, i| tuple.get(heap).items().get(i).map(|item| item.clone_with_heap(heap)),
+            f,
+            vm,
+            heap_ids,
+        )
+    })
 }

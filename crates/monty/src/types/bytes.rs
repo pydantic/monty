@@ -474,6 +474,10 @@ impl<'h> PyTrait<'h> for PyBytes<'h> {
         Ok(Some(self.as_slice(vm).len()))
     }
 
+    fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
+        Ok(CmpOrder::Ordered(self.as_slice(vm).cmp(other.as_slice(vm))))
+    }
+
     fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
         Ok(!self.as_slice(vm).is_empty())
     }
@@ -2189,7 +2193,23 @@ impl<'h> PyBytes<'h> {
         }
     }
 }
-#[pyattrs]
+#[pyattrs(pytrait_adapters(
+    __len__,
+    __getitem__,
+    __contains__,
+    __hash__,
+    __eq__,
+    __ne__,
+    __lt__,
+    __le__,
+    __gt__,
+    __ge__,
+    __add__,
+    __mul__,
+    __rmul__,
+    __mod__,
+    __repr__
+))]
 impl<'h> PyAttrs<'h> for PyBytes<'h> {
     type Receiver = PyBytes<'h>;
 
