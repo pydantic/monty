@@ -25,8 +25,8 @@ use crate::{
     frozen::FrozenFunction,
     hash::HashValue,
     heap::{
-        BorrowedHeapRead, DropGuard, DropWithContext, Heap, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput,
-        HeapReader, heap_read_ref_as_field,
+        BorrowedHeapRead, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead,
+        HeapReadOutput, HeapReader, heap_read_ref_as_field,
     },
     intern::StaticStrings,
     modules::copy::{Memo, PyDeepCopy},
@@ -131,7 +131,16 @@ struct FrozenDictInitArgs {
 
 /// The entries of `value` if it is a `dict` (or `defaultdict` / `Counter`) or `frozendict`.
 pub(crate) fn any_dict<'a>(value: &Value, heap: &'a Heap) -> Option<&'a Dict> {
-    heap.get(value.ref_id()?).as_any_dict()
+    any_dict_id(value.ref_id()?, heap)
+}
+
+/// The entries of the heap entry `id` if it is a `dict` (or `defaultdict` / `Counter`) or `frozendict`.
+pub(crate) fn any_dict_id(id: HeapId, heap: &Heap) -> Option<&Dict> {
+    match heap.get(id) {
+        HeapData::Dict(dict) => Some(dict),
+        HeapData::FrozenDict(frozen) => Some(frozen.dict()),
+        _ => None,
+    }
 }
 
 /// A `dict` (or `defaultdict` / `Counter`) or a `frozendict`, for code that

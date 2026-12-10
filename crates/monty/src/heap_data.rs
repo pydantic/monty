@@ -21,7 +21,7 @@ use crate::{
     hash::HashValue,
     heap::{HeapId, HeapItem, HeapObjectRead},
     intern::FunctionId,
-    types::{Dict, LazyHeapSet, LongInt, PyTrait, Type, TypeRef, str::PyStr},
+    types::{LazyHeapSet, LongInt, PyTrait, Type, TypeRef, str::PyStr},
     value::Value,
 };
 
@@ -247,15 +247,6 @@ const MAX_HEAP_DATA_SIZE: usize = if cfg!(target_pointer_width = "64") { 80 } el
 const _: () = assert!(mem::size_of::<HeapData>() <= MAX_HEAP_DATA_SIZE);
 
 impl HeapData {
-    /// The entries of a `dict` (or `defaultdict` / `Counter`) or `frozendict`.
-    pub(crate) fn as_any_dict(&self) -> Option<&Dict> {
-        match self {
-            Self::Dict(dict) => Some(dict),
-            Self::FrozenDict(frozen) => Some(frozen.dict()),
-            _ => None,
-        }
-    }
-
     /// Returns whether this heap data type can participate in reference cycles.
     ///
     /// Only container types that can hold references to other heap objects need to be

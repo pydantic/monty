@@ -35,7 +35,7 @@ use crate::{
     py_attrs::PyAttrs,
     types::{
         Tuple, Type, TypeRef,
-        frozendict::{AnyDict, any_dict},
+        frozendict::{AnyDict, any_dict, any_dict_id},
         hash_table::{
             CloneTableEntry, Live, PyHashTable, Slot, TableCursor, TableEntry, TableProbe, TableScan, TableSource,
             TableWalk,
@@ -2142,10 +2142,7 @@ impl_dict_iterator!(
     HeapData::DictKeyIterator,
     |this: &HeapReadMut<'h, DictKeyIterator>, vm: &mut VM<'h>| {
         let (cursor, item) = {
-            let dict = vm
-                .heap
-                .get(this.get(vm.heap).source_id())
-                .as_any_dict()
+            let dict = any_dict_id(this.get(vm.heap).source_id(), vm.heap)
                 .expect("dict iterator must retain a dict or frozendict");
             let (cursor, entry) = this.get(vm.heap).0.step(dict);
             (
@@ -2164,10 +2161,7 @@ impl_dict_iterator!(
     HeapData::DictItemIterator,
     |this: &HeapReadMut<'h, DictItemIterator>, vm: &mut VM<'h>| {
         let (cursor, item) = {
-            let dict = vm
-                .heap
-                .get(this.get(vm.heap).source_id())
-                .as_any_dict()
+            let dict = any_dict_id(this.get(vm.heap).source_id(), vm.heap)
                 .expect("dict iterator must retain a dict or frozendict");
             let (cursor, entry) = this.get(vm.heap).0.step(dict);
             (
@@ -2193,10 +2187,7 @@ impl_dict_iterator!(
     HeapData::DictValueIterator,
     |this: &HeapReadMut<'h, DictValueIterator>, vm: &mut VM<'h>| {
         let (cursor, item) = {
-            let dict = vm
-                .heap
-                .get(this.get(vm.heap).source_id())
-                .as_any_dict()
+            let dict = any_dict_id(this.get(vm.heap).source_id(), vm.heap)
                 .expect("dict iterator must retain a dict or frozendict");
             let (cursor, entry) = this.get(vm.heap).0.step(dict);
             (

@@ -12,7 +12,7 @@ use crate::{
     types::{
         Dict, LazyHeapSet, PyTrait, Set, Tuple, Type, TypeRef,
         dict::{DictItemIterator, DictKeyIterator, DictValueIterator},
-        frozendict::AnyDict,
+        frozendict::{AnyDict, any_dict_id},
         iter::checked_preallocation_hint,
         sequence::SequenceItems,
         set::SetStorage,
@@ -32,9 +32,7 @@ pub(crate) trait DictView {
 
     /// Returns the live dictionary backing this view.
     fn dict<'a>(&self, heap: &'a Heap) -> &'a Dict {
-        heap.get(self.dict_id())
-            .as_any_dict()
-            .expect("dict view must always reference a dict or frozendict")
+        any_dict_id(self.dict_id(), heap).expect("dict view must always reference a dict or frozendict")
     }
 }
 
