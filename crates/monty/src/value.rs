@@ -45,14 +45,30 @@ use crate::{
     },
 };
 
-/// Keeps a Python value alive while its typed view is in use.
+/// Owns a Python value and its typed view after the caller gives up the original
+/// `Value`. Use this for results such as [`Value::py_index`] that return a new
+/// owner and whose callers need to inspect the result as a specific type.
+/// Borrow the view through `Deref`.
+///
+/// Guard the wrapper with `defer_drop!` or release it through
+/// [`DropWithContext`]. Cleanup drops the view first, so any heap reader is
+/// released before the wrapper can drop the last reference to the value.
 #[must_use]
 pub(crate) struct OwnedView<T> {
     value: Value,
     view: T,
 }
 
+/// Projects an existing value into a typed view with the VM's heap lifetime.
+///
+/// An implementation can copy inline data or an interned ID, or hold a typed
+/// heap reader. The result carries no borrow of the input `&Value`, so
+/// [`Value::try_into_view`] can move the owner and view into the same wrapper.
+/// Callers using a standalone view must keep the owner alive until the view
+/// is dropped.
 pub(crate) trait ValueView<'h>: Sized {
+    /// Returns `None` if the value has the wrong type. This checks the existing
+    /// value without coercion or calls into Python.
     fn from_value(value: &Value, vm: &VM<'h>) -> Option<Self>;
 }
 
@@ -957,7 +973,8 @@ impl<C: ContainsHeap> DropWithContext<C> for Value {
 }
 
 impl Value {
-    /// Returns the original value if it cannot be viewed as `T`.
+    /// Constructs the view immediately and transfers ownership to the wrapper.
+    /// On a type mismatch, returns the original value for the caller to handle.
     pub(crate) fn try_into_view<'h, T: ValueView<'h>>(self, vm: &VM<'h>) -> Result<OwnedView<T>, Self> {
         match T::from_value(&self, vm) {
             Some(view) => Ok(OwnedView { value: self, view }),
