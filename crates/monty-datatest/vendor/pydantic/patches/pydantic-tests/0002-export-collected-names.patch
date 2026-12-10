@@ -1,0 +1,12 @@
+PR 1196 has no module __dict__ or dir(). Export the test names bound by the patched module so restoring a function cannot leave it silently uncollected. Drop when the runner can enumerate a module namespace.
+
+--- a/tests/test_type_adapter.py
++++ b/tests/test_type_adapter.py
+@@ -78,3 +78,7 @@
+             'ctx': {'error': 'trailing comma at line 3 column 3'},
+         }
+     ]
++
++
++# File modules on PR 1196 have no __dict__; let the driver enumerate the retained tests.
++_monty_test_names = [name for name in locals() if name.startswith('test_')]

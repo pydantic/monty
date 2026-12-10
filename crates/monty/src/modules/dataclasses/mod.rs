@@ -18,7 +18,7 @@ pub(crate) use self::{
     legacy::{LEGACY_DUMP_VERSION, upgrade_legacy_classes},
     method::{
         DataclassMethod, dataclass_eq, dataclass_hash, dataclass_repr_fmt, frozen_assignment_error,
-        frozen_deletion_error, generated_fields, is_generated_init, run_init,
+        frozen_deletion_error, generated_fields, is_generated_init, run_init, run_post_init,
     },
     options::{DataclassOptions, DataclassParams},
 };
@@ -39,9 +39,11 @@ use crate::{
     },
     types::{
         Class, Dict, ForwardRef, GenericAlias, Module, PyTrait, Tuple, TupleVec, Type, TypeRef,
+        class::class_getattr,
         generic_alias::AliasOrigin,
         host_class::host_class_type,
         instance::{class_defines, namespace_member},
+        str::PyStr,
     },
     value::{Marker, Value},
 };
@@ -455,7 +457,7 @@ fn install_generated_methods<'h>(
     let explicit_hash = installer
         .member(class_id, "__hash__")
         .is_some_and(|hash| !(matches!(hash, Value::None) && installer.defines(class_id, "__eq__")));
-    let post_init = installer.is_decorating() && installer.defines(class_id, "__post_init__");
+    let post_init = installer.has_post_init(class_id)?;
 
     if !installer.defines(class_id, "__init__") {
         let init = DataclassMethod::init(
@@ -547,6 +549,27 @@ impl<'h> Installer<'_, 'h> {
 
     fn is_decorating(&self) -> bool {
         matches!(self, Self::Decorate(_))
+    }
+
+    /// CPython decides whether to call the hook with `hasattr(cls, '__post_init__')`.
+    fn has_post_init(&mut self, class_id: HeapId) -> RunResult<bool> {
+        if let Self::Decorate(vm) = self {
+            let vm = &mut **vm;
+            let name = PyStr::Interned(vm.interns.intern_static(StaticStrings::PostInit));
+            match class_getattr(class_id, &name, vm)
+                .and_then(|result| result.map(|result| result.require_synchronous(vm)).transpose())
+            {
+                Ok(Some(value)) => {
+                    value.drop_with(vm);
+                    Ok(true)
+                }
+                Ok(None) => Ok(false),
+                Err(err) if err.is_catchable(ExcType::AttributeError) => Ok(false),
+                Err(err) => Err(err),
+            }
+        } else {
+            Ok(false)
+        }
     }
 
     /// Borrows `name` from the class's own namespace.

@@ -147,6 +147,8 @@ const SANDBOX_MODULES = new Set([
   'os',
   'pathlib',
   'posixpath',
+  'pydantic',
+  'quopri',
   'random',
   're',
   'shlex',

@@ -118,7 +118,7 @@ fn inline_identities_keep_legacy_numbers() {
             "typing.TYPE_CHECKING",
         ]);
     let mut code = String::from(
-        "import annotationlib, asyncio, base64, binascii, bisect, collections, copy, csv, dataclasses, datetime, decimal, fnmatch, functools, hashlib, itertools, json, math, os, pathlib, random, re, statistics, sys, time, tomllib, typing, unicodedata\nimport csv as _csv\nresults = []\n",
+        "import annotationlib, asyncio, base64, binascii, bisect, collections, copy, csv, dataclasses, datetime, decimal, fnmatch, functools, hashlib, itertools, json, math, os, pathlib, pydantic, random, re, statistics, sys, time, tomllib, typing, unicodedata\nimport csv as _csv\nresults = []\n",
     );
     for name in names {
         let expression = match name {
@@ -128,17 +128,22 @@ fn inline_identities_keep_legacy_numbers() {
             "FrozenInstanceError" => "dataclasses.FrozenInstanceError",
             "asyncio.exceptions.InvalidStateError" => "asyncio.InvalidStateError",
             "io.UnsupportedOperation" => "unsupported_operation",
+            "pydantic_core._pydantic_core.ValidationError" => "pydantic.ValidationError",
+            "pydantic_core._pydantic_core.PydanticSerializationError" => "serialization_error",
+            "pydantic.errors.PydanticUserError" => "pydantic.PydanticUserError",
+            "pydantic.errors.PydanticSchemaGenerationError" => "pydantic.PydanticSchemaGenerationError",
             _ => name,
         };
         writeln!(code, "results.append({name:?} + ': ' + str(id({expression})))").unwrap();
     }
     code.push_str("'\\n'.join(results)");
-    // `io` is not importable; supply its exception class through the host boundary.
+    // Supply the unexported serialization exception through the host boundary.
     let result = MontyRun::new(
         code,
         "identity.py",
         vec![
             "unsupported_operation".to_owned(),
+            "serialization_error".to_owned(),
             "legacy_map".to_owned(),
             "legacy_filter".to_owned(),
         ],
@@ -147,6 +152,7 @@ fn inline_identities_keep_legacy_numbers() {
     .unwrap()
     .run_no_limits(vec![
         MontyObject::type_object(MontyType::Exception(ExcType::UnsupportedOperation)),
+        MontyObject::type_object(MontyType::Exception(ExcType::PydanticSerializationError)),
         MontyObject::builtin_function(BuiltinsFunctions::Map),
         MontyObject::builtin_function(BuiltinsFunctions::Filter),
     ])

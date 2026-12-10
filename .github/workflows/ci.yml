@@ -102,7 +102,7 @@ jobs:
         run: make check-proto
 
       - name: Test the vendoring tools
-        run: uv run python -m unittest discover -s scripts -p 'test_vendor_*.py'
+        run: uv run pytest scripts/test_vendor_*.py
 
       - name: Install the nightly pinned for refcount MIR
         run: rustup toolchain install "$REFCOUNT_NIGHTLY" --profile minimal
@@ -183,6 +183,14 @@ jobs:
       - uses: actions/setup-python@v7.1.0
         with:
           python-version-file: .python-version
+
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          enable-cache: true # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
+          save-cache: ${{ env.SAVE_CI_CACHE }}
+
+      # the pydantic test cases import pydantic from the dev virtualenv
+      - run: uv sync --all-packages --only-dev
 
       - run: rustc --version --verbose
       - run: python -V
@@ -280,6 +288,12 @@ jobs:
           key: cpython-tests-${{ runner.os }}-${{ hashFiles('crates/monty/stdlib/vendor.toml') }}
       - name: Prepare the pinned CPython test tree
         run: python scripts/vendor_stdlib.py --prepare-tests
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          enable-cache: true # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
+          save-cache: ${{ env.SAVE_CI_CACHE }}
+      - name: Install Python test dependencies
+        run: uv sync --all-packages --only-dev
       - name: Run the upstream suites on Monty and CPython
         run: |
           cargo --config profile.dev.package.monty.opt-level=1 run -p monty-datatest --features cpython-tests -- run_test_cases_monty_stdlib --nocapture
@@ -295,6 +309,10 @@ jobs:
       - name: Check every vendored CPython stdlib patch is still needed
         if: runner.os == 'Linux'
         run: python scripts/vendor_stdlib.py --check-patches
+
+      - name: Run the enabled upstream Pydantic cases on both interpreters
+        if: runner.os == 'Linux'
+        run: make test-pydantic
 
       # Build the worker the pool tests spawn outside the coverage target dir.
       - run: cargo build -p monty-runtime
@@ -568,6 +586,14 @@ jobs:
         uses: actions/setup-python@v7.1.0
         with:
           python-version-file: .python-version
+
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          enable-cache: true # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
+          save-cache: ${{ env.SAVE_CI_CACHE }}
+
+      # the pydantic test cases import pydantic from the dev virtualenv
+      - run: uv sync --all-packages --only-dev
 
       - run: make dev-bench
 

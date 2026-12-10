@@ -633,6 +633,8 @@ impl Executor {
             // leak check to what survives that.
             vm.__finalize_tasks_for_tests();
             vm.__force_gc_for_tests();
+            // The JSON string cache keeps parsed strings for reuse; they are not leaks.
+            vm.json_string_cache.drop_all(vm.heap);
 
             // Read refcounts BEFORE converting the return value, because
             // `frame_exit_to_object` drops the return value (decrementing its refcount).

@@ -30,6 +30,11 @@ pub(super) const SOURCES: &[VendoredSource] = &[
         source: include_str!("../../../stdlib/Lib/operator.py"),
     },
     VendoredSource {
+        name: "quopri",
+        file: "quopri.py",
+        source: include_str!("../../../stdlib/Lib/quopri.py"),
+    },
+    VendoredSource {
         name: "shlex",
         file: "shlex.py",
         source: include_str!("../../../stdlib/Lib/shlex.py"),

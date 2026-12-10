@@ -2,8 +2,8 @@
 //! search reads, and how each read is classified.
 
 use monty_types::{
-    ExcType, ExtFunctionResult, ImportArgs, MAX_SEARCH_DIRS, ModuleFile, ModuleRead, MontyException, MontyObject,
-    MontyPath, OsFunctionCall, find_module_file,
+    ExcType, ExtFunctionResult, ImportArgs, MAX_SEARCH_DIRS, ModuleFile, ModuleRead, ModuleStub, ModuleStubError,
+    MontyException, MontyObject, MontyPath, OsFunctionCall, find_module_file, validate_module_name,
 };
 
 fn args(module: &str, search_path: &[&str]) -> ImportArgs {
@@ -11,6 +11,18 @@ fn args(module: &str, search_path: &[&str]) -> ImportArgs {
         module: module.to_owned(),
         search_path: search_path.iter().map(|dir| (*dir).to_owned()).collect(),
     }
+}
+
+#[test]
+fn pydantic_is_reserved_for_external_modules() {
+    assert_eq!(
+        validate_module_name("pydantic"),
+        Err(ModuleStubError::ReservedName("pydantic".to_owned()))
+    );
+    assert_eq!(
+        ModuleStub::new("pydantic", "name: str").unwrap_err(),
+        ModuleStubError::ReservedName("pydantic".to_owned())
+    );
 }
 
 #[test]
