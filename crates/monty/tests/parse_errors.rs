@@ -54,6 +54,23 @@ fn misplaced_yield_returns_syntax_error() {
     ");
 }
 
+/// `return` outside a function is a `SyntaxError`, whether at module level,
+/// under a module-level block, or in a class body.
+#[test]
+fn return_outside_function_returns_syntax_error() {
+    for code in [
+        "return 1",
+        "return",
+        "if True:\n    return 1",
+        "class C:\n    return 1",
+        "def f():\n    class C:\n        return 1",
+    ] {
+        let err = get_parse_err(code);
+        assert_eq!(err.exc_type(), ExcType::SyntaxError, "{code}");
+        assert_eq!(err.message().unwrap(), "'return' outside function", "{code}");
+    }
+}
+
 /// Yields CPython accepts: a comprehension's first iterable and a lambda body.
 #[test]
 fn yield_in_enclosing_scopes_compiles() {
