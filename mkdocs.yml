@@ -67,6 +67,7 @@ nav:
       - base64: 'limitations/base64.md'
       - bisect: 'limitations/bisect.md'
       - collections: 'limitations/collections.md'
+      - contextlib: 'limitations/contextlib.md'
       - copy: 'limitations/copy.md'
       - csv: 'limitations/csv.md'
       - datetime: 'limitations/datetime.md'

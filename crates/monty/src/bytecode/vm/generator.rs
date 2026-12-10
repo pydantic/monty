@@ -15,22 +15,68 @@ use serde::{Deserialize, Serialize};
 use super::{CallFrame, VM, exceptions::CaughtException, namespace::function_namespace};
 use crate::{
     args::ArgValues,
-    bytecode::{CallResult, FrameExit},
+    builtins::{Builtins, BuiltinsFunctions},
+    bytecode::{CallResult, FrameExit, Opcode, op::YIELD_FROM},
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, ExceptionValue, RunError, RunResult, SimpleException},
+    frozen::FrozenFunction,
     hash::{HashValue, identity_hash},
     heap::{
         ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput,
         HeapReader,
     },
     intern::{FunctionId, Interns, StaticStrings},
-    py_attrs::PyAttrs,
+    py_attrs::{AttrDef, PyAttrs},
     py_value::PyValue,
-    types::{LazyHeapSet, PyTrait, Type, TypeRef, py_trait::PyObjectIdentity, str::PyStr},
+    types::{LazyHeapSet, PyTrait, Tuple, Type, TypeRef, py_trait::PyObjectIdentity, str::PyStr},
     value::Value,
 };
 
 /// The bytes of a `Yield` instruction: the opcode and its mode operand.
 const YIELD_INSTRUCTION_LEN: usize = 2;
+
+/// Closes a generator without exposing its implementation frame or blocking host calls.
+pub(crate) const GENERATOR_CLOSE_SOURCE: &str = r"
+def __monty_generator_close(generator, generator_exit, stop_iteration, runtime_error):
+    try:
+        generator.throw(generator_exit)
+    except generator_exit:
+        return None
+    except stop_iteration as stop:
+        return stop.value
+    raise runtime_error('generator ignored GeneratorExit')
+";
+
+/// Raises outside a generator that has not started or is already exhausted.
+pub(crate) const GENERATOR_RAISE_SOURCE: &str = r"
+def __monty_generator_raise(exc):
+    raise exc
+";
+
+/// Forwards an exception; returns `(yielded, value)` when the delegation yields or ends.
+/// Other exceptions propagate at the outer `yield from`.
+pub(crate) const GENERATOR_DELEGATE_THROW_SOURCE: &str = r"
+def __monty_delegate_throw(iterator, exc, direct, closing, getattr_, attribute_error, stop_iteration):
+    found = True
+    if not direct:
+        try:
+            method = getattr_(iterator, 'close' if closing else 'throw')
+        except attribute_error:
+            found = False
+    try:
+        if closing:
+            if direct:
+                iterator.close()
+            elif found:
+                method()
+        elif direct:
+            return True, iterator.throw(exc)
+        elif found:
+            return True, method(exc)
+        raise exc
+    except stop_iteration as stop:
+        return False, stop.value
+";
 
 /// A generator object: a call to a function containing `yield`, whose frame runs
 /// only while the generator is advanced.
@@ -190,6 +236,47 @@ impl<'heap> PyAttrs<'heap> for PyGeneratorImpl {
             .ok_or_else(ExcType::stop_iteration)
     }
 
+    #[pymethod(Throw)]
+    fn throw<'h>(this: &HeapObjectRead<'h, Generator>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let args = args.reject_kwargs("generator.throw", vm.heap)?;
+        if matches!(args, ArgValues::Empty) {
+            return Err(ExcType::type_error_at_least("throw", 1, 0));
+        }
+        let exc = args.get_one_arg("throw", vm.heap)?;
+        if !matches!(exc, Value::Builtin(Builtins::Type(ty)) if ty.exc_type().is_some())
+            && exc.get_as::<ExceptionValue>(vm.heap).is_none()
+        {
+            let name = exc.py_type_name(vm);
+            exc.drop_with(vm);
+            return Err(ExcType::type_error(format!(
+                "exceptions must be classes or instances deriving from BaseException, not {name}"
+            )));
+        }
+        vm.resume_generator_with(this.id(), exc, GeneratorInput::Throw)
+            .map(|result| result.expect("throw never finishes without raising or pushing a frame"))
+    }
+
+    #[pymethod(Close)]
+    fn close<'h>(this: &HeapObjectRead<'h, Generator>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        args.check_zero_args("generator.close", vm.heap)?;
+        match this.get(vm.heap).state {
+            GeneratorState::Running { .. } => Err(ExcType::value_error("generator already executing")),
+            GeneratorState::Created(_) | GeneratorState::Completed => {
+                vm.discard_created_generator(this.id());
+                Ok(Value::None.into())
+            }
+            GeneratorState::Suspended(_) => vm.call_frozen_exact(
+                FrozenFunction::GeneratorClose,
+                [
+                    this.clone_value(vm.heap),
+                    Value::Builtin(Builtins::Type(Type::GeneratorExit)),
+                    Value::Builtin(Builtins::Type(Type::StopIteration)),
+                    Value::Builtin(Builtins::Type(Type::RuntimeError)),
+                ],
+            ),
+        }
+    }
+
     #[pymethod(DunderNext)]
     fn next<'h>(this: &HeapObjectRead<'h, Generator>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
         args.check_zero_args("generator.__next__", vm.heap)?;
@@ -217,6 +304,12 @@ pub(crate) enum GeneratorRole {
     /// A generator's body that is also its caller's delegate.
     #[serde(rename = "B")]
     DelegateGenerator(RunningGenerator),
+    /// Resuming at the `Yield` instruction with an exception instead of a sent value.
+    #[serde(rename = "T")]
+    Throwing(RunningGenerator),
+    /// The frozen continuation forwarding a throw to a `yield from` delegate.
+    #[serde(rename = "E")]
+    DelegateThrow,
 }
 
 impl GeneratorRole {
@@ -227,7 +320,28 @@ impl GeneratorRole {
 
     /// Whether this frame is a generator's own body.
     pub(super) fn is_generator(&self) -> bool {
-        matches!(self, Self::Generator(_) | Self::DelegateGenerator(_))
+        matches!(
+            self,
+            Self::Generator(_) | Self::DelegateGenerator(_) | Self::Throwing(_)
+        )
+    }
+
+    /// Whether to interpret an escaping `StopIteration` as this delegate's result.
+    pub(super) fn catches_delegate_exhaustion(&self) -> bool {
+        matches!(self, Self::Delegate)
+    }
+
+    /// Consumes a pending throw, leaving the generator in its normal running role.
+    pub(super) fn take_pending_throw(&mut self) -> bool {
+        if matches!(self, Self::Throwing(_)) {
+            let Self::Throwing(running) = mem::take(self) else {
+                unreachable!()
+            };
+            *self = Self::Generator(running);
+            true
+        } else {
+            false
+        }
     }
 
     /// Whether this frame advances its caller's `yield from` delegate.
@@ -261,7 +375,7 @@ impl GeneratorRole {
 
 impl<C: ContainsHeap> DropWithContext<C> for GeneratorRole {
     fn drop_with(self, ctx: &mut C) {
-        if let Self::Generator(running) | Self::DelegateGenerator(running) = self {
+        if let Self::Generator(running) | Self::DelegateGenerator(running) | Self::Throwing(running) = self {
             running.drop_with(ctx);
         }
     }
@@ -291,6 +405,13 @@ fn set_state(heap: &mut HeapReader<'_>, id: HeapId, state: GeneratorState) {
     }
 }
 
+/// The value supplied to a resumed generator's `yield`, or the exception raised there.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GeneratorInput {
+    Send,
+    Throw,
+}
+
 impl VM<'_> {
     /// Creates the generator a call to a generator function returns, owning `locals`.
     pub(super) fn create_generator(
@@ -311,13 +432,30 @@ impl VM<'_> {
     /// Returns `None` when it is already exhausted. The frame's yield becomes the
     /// call's result and its return raises `StopIteration` in the caller.
     pub(crate) fn resume_generator(&mut self, id: HeapId, sent: Value) -> RunResult<Option<CallResult>> {
-        let mut sent = DropGuard::new(sent, self);
-        let (value, this) = sent.as_parts();
+        self.resume_generator_with(id, sent, GeneratorInput::Send)
+    }
+
+    /// Installs the saved frame with its sent value or a throw pending at its last yield.
+    fn resume_generator_with(
+        &mut self,
+        id: HeapId,
+        input: Value,
+        kind: GeneratorInput,
+    ) -> RunResult<Option<CallResult>> {
+        let mut input = DropGuard::new(input, self);
+        let (value, this) = input.as_parts();
         let HeapReadOutput::Generator(generator) = this.heap.read(id) else {
             unreachable!("resume_generator requires a generator")
         };
         match &generator.get(this.heap).state {
             GeneratorState::Running { .. } => return Err(ExcType::value_error("generator already executing")),
+            GeneratorState::Created(_) | GeneratorState::Completed if kind == GeneratorInput::Throw => {
+                drop(generator);
+                let (exc, this) = input.into_parts();
+                let result = this.call_frozen_exact(FrozenFunction::GeneratorRaise, [exc])?;
+                this.discard_created_generator(id);
+                return Ok(Some(result));
+            }
             GeneratorState::Completed => return Ok(None),
             GeneratorState::Created(_) if !matches!(value, Value::None) => {
                 return Err(ExcType::type_error(
@@ -331,7 +469,7 @@ impl VM<'_> {
         if !this.current_frame.is_parked {
             this.incr_recursion()?;
         }
-        let (sent, this) = sent.into_parts();
+        let (input, this) = input.into_parts();
         let running = GeneratorState::Running {
             stack: Vec::new(),
             exceptions: Vec::new(),
@@ -349,9 +487,9 @@ impl VM<'_> {
         this.stack.append(&mut saved.stack);
         this.exception_stack.append(&mut saved.exceptions);
         if started {
-            this.push(sent);
+            this.push(input);
         } else {
-            sent.drop_with(this);
+            input.drop_with(this);
         }
         // Keep the emptied buffers for the next yield.
         if let HeapReadOutput::Generator(generator) = this.heap.read(id)
@@ -372,9 +510,82 @@ impl VM<'_> {
             function_namespace(globals, &*this.heap),
         );
         frame.ip = saved.ip;
-        frame.generator = GeneratorRole::Generator(RunningGenerator(id));
+        let running = RunningGenerator(id);
+        if kind == GeneratorInput::Throw {
+            // `yield from` already rewinds to its `Yield`; a plain `yield` resumes after it.
+            if !frame.bytecode[saved.ip..].starts_with(&[Opcode::Yield as u8, YIELD_FROM]) {
+                frame.ip -= YIELD_INSTRUCTION_LEN;
+            }
+            frame.generator = GeneratorRole::Throwing(running);
+        } else {
+            frame.generator = GeneratorRole::Generator(running);
+        }
         this.push_admitted_frame(frame);
         Ok(Some(CallResult::FramePushed))
+    }
+
+    /// Closing or throwing into an unstarted generator releases its arguments without running it.
+    fn discard_created_generator(&mut self, id: HeapId) {
+        let saved = {
+            let HeapReadOutput::Generator(generator) = self.heap.read(id) else {
+                unreachable!("only generators have a saved frame")
+            };
+            let state = &mut generator.get_mut(self.heap).state;
+            if let GeneratorState::Created(_) = state {
+                mem::replace(state, GeneratorState::Completed)
+            } else {
+                return;
+            }
+        };
+        let GeneratorState::Created(saved) = saved else {
+            unreachable!()
+        };
+        saved.stack.drop_with(self);
+        saved.exceptions.drop_with(self);
+    }
+
+    /// Injects an exception at the suspended `yield`, or first forwards it to the delegate.
+    pub(super) fn throw_at_yield(&mut self, mode: u8) -> Option<RunError> {
+        let exc = self.pop();
+        if mode == YIELD_FROM {
+            self.current_frame.ip = self.instruction_ip;
+            let iterator = self.peek().clone_with_heap(self);
+            let closing = matches!(exc, Value::Builtin(Builtins::Type(Type::GeneratorExit)))
+                || exc.py_type(self) == TypeRef::Native(Type::GeneratorExit);
+            let direct = if let TypeRef::Native(ty) = iterator.py_type(self) {
+                let method = if closing {
+                    StaticStrings::Close
+                } else {
+                    StaticStrings::Throw
+                };
+                matches!(ty.lookup_static_attr(method), Some((_, AttrDef::Method(_))))
+            } else {
+                false
+            };
+            match self.call_frozen_exact(
+                FrozenFunction::GeneratorDelegateThrow,
+                [
+                    iterator,
+                    exc,
+                    Value::Bool(direct),
+                    Value::Bool(closing),
+                    Value::Builtin(Builtins::Function(BuiltinsFunctions::Getattr)),
+                    Value::Builtin(Builtins::Type(Type::AttributeError)),
+                    Value::Builtin(Builtins::Type(Type::StopIteration)),
+                ],
+            ) {
+                Ok(CallResult::FramePushed) => {
+                    self.current_frame.generator = GeneratorRole::DelegateThrow;
+                    None
+                }
+                Err(error) => self.handle_exception(error),
+                Ok(_) => unreachable!("a frozen call always installs its frame"),
+            }
+        } else {
+            let exc = self.exception_object(exc).expect("throw argument was validated");
+            let error = self.make_exception(&exc, false);
+            self.handle_exception_with_value(error, Some(exc))
+        }
     }
 
     /// Executes `Yield` in `YIELD_VALUE` mode: pops the value and suspends.
@@ -538,8 +749,12 @@ impl VM<'_> {
     /// instance `instantiate_class` left on the generator's stack is the item.
     pub(super) fn return_to_delegating_generator(&mut self, value: Value) -> RunResult<Option<FrameExit>> {
         let is_initializer = self.current_frame.is_initializer;
+        let threw = matches!(self.current_frame.generator, GeneratorRole::DelegateThrow);
         let should_return = self.pop_frame();
         debug_assert!(!should_return, "a delegate frame is pushed by its generator's dispatch");
+        if threw {
+            return Ok(self.return_from_delegate_throw(value));
+        }
         if is_initializer && !matches!(value, Value::None) {
             let type_name = value.py_type_name(self);
             value.drop_with(self);
@@ -548,6 +763,25 @@ impl VM<'_> {
         } else {
             let item = if is_initializer { self.pop() } else { value };
             Ok(self.yield_to_caller(item))
+        }
+    }
+
+    /// The delegate either yielded an item or returned the result of the `yield from`.
+    fn return_from_delegate_throw(&mut self, result: Value) -> Option<FrameExit> {
+        let this = self;
+        defer_drop!(result, this);
+        let result = result
+            .get_as::<Tuple>(this.heap)
+            .expect("delegate throw returns a pair");
+        let [Value::Bool(yielded), value] = result.as_slice() else {
+            unreachable!()
+        };
+        let (yielded, value) = (*yielded, value.clone_with_heap(this));
+        if yielded {
+            this.yield_to_caller(value)
+        } else {
+            this.finish_yield_from(value);
+            None
         }
     }
 

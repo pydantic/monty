@@ -15,7 +15,9 @@ mod execution_state;
 mod format;
 mod generator;
 pub(super) use generator::GeneratorRole;
-pub(crate) use generator::{Generator, PyGeneratorImpl};
+pub(crate) use generator::{
+    GENERATOR_CLOSE_SOURCE, GENERATOR_DELEGATE_THROW_SOURCE, GENERATOR_RAISE_SOURCE, Generator, PyGeneratorImpl,
+};
 mod import_star;
 mod iteration;
 pub(crate) use iteration::compile_iteration_catcher;
@@ -1963,6 +1965,13 @@ impl<'h> VM<'h> {
                 }
                 Opcode::Yield => {
                     let mode = self.current_frame.fetch_u8();
+                    if self.current_frame.generator.take_pending_throw() {
+                        if let Some(error) = self.throw_at_yield(mode) {
+                            return Err(error);
+                        }
+                        yield_if_parked!(self);
+                        continue;
+                    }
                     let exit = if mode == YIELD_FROM {
                         match self.yield_from() {
                             Ok(exit) => exit,

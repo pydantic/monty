@@ -12,8 +12,7 @@ User-defined `__enter__` and `__exit__` may suspend on host calls, unlike `__rep
 ## Not supported
 
 - **`async with`** is [rejected at parse time](language.md#statements-rejected-at-parse-time).
-- **`contextlib`** (`@contextmanager`, `ExitStack`, etc.) — the module is not
-    available; only the language-level `with` statement is.
+- **`@asynccontextmanager`** is missing from [`contextlib`](contextlib.md).
 
 ## Behavioural divergences
 

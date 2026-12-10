@@ -1,17 +1,22 @@
 # Generators
 
-Generator functions and expressions, `yield`, `yield from`, `send()` and `StopIteration.value` are supported.
 See [comprehensions.md](comprehensions.md) for restrictions on generator expression targets and clauses.
 
 ## Missing methods and attributes
 
-- `throw()` and `close()` raise `AttributeError`, e.g. `'generator' object has no attribute 'close'`.
-    `GeneratorExit` is not an exception class in Monty either (see [exceptions.md](exceptions.md)).
-- `gi_frame`, `gi_code`, `gi_running`, `gi_suspended`, `gi_yieldfrom`, `__name__` and `__qualname__` raise
+- `gi_frame`, `gi_code`, `gi_running`, `gi_suspended`, `gi_state`, `gi_yieldfrom`, `__name__` and `__qualname__` raise
     `AttributeError`.
 
 ## Behaviour that differs
 
+- `throw()` takes one exception instance or class.
+    CPython's deprecated `throw(type, value[, traceback])` is not supported.
+    Monty validates the argument before forwarding it to a `yield from` delegate, while CPython lets a delegate's
+    `throw` accept a non-exception.
+- If looking up a delegate's `throw` or `close` raises anything other than `AttributeError`, Monty raises that exception
+    at `yield from`.
+    CPython raises a `throw` lookup error to the caller without resuming the generator.
+    It reports a `close` lookup error as unraisable.
 - **An unfinished generator never runs its pending `finally` blocks or `with` exits.**
     CPython closes a generator that is garbage collected, raising `GeneratorExit` at the paused `yield`.
 - **Synchronous consumers cannot suspend inside a generator.**
@@ -22,7 +27,7 @@ See [comprehensions.md](comprehensions.md) for restrictions on generator express
     where it can be caught.
     The same restriction applies to user `__next__` methods.
     To allow suspension, use a [suspendable collection constructor](iter.md), a `for` loop, a list, set or dict
-    comprehension, `next()`, `send()` or `yield from`.
+    comprehension, `yield from`, or a direct call to `next()`, `send()`, `throw()` or `close()`.
 - **`yield from` cannot delegate to an unread file or to an iterator whose `__next__` is a host function.**
     These raise `NotImplementedError: yield from: this iterator cannot suspend to the host`.
     A `__next__` written in Python may call host functions.
@@ -50,5 +55,6 @@ See [comprehensions.md](comprehensions.md) for restrictions on generator express
 
 ## Tracebacks
 
+- Throwing into a never-started generator raises without a traceback frame for that generator, unlike CPython.
 - A frame paused at a `yield from` statement that fills its line shows carets under the statement, which CPython
     omits; `x = yield from inner()` matches CPython.

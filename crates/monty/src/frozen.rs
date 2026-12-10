@@ -11,7 +11,10 @@ use crate::{
     annotations,
     args::ArgValues,
     builtins::next,
-    bytecode::{CallResult, Compiler, VM, compile_iteration_catcher},
+    bytecode::{
+        CallResult, Compiler, GENERATOR_CLOSE_SOURCE, GENERATOR_DELEGATE_THROW_SOURCE, GENERATOR_RAISE_SOURCE, VM,
+        compile_iteration_catcher,
+    },
     exception_private::RunResult,
     intern::{CompileInterns, FunctionId, Interns},
     modules::{collections, functools, re, typing},
@@ -118,6 +121,15 @@ pub(crate) enum FrozenFunction {
     /// Resolve and validate descriptor-backed class pattern names.
     #[serde(rename = "descriptors.match_class")]
     DescriptorMatchClass,
+    /// Interpret the result of injecting `GeneratorExit` for `generator.close()`.
+    #[serde(rename = "generator.close")]
+    GeneratorClose,
+    /// Forward `throw()` to a `yield from` iterator before resuming the generator.
+    #[serde(rename = "generator.delegate_throw")]
+    GeneratorDelegateThrow,
+    /// Raise the exception supplied to `throw()` without entering the generator body.
+    #[serde(rename = "generator.raise")]
+    GeneratorRaise,
     /// Call a `re.sub` replacement function on each match.
     #[serde(rename = "re.sub")]
     ReSub,
@@ -175,6 +187,9 @@ impl FrozenFunction {
             Self::MapNext => map_filter::MAP_NEXT_SOURCE,
             Self::FilterInit => map_filter::FILTER_INIT_SOURCE,
             Self::FilterNext => map_filter::FILTER_NEXT_SOURCE,
+            Self::GeneratorClose => GENERATOR_CLOSE_SOURCE,
+            Self::GeneratorDelegateThrow => GENERATOR_DELEGATE_THROW_SOURCE,
+            Self::GeneratorRaise => GENERATOR_RAISE_SOURCE,
             Self::ReSub => re::SUB_SOURCE,
         };
         let mut globals = NameMap::new();

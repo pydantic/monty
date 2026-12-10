@@ -48,7 +48,8 @@ use similar::TextDiff;
 mod stdlib_suite;
 #[cfg(feature = "cpython-tests")]
 use stdlib_suite::{
-    STDLIB_TESTS_DIR, run_test_cases_cpython_stdlib, run_test_cases_monty_stdlib, run_type_check_stdlib, suite_pattern,
+    STDLIB_TESTS_DIR, run_test_cases_cpython_stdlib, run_test_cases_monty_stdlib, run_test_cases_monty_stdlib_unittest,
+    run_type_check_stdlib, suite_pattern,
 };
 
 const SCRIPTS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts");
@@ -3140,6 +3141,7 @@ datatest_stable::harness! {
     { test = run_test_cases_monty, root = TEST_CASES_DIR, pattern = r"^.*\.py$" },
     { test = run_test_cases_cpython, root = TEST_CASES_DIR, pattern = r"^.*\.py$" },
     { test = run_test_cases_monty_stdlib, root = STDLIB_TESTS_DIR, pattern = suite_pattern() },
+    { test = run_test_cases_monty_stdlib_unittest, root = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures"), pattern = r"^unittest_lifecycle\.py$" },
     { test = run_test_cases_cpython_stdlib, root = STDLIB_TESTS_DIR, pattern = suite_pattern() },
     { test = run_type_check_stdlib, root = STDLIB_TESTS_DIR, pattern = suite_pattern() },
 }

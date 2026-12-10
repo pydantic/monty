@@ -222,6 +222,7 @@ pub const SANDBOX_MODULE_NAMES: &[&str] = &[
     "builtins",
     "collections",
     "colorsys",
+    "contextlib",
     "copy",
     "csv",
     "dataclasses",

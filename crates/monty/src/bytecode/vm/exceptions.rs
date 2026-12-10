@@ -199,7 +199,7 @@ impl VM<'_> {
     /// The exception object `value` denotes: itself for an exception, a fresh
     /// instance for an exception class. Anything else comes back as `Err` for the
     /// caller to release and report.
-    fn exception_object(&mut self, value: Value) -> Result<Value, Value> {
+    pub(super) fn exception_object(&mut self, value: Value) -> Result<Value, Value> {
         match value {
             Value::Ref(id) if matches!(self.heap.get(id), HeapData::Exception(_)) => Ok(value),
             Value::Builtin(Builtins::Type(ty)) if let Some(exc_type) = ty.exc_type() => {
@@ -553,8 +553,7 @@ impl VM<'_> {
                 } else {
                     None
                 };
-                let is_delegate = !role.is_plain() && kind.is_none();
-                if is_delegate {
+                if role.catches_delegate_exhaustion() {
                     let (stop, this) = exc_guard.into_parts();
                     this.end_yield_from_with(stop);
                     return ExceptionHandlingResult::Caught;

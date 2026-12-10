@@ -127,6 +127,7 @@ const SANDBOX_MODULES = new Set([
   'builtins',
   'collections',
   'colorsys',
+  'contextlib',
   'copy',
   'csv',
   'dataclasses',

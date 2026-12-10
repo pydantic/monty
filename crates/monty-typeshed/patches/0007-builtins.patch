@@ -763,15 +763,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  
  @disjoint_base
  class BaseException:
-@@ -2430,7 +1906,6 @@
-         __notes__: list[str]
-         def add_note(self, note: str, /) -> None: ...
- 
--class GeneratorExit(BaseException): ...
- class KeyboardInterrupt(BaseException): ...
- 
- @disjoint_base
-@@ -2467,20 +1942,9 @@
+@@ -2467,20 +1943,9 @@
      name: str | None
      obj: object
  
@@ -793,7 +785,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  
  class LookupError(Exception): ...
  class MemoryError(Exception): ...
-@@ -2490,9 +1954,7 @@
+@@ -2490,9 +1955,7 @@
      def __init__(self, *args: object, name: str | None = None) -> None: ...
      name: str | None
  
@@ -803,7 +795,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  
  @disjoint_base
  class SyntaxError(Exception):
-@@ -2522,10 +1984,8 @@
+@@ -2522,10 +1985,8 @@
      # If you provide more than two arguments, it still creates the SyntaxError, but
      # the arguments from the info tuple are not parsed. This form is omitted.
  
@@ -814,7 +806,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  class OverflowError(ArithmeticError): ...
  class ZeroDivisionError(ArithmeticError): ...
  class ModuleNotFoundError(ImportError): ...
-@@ -2536,140 +1996,25 @@
+@@ -2536,140 +1997,25 @@
  class BlockingIOError(OSError):
      characters_written: int
  

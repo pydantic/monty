@@ -1,13 +1,13 @@
-Monty includes selected modules from CPython under the accompanying Python licence.
-The upstream revision is recorded in vendor.toml. Monty embeds the source and
-compiles it on import. The files colorsys.py, keyword.py, quopri.py, shlex.py,
-textwrap.py and this.py are unmodified. In stat, Monty removes the optional _stat
-accelerator import. In io, Monty removes the abstract base classes, the Reader
-and Writer protocols and the _io names it does not provide. In heapq, Monty
-calls next() on each iterator in merge rather than binding its __next__ method.
-In token, Monty builds tok_name from locals() instead of globals(). In string,
-Monty does not import _string or export Formatter and Template. In types, Monty
-retains only the supported type aliases and class helpers, and avoids list slice
-assignment and namespace introspection. In operator, Monty accepts native ints in index and
-native sequences in concat and iconcat without looking up their dunder methods.
-See patches/ for the source changes.
+Monty vendors selected CPython modules. See vendor.toml for the revision and
+patches/ for the changes summarized below.
+
+- contextlib: omit ABCs, asynccontextmanager, AsyncContextDecorator, AsyncExitStack,
+  and stream redirection; adapt decorators, special-method lookup, and exception handling.
+- heapq: call next() directly instead of binding iterator methods in merge().
+- io: omit ABCs, the Reader and Writer protocols, and unsupported _io exports.
+- operator: handle native integers and sequences without looking up their dunder methods.
+- stat: omit the optional _stat accelerator import.
+- string: omit _string, Formatter, and Template.
+- token: build tok_name from locals() instead of globals().
+- types: omit unsupported aliases and class helpers; avoid list slice assignment
+  and namespace introspection.

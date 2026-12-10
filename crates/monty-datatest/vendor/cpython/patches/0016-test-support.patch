@@ -1,15 +1,13 @@
 Keep CPython test support importable on Monty without running CPython-only setup.
 Move the symlink platform check out of the class body.
-Monty has no sys.implementation or types, so check_impl_detail() names it 'monty' and thread_unsafe() recognises a
-function without types. Monty functions take no attributes, so mark() sets no label there.
+Monty has no sys.implementation, so check_impl_detail() names it 'monty'.
+Monty functions take no attributes, so mark() sets no label there.
 
 --- a/test/support/__init__.py
 +++ b/test/support/__init__.py
-@@ -4,22 +4,31 @@
-     raise ImportError('support must be imported from the test package')
- 
+@@ -6,20 +6,22 @@
  import annotationlib
--import contextlib
+ import contextlib
  import functools
 -import inspect
 -import logging
@@ -22,29 +20,20 @@ function without types. Monty functions take no attributes, so mark() sets no la
 -import sysconfig
  import textwrap
  import time
--import types
+ import types
  import unittest
 -import warnings
 +
 +if sys.platform != 'monty':
-+    import contextlib
 +    import inspect
 +    import logging
 +    import _opcode
 +    import sysconfig
-+    import types
 +    import warnings
-+
-+    _contextmanager = contextlib.contextmanager
-+else:
-+    def _contextmanager(func):
-+        def unsupported(*args, **kwargs):
-+            raise NotImplementedError('CPython-only test.support context manager')
-+        return unsupported
  
  
  __all__ = [
-@@ -121,36 +130,37 @@
+@@ -121,36 +123,37 @@
  REPO_ROOT = os.path.dirname(STDLIB_DIR)
  
  
@@ -112,16 +101,7 @@ function without types. Monty functions take no attributes, so mark() sets no la
  
  def anticipate_failure(condition):
      """Decorator to mark a test that is known to be broken in some cases
-@@ -421,7 +431,7 @@
-         # the reason is not currently used
-         test_item.__unittest_thread_unsafe__why__ = reason
-         return test_item
--    if isinstance(reason, types.FunctionType):
-+    if isinstance(reason, type(_id)):
-         test_item = reason
-         reason = ''
-         return decorator(test_item)
-@@ -501,7 +511,8 @@
+@@ -501,7 +504,8 @@
  
  # gh-89363: True if fork() can hang if Python is built with Address Sanitizer
  # (ASAN): libasan race condition, dead lock in pthread_create().
@@ -131,7 +111,7 @@ function without types. Monty functions take no attributes, so mark() sets no la
  
  
  def set_sanitizer_env_var(env, option):
-@@ -540,9 +551,10 @@
+@@ -540,9 +544,10 @@
  SOCK_MAX_SIZE = 16 * 1024 * 1024 + 1
  
  # decorator for skipping tests on non-IEEE 754 platforms
@@ -145,7 +125,7 @@ function without types. Monty functions take no attributes, so mark() sets no la
  
  def requires_zlib(reason='requires zlib'):
      try:
-@@ -607,7 +619,7 @@
+@@ -607,7 +612,7 @@
          sys.platform == "android", f"Android blocks {name} with SELinux"
      )
  
@@ -154,7 +134,7 @@ function without types. Monty functions take no attributes, so mark() sets no la
      unix_shell = '/system/bin/sh' if is_android else '/bin/sh'
  else:
      unix_shell = None
-@@ -644,7 +656,7 @@
+@@ -644,7 +649,7 @@
      return skipUnless(has_fork_support, "requires working os.fork()",
                        label='requires_fork')
  
@@ -163,7 +143,7 @@ function without types. Monty functions take no attributes, so mark() sets no la
      # WASM and Apple mobile platforms do not support subprocesses.
      is_emscripten
      or is_wasi
-@@ -662,7 +674,7 @@
+@@ -662,7 +667,7 @@
                        label='requires_subprocess')
  
  # Emscripten's socket emulation and WASI sockets have limitations.
@@ -172,34 +152,7 @@ function without types. Monty functions take no attributes, so mark() sets no la
      is_emscripten
      or is_wasi
  )
-@@ -917,7 +929,7 @@
-     raise TestFailed('invalid resource %r' % fn)
- 
- 
--@contextlib.contextmanager
-+@_contextmanager
- def captured_output(stream_name):
-     """Return a context manager used by captured_stdout/stdin/stderr
-     that temporarily replaces the sys stream *stream_name* with a StringIO."""
-@@ -975,7 +987,7 @@
-     gc.collect()
-     gc.collect()
- 
--@contextlib.contextmanager
-+@_contextmanager
- def disable_gc():
-     import gc
-     have_gc = gc.isenabled()
-@@ -986,7 +998,7 @@
-         if have_gc:
-             gc.enable()
- 
--@contextlib.contextmanager
-+@_contextmanager
- def gc_threshold(*args):
-     import gc
-     old_threshold = gc.get_threshold()
-@@ -1037,7 +1049,8 @@
+@@ -1037,7 +1042,8 @@
      return '--enable-bolt' in config_args
  
  
@@ -209,7 +162,7 @@ function without types. Monty functions take no attributes, so mark() sets no la
  
  def requires_gil_enabled(msg="needs the GIL enabled"):
      """Decorator for skipping tests on the free-threaded build."""
-@@ -1049,12 +1062,13 @@
+@@ -1049,12 +1055,13 @@
          return unittest.expectedFailure
      return lambda test_case: test_case
  
@@ -229,25 +182,16 @@ function without types. Monty functions take no attributes, so mark() sets no la
  
  def calcobjsize(fmt):
      import struct
-@@ -1132,7 +1146,7 @@
- # Decorator/context manager for running a code in a different locale,
- # correctly resetting it afterwards.
- 
--@contextlib.contextmanager
-+@_contextmanager
- def run_with_locale(catstr, *locales):
-     try:
-         import locale
-@@ -1333,6 +1347,8 @@
+@@ -1333,6 +1340,8 @@
  
  def nomemtest(test):
      """Check that we can use this test with `_testcapi.set_nomemory`."""
 +    if sys.platform == 'monty':
-+        return test  # The runner excludes tests that need CPython allocator fault injection.
++        return unittest.skip('requires CPython allocator fault injection')(test)
      from .import_helper import import_module
  
      @functools.wraps(test)
-@@ -1378,7 +1394,9 @@
+@@ -1378,7 +1387,9 @@
      line with ``--label name=value``.
      """
      def decorator(test):
@@ -258,7 +202,7 @@ function without types. Monty functions take no attributes, so mark() sets no la
          return test
      return decorator
  
-@@ -1458,7 +1476,9 @@
+@@ -1458,7 +1469,9 @@
            if check_impl_detail(cpython=False):  # everywhere except on CPython
      """
      guards, default = _parse_guards(guards)
@@ -269,7 +213,7 @@ function without types. Monty functions take no attributes, so mark() sets no la
  
  
  def no_tracing(func):
-@@ -1532,7 +1552,8 @@
+@@ -1532,7 +1545,8 @@
  
  # Windows build doesn't support --disable-test-modules feature, so there's no
  # 'TEST_MODULES' var in config
@@ -279,7 +223,7 @@ function without types. Monty functions take no attributes, so mark() sets no la
  
  def requires_specialization(test):
      return unittest.skipUnless(
-@@ -1544,7 +1565,8 @@
+@@ -1544,7 +1558,8 @@
      f.__code__ = f.__code__.replace()
      return f
  
@@ -289,7 +233,7 @@ function without types. Monty functions take no attributes, so mark() sets no la
  
  #=======================================================================
  # Check for the presence of docstrings.
-@@ -1586,7 +1608,8 @@
+@@ -1586,7 +1601,8 @@
  
  # bpo-39983: Store the original sys.stderr at Python startup to be able to
  # log warnings even if sys.stderr is captured temporarily by a test.
@@ -299,25 +243,7 @@ function without types. Monty functions take no attributes, so mark() sets no la
  
  
  # Flag used by saved_test_environment of test.libregrtest.save_env,
-@@ -1638,7 +1661,7 @@
-         set_environment_altered("reaped child process")
- 
- 
--@contextlib.contextmanager
-+@_contextmanager
- def swap_attr(obj, attr, new_val):
-     """Temporary swap out an attribute with a new object.
- 
-@@ -1669,7 +1692,7 @@
-             if hasattr(obj, attr):
-                 delattr(obj, attr)
- 
--@contextlib.contextmanager
-+@_contextmanager
- def swap_item(obj, item, new_val):
-     """Temporary swap out an item with a new object.
- 
-@@ -1783,8 +1806,8 @@
+@@ -1783,8 +1799,8 @@
  
          self._platform_specific()
  
@@ -328,7 +254,7 @@ function without types. Monty functions take no attributes, so mark() sets no la
              import glob
              import _winapi
  
-@@ -1811,9 +1834,6 @@
+@@ -1811,9 +1827,6 @@
              if sysconfig.is_python_build():
                  home = os.path.join(home, sysconfig.get_config_var('VPATH'))
              self._env["PYTHONHOME"] = home
@@ -338,25 +264,7 @@ function without types. Monty functions take no attributes, so mark() sets no la
  
      def __enter__(self):
          os.symlink(self.real, self.link)
-@@ -2103,7 +2123,7 @@
-     setattr(object_to_patch, attr_name, new_value)
- 
- 
--@contextlib.contextmanager
-+@_contextmanager
- def patch_list(orig):
-     """Like unittest.mock.patch.dict, but for lists."""
-     try:
-@@ -2251,7 +2271,7 @@
-     return page_size
- 
- 
--@contextlib.contextmanager
-+@_contextmanager
- def disable_faulthandler():
-     import faulthandler
- 
-@@ -2348,29 +2368,30 @@
+@@ -2348,29 +2361,30 @@
  
  NEVER_EQ = _NEVER_EQ()
  
@@ -410,7 +318,7 @@ function without types. Monty functions take no attributes, so mark() sets no la
  
  def maybe_get_event_loop_policy():
      """Return the global event loop policy if one is set, else return None."""
-@@ -2378,8 +2399,9 @@
+@@ -2378,8 +2392,9 @@
      return asyncio.events._event_loop_policy
  
  # Helpers for testing hashing.
@@ -422,34 +330,7 @@ function without types. Monty functions take no attributes, so mark() sets no la
  
  # Return mean and sdev of number of collisions when tossing nballs balls
  # uniformly at random into nbins bins.  By definition, the number of
-@@ -2592,7 +2614,7 @@
-     depth = get_recursion_depth()
-     return limit - depth
- 
--@contextlib.contextmanager
-+@_contextmanager
- def set_recursion_limit(limit):
-     """Temporarily change the recursion limit."""
-     original_limit = sys.getrecursionlimit()
-@@ -2687,7 +2709,7 @@
- 
- # Context manager that creates a virtual environment, install setuptools in it,
- # and returns the paths to the venv directory and the python executable
--@contextlib.contextmanager
-+@_contextmanager
- def setup_venv_with_pip_setuptools(venv_dir):
-     import subprocess
-     from .os_helper import temp_cwd
-@@ -2885,7 +2907,7 @@
-         return result
- 
- 
--@contextlib.contextmanager
-+@_contextmanager
- def adjust_int_max_str_digits(max_digits):
-     """Temporarily change the integer string conversion length limit."""
-     current = sys.get_int_max_str_digits()
-@@ -2992,14 +3014,16 @@
+@@ -2992,14 +3007,16 @@
  
  
  # Windows doesn't have os.uname() but it doesn't support s390x.
@@ -471,7 +352,7 @@ function without types. Monty functions take no attributes, so mark() sets no la
  
  
  _BASE_COPY_SRC_DIR_IGNORED_NAMES = frozenset({
-@@ -3121,13 +3145,14 @@
+@@ -3121,13 +3138,14 @@
  
  
  # XXX Move this to the inspect module?
@@ -493,16 +374,7 @@ function without types. Monty functions take no attributes, so mark() sets no la
  
  
  # XXX The return value should always be exactly the same...
-@@ -3199,7 +3224,7 @@
-             yield name, True
- 
- 
--@contextlib.contextmanager
-+@_contextmanager
- def force_color(color: bool):
-     import _colorize
-     from .os_helper import EnvironmentVarGuard
-@@ -3372,9 +3397,10 @@
+@@ -3372,9 +3390,10 @@
          coro.close()
  
  
@@ -516,7 +388,7 @@ function without types. Monty functions take no attributes, so mark() sets no la
  
  
  def run_yielding_async_fn(async_fn, /, *args, **kwargs):
-@@ -3500,9 +3526,10 @@
+@@ -3500,9 +3519,10 @@
      return [chr(c) for c in range(0x00, 0x20)] + ["\x7F"]
  
  
@@ -530,16 +402,7 @@ function without types. Monty functions take no attributes, so mark() sets no la
  
  
  STATUS_DLL_INIT_FAILED = 0xC0000142
-@@ -3546,7 +3573,7 @@
-     _testcapi.set_nomemory(start, stop)
- 
- 
--@contextlib.contextmanager
-+@_contextmanager
- def inject_memory_error_cm(start=0, stop=0):
-     """
-     Similar to inject_memory_error() but can be used as a context manager.
-@@ -3570,3 +3597,8 @@
+@@ -3570,3 +3590,8 @@
      if not perf_trampoline:
          return False
      return int(perf_trampoline) == 1

@@ -144,8 +144,18 @@ pub(crate) fn run_test_cases_monty_stdlib(path: &Path) -> Result<(), Box<dyn Err
             .call_method1("monty_source", (STDLIB_TESTS_DIR, path, module, exclude))?
             .extract()
     })?;
+    run_mounted_unittest(&suite.path, code)
+}
+
+/// Exercises failure paths in the mounted unittest independently of the upstream suites.
+pub(crate) fn run_test_cases_monty_stdlib_unittest(path: &Path) -> Result<(), Box<dyn Error>> {
+    run_mounted_unittest(path, fs::read_to_string(path)?)
+}
+
+/// Runs test source against the same mounted unittest and support files.
+fn run_mounted_unittest(path: &Path, code: String) -> Result<(), Box<dyn Error>> {
     let mut mounts = suite_mounts()?;
-    run_monty_case(&suite.path, false, move |path| {
+    run_monty_case(path, false, move |path| {
         try_run_mounted_test(
             path,
             &code,

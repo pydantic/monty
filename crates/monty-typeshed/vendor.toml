@@ -1,6 +1,6 @@
 # Upstream stdlib paths selected for Monty's checker. This is not a transitive
-# closure: imports from omitted dependencies (e.g. contextlib, codecs and
-# importlib) can resolve to Unknown.
+# closure: imports from omitted dependencies (e.g. codecs and importlib) can
+# resolve to Unknown.
 commit = "dfd3ec383b518324f18730cb75e15af49faaf68e"
 # Review upstream licence changes before updating this hash.
 license_sha256 = "295f8538c94ae5c3043301cf7cff1c852dab6a786a8ddee471e061b40d5ecabe"
@@ -28,6 +28,7 @@ files = [
     "collections/__init__.pyi",
     "collections/abc.pyi",
     "colorsys.pyi",
+    "contextlib.pyi",
     "copy.pyi",
     "csv.pyi",
     "dataclasses.pyi",

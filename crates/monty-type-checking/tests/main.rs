@@ -836,6 +836,79 @@ insort([1, 2], 2)
 }
 
 #[test]
+fn contextlib_exposes_only_supported_helpers() {
+    let code = r"
+from contextlib import ExitStack, contextmanager, nullcontext
+from typing import Generator, assert_type
+
+@contextmanager
+def managed() -> Generator[str]:
+    yield 'managed'
+
+with ExitStack() as stack:
+    assert_type(stack.enter_context(nullcontext(1)), int)
+    assert_type(stack.enter_context(managed()), str)
+";
+    assert_eq!(check_concise(code, "main.py"), None);
+
+    let diagnostics = check_concise("from contextlib import asynccontextmanager", "main.py").unwrap();
+    assert_snapshot!(diagnostics, @"main.py:1:24: error[missing-module-member] Module `contextlib` has no member `asynccontextmanager`");
+}
+
+#[test]
+fn contextlib_base_classes_are_concrete_without_requiring_inheritance_for_exit_stack() {
+    let code = r"
+from contextlib import AbstractAsyncContextManager, AbstractContextManager, ExitStack
+from typing import assert_type
+
+AbstractContextManager()
+AbstractAsyncContextManager()
+
+class Inherited(AbstractContextManager):
+    pass
+
+Inherited()
+
+class Manager:
+    def __enter__(self) -> int:
+        return 1
+    def __exit__(self, exc_type, exc_value, traceback) -> None: ...
+
+class ExitOnly:
+    def __exit__(self, exc_type, exc_value, traceback) -> None: ...
+
+with ExitStack() as stack:
+    assert_type(stack.enter_context(Manager()), int)
+    assert_type(stack.push(ExitOnly()), ExitOnly)
+    assert_type(stack.enter_context(ExitStack()), ExitStack[bool | None])
+
+def take_manager(manager: AbstractContextManager[object]) -> None: ...
+
+take_manager(ExitStack())
+";
+    assert_eq!(check_concise(code, "main.py"), None);
+}
+
+#[test]
+fn generator_throw_accepts_only_one_argument() {
+    let code = r"
+from types import GeneratorType
+from typing import Generator, assert_type
+
+def test_throw(g: Generator[int], native: GeneratorType[str]):
+    assert_type(g.throw(ValueError), int)
+    assert_type(native.throw(ValueError('injected')), str)
+    g.throw(ValueError, 'legacy')
+    native.throw(ValueError, 'legacy', None)
+";
+    let diagnostics = check_concise(code, "main.py").unwrap();
+    assert_snapshot!(diagnostics, @"
+    main.py:8:25: error[too-many-positional-arguments] Too many positional arguments to bound method `Generator.throw`: expected 1, got 2
+    main.py:9:30: error[too-many-positional-arguments] Too many positional arguments to bound method `GeneratorType.throw`: expected 2, got 4
+    ");
+}
+
+#[test]
 fn bisect_does_not_declare_runtime_all_metadata() {
     let diagnostics = check_concise("import bisect\nbisect.__all__", "main.py").expect("__all__ is absent at runtime");
     assert_snapshot!(diagnostics, @"main.py:2:1: error[missing-attribute] Module `bisect` has no member `__all__`");

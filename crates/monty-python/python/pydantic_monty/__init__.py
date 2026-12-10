@@ -263,6 +263,7 @@ ExcType = Literal[
     'BaseException',
     'SystemExit',
     'KeyboardInterrupt',
+    'GeneratorExit',
     'ArithmeticError',
     'OverflowError',
     'ZeroDivisionError',

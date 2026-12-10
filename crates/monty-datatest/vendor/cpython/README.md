@@ -22,12 +22,13 @@ Monty uses that discovery to select methods, then imports the suite and the patc
 The patched [`test.support` package](patches/0016-test-support.patch) loads portable helpers such as `NEVER_EQ` on
 both interpreters, but does not initialize CPython-only helpers on Monty.
 Neither package is bundled with the runtime.
-It creates a new instance per method, runs `setUp` and `tearDown`, and drains the cleanup stack in LIFO order even after an error.
-The runner raises the first failure and reports any later teardown or cleanup failures on stderr.
-The Monty runner stops on the first failing method or subtest.
-It skips classes and methods marked by `unittest.skip`, `skipIf` and `skipUnless`, as `TestCase.run` does.
-Monty functions take no attributes, so on Monty `skip()` replaces a skipped method with a callable marker.
-The runner does not implement class or module fixtures, `skipTest()`, or expected failures.
+Monty runs the selected methods through CPython's `BaseTestSuite`, `TestCase.run()` and `TestResult`.
+Fail-fast stops the suite after the first failing case or subtest, once that case's teardown and cleanups finish.
+The report includes the test or subtest ID and exception type and message for each failure, including failures during teardown or cleanup.
+The result has no Python traceback objects or output buffering.
+Decorated skips, `self.skipTest()` and expected failures are reported through `TestResult`.
+Monty functions take no attributes, so the decorators wrap methods rather than assigning metadata to functions.
+The harness does not run class or module fixtures, and `SkipTest` is not an exception class on Monty.
 
 [`skips.toml`](skips.toml) affects Monty only.
 Under `[suites."<file>".exclude]`, list exact `unittest` IDs with reasons.

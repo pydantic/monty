@@ -2,7 +2,7 @@ Register only Monty's selected modules and their type-checking dependencies.
 
 --- a/VERSIONS
 +++ b/VERSIONS
-@@ -1,350 +1,59 @@
+@@ -1,350 +1,60 @@
 -# The structure of this file is as follows:
 -# - Blank lines and comments starting with `#` are ignored.
 -# - Lines contain the name of a module, followed by a colon,
@@ -141,7 +141,7 @@ Register only Monty's selected modules and their type-checking dependencies.
 -concurrent.futures.interpreter: 3.14-
 -concurrent.interpreters: 3.14-
 -configparser: 3.0-
--contextlib: 3.0-
+ contextlib: 3.0-
 -contextvars: 3.7-
  copy: 3.0-
 -copyreg: 3.0-

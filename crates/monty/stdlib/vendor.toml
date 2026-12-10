@@ -18,6 +18,7 @@ archive_sha256 = "0b5aa12cf0166e778fb3968137d6232ab888371ba84384fa384e75aaa9d0c4
 # Paths under CPython's `Lib/`; `pkg/__init__.py` makes `pkg` a package.
 files = [
     "colorsys.py",
+    "contextlib.py",
     "heapq.py",
     "io.py",
     "keyword.py",
@@ -86,5 +87,7 @@ support = [
     "test/test_tomllib/__init__.py",
     "unittest/__init__.py",
     "unittest/case.py",
+    "unittest/result.py",
+    "unittest/suite.py",
     "unittest/util.py",
 ]

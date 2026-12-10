@@ -31,6 +31,7 @@ in the next feed, and after a dump (see [random.md](random.md)).
 | `builtins`      | [builtins.md](builtins.md)            |
 | `collections`   | [collections.md](collections.md)      |
 | `colorsys`      | [vendored](#vendored-cpython-modules) |
+| `contextlib`    | [contextlib.md](contextlib.md)        |
 | `copy`          | [copy.md](copy.md)                    |
 | `csv`           | [csv.md](csv.md)                      |
 | `dataclasses`   | [dataclasses.md](dataclasses.md)      |
@@ -80,7 +81,7 @@ production sandboxes never see it.
 ## Notable modules NOT available
 
 Common modules that are *not* importable in Monty (non-exhaustive):
-`abc`, `argparse`, `array`, `contextlib`,
+`abc`, `argparse`, `array`,
 `ctypes`, `enum`, `fractions`,
 `hmac`, `http`, `inspect`,
 `logging`, `multiprocessing`, `pickle`, `queue`,
@@ -102,9 +103,9 @@ typeshed's `abc` declarations.
 
 ## Vendored CPython modules
 
-`colorsys`, `heapq`, `io`, `keyword`, `operator`, `quopri`, `shlex`, `stat`, `string`, `textwrap`, `this`, `token` and `types` run Python source
+`colorsys`, `contextlib`, `heapq`, `io`, `keyword`, `operator`, `quopri`, `shlex`, `stat`, `string`, `textwrap`, `this`, `token` and `types` run Python source
 copied from the CPython 3.15 release pinned in `crates/monty/stdlib/vendor.toml`.
-See [string.md](string.md) and [types.md](types.md) for their omitted APIs.
+See [contextlib.md](contextlib.md), [string.md](string.md) and [types.md](types.md) for omitted APIs.
 They differ from CPython's modules in how they are loaded:
 
 - Each is compiled the first time a session imports it, then cached by name for the rest of the session, like a

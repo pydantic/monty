@@ -478,6 +478,7 @@ impl Type {
             Self::PydanticSerializationError => 176,
             Self::PydanticUserError => 177,
             Self::PydanticSchemaGenerationError => 178,
+            Self::GeneratorExit => 179,
         }
     }
 
@@ -1075,6 +1076,9 @@ native_types! {
     KeyboardInterrupt("KeyboardInterrupt", BaseException)
         .builtin()
         .exc(ExcType::KeyboardInterrupt),
+    GeneratorExit("GeneratorExit", BaseException)
+        .builtin()
+        .exc(ExcType::GeneratorExit),
     ArithmeticError("ArithmeticError", Exception)
         .builtin()
         .exc(ExcType::ArithmeticError),
