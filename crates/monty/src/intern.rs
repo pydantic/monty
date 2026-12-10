@@ -1827,6 +1827,8 @@ pub enum StaticStrings {
     FromNumber,
     /// `bytes.fromhex()` and `float.fromhex()` classmethods.
     Fromhex,
+    /// `date.fromisocalendar()` classmethod.
+    Fromisocalendar,
     /// `date.fromisoformat()` / `datetime.fromisoformat()` classmethod.
     Fromisoformat,
     /// `dict.fromkeys()` classmethod.
@@ -3400,6 +3402,10 @@ pub enum StaticStrings {
     UserFunction,
     /// `timezone.utc` class constant.
     Utc,
+    /// `datetime.utcfromtimestamp()` classmethod.
+    Utcfromtimestamp,
+    /// `datetime.utcnow()` classmethod.
+    Utcnow,
     /// `utcoffset()` method of `time`, `datetime` and `timezone`.
     Utcoffset,
     /// `sys.flags.utf8_mode` field.

@@ -353,6 +353,12 @@ pub(crate) fn class_now(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResul
     Ok(CallResult::Value(Value::allocate(dt, vm.heap)))
 }
 
+/// Allocates a naive datetime within Python's year range.
+pub(crate) fn naive_value(naive: CivilDateTime, vm: &mut VM<'_>) -> RunResult<Value> {
+    let dt = from_local_naive(naive).ok_or_else(date_out_of_range)?;
+    Ok(Value::allocate(dt, vm.heap))
+}
+
 /// Argument shape for `datetime.fromtimestamp(timestamp, tz=None)`, a
 /// `PyArg_ParseTupleAndKeywords` parser: `at_most_total` gives CPython's
 /// `fromtimestamp() takes at most 2 arguments (3 given)` for a duplicated `tz`.
@@ -1444,6 +1450,21 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
         };
         attach_or_allocate_tzinfo_ref(&mut dt, tz_ref, vm.heap);
         Ok(CallResult::Value(Value::allocate(dt, vm.heap)))
+    }
+
+    #[pyclassmethod(Utcfromtimestamp)]
+    fn utcfromtimestamp(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        let timestamp = args.get_one_arg("datetime.utcfromtimestamp", vm.heap)?;
+        defer_drop!(timestamp, vm);
+        let (seconds, micros) = timestamp_parts(timestamp, TimestampRounding::HalfEven, vm)?
+            .ok_or_else(|| ExcType::type_error_not_real_number(&timestamp.py_type_name(vm)))?;
+        naive_value(timestamp_wall_clock(seconds, micros, 0)?, vm).map(CallResult::Value)
+    }
+
+    #[pyclassmethod(Utcnow)]
+    fn utcnow(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        args.check_zero_args("datetime.utcnow", vm.heap)?;
+        time_module::utcnow(vm)
     }
 
     #[pyclassmethod(Now)]
