@@ -3,12 +3,12 @@ use std::{
     collections::{HashMap, HashSet},
 };
 
-use super::{Callees, Signature, call_stem};
+use super::{Callees, Signature, call_stem, generic_parameter};
 use crate::{
     Body, BodyKind, Mir, Statement, StatementKind,
     flow::local_mentions,
     syntax::{copied_local, fields},
-    types::same_spelling,
+    types::{Owners, generic, is_local, same_spelling, signature},
 };
 
 impl<'a> Signature<'a> {
@@ -23,7 +23,93 @@ impl<'a> Signature<'a> {
     }
 }
 
-impl Callees<'_> {
+impl<'a> Callees<'a> {
+    /// A single-block constructor storing its sole generic argument directly in the return value.
+    pub(crate) fn index_payload_constructors(&mut self, mir: &Mir<'a>, owners: &mut Owners) {
+        let mut seen = HashSet::new();
+        for body in &mir.bodies {
+            let BodyKind::Function { name, .. } = body.kind else {
+                continue;
+            };
+            let Some((params, result)) = signature(body) else {
+                continue;
+            };
+            let Some((product, param)) = generic(result) else {
+                continue;
+            };
+            if !generic_parameter(param) || params.strip_prefix("_1: ") != Some(param) {
+                continue;
+            }
+            if !seen.insert(name) {
+                self.payload_constructors.remove(name);
+                continue;
+            }
+            let [block] = &mir.blocks[body.blocks.clone()] else {
+                continue;
+            };
+            let [setup @ .., assignment, ret] = mir.rows(block) else {
+                continue;
+            };
+            let StatementKind::Assign { place: "_0", value } = assignment.kind else {
+                continue;
+            };
+            let Some((head, fields_text)) = value.strip_suffix(" }").and_then(|v| v.split_once(" { ")) else {
+                continue;
+            };
+            let Some((path, args)) = generic(head) else { continue };
+            let independent = setup.iter().all(|row| {
+                matches!(row.kind, StatementKind::Assign { place, .. } if is_local(place))
+                    && !local_mentions(row.text).any(|p| matches!(p, "_1" | "_0"))
+            });
+            let carries_input = fields(fields_text, ",")
+                .any(|field| field.split_once(": ").and_then(|(_, v)| copied_local(v)) == Some("_1"));
+            if ret.text != "return;"
+                || path.strip_suffix("::") != Some(product)
+                || args != param
+                || !independent
+                || !carries_input
+            {
+                continue;
+            }
+            let Some((qualified, arg)) = mir.locals[body.locals.clone()]
+                .iter()
+                .find(|l| l.name == "_0")
+                .and_then(|l| generic(l.ty))
+            else {
+                continue;
+            };
+            if arg == param && same_spelling(qualified, product) {
+                owners
+                    .payload_products
+                    .extend([qualified.to_owned(), product.to_owned()]);
+                self.payload_constructors.insert(name, (product, qualified));
+            }
+        }
+    }
+
+    pub(super) fn wraps_payload(&self, callee: &str, payload: &str, result: &str) -> bool {
+        let Some((scope, _)) = callee.rsplit_once("::") else {
+            return false;
+        };
+        let Some((product, arg)) = generic(scope) else {
+            return false;
+        };
+        let Some(product) = product.strip_suffix("::") else {
+            return false;
+        };
+        if let Some(&(short, qualified)) = self
+            .resolved_name(callee)
+            .and_then(|name| self.payload_constructors.get(name))
+        {
+            [short, qualified].contains(&product)
+                && same_spelling(arg, payload)
+                && generic(result)
+                    .is_some_and(|(path, item)| [short, qualified].contains(&path) && same_spelling(arg, item))
+        } else {
+            false
+        }
+    }
+
     pub(super) fn stores_arguments(&self, callee: &str, sig: &Signature<'_>, args: &[(Cow<'_, str>, bool)]) -> bool {
         let Some(stored) = self.constructed.get(sig.name) else {
             return false;

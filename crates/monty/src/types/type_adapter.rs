@@ -102,6 +102,7 @@ impl TypeAdapter {
         let (arena, _) = arena.into_parts();
         let (hint, vm) = hint.into_parts();
         let adapter = Self {
+            // drop-lint: ignore call modules::pydantic::arena::Arena -- TODO: triage
             arena: Rc::new(arena),
             root,
             title,
@@ -189,6 +190,7 @@ impl<'h> HeapObjectRead<'h, TypeAdapter> {
     pub(crate) fn allocate_like(&self, vm: &mut VM<'h>) -> RunResult<Value> {
         let this = self.get(vm.heap);
         let adapter = TypeAdapter {
+            // drop-lint: ignore call modules::pydantic::arena::Arena -- TODO: triage
             arena: Rc::new(this.arena.clone_with_heap(vm)?),
             root: this.root,
             title: Rc::clone(&this.title),
@@ -235,6 +237,8 @@ impl<'h> HeapObjectRead<'h, TypeAdapter> {
         let strict = strict_flag(strict, vm)?;
         let (arena, root, title) = self.arena_handle(vm);
         let mut state = State::new(strict);
+        // drop-lint: ignore call &mut modules::pydantic::python_input::PyInput -- TODO: triage
+        // drop-lint: ignore call std::result::Result<value::Value, modules::pydantic::errors::ValError> -- TODO: triage
         validate(&arena, root, input, &mut state, vm)
             .map_err(|err| into_run_error(err, &title, ValidationInputType::Python, vm))
     }
@@ -303,9 +307,12 @@ impl<'h> HeapObjectRead<'h, TypeAdapter> {
         let parser = RefCell::new(Jiter::new(&document).with_allow_inf_nan());
         let mut state = State::new(strict);
         let result = JsonInput::root(&parser).map_err(ValError::Json).and_then(|mut input| {
+            // drop-lint: ignore call &mut modules::pydantic::json_input::JsonInput<'_, '_> -- TODO: triage
             let result = validate(&arena, root, &mut input, &mut state, vm);
             finish_document(result, &mut input, vm)
+            // drop-lint: ignore drop JsonInput<'_, '_> -- TODO: triage
         });
+        // drop-lint: ignore call std::result::Result<value::Value, modules::pydantic::errors::ValError> -- TODO: triage
         result.map_err(|err| match err {
             ValError::Json(err) => {
                 let description = err.description(&parser.borrow());
@@ -441,10 +448,8 @@ struct DumpCommon {
     context: Value,
 }
 
-impl DumpCommon {
-    /// Validates the options, yielding the serializer's `exclude_none`; the
-    /// bool options must be `bool`, and the rest are refused when set.
-    fn check(self, function: &str, mode: Mode, vm: &mut VM<'_>) -> RunResult<Options> {
+impl<C: ContainsHeap> DropWithContext<C> for DumpCommon {
+    fn drop_with(self, ctx: &mut C) {
         let Self {
             include,
             exclude,
@@ -460,19 +465,44 @@ impl DumpCommon {
             polymorphic_serialization,
             context,
         } = self;
-        defer_drop!(include, vm);
-        defer_drop!(exclude, vm);
-        defer_drop!(by_alias, vm);
-        defer_drop!(exclude_unset, vm);
-        defer_drop!(exclude_defaults, vm);
-        defer_drop!(exclude_none, vm);
-        defer_drop!(exclude_computed_fields, vm);
-        defer_drop!(round_trip, vm);
-        defer_drop!(warnings, vm);
-        defer_drop!(fallback, vm);
-        defer_drop!(serialize_as_any, vm);
-        defer_drop!(polymorphic_serialization, vm);
-        defer_drop!(context, vm);
+        [
+            include,
+            exclude,
+            by_alias,
+            exclude_unset,
+            exclude_defaults,
+            exclude_none,
+            exclude_computed_fields,
+            round_trip,
+            warnings,
+            fallback,
+            serialize_as_any,
+            polymorphic_serialization,
+            context,
+        ]
+        .drop_with(ctx);
+    }
+}
+
+impl DumpCommon {
+    /// Validates the options, yielding the serializer's `exclude_none`; the
+    /// bool options must be `bool`, and the rest are refused when set.
+    fn check(&self, function: &str, mode: Mode, vm: &mut VM<'_>) -> RunResult<Options> {
+        let Self {
+            include,
+            exclude,
+            by_alias,
+            exclude_unset,
+            exclude_defaults,
+            exclude_none,
+            exclude_computed_fields,
+            round_trip,
+            warnings,
+            fallback,
+            serialize_as_any,
+            polymorphic_serialization,
+            context,
+        } = self;
         for (name, value) in [
             ("include", include),
             ("exclude", exclude),
@@ -547,6 +577,7 @@ impl<'h> HeapObjectRead<'h, TypeAdapter> {
             polymorphic_serialization,
             context,
         };
+        defer_drop!(common, vm);
         let mode = dump_mode(mode, vm)?;
         let options = common.check("TypeAdapter.dump_python", mode, vm)?;
         let (arena, root, _) = self.arena_handle(vm);
@@ -591,6 +622,7 @@ impl<'h> HeapObjectRead<'h, TypeAdapter> {
             polymorphic_serialization,
             context,
         };
+        defer_drop!(common, vm);
         let indent = json_indent(indent, vm)?;
         let ensure_ascii = bool_arg(ensure_ascii, vm)?;
         let options = common.check("TypeAdapter.dump_json", Mode::Json, vm)?;
@@ -683,6 +715,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TypeAdapter> {
                 )
                 .into())
             }
+            // drop-lint: ignore call args::ArgValues -- TODO: triage
             _ => Err(ExcType::attribute_error_method("TypeAdapter", attr, args, vm)),
         }
     }

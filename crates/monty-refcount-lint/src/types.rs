@@ -28,6 +28,7 @@ pub(super) struct Owners {
     spellings: HashSet<String>,
     pub(super) guards: HashSet<String>,
     qualified: HashSet<String>,
+    pub(super) payload_products: HashSet<String>,
 }
 
 impl Owners {
@@ -110,7 +111,7 @@ impl Owners {
             if self.spellings.contains(name) || self.spellings.contains(basename(name)) {
                 return true;
             }
-            if container(name) || guarded(name) {
+            if container(name) || guarded(name) || self.payload_products.contains(name) {
                 return (guarded(name) && fields(arguments, ",").all(|arg| arg.starts_with('\'')))
                     || fields(arguments, ",").any(|item| self.may_own(item, guards));
             }

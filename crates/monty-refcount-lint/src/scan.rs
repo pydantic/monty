@@ -203,9 +203,13 @@ pub fn scan(mir: &Mir<'_>, policy: &str, mode: ScanMode, include_unwind: bool) -
     let (proven_sites, rejects_ref) = proven_sites(mir, ref_tag);
     let whole_crate = mode == ScanMode::WholeCrate;
     let mut tags = whole_crate.then(|| RuntimeTags::collect(mir, ref_tag, rejects_ref));
+    let mut callees = whole_crate.then(|| Callees::collect(mir));
+    if let Some(callees) = &mut callees {
+        callees.index_payload_constructors(mir, &mut owners);
+    }
     let verifier = Verifier {
         mode,
-        callees: whole_crate.then(|| Callees::collect(mir)),
+        callees,
         proven_sites,
         factories: whole_crate.then(|| Factories::collect(mir)),
         owners,

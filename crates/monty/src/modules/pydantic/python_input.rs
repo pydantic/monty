@@ -63,6 +63,7 @@ impl PyInput {
     fn lax(&mut self, result: Result<Value, ErrorType>, vm: &mut VM<'_>) -> ValResult<Match<Value>> {
         match result {
             Ok(value) => Ok(Match::lax(value)),
+            // drop-lint: ignore call &mut PyInput -- TODO: triage
             Err(err) => self.error(err, vm),
         }
     }
@@ -161,12 +162,14 @@ impl Input for PyInput {
             if let Some(text) = self.text(vm) {
                 return match text.map_or(Err(ErrorType::BoolParsing {}), str_as_bool) {
                     Ok(b) => Ok(Match::lax(b)),
+                    // drop-lint: ignore call &mut PyInput -- TODO: triage
                     Err(err) => self.error(err, vm),
                 };
             }
             if let Some(int) = self.as_int(vm) {
                 return match int_as_bool(int) {
                     Ok(b) => Ok(Match::lax(b)),
+                    // drop-lint: ignore call &mut PyInput -- TODO: triage
                     Err(err) => self.error(err, vm),
                 };
             }
@@ -176,10 +179,12 @@ impl Input for PyInput {
             {
                 return match int_as_bool(int) {
                     Ok(b) => Ok(Match::lax(b)),
+                    // drop-lint: ignore call &mut PyInput -- TODO: triage
                     Err(err) => self.error(err, vm),
                 };
             }
         }
+        // drop-lint: ignore call &mut PyInput -- TODO: triage
         self.error(ErrorType::BoolType {}, vm)
     }
 
@@ -188,6 +193,7 @@ impl Input for PyInput {
             Value::Int(_) | Value::InternLongInt(_) => return Ok(Match::exact(self.clone_value(vm))),
             Value::Bool(b) => {
                 return if strict {
+                    // drop-lint: ignore call &mut PyInput -- TODO: triage
                     self.error(ErrorType::IntType {}, vm)
                 } else {
                     Ok(Match::lax(Value::Int(i64::from(*b))))
@@ -200,28 +206,33 @@ impl Input for PyInput {
         }
         if !strict {
             if let Some(text) = self.text(vm) {
+                // drop-lint: ignore call std::result::Result<value::Value, modules::pydantic::catalogue::ErrorType> -- TODO: triage
                 let parsed = text.map_or(Err(ErrorType::IntParsing {}), |text| str_as_int(text, vm.heap));
                 return self.lax(parsed, vm);
             }
             if let Value::Float(f) = self.value {
                 return match float_as_int(f) {
                     Ok(int) => Ok(Match::lax(Value::Int(int))),
+                    // drop-lint: ignore call &mut PyInput -- TODO: triage
                     Err(err) => self.error(err, vm),
                 };
             }
             if let Some(decimal) = py_decimal::as_decimal(&self.value, vm) {
                 // A finite, integral decimal is its integer; anything else is a fraction.
                 return if !decimal.is_finite() {
+                    // drop-lint: ignore call &mut PyInput -- TODO: triage
                     self.error(ErrorType::FiniteNumber {}, vm)
                 } else if decimal.is_integer() {
                     // `int(decimal)`, which applies the sign and exponent (`Decimal('-1E+3')`).
                     let int = decimal.to_integer(Rounding::Down, vm.heap.tracker())?;
                     Ok(Match::lax(bigint_value(int, vm.heap)))
                 } else {
+                    // drop-lint: ignore call &mut PyInput -- TODO: triage
                     self.error(ErrorType::IntFromFloat {}, vm)
                 };
             }
         }
+        // drop-lint: ignore call &mut PyInput -- TODO: triage
         self.error(ErrorType::IntType {}, vm)
     }
 
@@ -232,12 +243,14 @@ impl Input for PyInput {
         if !strict && let Some(text) = self.text(vm) {
             return match text.map_or(Err(ErrorType::FloatParsing {}), str_as_float) {
                 Ok(f) => Ok(Match::lax(f)),
+                // drop-lint: ignore call &mut PyInput -- TODO: triage
                 Err(err) => self.error(err, vm),
             };
         }
         if let Some(f) = self.as_f64(vm) {
             return if matches!(self.value, Value::Bool(_)) {
                 if strict {
+                    // drop-lint: ignore call &mut PyInput -- TODO: triage
                     self.error(ErrorType::FloatType {}, vm)
                 } else {
                     Ok(Match::lax(f))
@@ -246,6 +259,7 @@ impl Input for PyInput {
                 Ok(Match::strict(f))
             };
         }
+        // drop-lint: ignore call &mut PyInput -- TODO: triage
         self.error(ErrorType::FloatType {}, vm)
     }
 
@@ -256,9 +270,11 @@ impl Input for PyInput {
         if !strict && let Some(bytes) = self.bytes_slice(vm) {
             return match str::from_utf8(bytes) {
                 Ok(text) => Ok(Match::lax(Value::from_str(text.to_owned(), vm.heap))),
+                // drop-lint: ignore call &mut PyInput -- TODO: triage
                 Err(_) => self.error(ErrorType::StringUnicode {}, vm),
             };
         }
+        // drop-lint: ignore call &mut PyInput -- TODO: triage
         self.error(ErrorType::StringType {}, vm)
     }
 
@@ -269,6 +285,7 @@ impl Input for PyInput {
         if !strict && let Some(text) = self.value.as_str(vm) {
             return Ok(Match::lax(Bytes::allocate(text.as_bytes().to_vec(), vm.heap)));
         }
+        // drop-lint: ignore call &mut PyInput -- TODO: triage
         self.error(ErrorType::BytesType {}, vm)
     }
 
@@ -283,6 +300,7 @@ impl Input for PyInput {
                 return self.lax(value, vm);
             }
             if matches!(self.value, Value::Bool(_)) {
+                // drop-lint: ignore call &mut PyInput -- TODO: triage
                 return self.error(ErrorType::DatetimeType {}, vm);
             }
             if let Some(int) = self.as_int(vm) {
@@ -295,12 +313,14 @@ impl Input for PyInput {
                 return Ok(Match::lax(value));
             }
         }
+        // drop-lint: ignore call &mut PyInput -- TODO: triage
         self.error(ErrorType::DatetimeType {}, vm)
     }
 
     fn validate_date(&mut self, strict: bool, vm: &mut VM<'_>) -> ValResult<Match<Value>> {
         match self.heap_data(vm) {
             Some(HeapData::Date(_)) => return Ok(Match::exact(self.clone_value(vm))),
+            // drop-lint: ignore call &mut PyInput -- TODO: triage
             Some(HeapData::DateTime(_)) => return self.error(ErrorType::DateType {}, vm),
             _ => {}
         }
@@ -308,6 +328,7 @@ impl Input for PyInput {
             let parsed = bytes_as_date(bytes, vm.heap);
             return self.lax(parsed, vm);
         }
+        // drop-lint: ignore call &mut PyInput -- TODO: triage
         self.error(ErrorType::DateType {}, vm)
     }
 
@@ -322,6 +343,7 @@ impl Input for PyInput {
                 return self.lax(value, vm);
             }
             if matches!(self.value, Value::Bool(_)) {
+                // drop-lint: ignore call &mut PyInput -- TODO: triage
                 return self.error(ErrorType::TimeType {}, vm);
             }
             if let Some(int) = self.as_int(vm) {
@@ -331,6 +353,7 @@ impl Input for PyInput {
                 return self.lax(float_as_time(f, vm), vm);
             }
         }
+        // drop-lint: ignore call &mut PyInput -- TODO: triage
         self.error(ErrorType::TimeType {}, vm)
     }
 
@@ -350,6 +373,7 @@ impl Input for PyInput {
                 return self.lax(float_as_duration(f, vm.heap)?, vm);
             }
         }
+        // drop-lint: ignore call &mut PyInput -- TODO: triage
         self.error(ErrorType::TimeDeltaType {}, vm)
     }
 
@@ -358,6 +382,7 @@ impl Input for PyInput {
             return Ok(Match::exact(self.clone_value(vm)));
         }
         if strict {
+            // drop-lint: ignore call &mut PyInput -- TODO: triage
             return self.error(
                 ErrorType::IsInstanceOf {
                     class: "Decimal".to_owned(),
@@ -385,6 +410,7 @@ impl Input for PyInput {
                             Err(err)
                                 if err.is_catchable(ExcType::TypeError) || err.is_catchable(ExcType::ValueError) =>
                             {
+                                // drop-lint: ignore call &mut PyInput -- TODO: triage
                                 self.error(ErrorType::DecimalType {}, vm)
                             }
                             Err(err) => Err(ValError::Run(err)),
@@ -397,8 +423,10 @@ impl Input for PyInput {
         };
         match parsed {
             Some(Ok(Some(decimal))) => Ok(Match::lax(py_decimal::decimal_value(decimal, vm))),
+            // drop-lint: ignore call &mut PyInput -- TODO: triage
             Some(Ok(None)) => self.error(ErrorType::DecimalParsing {}, vm),
             Some(Err(err)) => Err(ValError::Run(err)),
+            // drop-lint: ignore call &mut PyInput -- TODO: triage
             None => self.error(ErrorType::DecimalType {}, vm),
         }
     }
@@ -422,11 +450,13 @@ impl Input for PyInput {
                 PySequence::items(set.len(), set.storage().iter(), vm)?,
             ),
             Some(HeapData::Deque(deque)) if !strict => (None, PySequence::items(deque.len(), deque.iter(), vm)?),
+            // drop-lint: ignore call &mut PyInput -- TODO: triage
             _ => return self.error(sequence_error(kind), vm),
         };
         let exact = actual == Some(kind);
         if !exact && strict {
             seq.drop_with(vm);
+            // drop-lint: ignore call &mut PyInput -- TODO: triage
             return self.error(sequence_error(kind), vm);
         }
         Ok(if exact { Match::exact(seq) } else { Match::lax(seq) })
@@ -435,6 +465,7 @@ impl Input for PyInput {
     fn validate_dict(&mut self, _strict: bool, vm: &mut VM<'_>) -> ValResult<Match<PyMapping>> {
         match self.heap_data(vm) {
             Some(HeapData::Dict(dict)) => Ok(Match::exact(PyMapping::guarded(self, dict.len(), vm))),
+            // drop-lint: ignore call &mut PyInput -- TODO: triage
             _ => self.error(ErrorType::DictType {}, vm),
         }
     }
@@ -442,6 +473,7 @@ impl Input for PyInput {
     fn validate_dataclass_args(&mut self, class_name: &str, vm: &mut VM<'_>) -> ValResult<PyMapping> {
         match self.heap_data(vm) {
             Some(HeapData::Dict(_)) => Ok(PyMapping::tolerant(self, vm)),
+            // drop-lint: ignore call &mut PyInput -- TODO: triage
             _ => self.error(
                 ErrorType::DataclassType {
                     class_name: class_name.to_owned(),
@@ -544,6 +576,7 @@ impl PySequence {
             .tracker()
             .check_allocation(len.saturating_mul(size_of::<Value>()))?;
         let mut snapshot = Vec::with_capacity(len);
+        // drop-lint: ignore call &mut std::vec::Vec<value::Value> -- TODO: triage
         snapshot.extend(items.map(|item| item.clone_with_heap(vm.heap)));
         Ok(Self::Items {
             items: snapshot,

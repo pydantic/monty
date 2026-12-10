@@ -431,6 +431,9 @@ impl<'a> Callees<'a> {
         {
             return false;
         }
+        if method == "map" && result_args(ty).is_some() && self.wraps_payload(item, payload, output) {
+            return true;
+        }
         if BOX_NEW.is_match(item) {
             return owners.may_own(output, false)
                 && (output == format!("Box<{payload}>") || output == format!("std::boxed::Box<{payload}>"));

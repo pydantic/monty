@@ -58,6 +58,7 @@ pub(super) struct Callees<'a> {
     invokers: HashSet<(usize, usize)>,
     native_pointers: Vec<String>,
     constructed: HashMap<&'a str, HashSet<usize>>,
+    payload_constructors: HashMap<&'a str, (&'a str, &'a str)>,
 }
 
 impl<'a> Callees<'a> {
@@ -153,6 +154,12 @@ impl<'a> Callees<'a> {
             name = Cow::Owned(format!("<{} as From<{}>>::from", &conversion[2], &conversion[1]));
         }
         let arguments = mir.arguments(call);
+        if let ([(place, ty)], [arg]) = (moves, arguments)
+            && arg.local() == Some(*place)
+            && self.wraps_payload(call.callee, ty, destination)
+        {
+            return true;
+        }
         if let Some(method) = PY_TRAIT.captures(call.callee) {
             let declaration = format!("PyTrait::{}", &method[1]);
             if let Some(ids) = self.direct.get(declaration.as_str())

@@ -352,6 +352,69 @@ fn caller(_1: Owner, _2: Owner) -> Parcel {
 }
 
 #[test]
+fn payload_constructors_forward_directly_and_as_result_mappers() {
+    let dir = tempdir().unwrap();
+    let source = dir.path().join("parcel.rs");
+    let header = "impl<T> Parcel<T>";
+    fs::write(&source, format!("{header} {{")).unwrap();
+    let text = r"
+fn parcel::<impl at SPAN>::pack(_1: T) -> parcel::Parcel<T> {
+    let mut _0: pkg::parcel::Parcel<T>;
+    bb0: {
+        _0 = parcel::Parcel::<T> { item: move _1 };
+        return;
+    }
+}
+fn direct(_1: Owner) -> () {
+    let _2: pkg::parcel::Parcel<Owner>;
+    bb0: {
+        _2 = parcel::Parcel::<Owner>::pack(move _1) -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        drop(_2) -> [return: bb2, unwind continue];
+    }
+    bb2: {
+        return;
+    }
+}
+fn mapped(_1: Result<Owner, ()>) -> Result<pkg::parcel::Parcel<Owner>, ()> {
+    let mut _0: Result<pkg::parcel::Parcel<Owner>, ()>;
+    bb0: {
+        _0 = Result::<Owner, ()>::map::<parcel::Parcel<Owner>, fn(Owner) -> parcel::Parcel<Owner> {parcel::Parcel::<Owner>::pack}>(move _1, parcel::Parcel::<Owner>::pack) -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        return;
+    }
+}".replace("SPAN", &format!("{}:1:1: 1:{}", source.display(), header.len()+1));
+    let findings = |text: &str| {
+        scan(
+            &Mir::parse(text).unwrap(),
+            "owned = ['Owner']",
+            ScanMode::WholeCrate,
+            false,
+        )
+        .unwrap()
+        .into_iter()
+        .map(|f| (f.function, f.operation))
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(findings(&text), [("direct".to_owned(), "drop".to_owned())]);
+    let lost = findings(&text.replace("_0 = parcel::Parcel::<T> { item: move _1 };", "drop(_1) -> [return: bb1, unwind continue];\n    }\n    bb1: {\n        _0 = replacement() -> [return: bb2, unwind continue];\n    }\n    bb2: {"));
+    assert_eq!(
+        lost.iter()
+            .filter(|(_, op)| op.starts_with("unmodeled call"))
+            .map(|(function, _)| function.as_str())
+            .collect::<Vec<_>>(),
+        ["direct", "mapped"]
+    );
+    assert!(
+        findings(&text.replace("pkg::parcel::Parcel<Owner>", "other::parcel::Parcel<Owner>"))
+            .iter()
+            .any(|(f, op)| f == "mapped" && op.starts_with("unmodeled call"))
+    );
+}
+
+#[test]
 fn enum_layout_distinguishes_unit_variants_from_payloads() {
     let root = tempdir().unwrap();
     let src = root.path().join("crates/monty/src");

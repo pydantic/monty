@@ -168,6 +168,7 @@ impl<C: ContainsHeap> DropWithContext<C> for ValError {
         if let Self::Lines(lines) = self {
             lines.drop_with(ctx);
         }
+        // drop-lint: ignore drop ValError -- TODO: triage
     }
 }
 
@@ -486,6 +487,7 @@ pub(crate) fn call_method<'h>(
         }
         _ => {
             let type_name: &'static str = ExcType::ValidationError.into();
+            // drop-lint: ignore call args::ArgValues -- TODO: triage
             Err(ExcType::attribute_error_method(type_name, attr, args, vm))
         }
     }

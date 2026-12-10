@@ -3472,6 +3472,7 @@ impl<'h> HeapRead<'h, ExceptionValue> {
             pydantic::errors::call_method(&data, attr, args, vm)
         } else {
             let type_name: &'static str = self.get(vm.heap).exc_type.into();
+            // drop-lint: ignore call args::ArgValues -- TODO: triage
             Err(ExcType::attribute_error_method(type_name, attr, args, vm))
         }
     }

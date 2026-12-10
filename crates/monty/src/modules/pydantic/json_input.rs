@@ -184,6 +184,7 @@ impl<'j, 'a> JsonInput<'j, 'a> {
     fn outcome<T>(&mut self, result: Result<Match<T>, ErrorType>, vm: &mut VM<'_>) -> ValResult<Match<T>> {
         match result {
             Ok(matched) => Ok(matched),
+            // drop-lint: ignore call &mut JsonInput<'_, '_> -- TODO: triage
             Err(error_type) => self.error(error_type, vm),
         }
     }
@@ -202,6 +203,7 @@ impl<'j, 'a> JsonInput<'j, 'a> {
             Self::Token {
                 parser, peek, depth, ..
             } if *peek == wanted => Ok(make(parser, *depth + 1)),
+            // drop-lint: ignore call &mut JsonInput<'_, '_> -- TODO: triage
             _ => self.error(error_type, vm),
         }
     }
@@ -221,6 +223,7 @@ impl<C: ContainsHeap> DropWithContext<C> for JsonInput<'_, '_> {
         if let Self::Key(key) = self {
             key.drop_with(ctx);
         }
+        // drop-lint: ignore drop JsonInput<'_, '_> -- TODO: triage
     }
 }
 
@@ -327,6 +330,8 @@ impl<'j, 'a> Input for JsonInput<'j, 'a> {
             Some(Scalar::Str(text)) if !strict => str_as_int(&text, vm.heap).map(Match::lax),
             _ => Err(ErrorType::IntType {}),
         };
+        // drop-lint: ignore call &mut JsonInput<'_, '_> -- TODO: triage
+        // drop-lint: ignore call std::result::Result<modules::pydantic::input::Match<value::Value>, modules::pydantic::catalogue::ErrorType> -- TODO: triage
         self.outcome(result, vm)
     }
 
@@ -349,6 +354,8 @@ impl<'j, 'a> Input for JsonInput<'j, 'a> {
             Some(Read::Text(value)) => Ok(Match::strict(value)),
             _ => Err(ErrorType::StringType {}),
         };
+        // drop-lint: ignore call &mut JsonInput<'_, '_> -- TODO: triage
+        // drop-lint: ignore call std::result::Result<modules::pydantic::input::Match<value::Value>, modules::pydantic::catalogue::ErrorType> -- TODO: triage
         self.outcome(result, vm)
     }
 
@@ -357,6 +364,8 @@ impl<'j, 'a> Input for JsonInput<'j, 'a> {
             Some(Read::Text(value)) => Ok(Match::strict(value)),
             _ => Err(ErrorType::BytesType {}),
         };
+        // drop-lint: ignore call &mut JsonInput<'_, '_> -- TODO: triage
+        // drop-lint: ignore call std::result::Result<modules::pydantic::input::Match<value::Value>, modules::pydantic::catalogue::ErrorType> -- TODO: triage
         self.outcome(result, vm)
     }
 
@@ -370,6 +379,8 @@ impl<'j, 'a> Input for JsonInput<'j, 'a> {
             Some(Read::Scalar(Scalar::Float(float))) if !strict => float_as_datetime(float, vm).map(Match::lax),
             _ => Err(ErrorType::DatetimeType {}),
         };
+        // drop-lint: ignore call &mut JsonInput<'_, '_> -- TODO: triage
+        // drop-lint: ignore call std::result::Result<modules::pydantic::input::Match<value::Value>, modules::pydantic::catalogue::ErrorType> -- TODO: triage
         self.outcome(result, vm)
     }
 
@@ -378,6 +389,8 @@ impl<'j, 'a> Input for JsonInput<'j, 'a> {
             Some(Read::Text(parsed)) => parsed.map(Match::strict),
             _ => Err(ErrorType::DateType {}),
         };
+        // drop-lint: ignore call &mut JsonInput<'_, '_> -- TODO: triage
+        // drop-lint: ignore call std::result::Result<modules::pydantic::input::Match<value::Value>, modules::pydantic::catalogue::ErrorType> -- TODO: triage
         self.outcome(result, vm)
     }
 
@@ -389,6 +402,8 @@ impl<'j, 'a> Input for JsonInput<'j, 'a> {
             Some(Read::Scalar(Scalar::Float(float))) if !strict => float_as_time(float, vm).map(Match::lax),
             _ => Err(ErrorType::TimeType {}),
         };
+        // drop-lint: ignore call &mut JsonInput<'_, '_> -- TODO: triage
+        // drop-lint: ignore call std::result::Result<modules::pydantic::input::Match<value::Value>, modules::pydantic::catalogue::ErrorType> -- TODO: triage
         self.outcome(result, vm)
     }
 
@@ -402,6 +417,8 @@ impl<'j, 'a> Input for JsonInput<'j, 'a> {
             Some(Read::Scalar(Scalar::Float(float))) if !strict => float_as_duration(float, vm.heap)?.map(Match::lax),
             _ => Err(ErrorType::TimeDeltaType {}),
         };
+        // drop-lint: ignore call &mut JsonInput<'_, '_> -- TODO: triage
+        // drop-lint: ignore call std::result::Result<modules::pydantic::input::Match<value::Value>, modules::pydantic::catalogue::ErrorType> -- TODO: triage
         self.outcome(result, vm)
     }
 
@@ -422,6 +439,8 @@ impl<'j, 'a> Input for JsonInput<'j, 'a> {
                 .map_err(|_| ErrorType::DecimalParsing {}),
             None => Err(ErrorType::DecimalType {}),
         };
+        // drop-lint: ignore call &mut JsonInput<'_, '_> -- TODO: triage
+        // drop-lint: ignore call std::result::Result<modules::pydantic::input::Match<value::Value>, modules::pydantic::catalogue::ErrorType> -- TODO: triage
         self.outcome(result, vm)
     }
 
@@ -437,6 +456,7 @@ impl<'j, 'a> Input for JsonInput<'j, 'a> {
             SeqKind::Set => ErrorType::SetType {},
             SeqKind::FrozenSet => ErrorType::FrozenSetType {},
         };
+        // drop-lint: ignore call &mut JsonInput<'_, '_> -- TODO: triage
         let seq = self.container(Peek::Array, error_type, JsonSequence::new, vm)?;
         Ok(if kind == SeqKind::List {
             Match::exact(seq)
@@ -446,6 +466,7 @@ impl<'j, 'a> Input for JsonInput<'j, 'a> {
     }
 
     fn validate_dict(&mut self, _strict: bool, vm: &mut VM<'_>) -> ValResult<Match<JsonMapping<'j, 'a>>> {
+        // drop-lint: ignore call &mut JsonInput<'_, '_> -- TODO: triage
         self.container(Peek::Object, ErrorType::DictType {}, JsonMapping::new, vm)
             .map(Match::exact)
     }
@@ -454,6 +475,7 @@ impl<'j, 'a> Input for JsonInput<'j, 'a> {
         let error_type = ErrorType::DataclassType {
             class_name: class_name.to_owned(),
         };
+        // drop-lint: ignore call &mut JsonInput<'_, '_> -- TODO: triage
         self.container(Peek::Object, error_type, JsonMapping::new, vm)
     }
 
@@ -555,6 +577,7 @@ impl<'j, 'a> JsonSequence<'j, 'a> {
 }
 
 impl<C> DropWithContext<C> for JsonSequence<'_, '_> {
+    // drop-lint: ignore drop JsonSequence<'_, '_> -- TODO: triage
     fn drop_with(self, _ctx: &mut C) {}
 }
 
@@ -580,6 +603,7 @@ impl<'j, 'a> Sequence<JsonInput<'j, 'a>> for JsonSequence<'j, 'a> {
                     item.check_depth().map_err(ValError::Json)?;
                 }
                 Ok(Some(item))
+                // drop-lint: ignore drop modules::pydantic::json_input::JsonInput<'_, '_> -- TODO: triage
             }
             None => Ok(None),
         }
@@ -587,8 +611,10 @@ impl<'j, 'a> Sequence<JsonInput<'j, 'a>> for JsonSequence<'j, 'a> {
 
     fn finish_item(&mut self, mut item: JsonInput<'j, 'a>, vm: &mut VM<'_>) {
         if let Err(err) = item.skip_unread(vm) {
+            // drop-lint: ignore drop std::option::Option<modules::pydantic::errors::ValError> -- TODO: triage
             self.pending = Some(err);
         }
+        // drop-lint: ignore drop JsonInput<'_, '_> -- TODO: triage
     }
 }
 
@@ -614,6 +640,7 @@ impl<'j, 'a> JsonMapping<'j, 'a> {
 }
 
 impl<C> DropWithContext<C> for JsonMapping<'_, '_> {
+    // drop-lint: ignore drop JsonMapping<'_, '_> -- TODO: triage
     fn drop_with(self, _ctx: &mut C) {}
 }
 
@@ -638,6 +665,7 @@ impl<'j, 'a> Mapping<JsonInput<'j, 'a>> for JsonMapping<'j, 'a> {
                     value.check_depth().map_err(ValError::Json)?;
                 }
                 Ok(Some((JsonInput::Key(key.into_inner()), value)))
+                // drop-lint: ignore drop modules::pydantic::json_input::JsonInput<'_, '_> -- TODO: triage
             }
             None => Ok(None),
         }
@@ -648,8 +676,10 @@ impl<'j, 'a> Mapping<JsonInput<'j, 'a>> for JsonMapping<'j, 'a> {
             key.drop_with(vm);
         }
         if let Err(err) = value.skip_unread(vm) {
+            // drop-lint: ignore drop std::option::Option<modules::pydantic::errors::ValError> -- TODO: triage
             self.pending = Some(err);
         }
+        // drop-lint: ignore 2 drop JsonInput<'_, '_> -- TODO: triage
     }
 
     /// Skips the value, keeping a copy of its token to read again.

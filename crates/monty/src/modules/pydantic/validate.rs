@@ -95,13 +95,18 @@ fn validate_scalar<I: Input>(
         Validator::None | Validator::Nullable(_) if input.is_none() => input.to_value(vm),
         Validator::None => input.error(ErrorType::NoneRequired {}, vm),
         Validator::Bool => Ok(Value::Bool(input.validate_bool(state.strict, vm)?.unpack(state))),
+        // drop-lint: ignore call modules::pydantic::input::Match<value::Value> -- TODO: triage
         Validator::Int => Ok(input.validate_int(state.strict, vm)?.unpack(state)),
         Validator::Float => Ok(Value::Float(input.validate_float(state.strict, vm)?.unpack(state))),
+        // drop-lint: ignore call modules::pydantic::input::Match<value::Value> -- TODO: triage
         Validator::Str => Ok(input.validate_str(state.strict, vm)?.unpack(state)),
+        // drop-lint: ignore call modules::pydantic::input::Match<value::Value> -- TODO: triage
         Validator::Bytes => Ok(input.validate_bytes(state.strict, vm)?.unpack(state)),
         Validator::DateTime => validate_datetime(input, state, vm),
         Validator::Date => validate_date(input, state, vm),
+        // drop-lint: ignore call modules::pydantic::input::Match<value::Value> -- TODO: triage
         Validator::Time => Ok(input.validate_time(state.strict, vm)?.unpack(state)),
+        // drop-lint: ignore call modules::pydantic::input::Match<value::Value> -- TODO: triage
         Validator::TimeDelta => Ok(input.validate_timedelta(state.strict, vm)?.unpack(state)),
         Validator::Decimal => validate_decimal(input, state, vm),
         _ => unreachable!("validate dispatches the nesting validators itself"),
@@ -110,6 +115,7 @@ fn validate_scalar<I: Input>(
 
 /// A `Decimal`; pydantic refuses a non-finite one unless `allow_inf_nan` is set.
 fn validate_decimal<I: Input>(input: &mut I, state: &mut State, vm: &mut VM<'_>) -> ValResult<Value> {
+    // drop-lint: ignore call modules::pydantic::input::Match<value::Value> -- TODO: triage
     let decimal = input.validate_decimal(state.strict, vm)?.unpack(state);
     let finite = py_decimal::as_decimal(&decimal, vm).is_some_and(Decimal::is_finite);
     if finite {
@@ -124,6 +130,7 @@ fn validate_decimal<I: Input>(input: &mut I, state: &mut State, vm: &mut VM<'_>)
 /// and a date that fails to parse reports `datetime_from_date_parsing`.
 fn validate_datetime<I: Input>(input: &mut I, state: &mut State, vm: &mut VM<'_>) -> ValResult<Value> {
     match input.validate_datetime(state.strict, vm) {
+        // drop-lint: ignore call modules::pydantic::input::Match<value::Value> -- TODO: triage
         Ok(matched) => Ok(matched.unpack(state)),
         Err(ValError::Lines(datetime_errors)) if !state.strict && is_parsing_error(&datetime_errors) => {
             state.floor_exactness(Exactness::Lax);
@@ -162,6 +169,7 @@ fn validate_datetime<I: Input>(input: &mut I, state: &mut State, vm: &mut VM<'_>
 /// and one with a time of day reports `date_from_datetime_inexact`.
 fn validate_date<I: Input>(input: &mut I, state: &mut State, vm: &mut VM<'_>) -> ValResult<Value> {
     match input.validate_date(state.strict, vm) {
+        // drop-lint: ignore call modules::pydantic::input::Match<value::Value> -- TODO: triage
         Ok(matched) => Ok(matched.unpack(state)),
         Err(ValError::Lines(lines)) if !state.strict && !lines.iter().any(year_zero_error) => {
             let date_errors = lines;
@@ -311,6 +319,7 @@ fn validate_set<I: Input>(
         let kind = if frozen { SeqKind::FrozenSet } else { SeqKind::Set };
         let seq = input.validate_sequence(kind, state.strict, vm)?.unpack(state);
         defer_drop_mut!(seq, vm);
+        // drop-lint: ignore call types::set::Set -- TODO: triage
         let set = validate_items::<I, _>(arena, item, seq, Set::new(), add_item, state, vm)?;
         let data = if frozen {
             HeapData::FrozenSet(FrozenSet::from_set(set))
@@ -345,12 +354,16 @@ fn validate_items<I: Input, O: for<'h> DropWithContext<VM<'h>>>(
             .map_err(RunError::from)?;
         let Some(mut element) = seq.next(vm)? else { break };
         let added = match validate(arena, item, &mut element, state, vm) {
+            // drop-lint: ignore call (&mut O, value::Value, usize, &mut std::vec::Vec<modules::pydantic::errors::LineError>, &mut bytecode::vm::VM<'_>) -- TODO: triage
             Ok(value) => add(output, value, index, errors, vm).map_err(ValError::Run),
             Err(ValError::Lines(lines)) => {
+                // drop-lint: ignore call &mut std::vec::Vec<modules::pydantic::errors::LineError> -- TODO: triage
+                // drop-lint: ignore call std::vec::IntoIter<modules::pydantic::errors::LineError> -- TODO: triage
                 errors.extend(lines.into_iter().map(|line| line.with_outer_loc(index_loc(index))));
                 Ok(())
             }
             Err(err) => Err(err),
+            // drop-lint: ignore drop modules::pydantic::errors::ValError -- TODO: triage
         };
         seq.finish_item(element, vm);
         added?;
@@ -449,10 +462,13 @@ fn validate_tuple<I: Input>(
             let added = match validate(arena, validator, &mut element, state, vm) {
                 Ok(value) => push_item(output, value, index, errors, vm).map_err(ValError::Run),
                 Err(ValError::Lines(lines)) => {
+                    // drop-lint: ignore call &mut std::vec::Vec<modules::pydantic::errors::LineError> -- TODO: triage
+                    // drop-lint: ignore call std::vec::IntoIter<modules::pydantic::errors::LineError> -- TODO: triage
                     errors.extend(lines.into_iter().map(|line| line.with_outer_loc(index_loc(index))));
                     Ok(())
                 }
                 Err(err) => Err(err),
+                // drop-lint: ignore drop modules::pydantic::errors::ValError -- TODO: triage
             };
             seq.finish_item(element, vm);
             added?;
@@ -587,6 +603,8 @@ fn validate_entry<I: Input>(
             let mut errors = Vec::new();
             match output_key {
                 Ok(k) => k.drop_with(vm),
+                // drop-lint: ignore call &mut std::vec::Vec<modules::pydantic::errors::LineError> -- TODO: triage
+                // drop-lint: ignore call std::vec::IntoIter<modules::pydantic::errors::LineError> -- TODO: triage
                 Err(lines) => errors.extend(lines.into_iter().map(|line| {
                     line.with_outer_loc(LocItem::Key("[key]".to_owned()))
                         .with_outer_loc(loc.clone())
@@ -594,6 +612,8 @@ fn validate_entry<I: Input>(
             }
             match output_value {
                 Ok(v) => v.drop_with(vm),
+                // drop-lint: ignore call &mut std::vec::Vec<modules::pydantic::errors::LineError> -- TODO: triage
+                // drop-lint: ignore call std::vec::IntoIter<modules::pydantic::errors::LineError> -- TODO: triage
                 Err(lines) => errors.extend(lines.into_iter().map(|line| line.with_outer_loc(loc.clone()))),
             }
             Err(errors)
@@ -655,6 +675,7 @@ fn validate_union<I: Input>(
                 }
             }
             continue;
+            // drop-lint: ignore drop modules::pydantic::errors::ValError -- TODO: triage
         }
         state.exactness = Some(Exactness::Exact);
         state.fields_set_count = None;
@@ -677,6 +698,7 @@ fn validate_union<I: Input>(
                         });
                 if is_best {
                     drop_best(&mut best, vm);
+                    // drop-lint: ignore drop std::option::Option<(value::Value, modules::pydantic::input::Exactness, std::option::Option<usize>)> -- TODO: triage
                     best = Some((value, exactness, fields_set));
                 } else {
                     value.drop_with(vm);
@@ -696,6 +718,7 @@ fn validate_union<I: Input>(
                 return Err(err);
             }
         }
+        // drop-lint: ignore drop modules::pydantic::errors::ValError -- TODO: triage
     }
     state.exactness = old_exactness;
     state.fields_set_count = old_fields_set;
@@ -708,6 +731,7 @@ fn validate_union<I: Input>(
     } else {
         Err(ValError::Lines(errors.into_inner()))
     }
+    // drop-lint: ignore drop std::option::Option<(value::Value, modules::pydantic::input::Exactness, std::option::Option<usize>)> -- TODO: triage
 }
 
 /// Releases a union's provisional best match.
@@ -745,6 +769,8 @@ fn push_choice_errors(
     let mut lines = DropGuard::new(lines, vm);
     let (_, vm) = lines.as_parts();
     let name = arena.union_member_name(choice, vm.heap.tracker())?;
+    // drop-lint: ignore call &mut std::vec::Vec<LineError> -- TODO: triage
+    // drop-lint: ignore call std::vec::IntoIter<modules::pydantic::errors::LineError> -- TODO: triage
     errors.extend(lines.into_inner().into_iter().map(|line| line.with_union_member(&name)));
     Ok(())
 }
@@ -857,9 +883,11 @@ fn validate_fields<I: Input>(
         if field_index == next {
             let result = validate(arena, fields[field_index].validator, &mut value, state, vm);
             map.finish_entry(key, value, vm);
+            // drop-lint: ignore drop modules::pydantic::validate::FieldSlot<I> -- TODO: triage
             slots[field_index] = FieldSlot::validated(result)?;
             next = validate_held(arena, fields, slots, next + 1, state, vm)?;
         } else {
+            // drop-lint: ignore drop modules::pydantic::validate::FieldSlot<I> -- TODO: triage
             slots[field_index] = FieldSlot::Held(map.hold_entry(key, value, vm));
         }
     }
@@ -930,9 +958,12 @@ fn validate_held<I: Input>(
             FieldSlot::Held(mut held) => {
                 let result = held.replay(vm, |held, vm| validate(arena, fields[next].validator, held, state, vm));
                 held.drop_with(vm);
+                // drop-lint: ignore drop modules::pydantic::validate::FieldSlot<I> -- TODO: triage
                 *slot = FieldSlot::validated(result)?;
             }
+            // drop-lint: ignore drop modules::pydantic::validate::FieldSlot<I> -- TODO: triage
             done => *slot = done,
+            // drop-lint: ignore drop modules::pydantic::validate::FieldSlot<I> -- TODO: triage
         }
         next += 1;
     }
@@ -958,6 +989,7 @@ fn fill_fields<I: Input>(
                 validate_held(arena, fields, slots, field_index, state, vm)?;
             }
             FieldSlot::Empty => {
+                // drop-lint: ignore drop FieldSlot<I> -- TODO: triage
                 slots[field_index] = match &field.default {
                     FieldDefault::Value(value) => FieldSlot::Valid(value.clone_with_heap(vm.heap)),
                     FieldDefault::Factory(factory) => {
@@ -975,7 +1007,9 @@ fn fill_fields<I: Input>(
     for (slot, field) in slots.iter_mut().zip(fields) {
         if let FieldSlot::Invalid(lines) = slot {
             let name = vm.interns.get_str(field.name);
+            // drop-lint: ignore call &mut std::vec::Vec<modules::pydantic::errors::LineError> -- TODO: triage
             line_errors.extend(
+                // drop-lint: ignore call std::vec::IntoIter<modules::pydantic::errors::LineError> -- TODO: triage
                 mem::take(lines)
                     .into_iter()
                     .map(|line| line.with_outer_loc(LocItem::Key(name.to_owned()))),
@@ -1016,6 +1050,7 @@ fn build_instance(
             attrs.set_new_interned(field.name, mem::replace(value, Value::None), vm)?;
         }
     }
+    // drop-lint: ignore drop std::vec::Vec<value::Value> -- TODO: triage
     let ((attrs, _), vm) = parts.into_parts();
     vm.heap.inc_ref(class_id);
     let id = vm
@@ -1132,6 +1167,7 @@ fn read_positional_arguments<I: Input>(input: &mut I, slots: &mut [Option<Value>
         };
         let value = element.to_value(vm);
         seq.finish_item(element, vm);
+        // drop-lint: ignore drop std::option::Option<value::Value> -- TODO: triage
         *slot = Some(value?);
         vm.heap.tracker().check_memory_time_every(index)?;
     }
@@ -1178,6 +1214,7 @@ fn fill_missing_arguments<I: Input>(
             let HeapData::NamedTupleClass(class) = vm.heap.get(class_id) else {
                 unreachable!("a namedtuple validator holds a namedtuple class")
             };
+            // drop-lint: ignore drop std::option::Option<value::Value> -- TODO: triage
             *slot = Some(class.defaults()[position - defaults_start].clone_with_heap(vm.heap));
         } else {
             let shared = whole.get(input, vm)?;

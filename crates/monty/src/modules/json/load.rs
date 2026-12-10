@@ -237,7 +237,7 @@ pub(crate) fn materialize_json_value(
     let hooks = NumberHooks::default();
     let mut cache = mem::take(&mut vm.json_string_cache);
     let result = parse_json_value_from_peek(peek, jiter, depth, &mut cache, &hooks, vm);
-    vm.json_string_cache = cache;
+    mem::replace(&mut vm.json_string_cache, cache).drop_with(vm.heap);
     result
 }
 
