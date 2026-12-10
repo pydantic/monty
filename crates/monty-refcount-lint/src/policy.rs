@@ -1,11 +1,11 @@
 use std::{
     collections::HashMap,
     error::Error,
-    fmt::{self, Write as _},
-    fs, io,
+    fmt, fs, io,
     io::Write,
     mem,
     path::{Path, PathBuf},
+    process::ExitCode,
 };
 
 use super::Mir;
@@ -36,7 +36,7 @@ impl fmt::Display for AuditError {
 
 impl Error for AuditError {}
 
-/// Print unwaived findings and a summary. Returns true if any findings block the gate.
+/// Print diagnostics and the summary. Invalid annotations take exit code 2 over ordinary findings (1).
 pub fn report_findings(
     mir: &Mir<'_>,
     findings: &[Finding],
@@ -44,17 +44,24 @@ pub fn report_findings(
     source_root: &Path,
     out: &mut impl Write,
     color: bool,
-) -> Result<bool, Box<dyn Error>> {
+) -> Result<ExitCode, Box<dyn Error>> {
     let mut policy = IgnorePolicy::load(source_root)?;
     let findings: Vec<_> = findings
         .iter()
         .filter(|f| !(f.snapshot && f.detached) || explicit_discard(&f.operation))
         .collect();
-    let indices = policy.match_findings(mir, &findings);
+    let sites: Vec<_> = findings
+        .iter()
+        .map(|finding| AnnotationSite::new(mir, finding))
+        .collect();
+    let mut counts = HashMap::new();
+    for site in sites.iter().flatten() {
+        *counts.entry(site).or_insert(0) += 1;
+    }
     let (mut blocking, mut ignored, mut allowed) = (0, 0, 0);
     let mut sources = HashMap::new();
-    for (finding, index) in findings.into_iter().zip(indices) {
-        if index.is_some_and(|i| policy.ignores[i].matches == policy.ignores[i].expected) {
+    for (finding, site) in findings.into_iter().zip(&sites) {
+        if site.as_ref().is_some_and(|site| policy.suppresses(site, counts[site])) {
             if explicit_discard(&finding.operation) {
                 allowed += 1;
             } else {
@@ -74,30 +81,56 @@ pub fn report_findings(
             },
             SourceSpan::location,
         );
-        write_diagnostic(out, finding, &location, span, &mut sources, color)?;
+        write_diagnostic(
+            out,
+            &finding_message(finding),
+            &location,
+            span.as_ref(),
+            &mut sources,
+            color,
+        )?;
+        if let Some(site) = site {
+            site.write_hint(out, counts[site])?;
+        }
+        writeln!(out)?;
     }
-    writeln!(out, "{blocking} blocking; {ignored} ignored; {allowed} allowed")?;
+    let invalid = policy.into_errors();
+    for (span, message) in &invalid {
+        write_diagnostic(out, message, &span.location(), Some(span), &mut sources, color)?;
+        writeln!(out)?;
+    }
+    let errors = blocking + invalid.len();
+    if errors == 0 {
+        writeln!(out, "{}", style("Lint OK", "1;32", color))?;
+    }
+    let noun = if errors == 1 { "error" } else { "errors" };
+    writeln!(out, "{errors} {noun}; {ignored} ignored; {allowed} allowed")?;
     out.flush()?;
-    policy.validate()?;
-    Ok(blocking != 0)
+    Ok(if !invalid.is_empty() {
+        ExitCode::from(2)
+    } else if blocking != 0 {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
 }
 
-struct SourceSpan<'a> {
-    path: &'a str,
+struct SourceSpan {
+    path: String,
     line: usize,
     column: usize,
     end_column: Option<usize>,
 }
 
-impl<'a> SourceSpan<'a> {
-    fn parse(span: &'a str) -> Option<Self> {
+impl SourceSpan {
+    fn parse(span: &str) -> Option<Self> {
         let (start, end) = span.rsplit_once(": ")?;
         let (start, column) = start.rsplit_once(':')?;
         let (path, line) = start.rsplit_once(':')?;
         let (end_line, end_column) = end.split_once(':')?;
         let line = line.parse().ok()?;
         Some(Self {
-            path,
+            path: path.to_owned(),
             line,
             column: column.parse().ok()?,
             end_column: (end_line.parse() == Ok(line))
@@ -145,21 +178,13 @@ fn style(text: &str, code: &str, color: bool) -> String {
     }
 }
 
-/// Render a source-first finding without inferring what construct produced a MIR drop.
-fn write_diagnostic<'a>(
-    out: &mut dyn Write,
-    finding: &Finding,
-    location: &str,
-    span: Option<SourceSpan<'a>>,
-    sources: &mut HashMap<&'a str, Option<String>>,
-    color: bool,
-) -> io::Result<()> {
+fn finding_message(finding: &Finding) -> String {
     let ty = finding
         .ty
         .replace("std::option::Option", "Option")
         .replace("value::Value", "Value");
     let operation = finding.operation.as_str();
-    let message = if operation == "drop" {
+    if operation == "drop" {
         format!("`{ty}` may be dropped without `drop_with`")
     } else if operation.starts_with("unmodeled call ") {
         format!("cannot verify that this call handles ownership of `{ty}`")
@@ -167,31 +192,92 @@ fn write_diagnostic<'a>(
         format!("cannot verify ownership transfer of `{ty}`")
     } else {
         format!("`{operation}` may discard `{ty}` without `drop_with`")
-    };
+    }
+}
+
+fn write_diagnostic(
+    out: &mut dyn Write,
+    message: &str,
+    location: &str,
+    span: Option<&SourceSpan>,
+    sources: &mut HashMap<String, Option<String>>,
+    color: bool,
+) -> io::Result<()> {
     let label = style("error[refcount]", "1;31", color);
     let arrow = style("-->", "1;34", color);
     writeln!(out, "{label}: {message}\n  {arrow} {location}")?;
     if let Some(span) = span
         && let Some(source) = sources
-            .entry(span.path)
-            .or_insert_with(|| fs::read_to_string(span.path).ok())
+            .entry(span.path.clone())
+            .or_insert_with(|| fs::read_to_string(&span.path).ok())
     {
         span.write_excerpt(out, source, color)?;
     }
-    writeln!(out)
+    Ok(())
+}
+
+/// The parts of a finding that a source annotation can select.
+#[derive(Hash, PartialEq, Eq)]
+struct AnnotationSite<'a> {
+    path: PathBuf,
+    line: usize,
+    operation: &'a str,
+    ty: &'a str,
+}
+
+impl<'a> AnnotationSite<'a> {
+    fn new(mir: &Mir<'_>, finding: &'a Finding) -> Option<Self> {
+        let operation = match finding.operation.as_str() {
+            "drop" => "drop",
+            "unmodeled ownership transfer" => "transfer",
+            operation if operation.starts_with("unmodeled call ") => "call",
+            operation if explicit_discard(operation) => operation,
+            _ => return None,
+        };
+        let span = SourceSpan::parse(mir.source_span(finding.line)?)?;
+        Some(Self {
+            path: Path::new(&span.path).canonicalize().ok()?,
+            line: span.line,
+            operation,
+            ty: &finding.ty,
+        })
+    }
+
+    fn write_hint(&self, out: &mut impl Write, count: usize) -> io::Result<()> {
+        let directive = if explicit_discard(self.operation) {
+            if count != 1 {
+                return writeln!(
+                    out,
+                    "note: an allow must select one explicit discard; this selector matches {count}"
+                );
+            }
+            "allow".to_owned()
+        } else if count == 1 {
+            "ignore".to_owned()
+        } else {
+            format!("ignore {count}")
+        };
+        writeln!(
+            out,
+            "if audited, add above the source line and supply a reason:\n// drop-lint: {directive} {} {} --",
+            self.operation, self.ty
+        )
+    }
 }
 
 struct Ignore {
     operation: String,
     ty: String,
-    location: String,
+    span: SourceSpan,
     expected: usize,
     matches: usize,
+    duplicate: bool,
 }
 
 #[derive(Default)]
 struct IgnorePolicy {
     ignores: Vec<Ignore>,
+    errors: Vec<(SourceSpan, String)>,
     index: HashMap<PathBuf, HashMap<usize, Vec<usize>>>,
 }
 
@@ -215,53 +301,64 @@ impl IgnorePolicy {
         }
         let lines = self.index.entry(path.canonicalize().map_err(io_error)?).or_default();
         let mut pending = Vec::new();
-        let mut source = text.lines().map(str::trim).enumerate().peekable();
-        while let Some((index, text)) = source.next() {
+        let mut source = text.lines().enumerate().peekable();
+        while let Some((index, raw)) = source.next() {
             let line = index + 1;
+            let text = raw.trim();
             if text.starts_with("// drop-lint:") {
-                let location = format!("{}:{line}", path.display());
-                let ((expected, operation, ty), reason) = text
+                let span = SourceSpan {
+                    path: path.display().to_string(),
+                    line,
+                    column: raw.chars().take_while(|c| c.is_whitespace()).count() + 1,
+                    end_column: Some(raw.trim_end().chars().count() + 1),
+                };
+                let selector = text
                     .strip_prefix("// drop-lint: ")
                     .and_then(|directive| {
                         [" -- ", " — "]
                             .into_iter()
                             .filter_map(|separator| {
-                                directive
-                                    .split_once(separator)
-                                    .or_else(|| directive.strip_suffix(separator.trim_end()).map(|selector| (selector, "")))
+                                directive.split_once(separator).or_else(|| {
+                                    directive
+                                        .strip_suffix(separator.trim_end())
+                                        .map(|selector| (selector, ""))
+                                })
                             })
                             .min_by_key(|(selector, _)| selector.len())
                     })
-                    .and_then(|(selector, reason)| Some((annotation_selector(selector)?, reason)))
-                    .ok_or_else(|| {
-                        AuditError(format!(
-                            "{location}: expected `ignore [count] <drop|call|transfer>` or `allow <explicit discard>` followed by `<type> -- <reason>`"
-                        ))
-                    })?;
-                let mut has_reason = !reason.trim().is_empty();
-                while let Some((_, continuation)) =
-                    source.next_if(|(_, text)| text.starts_with("// ") && !text.starts_with("// drop-lint:"))
-                {
-                    has_reason |= !continuation[3..].trim().is_empty();
+                    .and_then(|(selector, reason)| Some((annotation_selector(selector)?, reason)));
+                let mut has_reason = selector.is_some_and(|(_, reason)| !reason.trim().is_empty());
+                while let Some((_, continuation)) = source.next_if(|(_, text)| {
+                    let text = text.trim();
+                    text.starts_with("// ") && !text.starts_with("// drop-lint:")
+                }) {
+                    has_reason |= !continuation.trim()[3..].trim().is_empty();
                 }
+                let Some(((expected, operation, ty), _)) = selector else {
+                    self.errors.push((span, "expected `ignore [count] <drop|call|transfer>` or `allow <explicit discard>` followed by `<type> -- <reason>`".into()));
+                    continue;
+                };
                 if !has_reason {
-                    return Err(AuditError(format!("{location}: missing drop-lint ignore reason")));
+                    self.errors.push((span, "missing drop-lint ignore reason".into()));
+                    continue;
                 }
-                if pending.iter().any(|&index: &usize| {
+                if let Some(index) = pending.iter().copied().find(|&index: &usize| {
                     let prior = &self.ignores[index];
                     prior.operation == operation && prior.ty == ty
                 }) {
-                    return Err(AuditError(format!(
-                        "{location}: duplicate drop-lint annotation for {operation} {ty}"
-                    )));
+                    self.ignores[index].duplicate = true;
+                    self.errors
+                        .push((span, format!("duplicate drop-lint annotation for {operation} {ty}")));
+                    continue;
                 }
                 pending.push(self.ignores.len());
                 self.ignores.push(Ignore {
                     operation: operation.to_owned(),
                     ty: ty.to_owned(),
-                    location,
+                    span,
                     expected,
                     matches: 0,
+                    duplicate: false,
                 });
             } else if !pending.is_empty() {
                 if text.is_empty() || text.starts_with("//") {
@@ -274,41 +371,24 @@ impl IgnorePolicy {
         Ok(())
     }
 
-    /// Count every match before suppressing any findings.
-    fn match_findings(&mut self, mir: &Mir<'_>, findings: &[&Finding]) -> Vec<Option<usize>> {
-        findings
-            .iter()
-            .map(|finding| {
-                let operation = match finding.operation.as_str() {
-                    "drop" => "drop",
-                    "unmodeled ownership transfer" => "transfer",
-                    operation if operation.starts_with("unmodeled call ") => "call",
-                    operation if explicit_discard(operation) => operation,
-                    _ => return None,
-                };
-                let span = SourceSpan::parse(mir.source_span(finding.line)?)?;
-                let path = Path::new(span.path).canonicalize().ok()?;
-                let index = self.index.get(&path)?.get(&span.line)?.iter().copied().find(|&index| {
-                    let entry = &self.ignores[index];
-                    entry.operation == operation && entry.ty == finding.ty
-                })?;
-                self.ignores[index].matches += 1;
-                Some(index)
-            })
-            .collect()
+    fn suppresses(&mut self, site: &AnnotationSite<'_>, count: usize) -> bool {
+        let indices = self.index.get(&site.path).and_then(|lines| lines.get(&site.line));
+        for &index in indices.into_iter().flatten() {
+            let entry = &mut self.ignores[index];
+            if entry.operation == site.operation && entry.ty == site.ty {
+                entry.matches = count;
+                return !entry.duplicate && count == entry.expected;
+            }
+        }
+        false
     }
 
-    fn validate(&self) -> Result<(), AuditError> {
-        let mut invalid = self
+    fn into_errors(mut self) -> Vec<(SourceSpan, String)> {
+        for entry in self
             .ignores
-            .iter()
-            .filter(|entry| entry.matches != entry.expected)
-            .peekable();
-        if invalid.peek().is_none() {
-            return Ok(());
-        }
-        let mut message = String::from("refcount ignore policy is out of date (ignore counts must match exactly):");
-        for entry in invalid {
+            .into_iter()
+            .filter(|entry| !entry.duplicate && entry.matches != entry.expected)
+        {
             let problem = if entry.expected != 1 {
                 format!("ignore expected {} findings, matched {}", entry.expected, entry.matches)
             } else if entry.matches == 0 {
@@ -316,14 +396,10 @@ impl IgnorePolicy {
             } else {
                 format!("ambiguous ignore: {} findings matched", entry.matches)
             };
-            write!(
-                message,
-                "\n  {problem}: {} ({} {})",
-                entry.location, entry.operation, entry.ty
-            )
-            .expect("writing a string is infallible");
+            self.errors
+                .push((entry.span, format!("{problem} ({} {})", entry.operation, entry.ty)));
         }
-        Err(AuditError(message))
+        self.errors
     }
 }
 

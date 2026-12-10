@@ -1,4 +1,9 @@
-use std::{fs, path::Path, process::Command};
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::Path,
+    process::{Command, ExitCode},
+};
 
 use monty_refcount_lint::{Finding, Mir, ScanMode, report_findings, scan};
 use tempfile::tempdir;
@@ -33,11 +38,11 @@ fn annotated(path: &Path, line: usize) -> String {
     )
 }
 
-fn report(text: &str, findings: &[Finding], root: &Path) -> (String, Result<bool, String>) {
+fn report(text: &str, findings: &[Finding], root: &Path) -> (String, ExitCode) {
     let mir = Mir::parse(text).unwrap();
     let mut out = Vec::new();
     let result = report_findings(&mir, findings, Path::new("input.mir"), root, &mut out, false);
-    (String::from_utf8(out).unwrap(), result.map_err(|e| e.to_string()))
+    (String::from_utf8(out).unwrap(), result.unwrap())
 }
 
 #[test]
@@ -62,7 +67,7 @@ fn cli_always_applies_annotations_and_reports_its_verdict_on_stdout() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        "error[refcount]: `Value` may be dropped without `drop_with`\n  --> crates/monty/src/example.rs:2:5\n  |\n2 |     drop(value);\n  |     ^^^^^^^^^^^\n\n1 blocking; 0 ignored; 0 allowed\n"
+        "error[refcount]: `Value` may be dropped without `drop_with`\n  --> crates/monty/src/example.rs:2:5\n  |\n2 |     drop(value);\n  |     ^^^^^^^^^^^\nif audited, add above the source line and supply a reason:\n// drop-lint: ignore drop Value --\n\n1 error; 0 ignored; 0 allowed\n"
     );
 
     fs::write(
@@ -72,21 +77,35 @@ fn cli_always_applies_annotations_and_reports_its_verdict_on_stdout() {
     .unwrap();
     let output = run(&["input.mir"]);
     assert!(output.status.success());
-    assert_eq!(output.stdout, b"0 blocking; 1 ignored; 0 allowed\n");
-    fs::write(
-        &source,
-        "// drop-lint: ignore drop Other -- audited\n    drop(value);\n",
-    )
-    .unwrap();
+    assert_eq!(output.stdout, b"Lint OK\n0 errors; 1 ignored; 0 allowed\n");
+    let annotation = "// drop-lint: ignore drop Other -- audited";
+    fs::write(&source, format!("    {annotation}\n    drop(value);\n")).unwrap();
     let output = run(&["input.mir"]);
     assert_eq!(output.status.code(), Some(2));
+    assert_eq!(output.stderr, b"");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("error[refcount]: stale ignore: no finding matched (drop Other)"));
+    let underline = "^".repeat(annotation.len());
     assert!(
-        String::from_utf8(output.stderr)
-            .unwrap()
-            .contains("stale ignore: no finding matched")
+        stdout.ends_with(&format!(
+            ":1:5\n  |\n1 |     {annotation}\n  |     {underline}\n\n2 errors; 0 ignored; 0 allowed\n"
+        )),
+        "{stdout}"
     );
     assert_eq!(run(&["input.mir", "--include-unwind"]).status.code(), Some(2));
     assert!(run(&["--help"]).status.success());
+}
+
+#[test]
+fn color_highlights_only_the_success_line() {
+    let root = tempdir().unwrap();
+    let mir = Mir::parse(OWNER).unwrap();
+    let mut out = Vec::new();
+    assert_eq!(
+        report_findings(&mir, &[], Path::new("input.mir"), root.path(), &mut out, true).unwrap(),
+        ExitCode::SUCCESS
+    );
+    assert_eq!(out, b"\x1b[1;32mLint OK\x1b[0m\n0 errors; 0 ignored; 0 allowed\n");
 }
 
 #[test]
@@ -106,7 +125,7 @@ fn allowances_and_ignores_match_only_their_operation_line_and_type() {
     ];
     assert_eq!(
         report(&text, &findings, root.path()),
-        ("0 blocking; 1 ignored; 1 allowed\n".into(), Ok(false))
+        ("Lint OK\n0 errors; 1 ignored; 1 allowed\n".into(), ExitCode::SUCCESS)
     );
     for (text, wrong) in [
         (annotated(&source, 4), finding("drop")),
@@ -121,8 +140,9 @@ fn allowances_and_ignores_match_only_their_operation_line_and_type() {
         ),
     ] {
         let (output, result) = report(&text, &[wrong], root.path());
-        assert!(output.ends_with("1 blocking; 0 ignored; 0 allowed\n"));
-        assert!(result.unwrap_err().contains("stale ignore: no finding matched"));
+        assert!(output.ends_with("3 errors; 0 ignored; 0 allowed\n"));
+        assert_eq!(result, ExitCode::from(2));
+        assert!(output.contains("stale ignore: no finding matched"));
     }
 }
 
@@ -137,23 +157,22 @@ fn multiline_reasons_must_be_nonempty_and_adjacent_to_the_site() {
         )
         .unwrap();
         let text = annotated(&source, reason.lines().count() + 1);
-        assert_eq!(report(&text, &[finding("drop")], root.path()).1, Ok(false));
+        assert_eq!(report(&text, &[finding("drop")], root.path()).1, ExitCode::SUCCESS);
     }
     fs::write(
         &source,
         "// drop-lint: ignore drop Value -- audited\n// continuation\n\ndrop(value);\n",
     )
     .unwrap();
-    assert!(
-        report(&annotated(&source, 4), &[finding("drop")], root.path())
-            .1
-            .is_err()
+    assert_eq!(
+        report(&annotated(&source, 4), &[finding("drop")], root.path()).1,
+        ExitCode::from(2)
     );
     fs::write(&source, "// drop-lint: ignore drop Value --\ndrop(value);\n").unwrap();
-    assert_eq!(
-        report(OWNER, &[], root.path()).1,
-        Err(format!("{}:1: missing drop-lint ignore reason", source.display()))
-    );
+    let (output, result) = report(OWNER, &[], root.path());
+    assert_eq!(result, ExitCode::from(2));
+    assert!(output.contains("error[refcount]: missing drop-lint ignore reason"));
+    assert!(output.ends_with("1 error; 0 ignored; 0 allowed\n"));
 }
 
 #[test]
@@ -175,14 +194,65 @@ fn count_mismatches_suppress_nothing() {
             let findings: Vec<_> = (0..count).map(|_| finding(op)).collect();
             let (output, result) = report(&text, &findings, root.path());
             if count == expected {
-                assert_eq!(result, Ok(false));
+                assert_eq!(result, ExitCode::SUCCESS);
             } else {
-                assert_eq!(output.matches("error[refcount]").count(), count);
-                assert!(output.ends_with(&format!("{count} blocking; 0 ignored; 0 allowed\n")));
-                assert!(result.unwrap_err().contains(&format!("{}:1", source.display())));
+                assert!(!output.contains("Lint OK"));
+                let errors = count + 1;
+                assert_eq!(output.matches("error[refcount]").count(), errors);
+                let noun = if errors == 1 { "error" } else { "errors" };
+                assert!(output.ends_with(&format!("{errors} {noun}; 0 ignored; 0 allowed\n")));
+                assert_eq!(result, ExitCode::from(2));
             }
         }
     }
+}
+
+#[test]
+fn malformed_annotations_do_not_hide_findings_and_hints_round_trip() {
+    let root = tempdir().unwrap();
+    let source = root.path().join("owner.rs");
+    fs::write(
+        root.path().join("another.rs"),
+        "// drop-lint: ignore transfer -- missing type\nother();\n",
+    )
+    .unwrap();
+    fs::write(&source, "// drop-lint: ignore drop Value -- audited\n// drop-lint: ignore call -- missing type\n// drop-lint: allow Option::map_or Value --\n    discard(value);\n").unwrap();
+    let ty = "std::vec::Vec<value::Value>";
+    let call = || Finding {
+        ty: ty.into(),
+        ..finding("unmodeled call append")
+    };
+    let findings = [call(), call(), finding("drop"), finding("Option::map_or")];
+    let (output, result) = report(&annotated(&source, 4), &findings, root.path());
+    assert_eq!(result, ExitCode::from(2));
+    for location in ["another.rs:1:", "owner.rs:2:", "owner.rs:3:"] {
+        assert!(output.contains(location), "{output}");
+    }
+    assert!(output.ends_with("6 errors; 1 ignored; 0 allowed\n"));
+    let hints: BTreeSet<_> = output
+        .lines()
+        .filter(|line| line.starts_with("// drop-lint:"))
+        .collect();
+    assert_eq!(
+        hints,
+        [
+            "// drop-lint: ignore 2 call std::vec::Vec<value::Value> --",
+            "// drop-lint: allow Option::map_or Value --"
+        ]
+        .into()
+    );
+    fs::remove_file(root.path().join("another.rs")).unwrap();
+    let mut fixed = String::from("// drop-lint: ignore drop Value -- audited\n");
+    for hint in hints {
+        fixed.push_str(hint);
+        fixed.push_str(" audited\n");
+    }
+    fixed.push_str("    discard(value);\n");
+    fs::write(&source, fixed).unwrap();
+    assert_eq!(
+        report(&annotated(&source, 4), &findings, root.path()),
+        ("Lint OK\n0 errors; 3 ignored; 1 allowed\n".into(), ExitCode::SUCCESS)
+    );
 }
 
 #[test]
@@ -200,17 +270,13 @@ fn rejects_invalid_selectors_duplicates_and_legacy_policy_keys() {
             format!("// drop-lint: {selector} Value -- audited\ndiscard(value);\n"),
         )
         .unwrap();
-        assert!(report(OWNER, &[], root.path()).1.is_err());
+        assert_eq!(report(OWNER, &[], root.path()).1, ExitCode::from(2));
     }
     let annotation = "// drop-lint: ignore drop Value -- audited\n";
     fs::write(&source, format!("{annotation}{annotation}drop(value);\n")).unwrap();
-    assert_eq!(
-        report(OWNER, &[], root.path()).1,
-        Err(format!(
-            "{}:2: duplicate drop-lint annotation for drop Value",
-            source.display()
-        ))
-    );
+    let (output, status) = report(OWNER, &[], root.path());
+    assert_eq!(status, ExitCode::from(2));
+    assert!(output.contains("error[refcount]: duplicate drop-lint annotation for drop Value"));
     let mir = Mir::parse(OWNER).unwrap();
     for key in ["finding_ignores", "discard_exceptions"] {
         assert!(
@@ -239,6 +305,7 @@ fn explicit_discard_cannot_be_ignored_or_detached() {
         },
     ];
     let (output, result) = report(&annotated(&source, 2), &findings, root.path());
-    assert!(output.ends_with("1 blocking; 0 ignored; 0 allowed\n"));
-    assert!(result.unwrap_err().contains("stale ignore: no finding matched"));
+    assert!(output.ends_with("2 errors; 0 ignored; 0 allowed\n"));
+    assert_eq!(result, ExitCode::from(2));
+    assert!(output.contains("stale ignore: no finding matched"));
 }

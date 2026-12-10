@@ -37,6 +37,5 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
     let color = stdout.is_terminal()
         && env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
         && env::var_os("TERM").is_none_or(|value| value != "dumb");
-    let blocking = report_findings(&mir, &findings, path, Path::new("crates/monty/src"), &mut stdout, color)?;
-    Ok(if blocking { ExitCode::FAILURE } else { ExitCode::SUCCESS })
+    report_findings(&mir, &findings, path, Path::new("crates/monty/src"), &mut stdout, color)
 }

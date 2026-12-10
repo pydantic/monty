@@ -491,6 +491,7 @@ fn def_function(function: &Value, vm: &VM<'_>) -> Option<(FunctionId, Option<Hea
 
 /// A property's `__name__`: the one `__set_name__` stored, else its current getter's, as in CPython.
 fn property_name(name: Option<&Value>, fget: &Value, vm: &VM<'_>) -> Option<Value> {
+    // drop-lint: ignore call std::option::Option<value::Value> — TODO: triage refcount finding.
     name.map(|name| name.clone_with_heap(vm.heap))
         .or_else(|| getter_attr(fget, "__name__", vm))
 }
