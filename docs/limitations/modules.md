@@ -36,6 +36,7 @@ in the next feed, and after a dump (see [random.md](random.md)).
 | `dataclasses`   | [dataclasses.md](dataclasses.md)      |
 | `datetime`      | [datetime.md](datetime.md)            |
 | `decimal`       | [decimal.md](decimal.md)              |
+| `difflib`       | [vendored](#vendored-cpython-modules) |
 | `errno`         | [errno.md](errno.md)                  |
 | `fnmatch`       | [fnmatch.md](fnmatch.md)              |
 | `functools`     | [functools.md](functools.md)          |
@@ -105,7 +106,7 @@ typeshed's `abc` declarations.
 
 ## Vendored CPython modules
 
-`colorsys`, `heapq`, `html` (with `html.entities`, `html.parser` and their helper `_markupbase`), `io`, `keyword`, `operator`, `quopri`, `shlex`, `stat`, `string`, `textwrap`, `this`, `token` and `types` run Python source
+`colorsys`, `difflib`, `heapq`, `html` (with `html.entities`, `html.parser` and their helper `_markupbase`), `io`, `keyword`, `operator`, `quopri`, `shlex`, `stat`, `string`, `textwrap`, `this`, `token` and `types` run Python source
 copied from the CPython 3.15 release pinned in `crates/monty/stdlib/vendor.toml`.
 See [string.md](string.md) and [types.md](types.md) for their omitted APIs.
 They differ from CPython's modules in how they are loaded:
@@ -203,6 +204,17 @@ A start tag left open across about a megabyte of input, such as `<a href='` with
 Monty ignores `re.ASCII`, so inside `<script>`, `<style>`, `<title>` and the other raw-text elements an end tag whose
 name differs only by a non-ASCII case variant is not kept as text: `<style>a</ſtyle>b</style>` reports the data `a`
 and `b` and drops `</ſtyle>`, where CPython reports `a</ſtyle>b`.
+
+`difflib` is patched because Monty has no `_colorize` module and no lazy imports.
+
+- `SequenceMatcher[str]` raises `TypeError: type 'SequenceMatcher' is not subscriptable`, since Monty does not look up
+    `__class_getitem__` on a class (see [typing.md](typing.md)); the type checker still accepts it.
+- `unified_diff(..., color=True)` never adds colour codes, even where CPython would (for example with `FORCE_COLOR`
+    set).
+- `diff_bytes` raises `NotImplementedError` when an argument holds a non-ASCII byte, because it decodes with the
+    `surrogateescape` handler (see [encoding.md](encoding.md)).
+- `HtmlDiff.make_file(charset=...)` raises `LookupError` for a charset Monty has no codec for, such as `iso-8859-1`
+    (see [encoding.md](encoding.md)).
 
 ## Star imports
 

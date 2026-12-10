@@ -15,6 +15,11 @@ pub(super) const SOURCES: &[VendoredSource] = &[
         source: include_str!("../../../stdlib/Lib/colorsys.py"),
     },
     VendoredSource {
+        name: "difflib",
+        file: "difflib.py",
+        source: include_str!("../../../stdlib/Lib/difflib.py"),
+    },
+    VendoredSource {
         name: "heapq",
         file: "heapq.py",
         source: include_str!("../../../stdlib/Lib/heapq.py"),
