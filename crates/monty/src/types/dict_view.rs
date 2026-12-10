@@ -12,6 +12,7 @@ use crate::{
     types::{
         Dict, LazyHeapSet, PyTrait, Set, Tuple, Type, TypeRef,
         dict::{DictItemIterator, DictKeyIterator, DictValueIterator},
+        frozendict::AnyDict,
         iter::checked_preallocation_hint,
         sequence::SequenceItems,
         set::SetStorage,
@@ -31,21 +32,17 @@ pub(crate) trait DictView {
 
     /// Returns the live dictionary backing this view.
     fn dict<'a>(&self, heap: &'a Heap) -> &'a Dict {
-        let HeapData::Dict(dict) = heap.get(self.dict_id()) else {
-            panic!("dict view must always reference a dict");
-        };
-        dict
+        heap.get(self.dict_id())
+            .as_any_dict()
+            .expect("dict view must always reference a dict or frozendict")
     }
 }
 
-/// Reads the dict behind a keys, items or values view.
+/// Reads the dict or frozendict behind a keys, items or values view.
 ///
-/// Panics if `dict_id` is not a dict, which a view's constructor rules out.
-fn read_view_dict<'h>(dict_id: HeapId, vm: &VM<'h>) -> HeapObjectRead<'h, Dict> {
-    let HeapReadOutput::Dict(dict) = vm.heap.read(dict_id) else {
-        panic!("dict view must always reference a dict");
-    };
-    dict
+/// Panics if `dict_id` is neither, which a view's constructor rules out.
+fn read_view_dict<'h>(dict_id: HeapId, vm: &VM<'h>) -> AnyDict<'h> {
+    AnyDict::read_id(dict_id, vm.heap).expect("dict view must always reference a dict or frozendict")
 }
 
 /// Live view returned by `dict.keys()`.
@@ -76,13 +73,13 @@ impl<'h> HeapRead<'h, DictKeysView> {
         SetLikeView::Keys(self.get(vm.heap).dict_id)
     }
 
-    fn dict(&self, vm: &mut VM<'h>) -> HeapObjectRead<'h, Dict> {
+    fn dict(&self, vm: &mut VM<'h>) -> AnyDict<'h> {
         read_view_dict(self.get(vm.heap).dict_id, vm)
     }
 
     fn eq_set(&self, other: &HeapRead<'h, SetStorage>, vm: &mut VM<'h>) -> RunResult<bool> {
         dict_keys_eq_set_like(
-            &self.dict(vm),
+            &self.dict(vm).dict(),
             other.get(vm.heap).len(),
             |item, vm| other.contains(item, vm),
             vm,
@@ -94,7 +91,8 @@ impl<'h> HeapRead<'h, DictKeysView> {
     /// Dict-view operators always produce ordinary `set` results in CPython,
     /// so the VM uses this helper as the left-hand-side snapshot for `| ^ -`.
     pub(crate) fn to_set(&self, vm: &mut VM<'h>) -> RunResult<Set> {
-        let dict = self.dict(vm);
+        let source = self.dict(vm);
+        let dict = source.dict();
         let capacity = Set::preallocation_capacity(dict.get(vm.heap).len(), vm.heap.tracker())?;
         let iter = dict.iter(vm)?;
         defer_drop_mut!(iter, vm);
@@ -137,8 +135,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DictKeysView> {
     /// Delegates to the backing dict's key lookup.
     fn py_contains_impl(&self, item: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         let dict_id = self.get(vm.heap).dict_id();
-        let dict = read_view_dict(dict_id, vm);
-        dict.contains_key(item, vm).map(Some)
+        read_view_dict(dict_id, vm).contains_key(item, vm).map(Some)
     }
 
     fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
@@ -167,8 +164,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DictKeysView> {
                 let left = self.dict(vm);
                 let right = other.dict(vm);
                 dict_keys_eq_set_like(
-                    &left,
-                    right.get(vm.heap).len(),
+                    &left.dict(),
+                    right.dict().get(vm.heap).len(),
                     |key, vm| right.contains_key(key, vm),
                     vm,
                 )
@@ -176,7 +173,13 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DictKeysView> {
             }
             Some(HeapReadOutput::DictItemsView(other)) => {
                 let view = other.set_like(vm);
-                dict_keys_eq_set_like(&self.dict(vm), view.len(vm), |key, vm| view.contains(key, vm), vm).map(Some)
+                dict_keys_eq_set_like(
+                    &self.dict(vm).dict(),
+                    view.len(vm),
+                    |key, vm| view.contains(key, vm),
+                    vm,
+                )
+                .map(Some)
             }
             Some(other) => other.set_storage().map(|storage| self.eq_set(&storage, vm)).transpose(),
             None => Ok(None),
@@ -217,7 +220,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DictKeysView> {
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
         f.write_str("dict_keys([")?;
-        write_dict_keys_contents(f, &self.dict(vm), vm, heap_ids)?;
+        write_dict_keys_contents(f, &self.dict(vm).dict(), vm, heap_ids)?;
         Ok(f.write_str("])")?)
     }
 }
@@ -258,13 +261,13 @@ impl<'h> HeapRead<'h, DictItemsView> {
         SetLikeView::Items(self.get(vm.heap).dict_id)
     }
 
-    fn dict(&self, vm: &mut VM<'h>) -> HeapObjectRead<'h, Dict> {
+    fn dict(&self, vm: &mut VM<'h>) -> AnyDict<'h> {
         read_view_dict(self.get(vm.heap).dict_id, vm)
     }
 
     fn eq_set(&self, other: &HeapRead<'h, SetStorage>, vm: &mut VM<'h>) -> RunResult<bool> {
         dict_items_eq_set_like(
-            &self.dict(vm),
+            &self.dict(vm).dict(),
             other.get(vm.heap).len(),
             |item, vm| other.contains(item, vm),
             vm,
@@ -276,7 +279,8 @@ impl<'h> HeapRead<'h, DictItemsView> {
     /// Each item is allocated as a 2-tuple so later set-like operators and
     /// membership checks observe standard Python tuple semantics.
     pub(crate) fn to_set(&self, vm: &mut VM<'h>) -> RunResult<Set> {
-        let dict = self.dict(vm);
+        let source = self.dict(vm);
+        let dict = source.dict();
         let capacity = Set::preallocation_capacity(dict.get(vm.heap).len(), vm.heap.tracker())?;
         let iter = dict.iter(vm)?;
         defer_drop_mut!(iter, vm);
@@ -346,13 +350,13 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DictItemsView> {
                 }
                 let left = self.dict(vm);
                 let right = other.dict(vm);
-                Ok(Some(left.eq_dict(&right, vm)?))
+                Ok(Some(left.dict().eq_dict(&right.dict(), vm)?))
             }
             Some(HeapReadOutput::DictKeysView(other)) => {
                 let right = other.dict(vm);
                 dict_items_eq_set_like(
-                    &self.dict(vm),
-                    right.get(vm.heap).len(),
+                    &self.dict(vm).dict(),
+                    right.dict().get(vm.heap).len(),
                     |item, vm| right.contains_key(item, vm),
                     vm,
                 )
@@ -397,7 +401,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DictItemsView> {
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
         f.write_str("dict_items([")?;
-        write_dict_items_contents(f, &self.dict(vm), vm, heap_ids)?;
+        write_dict_items_contents(f, &self.dict(vm).dict(), vm, heap_ids)?;
         Ok(f.write_str("])")?)
     }
 }
@@ -439,7 +443,7 @@ impl DictView for DictValuesView {
 }
 
 impl<'h> HeapRead<'h, DictValuesView> {
-    fn dict(&self, vm: &mut VM<'h>) -> HeapObjectRead<'h, Dict> {
+    fn dict(&self, vm: &mut VM<'h>) -> AnyDict<'h> {
         read_view_dict(self.get(vm.heap).dict_id, vm)
     }
 }
@@ -452,7 +456,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DictValuesView> {
     /// Values are not indexed, so this is a linear scan of the backing dict.
     fn py_contains_impl(&self, item: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         let dict_id = self.get(vm.heap).dict_id();
-        let dict = read_view_dict(dict_id, vm);
+        let source = read_view_dict(dict_id, vm);
+        let dict = source.dict();
         let iter = dict.iter(vm)?;
         defer_drop_mut!(iter, vm);
         while let Some(value) = iter.next_value(vm)? {
@@ -488,7 +493,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DictValuesView> {
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
         f.write_str("dict_values([")?;
-        write_dict_values_contents(f, &self.dict(vm), vm, heap_ids)?;
+        write_dict_values_contents(f, &self.dict(vm).dict(), vm, heap_ids)?;
         Ok(f.write_str("])")?)
     }
 }
@@ -643,10 +648,10 @@ impl SetLikeView {
     }
 
     fn len(self, vm: &VM<'_>) -> usize {
-        self.dict(vm).get(vm.heap).len()
+        self.dict(vm).dict().get(vm.heap).len()
     }
 
-    fn dict<'h>(self, vm: &VM<'h>) -> HeapObjectRead<'h, Dict> {
+    fn dict<'h>(self, vm: &VM<'h>) -> AnyDict<'h> {
         read_view_dict(self.dict_id(), vm)
     }
 
@@ -663,7 +668,7 @@ impl SetLikeView {
                 };
                 defer_drop!(key, vm);
                 defer_drop!(value, vm);
-                let Some(stored) = dict.dict_get(key, vm)? else {
+                let Some(stored) = dict.dict().dict_get_as(key, dict.key_role(), vm)? else {
                     return Ok(false);
                 };
                 defer_drop!(stored, vm);

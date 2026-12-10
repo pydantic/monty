@@ -10,7 +10,10 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     intern::StaticStrings,
-    types::{Class, Dict, List, PyTrait, Tuple, Type, TypeRef, bind_method, descriptor, type_ref::c3_merge},
+    types::{
+        Class, Dict, List, PyTrait, Tuple, Type, TypeRef, bind_method, descriptor, frozendict::any_dict,
+        type_ref::c3_merge,
+    },
     value::Value,
 };
 
@@ -112,7 +115,7 @@ fn create_class(
         let got = bases.py_type(vm).cpython_arg_name(vm.heap, vm.interns);
         return Err(ExcType::type_error_bad_arg_pos("type.__new__", 2, "tuple", got));
     };
-    let Some(source) = namespace.get_as::<Dict>(vm.heap) else {
+    let Some(source) = any_dict(namespace, vm.heap) else {
         let got = namespace.py_type(vm).cpython_arg_name(vm.heap, vm.interns);
         return Err(ExcType::type_error_bad_arg_pos(
             "type.__new__",

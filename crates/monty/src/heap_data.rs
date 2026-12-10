@@ -21,7 +21,7 @@ use crate::{
     hash::HashValue,
     heap::{HeapId, HeapItem, HeapObjectRead},
     intern::FunctionId,
-    types::{LazyHeapSet, LongInt, PyTrait, Type, TypeRef, str::PyStr},
+    types::{Dict, LazyHeapSet, LongInt, PyTrait, Type, TypeRef, str::PyStr},
     value::Value,
 };
 
@@ -58,6 +58,8 @@ macro_rules! heap_payloads {
             NamedTupleClass(boxed $crate::types::NamedTupleClass),
             #[serde(rename = "D")]
             Dict(inline $crate::types::Dict),
+            /// A `frozendict`; boxed, its cached hash taking it past the slot ceiling.
+            FrozenDict(boxed $crate::types::FrozenDict),
             DictKeysView(inline $crate::types::DictKeysView),
             DictItemsView(inline $crate::types::DictItemsView),
             DictValuesView(inline $crate::types::DictValuesView),
@@ -245,6 +247,15 @@ const MAX_HEAP_DATA_SIZE: usize = if cfg!(target_pointer_width = "64") { 80 } el
 const _: () = assert!(mem::size_of::<HeapData>() <= MAX_HEAP_DATA_SIZE);
 
 impl HeapData {
+    /// The entries of a `dict` (or `defaultdict` / `Counter`) or `frozendict`.
+    pub(crate) fn as_any_dict(&self) -> Option<&Dict> {
+        match self {
+            Self::Dict(dict) => Some(dict),
+            Self::FrozenDict(frozen) => Some(frozen.dict()),
+            _ => None,
+        }
+    }
+
     /// Returns whether this heap data type can participate in reference cycles.
     ///
     /// Only container types that can hold references to other heap objects need to be
@@ -268,6 +279,7 @@ impl HeapData {
             | Self::NamedTuple(_)
             | Self::NamedTupleClass(_)
             | Self::Dict(_)
+            | Self::FrozenDict(_)
             | Self::DictKeysView(_)
             | Self::DictItemsView(_)
             | Self::DictValuesView(_)
@@ -383,7 +395,8 @@ impl HeapData {
             Self::Deque(_) => Type::Deque,
             Self::Tuple(_) | Self::NamedTuple(_) => Type::Tuple,
             Self::NamedTupleClass(_) => Type::Type,
-            Self::Dict(_) => Type::Dict,
+            Self::Dict(dict) => dict.kind_type(),
+            Self::FrozenDict(_) => Type::FrozenDict,
             Self::Partial(_) => Type::Partial,
             Self::Random(_) => Type::Random,
             Self::HashObject(hash) => hash.algorithm().py_type(),

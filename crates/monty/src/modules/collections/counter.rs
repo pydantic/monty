@@ -23,8 +23,13 @@ use crate::{
     resource_checks::check_repeat_size,
     sorting::{py_eq_item, py_lt, sort_indices, sort_indices_by},
     types::{
-        Dict, List, PyTrait, Tuple, Type, dict::dict_update, iter::collect_owned_iterable, key_hash::plain_hash,
-        py_trait::CmpOrder, str::PyStr,
+        Dict, FrozenDict, List, PyTrait, Tuple, Type,
+        dict::{DictKind, dict_update},
+        frozendict::{AnyDict, any_dict},
+        iter::collect_owned_iterable,
+        key_hash::plain_hash,
+        py_trait::CmpOrder,
+        str::PyStr,
     },
     value::{VALUE_SIZE, Value},
 };
@@ -74,6 +79,24 @@ pub(crate) fn call_unbound<'h>(
         defer_drop!(class, vm);
         return vm.call_function(class, ArgValues::One(copy));
     }
+    if receiver_type == Type::FrozenDict {
+        let ((receiver, args), vm) = pending.into_parts();
+        defer_drop!(receiver, vm);
+        let Some(AnyDict::Frozen(frozen)) = AnyDict::read(receiver, vm.heap) else {
+            unreachable!("receiver is a frozendict")
+        };
+        return match name {
+            Some(StaticStrings::Update) => frozen_counter_update(&frozen, args, false, vm).map(CallResult::from),
+            Some(StaticStrings::Subtract) => frozen_counter_update(&frozen, args, true, vm).map(CallResult::from),
+            // The read-only methods run on a plain-dict copy of the entries.
+            _ => {
+                let copy = frozen.entries().copy_as(DictKind::plain(), vm)?;
+                let copy = Value::allocate(copy, vm.heap);
+                defer_drop!(copy, vm);
+                call(&mut copy.py_value(vm), args, vm)
+            }
+        };
+    }
     if !receiver_type.is_subclass_of(Type::Dict.into(), vm.heap) {
         // Without a source or keyword counts, these Python methods never access self.
         if matches!(name, Some(StaticStrings::Update | StaticStrings::Subtract))
@@ -91,6 +114,51 @@ pub(crate) fn call_unbound<'h>(
     let ((receiver, args), vm) = pending.into_parts();
     defer_drop!(receiver, vm);
     call(&mut receiver.py_value(vm), args, vm)
+}
+
+/// `Counter.update` / `Counter.subtract` called unbound on a frozendict: only the
+/// argument checks and errors CPython's Python methods reach before mutating `self`.
+fn frozen_counter_update<'h>(
+    receiver: &HeapObjectRead<'h, FrozenDict>,
+    args: ArgValues,
+    subtract: bool,
+    vm: &mut VM<'h>,
+) -> RunResult<Value> {
+    let (pos, kwargs) = args.into_parts();
+    defer_drop_mut!(pos, vm);
+    defer_drop!(kwargs, vm);
+    let name = if subtract { "Counter.subtract" } else { "Counter.update" };
+    let total = pos.len();
+    if total > 1 {
+        return Err(ExcType::type_error_too_many_positional_range(name, 1, 2, total + 1, 0));
+    }
+    if let Some(source) = pos.next() {
+        defer_drop!(source, vm);
+        let adds_counts = if let Some(source) = any_dict(source, vm.heap) {
+            if !subtract && receiver.get(vm.heap).dict().is_empty() {
+                return Err(ExcType::type_error_counter_super("frozendict"));
+            }
+            !source.is_empty()
+        } else if matches!(source, Value::None) {
+            false
+        } else {
+            let items: Vec<Value> = collect_owned_iterable(source.clone_with_heap(vm), vm)?;
+            let adds_counts = !items.is_empty();
+            items.drop_with(vm);
+            adds_counts
+        };
+        if adds_counts {
+            return Err(ExcType::type_error_not_sub_assignment("frozendict"));
+        }
+    }
+    if kwargs.is_empty() {
+        Ok(Value::None)
+    } else {
+        Err(ExcType::attribute_error(
+            "frozendict",
+            if subtract { "subtract" } else { "update" },
+        ))
+    }
 }
 
 /// Adds (or subtracts) `delta` from two counts, with CPython's operator wording
@@ -249,7 +317,7 @@ pub(crate) fn counter_update<'h>(
     if let Some(source) = source
         && !matches!(source, Value::None)
     {
-        let is_mapping = matches!(&source, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Dict(_)));
+        let is_mapping = matches!(&source, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Dict(_) | HeapData::FrozenDict(_)));
         if is_mapping {
             defer_drop!(source, vm);
             let Value::Ref(src_id) = source else {
@@ -258,18 +326,18 @@ pub(crate) fn counter_update<'h>(
             // Only an empty additive update can copy counts verbatim; other updates
             // must add to existing counts, and subtract must negate incoming counts.
             if !subtract && counter.get(vm.heap).is_empty() {
-                let Some(src) = vm.heap.read_as::<Dict>(*src_id) else {
-                    unreachable!("mapping is a dict");
+                let Some(src) = AnyDict::read_id(*src_id, vm.heap) else {
+                    unreachable!("mapping is a dict or frozendict");
                 };
-                let copy = src.copy_as(counter.get(vm.heap).cloned_kind(vm.heap), vm)?;
+                let copy = src.dict().copy_as(counter.get(vm.heap).cloned_kind(vm.heap), vm)?;
                 mem::replace(counter.get_mut(vm.heap), copy).drop_with(vm);
             } else {
                 // Snapshot first so `c.update(c)` is well-defined, then release the read guard before callbacks.
                 let pairs = {
-                    let Some(src) = vm.heap.read_as::<Dict>(*src_id) else {
-                        unreachable!("mapping is a dict");
+                    let Some(src) = AnyDict::read_id(*src_id, vm.heap) else {
+                        unreachable!("mapping is a dict or frozendict");
                     };
-                    src.clone_all_pairs(vm)?
+                    src.dict().clone_all_pairs(vm)?
                 };
                 counter_merge_mapping(counter, pairs, subtract, vm)?;
             }
@@ -394,14 +462,11 @@ pub(crate) fn counter_update_method<'h>(
     if !is_counter
         && !subtract
         && counter.get(vm.heap).is_empty()
-        && source
-            .as_ref()
-            .is_some_and(|source| source.py_type(vm).is_subclass_of(Type::Dict.into(), vm.heap))
+        && source.as_ref().is_some_and(|source| {
+            source.py_type(vm).is_subclass_of(Type::Dict.into(), vm.heap) || any_dict(source, vm.heap).is_some()
+        })
     {
-        return Err(ExcType::type_error(format!(
-            "super(type, obj): obj (instance of {}) is not an instance or subtype of type (Counter).",
-            counter.py_type_name(vm),
-        )));
+        return Err(ExcType::type_error_counter_super(&counter.py_type_name(vm)));
     }
     let ((source, kwargs), vm) = pending.into_parts();
     if is_counter || kwargs.is_empty() {

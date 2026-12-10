@@ -41,7 +41,7 @@ Divergences:
     to code it calls: with `old = get_annotations(g, format=Format.FORWARDREF)['a']`, an annotation `use(old)` with
     `def use(x): return x | int` gives `ForwardRef('Later | int')` where CPython gives `ForwardRef('Later') | int`.
     CPython turns its stringifiers into plain references when their evaluation ends.
-- **`evaluate()` in `VALUE` or `FORWARDREF` format takes a dict or `None` for `globals` / `locals`.**
+- **`evaluate()` in `VALUE` or `FORWARDREF` format takes a dict, a `frozendict` or `None` for `globals` / `locals`.**
     Anything else raises `TypeError: ForwardRef.evaluate() globals must be a dict, not list`, where CPython accepts
     some non-dicts (a list behaves as empty) and fails inside `eval()` on others.
 - **`module=` names a bundled module whether or not it was imported**, so `ForwardRef('pi', module='math')`
@@ -65,8 +65,10 @@ for `STRING`, every name) are stringifiers, after asking the function for the fo
 It shares the [`get_type_hints`](typing.md#get_type_hints) and [Annotations](typing.md#annotations) divergences on
 name resolution, re-evaluation, modules, tracebacks and host objects, and adds:
 
-- **`globals` / `locals` must be a dict or `None`.**
+- **`globals` / `locals` must be a dict, a `frozendict` or `None`.**
     Anything else raises `TypeError: get_annotations() globals must be a dict, not int`, where CPython fails later
     inside `eval()`.
+    With `eval_str=True`, a `frozendict` `globals` works in Monty, where CPython raises
+    `TypeError: cannot assign __builtins__ to frozendict globals`.
 - **Host functions and classes** answer with the host's `typing.get_type_hints()`, so their forward references come
     back resolved and `None` as `NoneType`; `eval_str` has no effect on them.

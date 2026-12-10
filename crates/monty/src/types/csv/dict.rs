@@ -10,7 +10,7 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapObjectRead, HeapRead, HeapReadMut},
+    heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapRead, HeapReadMut},
     string_builder::StringBuilder,
     types::{
         CsvObject, Dict, List, PyTrait, Set,
@@ -18,6 +18,7 @@ use crate::{
             Dialect,
             writer::{terminator_chars, writerow_now},
         },
+        frozendict::AnyDict,
         iter::collect_iterable,
     },
     value::{VALUE_SIZE, Value},
@@ -489,7 +490,7 @@ fn dict_to_list<'h>(
         return Err(dict_method_missing(rowdict, raise_on_extra, vm));
     };
     if let Some(known) = &spec.known {
-        check_extra_keys(&dict, known, vm)?;
+        check_extra_keys(&dict.dict(), known, vm)?;
     }
     // One list per row: `writerows` on a file keeps every row's list until the single
     // write, so each is preflighted against the usage so far.
@@ -497,7 +498,7 @@ fn dict_to_list<'h>(
     let mut items_guard = DropGuard::new(Vec::with_capacity(spec.names.len()), vm);
     let (items, vm) = items_guard.as_parts_mut();
     for name in &spec.names {
-        let value = match dict.dict_get(name, vm)? {
+        let value = match dict.dict().dict_get_as(name, dict.key_role(), vm)? {
             Some(value) => value,
             None => spec.restval.clone_with_heap(vm.heap),
         };
@@ -507,8 +508,8 @@ fn dict_to_list<'h>(
 }
 
 /// The row as a dict, or `None` when it is anything else (see [`dict_method_missing`]).
-fn row_dict<'h>(rowdict: &Value, vm: &VM<'h>) -> Option<HeapObjectRead<'h, Dict>> {
-    rowdict.read_as::<Dict>(vm.heap)
+fn row_dict<'h>(rowdict: &Value, vm: &VM<'h>) -> Option<AnyDict<'h>> {
+    AnyDict::read(rowdict, vm.heap)
 }
 
 /// The `AttributeError` CPython raises for a row that is not a mapping: `.keys()` is

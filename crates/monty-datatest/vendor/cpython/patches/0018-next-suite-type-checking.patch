@@ -1640,18 +1640,6 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
      # Type-specific _copy_xxx() methods
  
-@@ -146,9 +146,9 @@
-         self.assertIsNot(y, x)
- 
-     def test_copy_frozendict(self):
--        x = frozendict(x=1, y=2)
-+        x = frozendict(x=1, y=2)  # ty: ignore[unresolved-reference]
-         self.assertIs(copy.copy(x), x)
--        x = frozendict()
-+        x = frozendict()  # ty: ignore[unresolved-reference]
-         self.assertIs(copy.copy(x), x)
- 
-     def test_copy_set(self):
 @@ -168,11 +168,11 @@
          self.assertIs(copy.copy(x), x)
  
@@ -1742,32 +1730,6 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
      # Type-specific _deepcopy_xxx() methods
  
-@@ -447,14 +447,14 @@
-         self.assertIsNot(x["foo"], y["foo"])
- 
-     def test_deepcopy_frozendict(self):
--        x = frozendict({"foo": [1, 2], "bar": 3})
-+        x = frozendict({"foo": [1, 2], "bar": 3})  # ty: ignore[unresolved-reference]
-         y = copy.deepcopy(x)
-         self.assertEqual(y, x)
-         self.assertIsNot(x, y)
-         self.assertIsNot(x["foo"], y["foo"])
- 
-         # recursive frozendict
--        x = frozendict(foo=[])
-+        x = frozendict(foo=[])  # ty: ignore[unresolved-reference]
-         x['foo'].append(x)
-         y = copy.deepcopy(x)
-         self.assertEqual(y.keys(), x.keys())
-@@ -462,7 +462,7 @@
-         self.assertIsNot(x["foo"], y["foo"])
-         self.assertIs(y['foo'][0], y)
- 
--        x = frozendict(foo=[])
-+        x = frozendict(foo=[])  # ty: ignore[unresolved-reference]
-         x['foo'].append(x)
-         x = x['foo']
-         y = copy.deepcopy(x)
 @@ -549,37 +549,37 @@
          class C(int):
              def __new__(cls, foo):
@@ -2039,7 +2001,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
  class MiscTestCase(unittest.TestCase):
 --- a/test/test_defaultdict.py
 +++ b/test/test_defaultdict.py
-@@ -23,12 +23,12 @@
+@@ -22,12 +22,12 @@
          d1[14]
          self.assertEqual(d1, {12: [42, 24], 13: [], 14: []})
          self.assertTrue(d1[12] is not d1[13] is not d1[14])
@@ -2054,7 +2016,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
          self.assertIn("foo", d2)
          self.assertIn("foo", d2.keys())
          self.assertIn("bar", d2)
-@@ -37,13 +37,13 @@
+@@ -36,13 +36,13 @@
          self.assertIn(42, d2.keys())
          self.assertNotIn(12, d2)
          self.assertNotIn(12, d2.keys())
@@ -2070,7 +2032,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
          except KeyError as err:
              self.assertEqual(err.args, (15,))
          else:
-@@ -144,7 +144,7 @@
+@@ -143,7 +143,7 @@
          self.assertRaises(TypeError, defaultdict, {})
  
      def test_pickling(self):
@@ -2079,7 +2041,7 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
          d = defaultdict(int)
          d[1]
-@@ -173,17 +173,17 @@
+@@ -172,17 +172,17 @@
          self.assertEqual(list(i_ds), [1, 2, 0])
  
          ds_i = dict(s) | i
@@ -2112,20 +2074,6 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
          s = '{"xkd":1, "kcw":2, "art":3, "hxm":4, "qrt":5, "pad":6, "hoy":7}'
          p = [("xkd", 1), ("kcw", 2), ("art", 3), ("hxm", 4),
-@@ -105,10 +105,10 @@
- 
-         # Nested array in inner structure with object_hook
-         s = '{"xkd": [[1], [2], [3]]}'
--        p = frozendict(xkd=((1,), (2,), (3,)))
--        data = self.loads(s, object_hook=frozendict, array_hook=tuple)
-+        p = frozendict(xkd=((1,), (2,), (3,)))  # ty: ignore[unresolved-reference]
-+        data = self.loads(s, object_hook=frozendict, array_hook=tuple)  # ty: ignore[unresolved-reference]
-         self.assertEqual(data, p)
--        self.assertEqual(type(data), frozendict)
-+        self.assertEqual(type(data), frozendict)  # ty: ignore[unresolved-reference]
-         self.assertEqual(type(data["xkd"]), tuple)
-         for item in data["xkd"]:
-             self.assertEqual(type(item), tuple)
 @@ -140,7 +140,7 @@
          self.check_keys_reuse(s, self.loads)
          decoder = self.json.decoder.JSONDecoder()

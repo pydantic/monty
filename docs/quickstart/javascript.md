@@ -129,6 +129,9 @@ Builtin type and function markers carry the builtin's name, never a JavaScript c
 Passing a marker back resolves it to that builtin; unrecognized names are rejected with `unknown type name` or
 `unknown builtin function`.
 
+A `frozendict`, `defaultdict` or `Counter` comes out as a `Map`, like a `dict`; see
+[host-value limitations](../limitations/host-values.md).
+
 Plain objects with string keys are accepted as `dict` inputs.
 Repeated references within one message preserve identity; see [host-value limitations](../limitations/host-values.md)
 for cycles, deeply nested values and copies between calls.

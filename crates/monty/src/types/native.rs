@@ -478,6 +478,7 @@ impl Type {
             Self::PydanticSerializationError => 176,
             Self::PydanticUserError => 177,
             Self::PydanticSchemaGenerationError => 178,
+            Self::FrozenDict => 179,
         }
     }
 
@@ -747,6 +748,14 @@ native_types! {
         .class_getitem()
         .sync_iterable()
         .ctor(Constructor::Call(collections::counter_init)),
+    /// `frozendict` (PEP 814) — an immutable, hashable mapping; not a `dict`
+    /// subclass, but stored as a frozen `Dict` (see `types::frozendict`).
+    FrozenDict("frozendict")
+        .attrs(<super::frozendict::PyFrozenDictImpl as PyAttrs<'static>>::TABLE)
+        .builtin()
+        .class_getitem()
+        .sync_iterable()
+        .ctor(Constructor::Call(super::frozendict::init)),
     DictKeys("dict_keys")
         .attrs(<super::dict_view::PyDictKeysViewImpl as PyAttrs<'static>>::TABLE)
         .sync_iterable(),

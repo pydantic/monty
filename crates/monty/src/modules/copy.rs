@@ -232,6 +232,7 @@ pub(crate) fn deep_copy(source: &Value, memo: &mut Memo, vm: &mut VM<'_>) -> Run
             HeapReadOutput::Object(_) => Ok(Value::allocate(Object, vm.heap)),
             HeapReadOutput::List(list) => list.py_deep_copy(source, memo, vm),
             HeapReadOutput::Dict(dict) => dict.py_deep_copy(source, memo, vm),
+            HeapReadOutput::FrozenDict(frozen) => frozen.py_deep_copy(source, memo, vm),
             HeapReadOutput::Deque(deque) => deque.py_deep_copy(source, memo, vm),
             HeapReadOutput::Set(set) => set.py_deep_copy(source, memo, vm),
             HeapReadOutput::FrozenSet(frozen) => frozen.py_deep_copy(source, memo, vm),
@@ -306,6 +307,8 @@ fn classify<'h>(output: &HeapReadOutput<'h>, vm: &VM<'h>) -> Copyability {
         HeapReadOutput::BoundMethod(method) if matches!(method.get(vm.heap).func, Value::NativeMethod(_)) => {
             Copyability::Shared
         }
+        // A frozendict is immutable, so `copy` shares it like a tuple.
+        HeapReadOutput::FrozenDict(_) => Copyability::ShallowShared,
         HeapReadOutput::Object(_)
         | HeapReadOutput::List(_)
         | HeapReadOutput::Dict(_)

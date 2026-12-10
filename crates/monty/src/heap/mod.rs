@@ -21,7 +21,7 @@ use serde::{de::Error as _, ser::SerializeStruct};
 
 use crate::{
     asyncio::{Awaiter, ExternalFutureState, GatherState, TaskFutureState, WaitFutureState},
-    types::{ExtFunction, HostClassType, TimeZone, Tuple, TypeRef, decimal::py_context::DecimalSlot},
+    types::{Dict, ExtFunction, HostClassType, TimeZone, Tuple, TypeRef, decimal::py_context::DecimalSlot},
     value::Value,
 };
 // Re-export items moved to `heap_traits` so that `crate::heap::DropGuard` etc. continue
@@ -2011,27 +2011,8 @@ fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
                 }
             }
         }
-        HeapData::Dict(dict) => {
-            // Report the default_factory (a defaultdict with a heap-ref factory,
-            // e.g. a lambda) before the `has_refs` early-out. MUST report exactly
-            // the same ids as `Dict::py_dec_ref_ids`: reporting fewer leaks,
-            // reporting more is a use-after-free.
-            if let Some(Value::Ref(id)) = dict.default_factory() {
-                on_child(*id);
-            }
-            // Skip iteration if no refs - major GC optimization for dicts of primitives
-            if !dict.has_refs() {
-                return;
-            }
-            for (k, v) in dict {
-                if let Value::Ref(id) = k {
-                    on_child(*id);
-                }
-                if let Value::Ref(id) = v {
-                    on_child(*id);
-                }
-            }
-        }
+        HeapData::Dict(dict) => for_each_dict_child_id(dict, &mut on_child),
+        HeapData::FrozenDict(frozen) => for_each_dict_child_id(frozen.dict(), &mut on_child),
         HeapData::DictKeysView(view) => {
             on_child(view.dict_id());
         }
@@ -2345,6 +2326,29 @@ fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
     }
 }
 
+/// Reports a dict's children for [`for_each_child_id`]; shared by `dict` and `frozendict`.
+fn for_each_dict_child_id(dict: &Dict, on_child: &mut impl FnMut(HeapId)) {
+    // Report the default_factory (a defaultdict with a heap-ref factory,
+    // e.g. a lambda) before the `has_refs` early-out. MUST report exactly
+    // the same ids as `Dict::py_dec_ref_ids`: reporting fewer leaks,
+    // reporting more is a use-after-free.
+    if let Some(Value::Ref(id)) = dict.default_factory() {
+        on_child(*id);
+    }
+    // Skip iteration if no refs - major GC optimization for dicts of primitives
+    if !dict.has_refs() {
+        return;
+    }
+    for (k, v) in dict {
+        if let Value::Ref(id) = k {
+            on_child(*id);
+        }
+        if let Value::Ref(id) = v {
+            on_child(*id);
+        }
+    }
+}
+
 fn py_dec_ref_ids_for_data(data: &mut HeapData, stack: &mut Vec<HeapId>) {
     match data {
         HeapData::Str(s) => s.py_dec_ref_ids(stack),
@@ -2355,6 +2359,7 @@ fn py_dec_ref_ids_for_data(data: &mut HeapData, stack: &mut Vec<HeapId>) {
         HeapData::NamedTuple(nt) => nt.py_dec_ref_ids(stack),
         HeapData::NamedTupleClass(class) => class.py_dec_ref_ids(stack),
         HeapData::Dict(d) => d.py_dec_ref_ids(stack),
+        HeapData::FrozenDict(frozen) => frozen.py_dec_ref_ids(stack),
         HeapData::DictKeysView(view) => view.py_dec_ref_ids(stack),
         HeapData::DictItemsView(view) => view.py_dec_ref_ids(stack),
         HeapData::DictValuesView(view) => view.py_dec_ref_ids(stack),

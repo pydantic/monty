@@ -14,8 +14,8 @@ Python.
 
 ## Implemented type constructors (also builtins)
 
-`bool`, `bytes`, `classmethod`, `complex`, `dict`, `float`, `frozenset`, `int`, `list`, `object`, `property`, `range`,
-`set`, `slice`, `staticmethod`, `str`, `super`, `tuple`. Exception classes (`ValueError`,
+`bool`, `bytes`, `classmethod`, `complex`, `dict`, `float`, `frozendict`, `frozenset`, `int`, `list`, `object`, `property`,
+`range`, `set`, `slice`, `staticmethod`, `str`, `super`, `tuple`. Exception classes (`ValueError`,
 `TypeError`, etc.) are also names in the builtin namespace.
 See [classes](classes.md#object) for limitations on `object`.
 
@@ -26,7 +26,7 @@ These raise `NameError`:
 - **Code objects and imports**: `compile`, `__import__`.
 - **Namespace introspection**: `globals`, `vars`, `dir`.
 - **Interactive**: `input`, `breakpoint`, `help`.
-- **Construction / coercion**: `bytearray`, `frozendict`, `memoryview`, `sentinel`.
+- **Construction / coercion**: `bytearray`, `memoryview`, `sentinel`.
 - **Other**: `aiter`, `anext`.
 
 ## The `builtins` module
@@ -50,6 +50,8 @@ It differs from CPython's:
 
 ## Behavioural divergences
 
+- **`frozendict` cannot be subclassed** — `class F(frozendict)` raises `TypeError: type 'frozendict' is not an acceptable base type`.
+    It is also rejected as `eval()` / `exec()` globals or locals; see [eval_exec.md](eval_exec.md).
 - **Sequence repetition counts outside the index range** raise `OverflowError: cannot fit 'int' into an index-sized integer`.
     CPython 3.15's specialized `str` and `bytes` repetition sometimes reports `Python int too large to convert to C ssize_t` instead.
 - **`__class__` on builtin instances** — some builtin instances, such as lists, raise `AttributeError`
