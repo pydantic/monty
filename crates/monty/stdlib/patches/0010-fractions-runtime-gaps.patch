@@ -1,4 +1,4 @@
-Use concrete numeric types and Monty hashes, and avoid unsupported class-body unpacking, function metadata writes, and allocation through super.
+Use concrete numeric types and Monty hashes, and avoid unsupported class-body unpacking and function metadata writes.
 
 --- a/fractions.py
 +++ b/fractions.py
@@ -77,15 +77,6 @@ Use concrete numeric types and Monty hashes, and avoid unsupported class-body un
      """This class implements rational numbers.
  
      In the two-argument form of the constructor, Fraction(8, 6) will
-@@ -234,7 +223,7 @@
-         Fraction(147, 100)
- 
-         """
--        self = super(Fraction, cls).__new__(cls)
-+        self = object.__new__(cls)
- 
-         if denominator is None:
-             if type(numerator) is int:
 @@ -277,7 +266,7 @@
                  if m.group('sign') == '-':
                      numerator = -numerator
@@ -137,8 +128,7 @@ Use concrete numeric types and Monty hashes, and avoid unsupported class-body un
          The ratio of integers should be in lowest terms and the denominator
          should be positive.
          """
--        obj = super(Fraction, cls).__new__(cls)
-+        obj = object.__new__(cls)
+         obj = super(Fraction, cls).__new__(cls)
          obj._numerator = numerator
          obj._denominator = denominator
          return obj

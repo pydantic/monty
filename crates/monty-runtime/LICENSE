@@ -34,8 +34,8 @@ Monty does not import _string or export Formatter and Template. In types, Monty
 retains only the supported type aliases and class helpers, and avoids list slice
 assignment and namespace introspection. In operator, Monty accepts native ints in index and
 native sequences in concat and iconcat without looking up their dunder methods.
-In fractions, Monty uses concrete numeric types and its own hashes, and works
-around unsupported class-body and function operations. In statistics, Monty
+In fractions, Monty uses concrete numeric types and its own hashes, and avoids
+class-body unpacking and writes to function metadata. In statistics, Monty
 aliases StatisticsError to ValueError, uses concrete numeric types, shortens
 two docstring underlines, and omits writes to function docstrings.
 See patches/ for the source changes.
