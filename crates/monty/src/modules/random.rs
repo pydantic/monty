@@ -13,6 +13,7 @@
 //! See `limitations/random.md` for divergences.
 
 use std::{
+    alloc::Layout,
     f64::consts::{E, PI, TAU},
     mem,
 };
@@ -518,16 +519,19 @@ fn randbytes(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResul
     defer_drop!(n, vm);
     // `getrandbits(n * 8)` is what rejects a negative or oversized count.
     let n = n.as_int_with_overflow(vm, ExcType::overflow_c_uint64)?;
-    let n = usize::try_from(n).map_err(|_| ExcType::value_error_negative_int())?;
+    let n = u64::try_from(n).map_err(|_| ExcType::value_error_negative_int())?;
     if n == 0 {
         return Ok(Bytes::allocate(Vec::new(), vm.heap));
     }
-    let bits = u64::try_from(n)
-        .ok()
-        .and_then(|n| n.checked_mul(8))
-        .ok_or_else(ExcType::overflow_c_uint64)?;
+    // Overflow the bit count as a `uint64_t` before narrowing `n` to this
+    // target's `usize`: on a 32-bit target the narrowing alone would report a
+    // positive count as a negative int.
+    let bits = n.checked_mul(8).ok_or_else(ExcType::overflow_c_uint64)?;
+    let n = usize::try_from(n).map_err(|_| ExcType::overflow_index_sized_int())?;
     // The word buffer plus the exactly-sized byte buffer built from it.
     let words = n.div_ceil(4);
+    // Vec allocations must fit in isize bytes, including a partial final word.
+    Layout::array::<u32>(words).map_err(|_| ExcType::overflow_index_sized_int())?;
     vm.heap
         .tracker()
         .check_allocation(words.saturating_mul(4).saturating_add(n))?;

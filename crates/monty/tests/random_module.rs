@@ -105,6 +105,51 @@ fn an_unseeded_draw_never_suspends() {
     assert_ne!(first, second);
 }
 
+/// `randbytes` forms `n * 8` as a `uint64_t` before narrowing `n` to a
+/// pointer-sized count. On wasm32, narrowing first reported a positive count
+/// above `u32::MAX` as `ValueError: Cannot convert negative int`.
+#[test]
+fn randbytes_checks_the_uint64_bit_count_before_narrowing() {
+    for (n, expected) in [
+        ("2**63 - 1", "OverflowError: Python int too large for C uint64_t"),
+        ("-1", "ValueError: Cannot convert negative int"),
+    ] {
+        let err = MontyRun::new(
+            format!("import random\nrandom.randbytes({n})"),
+            "test.py",
+            vec![],
+            CompileOptions::default(),
+        )
+        .unwrap()
+        .run_no_limits(vec![])
+        .unwrap_err();
+        assert_eq!(err.summary(), expected, "randbytes({n})");
+    }
+    // A valid small count still draws the same bytes as CPython.
+    let bytes = start("import random\nrandom.seed(1)\nrandom.randbytes(7)")
+        .into_complete()
+        .unwrap();
+    assert_eq!(bytes, MontyObject::bytes(b"\xf5\xb1e\"X\xb7\x91".to_vec()));
+    // Past the bit-count check, a count above this target's `usize` is an
+    // index-size overflow rather than a negative one.
+    #[cfg(target_pointer_width = "32")]
+    {
+        let err = MontyRun::new(
+            "import random\nrandom.randbytes(2**40)".to_owned(),
+            "test.py",
+            vec![],
+            CompileOptions::default(),
+        )
+        .unwrap()
+        .run_no_limits(vec![])
+        .unwrap_err();
+        assert_eq!(
+            err.summary(),
+            "OverflowError: cannot fit 'int' into an index-sized integer"
+        );
+    }
+}
+
 #[test]
 fn seeded_code_never_suspends() {
     let progress = start("import random\nrandom.seed(42)\nrandom.random()");
