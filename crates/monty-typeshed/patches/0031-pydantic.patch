@@ -2,14 +2,14 @@ Describe the native TypeAdapter subset and register its stub in VERSIONS; pydant
 
 --- a/VERSIONS
 +++ b/VERSIONS
-@@ -38,6 +38,7 @@
+@@ -40,6 +40,7 @@
  pathlib: 3.4-
  pathlib.types: 3.14-
  posixpath: 3.0-
 +pydantic: 3.0-
+ quopri: 3.0-
  random: 3.0-
  re: 3.0-
- shlex: 3.0-
 --- /dev/null
 +++ b/pydantic/__init__.pyi
 @@ -0,0 +1,84 @@

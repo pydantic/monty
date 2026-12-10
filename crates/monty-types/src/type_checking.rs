@@ -243,6 +243,7 @@ pub const SANDBOX_MODULE_NAMES: &[&str] = &[
     "pathlib",
     "posixpath",
     "pydantic",
+    "quopri",
     "random",
     "re",
     "shlex",

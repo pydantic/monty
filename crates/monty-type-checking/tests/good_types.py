@@ -11,6 +11,7 @@ import itertools
 import json
 import operator
 import os
+import quopri
 import random
 import re
 import shlex
@@ -944,3 +945,11 @@ assert_type(operator.itemgetter(1)((1, 'a')), Any)
 assert_type(operator.attrgetter('real'), operator.attrgetter[Any])
 assert_type(operator.methodcaller('upper')('a'), Any)
 assert_type(sorted([(1, 'a')], key=operator.itemgetter(1)), list[tuple[int, str]])
+# === quopri ===
+
+assert_type(quopri.encodestring(b'caf\xc3\xa9'), bytes)
+assert_type(quopri.encodestring(b'a b', quotetabs=True, header=True), bytes)
+assert_type(quopri.decodestring('caf=C3=A9'), bytes)
+assert_type(quopri.decodestring(b'a_b', header=True), bytes)
+assert_type(quopri.encode(BytesIO(b'x'), BytesIO(), quotetabs=False), None)
+assert_type(quopri.decode(BytesIO(b'x'), BytesIO(), header=True), None)

@@ -52,6 +52,7 @@ in the next feed, and after a dump (see [random.md](random.md)).
 | `pathlib`       | [pathlib.md](pathlib.md)              |
 | `posixpath`     | [os.md](os.md)                        |
 | `pydantic`      | [pydantic.md](pydantic.md)            |
+| `quopri`        | [vendored](#vendored-cpython-modules) |
 | `random`        | [random.md](random.md)                |
 | `re`            | [re.md](re.md)                        |
 | `shlex`         | [vendored](#vendored-cpython-modules) |
@@ -101,7 +102,7 @@ typeshed's `abc` declarations.
 
 ## Vendored CPython modules
 
-`colorsys`, `heapq`, `io`, `keyword`, `operator`, `shlex`, `stat`, `string`, `textwrap`, `this`, `token` and `types` run Python source
+`colorsys`, `heapq`, `io`, `keyword`, `operator`, `quopri`, `shlex`, `stat`, `string`, `textwrap`, `this`, `token` and `types` run Python source
 copied from the CPython 3.15 release pinned in `crates/monty/stdlib/vendor.toml`.
 See [string.md](string.md) and [types.md](types.md) for their omitted APIs.
 They differ from CPython's modules in how they are loaded:
@@ -189,6 +190,9 @@ as attributes:
     `__getitem__`.
     Other native sequences are rejected: `operator.concat(deque([1]), deque([2]))` raises
     `TypeError: 'deque' object can't be concatenated` where CPython returns `deque([1, 2])`.
+
+`quopri.main()`, the `python -m quopri` command line, imports `getopt`, which Monty does not provide, so it raises
+`ModuleNotFoundError` unless the host supplies a `getopt` module.
 
 ## Star imports
 
