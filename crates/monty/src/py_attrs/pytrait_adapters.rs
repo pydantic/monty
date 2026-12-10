@@ -9,7 +9,7 @@ use crate::{
     bytecode::VM,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, checked_type_error},
     expressions::CmpOperator,
-    heap::{DropWithContext, HeapObjectRead},
+    heap::{DropWithContext, HeapObjectRead, HeapPayload},
     py_value::PyValue,
     string_builder::StringBuilder,
     types::{LazyHeapSet, List, PyTrait, Type, str::PyStr},
@@ -139,7 +139,7 @@ fn invalid_repeat_count(count: &Value, vm: &VM<'_>) -> RunResult<Value> {
     checked_type_error(vm, format_args!("'{name}' object cannot be interpreted as an integer"))
 }
 
-pub(crate) fn inplace_add<'h, T>(
+pub(crate) fn inplace_add<'h, T: HeapPayload>(
     receiver: &mut HeapObjectRead<'h, T>,
     other: &Value,
     vm: &mut VM<'h>,
@@ -154,7 +154,7 @@ where
     })
 }
 
-pub(crate) fn inplace_repeat<'h, T>(
+pub(crate) fn inplace_repeat<'h, T: HeapPayload>(
     receiver: &mut HeapObjectRead<'h, T>,
     count: &Value,
     vm: &mut VM<'h>,

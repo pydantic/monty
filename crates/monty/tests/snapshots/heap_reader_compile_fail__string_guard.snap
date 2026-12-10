@@ -8,20 +8,16 @@ error[E0599]: no method named `get_mut` found for struct `HeapObjectRead<'_, hea
 204 |     let _: &mut HeapStr = string.get_mut(reader);
     |                                  ^^^^^^^ method not found in `HeapObjectRead<'_, heap_str::HeapStr>`
     |
-   ::: crates/monty/src/heap/mod.rs:634:1
+   ::: crates/monty/src/heap/mod.rs:681:1
     |
-634 | pub struct HeapObjectRead<'a, T: ?Sized> {
-    | ---------------------------------------- method `get_mut` not found for this struct
+681 | pub(crate) struct HeapObjectRead<'a, T: HeapPayload> {
+    | ---------------------------------------------------- method `get_mut` not found for this struct
     |
     = help: items from traits can only be used if the trait is implemented and in scope
     = note: the following traits define an item `get_mut`, perhaps you need to implement one of them:
             candidate #1: `SliceIndex`
             candidate #2: `bitvec::slice::api::BitSliceIndex`
             candidate #3: `radium::Radium`
-help: one of the expressions' fields has a method of the same name
-    |
-204 |     let _: &mut HeapStr = string.read.get_mut(reader);
-    |                                  +++++
 error[E0599]: no method named `get_mut` found for mutable reference `&mut HeapObjectRead<'_, heap_str::HeapStr>` in the current scope
    --> crates/monty/src/heap/../../tests/heap_reader_compile_fail_cases/cases.rs:206:51
     |
@@ -33,10 +29,6 @@ error[E0599]: no method named `get_mut` found for mutable reference `&mut HeapOb
             candidate #1: `SliceIndex`
             candidate #2: `bitvec::slice::api::BitSliceIndex`
             candidate #3: `radium::Radium`
-help: one of the expressions' fields has a method of the same name
-    |
-206 |     let _: &mut HeapStr = allocation.read(reader).read.get_mut(reader);
-    |                                                   +++++
 error[E0277]: the trait bound `heap::HeapReader<'_>: DerefMut` is not satisfied
    --> crates/monty/src/heap/../../tests/heap_reader_compile_fail_cases/cases.rs:207:43
     |
@@ -55,19 +47,86 @@ error[E0599]: no method named `get_mut` found for struct `HeapObjectRead<'_, typ
 218 |     let _: &mut Bytes = bytes.get_mut(reader);
     |                               ^^^^^^^ method not found in `HeapObjectRead<'_, types::bytes::Bytes>`
     |
-   ::: crates/monty/src/heap/mod.rs:634:1
+   ::: crates/monty/src/heap/mod.rs:681:1
     |
-634 | pub struct HeapObjectRead<'a, T: ?Sized> {
-    | ---------------------------------------- method `get_mut` not found for this struct
+681 | pub(crate) struct HeapObjectRead<'a, T: HeapPayload> {
+    | ---------------------------------------------------- method `get_mut` not found for this struct
     |
     = help: items from traits can only be used if the trait is implemented and in scope
     = note: the following traits define an item `get_mut`, perhaps you need to implement one of them:
             candidate #1: `SliceIndex`
             candidate #2: `bitvec::slice::api::BitSliceIndex`
             candidate #3: `radium::Radium`
-help: one of the expressions' fields has a method of the same name
+error[E0271]: type mismatch resolving `<Bytes as HeapPayload>::Access == ReadWrite`
+   --> crates/monty/src/heap/../../tests/heap_reader_compile_fail_cases/cases.rs:223:41
     |
-218 |     let _: &mut Bytes = bytes.read.get_mut(reader);
-    |                               +++++
-Some errors have detailed explanations: E0277, E0599.
-For more information about an error, try `rustc --explain E0277`.
+223 |       let _ = ReadWrite::from_entry_ptr::<Bytes>;
+    |                                           ^^^^^ type mismatch resolving `<Bytes as HeapPayload>::Access == ReadWrite`
+    |
+   ::: crates/monty/src/heap/mod.rs:565:1
+    |
+565 | / macro_rules! payload_access {
+566 | |     (readonly) => {
+567 | |         ReadOnly
+568 | |     };
+...   |
+571 | |     };
+572 | | }
+    | |_- this error originates in the macro `payload_access` which comes from the expansion of the macro `crate::heap_data::heap_payloads`
+    |
+note: expected this to be `heap::ReadWrite`
+   --> crates/monty/src/heap/mod.rs:567:9
+    |
+567 |         ReadOnly
+    |         ^^^^^^^^
+...
+627 | crate::heap_data::heap_payloads!(define_heap_read_support);
+    | ---------------------------------------------------------- in this macro invocation
+note: required by a bound in `heap::PayloadAccess::from_entry_ptr`
+   --> crates/monty/src/heap/mod.rs:526:49
+    |
+520 | pub(crate) trait PayloadAccess {
+...
+526 |     unsafe fn from_entry_ptr<'a, T: HeapPayload<Access = Self>>(
+    |                                                 ^^^^^^^^^^^^^ required by this bound in `PayloadAccess::from_entry_ptr`
+error[E0599]: no method named `get_mut` found for struct `HeapRead<'a, T>` in the current scope
+   --> crates/monty/src/heap/../../tests/heap_reader_compile_fail_cases/cases.rs:225:24
+    |
+225 |     let _ = bytes.read.get_mut(reader);
+    |                        ^^^^^^^ method not found in `HeapRead<'_, types::bytes::Bytes>`
+    |
+   ::: crates/monty/src/heap/mod.rs:745:1
+    |
+745 | pub struct HeapRead<'a, T: ?Sized> {
+    | ---------------------------------- method `get_mut` not found for this struct
+    |
+    = help: items from traits can only be used if the trait is implemented and in scope
+    = note: the following traits define an item `get_mut`, perhaps you need to implement one of them:
+            candidate #1: `SliceIndex`
+            candidate #2: `bitvec::slice::api::BitSliceIndex`
+            candidate #3: `radium::Radium`
+error[E0599]: the method `readonly` exists for struct `HeapObjectRead<'_, list::List>`, but its trait bounds were not satisfied
+   --> crates/monty/src/heap/../../tests/heap_reader_compile_fail_cases/cases.rs:227:22
+    |
+227 |         let _ = list.readonly();
+    |                      ^^^^^^^^ method cannot be called on `HeapObjectRead<'_, list::List>` due to unsatisfied trait bounds
+    |
+   ::: crates/monty/src/types/list.rs:115:1
+    |
+115 | pub(crate) struct List {
+    | ---------------------- doesn't satisfy `<list::List as HeapPayload>::Access = ReadOnly`
+    |
+   ::: crates/monty/src/heap/mod.rs:681:1
+    |
+681 | pub(crate) struct HeapObjectRead<'a, T: HeapPayload> {
+    | ---------------------------------------------------- method `readonly` not found for this struct
+    |
+note: trait bound `<list::List as HeapPayload>::Access = ReadOnly` was not satisfied
+   --> crates/monty/src/heap/mod.rs:710:21
+    |
+710 | impl<T: HeapPayload<Access = ReadOnly>> HeapObjectRead<'_, T> {
+    |                     ^^^^^^^^^^^^^^^^^   ---------------------
+    |                     |
+    |                     unsatisfied trait bound introduced here
+Some errors have detailed explanations: E0271, E0277, E0599.
+For more information about an error, try `rustc --explain E0271`.

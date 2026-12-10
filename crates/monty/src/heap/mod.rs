@@ -502,7 +502,10 @@ macro_rules! heap_storage_value {
 ///
 /// Implementations are generated from `heap_data::heap_payloads`, keeping each
 /// payload's storage conversion and typed read extraction in the central registry.
-pub(crate) trait HeapPayload: Sized {
+pub(crate) trait HeapPayload: Sized + 'static {
+    /// Selects the capability stored in every object guard for this payload.
+    type Access: PayloadAccess;
+
     /// Wraps this payload in its corresponding `HeapData` variant.
     fn into_heap_data(self) -> HeapData;
 
@@ -513,9 +516,59 @@ pub(crate) trait HeapPayload: Sized {
     fn try_from_read(read: HeapReadOutput<'_>) -> Result<HeapObjectRead<'_, Self>, HeapReadOutput<'_>>;
 }
 
-macro_rules! object_capability {
-    ($lt:lifetime, $payload:ty, readonly) => { HeapRead<$lt, $payload> };
-    ($lt:lifetime, $payload:ty) => { HeapReadMut<$lt, $payload> };
+/// The capability an object guard retains from its heap entry.
+pub(crate) trait PayloadAccess {
+    type Capability<'a, T: 'a>;
+
+    /// # Safety
+    /// `value` must point to the live `T` payload in `reader`'s heap, with writable provenance for `ReadWrite`.
+    /// Its object guard must hold the entry's reader count for as long as the capability can be used.
+    unsafe fn from_entry_ptr<'a, T: HeapPayload<Access = Self>>(
+        value: NonNull<T>,
+        reader: &HeapReader<'a>,
+    ) -> Self::Capability<'a, T>;
+}
+
+pub(crate) enum ReadOnly {}
+pub(crate) enum ReadWrite {}
+
+impl PayloadAccess for ReadOnly {
+    type Capability<'a, T: 'a> = HeapRead<'a, T>;
+
+    unsafe fn from_entry_ptr<'a, T: HeapPayload<Access = Self>>(
+        value: NonNull<T>,
+        _: &HeapReader<'a>,
+    ) -> HeapRead<'a, T> {
+        HeapRead {
+            value,
+            borrow: PhantomData,
+        }
+    }
+}
+
+impl PayloadAccess for ReadWrite {
+    type Capability<'a, T: 'a> = HeapReadMut<'a, T>;
+
+    unsafe fn from_entry_ptr<'a, T: HeapPayload<Access = Self>>(
+        value: NonNull<T>,
+        _: &HeapReader<'a>,
+    ) -> HeapReadMut<'a, T> {
+        HeapReadMut {
+            read: HeapRead {
+                value,
+                borrow: PhantomData,
+            },
+        }
+    }
+}
+
+macro_rules! payload_access {
+    (readonly) => {
+        ReadOnly
+    };
+    () => {
+        ReadWrite
+    };
 }
 
 macro_rules! define_heap_read_support {
@@ -542,15 +595,9 @@ macro_rules! define_heap_read_support {
         }
 
         $(
-            impl<'a> Deref for HeapObjectRead<'a, $payload> {
-                type Target = object_capability!('a, $payload $(, $access)?);
-
-                fn deref(&self) -> &Self::Target {
-                    &self.read
-                }
-            }
-
             impl HeapPayload for $payload {
+                type Access = payload_access!($($access)?);
+
                 #[inline]
                 fn into_heap_data(self) -> HeapData {
                     HeapData::$variant(heap_storage_value!($storage self))
@@ -584,7 +631,7 @@ crate::heap_data::heap_payloads!(define_heap_read_support);
 /// Typed access is created lazily by [`Self::read`], so transferring an allocation
 /// directly into a `Value` or raw ID does not touch the entry's reader count.
 #[must_use = "the allocation's initial reference must be transferred"]
-pub struct HeapAllocation<'a, T> {
+pub(crate) struct HeapAllocation<'a, T: HeapPayload> {
     id: HeapId,
     ptr: HeapPtr<'a>,
     read: Option<HeapObjectRead<'a, T>>,
@@ -619,7 +666,7 @@ impl<'a, T: HeapPayload> HeapAllocation<'a, T> {
     }
 }
 
-impl<C: ContainsHeap, T> DropWithContext<C> for HeapAllocation<'_, T> {
+impl<C: ContainsHeap, T: HeapPayload> DropWithContext<C> for HeapAllocation<'_, T> {
     fn drop_with(mut self, ctx: &mut C) {
         drop(self.read.take());
         Value::Ref(self.id).drop_with(ctx);
@@ -631,16 +678,23 @@ impl<C: ContainsHeap, T> DropWithContext<C> for HeapAllocation<'_, T> {
 /// Unlike [`HeapRead`], this always represents the complete object rather than
 /// protected external data or a projected field, so its [`HeapId`] is available
 /// to operations that need Python identity or an owned reference to `self`.
-pub struct HeapObjectRead<'a, T: ?Sized> {
+pub(crate) struct HeapObjectRead<'a, T: HeapPayload> {
     /// Identity of the complete Python object exposed by `read`.
     id: HeapId,
-    /// Read-only payloads expose only the inner `HeapRead`.
-    read: HeapReadMut<'a, T>,
+    read: <T::Access as PayloadAccess>::Capability<'a, T>,
     /// Owned reader count, keeping this entry alive until the guard is dropped.
     readers: NonNull<Cell<usize>>,
 }
 
-impl<'a, T: ?Sized> HeapObjectRead<'a, T> {
+impl<'a, T: HeapPayload> Deref for HeapObjectRead<'a, T> {
+    type Target = <T::Access as PayloadAccess>::Capability<'a, T>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.read
+    }
+}
+
+impl<'a, T: HeapPayload> HeapObjectRead<'a, T> {
     /// Returns the heap entry containing this object.
     pub fn id(&self) -> HeapId {
         self.id
@@ -651,14 +705,13 @@ impl<'a, T: ?Sized> HeapObjectRead<'a, T> {
         heap.inc_ref(self.id);
         Value::Ref(self.id)
     }
+}
 
-    fn readonly(&self) -> &T
-    where
-        Self: Deref<Target = HeapRead<'a, T>>,
-    {
+impl<T: HeapPayload<Access = ReadOnly>> HeapObjectRead<'_, T> {
+    fn readonly(&self) -> &T {
         // SAFETY: the reader count keeps the entry live, and guards for this payload have
         // no mutable capability. The reference borrows the guard, not the reader brand.
-        unsafe { self.deref().value.as_ref() }
+        unsafe { self.read.value.as_ref() }
     }
 }
 
@@ -676,7 +729,7 @@ impl HeapObjectRead<'_, Bytes> {
     }
 }
 
-impl<T: ?Sized> Drop for HeapObjectRead<'_, T> {
+impl<T: HeapPayload> Drop for HeapObjectRead<'_, T> {
     fn drop(&mut self) {
         // SAFETY: the paged storage keeps the counter's address stable, and this
         // owned reader count prevents the entry from being freed before the guard.
@@ -957,37 +1010,18 @@ impl<'a> HeapPtr<'a> {
     /// `UnsafeCell`, retaining `SharedReadWrite` permission for both read access
     /// and mutation via [`HeapReadMut::get_mut`], which requires `&mut HeapReader`.
     fn read(self, id: HeapId, reader: &HeapReader<'a>) -> HeapReadOutput<'a> {
-        /// Computes a `HeapObjectRead` from the raw `UnsafeCell` pointer and a shared reference
-        /// to the variant field. The `&T` is only used to compute the field's byte offset
-        /// within the `HeapData` enum; the returned `NonNull` is derived from the original
-        /// `*mut HeapData` pointer so it inherits the `SharedReadWrite` permission from
-        /// the `UnsafeCell`, allowing both reads and writes.
+        /// Locates an inline field without deriving its pointer from the shared `&T`.
         #[inline]
-        fn heap_read<'a, T>(
-            id: HeapId,
-            base: *mut HeapData,
-            field: &T,
-            readers: NonNull<Cell<usize>>,
-        ) -> HeapObjectRead<'a, T> {
+        fn inline_ptr<T>(base: *mut HeapData, field: &T) -> NonNull<T> {
             let base_addr = base as usize;
             let field_addr = ptr::from_ref(field) as usize;
             let offset = field_addr - base_addr;
-            HeapObjectRead {
-                id,
-                readers,
-                read: HeapReadMut {
-                    read: HeapRead {
-                        // SAFETY: The pointer is derived from the UnsafeCell's `*mut` via byte
-                        // offset, preserving the `SharedReadWrite` permission. No reference retag
-                        // occurs — we only use the `&T` for its address, not to derive the pointer.
-                        value: unsafe { NonNull::new_unchecked(base.byte_add(offset).cast::<T>()) },
-                        borrow: PhantomData,
-                    },
-                },
-            }
+            // SAFETY: `offset` locates the live field in `base`; deriving the pointer from
+            // the `UnsafeCell` preserves its `SharedReadWrite` permission.
+            unsafe { NonNull::new_unchecked(base.byte_add(offset).cast::<T>()) }
         }
 
-        /// Like `heap_read` but for `Box<T>` fields inside `HeapData` variants.
+        /// Loads a boxed field's pointer without reborrowing the box.
         ///
         /// The `&Box<T>` is only used to locate the box field inside the enum; the
         /// inner pointer is *loaded out of* that field rather than derived by
@@ -999,12 +1033,7 @@ impl<'a> HeapPtr<'a> {
             clippy::borrowed_box,
             reason = "We intentionally take &Box<T> to signal this is for boxed HeapData variants; &T would lose that context"
         )]
-        fn heap_read_boxed<'a, T>(
-            id: HeapId,
-            base: *mut HeapData,
-            boxed: &Box<T>,
-            readers: NonNull<Cell<usize>>,
-        ) -> HeapObjectRead<'a, T> {
+        fn boxed_ptr<T>(base: *mut HeapData, boxed: &Box<T>) -> NonNull<T> {
             let base_addr = base as usize;
             let field_addr = ptr::from_ref(boxed) as usize;
             let offset = field_addr - base_addr;
@@ -1014,25 +1043,15 @@ impl<'a> HeapPtr<'a> {
             // `T: Sized` is guaranteed to be represented as a single non-null pointer, so
             // loading the field as `*mut T` yields the box's data pointer together with
             // the read/write provenance it was stored with.
-            let value = unsafe { NonNull::new_unchecked(base.byte_add(offset).cast::<*mut T>().read()) };
-            HeapObjectRead {
-                id,
-                readers,
-                read: HeapReadMut {
-                    read: HeapRead {
-                        value,
-                        borrow: PhantomData,
-                    },
-                },
-            }
+            unsafe { NonNull::new_unchecked(base.byte_add(offset).cast::<*mut T>().read()) }
         }
 
-        macro_rules! heap_read_value {
-            (inline $id:expr, $base:expr, $value:expr, $readers:expr) => {
-                heap_read($id, $base, $value, $readers)
+        macro_rules! payload_ptr {
+            (inline $base:expr, $field:expr) => {
+                inline_ptr($base, $field)
             };
-            (boxed $id:expr, $base:expr, $value:expr, $readers:expr) => {
-                heap_read_boxed($id, $base, $value, $readers)
+            (boxed $base:expr, $field:expr) => {
+                boxed_ptr($base, $field)
             };
         }
 
@@ -1054,9 +1073,16 @@ impl<'a> HeapPtr<'a> {
                 // SAFETY: `base` points to this live entry's `UnsafeHeapData`.
                 match unsafe { &*base } {
                     $(
-                        HeapData::$variant(value) => HeapReadOutput::$variant(
-                            heap_read_value!($storage id, base, value, readers)
-                        ),
+                        HeapData::$variant(field) => {
+                            let value = payload_ptr!($storage base, field);
+                            HeapReadOutput::$variant(HeapObjectRead {
+                                id,
+                                readers,
+                                // SAFETY: `value` points to the matched field with its original writable
+                                // provenance. This guard owns the reader count acquired above for that entry.
+                                read: unsafe { <$payload as HeapPayload>::Access::from_entry_ptr(value, reader) },
+                            })
+                        },
                     )*
                 }
             };
@@ -1065,8 +1091,6 @@ impl<'a> HeapPtr<'a> {
         // SAFETY: Match on a shared reference (`&*base`) to read the discriminant without
         // creating a Unique retag. The shared retag is compatible with existing
         // SharedReadWrite permissions from prior `read()` calls into the same UnsafeCell.
-        // The `heap_read` helper then derives the NonNull from `base` (not from `&T`),
-        // so the returned pointer retains full SharedReadWrite permission.
         crate::heap_data::heap_payloads!(read_heap_payload)
     }
 }

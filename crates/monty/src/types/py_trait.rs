@@ -9,7 +9,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     expressions::CmpOperator,
     hash::HashValue,
-    heap::{DropWithContext, HeapId, HeapObjectRead, HeapReadOutput},
+    heap::{DropWithContext, HeapId, HeapObjectRead, HeapPayload, HeapReadOutput},
     identity::Identity,
     string_builder::StringBuilder,
     types::str::PyStr,
@@ -91,7 +91,7 @@ pub(crate) trait PyObjectIdentity {
     fn py_identity(&self) -> Identity;
 }
 
-impl<T: ?Sized> PyObjectIdentity for HeapObjectRead<'_, T> {
+impl<T: HeapPayload> PyObjectIdentity for HeapObjectRead<'_, T> {
     fn py_identity(&self) -> Identity {
         Identity::from_heap_id(self.id())
     }

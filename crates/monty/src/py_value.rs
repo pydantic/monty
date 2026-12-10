@@ -17,7 +17,7 @@ use crate::{
     expressions::CmpOperator,
     fstring::FormatFloat,
     hash::{HashValue, identity_hash},
-    heap::{DropWithContext, Heap, HeapId, HeapObjectRead, HeapReadOutput, HeapReader},
+    heap::{DropWithContext, Heap, HeapId, HeapObjectRead, HeapPayload, HeapReadOutput, HeapReader},
     heap_data::heap_payloads,
     identity::Identity,
     intern::{FunctionId, StaticStrings},
@@ -36,7 +36,7 @@ use crate::{
 };
 
 /// Projects an existing heap handle from a logical value without acquiring another reader.
-pub(crate) trait PyValuePayload<'h>: Sized {
+pub(crate) trait PyValuePayload<'h>: HeapPayload {
     fn from_py_value<'a>(value: &'a mut PyValue<'h>) -> Option<&'a mut HeapObjectRead<'h, Self>>;
 }
 

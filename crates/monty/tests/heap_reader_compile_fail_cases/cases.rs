@@ -217,3 +217,13 @@ fn bytes_guard(reader: &mut HeapReader<'_>, id: HeapId) {
     let bytes = reader.read_as::<Bytes>(id).unwrap();
     let _: &mut Bytes = bytes.get_mut(reader);
 }
+
+#[cfg(heap_reader_compile_fail_test_string_guard)]
+fn payload_access(reader: &mut HeapReader<'_>, id: HeapId) {
+    let _ = ReadWrite::from_entry_ptr::<Bytes>;
+    let bytes = reader.read_as::<Bytes>(id).unwrap();
+    let _ = bytes.read.get_mut(reader);
+    if let HeapReadOutput::List(list) = reader.read(id) {
+        let _ = list.readonly();
+    }
+}

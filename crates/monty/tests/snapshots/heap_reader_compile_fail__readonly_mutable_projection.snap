@@ -3,11 +3,11 @@ source: crates/monty/tests/heap_reader_compile_fail.rs
 expression: actual
 ---
 error[E0308]: mismatched types
-   --> crates/monty/src/heap/mod.rs:864:62
+   --> crates/monty/src/heap/mod.rs:917:62
     |
-854 | macro_rules! heap_read_ref_as_field_mut {
+907 | macro_rules! heap_read_ref_as_field_mut {
 ...
-864 |             $crate::heap::cast_as_member_ref_mut_type_hinted($heap_read, offset, type_hint)
+917 |             $crate::heap::cast_as_member_ref_mut_type_hinted($heap_read, offset, type_hint)
     |             ------------------------------------------------ ^^^^^^^^^^ expected `&HeapReadMut<'_, (u64,)>`, found `&HeapRead<'_, (u64,)>`
     |             |
     |             arguments to this function are incorrect
@@ -20,10 +20,10 @@ error[E0308]: mismatched types
     = note: expected reference `&HeapReadMut<'_, (u64,)>`
                found reference `&heap::HeapRead<'_, (u64,)>`
 note: function defined here
-   --> crates/monty/src/heap/mod.rs:845:22
+   --> crates/monty/src/heap/mod.rs:898:22
     |
-845 | pub(crate) unsafe fn cast_as_member_ref_mut_type_hinted<'r, 'a, T, U>(
+898 | pub(crate) unsafe fn cast_as_member_ref_mut_type_hinted<'r, 'a, T, U>(
     |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-846 |     heap_read: &'r HeapReadMut<'a, T>,
+899 |     heap_read: &'r HeapReadMut<'a, T>,
     |     ---------------------------------
 For more information about this error, try `rustc --explain E0308`.
