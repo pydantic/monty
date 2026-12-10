@@ -955,126 +955,39 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         Ok(Value::Bool(all_chars(s.as_str(), TypeRecord::is_decimal)))
     }
 
-    /// Implements Python's `str.find(sub, start?, end?)` method.
-    ///
-    /// Returns the lowest index in the string where substring sub is found within
-    /// the slice s[start:end]. Returns -1 if sub is not found.
     #[pymethod(Find)]
     fn find(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let (sub, range) = parse_search_args("str.find", s, args, vm)?;
-        let Some((start, end)) = range else {
-            // `start` past `end` finds nothing: `'abc'.find('', 4) == -1`
-            return Ok(Value::Int(-1));
-        };
-        let text = s.as_str();
-        let (start, end_byte) = s.byte_range(start, end, vm)?;
-        let slice = &text[start.byte..end_byte];
-        let result = match slice.find(&sub) {
-            Some(pos) => {
-                let char_pos = s.char_index_of(start.byte + pos, start, vm)?;
-                i64::try_from(char_pos).unwrap_or(i64::MAX)
-            }
-            None => -1,
-        };
-        Ok(Value::Int(result))
+        Ok(Value::Int(
+            search(s, args, vm, "str.find", Search::First)?.unwrap_or(-1),
+        ))
     }
 
-    /// Implements Python's `str.rfind(sub, start?, end?)` method.
-    ///
-    /// Returns the highest index in the string where substring sub is found within
-    /// the slice s[start:end]. Returns -1 if sub is not found.
     #[pymethod(Rfind)]
     fn rfind(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let (sub, range) = parse_search_args("str.rfind", s, args, vm)?;
-        let Some((start, end)) = range else {
-            // `start` past `end` finds nothing: `'abc'.rfind('', 4) == -1`
-            return Ok(Value::Int(-1));
-        };
-        let text = s.as_str();
-        let (start, end_byte) = s.byte_range(start, end, vm)?;
-        let slice = &text[start.byte..end_byte];
-        let result = match slice.rfind(&sub) {
-            Some(pos) => {
-                let char_pos = s.char_index_of(start.byte + pos, start, vm)?;
-                i64::try_from(char_pos).unwrap_or(i64::MAX)
-            }
-            None => -1,
-        };
-        Ok(Value::Int(result))
+        Ok(Value::Int(
+            search(s, args, vm, "str.rfind", Search::Last)?.unwrap_or(-1),
+        ))
     }
 
-    /// Implements Python's `str.index(sub, start?, end?)` method.
-    ///
-    /// Like find(), but raises ValueError when the substring is not found.
     #[pymethod(Index)]
     fn index(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let (sub, range) = parse_search_args("str.index", s, args, vm)?;
-        let Some((start, end)) = range else {
-            // `start` past `end` finds nothing: `'abc'.index('', 4)` raises `ValueError`
-            return Err(ExcType::value_error_substring_not_found());
-        };
-        let text = s.as_str();
-        let (start, end_byte) = s.byte_range(start, end, vm)?;
-        let slice = &text[start.byte..end_byte];
-        match slice.find(&sub) {
-            Some(pos) => {
-                let char_pos = s.char_index_of(start.byte + pos, start, vm)?;
-                let result = i64::try_from(char_pos).unwrap_or(i64::MAX);
-                Ok(Value::Int(result))
-            }
-            None => Err(ExcType::value_error_substring_not_found()),
-        }
+        search(s, args, vm, "str.index", Search::First)?
+            .map(Value::Int)
+            .ok_or_else(ExcType::value_error_substring_not_found)
     }
 
-    /// Implements Python's `str.rindex(sub, start?, end?)` method.
-    ///
-    /// Like rfind(), but raises ValueError when the substring is not found.
     #[pymethod(Rindex)]
     fn rindex(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let (sub, range) = parse_search_args("str.rindex", s, args, vm)?;
-        let Some((start, end)) = range else {
-            // `start` past `end` finds nothing: `'abc'.rindex('', 4)` raises `ValueError`
-            return Err(ExcType::value_error_substring_not_found());
-        };
-        let text = s.as_str();
-        let (start, end_byte) = s.byte_range(start, end, vm)?;
-        let slice = &text[start.byte..end_byte];
-        match slice.rfind(&sub) {
-            Some(pos) => {
-                let char_pos = s.char_index_of(start.byte + pos, start, vm)?;
-                let result = i64::try_from(char_pos).unwrap_or(i64::MAX);
-                Ok(Value::Int(result))
-            }
-            None => Err(ExcType::value_error_substring_not_found()),
-        }
+        search(s, args, vm, "str.rindex", Search::Last)?
+            .map(Value::Int)
+            .ok_or_else(ExcType::value_error_substring_not_found)
     }
 
-    /// Implements Python's `str.count(sub, start?, end?)` method.
-    ///
-    /// Returns the number of non-overlapping occurrences of substring sub in
-    /// the string s[start:end].
     #[pymethod(Count)]
     fn count(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let (sub, range) = parse_search_args("str.count", s, args, vm)?;
-        let Some((start, end)) = range else {
-            // `start` past `end` counts nothing: `'abc'.count('', 2, 1) == 0`
-            return Ok(Value::Int(0));
-        };
-        let text = s.as_str();
-        let (start, end_byte) = s.byte_range(start, end, vm)?;
-        let slice = &text[start.byte..end_byte];
-        let count = if sub.is_empty() {
-            // Empty needles match at every character boundary, including the end.
-            if end == usize::MAX {
-                s.checked_char_len(vm)? + 1
-            } else {
-                end - start.character + 1
-            }
-        } else {
-            slice.matches(&sub).count()
-        };
-        let result = i64::try_from(count).unwrap_or(i64::MAX);
-        Ok(Value::Int(result))
+        Ok(Value::Int(
+            search(s, args, vm, "str.count", Search::Count)?.unwrap_or(0),
+        ))
     }
 
     /// Implements Python's `str.startswith(prefix, start?, end?)` method.
@@ -1173,9 +1086,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     /// Returns a list of the words in the string, using sep as the delimiter string.
     #[pymethod(Split)]
     fn split(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let SplitArgs { sep, maxsplit } = SplitArgs::from_args(args, vm)?;
-        let (sep, maxsplit) = coerce_split_args(sep, maxsplit, vm)?;
-        split_parts(s, sep.as_deref(), maxsplit, false, vm)
+        split_parts(s, SplitArgs::from_args(args, vm, "split")?, false, vm)
     }
 
     /// Implements Python's `str.rsplit(sep?, maxsplit?)` method.
@@ -1184,9 +1095,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     /// splitting from the right.
     #[pymethod(Rsplit)]
     fn rsplit(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let RsplitArgs { sep, maxsplit } = RsplitArgs::from_args(args, vm)?;
-        let (sep, maxsplit) = coerce_split_args(sep, maxsplit, vm)?;
-        split_parts(s, sep.as_deref(), maxsplit, true, vm)
+        split_parts(s, SplitArgs::from_args(args, vm, "rsplit")?, true, vm)
     }
 
     /// Implements Python's `str.splitlines(keepends?)` method.
@@ -1738,27 +1647,64 @@ fn affix_matches(
     ))
 }
 
-/// Parses arguments for search methods (find, rfind, index, rindex, count).
-///
-/// Returns the substring and the `(start, end)` character range to search, or
-/// `None` for a `start` past `end`, where nothing is found (see [`search_range`]).
-fn parse_search_args<'h>(
-    method: &str,
+#[derive(FromArgs)]
+#[from_args(name = dynamic, style = unpack)]
+struct SearchArgs {
+    #[from_args(pos_only)]
+    sub: Value,
+    #[from_args(pos_only, default = Value::None)]
+    start: Value,
+    #[from_args(pos_only, default = Value::None)]
+    end: Value,
+}
+
+#[derive(Clone, Copy)]
+enum Search {
+    First,
+    Last,
+    Count,
+}
+
+/// Returns a character index or match count within the requested bounds.
+fn search<'h>(
     s: &PyStr<'h>,
     args: ArgValues,
     vm: &mut VM<'h>,
-) -> RunResult<(String, SearchRange)> {
-    let pos = args.into_pos_only(method, vm.heap)?;
-    defer_drop!(pos, vm);
-    match pos.as_slice() {
-        [sub_value, bounds @ ..] if bounds.len() <= 2 => {
-            let sub = extract_string_arg(sub_value, vm)?;
-            let range = string_search_range(s, bounds, vm)?;
-            Ok((sub, range))
+    method: &'static str,
+    op: Search,
+) -> RunResult<Option<i64>> {
+    let SearchArgs { sub, start, end } = SearchArgs::from_args(args, vm, method)?;
+    defer_drop!(sub, vm);
+    let bounds = [start, end];
+    defer_drop!(bounds, vm);
+    let sub = PyStr::from_value(sub, vm).ok_or_else(|| ExcType::type_error("expected str"))?;
+    let Some((start, end)) = string_search_range(s, bounds, vm)? else {
+        return Ok(None);
+    };
+    let (start, end_byte) = s.byte_range(start, end, vm)?;
+    let slice = &s.as_str()[start.byte..end_byte];
+    let sub = sub.as_str();
+    let result = match op {
+        Search::Count if sub.is_empty() => {
+            let end = if end == usize::MAX {
+                s.checked_char_len(vm)?
+            } else {
+                end
+            };
+            end - start.character + 1
         }
-        [] => Err(ExcType::type_error_at_least(method, 1, 0)),
-        _ => Err(ExcType::type_error_at_most(method, 3, pos.len())),
-    }
+        Search::Count => slice.matches(sub).count(),
+        Search::First | Search::Last => {
+            let pos = if matches!(op, Search::First) {
+                slice.find(sub)
+            } else {
+                slice.rfind(sub)
+            };
+            let Some(pos) = pos else { return Ok(None) };
+            s.char_index_of(start.byte + pos, start, vm)?
+        }
+    };
+    Ok(Some(i64::try_from(result).unwrap_or(i64::MAX)))
 }
 
 /// Normalizes explicit character bounds; entirely omitted/`None` bounds return `(0, usize::MAX)`.
@@ -1825,42 +1771,10 @@ fn parse_strip_arg(method: &str, args: ArgValues, vm: &mut VM<'_>) -> RunResult<
 // Split methods
 // =============================================================================
 
-/// Coerces extracted `sep` / `maxsplit` `Value`s into the runtime shape used
-/// by the actual `split`/`rsplit` implementations.
-///
-/// `sep = None` is documented as "split on whitespace", so it is mapped to
-/// `Option::None`; any other value is run through `extract_string_arg`.
-/// `maxsplit` is always coerced to `i64` via `extract_int_arg`. Each argument
-/// is dropped on every path so refcounts stay balanced.
-fn coerce_split_args(sep: Value, maxsplit: Value, vm: &mut VM<'_>) -> RunResult<(Option<String>, i64)> {
-    defer_drop!(sep, vm);
-    defer_drop!(maxsplit, vm);
-    let sep = match sep {
-        Value::None => None,
-        _ => Some(
-            sep.as_str(vm)
-                .ok_or_else(|| ExcType::type_error(format!("must be str or None, not {}", sep.py_type_name(vm))))?
-                .to_owned(),
-        ),
-    };
-    let maxsplit = extract_int_arg(maxsplit, vm)?;
-    Ok((sep, maxsplit))
-}
-
-/// Argument shape for `str.split(sep=None, maxsplit=-1)`.
+/// Shared arguments for `str.split` and `str.rsplit`.
 #[derive(FromArgs)]
-#[from_args(name = "split")]
+#[from_args(name = dynamic)]
 struct SplitArgs {
-    #[from_args(default = Value::None)]
-    sep: Value,
-    #[from_args(default = Value::Int(-1))]
-    maxsplit: Value,
-}
-
-/// Argument shape for `str.rsplit(sep=None, maxsplit=-1)`.
-#[derive(FromArgs)]
-#[from_args(name = "rsplit")]
-struct RsplitArgs {
     #[from_args(default = Value::None)]
     sep: Value,
     #[from_args(default = Value::Int(-1))]
@@ -1870,11 +1784,21 @@ struct RsplitArgs {
 /// Builds the result directly from the split iterator, without buffering slices.
 fn split_parts<'h>(
     s: &PyStr<'h>,
-    sep: Option<&str>,
-    maxsplit: i64,
+    SplitArgs { sep, maxsplit }: SplitArgs,
     reverse: bool,
     vm: &mut VM<'h>,
 ) -> RunResult<Value> {
+    defer_drop!(sep, vm);
+    defer_drop!(maxsplit, vm);
+    let sep = match sep {
+        Value::None => None,
+        _ => Some(
+            PyStr::from_value(sep, vm)
+                .ok_or_else(|| ExcType::type_error(format!("must be str or None, not {}", sep.py_type_name(vm))))?,
+        ),
+    };
+    let maxsplit = maxsplit.as_int(vm)?;
+    let sep = sep.as_deref();
     let mut items_guard = DropGuard::new(ListBuilder::new(vm.heap.tracker()), vm);
     let (items, vm) = items_guard.as_parts_mut();
     let s = s.as_str();
