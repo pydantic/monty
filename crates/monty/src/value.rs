@@ -1563,10 +1563,15 @@ impl Value {
 
     /// Returns an owned integer through `__index__` without narrowing its magnitude.
     pub(crate) fn py_index<'h>(&self, vm: &mut VM<'h>) -> RunResult<OwnedView<PyInt<'h>>> {
-        let index = self
+        self.try_index_view(vm)?
+            .ok_or_else(|| ExcType::type_error_not_integer(&self.py_type_name(vm)))
+    }
+
+    /// Leaves the missing-`__index__` error to callers with their own diagnostics.
+    pub(crate) fn try_index_view<'h>(&self, vm: &mut VM<'h>) -> RunResult<Option<OwnedView<PyInt<'h>>>> {
+        Ok(self
             .py_index_impl(vm)?
-            .ok_or_else(|| ExcType::type_error_not_integer(&self.py_type_name(vm)))?;
-        Ok(index.try_into_view(vm).expect("py_index_impl returned an integer"))
+            .map(|index| index.try_into_view(vm).expect("py_index_impl returned an integer")))
     }
 
     /// Converts through `__index__` to a platform-sized integer.

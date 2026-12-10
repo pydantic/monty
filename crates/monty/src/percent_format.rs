@@ -1056,9 +1056,12 @@ fn format_float<T: Target>(
 /// Renders a `str` `%c`: a one-character string as itself, otherwise an
 /// integer code point.
 fn char_text(value: &Value, argument: &FormatArgument, vm: &mut VM<'_>) -> RunResult<String> {
-    let range_error = || argument.error(ExcType::OverflowError, "%c argument not in range(0x110000)", vm);
+    let from_code = |code: Option<i64>, vm: &VM<'_>| {
+        code.and_then(char_from_code)
+            .ok_or_else(|| argument.error(ExcType::OverflowError, "%c argument not in range(0x110000)", vm))
+    };
     match value.py_value(vm) {
-        PyValue::Int(integer) => integer.to_i64(vm).and_then(char_from_code).ok_or_else(range_error),
+        PyValue::Int(integer) => from_code(integer.to_i64(vm), vm),
         PyValue::Bool(value) => Ok(char::from(u8::from(value)).to_string()),
         PyValue::Str(value) => {
             let text = value.as_str(vm);
@@ -1075,10 +1078,10 @@ fn char_text(value: &Value, argument: &FormatArgument, vm: &mut VM<'_>) -> RunRe
                 )),
             }
         }
-        _ => match value.py_index_impl(vm)? {
+        _ => match value.try_index_view(vm)? {
             Some(index) => {
                 defer_drop!(index, vm);
-                char_text(index, argument, vm)
+                from_code(index.to_i64(vm), vm)
             }
             None => Err(argument.error(
                 ExcType::TypeError,
@@ -1105,11 +1108,12 @@ fn char_from_code(code: i64) -> Option<String> {
 /// Renders a `bytes` `%c`: a one-byte `bytes` as itself, otherwise an
 /// integer in `range(256)`.
 fn byte_char(value: &Value, argument: &FormatArgument, vm: &mut VM<'_>) -> RunResult<u8> {
+    let from_code = |code: Option<i64>, vm: &VM<'_>| {
+        code.and_then(|i| u8::try_from(i).ok())
+            .ok_or_else(|| argument.error(ExcType::OverflowError, "%c argument not in range(256)", vm))
+    };
     match value.py_value(vm) {
-        PyValue::Int(integer) => integer
-            .to_i64(vm)
-            .and_then(|i| u8::try_from(i).ok())
-            .ok_or_else(|| argument.error(ExcType::OverflowError, "%c argument not in range(256)", vm)),
+        PyValue::Int(integer) => from_code(integer.to_i64(vm), vm),
         PyValue::Bool(value) => Ok(u8::from(value)),
         PyValue::Bytes(value) => match value.as_slice(vm) {
             [byte] => Ok(*byte),
@@ -1122,10 +1126,10 @@ fn byte_char(value: &Value, argument: &FormatArgument, vm: &mut VM<'_>) -> RunRe
                 vm,
             )),
         },
-        _ => match value.py_index_impl(vm)? {
+        _ => match value.try_index_view(vm)? {
             Some(index) => {
                 defer_drop!(index, vm);
-                byte_char(index, argument, vm)
+                from_code(index.to_i64(vm), vm)
             }
             None => Err(argument.error(
                 ExcType::TypeError,
