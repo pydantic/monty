@@ -24,7 +24,7 @@ use crate::{
     py_attrs::PyAttrs,
     types::{
         LazyHeapSet, PyTrait, Type, TypeRef,
-        str::{StringRepr, allocate_string},
+        str::StringRepr,
         timedelta,
         timedelta::{MICROSECONDS_PER_SECOND, SECONDS_PER_HOUR, SECONDS_PER_MINUTE, TimeDelta},
     },
@@ -78,7 +78,7 @@ impl TimeZone {
         // own the heap refs (TimeDelta / Str) we're reading from. `name` is
         // an `Option<Value>` so we can distinguish "omitted" from an explicit
         // `None`: CPython accepts `timezone(td)` but rejects `timezone(td,
-        // None)` with `TypeError: timezone() argument 2 must be str, not None`.
+        // None)` with `TypeError: timezone() argument 'name' must be str, not None`.
         defer_drop!(offset, vm);
         let offset_seconds = extract_offset_seconds(offset, vm.heap, vm.interns)?;
         let name_str: Option<String> = match name {
@@ -101,8 +101,7 @@ impl TimeZone {
 /// Argument shape for `timezone(offset, name=None)`.
 ///
 /// `timezone` is a C-implemented constructor that emits its function name in
-/// error messages (unlike `datetime`, which uses the bare `"function"`
-/// label). Hence `style = c_named`.
+/// error messages.
 ///
 /// Both `offset` and `name` are held as `Value` so the inner code can do its
 /// own custom validation (`offset` must be a `timedelta`; `name` must be a
@@ -135,10 +134,12 @@ impl Hash for TimeZone {
 
 fn extract_offset_seconds(offset_arg: &Value, heap: &Heap, interns: &Interns) -> RunResult<i32> {
     let bad_type = || {
-        ExcType::type_error(format!(
-            "timezone() argument 1 must be datetime.timedelta, not {}",
+        ExcType::type_error_bad_arg_named(
+            "timezone",
+            "offset",
+            "datetime.timedelta",
             offset_arg.py_type_heap(heap).cpython_arg_name(heap, interns),
-        ))
+        )
     };
     let Some(delta) = offset_arg.get_as::<TimeDelta>(heap) else {
         return Err(bad_type());
@@ -269,13 +270,15 @@ fn extract_name(name_arg: &Value, heap: &Heap, interns: &Interns) -> RunResult<O
         .map_err(|_| bad_name_arg(name_arg, heap, interns))
 }
 
-/// Builds the `timezone() argument 2 must be str, not <type>` error CPython
+/// Builds the `timezone() argument 'name' must be str, not <type>` error CPython
 /// raises for any non-`str` `name` argument (including explicit `None`).
 fn bad_name_arg(name_arg: &Value, heap: &Heap, interns: &Interns) -> RunError {
-    ExcType::type_error(format!(
-        "timezone() argument 2 must be str, not {}",
-        name_arg.py_type_heap(heap).cpython_arg_name(heap, interns)
-    ))
+    ExcType::type_error_bad_arg_named(
+        "timezone",
+        "name",
+        "str",
+        name_arg.py_type_heap(heap).cpython_arg_name(heap, interns),
+    )
 }
 
 impl HeapItem for TimeZone {
@@ -287,10 +290,6 @@ impl HeapItem for TimeZone {
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, TimeZone> {
     fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
         Type::TimeZone.into()
-    }
-
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
@@ -331,7 +330,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TimeZone> {
     fn py_str(&self, vm: &mut VM<'h>) -> RunResult<Value> {
         let tz = self.get(vm.heap);
         let s = tzname_string(tz.offset_seconds, tz.name.as_deref());
-        Ok(allocate_string(s, vm.heap))
+        Ok(Value::from_str(s, vm.heap))
     }
 }
 
@@ -367,7 +366,7 @@ impl<'heap> PyAttrs<'heap> for PyTimeZoneImpl {
         take_dt_arg("timezone.tzname", args, vm)?;
         let tz = value.get(vm.heap);
         let name = tzname_string(tz.offset_seconds, tz.name.as_deref());
-        Ok(allocate_string(name, vm.heap))
+        Ok(Value::from_str(name, vm.heap))
     }
 
     #[pymethod(Dst)]

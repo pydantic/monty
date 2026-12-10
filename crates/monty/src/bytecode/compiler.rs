@@ -18,7 +18,7 @@ use super::{
     code::{Code, HandlerKind},
     op::{
         FORMAT_VALUE_HAS_SPEC, FORMAT_VALUE_STATIC_SPEC, IMPORT_STAR_BIND, IMPORT_STAR_LOAD, IMPORT_STAR_NAMES,
-        NAME_CALLABLE, NAME_GLOBAL_ONLY, Opcode, YIELD_FROM, YIELD_VALUE, assert_flags,
+        NAME_CALLABLE, NAME_GLOBAL_ONLY, NAME_REQUIRE_BINDING, Opcode, YIELD_FROM, YIELD_VALUE, assert_flags,
     },
 };
 use crate::{
@@ -39,7 +39,7 @@ use crate::{
     run::CompileOptions,
     source_map::{SourceMap, StackFrameExt},
     types::Type,
-    value::{EitherStr, Value},
+    value::Value,
 };
 
 /// Maximum number of arguments allowed in a function call.
@@ -278,6 +278,9 @@ pub struct Compiler<'a, 'i> {
     /// globals array. In function bodies this is `false` and these scopes use local
     /// opcodes that index into the stack.
     is_module_scope: bool,
+
+    /// Whether unbound local deletion raises `NameError` (class namespace semantics).
+    is_class_scope: bool,
 
     /// Number of stack-resident locals in the running frame for this code object.
     ///
@@ -542,6 +545,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
             fblocks: Vec::new(),
             finally_copies: 0,
             is_module_scope,
+            is_class_scope: false,
             frame_locals,
             comp_slots: Vec::new(),
             flags,
@@ -691,6 +695,11 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 self.compile_expr(expr)?;
                 self.code.emit(Opcode::Pop)?; // Discard result
             }
+            Node::Delete(targets) => {
+                for target in targets {
+                    self.compile_delete_target(target)?;
+                }
+            }
             Node::Return(expr) => {
                 self.compile_return(expr.as_ref())?;
             }
@@ -707,12 +716,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 self.emit_unpack_store(targets, *targets_position)?;
             }
             Node::OpAssign { target, op, value } => {
-                let Some(opcode) = operator_to_inplace_opcode(op) else {
-                    return Err(CompileError::new(
-                        "matrix multiplication augmented assignment (@=) is not yet supported",
-                        target.position,
-                    ));
-                };
+                let opcode = operator_to_inplace_opcode(op);
                 self.compile_name(target)?;
                 self.compile_expr(value)?;
                 self.code.emit(opcode)?;
@@ -725,12 +729,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 value,
                 target_position,
             } => {
-                let Some(opcode) = operator_to_inplace_opcode(op) else {
-                    return Err(CompileError::new(
-                        "matrix multiplication augmented assignment (@=) is not yet supported",
-                        *target_position,
-                    ));
-                };
+                let opcode = operator_to_inplace_opcode(op);
                 self.compile_expr(target)?;
                 self.compile_expr(index)?;
                 self.code.emit(Opcode::Dup2)?;
@@ -758,13 +757,8 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 value,
                 target_position,
             } => {
-                let Some(opcode) = operator_to_inplace_opcode(op) else {
-                    return Err(CompileError::new(
-                        "matrix multiplication augmented assignment (@=) is not yet supported",
-                        *target_position,
-                    ));
-                };
-                let name_id = attr.string_id().expect("LoadAttr requires interned attr name");
+                let opcode = operator_to_inplace_opcode(op);
+                let name_id = *attr;
                 let name_idx = check_name_index_u16(name_id, *target_position)?;
                 // Stack: compile object, dup for later store, load attr, apply op, rotate, store
                 self.compile_expr(object)?; // [obj]
@@ -784,7 +778,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 value,
             } => {
                 self.compile_expr(value)?;
-                self.emit_attr_store(object, attr, *target_position)?;
+                self.emit_attr_store(object, *attr, *target_position)?;
             }
             Node::ChainAssign { targets, object } => {
                 // Python evaluates the RHS once, then assigns to each target in
@@ -987,7 +981,9 @@ impl<'a, 'i> Compiler<'a, 'i> {
             body_code,
         )
         .with_generator(func_def.is_generator)
-        .with_annotate(annotate);
+        .with_annotate(annotate)
+        .with_qualname_prefix(func_def.qualname_prefix)
+        .with_doc(func_def.doc);
         let func_id = self.interns.push_function(function);
 
         // 3. Compile and push default values (evaluated at definition time)
@@ -1045,7 +1041,8 @@ impl<'a, 'i> Compiler<'a, 'i> {
             0,
             false,
             code,
-        );
+        )
+        .with_qualname_prefix(annotate.qualname_prefix);
         let func_id = self.interns.push_function(function);
         Ok(FunctionId::from_index(check_function_count_u16(
             func_id,
@@ -1069,8 +1066,8 @@ impl<'a, 'i> Compiler<'a, 'i> {
     /// to a synthetic zero-arg function (via
     /// [`emit_make_class_body`](Self::emit_make_class_body)) that runs the class
     /// statements in its own scope and returns the namespace `Dict`. We evaluate
-    /// decorator expressions, evaluate kwargs and bases, call the class body
-    /// function, build the `Class` object, invoke `__init_subclass__`, apply
+    /// decorator expressions, bases and class keywords, select the metaclass, run
+    /// the class body, build the `Class` object, invoke `__init_subclass__`, apply
     /// decorators, and bind the result to the class name.
     #[expect(clippy::too_many_arguments)]
     fn compile_class_def(
@@ -1089,59 +1086,72 @@ impl<'a, 'i> Compiler<'a, 'i> {
             self.compile_expr(decorator)?;
         }
 
-        if keywords.is_empty() {
-            // Fast path: Arguments for type(name, bases, dict):
-            let class_name_const = self.code.add_const(Value::InternString(name.name_id))?;
-            self.code.emit_u16(Opcode::LoadConst, class_name_const)?;
+        let name_const = self.code.add_const(Value::InternString(name.name_id))?;
+        let default_header = bases.is_empty() && keywords.is_empty();
+        self.code.emit_u16(Opcode::LoadConst, name_const)?;
+        // Evaluate bases and class keywords in source order in the enclosing scope.
+        self.compile_tuple_sequence(bases, position)?;
 
-            // Evaluate bases in the enclosing scope in source order
-            self.compile_tuple_sequence(bases, position)?;
-
-            // Build the class-body function/closure value on the stack...
-            self.emit_make_class_body(body, members, position)?;
-            // ...call it with zero args — it runs the body and returns the namespace Dict.
-            // Record the class statement as the call site so a traceback from inside
-            // the class body attributes this frame to the `class` statement (like
-            // CPython) rather than falling back to `CodeRange::default()`.
-            self.code.set_location(position, None);
-            self.code.emit_u8(Opcode::CallFunction, 0)?;
-
-            // Call the 3-arg type() builtin, which constructs the Class object.
-            self.code.set_location(position, None);
-            self.code.emit_call_builtin_function(BuiltinsFunctions::Type as u8, 3)?;
-        } else {
-            // Stack layout for CallFunctionKw: [callable, pos_0, pos_1, pos_2, kw_val_0, kw_val_1, ...]
-            let type_const = self.code.add_const(Value::Builtin(Builtins::Type(Type::Type)))?;
-            self.code.emit_u16(Opcode::LoadConst, type_const)?;
-
-            let class_name_const = self.code.add_const(Value::InternString(name.name_id))?;
-            self.code.emit_u16(Opcode::LoadConst, class_name_const)?;
-
-            self.compile_tuple_sequence(bases, position)?;
-
-            // Evaluate keyword arguments in the enclosing scope in source order before class body
-            let mut kwname_ids = Vec::with_capacity(keywords.len());
-            for kw in keywords {
-                self.compile_expr(&kw.value)?;
-                kwname_ids.push(check_name_index_u16(kw.key.name_id, position)?);
+        // Evaluate `metaclass=` with the other keywords at its position in the header.
+        // Record its position separately so its value can select the constructor and
+        // the remaining keywords can be passed to that constructor in order.
+        let mut kw_names = Vec::with_capacity(keywords.len());
+        let mut metaclass_index = None;
+        for kw in keywords {
+            self.compile_expr(&kw.value)?;
+            if self.interns.get_str(kw.key.name_id) == "metaclass" {
+                metaclass_index = Some(kw_names.len());
+            } else {
+                kw_names.push(check_name_index_u16(kw.key.name_id, position)?);
             }
+        }
+        let kw_count = u8::try_from(kw_names.len())
+            .map_err(|_| CompileError::new("too many keyword arguments in class definition", position))?;
+        self.code.set_location(position, None);
+        if !default_header {
+            if let Some(index) = metaclass_index {
+                // `index` counts the keywords before `metaclass=`, so the difference
+                // is the number of values above it. Lift the metaclass while
+                // preserving the order of those keyword values.
+                let depth = kw_count - u8::try_from(index).expect("index fits keyword count");
+                if depth != 0 {
+                    self.code.emit_u8(Opcode::LiftToTop, depth)?;
+                }
+            } else {
+                // Start with `type`. A base can supply a more derived metaclass.
+                let type_const = self.code.add_const(Value::from(Type::Type))?;
+                self.code.emit_u16(Opcode::LoadConst, type_const)?;
+            }
+            // A metaclass conflict must raise before the class body runs.
+            // Selection also puts the callable below its arguments, leaving
+            // `[metaclass, name, bases, keyword values...]` on the stack.
+            self.code.emit_u8(Opcode::SelectMetaclass, kw_count)?;
+        }
 
-            self.emit_make_class_body(body, members, position)?;
-            self.code.set_location(position, None);
-            self.code.emit_u8(Opcode::CallFunction, 0)?;
-
-            // Move the class namespace dict beneath the keyword arguments on the stack
-            let kw_count = u8::try_from(keywords.len())
-                .map_err(|_| CompileError::new("too many keyword arguments in class definition", position))?;
+        // The zero-argument body call leaves the class header on the stack, even
+        // if the body suspends. When the body returns, it pushes the namespace `dict`.
+        self.emit_make_class_body(body, members, position)?;
+        // Record the class statement as the call site for tracebacks from the body.
+        self.code.set_location(position, None);
+        self.code.emit_u8(Opcode::CallFunction, 0)?;
+        self.code.set_location(position, None);
+        if default_header {
+            // A header without bases or keywords always uses the built-in `type`.
+            // The opcode encodes the callable and consumes just the three arguments.
+            self.code.emit_call_builtin_function(BuiltinsFunctions::Type as u8, 3)?;
+        } else if kw_names.is_empty() {
+            self.code.emit_u8(Opcode::CallFunction, 3)?;
+        } else {
+            // The body returned the namespace above the keyword values. Move it into
+            // the third positional slot so the call sees
+            // `[metaclass, name, bases, namespace, keyword values...]`.
             self.code.emit_u8(Opcode::SinkTop, kw_count)?;
-
-            self.code.set_location(position, None);
-            self.code.emit_call_function_kw(3, &kwname_ids)?;
+            self.code.emit_call_function_kw(3, &kw_names)?;
         }
 
         // Each call consumes the callable below the current value: `deco(value)`.
-        // Reversed so the bottom-most (last pushed) applies first, and located at
-        // its own decorator so a traceback pins the one that raised, like CPython.
+        // Apply the last decorator in source order first. Record each decorator's
+        // location so a traceback identifies which one raised.
         for decorator in decorators.iter().rev() {
             self.code.set_location(decorator.position, None);
             self.code.emit_u8(Opcode::CallFunction, 1)?;
@@ -1239,6 +1249,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         flags: ScopeFlags,
     ) -> Result<Code, CompileError> {
         let mut compiler = Compiler::new(interns, false, num_locals, flags);
+        compiler.is_class_scope = true;
         compiler.compile_block(body)?;
 
         // Assembly errors (e.g. resource limits while building the dict)
@@ -1531,7 +1542,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 self.compile_expr(object)?;
                 // Restore the full expression's position for traceback caret range
                 self.code.set_location(expr_loc.position, None);
-                let name_id = attr.string_id().expect("LoadAttr requires interned attr name");
+                let name_id = *attr;
                 let name_idx = check_name_index_u16(name_id, expr_loc.position)?;
                 self.code.emit_u16(Opcode::LoadAttr, name_idx)?;
             }
@@ -1545,7 +1556,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 self.compile_expr(object)?;
 
                 // Compile the attribute call arguments and emit CallAttr
-                self.compile_method_call(attr, args, expr_loc.position)?;
+                self.compile_method_call(*attr, args, expr_loc.position)?;
             }
 
             Expr::IndirectCall { callable, args } => {
@@ -1724,6 +1735,12 @@ impl<'a, 'i> Compiler<'a, 'i> {
                     self.code.emit_load_local(slot)
                 }
             }
+            NameScope::Global if self.class_annotations_global(ident) => self.code.emit_name_op(
+                Opcode::LoadName,
+                slot,
+                ident.name_id,
+                NAME_GLOBAL_ONLY | NAME_REQUIRE_BINDING,
+            ),
             NameScope::Global if self.flags.globals_by_name => {
                 self.code
                     .emit_name_op(Opcode::LoadName, slot, ident.name_id, NAME_GLOBAL_ONLY)
@@ -1765,6 +1782,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
     fn compile_name_callable(&mut self, ident: &Identifier) -> Result<(), CompileError> {
         let slot = ident.namespace_id().as_u16();
         match ident.scope {
+            NameScope::Global if self.class_annotations_global(ident) => self.compile_name(ident),
             NameScope::Global if self.flags.globals_by_name => {
                 self.code
                     .emit_name_op(Opcode::LoadName, slot, ident.name_id, NAME_CALLABLE | NAME_GLOBAL_ONLY)
@@ -1784,6 +1802,11 @@ impl<'a, 'i> Compiler<'a, 'i> {
             // Local, Cell, and CompVar can't be external functions - use regular load
             NameScope::Local | NameScope::Cell | NameScope::CompVar => self.compile_name(ident),
         }
+    }
+
+    /// Class annotation lookups cannot fall back to Monty's synthetic module dict.
+    fn class_annotations_global(&self, ident: &Identifier) -> bool {
+        self.is_class_scope && self.flags.future_annotations && self.interns.get_str(ident.name_id) == "__annotations__"
     }
 
     /// Compiles storing the top of stack to a variable.
@@ -2518,14 +2541,13 @@ impl<'a, 'i> Compiler<'a, 'i> {
     /// and emits a CallAttr opcode with the attribute name and arg count.
     fn compile_method_call(
         &mut self,
-        attr: &EitherStr,
+        attr: StringId,
         args: &ArgExprs,
         call_pos: CodeRange,
     ) -> Result<(), CompileError> {
         // Get the interned attribute name, converted up-front so the limit check
         // happens once per method call rather than at every emit-site below.
-        let name_id = attr.string_id().expect("CallAttr requires interned attr name");
-        let name_idx = check_name_index_u16(name_id, call_pos)?;
+        let name_idx = check_name_index_u16(attr, call_pos)?;
 
         // Compile arguments based on the argument type
         match args {
@@ -2585,7 +2607,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 // Check if there's unpacking - use CallAttrExtended
                 if var_args.is_some() || var_kwargs.is_some() {
                     return self.compile_method_call_with_unpacking(
-                        name_id,
+                        attr,
                         args.as_ref(),
                         var_args.as_ref(),
                         kwargs.as_ref(),
@@ -3574,7 +3596,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 // captured value is stored like any other target.
                 self.compile_unpack_target(inner)?;
             }
-            UnpackTarget::Attr { object, attr, position } => self.emit_attr_store(object, attr, *position)?,
+            UnpackTarget::Attr { object, attr, position } => self.emit_attr_store(object, *attr, *position)?,
             UnpackTarget::Subscript {
                 container,
                 index,
@@ -3626,7 +3648,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 object,
                 attr,
                 target_position,
-            } => self.emit_attr_store(object, attr, *target_position)?,
+            } => self.emit_attr_store(object, *attr, *target_position)?,
             AssignTarget::Unpack {
                 targets,
                 targets_position,
@@ -3661,11 +3683,10 @@ impl<'a, 'i> Compiler<'a, 'i> {
     fn emit_attr_store(
         &mut self,
         object: &ExprLoc,
-        attr: &EitherStr,
+        attr: StringId,
         target_position: CodeRange,
     ) -> Result<(), CompileError> {
-        let name_id = attr.string_id().expect("attribute name in AST must be interned");
-        let name_idx = check_name_index_u16(name_id, target_position)?;
+        let name_idx = check_name_index_u16(attr, target_position)?;
         self.compile_expr(object)?;
         self.code.set_location(target_position, None);
         self.code.emit_u16(Opcode::StoreAttr, name_idx)?;
@@ -3712,9 +3733,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         let skip_jump = self.code.emit_jump(Opcode::JumpIfTrue)?;
 
         // Raise AssertionError
-        let exc_idx = self
-            .code
-            .add_const(Value::Builtin(Builtins::Type(Type::AssertionError)))?;
+        let exc_idx = self.code.add_const(Value::from(Type::AssertionError))?;
         self.code.emit_u16(Opcode::LoadConst, exc_idx)?;
 
         if let Some(msg_expr) = msg {
@@ -4152,34 +4171,57 @@ impl<'a, 'i> Compiler<'a, 'i> {
         Ok(())
     }
 
-    /// Compiles deletion of a variable.
-    ///
-    /// At module level, `Local` scope emits `DeleteGlobal`
-    /// because module-level locals live in the globals array.
-    ///
-    /// Function-scope `Local` deletes are limited to the first 256 slots
-    /// because the only available opcode (`DeleteLocal`) takes a `u8`
-    /// operand; a wide variant has not been added because slot-255 deletes
-    /// are essentially unreachable in real code (each `except ... as e`
-    /// implicitly emits a delete on the bound name, but functions with 256+
-    /// locals plus an `except as` are exotic enough that we surface a
-    /// `SyntaxError` rather than introduce a new opcode just for this).
+    /// Compiles deletion of a name, item, attribute or group of targets.
+    fn compile_delete_target(&mut self, target: &UnpackTarget) -> Result<(), CompileError> {
+        match target {
+            UnpackTarget::Name(name) => {
+                self.code.set_location(name.position, None);
+                self.compile_delete(name)?;
+            }
+            UnpackTarget::Subscript {
+                container,
+                index,
+                position,
+            } => {
+                self.compile_expr(container)?;
+                self.compile_expr(index)?;
+                self.code.set_location(*position, None);
+                self.code.emit(Opcode::DeleteSubscr)?;
+            }
+            UnpackTarget::Attr { object, attr, position } => {
+                self.compile_expr(object)?;
+                self.code.set_location(*position, None);
+                let name_const = self.code.add_const(Value::InternString(*attr))?;
+                self.code.emit_u16(Opcode::LoadConst, name_const)?;
+                self.code
+                    .emit_call_builtin_function(BuiltinsFunctions::Delattr as u8, 2)?;
+                self.code.emit(Opcode::Pop)?;
+            }
+            UnpackTarget::Tuple { targets, .. } => {
+                for target in targets {
+                    self.compile_delete_target(target)?;
+                }
+            }
+            UnpackTarget::Starred(_) => unreachable!("starred deletion targets are rejected by the parser"),
+        }
+        Ok(())
+    }
+
+    /// Unbinds a name in its resolved scope.
     fn compile_delete(&mut self, target: &Identifier) -> Result<(), CompileError> {
         let slot = target.namespace_id().as_u16();
         match target.scope {
             NameScope::Local => {
                 if self.is_module_scope {
                     self.code.emit_u16(Opcode::DeleteGlobal, slot)?;
-                } else if let Ok(s) = u8::try_from(slot) {
-                    self.code.emit_u8(Opcode::DeleteLocal, s)?;
                 } else {
-                    return Err(CompileError::new(
-                        format!(
-                            "cannot delete local variable in function with more than {} locals (slot {slot})",
-                            u16::from(u8::MAX) + 1,
-                        ),
-                        target.position,
-                    ));
+                    self.code.register_local_name(slot, target.name_id);
+                    match u8::try_from(slot) {
+                        Ok(slot) if !self.is_class_scope => self.code.emit_u8(Opcode::DeleteLocal, slot)?,
+                        _ => self
+                            .code
+                            .emit_u16_u8(Opcode::DeleteLocalW, slot, u8::from(self.is_class_scope))?,
+                    }
                 }
             }
             NameScope::Global if self.flags.globals_by_name => {
@@ -4193,8 +4235,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 self.code.emit_name_op(Opcode::DeleteName, slot, target.name_id, 0)?;
             }
             NameScope::Cell => {
-                // unbind the cell (CPython's DELETE_DEREF) so a captured
-                // `except ... as` target reads as unbound after cleanup
+                self.code.register_local_name(slot, target.name_id);
                 self.code.emit_u16(Opcode::DeleteCell, slot)?;
             }
             NameScope::CompVar => unreachable!("no syntax exists to `del` a comprehension variable"),
@@ -4320,28 +4361,28 @@ fn operator_to_opcode(op: &Operator) -> Opcode {
 
 /// Maps an `Operator` to its in-place (augmented assignment) `Opcode`.
 ///
-/// Returns `None` for `MatMult`: ordinary `@` supports user slots, but `@=` is
-/// still rejected. Returns `Some(opcode)` for all other valid augmented assignment operators.
+/// `@=` compiles to `BinaryMatMul`: no native type implements `@`, and user
+/// in-place dunders are not dispatched, so it is always the binary operator.
 ///
 /// # Panics
 ///
 /// Panics if called with `And` or `Or` operators, which cannot be used in augmented
 /// assignments (this would be a parser bug).
-fn operator_to_inplace_opcode(op: &Operator) -> Option<Opcode> {
+fn operator_to_inplace_opcode(op: &Operator) -> Opcode {
     match op {
-        Operator::Add => Some(Opcode::InplaceAdd),
-        Operator::Sub => Some(Opcode::InplaceSub),
-        Operator::Mult => Some(Opcode::InplaceMul),
-        Operator::Div => Some(Opcode::InplaceDiv),
-        Operator::FloorDiv => Some(Opcode::InplaceFloorDiv),
-        Operator::Mod => Some(Opcode::InplaceMod),
-        Operator::Pow => Some(Opcode::InplacePow),
-        Operator::BitAnd => Some(Opcode::InplaceAnd),
-        Operator::BitOr => Some(Opcode::InplaceOr),
-        Operator::BitXor => Some(Opcode::InplaceXor),
-        Operator::LShift => Some(Opcode::InplaceLShift),
-        Operator::RShift => Some(Opcode::InplaceRShift),
-        Operator::MatMult => None,
+        Operator::Add => Opcode::InplaceAdd,
+        Operator::Sub => Opcode::InplaceSub,
+        Operator::Mult => Opcode::InplaceMul,
+        Operator::Div => Opcode::InplaceDiv,
+        Operator::FloorDiv => Opcode::InplaceFloorDiv,
+        Operator::Mod => Opcode::InplaceMod,
+        Operator::Pow => Opcode::InplacePow,
+        Operator::BitAnd => Opcode::InplaceAnd,
+        Operator::BitOr => Opcode::InplaceOr,
+        Operator::BitXor => Opcode::InplaceXor,
+        Operator::LShift => Opcode::InplaceLShift,
+        Operator::RShift => Opcode::InplaceRShift,
+        Operator::MatMult => Opcode::BinaryMatMul,
         Operator::And | Operator::Or => {
             unreachable!("And/Or operators cannot be used in augmented assignment")
         }

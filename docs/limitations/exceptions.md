@@ -36,7 +36,7 @@ under CPython's defining-module name, `asyncio.exceptions.InvalidStateError`.
 `InterruptedError`, `ProcessLookupError`, `ReferenceError`,
 `StopAsyncIteration`, `SystemError`, `TabError`, `IndentationError`,
 `UnicodeError` (parent), `UnicodeTranslateError`,
-`EncodingWarning`, `EnvironmentError` / `IOError` aliases,
+`EncodingWarning`,
 `ExceptionGroup` / `BaseExceptionGroup` (see [language.md](language.md)).
 
 ## Constructor signature
@@ -78,7 +78,7 @@ not supported; passing more than one argument raises an internal error.
     `AttributeError`, where CPython accepts an exception or `None`.
 
 - An exception rebuilt from a copy loses its chain: one that escapes a nested synchronous call (a `sorted()` key,
-    `json.dumps(default=...)`, a `__repr__`, a generator driven by `list()`) reaches the outer handler with `__cause__` reset to `None`,
+    `json.dumps(default=...)`, a `__repr__`, a generator driven by `sorted()`) reaches the outer handler with `__cause__` reset to `None`,
     `__suppress_context__` to `False`, and `__context__` set to the exception the *caller* was handling, if any,
     rather than the one the callee was handling.
 
@@ -135,6 +135,7 @@ Known caret divergences:
     binary expression.
 
 Monty never emits CPython's `Did you mean: '...'?` suggestions on
-`NameError`/`AttributeError`. This divergence is invisible to the test
-suite: `scripts/run_traceback.py` strips the suggestions from CPython's output
+`NameError`/`AttributeError`, nor the `Did you mean 'name'?` that CPython adds to an unexpected keyword argument
+error. The `NameError`/`AttributeError` divergence is invisible to the test
+suite: `scripts/run_traceback.py` strips those suggestions from CPython's output
 before comparison, so traceback tests cannot catch it.

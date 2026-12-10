@@ -24,13 +24,13 @@ use crate::{
     hash::{HashValue, identity_hash},
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
     intern::{Interns, StaticStrings, StringId},
+    string_builder::StringBuilder,
     types::{
         LazyHeapSet, PyTrait, Type, TypeRef, descriptor,
         host_class::write_dataclass_repr,
         instance::{class_dunder, class_name, instance_attr},
         key_hash::plain_hash,
         py_trait::PyObjectIdentity,
-        str::allocate_string,
     },
     value::Value,
 };
@@ -262,10 +262,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DataclassMethod> {
         Type::Function.into()
     }
 
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
-    }
-
     fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         // Functions compare by identity, which `Value::py_eq_impl` resolves first.
         Ok(None)
@@ -317,10 +313,10 @@ fn call_method(method_id: HeapId, args: ArgValues, vm: &mut VM<'_>) -> RunResult
             Ok(Value::None)
         }
         StaticStrings::DunderRepr => {
-            let mut repr = String::new();
+            let mut repr = StringBuilder::new(vm.heap.tracker());
             let names = field_names(method_id, vm);
-            dataclass_repr_fmt(self_id, &names, &mut repr, vm, &mut LazyHeapSet::default())?;
-            Ok(allocate_string(repr, vm.heap))
+            repr.push_with(|out| dataclass_repr_fmt(self_id, &names, out, vm, &mut LazyHeapSet::default()))?;
+            repr.finish(vm.heap)
         }
         StaticStrings::DunderEq => {
             let names = field_names(method_id, vm);
@@ -495,10 +491,8 @@ fn fill_unbound_fields(method_id: HeapId, slots: &mut [Option<Value>], vm: &mut 
     let plan = snapshot_field_inits(method_id, slots, vm);
     defer_drop_mut!(plan, vm);
     for idx in 0..plan.len() {
-        // Each factory re-enters `run()` with a fresh dispatch countdown, so a
-        // short one reaches no checkpoint: this is the construction's only clock
-        // poll, as it is for the sorting key loop.
-        vm.heap.tracker.check_time_every(idx)?;
+        // Defaults and native factories need not dispatch any bytecode.
+        vm.heap.tracker().check_time_every(idx)?;
         if slots[idx].is_some() {
             continue;
         }
@@ -667,18 +661,16 @@ fn bind_keyword_args(
     defer_drop_mut!(kwargs, vm);
     for (key, value) in kwargs.by_ref() {
         defer_drop!(key, vm);
+        let mut value = DropGuard::new(value, vm);
+        let vm = value.ctx();
         let name = key
-            .as_either_str(vm.heap)
-            .expect("DictMerge rejects non-string keys before the call")
-            .as_str(vm.interns)
-            .to_owned();
-        // Resolved before the value is guarded, which borrows the VM.
+            .as_str(vm)
+            .expect("DictMerge rejects non-string keys before the call");
         let slot = params.iter().position(|(param, _)| *param == name);
-        let value = DropGuard::new(value, vm);
         match slot {
             Some(idx) if slots[idx].is_none() => slots[idx] = Some(value.into_inner()),
-            Some(_) => return Err(ExcType::type_error_duplicate_arg(qualname, &name)),
-            None => return Err(ExcType::type_error_unexpected_keyword(qualname, &name)),
+            Some(_) => return Err(ExcType::type_error_duplicate_arg(qualname, name)),
+            None => return Err(ExcType::type_error_unexpected_keyword(qualname, name)),
         }
     }
     Ok(())

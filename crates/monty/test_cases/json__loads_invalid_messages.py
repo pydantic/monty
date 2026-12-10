@@ -122,6 +122,61 @@ for source, expected in invalid_cases:
     except json.JSONDecodeError as exc:
         assert str(exc) == expected, f'invalid JSON message mismatch for {source!r}'
 
+# === malformed numbers and literals ===
+# CPython takes the longest valid number (or a whole literal) as the value and
+# reports what follows it; with no valid value it points at the token start
+token_cases = [
+    ('01', 'Extra data: line 1 column 2 (char 1)'),
+    ('-01', 'Extra data: line 1 column 3 (char 2)'),
+    ('1.', 'Extra data: line 1 column 2 (char 1)'),
+    ('1.e5', 'Extra data: line 1 column 2 (char 1)'),
+    ('1e', 'Extra data: line 1 column 2 (char 1)'),
+    ('1e+', 'Extra data: line 1 column 2 (char 1)'),
+    ('1.5e', 'Extra data: line 1 column 4 (char 3)'),
+    ('-0.e1', 'Extra data: line 1 column 3 (char 2)'),
+    ('  0x10', 'Extra data: line 1 column 4 (char 3)'),
+    ('NaNx', 'Extra data: line 1 column 4 (char 3)'),
+    ('-Infinityx', 'Extra data: line 1 column 10 (char 9)'),
+    ('-', 'Expecting value: line 1 column 1 (char 0)'),
+    ('- 1', 'Expecting value: line 1 column 1 (char 0)'),
+    ('-nan', 'Expecting value: line 1 column 1 (char 0)'),
+    ('-Inf', 'Expecting value: line 1 column 1 (char 0)'),
+    ('nan', 'Expecting value: line 1 column 1 (char 0)'),
+    ('nul', 'Expecting value: line 1 column 1 (char 0)'),
+    ('\n  tru', 'Expecting value: line 2 column 3 (char 3)'),
+    ('[01]', "Expecting ',' delimiter: line 1 column 3 (char 2)"),
+    ('[1, 2.]', "Expecting ',' delimiter: line 1 column 6 (char 5)"),
+    ('{"a": 1e}', "Expecting ',' delimiter: line 1 column 8 (char 7)"),
+    ('[[-01', "Expecting ',' delimiter: line 1 column 5 (char 4)"),
+    ('["é", 01]', "Expecting ',' delimiter: line 1 column 8 (char 7)"),
+    ('[-]', 'Expecting value: line 1 column 2 (char 1)'),
+    ('{"a": nul}', 'Expecting value: line 1 column 7 (char 6)'),
+    ('[1, fals', 'Expecting value: line 1 column 5 (char 4)'),
+]
+for source, expected in token_cases:
+    try:
+        json.loads(source)
+        assert False, f'invalid JSON should raise JSONDecodeError: {source!r}'
+    except json.JSONDecodeError as exc:
+        assert str(exc) == expected, f'invalid JSON message mismatch for {source!r}'
+try:
+    json.loads(b'\xef\xbb\xbf01')
+    assert False, 'invalid JSON after a BOM should raise JSONDecodeError'
+except json.JSONDecodeError as exc:
+    assert str(exc) == 'Extra data: line 1 column 2 (char 1)'
+
+# === control characters in strings ===
+for source, expected in [
+    ('"a\nb"', 'Invalid control character at: line 1 column 3 (char 2)'),
+    ('["\x00"]', 'Invalid control character at: line 1 column 3 (char 2)'),
+    ('{"k\x1f": 1}', 'Invalid control character at: line 1 column 4 (char 3)'),
+]:
+    try:
+        json.loads(source)
+        assert False, f'invalid JSON should raise JSONDecodeError: {source!r}'
+    except json.JSONDecodeError as exc:
+        assert str(exc) == expected, f'invalid JSON message mismatch for {source!r}'
+
 # === byte order mark ===
 # `bytes` input is decoded as `utf-8-sig`; `str` input rejects the BOM
 assert json.loads(b'\xef\xbb\xbf[1]') == [1]

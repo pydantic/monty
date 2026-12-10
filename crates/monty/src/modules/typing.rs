@@ -21,7 +21,7 @@ use smallvec::SmallVec;
 use crate::{
     annotations::{self, empty_dict},
     args::{ArgValues, FromArgs},
-    builtins::{Builtins, BuiltinsFunctions, eval_exec},
+    builtins::{BuiltinsFunctions, eval_exec},
     bytecode::{CallResult, MissingNames, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
@@ -29,10 +29,8 @@ use crate::{
     heap::{HeapData, HeapId},
     intern::{FunctionId, StaticStrings},
     modules::ModuleFunctions,
-    types::{
-        LazyHeapSet, Module, PyTrait, Type, allocate_string, allocate_tuple, forward_ref::format_code,
-        generic_alias::repr_type_arg,
-    },
+    string_builder::StringBuilder,
+    types::{LazyHeapSet, Module, PyTrait, Tuple, Type, forward_ref::format_code, generic_alias::repr_type_arg},
     value::{Marker, Value},
 };
 
@@ -46,17 +44,9 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
 
     // `typing.Union` is the type of `int | None` (one object with
     // `types.UnionType` since 3.14), so it is a real type rather than a marker.
-    module.set_attr(
-        StaticStrings::UnionType,
-        Value::Builtin(Builtins::Type(Type::Union)),
-        vm,
-    );
+    module.set_attr(StaticStrings::UnionType, Value::from(Type::Union), vm);
     // `typing.ForwardRef is annotationlib.ForwardRef` in CPython.
-    module.set_attr(
-        StaticStrings::ForwardRef,
-        Value::Builtin(Builtins::Type(Type::ForwardRef)),
-        vm,
-    );
+    module.set_attr(StaticStrings::ForwardRef, Value::from(Type::ForwardRef), vm);
 
     // Export all typing markers as module attributes
     for ss in MARKER_ATTRS {
@@ -655,7 +645,7 @@ impl ForwardRefScopes {
             }));
         }
         items.push(Value::Bool(self.globals_first));
-        allocate_tuple(items, vm.heap)
+        Tuple::allocate(items, vm.heap)
     }
 }
 
@@ -680,7 +670,7 @@ fn resolve_hints(
     vm: &mut VM<'_>,
 ) -> RunResult<CallResult> {
     let cache = if source.cache {
-        Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::CacheClassAnnotations))
+        Value::from(FrozenFunctions::CacheClassAnnotations)
     } else {
         Value::None
     };
@@ -697,26 +687,26 @@ fn resolve_hints(
             Value::Int(request.task.code()),
             Value::Bool(request.include_extras),
             Value::Bool(is_class),
-            Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::CallAnnotate)),
+            Value::from(FrozenFunctions::CallAnnotate),
             cache,
-            Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::EvalHint)),
-            Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::AliasWith)),
-            Value::Builtin(Builtins::Type(Type::ForwardRef)),
-            Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::TypeRepr)),
-            Value::Builtin(Builtins::Function(BuiltinsFunctions::Isinstance)),
-            Value::Builtin(Builtins::Function(BuiltinsFunctions::Len)),
-            Value::Builtin(Builtins::Type(Type::Str)),
-            Value::Builtin(Builtins::Type(Type::Tuple)),
-            Value::Builtin(Builtins::Type(Type::Dict)),
-            Value::Builtin(Builtins::Function(BuiltinsFunctions::Repr)),
-            Value::Builtin(Builtins::Type(Type::GenericAlias)),
+            Value::from(FrozenFunctions::EvalHint),
+            Value::from(FrozenFunctions::AliasWith),
+            Value::from(Type::ForwardRef),
+            Value::from(FrozenFunctions::TypeRepr),
+            Value::from(BuiltinsFunctions::Isinstance),
+            Value::from(BuiltinsFunctions::Len),
+            Value::from(Type::Str),
+            Value::from(Type::Tuple),
+            Value::from(Type::Dict),
+            Value::from(BuiltinsFunctions::Repr),
+            Value::from(Type::GenericAlias),
             Value::Marker(Marker(StaticStrings::Literal)),
-            Value::Builtin(Builtins::Type(Type::Union)),
-            Value::Builtin(Builtins::Type(Type::NoneType)),
-            Value::Builtin(Builtins::Type(Type::Exception)),
-            Value::Builtin(Builtins::Type(Type::NotImplementedError)),
-            Value::Builtin(Builtins::Type(Type::SyntaxError)),
-            Value::Builtin(Builtins::Type(Type::ValueError)),
+            Value::from(Type::Union),
+            Value::from(Type::NoneType),
+            Value::from(Type::Exception),
+            Value::from(Type::NotImplementedError),
+            Value::from(Type::SyntaxError),
+            Value::from(Type::ValueError),
         ],
     )
 }
@@ -726,9 +716,9 @@ fn resolve_hints(
 pub(crate) fn call_type_repr(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     let value = args.get_one_arg("type_repr", vm.heap)?;
     defer_drop!(value, vm);
-    let mut text = String::new();
-    repr_type_arg(value, &mut text, vm, &mut LazyHeapSet::default())?;
-    Ok(allocate_string(text, vm.heap))
+    let mut text = StringBuilder::new(vm.heap.tracker());
+    text.push_with(|out| repr_type_arg(value, out, vm, &mut LazyHeapSet::default()))?;
+    text.finish(vm.heap)
 }
 
 /// Where an object's annotations come from.

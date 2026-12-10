@@ -33,7 +33,7 @@ impl<C: ContainsHeap> DropWithContext<C> for TaskState {
     fn drop_with(self, heap: &mut C) {
         match self {
             Self::Ready(_) => {}
-            Self::Blocked(id) => heap.heap_mut().dec_ref(id),
+            Self::Blocked(id) => heap.dec_ref(id),
         }
     }
 }
@@ -75,13 +75,13 @@ impl<C: ContainsHeap> DropWithContext<C> for Task {
         }
         self.state.drop_with(heap);
         if let Some(coro_id) = self.coroutine_id.take() {
-            heap.heap_mut().dec_ref(coro_id);
+            heap.dec_ref(coro_id);
         }
         if let Some(awaiter) = self.awaiter.take() {
             awaiter.drop_with(heap);
         }
         if let Some(handle) = self.python_handle.take() {
-            heap.heap_mut().dec_ref(handle);
+            heap.dec_ref(handle);
         }
     }
 }
@@ -369,7 +369,7 @@ impl Scheduler {
     }
 
     /// Wakes a blocked task with a value already on its stack, or an exception to raise.
-    pub fn make_ready(&mut self, task_id: TaskId, result: RunResult<()>, heap: &mut Heap) {
+    pub fn make_ready(&mut self, task_id: TaskId, result: RunResult<()>, heap: &mut HeapReader<'_>) {
         let task = self.get_task_mut(task_id);
         debug_assert!(matches!(task.state, TaskState::Blocked(_)));
         let old_state = mem::replace(&mut task.state, TaskState::Ready(result));

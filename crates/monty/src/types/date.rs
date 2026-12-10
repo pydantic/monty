@@ -27,15 +27,15 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     hash::HashValue,
-    heap::{DropWithContext, Heap, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
+    heap::{DropWithContext, Heap, HeapId, HeapItem, HeapObjectRead, HeapReadOutput, HeapReader},
     intern::{Interns, StaticStrings},
     modules::time,
     py_attrs::{MethodCall, PyAttrs},
     py_value::PyValue,
     string_builder::StringBuilder,
     types::{
-        CmpOrder, LazyHeapSet, PyTrait, TimeDelta, Type, TypeRef, datetime,
-        str::{allocate_string, allocate_string_no_interning},
+        CmpOrder, LazyHeapSet, NamedTuple, PyTrait, TimeDelta, Type, TypeRef, datetime,
+        str::PyStr,
         timedelta,
         timezone::{format_offset_compact, format_offset_hms, tzname_string},
     },
@@ -43,6 +43,13 @@ use crate::{
 };
 
 const MICROSECONDS_PER_DAY: i128 = 86_400_000_000;
+
+/// English weekday abbreviations from Monday, as `ctime()` and `time.asctime()` print them.
+pub(crate) const WEEKDAY_ABBREVIATIONS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+/// English month abbreviations from January, as `ctime()` and `time.asctime()` print them.
+pub(crate) const MONTH_ABBREVIATIONS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
 
 /// `datetime.date` storage backed by `jiff::civil::Date`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
@@ -62,12 +69,12 @@ impl Hash for Date {
 }
 
 impl Date {
-    fn weekday(self, args: ArgValues, heap: &mut Heap) -> RunResult<Value> {
+    fn weekday(self, args: ArgValues, heap: &mut HeapReader<'_>) -> RunResult<Value> {
         args.check_zero_args("date.weekday", heap)?;
         Ok(Value::Int(i64::from(self.0.weekday().to_monday_zero_offset())))
     }
 
-    fn isoweekday(self, args: ArgValues, heap: &mut Heap) -> RunResult<Value> {
+    fn isoweekday(self, args: ArgValues, heap: &mut HeapReader<'_>) -> RunResult<Value> {
         args.check_zero_args("date.isoweekday", heap)?;
         Ok(Value::Int(i64::from(self.0.weekday().to_monday_one_offset())))
     }
@@ -177,55 +184,44 @@ pub(crate) fn to_ymd(date: Date) -> (i32, u32, u32) {
     )
 }
 
+/// The `datetime.IsoCalendarDate` that `isocalendar()` returns.
+///
+/// A tuple subclass in CPython; here an internal named tuple, so it has no
+/// class object (see `limitations/datetime.md`).
+pub(crate) fn isocalendar_value(date: Date, vm: &mut VM<'_>) -> Value {
+    let iso = date.0.iso_week_date();
+    let named_tuple = NamedTuple::new(
+        EitherStr::Interned(vm.interns.intern_static(StaticStrings::IsoCalendarDate)),
+        [StaticStrings::Year, StaticStrings::Week, StaticStrings::Weekday]
+            .into_iter()
+            .map(|name| EitherStr::Interned(vm.interns.intern_static(name)))
+            .collect(),
+        vec![
+            Value::Int(i64::from(iso.year())),
+            Value::Int(i64::from(iso.week())),
+            Value::Int(i64::from(iso.weekday().to_monday_one_offset())),
+        ],
+    );
+    Value::allocate(named_tuple, vm.heap)
+}
+
 /// Constructor for `date(year, month, day)`.
 pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let DateInitArgs { year, month, day } = DateInitArgs::from_args(args, vm)?;
-    let date = from_ymd(year, month, day)?;
+    let fields = [year, month, day];
+    defer_drop!(fields, vm);
+    let [year, month, day] = fields;
+    let date = from_ymd(c_int(year, vm)?, c_int(month, vm)?, c_int(day, vm)?)?;
     Ok(Value::allocate(date, vm.heap))
 }
 
-/// Argument shape for `date(year, month, day)`.
-///
-/// CPython's `date()` is C-implemented (`PyArg_ParseTupleAndKeywords`), hence
-/// `style = c` — "function takes at most N arguments", "function missing
-/// required argument 'X' (pos N)", etc. Unlike `datetime()` it has no
-/// keyword-only fields, so the derive keeps the plain (non-"positional")
-/// at-most wording automatically.
+/// Arguments to `date(year, month, day)`.
 #[derive(FromArgs)]
-#[from_args(name = "function", style = c, at_most_total)]
+#[from_args(name = "date", style = c_named, at_most_total)]
 struct DateInitArgs {
-    year: i32,
-    month: i32,
-    day: i32,
-}
-
-/// Reads `date.today()` from the session's clock in the session zone. A `CallHost`
-/// clock requests a `DateToday` answer constructed with `MontyObject::date`.
-pub(crate) fn class_today(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    args.check_zero_args("date.today", vm.heap)?;
-    Ok(match datetime::sandbox_instant(vm)? {
-        None => CallResult::OsCall(OsFunctionCall::DateToday),
-        Some(utc) => {
-            let local = datetime::sandbox_local_wall_clock(vm, utc)?;
-            CallResult::Value(Value::allocate(Date(local.date()), vm.heap))
-        }
-    })
-}
-
-/// Classmethod `date.fromtimestamp(timestamp)`: the session-local date of a Unix
-/// timestamp, read in the session zone as CPython reads it in the host's.
-pub(crate) fn class_fromtimestamp(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let value = args
-        .reject_kwargs("date.fromtimestamp", vm.heap)?
-        .get_one_arg("date.fromtimestamp", vm.heap)?;
-    defer_drop!(value, vm);
-    // `date` floors to whole seconds and uses `__index__`-style wording, where
-    // `datetime` rounds to microseconds and names both numeric types.
-    let (seconds, micros) = datetime::timestamp_parts(value, datetime::TimestampRounding::Floor, vm)?
-        .ok_or_else(|| ExcType::type_error_not_integer(&value.py_type_name(vm)))?;
-    let offset = datetime::timestamp_zone(seconds, micros, &vm.env.os_policy.timezone).offset_seconds;
-    let local = datetime::timestamp_wall_clock(seconds, micros, offset)?;
-    Ok(Value::allocate(Date(local.date()), vm.heap))
+    year: Value,
+    month: Value,
+    day: Value,
 }
 
 /// Constructs a `Date` from a proleptic Gregorian day ordinal.
@@ -241,30 +237,6 @@ pub(crate) fn date_from_ordinal(ordinal: i32) -> RunResult<Date> {
         .checked_add(SignedDuration::from_secs((i64::from(ordinal) - 719_163) * 86_400))
         .expect("ordinal in 1..=3_652_059 is always a valid Gregorian date");
     Ok(Date(date))
-}
-
-/// Classmethod `date.fromordinal(ordinal)`: construct a `date` from a proleptic Gregorian ordinal.
-pub(crate) fn class_fromordinal(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let FromOrdinalArgs { ordinal } = FromOrdinalArgs::from_args(args, vm)?;
-    let date = date_from_ordinal(ordinal)?;
-    Ok(Value::allocate(date, vm.heap))
-}
-
-/// Classmethod `date.fromisoformat(date_string)`.
-///
-/// Parses ISO 8601 date strings in the formats `YYYY-MM-DD` and `YYYYMMDD`,
-/// matching CPython 3.11+ behavior.
-pub(crate) fn class_fromisoformat(heap: &mut Heap, args: ArgValues, interns: &Interns) -> RunResult<Value> {
-    let value = args
-        .reject_kwargs("date.fromisoformat", heap)?
-        .get_one_arg("date.fromisoformat", heap)?;
-    let s = extract_str_arg(&value, "fromisoformat", heap, interns);
-    value.drop_with(heap);
-    let s = s?;
-
-    let date = parse_iso_date(&s)
-        .ok_or_else(|| SimpleException::new_msg(ExcType::ValueError, format!("Invalid isoformat string: '{s}'")))?;
-    Ok(Value::allocate(date, heap))
 }
 
 /// Parses an ISO 8601 date string into a `Date`.
@@ -287,10 +259,10 @@ pub(crate) fn allocate_ymd(year: i32, month: i32, day: i32, heap: &Heap) -> Valu
 
 /// Extracts a string from a `Value` for use by classmethods.
 pub(crate) fn extract_str_arg(value: &Value, method_name: &str, heap: &Heap, interns: &Interns) -> RunResult<String> {
-    value
-        .as_str_heap(heap, interns)
-        .map(str::to_owned)
-        .ok_or_else(|| ExcType::type_error(format!("{method_name}: argument must be str")))
+    value.as_str_heap(heap, interns).map(str::to_owned).ok_or_else(|| {
+        let got = value.py_type_heap(heap).cpython_arg_name(heap, interns);
+        ExcType::type_error(format!("{method_name}() argument must be str, not {got}"))
+    })
 }
 
 impl HeapItem for Date {
@@ -302,10 +274,6 @@ impl HeapItem for Date {
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, Date> {
     fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
         Type::Date.into()
-    }
-
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
@@ -337,7 +305,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Date> {
 
     fn py_str(&self, vm: &mut VM<'h>) -> RunResult<Value> {
         let (year, month, day) = to_ymd(*self.get(vm.heap));
-        Ok(allocate_string(format!("{year:04}-{month:02}-{day:02}"), vm.heap))
+        Ok(Value::from_str(format!("{year:04}-{month:02}-{day:02}"), vm.heap))
     }
 
     fn py_add_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -357,9 +325,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Date> {
         }
     }
 
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let (year, month, day) = to_ymd(*self.get(vm.heap));
-        match attr.static_string(vm.interns) {
+        match attr.static_string(vm) {
             Some(StaticStrings::Year) => Ok(Some(CallResult::Value(Value::Int(i64::from(year))))),
             Some(StaticStrings::Month) => Ok(Some(CallResult::Value(Value::Int(i64::from(month))))),
             Some(StaticStrings::Day) => Ok(Some(CallResult::Value(Value::Int(i64::from(day))))),
@@ -369,21 +337,21 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Date> {
 }
 
 /// `date - date` returns a timedelta with the difference in days.
-pub(crate) fn py_sub_date(a: Date, b: Date, heap: &mut Heap) -> Option<Value> {
+pub(crate) fn py_sub_date(a: Date, b: Date, heap: &Heap) -> Option<Value> {
     let diff_days = i64::from(to_ordinal(a)) - i64::from(to_ordinal(b));
     let delta = timedelta::from_total_microseconds(i128::from(diff_days) * MICROSECONDS_PER_DAY).ok()?;
     Some(Value::allocate(delta, heap))
 }
 
 /// `date + timedelta` helper.
-pub(crate) fn py_add(date: Date, delta: TimeDelta, heap: &mut Heap) -> RunResult<Value> {
+pub(crate) fn py_add(date: Date, delta: TimeDelta, heap: &Heap) -> RunResult<Value> {
     let (days, _, _) = timedelta::components(&delta);
     let value = offset_days(date, days)?;
     Ok(Value::allocate(value, heap))
 }
 
 /// `date - timedelta` helper.
-pub(crate) fn py_sub_timedelta(date: Date, delta: TimeDelta, heap: &mut Heap) -> RunResult<Value> {
+pub(crate) fn py_sub_timedelta(date: Date, delta: TimeDelta, heap: &Heap) -> RunResult<Value> {
     let (days, _, _) = timedelta::components(&delta);
     let value = offset_days(date, -days)?;
     Ok(Value::allocate(value, heap))
@@ -407,6 +375,22 @@ pub(crate) fn format_date_strftime(date: Date, format: &str, tracker: &ResourceT
     let anchored = date.0.at(0, 0, 0, 0);
     let format = rewrite_zone_directives(format, None, None, tracker)?;
     render_strftime(anchored, &format, tracker)
+}
+
+/// Formats CPython's `date.ctime()` and `datetime.ctime()` layout, `'Mon Jan  1 05:06:07 2024'`.
+///
+/// Any timezone is ignored. Unlike `time.asctime()`, the year is zero-padded to four digits.
+pub(crate) fn format_ctime(wall: civil::DateTime) -> String {
+    let weekday = WEEKDAY_ABBREVIATIONS[usize::from(wall.weekday().to_monday_zero_offset().unsigned_abs())];
+    let month = MONTH_ABBREVIATIONS[usize::try_from(wall.month() - 1).expect("month in 1..=12")];
+    format!(
+        "{weekday} {month} {:2} {:02}:{:02}:{:02} {:04}",
+        wall.day(),
+        wall.hour(),
+        wall.minute(),
+        wall.second(),
+        wall.year()
+    )
 }
 
 /// Substitutes the zone directives CPython fills from `utcoffset()` and
@@ -550,12 +534,8 @@ pub(crate) fn invalid_strftime_error() -> RunError {
 /// `strftime() missing required argument 'format' (pos 1)` and
 /// `strftime() takes at most 1 argument (2 given)`.
 ///
-/// `bad_arg` opts the wrong-type wording into CPython's `_PyArg_BadArgument`
-/// form (`strftime() argument 1 must be str, not <type>`), including the
-/// `None`-vs-`NoneType` special case — so the type-check logic lives in
-/// the derive rather than a hand-written extract helper.
 #[derive(FromArgs)]
-#[from_args(name = "strftime", style = c_named, at_most_total, bad_arg)]
+#[from_args(name = "strftime", style = c_named, at_most_total, bad_arg_named)]
 pub(crate) struct StrftimeArgs {
     pub(crate) format: StrArg,
 }
@@ -575,7 +555,7 @@ struct DateReplaceArgs {
 /// Adapts date descriptors to the datetime payload while preserving method-specific results.
 pub(crate) fn call_subtype_descriptor<'h>(
     receiver: &mut PyValue<'h>,
-    attr: &EitherStr,
+    attr: &PyStr<'h>,
     call: MethodCall,
     args: ArgValues,
     vm: &mut VM<'h>,
@@ -589,12 +569,12 @@ pub(crate) fn call_subtype_descriptor<'h>(
 /// `date` descriptors read the date portion of a datetime unless the method uses its time fields.
 fn call_datetime_descriptor<'h>(
     value: &mut HeapObjectRead<'h, datetime::DateTime>,
-    attr: &EitherStr,
+    attr: &PyStr<'h>,
     call: MethodCall,
     args: ArgValues,
     vm: &mut VM<'h>,
 ) -> RunResult<CallResult> {
-    let name = attr.static_string(vm.interns);
+    let name = attr.static_string(vm);
     let date = value.get(vm.heap).date();
     match name {
         Some(StaticStrings::Strftime) => {
@@ -646,10 +626,7 @@ impl<'heap> PyAttrs<'heap> for PyDateImpl {
     fn isoformat<'h>(value: &mut HeapObjectRead<'h, Date>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("date.isoformat", vm.heap)?;
         let (year, month, day) = to_ymd(*value.get(vm.heap));
-        Ok(allocate_string_no_interning(
-            format!("{year:04}-{month:02}-{day:02}"),
-            vm.heap,
-        ))
+        Ok(Value::from_str(format!("{year:04}-{month:02}-{day:02}"), vm.heap))
     }
 
     #[pymethod(Strftime)]
@@ -657,8 +634,15 @@ impl<'heap> PyAttrs<'heap> for PyDateImpl {
         let date = *value.get(vm.heap);
         let StrftimeArgs { format } = StrftimeArgs::from_args(args, vm)?;
         defer_drop!(format, vm);
-        let formatted = format_date_strftime(date, format.as_str(vm), &vm.heap.tracker)?;
-        Ok(allocate_string(formatted, vm.heap))
+        let formatted = format_date_strftime(date, format.as_str(vm), vm.heap.tracker())?;
+        Ok(Value::from_str(formatted, vm.heap))
+    }
+
+    #[pymethod(Ctime)]
+    fn ctime<'h>(value: &mut HeapObjectRead<'h, Date>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("date.ctime", vm.heap)?;
+        let midnight = value.get(vm.heap).0.to_datetime(civil::Time::midnight());
+        Ok(Value::from_str(format_ctime(midnight), vm.heap))
     }
 
     #[pymethod(Replace)]
@@ -687,6 +671,12 @@ impl<'heap> PyAttrs<'heap> for PyDateImpl {
         value.get(vm.heap).isoweekday(args, vm.heap)
     }
 
+    #[pymethod(Isocalendar)]
+    fn isocalendar<'h>(value: &mut HeapObjectRead<'h, Date>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("date.isocalendar", vm.heap)?;
+        Ok(isocalendar_value(*value.get(vm.heap), vm))
+    }
+
     #[pymethod(Toordinal)]
     fn toordinal<'h>(value: &mut HeapObjectRead<'h, Date>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         ordinal_value(*value.get(vm.heap), args, vm)
@@ -701,27 +691,55 @@ impl<'heap> PyAttrs<'heap> for PyDateImpl {
 
     #[pyclassmethod(Fromordinal)]
     fn fromordinal(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        class_fromordinal(vm, args).map(CallResult::Value)
+        let ordinal = ordinal(args, "date.fromordinal", vm)?;
+        let date = date_from_ordinal(ordinal)?;
+        Ok(CallResult::Value(Value::allocate(date, vm.heap)))
     }
 
     #[pyclassmethod(Today)]
     fn today(_: StaticStrings, class: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
         if class == Type::DateTime {
             args.check_zero_args("datetime.today", vm.heap)?;
-            datetime::class_now(vm, ArgValues::Empty)
-        } else {
-            class_today(vm, args)
+            return datetime::class_now(vm, ArgValues::Empty);
         }
+
+        args.check_zero_args("date.today", vm.heap)?;
+        Ok(match datetime::sandbox_instant(vm)? {
+            None => CallResult::OsCall(OsFunctionCall::DateToday),
+            Some(utc) => {
+                let local = datetime::sandbox_local_wall_clock(vm, utc)?;
+                CallResult::Value(Value::allocate(Date(local.date()), vm.heap))
+            }
+        })
     }
 
     #[pyclassmethod(Fromisoformat)]
     fn fromisoformat(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        class_fromisoformat(vm.heap, args, vm.interns).map(CallResult::Value)
+        let heap = &mut *vm.heap;
+        let interns = vm.interns;
+        let value = args
+            .reject_kwargs("date.fromisoformat", heap)?
+            .get_one_arg("date.fromisoformat", heap)?;
+        let s = extract_str_arg(&value, "fromisoformat", heap, interns);
+        value.drop_with(heap);
+        let s = s?;
+
+        let date = parse_iso_date(&s)
+            .ok_or_else(|| SimpleException::new_msg(ExcType::ValueError, format!("Invalid isoformat string: '{s}'")))?;
+        Ok(CallResult::Value(Value::allocate(date, heap)))
     }
 
     #[pyclassmethod(Fromtimestamp)]
     fn fromtimestamp(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        class_fromtimestamp(vm, args).map(CallResult::Value)
+        let value = args
+            .reject_kwargs("date.fromtimestamp", vm.heap)?
+            .get_one_arg("date.fromtimestamp", vm.heap)?;
+        defer_drop!(value, vm);
+        let (seconds, micros) = datetime::timestamp_parts(value, datetime::TimestampRounding::Floor, vm)?
+            .ok_or_else(|| ExcType::type_error_not_real_number(&value.py_type_name(vm)))?;
+        let offset = datetime::timestamp_zone(seconds, micros, &vm.env.os_policy.timezone).offset_seconds;
+        let local = datetime::timestamp_wall_clock(seconds, micros, offset)?;
+        Ok(CallResult::Value(Value::allocate(Date(local.date()), vm.heap)))
     }
 
     #[pyvalue(Min)]
@@ -740,10 +758,15 @@ impl<'heap> PyAttrs<'heap> for PyDateImpl {
     }
 }
 
-/// Argument shape for `date.fromordinal(ordinal)` and `datetime.fromordinal(ordinal)`.
-#[derive(FromArgs)]
-#[from_args(name = "fromordinal", style = parse_tuple)]
-pub(crate) struct FromOrdinalArgs {
-    #[from_args(pos_only)]
-    pub(crate) ordinal: i32,
+/// Reads the single positional ordinal accepted by `date` and `datetime`.
+pub(crate) fn ordinal(args: ArgValues, name: &str, vm: &mut VM<'_>) -> RunResult<i32> {
+    let value = args.reject_kwargs(name, vm.heap)?.get_one_arg(name, vm.heap)?;
+    defer_drop!(value, vm);
+    c_int(value, vm)
+}
+
+/// Reads a C `int` using `PyLong_AsInt`'s overflow wording.
+pub(crate) fn c_int(value: &Value, vm: &mut VM<'_>) -> RunResult<i32> {
+    let number = value.as_int_with_overflow(vm, ExcType::overflow_c_int)?;
+    i32::try_from(number).map_err(|_| ExcType::overflow_c_int())
 }

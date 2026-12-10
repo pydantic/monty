@@ -100,7 +100,7 @@ try:
     itertools.combinations([1], -1)
     assert False, 'expected ValueError'
 except ValueError as exc:
-    assert str(exc) == 'r must be non-negative'
+    assert str(exc) == 'r cannot be negative'
 
 try:
     itertools.combinations([1], 2**63)
@@ -114,7 +114,7 @@ try:
 except TypeError as exc:
     assert str(exc) == "'int' object is not iterable"
 
-# `r`'s type is checked before the iterable is collected, but its sign after.
+# Both the type and sign of `r` are checked before consuming the iterable.
 try:
     itertools.combinations(5, 'a')
     assert False, 'expected TypeError'
@@ -123,9 +123,9 @@ except TypeError as exc:
 
 try:
     itertools.combinations(5, -1)
-    assert False, 'expected TypeError'
-except TypeError as exc:
-    assert str(exc) == "'int' object is not iterable"
+    assert False, 'expected ValueError'
+except ValueError as exc:
+    assert str(exc) == 'r cannot be negative'
 
 # === combinations_with_replacement ===
 assert list(itertools.combinations_with_replacement([1, 2], 2)) == [(1, 1), (1, 2), (2, 2)]
@@ -164,7 +164,7 @@ try:
     itertools.combinations_with_replacement([1], -1)
     assert False, 'expected ValueError'
 except ValueError as exc:
-    assert str(exc) == 'r must be non-negative'
+    assert str(exc) == 'r cannot be negative'
 
 try:
     itertools.combinations_with_replacement([1], 'x')

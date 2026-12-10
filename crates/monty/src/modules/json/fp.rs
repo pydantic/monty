@@ -14,8 +14,8 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     heap::{ContainsHeap, DropWithContext, HeapId, HeapReadOutput},
     intern::StaticStrings,
-    types::{io::is_memory_stream, str::allocate_string},
-    value::{EitherStr, Value},
+    types::{io::is_memory_stream, str::PyStr},
+    value::Value,
 };
 
 /// Where `json.load` reads from or `json.dump` writes to.
@@ -48,7 +48,7 @@ impl FileTarget {
             }
             Self::Stream(id) => {
                 // An empty write runs the stream's type and closed checks and stores nothing.
-                let empty = allocate_string(String::new(), vm.heap);
+                let empty = Value::from_str(String::new(), vm.heap);
                 Self::call_stream(id, StaticStrings::Write, ArgValues::One(empty), vm)?.drop_with(vm);
                 Ok(Self::Stream(id))
             }
@@ -73,14 +73,14 @@ impl FileTarget {
                 file.write_text_discarding_count(vm, text)
             }
             Self::Stream(id) => {
-                let chunk = allocate_string(text, vm.heap);
+                let chunk = Value::from_str(text, vm.heap);
                 let returned = Self::call_stream(id, StaticStrings::Write, ArgValues::One(chunk), vm)?;
                 returned.drop_with(vm);
                 Ok(CallResult::Value(Value::None))
             }
             Self::Method(write) => {
                 defer_drop!(write, vm);
-                let chunk = allocate_string(text, vm.heap);
+                let chunk = Value::from_str(text, vm.heap);
                 let returned = vm.evaluate_function(write, ArgValues::One(chunk))?;
                 returned.drop_with(vm);
                 Ok(CallResult::Value(Value::None))
@@ -108,7 +108,7 @@ impl FileTarget {
         {
             Ok(Self::Stream(*id))
         } else {
-            let attr = EitherStr::Interned(vm.interns.intern_static(method));
+            let attr = PyStr::Interned(vm.interns.intern_static(method));
             match fp.py_getattr(&attr, vm)? {
                 CallResult::Value(callable) => Ok(Self::Method(callable)),
                 // A host object's attribute would need a round trip the module
@@ -117,7 +117,7 @@ impl FileTarget {
                     suspended.drop_with(vm);
                     Err(SimpleException::new_msg(
                         ExcType::NotImplementedError,
-                        format!("json: `{}` of a host object is not supported", attr.as_str(vm.interns)),
+                        format!("json: `{}` of a host object is not supported", attr.as_str(vm)),
                     )
                     .into())
                 }

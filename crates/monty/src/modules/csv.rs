@@ -14,7 +14,6 @@ use std::mem;
 
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
-    builtins::Builtins,
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
@@ -29,7 +28,6 @@ use crate::{
             write_method,
         },
         iter::collect_iterable,
-        str::allocate_string,
     },
     value::Value,
 };
@@ -69,7 +67,7 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
         (StaticStrings::DictWriter, Type::CsvDictWriter),
         (StaticStrings::DialectClass, Type::CsvDialect),
     ] {
-        module.set_attr(name, Value::Builtin(Builtins::Type(type_)), vm);
+        module.set_attr(name, Value::from(type_), vm);
     }
     for (name, quoting) in [
         (StaticStrings::QuoteMinimal, Quoting::Minimal),
@@ -81,12 +79,8 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
     ] {
         module.set_attr(name, Value::Int(quoting.as_int()), vm);
     }
-    module.set_attr(
-        StaticStrings::ErrorClass,
-        Value::Builtin(Builtins::Type(Type::CsvError)),
-        vm,
-    );
-    module.set_attr(StaticStrings::DunderVersion, allocate_string("1.0", vm.heap), vm);
+    module.set_attr(StaticStrings::ErrorClass, Value::from(Type::CsvError), vm);
+    module.set_attr(StaticStrings::DunderVersion, Value::from_str("1.0", vm.heap), vm);
     // CPython's are classes; Monty exposes the resolved dialects, which `dialect=` accepts alike.
     for (name, dialect) in [
         (StaticStrings::Excel, Dialect::excel()),
@@ -121,7 +115,7 @@ fn call_reader(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 
 /// `csv.DictReader(f, ...)` as called from Python, loading an unread file first.
 pub(crate) fn dict_reader_call(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let callable = Value::Builtin(Builtins::Type(Type::CsvDictReader));
+    let callable = Value::from(Type::CsvDictReader);
     match load_then_call(callable, args, Some("f"), vm) {
         Ok(load) => Ok(load),
         Err(args) => dict_reader_init(vm, args).map(CallResult::Value),
@@ -252,9 +246,9 @@ fn call_list_dialects(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     args.check_zero_args("list_dialects", vm.heap)?;
     let names = DIALECT_NAMES
         .iter()
-        .map(|name| allocate_string(*name, vm.heap))
+        .map(|name| Value::from_str(*name, vm.heap))
         .collect();
-    Ok(Value::allocate(List::new(names), vm.heap))
+    Ok(List::allocate(names, vm.heap))
 }
 
 /// `get_dialect(name)`: Argument Clinic, so `name` may be a keyword.
@@ -463,8 +457,7 @@ fn materialize_fieldnames(fieldnames: &mut Value, vm: &mut VM<'_>) -> RunResult<
     defer_drop!(iterator, vm);
     if iterator.is(fieldnames) {
         let names = collect_iterable(fieldnames, vm)?;
-        let list = Value::allocate(List::new(names), vm.heap);
-        mem::replace(fieldnames, list).drop_with(vm);
+        mem::replace(fieldnames, List::allocate(names, vm.heap)).drop_with(vm);
     }
     Ok(())
 }
@@ -476,7 +469,7 @@ fn check_extrasaction(extrasaction: &Value, vm: &VM<'_>) -> RunResult<Value> {
         .ok_or_else(|| ExcType::attribute_error(extrasaction.py_type_name(vm), "lower"))?;
     let lowered = text.to_lowercase();
     if lowered == "raise" || lowered == "ignore" {
-        Ok(allocate_string(lowered, vm.heap))
+        Ok(Value::from_str(lowered, vm.heap))
     } else {
         Err(ExcType::value_error(format!(
             "extrasaction ({text}) must be 'raise' or 'ignore'"

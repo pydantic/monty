@@ -417,7 +417,7 @@ See [snapshots](../snapshots.md) for manual handlers, restoration and OpenTeleme
 
 ## Remote workers
 
-`MontyRemote` is a pool of remote workers, usually the [Commercial Support](../server.md) server: the pool holds one HTTP/2 connection to the URL, each checkout opens a gRPC stream on it, and no
+`MontyRemote` is a pool of remote workers, such as [Agent Sandboxes](../server.md): the pool holds one HTTP/2 connection to the URL, each checkout opens a gRPC stream on it, and no
 stream is reused.
 `preWarm` keeps that many sessions open and ready so a checkout takes one instead of opening a stream; `create()` waits
 for them unless `preWarmWait` is `false`.
@@ -528,7 +528,7 @@ Differences from the native path:
 - **`binaryPath` is ignored.** The bundled WASM asset is used instead.
 - **OS diagnostics are backend-specific.** Browser crashes have no OS exit status.
     A hard allocator limit traps WASM and raises `MontyCrashedError`, not the native worker's classified `MemoryError`;
-    see [allocator limits](../limitations/resource_limits.md#exceeding-max_memory-in-a-worker-pools).
+    see [worker memory limits](../resource-limits.md#memory).
 - **Prints are buffered per turn** rather than streamed live.
 
 ## TypeScript reference

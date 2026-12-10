@@ -5,7 +5,7 @@ use crate::{
     intern::{BytesId, LongIntId, StringId},
     namespace::NamespaceId,
     parse::{CodeRange, ParsedSignature, Try},
-    value::{EitherStr, Marker},
+    value::Marker,
 };
 
 /// Indicates which namespace a variable reference belongs to.
@@ -207,7 +207,7 @@ pub enum Expr {
     /// like `a.b.c.method()`.
     AttrCall {
         object: Box<ExprLoc>,
-        attr: EitherStr,
+        attr: StringId,
         /// same as above for Box
         args: Box<ArgExprs>,
     },
@@ -227,7 +227,7 @@ pub enum Expr {
     /// special attribute handling. Supports chained attribute access.
     AttrGet {
         object: Box<ExprLoc>,
-        attr: EitherStr,
+        attr: StringId,
     },
     Op {
         left: Box<ExprLoc>,
@@ -362,6 +362,8 @@ pub enum Expr {
     LambdaRaw {
         /// The interned `<lambda>` name ID.
         name_id: StringId,
+        /// What precedes `<lambda>` in the `__qualname__`; `None` when it is just `<lambda>`.
+        qualname_prefix: Option<StringId>,
         /// The parsed lambda signature (parameters and defaults).
         signature: ParsedSignature,
         /// The lambda body expression (not yet prepared).
@@ -395,6 +397,8 @@ pub enum Expr {
     /// A generator expression before its synthetic function scope is prepared.
     GeneratorRaw {
         name_id: StringId,
+        /// What precedes `<genexpr>` in the generator's `__qualname__`.
+        qualname_prefix: Option<StringId>,
         elt: Box<ExprLoc>,
         generators: Vec<Comprehension>,
     },
@@ -402,18 +406,13 @@ pub enum Expr {
     Generator(Box<PreparedGeneratorExpression>),
 }
 
-/// Target for tuple unpacking - a name, attribute, subscript, nested tuple or
-/// starred target.
+/// Target for unpacking or deletion: a name, attribute, subscript, nested group
+/// or starred target. Deletion allows empty groups but not starred targets.
 ///
 /// Supports recursive structures like `(a, b), c` or `a, (b, c)`.
 /// Also supports starred targets like `first, *rest = [1, 2, 3, 4]`.
-/// Used in assignment statements, for loop targets, and comprehension targets.
-///
-/// `Attr` and `Subscript` mirror the same-named [`AssignTarget`] variants and
-/// compile to the same stores, so `self.x, self.y = pair` behaves as the two
-/// single-target assignments would. Comprehension targets are the exception:
-/// their leaves live on the operand stack as comp-var slots, so only names
-/// reach that path (`prepare` rejects the rest).
+/// Comprehension targets only accept names at their leaves; other contexts
+/// can store to or delete attributes and subscripts.
 ///
 /// Their expressions are boxed: `Node::For` and `Node::With` embed a target
 /// inline, so an inline `ExprLoc` here would grow every `Node`.
@@ -434,10 +433,10 @@ pub enum UnpackTarget {
     Starred(Box<Self>),
     /// Attribute target: `obj.attr`.
     Attr {
-        /// Expression evaluating to the object whose attribute is being set.
+        /// Expression evaluating to the object whose attribute is being modified.
         object: Box<ExprLoc>,
         /// The attribute name.
-        attr: EitherStr,
+        attr: StringId,
         /// Position of the full attribute expression (for traceback carets).
         position: CodeRange,
     },
@@ -585,7 +584,7 @@ pub enum AssignTarget {
         /// Expression evaluating to the object whose attribute is being set.
         object: ExprLoc,
         /// The attribute name.
-        attr: EitherStr,
+        attr: StringId,
         /// Position of the full attribute expression (for traceback carets).
         target_position: CodeRange,
     },
@@ -686,6 +685,8 @@ pub enum Node<F> {
     /// No-op statement. Only present in parsed form, filtered out during prepare.
     Pass,
     Expr(ExprLoc),
+    /// Deletion targets, evaluated from left to right without unpacking a value.
+    Delete(Vec<UnpackTarget>),
     Return(Option<ExprLoc>),
     /// `raise exc from cause`; a bare `raise` has neither.
     Raise {
@@ -753,7 +754,7 @@ pub enum Node<F> {
     /// or a chained attribute access.
     AttrOpAssign {
         object: ExprLoc,
-        attr: EitherStr,
+        attr: StringId,
         op: Operator,
         value: ExprLoc,
         /// Position of the attribute expression (e.g., `point.x`) for traceback carets.
@@ -766,7 +767,7 @@ pub enum Node<F> {
     /// Supports chained attribute access on the left-hand side.
     AttrAssign {
         object: ExprLoc,
-        attr: EitherStr,
+        attr: StringId,
         target_position: CodeRange,
         value: ExprLoc,
     },
@@ -841,13 +842,8 @@ pub enum Node<F> {
     /// synthetic zero-argument function ([`body`](Self::ClassDef::body), riding
     /// the same `F` = Raw→Prepared pipeline as [`Node::FunctionDef`]) that
     /// executes the class statements top-to-bottom into its own scope, then
-    /// assembles the namespace and returns a `Class`. Methods are ordinary
-    /// `FunctionDef`s in that body (with `self` as the first parameter); class
-    /// variables are `Assign`s. Class decorators and single/multiple inheritance
-    /// are supported (see [`bases`](Self::ClassDef::bases) and
-    /// [`decorators`](Self::ClassDef::decorators)); metaclasses and decorators on
-    /// methods — including `classmethod`/`staticmethod`/`property` — are
-    /// rejected at parse time. See `limitations/classes.md`.
+    /// assembles and returns the class namespace. The enclosing scope selects the
+    /// metaclass, constructs the class and applies its decorators.
     ClassDef {
         /// The class name identifier (resolved to an enclosing-scope slot at prepare time).
         name: Identifier,
@@ -860,9 +856,8 @@ pub enum Node<F> {
         /// emitted code ends by building the namespace `Dict` and returning the
         /// `Class` object.
         body: F,
-        /// Top-level member names (methods + class vars) in source order.
-        /// Each is resolved to a class-body-local slot during prepare; the
-        /// compiler uses them to assemble the namespace dict.
+        /// Surviving class-body members in insertion order, filled by prepare.
+        /// The compiler uses their local slots to assemble the namespace dict.
         members: Vec<Identifier>,
         /// In source order; evaluated in the enclosing scope and applied
         /// bottom-up (`cls = deco(cls)`), like CPython.
@@ -1031,6 +1026,10 @@ pub struct PreparedFunctionDef {
     /// Whether this is a synthesized `__annotate__`, named so in tracebacks
     /// whatever a class body binds it as (`__annotate_func__`).
     pub is_annotate: bool,
+    /// What precedes the name in the `__qualname__`; `None` when the qualname is the name.
+    pub qualname_prefix: Option<StringId>,
+    /// The cleaned docstring, `__doc__`.
+    pub doc: Option<StringId>,
 }
 
 /// Type alias for prepared AST nodes (output of prepare phase).

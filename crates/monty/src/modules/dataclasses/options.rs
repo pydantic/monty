@@ -8,8 +8,8 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::{HashValue, identity_hash},
     heap::{HeapId, HeapItem, HeapObjectRead},
-    types::{LazyHeapSet, PyTrait, Type, TypeRef},
-    value::{EitherStr, Value},
+    types::{LazyHeapSet, PyTrait, Type, TypeRef, str::PyStr},
+    value::Value,
 };
 
 /// The `@dataclass(...)` options Monty implements.
@@ -68,10 +68,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DataclassParams> {
         Type::DataclassParams.into()
     }
 
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
-    }
-
     fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         // `_DataclassParams` defines no `__eq__`, so it compares by identity,
         // which `Value::py_eq_impl` resolves before ever reaching here.
@@ -98,8 +94,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DataclassParams> {
 
     /// Every flag CPython exposes; the unimplemented ones read as the defaults
     /// the decorator insists on.
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        let attr_str = attr.as_str(vm.interns);
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        let attr_str = attr.as_str(vm);
         let options = self.get(vm.heap).options;
         let value = match attr_str {
             "eq" => Value::Bool(options.eq),

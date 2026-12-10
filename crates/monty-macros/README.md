@@ -85,6 +85,8 @@ are all incompatible.
 
 ### Modifiers
 
+- `name = dynamic` — pass the function name as a third `&'static str` argument to
+  `from_args(args, vm, name)` when several functions share a signature.
 - `at_most_total` — pre-count positionals + kwargs against all named parameters,
   including keyword-only parameters, before dispatch (`{name}() takes at most N arguments (M given)`).
   This is a per-function empirical fact, not derivable from the fields or
@@ -135,7 +137,13 @@ Lookup follows the native MRO and retains the defining namespace for descriptor 
 Class methods receive the accessing class as a borrowed `TypeRef`; the caller keeps that class alive during the call.
 Bases with different native payloads register a `TypeDef::subtype_call` adapter for their instance methods.
 
-Each annotation names its `StaticStrings` key explicitly:
+Use `#[pyattrs(pytrait_adapters(__len__, __getitem__, __iter__))]` to expose selected `PyTrait` operations.
+The macro binds positional arguments and borrows single operands. Item assignment takes ownership of its key and value.
+The sequence adapters handle length, ordering, concatenation and repetition for `list` and `str`.
+In-place operations return the mutated receiver.
+A handwritten attribute and a `PyTrait` adapter cannot register the same key.
+
+The attribute annotations are:
 
 - `#[pymethod(Sort)]` registers an instance method with a native receiver, `ArgValues`, and `&mut VM`.
   Methods return `RunResult<Value>` or `RunResult<CallResult>`; the adapter converts values and preserves suspension.

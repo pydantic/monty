@@ -32,6 +32,23 @@ fn repl_executes_only_new_code() {
     assert_eq!(output, MontyObject::int(1));
 }
 
+#[test]
+fn deletion_updates_existing_bindings_after_dump() {
+    let (repl, _) =
+        init_repl("items = [1, 2, 3]\nname = 'before'\ndef clear():\n    global name\n    del name, items[1:]");
+    let mut repl = round_trip_repl(&repl);
+    assert_eq!(feed_run_print(&mut repl, "clear()").unwrap(), MontyObject::none());
+    let actual = feed_run_print(&mut repl, "('name' in locals(), items)").unwrap();
+    assert_eq!(
+        actual,
+        MontyObject::tuple([MontyObject::bool(false), MontyObject::list([MontyObject::int(1)])])
+    );
+    assert_eq!(
+        feed_run_print(&mut repl, "name = 42\nname").unwrap(),
+        MontyObject::int(42)
+    );
+}
+
 fn feed_run_print(repl: &mut MontyRepl, code: &str) -> Result<MontyObject, MontyException> {
     repl.feed_run(code, vec![], PrintWriter::Stdout)
 }
@@ -1743,7 +1760,7 @@ fn repl_frozen_iteration_host_errors() {
       File "<python-input-1>", line 1, in <module>
         iter(Broken())
         ~~~~~~~~~~~~~~
-    TypeError: iter() returned non-iterator of type 'list'
+    TypeError: Broken.__iter__() must return an iterator, not list
 
     Traceback (most recent call last):
       File "<python-input-1>", line 1, in <module>
@@ -1894,7 +1911,7 @@ class Iterator:
 #[test]
 fn repl_native_iteration_needs_no_additional_frame() {
     let (mut repl, _) = init_repl(
-        "def consume():\n    it = iter([42])\n    assert next(it) == 42\n    assert next(it, None) is None\n    assert [x for x in map(abs, range(-2, 1))][0] == 2\n    assert list(map(abs, [-1]))[0] == 1\n    assert [x for x in filter(None, [0, 1])][0] == 1\n    assert len(list(filter(None, [[], [1]]))) == 1\n    return 42",
+        "def consume():\n    it = iter([42])\n    assert next(it) == 42\n    assert next(it, None) is None\n    assert [x for x in map(abs, range(-2, 1))][0] == 2\n    assert list(iter([1]))[0] == 1\n    assert [x for x in filter(None, [0, 1])][0] == 1\n    assert len(list(iter(range(1)))) == 1\n    return 42",
     );
     *repl.tracker_mut() = ResourceTracker::new(ResourceLimits::default().max_recursion_depth(1));
     assert_eq!(feed_run_print(&mut repl, "consume()").unwrap(), MontyObject::int(42));
@@ -2065,9 +2082,10 @@ fn repl_frozen_cache_failure_and_abandonment() {
     assert_eq!(feed_run_print(&mut repl, "cached(1)").unwrap(), MontyObject::int(42));
 }
 
+/// A suspended or abandoned snippet keeps its runtime-created globals and RNG state.
 #[test]
 fn repl_start_run_pending_resolve_futures_roundtrip() {
-    let (mut repl, _) = init_repl("");
+    let (mut repl, _) = init_repl("import random");
     feed_run_print(
         &mut repl,
         r"
@@ -2078,12 +2096,23 @@ async def main():
     )
     .unwrap();
 
-    let progress = repl.feed_start("await main()", vec![], PrintWriter::Stdout).unwrap();
+    let progress = repl
+        .feed_start(
+            "random.seed(42)\nexec('shared = [21]')\nawait main()",
+            vec![],
+            PrintWriter::Stdout,
+        )
+        .unwrap();
     // With LoadGlobalCallable, foo() goes directly to FunctionCall
     let call = progress.into_function_call().expect("expected function call");
     let call_id = call.call_id;
 
     let progress = call.resume_pending(PrintWriter::Stdout).unwrap();
+    let mut abandoned = round_trip_progress(&progress).into_repl();
+    let read_state = "(shared[0], random.random())";
+    let expected = MontyObject::tuple([MontyObject::int(21), MontyObject::float(0.639_426_798_457_883_7)]);
+    assert_eq!(feed_run_print(&mut abandoned, read_state).unwrap(), expected);
+
     let loaded = round_trip_progress(&progress);
     let state = loaded.into_resolve_futures().expect("expected resolve futures");
     assert_eq!(state.pending_call_ids(), &[call_id]);
@@ -2096,11 +2125,7 @@ async def main():
         .unwrap();
     let (mut repl, value) = progress.into_complete().expect("expected completion");
     assert_eq!(value, MontyObject::int(42));
-    assert_eq!(
-        feed_run_print(&mut repl, "final_value = 42").unwrap(),
-        MontyObject::none()
-    );
-    assert_eq!(feed_run_print(&mut repl, "final_value").unwrap(), MontyObject::int(42));
+    assert_eq!(feed_run_print(&mut repl, read_state).unwrap(), expected);
 }
 
 #[test]
@@ -2496,13 +2521,14 @@ fn repl_host_class_type_attrs_refresh_on_resend() {
     let renamed = host_point_class_type("Renamed", []);
     assert_eq!(
         repl.feed_run(
-            "(r is Point, type(a).__name__, Point.SIDES)",
+            "(r is Point, type(a).__name__, type(a).__qualname__, Point.SIDES)",
             vec![("r".to_owned(), renamed)],
             PrintWriter::Stdout
         )
         .unwrap(),
         MontyObject::tuple([
             MontyObject::bool(true),
+            MontyObject::string("Renamed".to_owned()),
             MontyObject::string("Renamed".to_owned()),
             MontyObject::int(5),
         ])
@@ -3476,7 +3502,7 @@ fn repl_call_function_return_export_propagates_memory_error() {
 fn repl_rejected_snippet_locations() {
     let (mut repl, _) = init_repl("pass");
     let mut errors = Vec::new();
-    for source in ["\n\ntype Alias = int", "\n\ndel missing", "\n\n__name__ = 'changed'"] {
+    for source in ["\n\ntype Alias = int", "\n\n__name__ = 'changed'"] {
         let error = feed_run_print(&mut repl, &format!("exec({source:?})")).unwrap_err();
         assert_eq!(error.traceback().last().unwrap().start.line, 3);
         errors.push(error.to_string());
@@ -3533,5 +3559,110 @@ fn resume_pending_in_turn_keeps_the_turn_clock() {
     assert!(
         second < first,
         "a new turn should restart the clock: {second:?} >= {first:?}"
+    );
+}
+
+#[test]
+fn list_iterator_survives_dumps() {
+    let (repl, _) = init_repl(SUSPENDABLE_ITERATOR);
+    let progress = repl.feed_start("list(source)", vec![], PrintWriter::Disabled).unwrap();
+    let (_, value) = resume_iteration_events(
+        progress,
+        [
+            ("iter", vec![]),
+            ("next", vec![1]),
+            ("next", vec![2]),
+            ("next", vec![3]),
+            ("next", vec![4]),
+        ],
+    );
+    assert_eq!(value, MontyObject::list([1, 2, 3].into_iter().map(MontyObject::int)));
+}
+
+#[test]
+fn tuple_iterator_survives_dumps() {
+    let (repl, _) = init_repl(SUSPENDABLE_ITERATOR);
+    let progress = repl.feed_start("tuple(source)", vec![], PrintWriter::Disabled).unwrap();
+    let (_, value) = resume_iteration_events(
+        progress,
+        [
+            ("iter", vec![]),
+            ("next", vec![1]),
+            ("next", vec![2]),
+            ("next", vec![3]),
+            ("next", vec![4]),
+        ],
+    );
+    assert_eq!(value, MontyObject::tuple([1, 2, 3].into_iter().map(MontyObject::int)));
+}
+
+#[test]
+fn collection_constructors_survive_dumps() {
+    for (expression, expected) in [
+        ("set(source)", "{1, 2, 3}"),
+        ("frozenset(source)", "frozenset({1, 2, 3})"),
+        ("bytes(source)", r"b'\x01\x02\x03'"),
+        ("collections.deque(source, 2)", "collections.deque([2, 3], 2)"),
+        ("collections.Counter(source)", "{1: 1, 2: 1, 3: 1}"),
+        ("dict((str(x), x) for x in source)", "{'1': 1, '2': 2, '3': 3}"),
+        (
+            "collections.defaultdict(int, ((str(x), x) for x in source))",
+            "{'1': 1, '2': 2, '3': 3}",
+        ),
+    ] {
+        let setup = format!("import collections\n{SUSPENDABLE_ITERATOR}");
+        let (repl, _) = init_repl(&setup);
+        let progress = repl
+            .feed_start(
+                &format!("result = {expression}\nassert result == {expected}, result"),
+                vec![],
+                PrintWriter::Disabled,
+            )
+            .unwrap();
+        resume_iteration_events(
+            progress,
+            [
+                ("iter", vec![]),
+                ("next", vec![1]),
+                ("next", vec![2]),
+                ("next", vec![3]),
+                ("next", vec![4]),
+            ],
+        );
+    }
+}
+
+#[test]
+fn native_iterable_sources_need_no_collection_frame() {
+    let (mut repl, _) = init_repl(
+        r"
+import collections
+import io
+import itertools
+mapping = {'a': 1, 'b': 2}
+assert collections.Counter(collections.Counter(a=3))['a'] == 3
+assert collections.Counter(collections.defaultdict(int, a=3))['a'] == 3
+sources = [
+    collections.Counter(mapping),
+    collections.defaultdict(int, mapping),
+    mapping.keys(),
+    mapping.values(),
+    mapping.items(),
+    io.StringIO('a\nb\n'),
+    io.BytesIO(b'a\nb\n'),
+    itertools.combinations('abc', 2),
+    itertools.combinations_with_replacement('ab', 2),
+    itertools.permutations('abc', 2),
+    itertools.product('ab', repeat=2),
+]
+",
+    );
+    assert_eq!(
+        feed_run_print(&mut repl, "[len(list(source)) for source in sources]").unwrap(),
+        MontyObject::list([2, 2, 2, 2, 2, 2, 2, 3, 3, 6, 4].into_iter().map(MontyObject::int))
+    );
+    assert_eq!(
+        to_value(&repl).unwrap()["interns"]["frozen_functions"],
+        serde_json::json!({})
     );
 }

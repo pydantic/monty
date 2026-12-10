@@ -1,4 +1,5 @@
 use std::{
+    collections::{BTreeMap, BTreeSet},
     error::Error,
     fmt::{self, Display},
     str::FromStr,
@@ -7,6 +8,8 @@ use std::{
 pub use ruff_python_stdlib::identifiers::is_identifier;
 use serde::{Deserialize, Serialize};
 use strum::VariantNames;
+
+use crate::import::ModuleFile;
 
 /// How type-check diagnostics are rendered into text.
 ///
@@ -100,6 +103,15 @@ pub struct TypeCheckState {
     /// Modules already requested from the host, including modules without stubs, to avoid asking twice.
     #[serde(default)]
     pub asked_modules: Vec<String>,
+    /// Host modules named in stub replies, including those offered without stubs.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub offered_modules: BTreeSet<String>,
+    /// File sources used for the current check, to verify first loads during execution.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pending_module_files: BTreeMap<String, ModuleFile>,
+    /// Mounted stubs and source files retained for later inference.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cached_type_files: BTreeMap<String, ModuleFile>,
 }
 
 /// A host module's `.pyi`, written as a module or package tree for the type checker.
@@ -198,13 +210,16 @@ impl Error for ModuleStubError {}
 /// Imports of these names never reach the host, even when the runtime does not provide the module.
 /// Keep in sync with the runtime's `StandardLib` and the vendored modules in `crates/monty/stdlib/vendor.toml`.
 pub const SANDBOX_MODULE_NAMES: &[&str] = &[
+    "_heapq",
     "_io",
+    "_operator",
     "_stat",
     "annotationlib",
     "asyncio",
     "base64",
     "binascii",
     "bisect",
+    "builtins",
     "collections",
     "colorsys",
     "copy",
@@ -217,22 +232,30 @@ pub const SANDBOX_MODULE_NAMES: &[&str] = &[
     "functools",
     "gc",
     "hashlib",
+    "heapq",
     "io",
     "itertools",
     "json",
     "keyword",
     "math",
+    "operator",
     "os",
     "pathlib",
     "posixpath",
+    "quopri",
     "random",
     "re",
+    "shlex",
     "stat",
     "statistics",
+    "string",
     "sys",
     "textwrap",
+    "this",
     "time",
+    "token",
     "tomllib",
+    "types",
     "typing",
     "unicodedata",
 ];
@@ -246,10 +269,8 @@ pub const CHECKER_MODULE_NAMES: &[&str] = &[
     "_collections_abc",
     "_typeshed",
     "abc",
-    "builtins",
     "enum",
     "genericpath",
     "ty_extensions",
-    "types",
     "typing_extensions",
 ];

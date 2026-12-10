@@ -5,21 +5,23 @@
 //! writing to the owning class. Class hints must therefore account for possible future hooks.
 
 use super::{
-    Dict, Type,
+    Dict, TupleVec, Type, bind_method,
     builtin_descriptor::{self, DescriptorMethod},
-    instance::{bind_method, class_defines, class_dunder, class_member, implicit_receiver, is_method_value},
-    tuple::allocate_tuple,
+    instance::{class_defines, class_dunder, class_member, implicit_receiver, is_method_value},
+    str::PyStr,
 };
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
-    builtins::{Builtins, BuiltinsFunctions, object::object_method, type_::run_init_subclass},
+    builtins::{BuiltinsFunctions, object::object_method, type_::run_init_subclass},
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
     heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId},
+    intern::StaticStrings,
     modules::{ModuleFunctions, dataclasses},
-    value::{EitherStr, Value},
+    types::Tuple,
+    value::Value,
 };
 
 /// Resolve an attribute and call it after any getter suspension.
@@ -104,12 +106,13 @@ def _hasattr(get, obj, name, attribute_error):
 
 /// Private callable passed explicitly to frozen attribute continuations.
 pub(crate) fn attribute_helper() -> Value {
-    Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::GetAttribute))
+    Value::from(FrozenFunctions::GetAttribute)
 }
 
 /// Instances remain candidates even before their class defines descriptor hooks.
 pub(crate) fn may_be_descriptor(value: &Value, heap: &Heap) -> bool {
-    matches!(value, Value::Ref(id) if matches!(heap.get(*id), HeapData::Instance(_) | HeapData::BuiltinDescriptor(_)))
+    matches!(value, Value::NativeMethod(_))
+        || matches!(value, Value::Ref(id) if matches!(heap.get(*id), HeapData::Instance(_) | HeapData::BuiltinDescriptor(_)))
 }
 
 /// User-defined members may gain setter/deleter hooks through mutations of their type.
@@ -138,6 +141,8 @@ pub(crate) enum AttributeResolution<'a> {
     Getter(&'a Value),
     /// The synthesized instance __class__ attribute.
     Class(HeapId),
+    /// The `'__main__'` fallback for `__module__` on classes loaded from older dumps.
+    DefaultModule,
     /// Neither storage nor the class provides this name.
     Missing,
 }
@@ -149,7 +154,7 @@ impl AttributeResolution<'_> {
             Self::Value(value) => Some(value.clone_with_heap(vm.heap)),
             Self::Method(value, receiver) => Some(bind_method(value, receiver, vm)),
             Self::ObjectMethod(f, receiver) => {
-                let method = Value::Builtin(Builtins::Function(f));
+                let method = Value::from(f);
                 Some(match receiver {
                     Some(id) => bind_method(&method, id, vm),
                     None => method,
@@ -159,6 +164,7 @@ impl AttributeResolution<'_> {
                 vm.heap.inc_ref(class);
                 Some(Value::Ref(class))
             }
+            Self::DefaultModule => Some(Value::InternString(vm.interns.intern_static(StaticStrings::DunderMain))),
             Self::Getter(_) | Self::Missing => None,
         }
     }
@@ -179,7 +185,13 @@ pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> At
     {
         return AttributeResolution::Value(value);
     }
-    let member = class_dunder(class_id, name, vm);
+    let member = match name {
+        // `__qualname__` belongs to the type object, never inherited by instances.
+        "__qualname__" => None,
+        // Each class defines its own `__module__`; older dumps without one fall back below.
+        "__module__" => class.namespace().get_by_str(name, vm.heap, vm.interns),
+        _ => class_dunder(class_id, name, vm),
+    };
     let getter = !class.descriptor_free() && member.is_some_and(|member| has_get(member, vm));
     // A setter alone never overrides a read; only a data descriptor with a getter does.
     if getter
@@ -199,6 +211,7 @@ pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> At
             },
             Some(member) => AttributeResolution::Value(member),
             None if name == "__class__" => AttributeResolution::Class(class_id),
+            None if name == "__module__" => AttributeResolution::DefaultModule,
             None => object_method(name).map_or(AttributeResolution::Missing, |f| {
                 AttributeResolution::ObjectMethod(f, implicit_receiver(name, id, class_id))
             }),
@@ -252,12 +265,24 @@ pub(crate) fn is_data(value: &Value, vm: &VM<'_>) -> bool {
 
 /// Builtin wrappers always have a getter; user hooks are looked up on their type.
 pub(crate) fn has_get(value: &Value, vm: &VM<'_>) -> bool {
-    matches!(value, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::BuiltinDescriptor(_)))
+    matches!(value, Value::NativeMethod(_))
+        || matches!(value, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::BuiltinDescriptor(_)))
         || descriptor_class(value, vm).is_some_and(|class| class_defines(class, "__get__", vm))
 }
 
 /// A plain function binds an instance; arbitrary descriptors may install a Python frame.
 pub(crate) fn get(value: &Value, instance: Option<HeapId>, owner: HeapId, vm: &mut VM<'_>) -> RunResult<CallResult> {
+    // For a class attribute such as `member = list.append`, a class read keeps the
+    // descriptor unbound. An instance read validates the receiver before binding.
+    if let Value::NativeMethod(method) = value {
+        let Some(id) = instance else {
+            return Ok(CallResult::Value(Value::NativeMethod(*method)));
+        };
+        vm.heap.inc_ref(id);
+        let receiver = Value::Ref(id);
+        defer_drop!(receiver, vm);
+        return method.bind(receiver, vm).map(CallResult::Value);
+    }
     if let Value::Ref(id) = value
         && matches!(vm.heap.get(*id), HeapData::BuiltinDescriptor(_))
     {
@@ -299,18 +324,23 @@ pub(crate) fn get_attribute(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallR
     let LookupArgs { object, name } = LookupArgs::from_args(args, vm)?;
     defer_drop!(object, vm);
     defer_drop!(name, vm);
-    let Some(name) = name.as_either_str(vm.heap) else {
+    let Some(name) = PyStr::from_value(name, vm) else {
         return Err(ExcType::type_error("attribute name must be a string"));
     };
-    let name = name.resolve_interned(vm.interns);
+    let name = name.resolve_interned(vm);
     object.py_getattr(&name, vm)
 }
 
 /// Preserve arguments while a getter runs, including across host calls and snapshots.
-pub(crate) fn call_attr(object: Value, attr: &EitherStr, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+pub(crate) fn call_attr<'h>(
+    object: Value,
+    attr: &PyStr<'h>,
+    args: ArgValues,
+    vm: &mut VM<'h>,
+) -> RunResult<CallResult> {
     let mut guard = DropGuard::new((object, args), vm);
     let (_, vm) = guard.as_parts_mut();
-    let name = attr.as_value(vm.heap);
+    let name = attr.clone_value(vm.heap);
     let ((object, args), vm) = guard.into_parts();
     let mut guard = DropGuard::new([object, name], vm);
     let (_, vm) = guard.as_parts_mut();
@@ -325,15 +355,14 @@ pub(crate) fn call_attr(object: Value, attr: &EitherStr, args: ArgValues, vm: &m
 /// Keep call arguments alive in Python containers while a getter suspends.
 fn pack_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Value, Value)> {
     let (pos, kwargs) = args.into_parts();
-    let pos = allocate_tuple(pos.collect(), vm.heap);
+    let pos = Tuple::allocate(pos.collect(), vm.heap);
     defer_drop!(pos, vm);
     let kwargs = pack_kwargs(kwargs, vm)?;
     Ok((pos.clone_with_heap(vm.heap), kwargs))
 }
 
 fn pack_kwargs(kwargs: KwargsValues, vm: &mut VM<'_>) -> RunResult<Value> {
-    let kwargs = Dict::from_pairs(kwargs.into_iter().collect(), vm)?;
-    Ok(Value::allocate(kwargs, vm.heap))
+    Dict::allocate_from_pairs(kwargs.into_iter().collect(), vm)
 }
 
 /// Bind the member selected by a frozen continuation after checking its receiver and owner.
@@ -346,15 +375,17 @@ pub(crate) fn bind_descriptor(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Cal
     defer_drop!(member, vm);
     defer_drop!(instance, vm);
     defer_drop!(owner, vm);
-    let (Value::Ref(instance), Value::Ref(owner)) = (instance, owner) else {
-        return Err(ExcType::type_error(
-            "descriptor binding requires a member, instance and class",
-        ));
+    let instance = match instance {
+        Value::None => None,
+        Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Instance(_)) => Some(*id),
+        _ => return Err(ExcType::type_error("descriptor binding requires an instance or None")),
     };
-    if matches!(vm.heap.get(*instance), HeapData::Instance(_)) && matches!(vm.heap.get(*owner), HeapData::Class(_)) {
-        get(member, Some(*instance), *owner, vm)
+    if let Value::Ref(owner) = owner
+        && matches!(vm.heap.get(*owner), HeapData::Class(_))
+    {
+        get(member, instance, *owner, vm)
     } else {
-        Err(ExcType::type_error("descriptor binding requires an instance and class"))
+        Err(ExcType::type_error("descriptor binding requires a class"))
     }
 }
 
@@ -373,24 +404,10 @@ struct BindingArgs {
 /// Call a class-only special method, binding native functions directly and suspending getters.
 pub(crate) fn call_member(member: &Value, instance: HeapId, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
     if has_get(member, vm) {
-        let (args, kwargs) = pack_args(args, vm)?;
         let HeapData::Instance(object) = vm.heap.get(instance) else {
             unreachable!("special method receiver is an instance")
         };
-        let owner = object.class();
-        vm.heap.inc_ref(instance);
-        vm.heap.inc_ref(owner);
-        vm.call_frozen_exact(
-            FrozenFunction::DescriptorBindCall,
-            [
-                Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::BindDescriptor)),
-                member.clone_with_heap(vm.heap),
-                Value::Ref(instance),
-                Value::Ref(owner),
-                args,
-                kwargs,
-            ],
-        )
+        bind_and_call(member, Some(instance), object.class(), args, vm)
     } else if is_method_value(member, vm) {
         vm.heap.inc_ref(instance);
         vm.call_function(member, args.prepend(Value::Ref(instance)))
@@ -399,24 +416,53 @@ pub(crate) fn call_member(member: &Value, instance: HeapId, args: ArgValues, vm:
     }
 }
 
+/// Bind a descriptor before calling its result, preserving arguments across suspension.
+pub(crate) fn bind_and_call(
+    member: &Value,
+    instance: Option<HeapId>,
+    owner: HeapId,
+    args: ArgValues,
+    vm: &mut VM<'_>,
+) -> RunResult<CallResult> {
+    let (args, kwargs) = pack_args(args, vm)?;
+    let instance = instance.map_or(Value::None, |id| {
+        vm.heap.inc_ref(id);
+        Value::Ref(id)
+    });
+    vm.heap.inc_ref(owner);
+    vm.call_frozen_exact(
+        FrozenFunction::DescriptorBindCall,
+        [
+            Value::from(FrozenFunctions::BindDescriptor),
+            member.clone_with_heap(vm.heap),
+            instance,
+            Value::Ref(owner),
+            args,
+            kwargs,
+        ],
+    )
+}
+
 /// Execute a mutation hook as an ordinary frame and ignore its result.
-pub(crate) fn discard_call(function: Value, args: Vec<Value>, vm: &mut VM<'_>) -> RunResult<CallResult> {
-    let args = allocate_tuple(args.into(), vm.heap);
-    vm.call_frozen_exact(FrozenFunction::DescriptorDiscard, [function, args])
+pub(crate) fn discard_call(function: Value, args: TupleVec, vm: &mut VM<'_>) -> RunResult<CallResult> {
+    vm.call_frozen_exact(
+        FrozenFunction::DescriptorDiscard,
+        [function, Tuple::allocate(args, vm.heap)],
+    )
 }
 
 /// Descriptor writes use a continuation because Python ignores a setter's return value.
-pub(crate) fn set_attr(object: &Value, name: &EitherStr, value: Value, vm: &mut VM<'_>) -> RunResult<CallResult> {
+pub(crate) fn set_attr<'h>(object: &Value, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<CallResult> {
     defer_drop!(value, vm);
     if let Some(class) = descriptor_class(object, vm) {
-        let key = name.as_value(vm.heap);
+        let key = name.clone_value(vm.heap);
         defer_drop!(key, vm);
         if let Some(error) = dataclasses::frozen_assignment_error(class, key, vm) {
             return Err(error);
         }
     }
     if let Some(class) = descriptor_class(object, vm)
-        && let Some(member) = data_member(class, name.as_str(vm.interns), vm)
+        && let Some(member) = data_member(class, name.as_str(vm), vm)
     {
         defer_drop!(member, vm);
         return mutate(member, object, Some(value.clone_with_heap(vm.heap)), vm);
@@ -454,7 +500,7 @@ pub(crate) fn mutate(
         vm.call_frozen_exact(
             FrozenFunction::DescriptorMutation,
             [
-                Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::BindDescriptor)),
+                Value::from(FrozenFunctions::BindDescriptor),
                 function,
                 Value::Ref(*instance),
                 Value::Ref(class),
@@ -478,12 +524,12 @@ pub(crate) fn finish_class(class: Value, kwargs: KwargsValues, vm: &mut VM<'_>) 
         .iter()
         .filter(|(_, member)| may_have_name_hook(member, vm))
         .map(|(name, member)| {
-            allocate_tuple(
-                vec![member.clone_with_heap(vm.heap), name.clone_with_heap(vm.heap)].into(),
+            Tuple::two(
+                [member.clone_with_heap(vm.heap), name.clone_with_heap(vm.heap)],
                 vm.heap,
             )
         })
-        .collect::<Vec<_>>();
+        .collect::<TupleVec>();
     if members.is_empty() {
         run_init_subclass(*id, kwargs, vm)?;
         return Ok(CallResult::Value(class.clone_with_heap(vm.heap)));
@@ -491,14 +537,14 @@ pub(crate) fn finish_class(class: Value, kwargs: KwargsValues, vm: &mut VM<'_>) 
     let mut members = DropGuard::new(members, vm);
     let kwargs = pack_kwargs(kwargs, members.as_parts_mut().1)?;
     let (members, vm) = members.into_parts();
-    let members = allocate_tuple(members.into(), vm.heap);
+    let members = Tuple::allocate(members, vm.heap);
     vm.call_frozen_exact(
         FrozenFunction::DescriptorNames,
         [
             class.clone_with_heap(vm.heap),
             members,
-            Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::SetNameLookup)),
-            Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::InitSubclass)),
+            Value::from(FrozenFunctions::SetNameLookup),
+            Value::from(FrozenFunctions::InitSubclass),
             kwargs,
         ],
     )

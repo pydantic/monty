@@ -9,7 +9,7 @@ use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapObjectRead, HeapRead, HeapReadMut},
     string_builder::StringBuilder,
     types::{
@@ -148,7 +148,7 @@ pub(super) fn reader_fieldnames<'h>(obj: &HeapReadMut<'h, CsvObject>, vm: &mut V
     };
     defer_drop!(reader, vm);
     if unset && let Some(header) = next_row(reader, vm)? {
-        let header = Value::allocate(List::new(header), vm.heap);
+        let header = List::allocate(header, vm.heap);
         if let CsvObject::DictReader(dict_reader) = obj.get_mut(vm.heap) {
             dict_reader.fieldnames = Some(header);
         }
@@ -207,7 +207,7 @@ pub(super) fn reader_next<'h>(obj: &HeapReadMut<'h, CsvObject>, vm: &mut VM<'h>)
     // source, so it polls the clock: an endless run of blank lines must still time out.
     let mut skipped = 0usize;
     while items.is_empty() {
-        vm.heap.tracker.check_time_every(skipped)?;
+        vm.heap.tracker().check_time_every(skipped)?;
         skipped += 1;
         let Some(next) = next_row(reader, vm)? else {
             return Ok(None);
@@ -230,7 +230,7 @@ pub(super) fn reader_next<'h>(obj: &HeapReadMut<'h, CsvObject>, vm: &mut VM<'h>)
     // The table is sized up front from a width the caller controls, so charge it as a
     // dict copy does before it exists.
     vm.heap
-        .tracker
+        .tracker()
         .check_allocation(capacity.saturating_mul(2 * VALUE_SIZE))?;
     let mut dict_guard = DropGuard::new(Dict::with_capacity(capacity), vm);
     let (dict, vm) = dict_guard.as_parts_mut();
@@ -242,8 +242,7 @@ pub(super) fn reader_next<'h>(obj: &HeapReadMut<'h, CsvObject>, vm: &mut VM<'h>)
         }
     }
     if name_count < item_count {
-        let extra = List::new(mem::take(items));
-        let extra = Value::allocate(extra, vm.heap);
+        let extra = List::allocate(mem::take(items), vm.heap);
         if let Some(old) = dict.set(restkey.clone_with_heap(vm.heap), extra, vm)? {
             old.drop_with(vm);
         }
@@ -335,10 +334,10 @@ pub(super) fn writer_writerows<'h>(
         let (flattened, vm) = lists_guard.as_parts_mut();
         for rowdict in rows {
             let items = dict_to_list(obj, spec, rowdict, vm)?;
-            flattened.push(Value::allocate(List::new(items), vm.heap));
+            flattened.push(List::allocate(items, vm.heap));
         }
         let (lists, vm) = lists_guard.into_parts();
-        let rows = Value::allocate(List::new(lists), vm.heap);
+        let rows = List::allocate(lists, vm.heap);
         defer_drop!(rows, vm);
         with_writer(writer, vm, |writer_obj, vm| {
             let rows = rows.clone_with_heap(vm.heap);
@@ -348,7 +347,7 @@ pub(super) fn writer_writerows<'h>(
         let iterator = rowdicts.py_iter(vm)?.require_synchronous(vm)?;
         defer_drop!(iterator, vm);
         let terminator_chars = terminator_chars(&dialect.lineterminator);
-        let mut line = String::new();
+        let mut line = StringBuilder::new(vm.heap.tracker());
         // One view across the loop: its step count is what polls the time limit.
         let mut rows = iterator.read(vm);
         while let Some(rowdict) = rows.py_next(vm)? {
@@ -494,7 +493,7 @@ fn dict_to_list<'h>(
     }
     // One list per row: `writerows` on a file keeps every row's list until the single
     // write, so each is preflighted against the usage so far.
-    vm.heap.tracker.check_allocation(spec.names.len() * VALUE_SIZE)?;
+    vm.heap.tracker().check_allocation(spec.names.len() * VALUE_SIZE)?;
     let mut items_guard = DropGuard::new(Vec::with_capacity(spec.names.len()), vm);
     let (items, vm) = items_guard.as_parts_mut();
     for name in &spec.names {
@@ -527,31 +526,27 @@ fn check_extra_keys<'h>(dict: &HeapRead<'h, Dict>, known: &Value, vm: &mut VM<'h
     };
     let keys = dict_keys(dict, vm)?;
     defer_drop!(keys, vm);
-    // The reprs of the offending keys outlive the keys' own tracked reprs, so the message
-    // grows through the tracker; a wide row allocates per key, so the loop also polls.
-    let mut wrong = String::new();
-    // A key's repr may be empty, so the message's emptiness cannot stand in for this.
-    let mut any_wrong = false;
+    let tracker = vm.heap.tracker();
+    let mut wrong = StringBuilder::new(tracker);
     for (i, key) in keys.iter().enumerate() {
-        vm.heap.tracker.check_memory_time_every(i)?;
+        tracker.check_memory_time_every(i)?;
         if !known.contains(key, vm)? {
             let repr = key.py_repr(vm)?;
             defer_drop!(repr, vm);
-            let mut builder = StringBuilder::from_existing(mem::take(&mut wrong), &vm.heap.tracker);
-            if any_wrong {
-                builder.push_str(", ")?;
+            if wrong.is_empty() {
+                wrong.push_str("dict contains fields not in fieldnames: ")?;
+            } else {
+                wrong.push_str(", ")?;
             }
-            builder.push_str(repr.as_str(vm).expect("py_repr returns str"))?;
-            wrong = builder.finish_raw()?;
-            any_wrong = true;
+            wrong.push_str(repr.as_str(vm).expect("py_repr returns str"))?;
         }
     }
-    if any_wrong {
-        Err(ExcType::value_error(format!(
-            "dict contains fields not in fieldnames: {wrong}"
-        )))
-    } else {
+    if wrong.is_empty() {
         Ok(())
+    } else {
+        // The worker copies the message into its error event, then encodes it into a frame.
+        tracker.check_allocation(wrong.len())?;
+        Err(SimpleException::new(ExcType::ValueError, Some(wrong.finish_raw()?)).into())
     }
 }
 
@@ -559,7 +554,7 @@ fn check_extra_keys<'h>(dict: &HeapRead<'h, Dict>, known: &Value, vm: &mut VM<'h
 fn dict_keys<'h>(dict: &HeapRead<'h, Dict>, vm: &VM<'h>) -> RunResult<Vec<Value>> {
     let dict = dict.get(vm.heap);
     vm.heap
-        .tracker
+        .tracker()
         .check_allocation(dict.len().saturating_mul(VALUE_SIZE))?;
     Ok(dict.iter().map(|(key, _)| key.clone_with_heap(vm.heap)).collect())
 }

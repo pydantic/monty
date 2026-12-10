@@ -16,6 +16,7 @@ class MakePatchTests(unittest.TestCase):
                 with self.subTest(name=name), self.assertRaisesRegex(SystemExit, 'without directory components'):
                     make_patch(name, 'reason', {}, root, root / 'patches')
 
+    @patch.dict('os.environ', GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0='core.autocrlf', GIT_CONFIG_VALUE_0='true')
     def test_patch_round_trips_non_lf_separators(self) -> None:
         with TemporaryDirectory() as temp:
             root = Path(temp)

@@ -3,39 +3,20 @@
 Monty's `open()` builtin returns a file wrapper supporting a subset of
 CPython's file API. The list below tracks every known difference from CPython.
 
-`pathlib.Path.open()` is wired to the same machinery: it prepends `self`
-as the `file` argument and forwards to the same internal entry point, so
-every divergence listed below applies equally whether the caller uses
-`open(path, ...)` or `path.open(...)`. The only `Path.open()`-specific
-quirks are in the "Path.open()" section at the bottom.
+These limitations also apply to `pathlib.Path.open()`; see [Path.open()](#pathopen) for additional differences.
 
-## Design note: no live host file descriptors
+## No live host file descriptors
 
-Monty **never** keeps a native file handle alive between OS or external
-calls. `open()` itself yields an `OsFunction::Open` round-trip whose effect
-(create / truncate / existence-check) the host performs and immediately
-closes; every subsequent `read()`/`write()`/`append()` is a separate
-one-shot OS call that the host opens, acts on, and closes again. The Monty
-heap stores only path, mode, and small Python-visible state: no OS
-handle or descriptor number; read buffers are ordinary serialized heap data.
-
-This is what makes subprocess `dump()` / `load()` safe: a session can be
-serialized at a pause point and resumed later without dangling references to
-host resources, including when using WASM worker sessions and snapshots.
-It also means external processes can observe partial state
-between calls, and that there is no protection against the underlying file
-being changed or removed between calls, both documented further down.
-Access permissions are also checked again on later operations; permission changes can make a read or write fail
-after `open()` succeeded, unlike access through CPython's retained descriptor.
+Monty does not keep a file descriptor open between host calls.
+Other processes can observe partial writes, and changes to the file can affect later operations.
+A later operation can fail if the file was removed or its permissions changed after `open()` succeeded.
 
 ## Mode strings
 
 - Update modes other than binary write/update modes are rejected at
     parse time with `ValueError: update modes ('+') are not yet supported`.
     Accepted spellings such as `w+b`, `wb+` and `+bw` normalize to `wb+`.
-- Exclusive creation mode (`x`) is rejected with `ValueError: exclusive creation mode is not supported`; it would need a
-    dedicated race-free
-    mount-table operation.
+- Exclusive creation mode (`x`) raises `ValueError: exclusive creation mode is not supported`.
 - The mode string is normalized to a canonical form at parse time
     (`'rt'` → `'r'`, `'br'` → `'rb'`); the original raw input is not
     preserved, and `file.mode` reports the canonical form. For *text* modes
@@ -55,8 +36,7 @@ Two exceptions:
 
 - `encoding="utf-8"` (any case, also `"utf8"`) is accepted as a documented
     no-op because Monty already uses UTF-8 for all text I/O.
-    So is `encoding="locale"`, the marker `io.text_encoding(None)` returns.
-    Monty reads it as UTF-8; CPython uses the host's locale encoding.
+- `encoding="locale"` also reads UTF-8 in Monty; CPython uses the host's locale encoding.
 - A wrong *type* for `encoding`/`errors`/`newline` (e.g. `encoding=123`)
     raises a typed `TypeError: open() argument '<name>' must be str or None, not <type>` rather than the generic "not
     yet supported" message.
@@ -64,19 +44,6 @@ Two exceptions:
 Bytes paths are accepted but decoded as **strict** UTF-8, not via CPython's
 `os.fsdecode` / PEP 383 `surrogateescape` behavior. A non-UTF-8 bytes path
 raises `UnicodeDecodeError: can't decode bytes path as UTF-8`.
-
-This is a deliberate divergence, not a "not yet implemented" gap. PEP 383
-relies on representing invalid bytes as lone surrogates (`U+DC80`–`U+DCFF`)
-inside the resulting `str`. Rust's `String` is strictly valid UTF-8 and
-cannot hold lone surrogates without `unsafe` code or a parallel `Vec<u8>`
-path storage type, neither of which is justified given that Monty paths
-are virtual POSIX strings, not host-OS filenames. A lossy `U+FFFD`
-replacement was also rejected because it would silently re-route an
-`open()` call to a different (wrong) file rather than failing loudly.
-
-If you have non-UTF-8 bytes you need to pass as a path, decode them
-explicitly on the caller side (e.g. via `os.fsdecode` outside the sandbox)
-before handing them to Monty.
 
 ### `newline`
 
@@ -101,8 +68,7 @@ methods and attributes are:
     backing buffer as `read()`.
 - `readline()` — one line from the shared buffer; `''`/`b''` at EOF.
 - `readlines()` — a `list` of all remaining lines.
-- `__iter__()` / `__next__()` — loading an unread file is possible only from `for` loops and `next()`; see the
-    divergences below.
+- `__iter__()` / `__next__()` — iterates the remaining lines. Loading an unread file requires a consumer that can suspend.
 - `tell()` — current position. **Text-mode divergence**: returns a
     char-index, not CPython's opaque byte cookie. Round-trips through
     `seek()` correctly.
@@ -125,12 +91,8 @@ Everything else raises `AttributeError`, including: `truncate()`,
 
 ## Behavioural divergences
 
-- All reads (bare `read()`, sized `read(N)`, `readline`, `readlines`),
-    iteration and `seek()` share a single heap-resident buffer populated on
-    the first such call. Reads and seeks reuse that full-file
-    `ReadText`/`ReadBytes` result until a write invalidates it.
-    Memory cost: the whole file remains allocated and counts against
-    the worker's allocator-backed `max_memory`.
+- Reads, iteration and `seek()` load the whole file on first use, even for `read(1)`.
+    The buffered file counts against `max_memory`.
     A write through the same file object invalidates its buffer, including when the host raises an error.
     Modifications through other handles or external tools do not invalidate it.
 - Writing bytes after seeking past the end of a `wb` or `w+b` file raises
@@ -140,12 +102,14 @@ Everything else raises `AttributeError`, including: `truncate()`,
     It can still change the file on storage.
     A subsequent seek from EOF in `wb` refreshes the file length with a host stat call;
     readable files reload their buffer as usual.
-- Synchronous consumers of an unread file (`list(f)`, `enumerate(f)`, `zip(f, …)`, `sorted(f)`, `''.join(f)`, …)
+- Synchronous consumers of an unread file (`enumerate(f)`, `zip(f, …)`, `sorted(f)`, `''.join(f)`, …)
     cannot issue its host load.
     They raise `NotImplementedError: iterating an unread _io.TextIOWrapper cannot suspend in this synchronous context; call seek(0) first to load it`
     (`_io.BufferedReader` in binary mode).
     This also applies when they consume the file through `map` or `filter`.
-    Load the buffer first with a read or `seek()`, or use `next()`, a loop or a comprehension.
+    Use `next()`, a `for` loop, a comprehension, or a [collection constructor that accepts lines](iter.md), such as
+    `list(f)`, `tuple(f)`, `set(f)`, `frozenset(f)`, `collections.deque(f)`, or `collections.Counter(f)`.
+    To use a synchronous consumer, load the buffer first with a read or `seek()`.
 - `close()` releases the cached buffer (matching CPython), returning its memory
     when no other value, such as `data = f.read()`, retains it.
 - Reading a closed file always raises `ValueError: I/O operation on closed file.`,
@@ -153,7 +117,7 @@ Everything else raises `AttributeError`, including: `truncate()`,
 - File I/O is rejected inside callbacks the interpreter evaluates in a
     synchronous context that cannot suspend to the host — the `key` of
     `sorted()`/`list.sort()`/`min()`/`max()`, `map` or `filter` callbacks driven by a synchronous consumer
-    (such as `list(map(...))` or `sorted(filter(...))`),
+    (such as `sorted(filter(...))`),
     `iter(callable, sentinel)`, `defaultdict`'s `default_factory`, and dunder
     methods that cannot suspend (see [classes.md](classes.md)).
     The first read that needs the host raises
@@ -198,11 +162,6 @@ Everything else raises `AttributeError`, including: `truncate()`,
     on `'r'` files, etc.) inherits from both `OSError` and `ValueError` for
     catch purposes, so `except OSError:` and `except ValueError:` both work as
     in CPython.
-- No host file descriptor is held between calls (see "Design note: no
-    live host file descriptors" above). The user-visible consequence is
-    that external processes can observe partial state between writes, and
-    Monty offers no protection against the underlying file being changed
-    or removed between calls.
 
 ## Open-time effects
 

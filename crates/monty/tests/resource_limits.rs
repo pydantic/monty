@@ -429,6 +429,25 @@ x
     );
 }
 
+#[test]
+fn short_print_conversions_share_a_dispatch_checkpoint() {
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        "from functools import partial\nclass Item:\n    def __str__(self):\n        return '.'\nprint_items = partial(print, *([Item()] * 512), sep='', end='')",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+
+    repl.tracker_mut().set_max_feed_duration(Duration::from_nanos(1));
+    let mut output = String::new();
+    let exc = repl
+        .feed_run("print_items()", vec![], PrintWriter::collect_string(&mut output))
+        .unwrap_err();
+    assert_eq!(exc.exc_type(), ExcType::TimeoutError);
+    assert!((1..512).contains(&output.len()), "printed {} items", output.len());
+}
+
 /// `DictReader` skips blank rows in a native loop over the source, which must poll the
 /// clock: an endless source of blank lines never reaches a Python-level checkpoint.
 #[test]
@@ -678,6 +697,35 @@ fn timeout_in_three_arg_pow() {
         "pow(3, 1 << 200000, (1 << 4096) + 1)",
         "pow(3, 1 << 200000, (1 << 4096) + 1)",
     );
+}
+
+/// Consecutive Fibonacci numbers keep Euclid's algorithm running for many steps.
+#[test]
+fn timeout_in_modular_inverse() {
+    let code = "
+def fib_pair(n):
+    if n == 0:
+        return 0, 1
+    a, b = fib_pair(n // 2)
+    c = a * (2 * b - a)
+    d = a * a + b * b
+    return (d, c + d) if n % 2 else (c, d)
+
+base, modulus = fib_pair(500_000)
+interrupt()
+pow(base, -1, modulus)
+";
+    let run = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let progress = run
+        .start(vec![], ResourceTracker::default(), PrintWriter::Stdout)
+        .unwrap();
+    let mut call = resolve_name_lookups(progress).unwrap().into_function_call().unwrap();
+    call.tracker_mut().set_max_feed_duration(Duration::from_millis(100));
+    let started = ThreadTime::now();
+    let result = call.resume(MontyObject::none(), PrintWriter::Stdout);
+    let elapsed = started.elapsed();
+    assert_eq!(result.unwrap_err().exc_type(), ExcType::TimeoutError);
+    assert!(elapsed < Duration::from_secs(2), "inverse took {elapsed:?}");
 }
 
 /// Test that `list(range(huge))` respects the time limit.
@@ -1070,10 +1118,7 @@ a == b
 /// Test that a dict/set probe restarted by a mutating `__eq__` respects the
 /// time limit.
 ///
-/// Every comparison adds another colliding key whose own `__eq__` does the
-/// same, so the probe never runs out of new candidates (CPython, walking the
-/// live chain, hangs on this too). Re-entering the VM for the callback restarts
-/// the dispatch countdown, so only the probe's own `check_time()` can end it.
+/// Every comparison adds another colliding key whose own `__eq__` does the same.
 #[test]
 fn timeout_in_mutating_lookup_probe() {
     let template = r"
@@ -1238,10 +1283,7 @@ impl PrintWriterCallback for CpuConsumingOutput {
     }
 }
 
-/// A `default_factory` re-enters `run()` with a fresh dispatch countdown, so a
-/// construction whose factories are each shorter than the interval reaches no
-/// checkpoint of its own. The binder therefore polls the clock itself, like
-/// every other native loop that calls back into Python.
+/// Native factories must time out even when none dispatch any bytecode.
 #[test]
 fn timeout_in_dataclass_default_factories() {
     const FIELDS: usize = 200;
@@ -1253,7 +1295,7 @@ fn timeout_in_dataclass_default_factories() {
     });
     repl.feed_run(
         &format!(
-            "from dataclasses import dataclass, field\ndef tick():\n    print('.', end='')\n    return 1\n@dataclass\nclass Many:\n{body}"
+            "from dataclasses import dataclass, field\nfrom functools import partial\ntick = partial(print, '.', end='')\n@dataclass\nclass Many:\n{body}"
         ),
         vec![],
         PrintWriter::Stdout,
@@ -1491,23 +1533,16 @@ fn call_function_enforces_the_feed_budget() {
     assert_eq!(exc.exc_type(), ExcType::TimeoutError);
 }
 
-/// The key pass computes every key before the first comparison, and a key
-/// shorter than the dispatch interval reaches no checkpoint — so the key
-/// loop's own poll is all that bounds it. `sort`, not `sorted`, so no
-/// collection phase polls first.
+/// A native sort key doesn't dispatch bytecode. Use `sort` so no collection phase polls first.
 #[test]
 fn timeout_in_sort_key_loop() {
     let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
-    repl.feed_run(
-        "x = [0] * 4_000_000\ndef f(v):\n    return v",
-        vec![],
-        PrintWriter::Stdout,
-    )
-    .unwrap();
+    repl.feed_run("x = [0] * 4_000_000", vec![], PrintWriter::Stdout)
+        .unwrap();
     repl.tracker_mut().set_max_feed_duration(Duration::from_millis(50));
     let start = ThreadTime::now();
     let exc = repl
-        .feed_run("x.sort(key=f)", vec![], PrintWriter::Stdout)
+        .feed_run("x.sort(key=int)", vec![], PrintWriter::Stdout)
         .expect_err("the key loop must hit the time limit");
     let elapsed = start.elapsed();
     assert_eq!(exc.exc_type(), ExcType::TimeoutError);
@@ -2262,11 +2297,8 @@ a < b
 
 /// Every `itertools` adaptor whose `next` can loop natively without yielding.
 ///
-/// Each pairs a discarding or draining adaptor with an infinite source, so the
-/// loop never returns to the VM. `dropwhile` appears twice because a builtin
-/// predicate and a short user-defined one fail the same way: the dispatch
-/// checkpoint is per-`run()`, so a callback under `CHECK_INTERVAL`
-/// instructions restarts the countdown instead of reaching it.
+/// Each pairs a discarding or draining adaptor with an infinite source.
+/// `dropwhile` covers both native and Python predicates.
 const ITERTOOLS_INFINITE_LOOPS: &[&str] = &[
     "next(itertools.dropwhile(bool, itertools.count(1)))",
     "def always(x):\n    return True\nnext(itertools.dropwhile(always, itertools.count(1)))",
@@ -2294,7 +2326,7 @@ fn timeout_in_itertools_adaptor_loops() {
     }
 }
 
-/// Native filtering must poll even when neither its source nor short predicates reach a VM checkpoint.
+/// Native filtering must poll even when neither its source nor its predicate dispatches bytecode.
 #[test]
 fn timeout_in_native_filter_loops() {
     for source in [
@@ -2307,20 +2339,18 @@ fn timeout_in_native_filter_loops() {
     }
 }
 
-/// Test that `a85decode` respects the time limit when `ignorechars` is large.
-///
-/// Every byte that is no Ascii85 digit reaches `x in ignorechars`, a linear
-/// scan for `bytes`, so the decode is quadratic in the two lengths while
-/// allocating nothing — a deadline problem no allocation preflight would catch.
-/// The lengths are set so that running to completion takes far longer than the
-/// promptness bound: without a poll in the loop the builtin returns to the VM's
-/// checkpoint only after tens of seconds.
+/// Ignoring Ascii85 bytes must not scan the full ignore list for each byte.
 #[test]
-fn timeout_in_a85decode_ignorechars() {
-    assert_timeout_in_builtin(
-        "import base64\ndata = b'\\0' * 1000000\nignore = b'\\xff' * 1000000 + b'\\0'\nbase64.a85decode(data, ignorechars=ignore)",
-        "a85decode with large ignorechars",
-    );
+fn a85decode_ignorechars_is_linear() {
+    let code = "import base64\ndata = b'\\0' * 1000000\nignore = b'\\xff' * 1000000 + b'\\0'\nbase64.a85decode(data, ignorechars=ignore)";
+    let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let limits = ResourceLimits::default().max_feed_duration(Duration::from_secs(2));
+    let start = ThreadTime::now();
+    let result = ex
+        .run(vec![], ResourceTracker::new(limits), PrintWriter::Disabled)
+        .unwrap();
+    assert_eq!(result, MontyObject::bytes(vec![]));
+    assert!(start.elapsed() < Duration::from_secs(2));
 }
 
 /// A refused unpacked call must release the kwargs it never passed on.
@@ -2368,6 +2398,81 @@ fn a_refused_concatenation_releases_its_left_clones() {
     }
 }
 
+#[test]
+fn sequence_method_diagnostics_check_allocation() {
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        "cls = type('Example' + str(12345), (), {})\nobj = cls()",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+
+    for (expression, message) in [
+        (
+            "list.__mul__([], obj)",
+            "'Example12345' object cannot be interpreted as an integer",
+        ),
+        (
+            "list.__imul__([], obj)",
+            "'Example12345' object cannot be interpreted as an integer",
+        ),
+        (
+            "str.__rmul__('', obj)",
+            "'Example12345' object cannot be interpreted as an integer",
+        ),
+        (
+            "list.__add__([], obj)",
+            r#"can only concatenate list (not "Example12345") to list"#,
+        ),
+        (
+            "str.__add__('', obj)",
+            r#"can only concatenate str (not "Example12345") to str"#,
+        ),
+        (
+            "str.__contains__('', obj)",
+            "'in <string>' requires string as left operand, not Example12345",
+        ),
+        (
+            "obj in ''",
+            "'in <string>' requires string as left operand, not Example12345",
+        ),
+        (
+            "str.__format__('', obj)",
+            "__format__() argument must be str, not Example12345",
+        ),
+    ] {
+        *repl.tracker_mut() = ResourceTracker::new(ResourceLimits::default().max_memory(32));
+        let error = repl.feed_run(expression, vec![], PrintWriter::Disabled).unwrap_err();
+        assert_eq!(error.exc_type(), ExcType::MemoryError, "{expression}");
+
+        *repl.tracker_mut() = ResourceTracker::default();
+        let error = repl.feed_run(expression, vec![], PrintWriter::Disabled).unwrap_err();
+        assert_eq!(error.exc_type(), ExcType::TypeError, "{expression}");
+        assert_eq!(error.message(), Some(message));
+    }
+}
+
+#[test]
+fn native_repr_descriptor_checks_buffer_growth() {
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run("items = [1, 2, 3]", vec![], PrintWriter::Disabled)
+        .unwrap();
+
+    *repl.tracker_mut() = ResourceTracker::new(ResourceLimits::default().max_memory(3));
+    let error = repl
+        .feed_run("items.__repr__()", vec![], PrintWriter::Disabled)
+        .unwrap_err();
+    assert_eq!(error.exc_type(), ExcType::MemoryError);
+
+    *repl.tracker_mut() = ResourceTracker::default();
+    assert_eq!(
+        repl.feed_run("items.__repr__()", vec![], PrintWriter::Disabled)
+            .unwrap(),
+        MontyObject::string("[1, 2, 3]"),
+    );
+}
+
 /// `typing.assert_never` quotes at most 100 characters of the value's `repr`, and never builds the rest.
 ///
 /// The list costs about 48 KB but its full `repr` is over 3 MB, so with a 300 KB limit the
@@ -2385,26 +2490,31 @@ fn assert_never_caps_the_repr_it_builds() {
     assert_eq!(exc.message(), Some(expected.as_str()));
 }
 
-/// A named tuple clones the right operand before it preflights its own items.
-/// Refusal at the second check must release the first operand's heap references.
 #[test]
-fn refused_namedtuple_concatenation_releases_cloned_operand() {
+fn namedtuple_concatenation_checks_combined_allocation() {
     let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
     repl.feed_run(
-        "from collections import namedtuple\nLarge = namedtuple('Large', ['f' + str(i) for i in range(32)])\nSmall = namedtuple('Small', ['x'])\nlarge = Large(*([None] * 32))\nsmall = Small([])",
+        "from collections import namedtuple\nRecord = namedtuple('Record', ['f' + str(i) for i in range(32)])\nrecord = Record(*([None] * 31 + [[]]))\nplain = (None,) * 32",
         vec![],
         PrintWriter::Disabled,
     )
     .unwrap();
-    *repl.tracker_mut() = ResourceTracker::new(ResourceLimits::default().max_memory(128));
-    let error = repl
-        .feed_run("large + small", vec![], PrintWriter::Disabled)
-        .unwrap_err();
-    assert_eq!(error.exc_type(), ExcType::MemoryError);
+
+    // Either operand fits in 768 bytes, and the 64-item result requires 1,024.
+    for expression in ["record + plain", "plain + record", "record + record"] {
+        *repl.tracker_mut() = ResourceTracker::new(ResourceLimits::default().max_memory(768));
+        let error = repl.feed_run(expression, vec![], PrintWriter::Disabled).unwrap_err();
+        assert_eq!(error.exc_type(), ExcType::MemoryError, "{expression}");
+    }
+
     *repl.tracker_mut() = ResourceTracker::default();
     assert_eq!(
-        repl.feed_run("large[0] is None and small[0] == []", vec![], PrintWriter::Disabled)
-            .unwrap(),
+        repl.feed_run(
+            "len(record + plain) == 64 and (plain + record)[-1] is record[-1]",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap(),
         MontyObject::bool(true)
     );
 }
@@ -2602,4 +2712,74 @@ fn bytes_iterable_respects_max_memory() {
     let tracker = ResourceTracker::new(ResourceLimits::default().max_memory(10_000));
     let err = ex.run(vec![], tracker, PrintWriter::Stdout).unwrap_err();
     assert_eq!(err.exc_type(), ExcType::MemoryError);
+}
+
+/// Amplifying tabs with a large `tabsize` checks buffer growth and halts with MemoryError.
+#[test]
+fn bytes_expandtabs_respects_max_memory() {
+    let mut ex = MontyRun::new(
+        "b'\\t'.expandtabs(64 * 1024 * 1024)".to_owned(),
+        "test.py",
+        vec![],
+        CompileOptions::default(),
+    )
+    .unwrap();
+    let tracker = ResourceTracker::new(ResourceLimits::default().max_memory(10_000));
+    let err = ex.run(vec![], tracker, PrintWriter::Stdout).unwrap_err();
+    assert_eq!(err.exc_type(), ExcType::MemoryError);
+}
+
+/// An oversized `to_bytes` length raises `MemoryError` instead of aborting on allocation.
+#[test]
+fn to_bytes_unaddressable_length_is_a_memory_error() {
+    let code = "(0).to_bytes(2**62)\n";
+    let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let exc = ex
+        .run_no_limits(vec![])
+        .expect_err("an unaddressable result must be refused");
+    assert_eq!(exc.exc_type(), ExcType::MemoryError);
+}
+
+/// Converting large bytes via `int.from_bytes` preflights scratch and digit storage and halts with MemoryError.
+#[test]
+fn from_bytes_respects_max_memory() {
+    let code = "int.from_bytes(b'\\x01' * 200_000, 'big')";
+    let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let tracker = ResourceTracker::new(ResourceLimits::default().max_memory(300_000));
+    let err = ex.run(vec![], tracker, PrintWriter::Stdout).unwrap_err();
+    assert_eq!(err.exc_type(), ExcType::MemoryError);
+}
+
+/// Converting large int via `int.to_bytes` respects max_memory without unbudgeted scratch allocations.
+#[test]
+fn to_bytes_respects_max_memory() {
+    let code = "(1 << 2_000_000).to_bytes(300_000, 'big')\n";
+    let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let tracker = ResourceTracker::new(ResourceLimits::default().max_memory(200_000));
+    let err = ex.run(vec![], tracker, PrintWriter::Stdout).unwrap_err();
+    assert_eq!(err.exc_type(), ExcType::MemoryError);
+}
+
+/// Large `int.to_bytes` and `bool.from_bytes` passes poll execution time budgets in chunks.
+#[test]
+fn timeout_in_to_bytes_and_bool_from_bytes() {
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        "big_neg = -(1 << 64)\nzero_buf = b'\\x00' * 200_000",
+        vec![],
+        PrintWriter::Stdout,
+    )
+    .expect("setup should succeed");
+
+    for expr in [
+        "big_neg.to_bytes(200_000, 'big', signed=True)",
+        "(-1).to_bytes(200_000, 'big', signed=True)",
+        "bool.from_bytes(zero_buf)",
+    ] {
+        repl.tracker_mut().set_max_feed_duration(Duration::from_nanos(1));
+        let exc = repl
+            .feed_run(expr, vec![], PrintWriter::Stdout)
+            .expect_err("byte conversion loop must poll the time limit");
+        assert_eq!(exc.exc_type(), ExcType::TimeoutError, "{expr}");
+    }
 }

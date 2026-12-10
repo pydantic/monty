@@ -13,12 +13,13 @@
 use std::{fmt::Write, iter, ops::Range};
 
 use monty_macros::pyattrs;
+use monty_types::ResourceTracker;
 use serde::{Deserialize, Serialize};
 
 use super::{
     buffer_growth,
     newline::{Newline, SeenNewlines, translate_newlines},
-    non_negative, optional_size, position_value, seek_args, stream_position, unsupported_no_args,
+    non_negative, optional_size, position_value, seek_args, stream_position, truncate_size, unsupported_no_args,
 };
 use crate::{
     args::{ArgValues, FromArgs},
@@ -29,11 +30,8 @@ use crate::{
     heap::{DropGuard, HeapData, HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
     py_attrs::PyAttrs,
-    types::{
-        LazyHeapSet, List, PyTrait, Type, TypeRef,
-        str::{PyStr, allocate_string},
-    },
-    value::{EitherStr, VALUE_SIZE, Value},
+    types::{LazyHeapSet, PyTrait, Type, TypeRef, list::ListBuilder, str::PyStr},
+    value::Value,
 };
 
 /// The state of one `io.StringIO`.
@@ -99,9 +97,11 @@ impl StringIo {
                     ));
                 };
                 let text = text.as_str(vm);
-                vm.heap.tracker.check_allocation(stream.translation_cost(text))?;
-                let text = stream.translate(text.to_owned());
-                vm.heap.tracker.check_pending_allocation(stream.write_growth(&text)?)?;
+                vm.heap.tracker().check_allocation(stream.translation_cost(text))?;
+                let text = stream.translate(text.to_owned(), vm.heap.tracker())?;
+                vm.heap
+                    .tracker()
+                    .check_pending_allocation(stream.write_growth(&text)?)?;
                 stream.write(&text);
                 stream.seek_to(0);
             }
@@ -115,7 +115,7 @@ impl StringIo {
     /// copy's `newlines` reports the endings of that text, not the writes seen.
     pub(crate) fn copy(&self, vm: &VM<'_>) -> RunResult<Self> {
         ensure_open(self)?;
-        vm.heap.tracker.check_allocation(self.buf.len())?;
+        vm.heap.tracker().check_allocation(self.buf.len())?;
         let mut seen = SeenNewlines::default();
         if self.newline.is_universal() {
             seen.record(&self.buf);
@@ -166,17 +166,17 @@ impl StringIo {
 
     /// Applies the newline mode to `text` as `write()` stores it, recording
     /// its line endings for `newlines` in the universal modes.
-    fn translate(&mut self, text: String) -> String {
+    fn translate(&mut self, text: String, tracker: &ResourceTracker) -> RunResult<String> {
         match self.newline {
             Newline::Universal => {
                 self.seen.record(&text);
-                translate_newlines(&text)
+                Ok(translate_newlines(&text))
             }
             Newline::Passthrough => {
                 self.seen.record(&text);
-                text
+                Ok(text)
             }
-            newline => newline.translate_write(text).0,
+            newline => newline.translate_write(text, tracker).map(|(text, _)| text),
         }
     }
 
@@ -253,8 +253,14 @@ impl StringIo {
         if self.pos >= self.char_len {
             return 0..0;
         }
-        let start = self.byte_pos;
-        // Only the first `limit` chars are searched, as in CPython, so repeated short reads stay linear.
+        let (line, chars) = self.line_at(self.byte_pos, limit);
+        self.pos += chars;
+        self.byte_pos = line.end;
+        line
+    }
+
+    /// Finds the line at `start` and its char count, searching at most `limit` chars.
+    fn line_at(&self, start: usize, limit: Option<usize>) -> (Range<usize>, usize) {
         let window = limit.map_or(self.buf.len(), |limit| self.advance(start, limit));
         let end = start + self.newline.line_len(&self.buf[start..window]);
         let chars = if self.is_ascii() {
@@ -262,9 +268,7 @@ impl StringIo {
         } else {
             self.buf[start..end].chars().count()
         };
-        self.pos += chars;
-        self.byte_pos = end;
-        start..end
+        (start..end, chars)
     }
 
     /// Cuts the text to `size` chars, leaving the position where it was.
@@ -287,10 +291,6 @@ impl HeapItem for StringIo {
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, StringIo> {
     fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
         Type::StringIo.into()
-    }
-
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
     }
 
     fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
@@ -353,9 +353,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, StringIo> {
         Ok(CallResult::Value(Value::None))
     }
 
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let stream = self.get(vm.heap);
-        let value = match attr.static_string(vm.interns) {
+        let value = match attr.static_string(vm) {
             Some(StaticStrings::Closed) => Value::Bool(stream.closed),
             Some(StaticStrings::Encoding | StaticStrings::Errors) => Value::None,
             Some(StaticStrings::LineBuffering) => {
@@ -507,8 +507,8 @@ fn open_capability<'h>(
 impl<'h> HeapObjectRead<'h, StringIo> {
     /// A new `str` of the buffer's byte `range`, preflighted since the stream can be most of the budget.
     fn copy_out(&self, range: Range<usize>, vm: &VM<'h>) -> RunResult<Value> {
-        vm.heap.tracker.check_allocation(range.len())?;
-        Ok(allocate_string(self.get(vm.heap).buf[range].to_owned(), vm.heap))
+        vm.heap.tracker().check_allocation(range.len())?;
+        Ok(Value::from_str(self.get(vm.heap).buf[range].to_owned(), vm.heap))
     }
 
     /// `read(size=-1, /)`: a negative or `None` size reads to the end.
@@ -535,35 +535,32 @@ impl<'h> HeapObjectRead<'h, StringIo> {
     /// after the line that takes the total past `hint`.
     fn readlines(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let hint = args.reject_kwargs("_IOBase.readlines", vm.heap)?;
-        let hint = optional_size(hint.get_zero_one_arg("readlines", vm.heap)?, vm)?.unwrap_or(-1);
+        let hint = non_negative(optional_size(hint.get_zero_one_arg("readlines", vm.heap)?, vm)?);
         if self.get(vm.heap).closed {
             return Err(ExcType::value_error_closed_file());
         }
-        // Guarded so a limit error mid-loop releases the lines built so far.
-        let mut lines_guard = DropGuard::new(Vec::new(), vm);
+        let tracker = vm.heap.tracker();
+        let mut lines_guard = DropGuard::new(ListBuilder::new(tracker), vm);
         let (lines, vm) = lines_guard.as_parts_mut();
-        let mut total: i64 = 0;
-        loop {
-            vm.heap.tracker.check_memory_time_every(lines.len())?;
-            let line = self.get_mut(vm.heap).readline(None);
-            if line.is_empty() {
+        let stream = self.get(vm.heap);
+        let start = stream.pos;
+        let mut pos = start;
+        let mut byte_pos = stream.byte_pos;
+        while pos < stream.char_len {
+            tracker.check_memory_time_every(lines.len())?;
+            let (line, chars) = stream.line_at(byte_pos, None);
+            byte_pos = line.end;
+            lines.push_with(|| self.copy_out(line, vm))?;
+            pos += chars;
+            if hint.is_some_and(|hint| hint > 0 && pos - start > hint) {
                 break;
-            }
-            let length = i64::try_from(self.get(vm.heap).buf[line.clone()].chars().count()).unwrap_or(i64::MAX);
-            // Short lines cost no heap entry, so the poll alone misses the list's own doubling.
-            vm.heap
-                .tracker
-                .check_growth(lines.len(), lines.capacity(), VALUE_SIZE)?;
-            lines.push(self.copy_out(line, vm)?);
-            if hint > 0 {
-                if length > hint - total {
-                    break;
-                }
-                total += length;
             }
         }
         let (lines, vm) = lines_guard.into_parts();
-        Ok(Value::Ref(vm.heap.allocate(HeapData::List(List::new(lines)))))
+        let stream = self.get_mut(vm.heap);
+        stream.pos = pos;
+        stream.byte_pos = byte_pos;
+        Ok(lines.finish(vm.heap))
     }
 
     /// `write(s, /)`: returns the length of `s`, before any newline translation.
@@ -583,12 +580,13 @@ impl<'h> HeapObjectRead<'h, StringIo> {
         let text = text.as_str(vm);
         let stream = self.get(vm.heap);
         ensure_open(stream)?;
-        vm.heap.tracker.check_allocation(stream.translation_cost(text))?;
+        vm.heap.tracker().check_allocation(stream.translation_cost(text))?;
         let text = text.to_owned();
         let written = position_value(text.chars().count());
-        let text = self.get_mut(vm.heap).translate(text);
+        let tracker = vm.heap.tracker();
+        let text = self.get_mut(vm.heap).translate(text, tracker)?;
         let growth = self.get(vm.heap).write_growth(&text)?;
-        vm.heap.tracker.check_pending_allocation(growth)?;
+        vm.heap.tracker().check_pending_allocation(growth)?;
         self.get_mut(vm.heap).write(&text);
         Ok(written)
     }
@@ -632,15 +630,17 @@ impl<'h> HeapObjectRead<'h, StringIo> {
 
     /// `truncate(size=None, /)`: `None` truncates at the position.
     fn truncate(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let size = args.reject_kwargs("StringIO.truncate", vm.heap)?;
-        let size = optional_size(size.get_zero_one_arg("truncate", vm.heap)?, vm)?;
+        let size = args
+            .reject_kwargs("StringIO.truncate", vm.heap)?
+            .get_zero_one_arg("truncate", vm.heap)?;
+        defer_drop!(size, vm);
+        ensure_open(self.get(vm.heap))?;
+        let size = match size {
+            None | Some(Value::None) => self.get(vm.heap).pos,
+            Some(size) => truncate_size(size, "pos", vm)?,
+        };
         let stream = self.get_mut(vm.heap);
         ensure_open(stream)?;
-        let size = match size {
-            None => stream.pos,
-            Some(size) if size < 0 => return Err(ExcType::value_error(format!("Negative size value {size}"))),
-            Some(size) => stream_position(size)?,
-        };
         stream.truncate(size);
         Ok(position_value(size))
     }

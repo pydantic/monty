@@ -9,11 +9,16 @@ import hashlib
 import io
 import itertools
 import json
+import operator
 import os
+import quopri
 import random
 import re
+import shlex
 import statistics
 import sys
+import this
+import token
 import tomllib
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -121,6 +126,40 @@ def get_bytes() -> bytes:
 
 obj = object()
 t = type(42)
+
+
+# === Descriptors ===
+
+
+class DescriptorExample:
+    def __init__(self, value: int) -> None:
+        self.value = value
+
+    @classmethod
+    def from_string(cls, value: str) -> 'DescriptorExample':
+        return cls(int(value))
+
+    @staticmethod
+    def encode(value: str) -> bytes:
+        return value.encode()
+
+
+assert_type(DescriptorExample.from_string('42'), DescriptorExample)
+assert_type(DescriptorExample.encode('hello'), bytes)
+delattr(DescriptorExample(42), 'value')
+
+
+# === Super ===
+
+
+class SuperBase:
+    def value(self) -> int:
+        return 42
+
+
+class SuperChild(SuperBase):
+    def value(self) -> int:
+        return super().value() + 1
 
 
 # === Primitive Types ===
@@ -470,8 +509,6 @@ assert_type(os.path.relpath('/a/b', '/a'), LiteralString)
 assert_type(os.path.relpath(Path('/a/b'), '/a'), str)
 assert_type(os.path.commonpath(['/a/b', '/a/c']), LiteralString)
 assert_type(os.path.commonpath([Path('/a/b'), '/a/c']), str)
-assert_type(os.path.commonprefix(['ab', 'ac']), LiteralString)
-assert_type(os.path.commonprefix([Path('ab'), 'ac']), str)
 assert_type(os.path.normpath(b'a//b'), bytes)
 assert_type(os.path.samestat(os.stat('a'), os.stat('b')), bool)
 assert_type(os.path.sep + str(1), str)
@@ -550,6 +587,8 @@ datetime.date.fromordinal(738900)
 dt_replaced = dt_date.replace(year=2025)
 assert_type(dt_replaced, datetime.date)
 
+assert_type(dt_date.timetuple().tm_year, int)
+
 # date arithmetic
 dt_delta = datetime.timedelta(days=1)
 dt_date2 = dt_date + dt_delta
@@ -597,7 +636,7 @@ assert_type(td4, datetime.timedelta)
 
 # datetime construction
 dt = datetime.datetime(2024, 1, 15, 12, 30, 45)
-assert_type(dt, datetime.datetime)
+assert_type(dt, datetime.datetime[None])
 
 # datetime properties
 check_int(dt.year)
@@ -612,19 +651,20 @@ check_int(dt.microsecond)
 check_str(dt.isoformat())
 check_str(dt.strftime('%Y-%m-%d %H:%M:%S'))
 check_float(dt.timestamp())
+assert_type(dt.timetuple().tm_year, int)
 dt_d = dt.date()
 assert_type(dt_d, datetime.date)
 dt_t = dt.time()
 assert_type(dt_t, datetime.time)
 
-# datetime classmethods (return Unknown due to type checker limitations)
-datetime.datetime.now()
+# datetime classmethods
+assert_type(datetime.datetime.now(), datetime.datetime[None])
 datetime.datetime.strptime('2024-01-15', '%Y-%m-%d')
 datetime.datetime.fromtimestamp(1000000.0)
 
 # datetime replace
 dt_rep = dt.replace(year=2025)
-assert_type(dt_rep, datetime.datetime)
+assert_type(dt_rep, datetime.datetime[None])
 
 # timezone
 utc = datetime.timezone.utc
@@ -822,6 +862,11 @@ except (FileExistsError, IsADirectoryError, NotADirectoryError, PermissionError)
     pass
 
 
+# === OSError aliases ===
+assert_type(IOError('read failed'), OSError)
+assert_type(EnvironmentError('access failed'), OSError)
+
+
 # === annotationlib ===
 def annotated(x: int) -> str:
     return str(x)
@@ -830,14 +875,22 @@ def annotated(x: int) -> str:
 forward = annotationlib.ForwardRef('Later', owner=annotated)
 assert_type(forward.__forward_arg__, str)
 assert_type(forward.__owner__, object)
+assert_type(annotationlib.Format.STRING, int)
 forward.evaluate(format=annotationlib.Format.STRING)
+forward.evaluate(format=4)
 annotationlib.get_annotations(annotated, format=annotationlib.Format.STRING)
-assert_type(annotationlib.get_annotations(annotated), dict[str, Any])
+assert_type(annotationlib.get_annotations(annotated, format=1), dict[str, Any])
 assert_type(get_type_hints(annotated, format=annotationlib.Format.FORWARDREF), dict[str, Any])
+assert_type(get_type_hints(annotated, format=4), dict[str, Any])
 
 # === typing.cast ===
 assert_type(cast(int, 'x'), int)
 assert_type(cast('list[int]', get_type_hints(annotated)), list[int])
+
+# === this ===
+
+assert_type(this.s, str)
+assert_type(this.d, dict[str, str])
 
 # === statistics ===
 
@@ -863,3 +916,40 @@ assert_type(io.text_encoding(None), Literal['locale', 'utf-8'])
 assert_type(BlockingIOError('x'), BlockingIOError)
 assert_type(_io.StringIO('x'), StringIO)
 assert_type(_io.DEFAULT_BUFFER_SIZE, Literal[131072])
+
+# === shlex ===
+
+assert_type(shlex.split('a "b c"'), list[str])
+assert_type(shlex.split(StringIO('a b'), comments=True, posix=False), list[str])
+assert_type(shlex.quote('hello world'), str)
+assert_type(shlex.join(['echo', 'hi']), str)
+lexer = shlex.shlex('a && b', posix=True, punctuation_chars=True)
+assert_type(lexer.punctuation_chars, str)
+assert_type(lexer.get_token(), str | None)
+assert_type(lexer.error_leader(), str)
+
+# === token ===
+
+assert_type(token.tok_name[token.OP], str)
+assert_type(token.EXACT_TOKEN_TYPES['('], int)
+assert_type(token.ISTERMINAL(token.NAME), bool)
+assert_type(token.ISNONTERMINAL(token.NT_OFFSET), bool)
+assert_type(token.ISEOF(token.ENDMARKER), bool)
+assert_type(token.N_TOKENS, int)
+# === operator ===
+
+assert_type(operator.index(3), int)
+assert_type(operator.length_hint([1, 2]), int)
+assert_type(operator.contains([1], 1), bool)
+assert_type(operator.itemgetter(1)((1, 'a')), Any)
+assert_type(operator.attrgetter('real'), operator.attrgetter[Any])
+assert_type(operator.methodcaller('upper')('a'), Any)
+assert_type(sorted([(1, 'a')], key=operator.itemgetter(1)), list[tuple[int, str]])
+# === quopri ===
+
+assert_type(quopri.encodestring(b'caf\xc3\xa9'), bytes)
+assert_type(quopri.encodestring(b'a b', quotetabs=True, header=True), bytes)
+assert_type(quopri.decodestring('caf=C3=A9'), bytes)
+assert_type(quopri.decodestring(b'a_b', header=True), bytes)
+assert_type(quopri.encode(BytesIO(b'x'), BytesIO(), quotetabs=False), None)
+assert_type(quopri.decode(BytesIO(b'x'), BytesIO(), header=True), None)

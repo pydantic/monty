@@ -7,8 +7,8 @@ error[E0502]: cannot borrow `*heap` as mutable because it is also borrowed as im
    |
 97 |         let list_ref = a.get(heap);
    |                              ---- immutable borrow occurs here
-98 |         heap.heap_mut().dec_ref(list_id);
-   |         ^^^^^^^^^^^^^^^ mutable borrow occurs here
+98 |         heap.dec_ref(list_id);
+   |         ^^^^^^^^^^^^^^^^^^^^^ mutable borrow occurs here
 99 |         let _ = list_ref.len();
    |                 -------- immutable borrow later used here
 For more information about this error, try `rustc --explain E0502`.

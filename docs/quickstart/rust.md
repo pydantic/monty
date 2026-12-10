@@ -61,7 +61,7 @@ Off Linux a CPU-mode `ResourceTracker` charges elapsed time instead, so check it
 CPU-mode [`PoolConfig::subprocess`](../api/rust/monty-pool.md#poolconfig) pools independently measure child process CPU.
 They require a finite `PoolConfig::request_timeout` as a wall deadline.
 Remote deployments enable CPU enforcement in the server's local subprocess pool; remote clients adopt its clock.
-See [resource limits](../resource-limits.md#time) for platform support, sampling, fallback, and snapshot compatibility.
+See [the CPU execution clock](../resource-limits.md#cpu-execution-clock) for platform support, fallback and snapshot compatibility.
 
 A Monty process can never be made fully crash-proof against memory errors — a stack-overflow abort or an allocator abort
 takes the whole process down.
@@ -262,6 +262,11 @@ See [errno limitations](../limitations/errno.md) for differences from host CPyth
 
 ### Resource limits
 
+For in-process use, add `monty-alloc` as a dependency if you plan to set `max_memory`.
+Before running with a memory budget, follow the [`monty-alloc` setup example](https://docs.rs/monty-alloc/latest/monty_alloc/#monty-alloc) to install the global allocator and arm its hard ceiling.
+
+This example sets a feed time limit and leaves the other settings at their defaults:
+
 ```rust
 use std::time::Duration;
 
@@ -269,7 +274,6 @@ use monty::MontyRun;
 use monty_types::{CompileOptions, PrintWriter, ResourceLimits, ResourceTracker};
 
 let limits = ResourceLimits {
-    max_memory: Some(10 * 1024 * 1024),
     max_feed_duration: Some(Duration::from_millis(20)),
     ..ResourceLimits::default()
 };
@@ -409,9 +413,12 @@ in-process, [`OsCall::resume`](../api/rust/monty.md#oscall) with
 A future answer raises `RuntimeError` at the `import`.
 Before type checking, `OsFunctionCall::ImportStubs` requests imported host modules the session has not asked about.
 Answer with a dict of [`ModuleStub`](../api/rust/monty-types.md#modulestub) names to `.pyi` sources,
-using `None` for missing stubs, or `NotHandled` for no stubs.
+using `None` for a host module without a stub, omitting unserved names, or returning `NotHandled` if none are served.
 The pool and worker enforce the [import-stub storage budget](../resource-limits.md#import-stubs).
 The session retains these stubs in its dumps.
+For a type-checked feed with mounts, `import_stubs` can instead ask for one module by name and search path (`OsFunctionCall::ImportTypeFile`).
+Read [`ImportArgs::candidates_with_stubs(true)`](../api/rust/monty-types.md#importargs) in order through [`Checkout::read_from_mounts`](../api/rust/monty-pool.md#checkout).
+Answer with the first `ModuleFile`, the first read `Error`, or `NotFound` if all candidates miss.
 
 [`FunctionCall`](../api/rust/monty.md#functioncall), [`OsCall`](../api/rust/monty.md#oscall), [`NameLookup`](../api/rust/monty.md#namelookup) and [`ResolveFutures`](../api/rust/monty.md#resolvefutures) expose `abort`, which raises a host-supplied
 [`MontyException`](../api/rust/monty-types.md#montyexception) uncatchably at the suspension point and unwinds the run with a traceback.

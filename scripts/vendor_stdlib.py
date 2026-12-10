@@ -8,6 +8,7 @@ It also generates `crates/monty/src/modules/vendored/sources.rs`, the table the 
 - `make vendor-stdlib`: write the runtime sources.
 - `make check-stdlib` (`--check`): fail instead of writing if the runtime sources differ.
 - `--prepare-tests`: extract the pinned `Lib/test` tree and apply the test-only patches to a local working copy.
+- `--prepare-pgo DIR`: stage the patched tree and selected PGO training snippets in `DIR`.
 - `--make-patch NAME --reason TEXT`: save the edits made to `Lib/` since the last vendoring as `patches/NAME.patch`,
     replacing a patch of that name. Add `--test` to work on the generated test tree instead.
 - `make check-stdlib-patches` (`--check-patches`): fail if a patched module passes its test case unpatched, so its
@@ -15,6 +16,7 @@ It also generates `crates/monty/src/modules/vendored/sources.rs`, the table the 
 """
 
 import argparse
+import hashlib
 import re
 import shutil
 import subprocess
@@ -24,8 +26,14 @@ import tempfile
 import tomllib
 import urllib.request
 from collections import Counter
+from collections.abc import Generator
+from contextlib import contextmanager
+from io import BufferedReader
 from pathlib import Path
+from runpy import run_path
+from typing import cast
 
+from run_stdlib_suite import monty_source
 from vendor_common import (
     REPO,
     PatchDoesNotApply,
@@ -64,6 +72,7 @@ def main() -> None:
     mode.add_argument(
         '--prepare-tests', action='store_true', help='regenerate the test-only tree from the pinned archive'
     )
+    mode.add_argument('--prepare-pgo', metavar='DIR', type=Path, help='stage the test tree and PGO snippets in DIR')
     parser.add_argument('--reason', help='why the patch is needed; required with --make-patch')
     parser.add_argument('--test', action='store_true', help='save a patch to the test-only tree with --make-patch')
     args = parser.parse_args()
@@ -76,16 +85,20 @@ def main() -> None:
     tag: str = manifest['tag']
     commit: str = manifest['commit']
     files: list[str] = sorted(manifest['files'])
-    if args.prepare_tests or args.test:
+    if args.prepare_tests or args.prepare_pgo or args.test:
+        archive_sha256: str = manifest['archive_sha256']
         suites: list[str] = manifest['tests']['suites']
         support: list[str] = manifest['tests']['support']
         test_files = [f'test/{suite}' for suite in suites] + support
         if args.prepare_tests:
-            prepare_tests(commit, test_files)
+            prepare_tests(commit, archive_sha256, test_files, TEST_TREE)
+            print(f'prepared CPython tests from {commit} in {TEST_TREE.relative_to(REPO)}')
+        elif args.prepare_pgo:
+            prepare_pgo(commit, archive_sha256, suites, test_files, args.prepare_pgo)
         else:
             if not (TEST_TREE / 'Lib').is_dir():
                 sys.exit('Run `make prepare-cpython-tests` before editing the generated sources.')
-            with tarfile.open(test_archive(commit), 'r:gz') as archive:
+            with open_test_archive(commit, archive_sha256) as archive:
                 sources = {file: read_archive_source(archive, f'cpython-{commit}/Lib/{file}') for file in test_files}
             make_patch(args.make_patch, args.reason, sources, TEST_TREE / 'Lib', TEST_PATCHES)
         return
@@ -111,12 +124,39 @@ def main() -> None:
         print(f'vendored {len(files)} runtime modules from CPython {tag}')
 
 
-def prepare_tests(commit: str, files: list[str]) -> None:
+def prepare_pgo(commit: str, archive_sha256: str, suites: list[str], files: list[str], destination: Path) -> None:
+    """Stage the intersection of upstream PGO tests and Monty's enabled runtime tests."""
+    tree = destination / 'cpython'
+    prepare_tests(commit, archive_sha256, files, tree)
+    test_root = tree / 'Lib' / 'test'
+    pgo_tests = set(cast('list[str]', run_path(str(test_root / 'libregrtest' / 'pgo.py'))['PGO_TESTS']))
+    skips = tomllib.loads((TEST_VENDOR / 'skips.toml').read_text(encoding='utf-8'))['suites']
+    cases = destination / 'cases'
+    if cases.exists():
+        shutil.rmtree(cases)
+    cases.mkdir()
+    count = 0
+    for suite in suites:
+        name = module_name(suite)
+        policy = skips.get(suite, {})
+        if name.split('.', 1)[0] in pgo_tests and not policy.get('skip'):
+            source = monty_source(
+                str(test_root), str(test_root / suite), f'test.{name}', policy.get('exclude'), report_excluded=False
+            )
+            (cases / f'{name}.py').write_text(source, encoding='utf-8')
+            count += 1
+    if not count:
+        sys.exit('No enabled CPython suites are selected for PGO training.')
+
+
+def prepare_tests(commit: str, archive_sha256: str, files: list[str], destination: Path) -> None:
     """Stage all of Lib/test, but only let patches edit suites and support files listed in the manifest."""
     root = f'cpython-{commit}'
     selected = {f'{root}/Lib/{file}' for file in files} | {f'{root}/LICENSE'}
-    archive_path = test_archive(commit)
-    with tempfile.TemporaryDirectory(dir=TEST_WORK) as tmp, tarfile.open(archive_path, 'r:gz') as archive:
+    with (
+        open_test_archive(commit, archive_sha256) as archive,
+        tempfile.TemporaryDirectory(dir=destination.parent) as tmp,
+    ):
         members = [
             member
             for member in archive.getmembers()
@@ -133,14 +173,14 @@ def prepare_tests(commit: str, files: list[str]) -> None:
         for patch in patches:
             check_patch(patch, allowed)
             git_apply(patch, lib)
-        if TEST_TREE.exists():
-            shutil.rmtree(TEST_TREE)
-        source.rename(TEST_TREE)
-    print(f'prepared CPython tests from {commit} in {TEST_TREE.relative_to(REPO)}')
+        if destination.exists():
+            shutil.rmtree(destination)
+        source.rename(destination)
 
 
-def test_archive(commit: str) -> Path:
-    """Cache the full upstream archive by commit, never a partially downloaded file."""
+@contextmanager
+def open_test_archive(commit: str, archive_sha256: str) -> Generator[tarfile.TarFile]:
+    """Open the cached archive only after verifying it against the manifest."""
     cache = TEST_WORK / 'cache'
     cache.mkdir(parents=True, exist_ok=True)
     path = cache / f'{commit}.tar.gz'
@@ -153,8 +193,21 @@ def test_archive(commit: str) -> Path:
                 download.open('wb') as f,
             ):
                 shutil.copyfileobj(response, f)
+            with download.open('rb') as f:
+                verify_archive(f, archive_sha256)
             download.replace(path)
-    return path
+    with path.open('rb') as f:
+        verify_archive(f, archive_sha256)
+        f.seek(0)
+        with tarfile.open(fileobj=f, mode='r:gz') as archive:
+            yield archive
+
+
+def verify_archive(file: BufferedReader, expected: str) -> None:
+    """Reject archive bytes that do not match the pinned SHA-256 digest."""
+    actual = hashlib.file_digest(file, 'sha256').hexdigest()
+    if actual != expected:
+        sys.exit(f'CPython archive {file.name} has SHA-256 {actual}, expected {expected}.')
 
 
 def read_archive_source(archive: tarfile.TarFile, name: str) -> str:

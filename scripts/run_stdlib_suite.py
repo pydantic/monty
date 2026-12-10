@@ -1,6 +1,7 @@
-"""Discover and run the adapted CPython suites with native unittest."""
+"""Discover CPython unittest cases and run them on either interpreter."""
 
 import io
+import os
 import sys
 import unittest
 from collections.abc import Generator, Iterator
@@ -9,6 +10,46 @@ from importlib import import_module
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from types import ModuleType
+
+# This runs inside Monty, where the vendored unittest has no runner.
+MONTY_RUNNER = """
+import sys as _monty_sys
+
+
+def _monty_run_unittest(cls, method):
+    test = getattr(cls, method)
+    if getattr(cls, '__unittest_skip__', False) or getattr(test, '__unittest_skip__', False):
+        why = getattr(cls, '__unittest_skip_why__', '') or getattr(test, '__unittest_skip_why__', '')
+        print(f'Monty skipped test {cls.__name__}.{method}: {why}')
+        return
+    case = cls(method)
+    errors = []
+    primary_failed = True
+    try:
+        case.setUp()
+        try:
+            getattr(case, method)()
+        except BaseException:
+            try:
+                case.tearDown()
+            except BaseException as exc:
+                errors.append(('tearDown', exc))
+            raise
+        else:
+            case.tearDown()
+        primary_failed = False
+    finally:
+        while case._cleanups:
+            function, args, kwargs = case._cleanups.pop()
+            try:
+                function(*args, **kwargs)
+            except BaseException as exc:
+                errors.append(('cleanup', exc))
+        for phase, exc in errors[0 if primary_failed else 1:]:
+            print(f'Additional {phase} failure: {exc!r}', file=_monty_sys.stderr)
+        if errors and not primary_failed:
+            raise errors[0][1]
+"""
 
 
 def _load_module(name: str, path: Path) -> ModuleType:
@@ -28,7 +69,14 @@ def _test_modules() -> list[str]:
 @contextmanager
 def _load_suite(root: str, path: str, name: str) -> Generator[tuple[ModuleType, unittest.TestSuite]]:
     # Use the pinned test.support and fixtures, but keep interpreter-provided unittest and the rest of Lib.
+    # Restore the real environment while upstream suites run, in case test_fixtures installed VirtualEnviron.
     previous = {name: sys.modules.pop(name) for name in _test_modules()}
+    saved_environ = os.environ
+    saved_getenv = os.getenv
+    if hasattr(os, '_monty_original_environ'):
+        os.environ = os._monty_original_environ  # pyright: ignore[reportAttributeAccessIssue,reportUnknownMemberType]
+    if hasattr(os, '_monty_original_getenv'):
+        os.getenv = os._monty_original_getenv  # pyright: ignore[reportAttributeAccessIssue,reportUnknownMemberType]
     try:
         _load_module('test', Path(root) / '__init__.py')
         import_module(name.rpartition('.')[0])
@@ -41,6 +89,8 @@ def _load_suite(root: str, path: str, name: str) -> Generator[tuple[ModuleType, 
             raise RuntimeError(f'{name}: unittest discovered no tests')
         yield module, suite
     finally:
+        os.environ = saved_environ
+        os.getenv = saved_getenv
         for name in _test_modules():
             del sys.modules[name]
         sys.modules.update(previous)
@@ -73,11 +123,34 @@ def discover(root: str, path: str, name: str) -> list[tuple[str, str, str]]:
         return cases
 
 
+def monty_source(
+    root: str, path: str, name: str, exclude: dict[str, str] | None, *, report_excluded: bool = True
+) -> str:
+    """Generate a Monty snippet for the discovered tests, checking exclusions for stale IDs."""
+    exclude = exclude or {}
+    discovered: set[str] = set()
+    calls: list[str] = []
+    for test_id, cls, method in discover(root, path, name):
+        if test_id in discovered:
+            raise RuntimeError(f'{name}: unittest discovered {test_id} twice')
+        discovered.add(test_id)
+        if test_id in exclude:
+            if report_excluded:
+                print(f'Monty excluded test {test_id}: {exclude[test_id]}', file=sys.stderr)
+        else:
+            calls.append(f'_monty_run_unittest(_monty_suite.{cls}, {method!r})\n')
+    if stale := exclude.keys() - discovered:
+        raise RuntimeError(f'skips.toml: {name} did not discover {", ".join(sorted(stale))}')
+    if not calls:
+        raise RuntimeError(f'{name}: no tests selected on Monty')
+    return f'import {name} as _monty_suite\n{MONTY_RUNNER}\n' + ''.join(calls)
+
+
 def run(root: str, path: str, name: str) -> str:
     """Run the full suite, including methods excluded on Monty."""
     with _load_suite(root, path, name) as (_, suite):
         output = io.StringIO()
-        result = unittest.TextTestRunner(stream=output, verbosity=2).run(suite)
+        result = unittest.TextTestRunner(stream=output, verbosity=2, buffer=True).run(suite)
         if not result.wasSuccessful() or not result.testsRun:
             raise RuntimeError(output.getvalue())
         return output.getvalue() if result.skipped else ''

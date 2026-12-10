@@ -21,6 +21,75 @@ fn run_err(code: &str, expected: &str) {
 }
 
 #[test]
+fn metaclass_hooks_fail_at_the_call_site() {
+    run(r"
+events = []
+class Prepare(type):
+    def __prepare__(name, bases): pass
+class Inherited(Prepare): pass
+try:
+    class C(metaclass=Inherited):
+        field = events.append(1)
+except NotImplementedError: pass
+else: assert False
+assert events == []
+class Allocate(type):
+    def __new__(cls, name, bases, ns): pass
+try:
+    class C(metaclass=Allocate):
+        field = events.append(2)
+except NotImplementedError: pass
+else: assert False
+assert events == [2]
+class Call(type):
+    def __call__(cls): pass
+class C(metaclass=Call): pass
+try:
+    C()
+except NotImplementedError: pass
+else: assert False
+");
+}
+
+#[test]
+#[cfg(not(feature = "memory-model-checks"))]
+fn selected_metaclass_survives_suspended_body() {
+    let repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    let progress = repl
+        .feed_start(
+            r"
+events = []
+def choose():
+    class M(type): pass
+    events.append(M)
+    return M
+class C(metaclass=choose()):
+    field = ext_fn()
+assert type(C) is events[0] and len(events) == 1
+C.field
+",
+            vec![],
+            PrintWriter::Stdout,
+        )
+        .unwrap();
+    let bytes = dump("test.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
+    let Session::Suspended(restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected suspended class body");
+    };
+    let call = restored.into_function_call().expect("expected external call");
+    let completed = call.resume(MontyObject::int(42), PrintWriter::Stdout).unwrap();
+    let (repl, output) = completed.into_complete().unwrap();
+    assert_eq!(output, MontyObject::int(42));
+    let bytes = dump("test.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected idle session")
+    };
+    restored
+        .feed_run("assert type(C) is events[0]", vec![], PrintWriter::Stdout)
+        .unwrap();
+}
+
+#[test]
 fn parent_evaluates_once_before_class_body() {
     run(r"
 events = []
@@ -305,6 +374,53 @@ fn inherited_initializer_resumes_after_dump_restore() {
 }
 
 #[test]
+#[cfg(not(feature = "memory-model-checks"))]
+fn super_lookup_survives_suspension_and_dump_restore() {
+    let repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    let progress = repl
+        .feed_start(
+            r"
+class Parent:
+    def read(self):
+        return ext_fn()
+
+class Child(Parent):
+    def read(self, alternate):
+        def receiver():
+            return self
+
+        proxy = super()
+        unbound = super(Child)
+        value = proxy.read()
+        assert proxy.__thisclass__ is proxy.__self_class__ is Child
+        assert unbound.__thisclass__ is Child
+        assert unbound.__self__ is unbound.__self_class__ is None
+        self = alternate
+        make_proxy = super
+        bound = make_proxy()
+        assert bound.__self__ is alternate
+        assert receiver() is alternate
+        return value + bound.step
+
+Parent.step = 2
+Child().read(Child())
+",
+            vec![],
+            PrintWriter::Stdout,
+        )
+        .unwrap();
+    let bytes = dump("test.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
+    let Session::Suspended(restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected a suspended super call");
+    };
+    let call = restored.into_function_call().expect("expected an external call");
+    assert_eq!(call.function_name, "ext_fn");
+    let completed = call.resume(MontyObject::int(40), PrintWriter::Stdout).unwrap();
+    let (_, output) = completed.into_complete().expect("expected super call to complete");
+    assert_eq!(output, MontyObject::int(42));
+}
+
+#[test]
 #[cfg(feature = "ref-count-return")]
 fn parent_child_cycles_are_collected() {
     let code = r"
@@ -314,9 +430,53 @@ def make_cycle():
     class Child(Parent):
         pass
     Parent.child = Child
+    class Meta(type): pass
+    class ViaMeta(metaclass=Meta): pass
+    Meta.child = ViaMeta
 
 for _ in range(10):
     make_cycle()
+";
+    let output = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default())
+        .unwrap()
+        .run_ref_counts(vec![])
+        .unwrap();
+    assert!(output.unreachable.is_empty(), "{:?}", output.unreachable);
+}
+
+#[test]
+#[cfg(feature = "ref-count-return")]
+fn super_receiver_cycles_are_collected() {
+    let code = r"
+class Parent:
+    pass
+
+class Child(Parent):
+    def __init__(self):
+        self.proxy = super()
+
+def make_cycle():
+    Child()
+
+make_cycle()
+";
+    let output = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default())
+        .unwrap()
+        .run_ref_counts(vec![])
+        .unwrap();
+    assert!(output.unreachable.is_empty(), "{:?}", output.unreachable);
+}
+
+#[test]
+#[cfg(feature = "ref-count-return")]
+fn implicit_super_class_cell_cycles_are_collected() {
+    let code = r"
+def make_cycle():
+    class Child:
+        def parent(self):
+            return super()
+
+make_cycle()
 ";
     let output = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default())
         .unwrap()
@@ -1237,8 +1397,7 @@ fn run_with_expired_time_limit(code: &str) -> (ExcType, usize) {
 
 #[test]
 fn nested_synchronous_class_hooks_poll_the_time_limit() {
-    // Each nested hook runs too few instructions to reach a dispatch checkpoint,
-    // so only a poll on hook entry stops the tree before it completes.
+    // Each hook is shorter than a checkpoint interval; only the combined work reaches one.
     let (exc_type, printed) = run_with_expired_time_limit(
         r"
 depth = 0
@@ -1255,7 +1414,7 @@ Tree()
 ",
     );
     assert_eq!(exc_type, ExcType::TimeoutError);
-    assert!(printed < 10, "printed {printed} lines before timing out");
+    assert!((1..64).contains(&printed), "printed {printed} lines before timing out");
 
     let (exc_type, printed) = run_with_expired_time_limit(
         r"
@@ -1273,7 +1432,7 @@ class Start(Root):
 ",
     );
     assert_eq!(exc_type, ExcType::TimeoutError);
-    assert!(printed < 10, "printed {printed} lines before timing out");
+    assert!((1..64).contains(&printed), "printed {printed} lines before timing out");
 }
 
 #[test]
@@ -1431,16 +1590,50 @@ else:
 }
 
 #[test]
+fn object_identity_and_hash_survive_dump_restore() {
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        r"
+sentinel = object()
+alias = sentinel
+saved_id = id(sentinel)
+saved_hash = hash(sentinel)
+keys = {sentinel: 42}
+",
+        vec![],
+        PrintWriter::Stdout,
+    )
+    .unwrap();
+    let bytes = dump("test.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected idle session");
+    };
+    let result = restored
+        .feed_run(
+            r"
+assert type(sentinel) is object
+assert sentinel is alias
+assert saved_id == id(sentinel)
+assert saved_hash == hash(sentinel)
+assert object.__new__(object) is not sentinel
+keys[alias]
+",
+            vec![],
+            PrintWriter::Stdout,
+        )
+        .unwrap();
+    assert_eq!(result, MontyObject::int(42));
+
+    let repr = restored
+        .feed_run("repr(sentinel)", vec![], PrintWriter::Stdout)
+        .unwrap();
+    let output = restored.feed_run("sentinel", vec![], PrintWriter::Stdout).unwrap();
+    assert_eq!(output, MontyObject::repr(repr.as_ref().as_str().unwrap()));
+}
+
+#[test]
 fn object_new_safety_and_excess_args() {
     run(r"
-# object.__new__(object)
-try:
-    object.__new__(object)
-except TypeError as e:
-    assert 'cannot create \'object\' instances' in str(e)
-else:
-    assert False, 'expected TypeError'
-
 # Builtin exception rejection
 try:
     object.__new__(ValueError)

@@ -4,9 +4,10 @@ mod from_value;
 
 use std::{mem, slice, vec::IntoIter};
 
+use ahash::AHashSet;
 pub(crate) use bind_native::{Bound, ErrorFamily, Param, ParamKind, ParamSpec, bind};
 pub(crate) use bind_python::Signature;
-pub(crate) use from_value::{ArgErrCtx, FromValue, FromValueFail, LaxBool, StrArg};
+pub(crate) use from_value::{ArgErrCtx, CInt, FromValue, FromValueFail, LaxBool, StrArg};
 pub(crate) use monty_macros::FromArgs;
 use monty_types::{
     CallArgs,
@@ -17,12 +18,12 @@ use crate::{
     bytecode::VM,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     expressions::{ExprLoc, Identifier},
-    heap::{ContainsHeap, DropWithContext, Heap},
+    heap::{ContainsHeap, DropWithContext, Heap, HeapReader},
     intern::{Interns, StringId},
     object_bridge::{CallArgsExt, GraphExporter},
     parse::ParseError,
     types::{Dict, dict::DictIntoIter},
-    value::{EitherStr, Value},
+    value::Value,
 };
 
 /// Type for method call arguments.
@@ -43,7 +44,7 @@ impl ArgValues {
     /// Checks that zero arguments were passed.
     ///
     /// On error, properly drops all contained values to maintain reference counts.
-    pub fn check_zero_args(self, name: &str, heap: &mut Heap) -> RunResult<()> {
+    pub fn check_zero_args(self, name: &str, heap: &mut HeapReader<'_>) -> RunResult<()> {
         match self {
             Self::Empty => Ok(()),
             other => {
@@ -74,7 +75,7 @@ impl ArgValues {
     /// same arguments to two calls (`__new__` then `__init__`).
     ///
     /// Bounded by the arguments already built, so it needs no memory preflight.
-    pub(crate) fn clone_with_heap(&self, heap: &Heap) -> Self {
+    pub(crate) fn clone_with_heap(&self, heap: &impl ContainsHeap) -> Self {
         match self {
             Self::Empty => Self::Empty,
             Self::One(v) => Self::One(v.clone_with_heap(heap)),
@@ -88,7 +89,7 @@ impl ArgValues {
     }
 
     /// Rejects keywords before a positional-only function's arity or conversion checks.
-    pub(crate) fn reject_kwargs(self, name: &str, heap: &mut Heap) -> RunResult<Self> {
+    pub(crate) fn reject_kwargs(self, name: &str, heap: &mut HeapReader<'_>) -> RunResult<Self> {
         if self.has_kwargs() {
             self.drop_with(heap);
             Err(ExcType::type_error_no_kwargs(name))
@@ -100,13 +101,19 @@ impl ArgValues {
     /// Checks that exactly one positional argument was passed, returning it.
     ///
     /// On error, properly drops all contained values to maintain reference counts.
-    pub fn get_one_arg(self, name: &str, heap: &mut Heap) -> RunResult<Value> {
+    pub fn get_one_arg(self, name: &str, heap: &mut HeapReader<'_>) -> RunResult<Value> {
         match self {
             Self::One(a) => Ok(a),
             other => {
+                // As in `check_zero_args`, a keyword is reported before the positional count.
+                let has_kwargs = other.has_kwargs();
                 let count = other.count();
                 other.drop_with(heap);
-                Err(ExcType::type_error_arg_count(name, 1, count))
+                if has_kwargs {
+                    Err(ExcType::type_error_no_kwargs(name))
+                } else {
+                    Err(ExcType::type_error_arg_count(name, 1, count))
+                }
             }
         }
     }
@@ -114,7 +121,7 @@ impl ArgValues {
     /// Checks that exactly two positional arguments were passed, returning them as a tuple.
     ///
     /// On error, properly drops all contained values to maintain reference counts.
-    pub fn get_two_args(self, name: &str, heap: &mut Heap) -> RunResult<(Value, Value)> {
+    pub fn get_two_args(self, name: &str, heap: &mut HeapReader<'_>) -> RunResult<(Value, Value)> {
         match self {
             Self::Two(a1, a2) => Ok((a1, a2)),
             other => {
@@ -128,7 +135,7 @@ impl ArgValues {
     /// Checks that one or two arguments were passed, returning them as a tuple.
     ///
     /// On error, properly drops all contained values to maintain reference counts.
-    pub fn get_one_two_args(self, name: &str, heap: &mut Heap) -> RunResult<(Value, Option<Value>)> {
+    pub fn get_one_two_args(self, name: &str, heap: &mut HeapReader<'_>) -> RunResult<(Value, Option<Value>)> {
         match self {
             Self::One(a) => Ok((a, None)),
             Self::Two(a1, a2) => Ok((a1, Some(a2))),
@@ -147,7 +154,7 @@ impl ArgValues {
     /// Checks that zero or one argument was passed, returning the optional value.
     ///
     /// On error, properly drops all contained values to maintain reference counts.
-    pub fn get_zero_one_arg(self, name: &str, heap: &mut Heap) -> RunResult<Option<Value>> {
+    pub fn get_zero_one_arg(self, name: &str, heap: &mut HeapReader<'_>) -> RunResult<Option<Value>> {
         match self {
             Self::Empty => Ok(None),
             Self::One(a) => Ok(Some(a)),
@@ -214,7 +221,7 @@ impl ArgValues {
     }
 
     /// Variant of [`into_parts()`](Self::into_parts) that accepts no kwargs, returning an error if any are present.
-    pub fn into_pos_only(self, method_name: &str, heap: &mut Heap) -> RunResult<ArgPosIter> {
+    pub fn into_pos_only(self, method_name: &str, heap: &mut HeapReader<'_>) -> RunResult<ArgPosIter> {
         match self {
             Self::Empty => Ok(ArgPosIter::Empty),
             Self::One(v) => Ok(ArgPosIter::One(v)),
@@ -238,7 +245,7 @@ impl ArgValues {
     }
 
     #[cold]
-    fn unexpected_kwargs_error(kwargs: KwargsValues, method_name: &str, heap: &mut Heap) -> RunError {
+    fn unexpected_kwargs_error(kwargs: KwargsValues, method_name: &str, heap: &mut HeapReader<'_>) -> RunError {
         kwargs.drop_with(heap);
         ExcType::type_error_no_kwargs(method_name)
     }
@@ -412,7 +419,7 @@ pub(crate) enum KwargsValues {
 
 impl KwargsValues {
     /// A copy holding its own references; a dict becomes key/value pairs.
-    pub(crate) fn clone_with_heap(&self, heap: &Heap) -> Self {
+    pub(crate) fn clone_with_heap(&self, heap: &impl ContainsHeap) -> Self {
         let clone_pairs = |pairs: &mut dyn Iterator<Item = (&Value, &Value)>| {
             pairs
                 .map(|(k, v)| (k.clone_with_heap(heap), v.clone_with_heap(heap)))
@@ -446,7 +453,7 @@ impl KwargsValues {
     /// The value passed under `name`, if any; a non-string key (only possible via `**`
     /// unpacking) never matches.
     pub(crate) fn get(&self, name: &str, heap: &Heap, interns: &Interns) -> Option<&Value> {
-        let is_name = |key: &Value| key.as_either_str(heap).is_some_and(|key| key.as_str(interns) == name);
+        let is_name = |key: &Value| key.as_str_heap(heap, interns).is_some_and(|key| key == name);
         match self {
             Self::Empty => None,
             Self::Inline(kvs) => kvs
@@ -465,7 +472,7 @@ impl KwargsValues {
         let key = match self {
             Self::Empty => return Ok(None),
             Self::Inline(kvs) => {
-                return Ok(kvs.first().map(|(id, _)| EitherStr::Interned(*id).into_string(interns)));
+                return Ok(kvs.first().map(|(id, _)| interns.get_str(*id).to_owned()));
             }
             Self::Pairs(kvs) => kvs.first().map(|(key, _)| key),
             Self::Dict(dict) => dict.iter().next().map(|(key, _)| key),
@@ -473,8 +480,8 @@ impl KwargsValues {
         match key {
             None => Ok(None),
             Some(key) => key
-                .as_either_str(heap)
-                .map(|key| Some(key.into_string(interns)))
+                .as_str_heap(heap, interns)
+                .map(|key| Some(key.to_owned()))
                 .ok_or_else(ExcType::type_error_kwargs_nonstring_key),
         }
     }
@@ -579,6 +586,33 @@ impl Iterator for KwargsValuesIter {
 }
 
 impl ExactSizeIterator for KwargsValuesIter {}
+
+impl KwargsValuesIter {
+    /// Finds positional-only conflicts at the first unmatched keyword, as CPython's `def` binder does.
+    /// Keys already consumed matched valid parameters, so only this key and the remaining keys matter.
+    fn positional_only_error<'a>(
+        &self,
+        func: &str,
+        first: &str,
+        pos_only: impl Iterator<Item = &'a str>,
+        vm: &VM<'_>,
+    ) -> Option<RunError> {
+        let mut pos_only = pos_only.peekable();
+        pos_only.peek()?;
+
+        let mut keywords = AHashSet::new();
+        match self {
+            Self::Empty => {}
+            Self::Inline(iter) => keywords.extend(iter.as_slice().iter().map(|(id, _)| vm.interns.get_str(*id))),
+            Self::Pairs(iter) => keywords.extend(iter.as_slice().iter().filter_map(|(key, _)| key.as_str(vm))),
+            Self::Dict(iter) => keywords.extend(iter.remaining_keys().filter_map(|key| key.as_str(vm))),
+        }
+        let conflicts: Vec<_> = pos_only
+            .filter(|&name| name == first || keywords.contains(name))
+            .collect();
+        (!conflicts.is_empty()).then(|| ExcType::type_error_positional_only(func, &conflicts.join(", ")))
+    }
+}
 
 impl<C: ContainsHeap> DropWithContext<C> for KwargsValuesIter {
     fn drop_with(self, heap: &mut C) {

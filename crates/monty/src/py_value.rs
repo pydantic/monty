@@ -8,7 +8,6 @@ use std::{
 };
 
 use num_bigint::BigInt;
-use smallvec::smallvec;
 
 use crate::{
     annotations,
@@ -26,8 +25,9 @@ use crate::{
     identity::Identity,
     intern::{FunctionId, StaticStrings},
     modules::{ModuleFunctions, asyncio::task_call_method, collections::defaultdict::defaultdict_missing},
+    py_attrs::NativeMethod,
     types::{
-        GenericAlias, LazyHeapSet, LongInt, Property, PyTrait, Type, TypeRef, Union, allocate_tuple,
+        GenericAlias, LazyHeapSet, LongInt, Property, PyTrait, Type, TypeRef, Union,
         bytes::PyBytes,
         file::unloaded_iteration_error,
         long_int::{PyInt, arithmetic::float_binary},
@@ -35,7 +35,7 @@ use crate::{
         py_trait::PyObjectIdentity,
         str::{PyStr, string_repr_fmt},
     },
-    value::{EitherStr, Marker, Value, float_divmod_tuple, float_pow_value, py_float_divmod, py_float_mod},
+    value::{Marker, Value, float_divmod_tuple, float_pow_value, py_float_divmod, py_float_mod},
 };
 
 /// Projects an existing heap handle from a logical value without acquiring another reader.
@@ -70,6 +70,7 @@ macro_rules! define_py_value {
             Float(f64),
             Builtin(Builtins),
             ModuleFunction(ModuleFunctions),
+            NativeMethod(NativeMethod),
             DefFunction(FunctionId),
             Marker(Marker),
             Property(Property),
@@ -109,6 +110,7 @@ macro_rules! define_py_value {
                     Self::Bool(value) => Identity::Bool(*value),
                     Self::Float(value) => Identity::Float(value.to_bits()),
                     Self::Builtin(value) => Identity::Builtin(*value),
+                    Self::NativeMethod(method) => Identity::NativeMethod(*method),
                     Self::ModuleFunction(value) => Identity::ModuleFunction(*value),
                     Self::DefFunction(id) => Identity::DefFunction(id.index()),
                     Self::Marker(value) => Identity::Marker(*value),
@@ -124,7 +126,7 @@ macro_rules! define_py_value {
                 match self {
                     Self::Str(_) | Self::Bytes(_) | Self::Int(_)
                     | Self::Undefined | Self::Ellipsis | Self::NotImplemented | Self::None
-                    | Self::Bool(_) | Self::Float(_) | Self::Builtin(_) | Self::ModuleFunction(_)
+                    | Self::Bool(_) | Self::Float(_) | Self::Builtin(_) | Self::ModuleFunction(_) | Self::NativeMethod(_)
                     | Self::DefFunction(_) | Self::Marker(_) | Self::Property(_) => None,
                     $(Self::$variant(value) => Some(value.id()),)*
                 }
@@ -199,8 +201,10 @@ macro_rules! forward_py_value {
             Self::HostClassType($value) => $body,
             Self::Class($value) => $body,
             Self::Instance($value) => $body,
+            Self::Object($value) => $body,
             Self::BuiltinDescriptor($value) => $body,
             Self::BoundMethod($value) => $body,
+            Self::Super($value) => $body,
             Self::DataclassField($value) => $body,
             Self::DataclassMethod($value) => $body,
             Self::DataclassParams($value) => $body,
@@ -316,53 +320,35 @@ impl<'h> PyValue<'h> {
         ))
     }
 
+    /// Returns the receiver's class for a registered class method.
+    pub(crate) fn class_method_receiver(&self, vm: &VM<'h>) -> Option<TypeRef> {
+        match self {
+            // Struct sequences share the namedtuple view and have no factory class.
+            Self::NamedTuple(tuple) => tuple.get(vm.heap).class_id().map(TypeRef::Class),
+            _ => Some(self.py_type(vm)),
+        }
+    }
+
     /// Handles dynamic namespaces and callable attributes after a native table miss.
     pub(crate) fn call_dynamic_attr(
         &mut self,
         vm: &mut VM<'h>,
-        attr: &EitherStr,
+        attr: &PyStr<'h>,
         args: ArgValues,
     ) -> RunResult<CallResult> {
         forward_py_value!(self, |value| value.py_call_attr(vm, attr, args), {
             Self::Module(value) => value.py_call_attr(vm, attr, args),
             Self::Task(value) => task_call_method(value, attr, args, vm),
-            Self::Builtin(Builtins::Type(ty)) => ty.call_class_method(attr, args, vm),
-            Self::Bool(value) => {
-                match attr.static_string(vm.interns) {
-                    Some(StaticStrings::BitLength) => {
-                        args.check_zero_args("int.bit_length", vm.heap)?;
-                        Ok(CallResult::Value(Value::Int(i64::from(*value))))
-                    }
-                    Some(StaticStrings::BitCount) => {
-                        args.check_zero_args("int.bit_count", vm.heap)?;
-                        Ok(CallResult::Value(Value::Int(i64::from(*value))))
-                    }
-                    Some(StaticStrings::AsIntegerRatio) => {
-                        args.check_zero_args("int.as_integer_ratio", vm.heap)?;
-                        Ok(CallResult::Value(allocate_tuple(
-                            smallvec![Value::Int(i64::from(*value)), Value::Int(1)],
-                            vm.heap,
-                        )))
-                    }
-                    Some(StaticStrings::IsInteger) => {
-                        args.check_zero_args("int.is_integer", vm.heap)?;
-                        Ok(CallResult::Value(Value::Bool(true)))
-                    }
-                    _ => {
-                        args.drop_with(vm);
-                        Err(ExcType::attribute_error("bool", attr.as_str(vm.interns)))
-                    }
-                }
-            }
+            Self::Builtin(Builtins::Type(ty)) => ty.call_on_class(attr, args, vm),
             Self::DefFunction(func_id) => {
-                match annotations::function_call_attr(*func_id, None, attr.as_str(vm.interns), args, vm) {
+                match annotations::function_call_attr(*func_id, None, &[], attr, args, vm) {
                     Some(result) => result,
-                    None => Err(ExcType::attribute_error(self.py_type_name(vm), attr.as_str(vm.interns))),
+                    None => Err(ExcType::attribute_error(self.py_type_name(vm), attr.as_str(vm))),
                 }
             }
             _ => {
                 args.drop_with(vm);
-                Err(ExcType::attribute_error(self.py_type_name(vm), attr.as_str(vm.interns)))
+                Err(ExcType::attribute_error(self.py_type_name(vm), attr.as_str(vm)))
             }
         })
     }
@@ -389,6 +375,7 @@ impl<'h> PyValue<'h> {
             Self::Bool(false) => Ok(f.write_str("False")?),
             Self::Float(value) => Ok(write!(f, "{}", FormatFloat(*value))?),
             Self::Builtin(value) => Ok(value.py_repr_fmt(f)?),
+            Self::NativeMethod(method) => Ok(write!(f, "<method '{}' of '{}' objects>", vm.interns.get_str(method.name), method.owner.name())?),
             Self::ModuleFunction(function) => {
                 let py_id = self.py_identity().into_value(vm.heap);
                 defer_drop!(py_id, vm);
@@ -408,7 +395,8 @@ impl<'h> PyValue<'h> {
             Self::Module(m) => Ok(f.write_str(&m.get(vm.heap).repr(vm.interns))?),
             Self::Coroutine(coro) => {
                 let func = vm.interns.get_function(coro.get(vm.heap).func_id);
-                Ok(write!(f, "<coroutine object {}>", vm.interns.get_str(func.name.name_id))?)
+                let identity = coro.py_identity().encoded();
+                Ok(write!(f, "<coroutine object {} at 0x{identity:x}>", func.qualname().render(vm.interns))?)
             }
             Self::GatherFuture(gather) => Ok(write!(f, "<gather({})>", gather.get(vm.heap).item_count())?),
             Self::ExternalFuture(fut) => Ok(write!(f, "<coroutine external_future({})>", fut.get(vm.heap).call_id.raw())?),
@@ -525,7 +513,18 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
         )
     }
 
-    fn py_set_attr(&mut self, name: &EitherStr, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+    fn py_delitem(&self, key: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        forward_py_value!(
+            self,
+            |item| item.py_delitem(key, vm),
+            else {
+                key.drop_with(vm);
+                Err(self.unsupported_delitem(vm))
+            }
+        )
+    }
+
+    fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         if let Self::Module(module) = self {
             return module.py_set_attr(name, value, vm);
         }
@@ -537,13 +536,13 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
                 let type_name = self.py_type_name(vm);
                 Err(ExcType::attribute_error_no_setattr(
                     &type_name,
-                    name.as_str(vm.interns),
+                    name.as_str(vm),
                 ))
             }
         )
     }
 
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         forward_py_value!(
             self,
             |value| value.py_getattr(attr, vm),
@@ -571,6 +570,7 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
             Self::Bool(value) => Value::Bool(*value).py_hash(vm),
             Self::Float(value) => Value::Float(*value).py_hash(vm),
             Self::Builtin(value) => Value::Builtin(*value).py_hash(vm),
+            Self::NativeMethod(method) => Value::NativeMethod(*method).py_hash(vm),
             Self::ModuleFunction(value) => Value::ModuleFunction(*value).py_hash(vm),
             Self::DefFunction(id) => Value::DefFunction(*id).py_hash(vm),
             Self::Marker(value) => Value::Marker(*value).py_hash(vm),
@@ -598,6 +598,7 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
             Self::Bool(_) => Type::Bool.into(),
             Self::Float(_) => Type::Float.into(),
             Self::Builtin(value) => value.py_type().into(),
+            Self::NativeMethod(_) => Type::MethodDescriptor.into(),
             Self::ModuleFunction(_) => Type::BuiltinFunction.into(),
             Self::DefFunction(_) => Type::Function.into(),
             Self::Marker(value) => value.py_type().into(),
@@ -615,8 +616,8 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
         forward_py_value!(self, |value| value.py_type_name(vm), else self.py_type(vm).name(vm.heap, vm.interns))
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> Option<usize> {
-        forward_py_value!(self, |value| value.py_len(vm), else None)
+    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
+        forward_py_value!(self, |value| value.py_len(vm), else Ok(None))
     }
 
     fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
@@ -674,6 +675,7 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
             Self::Bool(value) => Value::Bool(*value).py_eq_impl(other, vm),
             Self::Float(value) => Value::Float(*value).py_eq_impl(other, vm),
             Self::Builtin(value) => Value::Builtin(*value).py_eq_impl(other, vm),
+            Self::NativeMethod(method) => Value::NativeMethod(*method).py_eq_impl(other, vm),
             Self::ModuleFunction(value) => Value::ModuleFunction(*value).py_eq_impl(other, vm),
             Self::DefFunction(id) => Value::DefFunction(*id).py_eq_impl(other, vm),
             Self::Marker(value) => Value::Marker(*value).py_eq_impl(other, vm),
@@ -914,7 +916,7 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
         })
     }
 
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
+    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
         let ty = match self {
             // These markers report TextIOWrapper for type(), but carry no file methods.
             Self::Marker(Marker(StaticStrings::Stdout | StaticStrings::Stderr)) => None,
@@ -984,14 +986,14 @@ impl fmt::LowerHex for PythonIdDisplay<'_> {
 
 #[cfg(test)]
 mod tests {
-    use monty_types::{CompileOptions, PrintWriter, ResourceTracker};
+    use monty_types::{CompileOptions, ResourceTracker};
 
     use super::*;
     use crate::{
         builtins::BuiltinsFunctions,
         defer_drop_mut,
         exception_private::ExceptionValue,
-        heap::{DropGuard, HeapData, HeapReader},
+        heap::{DropGuard, HeapData, TrackedHeap},
         heap_data::CellValue,
         intern::{BytesId, CompileInterns, LongIntId, StringId},
         modules::math::MathFunctions,
@@ -1027,15 +1029,8 @@ mod tests {
                 function: FunctionId::from_index(0),
             }
         };
-        let mut heap = Heap::new(16, ResourceTracker::default());
-        HeapReader::with(&mut heap, &mut executor, |reader, executor| {
-            let vm = &mut VM::new(
-                Vec::new(),
-                &mut executor.tables,
-                &executor.program,
-                reader,
-                PrintWriter::Disabled,
-            );
+        let mut heap = TrackedHeap::new(16, ResourceTracker::default());
+        executor.program.with_test_vm(&mut heap, &mut executor.tables, |vm| {
             test(vm, ids);
         });
     }
@@ -1050,10 +1045,10 @@ mod tests {
                 Value::None,
                 Value::Bool(true),
                 Value::Float(1.25),
-                Value::Builtin(Builtins::Function(BuiltinsFunctions::Len)),
-                Value::Builtin(Builtins::Type(Type::ValueError)),
-                Value::Builtin(Builtins::Type(Type::List)),
-                Value::Builtin(Builtins::Type(Type::Type)),
+                Value::from(BuiltinsFunctions::Len),
+                Value::from(Type::ValueError),
+                Value::from(Type::List),
+                Value::from(Type::Type),
                 Value::ModuleFunction(ModuleFunctions::Math(MathFunctions::Sqrt)),
                 Value::DefFunction(ids.function),
                 Value::Marker(Marker(StaticStrings::Optional)),
@@ -1065,7 +1060,7 @@ mod tests {
                 Value::InlineString(InlineStr::new("aé🐍b").unwrap()),
                 allocate_string_on_heap("aé🐍b", vm.heap),
                 Value::InternBytes(ids.bytes),
-                Value::allocate(Bytes::new(b"a\0\xff".to_vec()), vm.heap),
+                Bytes::allocate(b"a\0\xff".to_vec(), vm.heap),
             ];
             defer_drop!(values, vm);
             for value in values {
@@ -1083,12 +1078,25 @@ mod tests {
             defer_drop!(cell, vm);
             assert_eq!(cell.py_value(vm).py_hash(vm).unwrap(), Some(identity_hash(cell_id)));
 
-            let exception = Value::allocate(
-                ExceptionValue::from(SimpleException::new(ExcType::ValueError, None)),
-                vm.heap,
-            );
+            let exception = ExceptionValue::allocate(SimpleException::new(ExcType::ValueError, None), vm.heap);
             defer_drop!(exception, vm);
             assert_eq!(exception.py_value(vm).py_hash(vm).unwrap(), None);
+        });
+    }
+
+    #[test]
+    fn native_method_descriptor_preserves_its_value_semantics() {
+        with_vm(|vm, _| {
+            let name = PyStr::Interned(vm.interns.intern_static(StaticStrings::Append));
+            let descriptor = Type::List.class_getattr(&name, vm).unwrap();
+            defer_drop!(descriptor, vm);
+            let view = descriptor.py_value(vm);
+            assert_eq!(view.py_type(vm), Type::MethodDescriptor);
+            assert_eq!(descriptor.py_type_heap(vm.heap), Type::MethodDescriptor);
+            assert!(view.py_identity() == descriptor.id());
+            assert_eq!(view.py_hash(vm).unwrap(), descriptor.py_hash(vm).unwrap());
+            assert_eq!(view.py_eq_impl(descriptor, vm).unwrap(), Some(true));
+            assert_eq!(view.py_eq_impl(&Value::None, vm).unwrap(), None);
         });
     }
 
@@ -1100,7 +1108,7 @@ mod tests {
                 Value::InlineString(InlineStr::new("aé🐍b").unwrap()),
                 allocate_string_on_heap("aé🐍b", vm.heap),
                 Value::InternBytes(ids.bytes),
-                Value::allocate(Bytes::new(b"a\0\xff".to_vec()), vm.heap),
+                Bytes::allocate(b"a\0\xff".to_vec(), vm.heap),
             ];
             defer_drop_mut!(values, vm);
             while let Some(value) = values.pop() {
@@ -1155,7 +1163,7 @@ mod tests {
                 defer_drop!(payload, vm);
                 let subjects = vec![Value::None, Value::InlineString(InlineStr::new("text").unwrap())];
                 defer_drop!(subjects, vm);
-                let name = EitherStr::Heap("missing".to_owned());
+                let name = PyStr::Inline(InlineStr::new("missing").unwrap());
                 for subject in subjects {
                     let mut view = subject.py_value(vm);
                     assert!(!view.py_is_context_manager(vm));

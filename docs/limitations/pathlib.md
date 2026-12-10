@@ -34,8 +34,7 @@ is **not** implemented: the sandbox has no home directory.
 ## Pure (no I/O) methods and attributes
 
 Implemented: `name`, `parent`, `stem`, `suffix`, `suffixes`, `parts`,
-`anchor`, `drive`, `root`, `is_absolute()`, `is_reserved()`,
-`is_relative_to(other)`, `relative_to(other, *, walk_up=False)`,
+`anchor`, `drive`, `root`, `is_absolute()`, `is_relative_to(other)`, `relative_to(other, *, walk_up=False)`,
 `joinpath(*other)`, `with_name(name)`, `with_stem(stem)`, `with_suffix(suffix)`,
 `match(path_pattern, *, case_sensitive=None)`, `as_posix()`, `__fspath__()`.
 
@@ -75,8 +74,8 @@ A relative target remains relative in the returned value; the host receives an a
 Both methods use the same host rename operation, so overwrite behavior depends on the backend
 (see [os.md](os.md)).
 
-`Path.glob()`, `Path.rglob()`, `Path.walk()`, `Path.match()`, `Path.relative_to()` and `Path.is_relative_to()`
-count only the visible parameters in positional-arity errors, excluding bound `self`.
+`Path.glob()`, `rglob()`, `walk()`, `match()`, `relative_to()`, `is_relative_to()`, `with_name()`, `with_stem()` and
+`with_suffix()` count only the visible parameters in arity errors, excluding bound `self`.
 Calling an instance method unbound on `Path` requires passing `self` positionally
 (`Path.relative_to(p, '/a')`), not as `self=...`.
 
@@ -88,9 +87,9 @@ Not implemented: `touch`, `chmod`, `lchmod`, `owner`,
 
 Each reads the whole subtree it needs from the host in one call when it is called, then globs or walks that snapshot
 inside the sandbox (`os.walk` and `os.scandir` work the same way, see [os.md](os.md)).
-Pattern semantics follow CPython 3.14's: hidden files match `*`, `**` descends only real directories unless
-`recurse_symlinks=True`, other wildcards descend symlinked ones, a trailing `/` selects directories, and an explicit
-`case_sensitive` matches literal parts by listing.
+Hidden files match `*`.
+`**` descends only real directories unless `recurse_symlinks=True`; other wildcards descend symlinked directories.
+A trailing `/` selects directories, and an explicit `case_sensitive` matches literal parts by listing.
 
 - **Not lazy.** `glob()` and `rglob()` return a `list_iterator` (CPython: `map`) and `walk()` an iterator typed
     `generator`; both are built from the snapshot, so files created or removed while iterating are not seen.
@@ -103,7 +102,6 @@ Pattern semantics follow CPython 3.14's: hidden files match `*`, `**` descends o
     whose `**` never follows a link, returns.
 - **Pruning `dirnames` in `walk()` works** (`dirnames.remove(...)`, `dirnames.clear()`), but only saves sandbox
     work: the host has already read the pruned directories.
-    Monty has no list slice assignment, so the common `dirnames[:] = [...]` raises `TypeError`.
     A name added to `dirnames` is looked up in the snapshot normalized (`./sub`, `sub/../other`), but one that
     leaves the walked directory, absolute or climbing above it with `..`, is reported to `on_error` as missing,
     where CPython lists it.

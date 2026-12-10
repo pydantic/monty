@@ -68,10 +68,9 @@ pub fn sort_values(values: &mut [Value], key_fn: Option<&Value>, reverse: bool, 
         let keys: Vec<Value> = Vec::with_capacity(values.len());
         defer_drop_mut!(keys, vm);
 
-        // Each key call re-enters `run()` with a fresh dispatch countdown, so a
-        // short key reaches no checkpoint: this is the pass's only clock poll.
+        // Native key functions need not dispatch any bytecode.
         for (i, item) in values.iter().enumerate() {
-            vm.heap.tracker.check_time_every(i)?;
+            vm.heap.tracker().check_time_every(i)?;
             let item = item.clone_with_heap(vm);
             keys.push(vm.evaluate_function(f, ArgValues::One(item))?);
         }
@@ -225,7 +224,7 @@ impl<'v, 'h> Comparer<'v, 'h> {
     #[inline(always)]
     fn lt(&mut self, lt: impl FnOnce(&mut VM<'h>) -> RunResult<bool>) -> Result<bool, SortAborted> {
         self.count += 1;
-        let lt = match self.vm.heap.tracker.check_time_every(self.count) {
+        let lt = match self.vm.heap.tracker().check_time_every(self.count) {
             Ok(()) => lt(self.vm),
             Err(e) => Err(e.into()),
         };

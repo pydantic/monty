@@ -34,6 +34,119 @@ fn restore_idle(repl: MontyRepl) -> MontyRepl {
     *repl
 }
 
+/// A class-bound super call retains its arguments while the descriptor getter suspends.
+#[test]
+fn super_descriptor_call_survives_restore() {
+    let code = r"
+class Descriptor:
+    def __get__(self, instance, owner):
+        assert instance is None
+        return build(owner.__name__)
+
+class Base:
+    add = Descriptor()
+
+class Child(Base):
+    pass
+
+super(Child, Child).add(2, offset=3)
+";
+    let heap_code = r"
+class Descriptor:
+    def __get__(self, instance, owner):
+        assert instance is None
+        return build(owner.__name__)
+
+attribute = ''.join(['dynamic_super', '_method_name'])
+base_name = ''.join(['DynamicSuper', 'BaseClass'])
+child_name = ''.join(['DynamicSuper', 'ChildClass'])
+Base = type(base_name, (), {attribute: Descriptor()})
+Child = type(child_name, (Base,), {})
+result = getattr(super(Child, Child), attribute)(2, offset=3)
+assert Child.__name__ is child_name
+assert Base.__name__ is base_name
+result
+";
+    for (code, child_name) in [(code, "Child"), (heap_code, "DynamicSuperChildClass")] {
+        let progress = repl()
+            .feed_start(
+                code,
+                vec![("build".to_owned(), MontyObject::function("build", None))],
+                PrintWriter::Disabled,
+            )
+            .unwrap();
+        let call = restore(progress).into_function_call().unwrap();
+        assert_eq!(call.function_name, "build");
+        assert_eq!(call.args.args().next().unwrap().as_str(), Some(child_name));
+        let progress = call
+            .resume(
+                ExtFunctionResult::Return(MontyObject::function("add", None)),
+                PrintWriter::Disabled,
+            )
+            .unwrap();
+        let call = restore(progress).into_function_call().unwrap();
+        assert_eq!(call.function_name, "add");
+        assert_eq!(call.args.args().next().unwrap().as_int(), Some(2));
+        let (key, value) = call.args.kwargs().next().unwrap();
+        assert_eq!(key.as_str(), Some("offset"));
+        assert_eq!(value.as_int(), Some(3));
+        let complete = call
+            .resume(ExtFunctionResult::Return(MontyObject::int(5)), PrintWriter::Disabled)
+            .unwrap();
+        assert_eq!(complete.into_complete().unwrap().1, MontyObject::int(5));
+    }
+}
+
+#[test]
+fn saved_native_methods_survive_restore() {
+    let mut repl = repl();
+    repl.feed_run(
+        "from collections import namedtuple
+Point = namedtuple('Point', ['x'])
+make_point = Point(1)._make
+items = []
+append = items.append
+unbound = list.append
+make = dict.fromkeys
+lookup = {unbound: 1}
+class_name = ''.join(['DynamicSaved', 'NamedTupleClass'])
+field_name = ''.join(['dynamic_saved', '_field_name'])
+Named = namedtuple(class_name, [field_name])
+make_named = Named(1)._make
+Named = None
+values = {1, 2}
+method_name = ''.join(['symmetric', '_difference'])
+bound_difference = getattr(values, method_name)
+unbound_difference = getattr(set, method_name)
+method_name = None",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+    restore_idle(repl)
+        .feed_run(
+            "append(1)
+unbound(items, 2)
+assert items == [1, 2]
+assert append.__self__ is items
+assert lookup[list.append] == 1
+assert make(items) == {1: None, 2: None}
+assert make_point.__self__ is Point
+assert type(make_point([3])) is Point
+made = make_named([5])
+assert type(made).__name__ is class_name
+assert made._fields[0] is field_name
+assert make_named.__self__ is type(made)
+assert getattr(made, field_name) == 5
+assert bound_difference.__self__ is values
+assert bound_difference({2, 3}) == {1, 3}
+assert unbound_difference(values, {2, 3}) == {1, 3}",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+}
+
 /// Forwarded annotation getters retain the caller's fallback across a host error and restore.
 #[test]
 fn bound_method_attribute_errors_survive_suspension_and_restore() {
@@ -599,6 +712,75 @@ del r.prop
             "property delete"
         ]
     );
+}
+
+#[test]
+fn heap_attribute_names_survive_descriptor_suspension_and_restore() {
+    let code = r"
+attribute = ''.join(['dynamic_descriptor', '_attribute_name'])
+class_name = ''.join(['DynamicDescriptor', 'OwnerClass'])
+class Field:
+    def __set_name__(self, owner, name):
+        self.owner = owner
+        self.name = name
+        ext_fn()
+        assert name is attribute
+        assert owner.__name__ is class_name
+
+    def __get__(self, instance, owner):
+        if instance is None:
+            return self
+        ext_fn()
+        assert self.name is attribute
+        assert owner.__name__ is class_name
+        return instance.value
+
+    def __set__(self, instance, value):
+        ext_fn()
+        instance.value = value
+
+    def __delete__(self, instance):
+        ext_fn()
+        instance.value = None
+
+field = Field()
+C = type(class_name, (), {attribute: field})
+assert field.owner is C
+assert getattr(C, attribute) is field
+obj = C()
+setattr(obj, attribute, 41)
+assert getattr(obj, attribute, 0) == 41
+assert hasattr(obj, attribute)
+object.__setattr__(obj, attribute, 42)
+assert getattr(obj, attribute) == 42
+delattr(obj, attribute)
+assert obj.value is None
+assert C.__name__ is class_name
+assert field.name is attribute
+42
+";
+    let mut progress = repl().feed_start(code, vec![], PrintWriter::Disabled).unwrap();
+    let mut calls = 0;
+    loop {
+        progress = match restore(progress) {
+            ReplProgress::NameLookup(lookup) => {
+                let function = MontyObject::function(lookup.name.clone(), None);
+                lookup
+                    .resume(NameLookupResult::Value(function), PrintWriter::Disabled)
+                    .unwrap()
+            }
+            ReplProgress::FunctionCall(call) => {
+                calls += 1;
+                assert_eq!(call.function_name, "ext_fn");
+                call.resume(MontyObject::none(), PrintWriter::Disabled).unwrap()
+            }
+            complete => {
+                assert_eq!(complete.into_complete().unwrap().1, MontyObject::int(42));
+                break;
+            }
+        };
+    }
+    assert_eq!(calls, 7);
 }
 
 #[test]

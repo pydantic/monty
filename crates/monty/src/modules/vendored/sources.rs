@@ -2,12 +2,17 @@
 
 use super::VendoredSource;
 
-/// Every vendored module, copied from CPython v3.14.10 and sorted by file path.
+/// Every vendored module, copied from CPython v3.15.3 and sorted by file path.
 pub(super) const SOURCES: &[VendoredSource] = &[
     VendoredSource {
         name: "colorsys",
         file: "colorsys.py",
         source: include_str!("../../../stdlib/Lib/colorsys.py"),
+    },
+    VendoredSource {
+        name: "heapq",
+        file: "heapq.py",
+        source: include_str!("../../../stdlib/Lib/heapq.py"),
     },
     VendoredSource {
         name: "io",
@@ -20,13 +25,48 @@ pub(super) const SOURCES: &[VendoredSource] = &[
         source: include_str!("../../../stdlib/Lib/keyword.py"),
     },
     VendoredSource {
+        name: "operator",
+        file: "operator.py",
+        source: include_str!("../../../stdlib/Lib/operator.py"),
+    },
+    VendoredSource {
+        name: "quopri",
+        file: "quopri.py",
+        source: include_str!("../../../stdlib/Lib/quopri.py"),
+    },
+    VendoredSource {
+        name: "shlex",
+        file: "shlex.py",
+        source: include_str!("../../../stdlib/Lib/shlex.py"),
+    },
+    VendoredSource {
         name: "stat",
         file: "stat.py",
         source: include_str!("../../../stdlib/Lib/stat.py"),
     },
     VendoredSource {
+        name: "string",
+        file: "string/__init__.py",
+        source: include_str!("../../../stdlib/Lib/string/__init__.py"),
+    },
+    VendoredSource {
         name: "textwrap",
         file: "textwrap.py",
         source: include_str!("../../../stdlib/Lib/textwrap.py"),
+    },
+    VendoredSource {
+        name: "this",
+        file: "this.py",
+        source: include_str!("../../../stdlib/Lib/this.py"),
+    },
+    VendoredSource {
+        name: "token",
+        file: "token.py",
+        source: include_str!("../../../stdlib/Lib/token.py"),
+    },
+    VendoredSource {
+        name: "types",
+        file: "types.py",
+        source: include_str!("../../../stdlib/Lib/types.py"),
     },
 ];

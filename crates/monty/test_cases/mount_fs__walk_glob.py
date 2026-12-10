@@ -138,14 +138,15 @@ for dirpath, dirnames, filenames in os.walk(root):
     if 'deep' in dirnames:
         dirnames.remove('deep')
 assert seen == ['', '/subdir']
-# names added to `dirnames` may be path-like, as `os.path.join` takes them
-seen = []
-for dirpath, dirnames, filenames in os.walk(root):
-    seen.append(rel(dirpath))
-    if 'subdir' in dirnames:
-        dirnames.clear()
-        dirnames.append(Path('subdir'))
-assert seen == ['', '/subdir', '/subdir/deep']
+# Names added to `dirnames` must be strings.
+WalkEntry = namedtuple('WalkEntry', 'name')
+for entry, type_name in [(Path('subdir'), 'PosixPath'), (WalkEntry('subdir'), 'WalkEntry')]:
+    try:
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames.append(entry)
+        assert False, 'expected TypeError'
+    except TypeError as e:
+        assert str(e) == f'can only concatenate str (not "{type_name}") to str'
 
 # names added to `dirnames` are looked up normalized, and yielded as spelled
 seen = []
@@ -197,7 +198,7 @@ try:
         dirnames.append(5)
     assert False, 'expected TypeError'
 except TypeError as e:
-    assert str(e) == "join() argument must be str, bytes, or os.PathLike object, not 'int'"
+    assert str(e) == 'can only concatenate str (not "int") to str'
 
 # an exception escaping `onerror` ends the walk, as it would end CPython's generator
 walk = os.walk(root, onerror=fail)

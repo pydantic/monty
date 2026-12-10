@@ -9,7 +9,11 @@
 //! from the format mini-language (zero fill also covers `nan` and `inf`, text
 //! right-aligns, integer precision zero-extends).
 
-use std::ops::Range;
+use std::{
+    borrow::Cow,
+    fmt::{self, Write},
+    ops::Range,
+};
 
 use memchr::memchr;
 use monty_types::ResourceTracker;
@@ -24,11 +28,10 @@ use crate::{
     fstring::{MAX_FLOAT_PRECISION, ParsedFormatSpec, Sign, TypeChar, format_float_e, format_float_f, format_float_g},
     heap::{ContainsHeap, DropWithContext, Heap, HeapData},
     py_value::PyValue,
-    resource_checks::check_repeat_size,
-    str_format::value_error,
+    resource_checks::{check_estimated_size, check_repeat_size},
     string_builder::{BytesBuilder, StringBuilder},
     types::{
-        LongInt, PyTrait, Type, bytes::allocate_bytes, long_int::check_bits_str_digits_limit, str::allocate_string,
+        Bytes, LongInt, PyTrait, Type, bytes::bytes_repr_fmt, long_int::check_bits_str_digits_limit, str::StringRepr,
     },
     value::{VALUE_SIZE, Value},
 };
@@ -71,8 +74,6 @@ trait Target: Sized {
 
     /// Selects the `bytes` rules: `%b`, `ascii()` for `%r`, the error wording.
     const IS_BYTES: bool;
-    /// The error for a literal precision above C `int`.
-    const PRECISION_TOO_BIG: &'static str;
 
     /// The template's bytes; every offset the formatter slices at is an ASCII byte.
     fn as_bytes(template: &Self::Template) -> &[u8];
@@ -87,15 +88,18 @@ trait Target: Sized {
     /// A `str` fragment cut to the directive's precision: `%r`, `%a`, and the `str` `%s` / `%c`.
     fn text_from_string(text: String, spec: &Directive) -> Text<Self>;
     /// The `%s` operand (also `%b` for `bytes`).
-    fn text_operand(value: &Value, spec: &Directive, vm: &mut VM<'_>) -> RunResult<Text<Self>>;
+    fn text_operand(
+        value: &Value,
+        spec: &Directive,
+        argument: &FormatArgument,
+        vm: &mut VM<'_>,
+    ) -> RunResult<Text<Self>>;
     /// The `%c` operand, always one character or byte; the precision is ignored.
-    fn char_operand(value: &Value, vm: &mut VM<'_>) -> RunResult<Text<Self>>;
-    /// The error for a float directive on a non-numeric operand.
-    fn float_type_error(type_name: &str) -> RunError;
-    /// The error for an int too large to convert to a float.
-    fn float_overflow_error() -> RunError;
+    fn char_operand(value: &Value, argument: &FormatArgument, vm: &mut VM<'_>) -> RunResult<Text<Self>>;
+    /// Converts a byte position in the template into its Python index.
+    fn position(template: &Self::Template, index: usize) -> usize;
     /// The error for an unknown conversion at byte `index`.
-    fn unsupported(template: &Self::Template, index: usize) -> RunError;
+    fn unsupported(template: &Self::Template, start: usize, index: usize) -> RunError;
     /// The finished output as a heap value.
     fn allocate(output: Self::Output, heap: &Heap) -> Value;
 }
@@ -114,6 +118,7 @@ trait OutputBuilder<'t>: Sized {
     fn push_fill(&mut self, fill: u8, count: usize) -> RunResult<()>;
     /// Appends a rendered fragment.
     fn push_output(&mut self, fragment: &Self::Output) -> RunResult<()>;
+    fn is_empty(&self) -> bool;
     /// Consumes the builder.
     fn finish(self) -> RunResult<Self::Output>;
 }
@@ -136,7 +141,6 @@ impl Target for StrTarget {
     type Builder<'t> = StringBuilder<'t>;
 
     const IS_BYTES: bool = false;
-    const PRECISION_TOO_BIG: &'static str = "precision too big";
 
     fn as_bytes(template: &str) -> &[u8] {
         template.as_bytes()
@@ -147,7 +151,7 @@ impl Target for StrTarget {
     }
 
     fn key_value(template: &str, range: Range<usize>, heap: &Heap) -> Value {
-        allocate_string(&template[range], heap)
+        Value::from_str(&template[range], heap)
     }
 
     fn from_ascii(text: String) -> String {
@@ -159,58 +163,74 @@ impl Target for StrTarget {
     }
 
     fn text_from_string(mut text: String, spec: &Directive) -> Text<Self> {
-        if spec.precision.is_none() && spec.width == 0 {
-            Text { body: text, len: 0 }
-        } else {
-            let mut len = 0;
-            let mut end = text.len();
-            for (offset, _) in text.char_indices() {
-                if spec.precision == Some(len) {
-                    end = offset;
-                    break;
-                }
-                len += 1;
-            }
-            text.truncate(end);
-            Text { body: text, len }
-        }
+        let (prefix, len) = str_text_prefix(&text, spec);
+        text.truncate(prefix.len());
+        Text { body: text, len }
     }
 
     /// `str()` of any value.
-    fn text_operand(value: &Value, spec: &Directive, vm: &mut VM<'_>) -> RunResult<Text<Self>> {
-        Ok(Self::text_from_string(vm.convert_value(value, 1)?, spec))
+    fn text_operand(
+        value: &Value,
+        spec: &Directive,
+        _argument: &FormatArgument,
+        vm: &mut VM<'_>,
+    ) -> RunResult<Text<Self>> {
+        let text = value.py_str(vm)?;
+        defer_drop!(text, vm);
+        let text = text.as_str(vm).expect("py_str returns str");
+        let (prefix, len) = str_text_prefix(text, spec);
+        check_estimated_size(prefix.len(), vm.heap.tracker())?;
+        Ok(Text {
+            body: prefix.to_owned(),
+            len,
+        })
     }
 
-    fn char_operand(value: &Value, vm: &mut VM<'_>) -> RunResult<Text<Self>> {
+    fn char_operand(value: &Value, argument: &FormatArgument, vm: &mut VM<'_>) -> RunResult<Text<Self>> {
         Ok(Text {
-            body: char_text(value, vm)?,
+            body: char_text(value, argument, vm)?,
             len: 1,
         })
     }
 
-    fn float_type_error(type_name: &str) -> RunError {
-        ExcType::type_error(format!("must be real number, not {type_name}"))
+    fn position(template: &str, index: usize) -> usize {
+        template[..index].chars().count()
     }
 
-    fn float_overflow_error() -> RunError {
-        ExcType::overflow_int_to_float()
-    }
-
-    /// CPython reports the character (not byte) index in a `str` template,
-    /// and quotes the character only within its `31..=126` window.
-    fn unsupported(template: &str, index: usize) -> RunError {
-        let conversion = template[index..].chars().next().unwrap_or('?');
-        let shown = if ('\x1f'..='~').contains(&conversion) {
-            conversion
-        } else {
-            '?'
+    fn unsupported(template: &str, start: usize, index: usize) -> RunError {
+        let conversion = template[index..].chars().next().unwrap_or('%');
+        let start = Self::position(template, start);
+        let index = Self::position(template, index);
+        if conversion.is_ascii_alphabetic() {
+            return ExcType::value_error(format!("unsupported format %{conversion} at position {start}"));
+        }
+        let description = match conversion {
+            '\'' => "\"'\"".to_owned(),
+            ' '..='~' => format!("'{conversion}'"),
+            c if !c.is_control() => format!("'{c}' (U+{:04X})", u32::from(c)),
+            c => format!("U+{:04X}", u32::from(c)),
         };
-        unsupported_character(shown, conversion, template[..index].chars().count())
+        unexpected_conversion(start, index, &description)
     }
 
     fn allocate(output: String, heap: &Heap) -> Value {
-        allocate_string(output, heap)
+        Value::from_str(output, heap)
     }
+}
+
+/// Cuts text to the directive's precision and counts characters for padding.
+fn str_text_prefix<'s>(text: &'s str, spec: &Directive) -> (&'s str, usize) {
+    if spec.precision.is_none() && spec.width == 0 {
+        return (text, 0);
+    }
+    let mut len = 0;
+    for (offset, _) in text.char_indices() {
+        if spec.precision == Some(len) {
+            return (&text[..offset], len);
+        }
+        len += 1;
+    }
+    (text, len)
 }
 
 /// `bytes % args`.
@@ -222,18 +242,17 @@ impl Target for BytesTarget {
     type Builder<'t> = BytesBuilder<'t>;
 
     const IS_BYTES: bool = true;
-    const PRECISION_TOO_BIG: &'static str = "prec too big";
 
     fn as_bytes(template: &[u8]) -> &[u8] {
         template
     }
 
     fn push_literal(builder: &mut BytesBuilder<'_>, template: &[u8], range: Range<usize>) -> RunResult<()> {
-        Ok(builder.push_slice(&template[range])?)
+        builder.push_slice(&template[range])
     }
 
     fn key_value(template: &[u8], range: Range<usize>, heap: &Heap) -> Value {
-        allocate_bytes(template[range].to_vec(), heap)
+        Bytes::allocate(template[range].to_vec(), heap)
     }
 
     fn from_ascii(text: String) -> Vec<u8> {
@@ -247,59 +266,69 @@ impl Target for BytesTarget {
     /// Only ASCII text reaches a `bytes` template (`ascii()` output), so
     /// bytes and characters coincide.
     fn text_from_string(text: String, spec: &Directive) -> Text<Self> {
-        Self::from_bytes(text.as_bytes(), spec.precision)
+        let body = match spec.precision {
+            Some(precision) if precision < text.len() => text.as_bytes()[..precision].to_vec(),
+            _ => text.into_bytes(),
+        };
+        Text { len: body.len(), body }
     }
 
     /// Only `bytes` values; Monty has no `bytearray`, `memoryview` or `__bytes__`.
-    fn text_operand(value: &Value, spec: &Directive, vm: &mut VM<'_>) -> RunResult<Text<Self>> {
-        value
-            .as_bytes(vm)
-            .map(|bytes| Self::from_bytes(bytes, spec.precision))
-            .ok_or_else(|| {
-                ExcType::type_error(format!(
-                    "%b requires a bytes-like object, or an object that implements __bytes__, not '{}'",
+    fn text_operand(
+        value: &Value,
+        spec: &Directive,
+        argument: &FormatArgument,
+        vm: &mut VM<'_>,
+    ) -> RunResult<Text<Self>> {
+        let bytes = value.as_bytes(vm).ok_or_else(|| {
+            argument.error(
+                ExcType::TypeError,
+                format_args!(
+                    "%b requires a bytes-like object, or an object that implements __bytes__, not {}",
                     value.py_type_name(vm)
-                ))
-            })
+                ),
+                vm,
+            )
+        })?;
+        let len = spec
+            .precision
+            .map_or(bytes.len(), |precision| precision.min(bytes.len()));
+        check_estimated_size(len, vm.heap.tracker())?;
+        Ok(Text {
+            body: bytes[..len].to_vec(),
+            len,
+        })
     }
 
-    fn char_operand(value: &Value, vm: &mut VM<'_>) -> RunResult<Text<Self>> {
-        Ok(Self::from_bytes(&[byte_char(value, vm)?], None))
+    fn char_operand(value: &Value, argument: &FormatArgument, vm: &mut VM<'_>) -> RunResult<Text<Self>> {
+        Ok(Text {
+            body: vec![byte_char(value, argument, vm)?],
+            len: 1,
+        })
     }
 
-    fn float_type_error(type_name: &str) -> RunError {
-        ExcType::type_error(format!("float argument required, not {type_name}"))
+    fn position(_template: &[u8], index: usize) -> usize {
+        index
     }
 
-    /// CPython's bytes formatter folds the overflow into its generic type error.
-    fn float_overflow_error() -> RunError {
-        ExcType::type_error("float argument required, not int")
-    }
-
-    /// CPython quotes any ASCII byte as it is; a non-ASCII byte gets an odd
-    /// `OverflowError` rather than the unsupported-character error.
-    fn unsupported(template: &[u8], index: usize) -> RunError {
+    fn unsupported(template: &[u8], start: usize, index: usize) -> RunError {
         let conversion = template[index];
-        if conversion.is_ascii() {
-            unsupported_character(char::from(conversion), char::from(conversion), index)
-        } else {
-            SimpleException::new_msg(ExcType::OverflowError, "character argument not in range(0x110000)").into()
+        if conversion.is_ascii_alphabetic() {
+            return ExcType::value_error(format!(
+                "unsupported format %{} at position {start}",
+                char::from(conversion)
+            ));
         }
+        let description = if (b' '..=b'~').contains(&conversion) {
+            format!("'{}'", char::from(conversion))
+        } else {
+            format!("with code 0x{conversion:02x}")
+        };
+        unexpected_conversion(start, index, &description)
     }
 
     fn allocate(output: Vec<u8>, heap: &Heap) -> Value {
-        allocate_bytes(output, heap)
-    }
-}
-
-impl BytesTarget {
-    /// A `bytes` fragment, copying only the first `precision` bytes.
-    fn from_bytes(bytes: &[u8], precision: Option<usize>) -> Text<Self> {
-        let len = precision.map_or(bytes.len(), |precision| precision.min(bytes.len()));
-        Text {
-            body: bytes[..len].to_vec(),
-            len,
-        }
+        Bytes::allocate(output, heap)
     }
 }
 
@@ -326,6 +355,10 @@ impl<'t> OutputBuilder<'t> for StringBuilder<'t> {
         Ok(self.push_str(fragment)?)
     }
 
+    fn is_empty(&self) -> bool {
+        StringBuilder::is_empty(self)
+    }
+
     fn finish(self) -> RunResult<String> {
         self.finish_raw()
     }
@@ -339,19 +372,23 @@ impl<'t> OutputBuilder<'t> for BytesBuilder<'t> {
     }
 
     fn with_capacity(capacity: usize, tracker: &'t ResourceTracker) -> RunResult<Self> {
-        Ok(BytesBuilder::with_capacity(capacity, tracker)?)
+        BytesBuilder::with_capacity(capacity, tracker)
     }
 
     fn push_text(&mut self, text: &str) -> RunResult<()> {
-        Ok(self.push_slice(text.as_bytes())?)
+        self.push_slice(text.as_bytes())
     }
 
     fn push_fill(&mut self, fill: u8, count: usize) -> RunResult<()> {
-        Ok(self.push_repeated(fill, count)?)
+        self.push_repeated(fill, count)
     }
 
     fn push_output(&mut self, fragment: &Vec<u8>) -> RunResult<()> {
-        Ok(self.push_slice(fragment)?)
+        self.push_slice(fragment)
+    }
+
+    fn is_empty(&self) -> bool {
+        BytesBuilder::is_empty(self)
     }
 
     fn finish(self) -> RunResult<Vec<u8>> {
@@ -367,17 +404,16 @@ fn format_template<T: Target>(template: &T::Template, args: &Value, vm: &mut VM<
     let cursor = Cursor::default();
     defer_drop_mut!(cursor, vm);
 
-    let mut output = T::Output::default();
+    let tracker = vm.heap.tracker();
+    let mut output = T::Builder::from_existing(T::Output::default(), tracker);
     let mut index = 0;
     let mut steps = 0;
     while index < bytes.len() {
-        vm.heap.tracker.check_time_every(steps)?;
+        tracker.check_time_every(steps)?;
         steps += 1;
-        let literal_end = find_percent(bytes, index, &vm.heap.tracker)?;
+        let literal_end = find_percent(bytes, index, tracker)?;
         if literal_end > index {
-            output = extend::<T>(output, &vm.heap.tracker, |builder| {
-                T::push_literal(builder, template, index..literal_end)
-            })?;
+            T::push_literal(&mut output, template, index..literal_end)?;
         }
         if literal_end == bytes.len() {
             break;
@@ -385,16 +421,15 @@ fn format_template<T: Target>(template: &T::Template, args: &Value, vm: &mut VM<
         index = literal_end + 1;
         // Only an immediate `%%` is an escape: `%5%` is a directive whose conversion is `%`.
         if bytes.get(index) == Some(&b'%') {
-            output = extend::<T>(output, &vm.heap.tracker, |builder| builder.push_text("%"))?;
+            output.push_text("%")?;
             index += 1;
         } else {
             let (rendered, next) = render_directive::<T>(template, index, arguments, cursor, vm)?;
-            // A directive that opens the template (the whole of `'%s' % s`) is the output so far.
-            output = if T::byte_len(&output) == 0 {
-                rendered
+            if output.is_empty() {
+                output = T::Builder::from_existing(rendered, tracker);
             } else {
-                extend::<T>(output, &vm.heap.tracker, |builder| builder.push_output(&rendered))?
-            };
+                output.push_output(&rendered)?;
+            }
             index = next;
         }
     }
@@ -403,10 +438,12 @@ fn format_template<T: Target>(template: &T::Template, args: &Value, vm: &mut VM<
     if arguments.mapping.is_none() && cursor.next < arguments.positional.len() {
         let noun = if T::IS_BYTES { "bytes" } else { "string" };
         Err(ExcType::type_error(format!(
-            "not all arguments converted during {noun} formatting"
+            "not all arguments converted during {noun} formatting (required {}, got {})",
+            cursor.next,
+            arguments.positional.len()
         )))
     } else {
-        Ok(T::allocate(output, vm.heap))
+        Ok(T::allocate(output.finish()?, vm.heap))
     }
 }
 
@@ -422,22 +459,12 @@ fn find_percent(bytes: &[u8], start: usize, tracker: &ResourceTracker) -> RunRes
     Ok(bytes.len())
 }
 
-/// Appends to `output` through a short-lived tracked builder, so the tracker
-/// borrow ends before the VM is needed again.
-fn extend<T: Target>(
-    output: T::Output,
-    tracker: &ResourceTracker,
-    push: impl FnOnce(&mut T::Builder<'_>) -> RunResult<()>,
-) -> RunResult<T::Output> {
-    let mut builder = <T::Builder<'_>>::from_existing(output, tracker);
-    push(&mut builder)?;
-    builder.finish()
-}
-
 /// The right-hand operand, split the way CPython's `PyUnicode_Format` sees it.
 struct Arguments {
     /// The tuple's items, or the lone operand itself; inline for the usual few.
     positional: SmallVec<[Value; 4]>,
+    /// Only tuples can supply `*` widths and precisions.
+    tuple: bool,
     /// The operand again when `%(key)` may index it: the types CPython's
     /// mapping check accepts (see `limitations/format.md`), minus `bytes`
     /// for a `bytes` template.
@@ -457,7 +484,49 @@ impl Arguments {
             _ => false,
         }
         .then(|| args.clone_with_heap(vm.heap));
-        Ok(Self { positional, mapping })
+        Ok(Self {
+            positional,
+            mapping,
+            tuple: matches!(args.py_type(vm).native(), Some(Type::Tuple | Type::NamedTuple)),
+        })
+    }
+}
+
+impl Arguments {
+    fn positional_type<'h>(&self, vm: &VM<'h>) -> Cow<'h, str> {
+        if self.tuple {
+            Cow::Borrowed("tuple")
+        } else {
+            self.positional[0].py_type_name(vm)
+        }
+    }
+}
+
+/// The source of the value being formatted, for conversion diagnostics.
+struct FormatArgument<'a> {
+    key: Option<&'a Value>,
+    position: Option<usize>,
+}
+
+impl FormatArgument<'_> {
+    fn error(&self, exception: ExcType, message: impl fmt::Display, vm: &VM<'_>) -> RunError {
+        let mut text = StringBuilder::new(vm.heap.tracker());
+        let _ = write!(text, "format argument");
+        if let Some(key) = self.key {
+            let _ = write!(text, " ");
+            if let Some(key) = key.as_str_heap(vm.heap, vm.interns) {
+                let _ = write!(text, "{}", StringRepr(key));
+            } else if let Some(key) = key.as_bytes(vm) {
+                let _ = bytes_repr_fmt(key, &mut text);
+            }
+        } else if let Some(position) = self.position {
+            let _ = write!(text, " {position}");
+        }
+        let _ = write!(text, ": {message}");
+        match text.finish_raw() {
+            Ok(message) => SimpleException::new_msg(exception, message).into(),
+            Err(error) => error,
+        }
     }
 }
 
@@ -478,7 +547,7 @@ impl<C: ContainsHeap> DropWithContext<C> for Cursor {
 /// preflighting the copy like other bulk container clones.
 fn clone_items(items: &[Value], vm: &VM<'_>) -> RunResult<SmallVec<[Value; 4]>> {
     vm.heap
-        .tracker
+        .tracker()
         .check_allocation(items.len().saturating_mul(VALUE_SIZE))?;
     Ok(items.iter().map(|item| item.clone_with_heap(vm.heap)).collect())
 }
@@ -534,50 +603,72 @@ fn render_directive<T: Target>(
 ) -> RunResult<(T::Output, usize)> {
     let bytes = T::as_bytes(template);
     let mut index = start;
-    // `%(key)` is looked up as soon as it is read, so a missing key reports
-    // before a malformed spec does.
-    if bytes.get(index) == Some(&b'(') {
-        let key_end = find_key_end(bytes, index + 1)?;
+    let position = || T::position(template, start - 1);
+    let key = if bytes.get(index) == Some(&b'(') {
+        if arguments.mapping.is_none() {
+            return Err(ExcType::type_error(format!(
+                "format requires a mapping, not {}",
+                arguments.positional_type(vm)
+            )));
+        }
+        let key_end = find_key_end(bytes, index + 1).ok_or_else(|| {
+            ExcType::value_error(format!("stray % or incomplete format key at position {}", position()))
+        })?;
         let key = T::key_value(template, index + 1..key_end, vm.heap);
-        lookup_key(key, arguments, cursor, vm)?;
         index = key_end + 1;
+        Some(key)
+    } else if cursor.keyed {
+        return Err(ExcType::value_error(format!(
+            "format requires a parenthesised mapping key at position {}",
+            position()
+        )));
+    } else {
+        None
+    };
+    defer_drop!(key, vm);
+    if let Some(key) = key {
+        lookup_key(key, arguments, cursor, vm)?;
     }
-    let parsed = parse_directive::<T>(bytes, index, arguments, cursor, vm)?;
-
-    // The argument is taken before the conversion is checked, so `'%5%' % ()`
-    // reports the missing argument rather than the bad conversion.
-    let value = next_argument(arguments, cursor, vm)?;
+    let parsed = parse_directive(bytes, index, arguments, cursor, vm, position)?;
+    let value = next_argument(arguments, cursor, true, vm)?;
+    let argument = FormatArgument {
+        key: key.as_ref(),
+        position: arguments.tuple.then_some(cursor.next),
+    };
     defer_drop!(value, vm);
     let spec = &parsed.spec;
     let rendered = match parsed.conversion {
-        b's' => T::text_operand(value, spec, vm).and_then(|text| pad_text(text, spec, &vm.heap.tracker)),
-        b'b' if T::IS_BYTES => T::text_operand(value, spec, vm).and_then(|text| pad_text(text, spec, &vm.heap.tracker)),
+        b's' => T::text_operand(value, spec, &argument, vm).and_then(|text| pad_text(text, spec, vm.heap.tracker())),
+        b'b' if T::IS_BYTES => {
+            T::text_operand(value, spec, &argument, vm).and_then(|text| pad_text(text, spec, vm.heap.tracker()))
+        }
         b'r' | b'a' => repr_operand::<T>(value, parsed.conversion, spec, vm)
-            .and_then(|text| pad_text(text, spec, &vm.heap.tracker)),
-        b'c' => T::char_operand(value, vm).and_then(|text| pad_text(text, spec, &vm.heap.tracker)),
-        b'd' | b'i' | b'u' => format_integer::<T>(value, 10, parsed.conversion, spec, vm),
-        b'o' => format_integer::<T>(value, 8, b'o', spec, vm),
-        b'x' => format_integer::<T>(value, 16, b'x', spec, vm),
-        b'X' => format_integer::<T>(value, 16, b'X', spec, vm),
-        b'e' => format_float::<T>(value, TypeChar::E, spec, vm),
-        b'E' => format_float::<T>(value, TypeChar::EUpper, spec, vm),
-        b'f' => format_float::<T>(value, TypeChar::F, spec, vm),
-        b'F' => format_float::<T>(value, TypeChar::FUpper, spec, vm),
-        b'g' => format_float::<T>(value, TypeChar::G, spec, vm),
-        b'G' => format_float::<T>(value, TypeChar::GUpper, spec, vm),
-        _ => Err(T::unsupported(template, parsed.end - 1)),
+            .and_then(|text| pad_text(text, spec, vm.heap.tracker())),
+        b'c' => T::char_operand(value, &argument, vm).and_then(|text| pad_text(text, spec, vm.heap.tracker())),
+        b'd' | b'i' | b'u' => format_integer::<T>(value, 10, parsed.conversion, spec, &argument, vm),
+        b'o' => format_integer::<T>(value, 8, b'o', spec, &argument, vm),
+        b'x' => format_integer::<T>(value, 16, b'x', spec, &argument, vm),
+        b'X' => format_integer::<T>(value, 16, b'X', spec, &argument, vm),
+        b'e' => format_float::<T>(value, TypeChar::E, parsed.conversion, spec, &argument, vm),
+        b'E' => format_float::<T>(value, TypeChar::EUpper, parsed.conversion, spec, &argument, vm),
+        b'f' => format_float::<T>(value, TypeChar::F, parsed.conversion, spec, &argument, vm),
+        b'F' => format_float::<T>(value, TypeChar::FUpper, parsed.conversion, spec, &argument, vm),
+        b'g' => format_float::<T>(value, TypeChar::G, parsed.conversion, spec, &argument, vm),
+        b'G' => format_float::<T>(value, TypeChar::GUpper, parsed.conversion, spec, &argument, vm),
+        _ => Err(T::unsupported(template, start - 1, parsed.end - 1)),
     }?;
     Ok((rendered, parsed.end))
 }
 
 /// Reads the flags, width, precision, optional C length modifier and
 /// conversion byte, consuming the arguments a `*` width or precision names.
-fn parse_directive<T: Target>(
+fn parse_directive(
     template: &[u8],
     start: usize,
     arguments: &Arguments,
     cursor: &mut Cursor,
     vm: &mut VM<'_>,
+    position: impl Fn() -> usize,
 ) -> RunResult<ParsedDirective> {
     let mut spec = Directive::default();
     let mut index = start;
@@ -594,25 +685,23 @@ fn parse_directive<T: Target>(
     }
 
     if template.get(index) == Some(&b'*') {
-        let width = star_operand(arguments, cursor, vm, ExcType::overflow_c_ssize_t)?;
+        let width = star_operand(arguments, cursor, vm, &position, "width", isize::MAX as u64)?;
         // A negative `*` width left-justifies, like the `-` flag.
         spec.left |= width < 0;
-        spec.width = usize::try_from(width.unsigned_abs()).map_err(|_| ExcType::overflow_c_ssize_t())?;
+        spec.width = usize::try_from(width.unsigned_abs()).expect("width bounded by isize::MAX");
         index += 1;
     } else {
-        (spec.width, index) = parse_number(template, index, isize::MAX, "width too big")?;
+        (spec.width, index) = parse_number(template, index, isize::MAX, "width", &position)?;
     }
 
     if template.get(index) == Some(&b'.') {
         index += 1;
         if template.get(index) == Some(&b'*') {
-            let precision = star_operand(arguments, cursor, vm, ExcType::overflow_c_int)?;
-            // The precision must fit a C `int`; a negative one clamps to zero.
-            let precision = i32::try_from(precision).map_err(|_| ExcType::overflow_c_int())?;
+            let precision = star_operand(arguments, cursor, vm, &position, "precision", i32::MAX as u64)?;
             spec.precision = Some(usize::try_from(precision).unwrap_or(0));
             index += 1;
         } else {
-            let (precision, next) = parse_number(template, index, i32::MAX as isize, T::PRECISION_TOO_BIG)?;
+            let (precision, next) = parse_number(template, index, i32::MAX as isize, "precision", &position)?;
             spec.precision = Some(precision);
             index = next;
         }
@@ -629,27 +718,33 @@ fn parse_directive<T: Target>(
             conversion: *conversion,
             end: index + 1,
         }),
-        None => Err(value_error("incomplete format")),
+        None => Err(ExcType::value_error(format!("stray % at position {}", position()))),
     }
 }
 
 /// Finds the `)` closing a `%(key)`, allowing nested parentheses in the key.
-fn find_key_end(template: &[u8], start: usize) -> RunResult<usize> {
+fn find_key_end(template: &[u8], start: usize) -> Option<usize> {
     let mut depth = 0usize;
     for (offset, byte) in template[start..].iter().enumerate() {
         match byte {
             b'(' => depth += 1,
-            b')' if depth == 0 => return Ok(start + offset),
+            b')' if depth == 0 => return Some(start + offset),
             b')' => depth -= 1,
             _ => {}
         }
     }
-    Err(value_error("incomplete format key"))
+    None
 }
 
 /// Parses a run of decimal digits, raising `message` above `max`: CPython
 /// bounds a width by `ssize_t` but a precision by C `int`.
-fn parse_number(template: &[u8], start: usize, max: isize, message: &str) -> RunResult<(usize, usize)> {
+fn parse_number(
+    template: &[u8],
+    start: usize,
+    max: isize,
+    field: &str,
+    position: impl Fn() -> usize,
+) -> RunResult<(usize, usize)> {
     let mut index = start;
     let mut number = 0usize;
     while let Some(digit) = template.get(index).filter(|byte| byte.is_ascii_digit()) {
@@ -657,19 +752,16 @@ fn parse_number(template: &[u8], start: usize, max: isize, message: &str) -> Run
             .checked_mul(10)
             .and_then(|number| number.checked_add(usize::from(digit - b'0')))
             .filter(|number| isize::try_from(*number).is_ok_and(|number| number <= max))
-            .ok_or_else(|| value_error(message))?;
+            .ok_or_else(|| ExcType::value_error(format!("{field} too big at position {}", position())))?;
         index += 1;
     }
     Ok((number, index))
 }
 
 /// Looks `key` up in the mapping operand and makes the result the one
-/// remaining argument, as CPython does. Takes ownership of `key`.
-fn lookup_key(key: Value, arguments: &Arguments, cursor: &mut Cursor, vm: &mut VM<'_>) -> RunResult<()> {
-    defer_drop!(key, vm);
-    let Some(mapping) = &arguments.mapping else {
-        return Err(ExcType::type_error("format requires a mapping"));
-    };
+/// remaining argument, as CPython does.
+fn lookup_key(key: &Value, arguments: &Arguments, cursor: &mut Cursor, vm: &mut VM<'_>) -> RunResult<()> {
+    let mapping = arguments.mapping.as_ref().expect("mapping checked before parsing key");
     let value = mapping.py_getitem(key, vm)?;
     cursor.keyed = true;
     cursor.pending.replace(value).drop_with(vm);
@@ -678,8 +770,8 @@ fn lookup_key(key: Value, arguments: &Arguments, cursor: &mut Cursor, vm: &mut V
 
 /// Takes the next argument: the pending keyed value if there is one,
 /// otherwise the next positional value.
-fn next_argument(arguments: &Arguments, cursor: &mut Cursor, vm: &VM<'_>) -> RunResult<Value> {
-    let positional = if cursor.keyed {
+fn next_argument(arguments: &Arguments, cursor: &mut Cursor, allow_single: bool, vm: &VM<'_>) -> RunResult<Value> {
+    let positional = if cursor.keyed || !(allow_single || arguments.tuple) {
         None
     } else {
         arguments.positional.get(cursor.next)
@@ -690,7 +782,10 @@ fn next_argument(arguments: &Arguments, cursor: &mut Cursor, vm: &VM<'_>) -> Run
             cursor.next += 1;
             Ok(value.clone_with_heap(vm.heap))
         }
-        (None, None) => Err(ExcType::type_error("not enough arguments for format string")),
+        (None, None) => Err(ExcType::type_error(format!(
+            "not enough arguments for format string (got {})",
+            arguments.positional.len()
+        ))),
     }
 }
 
@@ -699,14 +794,34 @@ fn star_operand(
     arguments: &Arguments,
     cursor: &mut Cursor,
     vm: &mut VM<'_>,
-    on_overflow: fn() -> RunError,
+    position: impl Fn() -> usize,
+    field: &str,
+    max: u64,
 ) -> RunResult<i64> {
-    let value = next_argument(arguments, cursor, vm)?;
+    if cursor.keyed {
+        return Err(ExcType::value_error(format!(
+            "* cannot be used with a parenthesised mapping key at position {}",
+            position()
+        )));
+    }
+    let value = next_argument(arguments, cursor, false, vm)?;
     defer_drop!(value, vm);
+    let argument = FormatArgument {
+        key: None,
+        position: Some(cursor.next),
+    };
+    let overflow = || argument.error(ExcType::OverflowError, format_args!("too big for {field}"), vm);
     match value.py_value(vm) {
-        PyValue::Int(integer) => integer.to_i64(vm).ok_or_else(on_overflow),
+        PyValue::Int(integer) => integer
+            .to_i64(vm)
+            .filter(|&n| n.unsigned_abs() <= max || (field == "precision" && n == i64::from(i32::MIN)))
+            .ok_or_else(overflow),
         PyValue::Bool(value) => Ok(i64::from(value)),
-        _ => Err(ExcType::type_error("* wants int")),
+        _ => Err(argument.error(
+            ExcType::TypeError,
+            format_args!("* requires int, not {}", value.py_type_name(vm)),
+            vm,
+        )),
     }
 }
 
@@ -731,9 +846,10 @@ fn format_integer<T: Target>(
     base: u32,
     conversion: u8,
     spec: &Directive,
+    argument: &FormatArgument,
     vm: &mut VM<'_>,
 ) -> RunResult<T::Output> {
-    let operand = integer_operand(value, conversion, vm)?;
+    let operand = integer_operand(value, conversion, argument, vm)?;
     defer_drop!(operand, vm);
     // CPython checks this once the operand is an int, before rendering digits.
     if spec
@@ -744,7 +860,7 @@ fn format_integer<T: Target>(
     }
     let uppercase = conversion == b'X';
     let (negative, digits) = magnitude_digits(operand, base, uppercase, vm)?;
-    let digits = zero_extend(digits, spec.precision, &vm.heap.tracker)?;
+    let digits = zero_extend(digits, spec.precision, vm.heap.tracker())?;
     let prefix = match (spec.alternate, base) {
         (true, 8) => "0o",
         (true, 16) if uppercase => "0X",
@@ -759,14 +875,14 @@ fn format_integer<T: Target>(
         digits_len,
         spec.zero,
         spec,
-        &vm.heap.tracker,
+        vm.heap.tracker(),
     )
 }
 
 /// Coerces an integer directive's operand: ints and bools as they are, floats
 /// truncated for the decimal directives only, other real numbers through `__int__`
 /// for those, anything else through `__index__`.
-fn integer_operand(value: &Value, conversion: u8, vm: &mut VM<'_>) -> RunResult<Value> {
+fn integer_operand(value: &Value, conversion: u8, argument: &FormatArgument, vm: &mut VM<'_>) -> RunResult<Value> {
     let decimal = matches!(conversion, b'd' | b'i' | b'u');
     match value.py_value(vm) {
         PyValue::Int(_) | PyValue::Bool(_) => Ok(value.clone_with_heap(vm.heap)),
@@ -776,11 +892,15 @@ fn integer_operand(value: &Value, conversion: u8, vm: &mut VM<'_>) -> RunResult<
         _ => {
             let requirement = if decimal { "a real number" } else { "an integer" };
             value.py_index_impl(vm)?.ok_or_else(|| {
-                ExcType::type_error(format!(
-                    "%{} format: {requirement} is required, not {}",
-                    char::from(conversion),
-                    value.py_type_name(vm)
-                ))
+                argument.error(
+                    ExcType::TypeError,
+                    format_args!(
+                        "%{} requires {requirement}, not {}",
+                        char::from(conversion),
+                        value.py_type_name(vm)
+                    ),
+                    vm,
+                )
             })
         }
     }
@@ -792,7 +912,7 @@ fn magnitude_digits(operand: &Value, base: u32, uppercase: bool, vm: &VM<'_>) ->
         PyValue::Int(integer) => integer.with_value(
             vm,
             |value| Ok((value < 0, small_digits(value.unsigned_abs(), base, uppercase))),
-            |value| long_digits(value, base, uppercase, &vm.heap.tracker),
+            |value| long_digits(value, base, uppercase, vm.heap.tracker()),
         ),
         PyValue::Bool(value) => Ok((false, u64::from(value).to_string())),
         _ => Err(ExcType::type_error(format!(
@@ -849,10 +969,22 @@ fn zero_extend(digits: String, precision: Option<usize>, tracker: &ResourceTrack
 fn format_float<T: Target>(
     value: &Value,
     type_char: TypeChar,
+    conversion: u8,
     spec: &Directive,
+    argument: &FormatArgument,
     vm: &mut VM<'_>,
 ) -> RunResult<T::Output> {
-    let number = float_operand::<T>(value, vm)?;
+    let number = value.py_float(vm)?.ok_or_else(|| {
+        argument.error(
+            ExcType::TypeError,
+            format_args!(
+                "%{} requires a real number, not {}",
+                char::from(conversion),
+                value.py_type_name(vm)
+            ),
+            vm,
+        )
+    })?;
     let precision = spec.precision.unwrap_or(6);
     // CPython bounds the precision by `INT_MAX - 1024` before looking at the
     // value, so `inf`/`nan` are rejected too.
@@ -861,7 +993,7 @@ fn format_float<T: Target>(
     }
     // The precision may come from an argument (`%.*f`), and the fixed and
     // exponent formatters synthesise that many digits; `inf`/`nan` print as is.
-    let tracker = &vm.heap.tracker;
+    let tracker = vm.heap.tracker();
     if number.is_finite() {
         check_repeat_size(1, precision, tracker)?;
     }
@@ -894,112 +1026,90 @@ fn format_float<T: Target>(
     )
 }
 
-/// Coerces a float directive's operand: floats and ints directly, big ints
-/// when they fit a float, anything else through `__float__` or `__index__`.
-fn float_operand<T: Target>(value: &Value, vm: &mut VM<'_>) -> RunResult<f64> {
-    match value.py_value(vm) {
-        PyValue::Float(value) => Ok(value),
-        PyValue::Bool(value) => Ok(f64::from(value)),
-        PyValue::Int(integer) => match integer.to_f64(vm) {
-            Some(f) if f.is_finite() => Ok(f),
-            _ => Err(T::float_overflow_error()),
-        },
-        _ => {
-            // `__float__` first (`Decimal`), then `__index__`, as `PyFloat_AsDouble` does.
-            if let Some(f) = value.py_float_impl(vm)? {
-                Ok(f)
-            } else if let Some(index) = value.py_index_impl(vm)? {
-                defer_drop!(index, vm);
-                float_operand::<T>(index, vm)
-            } else {
-                Err(T::float_type_error(&value.py_type_name(vm)))
-            }
-        }
-    }
-}
-
 /// Renders a `str` `%c`: a one-character string as itself, otherwise an
 /// integer code point.
-fn char_text(value: &Value, vm: &mut VM<'_>) -> RunResult<String> {
+fn char_text(value: &Value, argument: &FormatArgument, vm: &mut VM<'_>) -> RunResult<String> {
+    let range_error = || argument.error(ExcType::OverflowError, "%c argument not in range(0x110000)", vm);
     match value.py_value(vm) {
-        PyValue::Int(integer) => char_from_code(integer.to_i64(vm).ok_or_else(char_range_error)?),
-        PyValue::Bool(value) => char_from_code(i64::from(value)),
+        PyValue::Int(integer) => integer.to_i64(vm).and_then(char_from_code).ok_or_else(range_error),
+        PyValue::Bool(value) => Ok(char::from(u8::from(value)).to_string()),
         PyValue::Str(value) => {
             let text = value.as_str(vm);
             let mut chars = text.chars();
             match (chars.next(), chars.next()) {
                 (Some(c), None) => Ok(c.to_string()),
-                _ => Err(ExcType::type_error(format!(
-                    "%c requires an int or a unicode character, not a string of length {}",
-                    text.chars().count()
-                ))),
+                _ => Err(argument.error(
+                    ExcType::TypeError,
+                    format_args!(
+                        "%c requires an integer or a unicode character, not a string of length {}",
+                        text.chars().count()
+                    ),
+                    vm,
+                )),
             }
         }
         _ => match value.py_index_impl(vm)? {
             Some(index) => {
                 defer_drop!(index, vm);
-                char_text(index, vm)
+                char_text(index, argument, vm)
             }
-            None => Err(ExcType::type_error(format!(
-                "%c requires an int or a unicode character, not {}",
-                value.py_type_name(vm)
-            ))),
+            None => Err(argument.error(
+                ExcType::TypeError,
+                format_args!(
+                    "%c requires an integer or a unicode character, not {}",
+                    value.py_type_name(vm)
+                ),
+                vm,
+            )),
         },
     }
 }
 
 /// The character for a `str` `%c` code point; surrogates are rejected with
 /// the range error, as `chr()` does.
-fn char_from_code(code: i64) -> RunResult<String> {
+fn char_from_code(code: i64) -> Option<String> {
     u32::try_from(code)
         .ok()
         .filter(|code| *code <= 0x0010_FFFF)
         .and_then(char::from_u32)
         .map(|c| c.to_string())
-        .ok_or_else(char_range_error)
-}
-
-/// CPython's out-of-range error for a `str` `%c`.
-fn char_range_error() -> RunError {
-    SimpleException::new_msg(ExcType::OverflowError, "%c arg not in range(0x110000)").into()
 }
 
 /// Renders a `bytes` `%c`: a one-byte `bytes` as itself, otherwise an
 /// integer in `range(256)`.
-fn byte_char(value: &Value, vm: &mut VM<'_>) -> RunResult<u8> {
+fn byte_char(value: &Value, argument: &FormatArgument, vm: &mut VM<'_>) -> RunResult<u8> {
     match value.py_value(vm) {
-        PyValue::Int(integer) => {
-            u8::try_from(integer.to_i64(vm).ok_or_else(byte_range_error)?).map_err(|_| byte_range_error())
-        }
+        PyValue::Int(integer) => integer
+            .to_i64(vm)
+            .and_then(|i| u8::try_from(i).ok())
+            .ok_or_else(|| argument.error(ExcType::OverflowError, "%c argument not in range(256)", vm)),
         PyValue::Bool(value) => Ok(u8::from(value)),
-        PyValue::Bytes(value) => single_byte(value.as_slice(vm)),
+        PyValue::Bytes(value) => match value.as_slice(vm) {
+            [byte] => Ok(*byte),
+            bytes => Err(argument.error(
+                ExcType::TypeError,
+                format_args!(
+                    "%c requires an integer in range(256) or a single byte, not a bytes object of length {}",
+                    bytes.len()
+                ),
+                vm,
+            )),
+        },
         _ => match value.py_index_impl(vm)? {
             Some(index) => {
                 defer_drop!(index, vm);
-                byte_char(index, vm)
+                byte_char(index, argument, vm)
             }
-            None => Err(ExcType::type_error(format!(
-                "%c requires an integer in range(256) or a single byte, not {}",
-                value.py_type_name(vm)
-            ))),
+            None => Err(argument.error(
+                ExcType::TypeError,
+                format_args!(
+                    "%c requires an integer in range(256) or a single byte, not {}",
+                    value.py_type_name(vm)
+                ),
+                vm,
+            )),
         },
     }
-}
-
-/// The one byte of a `bytes` `%c` operand.
-fn single_byte(bytes: &[u8]) -> RunResult<u8> {
-    match bytes {
-        [byte] => Ok(*byte),
-        _ => Err(ExcType::type_error(format!(
-            "%c requires an integer in range(256) or a single byte, not a bytes object of length {}",
-            bytes.len()
-        ))),
-    }
-}
-
-/// CPython's out-of-range error for a `bytes` `%c`.
-fn byte_range_error() -> RunError {
-    SimpleException::new_msg(ExcType::OverflowError, "%c arg not in range(256)").into()
 }
 
 /// The sign printf emits: `-` for negatives, else `+` or a space on request.
@@ -1051,12 +1161,9 @@ fn pad<T: Target>(
     }
 }
 
-/// CPython's `unsupported format character` error: `shown` is the quoted
-/// character (the target decides when that is `?`), `conversion` the one
-/// reported in hex.
-fn unsupported_character(shown: char, conversion: char, index: usize) -> RunError {
-    value_error(format!(
-        "unsupported format character '{shown}' (0x{:x}) at index {index}",
-        u32::from(conversion)
+/// Reports a stray `%` or unexpected non-letter conversion in a format specifier.
+fn unexpected_conversion(start: usize, index: usize, description: &str) -> RunError {
+    ExcType::value_error(format!(
+        "stray % at position {start} or unexpected format character {description} at position {index}"
     ))
 }
