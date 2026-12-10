@@ -2,7 +2,7 @@ Register only Monty's selected modules and their type-checking dependencies.
 
 --- a/VERSIONS
 +++ b/VERSIONS
-@@ -1,350 +1,59 @@
+@@ -1,350 +1,61 @@
 -# The structure of this file is as follows:
 -# - Blank lines and comments starting with `#` are ignored.
 -# - Lines contain the name of a module, followed by a colon,
@@ -174,7 +174,7 @@ Register only Monty's selected modules and their type-checking dependencies.
 -filecmp: 3.0-
 -fileinput: 3.0-
  fnmatch: 3.0-
--fractions: 3.0-
+ fractions: 3.0-
 -ftplib: 3.0-
  functools: 3.0-
 -gc: 3.0-
@@ -241,6 +241,7 @@ Register only Monty's selected modules and their type-checking dependencies.
 -ntpath: 3.0-
 -nturl2path: 3.0-
 -numbers: 3.0-
++numbers: 3.0-  # not importable at runtime, only for type checking
 -opcode: 3.0-
  operator: 3.0-
 -optparse: 3.0-

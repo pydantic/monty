@@ -73,6 +73,7 @@ nav:
       - decimal: 'limitations/decimal.md'
       - errno: 'limitations/errno.md'
       - fnmatch: 'limitations/fnmatch.md'
+      - fractions: 'limitations/fractions.md'
       - functools: 'limitations/functools.md'
       - hashlib: 'limitations/hashlib.md'
       - io: 'limitations/io.md'

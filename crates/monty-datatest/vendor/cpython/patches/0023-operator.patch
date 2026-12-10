@@ -1,5 +1,5 @@
 Let test_operator load and run on Monty with the same calls and assertions.
-On Monty (`sys.platform == "monty"`), which has no `_operator`, `inspect`, `pickle`, `weakref` or `fractions`,
+On Monty (`sys.platform == "monty"`), which has no `_operator`, `inspect`, `pickle` or `weakref`,
 `py_operator` is the vendored `operator` and `c_operator` is `None`, so `skipUnless` skips the C classes and
 skips.toml excludes the pickle tests.
 
@@ -12,7 +12,7 @@ skips.toml excludes the pickle tests.
  import sys
 -import weakref
  from decimal import Decimal
--from fractions import Fraction
+ from fractions import Fraction
  
  from test import support
 -from test.support import import_helper
@@ -24,7 +24,7 @@ skips.toml excludes the pickle tests.
 -                                               fresh=['_operator'])
 +
 +if sys.platform == 'monty':
-+    # Monty has no _operator, inspect, pickle, weakref or fractions; the skip decorators and skips.toml cover the
++    # Monty has no _operator, inspect, pickle or weakref; the skip decorators and skips.toml cover the
 +    # tests that need them.
 +    import operator as py_operator
 +    c_operator = None
@@ -32,7 +32,6 @@ skips.toml excludes the pickle tests.
 +    import inspect
 +    import pickle
 +    import weakref
-+    from fractions import Fraction
 +    from test.support import import_helper
 +
 +    py_operator = import_helper.import_fresh_module('operator',

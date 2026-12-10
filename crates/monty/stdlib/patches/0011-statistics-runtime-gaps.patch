@@ -1,0 +1,70 @@
+Alias StatisticsError to ValueError until exception subclassing is supported, use concrete real types, and avoid function metadata writes and docstring underlines that exceed debug parser nesting limits.
+
+--- a/statistics.py
++++ b/statistics.py
+@@ -48,7 +48,7 @@
+ 
+ 
+ Calculating variability or spread
+----------------------------------
++--------------------
+ 
+ ==================  =============================================
+ Function            Description
+@@ -74,7 +74,7 @@
+ 
+ 
+ Statistics for relations between two inputs
+--------------------------------------------
++--------------------
+ 
+ ==================  ====================================================
+ Function            Description
+@@ -130,7 +130,6 @@
+ ]
+ 
+ import math
+-import numbers
+ import random
+ import sys
+ 
+@@ -150,8 +149,7 @@
+ 
+ ## Exceptions ##############################################################
+ 
+-class StatisticsError(ValueError):
+-    pass
++StatisticsError = ValueError
+ 
+ 
+ ## Measures of central tendency (averages) #################################
+@@ -296,7 +294,7 @@
+         raise StatisticsError('harmonic_mean requires at least one data point')
+     elif n == 1 and weights is None:
+         x = data[0]
+-        if isinstance(x, (numbers.Real, Decimal)):
++        if isinstance(x, (int, float, Fraction, Decimal)):
+             if x < 0:
+                 raise StatisticsError(errmsg)
+             return x
+@@ -1084,11 +1082,9 @@
+             return sum((W((x - x_i) / h) for x_i in supported), i) / n
+ 
+     if cumulative:
+-        cdf.__doc__ = f'CDF estimate with {h=!r} and {kernel=!r}'
+         return cdf
+ 
+     else:
+-        pdf.__doc__ = f'PDF estimate with {h=!r} and {kernel=!r}'
+         return pdf
+ 
+ 
+@@ -1131,8 +1127,6 @@
+ 
+     def rand():
+         return choice(data) + h * invcdf(random())
+-
+-    rand.__doc__ = f'Random KDE selection with {h=!r} and {kernel=!r}'
+ 
+     return rand
+ 

@@ -118,6 +118,6 @@ try:
     statistics.mean([])
     assert False, 'expected StatisticsError'
 except ValueError as e:
-    assert type(e).__name__ == 'StatisticsError'
+    assert type(e) is StatisticsError
     assert str(e) == 'mean requires at least one data point'
     assert e.args == ('mean requires at least one data point',)

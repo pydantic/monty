@@ -118,8 +118,6 @@ pub(crate) enum StandardLib {
     Fnmatch,
     /// The `annotationlib` module: `Format`, `ForwardRef` and `get_annotations()`.
     Annotationlib,
-    /// The `statistics` module: means, medians, modes, variances and quantiles.
-    Statistics,
     /// The `_io` module, the native half of `io`: `StringIO`, `BytesIO`, the file classes,
     /// `open` and the io exceptions. `io` itself is CPython's vendored `io.py`.
     UnderIo,
@@ -165,7 +163,6 @@ impl StandardLib {
             StaticStrings::DecimalMod => Some(Self::Decimal),
             StaticStrings::Fnmatch => Some(Self::Fnmatch),
             StaticStrings::Annotationlib => Some(Self::Annotationlib),
-            StaticStrings::Statistics => Some(Self::Statistics),
             StaticStrings::UnderIo => Some(Self::UnderIo),
             StaticStrings::Pydantic => Some(Self::Pydantic),
             #[cfg(feature = "test-hooks")]
@@ -215,7 +212,6 @@ impl StandardLib {
             Self::Decimal => decimal::create_module(vm),
             Self::Fnmatch => fnmatch::create_module(vm),
             Self::Annotationlib => annotationlib::create_module(vm),
-            Self::Statistics => statistics::create_module(vm),
             Self::UnderIo => _io::create_module(vm),
             Self::Pydantic => pydantic::create_module(vm),
             #[cfg(feature = "test-hooks")]
@@ -264,7 +260,6 @@ impl StandardLib {
             | Self::Tomllib
             | Self::Fnmatch
             | Self::Annotationlib
-            | Self::Statistics
             | Self::Pydantic => Some(&[]),
         }
     }
@@ -305,6 +300,7 @@ pub(crate) enum ModuleFunctions {
     Fnmatch(fnmatch::FnmatchFunctions) = 22,
     Typing(typing::TypingFunctions) = 23,
     Annotationlib(annotationlib::AnnotationlibFunctions) = 24,
+    /// Native statistics callables from older dumps.
     Statistics(statistics::StatisticsFunctions) = 25,
     /// `_io` module functions, which the vendored `io` re-exports.
     Io(_io::IoFunctions) = 28,

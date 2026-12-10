@@ -1,0 +1,290 @@
+Use concrete numeric types and Monty hashes, and avoid unsupported class-body unpacking and function metadata writes.
+
+--- a/fractions.py
++++ b/fractions.py
+@@ -5,51 +5,40 @@
+ 
+ import functools
+ import math
+-import numbers
+ import operator
+ import re
+-import sys
+ 
+ __all__ = ['Fraction']
+ 
+ 
+ # Constants related to the hash implementation;  hash(x) is based
+ # on the reduction of x modulo the prime _PyHASH_MODULUS.
+-_PyHASH_MODULUS = sys.hash_info.modulus
++_PyHASH_MODULUS = (1 << 61) - 1
+ # Value to be used for rationals that reduce to infinity modulo
+ # _PyHASH_MODULUS.
+-_PyHASH_INF = sys.hash_info.inf
++_PyHASH_INF = 314159
+ 
+ @functools.lru_cache(maxsize = 1 << 14)
+ def _hash_algorithm(numerator, denominator):
+ 
+-    # To make sure that the hash of a Fraction agrees with the hash
+-    # of a numerically equal integer, float or Decimal instance, we
+-    # follow the rules for numeric hashes outlined in the
+-    # documentation.  (See library docs, 'Built-in Types').
++    # Monty's int and float hashes do not use the rational hash modulus.
++    if denominator == 1:
++        return hash(numerator)
++    if denominator & (denominator - 1) == 0:
++        try:
++            f = numerator / denominator
++        except OverflowError:
++            pass
++        else:
++            if f.as_integer_ratio() == (numerator, denominator):
++                return hash(f)
+ 
+     try:
+         dinv = pow(denominator, -1, _PyHASH_MODULUS)
+     except ValueError:
+-        # ValueError means there is no modular inverse.
+         hash_ = _PyHASH_INF
+     else:
+-        # The general algorithm now specifies that the absolute value of
+-        # the hash is
+-        #    (|N| * dinv) % P
+-        # where N is self._numerator and P is _PyHASH_MODULUS.  That's
+-        # optimized here in two ways:  first, for a non-negative int i,
+-        # hash(i) == i % P, but the int hash implementation doesn't need
+-        # to divide, and is faster than doing % P explicitly.  So we do
+-        #    hash(|N| * dinv)
+-        # instead.  Second, N is unbounded, so its product with dinv may
+-        # be arbitrarily expensive to compute.  The final answer is the
+-        # same if we use the bounded |N| % P instead, which can again
+-        # be done with an int hash() call.  If 0 <= i < P, hash(i) == i,
+-        # so this nested hash() call wastes a bit of time making a
+-        # redundant copy when |N| < P, but can save an arbitrarily large
+-        # amount of computation for large |N|.
+-        hash_ = hash(hash(abs(numerator)) * dinv)
++        hash_ = ((abs(numerator) % _PyHASH_MODULUS) * dinv) % _PyHASH_MODULUS
+     result = hash_ if numerator >= 0 else -hash_
+     return -2 if result == -1 else result
+ 
+@@ -179,7 +168,7 @@
+ """, re.DOTALL | re.VERBOSE).fullmatch
+ 
+ 
+-class Fraction(numbers.Rational):
++class Fraction:
+     """This class implements rational numbers.
+ 
+     In the two-argument form of the constructor, Fraction(8, 6) will
+@@ -277,7 +266,7 @@
+                 if m.group('sign') == '-':
+                     numerator = -numerator
+ 
+-            elif isinstance(numerator, numbers.Rational):
++            elif isinstance(numerator, (int, Fraction)):
+                 self._numerator = numerator.numerator
+                 self._denominator = numerator.denominator
+                 return self
+@@ -289,8 +278,8 @@
+         elif type(numerator) is int is type(denominator):
+             pass # *very* normal case
+ 
+-        elif (isinstance(numerator, numbers.Rational) and
+-            isinstance(denominator, numbers.Rational)):
++        elif (isinstance(numerator, (int, Fraction)) and
++            isinstance(denominator, (int, Fraction))):
+             numerator, denominator = (
+                 numerator.numerator * denominator.denominator,
+                 denominator.numerator * numerator.denominator
+@@ -320,7 +309,7 @@
+         if type(number) is int:
+             return cls._from_coprime_ints(number, 1)
+ 
+-        elif isinstance(number, numbers.Rational):
++        elif isinstance(number, (int, Fraction)):
+             return cls._from_coprime_ints(number.numerator, number.denominator)
+ 
+         elif (isinstance(number, float) or
+@@ -339,7 +328,7 @@
+         Beware that Fraction.from_float(0.3) != Fraction(3, 10).
+ 
+         """
+-        if isinstance(f, numbers.Integral):
++        if isinstance(f, int):
+             return cls(f)
+         elif not isinstance(f, float):
+             raise TypeError("%s.from_float() only takes floats, not %r (%s)" %
+@@ -350,7 +339,7 @@
+     def from_decimal(cls, dec):
+         """Converts a finite Decimal instance to a rational number, exactly."""
+         from decimal import Decimal
+-        if isinstance(dec, numbers.Integral):
++        if isinstance(dec, int):
+             dec = Decimal(int(dec))
+         elif not isinstance(dec, Decimal):
+             raise TypeError(
+@@ -365,10 +354,13 @@
+         The ratio of integers should be in lowest terms and the denominator
+         should be positive.
+         """
+         obj = super(Fraction, cls).__new__(cls)
+         obj._numerator = numerator
+         obj._denominator = denominator
+         return obj
++
++    def __float__(self):
++        return self._numerator / self._denominator
+ 
+     def is_integer(self):
+         """Return True if the Fraction is an integer."""
+@@ -646,7 +638,7 @@
+             def __radd__(self, other):
+                 # radd handles more types than add because there's
+                 # nothing left to fall back to.
+-                if isinstance(other, numbers.Rational):
++                if isinstance(other, (int, Fraction)):
+                     return Fraction(self.numerator * other.denominator +
+                                     other.numerator * self.denominator,
+                                     self.denominator * other.denominator)
+@@ -705,21 +697,17 @@
+                 return fallback_operator(float(a), b)
+             else:
+                 return NotImplemented
+-        forward.__name__ = '__' + fallback_operator.__name__ + '__'
+-        forward.__doc__ = monomorphic_operator.__doc__
+ 
+         def reverse(b, a):
+-            if isinstance(a, numbers.Rational):
++            if isinstance(a, (int, Fraction)):
+                 # Includes ints.
+                 return monomorphic_operator(Fraction(a), b)
+-            elif isinstance(a, numbers.Real):
++            elif isinstance(a, (int, float, Fraction)):
+                 return fallback_operator(float(a), float(b))
+-            elif handle_complex and isinstance(a, numbers.Complex):
++            elif handle_complex and isinstance(a, complex):
+                 return fallback_operator(complex(a), float(b))
+             else:
+                 return NotImplemented
+-        reverse.__name__ = '__r' + fallback_operator.__name__ + '__'
+-        reverse.__doc__ = monomorphic_operator.__doc__
+ 
+         return forward, reverse
+ 
+@@ -805,7 +793,9 @@
+             return Fraction._from_coprime_ints(t, s * db)
+         return Fraction._from_coprime_ints(t // g2, s * (db // g2))
+ 
+-    __add__, __radd__ = _operator_fallbacks(_add, operator.add)
++    _pair = _operator_fallbacks(_add, operator.add)
++    __add__ = _pair[0]
++    __radd__ = _pair[1]
+ 
+     def _sub(a, b):
+         """a - b"""
+@@ -821,7 +811,9 @@
+             return Fraction._from_coprime_ints(t, s * db)
+         return Fraction._from_coprime_ints(t // g2, s * (db // g2))
+ 
+-    __sub__, __rsub__ = _operator_fallbacks(_sub, operator.sub)
++    _pair = _operator_fallbacks(_sub, operator.sub)
++    __sub__ = _pair[0]
++    __rsub__ = _pair[1]
+ 
+     def _mul(a, b):
+         """a * b"""
+@@ -837,7 +829,9 @@
+             da //= g2
+         return Fraction._from_coprime_ints(na * nb, db * da)
+ 
+-    __mul__, __rmul__ = _operator_fallbacks(_mul, operator.mul)
++    _pair = _operator_fallbacks(_mul, operator.mul)
++    __mul__ = _pair[0]
++    __rmul__ = _pair[1]
+ 
+     def _div(a, b):
+         """a / b"""
+@@ -859,13 +853,17 @@
+             n, d = -n, -d
+         return Fraction._from_coprime_ints(n, d)
+ 
+-    __truediv__, __rtruediv__ = _operator_fallbacks(_div, operator.truediv)
++    _pair = _operator_fallbacks(_div, operator.truediv)
++    __truediv__ = _pair[0]
++    __rtruediv__ = _pair[1]
+ 
+     def _floordiv(a, b):
+         """a // b"""
+         return (a.numerator * b.denominator) // (a.denominator * b.numerator)
+ 
+-    __floordiv__, __rfloordiv__ = _operator_fallbacks(_floordiv, operator.floordiv, False)
++    _pair = _operator_fallbacks(_floordiv, operator.floordiv, False)
++    __floordiv__ = _pair[0]
++    __rfloordiv__ = _pair[1]
+ 
+     def _divmod(a, b):
+         """(a // b, a % b)"""
+@@ -873,14 +871,20 @@
+         div, n_mod = divmod(a.numerator * db, da * b.numerator)
+         return div, Fraction(n_mod, da * db)
+ 
+-    __divmod__, __rdivmod__ = _operator_fallbacks(_divmod, divmod, False)
++    _pair = _operator_fallbacks(_divmod, divmod, False)
++    __divmod__ = _pair[0]
++    __rdivmod__ = _pair[1]
+ 
+     def _mod(a, b):
+         """a % b"""
+         da, db = a.denominator, b.denominator
+         return Fraction((a.numerator * db) % (b.numerator * da), da * db)
+ 
+-    __mod__, __rmod__ = _operator_fallbacks(_mod, operator.mod, False)
++    _pair = _operator_fallbacks(_mod, operator.mod, False)
++    __mod__ = _pair[0]
++    __rmod__ = _pair[1]
++
++    del _pair
+ 
+     def __pow__(a, b, modulo=None):
+         """a ** b
+@@ -892,7 +896,7 @@
+         """
+         if modulo is not None:
+             return NotImplemented
+-        if isinstance(b, numbers.Rational):
++        if isinstance(b, (int, Fraction)):
+             if b.denominator == 1:
+                 power = b.numerator
+                 if power >= 0:
+@@ -924,7 +928,7 @@
+             # If a is an int, keep it that way if possible.
+             return a ** b._numerator
+ 
+-        if isinstance(a, numbers.Rational):
++        if isinstance(a, (int, Fraction)):
+             return Fraction(a.numerator, a.denominator) ** b
+ 
+         if b._denominator == 1:
+@@ -1001,10 +1005,10 @@
+         """a == b"""
+         if type(b) is int:
+             return a._numerator == b and a._denominator == 1
+-        if isinstance(b, numbers.Rational):
++        if isinstance(b, (int, Fraction)):
+             return (a._numerator == b.numerator and
+                     a._denominator == b.denominator)
+-        if isinstance(b, numbers.Complex) and b.imag == 0:
++        if isinstance(b, complex) and b.imag == 0:
+             b = b.real
+         if isinstance(b, float):
+             if math.isnan(b) or math.isinf(b):
+@@ -1029,7 +1033,7 @@
+ 
+         """
+         # convert other to a Rational instance where reasonable.
+-        if isinstance(other, numbers.Rational):
++        if isinstance(other, (int, Fraction)):
+             return op(self._numerator * other.denominator,
+                       self._denominator * other.numerator)
+         if isinstance(other, float):

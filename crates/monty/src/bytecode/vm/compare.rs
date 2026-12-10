@@ -7,7 +7,11 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     expressions::CmpOperator,
-    types::{PyTrait, long_int::i64_cmp_f64},
+    types::{
+        PyTrait,
+        instance::{instance_user_order, subclass_overrides},
+        long_int::i64_cmp_f64,
+    },
     value::Value,
 };
 
@@ -31,7 +35,12 @@ impl VM<'_> {
             // `in` tests membership of the *left* operand in the right one.
             CmpOperator::In => rhs.py_contains(lhs, self),
             CmpOperator::NotIn => Ok(!rhs.py_contains(lhs, self)?),
-            CmpOperator::Lt | CmpOperator::LtE | CmpOperator::Gt | CmpOperator::GtE => self.cmp_ordering(op, lhs, rhs),
+            CmpOperator::Lt | CmpOperator::LtE | CmpOperator::Gt | CmpOperator::GtE => {
+                let this = self;
+                let result = this.cmp_ordering(op, lhs, rhs)?;
+                defer_drop!(result, this);
+                result.py_bool(this)
+            }
         }
     }
 
@@ -74,27 +83,18 @@ impl VM<'_> {
     /// Evaluates an ordering comparison, preserving CPython's behavior for
     /// unordered values such as `NaN` and incomparable operand types.
     #[inline]
-    fn cmp_ordering(&mut self, op: CmpOperator, lhs: &Value, rhs: &Value) -> RunResult<bool> {
+    fn cmp_ordering(&mut self, op: CmpOperator, lhs: &Value, rhs: &Value) -> RunResult<Value> {
         if let (Value::Int(a), Value::Int(b)) = (lhs, rhs) {
-            return Ok(match op {
+            return Ok(Value::Bool(match op {
                 CmpOperator::Lt => a < b,
                 CmpOperator::LtE => a <= b,
                 CmpOperator::Gt => a > b,
                 CmpOperator::GtE => a >= b,
                 _ => unreachable!("cmp_ordering reached with a non-ordering operator"),
-            });
+            }));
         }
 
-        // A type whose ordering no `CmpOrder` describes (a `Counter` compares as
-        // a multiset) answers the operator itself. Hooked in here rather than at
-        // the opcode so the fused-assert path, which calls `cmp_values` directly,
-        // gets the same semantics.
-        if let Some(result) = lhs.py_cmp_op(rhs, op, self)? {
-            return Ok(result);
-        }
-
-        // The right operand may handle a comparison the left declines:
-        // dict_keys <= set is answered by set >= dict_keys.
+        // A strict subclass has priority on the right, even with an inherited slot.
         let reflected_op = match op {
             CmpOperator::Lt => CmpOperator::Gt,
             CmpOperator::LtE => CmpOperator::GtE,
@@ -102,12 +102,25 @@ impl VM<'_> {
             CmpOperator::GtE => CmpOperator::LtE,
             _ => unreachable!("cmp_ordering reached with a non-ordering operator"),
         };
-        if let Some(result) = rhs.py_cmp_op(lhs, reflected_op, self)? {
+        let right_first = subclass_overrides(lhs, rhs, None, self);
+        let result = if right_first {
+            ordering_slot(rhs, lhs, reflected_op, self)?
+        } else {
+            None
+        };
+        if let Some(result) = result {
+            return Ok(result);
+        }
+        if let Some(result) = ordering_slot(lhs, rhs, op, self)? {
+            return Ok(result);
+        }
+        if !right_first && let Some(result) = ordering_slot(rhs, lhs, reflected_op, self)? {
             return Ok(result);
         }
 
         lhs.py_cmp(rhs, self)?
             .test_order(op)
+            .map(Value::Bool)
             .ok_or_else(|| ExcType::type_error_ordering(op.as_str(), &lhs.py_type_name(self), &rhs.py_type_name(self)))
     }
 
@@ -131,7 +144,7 @@ impl VM<'_> {
         true
     }
 
-    /// Pops both operands and pushes a boolean comparison result.
+    /// Pops both operands and pushes their comparison result.
     /// The const operator lets dispatch specialize the implementation per opcode.
     fn compare_op<const OP: u8>(&mut self) -> Result<(), RunError> {
         // Rejects a bad `OP` at compile time, which makes the `else` dead.
@@ -155,13 +168,27 @@ impl VM<'_> {
         let lhs = this.pop();
         defer_drop!(lhs, this);
 
-        let result = this.cmp_values(op, lhs, rhs)?;
-        this.push(Value::Bool(result));
+        let result = match op {
+            CmpOperator::Lt | CmpOperator::LtE | CmpOperator::Gt | CmpOperator::GtE => {
+                this.cmp_ordering(op, lhs, rhs)?
+            }
+            _ => Value::Bool(this.cmp_values(op, lhs, rhs)?),
+        };
+        this.push(result);
         Ok(())
     }
 }
 
-/// Defines a specialized entry point for each boolean comparison opcode.
+/// Tries a user or native slot before falling back to the ordinary ordering.
+fn ordering_slot(lhs: &Value, rhs: &Value, op: CmpOperator, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
+    if let Some(result) = instance_user_order(lhs, rhs, op, vm)? {
+        Ok(Some(result))
+    } else {
+        lhs.py_cmp_op(rhs, op, vm).map(|result| result.map(Value::Bool))
+    }
+}
+
+/// Defines a specialized entry point for each comparison opcode.
 macro_rules! compare_opcodes {
     ($($name:ident => $op:ident,)*) => {
         impl VM<'_> {

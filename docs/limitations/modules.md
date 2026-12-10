@@ -6,7 +6,7 @@ Other imports ask the host, which answers with a [host module](#host-modules) or
 [`.py` file](#modules-from-files) from the working directory, and raise `ModuleNotFoundError` if it has neither.
 There is no `sys.path` or site-packages.
 
-`os.path` (also importable as `posixpath`) is the only submodule.
+`os.path` (also importable as `posixpath`) is the only public stdlib submodule.
 
 Every import of a native module builds a fresh module object; there is no `sys.modules` cache, except for
 [vendored CPython modules](#vendored-cpython-modules) and [modules from files](#modules-from-files).
@@ -38,6 +38,7 @@ in the next feed, and after a dump (see [random.md](random.md)).
 | `decimal`       | [decimal.md](decimal.md)              |
 | `errno`         | [errno.md](errno.md)                  |
 | `fnmatch`       | [fnmatch.md](fnmatch.md)              |
+| `fractions`     | [fractions.md](fractions.md)          |
 | `functools`     | [functools.md](functools.md)          |
 | `hashlib`       | [hashlib.md](hashlib.md)              |
 | `heapq`         | [vendored](#vendored-cpython-modules) |
@@ -81,29 +82,29 @@ production sandboxes never see it.
 
 Common modules that are *not* importable in Monty (non-exhaustive):
 `abc`, `argparse`, `array`, `contextlib`,
-`ctypes`, `enum`, `fractions`,
+`ctypes`, `enum`,
 `hmac`, `http`, `inspect`,
-`logging`, `multiprocessing`, `pickle`, `queue`,
+`logging`, `multiprocessing`, `numbers`, `pickle`, `queue`,
 `socket`, `struct`, `subprocess`, `tempfile`, `threading`,
 `traceback`, `unittest`, `urllib`, `uuid`, `warnings`, `weakref`,
 `zipfile`, `zlib`.
 
 `socket`, `subprocess`, `multiprocessing`, `threading` and `ctypes` are
-excluded because they would breach the sandbox. Others (`enum`, `string`)
+excluded because they would breach the sandbox. Others (`enum`, `numbers`)
 are unimplemented and may appear over time.
 
 ## Modules the type checker resolves but the runtime does not
 
-`abc`, `enum`, `typing_extensions`, `_collections_abc` and `_typeshed` support the vendored
+`abc`, `enum`, `numbers`, `typing_extensions`, `_collections_abc`, `_operator` and `_typeshed` support the vendored
 stubs, so their imports pass type checking.
-At runtime, the host must provide them or the import raises `ModuleNotFoundError`.
+At runtime, `_operator` always raises `ModuleNotFoundError`; the host must provide the others or their imports raise it too.
 The worker never requests host stubs for vendored typeshed modules: a host-provided `abc` is checked against
 typeshed's `abc` declarations.
 
 ## Vendored CPython modules
 
-`colorsys`, `heapq`, `io`, `keyword`, `operator`, `quopri`, `shlex`, `stat`, `string`, `textwrap`, `this`, `token` and `types` run Python source
-copied from the CPython 3.15 release pinned in `crates/monty/stdlib/vendor.toml`.
+`colorsys`, `fractions`, `heapq`, `io`, `keyword`, `operator`, `quopri`, `shlex`, `stat`, `statistics`, `string`, `textwrap`,
+`this`, `token` and `types` run Python source copied from the CPython 3.15 release pinned in `crates/monty/stdlib/vendor.toml`.
 See [string.md](string.md) and [types.md](types.md) for their omitted APIs.
 They differ from CPython's modules in how they are loaded:
 
@@ -179,7 +180,7 @@ raises `ModuleNotFoundError` without consulting the host.
 - `operator.indexOf()` uses `enumerate`, which is eager (see [builtins.md](builtins.md)), so it consumes the whole
     iterator before returning and runs until a resource limit on an infinite one.
 - Functions that apply an operator dispatch user dunders as the operator does (see [classes.md](classes.md)):
-    `operator.iadd()` never calls `__iadd__`, and `operator.truth()` and `operator.not_()` ignore `__bool__`.
+    `operator.iadd()` never calls `__iadd__`.
 
 Monty patches `operator` because its native types do not expose dunder methods such as `__index__` and `__getitem__`
 as attributes:

@@ -28,8 +28,8 @@ For compilation and runtime limits, see [resource limits](../resource-limits.md)
     Custom `__prepare__`, `__new__`, `__init__`, `mro`, and `__call__` hooks and callable factory metaclasses raise
     `NotImplementedError`. See [class limitations](classes.md#inheritance).
 - Decorators on functions and classes
-- Simple classes: instance methods, `__init__`, `__repr__`/`__str__`, `__eq__`/`__hash__`, `__iter__`/`__next__`,
-    `__contains__`, `__index__`, `__int__`/`__float__`, `__abs__`, `__round__`, `__floor__`/`__ceil__`/`__trunc__`,
+- Simple classes: instance methods, `__init__`, `__repr__`/`__str__`, `__eq__`/`__hash__`, ordering methods,
+    `__bool__`, `__iter__`/`__next__`, `__contains__`, `__index__`, `__int__`/`__float__`, `__abs__`, `__round__`, `__floor__`/`__ceil__`/`__trunc__`,
     `__call__`, `__getitem__`/`__setitem__`/`__delitem__`, unary `+`/`-`/`~`, binary arithmetic and reflected operators,
     class variables, nested classes, multiple inheritance, and `super()` including the zero-argument form
     (see [classes.md](classes.md#inheritance))
@@ -100,6 +100,7 @@ The following modules are present.
 | `decimal`       | [decimal.md](decimal.md)                          |
 | `errno`         | [errno.md](errno.md)                              |
 | `fnmatch`       | [fnmatch.md](fnmatch.md)                          |
+| `fractions`     | [fractions.md](fractions.md)                      |
 | `functools`     | [functools.md](functools.md)                      |
 | `hashlib`       | [hashlib.md](hashlib.md)                          |
 | `heapq`         | [modules.md](modules.md#vendored-cpython-modules) |
@@ -132,12 +133,13 @@ The following modules are present.
 | `unicodedata`   | [unicodedata.md](unicodedata.md)                  |
 
 Many of these modules implement a subset of their CPython API.
-`colorsys`, `heapq`, `io`, `keyword`, `operator`, `quopri`, `shlex`, `stat`, `string`, `textwrap`, `this`, `token` and `types` run vendored CPython source.
+`colorsys`, `fractions`, `heapq`, `io`, `keyword`, `operator`, `quopri`, `shlex`, `stat`, `statistics`, `string`, `textwrap`,
+`this`, `token` and `types` run vendored CPython source.
 `itertools` implements every exported name, and `hashlib` implements every guaranteed algorithm.
 `tomllib` and `fnmatch` implement all their public names.
 Absent names raise `AttributeError` at runtime and generally fail type checking too.
 
-Notably absent: `enum`, `contextlib`, `struct`,
+Notably absent: `enum`, `contextlib`, `numbers`, `struct`,
 `inspect`, `logging`, `traceback`, `uuid`, `urllib`.
 Some of those are absent by design — `socket`, `subprocess`, `multiprocessing`, `threading` and `ctypes` would breach
 the sandbox — and others are simply not implemented yet.

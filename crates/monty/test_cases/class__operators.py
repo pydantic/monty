@@ -263,3 +263,46 @@ assert items[0].value == 20
 n = 1
 n @= Matrix(7)
 assert n.value == 8
+
+
+# === Ordering preserves direct results and reflects through the RHS subclass ===
+class Order:
+    def __lt__(self, other):
+        return ['left']
+
+    def __le__(self, other):
+        return NotImplemented
+
+    def __ge__(self, other):
+        return ['reflected']
+
+
+class SubOrder(Order):
+    def __gt__(self, other):
+        return ['subclass']
+
+
+assert (Order() < Order()) == ['left']
+assert (Order() < SubOrder()) == ['subclass']
+assert (Order() <= Order()) == ['reflected']
+
+
+# === Truth uses the class and requires a bool result ===
+class FalseValue:
+    def __bool__(self):
+        return False
+
+
+class InvalidTruth:
+    def __bool__(self):
+        return 0
+
+
+false_value = FalseValue()
+false_value.__bool__ = lambda: True
+assert bool(false_value) is False
+try:
+    bool(InvalidTruth())
+    assert False, 'expected TypeError'
+except TypeError as exc:
+    assert str(exc) == 'InvalidTruth.__bool__() must return a bool, not int'

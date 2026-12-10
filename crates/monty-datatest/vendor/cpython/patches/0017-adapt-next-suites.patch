@@ -818,20 +818,17 @@ requiring unsupported APIs or CPython-only fixtures.
 -
 +import sys
  import unittest
++from operator import le, lt, ge, gt, eq, ne, attrgetter
  from test import support
  
--order_comparisons = le, lt, ge, gt
--equality_comparisons = eq, ne
--comparisons = order_comparisons + equality_comparisons
 +if sys.platform != 'monty':
 +    import abc
 +    import copyreg
 +    import weakref
-+    from operator import le, lt, ge, gt, eq, ne, attrgetter
 +
-+    order_comparisons = le, lt, ge, gt
-+    equality_comparisons = eq, ne
-+    comparisons = order_comparisons + equality_comparisons
+ order_comparisons = le, lt, ge, gt
+ equality_comparisons = eq, ne
+ comparisons = order_comparisons + equality_comparisons
  
  class TestCopy(unittest.TestCase):
  

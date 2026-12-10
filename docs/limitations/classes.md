@@ -433,10 +433,12 @@ every construction request. Divergences:
     `...<N lines>...`), where CPython pins the individual decorator that raised.
     Every decorator in a stack reports that same location; only the callee frame
     identifies which one raised.
-- Dunder protocols not dispatched for user-defined instances include `__new__`, `__ne__`, ordering comparisons,
-    `__bool__`, `__len__`, `__complex__`, `__format__`, and all in-place arithmetic dunders (`__iadd__`, etc.).
+- Dunder protocols not dispatched for user-defined instances include `__ne__`, `__len__`, `__complex__`,
+    `__format__`, and all in-place arithmetic dunders (`__iadd__`, etc.).
     Augmented assignment falls back to binary arithmetic rather than calling an in-place dunder.
     `__ne__` is always the negation of `__eq__`, so a custom `__ne__` is ignored.
+- `__lt__`, `__le__`, `__gt__`, `__ge__` and `__bool__` cannot suspend on an external or OS call.
+    Lexicographical comparisons of lists and tuples do not dispatch these ordering methods on their elements.
 - **Returning `bool` from `__int__` or `__index__` does not emit a `DeprecationWarning`.**
 - **Subscript assignment does not dispatch `__index__`.** `lst[obj] = x` raises
     `TypeError: list indices must be integers or slices, not Foo` where CPython
