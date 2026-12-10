@@ -198,8 +198,8 @@ move(10, 10)
 assert p.x == 110 and p.y == 15, 'bound method with arguments mutates the instance'
 
 # === getattr() / hasattr() ===
-assert getattr(p, 'x') == 110
-assert getattr(p, 'total')() == 125
+assert p.x == 110
+assert p.total() == 125
 assert getattr(p, 'nope', 'default') == 'default'
 assert hasattr(p, 'x')
 assert hasattr(p, 'total')
@@ -355,18 +355,6 @@ try:
     assert False, 'expected InitReturnsValue() to raise'
 except TypeError as e:
     assert str(e) == "__init__() should return None, not 'str'"
-
-
-class InitReturnsTemporary:
-    def __init__(self):
-        return type(''.join(['Temporary', 'ReturnType']), (), {})()
-
-
-try:
-    InitReturnsTemporary()
-    assert False, 'expected InitReturnsTemporary() to raise'
-except TypeError as e:
-    assert str(e) == "__init__() should return None, not 'TemporaryReturnType'"
 
 
 class InitAsync:

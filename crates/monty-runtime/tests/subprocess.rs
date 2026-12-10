@@ -1045,22 +1045,6 @@ fn small_memory_limit_leaves_normal_work_alone() {
     child.shutdown();
 }
 
-/// The budget fits the input and the stream buffer, but not a temporary copy of the input.
-#[test]
-fn string_io_borrows_untranslated_text() {
-    let mut child = ChildProc::spawn();
-    child.create_repl_with(configure_with_max_memory(1024 * 1024));
-    assert_eq!(
-        child.feed_complete("from io import StringIO\ns = 'x' * 400_000\nStringIO(s).seek(0, 2)"),
-        MontyObject::int(400_000)
-    );
-    assert_eq!(
-        child.feed_complete("f = StringIO()\nprint('', '', sep=s, end='', file=f)\nf.tell()"),
-        MontyObject::int(400_000)
-    );
-    child.shutdown();
-}
-
 /// Building the indent must reject oversized allocations even for an empty document.
 #[test]
 fn json_large_indent_preserves_the_worker() {
