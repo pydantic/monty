@@ -43,6 +43,48 @@ use crate::{
     },
 };
 
+/// Keeps a Python value alive while its typed view is in use.
+#[must_use]
+pub(crate) struct OwnedView<T> {
+    value: Value,
+    view: T,
+}
+
+pub(crate) trait ValueView<'h>: Sized {
+    fn from_value(value: &Value, vm: &VM<'h>) -> Option<Self>;
+}
+
+impl<'h> ValueView<'h> for PyStr<'h> {
+    fn from_value(value: &Value, vm: &VM<'h>) -> Option<Self> {
+        PyStr::from_value(value, vm)
+    }
+}
+
+impl<'h> ValueView<'h> for PyInt<'h> {
+    fn from_value(value: &Value, vm: &VM<'h>) -> Option<Self> {
+        match value.py_value(vm) {
+            PyValue::Int(integer) => Some(integer),
+            _ => None,
+        }
+    }
+}
+
+impl<T> std::ops::Deref for OwnedView<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.view
+    }
+}
+
+impl<T, C: ContainsHeap> DropWithContext<C> for OwnedView<T> {
+    fn drop_with(self, ctx: &mut C) {
+        // A heap view must release its reader before the last reference can be dropped.
+        drop(self.view);
+        self.value.drop_with(ctx);
+    }
+}
+
 /// Primary value type representing Python objects at runtime.
 ///
 /// Stores immediate values directly and arena objects through `Ref(HeapId)`.
@@ -911,6 +953,14 @@ impl<C: ContainsHeap> DropWithContext<C> for Value {
 }
 
 impl Value {
+    /// Returns the original value if it cannot be viewed as `T`.
+    pub(crate) fn into_view<'h, T: ValueView<'h>>(self, vm: &VM<'h>) -> Result<OwnedView<T>, Self> {
+        match T::from_value(&self, vm) {
+            Some(view) => Ok(OwnedView { value: self, view }),
+            None => Err(self),
+        }
+    }
+
     /// Allocates a heap payload and transfers its initial reference to the returned value.
     pub(crate) fn allocate<T: HeapPayload>(payload: T, heap: &Heap) -> Self {
         Self::Ref(heap.allocate(payload.into_heap_data()))
@@ -2513,7 +2563,7 @@ mod tests {
     use crate::{
         heap::TrackedHeap,
         run::{Program, SessionTables},
-        types::{LongInt, str::allocate_string_on_heap},
+        types::{LongInt, py_trait::PyObjectIdentity, str::allocate_string_on_heap},
     };
 
     #[test]
@@ -2570,6 +2620,58 @@ mod tests {
         assert_eq!(name.as_str(&heap, &Interns::default()), "abcdefghijklmno");
         name.drop_with(&mut heap);
         value.drop_with(&mut heap);
+    }
+
+    #[test]
+    fn into_view_preserves_string_storage() {
+        let mut heap = TrackedHeap::new(16, ResourceTracker::default());
+        let mut tables = SessionTables::default();
+        Program::for_tests().with_test_vm(&mut heap, &mut tables, |vm| {
+            for (value, text) in [
+                (Value::InternString(StringId::EMPTY), ""),
+                (Value::from_str("inline", vm.heap), "inline"),
+                (
+                    allocate_string_on_heap("owned heap string", vm.heap),
+                    "owned heap string",
+                ),
+            ] {
+                let identity = value.py_value(vm).py_identity();
+                let view = value.into_view::<PyStr>(vm).unwrap();
+                assert!(view.py_identity() == identity);
+                assert_eq!(view.as_str(vm), text);
+                view.drop_with(vm);
+            }
+        });
+    }
+
+    #[test]
+    fn into_view_preserves_integer_storage_and_returns_mismatched_values() {
+        let (mut heap, integer) = create_heap_with_longint(BigInt::from(42));
+        let mut tables = SessionTables::default();
+        let big =
+            crate::intern::CompileInterns::direct(&mut tables.interns).intern_long_int(BigInt::from(1_u128 << 100));
+        Program::for_tests().with_test_vm(&mut heap, &mut tables, |vm| {
+            let Err(value) = Value::Ref(integer).into_view::<PyStr>(vm) else {
+                panic!("expected a non-string value");
+            };
+            assert!(matches!(value, Value::Ref(id) if id == integer));
+
+            for (value, expected) in [
+                (value, Some(42)),
+                (Value::Int(-7), Some(-7)),
+                (Value::InternLongInt(big), None),
+            ] {
+                let identity = value.py_value(vm).py_identity();
+                let view = value.into_view::<PyInt>(vm).unwrap();
+                assert!(view.py_identity() == identity);
+                assert_eq!(view.to_i64(vm), expected);
+                view.drop_with(vm);
+            }
+            assert!(matches!(
+                Value::Bool(true).into_view::<PyInt>(vm),
+                Err(Value::Bool(true))
+            ));
+        });
     }
 
     #[test]
