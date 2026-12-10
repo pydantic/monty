@@ -27,6 +27,7 @@ use crate::{
         bytes::bytes_repr,
         long_int::INT_MAX_STR_DIGITS,
         str::{PyStr, StringRepr},
+        unicode_type::ascii_decimal_digits,
     },
     value::Value,
 };
@@ -298,8 +299,10 @@ pub(crate) fn union_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// - Leading/trailing whitespace (e.g. `"  1.5  "`)
 /// - The special values `inf`, `-inf`, `infinity`, and `nan` (case-insensitive)
 /// - Underscore digit separators, strictly between two digits (`1_000.5`, `1e1_0`)
+/// - Unicode decimal digits, such as Arabic-Indic or fullwidth ones (`'١.٥'`, `'１.５'`)
 pub(crate) fn parse_f64_from_str(value: &str) -> RunResult<f64> {
-    parse_f64(value).ok_or_else(|| value_error_could_not_convert_string_to_float(StringRepr(value)))
+    parse_f64(&ascii_decimal_digits(value))
+        .ok_or_else(|| value_error_could_not_convert_string_to_float(StringRepr(value)))
 }
 
 /// Parses ASCII bytes without accepting Unicode digits or whitespace encoded as UTF-8.
@@ -440,6 +443,7 @@ fn int_base(base: Value, vm: &mut VM<'_>) -> RunResult<u32> {
 /// Parses a Python `int()` string argument into an `Int` or `LongInt`.
 ///
 /// `base` is `0` (auto-detect from a `0x`/`0o`/`0b` prefix) or `2..=36`.
+/// Unicode decimal digits count as their ASCII digits; errors repr the original string.
 /// Returns `Value::Int` if the value fits in i64, otherwise allocates a
 /// `LongInt` on the heap. Returns `ValueError` on failure.
 fn parse_int_from_str(value: &str, base: u32, heap: &Heap) -> RunResult<Value> {
@@ -450,7 +454,8 @@ fn parse_int_from_str(value: &str, base: u32, heap: &Heap) -> RunResult<Value> {
     {
         return Ok(Value::Int(int));
     }
-    let trimmed = value.trim();
+    let digits = ascii_decimal_digits(value);
+    let trimmed = digits.trim();
     // Preserve the allocation-free path for whitespace-padded i64 values
     // without retrying unchanged inputs that already failed above.
     if base == 10

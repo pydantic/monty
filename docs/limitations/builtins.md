@@ -137,11 +137,6 @@ It differs from CPython's:
     (`encode`, `decode`,
     `expandtabs`, `splitlines`, `replace`, …) already match; the remainder
     need a per-function `at_most_total` audit.
-- **`int(x, base=10)`** — string/bytes parsing accepts ASCII digits only;
-    CPython also accepts non-ASCII Unicode decimal digits (`int('١٢')` == 12),
-    which Monty rejects with `invalid literal for int() with base 10`.
-- **`float(x)`** — string parsing accepts ASCII digits only; CPython also accepts Unicode decimal digits
-    (`float('١.٥')` == 1.5), which Monty rejects with `could not convert string to float`.
 - **`slice`** — slice bounds and the `length` argument to `slice.indices(length)` are saturated to `i64::MIN`/`i64::MAX` when outside the `i64` range; sequence lengths are represented as `usize`.
 - **User-defined equality in range membership** — Monty does not iterate over the range to compare an arbitrary
     probe with its elements. CPython can fall back to that comparison for objects outside its integer fast path.
