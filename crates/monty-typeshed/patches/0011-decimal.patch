@@ -2,7 +2,7 @@ Keep the Decimal API and constants that Monty implements.
 
 --- a/decimal.pyi
 +++ b/decimal.pyi
-@@ -1,40 +1,16 @@
+@@ -1,43 +1,17 @@
 -import numbers
 +# Monty's `decimal`: the upstream typeshed `decimal.pyi` with the names it
 +# re-exports from `_decimal` defined inline, since `_decimal` is not importable.
@@ -32,26 +32,29 @@ Keep the Decimal API and constants that Monty implements.
 -    localcontext as localcontext,
 -    setcontext as setcontext,
 -)
+ from _typeshed import FloatInt
 -from collections.abc import Container, Sequence
 +from collections.abc import Sequence
  from types import TracebackType
--from typing import Any, ClassVar, Literal, NamedTuple, final, overload, type_check_only
--from typing_extensions import Self, TypeAlias, disjoint_base
--
--if sys.version_info >= (3, 14):
--    from _decimal import IEEE_CONTEXT_MAX_BITS as IEEE_CONTEXT_MAX_BITS, IEEEContext as IEEEContext
+-from typing import Any, ClassVar, Literal, NamedTuple, TypeAlias, final, overload, type_check_only
 +from typing import Any, Final, Literal, NamedTuple, TypeAlias, final, overload, type_check_only
 +
-+from typing_extensions import Self, disjoint_base
+ from typing_extensions import Self, disjoint_base
  
+-if sys.version_info >= (3, 14):
+-    from _decimal import IEEE_CONTEXT_MAX_BITS as IEEE_CONTEXT_MAX_BITS, IEEEContext as IEEEContext
+-if sys.version_info >= (3, 15):
+-    from _decimal import SPEC_VERSION as SPEC_VERSION
+-
  _Decimal: TypeAlias = Decimal | int
- _DecimalNew: TypeAlias = Decimal | float | str | tuple[int, Sequence[int], int]
--_ComparableNum: TypeAlias = Decimal | float | numbers.Rational
+-_DecimalNew: TypeAlias = Decimal | FloatInt | str | tuple[int, Sequence[int], int]
+-_ComparableNum: TypeAlias = Decimal | FloatInt | numbers.Rational
++_DecimalNew: TypeAlias = Decimal | float | str | tuple[int, Sequence[int], int]
 +_ComparableNum: TypeAlias = Decimal | float
  _TrapType: TypeAlias = type[DecimalException]
  
  # At runtime, these classes are implemented in C as part of "_decimal".
-@@ -51,7 +27,7 @@
+@@ -54,7 +28,7 @@
  class DecimalTuple(NamedTuple):
      sign: int
      digits: tuple[int, ...]
@@ -60,7 +63,7 @@ Keep the Decimal API and constants that Monty implements.
  
  class DecimalException(ArithmeticError): ...
  class Clamped(DecimalException): ...
-@@ -70,7 +46,7 @@
+@@ -73,7 +47,7 @@
  
  @disjoint_base
  class Decimal:
@@ -68,8 +71,8 @@ Keep the Decimal API and constants that Monty implements.
 +    def __new__(cls, value: _DecimalNew = '0', context: Context | None = None) -> Self: ...
      if sys.version_info >= (3, 14):
          @classmethod
-         def from_number(cls, number: Decimal | float, /) -> Self: ...
-@@ -123,7 +99,7 @@
+         def from_number(cls, number: Decimal | FloatInt, /) -> Self: ...
+@@ -128,7 +102,7 @@
      def __floor__(self) -> int: ...
      def __ceil__(self) -> int: ...
      def fma(self, other: _Decimal, third: _Decimal, context: Context | None = None) -> Decimal: ...
@@ -78,16 +81,7 @@ Keep the Decimal API and constants that Monty implements.
      def normalize(self, context: Context | None = None) -> Decimal: ...
      def quantize(self, exp: _Decimal, rounding: str | None = None, context: Context | None = None) -> Decimal: ...
      def same_quantum(self, other: _Decimal, context: Context | None = None) -> bool: ...
-@@ -180,7 +156,7 @@
-     # even settable attributes like `prec` and `rounding`,
-     # but that's inexpressible in the stub.
-     # Type checkers either ignore it or misinterpret it
--    # if you add a `def __delattr__(self, name: str, /) -> NoReturn` method to the stub
-+    # if you add a `def __delattr__(self, name: str, /) -> Never` method to the stub
-     prec: int
-     rounding: str
-     Emin: int
-@@ -197,19 +173,18 @@
+@@ -202,20 +176,19 @@
          Emax: int | None = None,
          capitals: int | None = None,
          clamp: int | None = None,
@@ -108,11 +102,13 @@ Keep the Decimal API and constants that Monty implements.
      def Etiny(self) -> int: ...
      def Etop(self) -> int: ...
 -    def create_decimal(self, num: _DecimalNew = "0", /) -> Decimal: ...
+-    def create_decimal_from_float(self, f: FloatInt, /) -> Decimal: ...
 +    def create_decimal(self, num: _DecimalNew = '0', /) -> Decimal: ...
-     def create_decimal_from_float(self, f: float, /) -> Decimal: ...
++    def create_decimal_from_float(self, f: float, /) -> Decimal: ...
      def abs(self, x: _Decimal, /) -> Decimal: ...
      def add(self, x: _Decimal, y: _Decimal, /) -> Decimal: ...
-@@ -272,3 +247,52 @@
+     def canonical(self, x: Decimal, /) -> Decimal: ...
+@@ -277,3 +250,52 @@
      def to_integral_exact(self, x: _Decimal, /) -> Decimal: ...
      def to_integral_value(self, x: _Decimal, /) -> Decimal: ...
      def to_integral(self, x: _Decimal, /) -> Decimal: ...

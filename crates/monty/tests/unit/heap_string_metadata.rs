@@ -1,5 +1,9 @@
 use super::*;
 
+fn char_len(value: &HeapStr) -> usize {
+    value.checked_char_len(|| Ok::<_, ()>(())).unwrap()
+}
+
 #[test]
 fn ascii_detection_polls_until_classified() {
     let ascii = HeapStr::new("a".repeat(128 * 1024).into_boxed_str());
@@ -32,6 +36,16 @@ fn ascii_detection_polls_until_classified() {
 }
 
 #[test]
+fn ascii_detection_polls_starting_at_one_chunk() {
+    let short = HeapStr::new("a".repeat(64 * 1024 - 1).into_boxed_str());
+    assert_eq!(short.checked_is_ascii(|| Err("deadline")), Ok(true));
+
+    let full_chunk = HeapStr::new("a".repeat(64 * 1024).into_boxed_str());
+    assert_eq!(full_chunk.checked_is_ascii(|| Err("deadline")), Err("deadline"));
+    assert_eq!(full_chunk.known_char_len(), None);
+}
+
+#[test]
 fn interrupted_character_count_is_retried_before_caching() {
     let value = HeapStr::new("a中".repeat(40_000).into_boxed_str());
     let checks = Cell::new(0);
@@ -54,14 +68,14 @@ fn ascii_checks_do_not_force_unicode_character_counts() {
     assert_eq!(value.char_len.get(), 1);
     assert!(!value.is_ascii());
     assert_eq!(value.char_len.get(), 1);
-    assert_eq!(value.char_len(), 4096);
+    assert_eq!(char_len(&value), 4096);
     assert_eq!(value.known_char_len(), Some(4096));
     assert!(!value.is_ascii());
 
     let ascii = HeapStr::new("a".repeat(4096).into_boxed_str());
     assert!(ascii.is_ascii());
     assert_eq!(ascii.known_char_len(), Some(4096));
-    assert_eq!(ascii.char_len(), 4096);
+    assert_eq!(char_len(&ascii), 4096);
 }
 
 #[test]
@@ -76,10 +90,10 @@ fn short_heap_strings_do_not_confuse_counts_with_sentinels() {
             // Exercise both access orders, including repeated reads of sentinel-sized counts.
             let clone = value.clone();
             for _ in 0..3 {
-                assert_eq!(value.char_len(), count, "{text:?}");
+                assert_eq!(char_len(&value), count, "{text:?}");
                 assert_eq!(value.is_ascii(), text.is_ascii(), "{text:?}");
                 assert_eq!(clone.is_ascii(), text.is_ascii(), "{text:?}");
-                assert_eq!(clone.char_len(), count, "{text:?}");
+                assert_eq!(char_len(&clone), count, "{text:?}");
             }
         }
     }
@@ -92,9 +106,9 @@ fn clones_preserve_metadata_and_snapshots_restart_lazily() {
     assert_eq!(value.char_len.get(), 1);
     let clone = value.clone();
     assert_eq!(clone.char_len.get(), 1);
-    assert_eq!(clone.char_len(), 4096);
+    assert_eq!(char_len(&clone), 4096);
     assert_eq!(value.char_len.get(), 1);
-    assert_eq!(value.char_len(), 4096);
+    assert_eq!(char_len(&value), 4096);
 
     let encoded = minicbor_serde::to_vec(&value).unwrap();
     assert_eq!(encoded, minicbor_serde::to_vec(&text).unwrap());
@@ -102,7 +116,7 @@ fn clones_preserve_metadata_and_snapshots_restart_lazily() {
     assert_eq!(restored.char_len.get(), 0);
     assert_eq!(restored.known_char_len(), None);
     assert!(!restored.is_ascii());
-    assert_eq!(restored.char_len(), 4096);
+    assert_eq!(char_len(&restored), 4096);
     assert_eq!(
         size_of::<HeapStr>(),
         size_of::<(Box<str>, Cell<Option<HashValue>>, usize)>()
@@ -115,7 +129,7 @@ fn known_counts_include_short_unknown_heap_strings() {
         let value = HeapStr::new(text.into());
         assert_eq!(value.known_char_len(), Some(text.chars().count()), "{text:?}");
         assert_eq!(value.is_ascii(), text.is_ascii(), "{text:?}");
-        assert_eq!(value.char_len(), text.chars().count(), "{text:?}");
+        assert_eq!(char_len(&value), text.chars().count(), "{text:?}");
     }
     let value = HeapStr::new("éabc".into());
     assert_eq!(value.known_char_len(), None);

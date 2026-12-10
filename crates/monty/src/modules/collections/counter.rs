@@ -10,8 +10,6 @@
 
 use std::{cmp::Ordering, mem};
 
-use smallvec::smallvec;
-
 use crate::{
     args::{ArgValues, KwargsValues},
     bytecode::{CallResult, VM},
@@ -25,20 +23,20 @@ use crate::{
     resource_checks::check_repeat_size,
     sorting::{py_eq_item, py_lt, sort_indices, sort_indices_by},
     types::{
-        Dict, List, PyTrait, Type, allocate_tuple, dict::dict_update, iter::collect_owned_iterable,
-        key_hash::plain_hash, py_trait::CmpOrder,
+        Dict, List, PyTrait, Tuple, Type, dict::dict_update, iter::collect_owned_iterable, key_hash::plain_hash,
+        py_trait::CmpOrder, str::PyStr,
     },
-    value::{EitherStr, VALUE_SIZE, Value},
+    value::{VALUE_SIZE, Value},
 };
 
 /// Counter's Python-defined methods accept native mappings without a Counter descriptor check.
-pub(crate) fn call_unbound(
-    attr: &EitherStr,
+pub(crate) fn call_unbound<'h>(
+    attr: &PyStr<'h>,
     call: MethodCall,
     args: ArgValues,
-    vm: &mut VM<'_>,
+    vm: &mut VM<'h>,
 ) -> RunResult<CallResult> {
-    let name = attr.static_string(vm.interns);
+    let name = attr.static_string(vm);
     if !matches!(
         name,
         Some(
@@ -59,7 +57,7 @@ pub(crate) fn call_unbound(
             args.drop_with(vm);
             return Err(ExcType::type_error(format!(
                 "Counter.{}() missing 1 required positional argument: 'self'",
-                attr.as_str(vm.interns)
+                attr.as_str(vm)
             )));
         }
     };
@@ -490,7 +488,7 @@ pub(crate) fn counter_most_common<'h>(
 
     // CPython's `heapq.nlargest(0, ...)` returns before comparing anything.
     if limit == Some(0) {
-        return Ok(Value::allocate(List::new(Vec::new()), vm.heap));
+        return Ok(List::empty(vm.heap));
     }
     // Snapshot the entries before ordering: comparing counts can run a user
     // `__eq__` that mutates the Counter, so the ordered indices must refer to
@@ -513,13 +511,10 @@ pub(crate) fn counter_most_common<'h>(
         .iter()
         .map(|&i| {
             let (key, count) = &pairs[i];
-            allocate_tuple(
-                smallvec![key.clone_with_heap(vm.heap), count.clone_with_heap(vm.heap)],
-                vm.heap,
-            )
+            Tuple::two([key.clone_with_heap(vm.heap), count.clone_with_heap(vm.heap)], vm.heap)
         })
         .collect();
-    Ok(Value::allocate(List::new(items), vm.heap))
+    Ok(List::allocate(items, vm.heap))
 }
 
 /// Indices of the `n` largest of `counts` (`n > 0`), largest first, picked as CPython's
@@ -534,7 +529,7 @@ fn nlargest(n: usize, counts: &[Value], vm: &mut VM<'_>) -> RunResult<Vec<usize>
         // CPython's shortcut: `max()`, which keeps the first of equal counts.
         let mut best = 0;
         for i in 1..counts.len() {
-            vm.heap.tracker.check_time_every(i)?;
+            vm.heap.tracker().check_time_every(i)?;
             if vm.cmp_values(CmpOperator::Gt, &counts[i], &counts[best])? {
                 best = i;
             }
@@ -556,7 +551,7 @@ fn nlargest_heap(n: usize, counts: &[Value], vm: &mut VM<'_>) -> RunResult<Vec<u
     heapify(&mut heap, counts, vm)?;
     let mut rank = n;
     for (i, count) in counts.iter().enumerate().skip(n) {
-        vm.heap.tracker.check_time_every(i)?;
+        vm.heap.tracker().check_time_every(i)?;
         if py_lt(&counts[heap[0].index], count, vm)? {
             heap[0] = HeapEntry { index: i, rank };
             sift_up(&mut heap, 0, counts, vm)?;
@@ -676,7 +671,7 @@ pub(crate) fn counter_elements<'h>(
     // large count (e.g. `c['a'] = 10**18`) would otherwise attempt to build a
     // multi-exabyte Rust-heap `Vec` before returning a graceful error.
     let total = lengths.iter().fold(0usize, |acc, len| acc.saturating_add(*len));
-    check_repeat_size(VALUE_SIZE, total, &vm.heap.tracker)?;
+    check_repeat_size(VALUE_SIZE, total, vm.heap.tracker())?;
 
     // `Vec::new()` (not `with_capacity(total)`): `total` is attacker-controlled,
     // and `check_repeat_size` above is the real guard (it fires before this loop
@@ -687,7 +682,7 @@ pub(crate) fn counter_elements<'h>(
             items.push(key.clone_with_heap(vm.heap));
         }
     }
-    Ok(Value::allocate(List::new(items), vm.heap))
+    Ok(List::allocate(items, vm.heap))
 }
 
 /// The four binary `Counter` algebra operators.

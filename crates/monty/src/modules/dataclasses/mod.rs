@@ -28,7 +28,6 @@ use self::{
 };
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::Builtins,
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
@@ -39,7 +38,7 @@ use crate::{
         typing::{self, HintFormat, HintsRequest, HintsTask},
     },
     types::{
-        Class, Dict, ForwardRef, GenericAlias, Module, PyTrait, TupleVec, Type, TypeRef, allocate_tuple,
+        Class, Dict, ForwardRef, GenericAlias, Module, PyTrait, Tuple, TupleVec, Type, TypeRef,
         generic_alias::AliasOrigin,
         host_class::host_class_type,
         instance::{class_defines, namespace_member},
@@ -80,7 +79,7 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
     );
     module.set_attr(
         StaticStrings::FrozenInstanceError,
-        Value::Builtin(Builtins::Type(Type::FrozenInstanceError)),
+        Value::from(Type::FrozenInstanceError),
         vm,
     );
     module.set_attr(
@@ -432,8 +431,7 @@ fn store_match_args<'h>(class: &HeapReadMut<'h, Class>, fields_id: HeapId, vm: &
         .into_iter()
         .map(|(name, _)| Value::InternString(name))
         .collect();
-    let match_args = allocate_tuple(names, vm.heap);
-    let replaced = class.set_attr(Value::InternString(name_id), match_args, vm)?;
+    let replaced = class.set_attr(Value::InternString(name_id), Tuple::allocate(names, vm.heap), vm)?;
     replaced.drop_with(vm);
     Ok(())
 }
@@ -456,7 +454,7 @@ fn install_generated_methods<'h>(
     let class_name = class
         .get(installer.heap())
         .name()
-        .as_str(installer.interns())
+        .as_str(installer.heap(), installer.interns())
         .to_owned();
     let names: Vec<StringId> = adopted_field_ids(fields_id, installer.heap())
         .into_iter()
@@ -511,7 +509,7 @@ fn install_generated_methods<'h>(
 
 /// Each field's `__init__` parameter: its name and the default or factory
 /// captured at decoration, as owned references for the method to hold.
-fn init_fields(fields_id: HeapId, heap: &Heap) -> Vec<(StringId, FieldInit)> {
+fn init_fields(fields_id: HeapId, heap: &HeapReader<'_>) -> Vec<(StringId, FieldInit)> {
     adopted_field_ids(fields_id, heap)
         .into_iter()
         .map(|(name, field_id)| {
@@ -716,11 +714,10 @@ fn annotations_dict<'a>(annotations: &Value, vm: &'a VM<'_>) -> &'a Dict {
 /// also matches by name; `None` for an evaluated object.
 fn annotation_text(annotation: &Value, vm: &VM<'_>) -> Option<String> {
     match annotation {
-        value if let Some(forward_ref) = value.get_as::<ForwardRef>(vm.heap) => forward_ref
-            .arg()
-            .as_either_str(vm.heap)
-            .map(|s| s.into_string(vm.interns)),
-        _ => annotation.as_either_str(vm.heap).map(|s| s.into_string(vm.interns)),
+        value if let Some(forward_ref) = value.get_as::<ForwardRef>(vm.heap) => {
+            forward_ref.arg().as_str(vm).map(str::to_owned)
+        }
+        _ => annotation.as_str(vm).map(str::to_owned),
     }
 }
 

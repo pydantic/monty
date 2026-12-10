@@ -273,7 +273,7 @@ for search in (
         search()
         assert False, 'expected TypeError'
     except TypeError as e:
-        assert str(e) == 'slice indices must be integers or None or have an __index__ method'
+        assert str(e) == 'slice indices must be integers or have an __index__ method'
 
 # === Phase 4: Strip/trim methods ===
 
@@ -312,11 +312,18 @@ assert 'a,b,c'.split(',') == ['a', 'b', 'c']
 assert 'a,b,c'.split(',', 1) == ['a', 'b,c']
 assert '  a  b  '.split() == ['a', 'b']
 assert 'hello'.split('x') == ['hello']
+assert 'aa<>bb<><>'.split('<>') == ['aa', 'bb', '', '']
+assert '　alpha beta  '.split(maxsplit=0) == ['alpha beta  ']
+assert '　alpha beta  '.split(maxsplit=1) == ['alpha', 'beta  ']
+assert '　  '.split(maxsplit=1) == []
 
 # rsplit()
 assert 'a b c'.rsplit() == ['a', 'b', 'c']
 assert 'a,b,c'.rsplit(',') == ['a', 'b', 'c']
 assert 'a,b,c'.rsplit(',', 1) == ['a,b', 'c']
+assert '<><>alpha<>beta<><>'.rsplit('<>') == ['', '', 'alpha', 'beta', '', '']
+assert '  alpha beta　'.rsplit(maxsplit=0) == ['  alpha beta']
+assert '　  '.rsplit(maxsplit=1) == []
 # Multi-byte whitespace must not panic on UTF-8 boundary (U+00A0, U+3000).
 assert 'hello world'.rsplit(maxsplit=1) == ['hello', 'world']
 assert 'a　b　c'.rsplit(maxsplit=1) == ['a　b', 'c']
@@ -373,6 +380,9 @@ assert 'hello'.replace('l', 'L', 1) == 'heLlo'
 assert 'hello'.replace('x', 'y') == 'hello'
 assert 'aaa'.replace('a', 'b') == 'bbb'
 assert ''.replace('a', 'b') == ''
+assert 'é猫'.replace('', '-') == '-é-猫-'
+assert 'é猫'.replace('', '-', 2) == '-é-猫'
+assert 'é猫'.replace('', '-', 0) == 'é猫'
 
 # center()
 assert 'hi'.center(6) == '  hi  '
@@ -444,12 +454,12 @@ try:
     'hello'.startswith(42, 'x')
     assert False, 'expected startswith bad start to raise'
 except TypeError as exc:
-    assert str(exc) == 'slice indices must be integers or None or have an __index__ method'
+    assert str(exc) == 'slice indices must be integers or have an __index__ method'
 try:
     'hello'.endswith(('lo', 1), None, 'x')
     assert False, 'expected endswith bad end to raise'
 except TypeError as exc:
-    assert str(exc) == 'slice indices must be integers or None or have an __index__ method'
+    assert str(exc) == 'slice indices must be integers or have an __index__ method'
 
 # bool is accepted as a slice index (int subtype)
 assert 'hello'.startswith('ello', True) == True

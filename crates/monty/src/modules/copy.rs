@@ -6,6 +6,8 @@
 //! raises the `TypeError` CPython's pickler would. `__copy__`/`__deepcopy__`
 //! are still honoured. Divergences are listed in `limitations/copy.md`.
 
+use std::iter::once;
+
 use crate::{
     args::{ArgValues, FromArgs},
     builtins::object::Object,
@@ -68,23 +70,19 @@ fn call_copy(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     shallow_copy(x, vm)
 }
 
-/// CPython's signature. `_nil` is its private "missing from `memo`" sentinel,
-/// accepted for arity parity and never read.
+/// Arguments to `copy.deepcopy(x, memo=None)`.
 #[derive(FromArgs)]
 #[from_args(name = "deepcopy", style = def)]
 struct DeepcopyArgs {
     x: Value,
     #[from_args(default = Value::None, static_string = "Memo")]
     memo: Value,
-    #[from_args(default = Value::None, static_string = "NilSentinel")]
-    _nil: Value,
 }
 
 /// `copy.deepcopy(x, memo=None)`: rebuilds `x` and everything it holds.
 fn call_deepcopy(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let DeepcopyArgs { x, memo, _nil: nil } = DeepcopyArgs::from_args(args, vm)?;
+    let DeepcopyArgs { x, memo } = DeepcopyArgs::from_args(args, vm)?;
     defer_drop!(x, vm);
-    defer_drop!(nil, vm);
     let memo = Memo::new(memo, vm)?;
     let mut guard = DropGuard::new(memo, vm);
     let (memo, vm) = guard.as_parts_mut();
@@ -111,7 +109,7 @@ fn shallow_copy(value: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
             HeapReadOutput::Object(_) => Ok(Value::allocate(Object, vm.heap)),
             HeapReadOutput::List(list) => {
                 let items = clone_items(list.get(vm.heap).len(), vm, |index, vm| list.clone_item(index, vm))?;
-                Ok(Value::allocate(List::new(items), vm.heap))
+                Ok(List::allocate(items, vm.heap))
             }
             HeapReadOutput::Dict(dict) => {
                 let pairs = dict.clone_all_pairs(vm)?;
@@ -419,13 +417,13 @@ pub(crate) fn deep_copy_attrs(
     // Preflighted whole, for the reason the dict copy is: the loop below
     // rejects a resize rather than following it, so this is the final width.
     vm.heap
-        .tracker
+        .tracker()
         .check_allocation(expected_len.saturating_mul(2 * VALUE_SIZE))?;
     // `__dict__` is a dict, and CPython copies it by iterating it.
     let mut cursor = TableCursor::new(expected_len);
     for index in 0.. {
         let (_, vm) = guard.as_parts_mut();
-        vm.heap.tracker.check_time_every(index)?;
+        vm.heap.tracker().check_time_every(index)?;
         let Some((key, value)) = attrs(source_id, vm).clone_next_pair(&mut cursor, vm.heap)? else {
             break;
         };
@@ -442,23 +440,26 @@ pub(crate) fn deep_copy_attrs(
     Ok(copy)
 }
 
-/// Deep-copies `len` items into a vector, for the immutable containers that
-/// cannot be built until they have all of them.
-pub(crate) fn deep_copy_slots<'h>(
+/// Deep-copies the items of an immutable container before allocating the copy.
+pub(crate) fn deep_copy_slots<'h, Slots>(
     len: usize,
     memo: &mut Memo,
     vm: &mut VM<'h>,
+    with_capacity: impl FnOnce(usize) -> Slots,
     mut clone_item: impl FnMut(usize, &mut VM<'h>) -> Value,
-) -> RunResult<Vec<Value>> {
-    vm.heap.tracker.check_allocation(len.saturating_mul(VALUE_SIZE))?;
-    let mut guard = DropGuard::new(Vec::with_capacity(len), vm);
+) -> RunResult<Slots>
+where
+    Slots: Extend<Value> + DropWithContext<VM<'h>>,
+{
+    vm.heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
+    let mut guard = DropGuard::new(with_capacity(len), vm);
     for index in 0..len {
         let (copied, vm) = guard.as_parts_mut();
-        vm.heap.tracker.check_time_every(index)?;
+        vm.heap.tracker().check_time_every(index)?;
         let item = clone_item(index, vm);
         let result = deep_copy(&item, memo, vm);
         item.drop_with(vm);
-        copied.push(result?);
+        copied.extend(once(result?));
     }
     let (copied, _) = guard.into_parts();
     Ok(copied)
@@ -563,7 +564,7 @@ impl Memo {
         if let Some(replaced) = dict.set(key, value, vm)? {
             replaced.drop_with(vm);
         }
-        vm.heap.tracker.check_allocation(VALUE_SIZE)?;
+        vm.heap.tracker().check_allocation(VALUE_SIZE)?;
         self.keep_alive.push(source.clone_with_heap(vm.heap));
         Ok(())
     }
@@ -601,11 +602,11 @@ pub(crate) fn clone_items<'h>(
     vm: &mut VM<'h>,
     mut clone_item: impl FnMut(usize, &mut VM<'h>) -> Value,
 ) -> RunResult<Vec<Value>> {
-    vm.heap.tracker.check_allocation(len.saturating_mul(VALUE_SIZE))?;
+    vm.heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
     let mut guard = DropGuard::new(Vec::with_capacity(len), vm);
     for index in 0..len {
         let (items, vm) = guard.as_parts_mut();
-        vm.heap.tracker.check_time_every(index)?;
+        vm.heap.tracker().check_time_every(index)?;
         items.push(clone_item(index, vm));
     }
     Ok(guard.into_inner())
@@ -616,13 +617,13 @@ pub(crate) fn clone_items<'h>(
 fn clone_attrs(id: HeapId, vm: &mut VM<'_>) -> RunResult<Vec<(Value, Value)>> {
     let len = attrs(id, vm).len();
     vm.heap
-        .tracker
+        .tracker()
         .check_allocation(len.saturating_mul(2).saturating_mul(VALUE_SIZE))?;
     let mut guard = DropGuard::new(Vec::with_capacity(len), vm);
     let (pairs, vm) = guard.as_parts_mut();
     // One borrow for the whole snapshot, so no user code can run under it.
     for (index, (key, value)) in attrs(id, vm).iter().enumerate() {
-        vm.heap.tracker.check_time_every(index)?;
+        vm.heap.tracker().check_time_every(index)?;
         pairs.push((key.clone_with_heap(vm.heap), value.clone_with_heap(vm.heap)));
     }
     Ok(guard.into_inner())
@@ -651,7 +652,7 @@ fn insert_pairs(dict_id: HeapId, pairs: Vec<(Value, Value)>, vm: &mut VM<'_>) ->
     let pairs = pairs.into_iter();
     defer_drop_mut!(pairs, vm);
     for index in 0.. {
-        vm.heap.tracker.check_time_every(index)?;
+        vm.heap.tracker().check_time_every(index)?;
         let Some((key, value)) = pairs.next() else {
             break;
         };
@@ -673,7 +674,7 @@ fn insert_attrs(id: HeapId, pairs: Vec<(Value, Value)>, vm: &mut VM<'_>) -> RunR
     let pairs = pairs.into_iter();
     defer_drop_mut!(pairs, vm);
     for index in 0.. {
-        vm.heap.tracker.check_time_every(index)?;
+        vm.heap.tracker().check_time_every(index)?;
         let Some((key, value)) = pairs.next() else {
             break;
         };

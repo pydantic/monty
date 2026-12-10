@@ -18,11 +18,12 @@ use crate::{
     intern::StaticStrings,
     os_dispatch::PostConversionEffect,
     types::{
-        Dict, List, LongInt,
+        Dict, List, LongInt, PyTrait,
         file::apply_buffer_store,
+        list::ListBuilder,
         long_int::{check_decimal_digit_count, decimal_digit_count_ascii},
     },
-    value::{VALUE_SIZE, Value},
+    value::Value,
 };
 
 /// Internal error used while building Monty values from streamed JSON.
@@ -56,39 +57,37 @@ type ParseResult<T> = Result<T, JsonLoadError>;
 /// parser so the lower-level iterator path preserves the same safety boundary.
 const JSON_RECURSION_LIMIT: usize = 200;
 
-/// Implements `json.loads(s)`.
+/// Implements `json.loads(s)` for `str` or `bytes` input.
 ///
-/// The function accepts exactly one positional argument. Input may be `str` or
-/// `bytes`; parsed JSON values are converted recursively into Monty `Value`s.
-/// Unlike CPython, `NaN`, `Infinity`, and `-Infinity` are always accepted
-/// (there is no `parse_constant` parameter).
-///
-/// `parse_float` and `parse_int` are called with each number's source text, as in
-/// CPython (`json.loads(s, parse_float=Decimal)`). The kwargs `cls`, `object_hook`,
-/// `parse_constant`, and `object_pairs_hook` are unsupported and raise `TypeError`.
+/// `parse_float`, `parse_int`, and `parse_constant` receive the source text of
+/// their respective tokens. `cls`, `object_hook`, and `object_pairs_hook` are
+/// unsupported.
 pub(super) fn call_loads(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let JsonLoadsArgs {
         s,
         parse_float,
         parse_int,
+        parse_constant,
     } = JsonLoadsArgs::from_args(args, vm)?;
-    let hooks = [parse_float, parse_int];
+    let hooks = [parse_float, parse_int, parse_constant];
     defer_drop!(hooks, vm);
     defer_drop_mut!(s, vm);
-    let [parse_float, parse_int] = hooks;
+    let bytes = json_input_bytes(s, vm)?;
+    let [parse_float, parse_int, parse_constant] = hooks;
     let hooks = NumberHooks {
-        parse_float: (!matches!(parse_float, Value::None)).then_some(parse_float),
-        parse_int: (!matches!(parse_int, Value::None)).then_some(parse_int),
+        float: parse_float.py_bool(vm)?.then_some(parse_float),
+        int: parse_int.py_bool(vm)?.then_some(parse_int),
+        constant: parse_constant.py_bool(vm)?.then_some(parse_constant),
     };
-    parse_json_input(s, &hooks, vm)
+    parse_json_bytes(&bytes, &hooks, vm)
 }
 
-/// The `parse_float` / `parse_int` callables `json.loads` converts number tokens with,
-/// in place of `float()` / `int()`.
+/// Callbacks that override the default conversion of JSON numbers and constants.
 #[derive(Default)]
 struct NumberHooks<'a> {
-    parse_float: Option<&'a Value>,
-    parse_int: Option<&'a Value>,
+    float: Option<&'a Value>,
+    int: Option<&'a Value>,
+    constant: Option<&'a Value>,
 }
 
 /// Argument shape for `json.loads(s)`.
@@ -107,9 +106,11 @@ struct JsonLoadsArgs {
     parse_float: Value,
     #[from_args(kw_only, default = Value::None)]
     parse_int: Value,
+    #[from_args(kw_only, default = Value::None)]
+    parse_constant: Value,
 }
 
-/// Implements `json.load(fp)`: `fp.read()`, then [`call_loads`] on the result.
+/// Implements `json.load(fp)`, without the keyword arguments of [`call_loads`].
 ///
 /// An unread `open()` handle suspends for the host's full-file read with
 /// [`PostConversionEffect::JsonLoad`] armed, so the parse runs on resume; a
@@ -150,7 +151,8 @@ pub(crate) fn apply_json_load(file_id: HeapId, result: Value, vm: &mut VM<'_>) -
 /// Parses what `fp.read()` returned, releasing it afterwards.
 fn parse_owned(text: Value, vm: &mut VM<'_>) -> RunResult<Value> {
     defer_drop!(text, vm);
-    parse_json_input(text, &NumberHooks::default(), vm)
+    let bytes = json_input_bytes(text, vm)?;
+    parse_json_bytes(&bytes, &NumberHooks::default(), vm)
 }
 
 /// Argument shape for `json.load(fp)`, a pure-Python `def` like [`JsonLoadsArgs`]
@@ -161,12 +163,8 @@ struct JsonLoadArgs {
     fp: Value,
 }
 
-/// Parses a `json.loads()` input value and converts it into a Monty value.
-///
-/// The parser works directly on the underlying byte slice. Decoded strings from
-/// `jiter` are copied into Monty's heap immediately before any further parser
-/// movement so borrowed tape-backed data never escapes.
-fn parse_json_input(value: &Value, hooks: &NumberHooks<'_>, vm: &mut VM<'_>) -> RunResult<Value> {
+/// Extracts JSON input bytes, rejecting a leading BOM in `str` input.
+fn json_input_bytes<'a, 'h: 'a>(value: &'a Value, vm: &VM<'h>) -> RunResult<Cow<'a, [u8]>> {
     let (bytes, is_str): (Cow<'_, [u8]>, bool) = match value {
         Value::InternString(string_id) => (Cow::Borrowed(vm.interns.get_str(*string_id).as_bytes()), true),
         Value::InlineString(text) => (Cow::Borrowed(text.as_str().as_bytes()), true),
@@ -178,17 +176,16 @@ fn parse_json_input(value: &Value, hooks: &NumberHooks<'_>, vm: &mut VM<'_>) -> 
         },
         _ => return Err(ExcType::json_loads_type_error(&value.py_type_name(vm))),
     };
-    match bytes.strip_prefix(UTF8_BOM) {
-        // CPython rejects a BOM in `str` input, and decodes `bytes` input as `utf-8-sig`.
-        Some(_) if is_str => Err(ExcType::json_decode_error(
+    if is_str && bytes.starts_with(UTF8_BOM) {
+        Err(ExcType::json_decode_error(
             "Unexpected UTF-8 BOM (decode using utf-8-sig)",
             &bytes,
             1,
             1,
             0,
-        )),
-        Some(rest) => parse_json_bytes(rest, hooks, vm),
-        None => parse_json_bytes(&bytes, hooks, vm),
+        ))
+    } else {
+        Ok(bytes)
     }
 }
 
@@ -204,6 +201,7 @@ const UTF8_BOM: &[u8] = b"\xef\xbb\xbf";
 /// Syntax errors are wrapped in `json.JSONDecodeError` using the same
 /// line/column/character suffix as CPython.
 fn parse_json_bytes(bytes: &[u8], hooks: &NumberHooks<'_>, vm: &mut VM<'_>) -> RunResult<Value> {
+    let bytes = bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes);
     let mut jiter = Jiter::new(bytes).with_allow_inf_nan();
     // Take the cache out of the VM so we can pass it alongside &mut VM
     // without conflicting borrows. `mem::take` leaves `Default` in its place.
@@ -282,8 +280,7 @@ fn allocate_cached_string(s: String, cache: &mut JsonStringCache, heap: &HeapRea
 /// Parses a JSON number into the corresponding Monty numeric value.
 ///
 /// Oversized integers that exceed Monty's digit limit are rejected with a `ValueError`.
-/// A `parse_float` / `parse_int` hook receives the token text instead; the
-/// constants `NaN` and `Infinity` always become floats.
+/// A decode hook receives the token text instead.
 fn parse_json_number(
     peek: Peek,
     jiter: &mut Jiter<'_>,
@@ -295,8 +292,14 @@ fn parse_json_number(
     let token = jiter.known_number_bytes(peek)?;
     let is_integer = is_json_integer_token(token);
     let is_constant = matches!(token.first(), Some(b'N' | b'I')) || token.starts_with(b"-I");
-    let hook = if is_integer { hooks.parse_int } else { hooks.parse_float };
-    if let Some(hook) = hook.filter(|_| !is_constant) {
+    let hook = if is_constant {
+        hooks.constant
+    } else if is_integer {
+        hooks.int
+    } else {
+        hooks.float
+    };
+    if let Some(hook) = hook {
         let text = String::from_utf8_lossy(token).into_owned();
         let text = Value::from_str(text, vm.heap);
         return Ok(vm.evaluate_function(hook, ArgValues::One(text))?);
@@ -336,40 +339,23 @@ fn parse_json_array(
     check_json_recursion_limit(jiter, depth)?;
 
     let Some(mut next) = jiter.known_array()? else {
-        return Ok(Value::allocate(List::new(Vec::new()), vm.heap));
+        return Ok(List::empty(vm.heap));
     };
-
-    let values = Vec::new();
-    let mut values_guard = DropGuard::new(values, vm);
+    let tracker = vm.heap.tracker();
+    let mut values_guard = DropGuard::new(ListBuilder::new(tracker), vm);
+    let (values, vm) = values_guard.as_parts_mut();
     loop {
-        let (values, vm) = values_guard.as_parts_mut();
-        // The buffer check below cannot see what the elements themselves cost:
-        // `[{},{},...]` turns every three source bytes into a heap entry.
-        vm.heap
-            .tracker
-            .check_memory_time_every(values.len())
-            .map_err(RunError::from)?;
+        tracker.check_memory_time_every(values.len()).map_err(RunError::from)?;
         let value = parse_json_value_from_peek(next, jiter, depth + 1, cache, hooks, vm)?;
-        // The whole parse runs inside one native call, so this doubling is the only
-        // thing between a graceful `MemoryError` and an allocation past the allocator's
-        // hard-limit headroom. Checked behind the element so it is weighed against
-        // usage that counts the element, with the guard releasing it on a refusal.
-        let mut value_guard = DropGuard::new(value, vm);
-        value_guard
-            .ctx()
-            .heap
-            .tracker
-            .check_growth(values.len(), values.capacity(), VALUE_SIZE)
-            .map_err(RunError::from)?;
-        values.push(value_guard.into_inner());
-        let Some(array_peek) = jiter.array_step()? else {
+        values.push(value, vm.heap)?;
+        let Some(peek) = jiter.array_step()? else {
             break;
         };
-        next = array_peek;
+        next = peek;
     }
 
-    let values = values_guard.into_inner();
-    Ok(Value::allocate(List::new(values), vm.heap))
+    let (values, vm) = values_guard.into_parts();
+    Ok(values.finish(vm.heap))
 }
 
 /// Parses a JSON string and immediately copies it into an owned `String`.
@@ -498,6 +484,10 @@ fn is_json_number_byte(byte: u8) -> bool {
 /// `jiter` exposes the error byte index; [`error_coordinates`] converts it to
 /// the character-based `pos`/`lineno`/`colno` CPython reports.
 fn json_error_to_run_error(error: &JiterError, bytes: &[u8]) -> RunError {
+    if let Some((message, index)) = malformed_token_error(&error.error_type, bytes, error.index) {
+        let (pos, line, column) = error_coordinates(bytes, index);
+        return ExcType::json_decode_error(message, bytes, line, column, pos);
+    }
     let (message, index) = match &error.error_type {
         JiterErrorType::JsonError(JsonErrorType::KeyMustBeAString) => (
             "Expecting property name enclosed in double quotes".to_owned(),
@@ -545,11 +535,105 @@ fn json_error_to_run_error(error: &JiterError, bytes: &[u8]) -> RunError {
             (message.to_owned(), index)
         }
         JiterErrorType::JsonError(JsonErrorType::TrailingCharacters) => ("Extra data".to_owned(), error.index),
+        JiterErrorType::JsonError(JsonErrorType::ControlCharacterWhileParsingString) => {
+            ("Invalid control character at".to_owned(), error.index)
+        }
         JiterErrorType::JsonError(error_type) => (error_type.to_string(), error.index),
         JiterErrorType::WrongType { .. } => (error.error_type.to_string(), error.index),
     };
     let (pos, line, column) = error_coordinates(bytes, index);
     ExcType::json_decode_error(&message, bytes, line, column, pos)
+}
+
+/// CPython's error for a malformed number or literal such as `01`, `1.`, `-`,
+/// `nul` or `nan`, which `jiter` reports where its own scanner stops, in its own words.
+///
+/// CPython's scanner takes the longest valid number (or a complete `null`,
+/// `true`, `false`, `NaN`, `Infinity`, `-Infinity`) at the token start as the
+/// value and reports what follows it: `Extra data` for a top-level value,
+/// `Expecting ',' delimiter` inside an array or object. When nothing valid
+/// starts there it reports `Expecting value` at the token start.
+fn malformed_token_error(error_type: &JiterErrorType, bytes: &[u8], index: usize) -> Option<(&'static str, usize)> {
+    if !matches!(
+        error_type,
+        JiterErrorType::JsonError(
+            JsonErrorType::InvalidNumber
+                | JsonErrorType::ExpectedSomeIdent
+                | JsonErrorType::EofWhileParsingValue
+                | JsonErrorType::ExpectedSomeValue
+        )
+    ) {
+        return None;
+    }
+    let index = index.min(bytes.len());
+    let start = bytes[..index]
+        .iter()
+        .rposition(|&byte| !is_json_token_byte(byte))
+        .map_or(0, |i| i + 1);
+    // Only the valid prefix at `start` matters, so the rest of a long rejected
+    // token is never scanned; the backward scan above covers bytes jiter already read.
+    let token = &bytes[start..];
+    let first = *token.first()?;
+    let value_len = if first == b'-' || first.is_ascii_digit() {
+        match json_number_prefix_len(token) {
+            0 if token.starts_with(b"-Infinity") => 9,
+            len => len,
+        }
+    } else if first.is_ascii_alphabetic() {
+        [&b"null"[..], b"true", b"false", b"NaN", b"Infinity"]
+            .into_iter()
+            .find(|literal| token.starts_with(literal))
+            .map_or(0, <[u8]>::len)
+    } else {
+        return None;
+    };
+    if value_len == 0 {
+        return Some(("Expecting value", start));
+    }
+    let is_top_level = bytes[..start]
+        .iter()
+        .all(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r'));
+    let message = if is_top_level {
+        "Extra data"
+    } else {
+        "Expecting ',' delimiter"
+    };
+    Some((message, start + value_len))
+}
+
+/// Returns whether `byte` can be part of a JSON number or literal token.
+fn is_json_token_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.')
+}
+
+/// Length of the longest JSON number at the start of `token`, following
+/// CPython's `-?(?:0|[1-9]\d*)(\.\d+)?([eE][-+]?\d+)?`; 0 when none matches.
+fn json_number_prefix_len(token: &[u8]) -> usize {
+    let digits_from = |from: usize| {
+        token
+            .get(from..)
+            .map_or(0, |rest| rest.iter().take_while(|byte| byte.is_ascii_digit()).count())
+    };
+    let mut len = usize::from(token.first() == Some(&b'-'));
+    match token.get(len) {
+        Some(b'0') => len += 1,
+        Some(b'1'..=b'9') => len += digits_from(len),
+        _ => return 0,
+    }
+    if token.get(len) == Some(&b'.') {
+        let fraction = digits_from(len + 1);
+        if fraction > 0 {
+            len += 1 + fraction;
+        }
+    }
+    if matches!(token.get(len), Some(b'e' | b'E')) {
+        let sign = usize::from(matches!(token.get(len + 1), Some(b'+' | b'-')));
+        let exponent = digits_from(len + 1 + sign);
+        if exponent > 0 {
+            len += 1 + sign + exponent;
+        }
+    }
+    len
 }
 
 /// CPython-style error coordinates `(pos, lineno, colno)` for a byte offset

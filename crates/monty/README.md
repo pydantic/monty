@@ -102,7 +102,7 @@ The dump includes the interpreter state and the supplied script name, type-check
 Published releases with the same dump version can read and resume each other's dumps.
 This guarantee does not extend to unreleased Git revisions.
 A release that breaks compatibility in either direction uses a new dump version, even if it is a patch release.
-Loading checks the dump version:
+Current builds write dump format 18 and load formats 13–18, upgrading older state as needed:
 
 ```rust
 use monty::{Dump, MontyRepl, Session, SessionRef, dump};
@@ -138,6 +138,7 @@ A host with no such module can answer `ExtFunctionResult::ModuleFile` with the m
 `find_module_file` reads them in turn with a function the host supplies (a missing file moves on, any other read error
 is the answer), and `MountTable::read_module` reads one through the mounts.
 The sandbox runs the file as the module and caches it for the session.
+`MontyRepl::cached_module_source` returns the cached load's virtual path and source, if recorded.
 `ExtFunctionResult::NotFound` (what `OsFunctionCall::no_handler_result` answers), or running without a host, raises
 `ModuleNotFoundError`; an exception the host raises for the import is raised as it is.
 The worker requests module type stubs through `OsFunctionCall::ImportStubs`; the interpreter never raises it.

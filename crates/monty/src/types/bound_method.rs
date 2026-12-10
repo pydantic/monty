@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use super::{LazyHeapSet, PyTrait, Type, TypeRef};
+use super::{LazyHeapSet, PyTrait, Type, TypeRef, str::PyStr};
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, RunReentryGuard, VM},
@@ -13,7 +13,7 @@ use crate::{
     identity::Identity,
     modules::copy::{Memo, PyDeepCopy, deep_copy},
     py_attrs::AttrDef,
-    value::{EitherStr, Value},
+    value::Value,
 };
 
 /// A Python or native method bound to a receiver.
@@ -70,8 +70,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BoundMethod> {
         let bound = self.get(vm.heap);
         if let Value::NativeMethod(method) = bound.func
             && let Some(class) = TypeRef::from_value(&bound.instance, vm.heap)
-            && let Some((_, AttrDef::ClassMethod(call))) =
-                method.owner.lookup_attr(&EitherStr::Interned(method.name), vm.interns)
+            && let Some((_, AttrDef::ClassMethod(call))) = method.owner.lookup_attr(&PyStr::Interned(method.name), vm)
         {
             return call(class, args, vm);
         }
@@ -128,9 +127,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BoundMethod> {
     }
 
     /// Bound receivers and functions are inspectable; function metadata forwards to `__func__`.
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let bound = self.get(vm.heap);
-        let name = attr.as_str(vm.interns);
+        let name = attr.as_str(vm);
         if name == "__self__" {
             return Ok(Some(CallResult::Value(bound.instance.clone_with_heap(vm.heap))));
         }
@@ -139,7 +138,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BoundMethod> {
         }
         match name {
             "__func__" => return Ok(Some(CallResult::Value(bound.func.clone_with_heap(vm.heap)))),
-            "__annotations__" | "__annotate__" | "__defaults__" | "__kwdefaults__" => {}
+            name if is_function_attr(name) => {}
             _ => return Ok(None),
         }
         let func = bound.func.clone_with_heap(vm.heap);
@@ -147,13 +146,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BoundMethod> {
         func.py_getattr(attr, vm).map(Some)
     }
 
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        let name = attr.as_str(vm.interns);
+    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
+        let name = attr.as_str(vm);
         // Forward direct metadata calls to the underlying Python function.
-        if matches!(
-            name,
-            "__annotations__" | "__annotate__" | "__defaults__" | "__kwdefaults__"
-        ) {
+        if is_function_attr(name) {
             let bound = self.get(vm.heap);
             if !matches!(bound.func, Value::NativeMethod(_)) {
                 let function = bound.func.clone_with_heap(vm.heap);
@@ -165,7 +161,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BoundMethod> {
         let (_, vm) = pending.as_parts_mut();
         let callable = self
             .py_getattr(attr, vm)?
-            .ok_or_else(|| ExcType::attribute_error(self.py_type_name(vm), name))?
+            .ok_or_else(|| ExcType::attribute_error(self.py_type_name(vm), attr.as_str(vm)))?
             .require_synchronous(vm)?;
         let (args, vm) = pending.into_parts();
         defer_drop!(callable, vm);
@@ -200,4 +196,19 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, BoundMethod> {
 pub(crate) fn bind_method(func: &Value, receiver: HeapId, vm: &VM<'_>) -> Value {
     vm.heap.inc_ref(receiver);
     BoundMethod::allocate(Value::Ref(receiver), func.clone_with_heap(vm.heap), vm.heap)
+}
+
+/// Attributes of a Python function that a bound method reads from its `__func__`.
+fn is_function_attr(name: &str) -> bool {
+    matches!(
+        name,
+        "__annotations__"
+            | "__annotate__"
+            | "__defaults__"
+            | "__kwdefaults__"
+            | "__name__"
+            | "__qualname__"
+            | "__doc__"
+            | "__module__"
+    )
 }

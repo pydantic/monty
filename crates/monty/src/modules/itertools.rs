@@ -11,7 +11,6 @@ use monty_macros::pyattrs;
 
 use crate::{
     args::{ArgValues, FromArgs, LaxBool},
-    builtins::Builtins,
     bytecode::VM,
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
@@ -21,7 +20,7 @@ use crate::{
     py_attrs::PyAttrs,
     resource_checks::check_estimated_size,
     types::{
-        ItertoolsIter, Module, TupleVec, Type, allocate_tuple,
+        ItertoolsIter, Module, Tuple, Type,
         iter::collect_owned_iterable,
         itertools::{
             Accumulate, Batched, Chain, Combinations, Compress, Count, Cycle, DropWhile, FilterFalse, GroupBy, Islice,
@@ -81,8 +80,8 @@ const ITERTOOLS_TYPES: &[(StaticStrings, Type)] = &[
 pub fn create_module(vm: &mut VM<'_>) -> Module {
     let mut module = Module::new(StaticStrings::Itertools, vm.interns);
 
-    for (name, type_) in ITERTOOLS_TYPES {
-        module.set_attr(*name, Value::Builtin(Builtins::Type(*type_)), vm);
+    for &(name, type_) in ITERTOOLS_TYPES {
+        module.set_attr(name, Value::from(type_), vm);
     }
     module.set_attr(
         StaticStrings::Tee,
@@ -660,8 +659,7 @@ fn call_zip_longest(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// Argument Clinic with both parameters keyword-capable, so `c_named` (see
 /// [`AccumulateArgs`]), and `at_most_total` because a stray keyword reports
 /// `takes at most 2 arguments (3 given)`. `r` stays a raw `Value`: its
-/// `Py_ssize_t` conversion runs in the body, ahead of the pool being collected
-/// and before the sign check, as the clinic converter and body order them.
+/// `Py_ssize_t` conversion and sign check both run before collecting the pool.
 macro_rules! iterable_and_r_args {
     ($struct_name:ident, $py_name:literal) => {
         #[derive(FromArgs)]
@@ -690,13 +688,10 @@ fn call_combinations_with_replacement(vm: &mut VM<'_>, args: ArgValues) -> RunRe
     build_combinations(iterable, r, true, vm)
 }
 
-/// Collects the pool and builds either `combinations` flavour.
-///
-/// `r` is converted before the pool is collected, but its sign is checked
-/// after: `combinations(5, -1)` reports the non-iterable, `combinations(5, 'x')`
-/// the bad `r`.
+/// Builds either `combinations` flavour, validating `r` before consuming the iterable.
 fn build_combinations(iterable: Value, r: Value, replacement: bool, vm: &mut VM<'_>) -> RunResult<Value> {
-    let converted = ssize_arg(&r, vm);
+    let converted =
+        ssize_arg(&r, vm).and_then(|r| usize::try_from(r).map_err(|_| ExcType::value_error("r cannot be negative")));
     r.drop_with(vm);
     let r = match converted {
         Ok(r) => r,
@@ -708,7 +703,6 @@ fn build_combinations(iterable: Value, r: Value, replacement: bool, vm: &mut VM<
     let pool: Vec<Value> = collect_owned_iterable(iterable, vm)?;
     let mut pool_guard = DropGuard::new(pool, vm);
     let (pool, vm) = pool_guard.as_parts_mut();
-    let r = usize::try_from(r).map_err(|_| ExcType::combinatoric_negative_r())?;
     // Without replacement `r` past the pool yields nothing and allocates
     // nothing; with it `r` is unbounded, so the index vector and the result
     // tuples it sizes are preflighted (`combinations_with_replacement('a', 10**9)`).
@@ -717,7 +711,7 @@ fn build_combinations(iterable: Value, r: Value, replacement: bool, vm: &mut VM<
     // a capacity that overflows.
     if replacement && !pool.is_empty() {
         let bytes = index_bytes(r).ok_or_else(ExcType::allocation_too_large)?;
-        check_estimated_size(bytes.saturating_add(r.saturating_mul(VALUE_SIZE)), &vm.heap.tracker)?;
+        check_estimated_size(bytes.saturating_add(r.saturating_mul(VALUE_SIZE)), vm.heap.tracker())?;
     }
     let (pool, vm) = pool_guard.into_parts();
     let iter = ItertoolsIter::Combinations(Box::new(Combinations::new(pool, r, replacement)));
@@ -814,7 +808,7 @@ fn call_product(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // pays.
     let (pools, vm) = pools_guard.as_parts_mut();
     if pools.iter().all(|pool| !pool.is_empty()) {
-        check_estimated_size(slots.saturating_mul(size_of::<usize>() + VALUE_SIZE), &vm.heap.tracker)?;
+        check_estimated_size(slots.saturating_mul(size_of::<usize>() + VALUE_SIZE), vm.heap.tracker())?;
     }
     let (pools, vm) = pools_guard.into_parts();
     let iter = ItertoolsIter::Product(Box::new(Product::new(pools, slots)));
@@ -925,7 +919,7 @@ fn call_tee(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // iterable in that case: `tee(5, 0)` is the empty tuple, not a `TypeError`.
     if consumers == 0 {
         iterable.drop_with(vm);
-        return Ok(allocate_tuple(TupleVec::new(), vm.heap));
+        return Ok(Tuple::empty(vm.heap));
     }
 
     // Resolved first, then tested: CPython calls `iter()` before it reaches for
@@ -941,7 +935,7 @@ fn call_tee(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     } else {
         tee::new_group(source, consumers, vm)
     };
-    Ok(allocate_tuple(TupleVec::from_vec(tees), vm.heap))
+    Ok(Tuple::allocate(tees, vm.heap))
 }
 
 /// Coerces `tee`'s `n` and enforces CPython's "not negative" floor.
@@ -958,7 +952,7 @@ fn tee_n(value: &Value, vm: &mut VM<'_>) -> RunResult<usize> {
         .checked_mul(per_consumer)
         .filter(|bytes| *bytes <= isize::MAX.cast_unsigned())
         .ok_or_else(ExcType::allocation_too_large)?;
-    check_estimated_size(bytes, &vm.heap.tracker)?;
+    check_estimated_size(bytes, vm.heap.tracker())?;
     Ok(n)
 }
 

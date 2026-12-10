@@ -20,11 +20,10 @@ pub(crate) use wait::wait;
 use crate::{
     args::{ArgValues, FromArgs},
     asyncio::GatherFuture,
-    builtins::Builtins,
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    heap::{Heap, HeapData},
+    heap::{HeapData, HeapReader},
     heap_traits::DropGuard,
     intern::StaticStrings,
     modules::{
@@ -81,10 +80,10 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
         Value::ModuleFunction(ModuleFunctions::Asyncio(AsyncioFunctions::Wait)),
         vm,
     );
-    module.set_attr(StaticStrings::Task, Value::Builtin(Builtins::Type(Type::Task)), vm);
+    module.set_attr(StaticStrings::Task, Value::from(Type::Task), vm);
     module.set_attr(
         StaticStrings::InvalidStateError,
-        Value::Builtin(Builtins::Type(Type::InvalidStateError)),
+        Value::from(Type::InvalidStateError),
         vm,
     );
     module.set_attr(
@@ -185,7 +184,7 @@ fn delay_seconds(delay: &Value, vm: &VM<'_>) -> RunResult<f64> {
 ///
 /// Returns `CallResult::AwaitValue` so the VM executes `exec_get_awaitable` on
 /// the value, which handles validation that it's actually a coroutine/awaitable.
-fn run(heap: &mut Heap, args: ArgValues) -> RunResult<CallResult> {
+fn run(heap: &mut HeapReader<'_>, args: ArgValues) -> RunResult<CallResult> {
     let coroutine = args.get_one_arg("asyncio.run", heap)?;
     Ok(CallResult::AwaitValue(coroutine))
 }

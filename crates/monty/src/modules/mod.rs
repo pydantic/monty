@@ -21,6 +21,7 @@ pub(crate) mod asyncio;
 pub(crate) mod base64;
 pub(crate) mod binascii;
 pub(crate) mod bisect;
+pub(crate) mod builtins;
 pub(crate) mod collections;
 pub(crate) mod copy;
 pub(crate) mod csv;
@@ -52,6 +53,8 @@ pub(crate) mod vendored;
 /// Built-in modules that can be imported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StandardLib {
+    /// The `builtins` module: the builtin namespace as a module object.
+    Builtins,
     /// Linux error numbers and their symbolic names.
     Errno,
     /// The `sys` module providing system-specific parameters and functions.
@@ -130,6 +133,7 @@ impl StandardLib {
     /// Resolves a module name without depending on enum discriminant order.
     pub fn from_static(name: StaticStrings) -> Option<Self> {
         match name {
+            StaticStrings::Builtins => Some(Self::Builtins),
             StaticStrings::Errno => Some(Self::Errno),
             StaticStrings::Sys => Some(Self::Sys),
             StaticStrings::Typing => Some(Self::Typing),
@@ -178,6 +182,7 @@ impl StandardLib {
     /// when CPython's module defines one.
     pub fn create(self, vm: &mut VM<'_>) -> HeapId {
         let mut module = match self {
+            Self::Builtins => builtins::create_module(vm),
             Self::Errno => errno::create_module(vm),
             Self::Sys => sys::create_module(vm),
             Self::Typing => typing::create_module(vm),
@@ -222,7 +227,8 @@ impl StandardLib {
     /// when CPython defines none, so `from m import *` binds every public name.
     fn excluded_from_all(self) -> Option<&'static [StaticStrings]> {
         match self {
-            Self::Sys
+            Self::Builtins
+            | Self::Sys
             | Self::Math
             | Self::Unicodedata
             | Self::Itertools
@@ -349,6 +355,45 @@ impl fmt::Display for ModuleFunctions {
 }
 
 impl ModuleFunctions {
+    /// The Python module name defining this module function.
+    #[must_use]
+    pub(crate) fn module_name(self) -> &'static str {
+        match self {
+            Self::Asyncio(_) => "asyncio",
+            Self::Collections(_) => "collections",
+            Self::Json(_) => "json",
+            Self::Math(_) => "math",
+            Self::Os(_) => "os",
+            Self::OsPath(_) => "posixpath",
+            Self::Re(_) => "re",
+            Self::Unicodedata(_) => "unicodedata",
+            Self::Itertools(_) => "itertools",
+            Self::Dataclasses(_) => "dataclasses",
+            Self::Functools(_) => "functools",
+            Self::Base64(_) => "base64",
+            Self::Binascii(_) => "binascii",
+            Self::Random(_) => "random",
+            Self::Copy(_) => "copy",
+            Self::Descriptor(_) => "builtins",
+            Self::Frozen(_) => "_frozen",
+            Self::Time(_) => "time",
+            Self::Hashlib(_) => "hashlib",
+            Self::Bisect(_) => "bisect",
+            Self::Csv(_) => "csv",
+            Self::Tomllib(_) => "tomllib",
+            Self::Decimal(_) => "decimal",
+            Self::Fnmatch(_) => "fnmatch",
+            Self::Typing(_) => "typing",
+            Self::Annotationlib(_) => "annotationlib",
+            Self::Statistics(_) => "statistics",
+            Self::Io(_) => "_io",
+            #[cfg(feature = "test-hooks")]
+            Self::Gc(_) => "gc",
+            #[cfg(feature = "test-hooks")]
+            Self::Sys(_) => "sys",
+        }
+    }
+
     /// Calls the module function with the given arguments.
     ///
     /// Returns `CallResult` to support both immediate values and OS calls that

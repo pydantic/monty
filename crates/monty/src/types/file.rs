@@ -82,9 +82,10 @@ use monty_types::{
 };
 
 use super::{
-    LazyHeapSet, List, PyTrait, Type, TypeRef,
+    LazyHeapSet, PyTrait, Type, TypeRef,
     bytes::{Bytes, bytes_repr_fmt},
     io::{Newline, translate_newlines},
+    list::ListBuilder,
     str::allocate_string_on_heap,
 };
 use crate::{
@@ -97,8 +98,9 @@ use crate::{
     os_dispatch::{PostConversionEffect, stat_result_field},
     py_attrs::PyAttrs,
     py_value::PyValue,
-    types::str::StringRepr,
-    value::{EitherStr, Value},
+    resource_checks::check_estimated_size,
+    types::str::{PyStr, StringRepr},
+    value::Value,
     virtual_path::posix_join,
 };
 
@@ -114,7 +116,7 @@ impl FileName {
     fn to_value(&self, heap: &Heap) -> Value {
         match self {
             Self::Str(name) => Value::from_str(name.as_str(), heap),
-            Self::Bytes(name) => Value::allocate(Bytes::new(name.clone()), heap),
+            Self::Bytes(name) => Bytes::allocate(name.clone(), heap),
         }
     }
 }
@@ -451,8 +453,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, OpenFile> {
         Ok(CallResult::Value(Value::None))
     }
 
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        let Some(method) = attr.static_string(vm.interns) else {
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        let Some(method) = attr.static_string(vm) else {
             return Ok(None);
         };
 
@@ -669,26 +671,26 @@ impl<'h> HeapObjectRead<'h, OpenFile> {
     /// itself, delivered to the host as a `MontyNode::FileHandle`.
     fn write(&mut self, vm: &mut VM<'h>, args: ArgValues) -> RunResult<CallResult> {
         let data = args.get_one_arg("write", vm.heap)?;
-        defer_drop!(data, vm);
-        let binary = self.get(vm.heap).mode.is_binary();
-        validate_write_data(data, binary, vm)?;
-        self.check_writable(vm)?;
-        // Extract the data payload into an owned `String` / `Vec<u8>` so the
-        // OS-call args struct can own it across the snapshot/resume boundary.
-        // `validate_write_data` already gated the variant — `binary` selects
-        // bytes vs str.
-        let payload = if binary {
-            let bytes = extract_bytes_payload(data, vm).expect("validate_write_data accepted a bytes-shaped value");
-            WritePayload::Bytes(bytes)
-        } else {
-            let text = extract_str_payload(data, vm).expect("validate_write_data accepted a str-shaped value");
-            WritePayload::Text(text)
+        let payload = {
+            defer_drop!(data, vm);
+            let binary = self.get(vm.heap).mode.is_binary();
+            validate_write_data(data, binary, vm)?;
+            self.check_writable(vm)?;
+            let tracker = vm.heap.tracker();
+            if binary {
+                let bytes = data.as_bytes(vm).expect("validated bytes");
+                check_estimated_size(bytes.len(), tracker)?;
+                WritePayload::Bytes(bytes.to_vec())
+            } else {
+                let text = data.as_str(vm).expect("validated str");
+                check_estimated_size(text.len(), tracker)?;
+                WritePayload::Text(text.to_owned())
+            }
         };
         self.dispatch_write(vm, payload, false)
     }
 
-    /// `json.dump`'s `fp.write(text)`: the same host write as [`Self::write`],
-    /// but the call answers `None` rather than the character count.
+    /// Writes owned text to the file, returning `None` rather than the character count.
     pub(crate) fn write_text_discarding_count(&mut self, vm: &mut VM<'h>, text: String) -> RunResult<CallResult> {
         self.check_text_write(vm)?;
         self.dispatch_write(vm, WritePayload::Text(text), true)
@@ -781,7 +783,10 @@ impl<'h> HeapObjectRead<'h, OpenFile> {
                 }
             }
             WritePayload::Text(text) => {
-                let (text, original_length) = newline.translate_write(text);
+                let tracker = vm.heap.tracker();
+                let (text, original_length) = newline.translate_write(text, tracker)?;
+                // The worker still holds the payload while encoding the call into a frame.
+                check_estimated_size(text.len(), tracker)?;
                 text_length = original_length.map(|length| u64::try_from(length).expect("usize fits in u64"));
                 let args = PathStringDataArgs { path, data: text };
                 if append {
@@ -942,7 +947,7 @@ pub(crate) fn apply_open_name(
     {
         let file = file.get_mut(vm.heap);
         if !file.path.is_empty() && !file.path.starts_with('/') {
-            file.path = posix_join(&vm.env.cwd, &file.path);
+            file.path = posix_join(vm.cwd, &file.path);
         }
         file.name = Some(name);
         file.newline = parsed;
@@ -1065,7 +1070,7 @@ fn install_buffer<'h>(file: &HeapReadMut<'h, OpenFile>, result: Value, vm: &mut 
         }
         Value::InternBytes(bytes_id) => {
             let bytes = vm.interns.get_bytes(*bytes_id).to_vec();
-            Some(Value::allocate(Bytes::new(bytes), vm.heap))
+            Some(Bytes::allocate(bytes, vm.heap))
         }
         Value::Ref(id) => match vm.heap.get(*id) {
             HeapData::Str(text) if translate && text.as_str().contains('\r') => {
@@ -1248,11 +1253,56 @@ fn compute_slice<'h>(file: &HeapReadMut<'h, OpenFile>, spec: ReadSpec, vm: &mut 
         (f.mode.is_binary(), buffer, position, byte_position, buffer_total)
     };
 
-    if binary {
-        compute_slice_binary(file, buffer_id, position, buffer_total, spec, vm)
-    } else {
-        compute_slice_text(file, buffer_id, position, byte_position, buffer_total, spec, vm)
+    match spec {
+        ReadSpec::Lines => compute_readlines(file, buffer_id, position, byte_position, buffer_total, vm),
+        _ if binary => compute_slice_binary(file, buffer_id, position, buffer_total, spec, vm),
+        _ => compute_slice_text(file, buffer_id, position, byte_position, buffer_total, spec, vm),
     }
+}
+
+/// Builds a list from the buffer's current position through EOF.
+fn compute_readlines<'h>(
+    file: &HeapReadMut<'h, OpenFile>,
+    buffer_id: HeapId,
+    position: usize,
+    byte_position: usize,
+    buffer_total: usize,
+    vm: &mut VM<'h>,
+) -> RunResult<Value> {
+    let tracker = vm.heap.tracker();
+    let mut lines_guard = DropGuard::new(ListBuilder::new(tracker), vm);
+    let (lines, vm) = lines_guard.as_parts_mut();
+    let f = file.get(vm.heap);
+    let buffer_len = match (f.mode.is_binary(), vm.heap.get(buffer_id)) {
+        (false, HeapData::Str(buffer)) => {
+            let buffer = buffer.as_str();
+            let mut tail = &buffer[byte_position..];
+            while !tail.is_empty() {
+                tracker.check_memory_time_every(lines.len())?;
+                let (line, rest) = tail.split_at(f.newline.line_len(tail));
+                lines.push_with(|| Ok(Value::from_str(line, vm.heap)))?;
+                tail = rest;
+            }
+            buffer.len()
+        }
+        (true, HeapData::Bytes(buffer)) => {
+            let buffer = buffer.as_slice();
+            let mut tail = &buffer[position.min(buffer_total)..];
+            while !tail.is_empty() {
+                tracker.check_memory_time_every(lines.len())?;
+                let end = tail.iter().position(|b| *b == b'\n').map_or(tail.len(), |i| i + 1);
+                let (line, rest) = tail.split_at(end);
+                lines.push_with(|| Ok(Bytes::allocate(line.to_vec(), vm.heap)))?;
+                tail = rest;
+            }
+            buffer.len()
+        }
+        (true, _) => return Err(RunError::internal("compute_slice_binary: buffer is not Bytes")),
+        (false, _) => return Err(RunError::internal("compute_slice_text: buffer is not a Str")),
+    };
+    let (lines, vm) = lines_guard.into_parts();
+    update_file_state(file, position.max(buffer_total), buffer_len, true, vm);
+    Ok(lines.finish(vm.heap))
 }
 
 /// Rebuilds the position cache when a loaded buffer has none: `buffer_meta`
@@ -1292,9 +1342,7 @@ fn compute_slice_text<'h>(
     vm: &mut VM<'h>,
 ) -> RunResult<Value> {
     let newline = file.get(vm.heap).newline;
-    // Phase 1: read the buffer through an immutable heap borrow, compute the
-    // slice, and allocate the result. `update_file_state` needs `&mut Heap`,
-    // so we cannot call it until this scope ends and the borrow is released.
+    // Release the buffer borrow before `update_file_state` mutably borrows the reader.
     let (value, new_position, new_byte_position, eof) = {
         let buffer = match vm.heap.get(buffer_id) {
             HeapData::Str(s) => s.as_str(),
@@ -1334,24 +1382,7 @@ fn compute_slice_text<'h>(
                 let new_byte_pos = byte_position + slice.len();
                 (value, new_pos, new_byte_pos, new_pos >= buffer_total)
             }
-            ReadSpec::Lines => {
-                let mut items: Vec<Value> = Vec::new();
-                let mut start = 0usize;
-                while start < tail.len() {
-                    let rest = &tail[start..];
-                    let end = newline.line_len(rest);
-                    let line = &rest[..end];
-                    items.push(Value::from_str(line.to_owned(), vm.heap));
-                    start += end;
-                }
-                // Past-EOF preservation: matches `ReadSpec::All`.
-                (
-                    Value::allocate(List::new(items), vm.heap),
-                    position.max(buffer_total),
-                    buffer.len(),
-                    true,
-                )
-            }
+            ReadSpec::Lines => unreachable!("handled by compute_readlines"),
             ReadSpec::Seek { offset, whence } => {
                 let target = resolve_seek_target_usize(offset, whence, position, buffer_total)?;
                 let target_usize = usize::try_from(target).map_err(|_| ExcType::overflow_c_ssize_t())?;
@@ -1409,7 +1440,7 @@ fn compute_slice_binary<'h>(
                     vm.heap.inc_ref(buffer_id);
                     Value::Ref(buffer_id)
                 } else {
-                    Value::allocate(Bytes::new(tail.to_vec()), vm.heap)
+                    Bytes::allocate(tail.to_vec(), vm.heap)
                 };
                 // Preserve `position` if it was already past `buffer_total`
                 // (set there by `seek()`) — CPython's read-at-EOF leaves the
@@ -1423,7 +1454,7 @@ fn compute_slice_binary<'h>(
                 // instead of snapping it back to `buffer_total`.
                 let new_pos = position + take;
                 (
-                    Value::allocate(Bytes::new(tail[..take].to_vec()), vm.heap),
+                    Bytes::allocate(tail[..take].to_vec(), vm.heap),
                     new_pos,
                     new_pos >= buffer_total,
                 )
@@ -1434,27 +1465,12 @@ fn compute_slice_binary<'h>(
                 // without rewinding `position`.
                 let new_pos = position + end;
                 (
-                    Value::allocate(Bytes::new(tail[..end].to_vec()), vm.heap),
+                    Bytes::allocate(tail[..end].to_vec(), vm.heap),
                     new_pos,
                     new_pos >= buffer_total,
                 )
             }
-            ReadSpec::Lines => {
-                let mut items: Vec<Value> = Vec::new();
-                let mut start = 0usize;
-                while start < tail.len() {
-                    let rest = &tail[start..];
-                    let end = rest.iter().position(|b| *b == b'\n').map_or(rest.len(), |i| i + 1);
-                    items.push(Value::allocate(Bytes::new(rest[..end].to_vec()), vm.heap));
-                    start += end;
-                }
-                // Past-EOF preservation: matches `ReadSpec::All`.
-                (
-                    Value::allocate(List::new(items), vm.heap),
-                    position.max(buffer_total),
-                    true,
-                )
-            }
+            ReadSpec::Lines => unreachable!("handled by compute_readlines"),
             ReadSpec::Seek { offset, whence } => {
                 // Seek resolves against the un-clamped position so
                 // `seek(0, 1)` from a past-EOF position uses the user-visible
@@ -1652,7 +1668,7 @@ fn parse_read_size_arg(size_arg: Option<Value>, vm: &mut VM<'_>) -> RunResult<Re
 /// Text mode reuses the canonical empty string without a heap allocation.
 fn empty_result(binary: bool, vm: &VM<'_>) -> Value {
     if binary {
-        Value::allocate(Bytes::new(Vec::new()), vm.heap)
+        Bytes::allocate(Vec::new(), vm.heap)
     } else {
         Value::from_str("", vm.heap)
     }
@@ -1679,21 +1695,10 @@ fn validate_write_data(data: &Value, binary: bool, vm: &VM<'_>) -> RunResult<()>
     }
 }
 
-/// Owned `String` from a Python `str` value, interned or heap-resident;
-/// `None` for any other type. `write()` unwraps it after `validate_write_data`,
-/// `open()`'s `newline` argument uses `None` to raise its `TypeError`.
+/// An owned copy of a Python `str`, or `None` for any other type.
 pub(crate) fn extract_str_payload(data: &Value, vm: &VM<'_>) -> Option<String> {
     match data.py_value(vm) {
         PyValue::Str(text) => Some(text.as_str(vm).to_owned()),
-        _ => None,
-    }
-}
-
-/// Owned `Vec<u8>` from a value pre-validated as Python `bytes` — binary
-/// companion to [`extract_str_payload`].
-fn extract_bytes_payload(data: &Value, vm: &VM<'_>) -> Option<Vec<u8>> {
-    match data.py_value(vm) {
-        PyValue::Bytes(bytes) => Some(bytes.as_slice(vm).to_owned()),
         _ => None,
     }
 }

@@ -268,12 +268,16 @@ feature, workers contain no telemetry recorder or telemetry hot path.
 
 ### Trace context
 
-The session span is a child of the span in `CheckoutOptions::telemetry`, the one current at checkout.
+When `CheckoutOptions::telemetry` supplies a parent span, the session span is its child.
 A feed, restore, or dump started with `TurnOptions::traceparent` is a child of the span it names.
 The checkout supplies the fallback parent. Resume calls extend the existing run and suspension spans.
 A feed parented that way carries the session span's ID as `checkout_span_id`, when the session span's exported ID
 is known (see `TelemetryAdapter::exported_span_context` below).
 A remote stream's `traceparent` metadata still names the checkout-time span.
+
+With an in-process Logfire recorder, `TelemetryContext::for_logfire(...).with_root()` starts the recorded session
+span in a new trace even when a host span is current. Use `with_parent(...)` to continue a caller's trace.
+Snapshot API spans prefer the explicit turn parent, then the current host span, then the checkout's context.
 
 The request the pool sends names the recorder's own span for the turn (the feed's, or a restore's `load`) when
 there is one, else the caller's `TurnOptions::traceparent`, so a server that records the session nests its spans under the right one.
@@ -287,6 +291,7 @@ each `StreamedCall`.
 child of the peer's, or without a recorder the peer's span as a remote context.
 `telemetry::remote_suspension` reads the peer's span from either, for a host that cannot resolve the recorded span
 (one recording logs without a tracer).
+
 A pool recording without a `TelemetryAdapter` (`TelemetryContext::for_logfire`) sets the field on the events it
 returns, `Checkout::turn_raw`'s included, which is how a server built on the pool names its spans to its clients.
 A pool recording through an adapter answers the event itself, so it leaves the peer's value in place.
@@ -426,7 +431,11 @@ The new stream reuses the checkout's original request metadata, so a short-lived
 A bare disconnect is never resumed, since the request may have run.
 
 Before type checking a feed, `import_stubs` requests host module stubs once per module per session.
-Answer with a dict of dotted module paths to `.pyi` source or `None`, or `NotHandled` for no stubs.
+Answer with a dict of dotted module paths to `.pyi` source or `None` for host modules without stubs.
+Omit names the host does not serve, or use `NotHandled` if it serves none of the requested modules.
+In a feed with mounts, `import_stubs` can also ask for one module with a search path.
+Read `ImportArgs::candidates_with_stubs(true)` in order through `Checkout::read_from_mounts`.
+Answer with the first `ModuleFile` or `Error`, skipping `Missing` and `NotHandled` reads; answer `NotFound` if all candidates miss.
 `typing.get_type_hints()` of a host function or class asks the host with `OsFunctionCall::GetTypeHints`,
 naming the function or the `ClassType` id; answer with a dict of hints, or `NotHandled` for `{}`.
 

@@ -14,6 +14,10 @@
 - `AbstractContextManager` and `AbstractAsyncContextManager` are ordinary classes: they can be instantiated,
     have no ABC registration or structural subclass checks, and cannot be subscripted at runtime.
 - `contextmanager` and `ContextDecorator` do not copy the decorated function's metadata or set `__wrapped__`.
+    A `ContextDecorator` applied to a coroutine or generator function wraps the call that creates the coroutine or
+    generator, not its execution.
+- `ExitStack` looks up `__enter__` and `__exit__` on the type and passes the instance explicitly.
+    Unlike CPython, it does not support these methods as static methods or class methods.
 - `ExitStack.enter_context()` and `ExitStack.push()` cannot discover the exit methods of native types,
     such as files and in-memory streams.
     To close a file or stream when the stack exits, use `stack.enter_context(closing(file))` instead.

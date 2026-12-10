@@ -1,3 +1,7 @@
+# /// monty
+# cpython-requires-decimal = true
+# ///
+
 from decimal import (
     ROUND_DOWN,
     ROUND_FLOOR,

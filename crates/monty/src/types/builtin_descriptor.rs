@@ -2,17 +2,21 @@
 
 use std::fmt::{self, Write};
 
-use super::{BoundMethod, LazyHeapSet, PyTrait, Type, bind_method};
+use smallvec::smallvec;
+
+use super::{BoundMethod, LazyHeapSet, PyTrait, Type, bind_method, str::PyStr};
 use crate::{
     args::{ArgValues, FromArgs},
     builtins::type_of_ref,
     bytecode::{CallResult, RunReentryGuard, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    function,
     hash::{HashValue, identity_hash},
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
+    intern::FunctionId,
     modules::ModuleFunctions,
-    value::{EitherStr, Value},
+    value::Value,
 };
 
 /// Builtin descriptor state; each wrapper stores only the values its protocol needs.
@@ -107,18 +111,16 @@ struct AccessorArgs {
     function: Value,
 }
 
-/// Construct a property and initialize its name from the getter, when available.
+/// Construct a property; an unset `__name__` or `__doc__` is read from the current getter.
 pub(crate) fn property_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let PropertyArgs { fget, fset, fdel, doc } = PropertyArgs::from_args(args, vm)?;
-    let name = fget.as_ref().and_then(|f| function_name(f, vm));
-    let name = name.map(|name| Value::from_str(name, vm.heap));
     Ok(allocate(
         BuiltinDescriptor::Property {
             fget: fget.unwrap_or(Value::None),
             fset: fset.unwrap_or(Value::None),
             fdel: fdel.unwrap_or(Value::None),
             doc: doc.unwrap_or(Value::None),
-            name,
+            name: None,
         },
         vm,
     ))
@@ -211,7 +213,7 @@ pub(crate) fn mutate(id: HeapId, object: &Value, value: Option<Value>, vm: &mut 
     if matches!(function, Value::None) {
         Err(missing_accessor(id, object, accessor, vm)?)
     } else {
-        let mut args = vec![object.clone_with_heap(vm.heap)];
+        let mut args = smallvec![object.clone_with_heap(vm.heap)];
         args.extend(value.as_ref().map(|v| v.clone_with_heap(vm.heap)));
         super::descriptor::discard_call(function.clone_with_heap(vm.heap), args, vm)
     }
@@ -221,7 +223,7 @@ pub(crate) fn mutate(id: HeapId, object: &Value, value: Option<Value>, vm: &mut 
 fn missing_accessor(id: HeapId, object: &Value, accessor: &str, vm: &mut VM<'_>) -> RunResult<RunError> {
     let name = match vm.heap.get(id) {
         HeapData::BuiltinDescriptor(descriptor) => match &**descriptor {
-            BuiltinDescriptor::Property { name, .. } => name.as_ref().map(|name| name.clone_with_heap(vm.heap)),
+            BuiltinDescriptor::Property { name, fget, .. } => property_name(name.as_ref(), fget, vm),
             _ => None,
         },
         _ => None,
@@ -386,27 +388,30 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BuiltinDescriptor> {
         Ok(write!(f, "<{} object>", self.get(vm.heap).kind())?)
     }
 
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let descriptor = self.get(vm.heap);
-        let name = attr.as_str(vm.interns);
+        let name = attr.as_str(vm);
         let method = match descriptor {
             BuiltinDescriptor::Property {
                 fget,
                 fset,
                 fdel,
                 doc,
-                name: property_name,
+                name: set_name,
             } => {
                 let value = match name {
-                    "fget" => Some(fget),
-                    "fset" => Some(fset),
-                    "fdel" => Some(fdel),
-                    "__doc__" => Some(doc),
-                    "__name__" => property_name.as_ref(),
+                    "fget" => Some(fget.clone_with_heap(vm.heap)),
+                    "fset" => Some(fset.clone_with_heap(vm.heap)),
+                    "fdel" => Some(fdel.clone_with_heap(vm.heap)),
+                    "__doc__" if !matches!(doc, Value::None) => Some(doc.clone_with_heap(vm.heap)),
+                    // Like CPython, an unset docstring comes from the current getter, so a
+                    // `getter()` copy reports the new getter's.
+                    "__doc__" => Some(getter_attr(fget, "__doc__", vm).unwrap_or(Value::None)),
+                    "__name__" => property_name(set_name.as_ref(), fget, vm),
                     _ => None,
                 };
                 if let Some(value) = value {
-                    return Ok(Some(CallResult::Value(value.clone_with_heap(vm.heap))));
+                    return Ok(Some(CallResult::Value(value)));
                 }
                 match name {
                     "getter" => DescriptorMethod::Getter,
@@ -422,10 +427,11 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BuiltinDescriptor> {
             BuiltinDescriptor::ClassMethod(function) | BuiltinDescriptor::StaticMethod(function) => match name {
                 "__get__" => DescriptorMethod::Get,
                 "__func__" | "__wrapped__" => return Ok(Some(CallResult::Value(function.clone_with_heap(vm.heap)))),
-                "__name__" => {
-                    return Ok(
-                        function_name(function, vm).map(|name| CallResult::Value(Value::from_str(name, vm.heap)))
-                    );
+                // CPython copies these from the wrapped function when the descriptor is made.
+                "__name__" | "__qualname__" | "__doc__" | "__module__" => {
+                    return Ok(def_function(function, vm)
+                        .and_then(|(func_id, globals)| function::metadata_attr(func_id, globals, name, vm))
+                        .map(CallResult::Value));
                 }
                 _ => return Ok(None),
             },
@@ -437,14 +443,11 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BuiltinDescriptor> {
         ))))
     }
 
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
+    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
         let mut guard = DropGuard::new(args, vm);
         let (_, vm) = guard.as_parts_mut();
         let Some(CallResult::Value(callable)) = self.py_getattr(attr, vm)? else {
-            return Err(ExcType::attribute_error(
-                self.get(vm.heap).kind(),
-                attr.as_str(vm.interns),
-            ));
+            return Err(ExcType::attribute_error(self.get(vm.heap).kind(), attr.as_str(vm)));
         };
         let (args, vm) = guard.into_parts();
         defer_drop!(callable, vm);
@@ -469,18 +472,29 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BuiltinDescriptor> {
     }
 }
 
-/// Names available without executing an arbitrary callable's attribute hooks.
-fn function_name(function: &Value, vm: &VM<'_>) -> Option<String> {
-    let id = match function {
-        Value::DefFunction(id) => *id,
+/// The `def` or `lambda` behind `function` and the globals dict it was made under, read
+/// without executing an arbitrary callable's attribute hooks.
+fn def_function(function: &Value, vm: &VM<'_>) -> Option<(FunctionId, Option<HeapId>)> {
+    match function {
+        Value::DefFunction(id) => Some((*id, None)),
         Value::Ref(id) => match vm.heap.get(*id) {
-            HeapData::Closure(f) => f.func_id,
-            HeapData::FunctionDefaults(f) => f.func_id,
-            _ => return None,
+            HeapData::Closure(f) => Some((f.func_id, f.globals)),
+            HeapData::FunctionDefaults(f) => Some((f.func_id, f.globals)),
+            _ => None,
         },
-        _ => return None,
-    };
-    Some(vm.interns.get_str(vm.interns.get_function(id).name.name_id).to_owned())
+        _ => None,
+    }
+}
+
+/// A property's `__name__`: the one `__set_name__` stored, else its current getter's, as in CPython.
+fn property_name(name: Option<&Value>, fget: &Value, vm: &VM<'_>) -> Option<Value> {
+    name.map(|name| name.clone_with_heap(vm.heap))
+        .or_else(|| getter_attr(fget, "__name__", vm))
+}
+
+/// Function metadata attribute `attr` of a property's getter, when the getter is a `def` or `lambda`.
+fn getter_attr(fget: &Value, attr: &str, vm: &VM<'_>) -> Option<Value> {
+    def_function(fget, vm).and_then(|(func_id, globals)| function::metadata_attr(func_id, globals, attr, vm))
 }
 
 /// Store the name passed to property.__set_name__; CPython permits non-string values too.

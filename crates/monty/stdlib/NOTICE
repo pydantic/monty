@@ -2,7 +2,12 @@ Monty vendors selected CPython modules. See vendor.toml for the revision and
 patches/ for the changes summarized below.
 
 - contextlib: omit ABCs, asynccontextmanager, AsyncContextDecorator, AsyncExitStack,
-  and stream redirection; adapt context management and exception handling.
+  and stream redirection; adapt decorators, special-method lookup, and exception handling.
+- heapq: call next() directly instead of binding iterator methods in merge().
 - io: omit ABCs, the Reader and Writer protocols, and unsupported _io exports.
-- keyword: replace bound frozenset membership methods with Python functions.
+- operator: handle native integers and sequences without looking up their dunder methods.
 - stat: omit the optional _stat accelerator import.
+- string: omit _string, Formatter, and Template.
+- token: build tok_name from locals() instead of globals().
+- types: omit unsupported aliases and class helpers; avoid list slice assignment
+  and namespace introspection.

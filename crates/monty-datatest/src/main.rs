@@ -41,7 +41,7 @@ use monty_types::{
     ResourceTracker, SandboxTimeZone, TypeHintsTarget, dir_stat, file_stat, find_module_file,
     scan::{EntryInfo, Listing, ScanSource, collect_scan},
 };
-use pyo3::{prelude::*, types::PyDict};
+use pyo3::{exceptions::PyImportError, prelude::*, types::PyDict};
 use similar::TextDiff;
 
 #[cfg(feature = "cpython-tests")]
@@ -118,6 +118,8 @@ struct TestConfig {
     /// path semantics (e.g. pathlib tests using `/` paths) which are correct for
     /// Monty's always-POSIX sandbox but behave differently on Windows CPython.
     skip_cpython_windows: bool,
+    /// The case asserts behavior specific to CPython's `_decimal` accelerator.
+    cpython_requires_decimal: bool,
     /// When true, seed CPython globals with script-style `__name__ = '__main__'`.
     /// This is intentionally opt-in because doing it globally changes CPython's
     /// function error messages to include `__main__.` qualifiers.
@@ -146,6 +148,7 @@ impl Default for TestConfig {
             async_mode: false,
             mount_fs: false,
             skip_cpython_windows: false,
+            cpython_requires_decimal: false,
             cpython_main_module: false,
             limits: default_test_limits(),
             os_policy: OsPolicy::default(),
@@ -223,6 +226,7 @@ fn parse_fixture(content: &str) -> (String, Expectation, TestConfig) {
         async_mode: header.run_async,
         mount_fs: header.mount_fs,
         skip_cpython_windows: header.skip_cpython_windows,
+        cpython_requires_decimal: header.cpython_requires_decimal,
         cpython_main_module: header.cpython_main_module,
         ..Default::default()
     };
@@ -390,6 +394,14 @@ pub(crate) fn ensure_python_modules_imported() {
     static INIT: OnceLock<()> = OnceLock::new();
     INIT.get_or_init(|| {
         Python::attach(|py| {
+            // Upstream tests launch child interpreters through sys.executable.
+            // Embedded CPython can initialize it to the datatest binary.
+            if let Some(executable) = option_env!("MONTY_TEST_PYTHON") {
+                py.import("sys")
+                    .and_then(|sys| sys.setattr("executable", executable))
+                    .expect("failed to set the CPython executable");
+            }
+
             // Import modules that are used by test_fixtures.py and can cause race conditions.
             // The order matters: import dependencies first.
             py.import("typing").expect("Failed to import typing");
@@ -1089,7 +1101,9 @@ fn dispatch_os_call(call: &OsFunctionCall) -> ExtFunctionResult {
         // Only the tools fixture is available as a host module.
         OsFunctionCall::Import(args) if args.module == "tools" => FixtureRegistry::make_tools_module().into(),
         OsFunctionCall::Import(_) => ExtFunctionResult::NotFound(call.name().to_owned()),
-        OsFunctionCall::ImportStubs(_) => unreachable!("{} is asked only by a type-checking worker", call.name()),
+        OsFunctionCall::ImportStubs(_) | OsFunctionCall::ImportTypeFile(_) => {
+            unreachable!("{} is asked only by a type-checking worker", call.name())
+        }
         OsFunctionCall::GetTypeHints(target) => fixture_type_hints(target).into(),
         // Fixed bytes for `os.urandom()`; fixtures assert invariants because CPython reads real entropy.
         OsFunctionCall::Urandom(args) => MontyObject::bytes(fixture_entropy(args.size)).into(),
@@ -3058,6 +3072,18 @@ fn run_test_cases_cpython(path: &Path) -> Result<(), Box<dyn Error>> {
     // and `timezone` cases, which need the POSIX-only `time.tzset`.
     if cfg!(windows) && (config.skip_cpython_windows || config.timezone.is_some()) {
         return Ok(());
+    }
+
+    if config.cpython_requires_decimal {
+        let has_accelerator = Python::attach(|py| match py.import("_decimal") {
+            Ok(_) => Ok(true),
+            Err(err) if err.is_instance_of::<PyImportError>(py) => Ok(false),
+            Err(err) => Err(err),
+        })?;
+        if !has_accelerator {
+            eprintln!("[{test_name}] skipping CPython case: _decimal unavailable");
+            return Ok(());
+        }
     }
 
     let result = try_run_cpython_test(path, &code, &expectation, &config);

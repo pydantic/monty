@@ -2,10 +2,11 @@ import sys
 from _typeshed import FileDescriptorOrPath, Unused
 from collections.abc import Awaitable, Callable, Generator, Iterator
 from types import TracebackType
-from typing import Any, Generic, Protocol, TypeVar, overload, type_check_only
-from typing_extensions import ParamSpec, Self, TypeAlias
+from typing import Any, Generic, ParamSpec, Protocol, TypeAlias, TypeVar, overload, type_check_only
+from typing_extensions import Self
 
 __all__ = [
+    "aclosing",
     "contextmanager",
     "closing",
     "AbstractContextManager",
@@ -15,9 +16,6 @@ __all__ = [
     "AbstractAsyncContextManager",
     "nullcontext",
 ]
-
-if sys.version_info >= (3, 10):
-    __all__ += ["aclosing"]
 
 if sys.version_info >= (3, 11):
     __all__ += ["chdir"]
@@ -96,22 +94,21 @@ class closing(AbstractContextManager[_SupportsCloseT, None]):
     def __init__(self, thing: _SupportsCloseT) -> None: ...
     def __exit__(self, *exc_info: Unused) -> None: ...
 
-if sys.version_info >= (3, 10):
-    @type_check_only
-    class _SupportsAclose(Protocol):
-        def aclose(self) -> Awaitable[object]: ...
+@type_check_only
+class _SupportsAclose(Protocol):
+    def aclose(self) -> Awaitable[object]: ...
 
-    _SupportsAcloseT = TypeVar("_SupportsAcloseT", bound=_SupportsAclose)
+_SupportsAcloseT = TypeVar("_SupportsAcloseT", bound=_SupportsAclose)
 
-    class aclosing(AbstractAsyncContextManager[_SupportsAcloseT, None]):
-        def __init__(self, thing: _SupportsAcloseT) -> None: ...
-        async def __aexit__(self, *exc_info: Unused) -> None: ...
+class aclosing(AbstractAsyncContextManager[_SupportsAcloseT, None]):
+    def __init__(self, thing: _SupportsAcloseT) -> None: ...
+    async def __aexit__(self, *exc_info: Unused) -> None: ...
 
-class suppress(AbstractContextManager[None, bool | None]):
+class suppress(AbstractContextManager[None, bool]):
     def __init__(self, *exceptions: type[BaseException]) -> None: ...
     def __exit__(
         self, exctype: type[BaseException] | None, excinst: BaseException | None, exctb: TracebackType | None
-    ) -> bool | None: ...
+    ) -> bool: ...
 
 class _BaseExitStack(Generic[_ExitT_co]):
     def enter_context(self, cm: _SupportsContextManager[_T, _ExitT_co]) -> _T: ...
@@ -126,27 +123,18 @@ class ExitStack(_BaseExitStack[_ExitT_co], AbstractContextManager["ExitStack[_Ex
         self, exc_type: type[BaseException] | None, exc_value: BaseException | None, traceback: TracebackType | None, /
     ) -> _ExitT_co: ...
 
-if sys.version_info >= (3, 10):
-    class nullcontext(AbstractContextManager[_T, None], AbstractAsyncContextManager[_T, None]):
-        enter_result: _T
-        @overload
-        def __init__(self: nullcontext[None], enter_result: None = None) -> None: ...
-        @overload
-        def __init__(self: nullcontext[_T], enter_result: _T) -> None: ...  # pyright: ignore[reportInvalidTypeVarUse]  #11780
-        def __enter__(self) -> _T: ...
-        def __exit__(self, *exctype: Unused) -> None: ...
-        async def __aenter__(self) -> _T: ...
-        async def __aexit__(self, *exctype: Unused) -> None: ...
+class nullcontext(AbstractContextManager[_T, None], AbstractAsyncContextManager[_T, None]):
+    enter_result: _T
 
-else:
-    class nullcontext(AbstractContextManager[_T, None]):
-        enter_result: _T
-        @overload
-        def __init__(self: nullcontext[None], enter_result: None = None) -> None: ...
-        @overload
-        def __init__(self: nullcontext[_T], enter_result: _T) -> None: ...  # pyright: ignore[reportInvalidTypeVarUse]  #11780
-        def __enter__(self) -> _T: ...
-        def __exit__(self, *exctype: Unused) -> None: ...
+    @overload
+    def __init__(self: nullcontext[None]) -> None: ...
+    @overload
+    def __init__(self: nullcontext[_T], enter_result: _T) -> None: ...  # pyright: ignore[reportInvalidTypeVarUse]  #11780
+
+    def __enter__(self) -> _T: ...
+    def __exit__(self, *exctype: Unused) -> None: ...
+    async def __aenter__(self) -> _T: ...
+    async def __aexit__(self, *exctype: Unused) -> None: ...
 
 if sys.version_info >= (3, 11):
     _T_fd_or_any_path = TypeVar("_T_fd_or_any_path", bound=FileDescriptorOrPath)

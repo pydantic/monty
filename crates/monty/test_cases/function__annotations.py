@@ -130,7 +130,7 @@ try:
     GeneratorAnnotated.__annotations__
     assert False, 'expected TypeError'
 except TypeError as exc:
-    assert str(exc) == "__annotate__ returned non-dict of type 'generator'"
+    assert str(exc) == '__annotate__() must return a dict, not generator'
 
 # === getattr() and hasattr() see the computed attribute ===
 assert getattr(f, '__annotations__')['x'] is int

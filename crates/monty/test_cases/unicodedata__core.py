@@ -9,7 +9,7 @@ FI = 'ﬁ'
 UNNAMED = '￿'  # a permanently-unassigned code point (has no name)
 
 # === unidata_version ===
-assert u.unidata_version == '16.0.0'
+assert u.unidata_version == '17.0.0'
 
 # === category ===
 assert u.category('A') == 'Lu'

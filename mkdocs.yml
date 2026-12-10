@@ -23,7 +23,7 @@ edit_uri: ''
 
 nav:
   - Introduction: 'index.md'
-  - Commercial support: 'server.md'
+  - Agent Sandboxes: 'server.md'
   - Getting Started:
       - Python: 'quickstart/python.md'
       - JavaScript: 'quickstart/javascript.md'
@@ -85,13 +85,14 @@ nav:
       - random: 'limitations/random.md'
       - re: 'limitations/re.md'
       - statistics: 'limitations/statistics.md'
+      - string: 'limitations/string.md'
       - sys: 'limitations/sys.md'
       - time: 'limitations/time.md'
       - tomllib: 'limitations/tomllib.md'
+      - types: 'limitations/types.md'
       - unicodedata: 'limitations/unicodedata.md'
       - open() and file objects: 'limitations/open.md'
       - Filesystem and sandbox boundary: 'limitations/filesystem.md'
-      - Resource limits: 'limitations/resource_limits.md'
       - Host values: 'limitations/host-values.md'
   - API Docs:
       - Python:
@@ -108,6 +109,9 @@ nav:
           - monty-fs: 'api/rust/monty-fs.md'
           - monty-proto: 'api/rust/monty-proto.md'
           - monty-type-checking: 'api/rust/monty-type-checking.md'
+
+not_in_nav: |
+  /limitations/resource_limits.md
 
 # contributor notes for docs/limitations/, not a page
 exclude_docs: |

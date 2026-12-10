@@ -11,6 +11,7 @@ mod collections;
 mod compare;
 mod context_manager;
 mod exceptions;
+mod execution_state;
 mod format;
 mod generator;
 pub(super) use generator::GeneratorRole;
@@ -26,32 +27,35 @@ mod namespace;
 mod pattern;
 mod recursion;
 mod scheduler;
+mod snapshot_dump;
 
-use std::{borrow::Cow, mem};
+use std::{hint::cold_path, mem, sync::Arc};
 
 pub(crate) use attr::PendingLookupEffect;
 pub(crate) use call::CallResult;
 pub(crate) use collections::unpack_exact;
 use exceptions::CaughtException;
+pub(crate) use execution_state::ExecutionState;
 pub(crate) use module_cache::ModuleCache;
 pub(crate) use module_finder::PendingImport;
-use monty_types::{InvalidInputError, MontyObject, MontyUuid, OsFunctionCall, PrintWriter, SourceRange};
+use monty_types::{InvalidInputError, MontyObject, MontyUuid, OsFunctionCall, PrintWriter, ResourceError, SourceRange};
 pub(crate) use namespace::{FrameGlobals, FrameNamespace, MissingNames, function_namespace};
 pub(crate) use recursion::{ContainsVM, RecursionToken, RunReentryGuard};
 use recursion::{frame_recursion_depth, frozen_frame_depth};
 use scheduler::Scheduler;
+pub(crate) use snapshot_dump::{SnapshotDumpRef, SuspendedExecution};
 
 use crate::{
     args::ArgValues,
     asyncio::{CallId, TaskId},
-    builtins::Builtins,
+    builtins::{Builtins, type_},
     bytecode::{
         code::{Code, LocationEntry},
         op::{IMPORT_STAR_BIND, MATCH_KEYS_REST, Opcode, YIELD_FROM, decode_assert_flags},
     },
     defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapId, HeapReadOutput, HeapReader},
+    heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapId, HeapReadOutput, HeapReader, TrackedHeap},
     heap_data::{CellValue, Closure, FunctionDefaults},
     intern::{FunctionId, Interns, StaticStrings, StringId},
     modules::{
@@ -78,7 +82,7 @@ use crate::{
         },
         random::SEED_BYTES,
     },
-    value::{EitherStr, Value},
+    value::Value,
 };
 
 /// Result of executing Await opcode.
@@ -192,8 +196,8 @@ pub enum FrameExit {
     /// with the result. The `call_id` allows the host to use async resolution
     /// by calling `run_pending()` instead of `run(result)`.
     ExternalCall {
-        /// Name of the external function to call (interned or heap-owned).
-        function_name: EitherStr,
+        /// Name of the external function to call, ready to cross to the host.
+        function_name: String,
         /// Arguments for the external function (includes both positional and keyword args).
         args: ArgValues,
         /// Unique ID for this call, used for async correlation.
@@ -236,7 +240,7 @@ pub enum FrameExit {
     /// result. The receiver is NOT included in `args`.
     MethodCall {
         /// Method name (e.g. "distance", or "__call__" for construction).
-        method_name: EitherStr,
+        method_name: String,
         /// Arguments for the call (the receiver is not among them).
         args: ArgValues,
         /// Unique ID for this call, used for async correlation.
@@ -254,7 +258,7 @@ pub enum FrameExit {
     /// `AttributeError` naming `class_name` unless `effect` says otherwise.
     AttrLookup {
         /// The attribute name being looked up.
-        name: EitherStr,
+        name: String,
         /// Class name for the AttributeError message.
         class_name: String,
         /// Uuid of the object whose attribute is read.
@@ -686,27 +690,16 @@ impl CallFrame<'_> {
     }
 }
 
-/// VM state for pause/resume at external function calls.
-///
-/// **Ownership:** This struct OWNS the values (refcounts were already incremented).
-/// Must be used with the serialized Heap - HeapId values are indices into that heap.
-///
-/// **Usage:** When the VM pauses for an external call, call `into_snapshot()` to
-/// create this snapshot. The snapshot can be serialized and stored. On resume,
-/// use `restore()` to reconstruct the VM and continue execution.
-///
-/// Note: This struct does not implement `Clone` because `Value` uses manual
-/// reference counting. Snapshots transfer ownership - they are not copied.
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
+/// In-flight state of a suspended turn, including its owned heap references.
+/// Restore it with the same heap and execution state, or abandon it to release
+/// the turn's references while keeping its completed changes.
+#[derive(Debug)]
 pub struct VMSnapshot {
     /// Operand stack — locals and operands interleaved per frame.
     ///
     /// Each function frame's locals occupy `stack[frame.stack_base..frame.stack_base + frame.locals_count]`,
     /// with operands pushed above.
     pub(crate) stack: Vec<Value>,
-
-    /// Module-level (global) variable storage.
-    pub(crate) globals: Vec<Value>,
 
     /// Call frames (serializable form — stores FunctionId, not &Code).
     frames: Vec<SerializedFrame>,
@@ -732,47 +725,24 @@ pub struct VMSnapshot {
     /// In-flight resume effect for the paused lazy attribute lookup, if any.
     /// See [`VM::pending_lookup_effect`].
     pending_lookup_effect: Option<PendingLookupEffect>,
-
-    /// Working directory at the pause, including any `os.chdir` so far.
-    cwd: String,
-    /// The session's `random` state at the pause.
-    random: SessionRandom,
-    /// The session's file modules at the pause.
-    #[serde(default)]
-    modules: ModuleCache,
-}
-
-/// What an abandoned snapshot hands back to its REPL session: the state that
-/// outlives a snippet.
-pub(crate) struct AbandonedState {
-    pub globals: Vec<Value>,
-    pub cwd: String,
-    pub random: SessionRandom,
-    pub modules: ModuleCache,
 }
 
 impl VMSnapshot {
     /// Discards the in-flight execution state of a snapshot that will never be
     /// restored, releasing every heap reference it holds (operand and exception
-    /// stacks, scheduler tasks, pending resume effects), and returns the
-    /// globals, working directory, `random` generator and file modules so an
-    /// abandoned REPL snippet keeps its namespace, any `os.chdir` it made, any
-    /// seed it set and any module it finished importing. Mirrors `VM::drop`.
-    pub(crate) fn abandon(self, heap: &mut Heap) -> AbandonedState {
+    /// stacks, scheduler tasks, pending resume effects). Only unfinished
+    /// imports are removed from the session's state.
+    pub(crate) fn abandon(self, state: &mut ExecutionState, heap: &mut TrackedHeap) {
         let Self {
             stack,
-            globals,
             frames,
             exception_stack,
             mut scheduler,
             pending_effect,
             pending_lookup_effect,
-            cwd,
-            random,
-            mut modules,
             ..
         } = self;
-        HeapReader::with(heap, &mut (), |heap, ()| {
+        heap.with(&mut (), |heap, ()| {
             release_pending_effect(pending_effect, heap);
             pending_lookup_effect.drop_with(heap);
             exception_stack.drop_with(heap);
@@ -782,15 +752,8 @@ impl VMSnapshot {
                 frame.generator.drop_with(heap);
             }
             scheduler.cleanup(heap);
-            // a module body interrupted here must run again at the next import
-            modules.remove_unfinished(heap);
+            state.modules.remove_unfinished(heap);
         });
-        AbandonedState {
-            globals,
-            cwd,
-            random,
-            modules,
-        }
     }
 
     /// Number of tasks the scheduler held when this snapshot was taken.
@@ -825,7 +788,7 @@ pub struct VM<'h> {
     /// Indexed by slot number from `LoadGlobal`/`StoreGlobal` opcodes.
     /// Separated from the stack because globals persist across function calls
     /// and are accessed via dedicated opcodes.
-    pub(crate) globals: Vec<Value>,
+    pub(crate) globals: &'h mut Vec<Value>,
 
     /// Frame currently executing, or a placeholder while no task is active.
     current_frame: CallFrame<'h>,
@@ -859,6 +822,9 @@ pub struct VM<'h> {
     /// Updated at the start of each instruction before operands are fetched.
     /// This allows us to find the correct exception handler when an error occurs.
     instruction_ip: usize,
+
+    /// Wraps every 256 instructions across nested `run()` calls. Not snapshotted.
+    dispatch_countdown: u8,
 
     /// Scheduler for task management and call ID allocation.
     ///
@@ -914,6 +880,8 @@ pub struct VM<'h> {
     /// maintain it. Not serialized: it is reconstructed from the active frame
     /// count, excluding root and frozen frames, on `restore` and async switches.
     recursion_depth: usize,
+    /// Steps taken by native list walks, shared across recursive comparisons.
+    list_iteration_steps: usize,
     /// Active implementation frames, independently bounded and reconstructed on restore/task switches.
     frozen_frame_depth: usize,
 
@@ -932,16 +900,19 @@ pub struct VM<'h> {
 
     /// Module generator and state for initializing unseeded generators.
     /// Preserved across snapshots and REPL feeds, including `random.seed()` changes.
-    pub(crate) random: SessionRandom,
+    pub(crate) random: &'h mut SessionRandom,
 
     /// Modules imported from files, preserved across snapshots and REPL feeds.
-    pub(crate) modules: ModuleCache,
+    pub(crate) modules: &'h mut ModuleCache,
 
-    /// Working directory, `__file__` inputs and the assert-repr cap for this
-    /// run. Rebuilt from the executor on restore, except the working
-    /// directory, which travels in the snapshot because `os.chdir` may have
-    /// moved it.
+    /// Current sandbox working directory, shared across turns.
+    pub(crate) cwd: &'h mut Arc<str>,
+
+    /// Per-snippet environment, rebuilt from the program on restore.
     pub(crate) env: VmEnv<'h>,
+
+    /// Whether this turn might leave an unfinished import behind when dropped.
+    may_have_unfinished_imports: bool,
 }
 
 impl<'h> VM<'h> {
@@ -950,7 +921,7 @@ impl<'h> VM<'h> {
     /// The global-name map is borrowed mutably; committed intern entries and
     /// `program` remain shared while runtime compilation appends new entries.
     pub fn new(
-        globals: Vec<Value>,
+        state: &'h mut ExecutionState,
         tables: &'h mut SessionTables,
         program: &'h Program,
         heap: &'h mut HeapReader<'h>,
@@ -959,7 +930,7 @@ impl<'h> VM<'h> {
         let SessionTables { global_names, interns } = tables;
         Self {
             stack: Vec::with_capacity(64),
-            globals,
+            globals: &mut state.globals,
             current_frame: CallFrame::new_module(&program.module_code, 0),
             suspended_frames: Vec::with_capacity(16),
             heap,
@@ -968,6 +939,7 @@ impl<'h> VM<'h> {
             print_writer,
             exception_stack: Vec::new(),
             instruction_ip: 0,
+            dispatch_countdown: 0,
             scheduler: Scheduler::new(),
             ext_function_load_ip: None, // Set by LoadGlobalCallable
             module_code: &program.module_code,
@@ -975,13 +947,16 @@ impl<'h> VM<'h> {
             pending_effect: None,
             pending_lookup_effect: None,
             recursion_depth: 0,
+            list_iteration_steps: 0,
             frozen_frame_depth: 0,
             namespace_scratch: Vec::new(),
             run_reentry_depth: recursion::MAX_RUN_REENTRY_DEPTH,
             re_pattern_cache: RePatternCache::default(),
-            random: SessionRandom::default(),
-            modules: ModuleCache::default(),
+            random: &mut state.random,
+            modules: &mut state.modules,
+            cwd: &mut state.cwd,
             env: program.vm_env(),
+            may_have_unfinished_imports: false,
         }
     }
 
@@ -989,10 +964,10 @@ impl<'h> VM<'h> {
     ///
     /// The heap must already be deserialized. `FunctionId` values in frames
     /// are used to look up pre-compiled `Code` objects from the intern table;
-    /// `program.module_code` serves frames with `function_id = None`. The
-    /// snapshot's working directory overrides the program's.
+    /// `program.module_code` serves frames with `function_id = None`.
     pub fn restore(
         snapshot: VMSnapshot,
+        state: &'h mut ExecutionState,
         tables: &'h mut SessionTables,
         program: &'h Program,
         heap: &'h mut HeapReader<'h>,
@@ -1034,7 +1009,7 @@ impl<'h> VM<'h> {
 
         Self {
             stack: snapshot.stack,
-            globals: snapshot.globals,
+            globals: &mut state.globals,
             current_frame,
             suspended_frames: frames,
             heap,
@@ -1043,6 +1018,7 @@ impl<'h> VM<'h> {
             print_writer,
             exception_stack: snapshot.exception_stack,
             instruction_ip: snapshot.instruction_ip,
+            dispatch_countdown: 0,
             scheduler: snapshot.scheduler,
             module_code: &program.module_code,
             ext_function_load_ip: None,
@@ -1050,29 +1026,24 @@ impl<'h> VM<'h> {
             pending_effect: snapshot.pending_effect,
             pending_lookup_effect: snapshot.pending_lookup_effect,
             recursion_depth: current_frame_depth,
+            list_iteration_steps: 0,
             frozen_frame_depth: current_frozen_depth,
             namespace_scratch: Vec::new(),
             // Always default value at a restore boundary — see the `run_reentry_depth` field doc.
             run_reentry_depth: recursion::MAX_RUN_REENTRY_DEPTH,
             re_pattern_cache: RePatternCache::default(),
-            random: snapshot.random,
-            modules: snapshot.modules,
-            env: {
-                let mut env = program.vm_env();
-                env.cwd = Cow::Owned(snapshot.cwd);
-                env
-            },
+            random: &mut state.random,
+            modules: &mut state.modules,
+            cwd: &mut state.cwd,
+            env: program.vm_env(),
+            may_have_unfinished_imports: true,
         }
     }
 
     /// Consumes the VM and creates a snapshot for pause/resume.
     ///
-    /// **Ownership transfer:** This method takes `self` by value, consuming the VM.
-    /// The snapshot owns all Values (refcounts already correct from the live VM).
-    /// The heap and namespaces must be serialized alongside this snapshot.
-    ///
-    /// This is NOT a clone - it's a transfer. After calling this, the original VM
-    /// is gone and only the snapshot (+ serialized heap/namespaces) represents the state.
+    /// Transfers in-flight references to the snapshot and releases the borrow
+    /// of the execution state. Both are needed to resume the run.
     pub fn snapshot(mut self) -> VMSnapshot {
         // Always fully released (== MAX) here — see the field doc. Asserted to
         // catch a future `run()` call site that can suspend mid-re-entry.
@@ -1090,11 +1061,12 @@ impl<'h> VM<'h> {
         // included in the snapshot and their refcounts must be decremented.
         self.json_string_cache.drop_all(self.heap);
 
+        // An unfinished import must keep its cache entry while its frame is suspended.
+        self.may_have_unfinished_imports = false;
         VMSnapshot {
             // Move values directly — no clone, no refcount increment needed
             // (the VM owned them, now the snapshot owns them)
             stack: mem::take(&mut self.stack),
-            globals: mem::take(&mut self.globals),
             frames: if self.current_frame.is_parked {
                 Vec::new()
             } else {
@@ -1109,11 +1081,6 @@ impl<'h> VM<'h> {
             scheduler: mem::take(&mut self.scheduler),
             pending_effect: self.pending_effect.take(),
             pending_lookup_effect: self.pending_lookup_effect.take(),
-            // Reset to the starting directory rather than `take` (an empty
-            // string), so a later `take_changed_cwd` on this VM stays honest.
-            cwd: mem::replace(&mut self.env.cwd, Cow::Borrowed(self.env.initial_cwd)).into_owned(),
-            random: mem::take(&mut self.random),
-            modules: mem::take(&mut self.modules),
         }
     }
 
@@ -1123,25 +1090,6 @@ impl<'h> VM<'h> {
     /// resolved values into when the lookup originated from a function scope.
     pub fn current_stack_base(&self) -> usize {
         self.current_frame.stack_base()
-    }
-
-    /// Takes ownership of the globals vector, replacing it with an empty vec.
-    ///
-    /// Used by the REPL to reclaim globals after VM execution completes.
-    /// Must be called before the VM is dropped, since `Drop` will clean up
-    /// any remaining globals with `drop_with`.
-    pub fn take_globals(&mut self) -> Vec<Value> {
-        mem::take(&mut self.globals)
-    }
-
-    /// Takes the working directory if this run owns one: after an `os.chdir`,
-    /// or always for a restored VM (its snapshot carried the directory). The
-    /// REPL writes it back so a directory change persists into later feeds.
-    pub fn take_changed_cwd(&mut self) -> Option<String> {
-        match mem::replace(&mut self.env.cwd, Cow::Borrowed(self.env.initial_cwd)) {
-            Cow::Owned(cwd) => Some(cwd),
-            Cow::Borrowed(_) => None,
-        }
     }
 
     /// Rejects NUL-byte and empty paths, then joins the rest to cwd before yielding an OS call.
@@ -1160,7 +1108,7 @@ impl<'h> VM<'h> {
                 Err(err)
             }
         } else {
-            resolve_call_paths(&mut call, &self.env.cwd);
+            resolve_call_paths(&mut call, self.cwd);
             // The effect is armed only after this exit is accepted for dispatch.
             Ok(Some(FrameExit::OsCall {
                 function_call: call,
@@ -1194,9 +1142,9 @@ impl<'h> VM<'h> {
     /// (task switches, `evaluate_function`) uses the raw private [`Self::run`]
     /// instead, whose time is already inside the enclosing window.
     pub(crate) fn run_external(&mut self) -> Result<FrameExit, RunError> {
-        self.heap.tracker.on_execution_start();
+        self.heap.tracker().on_execution_start();
         let result = self.run();
-        self.heap.tracker.on_execution_stop();
+        self.heap.tracker().on_execution_stop();
         self.finish_host_turn(result)
     }
 
@@ -1206,11 +1154,11 @@ impl<'h> VM<'h> {
     /// the loop (`os.getenv`'s default) is already on the clock and calls
     /// `export` directly.
     pub(crate) fn export_on_clock<T>(&mut self, export: impl FnOnce(&mut Self) -> RunResult<T>) -> RunResult<T> {
-        self.heap.tracker.on_execution_start();
+        self.heap.tracker().on_execution_start();
         let result = export(self);
-        self.heap.tracker.on_execution_stop();
+        self.heap.tracker().on_execution_stop();
         // A container repr truncates on timeout (`...[timeout]`) rather than failing.
-        result.and_then(|value| match self.heap.tracker.check_time() {
+        result.and_then(|value| match self.heap.tracker().check_time() {
             Ok(()) => Ok(value),
             Err(err) => Err(err.into()),
         })
@@ -1237,14 +1185,14 @@ impl<'h> VM<'h> {
         // trial deletion could free live entries; ordinary Python exceptions
         // unwind through the drop machinery, so they still collect.
         if !matches!(result, Err(RunError::UncatchableExc(_))) && self.heap.should_gc() {
-            self.heap.tracker.on_execution_start();
+            self.heap.tracker().on_execution_start();
             self.run_gc();
-            self.heap.tracker.on_execution_stop();
+            self.heap.tracker().on_execution_stop();
         }
         // Checked for erroring turns too: session state survives Python
         // exceptions, so allocate-then-raise feeds must not evade the limits.
         // The uncatchable resource error out-ranks the turn's own error.
-        match self.heap.tracker.check_memory_time() {
+        match self.heap.tracker().check_memory_time() {
             Ok(()) => result,
             Err(e) => {
                 if let Ok(value) = result {
@@ -1310,6 +1258,13 @@ impl<'h> VM<'h> {
         Ok(Some(exit))
     }
 
+    #[inline]
+    pub(crate) fn check_list_iteration_time(&mut self) -> Result<(), ResourceError> {
+        let step = self.list_iteration_steps;
+        self.list_iteration_steps = step.wrapping_add(1);
+        self.heap.tracker().check_time_every(step)
+    }
+
     /// Periodic dispatch-loop work, outlined (`#[inline(never)]`) so the hot
     /// loop stays small: the amortized memory + time check — where a timeout
     /// swallowed by a truncating caller re-detects (elapsed time is
@@ -1318,7 +1273,7 @@ impl<'h> VM<'h> {
     #[inline(never)]
     fn dispatch_checkpoint(&mut self, check_limits: bool, poll_print: bool) -> Result<(), RunError> {
         if check_limits {
-            self.heap.tracker.check_memory_time()?;
+            self.heap.tracker().check_memory_time()?;
         }
         if self.heap.should_gc() {
             self.run_gc();
@@ -1346,38 +1301,17 @@ impl<'h> VM<'h> {
     /// The current frame is stored separately from its suspended callers, so
     /// dispatch updates its authoritative instruction pointer directly.
     fn run(&mut self) -> Result<FrameExit, RunError> {
-        /// How often (in instructions) the dispatch loop runs its periodic
-        /// work: the full `check_memory_time` and the GC-scheduling probe.
-        /// The checkpoint reads the clock when limits are armed, so this sets
-        /// the entire cost of limit enforcement — ~40% on tight loops at 10,
-        /// ~2% at u8::MAX (see the `_limits` benchmarks) — while detection
-        /// latency stays sub-µs. Native ops poll internally and the host-turn
-        /// epilogue re-checks, so only this dispatch cadence rides on it.
-        /// The countdown is per-`run()`, so `evaluate_function` re-entry
-        /// restarts it — a native loop calling a shorter callback reaches no
-        /// checkpoint at all and must poll the tracker itself.
-        const CHECK_INTERVAL: u8 = u8::MAX;
-
-        // Limits cannot change mid-run (`set_max_feed_duration` needs `&mut` at the
-        // host boundary), so with none configured the whole checkpoint reduces
-        // to this one hoisted, well-predicted branch per instruction.
-        let check_limits = self.heap.tracker.has_memory_time_limit();
+        // Limits cannot change mid-run (`set_max_feed_duration` needs `&mut` at the host boundary).
+        let check_limits = self.heap.tracker().has_memory_time_limit();
         // Likewise hoisted: only a `Callback` writer can buffer, so every other
         // variant skips the poll — and the clock read behind it — entirely.
         let poll_print = self.print_writer.wants_poll();
 
-        let mut countdown = CHECK_INTERVAL;
-
         loop {
-            // One decrement-and-branch per instruction; the periodic work
-            // runs every `CHECK_INTERVAL`-th, outlined to keep the hot loop
-            // small. GC triggering is allocation-count-based (intervals in
-            // the hundreds), so probing it a few instructions late is
-            // immaterial.
-            if let Some(c) = countdown.checked_sub(1) {
-                countdown = c;
-            } else {
-                countdown = CHECK_INTERVAL;
+            self.dispatch_countdown = self.dispatch_countdown.wrapping_sub(1);
+            if self.dispatch_countdown == 0 {
+                // A nested run may not have dispatched an opcode in this frame yet.
+                self.instruction_ip = self.current_frame.ip;
                 try_catch!(self, self.dispatch_checkpoint(check_limits, poll_print));
             }
 
@@ -1469,6 +1403,20 @@ impl<'h> VM<'h> {
                     let len = self.stack.len();
                     let src_idx = len - 1 - n as usize;
                     self.stack[src_idx..].rotate_left(1);
+                }
+                Opcode::SelectMetaclass => {
+                    let keywords = usize::from(self.current_frame.fetch_u8());
+                    let bases = self.stack.len() - keywords - 2;
+                    match type_::prepare_metaclass(self.peek(), &self.stack[bases], self) {
+                        Ok(winner) => {
+                            let candidate = self.pop();
+                            candidate.drop_with(self);
+                            self.push(winner);
+                            // Put the callable below its arguments for the call after the class body.
+                            self.stack[bases - 1..].rotate_right(1);
+                        }
+                        Err(error) => catch!(self, error),
+                    }
                 }
                 Opcode::SinkTop => {
                     let n = usize::from(self.current_frame.fetch_u8());
@@ -2169,7 +2117,7 @@ impl<'h> VM<'h> {
                 // Pattern matching
                 Opcode::MatchShape => {
                     let (length, flags) = self.current_frame.fetch_u16_u8();
-                    self.match_shape(length, flags);
+                    try_catch!(self, self.match_shape(length, flags));
                 }
                 Opcode::MatchKeys => {
                     let mode = self.current_frame.fetch_u8();
@@ -2343,9 +2291,9 @@ impl<'h> VM<'h> {
             }
             // Parsing runs outside `run_external`, so it needs its own execution-clock window.
             Some(PendingEffect::Post(PostConversionEffect::JsonLoad { file_id })) => {
-                self.heap.tracker.on_execution_start();
+                self.heap.tracker().on_execution_start();
                 let parsed = apply_json_load(file_id, value, self);
-                self.heap.tracker.on_execution_stop();
+                self.heap.tracker().on_execution_stop();
                 parsed
             }
             Some(PendingEffect::Post(PostConversionEffect::BufferLoad { file_id })) => {
@@ -2416,9 +2364,9 @@ impl<'h> VM<'h> {
         }
         // The replay runs Python (a `fieldnames` iterator, a dialect object's attributes)
         // outside `run_external`, so it needs its own execution-clock window.
-        self.heap.tracker.on_execution_start();
+        self.heap.tracker().on_execution_start();
         let result = self.call_function(&callable, args);
-        self.heap.tracker.on_execution_stop();
+        self.heap.tracker().on_execution_stop();
         callable.drop_with(self);
         match result {
             Ok(CallResult::Value(value)) => {
@@ -2673,7 +2621,7 @@ impl<'h> VM<'h> {
     /// globals, exception stack, scheduler tasks, JSON-string cache, etc.
     /// already keeps its referent alive via refcount, so the collector treats
     /// any non-zero refcount as proof of liveness. See
-    /// [`Heap::collect_cycles`].
+    /// [`HeapReader::collect_cycles`].
     ///
     /// Returns the number of unreachable heap entries freed during the sweep.
     fn run_gc(&mut self) -> usize {
@@ -2806,15 +2754,23 @@ impl<'h> VM<'h> {
     /// `LoadLocal*` slot is registered as assigned by the compiler, so an undefined
     /// value can only mean access-before-assignment.
     fn load_local(&mut self, slot: u16) -> RunResult<()> {
-        let index = self.current_frame.stack_base() + slot as usize;
-        if matches!(self.stack[index], Value::Undefined) {
-            let name = self.current_frame.code.local_name(slot);
-            Err(self.unbound_local_error(slot, name))
-        } else {
-            let value = self.stack[index].clone_with_heap(self.heap);
-            self.push(value);
-            Ok(())
+        let index = self.current_frame.stack_base() + usize::from(slot);
+        match self.stack[index] {
+            Value::Ref(id) => {
+                self.stack.reserve(1);
+                self.heap.inc_ref(id);
+                self.push(Value::Ref(id));
+            }
+            Value::Int(value) => self.push(Value::Int(value)),
+            Value::Float(value) => self.push(Value::Float(value)),
+            Value::Undefined => {
+                cold_path();
+                let name = self.current_frame.code.local_name(slot);
+                return Err(self.unbound_local_error(slot, name));
+            }
+            ref value => self.push(value.copy_immediate()),
         }
+        Ok(())
     }
 
     /// Loads a global variable in call context, pushing an external function for undefined names.
@@ -3153,25 +3109,28 @@ impl ContainsHeap for VM<'_> {
     fn heap(&self) -> &Heap {
         self.heap
     }
-    fn heap_mut(&mut self) -> &mut Heap {
-        self.heap
+    fn dec_ref(&mut self, id: HeapId) {
+        self.heap.dec_ref(id);
+    }
+
+    fn with_reader<R>(&mut self, f: impl FnOnce(&mut HeapReader<'_>) -> R) -> R {
+        f(self.heap)
     }
 }
 
 /// Ensures proper reference-counting cleanup when the VM goes out of scope.
 ///
-/// Drains exception stack, operand stack, globals, scheduler state, and JSON
-/// string cache — all of which may hold heap references that need their
-/// ref-counts decremented. Fields that were already emptied (e.g. by
-/// `take_globals`) are harmlessly drained as empty.
+/// Releases in-flight heap references. The execution state owner releases
+/// globals and completed modules at the end of the run or session.
 impl Drop for VM<'_> {
     fn drop(&mut self) {
         release_pending_effect(self.pending_effect.take(), self.heap);
         self.pending_lookup_effect.take().drop_with(self.heap);
         self.cleanup_current_task();
         self.scheduler.cleanup(self.heap);
-        self.globals.drain(..).drop_with(self.heap);
-        mem::take(&mut self.modules).drop_with(self.heap);
+        if self.may_have_unfinished_imports {
+            self.modules.remove_unfinished(self.heap);
+        }
         self.json_string_cache.drop_all(self.heap);
     }
 }

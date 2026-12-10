@@ -9,7 +9,7 @@ and `io` is CPython's `Lib/io.py`, which re-exports them and adds `SEEK_SET` / `
 ## Missing names
 
 - `io.py` is patched to drop the `IOBase`, `RawIOBase`, `BufferedIOBase` and `TextIOBase` ABCs and the `Reader`
-    and `Writer` protocols, since Monty has no metaclasses or `abc`.
+    and `Writer` protocols, since Monty does not implement `abc.ABCMeta`.
     They raise `AttributeError`, so `isinstance(f, io.TextIOBase)`-style checks fail, and `io.__all__` omits them.
 - `FileIO`, `BufferedRWPair` and `IncrementalNewlineDecoder` are missing from both modules, as are `_io`'s
     `_IOBase`, `_RawIOBase`, `_BufferedIOBase`, `_TextIOBase` and `_BytesIOBuffer`.
@@ -46,9 +46,7 @@ A stream's `write()` returns the length written, so the visible result is the sa
 
 ## `text_encoding()` and `open_code()`
 
-- `io.text_encoding(None)` returns `'locale'`, as CPython does outside UTF-8 mode.
-    `open()` accepts `encoding='locale'` and reads it as UTF-8, the sandbox's only encoding
-    (see [open.md](open.md)).
+- `io.text_encoding(None)` always returns `'utf-8'`; CPython returns `'locale'` when UTF-8 mode is disabled.
 - `io.open_code(path)` is `open(path, 'rb')`; there is no `PyFile_SetOpenCodeHook` to change it.
 
 ## `BlockingIOError`

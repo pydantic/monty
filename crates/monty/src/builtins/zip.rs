@@ -6,7 +6,7 @@ use crate::{
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, RunError, RunResult, SimpleException},
     heap::DropGuard,
-    types::{List, PyTrait, allocate_tuple, tuple::TupleVec},
+    types::{List, PyTrait, Tuple, tuple::TupleVec},
     value::Value,
 };
 
@@ -26,7 +26,7 @@ pub fn builtin_zip(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
     if iterables.is_empty() {
         // zip() with no arguments returns empty list
-        return Ok(Value::allocate(List::new(Vec::new()), vm.heap));
+        return Ok(List::empty(vm.heap));
     }
 
     // Create iterators for each iterable
@@ -74,14 +74,12 @@ pub fn builtin_zip(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
             }
         }
 
-        // Create tuple from collected items
         let (tuple_items, vm) = items_guard.into_parts();
-        let tuple_val = allocate_tuple(tuple_items, vm.heap);
-        result.push(tuple_val);
+        result.push(Tuple::allocate(tuple_items, vm.heap));
     }
 
     let (result, vm) = result_guard.into_parts();
-    Ok(Value::allocate(List::new(result), vm.heap))
+    Ok(List::allocate(result, vm.heap))
 }
 
 /// Argument shape for `zip(*iterables, strict=False)`.

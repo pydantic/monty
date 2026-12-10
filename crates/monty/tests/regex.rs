@@ -9,8 +9,8 @@
 /// that grow unboundedly — a denial-of-service vector. Monty uses `fancy_regex`
 /// which enforces a default 1M-step backtrack limit, raising `re.PatternError`
 /// when exceeded. This is strictly better behavior for a sandbox.
-use monty::MontyRun;
-use monty_types::CompileOptions;
+use monty::{MontyRepl, MontyRun};
+use monty_types::{CompileOptions, ExcType, MontyObject, PrintWriter, ResourceLimits, ResourceTracker};
 
 /// Helper to run Python code and return the string result.
 fn run(code: &str) -> String {
@@ -108,6 +108,31 @@ assert re.findall('a{5000}', 'a' * 5000) == ['a' * 5000], 'oversize pattern find
 }
 
 #[test]
+fn inline_capture_does_not_need_a_copy_budget() {
+    for (pattern, subject, inline) in [
+        ("'.*'", r"'abcdefghijklmno\n'", true),
+        ("'.*'", r"'é' * 8 + '\n'", false),
+        ("b'.*'", r"b'abcdefghijklmno\n'", false),
+    ] {
+        let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+        repl.feed_run(
+            &format!("import re\nsubject = {subject}\nm = re.match({pattern}, subject)\nexpected = subject[:-1]"),
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+
+        *repl.tracker_mut() = ResourceTracker::new(ResourceLimits::default().max_memory(14));
+        let result = repl.feed_run("m.group() == expected", vec![], PrintWriter::Disabled);
+        if inline {
+            assert_eq!(result.unwrap(), MontyObject::bool(true), "{subject}");
+        } else {
+            assert_eq!(result.unwrap_err().exc_type(), ExcType::MemoryError, "{subject}");
+        }
+    }
+}
+
+#[test]
 fn pattern_method_type_error_messages() {
     // Pattern methods have a documented subject-type error wording difference.
     let result = run(r"
@@ -150,12 +175,7 @@ except (TypeError, ValueError) as exc:
 else:
     assert False, 'expected argument error'
 assert pattern.search('a').group() == 'a'
-try:
-    re.search('(a)', 'a').groups([1])
-except TypeError as exc:
-    assert str(exc) == 're.Match.groups() takes no arguments (1 given)'
-else:
-    assert False, 'Match.groups does not implement default'
+assert re.search('(a)|(b)', 'a').groups([1]) == ('a', [1])
 assert re.search('(a)', 'a').groups() == ('a',)
 'ok'
 
@@ -170,31 +190,31 @@ import re
 try:
     re.compile('a').search()
 except (TypeError, ValueError) as exc:
-    assert str(exc) == 'Pattern.search() takes exactly one argument (0 given)'
+    assert str(exc) == 'search() missing required argument \'string\' (pos 1)'
 else:
     assert False, 'expected argument error'
 try:
     re.compile('a').match()
 except (TypeError, ValueError) as exc:
-    assert str(exc) == 'Pattern.match() takes exactly one argument (0 given)'
+    assert str(exc) == 'prefixmatch() missing required argument \'string\' (pos 1)'
 else:
     assert False, 'expected argument error'
 try:
     re.compile('a').fullmatch()
 except (TypeError, ValueError) as exc:
-    assert str(exc) == 'Pattern.fullmatch() takes exactly one argument (0 given)'
+    assert str(exc) == 'fullmatch() missing required argument \'string\' (pos 1)'
 else:
     assert False, 'expected argument error'
 try:
     re.compile('a').findall()
 except (TypeError, ValueError) as exc:
-    assert str(exc) == 'Pattern.findall() takes exactly one argument (0 given)'
+    assert str(exc) == 'findall() missing required argument \'string\' (pos 1)'
 else:
     assert False, 'expected argument error'
 try:
     re.compile('a').finditer()
 except (TypeError, ValueError) as exc:
-    assert str(exc) == 'Pattern.finditer() takes exactly one argument (0 given)'
+    assert str(exc) == 'finditer() missing required argument \'string\' (pos 1)'
 else:
     assert False, 'expected argument error'
 'ok'

@@ -41,8 +41,8 @@ use crate::{
     intern::StaticStrings,
     py_attrs::PyAttrs,
     py_value::PyValue,
-    types::{LazyHeapSet, PyTrait, Type, TypeRef, bytes::allocate_bytes, py_trait::PyObjectIdentity},
-    value::{EitherStr, Value},
+    types::{Bytes, LazyHeapSet, PyTrait, Type, TypeRef, py_trait::PyObjectIdentity, str::PyStr},
+    value::Value,
 };
 
 /// Lowercase hex digits for `hexdigest()`.
@@ -465,8 +465,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HashObject> {
 
     /// `name`, `digest_size` and `block_size`, plus the size constants a
     /// BLAKE2 instance inherits from its class.
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        let Some(name) = attr.static_string(vm.interns) else {
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        let Some(name) = attr.static_string(vm) else {
             return Ok(None);
         };
         let hash = self.get(vm.heap);
@@ -482,22 +482,19 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HashObject> {
         Ok(Some(CallResult::Value(value)))
     }
 
-    fn py_set_attr(&mut self, name: &EitherStr, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+    fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         let readonly = matches!(
-            name.static_string(vm.interns),
+            name.static_string(vm),
             Some(StaticStrings::Name | StaticStrings::DigestSize | StaticStrings::BlockSize)
         );
         if readonly {
             value.drop_with(vm);
             let type_name = self.py_type(vm).name(vm.heap, vm.interns);
-            Err(ExcType::attribute_error_not_writable(
-                name.as_str(vm.interns),
-                &type_name,
-            ))
+            Err(ExcType::attribute_error_not_writable(name.as_str(vm), &type_name))
         } else {
             value.drop_with(vm);
             let type_name = self.py_type_name(vm);
-            Err(ExcType::attribute_error_no_setattr(&type_name, name.as_str(vm.interns)))
+            Err(ExcType::attribute_error_no_setattr(&type_name, name.as_str(vm)))
         }
     }
 }
@@ -520,7 +517,7 @@ fn xof_length(length: u64, bytes_per_output: usize, vm: &VM<'_>) -> RunResult<us
         .ok()
         .filter(|&length| length < MAX_XOF_LENGTH)
         .ok_or_else(|| ExcType::value_error("length is too large"))?;
-    vm.heap.tracker.check_allocation(length * bytes_per_output)?;
+    vm.heap.tracker().check_allocation(length * bytes_per_output)?;
     Ok(length)
 }
 
@@ -559,7 +556,7 @@ impl<'heap> PyAttrs<'heap> for PyHashImpl {
             // The input borrows the heap, so the state is lifted out while
             // it is absorbed and put back on every path.
             let mut hash = mem::take(this.get_mut(vm.heap));
-            let absorbed = hash_input(&data, vm).and_then(|input| hash.update(input, &vm.heap.tracker));
+            let absorbed = hash_input(&data, vm).and_then(|input| hash.update(input, vm.heap.tracker()));
             *this.get_mut(vm.heap) = hash;
             absorbed.map(|()| CallResult::Value(Value::None))
         }
@@ -576,7 +573,7 @@ impl<'heap> PyAttrs<'heap> for PyHashImpl {
         {
             args.check_zero_args(&method("digest"), vm.heap)?;
             let digest = this.get(vm.heap).digest();
-            Ok(CallResult::Value(allocate_bytes(digest.to_vec(), vm.heap)))
+            Ok(CallResult::Value(Bytes::allocate(digest.to_vec(), vm.heap)))
         }
     }
 
@@ -598,11 +595,14 @@ impl<'heap> PyAttrs<'heap> for PyHashImpl {
     #[pymethod(Copy)]
     fn copy<'h>(this: &mut HeapObjectRead<'h, HashObject>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
         let algorithm = this.get(vm.heap).algorithm;
-        let method = |name: &str| format!("{}.{name}", algorithm.method_prefix());
+        if matches!(algorithm, HashAlgorithm::Blake2b | HashAlgorithm::Blake2s)
+            && (args.count() != 0 || args.has_kwargs())
         {
-            args.check_zero_args(&method("copy"), vm.heap)?;
-            Ok(CallResult::Value(this.allocate_like(vm)))
+            args.drop_with(vm);
+            return Err(ExcType::type_error_takes_no_arguments("copy"));
         }
+        args.check_zero_args(&format!("{}.copy", algorithm.method_prefix()), vm.heap)?;
+        Ok(CallResult::Value(this.allocate_like(vm)))
     }
 }
 
@@ -629,8 +629,8 @@ impl<'heap> PyAttrs<'heap> for PyHashXofImpl {
     ) -> RunResult<CallResult> {
         let XofDigestArgs { length } = XofDigestArgs::from_args(args, vm)?;
         let length = xof_length(length, 1, vm)?;
-        let digest = this.get(vm.heap).digest_xof(length, &vm.heap.tracker)?;
-        Ok(CallResult::Value(allocate_bytes(digest, vm.heap)))
+        let digest = this.get(vm.heap).digest_xof(length, vm.heap.tracker())?;
+        Ok(CallResult::Value(Bytes::allocate(digest, vm.heap)))
     }
 
     #[pymethod(Hexdigest)]
@@ -642,7 +642,7 @@ impl<'heap> PyAttrs<'heap> for PyHashXofImpl {
         let XofHexdigestArgs { length } = XofHexdigestArgs::from_args(args, vm)?;
         // The raw digest stays live while its hex is built.
         let length = xof_length(length, 3, vm)?;
-        let digest = this.get(vm.heap).digest_xof(length, &vm.heap.tracker)?;
+        let digest = this.get(vm.heap).digest_xof(length, vm.heap.tracker())?;
         Ok(CallResult::Value(Value::from_str(hex_string(&digest), vm.heap)))
     }
 

@@ -29,6 +29,7 @@ fn start_external_call(worker: &mut Worker, code: &str) -> WireFunctionCall {
         cwd: "/".to_owned(),
         async_functions: Vec::new().into(),
         stream_async_calls: false,
+        resolve_type_check_imports: false,
     }));
     let (bytes, _) = dispatch_frame(worker, &request);
     let (_, event) = split_turn(&bytes);
@@ -283,6 +284,7 @@ fn feed_with_cwd(worker: &mut Worker, code: &str, cwd: &str) -> (Vec<pb::Print>,
         cwd: cwd.to_owned(),
         async_functions: Vec::new().into(),
         stream_async_calls: false,
+        resolve_type_check_imports: false,
     }));
     let (bytes, outcome) = dispatch_frame(worker, &request);
     assert_eq!(outcome, HandleOutcome::Continue);
@@ -428,6 +430,7 @@ fn inputs_are_injected() {
         cwd: "/".to_owned(),
         async_functions: Vec::new().into(),
         stream_async_calls: false,
+        resolve_type_check_imports: false,
     }));
     let (bytes, outcome) = dispatch_frame(&mut worker, &request);
     assert_eq!(outcome, HandleOutcome::Continue);
@@ -681,6 +684,7 @@ fn turn_events_carry_the_suspension_budget() {
         cwd: "/".to_owned(),
         async_functions: Vec::new().into(),
         stream_async_calls: false,
+        resolve_type_check_imports: false,
     }));
     let (bytes, _) = dispatch_frame(&mut worker, &request);
     let events = decode_full_events(&bytes);
@@ -861,6 +865,7 @@ fn only_host_modules_of_a_type_checked_feed_are_asked_for() {
         cwd: String::new(),
         async_functions: Vec::new().into(),
         stream_async_calls: false,
+        resolve_type_check_imports: false,
     }));
     let (bytes, _) = dispatch_frame(&mut worker, &request);
     assert_eq!(expect_import(split_turn(&bytes).1), "tools");
@@ -1062,7 +1067,7 @@ fn a_repeated_import_rebinds_its_name() {
     let (_, event) = feed(&mut worker, "m.sqrt(4)");
     assert!(matches!(event, pb::worker_event::Kind::Complete(_)), "{event:?}");
     let (_, event) = feed(&mut worker, "m.loads('4')");
-    insta::assert_snapshot!(expect_typing_error(event), @"main.py:1:1: error[unresolved-attribute] Module `math` has no member `loads`");
+    insta::assert_snapshot!(expect_typing_error(event), @"main.py:1:1: error[missing-attribute] Module `math` has no member `loads`");
 }
 
 #[test]
@@ -1216,6 +1221,7 @@ fn feed_inputs(worker: &mut Worker, code: &str, inputs: Vec<(&str, MontyObject)>
         cwd: "/".to_owned(),
         async_functions: Vec::new().into(),
         stream_async_calls: true,
+        resolve_type_check_imports: false,
     }));
     decode_events(&dispatch_frame(worker, &request).0)
 }
