@@ -276,6 +276,12 @@ jobs:
           key: cpython-tests-${{ runner.os }}-${{ hashFiles('crates/monty/stdlib/vendor.toml') }}
       - name: Prepare the pinned CPython test tree
         run: python scripts/vendor_stdlib.py --prepare-tests
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          enable-cache: true # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
+          save-cache: ${{ env.SAVE_CI_CACHE }}
+      - name: Install Python test dependencies
+        run: uv sync --all-packages --only-dev
       - name: Run the upstream suites on Monty and CPython
         run: |
           cargo --config profile.dev.package.monty.opt-level=1 run -p monty-datatest --features cpython-tests -- run_test_cases_monty_stdlib --nocapture
@@ -292,11 +298,6 @@ jobs:
         if: runner.os == 'Linux'
         run: python scripts/vendor_stdlib.py --check-patches
 
-      - uses: astral-sh/setup-uv@v10.4.0
-        if: runner.os == 'Linux'
-        with:
-          enable-cache: true # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
-          save-cache: ${{ env.SAVE_CI_CACHE }}
       - name: Run the enabled upstream Pydantic cases on both interpreters
         if: runner.os == 'Linux'
         run: make test-pydantic
