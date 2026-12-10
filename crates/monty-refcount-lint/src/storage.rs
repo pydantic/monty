@@ -8,7 +8,7 @@ use regex::Regex;
 
 use super::{
     BodyView, Call, Mir, Operand, OperandKind, StatementKind,
-    callees::{call_stem, sequence_try_into_array},
+    callees::sequence_try_into_array,
     flow::{NormalGraph, local_mentions},
     places::{DIRECT_DEREF, EscapedFields, Facts, escaped, forget_place, place_path},
     snapshot::Factories,
@@ -170,8 +170,11 @@ pub(super) fn storage_effects<'a>(
                 || matches!(line.kind, StatementKind::Assign { value, .. } if guard_part(value, call.destination)))
             });
         let element = VEC_INDEX.captures(callee);
-        let effect = if tags.cleared_fields.contains_key(callee)
-            || (callee.contains("::clear_heap_values") && tags.cleared_fields.contains_key(call_stem(callee)))
+        let first = operands.first().and_then(Operand::local);
+        let effect = if tags
+            .cleared_fields
+            .get(callee)
+            .is_some_and(|(ty, _)| first.and_then(|p| locals.get(p)).and_then(|ty| mutable_borrow(ty)) == Some(*ty))
         {
             Some(Effect::Clear)
         } else if tags.rejects_ref.contains(callee) {
@@ -219,7 +222,6 @@ pub(super) fn storage_effects<'a>(
                 }
             })
         };
-        let first = operands.first().and_then(Operand::local);
         let direct = effect.is_some_and(|effect| match effect {
             Effect::Replace | Effect::Push => operands.len() == 2,
             Effect::Pop | Effect::Take => operands.len() == 1,
@@ -397,15 +399,14 @@ pub(super) fn storage_return<'a>(
         let Some(root) = local_mentions(place).next() else {
             return;
         };
+        if *operation == Effect::Clear {
+            forget_place(state, place);
+        }
         if local_mentions(destination).any(|local| local == root) {
             return;
         }
         if *operation == Effect::Clear {
-            if let Some(places) = tags
-                .cleared_fields
-                .get(callee)
-                .or_else(|| tags.cleared_fields.get(call_stem(callee)))
-            {
+            if let Some((_, places)) = tags.cleared_fields.get(callee) {
                 for old in places {
                     let field = old.replace("(*_1)", place);
                     if !escaped(&field, &storage.addresses, &storage.escaped_fields) {

@@ -22,30 +22,22 @@ static DETACHED_FIELDS: LazyLock<Regex> = LazyLock::new(|| {
     regex(r"\A(?:bool|[ui](?:8|16|32|64|size)|String|StringId|InlineStr|RunError|RunResult<\(\)>|Vec<CallId>)\z")
 });
 static VALUE_CONSTRUCTION: LazyLock<Regex> = LazyLock::new(|| regex(r"\A(?:value::)?Value::(\w+)(?:\(.+\))?\z"));
-static CALL_RESULT: LazyLock<Regex> = LazyLock::new(|| regex(r"(?ms)^pub\(crate\) enum CallResult \{\n(.*?)^\}"));
-static ARGS_EMPTY: LazyLock<Regex> = LazyLock::new(|| regex(r"(?m)^pub\(crate\) enum ArgValues \{\s+Empty,"));
-static INLINE_ARRAY: LazyLock<Regex> = LazyLock::new(|| {
-    regex(r"\A(bind_native::<impl at [^>]+>::new::\{constant#\d+\}): std::option::Option<value::Value> = \{\z")
-});
 static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| regex(r"\A[\p{XID_Start}_]\p{XID_Continue}*\z"));
 
 pub(super) type Products = HashMap<&'static str, Vec<(&'static str, usize, &'static str)>>;
 
 #[derive(Default)]
 pub(super) struct RuntimeTags<'a> {
-    pub(super) argvalues_empty: Option<&'static str>,
     pub(super) value_ref: Option<u32>,
-    pub(super) call_result_nonowners: HashSet<&'static str>,
     pub(super) immediate_results: HashSet<&'a str>,
     pub(super) borrowed_clones: HashSet<&'a str>,
     pub(super) rejects_ref: HashSet<String>,
     pub(super) unit_enums: HashMap<String, EnumLayout>,
-    pub(super) cleared_fields: HashMap<String, HashSet<String>>,
+    pub(super) cleared_fields: HashMap<&'a str, (&'a str, HashSet<String>)>,
     pub(super) immediate_successes: HashSet<&'a str>,
     pub(super) products: Products,
     pub(super) empty_execution_constructor: bool,
     pub(super) raw_handoffs: bool,
-    pub(super) inline_arrays: HashSet<String>,
     pub(super) inline_generators: HashSet<&'a str>,
 }
 
@@ -53,12 +45,7 @@ impl<'a> RuntimeTags<'a> {
     pub(super) fn collect(mir: &Mir<'a>, value_ref: Option<u32>, rejects_ref: HashSet<String>) -> Self {
         let root = Path::new("crates/monty/src");
         let mut tags = Self {
-            argvalues_empty: fs::read_to_string(root.join("args/mod.rs"))
-                .is_ok_and(|text| ARGS_EMPTY.is_match(&text))
-                .then_some("0"),
             value_ref,
-            call_result_nonowners: fs::read_to_string(root.join("bytecode/vm/call.rs"))
-                .map_or_else(|_| HashSet::new(), |source| call_result_nonowner_tags(&source)),
             rejects_ref,
             unit_enums: unit_enum_tags(root),
             products: verified_products(root),
@@ -67,7 +54,6 @@ impl<'a> RuntimeTags<'a> {
                 "heap/mod.rs",
                 "pub struct HeapAllocation<'a, T> { id: HeapId, ptr: HeapPtr<'a>, read: Option<HeapObjectRead<'a, T>>, }",
             ) && declaration_matches(root, "heap/mod.rs", "pub fn id(&self) -> HeapId { self.id }"),
-            inline_arrays: inline_array_constants(mir),
             ..Self::default()
         };
         tags.immediate_results = immediate_value_results(mir, &tags);
@@ -100,21 +86,6 @@ impl<'a> RuntimeTags<'a> {
 pub(super) struct EnumLayout {
     pub(super) units: HashMap<String, String>,
     pub(super) payloads: Vec<(String, usize)>,
-}
-
-fn call_result_nonowner_tags(source: &str) -> HashSet<&'static str> {
-    if let Some(declaration) = CALL_RESULT.captures(source)
-        && declaration[1]
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.starts_with("//"))
-            .take(3)
-            .eq(["Value(Value),", "FramePushed,", "CallerRestored,"])
-    {
-        HashSet::from(["1", "2"])
-    } else {
-        HashSet::new()
-    }
 }
 
 fn unit_enum_tags(root: &Path) -> HashMap<String, EnumLayout> {
@@ -315,22 +286,4 @@ fn verified_products(root: &Path) -> Products {
         );
     }
     result
-}
-
-fn inline_array_constants(mir: &Mir<'_>) -> HashSet<String> {
-    for body in &mir.bodies {
-        if !body.header.starts_with("bind_native::") {
-            continue;
-        }
-        let Some(header) = INLINE_ARRAY.captures(body.header) else {
-            continue;
-        };
-        let statements = mir.view(body).statements().map(|statement| statement.text);
-        if statements.eq(["_0 = std::option::Option::<value::Value>::None;", "return;"]) {
-            let name = &header[1];
-            let suffix = name.rsplit("::").next().unwrap_or(name);
-            return HashSet::from([name.to_owned(), format!("args::bind_native::Bound::<N>::new::{suffix}")]);
-        }
-    }
-    HashSet::new()
 }

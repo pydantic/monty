@@ -9,6 +9,7 @@ use regex::Regex;
 
 use super::{
     Body, BodyKind, Mir, StatementKind,
+    callees::impl_scope,
     syntax::{fields, find_top_level, split_top_level},
 };
 
@@ -25,22 +26,12 @@ pub(super) fn regex(pattern: &str) -> Regex {
 #[derive(Default)]
 pub(super) struct Owners {
     spellings: HashSet<String>,
-    guards: HashSet<String>,
+    pub(super) guards: HashSet<String>,
+    qualified: HashSet<String>,
 }
 
 impl Owners {
-    pub(super) fn new(owned: impl IntoIterator<Item = String>, guards: HashSet<String>) -> Self {
-        let mut result = Self {
-            guards,
-            ..Self::default()
-        };
-        for ty in owned {
-            result.insert(ty);
-        }
-        result
-    }
-
-    fn insert(&mut self, ty: String) {
+    pub(super) fn insert(&mut self, ty: String) {
         self.spellings.extend(qualified_suffixes(&ty).map(str::to_owned));
         if let Some((_, base)) = ty.rsplit_once("::") {
             self.spellings.insert(format!("::{base}"));
@@ -48,12 +39,57 @@ impl Owners {
         self.spellings.insert(ty);
     }
 
+    /// The return signature and `_0` denote the same type. Qualify destructor receivers only
+    /// from witnesses in the same impl module and source file. Keep the generic arguments:
+    /// a witness for one instantiation doesn't establish a destructor for all instantiations.
+    pub(super) fn qualify_receivers(&mut self, mir: &Mir<'_>) {
+        let mut receivers = HashMap::new();
+        for body in &mir.bodies {
+            if let BodyKind::Function { name, .. } = body.kind
+                && name.ends_with("::drop_with")
+                && let Some(scope) = impl_scope(name)
+                && let Some(receiver) = signature(body).and_then(|(args, _)| args.strip_prefix("_1: "))
+                && let receiver = first_field(receiver, ",")
+                && owner_name(receiver).is_some()
+            {
+                receivers.insert((scope, receiver), HashSet::new());
+            }
+        }
+        for body in &mir.bodies {
+            let BodyKind::Function { name, .. } = body.kind else {
+                continue;
+            };
+            if name.contains("<impl at ")
+                && let Some(scope) = impl_scope(name)
+                && let Some((_, result)) = signature(body)
+                && let Some(witnesses) = receivers.get_mut(&(scope, result))
+                && let Some(local) = mir.locals[body.locals.clone()].iter().find(|local| local.name == "_0")
+            {
+                witnesses.insert(local.ty);
+            }
+        }
+        for ((_, receiver), witnesses) in receivers {
+            if witnesses.len() == 1
+                && let Some(ty) = witnesses.into_iter().next()
+            {
+                let (short, args) = generic(receiver).unwrap_or((receiver, ""));
+                let (long, local_args) = generic(ty).unwrap_or((ty, ""));
+                if args == local_args
+                    && long.strip_suffix(short).is_some_and(|prefix| prefix.ends_with("::"))
+                    && TYPE_PATH.is_match(long)
+                {
+                    self.qualified.insert(ty.to_owned());
+                }
+            }
+        }
+    }
+
     pub(super) fn may_own(&self, ty: &str, guards: bool) -> bool {
         if ty.starts_with(['&', '*']) {
             return false;
         }
         let guarded = |name| guards && self.guards.contains(name);
-        if self.spellings.contains(ty) || guarded(ty) {
+        if self.spellings.contains(ty) || guarded(ty) || self.qualified.contains(ty) {
             return true;
         }
         if TYPE_PATH.is_match(ty) {
@@ -148,7 +184,7 @@ pub(super) fn enum_owners<'a>(mir: &Mir<'a>, known: &Owners) -> BTreeSet<&'a str
 }
 
 /// Infer concrete struct and enum owners from the typed operands of MIR constructors.
-pub(super) fn aggregate_owners<'a>(mir: &Mir<'a>, mut known: Owners) -> Vec<&'a str> {
+pub(super) fn aggregate_owners<'a>(mir: &Mir<'a>, known: &mut Owners) -> Vec<&'a str> {
     let mut edges = HashSet::new();
     for body in &mir.bodies {
         let Some(locals) = locals(mir, body) else {

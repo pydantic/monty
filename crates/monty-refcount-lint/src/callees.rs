@@ -1,4 +1,5 @@
 mod callbacks;
+mod constructors;
 mod pointers;
 
 use std::{
@@ -27,8 +28,6 @@ static INTO: LazyLock<Regex> = LazyLock::new(|| regex(r"\A<(.+) as (?:std::conve
 static NATIVE_BIND: LazyLock<Regex> = LazyLock::new(|| regex(r"\A(?:bind_native::)?bind(?:_slow)?::<(?:\d+|N)>\z"));
 static PARAM_SPEC: LazyLock<Regex> = LazyLock::new(|| regex(r"\A&(?:(?:args::)?bind_native::)?ParamSpec\z"));
 static BOUND: LazyLock<Regex> = LazyLock::new(|| regex(r"\A&mut (?:(?:args::)?bind_native::)?Bound<(?:\d+|N)>\z"));
-static NAMED_TUPLE: LazyLock<Regex> =
-    LazyLock::new(|| regex(r"\A(?:namedtuple::)?(NamedTuple|NamedTupleClass)::(new|with_class)::<EitherStr>\z"));
 static VEC_TO_ARRAY: LazyLock<Regex> = LazyLock::new(|| {
     regex(r"\A<(\[.+; (?:N|\d+)\]) as (?:std::convert::)?TryFrom<((?:std::vec::)?Vec<.+>)>>::try_from\z")
 });
@@ -58,6 +57,7 @@ pub(super) struct Callees<'a> {
     closures: HashMap<&'a str, Vec<usize>>,
     invokers: HashSet<(usize, usize)>,
     native_pointers: Vec<String>,
+    constructed: HashMap<&'a str, HashSet<usize>>,
 }
 
 impl<'a> Callees<'a> {
@@ -131,6 +131,7 @@ impl<'a> Callees<'a> {
                 insert(&mut inventory.receivers, method, id);
             }
         }
+        inventory.constructed = constructors::summarize(mir, &inventory);
         inventory.native_pointers = inventory.native_pointer_signatures(mir);
         inventory
     }
@@ -197,15 +198,15 @@ impl<'a> Callees<'a> {
             let body = &self.signatures[*id];
             if body.parameters.len() == types.len()
                 && same_shape(body.result, destination)
-                && body.parameters.iter().zip(&types).all(|(formal, (actual, tracked))| {
+                && matches_name(&name, body)
+                && (body.parameters.iter().zip(&types).all(|(formal, (actual, tracked))| {
                     if *tracked {
                         tracks_parameter(formal, actual)
                             && owners.may_own(formal.strip_prefix("&mut ").unwrap_or(formal), true)
                     } else {
                         actual.is_empty() || same_shape(formal, actual)
                     }
-                })
-                && matches_name(&name, body)
+                }) || (owners.may_own(destination, false) && self.stores_arguments(call.callee, body, &types)))
             {
                 if found {
                     return false;
@@ -216,22 +217,29 @@ impl<'a> Callees<'a> {
         found
     }
 
-    pub(super) fn all_named_bodies(&self, callee: &str, mut check: impl FnMut(&str) -> bool) -> bool {
+    fn named_signatures<'s>(&'s self, callee: &'s str) -> impl Iterator<Item = &'s Signature<'a>> {
         let stem = call_stem(callee);
         let (first, second) = self.candidates(stem);
-        let matches = first
+        first
             .iter()
             .chain(second.iter().filter(|id| !first.contains(id)))
             .map(|&id| &self.signatures[id])
-            .filter(|body| matches_name(stem, body));
-        let mut any = false;
-        for body in matches {
-            any = true;
-            if !check(body.name) {
-                return false;
-            }
-        }
-        any
+            .filter(move |body| matches_name(stem, body))
+    }
+
+    pub(super) fn all_named_bodies(&self, callee: &str, mut check: impl FnMut(&str) -> bool) -> bool {
+        let mut matches = self.named_signatures(callee).peekable();
+        matches.peek().is_some() && matches.all(|sig| check(sig.name))
+    }
+
+    fn unique_signature<'s>(&'s self, callee: &'s str) -> Option<&'s Signature<'a>> {
+        let mut matches = self.named_signatures(callee);
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
+    }
+
+    pub(super) fn resolved_name(&self, callee: &str) -> Option<&'a str> {
+        Some(self.unique_signature(callee)?.name)
     }
 
     fn candidates(&self, name: &str) -> (&[usize], &[usize]) {
@@ -277,23 +285,6 @@ pub(super) fn binds_native_args<'a>(mir: &Mir<'a>, call: &Call<'a>, locals: &Loc
     }
 }
 
-pub(super) fn forwards_named_tuple(callee: &str, destination: &str, moves: &[(&str, Cow<'_, str>)]) -> bool {
-    let Some(constructor) = NAMED_TUPLE.captures(callee) else {
-        return false;
-    };
-    let named_class = &constructor[1] == "NamedTupleClass";
-    if !same_spelling(&constructor[1], destination) || (named_class && &constructor[2] != "new") {
-        return false;
-    }
-    let expected = ["EitherStr", "Vec<EitherStr>", "Vec<Value>", "Value"];
-    let expected = &expected[..3 + usize::from(named_class)];
-    expected.len() == moves.len()
-        && expected
-            .iter()
-            .zip(moves)
-            .all(|(formal, (_, actual))| same_shape(formal, actual))
-}
-
 pub(super) fn sequence_try_into_array(callee: &str, destination: &str, source: &str) -> bool {
     let Some((array, error)) = result_args(destination) else {
         return false;
@@ -305,6 +296,12 @@ pub(super) fn sequence_try_into_array(callee: &str, destination: &str, source: &
             || BOX_TO_ARRAY
                 .captures(callee)
                 .is_some_and(|m| same_shape(&m[1], source) && same_shape(&m[2], array)))
+}
+
+/// The module prefix and source file shared by distinct impls in a MIR naming scope.
+pub(super) fn impl_scope(name: &str) -> Option<(&str, &str)> {
+    let span = IMPL_SPAN.captures(name)?;
+    Some((&name[..span.get(0)?.start()], span.get(1)?.as_str()))
 }
 
 pub(super) fn impl_identity(

@@ -234,6 +234,163 @@ fn <impl at example.rs:1:1: 1:1>::drop_with(_1: Owner, _2: &mut ()) -> () {
     }
 }
 
+#[test]
+fn return_places_qualify_only_their_scoped_owner_receiver() {
+    let text = r"
+fn slots::<impl at src/slots.rs:1:1: 1:20>::wrap(_1: Owner) -> slots::Record<'_, 7> {
+    let mut _0: one::slots::Record<'_, 7>;
+    bb0: {
+        _0 = slots::Record::<'_, 7> { value: move _1 };
+        return;
+    }
+}
+fn slots::<impl at src/slots.rs:8:1: 8:20>::drop_with(_1: slots::Record<'_, 7>, _2: &mut ()) -> () {
+    bb0: {
+        return;
+    }
+}
+fn discard(_1: one::slots::Record<'_, 7>, _2: two::slots::Record<'_, 7>, _3: one::slots::Record<'_, 42>) -> () {
+    bb0: {
+        drop(_1) -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        drop(_2) -> [return: bb2, unwind continue];
+    }
+    bb2: {
+        drop(_3) -> [return: bb3, unwind continue];
+    }
+    bb3: {
+        return;
+    }
+}";
+    let findings = |text: &str| {
+        scan(
+            &Mir::parse(text).unwrap(),
+            "owned = ['Owner']",
+            ScanMode::WholeCrate,
+            false,
+        )
+        .unwrap()
+        .into_iter()
+        .map(|finding| (finding.operation, finding.ty))
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        findings(text),
+        [("drop".to_owned(), "one::slots::Record<'_, 7>".to_owned())]
+    );
+    let unresolved = [("unmodeled ownership transfer".to_owned(), "Owner".to_owned())];
+    for other in ["slots::<impl at src/other.rs:8", "other::<impl at src/slots.rs:8"] {
+        assert_eq!(
+            findings(&text.replace("slots::<impl at src/slots.rs:8", other)),
+            unresolved
+        );
+    }
+    let conflict = r"
+fn slots::<impl at src/slots.rs:9:1: 9:20>::other() -> slots::Record<'_, 7> {
+    let mut _0: two::slots::Record<'_, 7>;
+    bb0: {
+        unreachable;
+    }
+}
+";
+    assert_eq!(findings(&format!("{text}{conflict}")), unresolved);
+}
+
+#[test]
+fn only_identity_conversions_stored_in_the_returned_product_forward_ownership() {
+    let text = r"
+fn Parcel::make(_1: impl Into<Owner>, _2: Owner) -> Parcel {
+    let mut _0: Parcel;
+    let _3: Owner;
+    bb0: {
+        _3 = <impl Into<Owner> as Into<Owner>>::into(move _1) -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        _0 = Parcel { name: move _3, item: move _2 };
+        return;
+    }
+}
+fn Parcel::wrap(_1: impl Into<Owner>, _2: Owner) -> Parcel {
+    let mut _0: Parcel;
+    bb0: {
+        _0 = Parcel::make::<impl Into<Owner>>(move _1, move _2) -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        return;
+    }
+}
+fn caller(_1: Owner, _2: Owner) -> Parcel {
+    let mut _0: Parcel;
+    bb0: {
+        _0 = Parcel::wrap::<Owner>(move _1, move _2) -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        return;
+    }
+}";
+    let calls = |text: &str| {
+        scan(
+            &Mir::parse(text).unwrap(),
+            "owned = ['Owner', 'Parcel']",
+            ScanMode::WholeCrate,
+            false,
+        )
+        .unwrap()
+        .into_iter()
+        .filter(|f| f.function == "caller")
+        .count()
+    };
+    assert_eq!(calls(text), 0);
+    let discard = text.replace("_0 = Parcel { name: move _3, item: move _2 };", "drop(_2) -> [return: bb2, unwind continue];\n    }\n    bb2: {\n        _0 = Parcel { name: move _3, item: const Owner };");
+    assert_eq!(calls(&discard), 2);
+    assert_eq!(calls(&text.replace("::wrap::<Owner>", "::wrap::<Other>")), 2);
+    assert_eq!(
+        calls(&text.replace("<impl Into<Owner> as Into<Owner>>::into", "unresolved_conversion")),
+        2
+    );
+}
+
+#[test]
+fn enum_layout_distinguishes_unit_variants_from_payloads() {
+    let root = tempdir().unwrap();
+    let src = root.path().join("crates/monty/src");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(
+        src.join("lib.rs"),
+        "pub(crate) enum Choice {\n    Pending(Value),\n    Finished,\n}\n",
+    )
+    .unwrap();
+    let text = r"
+fn Choice::drop_with(_1: Choice, _2: &mut ()) -> () {
+    bb0: {
+        return;
+    }
+}
+fn caller(_1: Choice) -> () {
+    let _2: isize;
+    bb0: {
+        _2 = discriminant(_1);
+        switchInt(copy _2) -> [1: bb1, otherwise: bb2];
+    }
+    bb1: {
+        drop(_1) -> [return: bb2, unwind continue];
+    }
+    bb2: {
+        return;
+    }
+}";
+    for (case, expected) in [("1: bb1", 0), ("0: bb1", 1)] {
+        fs::write(root.path().join("test.mir"), text.replace("1: bb1", case)).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_monty-refcount-lint"))
+            .arg("test.mir")
+            .current_dir(root.path())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(expected), "{output:?}");
+    }
+}
+
 fn same_site(left: &Finding, right: &Finding) -> bool {
     left.line == right.line && left.operation == right.operation && left.place == right.place && left.ty == right.ty
 }

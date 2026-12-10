@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use super::{
     Body, BodyKind, Call, Finding, Mir, Operand, OperandKind, Statement, StatementKind,
-    callees::{Callees, binds_native_args, borrowing_closure, forwards_named_tuple, sequence_try_into_array},
+    callees::{Callees, binds_native_args, borrowing_closure, sequence_try_into_array},
     discover_context_owners,
     flow::local_mentions,
     ownership::reachable_blocks,
@@ -175,27 +175,30 @@ struct BlockFacts<'a> {
 /// Produce findings before applying source annotations.
 pub fn scan(mir: &Mir<'_>, policy: &str, mode: ScanMode, include_unwind: bool) -> Result<Vec<Finding>, String> {
     let transfers = mode != ScanMode::Drops;
-    let mut policy: Policy = toml::from_str(policy).map_err(|error| error.to_string())?;
-    if transfers {
-        policy
-            .owned
-            .extend(discover_context_owners(mir).into_iter().map(str::to_owned));
-        let owners = Owners::new(policy.owned.iter().cloned(), HashSet::new());
-        policy
-            .owned
-            .extend(enum_owners(mir, &owners).into_iter().map(str::to_owned));
-        if mode == ScanMode::WholeCrate {
-            let owners = Owners::new(policy.owned.iter().cloned(), HashSet::new());
-            policy
-                .owned
-                .extend(native_arg_owners(mir, &owners).into_iter().map(str::to_owned));
-            let known = Owners::new(policy.owned.iter().cloned(), HashSet::new());
-            policy
-                .owned
-                .extend(aggregate_owners(mir, known).into_iter().map(str::to_owned));
-        }
-    }
+    let policy: Policy = toml::from_str(policy).map_err(|error| error.to_string())?;
     let mut missing: BTreeSet<_> = policy.owned.iter().map(String::as_str).collect();
+    let mut owners = Owners::default();
+    for ty in &policy.owned {
+        owners.insert(ty.clone());
+    }
+    if transfers {
+        let mut add = |owners: &mut Owners, discovered: BTreeSet<_>| {
+            for ty in discovered {
+                missing.insert(ty);
+                owners.insert(ty.to_owned());
+            }
+        };
+        add(&mut owners, discover_context_owners(mir));
+        owners.qualify_receivers(mir);
+        let enums = enum_owners(mir, &owners);
+        add(&mut owners, enums);
+        if mode == ScanMode::WholeCrate {
+            let native = native_arg_owners(mir, &owners);
+            add(&mut owners, native);
+            missing.extend(aggregate_owners(mir, &mut owners));
+        }
+        owners.guards = policy.guards;
+    }
     let ref_tag = read_reference_tag();
     let (proven_sites, rejects_ref) = proven_sites(mir, ref_tag);
     let whole_crate = mode == ScanMode::WholeCrate;
@@ -205,10 +208,7 @@ pub fn scan(mir: &Mir<'_>, policy: &str, mode: ScanMode, include_unwind: bool) -
         callees: whole_crate.then(|| Callees::collect(mir)),
         proven_sites,
         factories: whole_crate.then(|| Factories::collect(mir)),
-        owners: Owners::new(
-            policy.owned.iter().cloned(),
-            if transfers { policy.guards } else { HashSet::new() },
-        ),
+        owners,
         calls: regex_set(&policy.calls).map_err(|error| error.to_string())?,
         storage_calls: regex_set(&policy.storage_calls).map_err(|error| error.to_string())?,
         aggregate_storage: whole_crate.then_some(&policy.aggregate_storage),
@@ -473,7 +473,6 @@ impl<'a> Verifier<'a> {
             || CONSUMING.is_match(callee)
             || (BORROWED_CALLS.is_match(callee) && moves.iter().all(|(_, ty)| mutable_borrow(ty).is_some()))
             || (CHAIN.is_match(callee) && self.owners.may_own(destination, false))
-            || forwards_named_tuple(callee, destination, moves)
             || (OPTION_REPLACE.is_match(callee) && self.owners.may_own(destination, false))
         {
             return true;

@@ -472,7 +472,6 @@ impl<'s, const N: usize> Bound<'s, N> {
     /// `spec.params.len()` (the derive guarantees this).
     pub(crate) fn new(spec: &'s ParamSpec) -> Self {
         debug_assert_eq!(N, spec.params.len(), "slot count must match spec params");
-        // drop-lint: ignore transfer [std::option::Option<value::Value>; N] — TODO: triage refcount finding.
         Self {
             spec,
             slots: [const { None }; N],

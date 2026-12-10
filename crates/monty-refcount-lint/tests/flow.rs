@@ -119,6 +119,67 @@ fn changing_the_index_invalidates_the_synthetic_element() {
 }
 
 #[test]
+fn receiver_postconditions_hold_on_every_return_and_replace_prior_facts() {
+    let template = r"
+fn Pair::change(_1: &mut Pair, _2: bool, _3: value::Value) -> () {
+    bb0: {
+        switchInt(copy _2) -> [0: bb1, otherwise: bb2];
+    }
+    bb1: {
+        ((*_1).0: value::Value) = value::Value::None;
+        goto -> bb2;
+    }
+    bb2: {
+        ((*_1).1: value::Value) = move _3;
+        return;
+    }
+}
+fn caller(_1: Pair, _2: bool, _3: value::Value) -> () {
+    let _4: &mut Pair;
+    let _5: ();
+    bb0: {
+        (_1.1: value::Value) = value::Value::None;
+        _4 = &mut _1;
+        _5 = Pair::change(move _4, copy _2, move _3) -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        drop((_1.0: value::Value)) -> [return: bb2, unwind continue];
+    }
+    bb2: {
+        drop((_1.1: value::Value)) -> [return: bb3, unwind continue];
+    }
+    bb3: {
+        return;
+    }
+}";
+    let drops = |text: &str| {
+        scan(
+            &Mir::parse(text).unwrap(),
+            "owned = ['value::Value']",
+            ScanMode::WholeCrate,
+            false,
+        )
+        .unwrap()
+        .into_iter()
+        .filter(|f| f.function == "caller" && f.operation == "drop")
+        .map(|f| f.place)
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(drops(template), ["(_1.0: value::Value)", "(_1.1: value::Value)"]);
+    let always = template.replace("switchInt(copy _2) -> [0: bb1, otherwise: bb2];", "goto -> bb1;");
+    assert_eq!(drops(&always), ["(_1.1: value::Value)"]);
+    let rebound = always
+        .replace("_3: value::Value) -> ()", "_3: value::Value, _6: &mut Pair) -> ()")
+        .replace("copy _2, move _3)", "copy _2, move _3, move _6)")
+        .replace("goto -> bb1;", "_1 = move _6;\n        goto -> bb1;");
+    assert_eq!(drops(&rebound), ["(_1.0: value::Value)", "(_1.1: value::Value)"]);
+    assert_eq!(
+        drops(&always.replace(" = Pair::change(", " = Other::change(")),
+        ["(_1.0: value::Value)", "(_1.1: value::Value)"]
+    );
+}
+
+#[test]
 fn unreachable_drops_require_a_known_control_flow_graph() {
     for (terminator, reports_drop) in [
         ("_2 = fail() -> unwind continue;", false),

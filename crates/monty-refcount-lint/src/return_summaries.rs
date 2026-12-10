@@ -3,27 +3,20 @@ use std::{
     sync::LazyLock,
 };
 
-use regex::{Regex, RegexSet};
+use regex::Regex;
 
 use super::{
     Body, BodyKind, Mir, StatementKind,
-    callees::Callees,
+    callees::{Callees, call_stem},
     flow::local_mentions,
     ownership::reachable_blocks,
     places::{DIRECT_DEREF, Facts},
     snapshot::Factories,
     storage::local_lend,
     tags::RuntimeTags,
-    types::{Owners, locals, regex, result_args, same_spelling, signature},
+    types::{Owners, first_field, locals, regex, result_args, same_spelling, signature},
 };
 
-static CLEAR_TARGETS: LazyLock<RegexSet> = LazyLock::new(|| {
-    RegexSet::new([
-    r"\Afn types::dict::<impl at .+>::release\(_1: &mut DictIter<'_, '_>, _2: &mut VM<'_>\) -> \(\) \{\z",
-    r"\Afn value::<impl at .+>::dec_ref_forget\(_1: &mut value::Value\) -> \(\) \{\z",
-    r"\Afn execution_state::<impl at [^>]+>::clear_heap_values\(_1: &mut ExecutionState, _2: &mut impl ContainsHeap\) -> \(\) \{\z",
-]).expect("valid release signatures")
-});
 static EXECUTION: LazyLock<Regex> = LazyLock::new(|| {
     regex(
         r"\Afn execution_state::<impl at [^>]+>::new\(_1: std::vec::Vec<value::Value>, _2: Arc<str>\) -> ExecutionState \{\z",
@@ -48,7 +41,7 @@ pub(super) fn summarize<'a>(
         tags.borrowed_clones
             .insert("<types::datetime::DateTime as Clone>::clone");
     }
-    tags.cleared_fields = cleared_receiver_places(mir, tags.value_ref, defaults);
+    tags.cleared_fields = cleared_receiver_places(mir, tags.value_ref, callees, defaults);
     tags.empty_execution_constructor = mir
         .bodies
         .iter()
@@ -62,27 +55,62 @@ pub(super) fn summarize<'a>(
     tags.immediate_successes = immediate_success_results(mir, tags, callees, owners, defaults);
 }
 
-fn cleared_receiver_places(
-    mir: &Mir<'_>,
+fn cleared_receiver_places<'a>(
+    mir: &Mir<'a>,
     ref_tag: Option<u32>,
+    callees: &Callees<'a>,
     defaults: &Factories<'_>,
-) -> HashMap<String, HashSet<String>> {
-    let names = [
-        "DictIter::<'_, '_>::release",
-        "value::Value::dec_ref_forget",
-        "ExecutionState::clear_heap_values",
-    ];
-    let mut results: HashMap<String, HashSet<String>> = HashMap::new();
+) -> HashMap<&'a str, (&'a str, HashSet<String>)> {
+    let mut bodies = HashMap::new();
+    let mut methods = HashSet::new();
+    for body in &mir.bodies {
+        if let BodyKind::Function { name, .. } = body.kind
+            && let Some((args, "()")) = signature(body)
+            && let Some(receiver) = first_field(args, ",").strip_prefix("_1: &mut ")
+        {
+            methods.insert(name.rsplit("::").next().unwrap_or(name));
+            bodies
+                .entry(name)
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some((body, receiver)));
+        }
+    }
+    let mut results = HashMap::new();
     let tags = RuntimeTags {
         value_ref: ref_tag,
         ..RuntimeTags::default()
     };
-    for body in &mir.bodies {
-        let Some(index) = CLEAR_TARGETS.matches(body.header).iter().next() else {
+    for callee in mir.calls.iter().map(|call| call.callee).collect::<HashSet<_>>() {
+        let stem = call_stem(callee);
+        let Some((scope, method)) = stem.rsplit_once("::") else {
             continue;
         };
-        let fields: HashSet<_> = return_facts(mir, body, &tags, defaults, Facts::new())
-            .unwrap_or_default()
+        if !methods.contains(method) {
+            continue;
+        }
+        let Some((body, receiver)) = callees
+            .resolved_name(callee)
+            .and_then(|name| bodies.get(name).copied().flatten())
+        else {
+            continue;
+        };
+        if scope.replace("::<", "<") != receiver
+            || mir
+                .view(body)
+                .normal_statements()
+                .any(|row| row.text.starts_with("_1 = "))
+        {
+            continue;
+        }
+        let Some(locals) = locals(mir, body) else { continue };
+        let Some(analysis) = reachable_blocks(mir, body, &locals, &tags, defaults, Facts::new(), true) else {
+            continue;
+        };
+        if !analysis.local_receiver {
+            continue;
+        }
+        let fields: HashSet<_> = analysis
+            .returns
             .into_iter()
             .filter_map(|(key, value)| {
                 let place = if value == "yes" {
@@ -95,12 +123,10 @@ fn cleared_receiver_places(
                 (DIRECT_DEREF.is_match(place) && local_mentions(place).next() == Some("_1")).then(|| place.to_owned())
             })
             .collect();
-        results
-            .entry(names[index].to_owned())
-            .and_modify(|old| old.retain(|field| fields.contains(field)))
-            .or_insert(fields);
+        if !fields.is_empty() {
+            results.insert(callee, (receiver, fields));
+        }
     }
-    results.retain(|_, fields| !fields.is_empty());
     results
 }
 

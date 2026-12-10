@@ -29,7 +29,6 @@ static INT_PROJECTION: LazyLock<Regex> =
     LazyLock::new(|| regex(r"\A(?:copy|move) \((_\d+)\.([01]): (?:usize|bool)\)\z"));
 static PAYLOAD_CONSTRUCTION: LazyLock<Regex> =
     LazyLock::new(|| regex(r"\A(?:(?:std::option::)?Option::<.+>::Some|(?:std::result::)?Result::<.+>::(?:Ok|Err))\z"));
-static ARRAY_REPEAT: LazyLock<Regex> = LazyLock::new(|| regex(r"\A\[const (.+); [\w_]+\]\z"));
 static CONTINUE: LazyLock<Regex> = LazyLock::new(|| regex(r"\A\(\(([_]\d+) as Continue\)\.0: (?:value::)?Value\)\z"));
 static GUARD_VEC_PART: LazyLock<Regex> =
     LazyLock::new(|| regex(r"\A(?:move|copy) \((_\d+)\.0: &mut (?:std::vec::)?Vec<.+>\)\z"));
@@ -50,6 +49,7 @@ pub(super) struct Analysis {
     pub(super) empty_drops: HashSet<usize>,
     pub(super) empty_moves: HashMap<usize, HashSet<String>>,
     pub(super) returns: Facts,
+    pub(super) local_receiver: bool,
 }
 
 struct Context<'a, 's> {
@@ -174,6 +174,9 @@ fn analyze<'a>(
         empty_drops: HashSet::new(),
         empty_moves: HashMap::new(),
         returns: Facts::new(),
+        local_receiver: observe_return
+            && context.storage.projected.contains("_1")
+            && !escaped("_1", &context.storage.addresses, &context.storage.escaped_fields),
     };
     let mut returns: Option<Facts> = None;
     for (block, incoming) in all.iter().zip(inputs) {
@@ -295,12 +298,7 @@ impl<'a> Context<'a, '_> {
                     return;
                 }
                 facts.extend(tuple);
-                let array = !self.tags.inline_arrays.is_empty()
-                    && ARRAY_REPEAT
-                        .captures(value)
-                        .is_some_and(|array| self.tags.inline_arrays.contains(&array[1]));
-                if immediate || self.tags.immediate_value(value) || array || self.known_empty_product(ty, value, facts)
-                {
+                if immediate || self.tags.immediate_value(value) || self.known_empty_product(ty, value, facts) {
                     facts.insert(format!("immediate:{place}"), "yes".to_owned());
                 }
                 if let Some(size) = size {
@@ -535,14 +533,11 @@ impl<'a> Context<'a, '_> {
             return true;
         }
         option_arg(&ty).is_some() && tag == "0"
-            || (matches!(ty.as_ref(), "ArgValues" | "args::ArgValues") && self.tags.argvalues_empty == Some(tag))
             || (matches!(ty.as_ref(), "Value" | "value::Value")
                 && self
                     .tags
                     .value_ref
                     .is_some_and(|tag_id| excludes_tag(tag, &tag_id.to_string())))
-            || (matches!(ty.as_ref(), "CallResult" | "bytecode::vm::call::CallResult")
-                && tags_only(tag, &self.tags.call_result_nonowners, 0))
             || layout.is_some_and(|layout| {
                 !layout.units.is_empty()
                     && tags_only(
