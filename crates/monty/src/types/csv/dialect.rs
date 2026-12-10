@@ -273,7 +273,7 @@ impl Base<'_> {
             Self::Defaults => Ok(None),
             Self::Dialect(dialect) => Ok(dialect.attr(attr, vm)),
             Self::Object(object) => {
-                let name = PyStr::Interned(vm.interns.intern_static(attr));
+                let name = PyStr::from_static(attr, vm.interns);
                 match object.py_getattr(&name, vm) {
                     Ok(CallResult::Value(value)) => Ok(Some(value)),
                     // A missing attribute means "use the default", as CPython's `PyErr_Clear` does.

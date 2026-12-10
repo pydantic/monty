@@ -218,7 +218,7 @@ impl<'h> HeapRead<'h, Module> {
     /// For `Property` values, invokes the property getter rather than returning
     /// the Property itself - this implements Python's descriptor protocol.
     pub fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<CallResult> {
-        let value = self.attr_value(attr.as_str(vm), vm)?;
+        let value = self.attr_value(attr.as_str(), vm)?;
         // If the value is a Property, invoke its getter to compute the actual value
         if let Value::Property(prop) = value {
             Some(prop.get())
@@ -238,7 +238,7 @@ impl<'h> HeapRead<'h, Module> {
         let mut args_guard = DropGuard::new(args, vm);
         let vm = args_guard.ctx();
 
-        match self.attr_value(attr.as_str(vm), vm) {
+        match self.attr_value(attr.as_str(), vm) {
             Some(value) => {
                 let (args, vm) = args_guard.into_parts();
                 defer_drop!(value, vm);
@@ -246,7 +246,7 @@ impl<'h> HeapRead<'h, Module> {
             }
             None => Err(ExcType::attribute_error_module(
                 self.get(vm.heap).error_name(vm).ok(),
-                attr.as_str(vm),
+                attr.as_str(),
             )),
         }
     }
@@ -256,7 +256,7 @@ impl<'h> HeapRead<'h, Module> {
     pub fn py_set_attr(&self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         let Some(namespace) = self.get(vm.heap).namespace() else {
             value.drop_with(vm);
-            return Err(ExcType::attribute_error_no_setattr("module", name.as_str(vm)));
+            return Err(ExcType::attribute_error_no_setattr("module", name.as_str()));
         };
         let key = name.clone_value(vm.heap);
         let HeapReadOutput::Dict(dict) = vm.heap.read(namespace) else {

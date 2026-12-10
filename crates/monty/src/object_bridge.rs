@@ -271,7 +271,7 @@ impl GraphExporter {
         vm: &mut VM<'h>,
     ) -> MontyNode {
         match output {
-            HeapReadOutput::Str(heap_string) => MontyNode::String(heap_string.get(vm.heap).as_str().to_owned()),
+            HeapReadOutput::Str(heap_string) => MontyNode::String(heap_string.as_str().to_owned()),
             HeapReadOutput::Bytes(b) => MontyNode::Bytes(b.get(vm.heap).as_slice().to_owned()),
             HeapReadOutput::List(list) => {
                 // Snapshot before recursing: a nested `__repr__` may mutate this list.
@@ -535,7 +535,7 @@ impl GraphExporter {
             return *node_id;
         }
         let node = MontyNode::ClassType(Box::new(ClassTypeNode {
-            name: class_name(class_id, vm.heap, vm.interns).into_owned(),
+            name: class_name(class_id, vm.heap, vm.interns).to_string(),
             id: vm.heap.boundary_uuid(class_id),
             host_defined: false,
             is_dataclass: dataclasses::is_dataclass_class(class_id, vm),

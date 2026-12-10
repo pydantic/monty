@@ -28,7 +28,10 @@ use crate::{
     heap::{ContainsHeap, HeapData, HeapId, HeapReadOutput},
     modules::pydantic::MAX_NATIVE_DEPTH,
     object_bridge::MontyObjectExt,
-    types::{PyTrait, date as date_type, datetime as datetime_type, time as time_type, timedelta as timedelta_type},
+    types::{
+        PyTrait, date as date_type, datetime as datetime_type, str::PyStr, time as time_type,
+        timedelta as timedelta_type,
+    },
     value::Value,
 };
 
@@ -372,13 +375,13 @@ pub(crate) fn str_string(value: &Value, vm: &mut VM<'_>) -> RunResult<String> {
 }
 
 /// The Python type name a line error reports as `input_type`.
-pub(crate) fn type_name(value: &Value, vm: &VM<'_>) -> String {
+pub(crate) fn type_name<'h>(value: &Value, vm: &VM<'h>) -> PyStr<'h> {
     match value {
         Value::Ref(id) => match vm.heap.get(*id) {
-            HeapData::Instance(_) | HeapData::HostClass(_) => value.py_type_name(vm).into_owned(),
-            data => data.py_type().dunder_name(vm.heap, vm.interns).into_owned(),
+            HeapData::Instance(_) | HeapData::HostClass(_) => value.py_type_name(vm),
+            data => data.py_type().dunder_name(vm.heap, vm.interns),
         },
-        other => other.py_type(vm).dunder_name(vm.heap, vm.interns).into_owned(),
+        other => other.py_type(vm).dunder_name(vm.heap, vm.interns),
     }
 }
 

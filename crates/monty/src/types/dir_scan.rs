@@ -282,7 +282,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DirScan> {
         } else {
             Err(ExcType::attribute_error_no_setattr(
                 &self.py_type_name(vm),
-                name.as_str(vm),
+                name.as_str(),
             ))
         }
     }
@@ -438,7 +438,7 @@ fn descend_into_dirnames<'h>(
                     "+",
                     Type::Str.into(),
                     "str",
-                    item.py_type_name_heap(vm.heap, vm.interns),
+                    item.py_type_name(vm),
                 ));
             };
             Ok(name.len() * 3 + relative.len() + spelled.len() + size_of::<WalkStep>())

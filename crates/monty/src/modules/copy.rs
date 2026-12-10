@@ -517,8 +517,8 @@ impl Memo {
             Value::None => Value::allocate(Dict::new(), vm.heap),
             Value::Ref(id) if matches!(vm.heap.read(id), HeapReadOutput::Dict(_)) => memo,
             other => {
+                defer_drop!(other, vm);
                 let type_name = other.py_type_name(vm);
-                other.drop_with(vm);
                 return Err(ExcType::type_error(format!(
                     "deepcopy() memo must be a dict or None, not {type_name}"
                 )));

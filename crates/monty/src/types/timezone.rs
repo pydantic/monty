@@ -265,9 +265,9 @@ pub(crate) fn format_offset_timedelta_repr(offset_seconds: i32) -> String {
 
 fn extract_name(name_arg: &Value, heap: &Heap, interns: &Interns) -> RunResult<Option<String>> {
     name_arg
-        .try_as_str_heap(heap, interns)
+        .as_str_heap(heap, interns)
         .map(|name| Some(name.to_owned()))
-        .map_err(|_| bad_name_arg(name_arg, heap, interns))
+        .ok_or_else(|| bad_name_arg(name_arg, heap, interns))
 }
 
 /// Builds the `timezone() argument 'name' must be str, not <type>` error CPython

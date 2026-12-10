@@ -1,4 +1,41 @@
+use monty_types::ResourceTracker;
+
 use super::*;
+use crate::{
+    defer_drop,
+    heap::TrackedHeap,
+    run::{Program, SessionTables},
+    types::{
+        List,
+        str::{PyStr, allocate_string_on_heap},
+    },
+    value::Value,
+};
+
+#[test]
+fn heap_string_view_survives_collection_of_a_referring_cycle() {
+    let mut heap = TrackedHeap::new(16, ResourceTracker::default());
+    let mut tables = SessionTables::default();
+    Program::for_tests().with_test_vm(&mut heap, &mut tables, |vm| {
+        let string = allocate_string_on_heap("é".repeat(128), vm.heap);
+        defer_drop!(string, vm);
+        let address = string.as_str(vm).unwrap().as_ptr();
+        let text = PyStr::from_value(string, vm).unwrap();
+        let slice = text.as_str();
+        assert_eq!(slice.as_ptr(), address);
+        let cycle = Value::allocate(List::new(vec![string.clone_with_heap(vm.heap)]), vm.heap);
+        vm.heap
+            .read_as::<List>(cycle.ref_id().unwrap())
+            .unwrap()
+            .append(vm, cycle.clone_with_heap(vm.heap))
+            .unwrap();
+        cycle.drop_with(vm);
+        assert_eq!(vm.heap.collect_cycles(), 1);
+        let reused = Value::from_str("another heap string", vm.heap);
+        assert_eq!(slice, "é".repeat(128));
+        reused.drop_with(vm);
+    });
+}
 
 fn char_len(value: &HeapStr) -> usize {
     value.checked_char_len(|| Ok::<_, ()>(())).unwrap()

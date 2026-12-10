@@ -9,7 +9,7 @@ use crate::{
     exception_private::{ExcType, RunResult, SimpleException},
     intern::StaticStrings,
     py_value::PyValue,
-    types::{PyTrait, io::is_memory_stream},
+    types::{PyTrait, io::is_memory_stream, str::PyStr},
     value::{Marker, Value},
 };
 
@@ -42,12 +42,9 @@ pub fn builtin_print(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let end_str = extract_string_kwarg(end, "end", vm)?;
     let target = print_target(file, vm)?;
 
-    let mut first = true;
-    for value in objects.as_slice() {
-        if first {
-            first = false;
-        } else {
-            target.write_or_push(sep_str.as_deref(), ' ', vm)?;
+    for (index, value) in objects.as_slice().iter().enumerate() {
+        if index != 0 {
+            target.write_or_push(sep_str.as_ref(), ' ', vm)?;
         }
         let s = value.py_str(vm)?;
         defer_drop!(s, vm);
@@ -61,7 +58,7 @@ pub fn builtin_print(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
             PrintTarget::Stream(stream) => write_to_stream(stream, s.clone_with_heap(vm.heap), vm)?,
         }
     }
-    target.write_or_push(end_str.as_deref(), '\n', vm)?;
+    target.write_or_push(end_str.as_ref(), '\n', vm)?;
     Ok(Value::None)
 }
 
@@ -76,13 +73,13 @@ enum PrintTarget<'a> {
 impl PrintTarget<'_> {
     /// Writes a `sep` / `end` piece: the given text, or `default` when it is
     /// `None`, which the host's writer receives as a single pushed char.
-    fn write_or_push(&self, text: Option<&str>, default: char, vm: &mut VM<'_>) -> RunResult<()> {
+    fn write_or_push<'h>(&self, text: Option<&PyStr<'h>>, default: char, vm: &mut VM<'h>) -> RunResult<()> {
         match (self, text) {
-            (Self::Output(stream), Some(text)) => Ok(vm.print_writer.write(*stream, text.into())?),
+            (Self::Output(stream), Some(text)) => Ok(vm.print_writer.write(*stream, text.as_str().into())?),
             (Self::Output(stream), None) => Ok(vm.print_writer.push(*stream, default)?),
-            (Self::Stream(stream), Some(text)) => write_to_stream(stream, Value::from_str(text, vm.heap), vm),
-            (Self::Stream(stream), None) => {
-                write_to_stream(stream, Value::from_str(&*default.encode_utf8(&mut [0; 4]), vm.heap), vm)
+            (Self::Stream(stream), text) => {
+                let value = text.map_or_else(|| Value::from_char(default, vm.heap), |text| text.clone_value(vm.heap));
+                write_to_stream(stream, value, vm)
             }
         }
     }
@@ -145,14 +142,11 @@ struct PrintArgs {
     flush: Value,
 }
 
-/// Extracts a string value from a print() kwarg.
-///
-/// The kwarg can be None (returns None) or a string (returns Some).
-/// Raises TypeError for other types.
-fn extract_string_kwarg(value: &Value, name: &str, vm: &VM<'_>) -> RunResult<Option<String>> {
+/// Borrows a separator or terminator; `None` selects the default character.
+fn extract_string_kwarg<'h>(value: &Value, name: &str, vm: &VM<'h>) -> RunResult<Option<PyStr<'h>>> {
     match value.py_value(vm) {
         PyValue::None => Ok(None),
-        PyValue::Str(string) => Ok(Some(string.as_str(vm).to_owned())),
+        PyValue::Str(string) => Ok(Some(string)),
         _ => Err(SimpleException::new_msg(
             ExcType::TypeError,
             format!("{} must be None or a string, not {}", name, value.py_type_name(vm)),

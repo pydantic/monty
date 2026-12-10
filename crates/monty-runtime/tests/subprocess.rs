@@ -1275,8 +1275,7 @@ fn large_unnested_format_spec_preserves_the_worker() {
         let mut child = ChildProc::spawn();
         child.create_repl_with(configure_with_max_memory(16 * 1024 * 1024));
         let inputs = NamedValues::from(vec![("template".to_owned(), MontyObject::string(template.clone()))]);
-        // The smaller filler reaches tracked error rendering without room for
-        // another spec copy. The larger one requires a preflighted receiver copy.
+        // Rendering the invalid spec must respect the memory left after allocating the filler.
         let code = format!("junk = 'j' * {junk_len}\ntemplate.format(0)");
         let (_, event) = child.feed_with(&code, inputs);
         assert_eq!(expect_error(event).exc_type, "MemoryError", "junk_len {junk_len}");
@@ -1562,7 +1561,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ("('\\n' * 200_000).splitlines()", 1_292_858),
         // `str.translate` grows its output through a builder on lookup misses too, not only for mapped values.
         (
-            "s = 'a' + 'b' * 240_000\nlen(s.translate({97: 'x' * 240_000}))",
+            "s = 'a' + 'b' * 300_000\nlen(s.translate({97: 'x' * 300_000}))",
             1_245_188,
         ),
         // The JSON encoder preflights each doubling of its output buffer.
@@ -1591,15 +1590,15 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // An io stream's buffer is preflighted at each doubling, including through `print(file=)`.
         (
             "import _io\ns = 'x' * 300_000\nb = _io.StringIO()\nfor _ in range(3):\n    b.write(s)",
-            1_246_590,
+            1_546_590,
         ),
         (
             "import _io\ns = 'x' * 300_000\nb = _io.StringIO()\nfor _ in range(3):\n    print(s, file=b)",
-            1_246_742,
+            1_546_742,
         ),
         (
             "import _io\ns = b'x' * 300_000\nb = _io.BytesIO()\nfor _ in range(3):\n    b.write(s)",
-            1_254_799,
+            1_554_799,
         ),
         // `readlines` grows its list under the same checks as `splitlines`.
         ("import _io\n_io.StringIO('\\n' * 100_000).readlines()", 1_194_779),
@@ -1634,10 +1633,10 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             "import _io\ns = _io.StringIO()\ns.seek(600_000)\ns.write('x')\ns.seek(0)\ns.readline()",
             1_246_578,
         ),
-        // `newline='\r\n'` can double the text it translates, so the copy and its translation are preflighted.
+        // `newline='\r\n'` can double the text it translates.
         (
             "import _io\nt = '\\n' * 400_000\n_io.StringIO(newline='\\r\\n').write(t)",
-            1_646_558,
+            1_246_558,
         ),
         // `itertools.batched` preflights one batch, capped at `n`.
         (
@@ -3178,10 +3177,9 @@ fn refused_findall_leaves_no_partial_result() {
     }
 }
 
-/// `str.translate` validates its arguments before copying the receiver, so an
-/// invalid call on a string too large to copy raises `TypeError`, not `MemoryError`.
+/// Invalid `str.translate` arguments raise `TypeError` even when the output buffer would exceed the memory limit.
 #[test]
-fn translate_checks_args_before_copying_receiver() {
+fn translate_checks_args_before_allocating_output() {
     let mut child = ChildProc::spawn();
     child.create_repl_with(configure_with_max_memory(1024 * 1024));
     assert_eq!(
@@ -3203,8 +3201,7 @@ fn translate_checks_args_before_copying_receiver() {
     child.shutdown();
 }
 
-/// A write to a closed `BytesIO` reports the closure even when copying its payload would cross
-/// `max_memory`, as CPython checks closure before it copies.
+/// A closed `BytesIO` reports closure before checking the growth of its buffer.
 #[test]
 fn closed_bytes_io_write_reports_closure_before_memory() {
     let mut child = ChildProc::spawn();

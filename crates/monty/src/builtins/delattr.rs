@@ -30,7 +30,7 @@ pub(crate) fn builtin_delattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Cal
         return Err(error);
     }
     if let Some(class) = descriptor::descriptor_class(object, vm)
-        && let Some(member) = descriptor::data_member(class, attr.as_str(vm), vm)
+        && let Some(member) = descriptor::data_member(class, attr.as_str(), vm)
     {
         defer_drop!(member, vm);
         return descriptor::mutate(member, object, None, vm);
@@ -55,13 +55,13 @@ pub(crate) fn builtin_delattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Cal
         && matches!(vm.heap.get(*id), HeapData::Class(_))
     {
         Err(deletion_error(ExcType::attribute_error_type(
-            &class_name(*id, vm.heap, vm.interns),
-            attr.as_str(vm),
+            class_name(*id, vm.heap, vm.interns),
+            attr.as_str(),
         )))
     } else {
         Err(deletion_error(ExcType::attribute_error(
             object.py_type_name(vm),
-            attr.as_str(vm),
+            attr.as_str(),
         )))
     }
 }

@@ -784,10 +784,15 @@ impl<'h> HeapObjectRead<'h, OpenFile> {
             }
             WritePayload::Text(text) => {
                 let tracker = vm.heap.tracker();
-                let (text, original_length) = newline.translate_write(text, tracker)?;
+                let text = if let Some(translated) = newline.translate_write(&text, tracker)? {
+                    text_length =
+                        Some(u64::try_from(bytecount::num_chars(text.as_bytes())).expect("usize fits in u64"));
+                    translated
+                } else {
+                    text
+                };
                 // The worker still holds the payload while encoding the call into a frame.
                 check_estimated_size(text.len(), tracker)?;
-                text_length = original_length.map(|length| u64::try_from(length).expect("usize fits in u64"));
                 let args = PathStringDataArgs { path, data: text };
                 if append {
                     OsFunctionCall::AppendText(args)
@@ -1698,7 +1703,7 @@ fn validate_write_data(data: &Value, binary: bool, vm: &VM<'_>) -> RunResult<()>
 /// An owned copy of a Python `str`, or `None` for any other type.
 pub(crate) fn extract_str_payload(data: &Value, vm: &VM<'_>) -> Option<String> {
     match data.py_value(vm) {
-        PyValue::Str(text) => Some(text.as_str(vm).to_owned()),
+        PyValue::Str(text) => Some(text.as_str().to_owned()),
         _ => None,
     }
 }

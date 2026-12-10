@@ -5,13 +5,19 @@ mod heap_str;
 mod inline_str;
 mod iterator;
 
-use std::{fmt::Write, iter, mem, ops::Range, str, str::FromStr};
+use std::{
+    borrow::Borrow,
+    fmt::{self, Write},
+    iter, mem,
+    ops::{Deref, Range},
+    str,
+    str::FromStr,
+};
 
 pub(crate) use heap_str::HeapStr;
 pub(crate) use inline_str::InlineStr;
 pub(crate) use iterator::StringIterator;
 use monty_macros::pyattrs;
-use monty_types::ResourceTracker;
 pub use monty_types::{StringRepr, string_repr_fmt};
 
 use self::fast_offsets::Anchor;
@@ -29,7 +35,7 @@ use crate::{
     hash::{HashValue, hash_python_str},
     heap::{DropGuard, DropWithContext, Heap, HeapObjectRead, HeapReader},
     identity::Identity,
-    intern::{StaticStrings, StringId},
+    intern::{Interns, StaticStrings, StringId},
     percent_format::percent_format,
     py_attrs::PyAttrs,
     py_value::PyValue,
@@ -40,22 +46,28 @@ use crate::{
         LazyHeapSet, Slice, Tuple, Type, TypeRef,
         list::ListBuilder,
         py_trait::PyObjectIdentity,
-        slice::{SearchRange, search_range, slice_collect_iterator},
+        slice::{Search, SearchArgs, SearchRange, search_range, slice_collect_iterator},
     },
     value::{Value, eq_str},
 };
 
 /// A string view that preserves Python identity.
 ///
-/// Heap reads keep the receiver available across calls such as `__index__` without
-/// holding a Rust borrow of its text during Python execution.
+/// A view can lend its text across VM calls. Keep an owning Python reference alive for heap strings.
 pub(crate) enum PyStr<'h> {
-    Interned(StringId),
+    /// Native text, interned only when a Python identity is needed.
+    Static(&'static str, &'h Interns),
+    Interned(StringId, &'h Interns),
     Inline(InlineStr),
     Heap(HeapObjectRead<'h, HeapStr>),
 }
 
 impl<'h> PyStr<'h> {
+    /// Preserves the canonical ID of a native attribute name without looking up its text.
+    pub(crate) fn from_static(name: StaticStrings, interns: &'h Interns) -> Self {
+        Self::Interned(interns.intern_static(name), interns)
+    }
+
     /// Creates a string from the `str()` constructor call.
     ///
     /// - `str()` with no args returns an empty string (even with `encoding=`)
@@ -100,7 +112,7 @@ impl<'h> PyStr<'h> {
     /// Extracts a string without copying its contents.
     pub(crate) fn from_value(value: &Value, vm: &VM<'h>) -> Option<Self> {
         match value {
-            Value::InternString(id) => Some(Self::Interned(*id)),
+            Value::InternString(id) => Some(Self::Interned(*id, vm.interns)),
             Value::InlineString(text) => Some(Self::Inline(*text)),
             Value::Ref(id) => vm.heap.read_as(*id).map(Self::Heap),
             _ => None,
@@ -110,7 +122,8 @@ impl<'h> PyStr<'h> {
     /// Retains the string for storage beyond this scoped view.
     pub(crate) fn clone_value(&self, heap: &HeapReader<'h>) -> Value {
         match self {
-            Self::Interned(id) => Value::InternString(*id),
+            Self::Static(text, interns) => Value::InternString(interns.intern_runtime(text)),
+            Self::Interned(id, _) => Value::InternString(*id),
             Self::Inline(text) => Value::InlineString(*text),
             Self::Heap(value) => value.clone_value(heap),
         }
@@ -119,10 +132,10 @@ impl<'h> PyStr<'h> {
     /// Resolves a computed attribute name against existing interned names, without inserting it.
     #[must_use]
     pub(crate) fn resolve_interned(self, vm: &VM<'h>) -> Self {
-        if !matches!(self, Self::Interned(_))
-            && let Some(id) = vm.interns.get_string_id_by_name(self.as_str(vm))
+        if !matches!(self, Self::Interned(..))
+            && let Some(id) = vm.interns.get_string_id_by_name(self.as_str())
         {
-            Self::Interned(id)
+            Self::Interned(id, vm.interns)
         } else {
             self
         }
@@ -131,18 +144,19 @@ impl<'h> PyStr<'h> {
     /// Matches a parameter name, retaining the fast path for two interned strings.
     pub(crate) fn matches(&self, target: StringId, vm: &VM<'h>) -> bool {
         match self {
-            Self::Interned(id) => *id == target,
+            Self::Interned(id, _) => *id == target,
             Self::Inline(text) => text.as_bytes() == vm.interns.get_str(target).as_bytes(),
-            Self::Heap(_) => self.as_str(vm) == vm.interns.get_str(target),
+            Self::Static(..) | Self::Heap(_) => self.as_str() == vm.interns.get_str(target),
         }
     }
 
     /// Recognizes builtin names without allocating or growing the interner.
     pub(crate) fn static_string(&self, vm: &VM<'h>) -> Option<StaticStrings> {
         match self {
-            Self::Interned(id) => vm.interns.static_string(*id),
+            Self::Interned(id, interns) => interns.static_string(*id),
+            Self::Static(text, _) => StaticStrings::from_str(text).ok(),
             Self::Inline(text) => StaticStrings::from_str(text.as_str()).ok(),
-            Self::Heap(_) => StaticStrings::from_str(self.as_str(vm)).ok(),
+            Self::Heap(text) => StaticStrings::from_str(text.get(vm.heap).as_str()).ok(),
         }
     }
 
@@ -150,7 +164,8 @@ impl<'h> PyStr<'h> {
     fn is_ascii(&self, vm: &VM<'h>) -> bool {
         match self {
             PyStr::Heap(heap_string) => heap_string.get(vm.heap).is_ascii(),
-            PyStr::Interned(id) => vm.interns.str_is_ascii(*id),
+            PyStr::Interned(id, interns) => interns.str_is_ascii(*id),
+            PyStr::Static(text, _) => text.is_ascii(),
             PyStr::Inline(text) => text.is_ascii(),
         }
     }
@@ -169,7 +184,8 @@ impl<'h> PyStr<'h> {
     fn known_char_len(&self, vm: &VM<'h>) -> Option<usize> {
         match self {
             Self::Heap(value) => value.get(vm.heap).known_char_len(),
-            Self::Interned(id) => vm.interns.known_str_char_len(*id),
+            Self::Interned(id, interns) => interns.known_str_char_len(*id),
+            Self::Static(text, _) => Some(text.chars().count()),
             Self::Inline(text) => Some(text.char_len()),
         }
     }
@@ -178,10 +194,11 @@ impl<'h> PyStr<'h> {
         let check_time = || vm.heap.tracker().check_time();
         match self {
             Self::Heap(value) => Ok(value.get(vm.heap).checked_char_len(check_time)?),
-            Self::Interned(id) => match vm.interns.known_str_char_len(*id) {
+            Self::Interned(id, interns) => match interns.known_str_char_len(*id) {
                 Some(len) => Ok(len),
-                None => Ok(fast_offsets::count_chars(vm.interns.get_str(*id), check_time)?),
+                None => Ok(fast_offsets::count_chars(interns.get_str(*id), check_time)?),
             },
+            Self::Static(text, _) => Ok(text.chars().count()),
             Self::Inline(text) => Ok(text.char_len()),
         }
     }
@@ -189,7 +206,7 @@ impl<'h> PyStr<'h> {
     /// Small indices on uncached heap strings need only a bounded scan from one end.
     /// Longer scans poll the execution deadline.
     fn character_at(&self, index: i64, vm: &VM<'h>) -> RunResult<Option<char>> {
-        let text = self.as_str(vm);
+        let text = self.as_str();
         // Reading the first or last character takes at most four bytes.
         if index == 0 {
             return Ok(text.chars().next());
@@ -235,7 +252,7 @@ impl<'h> PyStr<'h> {
     /// Converts normalized character bounds to bytes and retains the start coordinate for search results.
     /// `(0, usize::MAX)` selects the whole string using byte length alone.
     fn byte_range(&self, start: usize, end: usize, vm: &VM<'h>) -> RunResult<(Anchor, usize)> {
-        let text = self.as_str(vm);
+        let text = self.as_str();
         if end == usize::MAX {
             debug_assert_eq!(start, 0);
             return Ok((Anchor { character: 0, byte: 0 }, text.len()));
@@ -269,7 +286,7 @@ impl<'h> PyStr<'h> {
     /// A range covering the whole string needs only the byte length; others reuse the
     /// cached character count and the fast offset scan.
     pub(crate) fn clamped_byte_range(&self, pos: i64, endpos: i64, vm: &VM<'h>) -> RunResult<Option<Range<usize>>> {
-        let bytes = self.as_str(vm).len();
+        let bytes = self.as_str().len();
         // A string has no more characters than bytes, so these bounds cover all of it.
         if pos <= 0 && i64::try_from(bytes).is_ok_and(|bytes| endpos >= bytes) {
             return Ok(Some(0..bytes));
@@ -292,7 +309,7 @@ impl<'h> PyStr<'h> {
         if byte_offset == start.byte {
             return Ok(start.character);
         }
-        let text = self.as_str(vm);
+        let text = self.as_str();
         let check_time = || vm.heap.tracker().check_time();
         if self.checked_is_ascii(vm)? {
             return Ok(byte_offset);
@@ -306,20 +323,42 @@ impl<'h> PyStr<'h> {
         Ok(start.character + fast_offsets::count_chars(&text[start.byte..byte_offset], check_time)?)
     }
 
-    /// Borrows the text only for the duration of the heap borrow.
-    pub(crate) fn as_str<'a>(&'a self, vm: &'a VM<'h>) -> &'a str {
+    /// Borrows the text for the lifetime of this view.
+    pub(crate) fn as_str(&self) -> &str {
         match self {
-            Self::Interned(id) => vm.interns.get_str(*id),
+            Self::Static(text, _) => text,
+            Self::Interned(id, interns) => interns.get_str(*id),
             Self::Inline(text) => text.as_str(),
-            Self::Heap(heap_string) => heap_string.get(vm.heap).as_str(),
+            Self::Heap(heap_string) => heap_string.as_str(),
         }
+    }
+}
+
+impl Deref for PyStr<'_> {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl Borrow<str> for PyStr<'_> {
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl fmt::Display for PyStr<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self.as_str(), f)
     }
 }
 
 impl PyObjectIdentity for PyStr<'_> {
     fn py_identity(&self) -> Identity {
         match self {
-            Self::Interned(id) => Identity::InternString(id.index()),
+            Self::Static(text, interns) => Identity::InternString(interns.intern_runtime(text).index()),
+            Self::Interned(id, _) => Identity::InternString(id.index()),
             Self::Inline(text) => Identity::InlineString(*text),
             Self::Heap(heap_string) => heap_string.py_identity(),
         }
@@ -333,7 +372,11 @@ impl<'h> PyTrait<'h> for PyStr<'h> {
 
     fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
         match self {
-            Self::Interned(id) => Ok(CallResult::Value(StringIterator::from_intern(*id, vm))),
+            Self::Static(text, interns) => Ok(CallResult::Value(StringIterator::from_intern(
+                interns.intern_runtime(text),
+                vm,
+            ))),
+            Self::Interned(id, _) => Ok(CallResult::Value(StringIterator::from_intern(*id, vm))),
             Self::Inline(text) => Ok(CallResult::Value(StringIterator::from_inline(*text, vm))),
             Self::Heap(heap_string) => Ok(CallResult::Value(StringIterator::from_heap(
                 heap_string.id(),
@@ -345,7 +388,8 @@ impl<'h> PyTrait<'h> for PyStr<'h> {
 
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         match self {
-            Self::Interned(id) => Ok(Some(vm.interns.str_hash(*id))),
+            Self::Static(text, _) => Ok(Some(hash_python_str(text))),
+            Self::Interned(id, interns) => Ok(Some(interns.str_hash(*id))),
             Self::Inline(text) => Ok(Some(hash_python_str(text.as_str()))),
             Self::Heap(heap_string) => Ok(Some(heap_string.get(vm.heap).hash())),
         }
@@ -356,7 +400,7 @@ impl<'h> PyTrait<'h> for PyStr<'h> {
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(eq_str(self.as_str(vm), other, vm))
+        Ok(eq_str(self.as_str(), other, vm))
     }
 
     fn py_str(&self, vm: &mut VM<'h>) -> RunResult<Value> {
@@ -367,16 +411,16 @@ impl<'h> PyTrait<'h> for PyStr<'h> {
         self.checked_char_len(vm).map(Some)
     }
 
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(!self.as_str(vm).is_empty())
+    fn py_bool(&self, _vm: &mut VM<'h>) -> RunResult<bool> {
+        Ok(!self.as_str().is_empty())
     }
 
-    fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
-        Ok(string_repr_fmt(self.as_str(vm), f)?)
+    fn py_repr_fmt(&self, f: &mut impl Write, _vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
+        Ok(string_repr_fmt(self.as_str(), f)?)
     }
 
     fn py_contains_impl(&self, item: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        str_contains(self.as_str(vm), item, vm).map(Some)
+        str_contains(self.as_str(), item, vm).map(Some)
     }
 
     fn py_mul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -391,7 +435,7 @@ impl<'h> PyTrait<'h> for PyStr<'h> {
     }
 
     fn py_add_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        str_add(self.as_str(vm), self.is_ascii(vm), other, vm)
+        str_add(self.as_str(), self.is_ascii(vm), other, vm)
     }
 
     fn py_getitem(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
@@ -399,12 +443,11 @@ impl<'h> PyTrait<'h> for PyStr<'h> {
     }
 
     fn py_mod_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let template = copy_format_template(self.as_str(vm), vm.heap.tracker())?;
-        percent_format(&template, other, vm).map(Some)
+        percent_format(self.as_str(), other, vm).map(Some)
     }
 
-    fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
-        Ok(CmpOrder::Ordered(self.as_str(vm).cmp(other.as_str(vm))))
+    fn py_cmp(&self, other: &Self, _vm: &mut VM<'h>) -> RunResult<CmpOrder> {
+        Ok(CmpOrder::Ordered(self.as_str().cmp(other.as_str())))
     }
 }
 
@@ -535,7 +578,7 @@ pub fn allocate_string_on_heap(s: impl Into<Box<str>>, heap: &Heap) -> Value {
 
 /// Repeats a string after checking its total length and allocation size.
 fn repeat_str<'h>(value: &PyStr<'h>, count: usize, vm: &VM<'h>) -> RunResult<Value> {
-    let text = value.as_str(vm);
+    let text = value.as_str();
     let total = repeated_len(text.len(), count, 1).map_err(|_| ExcType::repeated_string_too_long())?;
     if total == 0 {
         return Ok(Value::InternString(StringId::EMPTY));
@@ -565,7 +608,7 @@ fn repeat_str<'h>(value: &PyStr<'h>, count: usize, vm: &VM<'h>) -> RunResult<Val
 fn str_add(s: &str, ascii: bool, other: &Value, vm: &VM<'_>) -> RunResult<Option<Value>> {
     match PyStr::from_value(other, vm) {
         Some(other) => {
-            let text = other.as_str(vm);
+            let text = other.as_str();
             let ascii = ascii && other.is_ascii(vm);
             Value::from_str_fragments([s, text], Some(ascii), vm.heap).map(Some)
         }
@@ -577,7 +620,7 @@ fn str_add(s: &str, ascii: bool, other: &Value, vm: &VM<'_>) -> RunResult<Option
 ///
 fn str_getitem<'h>(s: &PyStr<'h>, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
     if let Some(slice) = key.get_as::<Slice>(vm.heap) {
-        let text = s.as_str(vm);
+        let text = s.as_str();
         let length = s.checked_char_len(vm)?;
         let ascii = length == text.len();
         if slice.step.unwrap_or(1) == 1 {
@@ -608,31 +651,11 @@ fn str_getitem<'h>(s: &PyStr<'h>, key: &Value, vm: &mut VM<'h>) -> RunResult<Val
     }
 }
 
-const FORMAT_TEMPLATE_COPY_CHUNK: usize = 64 * 1024;
-
-/// Copies a formatting template with resource checks before Python callbacks can mutate the heap.
-pub(crate) fn copy_format_template(template: &str, tracker: &ResourceTracker) -> RunResult<String> {
-    tracker.check_time()?;
-    let mut copy = StringBuilder::with_capacity(template.len(), tracker)?;
-    let mut start = 0;
-    while start < template.len() {
-        tracker.check_time()?;
-        let mut end = start.saturating_add(FORMAT_TEMPLATE_COPY_CHUNK).min(template.len());
-        while !template.is_char_boundary(end) {
-            end -= 1;
-        }
-        copy.push_str(&template[start..end])?;
-        start = end;
-    }
-    tracker.check_time()?;
-    copy.finish_raw()
-}
-
 /// Appends the translation of one character: nothing for `None`, a code point for an int, the text for a str.
 fn push_mapped(builder: &mut StringBuilder<'_>, mapped: &Value, vm: &VM<'_>) -> RunResult<()> {
     match mapped.py_value(vm) {
         PyValue::None => {}
-        PyValue::Str(text) => builder.push_str(text.as_str(vm))?,
+        PyValue::Str(text) => builder.push_str(text.as_str())?,
         PyValue::Bool(flag) => builder.push(char::from(u8::from(flag)))?,
         PyValue::Int(int) => {
             // Surrogates are not `char`s, so they are rejected like out-of-range values.
@@ -731,14 +754,13 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
             .get_one_arg("str.__format__", vm.heap)?;
         defer_drop!(spec, vm);
         let Some(spec) = spec.as_str(vm) else {
-            let name = spec.py_type_name_ref(vm);
+            let name = spec.py_type_name(vm);
             return checked_type_error(vm, format_args!("__format__() argument must be str, not {name}"));
         };
-        let formatted = vm.format_runtime_string(s.as_str(vm), spec)?;
+        let formatted = vm.format_runtime_string(s.as_str(), spec)?;
         Ok(Value::from_str(formatted, vm.heap))
     }
 
-    /// Copies the receiver before lookups can run Python code that re-enters the heap.
     #[pymethod(Translate)]
     fn translate(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         // A `METH_O` function in CPython: keywords are rejected before the argument count is checked.
@@ -749,7 +771,8 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         let table = args.get_one_arg("str.translate", vm.heap)?;
         defer_drop!(table, vm);
         let tracker = vm.heap.tracker();
-        let text = copy_format_template(s.as_str(vm), tracker)?;
+        tracker.check_time()?;
+        let text = s.as_str();
         let mut builder = StringBuilder::with_capacity(text.len(), tracker)?;
         for (i, c) in text.chars().enumerate() {
             tracker.check_time_every(i)?;
@@ -790,21 +813,21 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     #[pymethod(Lower)]
     fn lower(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.lower", vm.heap)?;
-        let result = lowercase(s.as_str(vm), vm.heap.tracker())?;
+        let result = lowercase(s.as_str(), vm.heap.tracker())?;
         Ok(Value::from_str(result, vm.heap))
     }
 
     #[pymethod(Upper)]
     fn upper(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.upper", vm.heap)?;
-        let result = uppercase(s.as_str(vm), vm.heap.tracker())?;
+        let result = uppercase(s.as_str(), vm.heap.tracker())?;
         Ok(Value::from_str(result, vm.heap))
     }
 
     #[pymethod(Capitalize)]
     fn capitalize(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.capitalize", vm.heap)?;
-        let s = s.as_str(vm);
+        let s = s.as_str();
         let result = map_case(s, vm.heap.tracker(), |out, i, c| {
             if i == 0 {
                 type_record(c).push_title(out, c);
@@ -818,7 +841,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     #[pymethod(Title)]
     fn title(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.title", vm.heap)?;
-        let s = s.as_str(vm);
+        let s = s.as_str();
         let mut prev_is_cased = false;
         let result = map_case(s, vm.heap.tracker(), |out, i, c| {
             let record = type_record(c);
@@ -835,7 +858,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     #[pymethod(Swapcase)]
     fn swapcase(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.swapcase", vm.heap)?;
-        let s = s.as_str(vm);
+        let s = s.as_str();
         let result = map_case(s, vm.heap.tracker(), |out, i, c| {
             let record = type_record(c);
             if record.is_upper() {
@@ -852,26 +875,26 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     #[pymethod(Casefold)]
     fn casefold(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.casefold", vm.heap)?;
-        let result = casefold(s.as_str(vm), vm.heap.tracker())?;
+        let result = casefold(s.as_str(), vm.heap.tracker())?;
         Ok(Value::from_str(result, vm.heap))
     }
 
     #[pymethod(Isalpha)]
     fn isalpha(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.isalpha", vm.heap)?;
-        Ok(Value::Bool(all_chars(s.as_str(vm), TypeRecord::is_alpha)))
+        Ok(Value::Bool(all_chars(s.as_str(), TypeRecord::is_alpha)))
     }
 
     #[pymethod(Isdigit)]
     fn isdigit(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.isdigit", vm.heap)?;
-        Ok(Value::Bool(all_chars(s.as_str(vm), TypeRecord::is_digit)))
+        Ok(Value::Bool(all_chars(s.as_str(), TypeRecord::is_digit)))
     }
 
     #[pymethod(Isalnum)]
     fn isalnum(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.isalnum", vm.heap)?;
-        let result = all_chars(s.as_str(vm), |record| {
+        let result = all_chars(s.as_str(), |record| {
             record.is_alpha() || record.is_decimal() || record.is_digit() || record.is_numeric()
         });
         Ok(Value::Bool(result))
@@ -880,19 +903,19 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     #[pymethod(Isnumeric)]
     fn isnumeric(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.isnumeric", vm.heap)?;
-        Ok(Value::Bool(all_chars(s.as_str(vm), TypeRecord::is_numeric)))
+        Ok(Value::Bool(all_chars(s.as_str(), TypeRecord::is_numeric)))
     }
 
     #[pymethod(Isspace)]
     fn isspace(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.isspace", vm.heap)?;
-        Ok(Value::Bool(all_chars(s.as_str(vm), TypeRecord::is_space)))
+        Ok(Value::Bool(all_chars(s.as_str(), TypeRecord::is_space)))
     }
 
     #[pymethod(Islower)]
     fn islower(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.islower", vm.heap)?;
-        let s = s.as_str(vm);
+        let s = s.as_str();
         let mut has_cased = false;
         for c in s.chars() {
             let record = type_record(c);
@@ -907,7 +930,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     #[pymethod(Isupper)]
     fn isupper(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.isupper", vm.heap)?;
-        let s = s.as_str(vm);
+        let s = s.as_str();
         let mut has_cased = false;
         for c in s.chars() {
             let record = type_record(c);
@@ -928,129 +951,42 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     #[pymethod(Isdecimal)]
     fn isdecimal(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.isdecimal", vm.heap)?;
-        Ok(Value::Bool(all_chars(s.as_str(vm), TypeRecord::is_decimal)))
+        Ok(Value::Bool(all_chars(s.as_str(), TypeRecord::is_decimal)))
     }
 
-    /// Implements Python's `str.find(sub, start?, end?)` method.
-    ///
-    /// Returns the lowest index in the string where substring sub is found within
-    /// the slice s[start:end]. Returns -1 if sub is not found.
     #[pymethod(Find)]
     fn find(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let (sub, range) = parse_search_args("str.find", s, args, vm)?;
-        let Some((start, end)) = range else {
-            // `start` past `end` finds nothing: `'abc'.find('', 4) == -1`
-            return Ok(Value::Int(-1));
-        };
-        let text = s.as_str(vm);
-        let (start, end_byte) = s.byte_range(start, end, vm)?;
-        let slice = &text[start.byte..end_byte];
-        let result = match slice.find(&sub) {
-            Some(pos) => {
-                let char_pos = s.char_index_of(start.byte + pos, start, vm)?;
-                i64::try_from(char_pos).unwrap_or(i64::MAX)
-            }
-            None => -1,
-        };
-        Ok(Value::Int(result))
+        Ok(Value::Int(
+            search(s, args, vm, "str.find", Search::First)?.unwrap_or(-1),
+        ))
     }
 
-    /// Implements Python's `str.rfind(sub, start?, end?)` method.
-    ///
-    /// Returns the highest index in the string where substring sub is found within
-    /// the slice s[start:end]. Returns -1 if sub is not found.
     #[pymethod(Rfind)]
     fn rfind(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let (sub, range) = parse_search_args("str.rfind", s, args, vm)?;
-        let Some((start, end)) = range else {
-            // `start` past `end` finds nothing: `'abc'.rfind('', 4) == -1`
-            return Ok(Value::Int(-1));
-        };
-        let text = s.as_str(vm);
-        let (start, end_byte) = s.byte_range(start, end, vm)?;
-        let slice = &text[start.byte..end_byte];
-        let result = match slice.rfind(&sub) {
-            Some(pos) => {
-                let char_pos = s.char_index_of(start.byte + pos, start, vm)?;
-                i64::try_from(char_pos).unwrap_or(i64::MAX)
-            }
-            None => -1,
-        };
-        Ok(Value::Int(result))
+        Ok(Value::Int(
+            search(s, args, vm, "str.rfind", Search::Last)?.unwrap_or(-1),
+        ))
     }
 
-    /// Implements Python's `str.index(sub, start?, end?)` method.
-    ///
-    /// Like find(), but raises ValueError when the substring is not found.
     #[pymethod(Index)]
     fn index(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let (sub, range) = parse_search_args("str.index", s, args, vm)?;
-        let Some((start, end)) = range else {
-            // `start` past `end` finds nothing: `'abc'.index('', 4)` raises `ValueError`
-            return Err(ExcType::value_error_substring_not_found());
-        };
-        let text = s.as_str(vm);
-        let (start, end_byte) = s.byte_range(start, end, vm)?;
-        let slice = &text[start.byte..end_byte];
-        match slice.find(&sub) {
-            Some(pos) => {
-                let char_pos = s.char_index_of(start.byte + pos, start, vm)?;
-                let result = i64::try_from(char_pos).unwrap_or(i64::MAX);
-                Ok(Value::Int(result))
-            }
-            None => Err(ExcType::value_error_substring_not_found()),
-        }
+        search(s, args, vm, "str.index", Search::First)?
+            .map(Value::Int)
+            .ok_or_else(ExcType::value_error_substring_not_found)
     }
 
-    /// Implements Python's `str.rindex(sub, start?, end?)` method.
-    ///
-    /// Like rfind(), but raises ValueError when the substring is not found.
     #[pymethod(Rindex)]
     fn rindex(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let (sub, range) = parse_search_args("str.rindex", s, args, vm)?;
-        let Some((start, end)) = range else {
-            // `start` past `end` finds nothing: `'abc'.rindex('', 4)` raises `ValueError`
-            return Err(ExcType::value_error_substring_not_found());
-        };
-        let text = s.as_str(vm);
-        let (start, end_byte) = s.byte_range(start, end, vm)?;
-        let slice = &text[start.byte..end_byte];
-        match slice.rfind(&sub) {
-            Some(pos) => {
-                let char_pos = s.char_index_of(start.byte + pos, start, vm)?;
-                let result = i64::try_from(char_pos).unwrap_or(i64::MAX);
-                Ok(Value::Int(result))
-            }
-            None => Err(ExcType::value_error_substring_not_found()),
-        }
+        search(s, args, vm, "str.rindex", Search::Last)?
+            .map(Value::Int)
+            .ok_or_else(ExcType::value_error_substring_not_found)
     }
 
-    /// Implements Python's `str.count(sub, start?, end?)` method.
-    ///
-    /// Returns the number of non-overlapping occurrences of substring sub in
-    /// the string s[start:end].
     #[pymethod(Count)]
     fn count(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let (sub, range) = parse_search_args("str.count", s, args, vm)?;
-        let Some((start, end)) = range else {
-            // `start` past `end` counts nothing: `'abc'.count('', 2, 1) == 0`
-            return Ok(Value::Int(0));
-        };
-        let text = s.as_str(vm);
-        let (start, end_byte) = s.byte_range(start, end, vm)?;
-        let slice = &text[start.byte..end_byte];
-        let count = if sub.is_empty() {
-            // Empty needles match at every character boundary, including the end.
-            if end == usize::MAX {
-                s.checked_char_len(vm)? + 1
-            } else {
-                end - start.character + 1
-            }
-        } else {
-            slice.matches(&sub).count()
-        };
-        let result = i64::try_from(count).unwrap_or(i64::MAX);
-        Ok(Value::Int(result))
+        Ok(Value::Int(
+            search(s, args, vm, "str.count", Search::Count)?.unwrap_or(0),
+        ))
     }
 
     /// Implements Python's `str.startswith(prefix, start?, end?)` method.
@@ -1078,7 +1014,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     #[pymethod(Strip)]
     fn strip(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let chars = parse_strip_arg("str.strip", args, vm)?;
-        let s = s.as_str(vm);
+        let s = s.as_str();
         let result = match &chars {
             Some(c) => s.trim_matches(|ch| c.contains(ch)).to_owned(),
             None => s.trim_matches(is_space).to_owned(),
@@ -1092,7 +1028,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     #[pymethod(Lstrip)]
     fn lstrip(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let chars = parse_strip_arg("str.lstrip", args, vm)?;
-        let s = s.as_str(vm);
+        let s = s.as_str();
         let result = match &chars {
             Some(c) => s.trim_start_matches(|ch| c.contains(ch)).to_owned(),
             None => s.trim_start_matches(is_space).to_owned(),
@@ -1106,7 +1042,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     #[pymethod(Rstrip)]
     fn rstrip(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let chars = parse_strip_arg("str.rstrip", args, vm)?;
-        let s = s.as_str(vm);
+        let s = s.as_str();
         let result = match &chars {
             Some(c) => s.trim_end_matches(|ch| c.contains(ch)).to_owned(),
             None => s.trim_end_matches(is_space).to_owned(),
@@ -1124,7 +1060,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         defer_drop!(prefix_value, vm);
         let prefix = extract_string_arg(prefix_value, vm)?;
 
-        let s = s.as_str(vm);
+        let s = s.as_str();
         let result = s.strip_prefix(&prefix).unwrap_or(s).to_owned();
         Ok(Value::from_str(result, vm.heap))
     }
@@ -1139,7 +1075,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         defer_drop!(suffix_value, vm);
         let suffix = extract_string_arg(suffix_value, vm)?;
 
-        let s = s.as_str(vm);
+        let s = s.as_str();
         let result = s.strip_suffix(&suffix).unwrap_or(s).to_owned();
         Ok(Value::from_str(result, vm.heap))
     }
@@ -1149,9 +1085,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     /// Returns a list of the words in the string, using sep as the delimiter string.
     #[pymethod(Split)]
     fn split(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let SplitArgs { sep, maxsplit } = SplitArgs::from_args(args, vm)?;
-        let (sep, maxsplit) = coerce_split_args(sep, maxsplit, vm)?;
-        split_parts(s, sep.as_deref(), maxsplit, false, vm)
+        split_parts(s, SplitArgs::from_args(args, vm, "split")?, false, vm)
     }
 
     /// Implements Python's `str.rsplit(sep?, maxsplit?)` method.
@@ -1160,9 +1094,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     /// splitting from the right.
     #[pymethod(Rsplit)]
     fn rsplit(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let RsplitArgs { sep, maxsplit } = RsplitArgs::from_args(args, vm)?;
-        let (sep, maxsplit) = coerce_split_args(sep, maxsplit, vm)?;
-        split_parts(s, sep.as_deref(), maxsplit, true, vm)
+        split_parts(s, SplitArgs::from_args(args, vm, "rsplit")?, true, vm)
     }
 
     /// Implements Python's `str.splitlines(keepends?)` method.
@@ -1187,7 +1119,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         let tracker = vm.heap.tracker();
         let mut lines_guard = DropGuard::new(ListBuilder::new(tracker), vm);
         let (lines, vm) = lines_guard.as_parts_mut();
-        let s = s.as_str(vm);
+        let s = s.as_str();
 
         let mut start = 0;
         let bytes = s.as_bytes();
@@ -1250,7 +1182,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
             return Err(ExcType::value_error_empty_separator());
         }
 
-        let s = s.as_str(vm);
+        let s = s.as_str();
         let (before, sep_found, after) = match s.find(&sep) {
             Some(pos) => (&s[..pos], &sep[..], &s[pos + sep.len()..]),
             None => (s, "", ""),
@@ -1277,7 +1209,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
             return Err(ExcType::value_error_empty_separator());
         }
 
-        let s = s.as_str(vm);
+        let s = s.as_str();
         let (before, sep_found, after) = match s.rfind(&sep) {
             Some(pos) => (&s[..pos], &sep[..], &s[pos + sep.len()..]),
             None => ("", "", s),
@@ -1301,7 +1233,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         defer_drop!(new, vm);
         let old = old.as_str(vm);
         let new = new.as_str(vm);
-        let s = s.as_str(vm);
+        let s = s.as_str();
         let limit = usize::try_from(count.0).unwrap_or(usize::MAX);
         let tracker = vm.heap.tracker();
         let mut result = StringBuilder::new(tracker);
@@ -1322,7 +1254,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     #[pymethod(Center)]
     fn center(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let (width, fillchar) = parse_justify_args("str.center", args, vm)?;
-        let s = s.as_str(vm);
+        let s = s.as_str();
         let len = bytecount::num_chars(s.as_bytes());
 
         if width <= len {
@@ -1354,7 +1286,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     #[pymethod(Ljust)]
     fn ljust(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let (width, fillchar) = parse_justify_args("str.ljust", args, vm)?;
-        let s = s.as_str(vm);
+        let s = s.as_str();
         let len = bytecount::num_chars(s.as_bytes());
 
         if width <= len {
@@ -1377,7 +1309,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     #[pymethod(Rjust)]
     fn rjust(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let (width, fillchar) = parse_justify_args("str.rjust", args, vm)?;
-        let s = s.as_str(vm);
+        let s = s.as_str();
         let len = bytecount::num_chars(s.as_bytes());
 
         if width <= len {
@@ -1410,7 +1342,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         } else {
             usize::try_from(width_i64).unwrap_or(usize::MAX)
         };
-        let s = s.as_str(vm);
+        let s = s.as_str();
         let len = bytecount::num_chars(s.as_bytes());
 
         if width <= len {
@@ -1463,7 +1395,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
             }
         };
 
-        let s = s.as_str(vm);
+        let s = s.as_str();
         // `tabsize` is bounded by C `int` above, but a tab still amplifies into
         // `tabsize` bytes and the result size is not known up front, so use the
         // unbounded builder — its 2× growth policy rejects the build at the first
@@ -1496,14 +1428,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
 
     #[pymethod(Format)]
     fn format(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let template = match copy_format_template(s.as_str(vm), vm.heap.tracker()) {
-            Ok(template) => template,
-            Err(error) => {
-                args.drop_with(vm);
-                return Err(error);
-            }
-        };
-        str_format(&template, args, vm)
+        str_format(s.as_str(), args, vm)
     }
 
     #[pymethod(FormatMap)]
@@ -1511,8 +1436,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         let args = args.reject_kwargs("str.format_map", vm.heap)?;
         let mapping = args.get_one_arg("str.format_map", vm.heap)?;
         defer_drop!(mapping, vm);
-        let template = copy_format_template(s.as_str(vm), vm.heap.tracker())?;
-        str_format_map(&template, mapping, vm)
+        str_format_map(s.as_str(), mapping, vm)
     }
 
     /// Implements Python's `str.encode(encoding='utf-8', errors='strict')` method.
@@ -1531,20 +1455,20 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         let errors = errors.as_ref().map_or("strict", |e| e.as_str(vm));
 
         let codec = Codec::find(encoding).ok_or_else(|| ExcType::lookup_error_unknown_encoding(encoding))?;
-        let bytes = codec.encode(s.as_str(vm), errors, vm.heap.tracker())?;
+        let bytes = codec.encode(s.as_str(), errors, vm.heap.tracker())?;
         Ok(Bytes::allocate(bytes, vm.heap))
     }
 
     #[pymethod(Isidentifier)]
     fn isidentifier(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.isidentifier", vm.heap)?;
-        Ok(Value::Bool(str_isidentifier(s.as_str(vm))))
+        Ok(Value::Bool(str_isidentifier(s.as_str())))
     }
 
     #[pymethod(Istitle)]
     fn istitle(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.istitle", vm.heap)?;
-        let s = s.as_str(vm);
+        let s = s.as_str();
         if s.is_empty() {
             return Ok(Value::Bool(false));
         }
@@ -1580,7 +1504,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     #[pymethod(Isprintable)]
     fn isprintable(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("str.isprintable", vm.heap)?;
-        Ok(Value::Bool(s.as_str(vm).chars().all(|c| type_record(c).is_printable())))
+        Ok(Value::Bool(s.as_str().chars().all(|c| type_record(c).is_printable())))
     }
 
     #[pymethod(Join)]
@@ -1611,10 +1535,10 @@ fn str_join<'h>(separator: &PyStr<'h>, iterable: Value, vm: &mut VM<'h>) -> RunR
         let text =
             PyStr::from_value(item, vm).ok_or_else(|| ExcType::type_error_join_item(index, &item.py_type_name(vm)))?;
         if index > 0 {
-            result.push_str_parts([separator.as_str(vm), text.as_str(vm)])?;
+            result.push_str_parts([separator.as_str(), text.as_str()])?;
             char_len = char_len.and_then(|len| separator.known_char_len(vm).map(|count| len + count));
         } else {
-            result.push_str(text.as_str(vm))?;
+            result.push_str(text.as_str())?;
         }
         char_len = char_len.and_then(|len| text.known_char_len(vm).map(|count| len + count));
         index += 1;
@@ -1668,7 +1592,7 @@ fn str_starts_ends_with<'h>(
         // `start` past `end` matches nothing, but each affix is still type-checked
         return Ok(Value::Bool(affix_matches(affix, "", method, |_, _| false, vm)?));
     };
-    let text = s.as_str(vm);
+    let text = s.as_str();
     let (start, end) = s.byte_range(start, end, vm)?;
     Ok(Value::Bool(affix_matches(
         affix,
@@ -1722,27 +1646,46 @@ fn affix_matches(
     ))
 }
 
-/// Parses arguments for search methods (find, rfind, index, rindex, count).
-///
-/// Returns the substring and the `(start, end)` character range to search, or
-/// `None` for a `start` past `end`, where nothing is found (see [`search_range`]).
-fn parse_search_args<'h>(
-    method: &str,
+/// Returns a character index or match count within the requested bounds.
+fn search<'h>(
     s: &PyStr<'h>,
     args: ArgValues,
     vm: &mut VM<'h>,
-) -> RunResult<(String, SearchRange)> {
-    let pos = args.into_pos_only(method, vm.heap)?;
-    defer_drop!(pos, vm);
-    match pos.as_slice() {
-        [sub_value, bounds @ ..] if bounds.len() <= 2 => {
-            let sub = extract_string_arg(sub_value, vm)?;
-            let range = string_search_range(s, bounds, vm)?;
-            Ok((sub, range))
+    method: &'static str,
+    op: Search,
+) -> RunResult<Option<i64>> {
+    let SearchArgs { sub, start, end } = SearchArgs::from_args(args, vm, method)?;
+    defer_drop!(sub, vm);
+    let bounds = [start, end];
+    defer_drop!(bounds, vm);
+    let sub = PyStr::from_value(sub, vm).ok_or_else(|| ExcType::type_error("expected str"))?;
+    let Some((start, end)) = string_search_range(s, bounds, vm)? else {
+        return Ok(None);
+    };
+    let (start, end_byte) = s.byte_range(start, end, vm)?;
+    let slice = &s.as_str()[start.byte..end_byte];
+    let sub = sub.as_str();
+    let result = match op {
+        Search::Count if sub.is_empty() => {
+            let end = if end == usize::MAX {
+                s.checked_char_len(vm)?
+            } else {
+                end
+            };
+            end - start.character + 1
         }
-        [] => Err(ExcType::type_error_at_least(method, 1, 0)),
-        _ => Err(ExcType::type_error_at_most(method, 3, pos.len())),
-    }
+        Search::Count => slice.matches(sub).count(),
+        Search::First | Search::Last => {
+            let pos = if matches!(op, Search::First) {
+                slice.find(sub)
+            } else {
+                slice.rfind(sub)
+            };
+            let Some(pos) = pos else { return Ok(None) };
+            s.char_index_of(start.byte + pos, start, vm)?
+        }
+    };
+    Ok(Some(i64::try_from(result).unwrap_or(i64::MAX)))
 }
 
 /// Normalizes explicit character bounds; entirely omitted/`None` bounds return `(0, usize::MAX)`.
@@ -1809,42 +1752,10 @@ fn parse_strip_arg(method: &str, args: ArgValues, vm: &mut VM<'_>) -> RunResult<
 // Split methods
 // =============================================================================
 
-/// Coerces extracted `sep` / `maxsplit` `Value`s into the runtime shape used
-/// by the actual `split`/`rsplit` implementations.
-///
-/// `sep = None` is documented as "split on whitespace", so it is mapped to
-/// `Option::None`; any other value is run through `extract_string_arg`.
-/// `maxsplit` is always coerced to `i64` via `extract_int_arg`. Each argument
-/// is dropped on every path so refcounts stay balanced.
-fn coerce_split_args(sep: Value, maxsplit: Value, vm: &mut VM<'_>) -> RunResult<(Option<String>, i64)> {
-    defer_drop!(sep, vm);
-    defer_drop!(maxsplit, vm);
-    let sep = match sep {
-        Value::None => None,
-        _ => Some(
-            sep.as_str(vm)
-                .ok_or_else(|| ExcType::type_error(format!("must be str or None, not {}", sep.py_type_name(vm))))?
-                .to_owned(),
-        ),
-    };
-    let maxsplit = extract_int_arg(maxsplit, vm)?;
-    Ok((sep, maxsplit))
-}
-
-/// Argument shape for `str.split(sep=None, maxsplit=-1)`.
+/// Shared arguments for `str.split` and `str.rsplit`.
 #[derive(FromArgs)]
-#[from_args(name = "split")]
+#[from_args(name = dynamic)]
 struct SplitArgs {
-    #[from_args(default = Value::None)]
-    sep: Value,
-    #[from_args(default = Value::Int(-1))]
-    maxsplit: Value,
-}
-
-/// Argument shape for `str.rsplit(sep=None, maxsplit=-1)`.
-#[derive(FromArgs)]
-#[from_args(name = "rsplit")]
-struct RsplitArgs {
     #[from_args(default = Value::None)]
     sep: Value,
     #[from_args(default = Value::Int(-1))]
@@ -1854,14 +1765,24 @@ struct RsplitArgs {
 /// Builds the result directly from the split iterator, without buffering slices.
 fn split_parts<'h>(
     s: &PyStr<'h>,
-    sep: Option<&str>,
-    maxsplit: i64,
+    SplitArgs { sep, maxsplit }: SplitArgs,
     reverse: bool,
     vm: &mut VM<'h>,
 ) -> RunResult<Value> {
+    defer_drop!(sep, vm);
+    defer_drop!(maxsplit, vm);
+    let sep = match sep {
+        Value::None => None,
+        _ => Some(
+            PyStr::from_value(sep, vm)
+                .ok_or_else(|| ExcType::type_error(format!("must be str or None, not {}", sep.py_type_name(vm))))?,
+        ),
+    };
+    let maxsplit = maxsplit.as_int(vm)?;
+    let sep = sep.as_deref();
     let mut items_guard = DropGuard::new(ListBuilder::new(vm.heap.tracker()), vm);
     let (items, vm) = items_guard.as_parts_mut();
-    let s = s.as_str(vm);
+    let s = s.as_str();
     let max = usize::try_from(maxsplit).unwrap_or(usize::MAX);
     match (sep, maxsplit < 0, reverse) {
         (Some(""), _, _) => return Err(ExcType::value_error_empty_separator()),
@@ -2074,7 +1995,7 @@ pub(crate) fn str_contains(container_str: &str, item: &Value, vm: &VM<'_>) -> Ru
             vm.heap.tracker(),
         )?)
     } else {
-        let name = item.py_type_name_ref(vm);
+        let name = item.py_type_name(vm);
         checked_type_error(
             vm,
             format_args!("'in <string>' requires string as left operand, not {name}"),
@@ -2085,6 +2006,8 @@ pub(crate) fn str_contains(container_str: &str, item: &Value, vm: &VM<'_>) -> Ru
 #[cfg(test)]
 mod tests {
     use std::{cell::Cell, time::Duration};
+
+    use monty_types::ResourceTracker;
 
     use super::*;
     use crate::{
@@ -2370,7 +2293,7 @@ mod tests {
                 assert_eq!(joined.known_char_len(vm), known.then_some(40));
                 assert_eq!(joined.checked_char_len(vm).unwrap(), 40);
                 assert_eq!(
-                    joined.as_str(vm),
+                    joined.as_str(),
                     format!("{}{}{}", "é".repeat(16), "β".repeat(8), "é".repeat(16))
                 );
             }
@@ -2495,14 +2418,14 @@ mod tests {
                 assert!(view.py_identity() == Identity::new(value));
                 assert_eq!(view.py_eq_impl(&Value::Int(7), vm).unwrap(), None);
 
-                let text = view.as_str(vm).to_owned();
-                let equal = allocate_string_on_heap(text.clone(), vm.heap);
+                let text = view.as_str();
+                let equal = allocate_string_on_heap(text, vm.heap);
                 defer_drop!(equal, vm);
                 assert_eq!(view.py_eq_impl(equal, vm).unwrap(), Some(true));
 
                 let copied = view.py_str(vm).unwrap();
                 defer_drop!(copied, vm);
-                assert_eq!(copied.as_str(vm), Some(text.as_str()));
+                assert_eq!(copied.as_str(vm), Some(text));
                 assert!(Identity::new(copied) == Identity::new(value));
             }
         });

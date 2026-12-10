@@ -852,12 +852,8 @@ pub(crate) fn extract_maxsplit(val: Option<Value>, vm: &mut VM<'_>) -> RunResult
         Some(Value::Int(n)) => Ok(n),
         Some(Value::Bool(b)) => Ok(i64::from(b)),
         Some(other) => {
-            let t = other.py_type_name(vm);
-            other.drop_with(vm);
-
-            Err(ExcType::type_error(format!(
-                "'{t}' object cannot be interpreted as an integer"
-            )))
+            defer_drop!(other, vm);
+            Err(ExcType::type_error_not_integer(&other.py_type_name(vm)))
         }
     }
 }
@@ -878,12 +874,8 @@ pub(crate) fn extract_count(val: Option<Value>, vm: &mut VM<'_>) -> RunResult<Op
         Some(Value::Bool(b)) => Ok(Some(usize::from(b))),
         Some(Value::Int(_)) => Ok(None),
         Some(other) => {
-            let t = other.py_type_name(vm);
-            other.drop_with(vm);
-
-            Err(ExcType::type_error(format!(
-                "'{t}' object cannot be interpreted as an integer"
-            )))
+            defer_drop!(other, vm);
+            Err(ExcType::type_error_not_integer(&other.py_type_name(vm)))
         }
     }
 }

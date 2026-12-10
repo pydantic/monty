@@ -4,16 +4,16 @@
 //! `except` matching all work on it, so they have one implementation whether
 //! the types involved are native, user-defined or a mix.
 
-use std::{borrow::Cow, convert::Infallible, iter::FusedIterator, slice};
+use std::{convert::Infallible, iter::FusedIterator, slice};
 
 use monty_types::ResourceTracker;
 
 use crate::{
     builtins::Builtins,
     exception_private::RunResult,
-    heap::{Heap, HeapData, HeapId},
+    heap::{Heap, HeapData, HeapId, HeapReader},
     intern::Interns,
-    types::{Type, native::NativeMro},
+    types::{Type, native::NativeMro, str::PyStr},
     value::{EitherStr, Value},
 };
 
@@ -92,39 +92,31 @@ impl TypeRef {
     }
 
     /// The Python-visible name: CPython's `tp_name` for a native type, the class
-    /// name otherwise. Borrows only `interns`, so it outlives heap mutation.
+    /// name otherwise.
     #[must_use]
-    pub(crate) fn name<'i>(self, heap: &Heap, interns: &'i Interns) -> Cow<'i, str> {
+    pub(crate) fn name<'h>(self, heap: &HeapReader<'h>, interns: &'h Interns) -> PyStr<'h> {
         match self {
-            Self::Native(ty) => Cow::Borrowed(ty.name()),
-            Self::Class(id) => class_like_name(id, heap, interns),
+            Self::Native(ty) => PyStr::Static(ty.name(), interns),
+            Self::Class(id) => class_like_name_field(id, heap).view(heap, interns),
         }
     }
 
     /// The name `__name__` reports: native names lose their module qualifier.
     #[must_use]
-    pub(crate) fn dunder_name<'i>(self, heap: &Heap, interns: &'i Interns) -> Cow<'i, str> {
+    pub(crate) fn dunder_name<'h>(self, heap: &HeapReader<'h>, interns: &'h Interns) -> PyStr<'h> {
         match self {
-            Self::Native(ty) => Cow::Borrowed(ty.dunder_name()),
-            Self::Class(id) => class_like_name(id, heap, interns),
-        }
-    }
-
-    /// Borrows the name when the caller can keep the class alive through formatting.
-    pub(crate) fn dunder_name_ref<'a>(self, heap: &'a Heap, interns: &'a Interns) -> &'a str {
-        match self {
-            Self::Native(ty) => ty.dunder_name(),
-            Self::Class(id) => class_like_name_field(id, heap).as_str(heap, interns),
+            Self::Native(ty) => PyStr::Static(ty.dunder_name(), interns),
+            Self::Class(id) => class_like_name_field(id, heap).view(heap, interns),
         }
     }
 
     /// [`name`](Self::name) as CPython's "argument N must be X, not Y" errors
     /// render it, where `NoneType` reads `None`.
     #[must_use]
-    pub(crate) fn cpython_arg_name<'i>(self, heap: &Heap, interns: &'i Interns) -> Cow<'i, str> {
+    pub(crate) fn cpython_arg_name<'a>(self, heap: &'a Heap, interns: &'a Interns) -> &'a str {
         match self {
-            Self::Native(ty) => Cow::Borrowed(ty.cpython_arg_name()),
-            Self::Class(id) => class_like_name(id, heap, interns),
+            Self::Native(ty) => ty.cpython_arg_name(),
+            Self::Class(id) => class_like_name_field(id, heap).as_str(heap, interns),
         }
     }
 
@@ -283,10 +275,6 @@ fn class_like_mro(data: &HeapData) -> &[TypeRef] {
 }
 
 /// The name of a class-like heap object.
-fn class_like_name<'i>(id: HeapId, heap: &Heap, interns: &'i Interns) -> Cow<'i, str> {
-    class_like_name_field(id, heap).to_cow(heap, interns)
-}
-
 fn class_like_name_field(id: HeapId, heap: &Heap) -> &EitherStr {
     match heap.get(id) {
         HeapData::Class(class) => class.name(),

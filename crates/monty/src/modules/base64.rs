@@ -227,7 +227,7 @@ fn call_b64decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         )
     };
     let strict = validate.py_bool(vm)?;
-    let decoded = b64_decode(input.as_slice(vm), strict, alt)?;
+    let decoded = b64_decode(input.as_slice(), strict, alt)?;
     Ok(Bytes::allocate(decoded, vm.heap))
 }
 
@@ -270,7 +270,7 @@ fn call_urlsafe_b64decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> 
     defer_drop!(padded, vm);
     let input = DecoderInput::new(s, vm)?;
     let padded = padded.py_bool(vm)?;
-    let decoded = b64_decode_with_padding(input.as_slice(vm), false, Some(*b"-_"), padded)?;
+    let decoded = b64_decode_with_padding(input.as_slice(), false, Some(*b"-_"), padded)?;
     Ok(Bytes::allocate(decoded, vm.heap))
 }
 
@@ -302,7 +302,7 @@ fn call_b32decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         Some(*digit)
     };
     let fold = casefold.py_bool(vm)?;
-    let decoded = b32_decode(input.as_slice(vm), B32_ALPHABET, fold, map01)?;
+    let decoded = b32_decode(input.as_slice(), B32_ALPHABET, fold, map01)?;
     Ok(Bytes::allocate(decoded, vm.heap))
 }
 
@@ -323,7 +323,7 @@ fn call_b32hexdecode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
     let input = DecoderInput::new(s, vm)?;
     let fold = casefold.py_bool(vm)?;
-    let decoded = b32_decode(input.as_slice(vm), B32HEX_ALPHABET, fold, None)?;
+    let decoded = b32_decode(input.as_slice(), B32HEX_ALPHABET, fold, None)?;
     Ok(Bytes::allocate(decoded, vm.heap))
 }
 
@@ -344,7 +344,7 @@ fn call_b16decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
     let input = DecoderInput::new(s, vm)?;
     let fold = casefold.py_bool(vm)?;
-    let decoded = b16_decode(input.as_slice(vm), fold)?;
+    let decoded = b16_decode(input.as_slice(), fold)?;
     Ok(Bytes::allocate(decoded, vm.heap))
 }
 
@@ -449,14 +449,14 @@ fn call_a85encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // Coerce the input before testing flags. CPython only tests `pad` for a partial group.
     let input = PyBytes::from_value(b, vm).ok_or_else(|| ExcType::type_error_bytes_like(b.py_type_name(vm)))?;
     let fold = foldspaces.py_bool(vm)?;
-    let keep_padding = input.as_slice(vm).len() % 4 != 0 && pad.py_bool(vm)?;
+    let keep_padding = input.as_slice().len() % 4 != 0 && pad.py_bool(vm)?;
     let adobe = adobe.py_bool(vm)?;
     let framing = if adobe {
         A85_ADOBE_START.len() + A85_ADOBE_END.len()
     } else {
         0
     };
-    let mut encoded = a85_encode(input.as_slice(vm), keep_padding, fold, framing, vm.heap.tracker())?;
+    let mut encoded = a85_encode(input.as_slice(), keep_padding, fold, framing, vm.heap.tracker())?;
 
     if adobe {
         encoded.splice(0..0, *A85_ADOBE_START);
@@ -1206,17 +1206,17 @@ impl<'h> DecoderInput<'h> {
         match value.py_value(vm) {
             PyValue::Bytes(bytes) => Ok(Self::Bytes(bytes)),
             PyValue::Str(text) => {
-                ascii_bytes(text.as_str(vm))?;
+                ascii_bytes(text.as_str())?;
                 Ok(Self::Ascii(text))
             }
             _ => Err(decode_type_error(value, vm, DECODE_INPUT_TYPES)),
         }
     }
 
-    fn as_slice<'a>(&'a self, vm: &'a VM<'h>) -> &'a [u8] {
+    fn as_slice(&self) -> &[u8] {
         match self {
-            Self::Bytes(bytes) => bytes.as_slice(vm),
-            Self::Ascii(text) => text.as_str(vm).as_bytes(),
+            Self::Bytes(bytes) => bytes.as_slice(),
+            Self::Ascii(text) => text.as_str().as_bytes(),
         }
     }
 }

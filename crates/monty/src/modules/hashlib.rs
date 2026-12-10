@@ -201,7 +201,7 @@ fn construct(algorithm: HashAlgorithm, args: ConstructorArgs, vm: &mut VM<'_>) -
     let mut hash = HashObject::new(algorithm);
     if let Some(input) = initial_data(args.data.as_ref(), args.string.as_ref())? {
         let input = input.py_value(vm);
-        hash.update(hash_input(&input, vm)?, vm.heap.tracker())?;
+        hash.update(hash_input(&input)?, vm.heap.tracker())?;
     }
     Ok(hash.allocate(vm.heap))
 }
@@ -273,7 +273,7 @@ fn call_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(string, vm);
     // The data is checked before the name is resolved, as `_hashlib.new` does.
     let input = initial_data(data.as_ref(), string.as_ref())?.map(|input| input.py_value(vm));
-    let input_bytes = input.as_ref().map(|input| hash_input(input, vm)).transpose()?;
+    let input_bytes = input.as_ref().map(hash_input).transpose()?;
     let name = name.as_str(vm);
     let algorithm = HashAlgorithm::from_name(name).ok_or_else(|| unsupported_hash_type(name))?;
     let mut hash = HashObject::new(algorithm);
@@ -546,7 +546,7 @@ pub(crate) fn blake2_init(kind: Blake2Kind, vm: &mut VM<'_>, args: ArgValues) ->
         return Err(overflow_error("'node_offset' is too large"));
     }
     let py_input = input.map(|input| input.py_value(vm));
-    let input = py_input.as_ref().map(|input| hash_input(input, vm)).transpose()?;
+    let input = py_input.as_ref().map(hash_input).transpose()?;
 
     let params = Blake2Params {
         digest_size,

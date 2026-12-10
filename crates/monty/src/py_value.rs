@@ -2,10 +2,7 @@
 //!
 //! Protocol dispatch converts heap reads to this view without copying their payloads.
 
-use std::{
-    borrow::Cow,
-    fmt::{self, Write},
-};
+use std::fmt::{self, Write};
 
 use num_bigint::BigInt;
 
@@ -20,7 +17,7 @@ use crate::{
     expressions::CmpOperator,
     fstring::FormatFloat,
     hash::{HashValue, identity_hash},
-    heap::{DropWithContext, Heap, HeapId, HeapObjectRead, HeapReadOutput, HeapReader},
+    heap::{DropWithContext, Heap, HeapId, HeapObjectRead, HeapPayload, HeapReadOutput, HeapReader},
     heap_data::heap_payloads,
     identity::Identity,
     intern::{FunctionId, StaticStrings},
@@ -39,7 +36,7 @@ use crate::{
 };
 
 /// Projects an existing heap handle from a logical value without acquiring another reader.
-pub(crate) trait PyValuePayload<'h>: Sized {
+pub(crate) trait PyValuePayload<'h>: HeapPayload {
     fn from_py_value<'a>(value: &'a mut PyValue<'h>) -> Option<&'a mut HeapObjectRead<'h, Self>>;
 }
 
@@ -133,19 +130,19 @@ macro_rules! define_py_value {
             }
         }
     };
-    (@collect [$($out:tt)*] $(#[$meta:meta])* Str($storage:ident $payload:ty), $($rest:tt)*) => {
+    (@collect [$($out:tt)*] $(#[$meta:meta])* Str($storage:ident $payload:ty $(, readonly)?), $($rest:tt)*) => {
         define_py_value!(@view Str, PyStr, $payload);
         define_py_value!(@collect [$($out)*] $($rest)*);
     };
-    (@collect [$($out:tt)*] $(#[$meta:meta])* Bytes($storage:ident $payload:ty), $($rest:tt)*) => {
+    (@collect [$($out:tt)*] $(#[$meta:meta])* Bytes($storage:ident $payload:ty $(, readonly)?), $($rest:tt)*) => {
         define_py_value!(@view Bytes, PyBytes, $payload);
         define_py_value!(@collect [$($out)*] $($rest)*);
     };
-    (@collect [$($out:tt)*] $(#[$meta:meta])* LongInt($storage:ident $payload:ty), $($rest:tt)*) => {
+    (@collect [$($out:tt)*] $(#[$meta:meta])* LongInt($storage:ident $payload:ty $(, readonly)?), $($rest:tt)*) => {
         define_py_value!(@view Int, PyInt, $payload);
         define_py_value!(@collect [$($out)*] $($rest)*);
     };
-    (@collect [$($out:tt)*] $(#[$meta:meta])* $variant:ident($storage:ident $payload:ty), $($rest:tt)*) => {
+    (@collect [$($out:tt)*] $(#[$meta:meta])* $variant:ident($storage:ident $payload:ty $(, readonly)?), $($rest:tt)*) => {
         define_py_value!(@collect [$($out)* $variant($payload),] $($rest)*);
     };
     ($($registry:tt)*) => { define_py_value!(@collect [] $($registry)*); };
@@ -345,12 +342,12 @@ impl<'h> PyValue<'h> {
             Self::DefFunction(func_id) => {
                 match annotations::function_call_attr(*func_id, None, &[], attr, args, vm) {
                     Some(result) => result,
-                    None => Err(ExcType::attribute_error(self.py_type_name(vm), attr.as_str(vm))),
+                    None => Err(ExcType::attribute_error(self.py_type_name(vm), attr.as_str())),
                 }
             }
             _ => {
                 args.drop_with(vm);
-                Err(ExcType::attribute_error(self.py_type_name(vm), attr.as_str(vm)))
+                Err(ExcType::attribute_error(self.py_type_name(vm), attr.as_str()))
             }
         })
     }
@@ -538,7 +535,7 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
                 let type_name = self.py_type_name(vm);
                 Err(ExcType::attribute_error_no_setattr(
                     &type_name,
-                    name.as_str(vm),
+                    name.as_str(),
                 ))
             }
         )
@@ -614,7 +611,7 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
         })
     }
 
-    fn py_type_name(&self, vm: &VM<'h>) -> Cow<'h, str> {
+    fn py_type_name(&self, vm: &VM<'h>) -> PyStr<'h> {
         forward_py_value!(self, |value| value.py_type_name(vm), else self.py_type(vm).name(vm.heap, vm.interns))
     }
 
@@ -1089,7 +1086,7 @@ mod tests {
     #[test]
     fn native_method_descriptor_preserves_its_value_semantics() {
         with_vm(|vm, _| {
-            let name = PyStr::Interned(vm.interns.intern_static(StaticStrings::Append));
+            let name = PyStr::from_static(StaticStrings::Append, vm.interns);
             let descriptor = Type::List.class_getattr(&name, vm).unwrap();
             defer_drop!(descriptor, vm);
             let view = descriptor.py_value(vm);
@@ -1121,12 +1118,12 @@ mod tests {
                 assert!(!view.py_is_iterator(vm));
                 let (expected, iterator_type, bytes): (Vec<String>, _, _) = match &view {
                     PyValue::Str(string) => (
-                        string.as_str(vm).chars().map(|c| c.to_string()).collect(),
+                        string.as_str().chars().map(|c| c.to_string()).collect(),
                         Type::StrIterator,
                         false,
                     ),
                     PyValue::Bytes(bytes) => (
-                        bytes.as_slice(vm).iter().map(u8::to_string).collect(),
+                        bytes.as_slice().iter().map(u8::to_string).collect(),
                         Type::BytesIterator,
                         true,
                     ),

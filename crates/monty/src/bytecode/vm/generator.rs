@@ -496,7 +496,7 @@ impl VM<'_> {
             self.resume_generator(id, sent)
         } else {
             // As in CPython, other delegates receive a sent value through their own `send`.
-            let send = PyStr::Interned(self.interns.intern_static(StaticStrings::Send));
+            let send = PyStr::from_static(StaticStrings::Send, self.interns);
             PyValue::from_heap(id, self.heap)
                 .py_call_attr(self, &send, ArgValues::One(sent))
                 .map(Some)
@@ -541,10 +541,10 @@ impl VM<'_> {
         let should_return = self.pop_frame();
         debug_assert!(!should_return, "a delegate frame is pushed by its generator's dispatch");
         if is_initializer && !matches!(value, Value::None) {
-            let type_name = value.py_type_name(self);
+            let error = ExcType::type_error_init_return(value.py_type_name(self));
             value.drop_with(self);
             self.pop().drop_with(self);
-            Err(ExcType::type_error_init_return(type_name))
+            Err(error)
         } else {
             let item = if is_initializer { self.pop() } else { value };
             Ok(self.yield_to_caller(item))
@@ -577,7 +577,7 @@ impl ExceptionValue {
     /// `None`, else the value itself, also as the message when it is a string.
     pub(crate) fn stop_iteration(value: Value, vm: &mut VM<'_>) -> Self {
         let message = match value.py_value(vm) {
-            PyValue::Str(string) => Some(string.as_str(vm).to_owned()),
+            PyValue::Str(string) => Some(string.as_str().to_owned()),
             _ => None,
         };
         let value = if matches!(value, Value::None) {

@@ -132,7 +132,7 @@ pub(super) fn call(vm: &mut VM<'_>, function: BisectFunctions, args: ArgValues) 
         let argument = x.clone_with_heap(vm);
         let result = a.py_value(vm).py_call_attr(
             vm,
-            &PyStr::Interned(vm.interns.intern_static(StaticStrings::Insert)),
+            &PyStr::from_static(StaticStrings::Insert, vm.interns),
             ArgValues::Two(Value::Int(index), argument),
         )?;
         let CallResult::Value(result) = result else {

@@ -209,6 +209,8 @@ unexpected_cfgs = { level = "warn", check-cfg = [
     'cfg(heap_reader_compile_fail_tests)',
     'cfg(heap_reader_compile_fail_test_mutable_heap_field)',
     'cfg(heap_reader_compile_fail_test_mutable_heap_deref)',
+    'cfg(heap_reader_compile_fail_test_string_guard)',
+    'cfg(heap_reader_compile_fail_test_string_slice_escape)',
     'cfg(heap_reader_compile_fail_test_dec_ref_while_reading)',
     'cfg(heap_reader_compile_fail_test_smuggle_heap_read)',
     'cfg(heap_reader_compile_fail_test_double_get_mut)',

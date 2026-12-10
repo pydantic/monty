@@ -175,7 +175,7 @@ impl Type {
             vm.call_function(value, args)
         } else {
             args.drop_with(vm.heap);
-            Err(self.attribute_error(attr, vm))
+            Err(self.attribute_error(attr))
         }
     }
 
@@ -183,7 +183,7 @@ impl Type {
     /// `bool.__mro__`, `date.max`, `chain.from_iterable` — returning `None` when
     /// there is no such member so the caller raises [`Self::attribute_error`].
     pub(crate) fn class_getattr<'h>(self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<Value> {
-        Some(match attr.as_str(vm) {
+        Some(match attr.as_str() {
             "__name__" | "__qualname__" => Value::from_str(self.dunder_name(), vm.heap),
             "__module__" => Value::from_str(self.dunder_module(), vm.heap),
             "__doc__" => Value::None,
@@ -215,8 +215,8 @@ impl Type {
     ///
     /// CPython names the class rather than the metaclass here:
     /// `type object 'list' has no attribute 'nonexistent'`.
-    pub(crate) fn attribute_error<'h>(self, attr: &PyStr<'h>, vm: &VM<'h>) -> RunError {
-        ExcType::attribute_error_type(self.name(), attr.as_str(vm))
+    pub(crate) fn attribute_error(self, attr: &PyStr<'_>) -> RunError {
+        ExcType::attribute_error_type(self.name(), attr.as_str())
     }
 
     /// Calls this type as a constructor (e.g., `list(x)`, `int(x)`).
@@ -273,8 +273,8 @@ pub(crate) fn float_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         Ok(Value::Float(value))
     } else {
         match v.py_value(vm) {
-            PyValue::Str(value) => Ok(Value::Float(parse_f64_from_str(value.as_str(vm))?)),
-            PyValue::Bytes(value) => Ok(Value::Float(parse_f64_from_bytes(value.as_slice(vm))?)),
+            PyValue::Str(value) => Ok(Value::Float(parse_f64_from_str(value.as_str())?)),
+            PyValue::Bytes(value) => Ok(Value::Float(parse_f64_from_bytes(value.as_slice())?)),
             _ => Err(ExcType::type_error_float_conversion(&v.py_type_name(vm))),
         }
     }
@@ -403,8 +403,8 @@ pub(crate) fn int_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         Some(base) => {
             let base = int_base(base, vm)?;
             match x.py_value(vm) {
-                PyValue::Str(value) => parse_int_from_str(value.as_str(vm), base, vm.heap),
-                PyValue::Bytes(value) => parse_int_from_bytes(value.as_slice(vm), base, vm.heap),
+                PyValue::Str(value) => parse_int_from_str(value.as_str(), base, vm.heap),
+                PyValue::Bytes(value) => parse_int_from_bytes(value.as_slice(), base, vm.heap),
                 _ => Err(ExcType::type_error_int_non_string_with_base()),
             }
         }
@@ -419,8 +419,8 @@ fn int_convert(x: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
         Ok(value)
     } else {
         match x.py_value(vm) {
-            PyValue::Str(value) => parse_int_from_str(value.as_str(vm), 10, vm.heap),
-            PyValue::Bytes(value) => parse_int_from_bytes(value.as_slice(vm), 10, vm.heap),
+            PyValue::Str(value) => parse_int_from_str(value.as_str(), 10, vm.heap),
+            PyValue::Bytes(value) => parse_int_from_bytes(value.as_slice(), 10, vm.heap),
             _ => Err(ExcType::type_error_int_conversion(&x.py_type_name(vm))),
         }
     }

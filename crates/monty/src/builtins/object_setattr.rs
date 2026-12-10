@@ -56,7 +56,7 @@ pub fn builtin_object_setattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Cal
         return Err(no_dict_error(object, &name, vm));
     };
 
-    if let Some(member) = descriptor::data_member(instance.get(vm.heap).class(), name.as_str(vm), vm) {
+    if let Some(member) = descriptor::data_member(instance.get(vm.heap).class(), name.as_str(), vm) {
         defer_drop!(member, vm);
         return descriptor::mutate(member, object, Some(value.clone_with_heap(vm.heap)), vm);
     }
@@ -71,5 +71,5 @@ pub fn builtin_object_setattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Cal
 /// `object.__setattr__` applied to a value with no instance `__dict__`.
 fn no_dict_error<'h>(object: &Value, name: &PyStr<'h>, vm: &VM<'h>) -> RunError {
     let type_name = object.py_type_name(vm);
-    ExcType::attribute_error_no_setattr(&type_name, name.as_str(vm))
+    ExcType::attribute_error_no_setattr(&type_name, name.as_str())
 }

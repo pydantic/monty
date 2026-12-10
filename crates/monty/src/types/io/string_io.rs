@@ -96,13 +96,7 @@ impl StringIo {
                         &value.py_type_name(vm),
                     ));
                 };
-                let text = text.as_str(vm);
-                vm.heap.tracker().check_allocation(stream.translation_cost(text))?;
-                let text = stream.translate(text.to_owned(), vm.heap.tracker())?;
-                vm.heap
-                    .tracker()
-                    .check_pending_allocation(stream.write_growth(&text)?)?;
-                stream.write(&text);
+                stream.write_text(text.as_str(), vm.heap.tracker())?;
                 stream.seek_to(0);
             }
         }
@@ -164,31 +158,21 @@ impl StringIo {
         self.pos.saturating_sub(self.char_len)
     }
 
-    /// Applies the newline mode to `text` as `write()` stores it, recording
-    /// its line endings for `newlines` in the universal modes.
-    fn translate(&mut self, text: String, tracker: &ResourceTracker) -> RunResult<String> {
-        match self.newline {
-            Newline::Universal => {
-                self.seen.record(&text);
-                Ok(translate_newlines(&text))
-            }
-            Newline::Passthrough => {
-                self.seen.record(&text);
-                Ok(text)
-            }
-            newline => newline.translate_write(text, tracker).map(|(text, _)| text),
-        }
-    }
-
-    /// The bytes the owned copy of `text` and its newline translation take before
-    /// [`Self::write`]: `'\r\n'` can double the text.
-    fn translation_cost(&self, text: &str) -> usize {
-        let translated = match self.newline {
-            Newline::Universal | Newline::Cr => text.len(),
-            Newline::CrLf => text.len().saturating_mul(2),
-            Newline::Lf | Newline::Passthrough => 0,
+    /// Records the original line endings and writes the translated text at the current position.
+    fn write_text(&mut self, text: &str, tracker: &ResourceTracker) -> RunResult<()> {
+        let translated = if self.newline == Newline::Universal && text.contains('\r') {
+            tracker.check_allocation(text.len())?;
+            Some(translate_newlines(text))
+        } else {
+            self.newline.translate_write(text, tracker)?
         };
-        text.len().saturating_add(translated)
+        if self.newline.is_universal() {
+            self.seen.record(text);
+        }
+        let text = translated.as_deref().unwrap_or(text);
+        tracker.check_pending_allocation(self.write_growth(text)?)?;
+        self.write(text);
+        Ok(())
     }
 
     /// The bytes [`Self::write`] will allocate for `text`, for callers to
@@ -577,18 +561,11 @@ impl<'h> HeapObjectRead<'h, StringIo> {
         let Some(text) = PyStr::from_value(text, vm) else {
             return Err(ExcType::type_error_string_argument_expected(&text.py_type_name(vm)));
         };
-        let text = text.as_str(vm);
-        let stream = self.get(vm.heap);
-        ensure_open(stream)?;
-        vm.heap.tracker().check_allocation(stream.translation_cost(text))?;
-        let text = text.to_owned();
-        let written = position_value(text.chars().count());
         let tracker = vm.heap.tracker();
-        let text = self.get_mut(vm.heap).translate(text, tracker)?;
-        let growth = self.get(vm.heap).write_growth(&text)?;
-        vm.heap.tracker().check_pending_allocation(growth)?;
-        self.get_mut(vm.heap).write(&text);
-        Ok(written)
+        let stream = self.get_mut(vm.heap);
+        ensure_open(stream)?;
+        stream.write_text(text.as_str(), tracker)?;
+        Ok(position_value(text.chars().count()))
     }
 
     /// `writelines(lines, /)`, `IOBase`'s: `write()` for each item.
@@ -658,7 +635,7 @@ fn parse_newline(newline: Option<Value>, vm: &mut VM<'_>) -> RunResult<Newline> 
     let Some(text) = PyStr::from_value(newline, vm) else {
         return Err(ExcType::type_error_str_or_none("newline", &newline.py_type_name(vm)));
     };
-    let text = text.as_str(vm);
+    let text = text.as_str();
     Newline::parse(text).ok_or_else(|| ExcType::value_error_illegal_newline(text))
 }
 

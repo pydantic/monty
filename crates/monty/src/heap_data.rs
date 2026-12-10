@@ -36,15 +36,16 @@ macro_rules! heap_storage_type {
 
 /// Invokes a consumer macro with every concrete payload stored by the heap.
 ///
-/// This is the single payload registry. Dumps tag each variant by its serde name, so
+/// `readonly` guards expose `HeapRead` rather than `HeapReadMut`.
+/// Dumps tag each variant by its serde name, so
 /// renaming a variant needs an alias; hot variants take one letter to keep dumps small.
 macro_rules! heap_payloads {
     ($consumer:ident) => {
         $consumer! {
             #[serde(rename = "S")]
-            Str(inline $crate::types::HeapStr),
+            Str(inline $crate::types::HeapStr, readonly),
             #[serde(rename = "B")]
-            Bytes(inline $crate::types::Bytes),
+            Bytes(inline $crate::types::Bytes, readonly),
             #[serde(rename = "L")]
             List(inline $crate::types::List),
             /// `collections.deque` — a double-ended queue with an optional `maxlen`.
@@ -217,7 +218,7 @@ pub(crate) use heap_payloads;
 macro_rules! define_heap_data {
     ($(
         $(#[$meta:meta])*
-        $variant:ident($storage:ident $payload:ty)
+        $variant:ident($storage:ident $payload:ty $(, readonly)?)
     ),* $(,)?) => {
         /// Every runtime value that can be stored in the heap arena.
         #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -613,7 +614,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Closure> {
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let closure = self.get(vm.heap);
         let (func_id, globals) = (closure.func_id, closure.globals);
-        let defaults = clone_defaults_for_attr(&closure.defaults, attr.as_str(vm), vm);
+        let defaults = clone_defaults_for_attr(&closure.defaults, attr.as_str(), vm);
         defer_drop!(defaults, vm);
         annotations::function_getattr(func_id, globals, defaults, attr, vm).transpose()
     }
@@ -621,10 +622,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Closure> {
     fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
         let closure = self.get(vm.heap);
         let (func_id, globals) = (closure.func_id, closure.globals);
-        let defaults = clone_defaults_for_attr(&closure.defaults, attr.as_str(vm), vm);
+        let defaults = clone_defaults_for_attr(&closure.defaults, attr.as_str(), vm);
         defer_drop!(defaults, vm);
         annotations::function_call_attr(func_id, globals, defaults, attr, args, vm)
-            .unwrap_or_else(|| Err(ExcType::attribute_error("function", attr.as_str(vm))))
+            .unwrap_or_else(|| Err(ExcType::attribute_error("function", attr.as_str())))
     }
 }
 
@@ -665,7 +666,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, FunctionDefaults> {
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let function = self.get(vm.heap);
         let (func_id, globals) = (function.func_id, function.globals);
-        let defaults = clone_defaults_for_attr(&function.defaults, attr.as_str(vm), vm);
+        let defaults = clone_defaults_for_attr(&function.defaults, attr.as_str(), vm);
         defer_drop!(defaults, vm);
         annotations::function_getattr(func_id, globals, defaults, attr, vm).transpose()
     }
@@ -673,10 +674,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, FunctionDefaults> {
     fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
         let function = self.get(vm.heap);
         let (func_id, globals) = (function.func_id, function.globals);
-        let defaults = clone_defaults_for_attr(&function.defaults, attr.as_str(vm), vm);
+        let defaults = clone_defaults_for_attr(&function.defaults, attr.as_str(), vm);
         defer_drop!(defaults, vm);
         annotations::function_call_attr(func_id, globals, defaults, attr, args, vm)
-            .unwrap_or_else(|| Err(ExcType::attribute_error("function", attr.as_str(vm))))
+            .unwrap_or_else(|| Err(ExcType::attribute_error("function", attr.as_str())))
     }
 }
 

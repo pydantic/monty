@@ -18,6 +18,7 @@ use crate::{
         date::format_date_strftime,
         datetime::format_datetime_strftime,
         decimal,
+        str::PyStr,
         time::{attached_timezone, format_time_strftime},
     },
     value::Value,
@@ -88,8 +89,8 @@ impl VM<'_> {
                     this.format_parsed_value(value, conversion, &spec)?
                 } else {
                     // The compiler builds dynamic specs from f-string parts, which are strings.
-                    let spec = spec_value.as_str(this).expect("format spec is a string").to_owned();
-                    this.format_runtime_value(value, conversion, Some(&spec))?
+                    let spec = PyStr::from_value(spec_value, this).expect("format spec is a string");
+                    this.format_runtime_value(value, conversion, Some(spec.as_str()))?
                 }
             }
             None => this.format_runtime_value(value, conversion, None)?,

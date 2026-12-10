@@ -219,14 +219,14 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, CsvObject> {
             (CsvObject::Dialect(_), Some(attr)) if Dialect::is_attr(attr) => {
                 value.drop_with(vm);
                 return Err(ExcType::attribute_error_not_writable(
-                    name.as_str(vm),
+                    name.as_str(),
                     &Type::CsvDialect.to_string(),
                 ));
             }
             _ => {
                 value.drop_with(vm);
                 let type_name = self.py_type_name(vm);
-                return Err(ExcType::attribute_error_no_setattr(&type_name, name.as_str(vm)));
+                return Err(ExcType::attribute_error_no_setattr(&type_name, name.as_str()));
             }
         };
         mem::replace(slot, value).drop_with(vm);

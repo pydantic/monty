@@ -1,4 +1,4 @@
-use std::{borrow::Cow, cmp::Ordering, fmt::Write, str};
+use std::{cmp::Ordering, fmt::Write};
 
 use ahash::AHashSet;
 
@@ -9,7 +9,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     expressions::CmpOperator,
     hash::HashValue,
-    heap::{DropWithContext, HeapId, HeapObjectRead, HeapReadOutput},
+    heap::{DropWithContext, HeapId, HeapObjectRead, HeapPayload, HeapReadOutput},
     identity::Identity,
     string_builder::StringBuilder,
     types::str::PyStr,
@@ -91,7 +91,7 @@ pub(crate) trait PyObjectIdentity {
     fn py_identity(&self) -> Identity;
 }
 
-impl<T: ?Sized> PyObjectIdentity for HeapObjectRead<'_, T> {
+impl<T: HeapPayload> PyObjectIdentity for HeapObjectRead<'_, T> {
     fn py_identity(&self) -> Identity {
         Identity::from_heap_id(self.id())
     }
@@ -122,11 +122,9 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
 
     /// The type name used in error messages (`'list'`, `'MutablePoint'`).
     ///
-    /// Defaults to [`py_type`](Self::py_type)'s name; types whose [`TypeRef`]
-    /// is a native placeholder (host class instances, named tuples) override it
-    /// to name their real class.
-    /// Borrows only `vm.interns`, so it survives heap cleanup.
-    fn py_type_name(&self, vm: &VM<'h>) -> Cow<'h, str> {
+    /// Defaults to [`py_type`](Self::py_type)'s name. Named tuples report their class name instead of `namedtuple`.
+    /// Keep the owner alive while formatting a heap-backed name.
+    fn py_type_name(&self, vm: &VM<'h>) -> PyStr<'h> {
         self.py_type(vm).name(vm.heap, vm.interns)
     }
 
@@ -568,7 +566,7 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
         // references on the error path (caught by `memory-model-checks`).
 
         args.drop_with(vm);
-        Err(ExcType::attribute_error(self.py_type_name(vm), attr.as_str(vm)))
+        Err(ExcType::attribute_error(self.py_type_name(vm), attr.as_str()))
     }
 
     /// Whether this type implements the context-manager protocol.
@@ -700,7 +698,7 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         value.drop_with(vm);
         let type_name = self.py_type_name(vm);
-        Err(ExcType::attribute_error_no_setattr(&type_name, name.as_str(vm)))
+        Err(ExcType::attribute_error_no_setattr(&type_name, name.as_str()))
     }
 
     /// Python attribute get operation (`__getattr__`), e.g., `obj.attr`.

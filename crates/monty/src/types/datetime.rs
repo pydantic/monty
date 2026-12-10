@@ -24,7 +24,7 @@ use crate::{
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     hash::HashValue,
-    heap::{Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput, HeapReader},
+    heap::{HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput, HeapReader},
     intern::{Interns, StaticStrings},
     modules::time as time_module,
     py_attrs::PyAttrs,
@@ -758,10 +758,10 @@ pub(crate) fn py_sub_datetime(a: &DateTime, b: &DateTime, heap: &mut HeapReader<
 /// constructors accept exactly the same tzinfo surface.
 ///
 /// [`time`]: crate::types::time
-pub(crate) fn tzinfo_from_value(
+pub(crate) fn tzinfo_from_value<'h>(
     value: &Value,
-    heap: &Heap,
-    interns: &Interns,
+    heap: &HeapReader<'h>,
+    interns: &'h Interns,
 ) -> RunResult<(Option<TimeZone>, Option<HeapId>)> {
     match value {
         Value::None => Ok((None, None)),
@@ -940,9 +940,7 @@ struct IsoformatArgs {
 /// with the argument's length rather than its type.
 fn isoformat_separator(sep: Option<&Value>, vm: &VM<'_>) -> RunResult<char> {
     let Some(sep) = sep else { return Ok('T') };
-    // `try_as_str_heap`'s own message is the generic `expected string, not X`, so
-    // only its success is used and the rejection is reworded here.
-    match sep.try_as_str_heap(vm.heap, vm.interns).ok() {
+    match sep.as_str(vm) {
         Some(s) if s.chars().count() == 1 => Ok(s.chars().next().expect("just counted one char")),
         Some(s) => Err(ExcType::type_error(format!(
             "isoformat(): argument 'sep' must be a unicode character, not a string of length {}",

@@ -1,5 +1,4 @@
 use std::{
-    borrow::Cow,
     cmp::Ordering,
     fmt::{self, Write},
     mem,
@@ -269,7 +268,7 @@ impl From<FrozenFunctions> for Value {
 impl<'h> PyTrait<'h> for Value {
     /// Forwards to the inherent [`Value::py_type_name`], so generic `PyTrait`
     /// callers also see the real class name of a named tuple or host instance.
-    fn py_type_name(&self, vm: &VM<'h>) -> Cow<'h, str> {
+    fn py_type_name(&self, vm: &VM<'h>) -> PyStr<'h> {
         Self::py_type_name(self, vm)
     }
 
@@ -822,7 +821,7 @@ impl<'h> PyTrait<'h> for Value {
             PyValue::from_heap(*id, vm.heap).py_iter(vm)
         } else {
             match self {
-                Self::InternString(id) => PyStr::Interned(*id).py_iter(vm),
+                Self::InternString(id) => PyStr::Interned(*id, vm.interns).py_iter(vm),
                 Self::InlineString(text) => PyStr::Inline(*text).py_iter(vm),
                 Self::InternBytes(id) => Ok(CallResult::Value(BytesIterator::from_intern(*id, vm))),
                 _ => Err(ExcType::type_error_not_iterable(&self.py_type_name(vm))),
@@ -920,9 +919,9 @@ impl Value {
     /// Drop the view before releasing the owning `Value`, so its heap readers are gone at cleanup.
     pub(crate) fn py_value<'h>(&self, vm: &VM<'h>) -> PyValue<'h> {
         match self {
-            Self::InternString(id) => PyValue::Str(PyStr::Interned(*id)),
+            Self::InternString(id) => PyValue::Str(PyStr::Interned(*id, vm.interns)),
             Self::InlineString(text) => PyValue::Str(PyStr::Inline(*text)),
-            Self::InternBytes(id) => PyValue::Bytes(PyBytes::Interned(*id)),
+            Self::InternBytes(id) => PyValue::Bytes(PyBytes::Interned(*id, vm.interns)),
             Self::Int(value) => PyValue::Int(PyInt::Small(*value)),
             Self::InternLongInt(id) => PyValue::Int(PyInt::Interned(*id)),
             Self::Ref(id) => PyValue::from_heap(*id, vm.heap),
@@ -992,59 +991,10 @@ impl Value {
     /// reprs — user-class instances, named tuples, and host class instances
     /// render as their real class name rather than a generic placeholder.
     ///
-    /// The result borrows only `vm.interns` (never the heap), so it can be
-    /// captured before `drop_with` cleanup and formatted after.
+    /// Retain a heap-backed name with `clone_value` before releasing its owner.
     #[must_use]
-    pub(crate) fn py_type_name<'h>(&self, vm: &VM<'h>) -> Cow<'h, str> {
-        self.dynamic_class_name(vm.heap, vm.interns)
-            .unwrap_or_else(|| self.py_type(vm).name(vm.heap, vm.interns))
-    }
-
-    /// Borrows even heap-backed names while the caller formats a diagnostic.
-    pub(crate) fn py_type_name_ref<'a>(&self, vm: &'a VM<'_>) -> &'a str {
-        if let Self::Ref(id) = self
-            && let HeapData::NamedTuple(tuple) = vm.heap.get(*id)
-        {
-            return tuple.name_either().as_str(vm.heap, vm.interns);
-        }
-        match self.py_type(vm) {
-            TypeRef::Native(Type::Random) => "Random",
-            TypeRef::Native(ty) => ty.name(),
-            ty @ TypeRef::Class(_) => ty.dunder_name_ref(vm.heap, vm.interns),
-        }
-    }
-
-    /// [`py_type_name`](Self::py_type_name) for contexts without a `&VM` —
-    /// notably the macro-generated `from_args` bodies, which are passed
-    /// `heap` + `interns` instead (mirrors [`py_type_heap`](Self::py_type_heap)).
-    #[must_use]
-    pub(crate) fn py_type_name_heap<'i>(&self, heap: &Heap, interns: &'i Interns) -> Cow<'i, str> {
-        self.dynamic_class_name(heap, interns)
-            .unwrap_or_else(|| self.py_type_heap(heap).name(heap, interns))
-    }
-
-    /// Class name to use in error messages when the [`TypeRef`] does not carry
-    /// it: a named tuple or a `random.Random`.
-    ///
-    /// Named tuples report the native `namedtuple` type but keep their class
-    /// name in the heap entry, so messages name the class (`'P'`) rather than
-    /// the generic `'namedtuple'`, matching CPython. That includes structseqs,
-    /// whose stored name is already the qualified `sys.version_info`. `Random`
-    /// is the reverse case: its `Type` name is the qualified `random.Random`,
-    /// but messages use the bare class name.
-    #[must_use]
-    fn dynamic_class_name<'i>(&self, heap: &Heap, interns: &'i Interns) -> Option<Cow<'i, str>> {
-        let Self::Ref(heap_id) = self else {
-            return None;
-        };
-        let name = match heap.get(*heap_id) {
-            HeapData::NamedTuple(nt) => nt.name_either(),
-            // A Python class in CPython, so messages carry the bare name and
-            // only `repr(type(x))` the module-qualified one.
-            HeapData::Random(_) => return Some(Cow::Borrowed("Random")),
-            _ => return None,
-        };
-        Some(name.to_cow(heap, interns))
+    pub(crate) fn py_type_name<'h>(&self, vm: &VM<'h>) -> PyStr<'h> {
+        self.py_value(vm).py_type_name(vm)
     }
 
     /// Returns the Python `Type` for immediate (non-heap) values without VM access.
@@ -1252,7 +1202,7 @@ impl Value {
         // The hot arms (int/str/ref) return precomputed or cached hashes; only the
         // cold arms construct a hasher, via `hash_one`.
         match self {
-            Self::InternString(string_id) => PyStr::Interned(*string_id).py_hash(vm),
+            Self::InternString(string_id) => PyStr::Interned(*string_id, vm.interns).py_hash(vm),
             Self::InlineString(text) => PyStr::Inline(*text).py_hash(vm),
             Self::InternBytes(bytes_id) => Ok(Some(vm.interns.bytes_hash(*bytes_id))),
             Self::InternLongInt(long_int_id) => Ok(Some(vm.interns.long_int_hash(*long_int_id))),
@@ -1380,7 +1330,7 @@ impl Value {
                 if let HeapData::Module(module) = vm.heap.get(*heap_id) {
                     return Err(ExcType::attribute_error_module(
                         module.error_name(vm).ok(),
-                        attr.as_str(vm),
+                        attr.as_str(),
                     ));
                 }
             }
@@ -1391,9 +1341,9 @@ impl Value {
                 return t
                     .class_getattr(attr, vm)
                     .map(CallResult::Value)
-                    .ok_or_else(|| t.attribute_error(attr, vm));
+                    .ok_or_else(|| t.attribute_error(attr));
             }
-            Self::Builtin(Builtins::Function(func)) => match attr.as_str(vm) {
+            Self::Builtin(Builtins::Function(func)) => match attr.as_str() {
                 "__name__" => {
                     let full_name: &'static str = (*func).into();
                     let name = full_name.rsplit_once('.').map_or(full_name, |(_, n)| n);
@@ -1409,7 +1359,7 @@ impl Value {
                 }
                 _ => {}
             },
-            Self::ModuleFunction(func) => match attr.as_str(vm) {
+            Self::ModuleFunction(func) => match attr.as_str() {
                 "__name__" | "__qualname__" => {
                     return Ok(CallResult::Value(Self::from_str(func.to_string(), vm.heap)));
                 }
@@ -1420,7 +1370,7 @@ impl Value {
                 _ => {}
             },
             Self::NativeMethod(method) => {
-                if let Some(value) = method.attr(attr.as_str(vm), vm) {
+                if let Some(value) = method.attr(attr.as_str(), vm) {
                     return Ok(CallResult::Value(value));
                 }
             }
@@ -1438,7 +1388,7 @@ impl Value {
             return Ok(CallResult::Value(method));
         }
         let type_name = self.py_type_name(vm);
-        Err(ExcType::attribute_error(type_name, attr.as_str(vm)))
+        Err(ExcType::attribute_error(type_name, attr.as_str()))
     }
 
     /// Sets an attribute, consuming `value` on both success and error.
@@ -1462,10 +1412,10 @@ impl Value {
             };
             if is_readonly {
                 let owner_type = if matches!(self, Self::Float(_)) { "float" } else { "int" };
-                Err(ExcType::attribute_error_not_writable(name.as_str(vm), owner_type))
+                Err(ExcType::attribute_error_not_writable(name.as_str(), owner_type))
             } else {
                 let type_name = self.py_type_name(vm);
-                Err(ExcType::attribute_error_no_setattr(&type_name, name.as_str(vm)))
+                Err(ExcType::attribute_error_no_setattr(&type_name, name.as_str()))
             }
         }
     }
@@ -1502,7 +1452,7 @@ impl Value {
         if let Some(size) = Self::narrow_index_to_i64(index, vm).and_then(|size| isize::try_from(size).ok()) {
             return Ok(size);
         }
-        let name = self.py_type_name_ref(vm);
+        let name = self.py_type_name(vm);
         let mut message = StringBuilder::new(vm.heap.tracker());
         message.push_fmt(format_args!("cannot fit '{name}' into an index-sized integer"))?;
         Err(SimpleException::new(ExcType::OverflowError, Some(message.finish_raw()?)).into())
@@ -2084,20 +2034,8 @@ impl Value {
 
     /// Borrows string contents, or raises `TypeError` with `expected string, not <type>`.
     pub(crate) fn try_as_str<'a>(&'a self, vm: &'a VM<'_>) -> RunResult<&'a str> {
-        self.try_as_str_heap(vm.heap, vm.interns)
-    }
-
-    /// [`try_as_str`](Self::try_as_str) for contexts without a `&VM` — takes `heap` and
-    /// `interns` separately so callers can keep a disjoint `&mut` borrow of
-    /// another `VM` field alive (e.g. resolving a `str` `Value` produced by
-    /// `py_str` while writing it to `vm.print_writer`).
-    pub(crate) fn try_as_str_heap<'a>(&'a self, heap: &'a Heap, interns: &'a Interns) -> RunResult<&'a str> {
-        self.as_str_heap(heap, interns).ok_or_else(|| {
-            ExcType::type_error(format!(
-                "expected string, not {}",
-                self.py_type_name_heap(heap, interns)
-            ))
-        })
+        self.as_str(vm)
+            .ok_or_else(|| ExcType::type_error(format!("expected string, not {}", self.py_type_name(vm))))
     }
 
     /// check if the value is a string.
@@ -2277,12 +2215,12 @@ impl EitherStr {
         }
     }
 
-    /// The text as a `Cow` borrowing only `interns`, so it outlives heap
-    /// borrows — error messages format the name after `drop_with` cleanup.
-    pub fn to_cow<'i>(&self, heap: &Heap, interns: &'i Interns) -> Cow<'i, str> {
+    /// Opens a view of the stored Python string without copying its text.
+    pub fn view<'h>(&self, heap: &HeapReader<'h>, interns: &'h Interns) -> PyStr<'h> {
         match self {
-            Self::Interned(id) => Cow::Borrowed(interns.get_str(*id)),
-            Self::Inline(_) | Self::Heap(_) => Cow::Owned(self.as_str(heap, interns).to_owned()),
+            Self::Interned(id) => PyStr::Interned(*id, interns),
+            Self::Inline(text) => PyStr::Inline(*text),
+            Self::Heap(id) => PyStr::Heap(heap.read_as(*id).expect("EitherStr always holds a str")),
             Self::LegacyText(_) => unreachable!("dump names must be upgraded before use"),
         }
     }
@@ -2585,7 +2523,7 @@ mod tests {
             assert!(name.matches(start, vm));
             assert!(matches!(name, PyStr::Inline(_)));
             assert_eq!(name.static_string(vm), vm.interns.static_string(start));
-            assert!(matches!(name.resolve_interned(vm), PyStr::Interned(id) if id == start));
+            assert!(matches!(name.resolve_interned(vm), PyStr::Interned(id, _) if id == start));
 
             let value = Value::from_str("zzq", vm.heap);
             defer_drop!(value, vm);
@@ -2593,7 +2531,7 @@ mod tests {
             assert!(matches!(name, PyStr::Inline(_)));
             assert!(!name.matches(start, vm));
             assert_eq!(name.static_string(vm), None);
-            assert_eq!(name.as_str(vm), "zzq");
+            assert_eq!(name.as_str(), "zzq");
             assert!(vm.interns.get_string_id_by_name("zzq").is_none());
             drop(name);
 
@@ -2601,8 +2539,8 @@ mod tests {
                 let value = allocate_string_on_heap(text, vm.heap);
                 defer_drop!(value, vm);
                 let name = PyStr::from_value(value, vm).unwrap().resolve_interned(vm);
-                assert_eq!(name.as_str(vm), text);
-                assert_eq!(matches!(name, PyStr::Interned(_)), text == "start");
+                assert_eq!(name.as_str(), text);
+                assert_eq!(matches!(name, PyStr::Interned(..)), text == "start");
             }
         });
     }

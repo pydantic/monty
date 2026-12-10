@@ -137,6 +137,16 @@ fn heap_mutation_while_reading() {
 }
 
 #[test]
+fn string_guard() {
+    check_compile_fail("string_guard");
+}
+
+#[test]
+fn string_slice_escape() {
+    check_compile_fail("string_slice_escape");
+}
+
+#[test]
 fn double_get_mut() {
     check_compile_fail("double_get_mut");
 }
@@ -208,7 +218,7 @@ fn projected_get_escape() {
     check_compile_fail("projected_get_escape");
 }
 
-/// Slice projections preserve the vector's lifetime.
+/// A heap byte slice cannot escape its guard.
 #[test]
 fn slice_get_escape() {
     check_compile_fail("slice_get_escape");

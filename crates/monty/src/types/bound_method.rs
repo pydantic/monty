@@ -70,7 +70,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BoundMethod> {
         let bound = self.get(vm.heap);
         if let Value::NativeMethod(method) = bound.func
             && let Some(class) = TypeRef::from_value(&bound.instance, vm.heap)
-            && let Some((_, AttrDef::ClassMethod(call))) = method.owner.lookup_attr(&PyStr::Interned(method.name), vm)
+            && let Some((_, AttrDef::ClassMethod(call))) =
+                method.owner.lookup_attr(&PyStr::Interned(method.name, vm.interns), vm)
         {
             return call(class, args, vm);
         }
@@ -129,7 +130,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BoundMethod> {
     /// Bound receivers and functions are inspectable; function metadata forwards to `__func__`.
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let bound = self.get(vm.heap);
-        let name = attr.as_str(vm);
+        let name = attr.as_str();
         if name == "__self__" {
             return Ok(Some(CallResult::Value(bound.instance.clone_with_heap(vm.heap))));
         }
@@ -147,7 +148,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BoundMethod> {
     }
 
     fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
-        let name = attr.as_str(vm);
+        let name = attr.as_str();
         // Forward direct metadata calls to the underlying Python function.
         if is_function_attr(name) {
             let bound = self.get(vm.heap);
@@ -161,7 +162,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BoundMethod> {
         let (_, vm) = pending.as_parts_mut();
         let callable = self
             .py_getattr(attr, vm)?
-            .ok_or_else(|| ExcType::attribute_error(self.py_type_name(vm), attr.as_str(vm)))?
+            .ok_or_else(|| ExcType::attribute_error(self.py_type_name(vm), attr.as_str()))?
             .require_synchronous(vm)?;
         let (args, vm) = pending.into_parts();
         defer_drop!(callable, vm);

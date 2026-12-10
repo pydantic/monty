@@ -19,7 +19,10 @@ spec = '>+8.2f'
 assert format(3.14159, spec) == f'{3.14159:{spec}}' == '{:>+8.2f}'.format(3.14159)
 assert format('hi', '5') == f'{"hi":5}'
 
-# === Heap spec strings ===
+# === Computed spec strings ===
+spec = '0' * 32 + '3d'
+assert format(7, spec) == '007'
+assert format(8, spec) == '008'
 assert format(7, ''.join(['0', '3', 'd'])) == '007'
 assert format(7, '0' + '5d') == '00007'
 

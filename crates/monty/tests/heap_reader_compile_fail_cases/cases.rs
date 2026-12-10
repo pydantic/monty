@@ -197,3 +197,33 @@ fn smuggle_and_swap_reader(heap_a: &mut Heap, heap_b: &mut Heap) {
         });
     });
 }
+
+#[cfg(heap_reader_compile_fail_test_string_guard)]
+fn string_guard(reader: &mut HeapReader<'_>, id: HeapId) {
+    let string = reader.read_as::<HeapStr>(id).unwrap();
+    let _: &mut HeapStr = string.get_mut(reader);
+    let mut allocation = reader.allocate_as(HeapStr::default());
+    let _: &mut HeapStr = allocation.read(reader).get_mut(reader);
+    let _ = std::ops::DerefMut::deref_mut(reader);
+}
+
+#[cfg(heap_reader_compile_fail_test_string_slice_escape)]
+fn string_slice_escape<'h>(reader: &HeapReader<'h>, id: HeapId) -> &'h str {
+    reader.read_as::<HeapStr>(id).unwrap().as_str()
+}
+
+#[cfg(heap_reader_compile_fail_test_string_guard)]
+fn bytes_guard(reader: &mut HeapReader<'_>, id: HeapId) {
+    let bytes = reader.read_as::<Bytes>(id).unwrap();
+    let _: &mut Bytes = bytes.get_mut(reader);
+}
+
+#[cfg(heap_reader_compile_fail_test_string_guard)]
+fn payload_access(reader: &mut HeapReader<'_>, id: HeapId) {
+    let _ = ReadWrite::from_entry_ptr::<Bytes>;
+    let bytes = reader.read_as::<Bytes>(id).unwrap();
+    let _ = bytes.read.get_mut(reader);
+    if let HeapReadOutput::List(list) = reader.read(id) {
+        let _ = list.readonly();
+    }
+}

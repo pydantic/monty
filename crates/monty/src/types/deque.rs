@@ -444,7 +444,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Deque> {
         if name.static_string(vm) == Some(StaticStrings::Maxlen) {
             Err(ExcType::attribute_error_not_writable("maxlen", &type_name))
         } else {
-            Err(ExcType::attribute_error_no_setattr(&type_name, name.as_str(vm)))
+            Err(ExcType::attribute_error_no_setattr(&type_name, name.as_str()))
         }
     }
 

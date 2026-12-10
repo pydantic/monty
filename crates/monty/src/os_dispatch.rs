@@ -670,18 +670,10 @@ pub(crate) fn build_path_os_call(
         StaticStrings::Resolve => path_only!("resolve", Resolve),
         StaticStrings::Absolute => path_only!("absolute", Absolute),
         StaticStrings::Rmdir => path_only!("rmdir", Rmdir),
-        StaticStrings::WriteText => {
-            OsFunctionCall::WriteText(extract_str_data("write_text", path, args, vm.heap, vm.interns)?)
-        }
-        StaticStrings::AppendText => {
-            OsFunctionCall::AppendText(extract_str_data("append_text", path, args, vm.heap, vm.interns)?)
-        }
-        StaticStrings::WriteBytes => {
-            OsFunctionCall::WriteBytes(extract_bytes_data("write_bytes", path, args, vm.heap, vm.interns)?)
-        }
-        StaticStrings::AppendBytes => {
-            OsFunctionCall::AppendBytes(extract_bytes_data("append_bytes", path, args, vm.heap, vm.interns)?)
-        }
+        StaticStrings::WriteText => OsFunctionCall::WriteText(extract_str_data("write_text", path, args, vm)?),
+        StaticStrings::AppendText => OsFunctionCall::AppendText(extract_str_data("append_text", path, args, vm)?),
+        StaticStrings::WriteBytes => OsFunctionCall::WriteBytes(extract_bytes_data("write_bytes", path, args, vm)?),
+        StaticStrings::AppendBytes => OsFunctionCall::AppendBytes(extract_bytes_data("append_bytes", path, args, vm)?),
         StaticStrings::Mkdir => OsFunctionCall::Mkdir(extract_mkdir_args(path, args, vm)?),
         StaticStrings::Rename | StaticStrings::Replace => {
             let args = extract_rename_args(path, args, method == StaticStrings::Replace, vm)?;
@@ -711,25 +703,19 @@ fn extract_str_data(
     method: &'static str,
     path: MontyPath,
     args: ArgValues,
-    heap: &mut HeapReader<'_>,
-    interns: &Interns,
+    vm: &mut VM<'_>,
 ) -> RunResult<PathStringDataArgs> {
-    let data = arg_or_missing_data(method, args, heap)?;
-    // Only `str`: a path-like is not text, so CPython refuses `Path` and `DirEntry` here.
-    let data_str = data.try_as_str_heap(heap, interns).ok().map(str::to_owned);
-
-    // CPython names the type by its `__name__`: no module (`DirEntry`, not
-    // `posix.DirEntry`), but a class's own name (`Point` for a named tuple).
-    let type_name = data.py_type_name_heap(heap, interns);
-    let py_type = type_name
-        .rsplit_once('.')
-        .map_or(&*type_name, |(_, name)| name)
-        .to_owned();
-    data.drop_with(heap);
-
-    match data_str {
-        Some(data) => Ok(PathStringDataArgs { path, data }),
-        None => Err(ExcType::type_error(format!("data must be str, not {py_type}"))),
+    let data = arg_or_missing_data(method, args, vm.heap)?;
+    defer_drop!(data, vm);
+    if let Some(text) = data.as_str(vm) {
+        Ok(PathStringDataArgs {
+            path,
+            data: text.to_owned(),
+        })
+    } else {
+        let name = data.py_type_name(vm);
+        let bare = name.rsplit('.').next().unwrap_or(&name);
+        Err(ExcType::type_error(format!("data must be str, not {bare}")))
     }
 }
 
@@ -739,20 +725,20 @@ fn extract_bytes_data(
     method: &'static str,
     path: MontyPath,
     args: ArgValues,
-    heap: &mut HeapReader<'_>,
-    interns: &Interns,
+    vm: &mut VM<'_>,
 ) -> RunResult<PathBytesDataArgs> {
-    let data = arg_or_missing_data(method, args, heap)?;
-    let bytes = data.as_bytes_heap(heap, interns).map(<[u8]>::to_vec);
-
-    let py_type = data.py_type_name_heap(heap, interns);
-    data.drop_with(heap);
-
-    match bytes {
-        Some(data) => Ok(PathBytesDataArgs { path, data }),
-        None => Err(ExcType::type_error(format!(
-            "memoryview: a bytes-like object is required, not '{py_type}'"
-        ))),
+    let data = arg_or_missing_data(method, args, vm.heap)?;
+    defer_drop!(data, vm);
+    if let Some(bytes) = data.as_bytes(vm) {
+        Ok(PathBytesDataArgs {
+            path,
+            data: bytes.to_vec(),
+        })
+    } else {
+        let name = data.py_type_name(vm);
+        Err(ExcType::type_error(format!(
+            "memoryview: a bytes-like object is required, not '{name}'"
+        )))
     }
 }
 
@@ -841,7 +827,7 @@ fn extract_rename_args(src: MontyPath, args: ArgValues, replace: bool, vm: &mut 
             if replace { "replace" } else { "rename" },
             "dst",
             accepted,
-            &target.py_type_name_heap(vm.heap, vm.interns),
+            &target.py_type_name(vm),
         ))
     }
 }

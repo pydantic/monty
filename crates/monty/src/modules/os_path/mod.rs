@@ -1214,7 +1214,7 @@ impl PathText {
                 is_bytes: true,
             })
         } else {
-            Err(type_error(&value.py_type_name_heap(vm.heap, vm.interns)))
+            Err(type_error(&value.py_type_name(vm)))
         }
     }
 

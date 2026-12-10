@@ -9,7 +9,7 @@ use crate::{
     bytecode::VM,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, checked_type_error},
     expressions::CmpOperator,
-    heap::{DropWithContext, HeapObjectRead},
+    heap::{DropWithContext, HeapObjectRead, HeapPayload},
     py_value::PyValue,
     string_builder::StringBuilder,
     types::{LazyHeapSet, List, PyTrait, Type, str::PyStr},
@@ -122,7 +122,7 @@ pub(crate) fn add<'h>(receiver: &impl Sequence<'h>, other: &Value, vm: &mut VM<'
         Ok(result)
     } else {
         let lhs = receiver.py_type_name(vm);
-        let rhs = other.py_type_name_ref(vm);
+        let rhs = other.py_type_name(vm);
         checked_type_error(vm, format_args!("can only concatenate {lhs} (not \"{rhs}\") to {lhs}"))
     }
 }
@@ -135,11 +135,11 @@ pub(crate) fn repeat(result: Option<Value>, count: &Value, vm: &VM<'_>) -> RunRe
 }
 
 fn invalid_repeat_count(count: &Value, vm: &VM<'_>) -> RunResult<Value> {
-    let name = count.py_type_name_ref(vm);
+    let name = count.py_type_name(vm);
     checked_type_error(vm, format_args!("'{name}' object cannot be interpreted as an integer"))
 }
 
-pub(crate) fn inplace_add<'h, T>(
+pub(crate) fn inplace_add<'h, T: HeapPayload>(
     receiver: &mut HeapObjectRead<'h, T>,
     other: &Value,
     vm: &mut VM<'h>,
@@ -154,7 +154,7 @@ where
     })
 }
 
-pub(crate) fn inplace_repeat<'h, T>(
+pub(crate) fn inplace_repeat<'h, T: HeapPayload>(
     receiver: &mut HeapObjectRead<'h, T>,
     count: &Value,
     vm: &mut VM<'h>,

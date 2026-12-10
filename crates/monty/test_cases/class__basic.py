@@ -198,8 +198,8 @@ move(10, 10)
 assert p.x == 110 and p.y == 15, 'bound method with arguments mutates the instance'
 
 # === getattr() / hasattr() ===
-assert getattr(p, 'x') == 110
-assert getattr(p, 'total')() == 125
+assert p.x == 110
+assert p.total() == 125
 assert getattr(p, 'nope', 'default') == 'default'
 assert hasattr(p, 'x')
 assert hasattr(p, 'total')

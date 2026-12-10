@@ -18,14 +18,14 @@ pub fn builtin_ord(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
     match value.py_value(vm) {
         PyValue::Str(string) => {
-            let s = string.as_str(vm);
+            let s = string.as_str();
             let mut chars = s.chars();
             match (chars.next(), chars.next()) {
                 (Some(c), None) => Ok(Value::Int(i64::from(u32::from(c)))),
                 _ => Err(length_error(s.chars().count())),
             }
         }
-        PyValue::Bytes(bytes) => match bytes.as_slice(vm) {
+        PyValue::Bytes(bytes) => match bytes.as_slice() {
             [byte] => Ok(Value::Int(i64::from(*byte))),
             other => Err(length_error(other.len())),
         },

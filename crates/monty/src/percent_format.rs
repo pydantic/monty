@@ -10,7 +10,6 @@
 //! right-aligns, integer precision zero-extends).
 
 use std::{
-    borrow::Cow,
     fmt::{self, Write},
     ops::Range,
 };
@@ -31,7 +30,10 @@ use crate::{
     resource_checks::{check_estimated_size, check_repeat_size},
     string_builder::{BytesBuilder, StringBuilder},
     types::{
-        Bytes, LongInt, PyTrait, Type, bytes::bytes_repr_fmt, long_int::check_bits_str_digits_limit, str::StringRepr,
+        Bytes, LongInt, PyTrait, Type,
+        bytes::bytes_repr_fmt,
+        long_int::check_bits_str_digits_limit,
+        str::{PyStr, StringRepr},
     },
     value::{VALUE_SIZE, Value},
 };
@@ -44,14 +46,6 @@ pub(crate) fn percent_format(template: &str, args: &Value, vm: &mut VM<'_>) -> R
 /// Renders `template % args` for a `bytes` template.
 pub(crate) fn percent_format_bytes(template: &[u8], args: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
     format_template::<BytesTarget>(template, args, vm)
-}
-
-/// Copies a `bytes` template through the tracker, so a template near the
-/// memory limit reports `MemoryError` rather than tripping the hard ceiling.
-pub(crate) fn copy_bytes_template(template: &[u8], tracker: &ResourceTracker) -> RunResult<Vec<u8>> {
-    let mut copy = BytesBuilder::with_capacity(template.len(), tracker)?;
-    copy.push_slice(template)?;
-    Ok(copy.finish())
 }
 
 /// Bytes scanned between tracker clock polls while looking for the next `%`.
@@ -398,6 +392,7 @@ impl<'t> OutputBuilder<'t> for BytesBuilder<'t> {
 
 /// Walks the template, copying literal runs and rendering each `%` directive.
 fn format_template<T: Target>(template: &T::Template, args: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
+    vm.heap.tracker().check_time()?;
     let bytes = T::as_bytes(template);
     let arguments = Arguments::new(args, T::IS_BYTES, vm)?;
     defer_drop!(arguments, vm);
@@ -493,9 +488,9 @@ impl Arguments {
 }
 
 impl Arguments {
-    fn positional_type<'h>(&self, vm: &VM<'h>) -> Cow<'h, str> {
+    fn positional_type<'h>(&self, vm: &VM<'h>) -> PyStr<'h> {
         if self.tuple {
-            Cow::Borrowed("tuple")
+            PyStr::Static("tuple", vm.interns)
         } else {
             self.positional[0].py_type_name(vm)
         }
@@ -1034,7 +1029,7 @@ fn char_text(value: &Value, argument: &FormatArgument, vm: &mut VM<'_>) -> RunRe
         PyValue::Int(integer) => integer.to_i64(vm).and_then(char_from_code).ok_or_else(range_error),
         PyValue::Bool(value) => Ok(char::from(u8::from(value)).to_string()),
         PyValue::Str(value) => {
-            let text = value.as_str(vm);
+            let text = value.as_str();
             let mut chars = text.chars();
             match (chars.next(), chars.next()) {
                 (Some(c), None) => Ok(c.to_string()),
@@ -1084,7 +1079,7 @@ fn byte_char(value: &Value, argument: &FormatArgument, vm: &mut VM<'_>) -> RunRe
             .and_then(|i| u8::try_from(i).ok())
             .ok_or_else(|| argument.error(ExcType::OverflowError, "%c argument not in range(256)", vm)),
         PyValue::Bool(value) => Ok(u8::from(value)),
-        PyValue::Bytes(value) => match value.as_slice(vm) {
+        PyValue::Bytes(value) => match value.as_slice() {
             [byte] => Ok(*byte),
             bytes => Err(argument.error(
                 ExcType::TypeError,

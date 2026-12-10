@@ -232,12 +232,13 @@ impl<'h> HeapReadMut<'h, Class> {
                 Err(ExcType::attribute_error_not_writable("__mro__", "type"))
             }
             Some("__qualname__") if !value.is_str(vm.heap) => {
-                let class_name = self.get(vm.heap).name.as_str(vm.heap, vm.interns).to_owned();
-                let value_type = value.py_type_name(vm).into_owned();
+                let class_name = self.get(vm.heap).name.as_str(vm.heap, vm.interns);
+                let error = ExcType::type_error(format!(
+                    "can only assign string to {class_name}.__qualname__, not '{}'",
+                    value.py_type_name(vm)
+                ));
                 [name, value].drop_with(vm);
-                Err(ExcType::type_error(format!(
-                    "can only assign string to {class_name}.__qualname__, not '{value_type}'"
-                )))
+                Err(error)
             }
             _ => self.namespace_mut().set(name, value, vm),
         }
@@ -327,7 +328,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
     }
 
     fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
-        if name.as_str(vm) == "__annotations__" {
+        if name.as_str() == "__annotations__" {
             return annotations::set_class_annotations(self.id(), value, vm);
         }
         let mut value_guard = DropGuard::new(value, vm);
@@ -360,14 +361,14 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         // PEP 649: computed from the class's own `__annotate__` on first access,
         // which may run Python code, so it cannot go through `class_getattr`.
-        if attr.as_str(vm) == "__annotations__" {
+        if attr.as_str() == "__annotations__" {
             return annotations::class_annotations(self.id(), vm).map(Some);
         }
         match class_getattr(self.id(), attr, vm)? {
             Some(call) => Ok(Some(call)),
             None => Err(ExcType::attribute_error_type(
                 self.get(vm.heap).name.as_str(vm.heap, vm.interns),
-                attr.as_str(vm),
+                attr.as_str(),
             )),
         }
     }
@@ -380,7 +381,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
         let (_, vm) = guard.as_parts_mut();
         // Synthesized metaclass attributes must follow the same read path as LoadAttr.
         if !matches!(
-            attr.as_str(vm),
+            attr.as_str(),
             "__name__"
                 | "__qualname__"
                 | "__module__"
@@ -390,7 +391,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
                 | "__annotate_func__"
                 | "__annotations__"
         ) && matches!(
-            descriptor::resolve_class(self.id(), attr.as_str(vm), vm),
+            descriptor::resolve_class(self.id(), attr.as_str(), vm),
             descriptor::AttributeResolution::Getter(_)
         ) {
             let (args, vm) = guard.into_parts();
@@ -418,7 +419,7 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
     let HeapData::Class(class) = vm.heap.get(class_id) else {
         unreachable!("class_getattr takes a class")
     };
-    let attr_str = attr.as_str(vm);
+    let attr_str = attr.as_str();
     let is_init_subclass = attr_str == "__init_subclass__";
     Ok(Some(CallResult::Value(match attr_str {
         "__class__" => class.metaclass().to_value(vm.heap),
@@ -471,7 +472,7 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
                 } else {
                     member
                 }
-            } else if attr.as_str(vm) == "mro" {
+            } else if attr.as_str() == "mro" {
                 vm.heap.inc_ref(class_id);
                 BoundMethod::allocate(Value::Ref(class_id), Value::from(BuiltinsFunctions::TypeMro), vm.heap)
             } else {

@@ -1,0 +1,13 @@
+---
+source: crates/monty/tests/heap_reader_compile_fail.rs
+expression: actual
+---
+error[E0515]: cannot return value referencing temporary value
+   --> crates/monty/src/heap/../../tests/heap_reader_compile_fail_cases/cases.rs:212:5
+    |
+212 |     reader.read_as::<HeapStr>(id).unwrap().as_str()
+    |     --------------------------------------^^^^^^^^^
+    |     |
+    |     returns a value referencing data owned by the current function
+    |     temporary value created here
+For more information about this error, try `rustc --explain E0515`.

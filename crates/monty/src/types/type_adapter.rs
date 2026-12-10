@@ -675,11 +675,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TypeAdapter> {
             Some(StaticStrings::DumpPython) => self.dump_python(args, vm).map(CallResult::Value),
             Some(StaticStrings::DumpJson) => self.dump_json(args, vm).map(CallResult::Value),
             Some(StaticStrings::ValidateStrings | StaticStrings::JsonSchema) => {
-                let name = attr.as_str(vm).to_owned();
                 args.drop_with(vm);
                 Err(SimpleException::new_msg(
                     ExcType::NotImplementedError,
-                    format!("TypeAdapter.{name}() is not supported"),
+                    format!("TypeAdapter.{attr}() is not supported"),
                 )
                 .into())
             }

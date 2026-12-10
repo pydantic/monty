@@ -99,6 +99,7 @@ fn render(
 ) -> RunResult<String> {
     let bytes = template.as_bytes();
     let tracker = vm.heap.tracker();
+    tracker.check_time()?;
     let mut output = StringBuilder::new(tracker);
     let mut literal_start = 0;
     let mut index = 0;

@@ -66,7 +66,7 @@ pub(crate) fn object_method(name: &str) -> Option<BuiltinsFunctions> {
 impl<'h> HeapObjectRead<'h, Object> {
     fn get_attr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<Value> {
         let class = Value::from(Type::Object);
-        if attr.as_str(vm) == "__class__" {
+        if attr.as_str() == "__class__" {
             return Some(class);
         }
 
@@ -109,7 +109,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Object> {
             vm.call_function(value, args)
         } else {
             args.drop_with(vm);
-            Err(ExcType::attribute_error("object", attr.as_str(vm)))
+            Err(ExcType::attribute_error("object", attr.as_str()))
         }
     }
 }
@@ -291,16 +291,12 @@ pub(crate) fn builtin_object_init_subclass(vm: &mut VM<'_>, args: ArgValues) -> 
     let has_kwargs = !kwargs.is_empty();
     args.drop_with(vm);
     kwargs.drop_with(vm);
-    let name = match cls {
-        Some(cls) => {
-            defer_drop!(cls, vm);
-            match TypeRef::from_value(cls, vm.heap) {
-                Some(ty) => ty.dunder_name(vm.heap, vm.interns).into_owned(),
-                None => "object".to_owned(),
-            }
-        }
-        None => "object".to_owned(),
-    };
+    defer_drop!(cls, vm);
+    let ty = cls
+        .as_ref()
+        .and_then(|cls| TypeRef::from_value(cls, vm.heap))
+        .unwrap_or(Type::Object.into());
+    let name = ty.dunder_name(vm.heap, vm.interns);
     if given > 0 {
         Err(ExcType::type_error(format!(
             "{name}.__init_subclass__() takes no arguments ({given} given)"

@@ -325,7 +325,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DataclassField> {
     /// because the arguments that would vary them are refused by `field()`, so
     /// every field Monty builds carries CPython's defaults.
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        let attr_str = attr.as_str(vm);
+        let attr_str = attr.as_str();
         let value = match attr_str {
             // `None` until a decorator adopts the field, as in CPython.
             "name" => match self.get(vm.heap).name {

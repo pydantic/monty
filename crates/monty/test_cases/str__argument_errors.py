@@ -16,6 +16,8 @@ long = 'abcdefghijklmnop!'[:-1]
 for invalid in [short, long, [], {}]:
     raises(TypeError, lambda: b'abc'.startswith((b'zz', invalid)))
     raises(TypeError, lambda: b'abc'.endswith((invalid, b'c')))
+    assert b'abc'.startswith((b'a', invalid))
+    assert b'abc'.endswith((b'c', invalid))
     raises(TypeError, lambda: b'abc'.startswith(invalid))
     raises(TypeError, lambda: b'abc'.find(invalid))
     raises(TypeError, lambda: b'abc'.count(invalid))

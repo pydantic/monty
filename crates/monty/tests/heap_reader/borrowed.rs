@@ -2,7 +2,22 @@
 
 use monty_types::ResourceTracker;
 
-use crate::heap::{Heap, HeapRead, HeapReadMut, HeapReader, HeapView};
+use crate::{
+    heap::{DropWithContext, Heap, HeapRead, HeapReadMut, HeapReader},
+    types::Bytes,
+};
+
+#[test]
+fn heap_bytes_lend_their_buffer_across_collection() {
+    let mut heap = Heap::new(16);
+    HeapReader::with(&mut heap, &ResourceTracker::default(), &mut (), |heap, ()| {
+        let mut bytes = heap.allocate_as(Bytes::new(vec![1, 2, 3]));
+        let slice = bytes.read(heap).as_slice();
+        heap.collect_cycles();
+        assert_eq!(slice, &[1, 2, 3]);
+        bytes.drop_with(heap);
+    });
+}
 
 /// Local external data remains accessible across unrelated heap operations.
 #[test]
@@ -39,7 +54,7 @@ fn protected_mutable_borrow() {
     });
 }
 
-/// Nested field and slice projections remain usable within their source borrow.
+/// Field projections remain usable within their source borrow.
 #[test]
 fn protected_projections() {
     let mut heap = Heap::new(16);
@@ -48,11 +63,10 @@ fn protected_projections() {
         {
             let protected = heap.protect(&source);
             let read: &HeapRead<'_, (Vec<u64>, Box<u64>)> = &protected;
-            let field = heap_read_ref_as_field!(read, (Vec<u64>, Box<u64>), 0);
-            let slice = field.as_slice();
+            let vector = heap_read_ref_as_field!(read, (Vec<u64>, Box<u64>), 0);
             let field = heap_read_ref_as_field!(read, (Vec<u64>, Box<u64>), 1);
             heap.collect_cycles();
-            assert_eq!(slice.get(heap), &[123]);
+            assert_eq!(vector.get(heap), &[123]);
             assert_eq!(**field.get(heap), 456);
         }
         {
@@ -75,20 +89,19 @@ fn projections_follow_replacement() {
         let protected = heap.protect_mut(&mut source);
         let read: &HeapReadMut<'_, (Vec<u64>, Box<u64>)> = &protected;
         let vector = heap_read_ref_as_field_mut!(read, (Vec<u64>, Box<u64>), 0);
-        let slice = vector.as_slice();
         let boxed_field = heap_read_ref_as_field!(read, (Vec<u64>, Box<u64>), 1);
-        assert_eq!(slice.get(heap), &[123]);
+        assert_eq!(vector.get(heap), &[123]);
         assert_eq!(**boxed_field.get(heap), 456);
 
         *read.get_mut(heap) = (vec![789, 1011], Box::new(1213));
         heap.collect_cycles();
-        assert_eq!(slice.get(heap), &[789, 1011]);
+        assert_eq!(vector.get(heap), &[789, 1011]);
         assert_eq!(**boxed_field.get(heap), 1213);
 
         *vector.get_mut(heap) = vec![1415];
-        assert_eq!(slice.get(heap), &[1415]);
+        assert_eq!(vector.get(heap), &[1415]);
         vector.get_mut(heap).resize(1024, 1617);
-        assert_eq!(slice.get(heap).len(), 1024);
-        assert_eq!(slice.get(heap)[1023], 1617);
+        assert_eq!(vector.get(heap).len(), 1024);
+        assert_eq!(vector.get(heap)[1023], 1617);
     });
 }

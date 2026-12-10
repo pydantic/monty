@@ -1430,7 +1430,7 @@ impl<'h> HeapReadMut<'h, Dict> {
         } else {
             let type_name = self.get(vm.heap).kind_type().name();
             value.drop_with(vm);
-            Err(ExcType::attribute_error_no_setattr(type_name, attr.as_str(vm)))
+            Err(ExcType::attribute_error_no_setattr(type_name, attr.as_str()))
         }
     }
 }
