@@ -8,7 +8,7 @@ use std::{
 use monty_macros::pyattrs;
 use serde::ser::SerializeStruct;
 
-use super::{DictItemsView, DictKeysView, DictValuesView, LazyHeapSet, PyTrait, list::repr_should_truncate};
+use super::{DictItemsView, DictKeysView, DictValuesView, LazyHeapSet, PyTrait, repr::repr_should_truncate};
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
     builtins::Builtins,

@@ -42,7 +42,7 @@ use crate::{
     types::{
         LazyHeapSet, Slice, Type, TypeRef,
         key_hash::hash_or_culprit,
-        list::repr_sequence_fmt,
+        repr::repr_sequence_fmt,
         slice::{normalize_sequence_index, sequence_index_args, slice_collect_iterator},
     },
     value::{VALUE_SIZE, Value},

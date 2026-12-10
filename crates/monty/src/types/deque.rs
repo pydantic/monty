@@ -23,7 +23,7 @@ use crate::{
     },
     types::{
         LazyHeapSet, Type, TypeRef,
-        list::repr_items_fmt,
+        repr::repr_items_fmt,
         slice::{normalize_sequence_index, value_to_i64_bound},
         str::PyStr,
     },

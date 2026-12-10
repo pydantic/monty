@@ -11,7 +11,7 @@ use monty_types::{
     unstable::{ClassEq, ClassHash, ClassTypeNode},
 };
 
-use super::{Dict, LazyHeapSet, PyTrait, list::repr_should_truncate};
+use super::{Dict, LazyHeapSet, PyTrait, repr::repr_should_truncate};
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},

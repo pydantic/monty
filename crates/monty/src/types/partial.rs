@@ -27,7 +27,7 @@ use crate::{
     },
     intern::StaticStrings,
     modules::copy::{Memo, PyDeepCopy, deep_copy, deep_copy_pair},
-    types::{Dict, LazyHeapSet, PyTrait, Tuple, Type, TypeRef, list::repr_should_truncate, str::PyStr},
+    types::{Dict, LazyHeapSet, PyTrait, Tuple, Type, TypeRef, repr::repr_should_truncate, str::PyStr},
     value::{VALUE_SIZE, Value},
 };
 
