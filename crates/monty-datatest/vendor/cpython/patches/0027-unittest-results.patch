@@ -1,0 +1,530 @@
+Keep TestResult bookkeeping and BaseTestSuite execution for the Monty fixture harness.
+Format failures using the exception type and message; traceback objects and stream redirection are unsupported.
+Do not run class or module fixtures.
+
+--- a/unittest/result.py
++++ b/unittest/result.py
+@@ -1,25 +1,13 @@
+ """Test result object"""
+-
+-import io
+-import sys
+-import traceback
+-
+-from . import util
+-from functools import wraps
+ 
+ __unittest = True
+ 
+ def failfast(method):
+-    @wraps(method)
+     def inner(self, *args, **kw):
+         if getattr(self, 'failfast', False):
+             self.stop()
+         return method(self, *args, **kw)
+     return inner
+-
+-STDOUT_LINE = '\nStdout:\n%s'
+-STDERR_LINE = '\nStderr:\n%s'
+-
+ 
+ class TestResult(object):
+     """Holder for test result information.
+@@ -45,13 +33,6 @@
+         self.unexpectedSuccesses = []
+         self.collectedDurations = []
+         self.shouldStop = False
+-        self.buffer = False
+-        self.tb_locals = False
+-        self._stdout_buffer = None
+-        self._stderr_buffer = None
+-        self._original_stdout = sys.stdout
+-        self._original_stderr = sys.stderr
+-        self._mirrorOutput = False
+ 
+     def printErrors(self):
+         "Called by TestRunner after test run"
+@@ -59,16 +40,6 @@
+     def startTest(self, test):
+         "Called when the given test is about to be run"
+         self.testsRun += 1
+-        self._mirrorOutput = False
+-        self._setupStdout()
+-
+-    def _setupStdout(self):
+-        if self.buffer:
+-            if self._stderr_buffer is None:
+-                self._stderr_buffer = io.StringIO()
+-                self._stdout_buffer = io.StringIO()
+-            sys.stdout = self._stdout_buffer
+-            sys.stderr = self._stderr_buffer
+ 
+     def startTestRun(self):
+         """Called once before any tests are executed.
+@@ -78,29 +49,6 @@
+ 
+     def stopTest(self, test):
+         """Called when the given test has been run"""
+-        self._restoreStdout()
+-        self._mirrorOutput = False
+-
+-    def _restoreStdout(self):
+-        if self.buffer:
+-            if self._mirrorOutput:
+-                output = sys.stdout.getvalue()
+-                error = sys.stderr.getvalue()
+-                if output:
+-                    if not output.endswith('\n'):
+-                        output += '\n'
+-                    self._original_stdout.write(STDOUT_LINE % output)
+-                if error:
+-                    if not error.endswith('\n'):
+-                        error += '\n'
+-                    self._original_stderr.write(STDERR_LINE % error)
+-
+-            sys.stdout = self._original_stdout
+-            sys.stderr = self._original_stderr
+-            self._stdout_buffer.seek(0)
+-            self._stdout_buffer.truncate()
+-            self._stderr_buffer.seek(0)
+-            self._stderr_buffer.truncate()
+ 
+     def stopTestRun(self):
+         """Called once after all tests are executed.
+@@ -114,14 +62,12 @@
+         returned by sys.exc_info().
+         """
+         self.errors.append((test, self._exc_info_to_string(err, test)))
+-        self._mirrorOutput = True
+ 
+     @failfast
+     def addFailure(self, test, err):
+         """Called when an error has occurred. 'err' is a tuple of values as
+         returned by sys.exc_info()."""
+         self.failures.append((test, self._exc_info_to_string(err, test)))
+-        self._mirrorOutput = True
+ 
+     def addSubTest(self, test, subtest, err):
+         """Called at the end of a subtest.
+@@ -138,7 +84,6 @@
+             else:
+                 errors = self.errors
+             errors.append((subtest, self._exc_info_to_string(err, test)))
+-            self._mirrorOutput = True
+ 
+     def addSuccess(self, test):
+         "Called when a test has completed successfully"
+@@ -184,76 +129,6 @@
+ 
+     def _exc_info_to_string(self, err, test):
+         """Converts a sys.exc_info()-style tuple of values into a string."""
+-        exctype, value, tb = err
+-        tb = self._clean_tracebacks(exctype, value, tb, test)
+-        tb_e = traceback.TracebackException(
+-            exctype, value, tb,
+-            capture_locals=self.tb_locals, compact=True)
+-        from _colorize import can_colorize
+-
+-        colorize = hasattr(self, "stream") and can_colorize(file=self.stream)
+-        msgLines = list(tb_e.format(colorize=colorize))
+-
+-        if self.buffer:
+-            output = sys.stdout.getvalue()
+-            error = sys.stderr.getvalue()
+-            if output:
+-                if not output.endswith('\n'):
+-                    output += '\n'
+-                msgLines.append(STDOUT_LINE % output)
+-            if error:
+-                if not error.endswith('\n'):
+-                    error += '\n'
+-                msgLines.append(STDERR_LINE % error)
+-        return ''.join(msgLines)
+-
+-    def _clean_tracebacks(self, exctype, value, tb, test):
+-        ret = None
+-        first = True
+-        excs = [(exctype, value, tb)]
+-        seen = {id(value)}  # Detect loops in chained exceptions.
+-        while excs:
+-            (exctype, value, tb) = excs.pop()
+-            # Skip test runner traceback levels
+-            while tb and self._is_relevant_tb_level(tb):
+-                tb = tb.tb_next
+-
+-            # Skip assert*() traceback levels
+-            if exctype is test.failureException:
+-                self._remove_unittest_tb_frames(tb)
+-
+-            if first:
+-                ret = tb
+-                first = False
+-            else:
+-                value.__traceback__ = tb
+-
+-            if value is not None:
+-                for c in (value.__cause__, value.__context__):
+-                    if c is not None and id(c) not in seen:
+-                        excs.append((type(c), c, c.__traceback__))
+-                        seen.add(id(c))
+-        return ret
+-
+-    def _is_relevant_tb_level(self, tb):
+-        return '__unittest' in tb.tb_frame.f_globals
+-
+-    def _remove_unittest_tb_frames(self, tb):
+-        '''Truncates usercode tb at the first unittest frame.
+-
+-        If the first frame of the traceback is in user code,
+-        the prefix up to the first unittest frame is returned.
+-        If the first frame is already in the unittest module,
+-        the traceback is not modified.
+-        '''
+-        prev = None
+-        while tb and not self._is_relevant_tb_level(tb):
+-            prev = tb
+-            tb = tb.tb_next
+-        if prev is not None:
+-            prev.tb_next = None
+-
+-    def __repr__(self):
+-        return ("<%s run=%i errors=%i failures=%i>" %
+-               (util.strclass(self.__class__), self.testsRun, len(self.errors),
+-                len(self.failures)))
++        exctype, value, _ = err
++        message = str(value)
++        return f'{exctype.__name__}: {message}' if message else exctype.__name__
+--- a/unittest/suite.py
++++ b/unittest/suite.py
+@@ -1,16 +1,9 @@
+ """TestSuite"""
+-
+-import sys
+ 
+ from . import case
+ from . import util
+ 
+ __unittest = True
+-
+-
+-def _call_if_exists(parent, attr):
+-    func = getattr(parent, attr, lambda: None)
+-    func()
+ 
+ 
+ class BaseTestSuite(object):
+@@ -46,7 +39,7 @@
+         if not callable(test):
+             raise TypeError("{} is not callable".format(repr(test)))
+         if isinstance(test, type) and issubclass(test,
+-                                                 (case.TestCase, TestSuite)):
++                                                 (case.TestCase, BaseTestSuite)):
+             raise TypeError("TestCases and TestSuites must be instantiated "
+                             "before passing them to addTest()")
+         self._tests.append(test)
+@@ -87,305 +80,3 @@
+         """Run the tests without collecting errors in a TestResult"""
+         for test in self:
+             test.debug()
+-
+-
+-class TestSuite(BaseTestSuite):
+-    """A test suite is a composite test consisting of a number of TestCases.
+-
+-    For use, create an instance of TestSuite, then add test case instances.
+-    When all tests have been added, the suite can be passed to a test
+-    runner, such as TextTestRunner. It will run the individual test cases
+-    in the order in which they were added, aggregating the results. When
+-    subclassing, do not forget to call the base class constructor.
+-    """
+-
+-    def run(self, result, debug=False):
+-        topLevel = False
+-        if getattr(result, '_testRunEntered', False) is False:
+-            result._testRunEntered = topLevel = True
+-
+-        for index, test in enumerate(self):
+-            if result.shouldStop:
+-                break
+-
+-            if _isnotsuite(test):
+-                self._tearDownPreviousClass(test, result)
+-                self._handleModuleFixture(test, result)
+-                self._handleClassSetUp(test, result)
+-                result._previousTestClass = test.__class__
+-
+-                if (getattr(test.__class__, '_classSetupFailed', False) or
+-                    getattr(result, '_moduleSetUpFailed', False)):
+-                    continue
+-
+-            if not debug:
+-                test(result)
+-            else:
+-                test.debug()
+-
+-            if self._cleanup:
+-                self._removeTestAtIndex(index)
+-
+-        if topLevel:
+-            self._tearDownPreviousClass(None, result)
+-            self._handleModuleTearDown(result)
+-            result._testRunEntered = False
+-        return result
+-
+-    def debug(self):
+-        """Run the tests without collecting errors in a TestResult"""
+-        debug = _DebugResult()
+-        self.run(debug, True)
+-
+-    ################################
+-
+-    def _handleClassSetUp(self, test, result):
+-        previousClass = getattr(result, '_previousTestClass', None)
+-        currentClass = test.__class__
+-        if currentClass == previousClass:
+-            return
+-        if result._moduleSetUpFailed:
+-            return
+-        if getattr(currentClass, "__unittest_skip__", False):
+-            return
+-
+-        failed = False
+-        try:
+-            currentClass._classSetupFailed = False
+-        except TypeError:
+-            # test may actually be a function
+-            # so its class will be a builtin-type
+-            pass
+-
+-        setUpClass = getattr(currentClass, 'setUpClass', None)
+-        doClassCleanups = getattr(currentClass, 'doClassCleanups', None)
+-        if setUpClass is not None:
+-            _call_if_exists(result, '_setupStdout')
+-            try:
+-                try:
+-                    setUpClass()
+-                except Exception as e:
+-                    if isinstance(result, _DebugResult):
+-                        raise
+-                    failed = True
+-                    try:
+-                        currentClass._classSetupFailed = True
+-                    except TypeError:
+-                        pass
+-                    className = util.strclass(currentClass)
+-                    self._createClassOrModuleLevelException(result, e,
+-                                                            'setUpClass',
+-                                                            className)
+-                if failed and doClassCleanups is not None:
+-                    doClassCleanups()
+-                    for exc_info in currentClass.tearDown_exceptions:
+-                        self._createClassOrModuleLevelException(
+-                                result, exc_info[1], 'setUpClass', className,
+-                                info=exc_info)
+-            finally:
+-                _call_if_exists(result, '_restoreStdout')
+-
+-    def _get_previous_module(self, result):
+-        previousModule = None
+-        previousClass = getattr(result, '_previousTestClass', None)
+-        if previousClass is not None:
+-            previousModule = previousClass.__module__
+-        return previousModule
+-
+-
+-    def _handleModuleFixture(self, test, result):
+-        previousModule = self._get_previous_module(result)
+-        currentModule = test.__class__.__module__
+-        if currentModule == previousModule:
+-            return
+-
+-        self._handleModuleTearDown(result)
+-
+-
+-        result._moduleSetUpFailed = False
+-        try:
+-            module = sys.modules[currentModule]
+-        except KeyError:
+-            return
+-        setUpModule = getattr(module, 'setUpModule', None)
+-        if setUpModule is not None:
+-            _call_if_exists(result, '_setupStdout')
+-            try:
+-                try:
+-                    setUpModule()
+-                except Exception as e:
+-                    if isinstance(result, _DebugResult):
+-                        raise
+-                    result._moduleSetUpFailed = True
+-                    self._createClassOrModuleLevelException(result, e,
+-                                                            'setUpModule',
+-                                                            currentModule)
+-                if result._moduleSetUpFailed:
+-                    try:
+-                        case.doModuleCleanups()
+-                    except ExceptionGroup as eg:
+-                        for e in eg.exceptions:
+-                            self._createClassOrModuleLevelException(result, e,
+-                                                                    'setUpModule',
+-                                                                    currentModule)
+-                    except Exception as e:
+-                        self._createClassOrModuleLevelException(result, e,
+-                                                                'setUpModule',
+-                                                                currentModule)
+-            finally:
+-                _call_if_exists(result, '_restoreStdout')
+-
+-    def _createClassOrModuleLevelException(self, result, exc, method_name,
+-                                           parent, info=None):
+-        errorName = f'{method_name} ({parent})'
+-        self._addClassOrModuleLevelException(result, exc, errorName, info)
+-
+-    def _addClassOrModuleLevelException(self, result, exc, errorName,
+-                                        info=None):
+-        error = _ErrorHolder(errorName)
+-        addSkip = getattr(result, 'addSkip', None)
+-        if addSkip is not None and isinstance(exc, case.SkipTest):
+-            addSkip(error, str(exc))
+-        else:
+-            if not info:
+-                result.addError(error, (type(exc), exc, exc.__traceback__))
+-            else:
+-                result.addError(error, info)
+-
+-    def _handleModuleTearDown(self, result):
+-        previousModule = self._get_previous_module(result)
+-        if previousModule is None:
+-            return
+-        if result._moduleSetUpFailed:
+-            return
+-
+-        try:
+-            module = sys.modules[previousModule]
+-        except KeyError:
+-            return
+-
+-        _call_if_exists(result, '_setupStdout')
+-        try:
+-            tearDownModule = getattr(module, 'tearDownModule', None)
+-            if tearDownModule is not None:
+-                try:
+-                    tearDownModule()
+-                except Exception as e:
+-                    if isinstance(result, _DebugResult):
+-                        raise
+-                    self._createClassOrModuleLevelException(result, e,
+-                                                            'tearDownModule',
+-                                                            previousModule)
+-            try:
+-                case.doModuleCleanups()
+-            except ExceptionGroup as eg:
+-                if isinstance(result, _DebugResult):
+-                    raise
+-                for e in eg.exceptions:
+-                    self._createClassOrModuleLevelException(result, e,
+-                                                            'tearDownModule',
+-                                                            previousModule)
+-            except Exception as e:
+-                if isinstance(result, _DebugResult):
+-                    raise
+-                self._createClassOrModuleLevelException(result, e,
+-                                                        'tearDownModule',
+-                                                        previousModule)
+-        finally:
+-            _call_if_exists(result, '_restoreStdout')
+-
+-    def _tearDownPreviousClass(self, test, result):
+-        previousClass = getattr(result, '_previousTestClass', None)
+-        currentClass = test.__class__
+-        if currentClass == previousClass or previousClass is None:
+-            return
+-        if getattr(previousClass, '_classSetupFailed', False):
+-            return
+-        if getattr(result, '_moduleSetUpFailed', False):
+-            return
+-        if getattr(previousClass, "__unittest_skip__", False):
+-            return
+-
+-        tearDownClass = getattr(previousClass, 'tearDownClass', None)
+-        doClassCleanups = getattr(previousClass, 'doClassCleanups', None)
+-        if tearDownClass is None and doClassCleanups is None:
+-            return
+-
+-        _call_if_exists(result, '_setupStdout')
+-        try:
+-            if tearDownClass is not None:
+-                try:
+-                    tearDownClass()
+-                except Exception as e:
+-                    if isinstance(result, _DebugResult):
+-                        raise
+-                    className = util.strclass(previousClass)
+-                    self._createClassOrModuleLevelException(result, e,
+-                                                            'tearDownClass',
+-                                                            className)
+-            if doClassCleanups is not None:
+-                doClassCleanups()
+-                for exc_info in previousClass.tearDown_exceptions:
+-                    if isinstance(result, _DebugResult):
+-                        raise exc_info[1]
+-                    className = util.strclass(previousClass)
+-                    self._createClassOrModuleLevelException(result, exc_info[1],
+-                                                            'tearDownClass',
+-                                                            className,
+-                                                            info=exc_info)
+-        finally:
+-            _call_if_exists(result, '_restoreStdout')
+-
+-
+-class _ErrorHolder(object):
+-    """
+-    Placeholder for a TestCase inside a result. As far as a TestResult
+-    is concerned, this looks exactly like a unit test. Used to insert
+-    arbitrary errors into a test suite run.
+-    """
+-    # Inspired by the ErrorHolder from Twisted:
+-    # http://twistedmatrix.com/trac/browser/trunk/twisted/trial/runner.py
+-
+-    # attribute used by TestResult._exc_info_to_string
+-    failureException = None
+-
+-    def __init__(self, description):
+-        self.description = description
+-
+-    def id(self):
+-        return self.description
+-
+-    def shortDescription(self):
+-        return None
+-
+-    def __repr__(self):
+-        return "<ErrorHolder description=%r>" % (self.description,)
+-
+-    def __str__(self):
+-        return self.id()
+-
+-    def run(self, result):
+-        # could call result.addError(...) - but this test-like object
+-        # shouldn't be run anyway
+-        pass
+-
+-    def __call__(self, result):
+-        return self.run(result)
+-
+-    def countTestCases(self):
+-        return 0
+-
+-def _isnotsuite(test):
+-    "A crude way to tell apart testcases and suites with duck-typing"
+-    try:
+-        iter(test)
+-    except TypeError:
+-        return True
+-    return False
+-
+-
+-class _DebugResult(object):
+-    "Used by the TestSuite to hold previous class when running in debug."
+-    _previousTestClass = None
+-    _moduleSetUpFailed = False
+-    shouldStop = False

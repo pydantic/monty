@@ -178,18 +178,7 @@ and exception handling to Monty.
  
  
  class _GeneratorContextManagerBase:
-@@ -198,7 +93,9 @@
-     def __enter__(self):
-         # do not keep args and kwds alive unnecessarily
-         # they are only needed for recreation, which is not possible anymore
--        del self.args, self.kwds, self.func
-+        del self.args
-+        del self.kwds
-+        del self.func
-         try:
-             return next(self.gen)
-         except StopIteration:
-@@ -230,7 +127,6 @@
+@@ -230,7 +125,6 @@
              except RuntimeError as exc:
                  # Don't re-raise the passed in exception. (issue27122)
                  if exc is value:
@@ -197,7 +186,7 @@ and exception handling to Monty.
                      return False
                  # Avoid suppressing if a StopIteration exception
                  # was passed to throw() and later wrapped into a RuntimeError
-@@ -242,7 +138,6 @@
+@@ -242,7 +136,6 @@
                      isinstance(value, StopIteration)
                      and exc.__cause__ is value
                  ):
@@ -205,7 +194,7 @@ and exception handling to Monty.
                      return False
                  raise
              except BaseException as exc:
-@@ -254,85 +149,12 @@
+@@ -254,85 +147,12 @@
                  # and the __exit__() protocol.
                  if exc is not value:
                      raise
@@ -291,7 +280,7 @@ and exception handling to Monty.
  
  
  def contextmanager(func):
-@@ -362,42 +184,8 @@
+@@ -362,42 +182,8 @@
          finally:
              <cleanup>
      """
@@ -334,7 +323,7 @@ and exception handling to Monty.
      return helper
  
  
-@@ -450,46 +238,6 @@
+@@ -450,46 +236,6 @@
          return self.thing
      async def __aexit__(self, *exc_info):
          await self.thing.aclose()
@@ -381,7 +370,7 @@ and exception handling to Monty.
  
  
  class suppress(AbstractContextManager):
-@@ -523,30 +271,17 @@
+@@ -523,30 +269,17 @@
              return
          if issubclass(exctype, self._exceptions):
              return True
@@ -419,7 +408,7 @@ and exception handling to Monty.
  
      @staticmethod
      def _create_cb_wrapper(callback, /, *args, **kwds):
-@@ -571,8 +306,17 @@
+@@ -571,8 +304,17 @@
          Also accepts any object with an __exit__ method (registering a call
          to the method instead of the object itself).
          """
@@ -439,7 +428,7 @@ and exception handling to Monty.
          return exit  # Allow use as a decorator.
  
      def enter_context(self, cm):
-@@ -581,18 +325,17 @@
+@@ -581,18 +323,17 @@
          If successful, also pushes its __exit__ method as a callback and
          returns the result of the __enter__ method.
          """
@@ -468,7 +457,7 @@ and exception handling to Monty.
          return result
  
      def callback(self, callback, /, *args, **kwds):
-@@ -601,12 +344,13 @@
+@@ -601,12 +342,13 @@
          Cannot suppress exceptions.
          """
          _exit_wrapper = self._create_cb_wrapper(callback, *args, **kwds)
@@ -486,7 +475,7 @@ and exception handling to Monty.
  
      def _push_exit_callback(self, callback, is_sync=True):
          self._exit_callbacks.append((is_sync, callback))
-@@ -618,7 +362,7 @@
+@@ -618,7 +360,7 @@
  
      For example:
          with ExitStack() as stack:
@@ -495,7 +484,7 @@ and exception handling to Monty.
              # All opened files will automatically be closed at the end of
              # the with statement, even if attempts to open files later
              # in the list raise an exception.
-@@ -630,23 +374,6 @@
+@@ -630,23 +372,6 @@
      def __exit__(self, *exc_details):
          exc = exc_details[1]
          received_exc = exc is not None
@@ -519,7 +508,7 @@ and exception handling to Monty.
  
          # Callbacks are invoked in LIFO order to match the behaviour of
          # nested context managers
-@@ -659,26 +386,17 @@
+@@ -659,26 +384,17 @@
                  if exc is None:
                      exc_details = None, None, None
                  else:
@@ -548,7 +537,7 @@ and exception handling to Monty.
          return received_exc and suppressed_exc
  
      def close(self):
-@@ -686,137 +404,6 @@
+@@ -686,137 +402,6 @@
          self.__exit__(None, None, None)
  
  

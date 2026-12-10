@@ -1,14 +1,13 @@
-Load unittest assertion helpers from a mount without running discovery or collecting TestResults.
-Monty lacks contextlib, ChainMap and exception subclassing.
-Use a context manager that propagates subtest failures; the fixture runner does not run class fixtures.
-Store exceptions without calling with_traceback(), which Monty lacks.
-Guard optional imports: without difflib and pprint, assertion failures still raise without a detailed diff;
-without traceback or warnings, skip frame cleanup and reject warning assertions. Avoid the types dependency.
-Monty functions take no attributes, so skip() marks a skipped method by replacing it with a callable object.
+Run mounted TestCases without discovery or traceback objects.
+Use per-case exceptions for skipTest() and subtest control flow without exception subclasses,
+plain dicts instead of ChainMap, and a descriptor for expectedFailure on methods.
+Monty functions take no attributes, so skip() replaces skipped methods with callable markers.
+Without difflib and pprint, omit detailed assertion diffs; without traceback or warnings,
+skip frame cleanup and reject warning assertions.
 
 --- a/unittest/case.py
 +++ b/unittest/case.py
-@@ -2,20 +2,29 @@
+@@ -2,13 +2,9 @@
  
  import sys
  import functools
@@ -17,13 +16,12 @@ Monty functions take no attributes, so skip() marks a skipped method by replacin
  import re
 -import warnings
  import collections
--import contextlib
+ import contextlib
 -import traceback
  import time
--import types
--
--from . import result
-+
+ import types
+ 
+@@ -16,6 +12,22 @@
  from .util import (strclass, safe_repr, _count_diff_all_purpose,
                     _count_diff_hashable, _common_shorten_repr)
  
@@ -46,7 +44,7 @@ Monty functions take no attributes, so skip() marks a skipped method by replacin
  __unittest = True
  
  _subtest_msg_sentinel = object()
-@@ -23,23 +32,9 @@
+@@ -23,23 +35,9 @@
  DIFF_OMITTED = ('\nDiff is %s characters long. '
                   'Set self.maxDiff to None to see it.')
  
@@ -68,23 +66,24 @@ Monty functions take no attributes, so skip() marks a skipped method by replacin
 -    The test was supposed to fail, but it didn't!
 -    """
 +def SkipTest(reason):
-+    """Fail rather than report a skip when running test methods directly."""
++    """Report unsupported skips outside a running TestCase."""
 +    return NotImplementedError(f'Cannot skip a stdlib fixture: {reason}')
  
  
  class _Outcome(object):
-@@ -50,37 +45,8 @@
+@@ -49,6 +47,8 @@
+         self.result_supports_subtests = hasattr(result, "addSubTest")
          self.success = True
          self.expectedFailure = None
++        self.skip_exception = None
++        self.stop_exception = RuntimeError()
  
--    @contextlib.contextmanager
+     @contextlib.contextmanager
      def testPartExecutor(self, test_case, subTest=False):
--        old_success = self.success
--        self.success = True
--        try:
--            yield
--        except KeyboardInterrupt:
--            raise
+@@ -58,24 +58,21 @@
+             yield
+         except KeyboardInterrupt:
+             raise
 -        except SkipTest as e:
 -            self.success = False
 -            _addSkip(self.result, test_case, str(e))
@@ -95,24 +94,31 @@ Monty functions take no attributes, so skip() marks a skipped method by replacin
 -            if self.expecting_failure:
 -                self.expectedFailure = exc_info
 -            else:
--                self.success = False
++        except BaseException as exc:
++            if exc is self.skip_exception:
++                self.skip_exception = None
+                 self.success = False
 -                if subTest:
 -                    self.result.addSubTest(test_case.test_case, test_case, exc_info)
--                else:
++                _addSkip(self.result, test_case, str(exc))
++            elif exc is not self.stop_exception:
++                exc_info = type(exc), exc, None
++                if self.expecting_failure:
++                    self.expectedFailure = exc_info
+                 else:
 -                    _addError(self.result, test_case, exc_info)
 -            # explicitly break a reference cycle:
 -            # exc_info -> frame -> exc_info
 -            exc_info = None
--        else:
--            if subTest and self.success:
--                self.result.addSubTest(test_case.test_case, test_case, None)
--        finally:
--            self.success = self.success and old_success
-+        raise NotImplementedError('The fixture runner calls test methods directly')
- 
- 
- def _addSkip(result, test_case, reason):
-@@ -101,6 +67,13 @@
++                    self.success = False
++                    if subTest:
++                        self.result.addSubTest(test_case.test_case, test_case, exc_info)
++                    else:
++                        _addError(self.result, test_case, exc_info)
+         else:
+             if subTest and self.success:
+                 self.result.addSubTest(test_case.test_case, test_case, None)
+@@ -101,6 +98,13 @@
  
  def _id(obj):
      return obj
@@ -126,7 +132,7 @@ Monty functions take no attributes, so skip() marks a skipped method by replacin
  
  
  def _enter_context(cm, addcleanup):
-@@ -157,7 +130,9 @@
+@@ -157,7 +161,9 @@
      Unconditionally skip a test.
      """
      def decorator(test_item):
@@ -137,16 +143,27 @@ Monty functions take no attributes, so skip() marks a skipped method by replacin
              @functools.wraps(test_item)
              def skip_wrapper(*args, **kwargs):
                  raise SkipTest(reason)
-@@ -166,7 +141,7 @@
-         test_item.__unittest_skip__ = True
-         test_item.__unittest_skip_why__ = reason
-         return test_item
--    if isinstance(reason, types.FunctionType):
-+    if isinstance(reason, type(_id)):
-         test_item = reason
-         reason = ''
-         return decorator(test_item)
-@@ -225,6 +200,8 @@
+@@ -188,7 +194,19 @@
+         return skip(reason)
+     return _id
+ 
++class _ExpectedFailure:
++    __unittest_expecting_failure__ = True
++
++    def __init__(self, method):
++        self.method = method
++
++    def __get__(self, instance, owner):
++        return self if instance is None else functools.partial(self.method, instance)
++
++
+ def expectedFailure(test_item):
++    if isinstance(test_item, types.FunctionType):
++        return _ExpectedFailure(test_item)
+     test_item.__unittest_expecting_failure__ = True
+     return test_item
+ 
+@@ -225,6 +243,8 @@
          If args is not empty, call a callable passing positional and keyword
          arguments.
          """
@@ -155,7 +172,7 @@ Monty functions take no attributes, so skip() marks a skipped method by replacin
          try:
              if not _is_subtype(self.expected, self._base_type):
                  raise TypeError('%s() arg 1 must be %s' %
-@@ -268,13 +245,13 @@
+@@ -268,13 +288,13 @@
                                                                  self.obj_name))
              else:
                  self._raiseFailure("{} not raised".format(exc_name))
@@ -172,7 +189,7 @@ Monty functions take no attributes, so skip() marks a skipped method by replacin
          if self.expected_regex is None:
              return True
  
-@@ -284,13 +261,11 @@
+@@ -284,13 +304,11 @@
                       expected_regex.pattern, str(exc_value)))
          return True
  
@@ -187,7 +204,7 @@ Monty functions take no attributes, so skip() marks a skipped method by replacin
      _base_type_str = 'a warning type or tuple of warning types'
  
      def __enter__(self):
-@@ -380,14 +355,14 @@
+@@ -380,16 +398,6 @@
                  self._raiseFailure(f"{exc_name} triggered")
  
  
@@ -199,31 +216,23 @@ Monty functions take no attributes, so skip() marks a skipped method by replacin
 -                if k not in seen:
 -                    seen.add(k)
 -                    yield k
-+class _DirectSubTest:
-+    """Let a failed subtest propagate when there is no TestResult."""
-+
-+    def __enter__(self):
-+        return None
-+
-+    def __exit__(self, exc_type, exc_value, tb):
-+        return False
- 
- 
+-
+-
  class TestCase(object):
-@@ -533,7 +508,7 @@
-         return 1
+     """A class whose instances are single test cases.
  
-     def defaultTestResult(self):
--        return result.TestResult()
-+        raise NotImplementedError('The fixture runner does not collect TestResults')
+@@ -456,7 +464,7 @@
+                 raise ValueError("no such test method in %s: %s" %
+                       (self.__class__, methodName))
+         else:
+-            self._testMethodDoc = testMethod.__doc__
++            self._testMethodDoc = getattr(testMethod, '__doc__', None)
+         self._cleanups = []
+         self._subtest = None
  
-     def shortDescription(self):
-         """Returns a one-line description of the test, or None if no
-@@ -565,36 +540,9 @@
-         return "<%s testMethod=%s>" % \
-                (strclass(self.__class__), self._testMethodName)
+@@ -567,20 +575,12 @@
  
--    @contextlib.contextmanager
+     @contextlib.contextmanager
      def subTest(self, msg=_subtest_msg_sentinel, **params):
 -        """Return a context manager that will return the enclosed block
 -        of code in a subtest identified by the optional message and
@@ -231,45 +240,81 @@ Monty functions take no attributes, so skip() marks a skipped method by replacin
 -        case as failed but resumes execution at the end of the enclosed
 -        block, allowing further test code to be executed.
 -        """
--        if self._outcome is None or not self._outcome.result_supports_subtests:
--            yield
--            return
--        parent = self._subtest
++        """Run the enclosed code as a subtest identified by msg and params."""
+         if self._outcome is None or not self._outcome.result_supports_subtests:
+             yield
+             return
+         parent = self._subtest
 -        if parent is None:
 -            params_map = _OrderedChainMap(params)
 -        else:
 -            params_map = parent.params.new_child(params)
--        self._subtest = _SubTest(self, msg, params_map)
--        try:
--            with self._outcome.testPartExecutor(self._subtest, subTest=True):
--                yield
--            if not self._outcome.success:
--                result = self._outcome.result
--                if result is not None and result.failfast:
++        params_map = params if parent is None else params | {k: v for k, v in parent.params.items() if k not in params}
+         self._subtest = _SubTest(self, msg, params_map)
+         try:
+             with self._outcome.testPartExecutor(self._subtest, subTest=True):
+@@ -588,11 +588,9 @@
+             if not self._outcome.success:
+                 result = self._outcome.result
+                 if result is not None and result.failfast:
 -                    raise _ShouldStop
--            elif self._outcome.expectedFailure:
++                    raise self._outcome.stop_exception
+             elif self._outcome.expectedFailure:
 -                # If the test is expecting a failure, we really want to
 -                # stop now and register the expected failure.
 -                raise _ShouldStop
--        finally:
--            self._subtest = parent
-+        """Return the context manager for suites run without a TestResult."""
-+        return _DirectSubTest()
++                raise self._outcome.stop_exception
+         finally:
+             self._subtest = parent
  
-     def _addExpectedFailure(self, result, exc_info):
-         try:
-@@ -615,8 +563,8 @@
-             # We need to pass an actual exception and traceback to addFailure,
-             # otherwise the legacy result can choke.
-             try:
+@@ -612,12 +610,8 @@
+         except AttributeError:
+             warnings.warn("TestResult has no addUnexpectedSuccess method, reporting as failure",
+                           RuntimeWarning)
+-            # We need to pass an actual exception and traceback to addFailure,
+-            # otherwise the legacy result can choke.
+-            try:
 -                raise _UnexpectedSuccess from None
 -            except _UnexpectedSuccess:
-+                raise AssertionError('Unexpected success') from None
-+            except AssertionError:
-                 result.addFailure(self, sys.exc_info())
+-                result.addFailure(self, sys.exc_info())
++            exc = AssertionError('Unexpected success')
++            result.addFailure(self, (AssertionError, exc, None))
          else:
              addUnexpectedSuccess(self)
-@@ -1128,11 +1076,11 @@
+ 
+@@ -635,7 +629,7 @@
+ 
+     def _callTestMethod(self, method):
+         result = method()
+-        if result is not None:
++        if result is not None and warnings is not None:
+             import inspect
+             msg = (
+                 f'It is deprecated to return a value that is not None '
+@@ -676,7 +670,8 @@
+ 
+             expecting_failure = (
+                 getattr(self, "__unittest_expecting_failure__", False) or
+-                getattr(testMethod, "__unittest_expecting_failure__", False)
++                getattr(getattr(type(self), self._testMethodName, None),
++                        "__unittest_expecting_failure__", False)
+             )
+             outcome = _Outcome(result)
+             start_time = time.perf_counter()
+@@ -765,7 +760,11 @@
+ 
+     def skipTest(self, reason):
+         """Skip this test."""
+-        raise SkipTest(reason)
++        if self._outcome is None:
++            raise SkipTest(reason)
++        exc = RuntimeError(reason)
++        self._outcome.skip_exception = exc
++        raise exc
+ 
+     def fail(self, msg=None):
+         """Fail immediately, with the given message."""
+@@ -1128,11 +1127,11 @@
                      differing += ('Unable to index element %d '
                                    'of second %s\n' % (len1, seq_type_name))
          standardMsg = differing
@@ -286,7 +331,7 @@ Monty functions take no attributes, so skip() marks a skipped method by replacin
          msg = self._formatMessage(msg, standardMsg)
          self.fail(msg)
  
-@@ -1241,10 +1189,11 @@
+@@ -1241,10 +1240,11 @@
  
          if d1 != d2:
              standardMsg = '%s != %s' % _common_shorten_repr(d1, d2)
@@ -302,7 +347,7 @@ Monty functions take no attributes, so skip() marks a skipped method by replacin
              self.fail(self._formatMessage(msg, standardMsg))
  
      def assertCountEqual(self, first, second, msg=None):
-@@ -1285,8 +1234,8 @@
+@@ -1285,8 +1285,8 @@
          self.assertIsInstance(second, str, "Second argument is not a string")
  
          if first != second:
@@ -313,21 +358,3 @@ Monty functions take no attributes, so skip() marks a skipped method by replacin
                  len(second) > self._diffThreshold):
                  self._baseAssertEqual(first, second, msg)
  
-@@ -1403,7 +1352,7 @@
- 
-     def assertHasAttr(self, obj, name, msg=None):
-         if not hasattr(obj, name):
--            if isinstance(obj, types.ModuleType):
-+            if isinstance(obj, type(sys)):
-                 standardMsg = f'module {obj.__name__!r} has no attribute {name!r}'
-             elif isinstance(obj, type):
-                 standardMsg = f'type object {obj.__name__!r} has no attribute {name!r}'
-@@ -1413,7 +1362,7 @@
- 
-     def assertNotHasAttr(self, obj, name, msg=None):
-         if hasattr(obj, name):
--            if isinstance(obj, types.ModuleType):
-+            if isinstance(obj, type(sys)):
-                 standardMsg = f'module {obj.__name__!r} has unexpected attribute {name!r}'
-             elif isinstance(obj, type):
-                 standardMsg = f'type object {obj.__name__!r} has unexpected attribute {name!r}'

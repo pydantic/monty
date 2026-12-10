@@ -93,9 +93,7 @@ class _GeneratorContextManager(
     def __enter__(self):
         # do not keep args and kwds alive unnecessarily
         # they are only needed for recreation, which is not possible anymore
-        del self.args
-        del self.kwds
-        del self.func
+        del self.args, self.kwds, self.func
         try:
             return next(self.gen)
         except StopIteration:

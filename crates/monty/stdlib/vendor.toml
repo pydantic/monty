@@ -87,5 +87,7 @@ support = [
     "test/test_tomllib/__init__.py",
     "unittest/__init__.py",
     "unittest/case.py",
+    "unittest/result.py",
+    "unittest/suite.py",
     "unittest/util.py",
 ]

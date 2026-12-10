@@ -11,44 +11,16 @@ from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from types import ModuleType
 
-# This runs inside Monty, where the vendored unittest has no runner.
-MONTY_RUNNER = """
-import sys as _monty_sys
-
-
-def _monty_run_unittest(cls, method):
-    test = getattr(cls, method)
-    if getattr(cls, '__unittest_skip__', False) or getattr(test, '__unittest_skip__', False):
-        why = getattr(cls, '__unittest_skip_why__', '') or getattr(test, '__unittest_skip_why__', '')
-        print(f'Monty skipped test {cls.__name__}.{method}: {why}')
-        return
-    case = cls(method)
-    errors = []
-    primary_failed = True
-    try:
-        case.setUp()
-        try:
-            getattr(case, method)()
-        except BaseException:
-            try:
-                case.tearDown()
-            except BaseException as exc:
-                errors.append(('tearDown', exc))
-            raise
-        else:
-            case.tearDown()
-        primary_failed = False
-    finally:
-        while case._cleanups:
-            function, args, kwargs = case._cleanups.pop()
-            try:
-                function(*args, **kwargs)
-            except BaseException as exc:
-                errors.append(('cleanup', exc))
-        for phase, exc in errors[0 if primary_failed else 1:]:
-            print(f'Additional {phase} failure: {exc!r}', file=_monty_sys.stderr)
-        if errors and not primary_failed:
-            raise errors[0][1]
+MONTY_REPORT = """
+_result = _monty_unittest.TestResult()
+_result.failfast = True
+_monty_unittest.BaseTestSuite(_cases).run(_result)
+for _case, _why in _result.skipped:
+    print(f'Monty skipped test {_case.id()}: {_why}')
+if not _result.wasSuccessful():
+    _problems = [f'{_case.id()}: {_message}' for _case, _message in _result.failures + _result.errors]
+    _problems.extend(f'{_case.id()}: unexpected success' for _case in _result.unexpectedSuccesses)
+    raise AssertionError('\\n'.join(_problems))
 """
 
 
@@ -129,7 +101,7 @@ def monty_source(
     """Generate a Monty snippet for the discovered tests, checking exclusions for stale IDs."""
     exclude = exclude or {}
     discovered: set[str] = set()
-    calls: list[str] = []
+    cases: list[str] = []
     for test_id, cls, method in discover(root, path, name):
         if test_id in discovered:
             raise RuntimeError(f'{name}: unittest discovered {test_id} twice')
@@ -138,12 +110,15 @@ def monty_source(
             if report_excluded:
                 print(f'Monty excluded test {test_id}: {exclude[test_id]}', file=sys.stderr)
         else:
-            calls.append(f'_monty_run_unittest(_monty_suite.{cls}, {method!r})\n')
+            cases.append(f'    _monty_suite.{cls}({method!r}),\n')
     if stale := exclude.keys() - discovered:
         raise RuntimeError(f'skips.toml: {name} did not discover {", ".join(sorted(stale))}')
-    if not calls:
+    if not cases:
         raise RuntimeError(f'{name}: no tests selected on Monty')
-    return f'import {name} as _monty_suite\n{MONTY_RUNNER}\n' + ''.join(calls)
+    return (
+        f'import unittest as _monty_unittest\nimport {name} as _monty_suite\n'
+        '_cases = [\n' + ''.join(cases) + ']\n' + MONTY_REPORT
+    )
 
 
 def run(root: str, path: str, name: str) -> str:

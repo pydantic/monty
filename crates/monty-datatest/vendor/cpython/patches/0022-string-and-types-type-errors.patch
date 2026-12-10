@@ -1024,16 +1024,7 @@ Type-check excluded probes and deliberate runtime edge cases without changing up
          self.assertIs(wrapper.__await__(), wrapper)
          # Wrapper proxies duck generators completely:
          self.assertIs(iter(wrapper), wrapper)
-@@ -2549,16 +2549,16 @@
-                     self._i += 1
-             def throw(self, tp, *exc):
-                 self._i = 100
--                if tp is not GeneratorExit:
-+                if tp is not GeneratorExit:  # ty: ignore[unresolved-reference]
-                     raise tp
-             def close(self):
--                self.throw(GeneratorExit)
-+                self.throw(GeneratorExit)  # ty: ignore[unresolved-reference]
+@@ -2556,9 +2556,9 @@
  
          @types.coroutine
          def foo(): return Generator('spam')
