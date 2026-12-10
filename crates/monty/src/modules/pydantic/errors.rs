@@ -229,7 +229,7 @@ fn build(
                 .collect(),
             error_type: error_type.type_str().to_owned(),
             loc: line.loc.iter().rev().map(PendingLoc::materialize).collect(),
-            input_type_name: type_name(&line.input, vm),
+            input_type_name: type_name(&line.input, vm).as_str().to_owned(),
             input: snapshotter.snapshot(&line.input, vm)?,
         });
     }

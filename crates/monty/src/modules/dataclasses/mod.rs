@@ -564,7 +564,7 @@ impl<'h> Installer<'_, 'h> {
     fn has_post_init(&mut self, class_id: HeapId) -> RunResult<bool> {
         if let Self::Decorate(vm) = self {
             let vm = &mut **vm;
-            let name = PyStr::Interned(vm.interns.intern_static(StaticStrings::PostInit));
+            let name = PyStr::from_static(StaticStrings::PostInit, vm.interns);
             match class_getattr(class_id, &name, vm)
                 .and_then(|result| result.map(|result| result.require_synchronous(vm)).transpose())
             {
