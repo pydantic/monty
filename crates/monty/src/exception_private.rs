@@ -1574,6 +1574,14 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(ExcType::ValueError, "bytes must be in range(0, 256)").into()
     }
 
+    /// Creates a ValueError for an integer used as one byte (`in`, `find`, ...) outside 0..=255.
+    ///
+    /// Matches CPython's format: `ValueError: byte must be in range(0, 256)`
+    #[must_use]
+    fn value_error_byte_range() -> RunError {
+        SimpleException::new_msg(ExcType::ValueError, "byte must be in range(0, 256)").into()
+    }
+
     /// Creates the `ValueError` CPython's float-to-string conversion raises for a
     /// precision above `MAX_FLOAT_PRECISION` (`INT_MAX - 1024`).
     ///

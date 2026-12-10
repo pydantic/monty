@@ -7,7 +7,7 @@ use wide::u8x16;
 
 /// A known UTF-8 boundary; both coordinates must refer to the same boundary in the owner.
 #[derive(Clone, Copy)]
-pub(super) struct Anchor {
+pub(crate) struct Anchor {
     pub(super) character: usize,
     pub(super) byte: usize,
 }
