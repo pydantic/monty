@@ -315,6 +315,8 @@ assert hello.stat().st_size == 12
 assert os.fspath(hello) == hello.path
 assert hello.__fspath__() == hello.path
 assert Path(hello) == root / 'hello.txt'
+assert (root / 'subdir' / 'nested.txt').relative_to(entries['subdir']) == Path('nested.txt')
+assert (root / 'subdir' / 'nested.txt').is_relative_to(entries['subdir']) is True
 assert open(hello).read() == 'hello world\n'
 assert sorted(e.name for e in os.scandir(str(root) + '/subdir')) == ['deep', 'nested.txt']
 assert sorted(e.path for e in os.scandir(str(root) + '/subdir/')) == [

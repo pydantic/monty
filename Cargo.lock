@@ -2399,6 +2399,7 @@ dependencies = [
  "unicode-normalization",
  "unicode_names2",
  "wide",
+ "zmij",
 ]
 
 [[package]]

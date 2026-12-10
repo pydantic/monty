@@ -119,7 +119,7 @@ impl MethodKind {
 pub(crate) struct InitPlan {
     /// One entry per field, in signature order.
     fields: Vec<InitField>,
-    /// Whether the class defined `__post_init__` when decorated. CPython's
+    /// Whether the class or a base defined `__post_init__` when decorated. CPython's
     /// generated `__init__` calls `self.__post_init__()` only if so, looking the
     /// hook up at each call.
     post_init: bool,
@@ -528,7 +528,7 @@ fn snapshot_field_inits(method_id: HeapId, slots: &[Option<Value>], vm: &VM<'_>)
 /// Calls `self.__post_init__()`, as CPython's generated `__init__` ends by
 /// doing. A hook removed since decoration raises `AttributeError`; its return
 /// value is discarded.
-fn run_post_init(instance_id: HeapId, vm: &mut VM<'_>) -> RunResult<()> {
+pub(crate) fn run_post_init(instance_id: HeapId, vm: &mut VM<'_>) -> RunResult<()> {
     let Some(post_init) = instance_attr(instance_id, "__post_init__", vm)? else {
         let class_name = class_name(instance_class(instance_id, vm), vm.heap, vm.interns).into_owned();
         return Err(ExcType::attribute_error(&class_name, "__post_init__"));

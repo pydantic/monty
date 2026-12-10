@@ -19,6 +19,7 @@ fn reads_every_key() {
 # call-external = true
 # cpython-requires-decimal = true
 # xfail = ['monty', 'cpython']
+# cpython-main-module = true
 # gc-interval = 200
 # timezone = 'Europe/London'  # trailing comment
 #
@@ -34,6 +35,7 @@ x = 1
         Header {
             call_external: true,
             cpython_requires_decimal: true,
+            cpython_main_module: true,
             xfail: vec![Interpreter::Monty, Interpreter::Cpython],
             gc_interval: Some(200),
             timezone: Some("Europe/London".to_owned()),

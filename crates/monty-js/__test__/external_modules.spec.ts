@@ -360,6 +360,7 @@ test('an invalid module name is refused when a call reaches it', async () => {
     ['for', 'TypeError: externalModules.for is not a valid module name'],
     ['1tools', 'TypeError: externalModules.1tools is not a valid module name'],
     ['json', 'TypeError: externalModules.json is provided by the sandbox and cannot be replaced'],
+    ['pydantic', 'TypeError: externalModules.pydantic is provided by the sandbox and cannot be replaced'],
     ['_io', 'TypeError: externalModules._io is provided by the sandbox and cannot be replaced'],
     ['_stat', 'TypeError: externalModules._stat is provided by the sandbox and cannot be replaced'],
     ['errno', 'TypeError: externalModules.errno is provided by the sandbox and cannot be replaced'],
@@ -396,13 +397,14 @@ test('a sandbox module name is never looked up', async () => {
   await using plain = await pool().checkout()
   const names = (await plain.feedRun('import sys\nlist(sys.builtin_module_names)')) as string[]
   t.true(names.includes('json'))
+  // `HOST_PROBE` rather than `VERSION`, which the sandbox's `pydantic` defines itself.
   const externalModules: ExternalModules = {}
   for (const name of names) {
-    externalModules[name] = new ExternalModule({ VERSION: 99 }, { stubs: 'VERSION: int\n' })
+    externalModules[name] = new ExternalModule({ HOST_PROBE: 99 }, { stubs: 'HOST_PROBE: int\n' })
   }
   await using session = await checkout(externalModules)
   for (const name of names) {
-    t.is(await session.feedRun(`import ${name}\nhasattr(${name}, 'VERSION')`), false)
+    t.is(await session.feedRun(`import ${name}\nhasattr(${name}, 'HOST_PROBE')`), false)
   }
 })
 
