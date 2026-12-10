@@ -27,10 +27,10 @@ use crate::{
     modules::{ModuleFunctions, asyncio::task_call_method, collections::defaultdict::defaultdict_missing},
     py_attrs::NativeMethod,
     types::{
-        GenericAlias, LazyHeapSet, LongInt, Property, PyTrait, Tuple, Type, TypeRef, Union,
+        GenericAlias, LazyHeapSet, LongInt, Property, PyTrait, Type, TypeRef, Union,
         bytes::PyBytes,
         file::unloaded_iteration_error,
-        long_int::{PyInt, arithmetic::float_binary, int_from_bytes},
+        long_int::{PyInt, arithmetic::float_binary},
         numeric::{round_digits, round_float},
         py_trait::PyObjectIdentity,
         str::{PyStr, string_repr_fmt},
@@ -342,38 +342,6 @@ impl<'h> PyValue<'h> {
             Self::Exception(value) => value.py_call_attr(vm, attr, args),
             Self::Task(value) => task_call_method(value, attr, args, vm),
             Self::Builtin(Builtins::Type(ty)) => ty.call_on_class(attr, args, vm),
-            Self::Bool(value) => {
-                match attr.static_string(vm) {
-                    Some(StaticStrings::BitLength) => {
-                        args.check_zero_args("int.bit_length", vm.heap)?;
-                        Ok(CallResult::Value(Value::Int(i64::from(*value))))
-                    }
-                    Some(StaticStrings::BitCount) => {
-                        args.check_zero_args("int.bit_count", vm.heap)?;
-                        Ok(CallResult::Value(Value::Int(i64::from(*value))))
-                    }
-                    Some(StaticStrings::AsIntegerRatio) => {
-                        args.check_zero_args("int.as_integer_ratio", vm.heap)?;
-                        Ok(CallResult::Value(Tuple::two([Value::Int(i64::from(*value)), Value::Int(1)], vm.heap)))
-                    }
-                    Some(StaticStrings::IsInteger) => {
-                        args.check_zero_args("int.is_integer", vm.heap)?;
-                        Ok(CallResult::Value(Value::Bool(true)))
-                    }
-                    Some(StaticStrings::Conjugate) => {
-                        args.check_zero_args("int.conjugate", vm.heap)?;
-                        Ok(CallResult::Value(Value::Int(i64::from(*value))))
-                    }
-                    Some(StaticStrings::ToBytes) => {
-                        PyInt::Small(i64::from(*value)).to_bytes(args, vm).map(CallResult::Value)
-                    }
-                    Some(StaticStrings::FromBytes) => int_from_bytes(args, true, vm).map(CallResult::Value),
-                    _ => {
-                        args.drop_with(vm);
-                        Err(ExcType::attribute_error("bool", attr.as_str(vm)))
-                    }
-                }
-            }
             Self::DefFunction(func_id) => {
                 match annotations::function_call_attr(*func_id, None, &[], attr, args, vm) {
                     Some(result) => result,

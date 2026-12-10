@@ -10,6 +10,8 @@ use std::{
     hash::{Hash, Hasher},
 };
 
+use monty_macros::pyattrs;
+
 use super::LazyHeapSet;
 use crate::{
     args::{ArgValues, FromArgs},
@@ -19,6 +21,7 @@ use crate::{
     hash::HashValue,
     heap::{DropGuard, HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
+    py_attrs::PyAttrs,
     types::{PyTrait, Tuple, Type, TypeRef, str::PyStr},
     value::Value,
 };
@@ -299,27 +302,28 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Slice> {
             _ => Ok(None),
         }
     }
+}
 
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
-        match attr.static_string(vm) {
-            Some(StaticStrings::Indices) => {
-                let args = args.reject_kwargs("slice.indices", vm.heap)?;
-                let len_val = args.get_one_arg("slice.indices", vm.heap)?;
-                defer_drop!(len_val, vm);
-                let index = len_val.saturating_index(vm)?;
-                if index < 0 {
-                    return Err(ExcType::value_error("length should not be negative"));
-                }
-                let len_usize = usize::try_from(index).unwrap_or(usize::MAX);
-                let this = self.get(vm.heap);
-                let (start, stop, step) = this.indices(len_usize)?;
-                Ok(CallResult::Value(Tuple::three(
-                    [Value::Int(start), Value::Int(stop), Value::Int(step)],
-                    vm.heap,
-                )))
-            }
-            _ => Err(ExcType::attribute_error_method(Type::Slice, attr, args, vm)),
+pub(crate) struct PySliceImpl;
+
+#[pyattrs]
+impl<'heap> PyAttrs<'heap> for PySliceImpl {
+    type Receiver = HeapObjectRead<'heap, Slice>;
+
+    #[pymethod(Indices)]
+    fn indices<'h>(slice: &HeapObjectRead<'h, Slice>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let len_val = args.get_one_arg("slice.indices", vm.heap)?;
+        defer_drop!(len_val, vm);
+        let index = len_val.saturating_index(vm)?;
+        if index < 0 {
+            return Err(ExcType::value_error("length should not be negative"));
         }
+        let len_usize = usize::try_from(index).unwrap_or(usize::MAX);
+        let (start, stop, step) = slice.get(vm.heap).indices(len_usize)?;
+        Ok(Tuple::three(
+            [Value::Int(start), Value::Int(stop), Value::Int(step)],
+            vm.heap,
+        ))
     }
 }
 

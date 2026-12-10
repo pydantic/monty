@@ -666,6 +666,7 @@ native_types! {
         .sync_iterable()
         .ctor(Constructor::Value(Range::init)),
     Slice("slice")
+        .attrs(super::slice::PySliceImpl::TABLE)
         .builtin()
         .class_getitem()
         .ctor(Constructor::Value(Slice::init)),

@@ -14,7 +14,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult},
     types::{
         numeric::float_as_ratio,
-        unicode_type::{decimal_value, is_space},
+        unicode_type::{ascii_decimal_digits, is_space},
     },
 };
 
@@ -26,12 +26,7 @@ use crate::{
 /// range; fails outright only for a coefficient beyond [`MAX_DIGITS`].
 pub(crate) fn parse_str(text: &str) -> RunResult<Result<Decimal, Condition>> {
     let trimmed = text.trim_matches(is_space);
-    let mut chars: Vec<char> = Vec::with_capacity(trimmed.len());
-    for c in trimmed.chars() {
-        if c != '_' {
-            chars.push(decimal_value(c).map_or(c, |d| char::from_digit(d, 10).expect("digit below ten")));
-        }
-    }
+    let chars: Vec<char> = ascii_decimal_digits(trimmed).chars().filter(|&c| c != '_').collect();
     let mut pos = 0;
     let sign = match chars.first() {
         Some('-') => {

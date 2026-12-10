@@ -573,6 +573,7 @@ fn error_message(error: &JiterError, bytes: &[u8]) -> (Cow<'static, str>, usize)
             }
         }
         JsonErrorType::TrailingCharacters => at("Extra data"),
+        JsonErrorType::ControlCharacterWhileParsingString => at("Invalid control character at"),
         kind => (kind.to_string().into(), error.index),
     }
 }
@@ -587,14 +588,15 @@ fn malformed_token(bytes: &[u8], index: usize, from_index: bool) -> Option<(&'st
         .iter()
         .rposition(|byte| !is_token_byte(*byte))
         .map_or(0, |before| before + 1);
-    let token_len = bytes[start..].iter().take_while(|byte| is_token_byte(**byte)).count();
-    let valid = value_prefix_len(&bytes[start..start + token_len]);
-    if token_len == 0 || valid == token_len || (start == index && !from_index) {
+    if start == index && !from_index {
+        return None;
+    }
+    let after = start + value_prefix_len(&bytes[start..]);
+    if !bytes.get(after).copied().is_some_and(is_token_byte) {
         None
-    } else if valid == 0 {
+    } else if after == start {
         Some(("Expecting value", start))
     } else {
-        let after = start + valid;
         let message = match scan_context(bytes, after).open {
             Some(_) => "Expecting ',' delimiter",
             None => "Extra data",
@@ -636,8 +638,11 @@ fn number_prefix_len(token: &[u8]) -> usize {
         return 0;
     }
     let mut end = sign + integer;
-    if token.get(end) == Some(&b'.') && digits(end + 1) > 0 {
-        end += 1 + digits(end + 1);
+    if token.get(end) == Some(&b'.') {
+        let fraction = digits(end + 1);
+        if fraction > 0 {
+            end += 1 + fraction;
+        }
     }
     if matches!(token.get(end), Some(b'e' | b'E')) {
         let exponent_sign = usize::from(matches!(token.get(end + 1), Some(b'+' | b'-')));
