@@ -95,6 +95,21 @@ fn stat_import_does_not_suspend() {
     assert_eq!(done.into_complete(), Some(MontyObject::string("-rw-r--r--")));
 }
 
+/// The vendored numeric modules resolve their dependencies without reaching the host.
+#[test]
+fn statistics_import_does_not_suspend() {
+    let done = start(
+        "import statistics\nfrom fractions import Fraction\nstr(statistics.mean([Fraction(1, 3), Fraction(1, 2)]))",
+    );
+    assert_eq!(done.into_complete(), Some(MontyObject::string("5/12")));
+}
+
+#[test]
+fn legacy_statistics_namespace_is_not_bundled() {
+    let call = start("import _monty.statistics").into_os_call().unwrap();
+    assert!(matches!(call.function_call, OsFunctionCall::Import(args) if args.module == "_monty"));
+}
+
 /// A reserved accelerator is unavailable even when the host can answer imports.
 #[test]
 fn stat_accelerator_import_fails_without_suspending() {

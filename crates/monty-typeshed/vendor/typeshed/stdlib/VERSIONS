@@ -25,6 +25,7 @@ datetime: 3.0-
 decimal: 3.0-
 errno: 3.0-
 fnmatch: 3.0-
+fractions: 3.0-
 functools: 3.0-
 genericpath: 3.0-  # not importable at runtime, only for type checking (posixpath re-exports from it)
 hashlib: 3.0-
@@ -34,6 +35,7 @@ itertools: 3.0-
 json: 3.0-
 keyword: 3.0-
 math: 3.0-
+numbers: 3.0-  # not importable at runtime, only for type checking
 operator: 3.0-
 os: 3.0-
 os.path: 3.0-

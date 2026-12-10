@@ -22,6 +22,7 @@ import token
 import tomllib
 from collections.abc import Iterator
 from dataclasses import dataclass
+from fractions import Fraction
 from io import BufferedReader, BufferedWriter, BytesIO, StringIO, TextIOWrapper
 from pathlib import Path
 from typing import Any, Literal, LiteralString, TextIO, assert_type, cast, get_type_hints
@@ -894,16 +895,19 @@ assert_type(this.d, dict[str, str])
 
 # === statistics ===
 
-assert_type(statistics.mean([1, 2, 3]), float)
+assert_type(statistics.mean([1.0, 2.0, 3.0]), float)
+assert_type(statistics.mean([Fraction(1, 3), Fraction(1, 2)]), Fraction)
+assert_type(statistics.mean([decimal.Decimal('1.2')]), decimal.Decimal)
+assert_type(statistics.NormalDist().inv_cdf(0.75), float)
 assert_type(statistics.fmean([1, 2.5], weights=[1, 2]), float)
 assert_type(statistics.median([1.5, 2.5]), float)
 assert_type(statistics.median_low(['a', 'b']), str)
 assert_type(statistics.mode(['a', 'b']), str)
 assert_type(statistics.multimode([1, 1, 2]), list[int])
 assert_type(statistics.stdev([1.0, 2.0], xbar=1.5), float)
-assert_type(statistics.pvariance([1, 2]), float)
-assert_type(statistics.quantiles([1, 2, 3, 4], n=4, method='inclusive'), list[float])
-assert_type(statistics.StatisticsError('x'), statistics.StatisticsError)
+assert_type(statistics.pvariance([1.0, 2.0]), float)
+assert_type(statistics.quantiles([1.0, 2.0, 3.0, 4.0], n=4, method='inclusive'), list[float])
+assert_type(statistics.StatisticsError('x'), ValueError)
 
 # === io ===
 

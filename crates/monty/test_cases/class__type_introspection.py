@@ -15,7 +15,6 @@ import itertools
 import pathlib
 import random
 import re
-import statistics
 import sys
 import textwrap
 import tomllib
@@ -101,7 +100,6 @@ for stdlib_ty, qualname, modname in [
     (tomllib.TOMLDecodeError, 'TOMLDecodeError', 'tomllib'),
     (binascii.Error, 'Error', 'binascii'),
     (binascii.Incomplete, 'Incomplete', 'binascii'),
-    (statistics.StatisticsError, 'StatisticsError', 'statistics'),
     (typing.Union, 'Union', 'typing'),
     (type(list[int]), 'GenericAlias', 'types'),
 ]:

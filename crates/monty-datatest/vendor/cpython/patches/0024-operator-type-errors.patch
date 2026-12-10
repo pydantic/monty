@@ -5,10 +5,11 @@ and `vars` and `dir`, which Monty does not provide (their tests are excluded on 
 
 --- a/test/test_operator.py
 +++ b/test/test_operator.py
-@@ -1,8 +1,21 @@
+@@ -1,9 +1,22 @@
  import unittest
  import sys
  from decimal import Decimal
+ from fractions import Fraction
 +from typing import TYPE_CHECKING, Any
  
  from test import support
@@ -26,7 +27,7 @@ and `vars` and `dir`, which Monty does not provide (their tests are excluded on 
 +    _OperatorPickleTestCase = object
  
  if sys.platform == 'monty':
-     # Monty has no _operator, inspect, pickle, weakref or fractions; the skip decorators and skips.toml cover the
+     # Monty has no _operator, inspect, pickle or weakref; the skip decorators and skips.toml cover the
 @@ -54,12 +67,12 @@
          raise ZeroDivisionError
  

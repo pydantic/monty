@@ -214,6 +214,7 @@ pub const SANDBOX_MODULE_NAMES: &[&str] = &[
     "_io",
     "_operator",
     "_stat",
+    "_statistics",
     "annotationlib",
     "asyncio",
     "base64",
@@ -229,6 +230,7 @@ pub const SANDBOX_MODULE_NAMES: &[&str] = &[
     "decimal",
     "errno",
     "fnmatch",
+    "fractions",
     "functools",
     "gc",
     "hashlib",
@@ -272,6 +274,7 @@ pub const CHECKER_MODULE_NAMES: &[&str] = &[
     "abc",
     "enum",
     "genericpath",
+    "numbers",
     "ty_extensions",
     "typing_extensions",
 ];

@@ -273,6 +273,40 @@ Dynamic.self_ref = Dynamic
         .unwrap();
 }
 
+/// Commit 1bed83a82 wrote this version 18 fixture before `statistics` was vendored.
+#[test]
+fn native_statistics_references_survive_vendoring() {
+    let bytes = include_bytes!("fixtures/statistics_native_v18.bin");
+    let Session::Idle(mut repl) = Dump::load(bytes).unwrap().state else {
+        panic!("expected an idle session");
+    };
+    repl.feed_run(
+        r"
+import statistics
+from fractions import Fraction
+
+assert saved_module.mean is saved_mean
+assert statistics.mean is not saved_mean
+assert id(saved_mean) == mean_id
+assert hash(saved_mean) == mean_hash
+assert saved_mean([1, 3]) == 2
+assert statistics.mean([Fraction(1, 3), Fraction(1, 2)]) == Fraction(5, 12)
+assert statistics.StatisticsError is ValueError
+assert saved_module.StatisticsError is SavedError
+assert SavedError is not ValueError
+try:
+    saved_mean([])
+except SavedError as exc:
+    assert str(exc) == 'mean requires at least one data point'
+else:
+    assert False, 'expected StatisticsError'
+",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+}
+
 /// Checks that the current-version fixture still loads and runs.
 /// If the format changed, check both compatibility directions against published releases
 /// before updating the fixture with `UPDATE_DUMP_FIXTURE=1 cargo test -p monty --test dump_compat`.

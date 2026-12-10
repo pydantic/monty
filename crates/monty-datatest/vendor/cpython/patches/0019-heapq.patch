@@ -1,11 +1,11 @@
 Let test_heapq load and run on Monty with the same calls and assertions.
-Monty has no `_heapq`, `doctest` or `operator`; `skipUnless` skips the C classes and the Python classes use a local `itemgetter`.
+Monty has no `_heapq` or `doctest`; `skipUnless` skips the C classes.
 The merge doctests that `load_tests` adds are dropped: the Monty runner needs module-level TestCases.
 Monty does not parse chained class-variable assignment, so `CmpErr` assigns its comparison aliases one per line.
 
 --- a/test/test_heapq.py
 +++ b/test/test_heapq.py
-@@ -1,15 +1,25 @@
+@@ -1,15 +1,20 @@
  """Unittests for heapq."""
  
  import random
@@ -16,7 +16,7 @@ Monty does not parse chained class-variable assignment, so `CmpErr` assigns its 
 -from test.support import import_helper
 +
  from unittest import TestCase, skipUnless
--from operator import itemgetter
+ from operator import itemgetter
 -
 -py_heapq = import_helper.import_fresh_module('heapq', blocked=['_heapq'])
 -c_heapq = import_helper.import_fresh_module('heapq', fresh=['_heapq'])
@@ -25,20 +25,14 @@ Monty does not parse chained class-variable assignment, so `CmpErr` assigns its 
 +    # Monty has no _heapq, so skipUnless skips the C classes.
 +    import heapq as py_heapq
 +    c_heapq = None
-+
-+    def itemgetter(*items):
-+        if len(items) == 1:
-+            return lambda obj: obj[items[0]]
-+        return lambda obj: tuple(obj[i] for i in items)
 +else:
-+    from operator import itemgetter
 +    from test.support import import_helper
 +    py_heapq = import_helper.import_fresh_module('heapq', blocked=['_heapq'])
 +    c_heapq = import_helper.import_fresh_module('heapq', fresh=['_heapq'])
  
  # _heapq.nlargest/nsmallest are saved in heapq._nlargest/_smallest when
  # _heapq is imported, so check them there
-@@ -27,23 +37,6 @@
+@@ -27,23 +32,6 @@
          for fname in func_names:
              self.assertEqual(getattr(c_heapq, fname).__module__, '_heapq', fname)
  
@@ -62,7 +56,7 @@ Monty does not parse chained class-variable assignment, so `CmpErr` assigns its 
  
  class TestHeap:
  
-@@ -423,7 +416,11 @@
+@@ -423,7 +411,11 @@
      "Dummy element that always raises an error during comparison"
      def __eq__(self, other):
          raise ZeroDivisionError

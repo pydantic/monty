@@ -288,10 +288,7 @@
 
 [suites."test_bisect.py".exclude]
 "test.test_bisect.TestBisectC.test_large_pyrange" = "Monty's bisect does not accept user-defined sequences."
-"test.test_bisect.TestBisectC.test_lt_returns_non_bool" = "Monty does not dispatch user-defined ordering methods."
-"test.test_bisect.TestBisectC.test_lt_returns_notimplemented" = "Monty does not dispatch user-defined ordering methods."
 "test.test_bisect.TestBisectC.test_precomputed_userlist" = "Monty does not provide collections.UserList."
-"test.test_bisect.TestErrorHandlingC.test_cmp_err" = "Monty does not dispatch user-defined ordering methods."
 "test.test_bisect.TestInsortC.test_listDerived" = "Monty does not support subclassing list."
 "test.test_bisect.TestInsortC.test_vsBuiltinSort_userlist" = "Monty does not provide collections.UserList."
 # The C cases cover Monty's sole bisect implementation.
@@ -322,10 +319,9 @@
 "test.test_bisect.TestInsortPython.test_vsBuiltinSort_userlist" = "Duplicates the C case on Monty."
 
 [suites."test_bool.py".exclude]
-"test.test_bool.BoolTest.test_blocked" = "Monty does not treat __bool__ or __len__ set to None as disabling the protocol."
-"test.test_bool.BoolTest.test_bool_called_at_least_once" = "Monty folds the truth test in `if x or True` without invoking __bool__."
+"test.test_bool.BoolTest.test_blocked" = "Monty does not dispatch __len__ for user-defined instances."
 "test.test_bool.BoolTest.test_bool_new" = "Monty does not expose bool.__new__."
-"test.test_bool.BoolTest.test_convert_to_bool" = "Monty coerces non-bool return values from __bool__ and does not allow subclassing int."
+"test.test_bool.BoolTest.test_convert_to_bool" = "Monty does not support subclassing int or dispatching __len__ for user-defined instances."
 "test.test_bool.BoolTest.test_fileclosed" = "Requires CPython os_helper and a writable fixture directory."
 "test.test_bool.BoolTest.test_from_bytes" = "Monty does not expose bool.from_bytes."
 "test.test_bool.BoolTest.test_invert_warnings" = "Monty does not emit DeprecationWarning for bool inversion."
@@ -365,9 +361,6 @@
 "test.test_copy.TestCopy.test_deepcopy_list_subclass" = "Monty does not support subclassing native containers."
 "test.test_copy.TestCopy.test_deepcopy_reduce" = "Monty copy does not consult the pickle reduction protocol."
 "test.test_copy.TestCopy.test_deepcopy_reduce_ex" = "Monty copy does not consult the pickle reduction protocol."
-"test.test_copy.TestCopy.test_deepcopy_reflexive_dict" = "The test patch imports the operator comparison functions only off Monty, together with copyreg and weakref."
-"test.test_copy.TestCopy.test_deepcopy_reflexive_list" = "The test patch imports the operator comparison functions only off Monty, together with copyreg and weakref."
-"test.test_copy.TestCopy.test_deepcopy_reflexive_tuple" = "The test patch imports the operator comparison functions only off Monty, together with copyreg and weakref."
 "test.test_copy.TestCopy.test_deepcopy_registry" = "Monty does not provide copyreg."
 "test.test_copy.TestCopy.test_deepcopy_tuple_subclass" = "Monty does not support subclassing native containers."
 "test.test_copy.TestCopy.test_deepcopy_weakkeydict" = "Monty does not provide weakref."
@@ -429,13 +422,9 @@
 "test.test_fnmatch.TranslateTestCase.test_star_indices_locations" = "Monty does not expose the private fnmatch._translate helper."
 
 [suites."test_heapq.py".exclude]
-"test.test_heapq.TestErrorHandlingPython.test_cmp_err" = "User comparison dunders are not dispatched (see limitations/classes.md)."
 "test.test_heapq.TestErrorHandlingPython.test_comparison_operator_modifying_heap" = "Monty cannot subclass int (see limitations/classes.md)."
 "test.test_heapq.TestErrorHandlingPython.test_comparison_operator_modifying_heap_two_heaps" = "Monty cannot subclass int (see limitations/classes.md)."
-"test.test_heapq.TestErrorHandlingPython.test_heappop_mutating_heap" = "User comparison dunders are not dispatched (see limitations/classes.md)."
-"test.test_heapq.TestErrorHandlingPython.test_heappush_mutating_heap" = "User comparison dunders are not dispatched (see limitations/classes.md)."
 "test.test_heapq.TestErrorHandlingPython.test_iterable_args" = "Monty does not iterate a class that defines only __getitem__ (see limitations/classes.md)."
-"test.test_heapq.TestHeapPython.test_comparison_operator" = "User comparison dunders are not dispatched (see limitations/classes.md)."
 "test.test_heapq.TestHeapPython.test_merge_stability" = "Monty cannot subclass int (see limitations/classes.md)."
 
 # The C cases cover Monty's sole JSON implementation.
@@ -690,7 +679,6 @@
 "test.test_operator.PyOperatorTestCase.test_attrgetter" = "User __getattr__ is not dispatched (see limitations/classes.md)."
 "test.test_operator.PyOperatorTestCase.test_attrgetter_signature" = "Monty does not provide inspect."
 "test.test_operator.PyOperatorTestCase.test_dunder_is_original" = "Monty does not provide dir()."
-"test.test_operator.PyOperatorTestCase.test_index" = "Monty does not provide the fractions module."
 "test.test_operator.PyOperatorTestCase.test_indexOf" = "Monty's enumerate is eager, so indexOf consumes the whole iterator (see limitations/modules.md)."
 "test.test_operator.PyOperatorTestCase.test_inplace" = "User in-place dunders are not dispatched (see limitations/classes.md)."
 "test.test_operator.PyOperatorTestCase.test_itemgetter" = "Monty cannot subclass tuple (see limitations/classes.md)."
@@ -699,8 +687,6 @@
 "test.test_operator.PyOperatorTestCase.test_methodcaller_cyclic_gc" = "Monty does not provide the weakref module."
 "test.test_operator.PyOperatorTestCase.test_methodcaller_signature" = "Monty does not provide inspect."
 "test.test_operator.PyOperatorTestCase.test_ne" = "User __ne__ is not dispatched (see limitations/classes.md)."
-"test.test_operator.PyOperatorTestCase.test_not_" = "User __bool__ is not dispatched (see limitations/classes.md)."
-"test.test_operator.PyOperatorTestCase.test_truth" = "User __bool__ is not dispatched (see limitations/classes.md)."
 "test.test_operator.PyPyOperatorPickleTestCase.test_attrgetter" = "Monty does not provide the pickle module."
 "test.test_operator.PyPyOperatorPickleTestCase.test_itemgetter" = "Monty does not provide the pickle module."
 "test.test_operator.PyPyOperatorPickleTestCase.test_methodcaller" = "Monty does not provide the pickle module."

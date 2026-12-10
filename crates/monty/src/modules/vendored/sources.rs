@@ -10,6 +10,11 @@ pub(super) const SOURCES: &[VendoredSource] = &[
         source: include_str!("../../../stdlib/Lib/colorsys.py"),
     },
     VendoredSource {
+        name: "fractions",
+        file: "fractions.py",
+        source: include_str!("../../../stdlib/Lib/fractions.py"),
+    },
+    VendoredSource {
         name: "heapq",
         file: "heapq.py",
         source: include_str!("../../../stdlib/Lib/heapq.py"),
@@ -43,6 +48,11 @@ pub(super) const SOURCES: &[VendoredSource] = &[
         name: "stat",
         file: "stat.py",
         source: include_str!("../../../stdlib/Lib/stat.py"),
+    },
+    VendoredSource {
+        name: "statistics",
+        file: "statistics.py",
+        source: include_str!("../../../stdlib/Lib/statistics.py"),
     },
     VendoredSource {
         name: "string",

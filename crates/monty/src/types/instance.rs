@@ -9,6 +9,7 @@ use crate::{
     bytecode::{CallResult, RunReentryGuard, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    expressions::CmpOperator,
     frozen::{FrozenFunction, FrozenFunctions},
     hash::{HashValue, identity_hash},
     heap::{
@@ -213,6 +214,21 @@ macro_rules! instance_binary_slots {
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
+    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
+        match instance_call_dunder_sync(self.id(), "__bool__", None, vm)? {
+            None => Ok(true),
+            Some(Value::Bool(value)) => Ok(value),
+            Some(result) => {
+                defer_drop!(result, vm);
+                Err(ExcType::type_error(format!(
+                    "{}.__bool__() must return a bool, not {}",
+                    self.py_type_name(vm),
+                    result.py_type_name(vm),
+                )))
+            }
+        }
+    }
+
     fn py_abs_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         instance_call_dunder_sync(self.id(), "__abs__", None, vm)
     }
@@ -746,7 +762,7 @@ fn call_dunder_args_sync(
     }
 }
 
-/// Numeric binary slots alone translate `NotImplemented` into reflected fallback.
+/// Binary slots translate `NotImplemented` into reflected fallback.
 fn call_binary_dunder(
     self_id: HeapId,
     dunder: &'static str,
@@ -937,6 +953,29 @@ pub(crate) fn instance_user_eq(self_id: HeapId, other: &Value, vm: &mut VM<'_>) 
     } else {
         Ok(None)
     }
+}
+
+/// Calls an instance's ordering slot, preserving its return value unless it declines.
+pub(crate) fn instance_user_order(
+    lhs: &Value,
+    rhs: &Value,
+    op: CmpOperator,
+    vm: &mut VM<'_>,
+) -> RunResult<Option<Value>> {
+    let Some(id) = lhs
+        .ref_id()
+        .filter(|id| matches!(vm.heap.get(*id), HeapData::Instance(_)))
+    else {
+        return Ok(None);
+    };
+    let dunder = match op {
+        CmpOperator::Lt => "__lt__",
+        CmpOperator::LtE => "__le__",
+        CmpOperator::Gt => "__gt__",
+        CmpOperator::GtE => "__ge__",
+        _ => unreachable!("not an ordering operator"),
+    };
+    call_binary_dunder(id, dunder, ArgValues::One(rhs.clone_with_heap(vm.heap)), vm)
 }
 
 /// Dispatches a user-defined `__hash__`, enforcing CPython's integer-return

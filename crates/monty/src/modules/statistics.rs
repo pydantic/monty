@@ -1,16 +1,4 @@
-//! Implementation of the `statistics` module's core functions.
-//!
-//! CPython sums `int` and `float` data exactly (via `fractions.Fraction`) and rounds
-//! once at the end, so results are correctly rounded rather than accumulating float
-//! error. Monty has no `fractions` module, so the same exact arithmetic is done here
-//! on `BigInt`s: every finite float is an integer over a power of two, which lets a
-//! sum be kept as one `BigInt` numerator over `2**exp` and reduced only at the end.
-//!
-//! Only `int`, `bool` and `float` data are supported by the exact functions; other
-//! numeric types (`Decimal`, `Fraction`) raise the same `TypeError` CPython raises for
-//! a type with no numerator/denominator. `NormalDist`, `kde`, `kde_random`,
-//! `geometric_mean`, `harmonic_mean`, `median_grouped`, `covariance`, `correlation`
-//! and `linear_regression` are not provided.
+//! Native statistics callables retained for references in older dumps.
 
 use num_bigint::BigInt;
 use num_integer::Integer;
@@ -22,12 +10,11 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{DropGuard, HeapReadOutput},
-    intern::StaticStrings,
-    modules::{ModuleFunctions, collections::counter_init, math},
+    modules::{collections::counter_init, math},
     resource_checks::try_vec_with_capacity,
     sorting::{py_lt, sort_values},
     types::{
-        List, Module, PyTrait, Type,
+        List, PyTrait, Type,
         iter::collect_owned_iterable,
         long_int::{LongInt, bigint_true_divide},
     },
@@ -51,29 +38,6 @@ pub(crate) enum StatisticsFunctions {
     Stdev = 9,
     Variance = 10,
     Quantiles = 11,
-}
-
-/// Creates the module and its `StatisticsError` exception type.
-pub fn create_module(vm: &mut VM<'_>) -> Module {
-    let mut module = Module::new(StaticStrings::Statistics, vm.interns);
-    for (name, function) in [
-        (StaticStrings::Mean, StatisticsFunctions::Mean),
-        (StaticStrings::Fmean, StatisticsFunctions::Fmean),
-        (StaticStrings::Median, StatisticsFunctions::Median),
-        (StaticStrings::MedianLow, StatisticsFunctions::MedianLow),
-        (StaticStrings::MedianHigh, StatisticsFunctions::MedianHigh),
-        (StaticStrings::Mode, StatisticsFunctions::Mode),
-        (StaticStrings::Multimode, StatisticsFunctions::Multimode),
-        (StaticStrings::Pstdev, StatisticsFunctions::Pstdev),
-        (StaticStrings::Pvariance, StatisticsFunctions::Pvariance),
-        (StaticStrings::Stdev, StatisticsFunctions::Stdev),
-        (StaticStrings::Variance, StatisticsFunctions::Variance),
-        (StaticStrings::Quantiles, StatisticsFunctions::Quantiles),
-    ] {
-        module.set_attr(name, Value::ModuleFunction(ModuleFunctions::Statistics(function)), vm);
-    }
-    module.set_attr(StaticStrings::StatisticsError, Value::from(Type::StatisticsError), vm);
-    module
 }
 
 /// Dispatches a call to a `statistics` function.

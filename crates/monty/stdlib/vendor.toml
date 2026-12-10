@@ -18,6 +18,7 @@ archive_sha256 = "0b5aa12cf0166e778fb3968137d6232ab888371ba84384fa384e75aaa9d0c4
 # Paths under CPython's `Lib/`; `pkg/__init__.py` makes `pkg` a package.
 files = [
     "colorsys.py",
+    "fractions.py",
     "heapq.py",
     "io.py",
     "keyword.py",
@@ -25,6 +26,7 @@ files = [
     "quopri.py",
     "shlex.py",
     "stat.py",
+    "statistics.py",
     "string/__init__.py",
     "textwrap.py",
     "this.py",
