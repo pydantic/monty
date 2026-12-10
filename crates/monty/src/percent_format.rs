@@ -852,6 +852,7 @@ fn format_integer<T: Target>(
     argument: &FormatArgument,
     vm: &mut VM<'_>,
 ) -> RunResult<T::Output> {
+    // Fast path: borrow an integer or convert a small numeric operand directly.
     let exact = match value {
         Value::Bool(b) => Some(PyInt::Small(i64::from(*b))),
         Value::Float(n) if base == 10 => n.to_i64().map(PyInt::Small),
@@ -872,6 +873,7 @@ fn render_integer<'h, T: Target>(
     spec: &Directive,
     vm: &VM<'h>,
 ) -> RunResult<T::Output> {
+    // Fast path: write signed decimal digits directly when no padding is requested.
     if let PyInt::Small(n) = operand
         && base == 10
         && spec.width == 0

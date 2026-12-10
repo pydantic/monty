@@ -806,6 +806,7 @@ fn math_nextafter(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         return Ok(Value::Float(libm::nextafter(x, y)));
     }
 
+    // Fast path: narrow an immediate integer without building an owned index view.
     let steps = if let Value::Int(n) = steps {
         u64::try_from(*n).ok()
     } else {

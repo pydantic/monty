@@ -562,6 +562,7 @@ fn randrange(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResul
     defer_drop!(stop, vm);
     defer_drop!(step, vm);
 
+    // Fast path: use immediate bounds and step without building owned index views.
     let small_range = match (start, stop, step.as_ref()) {
         (Value::Int(limit), Value::None, None | Some(Value::Int(1))) => Some((0, *limit, 1)),
         (Value::Int(first), Value::Int(limit), None) => Some((*first, *limit, 1)),
