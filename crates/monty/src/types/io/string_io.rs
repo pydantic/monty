@@ -13,6 +13,7 @@
 use std::{fmt::Write, iter, ops::Range};
 
 use monty_macros::pyattrs;
+use monty_types::ResourceTracker;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -95,13 +96,7 @@ impl StringIo {
                         &value.py_type_name(vm),
                     ));
                 };
-                let text = text.as_str();
-                vm.heap.tracker().check_allocation(stream.translation_cost(text))?;
-                let text = stream.translate(text.to_owned());
-                vm.heap
-                    .tracker()
-                    .check_pending_allocation(stream.write_growth(&text)?)?;
-                stream.write(&text);
+                stream.write_text(text.as_str(), vm.heap.tracker())?;
                 stream.seek_to(0);
             }
         }
@@ -163,31 +158,24 @@ impl StringIo {
         self.pos.saturating_sub(self.char_len)
     }
 
-    /// Applies the newline mode to `text` as `write()` stores it, recording
-    /// its line endings for `newlines` in the universal modes.
-    fn translate(&mut self, text: String) -> String {
-        match self.newline {
-            Newline::Universal => {
-                self.seen.record(&text);
-                translate_newlines(&text)
-            }
-            Newline::Passthrough => {
-                self.seen.record(&text);
-                text
-            }
-            newline => newline.translate_write(text).0,
-        }
-    }
-
-    /// The bytes the owned copy of `text` and its newline translation take before
-    /// [`Self::write`]: `'\r\n'` can double the text.
-    fn translation_cost(&self, text: &str) -> usize {
-        let translated = match self.newline {
-            Newline::Universal | Newline::Cr => text.len(),
-            Newline::CrLf => text.len().saturating_mul(2),
-            Newline::Lf | Newline::Passthrough => 0,
+    /// Records the original line endings and writes the translated text at the current position.
+    fn write_text(&mut self, text: &str, tracker: &ResourceTracker) -> RunResult<()> {
+        let translated = if self.newline == Newline::Universal && text.contains('\r') {
+            tracker.check_allocation(text.len())?;
+            Some(translate_newlines(text))
+        } else if let Some(replacement) = self.newline.write_replacement(text) {
+            tracker.check_allocation(text.len().saturating_mul(replacement.len()))?;
+            Some(text.replace('\n', replacement))
+        } else {
+            None
         };
-        text.len().saturating_add(translated)
+        if self.newline.is_universal() {
+            self.seen.record(text);
+        }
+        let text = translated.as_deref().unwrap_or(text);
+        tracker.check_pending_allocation(self.write_growth(text)?)?;
+        self.write(text);
+        Ok(())
     }
 
     /// The bytes [`Self::write`] will allocate for `text`, for callers to
@@ -576,17 +564,11 @@ impl<'h> HeapObjectRead<'h, StringIo> {
         let Some(text) = PyStr::from_value(text, vm) else {
             return Err(ExcType::type_error_string_argument_expected(&text.py_type_name(vm)));
         };
-        let text = text.as_str();
-        let stream = self.get(vm.heap);
+        let tracker = vm.heap.tracker();
+        let stream = self.get_mut(vm.heap);
         ensure_open(stream)?;
-        vm.heap.tracker().check_allocation(stream.translation_cost(text))?;
-        let text = text.to_owned();
-        let written = position_value(text.chars().count());
-        let text = self.get_mut(vm.heap).translate(text);
-        let growth = self.get(vm.heap).write_growth(&text)?;
-        vm.heap.tracker().check_pending_allocation(growth)?;
-        self.get_mut(vm.heap).write(&text);
-        Ok(written)
+        stream.write_text(text.as_str(), tracker)?;
+        Ok(position_value(text.chars().count()))
     }
 
     /// `writelines(lines, /)`, `IOBase`'s: `write()` for each item.

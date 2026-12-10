@@ -99,7 +99,7 @@ fn render(
 ) -> RunResult<String> {
     vm.heap.tracker().check_time()?;
     let bytes = template.as_bytes();
-    let mut output = String::new();
+    let mut output = StringBuilder::new(vm.heap.tracker());
     let mut literal_start = 0;
     let mut index = 0;
     let mut steps = 0;
@@ -109,9 +109,9 @@ fn render(
         steps += 1;
         match bytes[index] {
             b'{' => {
-                output = push_tracked(output, &template[literal_start..index], vm)?;
+                output.push_str(&template[literal_start..index])?;
                 if bytes.get(index + 1) == Some(&b'{') {
-                    output = push_tracked(output, "{", vm)?;
+                    output.push('{')?;
                     index += 2;
                 } else {
                     if index + 1 == bytes.len() {
@@ -119,15 +119,15 @@ fn render(
                     }
                     let (formatted, next) =
                         render_field(template, index + 1, arguments, numbering, recursion_remaining, vm)?;
-                    output = push_tracked(output, &formatted, vm)?;
+                    output.push_str(&formatted)?;
                     index = next;
                 }
                 literal_start = index;
             }
             b'}' => {
-                output = push_tracked(output, &template[literal_start..index], vm)?;
+                output.push_str(&template[literal_start..index])?;
                 if bytes.get(index + 1) == Some(&b'}') {
-                    output = push_tracked(output, "}", vm)?;
+                    output.push('}')?;
                     index += 2;
                     literal_start = index;
                 } else {
@@ -138,7 +138,8 @@ fn render(
         }
     }
 
-    push_tracked(output, &template[literal_start..], vm)
+    output.push_str(&template[literal_start..])?;
+    output.finish_raw()
 }
 
 /// Resolves and formats one replacement field in CPython error order.
@@ -468,13 +469,6 @@ fn decimal_index(field: &str, vm: &VM<'_>) -> RunResult<Option<usize>> {
             .ok_or_else(|| value_error("Too many decimal digits in format string"))?;
     }
     Ok(Some(index))
-}
-
-/// Appends a fragment while preserving `StringBuilder` resource accounting.
-pub(crate) fn push_tracked(output: String, text: &str, vm: &VM<'_>) -> RunResult<String> {
-    let mut builder = StringBuilder::from_existing(output, vm.heap.tracker());
-    builder.push_str(text)?;
-    builder.finish_raw()
 }
 
 /// Builds a `ValueError` for a malformed format string.

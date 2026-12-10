@@ -69,17 +69,22 @@ impl Newline {
     /// original char count when the payload changed, since `write()` reports
     /// the length of the text it was given rather than what was stored.
     pub(crate) fn translate_write(self, text: String) -> (String, Option<usize>) {
-        let replacement = match self {
-            Self::Cr => "\r",
-            Self::CrLf => "\r\n",
-            Self::Universal | Self::Passthrough | Self::Lf => return (text, None),
-        };
-        if text.contains('\n') {
+        if let Some(replacement) = self.write_replacement(&text) {
             let chars = text.chars().count();
             (text.replace('\n', replacement), Some(chars))
         } else {
             (text, None)
         }
+    }
+
+    /// The replacement for `\n` if writing this text changes its line endings.
+    pub(crate) fn write_replacement(self, text: &str) -> Option<&'static str> {
+        let replacement = match self {
+            Self::Cr => "\r",
+            Self::CrLf => "\r\n",
+            _ => return None,
+        };
+        text.contains('\n').then_some(replacement)
     }
 }
 

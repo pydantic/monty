@@ -1045,6 +1045,22 @@ fn small_memory_limit_leaves_normal_work_alone() {
     child.shutdown();
 }
 
+/// The budget fits the input and the stream buffer, but not a temporary copy of the input.
+#[test]
+fn string_io_borrows_untranslated_text() {
+    let mut child = ChildProc::spawn();
+    child.create_repl_with(configure_with_max_memory(1024 * 1024));
+    assert_eq!(
+        child.feed_complete("from io import StringIO\ns = 'x' * 400_000\nStringIO(s).seek(0, 2)"),
+        MontyObject::int(400_000)
+    );
+    assert_eq!(
+        child.feed_complete("f = StringIO()\nprint('', '', sep=s, end='', file=f)\nf.tell()"),
+        MontyObject::int(400_000)
+    );
+    child.shutdown();
+}
+
 /// Building the indent must reject oversized allocations even for an empty document.
 #[test]
 fn json_large_indent_preserves_the_worker() {
@@ -1548,7 +1564,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ("('\\n' * 200_000).splitlines()", 1_292_858),
         // `str.translate` grows its output through a builder on lookup misses too, not only for mapped values.
         (
-            "s = 'a' + 'b' * 240_000\nlen(s.translate({97: 'x' * 240_000}))",
+            "s = 'a' + 'b' * 300_000\nlen(s.translate({97: 'x' * 300_000}))",
             1_245_188,
         ),
         // The JSON encoder preflights each doubling of its output buffer.
@@ -1571,11 +1587,11 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // An io stream's buffer is preflighted at each doubling, including through `print(file=)`.
         (
             "import _io\ns = 'x' * 300_000\nb = _io.StringIO()\nfor _ in range(3):\n    b.write(s)",
-            1_246_590,
+            1_546_590,
         ),
         (
             "import _io\ns = 'x' * 300_000\nb = _io.StringIO()\nfor _ in range(3):\n    print(s, file=b)",
-            1_246_742,
+            1_546_742,
         ),
         (
             "import _io\ns = b'x' * 300_000\nb = _io.BytesIO()\nfor _ in range(3):\n    b.write(s)",
@@ -1614,10 +1630,10 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             "import _io\ns = _io.StringIO()\ns.seek(600_000)\ns.write('x')\ns.seek(0)\ns.readline()",
             1_246_578,
         ),
-        // `newline='\r\n'` can double the text it translates, so the copy and its translation are preflighted.
+        // `newline='\r\n'` can double the text it translates.
         (
             "import _io\nt = '\\n' * 400_000\n_io.StringIO(newline='\\r\\n').write(t)",
-            1_646_558,
+            1_246_558,
         ),
         // `itertools.batched` preflights one batch, capped at `n`.
         (
