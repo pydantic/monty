@@ -85,6 +85,8 @@ are all incompatible.
 
 ### Modifiers
 
+- `name = dynamic` — pass the function name as a third `&'static str` argument to
+  `from_args(args, vm, name)` when several functions share a signature.
 - `at_most_total` — pre-count positionals + kwargs against all named parameters,
   including keyword-only parameters, before dispatch (`{name}() takes at most N arguments (M given)`).
   This is a per-function empirical fact, not derivable from the fields or
@@ -125,9 +127,66 @@ unit tests for every attribute-validation error.
 Projects a struct into the `CallArgs` a host callback takes, reusing the `#[from_args(...)]` field attributes.
 `varargs` fields contribute one positional argument per element.
 
+## `#[pyattrs]`
+
+Collects Python-visible functions on a namespace implementing `PyAttrs` inside `monty`.
+The macro keeps their native bodies in an inherent implementation and generates `PyAttrs::TABLE`.
+The table contains enumerable entries and a lookup function generated from the same declarations.
+`TypeDef::attrs` registers each native namespace once.
+Lookup follows the native MRO and retains the defining namespace for descriptor receiver checks.
+Class methods receive the accessing class as a borrowed `TypeRef`; the caller keeps that class alive during the call.
+Bases with different native payloads register a `TypeDef::subtype_call` adapter for their instance methods.
+
+Use `#[pyattrs(pytrait_adapters(__len__, __getitem__, __iter__))]` to expose selected `PyTrait` operations.
+The macro binds positional arguments and borrows single operands. Item assignment takes ownership of its key and value.
+The sequence adapters handle length, ordering, concatenation and repetition for `list` and `str`.
+In-place operations return the mutated receiver.
+A handwritten attribute and a `PyTrait` adapter cannot register the same key.
+
+The attribute annotations are:
+
+- `#[pymethod(Sort)]` registers an instance method with a native receiver, `ArgValues`, and `&mut VM`.
+  Methods return `RunResult<Value>` or `RunResult<CallResult>`; the adapter converts values and preserves suspension.
+  Inherited methods are registered only on their defining base; MRO lookup supplies the owner for receiver validation.
+- `#[pyclassmethod(Fromkeys)]` registers `(StaticStrings, TypeRef, ArgValues, &mut VM) -> RunResult<CallResult>`.
+  The adapter supplies the registered key and bound class, including calls through instances.
+- `#[pyvalue(Min)]` registers `(&mut VM) -> Value`.
+
+`Receiver` declares the view borrowed from `PyValue`:
+`HeapRead<'heap, T>`, `HeapReadMut<'heap, T>`, `HeapObjectRead<'heap, T>`,
+`PyStr<'heap>`, `PyBytes<'heap>`, `PyInt<'heap>`, `f64`, or `bool`.
+Heap methods can take `&HeapRead`, `&HeapReadMut`, or `&HeapObjectRead`; existing handlers may also take
+`&mut HeapObjectRead` when they need the guard itself mutably.
+String, bytes, and integer handlers take shared references to their logical views.
+In particular, integer handlers use `PyInt` to cover both small and heap integers; an `i64` receiver is unsupported.
+Immediate float and bool receivers are passed by value.
+An incompatible native view raises `TypeError` and releases the arguments.
+
+Rust resolves the trait path, including aliases, and checks handler signatures and receiver type arguments.
+The macro selects the receiver projection and checks duplicate attribute keys.
+Conditional registrations are rejected because a table entry and its handler must have the same availability.
+Functions retain their visibility, lifetime parameters, documentation, and bodies.
+Unannotated helper functions are preserved without registration.
+
+## `#[explicit_discriminants(checksum = ...)]`
+
+Requires an explicit integer literal on every enum variant used as a numeric identity code,
+and a matching `checksum` argument.
+The checksum is FNV-1a over sorted, NUL-terminated `name:code` pairs, with codes normalized to decimal.
+Declaration order, integer-literal spelling and variant payloads do not affect it.
+Existing codes must never change or be reused, including after a variant is removed.
+New variants take unused codes.
+
+To initialize the checksum, compile with `#[monty_macros::explicit_discriminants]`: the error reports the current checksum as a copyable attribute.
+A mismatch reports both values and the replacement attribute; review the mappings before updating it.
+Place the attribute before any derives so it checks every declared variant, including inactive `cfg` and `cfg_attr` variants.
+One checksum covers every configuration.
+The macro returns the enum unchanged, preserving its attributes and representation.
+The macro rejects duplicate numeric codes even between mutually exclusive variants.
+
 ## Not a standalone crate
 
-Generated code emits `crate::...` paths: `FromArgs` compiles inside `monty`, and `ToArgs` inside `monty-types`.
+Argument-conversion code emits `crate::...` paths: `FromArgs` compiles inside `monty`, and `ToArgs` inside `monty-types`.
 Cross-crate use would need `proc-macro-crate` and paths to the appropriate crate.
 
 ## Monty crates
@@ -137,7 +196,7 @@ Cross-crate use would need `proc-macro-crate` and paths to the appropriate crate
 - [`monty-fs`](https://crates.io/crates/monty-fs) — host-side filesystem mounts: maps virtual sandbox paths to real host directories.
 - [`monty-runtime`](https://crates.io/crates/monty-runtime) — the `monty` binary: REPL, file runner, and subprocess worker mode.
 - [`monty-pool`](https://crates.io/crates/monty-pool) — an elastic pool of crash-isolated `monty` worker subprocesses.
-- [`monty-proto`](https://crates.io/crates/monty-proto) — the protobuf wire protocol spoken between pool parents and workers.
+- [`monty-proto`](https://crates.io/crates/monty-proto) — the protobuf wire protocol spoken between clients and workers.
 - [`monty-type-checking`](https://crates.io/crates/monty-type-checking) — type checking of sandboxed code, powered by [ty](https://docs.astral.sh/ty/).
 - [`monty-typeshed`](https://crates.io/crates/monty-typeshed) — the trimmed typeshed stubs describing the stdlib subset Monty implements.
-- [`monty-macros`](https://crates.io/crates/monty-macros) — the proc macros behind `monty`'s argument parsing. **this crate**
+- [`monty-macros`](https://crates.io/crates/monty-macros) — the proc macros behind `monty`'s argument parsing and identity-code checks. **this crate**

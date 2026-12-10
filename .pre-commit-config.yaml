@@ -7,13 +7,16 @@ repos:
       - id: no-commit-to-branch # prevent direct commits to the `main` branch
       - id: check-yaml
       - id: check-toml
+      # Keep vendored upstream files and patches byte-for-byte.
       - id: end-of-file-fixer
+        exclude: ^crates/((monty/stdlib|monty-datatest/vendor/cpython)/((Lib|patches)/|LICENSE$)|monty-typeshed/(patches|vendor/typeshed)/)
       - id: trailing-whitespace
+        exclude: ^crates/((monty/stdlib|monty-datatest/vendor/cpython)/((Lib|patches)/|LICENSE$)|monty-typeshed/(patches|vendor/typeshed)/)
       - id: check-added-large-files
 
   - repo: https://github.com/codespell-project/codespell
     # Configuration for codespell is in pyproject.toml
-    rev: v2.3.0
+    rev: v2.4.3
     hooks:
       - id: codespell
         additional_dependencies:
@@ -26,8 +29,8 @@ repos:
       - id: yamlfmt
 
   - repo: https://github.com/zizmorcore/zizmor-pre-commit
-    # Configuration for yamlfmt is in .github/zizmor.yml
-    rev: v1.23.1
+    # Configuration is in .github/zizmor.yml
+    rev: v1.33.1
     hooks:
       - id: zizmor
 
@@ -75,10 +78,9 @@ repos:
         types: [markdown]
         language: system
         pass_filenames: false
-      # `custom/*.pyi` only reaches the type checker via the vendored copy
       - id: check-typeshed
         name: Check vendored typeshed
         entry: make check-typeshed
-        files: ^crates/monty-typeshed/(custom|vendor)/
+        files: ^(crates/monty-typeshed/(patches/|vendor/|vendor\.toml$)|scripts/vendor_(common|typeshed)\.py$)
         language: system
         pass_filenames: false

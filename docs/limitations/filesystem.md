@@ -13,7 +13,7 @@ Inside the sandbox, paths use forward slashes regardless of host OS.
 path `C:/Users/foo`. Path repr is always `PosixPath(...)`.
 
 Bytes paths are accepted but decoded as strict UTF-8 (no `surrogateescape`
-/ PEP 383 round-tripping). See [open.md](open.md) for the full rationale.
+/ PEP 383 round-tripping); see [open.md](open.md).
 
 A host entry whose name is not valid UTF-8 (possible on Linux, not on macOS or Windows) is left out of
 `os.listdir`, `os.scandir`, `os.walk`, `Path.iterdir`, `Path.walk` and `Path.glob`.
@@ -128,6 +128,10 @@ the limit along with the newly appended bytes.
 Each directory `mkdir` creates, parents included, counts 4,096 bytes against the limit.
 The total is checked before anything is created, so a `mkdir(parents=True)` that would exceed the limit creates
 nothing.
+
+Positional binary writes charge their payload against `write_bytes_limit`, including repeated overwrites.
+In `OverlayMemory`, the first positional write to a backing file charges the whole materialized file instead.
+The full charge is reserved before writing and remains charged if a partial write fails.
 
 Python's [`OSAccess`][pydantic_monty.OSAccess] caps [`MemoryFile`][pydantic_monty.MemoryFile] content instead.
 A write that would grow all `MemoryFile` content past `max_total_file_bytes` (50 MB by default, initial files

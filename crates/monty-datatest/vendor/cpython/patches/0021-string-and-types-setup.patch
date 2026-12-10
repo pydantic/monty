@@ -1,0 +1,453 @@
+Defer CPython-only fixtures and imports needed by excluded tests, and separate supported probes from those requiring generic class bases or collections.abc.
+
+--- a/test/test_string/__init__.py
++++ b/test/test_string/__init__.py
+@@ -1,5 +1,6 @@
+ import os
+-from test.support import load_package_tests
+ 
+ def load_tests(*args):
++    from test.support import load_package_tests
++
+     return load_package_tests(os.path.dirname(__file__), *args)
+--- a/test/test_string/test_string.py
++++ b/test/test_string/test_string.py
+@@ -1,15 +1,19 @@
+ import unittest
+ import string
+-from string import Template
+ import types
+-from test.support import cpython_only
+-from test.support.import_helper import ensure_lazy_imports
++
++try:
++    from string import Template
++except ImportError:
++    pass
+ 
+ 
+ class LazyImportTest(unittest.TestCase):
+-    @cpython_only
+     def test_lazy_import(self):
+-        ensure_lazy_imports("string", {"re", "collections"})
++        from test.support import cpython_only
++        from test.support.import_helper import ensure_lazy_imports
++
++        cpython_only(lambda: ensure_lazy_imports("string", {"re", "collections"}))()
+ 
+ 
+ class ModuleTest(unittest.TestCase):
+--- a/test/test_types.py
++++ b/test/test_types.py
+@@ -1,32 +1,31 @@
+ # Python test set -- part 6, built-in types
+ 
+-from test.support import (
+-    run_with_locale, cpython_only, no_rerun,
+-    MISSING_C_DOCSTRINGS, EqualToForwardRef, check_disallow_instantiation,
+-)
+-from test.support.script_helper import assert_python_ok
+-from test.support.import_helper import import_fresh_module
+-
+-import collections.abc
+-from collections import namedtuple, UserDict, OrderedDict
++from collections import namedtuple
+ import copy
+-import _datetime
+-import gc
+-import inspect
+-import pickle
+-import locale
+ import sys
+ import textwrap
+ import types
+-import unittest.mock
+-import weakref
+ import typing
+ import re
+-
+-c_types = import_fresh_module('types', fresh=['_types'])
+-py_types = import_fresh_module('types', blocked=['_types'])
+-
+-T = typing.TypeVar("T")
++import unittest
++
++if hasattr(sys, 'implementation'):
++    import collections.abc
++    from test.support import MISSING_C_DOCSTRINGS, cpython_only, no_rerun, run_with_locale
++
++    T = typing.TypeVar("T")
++else:
++    def cpython_only(function):
++        return function
++
++    def no_rerun(reason):
++        return cpython_only
++
++
++def _cpython_decorator(make_decorator):
++    if hasattr(sys, 'implementation'):
++        return make_decorator()
++    return cpython_only
+ 
+ class Example:
+     pass
+@@ -41,6 +40,11 @@
+ class TypesTests(unittest.TestCase):
+ 
+     def test_names(self):
++        from test.support.import_helper import import_fresh_module
++
++        c_types = import_fresh_module('types', fresh=['_types'])
++        py_types = import_fresh_module('types', blocked=['_types'])
++
+         c_only_names = {'CapsuleType', 'LazyImportType'}
+         ignored = {'new_class', 'resolve_bases', 'prepare_class',
+                    'get_original_bases', 'DynamicClassAttribute', 'coroutine'}
+@@ -427,8 +431,10 @@
+         test(123456, "1=20", '11111111111111123456')
+         test(123456, "*=20", '**************123456')
+ 
+-    @run_with_locale('LC_NUMERIC', 'en_US.UTF8', '')
++    @_cpython_decorator(lambda: run_with_locale('LC_NUMERIC', 'en_US.UTF8', ''))
+     def test_float__format__locale(self):
++        import locale
++
+         # test locale support for __format__ code 'n'
+ 
+         for i in range(-10, 10):
+@@ -436,8 +442,10 @@
+             self.assertEqual(locale.format_string('%g', x, grouping=True), format(x, 'n'))
+             self.assertEqual(locale.format_string('%.10g', x, grouping=True), format(x, '.10n'))
+ 
+-    @run_with_locale('LC_NUMERIC', 'en_US.UTF8', '')
++    @_cpython_decorator(lambda: run_with_locale('LC_NUMERIC', 'en_US.UTF8', ''))
+     def test_int__format__locale(self):
++        import locale
++
+         # test locale support for __format__ code 'n' for integers
+ 
+         x = 123456789012345678901234567890
+@@ -632,9 +640,11 @@
+         self.assertIsInstance(object.__lt__, types.WrapperDescriptorType)
+         self.assertIsInstance(int.__lt__, types.WrapperDescriptorType)
+ 
+-    @unittest.skipIf(MISSING_C_DOCSTRINGS,
+-                     "Signature information for builtins requires docstrings")
++    @_cpython_decorator(lambda: unittest.skipIf(
++        MISSING_C_DOCSTRINGS, "Signature information for builtins requires docstrings"))
+     def test_dunder_get_signature(self):
++        import inspect
++
+         sig = inspect.signature(object.__init__.__get__)
+         self.assertEqual(list(sig.parameters), ["instance", "owner"])
+         # gh-93021: Second parameter is optional
+@@ -693,9 +703,13 @@
+         self.assertIsInstance(exc.__traceback__.tb_frame, types.FrameType)
+ 
+     def test_capsule_type(self):
++        import _datetime
++
+         self.assertIsInstance(_datetime.datetime_CAPI, types.CapsuleType)
+ 
+     def test_call_unbound_crash(self):
++        from test.support.script_helper import assert_python_ok
++
+         # GH-131998: The specialized instruction would get tricked into dereferencing
+         # a bound "self" that didn't exist if subsequently called unbound.
+         code = """if True:
+@@ -714,6 +728,8 @@
+         assert_python_ok("-c", code)
+ 
+     def test_frame_locals_proxy_type(self):
++        import inspect
++
+         self.assertIsInstance(types.FrameLocalsProxyType, type)
+         if MISSING_C_DOCSTRINGS:
+             self.assertIsNone(types.FrameLocalsProxyType.__doc__)
+@@ -797,8 +813,8 @@
+         class UnhashableMeta(type):
+             __hash__ = None
+ 
+-        class A(metaclass=UnhashableMeta): ...
+-        class B(metaclass=UnhashableMeta): ...
++        A = types.new_class('A', kwds={'metaclass': UnhashableMeta})
++        B = types.new_class('B', kwds={'metaclass': UnhashableMeta})
+ 
+         self.assertEqual((A | B).__args__, (A, B))
+         union1 = A | B
+@@ -822,8 +838,8 @@
+                 else:
+                     raise TypeError("not hashable")
+ 
+-        class A(metaclass=UnhashableMeta): ...
+-        class B(metaclass=UnhashableMeta): ...
++        A = types.new_class('A', kwds={'metaclass': UnhashableMeta})
++        B = types.new_class('B', kwds={'metaclass': UnhashableMeta})
+ 
+         union = A | B
+         self.assertEqual(union.__args__, (A, B))
+@@ -853,6 +869,7 @@
+                 self.assertIsInstance(None, x)
+                 self.assertIsSubclass(type(None), x)
+ 
++    def test_instancecheck_and_subclasscheck_with_abc(self):
+         for x in (
+             int | collections.abc.Mapping,
+             typing.Union[int, collections.abc.Mapping],
+@@ -989,6 +1006,8 @@
+         eq(x[S], int | S | bytes)
+ 
+     def test_union_pickle(self):
++        import pickle
++
+         orig = list[T] | int
+         for proto in range(pickle.HIGHEST_PROTOCOL + 1):
+             s = pickle.dumps(orig, proto)
+@@ -1146,8 +1165,10 @@
+         with self.assertRaises((TypeError, ZeroDivisionError)):
+             str | _SpecialForm()
+ 
+-    @cpython_only
++    @_cpython_decorator(lambda: cpython_only)
+     def test_or_type_operator_reference_cycle(self):
++        import gc
++
+         if not hasattr(sys, 'gettotalrefcount'):
+             self.skipTest('Cannot get total reference count.')
+         gc.collect()
+@@ -1164,6 +1185,8 @@
+                              msg='Check for union reference leak.')
+ 
+     def test_instantiation(self):
++        from test.support import EqualToForwardRef, check_disallow_instantiation
++
+         check_disallow_instantiation(self, types.UnionType)
+         self.assertIs(int, types.UnionType[int])
+         self.assertIs(int, types.UnionType[int, int])
+@@ -1178,7 +1201,9 @@
+ 
+ 
+ class MappingProxyTests(unittest.TestCase):
+-    mappingproxy = types.MappingProxyType
++    @property
++    def mappingproxy(self):
++        return types.MappingProxyType
+ 
+     def test_constructor(self):
+         class userdict(dict):
+@@ -1477,6 +1502,8 @@
+         self.assertNotEqual(CustomMapping2({'a': 1}), mp1)
+ 
+     def test_richcompare_odict(self):
++        from collections import OrderedDict
++
+         self.check_richcompare(OrderedDict)
+ 
+     def test_richcompare_frozendict(self):
+@@ -1516,18 +1543,21 @@
+ 
+ class ClassCreationTests(unittest.TestCase):
+ 
+-    class Meta(type):
+-        def __init__(cls, name, bases, ns, **kw):
+-            super().__init__(name, bases, ns)
+-        @staticmethod
+-        def __new__(mcls, name, bases, ns, **kw):
+-            return super().__new__(mcls, name, bases, ns)
+-        @classmethod
+-        def __prepare__(mcls, name, bases, **kw):
+-            ns = super().__prepare__(name, bases)
+-            ns["y"] = 1
+-            ns.update(kw)
+-            return ns
++    @staticmethod
++    def _make_meta():
++        class Meta(type):
++            def __init__(cls, name, bases, ns, **kw):
++                super().__init__(name, bases, ns)
++            @staticmethod
++            def __new__(mcls, name, bases, ns, **kw):
++                return super().__new__(mcls, name, bases, ns)
++            @classmethod
++            def __prepare__(mcls, name, bases, **kw):
++                ns = super().__prepare__(name, bases)
++                ns["y"] = 1
++                ns.update(kw)
++                return ns
++        return Meta
+ 
+     def test_new_class_basics(self):
+         C = types.new_class("C")
+@@ -1539,7 +1569,7 @@
+         self.assertIsSubclass(C, int)
+ 
+     def test_new_class_meta(self):
+-        Meta = self.Meta
++        Meta = self._make_meta()
+         settings = {"metaclass": Meta, "z": 2}
+         # We do this twice to make sure the passed in dict isn't mutated
+         for i in range(2):
+@@ -1549,7 +1579,7 @@
+             self.assertEqual(C.z, 2)
+ 
+     def test_new_class_exec_body(self):
+-        Meta = self.Meta
++        Meta = self._make_meta()
+         def func(ns):
+             ns["x"] = 0
+         C = types.new_class("C", (), {"metaclass": Meta, "z": 2}, func)
+@@ -1574,7 +1604,7 @@
+         self.assertEqual(C.__bases__, (object,))
+ 
+     def test_new_class_meta_with_base(self):
+-        Meta = self.Meta
++        Meta = self._make_meta()
+         def func(ns):
+             ns["x"] = 0
+         C = types.new_class(name="C",
+@@ -1661,16 +1691,21 @@
+         self.assertEqual(D.__bases__, (A1, A2, A3, C, B1, B2))
+ 
+     def test_get_original_bases(self):
++        class A: pass
++
++        self.assertEqual(types.get_original_bases(A), (object,))
++        self.assertEqual(types.get_original_bases(int), (object,))
++        with self.assertRaisesRegex(TypeError, "Expected an instance of type"):
++            types.get_original_bases(object())
++
++    def test_get_original_bases_with_generics(self):
+         T = typing.TypeVar('T')
+-        class A: pass
+         class B(typing.Generic[T]): pass
+         class C(B[int]): pass
+         class D(B[str], float): pass
+ 
+-        self.assertEqual(types.get_original_bases(A), (object,))
+         self.assertEqual(types.get_original_bases(B), (typing.Generic[T],))
+         self.assertEqual(types.get_original_bases(C), (B[int],))
+-        self.assertEqual(types.get_original_bases(int), (object,))
+         self.assertEqual(types.get_original_bases(D), (B[str], float))
+ 
+         class E(list[T]): pass
+@@ -1731,9 +1766,6 @@
+             typing.TypedDict
+         )
+ 
+-        with self.assertRaisesRegex(TypeError, "Expected an instance of type"):
+-            types.get_original_bases(object())
+-
+     # Many of the following tests are derived from test_descr.py
+     def test_prepare_class(self):
+         # Basic test of metaclass derivation
+@@ -1763,8 +1795,7 @@
+         with self.assertRaisesRegex(TypeError,
+                                     r'^BadMeta\.__prepare__\(\) must '
+                                     r'return a mapping, not NoneType$'):
+-            class Foo(metaclass=BadMeta):
+-                pass
++            exec('class Foo(metaclass=BadMeta): pass')
+         # Also test the case in which the metaclass is not a type.
+         class BadMeta:
+             @classmethod
+@@ -1773,8 +1804,7 @@
+         with self.assertRaisesRegex(TypeError,
+                                     r'^<metaclass>\.__prepare__\(\) must '
+                                     r'return a mapping, not NoneType$'):
+-            class Bar(metaclass=BadMeta()):
+-                pass
++            exec('class Bar(metaclass=BadMeta()): pass')
+ 
+     def test_resolve_bases(self):
+         class A: pass
+@@ -1860,8 +1890,7 @@
+     def test_metaclass_override_function(self):
+         # Special case: the given metaclass isn't a class,
+         # so there is no metaclass calculation.
+-        class A(metaclass=self.Meta):
+-            pass
++        A = types.new_class('A', kwds={'metaclass': self._make_meta()})
+ 
+         marker = object()
+         def func(*args, **kwargs):
+@@ -1970,8 +1999,7 @@
+             M(5)
+         self.assertEqual(str(cm.exception), expected_message)
+ 
+-        class N(type, metaclass=M):
+-            pass
++        N = types.new_class('N', (type,), {'metaclass': M})
+         with self.assertRaises(TypeError) as cm:
+             N(5)
+         self.assertEqual(str(cm.exception), expected_message)
+@@ -1988,8 +2016,7 @@
+                     raise RuntimeWarning(f"{name=}")
+                 return new_class
+ 
+-        class Model(metaclass=ModelBase):
+-            pass
++        Model = types.new_class('Model', kwds={'metaclass': ModelBase})
+ 
+         with self.assertRaises(RuntimeWarning):
+             type("SouthPonies", (Model,), {})
+@@ -2024,6 +2051,8 @@
+ class SimpleNamespaceTests(unittest.TestCase):
+ 
+     def test_constructor(self):
++        from collections import UserDict
++
+         def check(ns, expected):
+             self.assertEqual(len(ns.__dict__), len(expected))
+             self.assertEqual(vars(ns), expected)
+@@ -2230,6 +2259,8 @@
+         self.assertEqual(vars(spam), {'ham': 8, 'eggs': 9})
+ 
+     def test_pickle(self):
++        import pickle
++
+         ns = types.SimpleNamespace(breakfast="spam", lunch="spam")
+ 
+         for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
+@@ -2380,6 +2411,9 @@
+         self.assertIs(foo().__await__(), coro)
+ 
+     def test_duck_gen(self):
++        import unittest.mock
++        import weakref
++
+         class GenLike:
+             def send(self): pass
+             def throw(self): pass
+@@ -2588,6 +2622,8 @@
+         self.assertIs(foo(), gencoro)
+ 
+     def test_genfunc(self):
++        import inspect
++
+         def gen(): yield
+         self.assertIs(types.coroutine(gen), gen)
+         self.assertIs(types.coroutine(types.coroutine(gen)), gen)
+@@ -2692,9 +2728,11 @@
+         from test.support import channels  # noqa: F401
+         cls.create_channel = staticmethod(channels.create)
+ 
+-    @cpython_only
+-    @no_rerun('channels (and queues) might have a refleak; see gh-122199')
++    @_cpython_decorator(lambda: cpython_only)
++    @_cpython_decorator(lambda: no_rerun('channels (and queues) might have a refleak; see gh-122199'))
+     def test_static_types_inherited_slots(self):
++        from pathlib import Path
++
+         rch, sch = self.create_channel()
+ 
+         script = textwrap.dedent("""
+@@ -2721,6 +2759,8 @@
+         main_results = collate_results(raw)
+ 
+         interp = interpreters.create()
++        lib = str(Path(__file__).resolve().parents[1])
++        interp.exec(f'import sys; sys.path.insert(0, {lib!r}); import test; sys.path.pop(0)')
+         interp.exec('from concurrent import interpreters')
+         interp.prepare_main(sch=sch)
+         interp.exec(script)

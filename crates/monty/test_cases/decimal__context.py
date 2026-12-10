@@ -1,3 +1,7 @@
+# /// monty
+# cpython-requires-decimal = true
+# ///
+
 import copy
 import decimal
 from decimal import (
@@ -174,7 +178,7 @@ try:
     Context(1, 2, 3, 4, 5, 6, 7, 8, 9)
     assert False, 'expected TypeError'
 except TypeError as e:
-    assert str(e) == 'function takes at most 8 arguments (9 given)'
+    assert str(e) == 'Context() takes at most 8 arguments (9 given)'
 try:
     Context(rounding='x')
     assert False, 'expected TypeError'
@@ -257,6 +261,7 @@ assert len(flags) == 9
 assert list(flags) == all_signals
 assert list(flags.keys()) == all_signals
 assert list(flags.values()) == [False] * 9
+assert list(flags.items()) == [(signal, False) for signal in all_signals]
 assert Rounded in flags
 assert ConversionSyntax not in flags
 assert flags.get(Rounded) is False
@@ -306,6 +311,14 @@ try:
     assert False, 'expected ValueError'
 except ValueError as e:
     assert str(e) == 'signal keys cannot be deleted'
+for remove in [lambda: flags.__delitem__(Rounded), lambda: flags.popitem(), lambda: flags.clear()]:
+    try:
+        remove()
+    except ValueError as e:
+        assert str(e) == 'signal keys cannot be deleted'
+    else:
+        assert False, 'signal key removed'
+assert list(flags) == all_signals
 c.clear_traps()
 assert repr(c).endswith('traps=[])')
 assert str(c.divide(D(1), D(0))) == 'Infinity'
@@ -518,19 +531,19 @@ assert str(c.create_decimal()) == '0'
 assert str(c.create_decimal_from_float(0.1)) == '0.10000'
 assert str(c._apply(D('3.14159265'))) == '3.1416'
 for call, kind, message in [
-    (lambda: c.abs(), TypeError, 'Context.abs() takes exactly one argument (0 given)'),
-    (lambda: c.abs(1, 2), TypeError, 'Context.abs() takes exactly one argument (2 given)'),
-    (lambda: c.abs(a=1), TypeError, 'Context.abs() takes no keyword arguments'),
-    (lambda: c.add(1), TypeError, 'function takes exactly 2 arguments (1 given)'),
-    (lambda: c.add(a=1, b=2), TypeError, 'add() takes no keyword arguments'),
-    (lambda: c.fma(1, 2), TypeError, 'function takes exactly 3 arguments (2 given)'),
-    (lambda: c.power(1), TypeError, "function missing required argument 'b' (pos 2)"),
+    (lambda: c.abs(), TypeError, 'abs() takes exactly 1 positional argument (0 given)'),
+    (lambda: c.abs(1, 2), TypeError, 'abs() takes at most 1 argument (2 given)'),
+    (lambda: c.abs(a=1), TypeError, 'abs() takes exactly 1 positional argument (0 given)'),
+    (lambda: c.add(1), TypeError, 'add() takes exactly 2 positional arguments (1 given)'),
+    (lambda: c.add(a=1, b=2), TypeError, 'add() takes exactly 2 positional arguments (0 given)'),
+    (lambda: c.fma(1, 2), TypeError, 'fma() takes exactly 3 positional arguments (2 given)'),
+    (lambda: c.power(1), TypeError, "power() missing required argument 'b' (pos 2)"),
     (lambda: c.add('1', 2), TypeError, 'conversion from str to Decimal is not supported'),
     (lambda: c.add(1.5, 2), TypeError, 'conversion from float to Decimal is not supported'),
     (lambda: c.canonical(1), TypeError, 'argument must be a Decimal'),
     (lambda: c.Etiny(1), TypeError, 'Context.Etiny() takes no arguments (1 given)'),
-    (lambda: c.create_decimal(1, 2), TypeError, 'function takes at most 1 argument (2 given)'),
-    (lambda: c.create_decimal(num=5), TypeError, 'create_decimal() takes no keyword arguments'),
+    (lambda: c.create_decimal(1, 2), TypeError, 'create_decimal expected at most 1 argument, got 2'),
+    (lambda: c.create_decimal(num=5), TypeError, 'Context.create_decimal() takes no keyword arguments'),
     (lambda: c.create_decimal_from_float('a'), TypeError, 'argument must be int or float'),
     (lambda: c.apply(1), AttributeError, "'decimal.Context' object has no attribute 'apply'"),
 ]:
@@ -539,6 +552,30 @@ for call, kind, message in [
         assert False, f'expected {kind.__name__}: {message}'
     except kind as e:
         assert str(e) == message
+
+# === Context classification, ordering and precision-dependent operations ===
+c = Context(prec=3, Emin=-2)
+assert c.is_canonical(D('sNaN'))
+assert c.is_infinite(D('-Inf'))
+assert c.is_signed(D('-0'))
+assert c.is_qnan(D('NaN')) and not c.is_snan(D('NaN'))
+assert c.is_snan(D('sNaN')) and not c.is_qnan(D('sNaN'))
+assert c.is_normal(D('0.01')) and c.is_subnormal(D('0.001'))
+assert c.copy_negate(D('-1.2345')) == D('1.2345')
+assert c.compare_signal(-2, 1) == -1
+assert c.compare_total(D('-0'), D('0')) == -1
+assert c.compare_total_mag(D('-0'), D('0')) == 0
+assert c.min(-8, 7) == -8
+assert c.max_mag(-8, 7) == -8
+assert c.next_minus(1) == D('0.999')
+assert c.to_integral_value(D('3.5')) == 4
+assert c.logical_invert(101) == 10
+assert c.logical_and(101, 110) == 100
+assert c.logical_or(101, 110) == 111
+assert c.logical_xor(101, 110) == 11
+assert c.rotate(123, 1) == 231
+assert c.shift(123, 1) == 230
+assert c.radix() == 10
 
 # === copying contexts ===
 c = Context(prec=12)

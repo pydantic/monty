@@ -1,46 +1,47 @@
+import _typeshed
 import sys
 import types
+from _typeshed import SupportsKeysAndGetItem, Unused
 from builtins import property as _builtins_property
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from typing import Any, Final, Generic, Literal, SupportsIndex, TypeVar, overload
+from typing import Any, Final, Generic, Literal, SupportsIndex, TypeAlias, TypeVar, overload
+from typing_extensions import Self, disjoint_base
 
-import _typeshed
-from _typeshed import SupportsKeysAndGetItem, Unused
-from typing_extensions import Self, TypeAlias, disjoint_base
-
-__all__ = ['EnumMeta', 'Enum', 'IntEnum', 'Flag', 'IntFlag', 'auto', 'unique']
+__all__ = ["EnumMeta", "Enum", "IntEnum", "Flag", "IntFlag", "auto", "unique"]
 
 if sys.version_info >= (3, 11):
     __all__ += [
-        'CONFORM',
-        'CONTINUOUS',
-        'EJECT',
-        'EnumCheck',
-        'EnumType',
-        'FlagBoundary',
-        'KEEP',
-        'NAMED_FLAGS',
-        'ReprEnum',
-        'STRICT',
-        'StrEnum',
-        'UNIQUE',
-        'global_enum',
-        'global_enum_repr',
-        'global_flag_repr',
-        'global_str',
-        'member',
-        'nonmember',
-        'property',
-        'verify',
-        'pickle_by_enum_name',
-        'pickle_by_global_name',
+        "CONFORM",
+        "CONTINUOUS",
+        "EJECT",
+        "EnumCheck",
+        "EnumType",
+        "FlagBoundary",
+        "KEEP",
+        "NAMED_FLAGS",
+        "ReprEnum",
+        "STRICT",
+        "StrEnum",
+        "UNIQUE",
+        "global_enum",
+        "global_enum_repr",
+        "global_flag_repr",
+        "global_str",
+        "member",
+        "nonmember",
+        "property",
+        "verify",
+        "pickle_by_enum_name",
+        "pickle_by_global_name",
     ]
 
 if sys.version_info >= (3, 13):
-    __all__ += ['EnumDict']
+    __all__ += ["EnumDict"]
+if sys.version_info >= (3, 15):
+    __all__ += ["show_flag_values", "bin"]
 
-_EnumMemberT = TypeVar('_EnumMemberT')
-_EnumerationT = TypeVar('_EnumerationT', bound=type[Enum])
+_EnumMemberT = TypeVar("_EnumMemberT")
+_EnumerationT = TypeVar("_EnumerationT", bound=type[Enum])
 
 # The following all work:
 # >>> from enum import Enum
@@ -82,6 +83,7 @@ class _EnumDict(dict[str, Any]):
         def update(self, members: SupportsKeysAndGetItem[str, Any], **more_members: Any) -> None: ...
         @overload
         def update(self, members: Iterable[tuple[str, Any]], **more_members: Any) -> None: ...
+
     if sys.version_info >= (3, 13):
         @property
         def member_names(self) -> list[str]: ...
@@ -114,11 +116,9 @@ class EnumMeta(type):
     if sys.version_info >= (3, 12):
         def __contains__(self: type[Any], value: object) -> bool: ...
     elif sys.version_info >= (3, 11):
-        def __contains__(self: type[Any], member: object) -> bool: ...
-    elif sys.version_info >= (3, 10):
-        def __contains__(self: type[Any], obj: object) -> bool: ...
+        def __contains__(self: type[Any], member: Enum) -> bool: ...
     else:
-        def __contains__(self: type[Any], member: object) -> bool: ...
+        def __contains__(self: type[Any], obj: Enum) -> bool: ...
 
     def __getitem__(self: type[_EnumMemberT], name: str) -> _EnumMemberT: ...
     @_builtins_property
@@ -284,9 +284,9 @@ if sys.version_info >= (3, 11):
         def _generate_next_value_(name: str, start: int, count: int, last_values: list[str]) -> str: ...
 
     class EnumCheck(StrEnum):
-        CONTINUOUS = 'no skipped integer values'
-        NAMED_FLAGS = 'multi-flag aliases may not contain unnamed flags'
-        UNIQUE = 'one name per value'
+        CONTINUOUS = "no skipped integer values"
+        NAMED_FLAGS = "multi-flag aliases may not contain unnamed flags"
+        UNIQUE = "one name per value"
 
     CONTINUOUS: Final = EnumCheck.CONTINUOUS
     NAMED_FLAGS: Final = EnumCheck.NAMED_FLAGS
@@ -297,10 +297,10 @@ if sys.version_info >= (3, 11):
         def __call__(self, enumeration: _EnumerationT) -> _EnumerationT: ...
 
     class FlagBoundary(StrEnum):
-        STRICT = 'strict'
-        CONFORM = 'conform'
-        EJECT = 'eject'
-        KEEP = 'keep'
+        STRICT = "strict"
+        CONFORM = "conform"
+        EJECT = "eject"
+        KEEP = "keep"
 
     STRICT: Final = FlagBoundary.STRICT
     CONFORM: Final = FlagBoundary.CONFORM
@@ -371,6 +371,4 @@ class auto:
 
 if sys.version_info >= (3, 11):
     def pickle_by_global_name(self: Enum, proto: int) -> str: ...
-    def pickle_by_enum_name(
-        self: _EnumMemberT, proto: int
-    ) -> tuple[Callable[..., Any], tuple[type[_EnumMemberT], str]]: ...
+    def pickle_by_enum_name(self: _EnumMemberT, proto: int) -> tuple[Callable[..., Any], tuple[type[_EnumMemberT], str]]: ...

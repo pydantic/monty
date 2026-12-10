@@ -27,7 +27,7 @@ checkpoints and raises `MemoryError` after crossing it. The caller gives this
 crate a higher hard budget, leaving room for exception machinery and allocations
 between checkpoints; this crate adds the worker baseline and ends the worker if
 that ceiling is crossed. `None` lifts the hard ceiling. See
-`limitations/resource_limits.md` for how each outcome surfaces to a host.
+[resource limits](https://pydantic.dev/docs/monty/concepts/resource-limits/#memory) for how each outcome is reported to the host.
 
 ## Ending the process
 
@@ -40,8 +40,8 @@ stack overflow produces, and a host that cannot tell those apart cannot report
 The `exit-code` feature picks how the process ends:
 
 - **on** — `process::exit(monty_types::OOM_EXIT_CODE)`, the dedicated status a
-  parent reads to classify the death. Used by the `monty subprocess` worker,
-  whose parent is [`monty-pool`](https://crates.io/crates/monty-pool).
+  client reads to classify the death. Used by the `monty subprocess` worker,
+  whose client is [`monty-pool`](https://crates.io/crates/monty-pool).
 - **off** (default) — `process::abort()`, which on wasm is a trap. A wasm
   module has no exit status to offer, and its host already treats a turn that
   ends without a terminating event as a dead instance.

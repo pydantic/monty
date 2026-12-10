@@ -22,15 +22,13 @@ use parser::{TomlError, TomlTable};
 use super::ModuleFunctions;
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::Builtins,
     bytecode::{CallResult, VM},
     codecs::Codec,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    heap::{HeapData, HeapId, HeapReadOutput},
     intern::StaticStrings,
     os_dispatch::PostConversionEffect,
-    types::Module,
+    types::{Module, OpenFile, Type},
     value::Value,
 };
 
@@ -38,20 +36,21 @@ use crate::{
 ///
 /// The display form matches the Python-visible function name so reprs look
 /// like normal builtins.
+#[monty_macros::explicit_discriminants(checksum = 0x3352_6042_0d7d_3205)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::Display, serde::Serialize, serde::Deserialize)]
 #[strum(serialize_all = "lowercase")]
 pub(crate) enum TomllibFunctions {
     /// `tomllib.loads(s)` parses TOML text into a dict.
-    Loads,
+    Loads = 0,
     /// `tomllib.load(fp)` parses a binary file object into a dict.
-    Load,
+    Load = 1,
 }
 
-/// Creates the `tomllib` module and allocates it on the heap.
+/// Creates the `tomllib` module.
 ///
 /// The module exposes everything CPython's does: `loads`, `load` and
 /// `TOMLDecodeError`.
-pub fn create_module(vm: &mut VM<'_>) -> HeapId {
+pub fn create_module(vm: &mut VM<'_>) -> Module {
     let mut module = Module::new(StaticStrings::Tomllib, vm.interns);
     module.set_attr(
         StaticStrings::Loads,
@@ -63,12 +62,8 @@ pub fn create_module(vm: &mut VM<'_>) -> HeapId {
         Value::ModuleFunction(ModuleFunctions::Tomllib(TomllibFunctions::Load)),
         vm,
     );
-    module.set_attr(
-        StaticStrings::TomlDecodeError,
-        Value::Builtin(Builtins::ExcType(ExcType::TomlDecodeError)),
-        vm,
-    );
-    vm.heap.allocate(HeapData::Module(Box::new(module)))
+    module.set_attr(StaticStrings::TomlDecodeError, Value::from(Type::TomlDecodeError), vm);
+    module
 }
 
 /// Dispatches a `tomllib` module function call.
@@ -104,7 +99,7 @@ fn call_loads(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let source = s
         .as_str(vm)
         .ok_or_else(|| ExcType::toml_loads_type_error(&s.py_type_name(vm)))?;
-    let table = parse_document(source, &vm.heap.tracker)?;
+    let table = parse_document(source, vm.heap.tracker())?;
     value::table_into_value(table, vm)
 }
 
@@ -126,10 +121,7 @@ struct TomlLoadArgs {
 fn call_load(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let TomlLoadArgs { fp } = TomlLoadArgs::from_args(args, vm)?;
     defer_drop!(fp, vm);
-    let Value::Ref(file_id) = fp else {
-        return Err(ExcType::attribute_error(fp.py_type_name(vm), "read"));
-    };
-    let HeapReadOutput::OpenFile(mut file) = vm.heap.read(*file_id) else {
+    let Some(mut file) = fp.read_as::<OpenFile>(vm.heap) else {
         return Err(ExcType::attribute_error(fp.py_type_name(vm), "read"));
     };
     file.check_readable(vm)?;
@@ -138,7 +130,7 @@ fn call_load(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     }
     if file.needs_buffer_load(vm) {
         let effect = PostConversionEffect::LoadThenCall {
-            file_id: *file_id,
+            file_id: file.id(),
             callable: Value::ModuleFunction(ModuleFunctions::Tomllib(TomllibFunctions::Load)),
             args: ArgValues::One(fp.clone_with_heap(vm.heap)),
         };
@@ -153,18 +145,14 @@ fn call_load(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 /// `b.decode()`) and parses the text.
 fn parse_file_content(content: Value, vm: &mut VM<'_>) -> RunResult<Value> {
     defer_drop!(content, vm);
-    let bytes = match content {
-        Value::InternBytes(bytes_id) => vm.interns.get_bytes(*bytes_id),
-        Value::Ref(heap_id) if let HeapData::Bytes(bytes) = vm.heap.get(*heap_id) => bytes.as_slice(),
-        other => {
-            return Err(RunError::internal(format!(
-                "tomllib.load: binary read returned {}",
-                other.py_type_name(vm)
-            )));
-        }
-    };
-    let source = Codec::Utf8.decode(bytes, "strict")?;
-    let table = parse_document(&source, &vm.heap.tracker)?;
+    let bytes = content.as_bytes(vm).ok_or_else(|| {
+        RunError::internal(format!(
+            "tomllib.load: binary read returned {}",
+            content.py_type_name(vm)
+        ))
+    })?;
+    let source = Codec::Utf8.decode(bytes, "strict", vm.heap.tracker())?;
+    let table = parse_document(&source, vm.heap.tracker())?;
     value::table_into_value(table, vm)
 }
 

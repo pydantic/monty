@@ -2,10 +2,6 @@
 #
 # Every expectation here is derived from CPython 3.14 (see playground/deque-spec.md).
 # This file is dual-run against CPython and Monty, so both must agree exactly.
-#
-# NOT tested here, and why:
-# - `del d[i]`: CPython supports it, but the `del` statement is unimplemented
-#   Monty-wide (a parse error), so including it would fail to parse the file.
 
 from collections import deque
 
@@ -119,6 +115,9 @@ d = deque([1, 2, 3])
 d.clear()
 assert list(d) == [], 'clear'
 assert len(d) == 0, 'clear resets len'
+empty_iter = iter(d)
+assert d.clear() is None
+assert next(empty_iter, None) is None, 'clearing an empty deque preserves its iterator'
 original = deque([1, 2], maxlen=5)
 copied = original.copy()
 assert list(copied) == [1, 2], 'copy has the same items'
@@ -206,6 +205,7 @@ assert list(deque([1]) + deque([2])) == [1, 2], 'deque + deque concatenates'
 assert list(deque([1, 2]) * 2) == [1, 2, 1, 2], 'deque * int repeats'
 assert list(deque([1, 2]) * 0) == [], 'deque * 0 is empty'
 assert list(deque([1, 2]) * -1) == [], 'deque * negative is empty'
+assert list(deque() * 2**40) == []
 d = deque([1])
 d += deque([2])
 assert list(d) == [1, 2], 'deque += deque'
@@ -227,6 +227,7 @@ assert repr(deque([1, 2, 3], maxlen=5) * 4) == 'deque([2, 3, 1, 2, 3], maxlen=5)
 assert repr(deque([1, 2, 3], maxlen=5) * 1) == 'deque([1, 2, 3], maxlen=5)'
 assert repr(2 * deque([1, 2, 3], maxlen=5)) == 'deque([2, 3, 1, 2, 3], maxlen=5)'
 assert repr(deque([1, 2], maxlen=0) * 10**9) == 'deque([], maxlen=0)'
+assert repr(deque(maxlen=3) * 2**40) == 'deque([], maxlen=3)'
 # in-place repetition truncates the same way
 d = deque([1, 2, 3], maxlen=5)
 d *= 4
@@ -253,6 +254,12 @@ try:
     assert False, 'expected OverflowError'
 except OverflowError as exc:
     assert str(exc) == "cannot fit 'int' into an index-sized integer", str(exc)
+# the count is checked before the empty operand short-circuits
+try:
+    deque() * 2**63
+    assert False, 'expected deque() * 2**63 to raise'
+except OverflowError as exc:
+    assert str(exc) == "cannot fit 'int' into an index-sized integer"
 
 # === Construction errors ===
 try:

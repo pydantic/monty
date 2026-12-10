@@ -1,9 +1,8 @@
 //! F-string and value formatting helpers for the VM.
 
-use std::fmt::Write as _;
-
 use super::VM;
 use crate::{
+    builtins::ascii::escape_non_ascii,
     bytecode::op::{FORMAT_VALUE_HAS_SPEC, FORMAT_VALUE_STATIC_SPEC},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, SimpleException},
@@ -11,15 +10,14 @@ use crate::{
         ParseFormatSpecReason, ParsedFormatSpec, decode_format_spec, format_string, format_with_spec,
         validate_string_spec,
     },
-    heap::{HeapData, HeapReadOutput},
+    heap::HeapReadOutput,
     intern::StringId,
     string_builder::StringBuilder,
     types::{
-        PyTrait, Type,
+        ForwardRef, PyTrait, Type,
         date::format_date_strftime,
         datetime::format_datetime_strftime,
         decimal,
-        str::allocate_string,
         time::{attached_timezone, format_time_strftime},
     },
     value::Value,
@@ -48,7 +46,7 @@ impl VM<'_> {
             total_len = total_len.saturating_add(s.len());
         }
 
-        this.heap.tracker.check_allocation(total_len)?;
+        this.heap.tracker().check_allocation(total_len)?;
         let mut result = String::with_capacity(total_len);
 
         for part in parts.as_slice() {
@@ -58,7 +56,7 @@ impl VM<'_> {
             result.push_str(s);
         }
 
-        let value = allocate_string(result, this.heap);
+        let value = Value::from_str(result, this.heap);
         this.push(value);
         Ok(())
     }
@@ -97,7 +95,7 @@ impl VM<'_> {
             None => this.format_runtime_value(value, conversion, None)?,
         };
 
-        let result = allocate_string(formatted, this.heap);
+        let result = Value::from_str(formatted, this.heap);
         this.push(result);
         Ok(())
     }
@@ -135,7 +133,7 @@ impl VM<'_> {
     }
 
     /// Formats an already-converted string from a runtime format spec.
-    pub(crate) fn format_runtime_string(&mut self, value: &str, format_spec: &str) -> Result<String, RunError> {
+    pub(crate) fn format_runtime_string(&self, value: &str, format_spec: &str) -> Result<String, RunError> {
         let spec = self.parse_runtime_spec(format_spec, "str")?;
         self.format_parsed_string(value, &spec)
     }
@@ -151,7 +149,7 @@ impl VM<'_> {
             self.reject_stringifier(value)?;
             // Only a `Decimal` needs the spec back as text; checking first keeps the
             // render off every other value's path.
-            if decimal::py::as_decimal(value, self).is_some()
+            if value.get_as::<decimal::Decimal>(self.heap).is_some()
                 && let Some(formatted) = self.try_format_decimal(value, &spec.to_spec_string())?
             {
                 return Ok(formatted);
@@ -168,7 +166,9 @@ impl VM<'_> {
     /// A `!r` / `!s` / `!a` conversion goes through the stringifier's repr instead,
     /// which is its text, so only the unconverted paths check this.
     fn reject_stringifier(&self, value: &Value) -> Result<(), RunError> {
-        if matches!(value, Value::Ref(id) if matches!(self.heap.get(*id), HeapData::ForwardRef(r) if r.is_stringifier()))
+        if value
+            .get_as::<ForwardRef>(self.heap)
+            .is_some_and(ForwardRef::is_stringifier)
             && self.in_forward_ref_evaluation()
         {
             Err(ExcType::type_error(
@@ -182,7 +182,7 @@ impl VM<'_> {
     /// Formats a string from a parsed format spec.
     fn format_parsed_string(&self, value: &str, spec: &ParsedFormatSpec) -> Result<String, RunError> {
         validate_string_spec(spec)?;
-        format_string(value, spec, &self.heap.tracker)
+        format_string(value, spec, self.heap.tracker())
     }
 
     /// Applies the f-string and `str.format()` conversion flags to a value.
@@ -194,26 +194,11 @@ impl VM<'_> {
             2 => Ok(str_value_into_string(value.py_repr(self)?, self)),
             3 => {
                 let value = str_value_into_string(value.py_repr(self)?, self);
-                let mut escaped = StringBuilder::with_capacity(value.len(), &self.heap.tracker)?;
-                for (index, character) in value.chars().enumerate() {
-                    self.heap.tracker.check_time_every(index)?;
-                    if character.is_ascii() {
-                        escaped.push(character)?;
-                    } else {
-                        let code = u32::from(character);
-                        let result = if code <= 0xff {
-                            write!(escaped, "\\x{code:02x}")
-                        } else if code <= 0xffff {
-                            write!(escaped, "\\u{code:04x}")
-                        } else {
-                            write!(escaped, "\\U{code:08x}")
-                        };
-                        if result.is_err() {
-                            return escaped.finish_raw();
-                        }
-                    }
+                if value.is_ascii() {
+                    Ok(value)
+                } else {
+                    escape_non_ascii(&value, self.heap.tracker())
                 }
-                escaped.finish_raw()
             }
             // No conversion and `!s` both use `str()`.
             _ => Ok(str_value_into_string(value.py_str(self)?, self)),
@@ -240,11 +225,11 @@ impl VM<'_> {
         }
 
         let formatted = match self.heap.read(id) {
-            HeapReadOutput::Date(d) => format_date_strftime(*d.get(self.heap), spec_str, &self.heap.tracker),
-            HeapReadOutput::DateTime(d) => format_datetime_strftime(d.get(self.heap), spec_str, &self.heap.tracker),
+            HeapReadOutput::Date(d) => format_date_strftime(*d.get(self.heap), spec_str, self.heap.tracker()),
+            HeapReadOutput::DateTime(d) => format_datetime_strftime(d.get(self.heap), spec_str, self.heap.tracker()),
             HeapReadOutput::Time(t) => {
                 let tz = attached_timezone(t.get(self.heap), self.heap);
-                format_time_strftime(t.get(self.heap), tz.as_ref(), spec_str, &self.heap.tracker)
+                format_time_strftime(t.get(self.heap), tz.as_ref(), spec_str, self.heap.tracker())
             }
             _ => unreachable!("temporal-ness checked above"),
         };
@@ -254,10 +239,11 @@ impl VM<'_> {
     /// Formats a `Decimal` with its own spec grammar (`Decimal.__format__`), under the
     /// current context's rounding and capitals; `None` for any other value.
     fn try_format_decimal(&mut self, value: &Value, spec: &str) -> Result<Option<String>, RunError> {
-        if decimal::py::as_decimal(value, self).is_some() {
+        if value.get_as::<decimal::Decimal>(self.heap).is_some() {
             let ctx_id = decimal::py_context::current_context(self);
             decimal::py::with_ctx(self, ctx_id, |ctx, vm| {
-                decimal::py::as_decimal(value, vm)
+                value
+                    .get_as::<decimal::Decimal>(vm.heap)
                     .expect("checked above")
                     .format_spec(spec, ctx)
             })
@@ -273,7 +259,7 @@ impl VM<'_> {
             Ok(parsed) => return Ok(parsed),
             Err(reason) => reason,
         };
-        let mut message = StringBuilder::new(&self.heap.tracker);
+        let mut message = StringBuilder::new(self.heap.tracker());
         match &reason {
             ParseFormatSpecReason::Malformed => {
                 message.push_str("Invalid format specifier '")?;

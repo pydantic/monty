@@ -17,6 +17,9 @@ give `PosixPath` / `<class 'PosixPath'>`, and `pathlib.Path.nonexistent` raises
 `Path(*segments)` works. Each segment may be a `str` or another `Path`.
 Bytes paths are rejected with `TypeError`.
 
+A backslash is read as a separator, so `Path('a\\b')` is `a/b` and `Path('a').with_name('b\\c')` is `b/c`.
+On POSIX, CPython keeps the backslash as part of the name.
+
 `Path.cwd()`, on the class or any instance, returns the sandbox's virtual working directory without a host
 round-trip; the host sets it per feed and relative paths are resolved against
 it before any I/O method reaches the host (see [os.md](os.md)). `Path.home()`
@@ -25,14 +28,19 @@ is **not** implemented: the sandbox has no home directory.
 ## Pure (no I/O) methods and attributes
 
 Implemented: `name`, `parent`, `stem`, `suffix`, `suffixes`, `parts`,
-`is_absolute()`, `joinpath(*other)`, `with_name(name)`, `with_stem(stem)`,
-`with_suffix(suffix)`, `as_posix()`, `__fspath__()`.
+`anchor`, `drive`, `root`, `is_absolute()`, `joinpath(*other)`,
+`with_name(name)`, `with_stem(stem)`, `with_suffix(suffix)`,
+`match(path_pattern, *, case_sensitive=None)`, `as_posix()`, `__fspath__()`.
+
+`with_name`, `with_stem` and `with_suffix` take only a `str`.
+Any other argument raises `TypeError: expected string, not <type>`, where CPython's error depends on the method:
+`argument of type 'int' is not a container or iterable` from `with_name`, for example, or an `AttributeError` about
+`startswith` from `with_suffix`.
 
 The `/` operator works in both directions (`Path("a") / "b"`,
 `Path("a") / Path("b")`, `"a" / Path("b")`).
 
-Not implemented: `anchor`, `drive`, `root`, `relative_to`, `is_reserved`,
-`match`, `full_match`, `with_segments`.
+Not implemented: `relative_to`, `full_match`, `with_segments`.
 
 ## I/O methods (yield to host)
 
@@ -56,7 +64,8 @@ A relative target remains relative in the returned value; the host receives an a
 Both methods use the same host rename operation, so overwrite behavior depends on the backend
 (see [os.md](os.md)).
 
-`Path.glob()`, `Path.rglob()` and `Path.walk()` count only the visible parameters in arity errors, excluding bound `self`.
+`Path.glob()`, `Path.rglob()`, `Path.walk()`, `Path.match()`, `with_name()`, `with_stem()` and `with_suffix()` count only
+the visible parameters in arity errors, excluding bound `self`.
 
 Not implemented: `touch`, `chmod`, `lchmod`, `owner`,
 `group`, `symlink_to`, `hardlink_to`, `link_to`, `readlink`, `lstat`,
@@ -66,9 +75,9 @@ Not implemented: `touch`, `chmod`, `lchmod`, `owner`,
 
 Each reads the whole subtree it needs from the host in one call when it is called, then globs or walks that snapshot
 inside the sandbox (`os.walk` and `os.scandir` work the same way, see [os.md](os.md)).
-Pattern semantics follow CPython 3.14's: hidden files match `*`, `**` descends only real directories unless
-`recurse_symlinks=True`, other wildcards descend symlinked ones, a trailing `/` selects directories, and an explicit
-`case_sensitive` matches literal parts by listing.
+Hidden files match `*`.
+`**` descends only real directories unless `recurse_symlinks=True`; other wildcards descend symlinked directories.
+A trailing `/` selects directories, and an explicit `case_sensitive` matches literal parts by listing.
 
 - **Not lazy.** `glob()` and `rglob()` return a `list_iterator` (CPython: `map`) and `walk()` an iterator typed
     `generator`; both are built from the snapshot, so files created or removed while iterating are not seen.
@@ -81,7 +90,6 @@ Pattern semantics follow CPython 3.14's: hidden files match `*`, `**` descends o
     whose `**` never follows a link, returns.
 - **Pruning `dirnames` in `walk()` works** (`dirnames.remove(...)`, `dirnames.clear()`), but only saves sandbox
     work: the host has already read the pruned directories.
-    Monty has no list slice assignment, so the common `dirnames[:] = [...]` raises `TypeError`.
     A name added to `dirnames` is looked up in the snapshot normalized (`./sub`, `sub/../other`), but one that
     leaves the walked directory, absolute or climbing above it with `..`, is reported to `on_error` as missing,
     where CPython lists it.

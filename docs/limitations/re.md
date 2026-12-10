@@ -26,22 +26,13 @@ with `re.compile(p) is p` and the `cannot process flags argument with a compiled
 signature/type error messages
 match CPython's, with these divergences:
 
-- `bytes` patterns and subjects are not supported (Monty has no bytes
-    matching). A bytes *subject* raises CPython's mixed-types message
-    (`cannot use a string pattern on a bytes-like object`); a bytes *pattern*
-    raises `first argument must be string or compiled pattern`, whereas
-    CPython supports bytes patterns.
-- A non-str `repl` for `re.sub` raises `callable replacement is not yet supported in re.sub()`; CPython raises
-    `decoding to str: need a bytes-like object, int found`-style errors for non-callable non-strings.
-    Like CPython, the check runs even when a negative `count` means zero
-    substitutions.
-- `re.sub` replacement templates are not generally validated: CPython parses
-    the template eagerly (even with zero matches or a negative `count`) and
-    raises `PatternError` for an invalid group reference (`\2` with one
-    group: `invalid group reference 2 at position 1`) or an unknown escape
-    (`\q`: `bad escape \q at position 0`). Monty rejects three-digit octal
-    escapes above `0o377`, expands references to missing groups as the empty
-    string and passes unknown escapes through literally.
+- A `repl` for `re.sub` that is neither a `str`, `bytes` nor callable raises
+    `decoding to str: need a bytes-like object, <type> found`, as CPython does for most types; CPython raises
+    `unhashable type` for a list.
+- A callable `repl` is called after every match has been found, not as each one is found.
+    Matches never depend on `repl`, but its side effects and errors wait for the whole scan: a scan that exceeds a
+    resource limit or the backtracking limit fails before `repl` is first called, where CPython would already have
+    called it for the earlier matches.
 - A negative or `> 0xFFFF` integer `flags` value raises
     `TypeError: flags must be a non-negative integer`; CPython accepts larger
     int-sized values and handles negative values according to the resulting flag
@@ -52,13 +43,12 @@ match CPython's, with these divergences:
 ## Flags
 
 Supported: `NOFLAG`, `IGNORECASE` / `I`, `MULTILINE` / `M`, `DOTALL` / `S`,
-`ASCII` / `A`.
+`VERBOSE` / `X`, `ASCII` / `A`.
 
-`ASCII` is accepted but has no effect: `\w`, `\d` and `\s` stay Unicode-aware, with or without `(?a)`.
+`ASCII` is accepted but has no effect on `str` patterns: `\w`, `\d` and `\s` stay Unicode-aware, with or without `(?a)`.
 
-Not implemented: `VERBOSE` / `X`, `LOCALE` / `L`, `DEBUG`, `UNICODE` / `U`
-(Unicode is always on). `re.VERBOSE` / `re.X` are not exposed, but the inline `(?x)` flag and the bit value `64`
-enable verbose mode.
+Not implemented: `LOCALE` / `L`, `DEBUG`, `UNICODE` / `U`.
+`str` patterns are always Unicode-aware; bytes patterns always use ASCII character classes and case folding.
 Unknown flag bits within the accepted `u16` range are
 silently accepted; bits above that range are rejected by the integer range
 check.
@@ -70,11 +60,17 @@ Methods: `search`, `match`, `fullmatch`, `findall`, `sub`, `split`,
 `finditer`.
 
 Not implemented: `subn`, `groups` (count), `groupindex` (named-group
-mapping), `scanner`. The `pos` / `endpos` arguments accepted by
-`Pattern.search(string, pos, endpos)` etc. in CPython are **not** supported.
+mapping), `scanner`.
+`search`, `match` and `fullmatch` accept `pos` and `endpos`; `findall`, `finditer` and `split` do not.
+When `pos` is past `endpos` all three return `None`, while CPython's `match` can still return an empty match at `pos`
+for some patterns: `re.compile('').match('abc', 2, 1)` is `<re.Match object; span=(2, 2), match=''>`.
 
-A non-str subject passed to a Pattern *method* raises `expected string, not {type}` rather than CPython's
-`expected string or bytes-like object, got '{type}'`. The module-level functions match CPython's wording.
+Pattern methods report `expected string, not {type}` for unsupported subject types, rather than CPython's
+`expected string or bytes-like object, got '{type}'`.
+Mixed `str`/`bytes` patterns and subjects raise CPython's mixed-type errors.
+The module-level functions use CPython's wording for unsupported subject types.
+
+A search already running in the regex engine cannot be interrupted by a [duration check](../resource-limits.md#time).
 
 ## `re.Match` objects
 
@@ -82,26 +78,26 @@ Attributes: `re`, `string`.
 Methods: `group`, `groups`, `groupdict`, `start`, `end`, `span`.
 
 Not implemented: `lastindex`, `lastgroup`, `expand`, `pos`, `endpos`,
-`regs`. Indexing (`m[0]`, `m["name"]`) is not supported; use `.group()`.
+`regs`.
 
 ## `re.PatternError` / `re.error`
 
-Raised for invalid regex patterns. Unlike CPython, `pattern`, `pos`,
-`lineno`, and `colno` attributes are not populated: `fancy-regex`'s error
-representation does not carry them.
+Unlike CPython, Monty does not populate `pattern`, `pos`, `lineno`, or `colno`.
 
 ## Engine-level differences
 
 These valid CPython patterns raise `re.PatternError` with a message from `fancy-regex`:
 
 - A quantifier on a lookaround or an empty group, such as `(?=a)*` or `(?:)*`.
-- Patterns whose *compiled* form is very large, e.g. huge counted repeats
-    like `a{5000000}` (`fancy-regex`/`regex` enforce a compiled-size limit).
+- Patterns with huge counted repeats, such as `a{5000000}`, can exceed the compiled pattern size limit.
 
 Groups nested 64 or more deep raise `re.PatternError: pattern too deeply nested`; CPython accepts a few hundred
 levels.
 
-`\s` follows Unicode's `White_Space` property, so it does not match `\x1c`–`\x1f`, which CPython's `\s` does.
-Case-insensitive backreferences compare by Unicode case folding, so `(?i)(σ)\1` matches `Σς`, which CPython does not.
+With a [memory limit](../resource-limits.md#memory), Monty can refuse a pattern with `MemoryError` based on the estimated
+parser memory, even if the compiled pattern would be small.
+
+In `str` patterns, `\s` follows Unicode's `White_Space` property, so it does not match `\x1c`–`\x1f`, which CPython's `\s` does.
+Case-insensitive backreferences in `str` patterns compare by Unicode case folding, so `(?i)(σ)\1` matches `Σς`, which CPython does not.
 
 An escape for a surrogate (`\ud800`) never matches, since Monty strings cannot contain surrogates.

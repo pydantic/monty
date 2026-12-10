@@ -20,6 +20,10 @@ This crate is the pure-Rust core. Most users want one of the bindings built on t
 
 See the [documentation](https://pydantic.dev/docs/monty/) for the motivation, latency measurements, comparison to alternatives and the supported Python subset.
 
+Monty's code is MIT-licensed.
+The crate also includes selected CPython standard library modules under the upstream licence.
+See `stdlib/LICENSE` and `stdlib/NOTICE` in the crate archive.
+
 ## Basic usage
 
 `MontyRun` parses and compiles code once; `run` executes it with input values and returns the value of the final expression as a `MontyObject`:
@@ -95,7 +99,10 @@ assert_eq!(result, MontyObject::int(42));
 
 Serialize a REPL session with `dump()` and restore it with `Dump::load()` to continue in another process or machine.
 The dump includes the interpreter state and the supplied script name, type-check state and module stubs.
-Loading checks the dump version:
+Published releases with the same dump version can read and resume each other's dumps.
+This guarantee does not extend to unreleased Git revisions.
+A release that breaks compatibility in either direction uses a new dump version, even if it is a patch release.
+Current builds write dump format 18 and load formats 13–18, upgrading older state as needed:
 
 ```rust
 use monty::{Dump, MontyRepl, Session, SessionRef, dump};
@@ -131,11 +138,16 @@ A host with no such module can answer `ExtFunctionResult::ModuleFile` with the m
 `find_module_file` reads them in turn with a function the host supplies (a missing file moves on, any other read error
 is the answer), and `MountTable::read_module` reads one through the mounts.
 The sandbox runs the file as the module and caches it for the session.
+`MontyRepl::cached_module_source` returns the cached load's virtual path and source, if recorded.
 `ExtFunctionResult::NotFound` (what `OsFunctionCall::no_handler_result` answers), or running without a host, raises
 `ModuleNotFoundError`; an exception the host raises for the import is raised as it is.
 The worker requests module type stubs through `OsFunctionCall::ImportStubs`; the interpreter never raises it.
 `typing.get_type_hints()` of a host function or class suspends with `OsFunctionCall::GetTypeHints`; the host's dict
 answer is the call's result, and running without a host gives `{}`.
+
+The built-in `errno` module provides 134 Linux error-number names and the `errorcode` reverse lookup dictionary.
+Its constants and aliases are identical on Linux, macOS, and Windows; importing it requires no host handler.
+The reverse mappings follow CPython on Linux, including `EDEADLOCK` for 35 and `ENOTSUP` for 95.
 
 ## Other pieces
 
@@ -168,7 +180,7 @@ answer is the call's result, and running without a host gives `{}`.
 - [`monty-fs`](https://crates.io/crates/monty-fs) — host-side filesystem mounts: maps virtual sandbox paths to real host directories.
 - [`monty-runtime`](https://crates.io/crates/monty-runtime) — the `monty` binary: REPL, file runner, and subprocess worker mode.
 - [`monty-pool`](https://crates.io/crates/monty-pool) — an elastic pool of crash-isolated `monty` worker subprocesses.
-- [`monty-proto`](https://crates.io/crates/monty-proto) — the protobuf wire protocol spoken between pool parents and workers.
+- [`monty-proto`](https://crates.io/crates/monty-proto) — the protobuf wire protocol spoken between clients and workers.
 - [`monty-type-checking`](https://crates.io/crates/monty-type-checking) — type checking of sandboxed code, powered by [ty](https://docs.astral.sh/ty/).
 - [`monty-typeshed`](https://crates.io/crates/monty-typeshed) — the trimmed typeshed stubs describing the stdlib subset Monty implements.
 - [`monty-macros`](https://crates.io/crates/monty-macros) — the proc macros behind `monty`'s argument parsing.

@@ -2,7 +2,7 @@
 //!
 //! Parses a struct definition with `#[from_args(...)]` attributes into a
 //! validated [`Signature`], then renders a thin `from_args` method: a
-//! `static` `ParamSpec` describing the signature, one call to the runtime
+//! `ParamSpec` describing the signature, one call to the runtime
 //! binder (`crate::args::bind`, which owns all dispatch, arity, kwarg and
 //! refcount-cleanup logic), and per-field `FromValue` conversions in
 //! declaration order. Everything that *can* live at runtime does — the macro
@@ -32,8 +32,8 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
 /// Parsed, validated signature for a single struct deriving `FromArgs`.
 struct Signature {
     struct_ident: Ident,
-    /// Function name embedded in error messages (the `{name}()` prefix).
-    func_name: String,
+    /// Function name embedded in error messages, or `None` for a caller-supplied name.
+    func_name: Option<String>,
     /// CPython parser family from `style = ...` (default [`Style::Clinic`]).
     style: Style,
     /// Fields in declaration order — also the positional dispatch order.
@@ -142,6 +142,21 @@ pub(crate) enum DefaultExpr {
     DefaultTrait,
     /// `#[from_args(default = <expr>)]`.
     Explicit(Box<Expr>),
+}
+
+impl DefaultExpr {
+    /// Renders an expression evaluating to the default value.
+    ///
+    /// Explicit expressions are wrapped in `(|| { #expr })()` so early-returns
+    /// inside blocks (e.g. `default = { return 7; }`) return from the closure
+    /// rather than the enclosing `from_args` function, matching the general
+    /// path's `unwrap_or_else(|| { #expr })`.
+    fn render_init(&self) -> TokenStream {
+        match self {
+            Self::DefaultTrait => quote!(::core::default::Default::default()),
+            Self::Explicit(expr) => quote!((|| { #expr })()),
+        }
+    }
 }
 
 impl Signature {
@@ -375,7 +390,86 @@ impl Signature {
         let slot_idents: Vec<&Ident> = named.iter().map(|f| &f.ident).collect();
         let slot_tys: Vec<&Type> = named.iter().map(|f| &f.ty).collect();
 
+        let positional: Vec<&Field> = self
+            .fields
+            .iter()
+            .filter(|f| matches!(f.kind, FieldKind::PosOnly | FieldKind::PosOrKeyword))
+            .collect();
+        let n_required_positional = positional.iter().filter(|f| f.default.is_none()).count();
+
+        let fast_empty = if n_required_positional == 0 {
+            let default_inits = self.default_field_inits(&positional, 0);
+            quote! {
+                if let crate::args::ArgValues::Empty = args {
+                    return ::std::result::Result::Ok(Self {
+                        #(#default_inits,)*
+                    });
+                }
+            }
+        } else {
+            quote!()
+        };
+
+        let fast_one = if self.varargs_idx.is_none() && n_required_positional <= 1 && !positional.is_empty() {
+            let f0 = positional[0];
+            let f0_ident = &f0.ident;
+            let f0_ty = &f0.ty;
+            let f0_ctx = self.render_err_ctx(f0);
+            let default_inits = self.default_field_inits(&positional, 1);
+            quote! {
+                if let crate::args::ArgValues::One(__v0) = args {
+                    let __arg0 = <#f0_ty as crate::args::FromValue>::extract(__v0, vm, #f0_ctx)?;
+                    return ::std::result::Result::Ok(Self {
+                        #f0_ident: __arg0,
+                        #(#default_inits,)*
+                    });
+                }
+            }
+        } else {
+            quote!()
+        };
+
+        let fast_two = if self.varargs_idx.is_none() && n_required_positional <= 2 && positional.len() >= 2 {
+            let f0 = positional[0];
+            let f0_ident = &f0.ident;
+            let f0_ty = &f0.ty;
+            let f0_ctx = self.render_err_ctx(f0);
+
+            let f1 = positional[1];
+            let f1_ident = &f1.ident;
+            let f1_ty = &f1.ty;
+            let f1_ctx = self.render_err_ctx(f1);
+
+            let default_inits = self.default_field_inits(&positional, 2);
+            quote! {
+                if let crate::args::ArgValues::Two(__v0, __v1) = args {
+                    let __arg0 = match <#f0_ty as crate::args::FromValue>::extract(__v0, vm, #f0_ctx) {
+                        ::core::result::Result::Ok(__val) => __val,
+                        ::core::result::Result::Err(__err) => {
+                            crate::heap::DropWithContext::drop_with(__v1, vm);
+                            return ::core::result::Result::Err(__err);
+                        }
+                    };
+                    let __arg1 = match <#f1_ty as crate::args::FromValue>::extract(__v1, vm, #f1_ctx) {
+                        ::core::result::Result::Ok(__val) => __val,
+                        ::core::result::Result::Err(__err) => {
+                            <#f0_ty as crate::args::FromValue>::drop_extracted(__arg0, vm);
+                            return ::core::result::Result::Err(__err);
+                        }
+                    };
+                    return ::core::result::Result::Ok(Self {
+                        #f0_ident: __arg0,
+                        #f1_ident: __arg1,
+                        #(#default_inits,)*
+                    });
+                }
+            }
+        } else {
+            quote!()
+        };
+
         let spec = self.render_spec(&named);
+        let name_arg = self.func_name.is_none().then(|| quote! { __func_name: &'static str, });
         let conversions = named.iter().map(|f| self.render_conversion(f));
         let build_fields = self.fields.iter().map(render_build_field);
 
@@ -384,13 +478,13 @@ impl Signature {
             /// arguments plus each converted field. Its `DropWithContext` impl
             /// releases both, so a `DropGuard` around it keeps refcounts
             /// balanced on every conversion error path.
-            struct #slots_struct_ident {
-                raw: crate::args::Bound<#n_slots>,
+            struct #slots_struct_ident<'spec> {
+                raw: crate::args::Bound<'spec, #n_slots>,
                 #(#slot_idents: ::std::option::Option<#slot_tys>,)*
             }
 
             #[automatically_derived]
-            impl<__C: crate::heap::ContainsHeap> crate::heap::DropWithContext<__C> for #slots_struct_ident {
+            impl<__C: crate::heap::ContainsHeap> crate::heap::DropWithContext<__C> for #slots_struct_ident<'_> {
                 fn drop_with(self, heap: &mut __C) {
                     crate::heap::DropWithContext::drop_with(self.raw, heap);
                     #(
@@ -411,7 +505,12 @@ impl Signature {
                 pub(crate) fn from_args(
                     args: crate::args::ArgValues,
                     vm: &mut crate::bytecode::VM<'_>,
+                    #name_arg
                 ) -> crate::exception_private::RunResult<Self> {
+                    #fast_empty
+                    #fast_one
+                    #fast_two
+
                     #spec
 
                     // The guard owns cleanup on every error path — including
@@ -420,13 +519,13 @@ impl Signature {
                     // so the guard's drop at scope exit is a cheap no-op.
                     let mut __guard = crate::heap::DropGuard::new(
                         #slots_struct_ident {
-                            raw: crate::args::Bound::new(&__SPEC),
+                            raw: crate::args::Bound::new(__spec),
                             #(#slot_idents: ::std::option::Option::None,)*
                         },
                         vm,
                     );
                     let (__slots, vm) = __guard.as_parts_mut();
-                    crate::args::bind::<#n_slots>(&__SPEC, &mut __slots.raw, args, vm)?;
+                    crate::args::bind::<#n_slots>(__spec, &mut __slots.raw, args, vm)?;
 
                     #(#conversions)*
                     __slots.raw.finish()?;
@@ -439,9 +538,40 @@ impl Signature {
         }
     }
 
-    /// The `static __SPEC: ParamSpec` literal interpreted by the runtime binder.
+    fn default_field_inits(&self, positional: &[&Field], start_pos: usize) -> Vec<TokenStream> {
+        let mut inits: Vec<TokenStream> = Vec::new();
+        for f in &positional[start_pos..] {
+            let ident = &f.ident;
+            let default_expr = f
+                .default
+                .as_ref()
+                .expect("fields at or after start_pos in fast path must have defaults")
+                .render_init();
+            inits.push(quote!(#ident: #default_expr));
+        }
+        if let Some(idx) = self.varargs_idx {
+            let ident = &self.fields[idx].ident;
+            inits.push(quote!(#ident: ::std::vec::Vec::new()));
+        }
+        for f in self.fields.iter().filter(|f| matches!(f.kind, FieldKind::KwOnly)) {
+            let ident = &f.ident;
+            let default_expr = f
+                .default
+                .as_ref()
+                .expect("kw_only fields must have defaults")
+                .render_init();
+            inits.push(quote!(#ident: #default_expr));
+        }
+        if let Some(idx) = self.varkwargs_idx {
+            let ident = &self.fields[idx].ident;
+            inits.push(quote!(#ident: crate::args::KwargsValues::Empty));
+        }
+        inits
+    }
+
+    /// The `ParamSpec` interpreted by the runtime binder.
     fn render_spec(&self, named: &[&Field]) -> TokenStream {
-        let func_name = self.func_name.as_str();
+        let func_name = self.render_func_name();
         // Under `kwargs_not_supported_yet` no kwarg is ever dispatched (they
         // are all rejected up front), so no field needs a matchable id — this
         // also spares the `StaticStrings` variants those names would require.
@@ -469,8 +599,8 @@ impl Signature {
         } else {
             quote! { ::std::option::Option::None }
         };
-        quote! {
-            static __SPEC: crate::args::ParamSpec = crate::args::ParamSpec {
+        let spec = quote! {
+            crate::args::ParamSpec {
                 func_name: #func_name,
                 family: #family,
                 params: &[#(#params),*],
@@ -483,7 +613,15 @@ impl Signature {
                 vectorcall: #vectorcall,
                 kwargs_not_supported_yet: #kwargs_not_supported_yet,
                 kwarg_error_name: #kwarg_error_name,
-            };
+            }
+        };
+        if self.func_name.is_some() {
+            quote! {
+                static __SPEC: crate::args::ParamSpec = #spec;
+                let __spec = &__SPEC;
+            }
+        } else {
+            quote! { let __spec = &#spec; }
         }
     }
 
@@ -530,7 +668,7 @@ impl Signature {
     /// The `ArgErrCtx` literal selecting `_PyArg_BadArgument` wording for
     /// wrong-type conversion failures (see `bad_arg` on [`Signature`]).
     fn render_err_ctx(&self, field: &Field) -> TokenStream {
-        let func_name = self.func_name.as_str();
+        let func_name = self.render_func_name();
         match self.bad_arg {
             None => quote! { crate::args::ArgErrCtx::Plain },
             Some(BadArgStyle::Positional) => {
@@ -543,6 +681,15 @@ impl Signature {
                 let arg_name = field.ident.to_string();
                 quote! { crate::args::ArgErrCtx::BadArgNamed { func_name: #func_name, arg_name: #arg_name } }
             }
+        }
+    }
+
+    /// The name used by the binder and type converters in diagnostics.
+    fn render_func_name(&self) -> TokenStream {
+        if let Some(name) = &self.func_name {
+            quote! { #name }
+        } else {
+            quote! { __func_name }
         }
     }
 
@@ -753,7 +900,7 @@ fn is_vec_of_value(ty: &Type) -> bool {
 
 /// Parsed `#[from_args(...)]` set on the struct itself.
 struct StructAttrs {
-    name: String,
+    name: Option<String>,
     style: Style,
     at_most_total: bool,
     vectorcall: bool,
@@ -764,7 +911,7 @@ struct StructAttrs {
 
 /// Parse the `#[from_args(...)]` attributes attached to the struct itself.
 fn parse_struct_attrs(attrs: &[syn::Attribute]) -> syn::Result<StructAttrs> {
-    let mut name: Option<String> = None;
+    let mut name = None;
     let mut style: Option<Style> = None;
     let mut at_most_total = false;
     let mut vectorcall = false;
@@ -777,8 +924,19 @@ fn parse_struct_attrs(attrs: &[syn::Attribute]) -> syn::Result<StructAttrs> {
         }
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("name") {
-                let value: LitStr = meta.value()?.parse()?;
-                name = Some(value.value());
+                if name.is_some() {
+                    return Err(meta.error("duplicate `name` attribute"));
+                }
+                let value = meta.value()?;
+                name = Some(if value.peek(LitStr) {
+                    Some(value.parse::<LitStr>()?.value())
+                } else {
+                    let ident: Ident = value.parse()?;
+                    if ident != "dynamic" {
+                        return Err(syn::Error::new(ident.span(), "expected a string literal or `dynamic`"));
+                    }
+                    None
+                });
                 Ok(())
             } else if meta.path.is_ident("style") {
                 if style.is_some() {
@@ -829,7 +987,7 @@ fn parse_struct_attrs(attrs: &[syn::Attribute]) -> syn::Result<StructAttrs> {
                 Ok(())
             } else {
                 Err(meta.error(
-                    "unknown struct attribute; expected `name = \"...\"`, `style = def|clinic|c|c_named|unpack|parse_tuple`, \
+                    "unknown struct attribute; expected `name = \"...\"|dynamic`, `style = def|clinic|c|c_named|unpack|parse_tuple`, \
                      `at_most_total`, `vectorcall`, `kwarg_error_name = \"...\"`, `bad_arg`, `bad_arg_named`, \
                      or `kwargs_not_supported_yet`",
                 ))

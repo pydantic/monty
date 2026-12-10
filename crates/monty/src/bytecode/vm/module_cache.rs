@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use crate::{
     heap::{ContainsHeap, DropWithContext, HeapId},
+    intern::StringId,
     value::Value,
 };
 
@@ -13,7 +14,8 @@ use crate::{
 /// Each file runs once: a later import of the name binds the cached module. A
 /// module is cached before its body runs, so a circular import binds it partly
 /// initialised, and dropped again if the body raises, so the next import retries.
-/// Bundled and host modules are never cached. Every `HeapId` is OWNED.
+/// Native and host modules are never cached; vendored CPython modules are cached like
+/// file modules. Every `HeapId` is OWNED.
 // TODO: back a live `sys.modules` dict with this, and add `importlib.reload`.
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ModuleCache(BTreeMap<String, CachedModule>);
@@ -23,6 +25,11 @@ pub(crate) struct ModuleCache(BTreeMap<String, CachedModule>);
 struct CachedModule {
     module: HeapId,
     initializing: bool,
+    // TODO: move this ID to FileModule. Reclaiming source text also requires
+    // compiled code to keep its traceback source alive independently of the module.
+    /// Interned filename and source of this particular load.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<StringId>,
 }
 
 impl ModuleCache {
@@ -51,10 +58,21 @@ impl ModuleCache {
         let cached = CachedModule {
             module,
             initializing: true,
+            source: None,
         };
         if let Some(old) = self.0.insert(name, cached) {
-            heap.heap_mut().dec_ref(old.module);
+            heap.dec_ref(old.module);
         }
+    }
+
+    /// Records the source only after the module's body has been compiled.
+    pub fn set_source(&mut self, name: &str, source: StringId) {
+        self.0.get_mut(name).expect("module just cached").source = Some(source);
+    }
+
+    /// Source of the cached load, if recorded by its producer.
+    pub fn source(&self, name: &str) -> Option<StringId> {
+        self.0.get(name)?.source
     }
 
     /// Whether `module`, cached as `name`, is still running its body.
@@ -77,7 +95,7 @@ impl ModuleCache {
     pub fn remove_failed(&mut self, name: &str, module: HeapId, heap: &mut impl ContainsHeap) {
         if self.0.get(name).is_some_and(|cached| cached.module == module) {
             self.0.remove(name);
-            heap.heap_mut().dec_ref(module);
+            heap.dec_ref(module);
         }
     }
 
@@ -86,7 +104,7 @@ impl ModuleCache {
     pub fn remove_unfinished(&mut self, heap: &mut impl ContainsHeap) {
         self.0.retain(|_, cached| {
             if cached.initializing {
-                heap.heap_mut().dec_ref(cached.module);
+                heap.dec_ref(cached.module);
             }
             !cached.initializing
         });
@@ -96,7 +114,7 @@ impl ModuleCache {
 impl<C: ContainsHeap> DropWithContext<C> for ModuleCache {
     fn drop_with(self, ctx: &mut C) {
         for cached in self.0.into_values() {
-            ctx.heap_mut().dec_ref(cached.module);
+            ctx.dec_ref(cached.module);
         }
     }
 }
