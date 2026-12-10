@@ -448,12 +448,13 @@ fn short_print_conversions_share_a_dispatch_checkpoint() {
     assert!((1..512).contains(&output.len()), "printed {} items", output.len());
 }
 
-/// A smart union validates its input once per member, so a nested union of
-/// containers does exponential work in the validator with no Python frame in
-/// between: the validator polls the clock itself.
+/// Smart unions and shared children multiply work without approaching the
+/// native depth cap. The validator must poll the clock without Python frames.
 #[test]
 fn time_limit_covers_pydantic_union_validation() {
-    let code = r"
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        r"
 from dataclasses import dataclass
 from pydantic import TypeAdapter
 
@@ -462,15 +463,20 @@ class Node:
     children: list['Node'] | tuple['Node', ...]
 
 node = {'children': []}
-for _ in range(60):
-    node = {'children': [node]}
-TypeAdapter(Node).validate_python(node)
-";
-    let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
-    let limits = ResourceLimits::default().max_feed_duration(Duration::from_millis(50));
+for _ in range(12):
+    node = {'children': [node, node]}
+adapter = TypeAdapter(Node)
+",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+
+    repl.tracker_mut().set_max_feed_duration(Duration::from_millis(50));
     let start = ThreadTime::now();
-    let result = ex.run(vec![], ResourceTracker::new(limits), PrintWriter::Stdout);
-    let exc = result.expect_err("should exceed time limit");
+    let exc = repl
+        .feed_run("adapter.validate_python(node)", vec![], PrintWriter::Disabled)
+        .expect_err("should exceed time limit");
     assert_eq!(exc.exc_type(), ExcType::TimeoutError);
     assert!(
         start.elapsed() < Duration::from_secs(2),
