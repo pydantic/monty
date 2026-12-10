@@ -212,6 +212,7 @@ impl Error for ModuleStubError {}
 pub const SANDBOX_MODULE_NAMES: &[&str] = &[
     "_heapq",
     "_io",
+    "_operator",
     "_stat",
     "annotationlib",
     "asyncio",
@@ -237,6 +238,7 @@ pub const SANDBOX_MODULE_NAMES: &[&str] = &[
     "json",
     "keyword",
     "math",
+    "operator",
     "os",
     "pathlib",
     "posixpath",

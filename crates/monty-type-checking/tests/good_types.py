@@ -9,6 +9,7 @@ import hashlib
 import io
 import itertools
 import json
+import operator
 import os
 import random
 import re
@@ -934,3 +935,12 @@ assert_type(token.ISTERMINAL(token.NAME), bool)
 assert_type(token.ISNONTERMINAL(token.NT_OFFSET), bool)
 assert_type(token.ISEOF(token.ENDMARKER), bool)
 assert_type(token.N_TOKENS, int)
+# === operator ===
+
+assert_type(operator.index(3), int)
+assert_type(operator.length_hint([1, 2]), int)
+assert_type(operator.contains([1], 1), bool)
+assert_type(operator.itemgetter(1)((1, 'a')), Any)
+assert_type(operator.attrgetter('real'), operator.attrgetter[Any])
+assert_type(operator.methodcaller('upper')('a'), Any)
+assert_type(sorted([(1, 'a')], key=operator.itemgetter(1)), list[tuple[int, str]])

@@ -117,6 +117,7 @@ const KEYWORDS = new Set([
 const SANDBOX_MODULES = new Set([
   '_heapq',
   '_io',
+  '_operator',
   '_stat',
   'annotationlib',
   'asyncio',
@@ -142,6 +143,7 @@ const SANDBOX_MODULES = new Set([
   'json',
   'keyword',
   'math',
+  'operator',
   'os',
   'pathlib',
   'posixpath',
