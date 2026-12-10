@@ -24,6 +24,7 @@ use crate::{
     py_value::PyValue,
     types::{
         LazyHeapSet, PyTrait, Type, TypeRef,
+        decimal::Decimal,
         str::{PyStr, StringRepr},
         r#type::strip_underscores,
     },
@@ -383,7 +384,7 @@ fn init_single(value: Value, vm: &mut VM<'_>) -> RunResult<Value> {
     let parsed = match value.as_str(vm) {
         Some(text) => Some(parse(text)?),
         // `Decimal.__complex__`; Decimals take no part in complex arithmetic.
-        None if let PyValue::Decimal(d) = value.py_value(vm) => Some(Complex::new(d.get(vm.heap).to_f64()?, 0.0)),
+        None if let Some(d) = value.get_as::<Decimal>(vm.heap) => Some(Complex::new(d.to_f64()?, 0.0)),
         None => operand(value, vm)?.map(widen),
     };
     match parsed {
@@ -427,11 +428,8 @@ impl FromValue for Part {
     const EXPECTED_TYPE_NAME: Option<&'static str> = Some("a real number");
 
     fn from_value(value: Value, vm: &mut VM<'_>) -> Result<Self, FromValueFail> {
-        let decimal_res = match value.py_value(vm) {
-            PyValue::Decimal(d) => Some(d.get(vm.heap).to_f64().map(Self::Real).map_err(FromValueFail::Raise)),
-            _ => None,
-        };
-        if let Some(res) = decimal_res {
+        if let Some(decimal) = value.get_as::<Decimal>(vm.heap) {
+            let res = decimal.to_f64().map(Self::Real).map_err(FromValueFail::Raise);
             value.drop_with(vm);
             res
         } else {

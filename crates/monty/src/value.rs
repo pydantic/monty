@@ -1,13 +1,15 @@
 use std::{
     borrow::Cow,
     cmp::Ordering,
+    convert::identity,
     fmt::{self, Write},
     mem,
+    ops::Deref,
     str::{self, FromStr},
 };
 
 use num_bigint::{BigInt, Sign};
-use num_traits::{Signed, ToPrimitive};
+use num_traits::ToPrimitive;
 use serde::de::Error as _;
 
 use crate::{
@@ -62,14 +64,16 @@ impl<'h> ValueView<'h> for PyStr<'h> {
 
 impl<'h> ValueView<'h> for PyInt<'h> {
     fn from_value(value: &Value, vm: &VM<'h>) -> Option<Self> {
-        match value.py_value(vm) {
-            PyValue::Int(integer) => Some(integer),
+        match value {
+            Value::Int(n) => Some(Self::Small(*n)),
+            Value::InternLongInt(id) => Some(Self::Interned(*id)),
+            Value::Ref(id) => vm.heap.read_as(*id).map(Self::Heap),
             _ => None,
         }
     }
 }
 
-impl<T> std::ops::Deref for OwnedView<T> {
+impl<T> Deref for OwnedView<T> {
     type Target = T;
 
     fn deref(&self) -> &T {
@@ -954,7 +958,7 @@ impl<C: ContainsHeap> DropWithContext<C> for Value {
 
 impl Value {
     /// Returns the original value if it cannot be viewed as `T`.
-    pub(crate) fn into_view<'h, T: ValueView<'h>>(self, vm: &VM<'h>) -> Result<OwnedView<T>, Self> {
+    pub(crate) fn try_into_view<'h, T: ValueView<'h>>(self, vm: &VM<'h>) -> Result<OwnedView<T>, Self> {
         match T::from_value(&self, vm) {
             Some(view) => Ok(OwnedView { value: self, view }),
             None => Err(self),
@@ -1541,15 +1545,18 @@ impl Value {
     }
 
     /// Returns an owned integer through `__index__` without narrowing its magnitude.
-    pub(crate) fn py_index(&self, vm: &mut VM<'_>) -> RunResult<Self> {
-        self.py_index_impl(vm)?
-            .ok_or_else(|| ExcType::type_error_not_integer(&self.py_type_name(vm)))
+    pub(crate) fn py_index<'h>(&self, vm: &mut VM<'h>) -> RunResult<OwnedView<PyInt<'h>>> {
+        let index = self
+            .py_index_impl(vm)?
+            .ok_or_else(|| ExcType::type_error_not_integer(&self.py_type_name(vm)))?;
+        Ok(index.try_into_view(vm).expect("py_index_impl returned an integer"))
     }
 
     /// Converts through `__index__` to a platform-sized integer.
     pub(crate) fn as_ssize_index(&self, vm: &mut VM<'_>) -> RunResult<isize> {
         let index = self.py_index(vm)?;
-        if let Some(size) = Self::narrow_index_to_i64(index, vm).and_then(|size| isize::try_from(size).ok()) {
+        defer_drop!(index, vm);
+        if let Some(size) = index.to_i64(vm).and_then(|size| isize::try_from(size).ok()) {
             return Ok(size);
         }
         let name = self.py_type_name_ref(vm);
@@ -1562,15 +1569,7 @@ impl Value {
     pub(crate) fn saturating_index(&self, vm: &mut VM<'_>) -> RunResult<i64> {
         let index = self.py_index(vm)?;
         defer_drop!(index, vm);
-        Ok(match index {
-            Self::Int(n) => *n,
-            Self::Bool(b) => i64::from(*b),
-            _ => {
-                let n = index.as_long_int(vm).expect("py_index returned an integer");
-                n.to_i64()
-                    .unwrap_or_else(|| if n.is_negative() { i64::MIN } else { i64::MAX })
-            }
-        })
+        Ok(index.with_value(vm, identity, saturating_i64))
     }
 
     /// Numeric float conversion, trying `__float__` before `__index__`.
@@ -2562,6 +2561,7 @@ mod tests {
     use super::*;
     use crate::{
         heap::TrackedHeap,
+        intern::CompileInterns,
         run::{Program, SessionTables},
         types::{LongInt, py_trait::PyObjectIdentity, str::allocate_string_on_heap},
     };
@@ -2623,7 +2623,7 @@ mod tests {
     }
 
     #[test]
-    fn into_view_preserves_string_storage() {
+    fn try_into_view_preserves_string_storage() {
         let mut heap = TrackedHeap::new(16, ResourceTracker::default());
         let mut tables = SessionTables::default();
         Program::for_tests().with_test_vm(&mut heap, &mut tables, |vm| {
@@ -2636,7 +2636,7 @@ mod tests {
                 ),
             ] {
                 let identity = value.py_value(vm).py_identity();
-                let view = value.into_view::<PyStr>(vm).unwrap();
+                let view = value.try_into_view::<PyStr>(vm).unwrap();
                 assert!(view.py_identity() == identity);
                 assert_eq!(view.as_str(vm), text);
                 view.drop_with(vm);
@@ -2645,13 +2645,12 @@ mod tests {
     }
 
     #[test]
-    fn into_view_preserves_integer_storage_and_returns_mismatched_values() {
+    fn try_into_view_preserves_integer_storage_and_returns_mismatched_values() {
         let (mut heap, integer) = create_heap_with_longint(BigInt::from(42));
         let mut tables = SessionTables::default();
-        let big =
-            crate::intern::CompileInterns::direct(&mut tables.interns).intern_long_int(BigInt::from(1_u128 << 100));
+        let big = CompileInterns::direct(&mut tables.interns).intern_long_int(BigInt::from(1_u128 << 100));
         Program::for_tests().with_test_vm(&mut heap, &mut tables, |vm| {
-            let Err(value) = Value::Ref(integer).into_view::<PyStr>(vm) else {
+            let Err(value) = Value::Ref(integer).try_into_view::<PyStr>(vm) else {
                 panic!("expected a non-string value");
             };
             assert!(matches!(value, Value::Ref(id) if id == integer));
@@ -2662,13 +2661,13 @@ mod tests {
                 (Value::InternLongInt(big), None),
             ] {
                 let identity = value.py_value(vm).py_identity();
-                let view = value.into_view::<PyInt>(vm).unwrap();
+                let view = value.try_into_view::<PyInt>(vm).unwrap();
                 assert!(view.py_identity() == identity);
                 assert_eq!(view.to_i64(vm), expected);
                 view.drop_with(vm);
             }
             assert!(matches!(
-                Value::Bool(true).into_view::<PyInt>(vm),
+                Value::Bool(true).try_into_view::<PyInt>(vm),
                 Err(Value::Bool(true))
             ));
         });

@@ -424,7 +424,7 @@ fn resolve_attribute(value: Value, name: &str, vm: &mut VM<'_>) -> RunResult<Val
     } else {
         Value::from_str(name, vm.heap)
     };
-    let name = name.into_view::<PyStr>(vm).expect("allocated a string");
+    let name = name.try_into_view::<PyStr>(vm).expect("allocated a string");
     defer_drop!(name, vm);
     match value.py_getattr(name, vm)? {
         CallResult::Value(value) => Ok(value),

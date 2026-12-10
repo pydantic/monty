@@ -810,14 +810,11 @@ fn math_nextafter(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(index, vm);
     // Read a long int by reference rather than cloning it, and saturate:
     // any count beyond `u64` already covers every float between `x` and `y`.
-    let steps = match index {
-        Value::Int(n) => u64::try_from(*n).ok(),
-        Value::Bool(b) => Some(u64::from(*b)),
-        _ => {
-            let n = index.as_long_int(vm).expect("py_index returned an integer");
-            (!n.is_negative()).then(|| n.to_u64().unwrap_or(u64::MAX))
-        }
-    };
+    let steps = index.with_value(
+        vm,
+        |n| u64::try_from(n).ok(),
+        |n| (!n.is_negative()).then(|| n.to_u64().unwrap_or(u64::MAX)),
+    );
     let Some(steps) = steps else {
         return Err(SimpleException::new_msg(ExcType::ValueError, "steps must be a non-negative integer").into());
     };

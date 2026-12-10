@@ -576,10 +576,7 @@ impl ExceptionValue {
     /// The `StopIteration` a generator's `return value` raises: no arguments for
     /// `None`, else the value itself, also as the message when it is a string.
     pub(crate) fn stop_iteration(value: Value, vm: &mut VM<'_>) -> Self {
-        let message = match value.py_value(vm) {
-            PyValue::Str(string) => Some(string.as_str(vm).to_owned()),
-            _ => None,
-        };
+        let message = value.as_str(vm).map(str::to_owned);
         let value = if matches!(value, Value::None) {
             None
         } else {

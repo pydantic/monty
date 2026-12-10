@@ -1067,19 +1067,23 @@ fn a85_wrap(result: &[u8], width: usize, adobe: bool, tracker: &ResourceTracker)
 fn a85_width(wrapcol: &Value, vm: &mut VM<'_>) -> RunResult<usize> {
     let width = wrapcol.py_index(vm)?;
     defer_drop!(width, vm);
-    match width {
-        Value::Bool(width) => Ok(usize::from(*width)),
-        Value::Int(width) if *width < 0 => Err(ExcType::value_error_negative_int()),
-        Value::Int(width) => usize::try_from(*width).map_err(|_| ExcType::overflow_c_size_t()),
-        _ => {
-            let width = width.as_long_int(vm).expect("py_index returned an integer");
-            if width.is_negative() {
+    width.with_value(
+        vm,
+        |n| {
+            if n < 0 {
                 Err(ExcType::value_error_negative_int())
             } else {
-                width.to_usize().ok_or_else(ExcType::overflow_c_size_t)
+                usize::try_from(n).map_err(|_| ExcType::overflow_c_size_t())
             }
-        }
-    }
+        },
+        |n| {
+            if n.is_negative() {
+                Err(ExcType::value_error_negative_int())
+            } else {
+                n.to_usize().ok_or_else(ExcType::overflow_c_size_t)
+            }
+        },
+    )
 }
 
 /// Strips the `<~` / `~>` framing when `adobe` is set, leaving the digits.

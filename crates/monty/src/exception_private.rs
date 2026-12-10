@@ -15,7 +15,6 @@ use crate::{
     heap::{DropWithContext, Heap, HeapId, HeapRead},
     intern::{Interns, StaticStrings, StringId},
     parse::CodeRange,
-    py_value::PyValue,
     source_map::{SourceMap, StackFrameExt},
     string_builder::StringBuilder,
     types::{
@@ -3085,12 +3084,7 @@ impl ExcTypeExt for ExcType {
         defer_drop!(args, vm);
         let exc = match args {
             ArgValues::Empty => Ok(SimpleException::new_none(self)),
-            ArgValues::One(value) => match value.py_value(vm) {
-                PyValue::Str(string) => Ok(SimpleException::new_msg(self, string.as_str(vm))),
-                _ => Err(RunError::internal(
-                    "exceptions can only be called with zero or one string argument",
-                )),
-            },
+            ArgValues::One(value) if let Some(text) = value.as_str(vm) => Ok(SimpleException::new_msg(self, text)),
             _ => Err(RunError::internal(
                 "exceptions can only be called with zero or one string argument",
             )),
@@ -3112,10 +3106,7 @@ fn stop_iteration_call(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
             ));
         }
     };
-    let message = match value.as_ref().map(|value| value.py_value(vm)) {
-        Some(PyValue::Str(string)) => Some(string.as_str(vm).to_owned()),
-        _ => None,
-    };
+    let message = value.as_ref().and_then(|value| value.as_str(vm)).map(str::to_owned);
     let exception = SimpleException::new(ExcType::StopIteration, message);
     Ok(Value::allocate(
         ExceptionValue {

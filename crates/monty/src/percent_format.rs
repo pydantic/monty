@@ -31,9 +31,12 @@ use crate::{
     resource_checks::{check_estimated_size, check_repeat_size},
     string_builder::{BytesBuilder, StringBuilder},
     types::{
-        Bytes, LongInt, PyTrait, Type, bytes::bytes_repr_fmt, long_int::check_bits_str_digits_limit, str::StringRepr,
+        Bytes, PyTrait, Type,
+        bytes::bytes_repr_fmt,
+        long_int::{PyInt, check_bits_str_digits_limit},
+        str::StringRepr,
     },
-    value::{VALUE_SIZE, Value},
+    value::{OwnedView, VALUE_SIZE, Value},
 };
 
 /// Renders `template % args` for a `str` template.
@@ -879,47 +882,43 @@ fn format_integer<T: Target>(
     )
 }
 
-/// Coerces an integer directive's operand: ints and bools as they are, floats
-/// truncated for the decimal directives only, other real numbers through `__int__`
-/// for those, anything else through `__index__`.
-fn integer_operand(value: &Value, conversion: u8, argument: &FormatArgument, vm: &mut VM<'_>) -> RunResult<Value> {
+/// Decimal directives try `__int__` before falling back to `__index__`.
+fn integer_operand<'h>(
+    value: &Value,
+    conversion: u8,
+    argument: &FormatArgument,
+    vm: &mut VM<'h>,
+) -> RunResult<OwnedView<PyInt<'h>>> {
     let decimal = matches!(conversion, b'd' | b'i' | b'u');
-    match value.py_value(vm) {
-        PyValue::Int(_) | PyValue::Bool(_) => Ok(value.clone_with_heap(vm.heap)),
-        PyValue::Float(value) if decimal => LongInt::value_from_f64(value, vm.heap),
-        // The decimal directives convert any real number through `__int__` (`Decimal`).
-        _ if decimal && let Some(int) = value.py_int_impl(vm)? => Ok(int),
-        _ => {
+    let integer = if decimal && let Some(integer) = value.py_int_impl(vm)? {
+        integer
+    } else {
+        value.py_index_impl(vm)?.ok_or_else(|| {
             let requirement = if decimal { "a real number" } else { "an integer" };
-            value.py_index_impl(vm)?.ok_or_else(|| {
-                argument.error(
-                    ExcType::TypeError,
-                    format_args!(
-                        "%{} requires {requirement}, not {}",
-                        char::from(conversion),
-                        value.py_type_name(vm)
-                    ),
-                    vm,
-                )
-            })
-        }
-    }
+            argument.error(
+                ExcType::TypeError,
+                format_args!(
+                    "%{} requires {requirement}, not {}",
+                    char::from(conversion),
+                    value.py_type_name(vm)
+                ),
+                vm,
+            )
+        })?
+    };
+    integer.try_into_view(vm).map_err(|value| {
+        defer_drop!(value, vm);
+        ExcType::type_error(format!("__index__ returned non-int (type {})", value.py_type_name(vm)))
+    })
 }
 
 /// Renders an integer operand's magnitude in `base`, reporting whether it was negative.
-fn magnitude_digits(operand: &Value, base: u32, uppercase: bool, vm: &VM<'_>) -> RunResult<(bool, String)> {
-    match operand.py_value(vm) {
-        PyValue::Int(integer) => integer.with_value(
-            vm,
-            |value| Ok((value < 0, small_digits(value.unsigned_abs(), base, uppercase))),
-            |value| long_digits(value, base, uppercase, vm.heap.tracker()),
-        ),
-        PyValue::Bool(value) => Ok((false, u64::from(value).to_string())),
-        _ => Err(ExcType::type_error(format!(
-            "__index__ returned non-int (type {})",
-            operand.py_type_name(vm)
-        ))),
-    }
+fn magnitude_digits<'h>(operand: &PyInt<'h>, base: u32, uppercase: bool, vm: &VM<'h>) -> RunResult<(bool, String)> {
+    operand.with_value(
+        vm,
+        |value| Ok((value < 0, small_digits(value.unsigned_abs(), base, uppercase))),
+        |value| long_digits(value, base, uppercase, vm.heap.tracker()),
+    )
 }
 
 /// Digits of a machine-word magnitude in base 8, 10 or 16.
