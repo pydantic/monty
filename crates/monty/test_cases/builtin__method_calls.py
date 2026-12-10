@@ -30,6 +30,30 @@ assert date.replace(date(2024, 1, 2), year=2025) == date(2025, 1, 2)
 assert time.isoformat(time(1, 2, 3), timespec='minutes') == '01:02'
 assert timedelta.total_seconds(timedelta(seconds=3)) == 3.0
 assert timezone.utcoffset(timezone.utc, None) == timedelta(0)
+
+assert int.bit_length(3) == 2
+assert int.bit_count(3) == 2
+assert int.is_integer(3) is True
+assert int.as_integer_ratio(3) == (3, 1)
+assert int.conjugate(3) == 3
+assert int.bit_length(True) == 1
+assert bool.bit_length(True) == 1
+assert bool.bit_length(3) == 2
+assert type(bool.conjugate(True)) is int
+assert True.as_integer_ratio() == (1, 1)
+saved_bit_length = int.bit_length
+assert saved_bit_length(-18446744073709551616) == 65
+large_int = -((1 << 64) + 1)
+assert int.bit_count(large_int) == 2
+assert int.as_integer_ratio(large_int) == (large_int, 1)
+assert int.conjugate(large_int) == large_int
+bound_bit_count = large_int.bit_count
+assert bound_bit_count() == 2
+assert slice.indices(slice(1, 5, 2), 10) == (1, 5, 2)
+saved_indices = slice.indices
+assert saved_indices(slice(None, None, -1), 10) == (9, -1, -1)
+bound_indices = slice(1, 5, 2).indices
+assert bound_indices(4) == (1, 4, 2)
 pattern = re.compile('(a)')
 match = re.Pattern.search(pattern, 'a')
 assert re.Match.group(match, 1) == 'a'
@@ -43,6 +67,14 @@ for invalid, expected_error in [
     (lambda: str.replace('foo'), 'replace() takes at least 2 positional arguments (0 given)'),
     (lambda: list.append((), [1]), "descriptor 'append' for 'list' objects doesn't apply to a 'tuple' object"),
     (lambda: tuple.count([], [1]), "descriptor 'count' for 'tuple' objects doesn't apply to a 'list' object"),
+    (lambda: int.bit_length(), 'unbound method int.bit_length() needs an argument'),
+    (lambda: int.bit_length(3, extra=[1]), 'int.bit_length() takes no keyword arguments'),
+    (
+        lambda: int.bit_length(3.0),
+        "descriptor 'bit_length' for 'int' objects doesn't apply to a 'float' object",
+    ),
+    (lambda: slice.indices(10), "descriptor 'indices' for 'slice' objects doesn't apply to a 'int' object"),
+    (lambda: slice.indices(slice(None)), 'slice.indices() takes exactly one argument (0 given)'),
     (
         lambda: date.isoformat(None),
         "descriptor 'isoformat' for 'datetime.date' objects doesn't apply to a 'NoneType' object",
