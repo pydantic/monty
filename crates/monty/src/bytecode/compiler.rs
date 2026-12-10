@@ -982,7 +982,9 @@ impl<'a, 'i> Compiler<'a, 'i> {
             body_code,
         )
         .with_generator(func_def.is_generator)
-        .with_annotate(annotate);
+        .with_annotate(annotate)
+        .with_qualname_prefix(func_def.qualname_prefix)
+        .with_doc(func_def.doc);
         let func_id = self.interns.push_function(function);
 
         // 3. Compile and push default values (evaluated at definition time)
@@ -1040,7 +1042,8 @@ impl<'a, 'i> Compiler<'a, 'i> {
             0,
             false,
             code,
-        );
+        )
+        .with_qualname_prefix(annotate.qualname_prefix);
         let func_id = self.interns.push_function(function);
         Ok(FunctionId::from_index(check_function_count_u16(
             func_id,

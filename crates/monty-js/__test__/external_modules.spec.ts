@@ -367,6 +367,8 @@ test('an invalid module name is refused when a call reaches it', async () => {
     ['_heapq', 'TypeError: externalModules._heapq is provided by the sandbox and cannot be replaced'],
     ['token', 'TypeError: externalModules.token is provided by the sandbox and cannot be replaced'],
     ['builtins', 'TypeError: externalModules.builtins is provided by the sandbox and cannot be replaced'],
+    ['operator', 'TypeError: externalModules.operator is provided by the sandbox and cannot be replaced'],
+    ['_operator', 'TypeError: externalModules._operator is provided by the sandbox and cannot be replaced'],
   ]
   for (const [name, message] of cases) {
     const probe = () => 'hidden'

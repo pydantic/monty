@@ -131,6 +131,36 @@ assert time.time.__name__ == 'time'
 assert time.time.__qualname__ == 'time'
 assert time.time.__module__ == 'time'
 
+# The modules whose functions CPython defines in the module itself, not a C accelerator.
+import base64
+import binascii
+import collections
+import copy
+import dataclasses
+import fnmatch
+import io
+import itertools
+import statistics
+import typing
+import unicodedata
+import annotationlib
+
+assert collections.namedtuple.__module__ == 'collections'
+assert unicodedata.category.__module__ == 'unicodedata'
+assert itertools.tee.__module__ == 'itertools'
+assert dataclasses.dataclass.__module__ == 'dataclasses'
+assert base64.b64encode.__module__ == 'base64'
+assert binascii.hexlify.__module__ == 'binascii'
+assert copy.copy.__module__ == 'copy'
+assert fnmatch.fnmatch.__module__ == 'fnmatch'
+assert typing.get_type_hints.__module__ == 'typing'
+assert annotationlib.get_annotations.__module__ == 'annotationlib'
+assert statistics.mean.__module__ == 'statistics'
+assert io.open_code.__module__ == '_io'
+assert math.floor.__module__ == 'math'
+assert os.path.abspath.__module__ in ('posixpath', 'ntpath')
+assert json.loads.__module__ == 'json'
+
 # --- Dynamic __module__ from globals dict ---
 ns_custom = {'__name__': 'custom_module'}
 exec('def custom_fn(): pass', ns_custom)

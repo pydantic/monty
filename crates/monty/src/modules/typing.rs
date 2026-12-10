@@ -29,6 +29,7 @@ use crate::{
     heap::{HeapData, HeapId},
     intern::{FunctionId, StaticStrings},
     modules::ModuleFunctions,
+    string_builder::StringBuilder,
     types::{LazyHeapSet, Module, PyTrait, Tuple, Type, forward_ref::format_code, generic_alias::repr_type_arg},
     value::{Marker, Value},
 };
@@ -715,9 +716,9 @@ fn resolve_hints(
 pub(crate) fn call_type_repr(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     let value = args.get_one_arg("type_repr", vm.heap)?;
     defer_drop!(value, vm);
-    let mut text = String::new();
-    repr_type_arg(value, &mut text, vm, &mut LazyHeapSet::default())?;
-    Ok(Value::from_str(text, vm.heap))
+    let mut text = StringBuilder::new(vm.heap.tracker());
+    text.push_with(|out| repr_type_arg(value, out, vm, &mut LazyHeapSet::default()))?;
+    text.finish(vm.heap)
 }
 
 /// Where an object's annotations come from.

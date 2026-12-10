@@ -22,7 +22,7 @@ use crate::{
     bytecode::VM,
     defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
-    expressions::Identifier,
+    function::Qualname,
     heap::{DropGuard, DropWithContext, HeapReader},
     intern::{Interns, StringId},
     resource_checks::check_estimated_size,
@@ -238,7 +238,7 @@ impl Signature {
     /// * `defaults` - Evaluated default values (layout: pos_defaults, arg_defaults, kwarg_defaults)
     /// * `heap` - The heap for allocating *args tuple and **kwargs dict
     /// * `interns` - For looking up parameter names in error messages
-    /// * `func_name` - Function name for error messages
+    /// * `func_name` - The function's `__qualname__`, which CPython's error messages show; built only on error
     /// * `namespace` - The namespace to populate with bound arguments. This is mutated in place and will need to be cleaned up on error.
     ///
     /// # Errors
@@ -253,7 +253,7 @@ impl Signature {
         args: ArgValues,
         defaults: &[Value],
         vm: &mut VM<'_>,
-        func_name: Identifier,
+        func_name: Qualname,
         namespace: &mut Vec<Value>,
     ) -> RunResult<()> {
         let (pos_iter, keyword_args) = args.into_parts();
@@ -301,7 +301,7 @@ impl Signature {
                 }
             }
 
-            return self.wrong_arg_count_error(actual_count, vm.interns, func_name.name_id);
+            return self.wrong_arg_count_error(actual_count, vm.interns, func_name);
         }
 
         // Full binding algorithm for complex signatures or kwargs. Convert
@@ -390,7 +390,7 @@ impl Signature {
                     if keyword_name.matches(param_id, vm) {
                         let ns_idx = pos_param_count + i;
                         if !matches!(namespace[namespace_base + ns_idx], Value::Undefined) {
-                            let func = vm.interns.get_str(func_name.name_id);
+                            let func = &*func_name.render(vm.interns);
                             let param = vm.interns.get_str(param_id);
                             return Err(ExcType::type_error_duplicate_arg(func, param));
                         }
@@ -407,7 +407,7 @@ impl Signature {
                     if keyword_name.matches(param_id, vm) {
                         let ns_idx = total_positional_params + var_args_offset + i;
                         if !matches!(namespace[namespace_base + ns_idx], Value::Undefined) {
-                            let func = vm.interns.get_str(func_name.name_id);
+                            let func = &*func_name.render(vm.interns);
                             let param = vm.interns.get_str(param_id);
                             return Err(ExcType::type_error_duplicate_arg(func, param));
                         }
@@ -428,7 +428,7 @@ impl Signature {
                 continue 'kwargs;
             }
 
-            let func = vm.interns.get_str(func_name.name_id);
+            let func = &*func_name.render(vm.interns);
             let key_str = keyword_name.as_str(vm);
             let pos_only = self.pos_args.iter().flatten().map(|&id| vm.interns.get_str(id));
             return Err(keyword_args
@@ -451,7 +451,7 @@ impl Signature {
                     )
                 })
                 .count();
-            let func = vm.interns.get_str(func_name.name_id);
+            let func = &*func_name.render(vm.interns);
             return Err(ExcType::type_error_too_many_positional_range(
                 func,
                 self.required_positional_count(),
@@ -531,7 +531,7 @@ impl Signature {
 
         if !missing_positional.is_empty() {
             // Clean up bound values before returning error
-            let func = vm.interns.get_str(func_name.name_id);
+            let func = &*func_name.render(vm.interns);
             return Err(ExcType::type_error_missing_positional_with_names(
                 func,
                 &missing_positional,
@@ -552,7 +552,7 @@ impl Signature {
         }
 
         if !missing_kwonly.is_empty() {
-            let func = vm.interns.get_str(func_name.name_id);
+            let func = &*func_name.render(vm.interns);
             return Err(ExcType::type_error_missing_kwonly_with_names(func, &missing_kwonly));
         }
 
@@ -696,9 +696,9 @@ impl Signature {
     /// # Arguments
     /// * `actual_count` - Number of arguments actually provided
     /// * `interns` - String storage for looking up interned names
-    /// * `func_name_id` - Function name for the message; the VM supplies the traceback frame
-    fn wrong_arg_count_error<T>(&self, actual_count: usize, interns: &Interns, func_name_id: StringId) -> RunResult<T> {
-        let name_str = interns.get_str(func_name_id);
+    /// * `func_name` - Function name for the message; the VM supplies the traceback frame
+    fn wrong_arg_count_error<T>(&self, actual_count: usize, interns: &Interns, func_name: Qualname) -> RunResult<T> {
+        let name_str = &*func_name.render(interns);
         let param_count = self.param_count();
         // Only reached from the Simple/SimpleWithDefaults fast paths, so there
         // are no pos-only, kw-only, or `*args` params: every param is

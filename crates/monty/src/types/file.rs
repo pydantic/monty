@@ -98,6 +98,7 @@ use crate::{
     os_dispatch::{PostConversionEffect, stat_result_field},
     py_attrs::PyAttrs,
     py_value::PyValue,
+    resource_checks::check_estimated_size,
     types::str::{PyStr, StringRepr},
     value::Value,
     virtual_path::posix_join,
@@ -670,26 +671,26 @@ impl<'h> HeapObjectRead<'h, OpenFile> {
     /// itself, delivered to the host as a `MontyNode::FileHandle`.
     fn write(&mut self, vm: &mut VM<'h>, args: ArgValues) -> RunResult<CallResult> {
         let data = args.get_one_arg("write", vm.heap)?;
-        defer_drop!(data, vm);
-        let binary = self.get(vm.heap).mode.is_binary();
-        validate_write_data(data, binary, vm)?;
-        self.check_writable(vm)?;
-        // Extract the data payload into an owned `String` / `Vec<u8>` so the
-        // OS-call args struct can own it across the snapshot/resume boundary.
-        // `validate_write_data` already gated the variant — `binary` selects
-        // bytes vs str.
-        let payload = if binary {
-            let bytes = extract_bytes_payload(data, vm).expect("validate_write_data accepted a bytes-shaped value");
-            WritePayload::Bytes(bytes)
-        } else {
-            let text = extract_str_payload(data, vm).expect("validate_write_data accepted a str-shaped value");
-            WritePayload::Text(text)
+        let payload = {
+            defer_drop!(data, vm);
+            let binary = self.get(vm.heap).mode.is_binary();
+            validate_write_data(data, binary, vm)?;
+            self.check_writable(vm)?;
+            let tracker = vm.heap.tracker();
+            if binary {
+                let bytes = data.as_bytes(vm).expect("validated bytes");
+                check_estimated_size(bytes.len(), tracker)?;
+                WritePayload::Bytes(bytes.to_vec())
+            } else {
+                let text = data.as_str(vm).expect("validated str");
+                check_estimated_size(text.len(), tracker)?;
+                WritePayload::Text(text.to_owned())
+            }
         };
         self.dispatch_write(vm, payload, false)
     }
 
-    /// `json.dump`'s `fp.write(text)`: the same host write as [`Self::write`],
-    /// but the call answers `None` rather than the character count.
+    /// Writes owned text to the file, returning `None` rather than the character count.
     pub(crate) fn write_text_discarding_count(&mut self, vm: &mut VM<'h>, text: String) -> RunResult<CallResult> {
         self.check_text_write(vm)?;
         self.dispatch_write(vm, WritePayload::Text(text), true)
@@ -782,7 +783,10 @@ impl<'h> HeapObjectRead<'h, OpenFile> {
                 }
             }
             WritePayload::Text(text) => {
-                let (text, original_length) = newline.translate_write(text);
+                let tracker = vm.heap.tracker();
+                let (text, original_length) = newline.translate_write(text, tracker)?;
+                // The worker still holds the payload while encoding the call into a frame.
+                check_estimated_size(text.len(), tracker)?;
                 text_length = original_length.map(|length| u64::try_from(length).expect("usize fits in u64"));
                 let args = PathStringDataArgs { path, data: text };
                 if append {
@@ -1693,21 +1697,10 @@ fn validate_write_data(data: &Value, binary: bool, vm: &VM<'_>) -> RunResult<()>
     }
 }
 
-/// Owned `String` from a Python `str` value, interned or heap-resident;
-/// `None` for any other type. `write()` unwraps it after `validate_write_data`,
-/// `open()`'s `newline` argument uses `None` to raise its `TypeError`.
+/// An owned copy of a Python `str`, or `None` for any other type.
 pub(crate) fn extract_str_payload(data: &Value, vm: &VM<'_>) -> Option<String> {
     match data.py_value(vm) {
         PyValue::Str(text) => Some(text.as_str(vm).to_owned()),
-        _ => None,
-    }
-}
-
-/// Owned `Vec<u8>` from a value pre-validated as Python `bytes` — binary
-/// companion to [`extract_str_payload`].
-fn extract_bytes_payload(data: &Value, vm: &VM<'_>) -> Option<Vec<u8>> {
-    match data.py_value(vm) {
-        PyValue::Bytes(bytes) => Some(bytes.as_slice(vm).to_owned()),
         _ => None,
     }
 }
