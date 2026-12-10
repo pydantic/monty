@@ -3,6 +3,7 @@ use std::{
     fmt::{self, Display, Write},
     mem,
     ops::{Deref, DerefMut},
+    sync::Arc,
 };
 
 use monty_types::{ExcData, JsonErrorData, MontyException, StackFrame, UnicodeErrorData, UnicodeErrorObject};
@@ -14,6 +15,7 @@ use crate::{
     fstring::{FormatError, ascii_escape},
     heap::{DropWithContext, Heap, HeapId, HeapRead},
     intern::{Interns, StaticStrings, StringId},
+    modules::pydantic,
     parse::CodeRange,
     py_value::PyValue,
     source_map::{SourceMap, StackFrameExt},
@@ -2043,13 +2045,16 @@ pub(crate) trait ExcTypeExt: Sized {
     /// Matches CPython 3.11+'s `sys.int_max_str_digits` error message.
     #[must_use]
     fn value_error_int_too_large_for_str() -> RunError {
-        SimpleException::new_msg(
-            ExcType::ValueError,
-            format!(
-                "Exceeds the limit ({INT_MAX_STR_DIGITS} digits) for integer string conversion; use sys.set_int_max_str_digits() to increase the limit"
-            ),
+        SimpleException::new_msg(ExcType::ValueError, Self::int_too_large_for_str_message()).into()
+    }
+
+    /// The message of [`value_error_int_too_large_for_str`](Self::value_error_int_too_large_for_str),
+    /// for errors that quote it.
+    #[must_use]
+    fn int_too_large_for_str_message() -> String {
+        format!(
+            "Exceeds the limit ({INT_MAX_STR_DIGITS} digits) for integer string conversion; use sys.set_int_max_str_digits() to increase the limit"
         )
-        .into()
     }
 
     /// Creates a ValueError when a decimal string has too many digits for `int()` conversion.
@@ -2990,6 +2995,13 @@ pub(crate) trait ExcTypeExt: Sized {
         .into()
     }
 
+    /// `TypeError: 'X' object is not an instance of 'Y'`, PyO3's wording for a
+    /// failed downcast in pydantic-core; `None` reads `'None' is not an instance of 'Y'`.
+    #[must_use]
+    fn type_error_not_instance(type_: &str, expected: &str) -> RunError {
+        SimpleException::new_msg(ExcType::TypeError, not_instance_msg(type_, expected)).into()
+    }
+
     /// `TypeError: integer argument expected, got 'X'` — `BytesIO.readlines(hint)`.
     #[must_use]
     fn type_error_integer_argument_expected(type_: &str) -> RunError {
@@ -3066,6 +3078,31 @@ pub(crate) trait ExcTypeExt: Sized {
     fn type_error_takes_no_arguments(name: &str) -> RunError {
         SimpleException::new_msg(ExcType::TypeError, format!("{name}() takes no arguments")).into()
     }
+
+    /// `OverflowError: can't convert negative int to unsigned`, for a negative unsigned argument.
+    #[must_use]
+    fn overflow_error_negative_unsigned() -> RunError {
+        SimpleException::new_msg(ExcType::OverflowError, "can't convert negative int to unsigned").into()
+    }
+
+    /// [`Self::type_error_not_instance`] for a named argument: `argument 'a': 'X' object is not ...`.
+    #[must_use]
+    fn type_error_arg_not_instance(arg: &str, type_: &str, expected: &str) -> RunError {
+        SimpleException::new_msg(
+            ExcType::TypeError,
+            format!("argument '{arg}': {}", not_instance_msg(type_, expected)),
+        )
+        .into()
+    }
+}
+
+/// The body of PyO3's downcast error, which names `None` without "object".
+fn not_instance_msg(type_: &str, expected: &str) -> String {
+    if type_ == "NoneType" {
+        format!("'None' is not an instance of '{expected}'")
+    } else {
+        format!("'{type_}' object is not an instance of '{expected}'")
+    }
 }
 
 /// The constructor of every native exception class, for the native type table.
@@ -3077,10 +3114,15 @@ pub(crate) fn exc_new(ty: Type, vm: &mut VM<'_>, args: ArgValues) -> RunResult<V
 
 impl ExcTypeExt for ExcType {
     /// Allocates an exception for constructors like `ValueError('message')`.
-    /// Currently supports zero or one string argument.
+    /// Supports zero or one string argument, plus pydantic's `PydanticUserError`
+    /// signatures.
     fn call(self, vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         if self == Self::StopIteration {
             return stop_iteration_call(vm, args);
+        }
+        if matches!(self, Self::PydanticUserError | Self::PydanticSchemaGenerationError) {
+            let exc = pydantic::errors::new_user_error(self, args, vm)?;
+            return Ok(ExceptionValue::allocate(exc, vm.heap));
         }
         defer_drop!(args, vm);
         let exc = match args {
@@ -3344,6 +3386,20 @@ impl SimpleException {
 
     /// Returns the exception formatted as Python would repr it.
     pub fn py_repr_fmt(&self, f: &mut impl Write) -> fmt::Result {
+        // pydantic's `ValidationError.__repr__` is its `__str__`: the error listing.
+        if self.exc_type == ExcType::ValidationError
+            && let Some(message) = &self.arg
+        {
+            return f.write_str(message);
+        }
+        // A `PydanticUserError` shows its class name and `message`, without the URL `str()` adds.
+        if let ExcData::PydanticUser(data) = &self.data {
+            let type_str: &'static str = self.exc_type.into();
+            let class_name = type_str.rsplit('.').next().unwrap_or(type_str);
+            write!(f, "{class_name}(")?;
+            string_repr_fmt(&data.message, f)?;
+            return f.write_char(')');
+        }
         let type_str: &'static str = self.exc_type.into();
         write!(f, "{type_str}(")?;
 
@@ -3383,12 +3439,40 @@ impl<'h> HeapRead<'h, ExceptionValue> {
             Some(StaticStrings::DunderSuppressContext) => Value::Bool(exc.suppress_context()),
             Some(StaticStrings::Args) => match &exc.value {
                 Some(value) => Tuple::one(value.clone_with_heap(vm.heap), vm.heap),
-                None => args_tuple(exc.arg.as_deref(), vm),
+                None => args_tuple(
+                    match &exc.data {
+                        ExcData::Validation(_) => None,
+                        ExcData::PydanticUser(data) => Some(data.message.as_str()),
+                        _ => exc.arg.as_deref(),
+                    },
+                    vm,
+                ),
             },
             Some(StaticStrings::Value) if exc.exc_type == ExcType::StopIteration => exc.stop_iteration_value(vm),
-            _ => return None,
+            _ => {
+                return match &exc.data {
+                    ExcData::Validation(data) => pydantic::errors::getattr(data, attr, vm),
+                    ExcData::PydanticUser(data) => pydantic::errors::user_error_getattr(data, attr, vm),
+                    _ => None,
+                }
+                .map(CallResult::Value);
+            }
         };
         Some(CallResult::Value(value))
+    }
+
+    /// Calls a method on this exception: only a `ValidationError` has any
+    /// (`errors()`, `error_count()`, `json()`); every other name is an
+    /// `AttributeError`.
+    pub fn py_call_attr(&self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
+        if let ExcData::Validation(data) = &self.get(vm.heap).data {
+            // The methods allocate while reading the payload, so they share their own handle.
+            let data = Arc::clone(data);
+            pydantic::errors::call_method(&data, attr, args, vm)
+        } else {
+            let type_name: &'static str = self.get(vm.heap).exc_type.into();
+            Err(ExcType::attribute_error_method(type_name, attr, args, vm))
+        }
     }
 
     /// `repr(exc)`, formatting a `StopIteration` value with its own `repr`.
@@ -3589,7 +3673,10 @@ impl ExceptionRaise {
 /// Heap bytes a clone of `data` allocates for its boxed structured payload.
 fn exc_data_clone_size(data: &ExcData) -> usize {
     match data {
-        ExcData::None => 0,
+        ExcData::None | ExcData::Validation(_) => 0,
+        ExcData::PydanticUser(data) => mem::size_of_val(&**data)
+            .saturating_add(data.message.len())
+            .saturating_add(data.code.as_ref().map_or(0, String::len)),
         ExcData::Unicode(data) => mem::size_of::<UnicodeErrorData>()
             .saturating_add(data.encoding.len())
             .saturating_add(data.reason.len())

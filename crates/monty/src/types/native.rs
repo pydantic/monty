@@ -28,11 +28,11 @@ use crate::{
     },
     bytecode::{CallResult, PyGeneratorImpl, VM},
     exception_private::{ExcType, RunResult, exc_new},
-    modules::{collections, csv, hashlib, itertools},
+    modules::{collections, csv, hashlib, itertools, pydantic},
     py_attrs::{AttrTable, NativeMethod, PyAttrs, SubtypeCall},
     types::{
         Bytes, Deque, Dict, ForwardRef, FrozenSet, List, Partial, Path, Random, Range, Set, Slice, TimeZone, Tuple,
-        builtin_descriptor, complex, date, datetime, decimal,
+        TypeAdapter, builtin_descriptor, complex, date, datetime, decimal,
         io::{BytesIo, PyBytesIoImpl, PyStringIoImpl, StringIo},
         long_int, numeric,
         str::PyStr,
@@ -53,6 +53,9 @@ pub(crate) struct TypeDef {
     /// is what reprs and error messages print; `__name__` strips the module.
     /// Types hash by this string, so it is part of the dump contract.
     pub name: &'static str,
+    /// The defining module of a Python-level class, whose `tp_name` is bare
+    /// (`TypeAdapter`) while its repr is qualified (`pydantic.type_adapter.TypeAdapter`).
+    pub module: Option<&'static str>,
     /// The name bound in the builtins namespace, if the type is one (`iter` for `Iterator`).
     pub builtin: Option<&'static str>,
     /// Direct bases in declaration order; empty only for `object`.
@@ -98,6 +101,7 @@ impl TypeDef {
     const fn new(name: &'static str, bases: &'static [Type]) -> Self {
         Self {
             name,
+            module: None,
             builtin: None,
             bases,
             mro: None,
@@ -116,6 +120,12 @@ impl TypeDef {
     /// The root of the hierarchy: no bases at all.
     const fn root(mut self) -> Self {
         self.bases = &[];
+        self
+    }
+
+    /// A Python-level class defined in `module`: errors print the bare name, reprs qualify it.
+    const fn module(mut self, module: &'static str) -> Self {
+        self.module = Some(module);
         self
     }
 
@@ -247,6 +257,12 @@ impl Type {
     #[inline]
     pub(crate) fn name(self) -> &'static str {
         self.def().name
+    }
+
+    /// The defining module of a Python-level class, which reprs prefix to [`name`](Self::name).
+    #[inline]
+    pub(crate) fn module(self) -> Option<&'static str> {
+        self.def().module
     }
 
     /// The boundary exception type, if this is an exception class.
@@ -457,6 +473,11 @@ impl Type {
             Self::StaticMethod => 171,
             Self::MethodDescriptor => 172,
             Self::Super => 173,
+            Self::TypeAdapter => 174,
+            Self::ValidationError => 175,
+            Self::PydanticSerializationError => 176,
+            Self::PydanticUserError => 177,
+            Self::PydanticSchemaGenerationError => 178,
         }
     }
 
@@ -1035,6 +1056,11 @@ native_types! {
     ForwardRef("annotationlib.ForwardRef")
         .attrs(<super::forward_ref::PyForwardRefImpl as PyAttrs<'static>>::TABLE)
         .ctor(Constructor::Value(ForwardRef::init)),
+    /// `pydantic.TypeAdapter`, a Python class in pydantic: errors name it
+    /// `TypeAdapter`, its repr `pydantic.type_adapter.TypeAdapter`.
+    TypeAdapter("TypeAdapter")
+        .module("pydantic.type_adapter")
+        .ctor(Constructor::Value(TypeAdapter::init)),
     /// The base of every ordinary exception.
     Exception("Exception", BaseException)
         .builtin()
@@ -1282,6 +1308,19 @@ native_types! {
     StaticMethod("staticmethod").builtin().basetype().ctor(Constructor::Value(builtin_descriptor::staticmethod_init)),
     MethodDescriptor("method_descriptor").attrs(<NativeMethod as PyAttrs<'static>>::TABLE),
     Super("super").builtin().basetype().ctor(Constructor::Value(super_new)),
+    /// `pydantic_core.ValidationError`, carrying its line errors as plain data.
+    ValidationError("pydantic_core._pydantic_core.ValidationError", ValueError)
+        .exc(ExcType::ValidationError)
+        .attrs(<pydantic::errors::ValidationMethods as PyAttrs<'static>>::TABLE),
+    /// `pydantic_core.PydanticSerializationError`, for a value with no JSON form.
+    PydanticSerializationError("pydantic_core._pydantic_core.PydanticSerializationError", ValueError)
+        .exc(ExcType::PydanticSerializationError),
+    /// `pydantic.errors.PydanticUserError`, the base of pydantic's API-misuse errors.
+    PydanticUserError("pydantic.errors.PydanticUserError", RuntimeError)
+        .exc(ExcType::PydanticUserError),
+    /// `pydantic.errors.PydanticSchemaGenerationError`, for a type with no schema.
+    PydanticSchemaGenerationError("pydantic.errors.PydanticSchemaGenerationError", PydanticUserError)
+        .exc(ExcType::PydanticSchemaGenerationError),
 }
 
 #[cfg(test)]

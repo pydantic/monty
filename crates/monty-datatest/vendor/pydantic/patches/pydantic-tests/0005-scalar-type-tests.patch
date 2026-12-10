@@ -1,0 +1,1564 @@
+Run the release tests for builtin scalar coercion, strict validation, JSON round trips, literal and optional types. Keep the plain-int rows of test_int_strict_argument: these use strict= at validation time without Strict metadata.
+TODO: restore the other rows and definitions when bytearray, typing_extensions, BaseModel, Field, Strict and the constrained scalar/config APIs are supported. Do not substitute builtin types for constrained types.
+
+--- a/tests/types/test_bool.py
++++ b/tests/types/test_bool.py
+@@ -2,7 +2,7 @@
+ 
+ import pytest
+ 
+-from pydantic import StrictBool, TypeAdapter, ValidationError
++from pydantic import TypeAdapter, ValidationError
+ 
+ 
+ class BoolCastable:
+@@ -76,22 +76,6 @@
+         assert ta.validate_python(value) is expected
+ 
+ 
+-def test_strict_bool():
+-    ta = TypeAdapter(StrictBool)
+-
+-    assert ta.validate_python(True) is True
+-    assert ta.validate_python(False) is False
+-
+-    with pytest.raises(ValidationError):
+-        ta.validate_python(1)
+-
+-    with pytest.raises(ValidationError):
+-        ta.validate_python('1')
+-
+-    with pytest.raises(ValidationError):
+-        ta.validate_python(b'1')
+-
+-
+ def test_bool_unhashable_fails():
+     ta = TypeAdapter(bool)
+ 
+--- a/tests/types/test_bytes.py
++++ b/tests/types/test_bytes.py
+@@ -1,9 +1,6 @@
+-from typing import Annotated
+-
+-import annotated_types
+ import pytest
+ 
+-from pydantic import BaseModel, Field, Strict, StrictBytes, TypeAdapter, ValidationError
++from pydantic import TypeAdapter, ValidationError
+ 
+ 
+ @pytest.mark.parametrize(
+@@ -13,7 +10,6 @@
+         pytest.param('  s  ', b'  s  ', id='s_str_untouched'),
+         pytest.param(b's', b's', id='s_bytes'),
+         (1, ValidationError),
+-        (bytearray('xx', encoding='utf8'), b'xx'),
+         (True, ValidationError),
+         (False, ValidationError),
+         ({}, ValidationError),
+@@ -31,117 +27,6 @@
+         assert ta.validate_python(value) == expected
+ 
+ 
+-def test_constrained_bytes_good():
+-    ta = TypeAdapter(Annotated[bytes, annotated_types.Len(0, 10)])
+-
+-    assert ta.validate_python(b'short') == b'short'
+-
+-
+-def test_constrained_bytes_default():
+-    class Model(BaseModel):
+-        v: Annotated[bytes, annotated_types.Len(0, 10)] = b'foobar'
+-
+-    m = Model()
+-    assert m.v == b'foobar'
+-
+-
+-@pytest.mark.parametrize(
+-    ('data', 'valid'),
+-    [(b'this is too long', False), ('⪶⓲⽷01'.encode(), False), (b'not long90', True), ('⪶⓲⽷0'.encode(), True)],
+-)
+-def test_constrained_bytes_too_long(data: bytes, valid: bool):
+-    ta = TypeAdapter(Annotated[bytes, annotated_types.Len(0, 10)])
+-
+-    if valid:
+-        assert ta.validate_python(data) == data
+-    else:
+-        with pytest.raises(ValidationError) as exc_info:
+-            ta.validate_python(data)
+-        # insert_assert(exc_info.value.errors(include_url=False))
+-        assert exc_info.value.errors(include_url=False) == [
+-            {
+-                'ctx': {'max_length': 10},
+-                'input': data,
+-                'loc': (),
+-                'msg': 'Data should have at most 10 bytes',
+-                'type': 'bytes_too_long',
+-            }
+-        ]
+-
+-
+-def test_constrained_bytes_strict_true():
+-    ta = TypeAdapter(Annotated[bytes, Strict()])
+-
+-    assert ta.validate_python(b'foobar') == b'foobar'
+-    with pytest.raises(ValidationError):
+-        ta.validate_python(bytearray('foobar', 'utf-8'))
+-
+-    with pytest.raises(ValidationError):
+-        ta.validate_python('foostring')
+-
+-    with pytest.raises(ValidationError):
+-        ta.validate_python(42)
+-
+-    with pytest.raises(ValidationError):
+-        ta.validate_python(0.42)
+-
+-
+-def test_constrained_bytes_strict_false():
+-    ta = TypeAdapter(Annotated[bytes, Strict(False)])
+-
+-    assert ta.validate_python(b'foobar') == b'foobar'
+-    assert ta.validate_python(bytearray('foobar', 'utf-8')) == b'foobar'
+-    assert ta.validate_python('foostring') == b'foostring'
+-
+-    with pytest.raises(ValidationError):
+-        ta.validate_python(42)
+-
+-    with pytest.raises(ValidationError):
+-        ta.validate_python(0.42)
+-
+-
+-def test_constrained_bytes_strict_default():
+-    ta = TypeAdapter(bytes)
+-
+-    assert ta.validate_python(b'foobar') == b'foobar'
+-    assert ta.validate_python(bytearray('foobar', 'utf-8')) == b'foobar'
+-    assert ta.validate_python('foostring') == b'foostring'
+-
+-    with pytest.raises(ValidationError):
+-        ta.validate_python(42)
+-
+-    with pytest.raises(ValidationError):
+-        ta.validate_python(0.42)
+-
+-
+-def test_strict_bytes():
+-    ta = TypeAdapter(StrictBytes)
+-
+-    assert ta.validate_python(b'foobar') == b'foobar'
+-    with pytest.raises(ValidationError, match='Input should be a valid bytes'):
+-        ta.validate_python(bytearray('foobar', 'utf-8'))
+-
+-    with pytest.raises(ValidationError, match='Input should be a valid bytes'):
+-        ta.validate_python('foostring')
+-
+-    with pytest.raises(ValidationError, match='Input should be a valid bytes'):
+-        ta.validate_python(42)
+-
+-    with pytest.raises(ValidationError, match='Input should be a valid bytes'):
+-        ta.validate_python(0.42)
+-
+-
+-def test_strict_bytes_max_length():
+-    ta = TypeAdapter(Annotated[StrictBytes, Field(max_length=5)])
+-
+-    assert ta.validate_python(b'foo') == b'foo'
+-
+-    with pytest.raises(ValidationError, match=r'Input should be a valid bytes \[type=bytes_type'):
+-        ta.validate_python(123)
+-    with pytest.raises(ValidationError, match=r'Data should have at most 5 bytes \[type=bytes_too_long,'):
+-        ta.validate_python(b'1234567')
+-
+-
+ def test_bytes_validate_json():
+     ta = TypeAdapter(bytes)
+ 
+--- a/tests/types/test_decimal.py
++++ b/tests/types/test_decimal.py
+@@ -1,39 +1,8 @@
+ from decimal import Decimal
+-from typing import Annotated
+ 
+ import pytest
+-from pydantic_core import SchemaError
+ 
+-from pydantic import AfterValidator, AllowInfNan, BaseModel, Field, TypeAdapter, ValidationError
+-
+-pos_int_values = 'Inf', '+Inf', 'Infinity', '+Infinity'
+-neg_int_values = '-Inf', '-Infinity'
+-nan_values = 'NaN', '-NaN', '+NaN', 'sNaN', '-sNaN', '+sNaN'
+-non_finite_values = nan_values + pos_int_values + neg_int_values
+-# dirty_equals.AnyThing() doesn't work with Decimal on PyPy, hence this hack
+-ANY_THING = object()
+-
+-
+-@pytest.mark.parametrize(
+-    'value,expected',
+-    [
+-        (42.24, Decimal('42.24')),
+-        pytest.param('42.24', Decimal('42.24'), id='42.24_str'),
+-        pytest.param(b'42.24', ValidationError, id='42.24_bytes'),
+-        ('  42.24  ', Decimal('42.24')),
+-        (Decimal('42.24'), Decimal('42.24')),
+-        ('not a valid decimal', ValidationError),
+-        ('NaN', ValidationError),
+-    ],
+-)
+-def test_decimal_coercions(value, expected):
+-    ta = TypeAdapter(Annotated[Decimal, AllowInfNan(False)])
+-
+-    if expected is ValidationError:
+-        with pytest.raises(ValidationError):
+-            ta.validate_python(value)
+-    else:
+-        assert ta.validate_python(value) == expected
++from pydantic import TypeAdapter, ValidationError
+ 
+ 
+ def test_decimal():
+@@ -42,20 +11,6 @@
+     v = ta.validate_python('1.234')
+     assert v == Decimal('1.234')
+     assert isinstance(v, Decimal)
+-
+-
+-def test_decimal_constraint_coerced() -> None:
+-    ta = TypeAdapter(Annotated[Decimal, Field(gt=2)])
+-
+-    with pytest.raises(ValidationError):
+-        ta.validate_python(Decimal(0))
+-
+-
+-def test_decimal_allow_inf():
+-    ta = TypeAdapter(Annotated[Decimal, AllowInfNan(True)])
+-
+-    assert ta.validate_python('inf') == Decimal('inf')
+-    assert ta.validate_python(Decimal('inf')) == Decimal('inf')
+ 
+ 
+ def test_decimal_dont_allow_inf():
+@@ -109,304 +64,3 @@
+     assert ta.validate_python('1.1') == Decimal('1.1')
+     assert ta.validate_json('1') == Decimal('1')
+     assert ta.validate_python(1) == Decimal('1')
+-
+-
+-@pytest.mark.parametrize(
+-    'type_args,value,result',
+-    [
+-        (dict(gt=Decimal('42.24')), Decimal('43'), Decimal('43')),
+-        (
+-            dict(gt=Decimal('42.24')),
+-            Decimal('42'),
+-            [
+-                {
+-                    'type': 'greater_than',
+-                    'loc': ('foo',),
+-                    'msg': 'Input should be greater than 42.24',
+-                    'input': Decimal('42'),
+-                    'ctx': {'gt': Decimal('42.24')},
+-                }
+-            ],
+-        ),
+-        (dict(lt=Decimal('42.24')), Decimal('42'), Decimal('42')),
+-        (
+-            dict(lt=Decimal('42.24')),
+-            Decimal('43'),
+-            [
+-                {
+-                    'type': 'less_than',
+-                    'loc': ('foo',),
+-                    'msg': 'Input should be less than 42.24',
+-                    'input': Decimal('43'),
+-                    'ctx': {
+-                        'lt': Decimal('42.24'),
+-                    },
+-                },
+-            ],
+-        ),
+-        (dict(ge=Decimal('42.24')), Decimal('43'), Decimal('43')),
+-        (dict(ge=Decimal('42.24')), Decimal('42.24'), Decimal('42.24')),
+-        (
+-            dict(ge=Decimal('42.24')),
+-            Decimal('42'),
+-            [
+-                {
+-                    'type': 'greater_than_equal',
+-                    'loc': ('foo',),
+-                    'msg': 'Input should be greater than or equal to 42.24',
+-                    'input': Decimal('42'),
+-                    'ctx': {
+-                        'ge': Decimal('42.24'),
+-                    },
+-                }
+-            ],
+-        ),
+-        (dict(le=Decimal('42.24')), Decimal('42'), Decimal('42')),
+-        (dict(le=Decimal('42.24')), Decimal('42.24'), Decimal('42.24')),
+-        (
+-            dict(le=Decimal('42.24')),
+-            Decimal('43'),
+-            [
+-                {
+-                    'type': 'less_than_equal',
+-                    'loc': ('foo',),
+-                    'msg': 'Input should be less than or equal to 42.24',
+-                    'input': Decimal('43'),
+-                    'ctx': {
+-                        'le': Decimal('42.24'),
+-                    },
+-                }
+-            ],
+-        ),
+-        (dict(max_digits=2, decimal_places=2), Decimal('0.99'), Decimal('0.99')),
+-        pytest.param(
+-            dict(max_digits=2, decimal_places=1),
+-            Decimal('0.99'),
+-            [
+-                {
+-                    'type': 'decimal_max_places',
+-                    'loc': ('foo',),
+-                    'msg': 'Decimal input should have no more than 1 decimal place',
+-                    'input': Decimal('0.99'),
+-                    'ctx': {
+-                        'decimal_places': 1,
+-                    },
+-                }
+-            ],
+-        ),
+-        (
+-            dict(max_digits=3, decimal_places=1),
+-            Decimal('999'),
+-            [
+-                {
+-                    'loc': ('foo',),
+-                    'msg': 'Decimal input should have no more than 2 digits before the decimal point',
+-                    'type': 'decimal_whole_digits',
+-                    'input': Decimal('999'),
+-                    'ctx': {'whole_digits': 2},
+-                }
+-            ],
+-        ),
+-        (dict(max_digits=4, decimal_places=1), Decimal('999'), Decimal('999')),
+-        (dict(max_digits=20, decimal_places=2), Decimal('742403889818000000'), Decimal('742403889818000000')),
+-        (dict(max_digits=20, decimal_places=2), Decimal('7.42403889818E+17'), Decimal('7.42403889818E+17')),
+-        (dict(max_digits=6, decimal_places=2), Decimal('000000000001111.700000'), Decimal('000000000001111.700000')),
+-        (
+-            dict(max_digits=6, decimal_places=2),
+-            Decimal('0000000000011111.700000'),
+-            [
+-                {
+-                    'type': 'decimal_whole_digits',
+-                    'loc': ('foo',),
+-                    'msg': 'Decimal input should have no more than 4 digits before the decimal point',
+-                    'input': Decimal('11111.700000'),
+-                    'ctx': {'whole_digits': 4},
+-                }
+-            ],
+-        ),
+-        (
+-            dict(max_digits=20, decimal_places=2),
+-            Decimal('7424742403889818000000'),
+-            [
+-                {
+-                    'type': 'decimal_max_digits',
+-                    'loc': ('foo',),
+-                    'msg': 'Decimal input should have no more than 20 digits in total',
+-                    'input': Decimal('7424742403889818000000'),
+-                    'ctx': {
+-                        'max_digits': 20,
+-                    },
+-                },
+-            ],
+-        ),
+-        (dict(max_digits=5, decimal_places=2), Decimal('7304E-1'), Decimal('7304E-1')),
+-        (
+-            dict(max_digits=5, decimal_places=2),
+-            Decimal('7304E-3'),
+-            [
+-                {
+-                    'type': 'decimal_max_places',
+-                    'loc': ('foo',),
+-                    'msg': 'Decimal input should have no more than 2 decimal places',
+-                    'input': Decimal('7.304'),
+-                    'ctx': {'decimal_places': 2},
+-                }
+-            ],
+-        ),
+-        (dict(max_digits=5, decimal_places=5), Decimal('70E-5'), Decimal('70E-5')),
+-        (
+-            dict(max_digits=4, decimal_places=4),
+-            Decimal('70E-6'),
+-            [
+-                {
+-                    'loc': ('foo',),
+-                    'msg': 'Decimal input should have no more than 4 digits in total',
+-                    'type': 'decimal_max_digits',
+-                    'input': Decimal('0.00007'),
+-                    'ctx': {'max_digits': 4},
+-                }
+-            ],
+-        ),
+-        *[
+-            (
+-                dict(decimal_places=2, max_digits=10, allow_inf_nan=False),
+-                value,
+-                [
+-                    {
+-                        'loc': ('foo',),
+-                        'msg': 'Input should be a finite number',
+-                        'type': 'finite_number',
+-                        'input': value,
+-                    }
+-                ],
+-            )
+-            for value in non_finite_values
+-        ],
+-        *[
+-            (
+-                dict(decimal_places=2, max_digits=10, allow_inf_nan=False),
+-                Decimal(value),
+-                [
+-                    {
+-                        'loc': ('foo',),
+-                        'msg': 'Input should be a finite number',
+-                        'type': 'finite_number',
+-                        'input': ANY_THING,
+-                    }
+-                ],
+-            )
+-            for value in non_finite_values
+-        ],
+-        (
+-            dict(multiple_of=Decimal('5')),
+-            Decimal('42'),
+-            [
+-                {
+-                    'type': 'multiple_of',
+-                    'loc': ('foo',),
+-                    'msg': 'Input should be a multiple of 5',
+-                    'input': Decimal('42'),
+-                    'ctx': {'multiple_of': Decimal('5')},
+-                }
+-            ],
+-        ),
+-    ],
+-)
+-@pytest.mark.parametrize('mode', ['Field', 'annotated', 'optional'])
+-def test_decimal_validation(mode, type_args, value, result):
+-    if mode == 'Field':
+-
+-        class Model(BaseModel):
+-            foo: Decimal = Field(**type_args)
+-
+-    elif mode == 'optional':
+-
+-        class Model(BaseModel):
+-            foo: Decimal | None = Field(**type_args)
+-
+-    else:
+-
+-        class Model(BaseModel):
+-            foo: Annotated[Decimal, Field(**type_args)]
+-
+-    if not isinstance(result, Decimal):
+-        with pytest.raises(ValidationError) as exc_info:
+-            Model(foo=value)
+-        # debug(exc_info.value.errors(include_url=False))
+-        # dirty_equals.AnyThing() doesn't work with Decimal on PyPy, hence this hack
+-        errors = exc_info.value.errors(include_url=False)
+-        if result[0].get('input') is ANY_THING:
+-            for e in errors:
+-                e['input'] = ANY_THING
+-        assert errors == result
+-        # assert exc_info.value.json().startswith('[')
+-    else:
+-        assert Model(foo=value).foo == result
+-
+-
+-@pytest.mark.parametrize(
+-    ['value', 'result'],
+-    [
+-        (Decimal('1.23'), Decimal('1.23')),
+-        (Decimal('12.3'), 'decimal_whole_digits'),
+-        (Decimal('0.123'), 'decimal_max_places'),
+-        (Decimal('1234'), 'decimal_max_digits'),
+-    ],
+-)
+-def test_decimal_constraints_python_validators(value: Decimal, result: Decimal | str) -> None:
+-    """https://github.com/pydantic/pydantic/issues/13965"""
+-
+-    ta = TypeAdapter(Annotated[Decimal, AfterValidator(lambda v: v), Field(max_digits=3, decimal_places=2)])
+-    core_ta = TypeAdapter(Annotated[Decimal, Field(max_digits=3, decimal_places=2)])
+-
+-    if isinstance(result, Decimal):
+-        assert ta.validate_python(value) == result
+-    else:
+-        with pytest.raises(ValidationError) as exc_info:
+-            ta.validate_python(value)
+-        with pytest.raises(ValidationError) as core_exc_info:
+-            core_ta.validate_python(value)
+-
+-        errors = exc_info.value.errors(include_url=False)
+-        assert errors[0]['type'] == result
+-        assert errors == core_exc_info.value.errors(include_url=False)
+-
+-
+-@pytest.mark.parametrize(
+-    'value,result',
+-    [
+-        (Decimal('42'), 'unchanged'),
+-        *[(v, 'is_nan') for v in nan_values],
+-        *[(v, 'is_pos_inf') for v in pos_int_values],
+-        *[(v, 'is_neg_inf') for v in neg_int_values],
+-    ],
+-)
+-def test_decimal_not_finite(value, result):
+-    ta = TypeAdapter(Annotated[Decimal, AllowInfNan(True)])
+-
+-    v = ta.validate_python(value)
+-    if result == 'unchanged':
+-        assert v == value
+-    elif result == 'is_nan':
+-        assert v.is_nan(), v
+-    elif result == 'is_pos_inf':
+-        assert v.is_infinite() and v > 0, v
+-    else:
+-        assert result == 'is_neg_inf'
+-        assert v.is_infinite() and v < 0, v
+-
+-
+-def test_decimal_invalid():
+-    with pytest.raises(SchemaError, match='allow_inf_nan=True cannot be used with max_digits or decimal_places'):
+-        TypeAdapter(Annotated[Decimal, Field(allow_inf_nan=True, max_digits=4)])
+-
+-
+-@pytest.mark.parametrize(
+-    'multiple_of',
+-    [Decimal('0'), Decimal('-0'), Decimal('-0.1'), Decimal('NaN'), Decimal('Infinity'), Decimal('-Infinity')],
+-)
+-def test_decimal_multiple_of_invalid_constraint(multiple_of: Decimal) -> None:
+-    """https://github.com/pydantic/pydantic/issues/13860"""
+-
+-    with pytest.raises(SchemaError, match="'multiple_of' must be a finite number greater than 0"):
+-        TypeAdapter(Annotated[Decimal, Field(multiple_of=multiple_of)])
+--- a/tests/types/test_float.py
++++ b/tests/types/test_float.py
+@@ -1,26 +1,9 @@
+-import json
+ import math
+ from decimal import Decimal
+-from typing import Annotated
+ 
+-import annotated_types
+ import pytest
+-from dirty_equals import HasRepr, IsFloatNan
+-from pydantic_core import SchemaError
+ 
+-from pydantic import (
+-    AllowInfNan,
+-    BaseModel,
+-    ConfigDict,
+-    FiniteFloat,
+-    NegativeFloat,
+-    NonNegativeFloat,
+-    NonPositiveFloat,
+-    PositiveFloat,
+-    StrictFloat,
+-    TypeAdapter,
+-    ValidationError,
+-)
++from pydantic import TypeAdapter, ValidationError
+ 
+ 
+ @pytest.mark.parametrize(
+@@ -49,205 +32,12 @@
+         assert ta.validate_python(value) == expected
+ 
+ 
+-def test_float_validation():
+-    class Model(BaseModel):
+-        a: PositiveFloat = None
+-        b: NegativeFloat = None
+-        c: NonNegativeFloat = None
+-        d: NonPositiveFloat = None
+-        e: Annotated[float, annotated_types.Interval(gt=4, lt=12.2)] = None
+-        f: Annotated[float, annotated_types.Interval(ge=0, le=9.9)] = None
+-        g: Annotated[float, annotated_types.MultipleOf(0.5)] = None
+-        h: Annotated[float, AllowInfNan(False)] = None
+-
+-    m = Model(a=5.1, b=-5.2, c=0, d=0, e=5.3, f=9.9, g=2.5, h=42)
+-    assert m.model_dump() == {'a': 5.1, 'b': -5.2, 'c': 0, 'd': 0, 'e': 5.3, 'f': 9.9, 'g': 2.5, 'h': 42}
+-
+-    assert Model(a=float('inf')).a == float('inf')
+-    assert Model(b=float('-inf')).b == float('-inf')
+-
+-    with pytest.raises(ValidationError) as exc_info:
+-        Model(a=-5.1, b=5.2, c=-5.1, d=5.1, e=-5.3, f=9.91, g=4.2, h=float('nan'))
+-    # insert_assert(exc_info.value.errors(include_url=False))
+-    assert exc_info.value.errors(include_url=False) == [
+-        {
+-            'type': 'greater_than',
+-            'loc': ('a',),
+-            'msg': 'Input should be greater than 0',
+-            'input': -5.1,
+-            'ctx': {
+-                'gt': 0.0,
+-            },
+-        },
+-        {
+-            'type': 'less_than',
+-            'loc': ('b',),
+-            'msg': 'Input should be less than 0',
+-            'input': 5.2,
+-            'ctx': {
+-                'lt': 0.0,
+-            },
+-        },
+-        {
+-            'type': 'greater_than_equal',
+-            'loc': ('c',),
+-            'msg': 'Input should be greater than or equal to 0',
+-            'input': -5.1,
+-            'ctx': {
+-                'ge': 0.0,
+-            },
+-        },
+-        {
+-            'type': 'less_than_equal',
+-            'loc': ('d',),
+-            'msg': 'Input should be less than or equal to 0',
+-            'input': 5.1,
+-            'ctx': {
+-                'le': 0.0,
+-            },
+-        },
+-        {
+-            'type': 'greater_than',
+-            'loc': ('e',),
+-            'msg': 'Input should be greater than 4',
+-            'input': -5.3,
+-            'ctx': {
+-                'gt': 4.0,
+-            },
+-        },
+-        {
+-            'type': 'less_than_equal',
+-            'loc': ('f',),
+-            'msg': 'Input should be less than or equal to 9.9',
+-            'input': 9.91,
+-            'ctx': {
+-                'le': 9.9,
+-            },
+-        },
+-        {
+-            'type': 'multiple_of',
+-            'loc': ('g',),
+-            'msg': 'Input should be a multiple of 0.5',
+-            'input': 4.2,
+-            'ctx': {
+-                'multiple_of': 0.5,
+-            },
+-        },
+-        {
+-            'type': 'finite_number',
+-            'loc': ('h',),
+-            'msg': 'Input should be a finite number',
+-            'input': HasRepr('nan'),
+-        },
+-    ]
+-
+-
+ def test_infinite_float_validation():
+     ta = TypeAdapter(float)
+ 
+     assert ta.validate_python(float('inf')) == float('inf')
+     assert ta.validate_python(float('-inf')) == float('-inf')
+     assert math.isnan(ta.validate_python(float('nan')))
+-
+-
+-@pytest.mark.parametrize(
+-    ('ser_json_inf_nan', 'input', 'output', 'python_roundtrip'),
+-    (
+-        ('null', float('inf'), 'null', None),
+-        ('null', float('-inf'), 'null', None),
+-        ('null', float('nan'), 'null', None),
+-        ('constants', float('inf'), 'Infinity', float('inf')),
+-        ('constants', float('-inf'), '-Infinity', float('-inf')),
+-        ('constants', float('nan'), 'NaN', IsFloatNan),
+-    ),
+-)
+-def test_infinite_float_json_serialization(ser_json_inf_nan, input, output, python_roundtrip):
+-    ta = TypeAdapter(float, config=ConfigDict(ser_json_inf_nan=ser_json_inf_nan))
+-
+-    json_string = ta.dump_json(input).decode()
+-    assert json_string == output
+-    assert json.loads(json_string) == python_roundtrip
+-
+-
+-@pytest.mark.parametrize('value', [float('inf'), float('-inf'), float('nan')])
+-def test_finite_float_validation_error(value):
+-    ta = TypeAdapter(FiniteFloat)
+-
+-    assert ta.validate_python(42) == 42
+-    with pytest.raises(ValidationError) as exc_info:
+-        ta.validate_python(value)
+-    # insert_assert(exc_info.value.errors(include_url=False))
+-    assert exc_info.value.errors(include_url=False) == [
+-        {
+-            'type': 'finite_number',
+-            'loc': (),
+-            'msg': 'Input should be a finite number',
+-            'input': HasRepr(repr(value)),
+-        }
+-    ]
+-
+-
+-def test_finite_float_config():
+-    ta = TypeAdapter(float, config=ConfigDict(allow_inf_nan=False))
+-
+-    assert ta.validate_python(42) == 42
+-    with pytest.raises(ValidationError) as exc_info:
+-        ta.validate_python(float('nan'))
+-    # insert_assert(exc_info.value.errors(include_url=False))
+-    assert exc_info.value.errors(include_url=False) == [
+-        {
+-            'type': 'finite_number',
+-            'loc': (),
+-            'msg': 'Input should be a finite number',
+-            'input': HasRepr('nan'),
+-        }
+-    ]
+-
+-
+-def test_strict_float():
+-    ta = TypeAdapter(StrictFloat)
+-
+-    assert ta.validate_python(3.14159) == 3.14159
+-    assert ta.validate_python(123456) == 123456
+-
+-    with pytest.raises(ValidationError, match=r'Input should be a valid number \[type=float_type,'):
+-        ta.validate_python('3.14159')
+-
+-    with pytest.raises(ValidationError, match=r'Input should be a valid number \[type=float_type,'):
+-        ta.validate_python(True)
+-
+-
+-@pytest.mark.parametrize('value', [0.2, 0.3, 0.4, 0.5, 1])
+-def test_number_multiple_of_float_valid(value):
+-    ta = TypeAdapter(Annotated[float, annotated_types.MultipleOf(0.1)])
+-
+-    assert ta.validate_python(value) == value
+-
+-
+-@pytest.mark.parametrize('value', [0.07, 1.27, 1.003])
+-def test_number_multiple_of_float_invalid(value):
+-    ta = TypeAdapter(Annotated[float, annotated_types.MultipleOf(0.1)])
+-
+-    with pytest.raises(ValidationError) as exc_info:
+-        ta.validate_python(value)
+-    # insert_assert(exc_info.value.errors(include_url=False))
+-    assert exc_info.value.errors(include_url=False) == [
+-        {
+-            'type': 'multiple_of',
+-            'loc': (),
+-            'msg': 'Input should be a multiple of 0.1',
+-            'input': value,
+-            'ctx': {'multiple_of': 0.1},
+-        }
+-    ]
+-
+-
+-@pytest.mark.parametrize('multiple_of', [0.0, -0.0, -0.1, math.nan, math.inf, -math.inf])
+-def test_number_multiple_of_float_invalid_constraint(multiple_of: float) -> None:
+-    """https://github.com/pydantic/pydantic/issues/13860"""
+-
+-    with pytest.raises(SchemaError, match="'multiple_of' must be a finite number greater than 0"):
+-        TypeAdapter(Annotated[float, annotated_types.MultipleOf(multiple_of)])
+ 
+ 
+ @pytest.mark.parametrize(
+@@ -272,11 +62,3 @@
+             ta.validate_json(input_value)
+     else:
+         assert ta.validate_json(input_value) == expected
+-
+-
+-def test_float_validate_json_inf_nan():
+-    ta = TypeAdapter(Annotated[float, AllowInfNan(True)])
+-
+-    assert ta.validate_json('Infinity') == float('inf')
+-    assert ta.validate_json('-Infinity') == float('-inf')
+-    assert math.isnan(ta.validate_json('NaN'))
+--- a/tests/types/test_int.py
++++ b/tests/types/test_int.py
+@@ -2,21 +2,9 @@
+ from decimal import Decimal
+ from typing import Annotated
+ 
+-import annotated_types
+ import pytest
+-from pydantic_core import SchemaError
+ 
+-from pydantic import (
+-    BaseModel,
+-    NegativeInt,
+-    NonNegativeInt,
+-    NonPositiveInt,
+-    PositiveInt,
+-    Strict,
+-    StrictInt,
+-    TypeAdapter,
+-    ValidationError,
+-)
++from pydantic import TypeAdapter, ValidationError
+ 
+ 
+ @pytest.mark.parametrize(
+@@ -45,90 +33,9 @@
+         assert ta.validate_python(value) == expected
+ 
+ 
+-def test_int_validation():
+-    class Model(BaseModel):
+-        a: PositiveInt = None
+-        b: NegativeInt = None
+-        c: NonNegativeInt = None
+-        d: NonPositiveInt = None
+-        e: Annotated[int, annotated_types.Interval(gt=4, lt=10)] = None
+-        f: Annotated[int, annotated_types.Interval(ge=0, le=10)] = None
+-        g: Annotated[int, annotated_types.MultipleOf(5)] = None
+-
+-    m = Model(a=5, b=-5, c=0, d=0, e=5, f=0, g=25)
+-    assert m.model_dump() == {'a': 5, 'b': -5, 'c': 0, 'd': 0, 'e': 5, 'f': 0, 'g': 25}
+-
+-    with pytest.raises(ValidationError) as exc_info:
+-        Model(a=-5, b=5, c=-5, d=5, e=-5, f=11, g=42)
+-    # insert_assert(exc_info.value.errors(include_url=False))
+-    assert exc_info.value.errors(include_url=False) == [
+-        {
+-            'type': 'greater_than',
+-            'loc': ('a',),
+-            'msg': 'Input should be greater than 0',
+-            'input': -5,
+-            'ctx': {'gt': 0},
+-        },
+-        {
+-            'type': 'less_than',
+-            'loc': ('b',),
+-            'msg': 'Input should be less than 0',
+-            'input': 5,
+-            'ctx': {'lt': 0},
+-        },
+-        {
+-            'type': 'greater_than_equal',
+-            'loc': ('c',),
+-            'msg': 'Input should be greater than or equal to 0',
+-            'input': -5,
+-            'ctx': {'ge': 0},
+-        },
+-        {
+-            'type': 'less_than_equal',
+-            'loc': ('d',),
+-            'msg': 'Input should be less than or equal to 0',
+-            'input': 5,
+-            'ctx': {'le': 0},
+-        },
+-        {
+-            'type': 'greater_than',
+-            'loc': ('e',),
+-            'msg': 'Input should be greater than 4',
+-            'input': -5,
+-            'ctx': {'gt': 4},
+-        },
+-        {
+-            'type': 'less_than_equal',
+-            'loc': ('f',),
+-            'msg': 'Input should be less than or equal to 10',
+-            'input': 11,
+-            'ctx': {'le': 10},
+-        },
+-        {
+-            'type': 'multiple_of',
+-            'loc': ('g',),
+-            'msg': 'Input should be a multiple of 5',
+-            'input': 42,
+-            'ctx': {'multiple_of': 5},
+-        },
+-    ]
+-
+-
+ @pytest.mark.parametrize(
+     'strict_argument,strict_in_type,input_value,expected',
+     [
+-        pytest.param(False, False, 123, 123, id='False-False-123_int-123_int'),
+-        pytest.param(False, False, '123', 123, id='False-False-123_str-123_int'),
+-        pytest.param(None, False, 123, 123, id='None-False-123_int-123_int'),
+-        pytest.param(None, False, '123', 123, id='None-False-123_str-123_int'),
+-        (True, False, 123, 123),
+-        (True, False, '123', ValidationError),
+-        pytest.param(False, True, 123, 123, id='False-True-123_int-123_int'),
+-        pytest.param(False, True, '123', 123, id='False-True-123_str-123_int'),
+-        (None, True, 123, 123),
+-        (None, True, '123', ValidationError),
+-        (True, True, 123, 123),
+-        (True, True, '123', ValidationError),
+         pytest.param(False, None, 123, 123, id='False-None-123_int-123_int'),
+         pytest.param(False, None, '123', 123, id='False-None-123_str-123_int'),
+         pytest.param(None, None, 123, 123, id='None-None-123_int-123_int'),
+@@ -152,21 +59,6 @@
+         assert ta.validate_json(json.dumps(input_value), strict=strict_argument) == expected
+ 
+ 
+-def test_strict_int():
+-    ta = TypeAdapter(StrictInt)
+-
+-    assert ta.validate_python(123456) == 123456
+-
+-    with pytest.raises(ValidationError, match=r'Input should be a valid integer \[type=int_type,'):
+-        ta.validate_python('123456')
+-
+-    with pytest.raises(ValidationError, match=r'Input should be a valid integer \[type=int_type,'):
+-        ta.validate_python(3.14159)
+-
+-    with pytest.raises(ValidationError, match=r'Input should be a valid integer \[type=int_type,'):
+-        ta.validate_python(True)
+-
+-
+ @pytest.mark.parametrize(
+     ('input', 'expected_json'),
+     (
+@@ -183,116 +75,6 @@
+     assert v.validate_json(dumped) == input
+ 
+ 
+-def test_number_gt():
+-    ta = TypeAdapter(Annotated[int, annotated_types.Gt(-1)])
+-
+-    assert ta.validate_python(0) == 0
+-
+-    with pytest.raises(ValidationError) as exc_info:
+-        ta.validate_python(-1)
+-    # insert_assert(exc_info.value.errors(include_url=False))
+-    assert exc_info.value.errors(include_url=False) == [
+-        {
+-            'type': 'greater_than',
+-            'loc': (),
+-            'msg': 'Input should be greater than -1',
+-            'input': -1,
+-            'ctx': {'gt': -1},
+-        }
+-    ]
+-
+-
+-def test_number_ge():
+-    ta = TypeAdapter(Annotated[int, annotated_types.Ge(0)])
+-
+-    assert ta.validate_python(0) == 0
+-
+-    with pytest.raises(ValidationError) as exc_info:
+-        ta.validate_python(-1)
+-    # insert_assert(exc_info.value.errors(include_url=False))
+-    assert exc_info.value.errors(include_url=False) == [
+-        {
+-            'type': 'greater_than_equal',
+-            'loc': (),
+-            'msg': 'Input should be greater than or equal to 0',
+-            'input': -1,
+-            'ctx': {'ge': 0},
+-        }
+-    ]
+-
+-
+-def test_number_lt():
+-    ta = TypeAdapter(Annotated[int, annotated_types.Lt(5)])
+-
+-    assert ta.validate_python(4) == 4
+-
+-    with pytest.raises(ValidationError) as exc_info:
+-        ta.validate_python(5)
+-    # insert_assert(exc_info.value.errors(include_url=False))
+-    assert exc_info.value.errors(include_url=False) == [
+-        {
+-            'type': 'less_than',
+-            'loc': (),
+-            'msg': 'Input should be less than 5',
+-            'input': 5,
+-            'ctx': {'lt': 5},
+-        }
+-    ]
+-
+-
+-def test_number_le():
+-    ta = TypeAdapter(Annotated[int, annotated_types.Le(5)])
+-
+-    assert ta.validate_python(5) == 5
+-
+-    with pytest.raises(ValidationError) as exc_info:
+-        ta.validate_python(6)
+-    # insert_assert(exc_info.value.errors(include_url=False))
+-    assert exc_info.value.errors(include_url=False) == [
+-        {
+-            'type': 'less_than_equal',
+-            'loc': (),
+-            'msg': 'Input should be less than or equal to 5',
+-            'input': 6,
+-            'ctx': {'le': 5},
+-        }
+-    ]
+-
+-
+-@pytest.mark.parametrize('value', (10, 100, 20))
+-def test_number_multiple_of_int_valid(value):
+-    ta = TypeAdapter(Annotated[int, annotated_types.MultipleOf(5)])
+-
+-    assert ta.validate_python(value) == value
+-
+-
+-@pytest.mark.parametrize('value', [1337, 23, 6, 14])
+-def test_number_multiple_of_int_invalid(value):
+-    ta = TypeAdapter(Annotated[int, annotated_types.MultipleOf(5)])
+-
+-    with pytest.raises(ValidationError) as exc_info:
+-        ta.validate_python(value)
+-    # insert_assert(exc_info.value.errors(include_url=False))
+-    assert exc_info.value.errors(include_url=False) == [
+-        {
+-            'type': 'multiple_of',
+-            'loc': (),
+-            'msg': 'Input should be a multiple of 5',
+-            'input': value,
+-            'ctx': {'multiple_of': 5},
+-        }
+-    ]
+-
+-
+-@pytest.mark.parametrize('multiple_of', [0, -5, -(2**64)])
+-def test_number_multiple_of_int_invalid_constraint(multiple_of: int) -> None:
+-    """https://github.com/pydantic/pydantic/issues/13860"""
+-
+-    with pytest.raises(SchemaError, match="'multiple_of' must be a finite number greater than 0"):
+-        TypeAdapter(Annotated[int, annotated_types.MultipleOf(multiple_of)])
+-
+-
+-# A number well outside of i64 range
+ _BIG_NUMBER_STR = '1' + ('0' * 40)
+ 
+ 
+--- a/tests/types/test_literal.py
++++ b/tests/types/test_literal.py
+@@ -2,7 +2,6 @@
+ from typing import Literal
+ 
+ import pytest
+-import typing_extensions
+ 
+ from pydantic import TypeAdapter, ValidationError
+ 
+@@ -48,7 +47,6 @@
+     'typing_literal',
+     [
+         pytest.param(typing.Literal, id='typing.Literal'),
+-        pytest.param(typing_extensions.Literal, id='typing_extensions.Literal'),
+     ],
+ )
+ def test_literal_field(typing_literal):
+--- a/tests/types/test_none.py
++++ b/tests/types/test_none.py
+@@ -1,8 +1,6 @@
+-from typing import Literal, Optional
++from typing import Optional
+ 
+-import pytest
+-
+-from pydantic import BaseModel, Json, TypeAdapter, ValidationError
++from pydantic import TypeAdapter
+ 
+ 
+ def test_optional():
+@@ -12,151 +10,5 @@
+     assert ta.validate_python(1) == 1
+ 
+ 
+-@pytest.mark.parametrize('value_type', (None, type(None)))
+-def test_none(value_type):
+-    class Model(BaseModel):
+-        my_none: value_type
+-        my_none_list: list[value_type]
+-        my_none_dict: dict[str, value_type]
+-        my_json_none: Json[value_type]
+-
+-    Model(
+-        my_none=None,
+-        my_none_list=[None] * 3,
+-        my_none_dict={'a': None, 'b': None},
+-        my_json_none='null',
+-    )
+-
+-    assert Model.model_json_schema() == {
+-        'title': 'Model',
+-        'type': 'object',
+-        'properties': {
+-            'my_none': {'type': 'null', 'title': 'My None'},
+-            'my_none_list': {'type': 'array', 'items': {'type': 'null'}, 'title': 'My None List'},
+-            'my_none_dict': {'type': 'object', 'additionalProperties': {'type': 'null'}, 'title': 'My None Dict'},
+-            'my_json_none': {
+-                'contentMediaType': 'application/json',
+-                'contentSchema': {'type': 'null'},
+-                'title': 'My Json None',
+-                'type': 'string',
+-            },
+-        },
+-        'required': ['my_none', 'my_none_list', 'my_none_dict', 'my_json_none'],
+-    }
+-
+-    with pytest.raises(ValidationError) as exc_info:
+-        Model(
+-            my_none='qwe',
+-            my_none_list=[1, None, 'qwe'],
+-            my_none_dict={'a': 1, 'b': None},
+-            my_json_none='"a"',
+-        )
+-    # insert_assert(exc_info.value.errors(include_url=False))
+-    assert exc_info.value.errors(include_url=False) == [
+-        {'type': 'none_required', 'loc': ('my_none',), 'msg': 'Input should be None', 'input': 'qwe'},
+-        {'type': 'none_required', 'loc': ('my_none_list', 0), 'msg': 'Input should be None', 'input': 1},
+-        {
+-            'type': 'none_required',
+-            'loc': ('my_none_list', 2),
+-            'msg': 'Input should be None',
+-            'input': 'qwe',
+-        },
+-        {
+-            'type': 'none_required',
+-            'loc': ('my_none_dict', 'a'),
+-            'msg': 'Input should be None',
+-            'input': 1,
+-        },
+-        {'type': 'none_required', 'loc': ('my_json_none',), 'msg': 'Input should be None', 'input': 'a'},
+-    ]
+-
+-
+-def test_none_literal():
+-    class Model(BaseModel):
+-        my_none: Literal[None]
+-        my_none_list: list[Literal[None]]
+-        my_none_dict: dict[str, Literal[None]]
+-        my_json_none: Json[Literal[None]]
+-
+-    Model(
+-        my_none=None,
+-        my_none_list=[None] * 3,
+-        my_none_dict={'a': None, 'b': None},
+-        my_json_none='null',
+-    )
+-
+-    # insert_assert(Model.model_json_schema())
+-    assert Model.model_json_schema() == {
+-        'title': 'Model',
+-        'type': 'object',
+-        'properties': {
+-            'my_none': {'const': None, 'title': 'My None', 'type': 'null'},
+-            'my_none_list': {
+-                'items': {'const': None, 'type': 'null'},
+-                'title': 'My None List',
+-                'type': 'array',
+-            },
+-            'my_none_dict': {
+-                'additionalProperties': {'const': None, 'type': 'null'},
+-                'title': 'My None Dict',
+-                'type': 'object',
+-            },
+-            'my_json_none': {
+-                'contentMediaType': 'application/json',
+-                'contentSchema': {'const': None, 'type': 'null'},
+-                'title': 'My Json None',
+-                'type': 'string',
+-            },
+-        },
+-        'required': ['my_none', 'my_none_list', 'my_none_dict', 'my_json_none'],
+-    }
+-
+-    with pytest.raises(ValidationError) as exc_info:
+-        Model(
+-            my_none='qwe',
+-            my_none_list=[1, None, 'qwe'],
+-            my_none_dict={'a': 1, 'b': None},
+-            my_json_none='"a"',
+-        )
+-    # insert_assert(exc_info.value.errors(include_url=False))
+-    assert exc_info.value.errors(include_url=False) == [
+-        {
+-            'type': 'literal_error',
+-            'loc': ('my_none',),
+-            'msg': 'Input should be None',
+-            'input': 'qwe',
+-            'ctx': {'expected': 'None'},
+-        },
+-        {
+-            'type': 'literal_error',
+-            'loc': ('my_none_list', 0),
+-            'msg': 'Input should be None',
+-            'input': 1,
+-            'ctx': {'expected': 'None'},
+-        },
+-        {
+-            'type': 'literal_error',
+-            'loc': ('my_none_list', 2),
+-            'msg': 'Input should be None',
+-            'input': 'qwe',
+-            'ctx': {'expected': 'None'},
+-        },
+-        {
+-            'type': 'literal_error',
+-            'loc': ('my_none_dict', 'a'),
+-            'msg': 'Input should be None',
+-            'input': 1,
+-            'ctx': {'expected': 'None'},
+-        },
+-        {
+-            'type': 'literal_error',
+-            'loc': ('my_json_none',),
+-            'msg': 'Input should be None',
+-            'input': 'a',
+-            'ctx': {'expected': 'None'},
+-        },
+-    ]
+-
+-
+ def test_none_validate_json():
+     assert TypeAdapter(None).validate_json('null') is None
+--- a/tests/types/test_str.py
++++ b/tests/types/test_str.py
+@@ -1,329 +1,6 @@
+-import re
+-from decimal import Decimal
+-from enum import Enum
+-from numbers import Number
+-from typing import Annotated
+-
+-import annotated_types
+ import pytest
+ 
+-from pydantic import (
+-    AfterValidator,
+-    BaseModel,
+-    ConfigDict,
+-    Field,
+-    StrictStr,
+-    StringConstraints,
+-    TypeAdapter,
+-    ValidationError,
+-)
+-from pydantic.dataclasses import dataclass as pydantic_dataclass
+-
+-
+-@pytest.mark.parametrize(
+-    'value,expected',
+-    [
+-        pytest.param('s', 's', id='s_str'),
+-        pytest.param('  s  ', 's', id='s_str_stripped'),
+-        (' leading', 'leading'),
+-        ('trailing ', 'trailing'),
+-        pytest.param(b's', 's', id='s_bytes'),
+-        pytest.param(b'  s  ', 's', id='s_bytes_stripped'),
+-        (bytearray(b's' * 5), 'sssss'),
+-        (1, ValidationError),
+-        pytest.param('x' * 11, ValidationError, id='too_long_str'),
+-        pytest.param(b'x' * 11, ValidationError, id='too_long_bytes'),
+-        (b'\x81', ValidationError),
+-        (bytearray(b'\x81' * 5), ValidationError),
+-    ],
+-)
+-def test_str_validation(value, expected):
+-    ta = TypeAdapter(Annotated[str, StringConstraints(strip_whitespace=True, max_length=10)])
+-
+-    if expected is ValidationError:
+-        with pytest.raises(ValidationError):
+-            ta.validate_python(value)
+-    else:
+-        assert ta.validate_python(value) == expected
+-
+-
+-def test_constrained_str_good():
+-    ta = TypeAdapter(Annotated[str, StringConstraints(max_length=10)])
+-
+-    assert ta.validate_python('short') == 'short'
+-
+-
+-def test_constrained_str_default():
+-    class Model(BaseModel):
+-        v: Annotated[str, StringConstraints(max_length=10)] = 'foobar'
+-
+-    m = Model()
+-    assert m.v == 'foobar'
+-
+-
+-@pytest.mark.parametrize(
+-    ('data', 'valid'),
+-    [('this is too long', False), ('⛄' * 11, False), ('not long90', True), ('⛄' * 10, True)],
+-)
+-def test_constrained_str_too_long(data, valid):
+-    ta = TypeAdapter(Annotated[str, StringConstraints(max_length=10)])
+-
+-    if valid:
+-        assert ta.validate_python(data) == data
+-    else:
+-        with pytest.raises(ValidationError) as exc_info:
+-            ta.validate_python(data)
+-        # insert_assert(exc_info.value.errors(include_url=False))
+-        assert exc_info.value.errors(include_url=False) == [
+-            {
+-                'ctx': {'max_length': 10},
+-                'input': data,
+-                'loc': (),
+-                'msg': 'String should have at most 10 characters',
+-                'type': 'string_too_long',
+-            }
+-        ]
+-
+-
+-@pytest.mark.parametrize(
+-    'to_upper, value, result',
+-    [
+-        (True, 'abcd', 'ABCD'),
+-        (False, 'aBcD', 'aBcD'),
+-    ],
+-)
+-def test_constrained_str_upper(to_upper, value, result):
+-    ta = TypeAdapter(Annotated[str, StringConstraints(to_upper=to_upper)])
+-
+-    assert ta.validate_python(value) == result
+-
+-
+-@pytest.mark.parametrize(
+-    'to_lower, value, result',
+-    [
+-        (True, 'ABCD', 'abcd'),
+-        (False, 'ABCD', 'ABCD'),
+-    ],
+-)
+-def test_constrained_str_lower(to_lower, value, result):
+-    ta = TypeAdapter(Annotated[str, StringConstraints(to_lower=to_lower)])
+-
+-    assert ta.validate_python(value) == result
+-
+-
+-def test_constrained_str_max_length_0():
+-    ta = TypeAdapter(Annotated[str, StringConstraints(max_length=0)])
+-
+-    assert ta.validate_python('') == ''
+-    with pytest.raises(ValidationError) as exc_info:
+-        ta.validate_python('qwe')
+-    # insert_assert(exc_info.value.errors(include_url=False))
+-    assert exc_info.value.errors(include_url=False) == [
+-        {
+-            'type': 'string_too_long',
+-            'loc': (),
+-            'msg': 'String should have at most 0 characters',
+-            'input': 'qwe',
+-            'ctx': {'max_length': 0},
+-        }
+-    ]
+-
+-
+-def test_string_too_long():
+-    ta = TypeAdapter(Annotated[str, annotated_types.Len(5, 10)])
+-
+-    with pytest.raises(ValidationError) as exc_info:
+-        ta.validate_python('x' * 150)
+-    # insert_assert(exc_info.value.errors(include_url=False))
+-    assert exc_info.value.errors(include_url=False) == [
+-        {
+-            'type': 'string_too_long',
+-            'loc': (),
+-            'msg': 'String should have at most 10 characters',
+-            'input': 'x' * 150,
+-            'ctx': {'max_length': 10},
+-        }
+-    ]
+-
+-
+-def test_string_too_short():
+-    ta = TypeAdapter(Annotated[str, annotated_types.Len(5, 10)])
+-
+-    with pytest.raises(ValidationError) as exc_info:
+-        ta.validate_python('x')
+-    # insert_assert(exc_info.value.errors(include_url=False))
+-    assert exc_info.value.errors(include_url=False) == [
+-        {
+-            'type': 'string_too_short',
+-            'loc': (),
+-            'msg': 'String should have at least 5 characters',
+-            'input': 'x',
+-            'ctx': {'min_length': 5},
+-        }
+-    ]
+-
+-
+-def test_strict_str():
+-    class FruitEnum(str, Enum):
+-        """A subclass of a string"""
+-
+-        pear = 'pear'
+-        banana = 'banana'
+-
+-    ta = TypeAdapter(StrictStr)
+-
+-    assert ta.validate_python('foobar') == 'foobar'
+-
+-    assert ta.validate_python(FruitEnum.banana) == FruitEnum.banana
+-
+-    with pytest.raises(ValidationError, match='Input should be a valid string'):
+-        ta.validate_python(123)
+-
+-    with pytest.raises(ValidationError, match='Input should be a valid string'):
+-        ta.validate_python(b'foobar')
+-
+-
+-def test_strict_str_max_length():
+-    ta = TypeAdapter(Annotated[StrictStr, Field(max_length=5)])
+-
+-    assert ta.validate_python('foo') == 'foo'
+-
+-    with pytest.raises(ValidationError, match='Input should be a valid string'):
+-        ta.validate_python(123)
+-
+-    with pytest.raises(ValidationError, match=r'String should have at most 5 characters \[type=string_too_long,'):
+-        ta.validate_python('1234567')
+-
+-
+-@pytest.mark.parametrize(
+-    'enabled,str_check,result_str_check',
+-    [
+-        (True, '  123  ', '123'),
+-        (True, '  123\t\n', '123'),
+-        (False, '  123  ', '  123  '),
+-    ],
+-)
+-def test_str_strip_whitespace(enabled, str_check, result_str_check):
+-    ta = TypeAdapter(str, config=ConfigDict(str_strip_whitespace=enabled))
+-
+-    assert ta.validate_python(str_check) == result_str_check
+-
+-
+-@pytest.mark.parametrize(
+-    'enabled,str_check,result_str_check',
+-    [(True, 'ABCDefG', 'ABCDEFG'), (False, 'ABCDefG', 'ABCDefG')],
+-)
+-def test_str_to_upper(enabled, str_check, result_str_check):
+-    ta = TypeAdapter(str, config=ConfigDict(str_to_upper=enabled))
+-
+-    assert ta.validate_python(str_check) == result_str_check
+-
+-
+-@pytest.mark.parametrize(
+-    'enabled,str_check,result_str_check',
+-    [(True, 'ABCDefG', 'abcdefg'), (False, 'ABCDefG', 'ABCDefG')],
+-)
+-def test_str_to_lower(enabled, str_check, result_str_check):
+-    ta = TypeAdapter(str, config=ConfigDict(str_to_lower=enabled))
+-
+-    assert ta.validate_python(str_check) == result_str_check
+-
+-
+-def test_string_constraints() -> None:
+-    ta = TypeAdapter(
+-        Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True), AfterValidator(lambda x: x * 2)]
+-    )
+-    assert ta.validate_python(' ABC ') == 'abcabc'
+-
+-
+-def test_string_constraints_strict() -> None:
+-    ta = TypeAdapter(Annotated[str, StringConstraints(strict=False)])
+-    assert ta.validate_python(b'123') == '123'
+-
+-    ta = TypeAdapter(Annotated[str, StringConstraints(strict=True)])
+-    with pytest.raises(ValidationError):
+-        ta.validate_python(b'123')
+-
+-
+-def test_string_constraints_ascii_only() -> None:
+-    ta = TypeAdapter(Annotated[str, StringConstraints(ascii_only=True)])
+-
+-    assert ta.validate_python('hello') == 'hello'
+-    with pytest.raises(ValidationError) as exc_info:
+-        ta.validate_python('caf\xe9')
+-    assert exc_info.value.errors(include_url=False)[0] == {
+-        'type': 'string_not_ascii',
+-        'loc': (),
+-        'msg': 'String should contain only ASCII characters',
+-        'input': 'caf\xe9',
+-    }
+-
+-
+-def test_coerce_numbers_to_str_disabled_in_strict_mode() -> None:
+-    ta = TypeAdapter(str, config=ConfigDict(strict=True, coerce_numbers_to_str=True))
+-
+-    with pytest.raises(ValidationError):
+-        ta.validate_python(42)
+-    with pytest.raises(ValidationError):
+-        ta.validate_json('42')
+-
+-
+-@pytest.mark.parametrize('value_param', [True, False])
+-def test_coerce_numbers_to_str_raises_for_bool(value_param: bool) -> None:
+-    ta = TypeAdapter(str, config=ConfigDict(coerce_numbers_to_str=True))
+-
+-    with pytest.raises(ValidationError):
+-        ta.validate_python(value_param)
+-    with pytest.raises(ValidationError):
+-        if value_param is True:
+-            ta.validate_json('true')
+-        elif value_param is False:
+-            ta.validate_json('false')
+-
+-    @pydantic_dataclass(config=ConfigDict(coerce_numbers_to_str=True))
+-    class Model:
+-        value: str
+-
+-    with pytest.raises(ValidationError, match='value'):
+-        Model(value=value_param)
+-
+-
+-@pytest.mark.parametrize(
+-    ('number', 'expected_str'),
+-    [
+-        pytest.param(42, '42', id='42'),
+-        pytest.param(42.0, '42.0', id='42.0'),
+-        pytest.param(Decimal('42.0'), '42.0', id="Decimal('42.0')"),
+-    ],
+-)
+-def test_coerce_numbers_to_str(number: Number, expected_str: str) -> None:
+-    ta = TypeAdapter(str, config=ConfigDict(coerce_numbers_to_str=True))
+-
+-    assert ta.validate_python(number) == expected_str
+-
+-
+-@pytest.mark.parametrize(
+-    ('number', 'expected_str'),
+-    [
+-        pytest.param('42', '42', id='42'),
+-        pytest.param('42.0', '42', id='42.0'),
+-        pytest.param('42.13', '42.13', id='42.13'),
+-    ],
+-)
+-def test_coerce_numbers_to_str_from_json(number: str, expected_str: str) -> None:
+-    ta = TypeAdapter(str, config=ConfigDict(coerce_numbers_to_str=True))
+-
+-    assert ta.validate_json(number) == expected_str
+-
+-
+-def test_python_re_respects_flags() -> None:
+-    ta = TypeAdapter(
+-        Annotated[str, StringConstraints(pattern=re.compile(r'[A-Z]+', re.IGNORECASE))],
+-        config=ConfigDict(regex_engine='python-re'),
+-    )
+-
+-    # allows lowercase letters, even though the pattern is uppercase only due to the IGNORECASE flag
+-    assert ta.validate_python('abc') == 'abc'
++from pydantic import TypeAdapter, ValidationError
+ 
+ 
+ def test_str_validate_json():
