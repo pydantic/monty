@@ -267,6 +267,14 @@ for kwargs, expected in [
     except ValueError as e:
         assert str(e) == expected
 
+# and read as C ints, so wider values overflow the way the constructor's do
+for kwargs in [{'hour': 2**31}, {'second': -(2**31) - 1}, {'microsecond': 2**100}, {'fold': 2**40}]:
+    try:
+        t_rep.replace(**kwargs)
+        assert False, 'expected OverflowError'
+    except OverflowError as e:
+        assert str(e) == 'Python int too large to convert to C int'
+
 try:
     t_rep.replace(foo=1)
     assert False, 'expected TypeError'
