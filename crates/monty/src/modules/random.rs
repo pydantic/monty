@@ -562,6 +562,18 @@ fn randrange(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResul
     defer_drop!(stop, vm);
     defer_drop!(step, vm);
 
+    let small_range = match (start, stop, step.as_ref()) {
+        (Value::Int(limit), Value::None, None | Some(Value::Int(1))) => Some((0, *limit, 1)),
+        (Value::Int(first), Value::Int(limit), None) => Some((*first, *limit, 1)),
+        (Value::Int(first), Value::Int(limit), Some(Value::Int(step))) if *step != 0 => Some((*first, *limit, *step)),
+        _ => None,
+    };
+    if let Some((first, limit, step)) = small_range
+        && let Some(value) = randrange_small(target, first, limit, step, vm)?
+    {
+        return Ok(value);
+    }
+
     let istart = start.py_index(vm)?;
     defer_drop!(istart, vm);
     let istop = if matches!(stop, Value::None) {
@@ -589,17 +601,7 @@ fn randrange(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResul
         None => (&PyInt::Small(0), istart),
     };
     let result = if let (PyInt::Small(first), PyInt::Small(limit), PyInt::Small(step)) = (first, limit, istep) {
-        let (first, limit, step) = (i128::from(*first), i128::from(*limit), i128::from(*step));
-        let n = range_count(limit - first, &step);
-        if n > 0 {
-            let offset =
-                target.with_generator(vm, |random, vm| random.rng().randbelow(as_u128(n), vm.heap.tracker()))?;
-            Some(int_value(
-                first + step * i128::try_from(offset).expect("offset below n"),
-            ))
-        } else {
-            None
-        }
+        randrange_small(target, *first, *limit, *step, vm)?
     } else {
         randrange_big(target, first, limit, istep, vm)?
     };
@@ -618,6 +620,25 @@ fn randrange(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResul
         };
         Err(ExcType::value_error(message))
     }
+}
+
+fn randrange_small(
+    target: RandomTarget,
+    first: i64,
+    limit: i64,
+    step: i64,
+    vm: &mut VM<'_>,
+) -> RunResult<Option<Value>> {
+    let (first, limit, step) = (i128::from(first), i128::from(limit), i128::from(step));
+    let n = range_count(limit - first, &step);
+    Ok(if n > 0 {
+        let offset = target.with_generator(vm, |random, vm| random.rng().randbelow(as_u128(n), vm.heap.tracker()))?;
+        Some(int_value(
+            first + step * i128::try_from(offset).expect("offset below n"),
+        ))
+    } else {
+        None
+    })
 }
 
 /// Draws from a range whose already-coerced arguments do not all fit in `i64`.

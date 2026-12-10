@@ -18,7 +18,7 @@ use std::{
 use memchr::memchr;
 use monty_types::ResourceTracker;
 use num_bigint::BigInt;
-use num_traits::Signed;
+use num_traits::{Signed, ToPrimitive};
 use smallvec::{SmallVec, smallvec};
 
 use crate::{
@@ -36,7 +36,7 @@ use crate::{
         long_int::{PyInt, check_bits_str_digits_limit},
         str::StringRepr,
     },
-    value::{OwnedView, VALUE_SIZE, Value},
+    value::{OwnedView, VALUE_SIZE, Value, ValueView},
 };
 
 /// Renders `template % args` for a `str` template.
@@ -852,8 +852,34 @@ fn format_integer<T: Target>(
     argument: &FormatArgument,
     vm: &mut VM<'_>,
 ) -> RunResult<T::Output> {
+    let exact = match value {
+        Value::Bool(b) => Some(PyInt::Small(i64::from(*b))),
+        Value::Float(n) if base == 10 => n.to_i64().map(PyInt::Small),
+        _ => PyInt::from_value(value, vm),
+    };
+    if let Some(operand) = exact {
+        return render_integer::<T>(&operand, base, conversion, spec, vm);
+    }
     let operand = integer_operand(value, conversion, argument, vm)?;
     defer_drop!(operand, vm);
+    render_integer::<T>(operand, base, conversion, spec, vm)
+}
+
+fn render_integer<'h, T: Target>(
+    operand: &PyInt<'h>,
+    base: u32,
+    conversion: u8,
+    spec: &Directive,
+    vm: &VM<'h>,
+) -> RunResult<T::Output> {
+    if let PyInt::Small(n) = operand
+        && base == 10
+        && spec.width == 0
+        && spec.precision.is_none()
+        && spec.sign.is_none()
+    {
+        return Ok(T::from_ascii(itoa::Buffer::new().format(*n).to_owned()));
+    }
     // CPython checks this once the operand is an int, before rendering digits.
     if spec
         .precision
