@@ -6,6 +6,8 @@
 
 use std::{str, sync::Arc};
 
+use ruff_text_size::TextSize;
+
 use crate::{
     args::{ArgValues, FromArgs, Signature},
     bytecode::{CallResult, Compiler, FrameGlobals, FrameNamespace, MissingNames, VM},
@@ -16,7 +18,10 @@ use crate::{
     heap::{DropGuard, HeapData, HeapId},
     intern::{CompileInterns, FunctionId, StaticStrings},
     name_map::NameMap,
-    parse::{CodeRange, ParseError, ParsedModule, parse_expression_with_interner, parse_module_with_filename_id},
+    parse::{
+        CodeRange, ParseError, ParsedModule, parse_expression_with_interner, parse_module_with_filename_id,
+        reject_leading_bom,
+    },
     prepare::{SnippetNames, prepare_snippet},
     types::{Type, py_trait::PyTrait},
     value::Value,
@@ -289,7 +294,17 @@ fn compile_snippet<'h>(
         nodes,
         future_annotations,
     } = match kind {
-        SnippetSource::Exec | SnippetSource::File { .. } => parse_module_with_filename_id(
+        // A file read from disk may open with a BOM; an `exec()` string may not.
+        SnippetSource::Exec => reject_leading_bom(source, TextSize::default(), filename_id).and_then(|()| {
+            parse_module_with_filename_id(
+                source,
+                filename_id,
+                &mut overlay,
+                options.source_scan_threshold,
+                inherited_future,
+            )
+        }),
+        SnippetSource::File { .. } => parse_module_with_filename_id(
             source,
             filename_id,
             &mut overlay,
@@ -297,14 +312,12 @@ fn compile_snippet<'h>(
             inherited_future,
         ),
         SnippetSource::Eval => {
-            let trimmed = source.trim_start();
-            let skipped = u32::try_from(source.len() - trimmed.len()).unwrap_or(u32::MAX);
-            parse_expression_with_interner(trimmed, filename_id, &mut overlay, options.source_scan_threshold)
-                .map(|expr| ParsedModule {
+            parse_expression_with_interner(source, filename_id, &mut overlay, options.source_scan_threshold).map(
+                |expr| ParsedModule {
                     nodes: vec![Node::Return(Some(expr))],
                     future_annotations: inherited_future,
-                })
-                .map_err(|e| e.shifted(skipped))
+                },
+            )
         }
     }
     .map_err(compile_error)?;
@@ -365,14 +378,7 @@ fn snippet_source(name: &str, source: &Value, vm: &mut VM<'_>) -> RunResult<Arc<
         return Ok(Arc::from(text));
     }
 
-    let bytes: &[u8] = match source {
-        Value::InternBytes(id) => vm.interns.get_bytes(*id),
-        Value::Ref(id) => match vm.heap.get(*id) {
-            HeapData::Bytes(b) => b.as_slice(),
-            _ => return Err(source_type_error(name)),
-        },
-        _ => return Err(source_type_error(name)),
-    };
+    let bytes = source.as_bytes(vm).ok_or_else(|| source_type_error(name))?;
     match str::from_utf8(bytes) {
         Ok(text) => Ok(Arc::from(text)),
         Err(err) => {
@@ -406,15 +412,15 @@ fn globals_dict(globals: &Value, builtin: Builtin, vm: &mut VM<'_>) -> RunResult
                 // CPython distinguishes a non-dict mapping (anything subscriptable) from the rest.
                 Builtin::Eval
                     if matches!(
-                        ty,
-                        Type::List | Type::Tuple | Type::Str | Type::Bytes | Type::Range | Type::Deque
+                        ty.native(),
+                        Some(Type::List | Type::Tuple | Type::Str | Type::Bytes | Type::Range | Type::Deque)
                     ) =>
                 {
-                    ExcType::type_error("globals must be a real dict; try eval(expr, {}, mapping)")
+                    ExcType::type_error("globals must be a real dict or a frozendict; try eval(expr, {}, mapping)")
                 }
-                Builtin::Eval => ExcType::type_error("globals must be a dict"),
+                Builtin::Eval => ExcType::type_error("globals must be a dict or a frozendict"),
                 Builtin::Exec => ExcType::type_error(format!(
-                    "exec() globals must be a dict, not {}",
+                    "exec() globals must be a dict or a frozendict, not {}",
                     ty.name(vm.heap, vm.interns)
                 )),
             })

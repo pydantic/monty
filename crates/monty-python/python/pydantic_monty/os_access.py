@@ -18,6 +18,7 @@ from typing import (
     Literal,
     NamedTuple,
     Protocol,
+    Self,
     Sequence,
     TypeAlias,
     TypeGuard,
@@ -26,9 +27,6 @@ from typing import (
 from ._monty import NOT_HANDLED, MontyFileHandle
 
 if TYPE_CHECKING:
-    # Self is 3.11+, hence this
-    from typing import Self
-
     # only an annotation here; importing at runtime would be circular
     from . import TimeCaller
 
@@ -50,12 +48,14 @@ OsFunction = Literal[
     'Path.is_dir',
     'Path.is_symlink',
     'open',
+    'Path.create_exclusive',
     'Path.read_text',
     'Path.read_bytes',
     'Path.write_text',
     'Path.write_bytes',
     'Path.append_text',
     'Path.append_bytes',
+    'Path.write_bytes_at',
     'Path.mkdir',
     'Path.unlink',
     'Path.rmdir',
@@ -182,6 +182,9 @@ _MAX_SCAN_ENTRIES = 100_000
 _MAX_SCAN_PATH_BYTES = 100_000_000
 """Maximum accumulated scan path data, estimated at four bytes per character for absolute and relative paths."""
 
+_MAX_POSITIONAL_WRITE_BYTES = MAX_TOTAL_FILE_BYTES_DEFAULT
+"""Largest replacement constructed by the default positional-write fallback."""
+
 
 class ScanEntry(NamedTuple):
     """One entry of a `Path.scan` reply: what `os.DirEntry` would report for it.
@@ -215,7 +218,9 @@ class AbstractOS(ABC):
     max_sleep: float | None = 10
     """Maximum seconds per host sleep; `None` waits the full requested time.
     Applies to `'call_host'` sleeps and manually dispatched `feed_start` sleeps.
-    Default `'system'` sleeps use the pool's `sleep_system_max` instead."""
+    Default `'system'` sleeps use the pool's `sleep_system_max` instead.
+    A capped sleep returns normally without a warning, even when the sandbox
+    requested a longer wait. This cap is independent of `request_timeout`."""
 
     def __call__(
         self,
@@ -285,6 +290,8 @@ class AbstractOS(ABC):
                 return self.path_is_symlink(*args)
             case 'open':
                 return self.path_open(*args)
+            case 'Path.create_exclusive':
+                return self.path_create_exclusive(*args, **kwargs)
             case 'Path.read_text':
                 return self.path_read_text(*args)
             case 'Path.read_bytes':
@@ -297,6 +304,8 @@ class AbstractOS(ABC):
                 return self.path_append_text(*args)
             case 'Path.append_bytes':
                 return self.path_append_bytes(*args)
+            case 'Path.write_bytes_at':
+                return self.path_write_bytes_at(*args)
             case 'Path.mkdir':
                 assert len(kwargs) <= 2, f'Unexpected keyword arguments: {kwargs}'
                 parents = kwargs.get('parents', False)
@@ -407,6 +416,14 @@ class AbstractOS(ABC):
         """
         raise NotImplementedError
 
+    def path_create_exclusive(self, path: PurePosixPath, mode: str, *, permissions: int) -> MontyFileHandle:
+        """Create a new empty file without replacing any existing entry.
+
+        Return a handle in `mode`. Disk handlers apply `permissions` at creation,
+        subject to host policy; unsupported handlers must not fall back to `path_open`.
+        """
+        raise NotImplementedError
+
     @abstractmethod
     def path_read_text(self, path: PurePosixPath | MontyFileHandle) -> str:
         """Read the contents of a file as text.
@@ -504,6 +521,37 @@ class AbstractOS(ABC):
         `path_read_text` for details).
         """
         raise NotImplementedError
+
+    def path_write_bytes_at(self, path: PurePosixPath | MontyFileHandle, offset: int, data: bytes) -> int:
+        """Overwrite bytes in an existing file and return the number of input bytes written.
+
+        Writes that start past the end of the file raise `ValueError`; overrides must reject them too,
+        or one byte at a huge offset can grow the host file by the whole offset.
+        The default caps the replacement at 50 MB and requires read access.
+        The handler must bound allocations in path_read_bytes itself; stat cannot bound a concurrent read.
+        It is not atomic with concurrent changes; override for native positional I/O or larger files.
+        """
+        if offset < 0 or offset + len(data) > 2**63 - 1:
+            raise ValueError('write range exceeds the supported file-position range')
+        file_path = path_from_arg(path)
+        metadata = self.path_stat(file_path)
+        if stat.S_ISDIR(metadata.st_mode):
+            raise IsADirectoryError(errno.EISDIR, 'Is a directory', str(file_path))
+        if not data:
+            return 0
+        _reject_write_past_eof(offset, metadata.st_size)
+        end = offset + len(data)
+        if max(metadata.st_size, end) > _MAX_POSITIONAL_WRITE_BYTES:
+            raise OSError(errno.ENOSPC, 'No space left on device', str(file_path))
+        content = self.path_read_bytes(path)
+        # A file can grow or shrink between the metadata lookup and the read.
+        if len(content) > _MAX_POSITIONAL_WRITE_BYTES:
+            raise OSError(errno.ENOSPC, 'No space left on device', str(file_path))
+        _reject_write_past_eof(offset, len(content))
+        replacement = content[:offset] + data + content[end:]
+        if self.path_write_bytes(path, replacement) != len(replacement):
+            raise OSError(errno.EIO, 'Incomplete file write', str(file_path))
+        return len(data)
 
     @abstractmethod
     def path_mkdir(self, path: PurePosixPath, parents: bool, exist_ok: bool) -> None:
@@ -783,6 +831,15 @@ class AbstractOS(ABC):
         """
         cap = self.max_sleep
         return seconds if cap is None or seconds <= cap else cap
+
+
+def _reject_write_past_eof(offset: int, length: int) -> None:
+    """Refuse a positional write that would leave a zero-filled gap before `offset`.
+
+    Without this, one byte at a huge offset grows the file by the whole offset.
+    """
+    if offset > length:
+        raise ValueError('write offset is past the end of the file')
 
 
 def _content_size(content: str | bytes) -> int:
@@ -1092,7 +1149,8 @@ class OSAccess(AbstractOS):
                 the full time.
             max_total_file_bytes: Largest total size, in bytes, of all `MemoryFile` content,
                 initial files included (default 50 MB); a write past it raises `OSError` (`ENOSPC`).
-                `None` removes the cap. Content stored by a `CallbackFile` is not counted.
+                `None` removes the cap. Content stored by a `CallbackFile` is not counted,
+                but a positional write's constructed replacement is bounded by this cap.
                 Initial files are not checked against the cap, so content that starts over it
                 only blocks writes that would grow it.
 
@@ -1208,6 +1266,19 @@ class OSAccess(AbstractOS):
                 raise IsADirectoryError(f'[Errno 21] Is a directory: {str(path)!r}')
         return handle
 
+    def path_create_exclusive(self, path: PurePosixPath, mode: str, *, permissions: int) -> MontyFileHandle:
+        """Reserve a new file in the virtual tree; an occupied name is never changed."""
+        handle = MontyFileHandle(str(path), mode)
+        if not 0 <= permissions <= 0o777:
+            raise ValueError('permissions must be between 0 and 0o777')
+        if permissions & 0o111:
+            raise ValueError('execute permission bits are not supported')
+        if self._get_entry(path) is not None:
+            raise FileExistsError(f'[Errno 17] File exists: {str(path)!r}')
+        self._write_file(path, b'' if handle.binary else '')
+        self._get_file(path).permissions = permissions
+        return handle
+
     def path_read_text(self, path: PurePosixPath | MontyFileHandle) -> str:
         file = self._get_file(path_from_arg(path))
         content = file.read_content()
@@ -1238,6 +1309,25 @@ class OSAccess(AbstractOS):
 
     def path_append_bytes(self, path: PurePosixPath | MontyFileHandle, data: bytes) -> int:
         self._append(path_from_arg(path), data)
+        return len(data)
+
+    def path_write_bytes_at(self, path: PurePosixPath | MontyFileHandle, offset: int, data: bytes) -> int:
+        if offset < 0 or offset + len(data) > 2**63 - 1:
+            raise ValueError('write range exceeds the supported file-position range')
+        file_path = path_from_arg(path)
+        entry = self._get_file(file_path)
+        content = entry.read_content()
+        content = content.encode() if isinstance(content, str) else content
+        if not data:
+            return 0
+        _reject_write_past_eof(offset, len(content))
+        end = offset + len(data)
+        new_size = max(len(content), end)
+        if isinstance(entry, MemoryFile):
+            self._charge(file_path, len(content), new_size)
+        elif self.max_total_file_bytes is not None and new_size > self.max_total_file_bytes:
+            raise OSError(errno.ENOSPC, 'No space left on device', str(file_path))
+        entry.write_content(content[:offset] + data + content[end:])
         return len(data)
 
     def _append(self, path: PurePosixPath, data: bytes | str) -> None:

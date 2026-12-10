@@ -1,5 +1,7 @@
 use std::{cmp::Ordering, fmt::Write, mem};
 
+use monty_macros::pyattrs;
+use monty_types::ResourceTracker;
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
@@ -7,27 +9,74 @@ use super::{
     CmpOrder, PyTrait,
     iter::{collect_owned_iterable, collect_python_iterator},
 };
+#[cfg(feature = "test-hooks")]
+use crate::intern::StaticStrings;
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    frozen::FrozenFunction,
     heap::{
-        DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadMut,
-        HeapReadOutput,
+        ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead,
+        HeapReadMut, HeapReadOutput, HeapReader,
     },
-    intern::StaticStrings,
     modules::copy::{Memo, PyDeepCopy, deep_copy},
+    py_attrs::PyAttrs,
     py_value::PyValue,
-    resource_checks::{check_repeat_size, check_value_buffer_growth},
+    resource_checks::{check_repeat_size, check_value_buffer_growth, repeated_len, try_vec_with_capacity},
     sorting::parse_and_sort,
     types::{
-        LazyHeapSet, Type,
+        LazyHeapSet, Slice, Type, TypeRef,
         repr::repr_sequence_fmt,
-        slice::{normalize_sequence_index, slice_collect_iterator, value_to_i64_bound},
+        sequence::SequenceItems,
+        slice::{normalize_sequence_index, sequence_index_args, slice_collect_iterator},
     },
-    value::{EitherStr, VALUE_SIZE, Value},
+    value::{VALUE_SIZE, Value},
+    vec_builder::VecBuilder,
 };
+
+/// Builds a list of unknown length. Keep it in a `DropGuard` until it is finished.
+pub(crate) struct ListBuilder<'h> {
+    items: VecBuilder<'h, Value>,
+}
+
+impl<'h> ListBuilder<'h> {
+    pub(crate) fn new(tracker: &'h ResourceTracker) -> Self {
+        Self {
+            items: VecBuilder::new(tracker),
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Checks growth after producing the item, so the check includes its allocations.
+    pub(crate) fn push(&mut self, value: Value, heap: &mut HeapReader<'h>) -> RunResult<()> {
+        let value = DropGuard::new(value, heap);
+        self.items.push_with(|| Ok(value.into_inner()))
+    }
+
+    /// Reserves space first when the source borrows the heap and cannot drop a rejected item.
+    pub(crate) fn push_with(&mut self, make_value: impl FnOnce() -> RunResult<Value>) -> RunResult<()> {
+        self.items.push_with(make_value)
+    }
+
+    pub(crate) fn reverse(&mut self) {
+        self.items.as_mut_slice().reverse();
+    }
+
+    pub(crate) fn finish(self, heap: &HeapReader<'h>) -> Value {
+        List::allocate(self.items.into_vec(), heap)
+    }
+}
+
+impl<C: ContainsHeap> DropWithContext<C> for ListBuilder<'_> {
+    fn drop_with(self, ctx: &mut C) {
+        self.items.into_vec().drop_with(ctx);
+    }
+}
 
 /// Python list type, wrapping a Vec of Values.
 ///
@@ -74,6 +123,16 @@ pub(crate) struct List {
 }
 
 impl List {
+    /// Allocates a fresh empty list.
+    pub(crate) fn empty(heap: &Heap) -> Value {
+        Self::allocate(Vec::new(), heap)
+    }
+
+    /// Allocates a fresh list and takes ownership of its items.
+    pub(crate) fn allocate(items: Vec<Value>, heap: &Heap) -> Value {
+        Value::allocate(Self::new(items), heap)
+    }
+
     /// Creates a new list from a vector of values.
     ///
     /// Automatically computes the `contains_refs` flag by checking if any value
@@ -90,21 +149,20 @@ impl List {
         }
     }
 
-    /// Returns a reference to the underlying vector.
     #[must_use]
-    pub fn as_slice(&self) -> &[Value] {
-        &self.items
+    pub(crate) fn items(&self) -> SequenceItems<'_> {
+        SequenceItems::from_slice(&self.items)
     }
 
-    /// Returns a mutable reference to the underlying vector.
-    ///
-    /// # Safety Considerations
-    /// Be careful when mutating the vector directly - you must manually
-    /// manage reference counts for any heap values you add or remove.
-    /// The `contains_refs` flag is NOT automatically updated by direct
-    /// vector mutations. Prefer using `append()` or `insert()` instead.
-    pub fn as_vec_mut(&mut self) -> &mut Vec<Value> {
-        &mut self.items
+    pub(crate) fn swap(&mut self, i: usize, j: usize) {
+        self.items.swap(i, j);
+    }
+
+    /// Transfers owned items and records any new child references.
+    pub(crate) fn extend_owned(&mut self, items: impl IntoIterator<Item = Value>) {
+        let start = self.items.len();
+        self.items.extend(items);
+        self.contains_refs = self.contains_refs || self.items[start..].iter().any(|item| matches!(item, Value::Ref(_)));
     }
 
     /// Returns the number of elements in the list.
@@ -113,22 +171,11 @@ impl List {
         self.items.len()
     }
 
-    /// Returns whether the list contains any heap references.
-    ///
-    /// When false, `collect_child_ids` and `py_dec_ref_ids` can skip iteration.
-    #[inline]
-    #[must_use]
-    pub fn contains_refs(&self) -> bool {
-        self.contains_refs
-    }
-
-    /// Marks that the list contains heap references.
-    ///
-    /// This should be called when directly mutating the list's items vector
-    /// (via `as_vec_mut()`) with values that include `Value::Ref` variants.
-    #[inline]
-    pub fn set_contains_refs(&mut self) {
-        self.contains_refs = true;
+    /// Visits each owned heap reference once per occurrence, as in `py_dec_ref_ids`.
+    pub(crate) fn for_each_child_id(&self, on_child: impl FnMut(HeapId)) {
+        if self.contains_refs {
+            self.items.iter().filter_map(Value::ref_id).for_each(on_child);
+        }
     }
 }
 
@@ -198,7 +245,7 @@ impl<'h> HeapReadMut<'h, List> {
         } else {
             let growth = items.len().saturating_sub(count);
             vm.heap
-                .tracker
+                .tracker()
                 .check_allocation(growth.saturating_add(count).saturating_mul(VALUE_SIZE))?;
 
             let list = self.get_mut(vm.heap);
@@ -208,6 +255,39 @@ impl<'h> HeapReadMut<'h, List> {
             removed.drop_with(vm);
         }
 
+        Ok(())
+    }
+
+    /// Releases the selected items before compacting the list in one pass.
+    /// Dropping references does not run Python, so the temporary holes are not visible.
+    fn delitem_slice(&self, slice: &Slice, vm: &mut VM<'h>) -> RunResult<()> {
+        let (start, stop, step) = slice.indices(self.get(vm.heap).len())?;
+        let mut index = start;
+        let mut first_removed: Option<usize> = None;
+        while if step > 0 { index < stop } else { index > stop } {
+            let slot = usize::try_from(index).expect("slice index is non-negative");
+            let item = mem::replace(&mut self.get_mut(vm.heap).items[slot], Value::Undefined);
+            item.drop_with(vm);
+            first_removed = Some(first_removed.map_or(slot, |first| first.min(slot)));
+            index = index.saturating_add(step);
+        }
+        if let Some(first) = first_removed {
+            let items = &mut self.get_mut(vm.heap).items;
+            if step.unsigned_abs() == 1 {
+                let end = if step > 0 { stop } else { start + 1 };
+                let end = usize::try_from(end).expect("slice end is non-negative");
+                drop(items.drain(first..end));
+            } else {
+                let mut write = first;
+                for read in first + 1..items.len() {
+                    if !matches!(items[read], Value::Undefined) {
+                        items.swap(write, read);
+                        write += 1;
+                    }
+                }
+                items.truncate(write);
+            }
+        }
         Ok(())
     }
 
@@ -277,24 +357,49 @@ impl<'h> HeapReadMut<'h, List> {
     }
 }
 
+/// Collects an iterable without synchronous re-entry into its methods.
+pub(crate) const LIST_SOURCE: &str = r"
+def __monty_list(object):
+    return [item for item in object]
+";
+
 impl List {
     /// Creates a list from the `list()` constructor call.
     ///
     /// - `list()` with no args returns an empty list
     /// - `list(iterable)` creates a list from any iterable (list, tuple, range, str, bytes, dict)
-    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-        let value = args.get_zero_one_arg("list", vm.heap)?;
-        match value {
-            None => {
-                let heap_id = vm.heap.allocate(HeapData::List(Self::new(Vec::new())));
-                Ok(Value::Ref(heap_id))
-            }
-            Some(v) => {
-                let items = collect_owned_iterable(v, vm)?;
-                let heap_id = vm.heap.allocate(HeapData::List(Self::new(items)));
-                Ok(Value::Ref(heap_id))
-            }
+    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+        // Just list()
+        let Some(source) = args.get_zero_one_arg("list", vm.heap)? else {
+            return Ok(CallResult::Value(Self::empty(vm.heap)));
+        };
+
+        let mut input = DropGuard::new(source, vm);
+        let (source, vm) = input.as_parts_mut();
+
+        // Synchronous path
+        if let Some(value) = Self::try_init_sync(vm, source)? {
+            return Ok(CallResult::Value(value));
         }
+
+        // Suspendable path
+        let (source, vm) = input.into_parts();
+        vm.call_frozen_exact(FrozenFunction::List, [source])
+    }
+
+    /// Runs synchronously when iteration needs no Python execution or suspension.
+    /// `Ok(None)` leaves the source for the fallback.
+    fn try_init_sync(vm: &mut VM<'_>, source: &mut Value) -> RunResult<Option<Value>> {
+        if source.py_type(vm).is_sync_iterable() {
+            let source = mem::replace(source, Value::Undefined);
+            return Self::init_sync(vm, source).map(Some);
+        }
+        Ok(None)
+    }
+
+    fn init_sync(vm: &mut VM<'_>, iterable: Value) -> RunResult<Value> {
+        let items = collect_owned_iterable(iterable, vm)?;
+        Ok(Self::allocate(items, vm.heap))
     }
 }
 
@@ -306,8 +411,7 @@ impl<'h> HeapRead<'h, List> {
         let items = slice_collect_iterator(vm, slice, self.get(vm.heap).items.iter(), |item| {
             item.clone_with_heap(vm.heap)
         })?;
-        let heap_id = vm.heap.allocate(HeapData::List(List::new(items)));
-        Ok(Value::Ref(heap_id))
+        Ok(List::allocate(items, vm.heap))
     }
 
     /// Clones the item at the given index with proper refcount management.
@@ -384,13 +488,7 @@ impl<'h> HeapRead<'h, List> {
     /// Preflights the slot bytes so an over-budget clone raises a graceful
     /// `MemoryError` instead of bursting past the allocator's hard limit.
     fn clone_all_items(&self, vm: &mut VM<'h>) -> RunResult<Vec<Value>> {
-        let len = self.get(vm.heap).items.len();
-        vm.heap.tracker.check_allocation(len.saturating_mul(VALUE_SIZE))?;
-        let mut result = Vec::with_capacity(len);
-        for i in 0..len {
-            result.push(self.clone_item(i, vm));
-        }
-        Ok(result)
+        self.get(vm.heap).items().to_vec(vm.heap)
     }
 
     /// Returns a stack-borrowed lending iterator over the list's items,
@@ -461,12 +559,12 @@ impl<'a, 'h> ListIter<'a, 'h> {
     /// until the iterator itself is dropped), at which point the held item
     /// is released.
     ///
-    /// Performs an amortized time-limit check (a clock read every 64th
-    /// call) so long Rust-side loops cannot bypass the configured timeout.
+    /// The VM checks the time limit every 64 steps across these iterators,
+    /// including when a comparison opens a new iterator for a nested list.
     pub(crate) fn next<'i>(&'i mut self, vm: &mut VM<'h>) -> RunResult<Option<&'i Value>> {
         // Drop the previously-yielded item (no-op when `current` is `Undefined`).
         mem::replace(&mut self.current, Value::Undefined).drop_with(vm.heap);
-        vm.heap.tracker.check_time_every(self.index)?;
+        vm.check_list_iteration_time()?;
         if self.index >= self.list.get(vm.heap).len() {
             return Ok(None);
         }
@@ -516,12 +614,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
         Ok(Some(false))
     }
 
-    fn py_type(&self, _vm: &VM<'h>) -> Type {
-        Type::List
+    fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
+        Type::List.into()
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> Option<usize> {
-        Some(self.get(vm.heap).items.len())
+    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
+        Ok(Some(self.get(vm.heap).items.len()))
     }
 
     fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
@@ -530,9 +628,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
 
     fn py_getitem(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
         // Check for slice first (Value::Ref pointing to HeapData::Slice)
-        if let Value::Ref(id) = key
-            && let HeapData::Slice(slice) = vm.heap.get(*id)
-        {
+        if let Some(slice) = key.get_as::<Slice>(vm.heap) {
             return self.getitem_slice(slice, vm);
         }
 
@@ -558,9 +654,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
         defer_drop!(key, vm);
         defer_drop_mut!(value, vm);
 
-        if let Value::Ref(id) = key
-            && let HeapData::Slice(slice) = vm.heap.get(*id)
-        {
+        if let Some(slice) = key.get_as::<Slice>(vm.heap) {
             let slice = slice.clone();
             return self.setitem_slice(&slice, value, vm);
         }
@@ -597,8 +691,26 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
         Ok(())
     }
 
+    fn py_delitem(&self, key: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        defer_drop!(key, vm);
+        if let Some(slice) = key.get_as::<Slice>(vm.heap).cloned() {
+            self.delitem_slice(&slice, vm)
+        } else {
+            let index = key.as_index(vm, Type::List)?;
+            let len = i64::try_from(self.get(vm.heap).len()).expect("list length exceeds i64::MAX");
+            let index = if index < 0 { index + len } else { index };
+            if !(0..len).contains(&index) {
+                return Err(ExcType::list_assignment_index_error());
+            }
+            let idx = usize::try_from(index).expect("index validated non-negative");
+            let item = self.get_mut(vm.heap).items.remove(idx);
+            item.drop_with(vm);
+            Ok(())
+        }
+    }
+
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        let Some(HeapReadOutput::List(other)) = other.read_heap(vm) else {
+        let Some(other) = other.read_as::<List>(vm.heap) else {
             return Ok(None);
         };
         if self.get(vm.heap).items.len() != other.get(vm.heap).items.len() {
@@ -631,7 +743,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
         repr_sequence_fmt(
             '[',
             ']',
-            |heap, i| self.get(heap).as_slice().get(i).map(|item| item.clone_with_heap(heap)),
+            |heap, i| self.get(heap).items.get(i).map(|item| item.clone_with_heap(heap)),
             f,
             vm,
             heap_ids,
@@ -639,27 +751,38 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
     }
 
     fn py_add_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let Some(HeapReadOutput::List(other)) = other.read_heap(vm) else {
+        let Some(other) = other.read_as::<List>(vm.heap) else {
             return Ok(None);
         };
-        let mut items = self.clone_all_items(vm)?;
-        items.extend(other.clone_all_items(vm)?);
-        let id = vm.heap.allocate(HeapData::List(List::new(items)));
-        Ok(Some(Value::Ref(id)))
+        // The guard releases our clones if cloning `other` hits the memory limit.
+        let mut items = DropGuard::new(self.clone_all_items(vm)?, vm);
+        let (left, vm) = items.as_parts_mut();
+        left.extend(other.clone_all_items(vm)?);
+        let (items, vm) = items.into_parts();
+        Ok(Some(List::allocate(items, vm.heap)))
     }
 
     fn py_mul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         let Some(count) = other.py_value(vm).repeat_count(vm)? else {
             return Ok(None);
         };
-        let value = self.get(vm.heap);
-        check_repeat_size(value.len().saturating_mul(VALUE_SIZE), count, &vm.heap.tracker)?;
-        let mut result = Vec::with_capacity(value.len() * count);
-        for rep in 0..count {
-            result.extend(value.as_slice().iter().map(|value| value.clone_with_heap(vm.heap)));
-            vm.heap.tracker.check_time_every(rep)?;
+        let len = self.get(vm.heap).len();
+        // An empty operand yields `[]` however large `count` is; without this the
+        // loop below would spin `count` times over nothing.
+        if count == 0 || len == 0 {
+            return Ok(Some(List::empty(vm.heap)));
         }
-        Ok(Some(Value::Ref(vm.heap.allocate(HeapData::List(List::new(result))))))
+        let total = repeated_len(len, count, VALUE_SIZE)?;
+        check_repeat_size(len.saturating_mul(VALUE_SIZE), count, vm.heap.tracker())?;
+        // The guard releases the clones built so far if the time poll trips.
+        let mut result = DropGuard::new(try_vec_with_capacity(total)?, vm);
+        for rep in 0..count {
+            let (items, vm) = result.as_parts_mut();
+            items.extend(self.get(vm.heap).items().cloned(vm.heap));
+            vm.heap.tracker().check_time_every(rep)?;
+        }
+        let (items, vm) = result.into_parts();
+        Ok(Some(List::allocate(items, vm.heap)))
     }
 
     fn py_rmul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -680,7 +803,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
 
             // Preflight the size hint; append still checks growth if the iterator yields more.
             let hint = iterator.iter_size_hint(vm);
-            vm.heap.tracker.check_allocation(hint.saturating_mul(VALUE_SIZE))?;
+            vm.heap.tracker().check_allocation(hint.saturating_mul(VALUE_SIZE))?;
 
             while let Some(item) = iterator.py_next(vm)? {
                 self.append(vm, item)?;
@@ -692,7 +815,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
             // Snapshot before extending so `a += a` copies only the original items.
             // Budget for both the snapshot and target growth before acquiring owned references.
             let len = self.get(vm.heap).items.len();
-            vm.heap.tracker.check_allocation(len.saturating_mul(2 * VALUE_SIZE))?;
+            vm.heap.tracker().check_allocation(len.saturating_mul(2 * VALUE_SIZE))?;
             self.get_mut(vm.heap)
                 .items
                 .try_reserve_exact(len)
@@ -709,7 +832,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
             };
             let source_len = source_list.get(vm.heap).len();
             vm.heap
-                .tracker
+                .tracker()
                 .check_allocation(source_len.saturating_mul(2 * VALUE_SIZE))?;
             // Exact reservation avoids doubling a full list for a small source.
             self.get_mut(vm.heap)
@@ -717,12 +840,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
                 .try_reserve_exact(source_len)
                 .map_err(|_| ExcType::allocation_too_large())?;
             let source_items = source_list.clone_all_items(vm)?;
-            // GC skips lists without heap references; newly appended references must enable scanning.
-            let has_new_refs = source_items.iter().any(|v| matches!(v, Value::Ref(_)));
-            self.get_mut(vm.heap).items.extend(source_items);
-            if has_new_refs {
-                self.get_mut(vm.heap).contains_refs = true;
-            }
+            self.get_mut(vm.heap).extend_owned(source_items);
         }
 
         Ok(true)
@@ -751,7 +869,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
         }
 
         // Check and reserve the entire result before appending, so allocation failure leaves it unchanged.
-        check_repeat_size(len.saturating_mul(VALUE_SIZE), count, &vm.heap.tracker)?;
+        check_repeat_size(len.saturating_mul(VALUE_SIZE), count, vm.heap.tracker())?;
         let total = len.checked_mul(count).ok_or_else(ExcType::allocation_too_large)?;
         self.get_mut(vm.heap)
             .items
@@ -763,31 +881,16 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
         for index in len..total {
             let item = self.get(vm.heap).items[index % len].clone_with_heap(vm.heap);
             self.get_mut(vm.heap).items.push(item);
-            vm.heap.tracker.check_time_every(index)?;
+            vm.heap.tracker().check_time_every(index)?;
         }
         Ok(true)
     }
 
-    /// Delegates methods to `call_list_method`.
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        if attr.static_string(vm.interns) == Some(StaticStrings::Sort) {
-            do_list_sort(self, args, vm)?;
-            return Ok(CallResult::Value(Value::None));
-        }
-
-        let Some(method) = attr.static_string(vm.interns) else {
-            args.drop_with(vm);
-            return Err(ExcType::attribute_error(Type::List, attr.as_str(vm.interns)));
-        };
-
-        call_list_method(self, method, args, vm).map(CallResult::Value)
-    }
-
     fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
         let list_id = self.id();
-        let iterator = vm.heap.allocate(HeapData::ListIterator(ListIterator::new(list_id)));
+        let iterator = Value::allocate(ListIterator::new(list_id), vm.heap);
         vm.heap.inc_ref(list_id);
-        Ok(CallResult::Value(Value::Ref(iterator)))
+        Ok(CallResult::Value(iterator))
     }
 }
 
@@ -804,290 +907,6 @@ impl HeapItem for List {
                 obj.dec_ref_forget();
             }
         }
-    }
-}
-
-/// Dispatches a method call on a list value.
-///
-/// This is the unified entry point for list method calls.
-///
-/// # Arguments
-/// * `list` - The list to call the method on
-/// * `method` - The method to call (e.g., `StaticStrings::Append`)
-/// * `args` - The method arguments
-/// * `heap` - The heap for allocation and reference counting
-fn call_list_method<'h>(
-    list: &HeapReadMut<'h, List>,
-    method: StaticStrings,
-    args: ArgValues,
-    vm: &mut VM<'h>,
-) -> RunResult<Value> {
-    let heap = &mut *vm.heap;
-    match method {
-        StaticStrings::Append => {
-            let item = args.get_one_arg("list.append", heap)?;
-            list.append(vm, item)?;
-            Ok(Value::None)
-        }
-        StaticStrings::Insert => list_insert(list, args, vm),
-        StaticStrings::Pop => list_pop(list, args, vm),
-        StaticStrings::Remove => list_remove(list, args, vm),
-        StaticStrings::Clear => {
-            args.check_zero_args("list.clear", heap)?;
-            list_clear(list, vm);
-            Ok(Value::None)
-        }
-        StaticStrings::Copy => {
-            args.check_zero_args("list.copy", heap)?;
-            list_copy(list.get(heap), heap)
-        }
-        StaticStrings::Extend => list_extend(list, args, vm),
-        StaticStrings::Index => list_index(list, args, vm),
-        StaticStrings::Count => list_count(list, args, vm),
-        StaticStrings::Reverse => {
-            args.check_zero_args("list.reverse", heap)?;
-            list.get_mut(vm.heap).items.reverse();
-            Ok(Value::None)
-        }
-        // Note: list.sort is handled by py_call_attr which intercepts it before reaching here
-        _ => {
-            args.drop_with(heap);
-            Err(ExcType::attribute_error(Type::List, method.into()))
-        }
-    }
-}
-
-/// Implements Python's `list.insert(index, item)` method.
-fn list_insert<'h>(list: &HeapReadMut<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-    let (index_obj, item) = args.get_two_args("insert", vm.heap)?;
-    defer_drop!(index_obj, vm);
-    let mut item_guard = DropGuard::new(item, vm);
-    let vm = item_guard.ctx();
-    // Python's insert() handles negative indices by adding len
-    // If still negative after adding len, clamps to 0
-    // If >= len, appends to end
-    let index_i64 = index_obj.as_int(vm)?;
-    let len = list.get(vm.heap).items.len();
-    let len_i64 = i64::try_from(len).expect("list length exceeds i64::MAX");
-    let index = if index_i64 < 0 {
-        // Negative index: add length, clamp to 0 if still negative
-        let adjusted = index_i64 + len_i64;
-        usize::try_from(adjusted).unwrap_or(0)
-    } else {
-        // Positive index: clamp to len if too large
-        usize::try_from(index_i64).unwrap_or(len)
-    };
-    let (item, heap) = item_guard.into_parts();
-    list.insert(heap, index, item)?;
-    Ok(Value::None)
-}
-
-/// Implements Python's `list.pop([index])` method.
-///
-/// Removes the item at the given index (default: -1) and returns it.
-/// Raises IndexError if the list is empty or the index is out of range.
-fn list_pop<'h>(list: &HeapReadMut<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-    let index_arg = args.get_zero_one_arg("list.pop", vm.heap)?;
-
-    // Validate index type FIRST (if provided), matching Python's validation order.
-    // Python raises TypeError for bad index type even on empty list.
-    let index_i64 = if let Some(v) = index_arg {
-        let result = v.as_int(vm);
-        v.drop_with(vm);
-        result?
-    } else {
-        -1
-    };
-
-    // THEN check empty list
-    if list.get(vm.heap).items.is_empty() {
-        return Err(ExcType::index_error_pop_empty_list());
-    }
-
-    // Normalize index
-    let len = list.get(vm.heap).items.len();
-    let len_i64 = i64::try_from(len).expect("list length exceeds i64::MAX");
-    let normalized = if index_i64 < 0 { index_i64 + len_i64 } else { index_i64 };
-
-    // Bounds check
-    if normalized < 0 || normalized >= len_i64 {
-        return Err(ExcType::index_error_pop_out_of_range());
-    }
-
-    // Remove and return the item
-    let idx = usize::try_from(normalized).expect("index validated non-negative");
-    Ok(list.get_mut(vm.heap).items.remove(idx))
-}
-
-/// Implements Python's `list.remove(value)` method.
-///
-/// Removes the first occurrence of value. Raises ValueError if not found.
-fn list_remove<'h>(list: &HeapReadMut<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-    let value = args.get_one_arg("list.remove", vm.heap)?;
-    defer_drop!(value, vm);
-
-    let mut found_idx = None;
-    {
-        let iter = list.iter(vm)?;
-        defer_drop_mut!(iter, vm);
-        while let Some((i, item)) = iter.next_with_index(vm)? {
-            if value.py_eq(item, vm)? {
-                found_idx = Some(i);
-                break;
-            }
-        }
-    }
-
-    match found_idx {
-        Some(idx) => {
-            // A matching user `__eq__` may itself have shrunk the list, leaving
-            // `idx` stale; CPython clamps the deletion (`list_ass_slice`), so a
-            // gone index removes nothing rather than panicking.
-            let this = list.get_mut(vm.heap);
-            if idx < this.items.len() {
-                let removed = this.items.remove(idx);
-                removed.drop_with(vm.heap);
-            }
-            Ok(Value::None)
-        }
-        None => Err(ExcType::value_error_remove_not_in_list()),
-    }
-}
-
-/// Implements Python's `list.clear()` method.
-///
-/// Removes all items from the list.
-fn list_clear<'h>(list: &HeapReadMut<'h, List>, vm: &mut VM<'h>) {
-    mem::take(&mut list.get_mut(vm.heap).items).drop_with(vm);
-    // Note: contains_refs stays true even if all refs removed, per conservative GC strategy
-}
-
-/// Implements Python's `list.copy()` method.
-///
-/// Returns a shallow copy of the list, preflighting the slot bytes like
-/// `clone_all_items` so a huge copy fails with a graceful `MemoryError`.
-fn list_copy(list: &List, heap: &Heap) -> RunResult<Value> {
-    heap.tracker
-        .check_allocation(list.items.len().saturating_mul(VALUE_SIZE))?;
-    let items: Vec<Value> = list.items.iter().map(|v| v.clone_with_heap(heap)).collect();
-    let heap_id = heap.allocate(HeapData::List(List::new(items)));
-    Ok(Value::Ref(heap_id))
-}
-
-/// Implements Python's `list.extend(iterable)` method.
-///
-/// Extends the list by appending all items from the iterable.
-fn list_extend<'h>(list: &HeapReadMut<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-    let iterable = args.get_one_arg("list.extend", vm.heap)?;
-    let items: SmallVec<[_; 2]> = collect_owned_iterable(iterable, vm)?;
-
-    let has_refs = items.iter().any(|v| matches!(v, Value::Ref(_)));
-    if has_refs {
-        list.get_mut(vm.heap).set_contains_refs();
-    }
-    list.get_mut(vm.heap).as_vec_mut().extend(items);
-
-    Ok(Value::None)
-}
-
-/// Implements Python's `list.index(value[, start[, end]])` method.
-///
-/// Returns the index of the first occurrence of value.
-/// Raises ValueError if the value is not found.
-fn list_index<'h>(list: &HeapRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-    let pos_args = args.into_pos_only("list.index", vm.heap)?;
-    defer_drop!(pos_args, vm);
-
-    // Bounds are coerced before the length is read: the coercion may dispatch a
-    // user `__index__` that mutates this list, and CPython normalizes against the
-    // length *after* argument parsing. Reading it first would resolve a negative
-    // bound against a stale length and search the wrong window.
-    let (value, start_arg, end_arg) = match pos_args.as_slice() {
-        [] => return Err(ExcType::type_error_at_least("list.index", 1, 0)),
-        [value] => (value, None, None),
-        [value, start_arg] => (value, Some(value_to_i64_bound(start_arg, vm)?), None),
-        [value, start_arg, end_arg] => (
-            value,
-            Some(value_to_i64_bound(start_arg, vm)?),
-            Some(value_to_i64_bound(end_arg, vm)?),
-        ),
-        other => return Err(ExcType::type_error_at_most("list.index", 3, other.len())),
-    };
-
-    let len = list.get(vm.heap).items.len();
-    let start = start_arg.map_or(0, |i| normalize_sequence_index(i, len));
-    let end = end_arg.map_or(len, |i| normalize_sequence_index(i, len)).max(start);
-
-    // Search for the value in the specified range
-    let iter = list.iter(vm)?;
-    defer_drop_mut!(iter, vm);
-    while let Some((idx, item)) = iter.next_with_index(vm)? {
-        if idx >= end {
-            // No further matches possible inside [start, end).
-            break;
-        }
-        if idx >= start && value.py_eq(item, vm)? {
-            let i64_idx = i64::try_from(idx).expect("index exceeds i64::MAX");
-            return Ok(Value::Int(i64_idx));
-        }
-    }
-    Err(ExcType::value_error_not_in_list())
-}
-
-/// Implements Python's `list.count(value)` method.
-///
-/// Returns the number of occurrences of value in the list.
-fn list_count<'h>(list: &HeapRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-    let value = args.get_one_arg("list.count", vm.heap)?;
-    defer_drop!(value, vm);
-
-    let mut count: usize = 0;
-    let iter = list.iter(vm)?;
-    defer_drop_mut!(iter, vm);
-    while let Some(item) = iter.next(vm)? {
-        if value.py_eq(item, vm)? {
-            count += 1;
-        }
-    }
-
-    let count_i64 = i64::try_from(count).expect("count exceeds i64::MAX");
-    Ok(Value::Int(count_i64))
-}
-
-/// Performs an in-place sort on a list with optional key function and reverse flag.
-///
-/// To safely support user-supplied `key` callbacks (and rich-comparison `__lt__`
-/// methods) that may reentrantly mutate the same list, we follow CPython's
-/// strategy: the list's `items` vector is **detached** for the duration of the
-/// sort so the list looks empty to any reentrant code. All sort work is then
-/// performed on the detached buffer, which is always swapped back into the
-/// list afterwards. If the user mutated the live (empty) list during the
-/// sort, we additionally raise `ValueError: list modified during sort`,
-/// matching CPython exactly.
-fn do_list_sort<'h>(list: &HeapReadMut<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> Result<(), RunError> {
-    // Detach the list's items so reentrant access via the list's heap id sees
-    // an empty list. The detached buffer is always swapped back into the list
-    // when we're done. Done *before* parsing args so the reentrancy guard is
-    // in place if parsing somehow allocates or drops user values that run
-    // arbitrary code.
-    let items = mem::take(&mut list.get_mut(vm.heap).items);
-    defer_drop_mut!(items, vm);
-
-    let sort_result = parse_and_sort(items, args, vm);
-
-    // Swap our (sorted) buffer back into the list. Whatever the user placed
-    // on the live empty list during the sort ends up in `items`; if
-    // it's not empty, the user mutated the list. The `contains_refs` flag
-    // survives `mem::take`, so it still describes the buffer being swapped
-    // back.
-    mem::swap(list.get_mut(vm.heap).as_vec_mut(), items);
-
-    // Surface any sort error first; otherwise the modification error (if any).
-    sort_result?;
-    if items.is_empty() {
-        Ok(())
-    } else {
-        Err(SimpleException::new_msg(ExcType::ValueError, "list modified during sort").into())
     }
 }
 
@@ -1135,12 +954,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ListIterator> {
         true
     }
 
-    fn py_type(&self, _: &VM<'h>) -> Type {
-        Type::ListIterator
-    }
-
-    fn py_len(&self, _: &VM<'h>) -> Option<usize> {
-        None
+    fn py_type(&self, _: &VM<'h>) -> TypeRef {
+        Type::ListIterator.into()
     }
 
     fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
@@ -1151,7 +966,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ListIterator> {
         Ok(CallResult::Value(self.clone_value(vm.heap)))
     }
 
-    fn py_next(&mut self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+    fn py_next(&mut self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let (list_id, index) = {
             let iterator = self.get(vm.heap);
             (iterator.list, iterator.index)
@@ -1163,7 +978,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ListIterator> {
         if item.is_some() {
             self.get_mut(vm.heap).index += 1;
         }
-        Ok(item)
+        Ok(item.map(CallResult::Value))
     }
 }
 
@@ -1177,14 +992,14 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, List> {
         let (copy, vm) = guard.as_parts_mut();
         memo.insert(source, copy, vm)?;
         let len = self.get(vm.heap).len();
-        vm.heap.tracker.check_allocation(len.saturating_mul(VALUE_SIZE))?;
+        vm.heap.tracker().check_allocation(len.saturating_mul(VALUE_SIZE))?;
         // The length is never cached across a step: copying an item runs Python
         // (a `__deepcopy__` hook, or a `__hash__` reached while filling a nested
         // dict), which can shrink the source. Reading it live also visits items
         // appended mid-walk, which is what CPython's `for a in x` does.
         for index in 0.. {
             let (_, vm) = guard.as_parts_mut();
-            vm.heap.tracker.check_time_every(index)?;
+            vm.heap.tracker().check_time_every(index)?;
             let Some(item) = self.try_clone_item(index, vm) else {
                 break;
             };
@@ -1201,23 +1016,369 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, List> {
     }
 }
 
+pub(crate) struct PyListImpl;
+
+#[pyattrs(pytrait_adapters(
+    __len__,
+    __iter__,
+    __repr__,
+    __getitem__,
+    __setitem__,
+    __contains__,
+    __eq__,
+    __lt__,
+    __le__,
+    __gt__,
+    __ge__,
+    __add__,
+    __mul__,
+    __rmul__,
+    __iadd__,
+    __imul__
+))]
+impl<'heap> PyAttrs<'heap> for PyListImpl {
+    type Receiver = HeapObjectRead<'heap, List>;
+
+    #[pymethod(DunderInit)]
+    fn __init__<'h>(list: &mut HeapObjectRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let iterable = args.get_zero_one_arg("list", vm.heap)?;
+        defer_drop!(iterable, vm);
+        let items = mem::take(&mut list.get_mut(vm.heap).items);
+        list.get_mut(vm.heap).contains_refs = false;
+        items.drop_with(vm);
+        if let Some(iterable) = iterable {
+            list.py_iadd_impl(iterable, vm)?;
+        }
+        Ok(Value::None)
+    }
+
+    #[cfg(feature = "test-hooks")]
+    #[pyclassmethod(ListSync)]
+    fn sync(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        let iterable = args.get_one_arg("list._sync", vm.heap)?;
+        List::init_sync(vm, iterable).map(CallResult::Value)
+    }
+
+    #[pymethod(Append)]
+    fn append<'h>(list: &HeapReadMut<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let item = args.get_one_arg("list.append", vm.heap)?;
+        list.append(vm, item)?;
+        Ok(Value::None)
+    }
+
+    /// Implements Python's `list.insert(index, item)` method.
+    #[pymethod(Insert)]
+    fn insert<'h>(list: &HeapReadMut<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let (index_obj, item) = args.get_two_args("insert", vm.heap)?;
+        defer_drop!(index_obj, vm);
+        let mut item_guard = DropGuard::new(item, vm);
+        let vm = item_guard.ctx();
+        // Python's insert() handles negative indices by adding len
+        // If still negative after adding len, clamps to 0
+        // If >= len, appends to end
+        let index_i64 = index_obj.as_int(vm)?;
+        let len = list.get(vm.heap).items.len();
+        let len_i64 = i64::try_from(len).expect("list length exceeds i64::MAX");
+        let index = if index_i64 < 0 {
+            // Negative index: add length, clamp to 0 if still negative
+            let adjusted = index_i64 + len_i64;
+            usize::try_from(adjusted).unwrap_or(0)
+        } else {
+            // Positive index: clamp to len if too large
+            usize::try_from(index_i64).unwrap_or(len)
+        };
+        let (item, heap) = item_guard.into_parts();
+        list.insert(heap, index, item)?;
+        Ok(Value::None)
+    }
+
+    /// Implements Python's `list.pop([index])` method.
+    ///
+    /// Removes the item at the given index (default: -1) and returns it.
+    /// Raises IndexError if the list is empty or the index is out of range.
+    #[pymethod(Pop)]
+    fn pop<'h>(list: &HeapReadMut<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let index_arg = args.get_zero_one_arg("list.pop", vm.heap)?;
+
+        // Validate index type FIRST (if provided), matching Python's validation order.
+        // Python raises TypeError for bad index type even on empty list.
+        let index_i64 = if let Some(v) = index_arg {
+            let result = v.as_int(vm);
+            v.drop_with(vm);
+            result?
+        } else {
+            -1
+        };
+
+        // THEN check empty list
+        if list.get(vm.heap).items.is_empty() {
+            return Err(ExcType::index_error_pop_empty_list());
+        }
+
+        // Normalize index
+        let len = list.get(vm.heap).items.len();
+        let len_i64 = i64::try_from(len).expect("list length exceeds i64::MAX");
+        let normalized = if index_i64 < 0 { index_i64 + len_i64 } else { index_i64 };
+
+        // Bounds check
+        if normalized < 0 || normalized >= len_i64 {
+            return Err(ExcType::index_error_pop_out_of_range());
+        }
+
+        // Remove and return the item
+        let idx = usize::try_from(normalized).expect("index validated non-negative");
+        Ok(list.get_mut(vm.heap).items.remove(idx))
+    }
+
+    /// Implements Python's `list.remove(value)` method.
+    ///
+    /// Removes the first occurrence of value. Raises ValueError if not found.
+    #[pymethod(Remove)]
+    fn remove<'h>(list: &HeapReadMut<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let value = args.get_one_arg("list.remove", vm.heap)?;
+        defer_drop!(value, vm);
+
+        let mut found_idx = None;
+        {
+            let iter = list.iter(vm)?;
+            defer_drop_mut!(iter, vm);
+            while let Some((i, item)) = iter.next_with_index(vm)? {
+                if value.py_eq(item, vm)? {
+                    found_idx = Some(i);
+                    break;
+                }
+            }
+        }
+
+        match found_idx {
+            Some(idx) => {
+                // A matching user `__eq__` may itself have shrunk the list, leaving
+                // `idx` stale; CPython clamps the deletion (`list_ass_slice`), so a
+                // gone index removes nothing rather than panicking.
+                let this = list.get_mut(vm.heap);
+                if idx < this.items.len() {
+                    let removed = this.items.remove(idx);
+                    removed.drop_with(vm.heap);
+                }
+                Ok(Value::None)
+            }
+            None => Err(ExcType::value_error_remove_not_in_list()),
+        }
+    }
+
+    /// Implements Python's `list.clear()` method.
+    ///
+    /// Removes all items from the list.
+    #[pymethod(Clear)]
+    fn clear<'h>(list: &HeapReadMut<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("list.clear", vm.heap)?;
+        mem::take(&mut list.get_mut(vm.heap).items).drop_with(vm);
+        // Note: contains_refs stays true even if all refs removed, per conservative GC strategy
+        Ok(Value::None)
+    }
+
+    /// Implements Python's `list.copy()` method.
+    ///
+    /// Returns a shallow copy of the list, preflighting the slot bytes like
+    /// `clone_all_items` so a huge copy fails with a graceful `MemoryError`.
+    #[pymethod(Copy)]
+    fn copy<'h>(list: &HeapRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("list.copy", vm.heap)?;
+        let items = list.get(vm.heap).items().to_vec(vm.heap)?;
+        Ok(List::allocate(items, vm.heap))
+    }
+
+    /// Implements Python's `list.extend(iterable)` method.
+    ///
+    /// Extends the list by appending all items from the iterable.
+    #[pymethod(Extend)]
+    fn extend<'h>(list: &HeapReadMut<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let iterable = args.get_one_arg("list.extend", vm.heap)?;
+        let items: SmallVec<[_; 2]> = collect_owned_iterable(iterable, vm)?;
+
+        list.get_mut(vm.heap).extend_owned(items);
+
+        Ok(Value::None)
+    }
+
+    /// Implements Python's `list.index(value[, start[, end]])` method.
+    ///
+    /// Returns the index of the first occurrence of value.
+    /// Raises ValueError if the value is not found.
+    #[pymethod(Index)]
+    fn index<'h>(list: &HeapRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let (value, start, stop) = sequence_index_args(args, "list.index", vm)?;
+        defer_drop!(value, vm);
+        // A bound's __index__ may mutate the list before the search starts.
+        let len = list.get(vm.heap).items.len();
+        let start = normalize_sequence_index(start, len);
+        let end = normalize_sequence_index(stop, len).max(start);
+
+        let mut iter = list.iter(vm)?;
+        // Excluded prefix entries need neither equality calls nor reference-count traffic.
+        iter.index = start;
+        defer_drop_mut!(iter, vm);
+        while let Some((idx, item)) = iter.next_with_index(vm)? {
+            if idx >= end {
+                // No further matches possible inside [start, end).
+                break;
+            }
+            if idx >= start && value.py_eq(item, vm)? {
+                let i64_idx = i64::try_from(idx).expect("index exceeds i64::MAX");
+                return Ok(Value::Int(i64_idx));
+            }
+        }
+        Err(ExcType::value_error_not_in_list())
+    }
+
+    /// Implements Python's `list.count(value)` method.
+    ///
+    /// Returns the number of occurrences of value in the list.
+    #[pymethod(Count)]
+    fn count<'h>(list: &HeapRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let value = args.get_one_arg("list.count", vm.heap)?;
+        defer_drop!(value, vm);
+
+        let mut count: usize = 0;
+        let iter = list.iter(vm)?;
+        defer_drop_mut!(iter, vm);
+        while let Some(item) = iter.next(vm)? {
+            if value.py_eq(item, vm)? {
+                count += 1;
+            }
+        }
+
+        let count_i64 = i64::try_from(count).expect("count exceeds i64::MAX");
+        Ok(Value::Int(count_i64))
+    }
+
+    #[pymethod(Reverse)]
+    fn reverse<'h>(list: &HeapReadMut<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("list.reverse", vm.heap)?;
+        list.get_mut(vm.heap).items.reverse();
+        Ok(Value::None)
+    }
+
+    /// Performs an in-place sort on a list with optional key function and reverse flag.
+    ///
+    /// To safely support user-supplied `key` callbacks (and rich-comparison `__lt__`
+    /// methods) that may reentrantly mutate the same list, we follow CPython's
+    /// strategy: the list's `items` vector is **detached** for the duration of the
+    /// sort so the list looks empty to any reentrant code. All sort work is then
+    /// performed on the detached buffer, which is always swapped back into the
+    /// list afterwards. If the user mutated the live (empty) list during the
+    /// sort, we additionally raise `ValueError: list modified during sort`,
+    /// matching CPython exactly.
+    #[pymethod(Sort)]
+    fn sort<'h>(list: &HeapReadMut<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        // Detach the list's items so reentrant access via the list's heap id sees
+        // an empty list. The detached buffer is always swapped back into the list
+        // when we're done. Done *before* parsing args so the reentrancy guard is
+        // in place if parsing somehow allocates or drops user values that run
+        // arbitrary code.
+        let List { items, contains_refs } = mem::take(list.get_mut(vm.heap));
+        defer_drop_mut!(items, vm);
+
+        let sort_result = parse_and_sort(items, args, vm);
+
+        // Restore the metadata for the sorted buffer, which may differ from the
+        // metadata of the list seen by reentrant callbacks.
+        let list = list.get_mut(vm.heap);
+        mem::swap(&mut list.items, items);
+        list.contains_refs = contains_refs;
+
+        // Surface any sort error first; otherwise the modification error (if any).
+        sort_result?;
+        if items.is_empty() {
+            Ok(Value::None)
+        } else {
+            Err(SimpleException::new_msg(ExcType::ValueError, "list modified during sort").into())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use monty_types::{PrintWriter, ResourceTracker};
+    use std::{hint::spin_loop, time::Duration};
+
+    use monty_types::{CompileOptions, PrintWriter, ResourceLimits, ResourceTracker};
     use num_bigint::BigInt;
 
     use super::*;
     use crate::{
-        heap::{Heap, HeapReader},
-        run::{Program, SessionTables},
+        bytecode::FrameExit,
+        heap::TrackedHeap,
+        run::{Executor, Program, SessionTables},
         types::LongInt,
     };
+
+    #[test]
+    fn list_comparisons_share_deadline_polling() {
+        let tracker = ResourceTracker::new(ResourceLimits::default().max_feed_duration(Duration::ZERO));
+        tracker.on_execution_start();
+        while tracker.check_time().is_ok() {
+            spin_loop();
+        }
+        tracker.on_execution_stop();
+
+        let mut heap = TrackedHeap::new(16, tracker);
+        let left = Value::Ref(heap.allocate(HeapData::List(List::new(vec![Value::Int(1)]))));
+        let right = Value::Ref(heap.allocate(HeapData::List(List::new(vec![Value::Int(1)]))));
+        let mut tables = SessionTables::default();
+        Program::for_tests().with_test_vm(&mut heap, &mut tables, |vm| {
+            // Each singleton comparison visits one item and checks for exhaustion.
+            for _ in 1..ResourceTracker::LOOP_CHECK_INTERVAL / 2 {
+                assert!(left.py_eq(&right, vm).unwrap());
+            }
+            assert!(matches!(
+                left.py_cmp(&right, vm),
+                Err(RunError::UncatchableExc(raise)) if raise.exc.exc_type() == ExcType::TimeoutError
+            ));
+        });
+        left.drop_with(&mut heap);
+        right.drop_with(&mut heap);
+    }
+
+    #[test]
+    fn sort_restores_reference_metadata_for_the_sorted_items() {
+        let source = "\
+items = [2, 1]
+def key(n):
+    items.append([])
+    return n
+try:
+    items.sort(key=key)
+except ValueError:
+    pass
+items";
+        let mut executor = Executor::new(source.to_owned(), "test.py", Vec::new(), CompileOptions::default()).unwrap();
+        let mut heap = TrackedHeap::new(16, ResourceTracker::default());
+        let mut state = executor.execution_state();
+
+        heap.with(&mut (&mut executor, &mut state), |reader, (executor, state)| {
+            let vm = &mut VM::new(
+                state,
+                &mut executor.tables,
+                &executor.program,
+                reader,
+                PrintWriter::Disabled,
+            );
+            let FrameExit::Return(value) = vm.run_external().unwrap() else {
+                panic!("expected the sorted list");
+            };
+            defer_drop!(value, vm);
+            let list = value.get_as::<List>(vm.heap).unwrap();
+            assert!(matches!(list.items.as_slice(), [Value::Int(1), Value::Int(2)]));
+            assert!(!list.contains_refs);
+        });
+        state.clear_heap_values(&mut heap);
+    }
 
     /// Creates a heap with a list and a LongInt index, bypassing into_value() demotion.
     ///
     /// This allows testing the defensive code path where a LongInt contains an i64-fitting value.
-    fn create_heap_with_list_and_longint(list_items: Vec<Value>, index_value: BigInt) -> (Heap, HeapId, HeapId) {
-        let heap = Heap::new(16, ResourceTracker::default());
+    fn create_heap_with_list_and_longint(list_items: Vec<Value>, index_value: BigInt) -> (TrackedHeap, HeapId, HeapId) {
+        let heap = TrackedHeap::new(16, ResourceTracker::default());
         let list = List::new(list_items);
         let list_id = heap.allocate(HeapData::List(list));
         let long_int = LongInt::new(index_value);
@@ -1241,12 +1402,11 @@ mod tests {
         let new_value = Value::Int(99);
         heap.inc_ref(index_id);
 
-        let result = HeapReader::with(&mut heap, &mut (&program, &mut tables), |reader, (program, tables)| {
-            let mut vm = VM::new(Vec::new(), tables, program, reader, PrintWriter::Disabled);
+        let result = program.with_test_vm(&mut heap, &mut tables, |vm| {
             let HeapReadOutput::List(mut list) = vm.heap.read(list_id) else {
                 panic!("expected list");
             };
-            list.py_setitem(key, new_value, &mut vm)
+            list.py_setitem(key, new_value, vm)
         });
 
         assert!(result.is_ok());
@@ -1255,7 +1415,7 @@ mod tests {
         let HeapData::List(list) = heap.get(list_id) else {
             panic!("expected list");
         };
-        assert!(matches!(list.as_slice()[1], Value::Int(99)));
+        assert!(matches!(list.items[1], Value::Int(99)));
 
         // Clean up
         Value::Ref(list_id).drop_with(&mut heap);
@@ -1275,12 +1435,11 @@ mod tests {
         let new_value = Value::Int(99);
         heap.inc_ref(index_id);
 
-        let result = HeapReader::with(&mut heap, &mut (&program, &mut tables), |reader, (program, tables)| {
-            let mut vm = VM::new(Vec::new(), tables, program, reader, PrintWriter::Disabled);
+        let result = program.with_test_vm(&mut heap, &mut tables, |vm| {
             let HeapReadOutput::List(mut list) = vm.heap.read(list_id) else {
                 panic!("expected list");
             };
-            list.py_setitem(key, new_value, &mut vm)
+            list.py_setitem(key, new_value, vm)
         });
 
         assert!(result.is_ok());
@@ -1289,7 +1448,7 @@ mod tests {
         let HeapData::List(list) = heap.get(list_id) else {
             panic!("expected list");
         };
-        assert!(matches!(list.as_slice()[2], Value::Int(99)));
+        assert!(matches!(list.items[2], Value::Int(99)));
 
         Value::Ref(list_id).drop_with(&mut heap);
     }
@@ -1306,12 +1465,11 @@ mod tests {
         let new_value = Value::Int(99);
         heap.inc_ref(index_id);
 
-        let result = HeapReader::with(&mut heap, &mut (&program, &mut tables), |reader, (program, tables)| {
-            let mut vm = VM::new(Vec::new(), tables, program, reader, PrintWriter::Disabled);
+        let result = program.with_test_vm(&mut heap, &mut tables, |vm| {
             let HeapReadOutput::List(mut list) = vm.heap.read(list_id) else {
                 panic!("expected list");
             };
-            list.py_setitem(key, new_value, &mut vm)
+            list.py_setitem(key, new_value, vm)
         });
 
         assert!(result.is_err());

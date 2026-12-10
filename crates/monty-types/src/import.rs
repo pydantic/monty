@@ -14,6 +14,12 @@ use crate::{
     type_checking::is_identifier,
 };
 
+/// The most search-path directories an import searches; later ones are ignored.
+///
+/// The sandbox sets `__path__`, and each directory costs the host two reads in
+/// one suspension, so without a cap a long `__path__` amplifies host work.
+pub const MAX_SEARCH_DIRS: usize = 32;
+
 /// The arguments of an `import` call: the module and where its file may be.
 ///
 /// Deserializes from a bare module name too, the form dumps written before
@@ -62,19 +68,33 @@ impl ImportArgs {
     ///
     /// The call comes from an untrusted sandbox, so a name with a component
     /// that is not an identifier has no candidates, and a directory that is not
-    /// absolute or holds a NUL byte is skipped. Paths are built one directory at
+    /// absolute or holds a NUL byte is skipped, and only the first
+    /// [`MAX_SEARCH_DIRS`] remaining directories are searched. Paths are built one directory at
     /// a time: a long name times many directories never sits in memory at once.
     /// They are not normalized: mounts check them as sent, as for `open()`, and
     /// an `os` handler receives them normalized through [`OsFunctionCall::to_args`](crate::OsFunctionCall::to_args).
     pub fn candidates(&self) -> impl Iterator<Item = String> + '_ {
+        self.candidates_with_stubs(false)
+    }
+
+    /// Like [`Self::candidates`], preferring `.pyi` over `.py` when `stubs` is true.
+    pub fn candidates_with_stubs(&self, stubs: bool) -> impl Iterator<Item = String> + '_ {
         let valid = self.module.split('.').all(is_identifier);
         let leaf = self.module.rsplit('.').next().unwrap_or(&self.module);
         self.search_path
             .iter()
             .filter(move |dir| valid && dir.starts_with('/') && !dir.contains('\0'))
+            .take(MAX_SEARCH_DIRS)
             .flat_map(move |dir| {
                 let dir = dir.strip_suffix('/').unwrap_or(dir);
-                [format!("{dir}/{leaf}/__init__.py"), format!("{dir}/{leaf}.py")]
+                [
+                    stubs.then(|| format!("{dir}/{leaf}/__init__.pyi")),
+                    Some(format!("{dir}/{leaf}/__init__.py")),
+                    stubs.then(|| format!("{dir}/{leaf}.pyi")),
+                    Some(format!("{dir}/{leaf}.py")),
+                ]
+                .into_iter()
+                .flatten()
             })
     }
 }
@@ -100,15 +120,25 @@ impl From<DumpedImportArgs> for ImportArgs {
     }
 }
 
-/// A module's `.py` file found by the host, which the sandbox runs as the module.
-///
-/// A `path` ending in `/__init__.py` makes the module a package.
+/// A module file found by the host: `.py` for execution or `.py`/`.pyi` for type checking.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModuleFile {
     /// The virtual path the file was read from: the module's `__file__`.
     pub path: String,
     /// The file's text.
     pub source: String,
+}
+
+impl ModuleFile {
+    /// Whether this file contains type declarations rather than executable source.
+    #[must_use]
+    #[expect(
+        clippy::case_sensitive_file_extension_comparisons,
+        reason = "virtual import candidates are case-sensitive"
+    )]
+    pub fn is_stub(&self) -> bool {
+        self.path.ends_with(".pyi")
+    }
 }
 
 /// The outcome of reading one candidate file during a [`find_module_file`] search.
@@ -166,8 +196,20 @@ impl ModuleRead {
 /// a [`ExtFunctionResult::ModuleFile`], or the error a read raised.
 ///
 /// `None` when no candidate exists: the host answers the import with not-found.
-pub fn find_module_file(args: &ImportArgs, mut read: impl FnMut(&str) -> ModuleRead) -> Option<ExtFunctionResult> {
-    for path in args.candidates() {
+pub fn find_module_file(args: &ImportArgs, read: impl FnMut(&str) -> ModuleRead) -> Option<ExtFunctionResult> {
+    find_file(args.candidates(), read)
+}
+
+/// Searches the checker candidates for a stub or source file using the host's existing reader.
+pub fn find_module_type_file(args: &ImportArgs, read: impl FnMut(&str) -> ModuleRead) -> Option<ExtFunctionResult> {
+    find_file(args.candidates_with_stubs(true), read)
+}
+
+fn find_file(
+    paths: impl Iterator<Item = String>,
+    mut read: impl FnMut(&str) -> ModuleRead,
+) -> Option<ExtFunctionResult> {
+    for path in paths {
         match read(&path) {
             ModuleRead::Text(source) => return Some(ExtFunctionResult::ModuleFile(ModuleFile { path, source })),
             ModuleRead::Missing | ModuleRead::NotHandled => {}

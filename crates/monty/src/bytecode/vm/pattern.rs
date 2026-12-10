@@ -9,15 +9,23 @@
 //! per `MatchAttr` instruction so a read that has to go to the host can suspend
 //! between them like any other attribute load.
 
-use super::{CallResult, VM, attr::PendingLookupEffect};
+use super::{CallResult, FrameResult, VM, attr::PendingLookupEffect};
 use crate::{
+    args::ArgValues,
     builtins::{Builtins, isinstance::isinstance_check},
     bytecode::op::{MATCH_SHAPE_MAPPING, MATCH_SHAPE_MIN_LEN},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    frozen::{FrozenFunction, FrozenFunctions},
     heap::{DropGuard, DropWithContext, HeapData, HeapReadOutput},
-    types::{Dict, PyTrait, Type, instance::class_name, set::set_element_hash, tuple::allocate_tuple},
-    value::{EitherStr, Value},
+    types::{
+        Dict, PyTrait, Tuple, TupleVec, Type, TypeRef, descriptor,
+        instance::{FastAttributeLookupResult, class_dunder, lookup_attribute_fast},
+        key_hash::set_element_hash,
+        str::PyStr,
+        type_ref::is_class_like,
+    },
+    value::Value,
 };
 
 /// Builtin types whose class pattern with one positional sub-pattern matches
@@ -44,7 +52,7 @@ enum MatchArgs {
     /// A self-matching builtin: the single positional sub-pattern gets the subject.
     SelfMatch,
     /// The attribute name for each positional sub-pattern, in order.
-    Names(Vec<EitherStr>),
+    Names(Vec<Value>),
 }
 
 impl VM<'_> {
@@ -53,19 +61,19 @@ impl VM<'_> {
     ///
     /// Sequences are `list`, `tuple`, namedtuples, `range` and `deque`, never
     /// `str` or `bytes`; mappings are `dict` and its `collections` subclasses.
-    pub(super) fn match_shape(&mut self, length: u16, flags: u8) {
+    pub(super) fn match_shape(&mut self, length: u16, flags: u8) -> RunResult<()> {
         let subject = self.peek();
-        let ty = subject.py_type(self);
+        let ty = subject.py_type(self).native();
         let shape_ok = if flags & MATCH_SHAPE_MAPPING != 0 {
-            matches!(ty, Type::Dict | Type::DefaultDict | Type::Counter)
+            matches!(ty, Some(Type::Dict | Type::DefaultDict | Type::Counter))
         } else {
             matches!(
                 ty,
-                Type::List | Type::Tuple | Type::NamedTuple | Type::Range | Type::Deque
+                Some(Type::List | Type::Tuple | Type::NamedTuple | Type::Range | Type::Deque)
             )
         };
         let matched = shape_ok && {
-            let actual = subject.py_len(self).unwrap_or(0);
+            let actual = subject.py_len(self)?.unwrap_or(0);
             if flags & MATCH_SHAPE_MIN_LEN != 0 {
                 actual >= usize::from(length)
             } else {
@@ -73,6 +81,7 @@ impl VM<'_> {
             }
         };
         self.push(Value::Bool(matched));
+        Ok(())
     }
 
     /// `MatchKeys` (values mode): `[subject, keys] -> [subject, keys, values_or_None, bool]`.
@@ -89,8 +98,7 @@ impl VM<'_> {
         vm.push(subject);
         vm.push(keys);
         if let Some(values) = values {
-            let tuple = allocate_tuple(values.into_iter().collect(), vm.heap);
-            vm.push(tuple);
+            vm.push(Tuple::allocate(values, vm.heap));
             vm.push(Value::Bool(true));
         } else {
             vm.push(Value::None);
@@ -128,15 +136,87 @@ impl VM<'_> {
         defer_drop!(kwd_names, this);
         defer_drop!(cls, this);
         defer_drop!(subject, this);
-        if let Some(names) = class_pattern_names(subject, cls, kwd_names, nargs, this)? {
-            let tuple = allocate_tuple(names.into_iter().collect(), this.heap);
-            this.push(tuple);
-            this.push(Value::Bool(true));
-        } else {
+        if !is_class_object(cls, this) {
+            return Err(ExcType::type_error("class pattern must refer to a class"));
+        }
+        if !isinstance_check(subject, cls, this)? {
             this.push(Value::None);
             this.push(Value::Bool(false));
+            return Ok(());
         }
+        if nargs > 0
+            && matches!(cls, Value::Ref(id)
+            if !descriptor::class_descriptor_free(*id, this)
+                && class_dunder(*id, "__match_args__", this)
+                .is_some_and(|member| descriptor::has_get(member, this)))
+        {
+            return this.match_descriptor_class(cls, kwd_names, nargs);
+        }
+        let names = class_pattern_names(cls, kwd_names, nargs, None, this)?;
+        this.push(Tuple::allocate(names, this.heap));
+        this.push(Value::Bool(true));
         Ok(())
+    }
+
+    #[cold]
+    fn match_descriptor_attr(&mut self, subject: &Value, name: &Value) -> RunResult<CallResult> {
+        let this = self;
+        let result = this.call_frozen_exact(
+            FrozenFunction::DescriptorMatch,
+            [
+                descriptor::attribute_helper(),
+                subject.clone_with_heap(this.heap),
+                name.clone_with_heap(this.heap),
+                Value::from(Type::AttributeError),
+            ],
+        )?;
+        this.current_frame_mut().result = FrameResult::MatchAttr;
+        Ok(result)
+    }
+
+    #[cold]
+    fn match_descriptor_class(&mut self, cls: &Value, kwd_names: &Value, nargs: usize) -> RunResult<()> {
+        let this = self;
+        let CallResult::FramePushed = this.call_frozen_exact(
+            FrozenFunction::DescriptorMatchClass,
+            [
+                descriptor::attribute_helper(),
+                Value::from(FrozenFunctions::MatchClassNames),
+                cls.clone_with_heap(this.heap),
+                kwd_names.clone_with_heap(this.heap),
+                Value::Int(i64::try_from(nargs).expect("pattern count is a byte")),
+                Value::from(Type::AttributeError),
+            ],
+        )?
+        else {
+            unreachable!("frozen class pattern lookup installs a frame")
+        };
+        // Both pattern continuations return the opcode's two stack values as a pair.
+        this.current_frame_mut().result = FrameResult::MatchAttr;
+        Ok(())
+    }
+
+    /// Validate resolved metadata after its descriptor has returned, possibly from the host.
+    pub(crate) fn match_class_names(&mut self, args: ArgValues) -> RunResult<CallResult> {
+        let this = self;
+        let args = args.into_pos_only("class pattern names", this.heap)?;
+        defer_drop!(args, this);
+        let [cls, keywords, Value::Int(nargs), match_args] = args.as_slice() else {
+            return Err(ExcType::type_error(
+                "class pattern helper requires a class, keyword tuple, count and match args",
+            ));
+        };
+        let nargs =
+            u8::try_from(*nargs).map_err(|_| ExcType::type_error("class pattern count must be between 0 and 255"))?;
+        if !is_class_object(cls, this)
+            || !matches!(keywords, Value::Ref(id) if matches!(this.heap.get(*id), HeapData::Tuple(_)))
+        {
+            return Err(ExcType::type_error(
+                "class pattern helper requires a class and keyword tuple",
+            ));
+        }
+        let names = class_pattern_names(cls, keywords, usize::from(nargs), Some(match_args), this)?;
+        Ok(CallResult::Value(Tuple::allocate(names, this.heap)))
     }
 
     /// `MatchAttr`: `[subject, cls, names] -> [subject, cls, names, value, bool]`.
@@ -154,15 +234,12 @@ impl VM<'_> {
         let cls = this.stack[len - 2].clone_with_heap(this.heap);
         defer_drop!(subject, this);
         defer_drop!(cls, this);
-        let Value::Ref(names_id) = &this.stack[len - 1] else {
-            unreachable!("MatchAttr follows a successful MatchClass, which pushed the names tuple")
-        };
-        let HeapReadOutput::Tuple(names) = this.heap.read(*names_id) else {
+        let Some(names) = this.stack[len - 1].read_as::<Tuple>(this.heap) else {
             unreachable!("MatchAttr follows a successful MatchClass, which pushed the names tuple")
         };
         let name = names.clone_item(index, this);
         defer_drop!(name, this);
-        let Some(attr) = name.as_either_str(this.heap) else {
+        let Some(attr) = PyStr::from_value(name, this) else {
             // A self-matching builtin: the sub-pattern gets the subject itself.
             this.push(subject.clone_with_heap(this.heap));
             return Ok(CallResult::Value(Value::Bool(true)));
@@ -170,16 +247,26 @@ impl VM<'_> {
         for earlier in 0..index {
             let earlier = names.clone_item(earlier, this);
             defer_drop!(earlier, this);
-            let repeated = earlier
-                .as_either_str(this.heap)
-                .is_some_and(|e| e.as_str(this.interns) == attr.as_str(this.interns));
+            let repeated = earlier.as_str(this).is_some_and(|e| e == attr.as_str(this));
             if repeated {
                 let class = class_pattern_name(cls, this);
                 return Err(ExcType::type_error(format!(
                     "{class}() got multiple sub-patterns for attribute '{}'",
-                    attr.as_str(this.interns)
+                    attr.as_str(this)
                 )));
             }
+        }
+        match lookup_attribute_fast(subject, &attr, this) {
+            FastAttributeLookupResult::Found(value) => {
+                this.push(value);
+                return Ok(CallResult::Value(Value::Bool(true)));
+            }
+            FastAttributeLookupResult::Missing => {
+                this.push(Value::None);
+                return Ok(CallResult::Value(Value::Bool(false)));
+            }
+            FastAttributeLookupResult::HostLookup => {}
+            FastAttributeLookupResult::Inconclusive => return this.match_descriptor_attr(subject, name),
         }
         match subject.py_getattr(&attr, this) {
             Ok(CallResult::Value(value)) => {
@@ -204,10 +291,7 @@ impl VM<'_> {
             }
             Ok(other) => {
                 other.drop_with(this);
-                Err(ExcType::type_error(format!(
-                    "class pattern attribute '{}' is not a plain attribute",
-                    attr.as_str(this.interns)
-                )))
+                Err(RunError::internal("class pattern lookup escaped its continuation"))
             }
             Err(RunError::Exc(exc)) if exc.exc.exc_type() == ExcType::AttributeError => {
                 this.push(Value::None);
@@ -225,16 +309,12 @@ impl VM<'_> {
 /// `seen` set: a key equal to an earlier one is a `ValueError`, unless an
 /// earlier key was already found missing. Only keys with equal hashes are
 /// compared, so large distinct keys never cost a full `==` each.
-fn lookup_pattern_keys(subject: &Value, keys: &Value, vm: &mut VM<'_>) -> RunResult<Option<Vec<Value>>> {
-    let (Value::Ref(subject_id), Value::Ref(keys_id)) = (subject, keys) else {
-        return Ok(None);
-    };
-    let (HeapReadOutput::Dict(dict), HeapReadOutput::Tuple(keys)) = (vm.heap.read(*subject_id), vm.heap.read(*keys_id))
-    else {
+fn lookup_pattern_keys(subject: &Value, keys: &Value, vm: &mut VM<'_>) -> RunResult<Option<TupleVec>> {
+    let (Some(dict), Some(keys)) = (subject.read_as::<Dict>(vm.heap), keys.read_as::<Tuple>(vm.heap)) else {
         return Ok(None);
     };
     let len = keys.get(vm.heap).as_slice().len();
-    let mut guard = DropGuard::new(Vec::with_capacity(len), vm);
+    let mut guard = DropGuard::new(TupleVec::with_capacity(len), vm);
     let (values, vm) = guard.as_parts_mut();
     let mut hashes = Vec::with_capacity(len);
     for i in 0..len {
@@ -260,11 +340,7 @@ fn lookup_pattern_keys(subject: &Value, keys: &Value, vm: &mut VM<'_>) -> RunRes
 /// Builds the `**rest` dict: a plain `dict` copy of `subject` with every key
 /// in the `keys` tuple removed.
 fn build_rest_dict(subject: &Value, keys: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
-    let (Value::Ref(subject_id), Value::Ref(keys_id)) = (subject, keys) else {
-        unreachable!("MatchKeys rest mode runs after a successful mapping MatchShape")
-    };
-    let (HeapReadOutput::Dict(dict), HeapReadOutput::Tuple(keys)) = (vm.heap.read(*subject_id), vm.heap.read(*keys_id))
-    else {
+    let (Some(dict), Some(keys)) = (subject.read_as::<Dict>(vm.heap), keys.read_as::<Tuple>(vm.heap)) else {
         unreachable!("MatchKeys rest mode runs after a successful mapping MatchShape")
     };
     let pairs = dict.clone_all_pairs(vm)?;
@@ -287,51 +363,43 @@ fn build_rest_dict(subject: &Value, keys: &Value, vm: &mut VM<'_>) -> RunResult<
 }
 
 /// The attribute names a class pattern reads, as `str` values (`None` for the
-/// subject itself), or `None` when the subject is not an instance of `cls`.
+/// subject itself). The caller has already checked the subject's class.
 fn class_pattern_names(
-    subject: &Value,
     cls: &Value,
     kwd_names: &Value,
     nargs: usize,
+    resolved: Option<&Value>,
     vm: &mut VM<'_>,
-) -> RunResult<Option<Vec<Value>>> {
-    if !is_class_object(cls, vm) {
-        return Err(ExcType::type_error("called match pattern must be a class"));
-    }
-    if !isinstance_check(subject, cls, vm)? {
-        return Ok(None);
-    }
-    let mut guard = DropGuard::new(Vec::with_capacity(nargs), vm);
+) -> RunResult<TupleVec> {
+    let mut guard = DropGuard::new(TupleVec::with_capacity(nargs), vm);
     let (names, vm) = guard.as_parts_mut();
     if nargs > 0 {
-        match class_match_args(cls, nargs, vm)? {
+        match if let Some(value) = resolved {
+            validate_match_args(cls, nargs, value, vm)?
+        } else {
+            class_match_args(cls, nargs, vm)?
+        } {
             MatchArgs::SelfMatch => names.push(Value::None),
             MatchArgs::Names(positional) => {
-                names.extend(positional.iter().map(|name| name.as_value(vm.heap)));
+                names.extend(positional);
             }
         }
     }
-    let Value::Ref(kwd_id) = kwd_names else {
-        unreachable!("MatchClass keyword names are a tuple built by the compiler")
-    };
-    let HeapReadOutput::Tuple(kwd_names) = vm.heap.read(*kwd_id) else {
+    let Some(kwd_names) = kwd_names.read_as::<Tuple>(vm.heap) else {
         unreachable!("MatchClass keyword names are a tuple built by the compiler")
     };
     let len = kwd_names.get(vm.heap).as_slice().len();
     for i in 0..len {
         names.push(kwd_names.clone_item(i, vm));
     }
-    Ok(Some(guard.into_inner()))
+    Ok(guard.into_inner())
 }
 
 /// Whether `value` is something `isinstance` accepts as a single class.
 fn is_class_object(value: &Value, vm: &VM<'_>) -> bool {
     match value {
-        Value::Builtin(Builtins::Type(_) | Builtins::ExcType(_)) => true,
-        Value::Ref(id) => matches!(
-            vm.heap.get(*id),
-            HeapData::Class(_) | HeapData::NamedTupleClass(_) | HeapData::HostClassType(_)
-        ),
+        Value::Builtin(Builtins::Type(_)) => true,
+        Value::Ref(id) => is_class_like(vm.heap.get(*id)),
         _ => false,
     }
 }
@@ -340,7 +408,7 @@ fn is_class_object(value: &Value, vm: &VM<'_>) -> bool {
 ///
 /// Builtins carry no `__match_args__`: the self-matching ones accept one
 /// positional sub-pattern, the rest none. A namedtuple's are its fields; a
-/// user or host class's come from its namespace and must be a tuple of strings
+/// host class's come from its namespace and must be a tuple of strings
 /// (checked only as far as `nargs`, like CPython). Too many positional
 /// sub-patterns is reported before a bad element, as CPython does.
 fn class_match_args(cls: &Value, nargs: usize, vm: &mut VM<'_>) -> RunResult<MatchArgs> {
@@ -353,7 +421,7 @@ fn class_match_args(cls: &Value, nargs: usize, vm: &mut VM<'_>) -> RunResult<Mat
     };
     let Value::Ref(cls_id) = cls else {
         return match cls {
-            Value::Builtin(Builtins::Type(t)) if SELF_MATCHING_TYPES.contains(&(*t).into()) => {
+            Value::Builtin(Builtins::Type(t)) if SELF_MATCHING_TYPES.contains(t) => {
                 check_count(1, vm).map(|()| MatchArgs::SelfMatch)
             }
             _ => check_count(0, vm).map(|()| MatchArgs::Names(Vec::new())),
@@ -363,11 +431,15 @@ fn class_match_args(cls: &Value, nargs: usize, vm: &mut VM<'_>) -> RunResult<Mat
         HeapData::NamedTupleClass(class) => {
             let fields = class.field_names();
             check_count(fields.len(), vm)?;
-            return Ok(MatchArgs::Names(fields[..nargs].to_vec()));
+            return Ok(MatchArgs::Names(
+                fields[..nargs]
+                    .iter()
+                    .map(|name| name.clone_with_heap(vm.heap).into_value())
+                    .collect(),
+            ));
         }
         HeapData::Class(class) => class
-            .namespace()
-            .get_by_str("__match_args__", vm.heap, vm.interns)
+            .lookup("__match_args__", vm.heap, vm.interns)
             .map(|value| value.clone_with_heap(vm.heap)),
         // A host class only has `__match_args__` if the host sent it as a class attribute.
         HeapData::HostClassType(class) => class
@@ -381,26 +453,29 @@ fn class_match_args(cls: &Value, nargs: usize, vm: &mut VM<'_>) -> RunResult<Mat
         return Ok(MatchArgs::Names(Vec::new()));
     };
     defer_drop!(match_args, vm);
-    let Value::Ref(args_id) = match_args else {
+    validate_match_args(cls, nargs, match_args, vm)
+}
+
+fn validate_match_args(cls: &Value, nargs: usize, match_args: &Value, vm: &mut VM<'_>) -> RunResult<MatchArgs> {
+    let Some(tuple) = match_args.read_as::<Tuple>(vm.heap) else {
         return Err(match_args_type_error(cls, match_args, vm));
     };
-    let HeapReadOutput::Tuple(tuple) = vm.heap.read(*args_id) else {
-        return Err(match_args_type_error(cls, match_args, vm));
-    };
-    check_count(tuple.get(vm.heap).as_slice().len(), vm)?;
-    let mut names = Vec::with_capacity(nargs);
-    for i in 0..nargs {
-        let item = tuple.clone_item(i, vm);
-        defer_drop!(item, vm);
-        let Some(name) = item.as_either_str(vm.heap) else {
+    let allowed = tuple.get(vm.heap).as_slice().len();
+    if allowed < nargs {
+        return Err(positional_count_error(cls, allowed, nargs, vm));
+    }
+    let mut names_guard = DropGuard::new(Vec::with_capacity(nargs), vm);
+    let (names, vm) = names_guard.as_parts_mut();
+    for item in tuple.get(vm.heap).as_slice().iter().take(nargs) {
+        if !item.is_str(vm.heap) {
             let type_name = item.py_type_name(vm);
             return Err(ExcType::type_error(format!(
                 "__match_args__ elements must be strings (got {type_name})"
             )));
-        };
-        names.push(name);
+        }
+        names.push(item.clone_with_heap(vm.heap));
     }
-    Ok(MatchArgs::Names(names))
+    Ok(MatchArgs::Names(names_guard.into_inner()))
 }
 
 /// `TypeError: Foo.__match_args__ must be a tuple (got list)`.
@@ -421,18 +496,8 @@ fn positional_count_error(cls: &Value, allowed: usize, given: usize, vm: &VM<'_>
 
 /// The class's `__name__`, as CPython's class pattern errors spell it.
 fn class_pattern_name(cls: &Value, vm: &VM<'_>) -> String {
-    match cls {
-        Value::Builtin(Builtins::Type(t)) => Type::from(*t).dunder_name(vm.heap, vm.interns).into_owned(),
-        Value::Builtin(Builtins::ExcType(exc_type)) => {
-            let qualified = exc_type.to_string();
-            qualified.rsplit('.').next().unwrap_or(&qualified).to_owned()
-        }
-        Value::Ref(id) => match vm.heap.get(*id) {
-            HeapData::Class(_) => class_name(*id, vm.heap, vm.interns).into_owned(),
-            HeapData::NamedTupleClass(class) => class.name(vm.interns).to_owned(),
-            HeapData::HostClassType(class) => class.name(vm.interns).to_owned(),
-            _ => cls.py_type_name(vm).to_string(),
-        },
-        _ => cls.py_type_name(vm).to_string(),
+    match TypeRef::from_value(cls, vm.heap) {
+        Some(ty) => ty.dunder_name(vm.heap, vm.interns).into_owned(),
+        None => cls.py_type_name(vm).to_string(),
     }
 }

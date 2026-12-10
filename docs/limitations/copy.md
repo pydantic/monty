@@ -1,11 +1,5 @@
 # `copy`
 
-Monty implements `copy.copy` and `copy.deepcopy`. Both walk the object graph
-themselves, dispatching on the type in front of them, because there is no
-pickle protocol behind them: CPython's `copy` reaches everything it does not
-special-case through `__reduce_ex__`, and Monty has no `pickle`, `copyreg` or
-`__reduce__`.
-
 ## Missing from the module
 
 - `copy.replace()` (3.13's `__replace__` protocol).
@@ -43,14 +37,10 @@ has.
 for modules, open files, coroutines, futures, external functions, iterators of
 every kind, dict views, and host class instances.
 
-A host class instance is refused because its identity belongs to the host: a
-copy would carry the same instance id, so any attribute outside the eagerly
-sent set would still resolve through the object it was supposed to be detached
-from. CPython, where the same object is an ordinary instance, copies it.
-
 CPython raises the same error for most of these, but not all: it copies
 iterators whose type is picklable, so `copy.deepcopy(iter([1, 2]))` returns a
 fresh iterator in CPython and raises here.
+`map` and `filter` iterators are also rejected here rather than copied.
 
 The type named in the message is Monty's, so it can differ from CPython's name
 for the same object (see [classes.md](classes.md)).
@@ -63,7 +53,9 @@ aliases (`list[int]`) and unions (`int | None`), where CPython builds an equal
 new one through the pickle protocol. `timezone.utc` is the exception, a
 singleton in both, so only other offsets show it. `deepcopy` of a `slice`
 diverges the same way; `copy.copy` of one does not, CPython sharing slices too.
-Nothing in Monty can mutate any of these, so only `is` can tell the difference.
+Nothing in Monty can mutate any of these, so only `is` can tell the difference, with one exception: a
+`StopIteration`'s `.value` can be mutable, and since `copy.deepcopy(e)` is `e`, mutating the copy's `.value` changes the
+original's, where CPython copies it.
 `copy.copy` of a named tuple *does* build a new object, matching CPython.
 
 The cases where sharing is CPython's behaviour too — `str`, `bytes`, `int`,
@@ -72,19 +64,9 @@ compiled patterns, classes, functions — behave identically.
 
 ## Deep nesting is copied further than CPython manages
 
-A `deepcopy` step charges one recursion level, so with the default
-`max_recursion_depth` of 1000 a structure nested 999 deep still copies. CPython
-stops at 498: its `copy` is written in Python and spends two frames per level
-against the same limit of 1000.
-
-The depth is counted in copy steps, not in levels of the source, so a shape
-holding more than one container per level reaches the limit sooner — a list
-inside a tuple inside a list costs two steps a level and stops at 499, where
-CPython stops at 249.
-
-Copying recurses on the native stack. For the most deeply nested dicts and
-class instances that stack runs out before the recursion limit does; see the
-recursion notes in [resource_limits.md](resource_limits.md).
+At a recursion limit of 1000, `deepcopy()` can copy a list nested 999 levels deep in Monty, versus 498 in CPython.
+If each level nests a tuple inside a list, the respective limits are 499 and 249.
+For deeply nested dicts or class instances, [the worker can crash before raising `RecursionError`](../resource-limits.md#recursion).
 
 ## Copying a `random.Random`
 
@@ -101,11 +83,8 @@ too. See [random.md](random.md).
 keyed by `id()` as CPython's is, and passes it to `__deepcopy__`. It does not
 receive CPython's private `_keep_alive` entry (the list CPython stores under
 `id(memo)` to pin the sources it has visited), so the memo holds one fewer
-entry than CPython's would, and re-using one memo dict across separate
+entry than CPython's would, and reusing one memo dict across separate
 `deepcopy` calls is unsupported — within a single call, sources are pinned.
-
-`deepcopy`'s third parameter, CPython's private `_nil` sentinel, is accepted
-for signature compatibility and ignored.
 
 Passing a `memo` that is neither a dict nor `None` raises
 `TypeError: deepcopy() memo must be a dict or None, not <type>`, where CPython
@@ -118,8 +97,5 @@ copy grows the dict being walked. CPython also fails, with
 
 ## `copy.copy` of a dict re-hashes its keys
 
-CPython copies a dict's hash table, so `copy.copy(d)` never calls a key's
-`__hash__`. Monty re-inserts each pair, so a key with a custom `__hash__` sees
-it called again, and one that raises makes the copy fail where CPython's
-succeeds. This is `dict.copy()`'s behaviour, which `copy` inherits — see
-[builtins.md](builtins.md).
+`copy.copy(d)` calls keys' `__hash__` methods again in Monty, but not in CPython.
+An exception from `__hash__` fails the copy. `d.copy()` does not call these methods.

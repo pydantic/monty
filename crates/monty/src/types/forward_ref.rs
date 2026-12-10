@@ -16,25 +16,29 @@ use std::{
 };
 
 use ahash::AHasher;
+use monty_macros::pyattrs;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::{Builtins, BuiltinsFunctions},
+    builtins::BuiltinsFunctions,
     bytecode::{CallResult, FrameGlobals, VM},
-    defer_drop,
+    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     frozen::{FrozenFunction, FrozenFunctions},
     hash::{HashValue, identity_hash},
-    heap::{ContainsHeap, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
+    heap::{ContainsHeap, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
-    modules::{ModuleFunctions, StandardLib, typing},
+    modules::{StandardLib, typing},
+    py_attrs::PyAttrs,
+    string_builder::StringBuilder,
     types::{
-        BuiltinType, Dict, LazyHeapSet, PyTrait, Type, Union,
+        Dict, LazyHeapSet, PyTrait, Type, TypeRef, Union,
         generic_alias::repr_type_arg,
-        str::{StringRepr, allocate_string},
+        sequence::SequenceItems,
+        str::{PyStr, StringRepr},
     },
-    value::{EitherStr, VALUE_SIZE, Value},
+    value::{VALUE_SIZE, Value},
 };
 
 /// `ForwardRef.evaluate()`: the plain `VALUE` evaluation raises as `eval()` would;
@@ -198,9 +202,7 @@ impl ForwardRef {
             precedence,
             globals: None,
         };
-        Ok(Value::Ref(
-            vm.heap.allocate(HeapData::ForwardRef(Box::new(forward_ref))),
-        ))
+        Ok(Value::allocate(forward_ref, vm.heap))
     }
 
     /// The stringifier a `FORWARDREF` evaluation against `globals` loads for the
@@ -254,7 +256,7 @@ impl ForwardRef {
 impl<C: ContainsHeap> DropWithContext<C> for ForwardRef {
     fn drop_with(self, ctx: &mut C) {
         if let Some(id) = self.globals_dict() {
-            ctx.heap_mut().dec_ref(id);
+            ctx.dec_ref(id);
         }
         self.arg.drop_with(ctx);
         self.module.drop_with(ctx);
@@ -291,9 +293,10 @@ macro_rules! composing_unary {
     ($method:ident, $op:literal) => {
         fn $method(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
             if self.composes(vm) {
-                let mut text = String::from($op);
-                self.write_operand(Precedence::Factor, vm, &mut text);
-                Ok(Some(self.compose(text, Precedence::Factor, vm)))
+                let mut text = StringBuilder::new(vm.heap.tracker());
+                text.push_str($op)?;
+                self.write_operand(Precedence::Factor, vm, &mut text)?;
+                Ok(Some(self.compose(text.finish_raw()?, Precedence::Factor, vm)))
             } else {
                 Ok(None)
             }
@@ -314,15 +317,10 @@ impl<'h> HeapObjectRead<'h, ForwardRef> {
     }
 
     /// Appends this reference's text, parenthesized when `demanded` binds tighter.
-    fn write_operand(&self, demanded: Precedence, vm: &VM<'h>, out: &mut String) {
-        let text = self.text(vm);
-        if demanded > self.get(vm.heap).precedence {
-            out.push('(');
-            out.push_str(&text);
-            out.push(')');
-        } else {
-            out.push_str(&text);
-        }
+    fn write_operand(&self, demanded: Precedence, vm: &VM<'h>, out: &mut StringBuilder<'_>) -> RunResult<()> {
+        let this = self.get(vm.heap);
+        let text = this.arg.as_str(vm).unwrap_or_default();
+        write_operand_text(text, demanded > this.precedence, out)
     }
 
     /// A new reference holding `text`, with this one's owner, class flag and globals.
@@ -332,7 +330,7 @@ impl<'h> HeapObjectRead<'h, ForwardRef> {
             vm.heap.inc_ref(id);
         }
         let composed = ForwardRef {
-            arg: allocate_string(text, vm.heap),
+            arg: Value::from_str(text, vm.heap),
             module: Value::None,
             owner: this.owner.clone_with_heap(vm.heap),
             is_argument: false,
@@ -340,7 +338,7 @@ impl<'h> HeapObjectRead<'h, ForwardRef> {
             precedence,
             globals: this.globals,
         };
-        Value::Ref(vm.heap.allocate(HeapData::ForwardRef(Box::new(composed))))
+        Value::allocate(composed, vm.heap)
     }
 
     /// `self op other` (or `other op self` when `reflected`) as composed text,
@@ -362,17 +360,17 @@ impl<'h> HeapObjectRead<'h, ForwardRef> {
         } else {
             (precedence, precedence.next())
         };
-        let mut text = String::new();
+        let mut text = StringBuilder::new(vm.heap.tracker());
         if reflected {
             render_operand(other, left, vm, &mut text)?;
-            write!(text, " {op} ")?;
-            self.write_operand(right, vm, &mut text);
+            text.push_fmt(format_args!(" {op} "))?;
+            self.write_operand(right, vm, &mut text)?;
         } else {
-            self.write_operand(left, vm, &mut text);
-            write!(text, " {op} ")?;
+            self.write_operand(left, vm, &mut text)?;
+            text.push_fmt(format_args!(" {op} "))?;
             render_operand(other, right, vm, &mut text)?;
         }
-        Ok(Some(self.compose(text, precedence, vm)))
+        Ok(Some(self.compose(text.finish_raw()?, precedence, vm)))
     }
 
     /// `ForwardRef.evaluate(...)`: resolves the namespaces, then hands the text to the
@@ -456,11 +454,11 @@ impl<'h> HeapObjectRead<'h, ForwardRef> {
                 owner.clone_with_heap(vm),
                 Value::Bool(is_class),
                 Value::Bool(forwardref),
-                Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::EvalHint)),
-                Value::Builtin(Builtins::Type(BuiltinType::ForwardRef)),
-                Value::Builtin(Builtins::Function(BuiltinsFunctions::Isinstance)),
-                Value::Builtin(Builtins::ExcType(ExcType::Exception)),
-                Value::Builtin(Builtins::ExcType(ExcType::SyntaxError)),
+                Value::from(FrozenFunctions::EvalHint),
+                Value::from(Type::ForwardRef),
+                Value::from(BuiltinsFunctions::Isinstance),
+                Value::from(Type::Exception),
+                Value::from(Type::SyntaxError),
             ],
         )
     }
@@ -503,24 +501,19 @@ fn bundled_module_dict(bundled: StandardLib, vm: &mut VM<'_>) -> RunResult<Value
         .iter()
         .map(|(name, value)| (name.clone_with_heap(vm.heap), value.clone_with_heap(vm.heap)))
         .collect();
-    let dict = Dict::from_pairs(pairs, vm)?;
-    Ok(Value::Ref(vm.heap.allocate(HeapData::Dict(dict))))
+    Dict::allocate_from_pairs(pairs, vm)
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, ForwardRef> {
-    fn py_type(&self, _: &VM<'h>) -> Type {
-        Type::ForwardRef
-    }
-
-    fn py_len(&self, _: &VM<'h>) -> Option<usize> {
-        None
+    fn py_type(&self, _: &VM<'h>) -> TypeRef {
+        Type::ForwardRef.into()
     }
 
     /// Equal to another reference with the same text, module, class flag and
     /// owner, composed against the same globals (so a reference an evaluation
     /// made never equals a constructed one); `is_argument` is not compared, as in CPython.
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        let Some(HeapReadOutput::ForwardRef(other)) = other.read_heap(vm) else {
+        let Some(other) = other.read_as::<ForwardRef>(vm.heap) else {
             return Ok(None);
         };
         // The owner may itself be a reference, so a deep chain recurses.
@@ -627,9 +620,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ForwardRef> {
 
     /// The `__forward_*__` introspection attributes; any other name composes
     /// `Later.attr` on a stringifier and is an `AttributeError` otherwise.
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let this = self.get(vm.heap);
-        let value = match attr.static_string(vm.interns) {
+        let value = match attr.static_string(vm) {
             Some(StaticStrings::DunderForwardArg | StaticStrings::DunderResolvedStr) => {
                 this.arg.clone_with_heap(vm.heap)
             }
@@ -638,42 +631,52 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ForwardRef> {
             Some(StaticStrings::DunderForwardIsArgument) => Value::Bool(this.is_argument),
             Some(StaticStrings::DunderForwardIsClass) => Value::Bool(this.is_class),
             _ if self.composes(vm) => {
-                let mut text = String::new();
-                self.write_operand(Precedence::Atom, vm, &mut text);
-                text.push('.');
-                text.push_str(attr.as_str(vm.interns));
-                self.compose(text, Precedence::Atom, vm)
+                let mut text = StringBuilder::new(vm.heap.tracker());
+                self.write_operand(Precedence::Atom, vm, &mut text)?;
+                text.push('.')?;
+                text.push_str(attr.as_str(vm))?;
+                self.compose(text.finish_raw()?, Precedence::Atom, vm)
             }
-            // Named as CPython does, not by the qualified type name.
-            _ => return Err(ExcType::attribute_error("ForwardRef", attr.as_str(vm.interns))),
+            // Let the native attribute lookup bind registered methods.
+            _ if Type::ForwardRef.lookup_attr(attr, vm).is_some() => return Ok(None),
+            // CPython uses the bare type name in this error.
+            _ => return Err(ExcType::attribute_error("ForwardRef", attr.as_str(vm))),
         };
         Ok(Some(CallResult::Value(value)))
     }
 
-    /// `evaluate(...)`; any other method composes `Later.method(...)` on a stringifier.
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        if attr.static_string(vm.interns) == Some(StaticStrings::Evaluate) {
-            self.evaluate(args, vm)
-        } else if self.composes(vm) {
-            let mut text = String::new();
-            self.write_operand(Precedence::Atom, vm, &mut text);
-            text.push('.');
-            text.push_str(attr.as_str(vm.interns));
-            write_call(&mut text, args, vm)?;
-            Ok(CallResult::Value(self.compose(text, Precedence::Atom, vm)))
+    /// Unknown methods compose `Later.method(...)` on a stringifier.
+    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
+        if self.composes(vm) {
+            let mut text = StringBuilder::new(vm.heap.tracker());
+            write_call(&mut text, args, vm, |text, vm| {
+                self.write_operand(Precedence::Atom, vm, text)?;
+                text.push('.')?;
+                Ok(text.push_str(attr.as_str(vm))?)
+            })?;
+            Ok(CallResult::Value(self.compose(
+                text.finish_raw()?,
+                Precedence::Atom,
+                vm,
+            )))
         } else {
             args.drop_with(vm);
-            Err(ExcType::attribute_error("ForwardRef", attr.as_str(vm.interns)))
+            Err(ExcType::attribute_error("ForwardRef", attr.as_str(vm)))
         }
     }
 
     /// `Later(1, x=Foo)` composes on a stringifier; a plain reference is not callable.
     fn py_call(&mut self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
         if self.composes(vm) {
-            let mut text = String::new();
-            self.write_operand(Precedence::Atom, vm, &mut text);
-            write_call(&mut text, args, vm)?;
-            Ok(CallResult::Value(self.compose(text, Precedence::Atom, vm)))
+            let mut text = StringBuilder::new(vm.heap.tracker());
+            write_call(&mut text, args, vm, |text, vm| {
+                self.write_operand(Precedence::Atom, vm, text)
+            })?;
+            Ok(CallResult::Value(self.compose(
+                text.finish_raw()?,
+                Precedence::Atom,
+                vm,
+            )))
         } else {
             args.drop_with(vm);
             Err(ExcType::type_error_not_callable_object("ForwardRef"))
@@ -686,21 +689,21 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ForwardRef> {
         if !self.composes(vm) {
             return Err(ExcType::type_error_not_sub("ForwardRef"));
         }
-        let mut text = String::new();
-        self.write_operand(Precedence::Atom, vm, &mut text);
-        text.push('[');
+        let mut text = StringBuilder::new(vm.heap.tracker());
+        self.write_operand(Precedence::Atom, vm, &mut text)?;
+        text.push('[')?;
         match key {
             // A tuple key lists its items bare, as `ast.unparse` writes a subscript,
             // keeping the `()` and trailing comma that make `Later[()]` and `Later[int,]` tuples.
             Value::Ref(id) if let HeapData::Tuple(tuple) = vm.heap.get(*id) => {
-                let items = clone_items(tuple.as_slice(), vm)?;
+                let items = SequenceItems::from_slice(tuple.as_slice()).to_vec(vm.heap)?;
                 defer_drop!(items, vm);
                 if items.is_empty() {
-                    text.push_str("()");
+                    text.push_str("()")?;
                 } else {
                     render_items(items, vm, &mut text)?;
                     if items.len() == 1 {
-                        text.push(',');
+                        text.push(',')?;
                     }
                 }
             }
@@ -708,20 +711,20 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ForwardRef> {
                 let (start, stop, step) = (slice.start, slice.stop, slice.step);
                 for (index, bound) in [start, stop].into_iter().enumerate() {
                     if index > 0 {
-                        text.push(':');
+                        text.push(':')?;
                     }
                     if let Some(bound) = bound {
-                        write!(text, "{bound}")?;
+                        text.push_fmt(format_args!("{bound}"))?;
                     }
                 }
                 if let Some(step) = step {
-                    write!(text, ":{step}")?;
+                    text.push_fmt(format_args!(":{step}"))?;
                 }
             }
             _ => render_operand(key, Precedence::Test, vm, &mut text)?,
         }
-        text.push(']');
-        Ok(self.compose(text, Precedence::Atom, vm))
+        text.push(']')?;
+        Ok(self.compose(text.finish_raw()?, Precedence::Atom, vm))
     }
 
     /// `|` composes on a stringifier; otherwise, as CPython's `ForwardRef.__or__`,
@@ -777,36 +780,52 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ForwardRef> {
     composing_unary!(py_invert_impl, "~");
 }
 
-/// Appends `(a, b, k=v)` for a composed call, consuming `args`.
-fn write_call(text: &mut String, args: ArgValues, vm: &mut VM<'_>) -> RunResult<()> {
-    let (positional, keywords) = args.into_parts();
-    let positional: Vec<Value> = positional.collect();
-    defer_drop!(positional, vm);
-    let keywords: Vec<(Value, Value)> = keywords.into_iter().collect();
-    defer_drop!(keywords, vm);
-    text.push('(');
-    render_items(positional, vm, text)?;
-    for (index, (name, value)) in keywords.iter().enumerate() {
-        vm.heap.tracker.check_memory_time_every(index)?;
-        if index > 0 || !positional.is_empty() {
-            text.push_str(", ");
-        }
-        text.push_str(name.as_str(vm).unwrap_or_default());
-        text.push('=');
-        render_operand(value, Precedence::Test, vm, text)?;
+/// Appends an operand, parenthesizing it if it binds less tightly than its surroundings.
+fn write_operand_text(text: &str, parenthesize: bool, out: &mut StringBuilder<'_>) -> RunResult<()> {
+    if parenthesize {
+        out.push('(')?;
     }
-    text.push(')');
+    out.push_str(text)?;
+    if parenthesize {
+        out.push(')')?;
+    }
     Ok(())
 }
 
-/// Appends `items` comma-separated, each rendered as an argument. The buffer
-/// is allocator-backed, so the periodic poll sees it grow, as `repr()` of a
-/// container is checked (see `repr_sequence_fmt`).
-fn render_items(items: &[Value], vm: &mut VM<'_>, text: &mut String) -> RunResult<()> {
+/// Writes a composed call, guarding its arguments before rendering the callee.
+fn write_call<'h>(
+    text: &mut StringBuilder<'_>,
+    args: ArgValues,
+    vm: &mut VM<'h>,
+    write_callee: impl FnOnce(&mut StringBuilder<'_>, &mut VM<'h>) -> RunResult<()>,
+) -> RunResult<()> {
+    let (positional, keywords) = args.into_parts();
+    defer_drop!(positional, vm);
+    let keywords = keywords.into_iter();
+    defer_drop_mut!(keywords, vm);
+    write_callee(text, vm)?;
+    text.push('(')?;
+    render_items(positional.as_slice(), vm, text)?;
+    for (index, pair) in keywords.by_ref().enumerate() {
+        defer_drop!(pair, vm);
+        let (name, value) = pair;
+        vm.heap.tracker().check_memory_time_every(index)?;
+        if index > 0 || !positional.as_slice().is_empty() {
+            text.push_str(", ")?;
+        }
+        text.push_str(name.as_str(vm).unwrap_or_default())?;
+        text.push('=')?;
+        render_operand(value, Precedence::Test, vm, text)?;
+    }
+    Ok(text.push(')')?)
+}
+
+/// Renders comma-separated arguments or container elements.
+fn render_items(items: &[Value], vm: &mut VM<'_>, text: &mut StringBuilder<'_>) -> RunResult<()> {
     for (index, item) in items.iter().enumerate() {
-        vm.heap.tracker.check_memory_time_every(index)?;
+        vm.heap.tracker().check_memory_time_every(index)?;
         if index > 0 {
-            text.push_str(", ");
+            text.push_str(", ")?;
         }
         render_operand(item, Precedence::Test, vm, text)?;
     }
@@ -817,78 +836,73 @@ fn render_items(items: &[Value], vm: &mut VM<'_>, text: &mut String) -> RunResul
 /// stringifier by its text (parenthesized when `demanded` binds tighter), a tuple,
 /// list, set or dict item by item, a type by its name and anything else, including
 /// a constructed `ForwardRef`, by its repr.
-fn render_operand(value: &Value, demanded: Precedence, vm: &mut VM<'_>, text: &mut String) -> RunResult<()> {
+fn render_operand(value: &Value, demanded: Precedence, vm: &mut VM<'_>, text: &mut StringBuilder<'_>) -> RunResult<()> {
     let mut guard = vm.recursion_guard()?;
     let vm = &mut *guard;
     let container = match value {
         Value::Ref(id) => match vm.heap.get(*id) {
             HeapData::ForwardRef(forward_ref) if forward_ref.is_stringifier() => {
                 let inner = forward_ref.arg.as_str_heap(vm.heap, vm.interns).unwrap_or_default();
-                if demanded > forward_ref.precedence {
-                    write!(text, "({inner})")?;
-                } else {
-                    text.push_str(inner);
-                }
-                return Ok(());
+                return write_operand_text(inner, demanded > forward_ref.precedence, text);
             }
-            HeapData::Tuple(tuple) => Container::Tuple(clone_items(tuple.as_slice(), vm)?),
-            HeapData::List(list) => Container::List(clone_items(list.as_slice(), vm)?),
+            HeapData::Tuple(tuple) => Container::Tuple(SequenceItems::from_slice(tuple.as_slice()).to_vec(vm.heap)?),
+            HeapData::List(list) => Container::List(list.items().to_vec(vm.heap)?),
             HeapData::Set(set) => {
-                let items: Vec<&Value> = set.iter().collect();
                 vm.heap
-                    .tracker
-                    .check_allocation(items.len().saturating_mul(VALUE_SIZE))?;
-                Container::Set(items.into_iter().map(|item| item.clone_with_heap(vm.heap)).collect())
+                    .tracker()
+                    .check_allocation(set.len().saturating_mul(VALUE_SIZE))?;
+                let mut items = Vec::with_capacity(set.len());
+                items.extend(set.iter().map(|item| item.clone_with_heap(vm.heap)));
+                Container::Set(items)
             }
             HeapData::Dict(dict) => {
-                let pairs: Vec<(&Value, &Value)> = dict.iter().collect();
                 vm.heap
-                    .tracker
-                    .check_allocation(pairs.len().saturating_mul(2 * VALUE_SIZE))?;
-                Container::Dict(
-                    pairs
-                        .into_iter()
-                        .map(|(k, v)| (k.clone_with_heap(vm.heap), v.clone_with_heap(vm.heap)))
-                        .collect(),
-                )
+                    .tracker()
+                    .check_allocation(dict.len().saturating_mul(2 * VALUE_SIZE))?;
+                let mut pairs = Vec::with_capacity(dict.len());
+                pairs.extend(
+                    dict.iter()
+                        .map(|(k, v)| (k.clone_with_heap(vm.heap), v.clone_with_heap(vm.heap))),
+                );
+                Container::Dict(pairs)
             }
-            _ => return repr_type_arg(value, text, vm, &mut LazyHeapSet::default()),
+            _ => return text.push_with(|out| repr_type_arg(value, out, vm, &mut LazyHeapSet::default())),
         },
-        _ => return repr_type_arg(value, text, vm, &mut LazyHeapSet::default()),
+        _ => return text.push_with(|out| repr_type_arg(value, out, vm, &mut LazyHeapSet::default())),
     };
     defer_drop!(container, vm);
     match container {
         Container::Tuple(items) => {
-            text.push('(');
+            text.push('(')?;
             render_items(items, vm, text)?;
             if items.len() == 1 {
-                text.push(',');
+                text.push(',')?;
             }
-            text.push(')');
+            text.push(')')?;
         }
         Container::List(items) => {
-            text.push('[');
+            text.push('[')?;
             render_items(items, vm, text)?;
-            text.push(']');
+            text.push(']')?;
         }
-        Container::Set(items) if items.is_empty() => text.push_str("set()"),
+        Container::Set(items) if items.is_empty() => text.push_str("set()")?,
         Container::Set(items) => {
-            text.push('{');
+            text.push('{')?;
             render_items(items, vm, text)?;
-            text.push('}');
+            text.push('}')?;
         }
         Container::Dict(pairs) => {
-            text.push('{');
+            text.push('{')?;
             for (index, (key, value)) in pairs.iter().enumerate() {
-                vm.heap.tracker.check_memory_time_every(index)?;
+                vm.heap.tracker().check_memory_time_every(index)?;
                 if index > 0 {
-                    text.push_str(", ");
+                    text.push_str(", ")?;
                 }
                 render_operand(key, Precedence::Test, vm, text)?;
-                text.push_str(": ");
+                text.push_str(": ")?;
                 render_operand(value, Precedence::Test, vm, text)?;
             }
-            text.push('}');
+            text.push('}')?;
         }
     }
     Ok(())
@@ -910,14 +924,6 @@ impl<C: ContainsHeap> DropWithContext<C> for Container {
             Self::Dict(pairs) => pairs.drop_with(ctx),
         }
     }
-}
-
-/// Owned clones of `items`, preflighted against the memory limit.
-fn clone_items(items: &[Value], vm: &VM<'_>) -> RunResult<Vec<Value>> {
-    vm.heap
-        .tracker
-        .check_allocation(items.len().saturating_mul(VALUE_SIZE))?;
-    Ok(items.iter().map(|item| item.clone_with_heap(vm.heap)).collect())
 }
 
 /// The `Format` member `value` names, `None` for anything else. CPython compares
@@ -943,4 +949,17 @@ fn is_identifier(text: &str) -> bool {
     let mut chars = text.chars();
     chars.next().is_some_and(|first| first == '_' || first.is_alphabetic())
         && chars.all(|c| c == '_' || c.is_alphanumeric())
+}
+
+/// Python entry point for annotation evaluation.
+pub(crate) struct PyForwardRefImpl;
+
+#[pyattrs]
+impl<'heap> PyAttrs<'heap> for PyForwardRefImpl {
+    type Receiver = HeapObjectRead<'heap, ForwardRef>;
+
+    #[pymethod(Evaluate)]
+    fn evaluate<'h>(value: &HeapObjectRead<'h, ForwardRef>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        value.evaluate(args, vm)
+    }
 }

@@ -9,8 +9,10 @@
 use std::{env, fs, path::PathBuf, thread, time::Duration};
 
 use insta::assert_snapshot;
-use monty::{DUMP_VERSION, Dump, MontyRepl, ReplProgress, Session, SessionRef, dump};
-use monty_types::{CompileOptions, ExecutionClock, MontyObject, NameLookupResult, PrintWriter, ResourceTracker};
+use monty::{DUMP_VERSION, Dump, MontyRepl, MontyRun, ReplProgress, Session, SessionRef, dump};
+use monty_types::{
+    CompileOptions, ExecutionClock, MontyObject, MontyType, NameLookupResult, PrintWriter, ResourceTracker,
+};
 use serde::{Deserialize, Serialize};
 
 /// Environment variable that rewrites the fixture instead of checking it.
@@ -42,7 +44,6 @@ fs = frozenset({'x', 'y'})
 dq = collections.deque([1, 2, 3], maxlen=5)
 Point = collections.namedtuple('Point', ['x', 'y'])
 p = Point(1, 2)
-
 
 @dataclasses.dataclass
 class Item:
@@ -115,6 +116,13 @@ next(di_it)
 s_it = iter(st)
 next(s_it)
 call_it = iter(lambda: 7, 0)
+rows = map(next, [iter([3]), iter([]), iter([5])])
+
+
+def consume_rows():
+    return [value for value in rows]
+
+
 joined = '-'.join(['x', 'y'])
 str_it = iter('abc')
 next(str_it)
@@ -129,10 +137,33 @@ next(counter)
 alias = list[int]
 opt = int | None
 where = pathlib.Path('/data') / 'file.txt'
+relative_globals = {'__package__': 'os'}
+exec('def leaf(path):\n    from .path import basename\n    return basename(path)', relative_globals)
 
 
 def with_default(x, y=[1]):
     return x + len(y)
+
+
+def gen_values(start):
+    received = yield start
+    yield (start, received)
+    return 'gen-done'
+
+
+gen_started = gen_values(1)
+next(gen_started)
+gen_fresh = gen_values(5)
+
+
+def gen_delegate():
+    result = yield from gen_values(7)
+    yield result
+
+
+gen_outer = gen_delegate()
+next(gen_outer)
+stop_exc = StopIteration([1])
 
 
 def exec_host(xs, d, b):
@@ -161,6 +192,9 @@ const FIXTURE_CALL: &str = "Pending(xs, d, b).result + 1";
 
 /// Fed after restoring and resuming the fixture: every value must have survived.
 const FIXTURE_CHECK: &str = r"
+assert type(Counter) is Counter.__class__ is type
+class RestoredSubclass(Counter): pass
+assert type(RestoredSubclass) is type and isinstance(RestoredSubclass(1), Counter)
 assert big == 2**100 and neg == -7 and f == 3.5 and s == 'héllo'
 assert b == b'\x00\x01bytes'
 assert xs == [1, 2.5, 'three', None, True] and t == (1, 'two')
@@ -188,20 +222,61 @@ assert rnd.random() == fresh.random()
 assert list(dq_it) == [2, 3] and list(t_it) == ['two'] and list(b_it) == [8, 9]
 assert list(di_it) == [('b', [2, 3]), (3, 'int key')] and len(list(s_it)) == 2
 assert next(call_it) == 7
+assert consume_rows() == [3] and consume_rows() == [5]
 assert pending_log == ['finally']
 assert joined == 'x-y' and list(str_it) == ['b', 'c'] and list(range_it) == [1, 2]
 assert list(dk_it) == ['b', 3] and list(dv_it) == [[2, 3], 'int key'] and next(counter) == 6
 assert alias == list[int] and opt == (int | None) and str(where) == '/data/file.txt'
 assert with_default(1) == 2
+assert relative_globals['leaf']('/data/file.txt') == 'file.txt'
+assert gen_started.send('x') == (1, 'x') and next(gen_fresh) == 5
+assert next(gen_outer) == (7, None) and next(gen_outer) == 'gen-done' and stop_exc.value == [1]
 assert functools.reduce(lambda a, b: a + b, [1, 2, 3]) == 6
 assert add5(2) == 7
 (result, c.value)
 ";
 
-/// A dump written by an earlier build at this `DUMP_VERSION` still loads and
-/// runs. Failing here means a data-layout change broke older dumps: add a
-/// `#[serde(alias)]` or `#[serde(default)]`, or bump `DUMP_VERSION` and
-/// regenerate with `UPDATE_DUMP_FIXTURE=1 cargo test -p monty --test dump_compat`.
+/// Retained name identities, also present in this branch's permanent v16 fixture.
+const OWNED_NAME_CHECK: &str = r"
+assert Dynamic.__name__ is shared_name
+assert Dynamic.__qualname__ is shared_name
+assert Dynamic.self_ref is Dynamic
+assert Named.__name__ is shared_name
+assert Named.__qualname__ is shared_name
+assert named._fields[0] is shared_name
+assert getattr(named, shared_name) == 5
+";
+
+/// Retained heap names survive snapshots written by the current producer.
+#[test]
+fn owned_name_identities_survive_dump_restore() {
+    let mut repl = MontyRepl::new("names.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        r"
+import collections
+shared_name = ''.join(['Shared', 'LongIdentityName'])
+Dynamic = type(shared_name, (), {})
+Named = collections.namedtuple(shared_name, [shared_name])
+named = Named(5)
+Dynamic.self_ref = Dynamic
+",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+    let bytes = dump("names.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected an idle session");
+    };
+    restored
+        .feed_run(OWNED_NAME_CHECK, vec![], PrintWriter::Disabled)
+        .unwrap();
+}
+
+/// Checks that the current-version fixture still loads and runs.
+/// If the format changed, check both compatibility directions against published releases
+/// before updating the fixture with `UPDATE_DUMP_FIXTURE=1 cargo test -p monty --test dump_compat`.
+/// Do not overwrite a fixture for a published dump version to make this test pass.
 #[test]
 fn fixture_dump_loads_and_resumes() {
     let path = fixture_path();
@@ -234,7 +309,11 @@ fn fixture_dump_loads_and_resumes() {
             path.display()
         )
     });
-    let loaded = Dump::load(&bytes).expect("a fixture at the current DUMP_VERSION loads");
+    check_fixture(&bytes);
+}
+
+fn check_fixture(bytes: &[u8]) {
+    let loaded = Dump::load(bytes).expect("a supported fixture loads");
     assert_eq!(loaded.script_name, "fixture.py");
     assert!(loaded.type_check.is_none());
     let Session::Suspended(progress) = loaded.state else {
@@ -276,19 +355,86 @@ fn fixture_dump_loads_and_resumes() {
     );
 }
 
-/// Main's version-14 dump format remains readable after inline strings bump it to 15.
+/// Older fixtures, including the independent upstream v16, retain usable namedtuple names.
 #[test]
-fn version_14_fixture_loads_after_inline_string_bump() {
-    let bytes = fs::read(fixture_path_for(14)).expect("main's version-14 fixture exists");
-    let loaded = Dump::load(&bytes).expect("version-14 dumps remain supported");
-    assert_eq!(loaded.script_name, "fixture.py");
-    let Session::Suspended(progress) = loaded.state else {
-        panic!("fixture was dumped suspended on a host call");
-    };
-    let call = progress.into_function_call().expect("suspended on host_call");
-    let progress = call.resume(MontyObject::int(41), PrintWriter::Stdout).unwrap();
-    let (_, value) = progress.into_complete().expect("host_call resumed to completion");
-    assert_eq!(value, MontyObject::int(42));
+fn upstream_fixtures_load_after_name_ownership_bump() {
+    let upstream_v16 = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/dump_v16_main.bin");
+    for path in (14..DUMP_VERSION).map(fixture_path_for).chain([upstream_v16]) {
+        let bytes = fs::read(&path).expect("the permanent fixture exists");
+        let loaded = Dump::load(&bytes).expect("older dumps remain supported");
+        assert_eq!(loaded.script_name, "fixture.py");
+        let Session::Suspended(progress) = loaded.state else {
+            panic!("fixture was dumped suspended on a host call");
+        };
+        let call = progress.into_function_call().expect("suspended on host_call");
+        let progress = call.resume(MontyObject::int(41), PrintWriter::Stdout).unwrap();
+        let (mut repl, value) = progress.into_complete().expect("host_call resumed to completion");
+        assert_eq!(value, MontyObject::int(42));
+        if path == fixture_path_for(16) {
+            repl.feed_run(OWNED_NAME_CHECK, vec![], PrintWriter::Disabled).unwrap();
+        }
+        repl.feed_run(
+            "assert p.x == 1\nassert p._fields == ('x', 'y')\nassert p._replace(x=3).x == 3\nassert Point.__name__ == 'Point'",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    }
+}
+
+/// The state in `names_v15.bin`, written by upstream commit 7b9c5061 (version 15).
+/// Host inputs add `host_type` named `LegacyHostTypeName` and `host_tuple` equal to
+/// `LegacyHostTupleName(legacy_host_field=7)`. Never regenerate this fixture.
+#[expect(dead_code, reason = "documents what the checked-in fixture holds")]
+const LEGACY_NAME_STATE: &str = r"import collections
+name = ''.join(['Legacy', 'DynamicName'])
+Dynamic = type(name, (), {})
+Dynamic.self_ref = Dynamic
+Named = collections.namedtuple(name, [name], defaults=[5])
+named = Named()";
+
+/// Old copied names in all four owner types become owned strings, including through direct serde.
+#[test]
+fn legacy_name_text_upgrades_to_owned_strings() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/names_v15.bin");
+    let bytes = fs::read(path).unwrap();
+    for direct_serde in [true, false] {
+        let loaded = if direct_serde {
+            minicbor_serde::from_slice::<Dump>(&bytes[8..]).expect("direct serde restores legacy names too")
+        } else {
+            Dump::load(&bytes).expect("the upgraded dump loads")
+        };
+        let Session::Idle(mut repl) = loaded.state else {
+            panic!("the fixture was dumped idle");
+        };
+        repl.feed_run(
+            r"assert Dynamic.__name__ == name
+assert Dynamic.self_ref is Dynamic
+assert Named.__name__ == name
+assert named._fields == (name,)
+assert getattr(named, name) == 5
+assert named._replace(**{name: 6})[0] == 6
+assert host_type.__name__ == 'LegacyHostTypeName'
+assert host_tuple.legacy_host_field == 7
+assert repr(host_tuple) == 'LegacyHostTupleName(legacy_host_field=7)'
+saved = (Dynamic.__name__, Named.__name__, named._fields[0], host_type.__name__)
+assert Dynamic.__name__ is saved[0]
+assert Named.__name__ is saved[1]
+assert named._fields[0] is saved[2]
+assert host_type.__name__ is saved[3]",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+        let roundtripped = dump("legacy_names.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+        Dump::load(&roundtripped).expect("upgraded names re-encode and reload");
+        repl.feed_run(
+            "Dynamic.self_ref = None\nDynamic = Named = named = host_type = host_tuple = None\nassert saved == (name, name, name, 'LegacyHostTypeName')",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    }
 }
 
 /// The class definitions in `dataclasses_v13.bin`, kept for reference: the
@@ -480,11 +626,39 @@ try:
     A.__delattr__(a, 'x')
     assert False, 'expected FrozenInstanceError'
 except dataclasses.FrozenInstanceError as e:
-    assert str(e) == "cannot delete field 'x'""#,
+    assert str(e) == "cannot delete field 'x'"
+attach()
+assert type(A.__delattr__) is type and A.__delattr__(3).y == 3"#,
         vec![],
         PrintWriter::Stdout,
     )
     .unwrap();
+}
+
+/// The snippet in `eval_offsets_v14_suspended.bin`, kept for reference: a
+/// version 14 build fed it and dumped it suspended on `host_value`. That build
+/// measured eval positions after stripping all leading whitespace. Never
+/// regenerate it.
+#[expect(dead_code, reason = "documents what the checked-in fixture holds")]
+const LEGACY_EVAL_OFFSETS_SNIPPET: &str = r"x = eval('\u2000\n(host_value,\n 1/0)')";
+
+/// A version 14 eval snippet's positions are rebased onto its full source, so
+/// the `1/0` raised after resuming is located on line 3 rather than inside the
+/// stripped `\u2000`.
+#[test]
+fn legacy_eval_offsets_upgrade() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/eval_offsets_v14_suspended.bin");
+    let loaded = Dump::load(&fs::read(&path).unwrap()).expect("a version 14 suspended dump loads");
+    let Session::Suspended(progress) = loaded.state else {
+        panic!("the fixture was dumped suspended");
+    };
+    let lookup = progress.into_name_lookup().expect("suspended on `host_value`");
+    let err = lookup
+        .resume(NameLookupResult::Value(MontyObject::int(42)), PrintWriter::Stdout)
+        .expect_err("1/0 raises");
+    let frame = err.error.traceback().last().expect("the eval frame");
+    assert_eq!(frame.filename, "<string>");
+    assert_snapshot!(format!("{:?}..{:?}", frame.start, frame.end), @"CodeLoc { line: 3, column: 2 }..CodeLoc { line: 3, column: 5 }");
 }
 
 /// A current-version dump runs no upgrade, so a dataclass whose generated
@@ -535,6 +709,110 @@ assert F.__delattr__ is deleter",
     .unwrap();
 }
 
+/// Type objects as the pre-refactor build stored them: dict and set keys hashed
+/// by type name, a generic alias, a chained exception, types held in class
+/// bodies and constants, and `id(int)`. Written once by the build before the
+/// native type table and never regenerated, so it checks those shims.
+#[expect(
+    dead_code,
+    reason = "records the source of the pinned fixture, which is never regenerated"
+)]
+const TYPES_FIXTURE_STATE: &str = r"
+import datetime
+import json
+from collections import Counter
+
+by_type = {int: 'int', datetime.date: 'date', Counter: 'counter', ValueError: 'value', json.JSONDecodeError: 'json'}
+type_set = {int, datetime.date, Counter, ValueError, json.JSONDecodeError}
+alias = list[int]
+
+try:
+    try:
+        raise KeyError('inner')
+    except KeyError as inner:
+        raise ValueError('outer') from inner
+except ValueError as exc:
+    chained = exc
+
+
+class Holder:
+    kind = int
+    err = ValueError
+
+
+Dynamic = type('Dynamic', (), {'x': 1})
+int_id = id(int)
+type_tuple = (int, str, ValueError, KeyError)
+
+
+def suspended(n):
+    got = host_call(n)
+    t = type(got)
+    if t is int:
+        raise ValueError(f'got {got}')
+    return t
+";
+
+/// The call the types fixture is suspended on.
+#[expect(
+    dead_code,
+    reason = "records the source of the pinned fixture, which is never regenerated"
+)]
+const TYPES_FIXTURE_CALL: &str = "suspended(1)";
+
+/// Fed after restoring the types fixture and resuming it into its `ValueError`.
+const TYPES_FIXTURE_CHECK: &str = r"
+assert by_type[int] == 'int' and by_type[datetime.date] == 'date' and by_type[Counter] == 'counter'
+assert by_type[ValueError] == 'value' and by_type[json.JSONDecodeError] == 'json'
+assert int in type_set and ValueError in type_set and json.JSONDecodeError in type_set
+assert datetime.date in type_set and Counter in type_set and str not in type_set
+assert alias == list[int] and repr(alias) == 'list[int]'
+assert isinstance(chained, ValueError) and isinstance(chained, Exception)
+assert repr(chained) == 'ValueError(\'outer\')'
+assert isinstance(chained.__cause__, KeyError) and isinstance(chained.__cause__, LookupError)
+assert Holder.kind is int and Holder.err is ValueError and Holder.kind(3) == 3
+assert repr(Holder.err) == '<class \'ValueError\'>' and repr(Holder.kind) == '<class \'int\'>'
+assert Dynamic.x == 1 and Dynamic().x == 1 and Dynamic.__name__ == 'Dynamic'
+assert Dynamic.__qualname__ == 'Dynamic' and Dynamic.__module__ == '__main__' and Dynamic().__module__ == '__main__'
+assert int_id == id(int)
+assert type_tuple == (int, str, ValueError, KeyError)
+try:
+    raise json.JSONDecodeError
+except ValueError:
+    pass
+caught = []
+for t in type_tuple[2:]:
+    try:
+        raise t('x')
+    except LookupError:
+        caught.append('lookup')
+    except Exception:
+        caught.append('exception')
+assert caught == ['exception', 'lookup']
+'done'
+";
+
+/// The pre-refactor types fixture loads, resumes into the `ValueError` its
+/// function raises, and every type-keyed value behaves as before.
+#[test]
+fn types_fixture_loads_and_resumes() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/types_v15.bin");
+    let bytes = fs::read(&path).unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
+    let loaded = Dump::load(&bytes).expect("the pre-refactor types fixture loads");
+    let Session::Suspended(progress) = loaded.state else {
+        panic!("the types fixture was dumped suspended on a host call");
+    };
+    let call = progress.into_function_call().expect("suspended on host_call");
+    assert_eq!(call.function_name, "host_call");
+    let err = call
+        .resume(MontyObject::int(7), PrintWriter::Stdout)
+        .expect_err("the suspended function raises after calling type()");
+    assert_snapshot!(err.error.summary(), @"ValueError: got 7");
+    let mut repl = err.repl;
+    let checked = repl.feed_run(TYPES_FIXTURE_CHECK, vec![], PrintWriter::Stdout).unwrap();
+    assert_eq!(checked, MontyObject::string("done"));
+}
+
 /// Dict and set entries persist their hash, so the hash of every kind of key
 /// without a heap identity is part of the dump contract: a change here needs a
 /// `DUMP_VERSION` bump.
@@ -550,6 +828,133 @@ fn persisted_key_hashes_are_stable() {
         )
         .unwrap();
     assert_snapshot!(hashes.py_repr(), @"(-7376904247260835724, -8418895208483869890, -7578619387304540654, -6751866591645121981, -8097107109803033201, 2456456309100923238, -5014982954702616963, 2858064283329581446)");
+}
+
+/// `id()` of an object without a heap identity is derived from its value, so a
+/// session that stored one before a dump must see the same id after restoring.
+#[test]
+fn builtin_ids_are_stable() {
+    let mut repl = MontyRepl::new("ids.py", ResourceTracker::default(), CompileOptions::default());
+    let ids = repl
+        .feed_run(
+            "(id(len), id(type), id(ValueError), id(KeyError), id(int), id(list))",
+            vec![],
+            PrintWriter::Stdout,
+        )
+        .unwrap();
+    assert_snapshot!(ids.py_repr(), @"(2097610, 2098122, 2105898, 2105642, 2113706, 2114058)");
+}
+
+/// Date and timedelta hashes must survive the storage-library migration because
+/// dicts and sets persist them. Expected values come from the former storage types.
+#[test]
+fn persisted_calendar_hashes_are_stable() {
+    let mut repl = MontyRepl::new("hashes.py", ResourceTracker::default(), CompileOptions::default());
+    let hashes = repl
+        .feed_run(
+            "from datetime import date, timedelta\n\
+         values = [date(1, 1, 1), date(1900, 3, 1), date(2000, 2, 29), date(2024, 6, 15), date.max, \
+         timedelta(), timedelta(microseconds=-1), timedelta(days=-2, seconds=86399, microseconds=1), \
+         timedelta(days=1, microseconds=1), timedelta.max]\n\
+         tuple(hash(value) for value in values)",
+            vec![],
+            PrintWriter::Stdout,
+        )
+        .unwrap();
+    assert_snapshot!(hashes.py_repr(), @"(5726848817805768197, -5905029044664614831, 8287707130111363081, -7491674403021461934, -4854198610469465321, 2435999049025295583, -7668848667738911443, 8954133621882991626, 1789700847611459173, -7132049192933483870)");
+    repl.feed_run(
+        "values.append(timedelta.min)\nby_value = {value: index for index, value in enumerate(values)}",
+        vec![],
+        PrintWriter::Stdout,
+    )
+    .unwrap();
+    let bytes = dump("hashes.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("dump was idle");
+    };
+    let lookups = restored
+        .feed_run(
+            "tuple(by_value[value + timedelta(0)] for value in values)",
+            vec![],
+            PrintWriter::Stdout,
+        )
+        .unwrap();
+    assert_snapshot!(lookups.py_repr(), @"(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)");
+}
+
+/// Parsed timezones retain their Python identity and ownership across a dump.
+#[test]
+fn parsed_datetime_retains_timezone_identity() {
+    let mut repl = MontyRepl::new("zones.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        "from datetime import datetime, timedelta\n\
+         parsed = [datetime.strptime('2024-01-01 ' + offset, '%Y-%m-%d %z') \
+         for offset in ['+0100', '-0530', '+0000']]\n\
+         zones = [value.tzinfo for value in parsed]\n\
+         identities = [id(zone) for zone in zones]",
+        vec![],
+        PrintWriter::Stdout,
+    )
+    .unwrap();
+    let bytes = dump("zones.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("dump was idle");
+    };
+    let checked = restored
+        .feed_run(
+            r"for value, zone, identity in zip(parsed, zones, identities):
+    assert value.tzinfo is zone
+    assert id(value.tzinfo) == identity
+    assert value.replace().tzinfo is zone
+    assert value.timetz().tzinfo is zone
+    assert (value + timedelta(days=1)).tzinfo is zone
+True",
+            vec![],
+            PrintWriter::Stdout,
+        )
+        .unwrap();
+    assert_eq!(checked, MontyObject::bool(true));
+}
+
+#[test]
+fn bytes_regexes_survive_a_reload() {
+    let mut repl = MontyRepl::new("regex.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        r"
+import re
+pattern = re.compile(b'(?P<high>\xff)(!)?')
+subject = bytes([97, 255])
+match = pattern.search(subject)
+valid_utf8 = re.compile(b'(ab)').match(b'ab')
+lookahead = re.search(r'(?=(?P<suffix>é))', 'aé')
+",
+        vec![],
+        PrintWriter::Stdout,
+    )
+    .unwrap();
+    let bytes = dump("regex.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("dump was idle");
+    };
+    restored
+        .feed_run(
+            r"
+assert pattern.pattern == b'(?P<high>\xff)(!)?'
+assert pattern.fullmatch(b'\xff!').groups() == (b'\xff', b'!')
+assert match.string is subject
+assert match.group() == b'\xff'
+assert match.groupdict() == {'high': b'\xff'}
+assert match.span() == (1, 2)
+assert valid_utf8.groups() == (b'ab',)
+assert lookahead.group() == ''
+assert lookahead.group('suffix') == 'é'
+assert lookahead.span() == (1, 1)
+assert lookahead.span(1) == (1, 2)
+",
+            vec![],
+            PrintWriter::Stdout,
+        )
+        .unwrap();
 }
 
 /// The fixture for the current `DUMP_VERSION`; the name carries the version so
@@ -661,4 +1066,180 @@ fn legacy_wall_clock_snapshot_preserves_consumption() {
     let (repl, value) = completed.into_complete().unwrap();
     assert_eq!(value, MontyObject::int(42));
     assert!(repl.tracker().elapsed() >= consumed);
+}
+
+/// Functions whose tracebacks read the location table: a binary operator, a call
+/// after a loop, and an `exec()` body compiled from a second source.
+const LOCATIONS_STATE: &str = r"
+def add(a, b):
+    return a + b
+
+
+def outer(x):
+    total = 0
+    for i in range(3):
+        total += i
+    return add(x, total) * 2
+
+
+def run_exec(src):
+    exec(src)
+";
+
+/// Calls that raise through the functions in [`LOCATIONS_STATE`].
+const LOCATIONS_CALLS: [&str; 2] = ["outer('x')", "run_exec('y = 1\\nz = y + None')"];
+
+/// A dumped location table restores the tracebacks of freshly compiled code.
+#[test]
+fn location_tables_round_trip_tracebacks() {
+    let repl = locations_repl();
+    let bytes = dump("locations.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    assert_eq!(location_tracebacks(&bytes), fresh_location_tracebacks());
+}
+
+/// The first byte-string layout of the location table still loads.
+/// `location_table_v1.bin` must never be regenerated: it pins that layout once a new one lands.
+#[test]
+fn location_table_v1_fixture_loads() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/location_table_v1.bin");
+    if env::var_os(UPDATE_FIXTURE).is_some() && !path.exists() {
+        let repl = locations_repl();
+        fs::write(&path, dump("locations.py", None, &[], SessionRef::Idle(&repl)).unwrap()).unwrap();
+    }
+    let tracebacks = location_tracebacks(&fs::read(&path).unwrap());
+    assert_eq!(tracebacks, fresh_location_tracebacks());
+    assert_snapshot!(tracebacks.join("\n"), @r#"
+    Traceback (most recent call last):
+      File "<python-input-1>", line 1, in <module>
+        outer('x')
+        ~~~~~~~~~~
+      File "<python-input-0>", line 10, in outer
+        return add(x, total) * 2
+               ~~~~~~~~~~~~~
+      File "<python-input-0>", line 3, in add
+        return a + b
+               ~~~~~
+    TypeError: can only concatenate str (not "int") to str
+    Traceback (most recent call last):
+      File "<python-input-1>", line 1, in <module>
+        run_exec('y = 1\nz = y + None')
+        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+      File "<python-input-0>", line 14, in run_exec
+        exec(src)
+        ~~~~~~~~~
+      File "<string>", line 2, in <module>
+    TypeError: unsupported operand type(s) for +: 'int' and 'NoneType'
+    "#);
+}
+
+/// Dumps written before the byte-string layout hold a map per entry, which still loads.
+#[test]
+fn per_entry_location_maps_still_load() {
+    let loaded = Dump::load(&fs::read(fixture_path_for(14)).unwrap()).unwrap();
+    let Session::Suspended(progress) = loaded.state else {
+        panic!("fixture was dumped suspended on a host call");
+    };
+    let call = progress.into_function_call().unwrap();
+    let progress = call.resume(MontyObject::int(41), PrintWriter::Stdout).unwrap();
+    let (mut repl, _) = progress.into_complete().unwrap();
+    let err = repl
+        .feed_run("with_default(None)", vec![], PrintWriter::Stdout)
+        .unwrap_err();
+    assert_snapshot!(err.to_string(), @r#"
+    Traceback (most recent call last):
+      File "<python-input-2>", line 1, in <module>
+        with_default(None)
+        ~~~~~~~~~~~~~~~~~~
+      File "<python-input-0>", line 114, in with_default
+        return x + len(y)
+               ~~~~~~~~~~
+    TypeError: unsupported operand type(s) for +: 'NoneType' and 'int'
+    "#);
+}
+
+/// A session holding [`LOCATIONS_STATE`].
+fn locations_repl() -> MontyRepl {
+    let mut repl = MontyRepl::new("locations.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(LOCATIONS_STATE, vec![], PrintWriter::Stdout).unwrap();
+    repl
+}
+
+/// The traceback of each of [`LOCATIONS_CALLS`] in the session `bytes` restores.
+fn location_tracebacks(bytes: &[u8]) -> Vec<String> {
+    LOCATIONS_CALLS
+        .iter()
+        .map(|call| {
+            let Session::Idle(mut repl) = Dump::load(bytes).unwrap().state else {
+                panic!("locations were dumped idle");
+            };
+            repl.feed_run(call, vec![], PrintWriter::Stdout)
+                .unwrap_err()
+                .to_string()
+        })
+        .collect()
+}
+
+/// The traceback of each of [`LOCATIONS_CALLS`] in a session that was never dumped.
+fn fresh_location_tracebacks() -> Vec<String> {
+    LOCATIONS_CALLS
+        .iter()
+        .map(|call| {
+            locations_repl()
+                .feed_run(call, vec![], PrintWriter::Stdout)
+                .unwrap_err()
+                .to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn table_forward_ref_evaluation_can_suspend_and_restore() {
+    let run = MontyRun::new(
+        "from annotationlib import ForwardRef\nForwardRef.evaluate(ForwardRef('f()'), globals={'f': f})".to_owned(),
+        "test.py",
+        vec!["f".to_owned()],
+        CompileOptions::default(),
+    )
+    .unwrap();
+    let progress = run
+        .start(
+            vec![MontyObject::function("fetch", None)],
+            ResourceTracker::default(),
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    let bytes = dump("test.py", None, &[], SessionRef::Running(&progress)).unwrap();
+    let Session::Running(restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected a running session")
+    };
+    for progress in [progress, *restored] {
+        let call = progress.into_function_call().expect("expected the fetch call");
+        assert_eq!(call.function_name, "fetch");
+        let result = call
+            .resume(MontyObject::type_object(MontyType::Int), PrintWriter::Disabled)
+            .unwrap()
+            .into_complete()
+            .unwrap();
+        assert_eq!(result, MontyObject::type_object(MontyType::Int));
+    }
+}
+
+/// Classes written before descriptor hints existed still apply data-getter precedence.
+#[test]
+fn legacy_classes_default_to_descriptor_lookup() {
+    let loaded = Dump::load(&fs::read(fixture_path_for(14)).unwrap()).unwrap();
+    let Session::Suspended(progress) = loaded.state else {
+        panic!("legacy fixture was suspended")
+    };
+    let progress = progress
+        .into_function_call()
+        .unwrap()
+        .resume(MontyObject::int(41), PrintWriter::Disabled)
+        .unwrap();
+    let (mut repl, _) = progress.into_complete().unwrap();
+    repl.feed_run(
+        "assert c.value == 11\nCounter.value = property(lambda self: 42)\nassert c.value == 42\nassert getattr(c, 'value') == 42",
+        vec![],
+        PrintWriter::Disabled,
+    ).unwrap();
 }

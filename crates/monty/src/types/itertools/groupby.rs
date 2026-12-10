@@ -14,9 +14,9 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::RunResult,
-    heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapObjectRead, HeapRead, HeapReadMut, HeapReadOutput},
+    heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapObjectRead, HeapRead, HeapReadMut},
     types::{
-        allocate_tuple,
+        Tuple,
         itertools::{ItertoolsIter, step::next_item},
     },
     value::Value,
@@ -126,7 +126,7 @@ pub(super) fn next<'h>(iter: &mut HeapObjectRead<'h, ItertoolsIter>, vm: &mut VM
     loop {
         // A native loop discarding items: poll so the time limits still bite
         // on a source whose key never changes (see `chain::next`).
-        vm.heap.tracker.check_time_every(steps)?;
+        vm.heap.tracker().check_time_every(steps)?;
         steps += 1;
         let groupby = groupby_ref(iter, vm);
         let current = groupby.current_key.as_ref().map(|key| key.clone_with_heap(vm.heap));
@@ -175,10 +175,7 @@ pub(super) fn next<'h>(iter: &mut HeapObjectRead<'h, ItertoolsIter>, vm: &mut VM
     groupby.current_grouper = Some(grouper_id);
     let previous_target = groupby.target_key.replace(target);
     previous_target.drop_with(vm);
-    Ok(Some(allocate_tuple(
-        [yielded, Value::Ref(grouper_id)].into_iter().collect(),
-        vm.heap,
-    )))
+    Ok(Some(Tuple::two([yielded, Value::Ref(grouper_id)], vm.heap)))
 }
 
 /// Hands out the read-ahead item if it belongs to this group, reading one in
@@ -195,10 +192,7 @@ pub(super) fn grouper_next<'h>(
     let target = grouper.target_key.clone_with_heap(vm.heap);
     defer_drop!(parent, vm);
     defer_drop!(target, vm);
-    let Value::Ref(parent_id) = parent else {
-        unreachable!("a grouper's parent is always a heap groupby")
-    };
-    let HeapReadOutput::Itertools(parent) = vm.heap.read(*parent_id) else {
+    let Some(parent) = parent.read_as::<ItertoolsIter>(vm.heap) else {
         unreachable!("a grouper's parent is always a groupby")
     };
 

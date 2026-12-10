@@ -1,15 +1,14 @@
-import sys
-from collections.abc import Callable
-from typing import Any, Literal, TypeVar
-
 import _typeshed
+import sys
 from _typeshed import SupportsWrite
-from typing_extensions import Concatenate, ParamSpec, deprecated
+from collections.abc import Callable
+from typing import Any, Concatenate, Literal, ParamSpec, TypeVar
+from typing_extensions import deprecated
 
-_T = TypeVar('_T')
-_R_co = TypeVar('_R_co', covariant=True)
-_FuncT = TypeVar('_FuncT', bound=Callable[..., Any])
-_P = ParamSpec('_P')
+_T = TypeVar("_T")
+_R_co = TypeVar("_R_co", covariant=True)
+_FuncT = TypeVar("_FuncT", bound=Callable[..., Any])
+_P = ParamSpec("_P")
 
 # These definitions have special processing in mypy
 class ABCMeta(type):
@@ -30,17 +29,17 @@ class ABCMeta(type):
 
 def abstractmethod(funcobj: _FuncT) -> _FuncT: ...
 
-@deprecated('Deprecated since Python 3.3. Use `@classmethod` stacked on top of `@abstractmethod` instead.')
+@deprecated("Deprecated since Python 3.3. Use `@classmethod` stacked on top of `@abstractmethod` instead.")
 class abstractclassmethod(classmethod[_T, _P, _R_co]):
     __isabstractmethod__: Literal[True]
     def __init__(self, callable: Callable[Concatenate[type[_T], _P], _R_co]) -> None: ...
 
-@deprecated('Deprecated since Python 3.3. Use `@staticmethod` stacked on top of `@abstractmethod` instead.')
+@deprecated("Deprecated since Python 3.3. Use `@staticmethod` stacked on top of `@abstractmethod` instead.")
 class abstractstaticmethod(staticmethod[_P, _R_co]):
     __isabstractmethod__: Literal[True]
     def __init__(self, callable: Callable[_P, _R_co]) -> None: ...
 
-@deprecated('Deprecated since Python 3.3. Use `@property` stacked on top of `@abstractmethod` instead.')
+@deprecated("Deprecated since Python 3.3. Use `@property` stacked on top of `@abstractmethod` instead.")
 class abstractproperty(property):
     __isabstractmethod__: Literal[True]
 
@@ -48,6 +47,4 @@ class ABC(metaclass=ABCMeta):
     __slots__ = ()
 
 def get_cache_token() -> object: ...
-
-if sys.version_info >= (3, 10):
-    def update_abstractmethods(cls: type[_T]) -> type[_T]: ...
+def update_abstractmethods(cls: type[_T]) -> type[_T]: ...

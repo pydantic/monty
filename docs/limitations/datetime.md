@@ -48,28 +48,20 @@ raises `hour must be in 0..23, not 25` there, and
 
 Constructor: `date(year, month, day)`.
 Attributes: `year`, `month`, `day`.
-Methods: `isoformat`, `strftime`, `replace`, `weekday`, `isoweekday`.
+Methods: `isoformat`, `strftime`, `ctime`, `replace`, `weekday`, `isoweekday`, `isocalendar`, `toordinal`, `timetuple`.
+`timetuple()` returns a `struct_time`, which has 11 items rather than 9 (see [time.md](time.md)).
+`isocalendar()` returns a named tuple with `year`, `week` and `weekday` fields. It is an internal named
+tuple with no class object, so `type(x).__name__` reports `namedtuple` where CPython reports
+`IsoCalendarDate` (see [namedtuple.md](namedtuple.md)).
 
-Class methods supported: `today()`, `fromisoformat()`, `fromtimestamp()`.
-`fromisocalendar()` and `fromordinal()` are not implemented. `strptime()`, added in CPython 3.14, is not implemented
+Class methods supported: `today()`, `fromisoformat()`, `fromtimestamp()`, `fromordinal()`.
+`fromisocalendar()` is not implemented. `strptime()`, added in CPython 3.14, is not implemented
 either.
 
 `today()` reads the clock, so it depends on the embedder granting one —
 see "Reading the clock" below.
 `fromtimestamp()` reads the [session zone](#reading-the-clock) where CPython reads the host's.
 Its errors differ as `datetime.fromtimestamp()`'s do (below).
-`today()` and `fromisoformat()` can only be called on the class: `date(2020, 1, 1).today()` raises `AttributeError`.
-`fromtimestamp()` also works on an instance.
-No class method can be read without calling it (see [builtins.md](builtins.md)).
-
-Constructor overflow wording on Windows: CPython's `i` converter goes
-through C `long`, which is 32 bits on Windows, so `date(2**40, 1, 1)`
-raises `OverflowError: Python int too large to convert to C long` there,
-while 64-bit-`long` platforms raise the sign-aware `signed integer is greater than maximum` / `less than minimum`.
-Monty's ints are i64 on
-every host, so it always uses the 64-bit wording, matching CPython on
-Linux/macOS but not on Windows. Same for `datetime`; values wider than
-i64 raise the `C long` message on all platforms, matching CPython.
 
 ## `datetime`
 
@@ -79,9 +71,11 @@ accepted and validated
 the stored value: Monty does not track DST-fold disambiguation.
 Attributes: `year`, `month`, `day`, `hour`, `minute`, `second`,
 `microsecond`, `tzinfo`.
-Methods: `isoformat(sep='T', timespec='auto')`, `strftime`, `replace`,
-`weekday`, `isoweekday`, `date`, `time`, `timetz`, `timestamp`, `astimezone(tz=None)`,
-`utcoffset`, `tzname`, `dst`.
+Methods: `isoformat(sep='T', timespec='auto')`, `strftime`, `ctime`, `replace`,
+`weekday`, `isoweekday`, `isocalendar`, `date`, `time`, `timetz`, `timestamp`, `toordinal`, `astimezone(tz=None)`,
+`utcoffset`, `tzname`, `dst`, `timetuple`.
+`timetuple()` returns an 11-item `struct_time`, as `date.timetuple()` does.
+`isocalendar()` returns the same class-less `IsoCalendarDate` as `date.isocalendar()`.
 
 `astimezone()` and a naive `timestamp()` read the [session zone](#reading-the-clock) where CPython uses the host's;
 as in CPython the `tzinfo` `astimezone()` attaches is a `timezone` carrying the offset and abbreviation at that
@@ -95,29 +89,30 @@ and with the offset from before a DST gap: CPython's `fold=0` reading, since `fo
 `fold` is not readable: `datetime(2020, 1, 1, fold=1).fold` raises
 `AttributeError`, where CPython returns `1`.
 
-Class methods supported: `now(tz=None)`, `fromtimestamp(timestamp, tz=None)`, `strptime(date_string, format)`,
-`fromisoformat(date_string)`, `combine(date, time, tzinfo=self.tzinfo)`.
+Class methods supported: `today()`, `now(tz=None)`, `fromtimestamp(timestamp, tz=None)`, `fromordinal(ordinal)`,
+`strptime(date_string, format)`, `fromisoformat(date_string)`, `combine(date, time, tzinfo=self.tzinfo)`.
 
-- `now()` reads the clock — see "Reading the clock" below.
+- `today()` and `now()` read the clock — see "Reading the clock" below.
 - Host-answered `now(tz)` reconstructs `tzinfo` from its offset and name, so it equals `tz` but is a different object.
     The default sandbox answer preserves identity, as CPython does.
-- `strptime()` requires the string to carry a date: a time-only format
-    (`strptime('12:30', '%H:%M')`) raises
-    `ValueError: time data '12:30' does not match format '%H:%M'`, where
-    CPython defaults the missing date to 1900-01-01.
+- `strptime()` validates `%Z` against UTC, GMT and the session zone's standard and daylight names, rather than the
+    host's `time.tzname`.
+    A named session zone with a `'call_host'` clock has no year to obtain its abbreviations from, so only UTC and GMT
+    are accepted in that configuration.
+- `strptime()` matches whitespace in the format as zero or more characters and `%Y` as one to four digits, where
+    CPython requires at least one whitespace character and exactly four digits:
+    `strptime('2024', ' %Y')` and `strptime('99', '%Y')` succeed in Monty.
+- `strptime()`'s `%O` locale forms (`%Od`, `%OH`, ...) never match, raising `does not match format`;
+    CPython matches them against the locale's alternative digits, which the C locale leaves empty.
+- Repeated clock or zone directives in `strptime()` are not rejected when compiling the format.
+    For example, `'%H%H'` can parse successfully, whereas CPython raises `re.PatternError` for a duplicate group name.
 - `strptime()`'s `%z` takes a sign, hours and minutes with an optional colon, optional seconds, or a bare `Z`,
-    but not CPython's fractional form: `'+010203.123456'` does not match, where CPython attaches an offset carrying
+    but rejects CPython's fractional form: `'+010203.123456'`, where CPython attaches an offset carrying
     those microseconds, which no Monty offset can hold (see [`timezone`](#timezone)).
 - A `%z` offset whose minute and second separators disagree is rejected by both, but `'+0102:03'` (a colon before
     the seconds only) raises `ValueError: Inconsistent use of : in +0102:03` in Monty, where CPython leaks
     `ValueError: invalid literal for int() with base 10: ':0'`. The mirrored `'+01:0203'` matches CPython exactly.
-- Input the format does not consume raises `ValueError: time data '...' does not match format '...'`,
-    where CPython distinguishes trailing input with `ValueError: unconverted data remains: ...`.
-- `utcnow()` (the deprecated class method) and `today()` are not
-    implemented.
-- `now()`, `strptime()`, `fromisoformat()` and `combine()` can only be called on the class:
-    `datetime(2020, 1, 1).now()` raises `AttributeError`. `fromtimestamp()` also works on an instance.
-    No class method can be read without calling it (see [builtins.md](builtins.md)).
+- `utcnow()` (the deprecated class method) is not implemented.
 - A naive `fromtimestamp()` reads the [session zone](#reading-the-clock) where CPython reads the host's.
     Microseconds round half to even and the `time_t`, `NaN` and year errors match CPython on Linux and macOS,
     except where the platform's `gmtime()` / `localtime()` fails and CPython raises `OSError`:
@@ -125,19 +120,20 @@ Class methods supported: `now(tz=None)`, `fromtimestamp(timestamp, tz=None)`, `s
         `OverflowError: timestamp out of range for platform time_t`.
     - On Windows, where those functions reject negative timestamps and years after 3000, Monty raises the
         year-range `ValueError` for a year outside 1 to 9999 and returns a result for any other.
-- `fromordinal()` and `utcfromtimestamp()` (deprecated in CPython) are not implemented.
+- `utcfromtimestamp()` (deprecated in CPython) is not implemented.
 - `time()` and `timetz()` return a `time` whose `fold` is always 0, since
     `datetime` does not store the flag (above). `combine()` likewise
     discards the `fold` of the `time` it is given, where CPython carries it
     over.
 
-Subclassing `datetime` is not possible, since there is no class inheritance
-(see [classes.md](classes.md)).
+Subclassing `datetime` is not possible, since classes inherit only from
+classes defined in Python and `object` (see [classes.md](classes.md#inheritance)).
 
-`datetime.replace()`, `date.replace()` and `time.replace()` accept **only
+`datetime.replace()` and `time.replace()` accept **only
 keyword arguments** in Monty. CPython accepts positional args too
-(`d.replace(2025)` is valid in CPython 3.14). Calling with positionals
+(`dt.replace(2025)` is valid in CPython 3.14). Calling with positionals
 in Monty raises `TypeError: replace expected at most 0 arguments, got N`.
+`date.replace()` accepts positional or keyword year, month, and day arguments, including calls with a datetime receiver.
 
 ## Reading the clock
 
@@ -180,10 +176,7 @@ Attributes: `hour`, `minute`, `second`, `microsecond`, `tzinfo`, `fold`.
 Methods: `isoformat(timespec='auto')`, `strftime`, `replace`,
 `utcoffset`, `tzname`, `dst`.
 Class methods: `fromisoformat(time_string)`. `strptime(string, format)`
-— which CPython added in 3.14 — is not implemented and raises
-`AttributeError`. `datetime.strptime` is not a workaround for a time-only
-format: it requires the string to carry a date, where CPython defaults the
-missing one to 1900-01-01.
+— which CPython added in 3.14 — is not implemented and raises `AttributeError`.
 
 `tzinfo` accepts only `None` or a built-in `timezone` instance. The
 `tzinfo` ABC is not implemented, so custom subclasses are rejected, the
@@ -250,9 +243,9 @@ after binding completes.
 
 ## Formatting
 
-`strftime` supports the directives that map onto Rust's `chrono`
-formatting; locale-specific directives (`%c`, `%x`, `%X`, `%p`) follow
-Rust's defaults rather than the C locale and may differ from CPython.
+Locale-specific formatting and parsing directives (`%c`, `%x`, `%X`, `%p`) use the POSIX locale regardless of the
+host's locale.
+CPython uses the active C locale.
 
 ### Unrecognised directives
 
@@ -265,12 +258,9 @@ pass-through applies to f-string and `str.format()` formatting (below).
 
 ### Directives that need data the value lacks
 
-A directive that chrono *recognises* but can't render for the given value
-raises `ValueError: Invalid format string` where CPython hands it to the C
-library: `%+` (chrono's RFC 3339 form) and `%#z` (chrono's hour-only offset)
-both need an offset the naive components lack, so they raise even on an aware
-value's naive components. The other flagged forms of `%z` (`%-z`, `%_z`,
-`%Ez`, `%Oz`) are unrecognised and pass through verbatim, where macOS CPython
+`%#z` raises `ValueError: Invalid format string`, including on aware values.
+CPython delegates this directive to the C library.
+The other flagged forms of `%z` (`%-z`, `%_z`, `%Ez`, `%Oz`) pass through verbatim, where macOS CPython
 renders them as an empty string.
 
 `%z`, `%:z` and `%Z` are filled from `utcoffset()` and `tzname()` as in

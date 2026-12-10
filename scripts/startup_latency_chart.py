@@ -1,7 +1,7 @@
 """Render docs/img/startup-latency.svg from the numbers in `ROWS`.
 
-The numbers come from `scripts/startup_performance.py`; update them here after re-running it,
-then `uv run scripts/startup_latency_chart.py`. The same figures are quoted in `docs/index.md`,
+The numbers come from `scripts/startup_performance.py`, and Agent Sandboxes' from the Logfire benchmark described in
+`docs/alternatives.md`; update them here, then `uv run scripts/startup_latency_chart.py`. The same figures are quoted in `docs/index.md`,
 `docs/alternatives.md` and `README.md`, so change all four together.
 
 The axis is linear, so the Monty bar is a sliver: that is the point of the chart.
@@ -18,7 +18,7 @@ from pathlib import Path
 # of the table in docs/index.md; each bar is their sum, the "Combined" column
 ROWS: list[tuple[str, float, float, bool]] = [
     ('OSS Monty', 0.8, 0.4, True),
-    ('Full Monty', 1.7, 4.9, True),
+    ('Agent Sandboxes', 24, 125, True),
     ('WASI / wasmtime', 16, 180, False),
     ('Docker', 195, 700, False),
     ('Sandboxing service', 1500, 400, False),

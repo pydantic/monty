@@ -13,27 +13,27 @@ use ahash::{AHashMap, AHashSet};
 use monty_types::{
     CallArgs, InvalidInputError, MontyComplex, MontyDate, MontyDateTime, MontyFileHandle, MontyObject, MontyTime,
     MontyTimeDelta, MontyTimeZone, MontyType, MontyUuid,
-    unstable::{self, ClassTypeNode, MontyGraph, MontyNode, NodeId},
+    unstable::{self, ClassEq, ClassHash, ClassTypeNode, MontyGraph, MontyNode, NodeId},
 };
 
 use crate::{
     builtins::Builtins,
     bytecode::VM,
     defer_drop,
-    exception_private::{RunError, RunResult, SimpleException},
-    heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapReadOutput},
+    exception_private::{ExceptionValue, RunError, RunResult, SimpleException},
+    heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput, HeapReader},
+    intern::StringId,
     modules::dataclasses,
     types::{
-        Complex, HostClass, HostClassType, LongInt, Module, NamedTuple, OpenFile, Path, PyTrait, TimeZone, Type,
-        allocate_tuple,
+        Complex, HostClass, HostClassType, LongInt, Module, NamedTuple, OpenFile, Path, PyTrait, TimeZone, Tuple,
+        TupleVec, Type,
         bytes::Bytes,
         date as date_type, datetime as datetime_type, decimal as decimal_type,
         decimal::py as py_decimal,
         dict::Dict,
-        instance::class_name,
+        instance::{class_defines, class_defines_not_none, class_name},
         list::List,
         set::{FrozenSet, Set},
-        str::allocate_string,
         time as time_type, timedelta as timedelta_type,
     },
     value::{EitherStr, Value},
@@ -200,11 +200,10 @@ impl GraphExporter {
             Value::InternBytes(bytes_id) => MontyNode::Bytes(interns.get_bytes(*bytes_id).to_owned()),
             Value::InternLongInt(li_id) => MontyNode::BigInt(interns.get_long_int(*li_id).clone()),
             Value::Ref(id) => return self.push_ref(*id, value, vm),
-            Value::Builtin(Builtins::Type(t)) => match MontyType::from_internal_static(Type::from(*t)) {
+            Value::Builtin(Builtins::Type(t)) => match MontyType::from_internal_static(*t) {
                 Some(ty) => MontyNode::Type(ty),
                 None => self.repr_node(value, vm),
             },
-            Value::Builtin(Builtins::ExcType(e)) => MontyNode::Type(MontyType::Exception(*e)),
             Value::Builtin(Builtins::Function(f)) => MontyNode::BuiltinFunction(*f),
             #[cfg(feature = "memory-model-checks")]
             Value::Dereferenced => panic!("Dereferenced found while exporting a value"),
@@ -221,9 +220,11 @@ impl GraphExporter {
         if let Some(node_id) = self.memo.get(&id) {
             return *node_id;
         }
-        // A host class's type object *is* its shared class node.
-        if matches!(vm.heap.get(id), HeapData::HostClassType(_)) {
-            return self.host_class_node(id, vm);
+        // Instances and the class object itself share one class node.
+        match vm.heap.get(id) {
+            HeapData::Class(_) => return self.sandbox_class_node(id, vm),
+            HeapData::HostClassType(_) => return self.host_class_node(id, vm),
+            _ => {}
         }
         if self.in_progress.contains(&id) {
             let placeholder = match vm.heap.get(id) {
@@ -270,16 +271,11 @@ impl GraphExporter {
         vm: &mut VM<'h>,
     ) -> MontyNode {
         match output {
-            HeapReadOutput::Str(s) => MontyNode::String(s.get(vm.heap).as_str().to_owned()),
+            HeapReadOutput::Str(heap_string) => MontyNode::String(heap_string.get(vm.heap).as_str().to_owned()),
             HeapReadOutput::Bytes(b) => MontyNode::Bytes(b.get(vm.heap).as_slice().to_owned()),
             HeapReadOutput::List(list) => {
                 // Snapshot before recursing: a nested `__repr__` may mutate this list.
-                let children: Vec<Value> = list
-                    .get(vm.heap)
-                    .as_slice()
-                    .iter()
-                    .map(|item| item.clone_with_heap(vm.heap))
-                    .collect();
+                let children: Vec<Value> = list.get(vm.heap).items().cloned(vm.heap).collect();
                 defer_drop!(children, vm);
                 MontyNode::List(self.push_all(children, vm))
             }
@@ -310,12 +306,12 @@ impl GraphExporter {
                 MontyNode::Tuple(items)
             }
             HeapReadOutput::NamedTuple(nt) => {
-                let type_name = nt.get(vm.heap).name(vm.interns).to_owned();
+                let type_name = nt.get(vm.heap).name(vm.heap, vm.interns).to_owned();
                 let field_names = nt
                     .get(vm.heap)
                     .field_names()
                     .iter()
-                    .map(|fname| fname.as_str(vm.interns).to_owned())
+                    .map(|fname| fname.as_str(vm.heap, vm.interns).to_owned())
                     .collect::<Vec<_>>();
                 let len = nt.get(vm.heap).len();
                 let mut values = Vec::with_capacity(len);
@@ -354,8 +350,9 @@ impl GraphExporter {
                 defer_drop!(children, vm);
                 MontyNode::FrozenSet(self.push_all(children, vm))
             }
-            HeapReadOutput::Cell(_) | HeapReadOutput::HostClassType(_) => {
-                unreachable!("cells and host class types are routed by push_ref")
+            HeapReadOutput::BuiltinDescriptor(_) => self.repr_node(value, vm),
+            HeapReadOutput::Cell(_) | HeapReadOutput::Class(_) | HeapReadOutput::HostClassType(_) => {
+                unreachable!("cells and class types are routed by push_ref")
             }
             HeapReadOutput::Date(d) => {
                 let (year, month, day) = date_type::to_ymd(*d.get(vm.heap));
@@ -454,6 +451,10 @@ impl GraphExporter {
             HeapReadOutput::DictValueIterator(_) => MontyNode::Repr("<dict_valueiterator object>".to_owned()),
             HeapReadOutput::SetIterator(_) => MontyNode::Repr("<set_iterator object>".to_owned()),
             HeapReadOutput::CallableIterator(_) => MontyNode::Repr("<callable_iterator object>".to_owned()),
+            HeapReadOutput::MapFilter(iter) => {
+                MontyNode::Repr(format!("<{} object>", iter.py_type(vm).name(vm.heap, vm.interns)))
+            }
+            HeapReadOutput::Generator(generator) => MontyNode::Repr(generator.get(vm.heap).boundary_repr(vm.interns)),
             HeapReadOutput::DirScan(scan) => MontyNode::Repr(scan.get(vm.heap).boundary_repr()),
             // A placeholder despite the real in-sandbox repr (`count(0)`),
             // which would recurse into `repeat`'s arbitrary object.
@@ -487,7 +488,8 @@ impl GraphExporter {
             HeapReadOutput::Coroutine(coro) => {
                 let func_id = coro.get(vm.heap).func_id;
                 let func = vm.interns.get_function(func_id);
-                let name = vm.interns.get_str(func.name.name_id);
+                // The sandbox `repr` without its address, as for generators.
+                let name = func.qualname().render(vm.interns);
                 MontyNode::Repr(format!("<coroutine object {name}>"))
             }
             HeapReadOutput::GatherFuture(gather) => {
@@ -505,10 +507,14 @@ impl GraphExporter {
                     position: file.position(),
                 })
             }
-            HeapReadOutput::ExtFunction(function) => MontyNode::Function {
-                name: function.get(vm.heap).as_str().to_owned(),
-                docstring: None,
-            },
+            HeapReadOutput::ExtFunction(function) => {
+                let function = function.get(vm.heap);
+                MontyNode::Function {
+                    name: function.as_str().to_owned(),
+                    docstring: None,
+                    is_async: function.is_async(),
+                }
+            }
             _ => self.repr_node(value, vm),
         }
     }
@@ -525,7 +531,7 @@ impl GraphExporter {
                 Ok(s) => {
                     // `py_repr` yields a heap `str` `Value`; extract its text and drop it.
                     defer_drop!(s, vm);
-                    MontyNode::Repr(s.try_to_str(vm).map(str::to_owned).unwrap_or_default())
+                    MontyNode::Repr(s.try_as_str(vm).map_or_default(str::to_owned))
                 }
                 Err(err @ RunError::UncatchableExc(_)) => {
                     self.error = Some(err);
@@ -561,6 +567,8 @@ impl GraphExporter {
             host_defined: false,
             is_dataclass: dataclasses::is_dataclass_class(class_id, vm),
             attrs: Vec::new(),
+            eq: class_eq(class_id, vm),
+            hash: class_hash(class_id, vm),
         }));
         let node_id = self.push_node(node);
         self.memoize(class_id, node_id, vm);
@@ -580,7 +588,7 @@ impl GraphExporter {
         let HeapReadOutput::HostClassType(ty) = vm.heap.read(type_id) else {
             unreachable!("host class ids always point at a HostClassType entry");
         };
-        let class_type = ty.get(vm.heap).class_type(vm.interns);
+        let class_type = ty.get(vm.heap).class_type(vm.heap, vm.interns);
         let attrs = if self.in_progress.insert(type_id) {
             let children = snapshot_dict_pairs(ty.get(vm.heap).attrs(), vm.heap);
             defer_drop!(children, vm);
@@ -596,6 +604,8 @@ impl GraphExporter {
             host_defined: true,
             is_dataclass: class_type.is_dataclass,
             attrs,
+            eq: class_type.eq,
+            hash: class_type.hash,
         })));
         if !self.in_progress.contains(&type_id) {
             self.memoize(type_id, node_id, vm);
@@ -621,6 +631,39 @@ impl GraphExporter {
             })
             .collect()
     }
+}
+
+/// How instances of sandbox class `class_id` compare, read the way
+/// `instance_user_eq` dispatches: a generated `__eq__` names its fields, any
+/// other `__eq__` is user code the host cannot replay.
+fn class_eq(class_id: HeapId, vm: &VM<'_>) -> ClassEq {
+    if let Some(fields) = dataclasses::generated_fields(class_id, "__eq__", vm) {
+        ClassEq::Fields(field_strings(&fields, vm))
+    } else if class_defines(class_id, "__eq__", vm) {
+        ClassEq::Custom
+    } else {
+        ClassEq::Identity
+    }
+}
+
+/// How instances of sandbox class `class_id` hash, following the precedence of
+/// `Instance::py_hash`: generated `__hash__`, then `__hash__`, then the
+/// implicit opt-out a defined `__eq__` makes, then identity.
+fn class_hash(class_id: HeapId, vm: &VM<'_>) -> ClassHash {
+    if let Some(fields) = dataclasses::generated_fields(class_id, "__hash__", vm) {
+        ClassHash::Fields(field_strings(&fields, vm))
+    } else if class_defines_not_none(class_id, "__hash__", vm) {
+        ClassHash::Custom
+    } else if class_defines(class_id, "__hash__", vm) || class_defines(class_id, "__eq__", vm) {
+        ClassHash::Unhashable
+    } else {
+        ClassHash::Identity
+    }
+}
+
+/// Resolves interned field names to the strings the wire carries.
+fn field_strings(fields: &[StringId], vm: &VM<'_>) -> Vec<String> {
+    fields.iter().map(|name| vm.interns.get_str(*name).to_owned()).collect()
 }
 
 /// Crate-internal export of call arguments: one arena for every argument.
@@ -694,6 +737,8 @@ impl MontyTypeExt for MontyType {
             Self::DictValueIterator => Type::DictValueIterator,
             Self::SetIterator => Type::SetIterator,
             Self::CallableIterator => Type::CallableIterator,
+            Self::Map => Type::Map,
+            Self::Filter => Type::Filter,
             Self::ItertoolsPairwise => Type::ItertoolsPairwise,
             Self::ItertoolsCompress => Type::ItertoolsCompress,
             Self::ItertoolsIslice => Type::ItertoolsIslice,
@@ -728,7 +773,7 @@ impl MontyTypeExt for MontyType {
             Self::DictValues => Type::DictValues,
             Self::Set => Type::Set,
             Self::FrozenSet => Type::FrozenSet,
-            Self::Exception(exc_type) => Type::Exception(*exc_type),
+            Self::Exception(exc_type) => Type::from(*exc_type),
             Self::Function => Type::Function,
             Self::BuiltinFunction => Type::BuiltinFunction,
             Self::Cell => Type::Cell,
@@ -753,11 +798,10 @@ impl MontyTypeExt for MontyType {
 
     /// Mirrors a runtime [`Type`] without heap access; a type with no boundary
     /// form returns `None` and crosses as a repr.
-    ///
-    /// # Panics
-    /// On `Instance` and `HostClass`, which have no `MontyType`: the exporter
-    /// routes a sandbox class to [`GraphExporter::sandbox_class_node`] first.
     fn from_internal_static(ty: Type) -> Option<Self> {
+        if let Some(exc_type) = ty.exc_type() {
+            return Some(Self::Exception(exc_type));
+        }
         Some(match ty {
             Type::Ellipsis => Self::Ellipsis,
             Type::NotImplementedType => Self::NotImplementedType,
@@ -792,6 +836,8 @@ impl MontyTypeExt for MontyType {
             Type::DictValueIterator => Self::DictValueIterator,
             Type::SetIterator => Self::SetIterator,
             Type::CallableIterator => Self::CallableIterator,
+            Type::Map => Self::Map,
+            Type::Filter => Self::Filter,
             Type::ItertoolsPairwise => Self::ItertoolsPairwise,
             Type::ItertoolsCompress => Self::ItertoolsCompress,
             Type::ItertoolsIslice => Self::ItertoolsIslice,
@@ -835,7 +881,8 @@ impl MontyTypeExt for MontyType {
             | Type::DecimalContext
             | Type::DecimalSignalDict
             | Type::DecimalContextManager
-            | Type::ForwardRef => return None,
+            | Type::ForwardRef
+            | Type::Task => return None,
             Type::Decimal => Self::Decimal,
             Type::Tuple => Self::Tuple,
             Type::NamedTuple => Self::NamedTuple,
@@ -848,13 +895,6 @@ impl MontyTypeExt for MontyType {
             Type::DictValues => Self::DictValues,
             Type::Set => Self::Set,
             Type::FrozenSet => Self::FrozenSet,
-            Type::Instance(_) => unreachable!("Type::Instance requires heap access — exported as a class node"),
-            // The interpreter-internal placeholder never becomes a value:
-            // `type(x)` on a host instance materializes a `HostClassType`.
-            Type::HostClass => {
-                unreachable!("Type::HostClass has no boundary mirror — host instances cross as class nodes")
-            }
-            Type::Exception(exc_type) => Self::Exception(exc_type),
             Type::Function => Self::Function,
             Type::BuiltinFunction => Self::BuiltinFunction,
             Type::Cell => Self::Cell,
@@ -868,11 +908,14 @@ impl MontyTypeExt for MontyType {
             Type::SpecialForm => Self::SpecialForm,
             Type::Path => Self::Path,
             Type::Property => Self::Property,
+            Type::ClassMethod | Type::StaticMethod | Type::MethodDescriptor => return None,
             Type::Object => Self::Object,
             Type::RePattern => Self::RePattern,
             Type::ReMatch => Self::ReMatch,
             Type::DataclassField => Self::Field,
             Type::DataclassParams => Self::DataclassParams,
+            // Exception classes were mirrored above.
+            _ => return None,
         })
     }
 }
@@ -896,15 +939,16 @@ fn import_node(
         MontyNode::BigInt(bi) => Ok(LongInt::new(bi).into_value(vm.heap)),
         MontyNode::Float(f) => Ok(Value::Float(f)),
         MontyNode::Complex(c) => Ok(Complex::new(c.real, c.imag).into_value(vm.heap)),
-        MontyNode::String(s) => Ok(allocate_string(s, vm.heap)),
-        MontyNode::Bytes(b) => Ok(Value::Ref(vm.heap.allocate(HeapData::Bytes(Bytes::new(b))))),
+        MontyNode::String(s) => Ok(Value::from_str(s, vm.heap)),
+        MontyNode::Bytes(b) => Ok(Bytes::allocate(b, vm.heap)),
         MontyNode::List(ids) => {
-            let values = clone_children(&ids, built, vm);
-            Ok(Value::Ref(vm.heap.allocate(HeapData::List(List::new(values)))))
+            let values = clone_children(&ids, built, vm.heap).collect();
+            Ok(List::allocate(values, vm.heap))
         }
         MontyNode::Tuple(ids) => {
-            let values = clone_children(&ids, built, vm);
-            Ok(allocate_tuple(values.into(), vm.heap))
+            let mut values = TupleVec::with_capacity(ids.len());
+            values.extend(clone_children(&ids, built, vm.heap));
+            Ok(Tuple::allocate(values, vm.heap))
         }
         MontyNode::NamedTuple {
             type_name,
@@ -918,30 +962,31 @@ fn import_node(
                     "NamedTuple field_names and values must have the same length",
                 ));
             }
-            let values = clone_children(&values, built, vm);
-            let field_name_strs: Vec<EitherStr> = field_names.into_iter().map(Into::into).collect();
-            let nt = NamedTuple::new(type_name, field_name_strs, values);
-            Ok(Value::Ref(vm.heap.allocate(HeapData::NamedTuple(Box::new(nt)))))
+            let values = clone_children(&values, built, vm.heap).collect();
+            let field_name_strs = field_names
+                .into_iter()
+                .map(|name| EitherStr::new(name, vm.heap))
+                .collect();
+            let nt = NamedTuple::new(EitherStr::new(type_name, vm.heap), field_name_strs, values);
+            Ok(Value::allocate(nt, vm.heap))
         }
         MontyNode::Dict(pairs) => {
             let pairs = clone_pairs(&pairs, built, vm);
-            let dict =
-                Dict::from_pairs(pairs, vm).map_err(|_| InvalidInputError::invalid_type("unhashable dict keys"))?;
-            Ok(Value::Ref(vm.heap.allocate(HeapData::Dict(dict))))
+            Dict::allocate_from_pairs(pairs, vm).map_err(|_| InvalidInputError::invalid_type("unhashable dict keys"))
         }
         MontyNode::Set(ids) => {
             let set = import_set(&ids, built, vm, "unhashable set element")?;
-            Ok(Value::Ref(vm.heap.allocate(HeapData::Set(set))))
+            Ok(Value::allocate(set, vm.heap))
         }
         MontyNode::FrozenSet(ids) => {
             let set = import_set(&ids, built, vm, "unhashable frozenset element")?;
             let frozenset = FrozenSet::from_set(set);
-            Ok(Value::Ref(vm.heap.allocate(HeapData::FrozenSet(frozenset))))
+            Ok(Value::allocate(frozenset, vm.heap))
         }
         MontyNode::Date(date) => {
             let value = date_type::from_ymd(date.year, i32::from(date.month), i32::from(date.day))
                 .map_err(|_| InvalidInputError::invalid_type("date"))?;
-            Ok(Value::Ref(vm.heap.allocate(HeapData::Date(value))))
+            Ok(Value::allocate(value, vm.heap))
         }
         MontyNode::DateTime(datetime) => {
             let MontyDateTime {
@@ -975,7 +1020,7 @@ fn import_node(
                 vm.heap,
             )
             .map_err(|_| InvalidInputError::invalid_type("datetime"))?;
-            Ok(Value::Ref(vm.heap.allocate(HeapData::DateTime(value))))
+            Ok(Value::allocate(value, vm.heap))
         }
         MontyNode::Time(time) => {
             let MontyTime {
@@ -1004,12 +1049,12 @@ fn import_node(
                 vm.heap,
             )
             .map_err(|_| InvalidInputError::invalid_type("time"))?;
-            Ok(Value::Ref(vm.heap.allocate(HeapData::Time(value))))
+            Ok(Value::allocate(value, vm.heap))
         }
         MontyNode::TimeDelta(delta) => {
             let delta = timedelta_type::new(delta.days, delta.seconds, delta.microseconds)
                 .map_err(|_| InvalidInputError::invalid_type("timedelta"))?;
-            Ok(Value::Ref(vm.heap.allocate(HeapData::TimeDelta(delta))))
+            Ok(Value::allocate(delta, vm.heap))
         }
         // The host's text is untrusted: it must parse as `Decimal(text)` would,
         // a malformed literal or out-of-range exponent being rejected rather than
@@ -1024,12 +1069,11 @@ fn import_node(
             } else {
                 let tz = TimeZone::new(tz.offset_seconds, tz.name)
                     .map_err(|_| InvalidInputError::invalid_type("timezone"))?;
-                Ok(Value::Ref(vm.heap.allocate(HeapData::TimeZone(tz))))
+                Ok(Value::allocate(tz, vm.heap))
             }
         }
         MontyNode::Exception { exc_type, arg } => {
-            let exc = SimpleException::new(exc_type, arg);
-            Ok(Value::Ref(vm.heap.allocate(HeapData::Exception(exc))))
+            Ok(ExceptionValue::allocate(SimpleException::new(exc_type, arg), vm.heap))
         }
         // A sandbox class the host hands back resolves to the class object
         // itself; a host class resolves to its single `HostClassType` entry,
@@ -1077,7 +1121,7 @@ fn import_node(
                     intern_host_class_type(class.name.clone(), class.id, class.is_dataclass, class_attrs, vm)?;
                 let (dict, vm) = dict_guard.into_parts();
                 let hc = HostClass::new(instance_id, class_id, dict);
-                Ok(Value::Ref(vm.heap.allocate(HeapData::HostClass(Box::new(hc)))))
+                Ok(Value::allocate(hc, vm.heap))
             }
             _ => {
                 let Value::Ref(class_id) = built[class_type.index()] else {
@@ -1096,28 +1140,28 @@ fn import_node(
             let dict = Dict::from_pairs(pairs, vm)
                 .map_err(|_| InvalidInputError::invalid_type("unhashable module attr keys"))?;
             let module = Module::host(name, id, dict);
-            Ok(Value::Ref(vm.heap.allocate(HeapData::Module(Box::new(module)))))
+            Ok(Value::allocate(module, vm.heap))
         }
-        MontyNode::Path(s) => Ok(Value::Ref(vm.heap.allocate(HeapData::Path(Path::new(s))))),
+        MontyNode::Path(s) => Ok(Path::allocate(s, vm.heap)),
         MontyNode::FileHandle(handle) => {
             let file = OpenFile::with_state(handle.path, handle.mode, handle.position);
-            Ok(Value::Ref(vm.heap.allocate(HeapData::OpenFile(Box::new(file)))))
+            Ok(Value::allocate(file, vm.heap))
         }
-        MontyNode::Type(t) => Ok(Value::Builtin(Builtins::Type(
-            t.to_internal().try_into().expect("host types are static"),
-        ))),
-        MontyNode::BuiltinFunction(f) => Ok(Value::Builtin(Builtins::Function(f))),
-        MontyNode::Function { name, .. } => Ok(vm.heap.get_ext_function(&name)),
+        MontyNode::Type(t) => Ok(Value::from(t.to_internal())),
+        MontyNode::BuiltinFunction(f) => Ok(Value::from(f)),
+        MontyNode::Function { name, is_async, .. } => Ok(vm.heap.get_ext_function(&name, is_async)),
         MontyNode::Repr(_) => Err(InvalidInputError::invalid_type("'Repr' is not a valid input value")),
         MontyNode::Cycle(_) => Err(InvalidInputError::invalid_type("'Cycle' is not a valid input value")),
     }
 }
 
 /// Owned clones of already-imported children.
-fn clone_children(ids: &[NodeId], built: &[Value], vm: &VM<'_>) -> Vec<Value> {
-    ids.iter()
-        .map(|id| built[id.index()].clone_with_heap(vm.heap))
-        .collect()
+fn clone_children<'a>(
+    ids: &'a [NodeId],
+    built: &'a [Value],
+    heap: &'a HeapReader<'_>,
+) -> impl ExactSizeIterator<Item = Value> + 'a {
+    ids.iter().map(|id| built[id.index()].clone_with_heap(heap))
 }
 
 /// Owned clones of already-imported `(key, value)` children.
@@ -1165,7 +1209,7 @@ fn intern_host_class_type(
 ) -> Result<HeapId, InvalidInputError> {
     let attrs =
         Dict::from_pairs(attr_pairs, vm).map_err(|_| InvalidInputError::invalid_type("unhashable class attr keys"))?;
-    let name = EitherStr::Heap(name);
+    let name = EitherStr::new(name, vm.heap);
     match vm.heap.resolve_host_type(&type_id) {
         Some(class_id) => {
             vm.heap.inc_ref(class_id);
@@ -1185,7 +1229,7 @@ fn intern_host_class_type(
 
 /// Clones every `(key, value)` pair out of a dict (or dataclass attrs) so
 /// recursive conversion cannot be invalidated by user code mutating it.
-fn snapshot_dict_pairs(dict: &Dict, heap: &Heap) -> Vec<(Value, Value)> {
+fn snapshot_dict_pairs(dict: &Dict, heap: &HeapReader<'_>) -> Vec<(Value, Value)> {
     dict.iter()
         .map(|(key, value)| (key.clone_with_heap(heap), value.clone_with_heap(heap)))
         .collect()

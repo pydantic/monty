@@ -16,26 +16,27 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    heap::{DropGuard, HeapData, HeapId},
+    heap::DropGuard,
     intern::StaticStrings,
     modules::ModuleFunctions,
-    os_dispatch::{value_as_bytes, value_as_path_str},
-    types::{List, Module, str::allocate_string},
+    os_dispatch::value_as_path_str,
+    types::{List, Module},
     value::Value,
 };
 
 /// The module's four functions.
+#[monty_macros::explicit_discriminants(checksum = 0x8df6_9c0c_fee5_fc83)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::Display, serde::Serialize, serde::Deserialize)]
 #[strum(serialize_all = "snake_case")]
 pub(crate) enum FnmatchFunctions {
-    Fnmatch,
-    Fnmatchcase,
-    Filter,
-    Translate,
+    Fnmatch = 0,
+    Fnmatchcase = 1,
+    Filter = 2,
+    Translate = 3,
 }
 
 /// Creates the `fnmatch` module.
-pub fn create_module(vm: &mut VM<'_>) -> HeapId {
+pub fn create_module(vm: &mut VM<'_>) -> Module {
     let mut module = Module::new(StaticStrings::Fnmatch, vm.interns);
     for (name, function) in [
         (StaticStrings::Fnmatch, FnmatchFunctions::Fnmatch),
@@ -45,7 +46,7 @@ pub fn create_module(vm: &mut VM<'_>) -> HeapId {
     ] {
         module.set_attr(name, Value::ModuleFunction(ModuleFunctions::Fnmatch(function)), vm);
     }
-    vm.heap.allocate(HeapData::Module(Box::new(module)))
+    module
 }
 
 /// Dispatches a call to one of the module's functions.
@@ -58,7 +59,7 @@ pub(super) fn call(vm: &mut VM<'_>, function: FnmatchFunctions, args: ArgValues)
             // `normcase` runs `os.fspath` on both, so a `Path` is accepted and a bad type gets its wording.
             let name = Text::from_path_like(name, vm)?;
             let pat = Text::from_path_like(pat, vm)?;
-            Ok(Value::Bool(fnmatchcase(&name, &pat, &vm.heap.tracker)?))
+            Ok(Value::Bool(fnmatchcase(&name, &pat, vm.heap.tracker())?))
         }
         FnmatchFunctions::Fnmatchcase => {
             let FnmatchcaseArgs { name, pat } = FnmatchcaseArgs::from_args(args, vm)?;
@@ -67,7 +68,7 @@ pub(super) fn call(vm: &mut VM<'_>, function: FnmatchFunctions, args: ArgValues)
             // The pattern compiles first, then the subject gets `re`'s wording.
             let pat = Text::from_pattern(pat, vm)?;
             let name = Text::from_subject(name, vm)?;
-            Ok(Value::Bool(fnmatchcase(&name, &pat, &vm.heap.tracker)?))
+            Ok(Value::Bool(fnmatchcase(&name, &pat, vm.heap.tracker())?))
         }
         FnmatchFunctions::Filter => {
             let FilterArgs { names, pat } = FilterArgs::from_args(args, vm)?;
@@ -77,7 +78,7 @@ pub(super) fn call(vm: &mut VM<'_>, function: FnmatchFunctions, args: ArgValues)
             let TranslateArgs { pat } = TranslateArgs::from_args(args, vm)?;
             defer_drop!(pat, vm);
             let pat = Text::from_pattern_str(pat, vm)?;
-            Ok(allocate_string(translate(&compile(&pat)), vm.heap))
+            Ok(Value::from_str(translate(&compile(&pat)), vm.heap))
         }
     }
 }
@@ -136,15 +137,15 @@ fn filter(names: Value, pat: Value, vm: &mut VM<'_>) -> RunResult<Value> {
         let (item, vm) = item_guard.as_parts_mut();
         // The source may yield without running bytecode, and every name is copied,
         // so the drain polls the limits itself as `list()` does.
-        vm.heap.tracker.check_memory_time_every(seen)?;
+        vm.heap.tracker().check_memory_time_every(seen)?;
         seen += 1;
         let name = Text::from_subject(item, vm)?;
-        if matches(&tokens, &pattern_subject(&name, &pat)?.chars, &vm.heap.tracker)? {
+        if matches(&tokens, &pattern_subject(&name, &pat)?.chars, vm.heap.tracker())? {
             out.push(item_guard.into_inner());
         }
     }
     let (out, vm) = out_guard.into_parts();
-    Ok(Value::Ref(vm.heap.allocate(HeapData::List(List::new(out)))))
+    Ok(List::allocate(out, vm.heap))
 }
 
 /// `fnmatchcase(name, pat)` on converted arguments.
@@ -156,14 +157,10 @@ fn fnmatchcase(name: &Text, pat: &Text, tracker: &ResourceTracker) -> RunResult<
 /// Checks that `name` and `pat` are both `str` or both `bytes`, raising `re`'s
 /// mixed-types errors otherwise, and lends `name` back.
 fn pattern_subject<'a>(name: &'a Text, pat: &Text) -> RunResult<&'a Text> {
-    match (name.is_bytes, pat.is_bytes) {
-        (true, false) => Err(ExcType::type_error(
-            "cannot use a string pattern on a bytes-like object",
-        )),
-        (false, true) => Err(ExcType::type_error(
-            "cannot use a bytes pattern on a string-like object",
-        )),
-        _ => Ok(name),
+    if name.is_bytes == pat.is_bytes {
+        Ok(name)
+    } else {
+        Err(ExcType::re_subject_mismatch(pat.is_bytes))
     }
 }
 
@@ -214,7 +211,7 @@ impl Text {
     fn extract(value: &Value, vm: &VM<'_>) -> Option<Self> {
         value_as_path_str(value, vm.heap, vm.interns)
             .map(Self::str)
-            .or_else(|| value_as_bytes(value, vm.heap, vm.interns).map(Self::bytes))
+            .or_else(|| value.as_bytes(vm).map(Self::bytes))
     }
 
     /// `str` or `bytes` text only, else `None`.
@@ -222,7 +219,7 @@ impl Text {
         if value.is_str(vm.heap) {
             value_as_path_str(value, vm.heap, vm.interns).map(Self::str)
         } else {
-            value_as_bytes(value, vm.heap, vm.interns).map(Self::bytes)
+            value.as_bytes(vm).map(Self::bytes)
         }
     }
 

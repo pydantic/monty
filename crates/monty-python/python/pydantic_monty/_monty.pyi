@@ -1,5 +1,6 @@
+import sys
 import uuid
-from collections.abc import Awaitable, Mapping
+from collections.abc import Awaitable, Iterable, Mapping
 from pathlib import Path
 from typing import Any, Callable, Literal, NoReturn, final
 
@@ -41,7 +42,10 @@ __all__ = [
     'MontyDisconnectError',
     'MontyError',
     'MontyFileHandle',
+    'MontyNamedTuple',
     'MontyRefusedError',
+    'MontyConfigurationError',
+    'MontyConnectError',
     'MontySession',
     'MontyShutdown',
     'MontySyntaxError',
@@ -444,6 +448,15 @@ class MontyClassProxy:
     instance's `id`, so passed back in it resolves to the live sandbox object
     (`attributes` not applied; a freed one raises) or, after a restore, re-enters
     as a host-backed copy built from `attributes`.
+
+    `==` and `hash()` follow the sandbox class where the host can replay it: a
+    `@dataclass` compares (and, when frozen, hashes) its fields. Sandbox code
+    never runs on the host, so a user-defined `__eq__` is replaced by `id`
+    comparison, as is any rule for a proxy whose attributes hold a host
+    object (whose own `__eq__` / `__hash__` would run). The hash follows `==`: the compared fields, or the `id` (even
+    for a user-defined `__hash__`). A class the sandbox cannot hash raises
+    `TypeError` from `hash()`, and proxies nested over 1000 deep through their
+    fields raise `RecursionError`.
     """
 
     @property
@@ -460,17 +473,17 @@ class MontyClassProxy:
 
     @property
     def attributes(self) -> dict[str, Any]:
-        """The instance's attributes as a plain dict."""
+        """A copy of the instance's attributes as a plain dict; editing it changes nothing."""
 
     def __repr__(self) -> str: ...
     def __eq__(self, value: object, /) -> bool: ...
+    def __hash__(self) -> int: ...
 
 @final
 class MontyClassTypeProxy:
-    """Read-only proxy for a host class the session has no class object for: a
-    `ClassType`, or `type(x)` of a `ClassInstance`, returned after a session
-    restore. It keeps the class `id`, so passed back in it is the same sandbox
-    type object.
+    """Read-only proxy for a sandbox-defined class or an unregistered host class.
+
+    Passing it back resolves the class by `id`. Proxies compare and hash by `id`.
     """
 
     @property
@@ -487,10 +500,48 @@ class MontyClassTypeProxy:
 
     @property
     def attributes(self) -> dict[str, Any]:
-        """The eager class attrs that crossed with the class, as a plain dict."""
+        """A copy of the eager class attrs that crossed with the class, as a plain dict; editing it changes nothing."""
 
     def __repr__(self) -> str: ...
     def __eq__(self, value: object, /) -> bool: ...
+    def __hash__(self) -> int: ...
+
+class MontyNamedTuple(tuple[Any, ...]):
+    """A namedtuple returned by the sandbox: a tuple whose fields are also attributes.
+
+    It supports the instance API of `collections.namedtuple` (`p.x`, `_fields`, `_asdict()`, `_replace()`,
+    `_make()`), but every sandbox namedtuple type shares this one class, so `type(p)` is `MontyNamedTuple`
+    and the sandbox's type name is `p._type_name`, such as `'Point'` or `'os.stat_result'`.
+    """
+
+    _type_name: str
+    """The sandbox type name, qualified by its module unless it is a built-in or `__main__` type."""
+    _fields: tuple[str, ...]
+    """The field names, in order."""
+
+    def __new__(cls, type_name: str, fields: tuple[str, ...], values: Iterable[Any]) -> Self: ...
+    def __getattr__(self, name: str) -> Any: ...
+    @property
+    def _field_defaults(self) -> dict[str, Any]:
+        """Always empty: sandbox namedtuples cross without their defaults."""
+
+    def _make(self, iterable: Iterable[Any]) -> Self:
+        """A new namedtuple of the same type from a sequence or iterable."""
+
+    def _replace(self, /, **kwds: Any) -> Self:
+        """A new namedtuple of the same type with the given fields replaced."""
+
+    if sys.version_info >= (3, 13):
+        def __replace__(self, /, **kwds: Any) -> Self: ...
+
+    def _asdict(self) -> dict[str, Any]:
+        """A new dict mapping field names to values."""
+
+    # tuple methods a field of the same name shadows, as on a real namedtuple
+    @property
+    def count(self) -> Any: ...  # pyright: ignore[reportIncompatibleMethodOverride]
+    @property
+    def index(self) -> Any: ...  # pyright: ignore[reportIncompatibleMethodOverride]
 
 @final
 class MontyStdTypeProxy:
@@ -531,7 +582,7 @@ class MontyCrashedError(MontyError):
 
     @property
     def timed_out(self) -> bool:
-        """`True` when a parent-side elapsed-time or CPU watchdog killed the worker."""
+        """`True` when a client-side elapsed-time or CPU watchdog killed the worker."""
 
     @property
     def exit_status(self) -> int | None:
@@ -574,6 +625,45 @@ class MontyDisconnectError(MontyError):
         """The recorded transport or protocol error, or `None` when the server sent a status."""
 
 @final
+class MontyConnectError(MontyError):
+    """Raised when a remote connection fails before a session opens.
+
+    This includes invalid URLs, DNS and TLS failures, timeouts, HTTP responses
+    that are not gRPC, and unexpected gRPC statuses. Nothing ran.
+    Cannot be constructed directly from Python.
+    """
+
+    @property
+    def status_code(self) -> str | None:
+        """The canonical gRPC code, or `None` when the server sent no status."""
+
+    @property
+    def status_message(self) -> str | None:
+        """The server's status message, or `None`."""
+
+    @property
+    def cause(self) -> str | None:
+        """The recognized policy reason in `monty-cause`, in `snake_case`, or `None`."""
+
+    @property
+    def transport_error(self) -> str | None:
+        """The underlying transport error, or `None` when the server sent a status."""
+
+@final
+class MontyConfigurationError(MontyError):
+    """Raised for invalid pool settings, malformed request metadata, or settings incompatible with the remote server.
+
+    CPU-mode pools and servers require a finite client `request_timeout`.
+    A worker or server refusing the session's configuration (deeply nested
+    `type_check_stubs`, an unknown profile) raises it as `session refused: …`
+    from the session's first request, which did not run, or from
+    `get_session_id()` when it opens the session alone; the session is lost.
+    Options the binding checks itself, such as `os_policy`, raise `TypeError`
+    or `ValueError` from `checkout()` instead.
+    Cannot be constructed directly from Python.
+    """
+
+@final
 class MontyRefusedError(MontyError):
     """Raised when the remote server refused to open a session's stream (remote transport only).
 
@@ -582,10 +672,11 @@ class MontyRefusedError(MontyError):
     the caller's credentials (`unauthenticated`) or what a valid credential
     asked for (`permission_denied`); it says which in `status_code`,
     `status_message` and `cause`. No session existed,
-    so nothing ran, and unlike `MontyDisconnectError` retrying is safe. A
-    server that could not be reached, or that answered with any other status
-    (such as `UNIMPLEMENTED` from a URL that is no Monty server), raises
-    `RuntimeError` instead.
+    so nothing ran. `retryable` identifies temporary refusals. A
+    server that could not be reached, that answered with any other status
+    (such as `UNIMPLEMENTED` from a URL that is no Monty server), or that is
+    no gRPC server at all (such as a web server's page), raises `MontyConnectError`
+    instead.
 
     Cannot be constructed directly from Python.
     """
@@ -604,6 +695,25 @@ class MontyRefusedError(MontyError):
         """The policy reason the server attached to the status, in `snake_case`
         (`capacity`, `caller_cap`, `unauthenticated`, `permission_denied`,
         `worker_unavailable`, ...), or `None` when it attached none this client knows."""
+
+    @property
+    def retryable(self) -> bool:
+        """`True` for `RESOURCE_EXHAUSTED` or `UNAVAILABLE`, not for credential errors.
+
+        This property classifies the status code. The server requests an
+        automatic checkout retry with `Retry-After`.
+        """
+
+    @property
+    def retry_after(self) -> float | None:
+        """Suggested delay in seconds from a single valid `Retry-After`, or `None`.
+
+        Both delay-seconds and HTTP dates are accepted. Past dates give zero;
+        delays are capped at one hour.
+        The pool retries a refused checkout once for a delay of at most two
+        seconds, within the five-second retry budget and the original
+        checkout and dial deadlines.
+        """
 
 @final
 class MontyShutdown(MontyError):
@@ -661,6 +771,7 @@ class Monty:
         max_checkouts_per_worker: int | None = 1000,
         feed_duration_limit_grace: float | None = 1.0,
         turn_duration_limit_grace: float | None = 1.0,
+        pre_warm: int = 0,
     ) -> Self:
         """
         Configure a worker pool; the workers are spawned by `with`.
@@ -673,11 +784,15 @@ class Monty:
             min_processes: Workers spawned eagerly, and a floor on live workers:
                 while the pool is open, background refills restore it after a
                 worker is recycled, crashes or is discarded.
+            pre_warm: Idle workers to keep ready beyond those checked out: each
+                one a checkout takes is replaced in the background, so the next
+                checkout usually finds one ready. They count against
+                `max_processes`; a larger `pre_warm` raises `MontyConfigurationError`.
             max_processes: Cap on live workers (defaults to the CPU count);
                 checkouts beyond it wait for a worker to be returned.
             checkout_timeout: Seconds `checkout()` waits for a free worker
                 before raising `TimeoutError`. `None` waits forever.
-            request_timeout: Per-turn parent-side deadline in seconds — a worker
+            request_timeout: Per-turn client-side deadline in seconds — a worker
                 that exceeds it is killed and the call raises `MontyCrashedError`
                 with `timed_out=True`. Trusted synchronous span and log callbacks
                 delay enforcement while they run. Backstops sandbox `limits`.
@@ -724,7 +839,8 @@ class Monty:
                 which the pool enforces itself.
             type_check: Type-check each fed snippet before executing it; each
                 successfully executed snippet is appended to the accumulated
-                context used for type-checking subsequent snippets.
+                context used for type-checking subsequent snippets. Feeds with
+                mounts prefer `.pyi` to `.py` when checking static imports.
             type_check_stubs: Stub declarations made available to type checking.
                 A host module's own stub is the `stubs` of its `ExternalModule`
                 in `external_modules`.
@@ -793,7 +909,8 @@ class MontySession:
 
         Blocks the calling thread (with the GIL released) while the worker
         runs; external functions, the `os` fallback, and print callbacks are
-        invoked in this process. Async external functions are not supported
+        invoked inline on the calling thread. Their context-variable changes
+        persist in the calling context. Async external functions are not supported
         here — use `AsyncMonty`.
 
         Arguments:
@@ -917,6 +1034,7 @@ class MontySession:
 
         The dump restores its `script_name` and type-check state.
         Checkout limits cap the restored limits. The execution clock must match.
+        The `checkout()`'s `os_policy` replaces the dump's.
         The class-instance store starts empty — it is host state and
         never part of a dump, so restored `ClassInstance` values fall back to
         `MontyClassProxy` stand-ins and method calls on them fail. Raises if
@@ -942,6 +1060,7 @@ class MontySession:
         Valid only on a fresh session, before any feed or load; raises
         `RuntimeError` otherwise. The dump restores its `script_name` and type-check state.
         Checkout limits cap the restored limits. The execution clock must match.
+        The `checkout()`'s `os_policy` replaces the dump's.
         The class-instance store starts empty — it is host state and
         never part of a dump, so restored `ClassInstance` values fall back to
         `MontyClassProxy` stand-ins and method calls on them fail. Raises if
@@ -1001,7 +1120,7 @@ class AsyncMonty:
     """
     Async context manager owning a pool of `monty` subprocess workers.
 
-    The async counterpart of `Monty`: worker I/O runs off the event loop, and
+    The async counterpart of `Monty`: worker I/O is non-blocking, and
     external functions may be coroutines.
 
     ```python
@@ -1023,11 +1142,20 @@ class AsyncMonty:
         max_checkouts_per_worker: int | None = 1000,
         feed_duration_limit_grace: float | None = 1.0,
         turn_duration_limit_grace: float | None = 1.0,
+        stream_async_calls: bool = False,
+        pre_warm: int = 0,
     ) -> Self:
         """
         Configure a worker pool; the workers are spawned by `async with`.
 
-        Arguments are identical to `Monty`.
+        Arguments are identical to `Monty`, plus:
+
+        Arguments:
+            stream_async_calls: Let a call to an `async def` host function that
+                the sandbox does not await at once go to the host without
+                suspending the worker, saving a round trip per call; errors
+                from such calls are raised at the `await`. Off by default, unlike
+                `AsyncMontyRemote`. See [starting calls without waiting](https://pydantic.dev/docs/monty/host-functions#starting-calls-without-waiting).
         """
 
     async def __aenter__(self) -> Self: ...
@@ -1062,7 +1190,7 @@ class AsyncMontyRemote:
     Async context manager owning a pool of remote `monty` workers reached over
     gRPC: one HTTP/2 connection to the configured URL, one stream per session.
     The intended peer is `monty-server` (the production server: one
-    `monty subprocess` child per stream, plus capacity/timeout policy and
+    `monty subprocess` worker per stream, plus capacity/timeout policy and
     graceful drain), but any server that admits the stream and bridges it to
     a worker fits — e.g. the dev relay `scripts/grpc_relay.py`.
 
@@ -1078,7 +1206,7 @@ class AsyncMontyRemote:
     status and raises `MontyDisconnectError` naming its `cause`; a stream it
     refuses to open raises `MontyRefusedError` the same way.
 
-    A server that stores sessions gives each one an ID (`session.session_id`)
+    A server that stores sessions gives each one an ID (`await session.get_session_id()`)
     instead of handing state back: `dump()` writes the current state to a
     record that never changes and returns its ID, and `load_session` /
     `load_snapshot` start a new session from either ID, in any process.
@@ -1106,27 +1234,40 @@ class AsyncMontyRemote:
         auto_resume: bool = True,
         max_decode_bytes: int | None = None,
         connect_headers: Callable[[], Mapping[str, str]] | None = None,
+        stream_async_calls: bool = True,
+        pre_warm: int = 0,
+        pre_warm_wait: bool = True,
     ) -> Self:
         """
         Configure a remote worker pool; the connection is made by the first
-        checkout (no workers are pre-warmed).
+        checkout, unless `pre_warm` opens sessions ahead of it.
 
         Arguments:
             url: `http://`/`https://` URL of the server — a relay, or any
                 server that bridges a stream to a worker. `ws://`/`wss://`
-                are read as those two.
+                are read as those two. An `https://` certificate is verified
+                against the operating system's trust store.
             max_processes: Cap on concurrent streams (defaults to the CPU
                 count); checkouts beyond it wait.
             checkout_timeout: Seconds `checkout()` waits for capacity before
                 raising `TimeoutError`. `None` waits forever.
+                This deadline also bounds the wait and stream open for an automatic
+                admission retry.
             request_timeout: Hard per-turn deadline in seconds (default 10.0) — a
                 worker that exceeds it has its connection killed and the call
                 raises `MontyCrashedError` with `timed_out=True`. It also bounds
                 opening the stream, including the server's admission (30
-                seconds when `None`). CPU-mode servers require a finite value.
+                seconds when `None`). CPU-mode servers require a finite value;
+                otherwise checkout raises `MontyConfigurationError`.
                 Pass `None` to wait indefinitely with wall-mode servers.
                 Under contention, this wall deadline can expire before a server
                 CPU budget. Choose it for the expected budgets and scheduling delays.
+
+                This deadline does not set the sleep cap. System sleeps return
+                normally after at most `sleep_system_max` (default ten seconds),
+                even if sandbox code asks for longer, unless `max_total_sleep_secs`
+                would be exceeded. Use `os_policy` with
+                `sleep='call_host'` and `OSAccess(max_sleep=None)` to handle full sleeps.
 
                 Note that `install_dependencies` is a turn too, so the default
                 10.0 is often too low for it — a real `uv pip install` can exceed
@@ -1137,6 +1278,12 @@ class AsyncMontyRemote:
                 at construction. Excludes wire buffers and Python conversion.
                 Exhaustion ends the session with a protocol error without replay.
                 Also caps each message's size, clamped between 64 KiB and the 256 MiB frame limit.
+            stream_async_calls: Let a call to an `async def` host function that
+                the sandbox does not await at once go to the host without
+                suspending the worker, saving a network round trip per call;
+                errors from such calls are raised at the `await`. On by default,
+                unlike the subprocess `AsyncMonty`. See [starting calls without
+                waiting](https://pydantic.dev/docs/monty/host-functions#starting-calls-without-waiting).
             connect_headers: The former name of `metadata`, accepted for one
                 release with a `DeprecationWarning`; passing both raises
                 `TypeError`.
@@ -1147,15 +1294,32 @@ class AsyncMontyRemote:
                 on the checking-out task, so it sees that task's contextvars
                 and must not block. Monty never interprets the values; names
                 are lowercase ASCII and values ASCII, duplicate names are
-                last-wins, also over the `traceparent` the Logfire integration
-                adds, a `user-agent` entry is put in front of the default one,
-                and a malformed name or value raises `RuntimeError` as the
-                session is entered.
+                last-wins, a `user-agent` entry is put in front of the default
+                one, and a malformed name or value raises
+                `MontyConfigurationError` as the session is entered.
             feed_duration_limit_grace: Client wall-time grace beyond
                 `max_feed_duration_secs` when the server uses wall time.
                 CPU mode uses the server's supervisor and grace instead.
                 `None` disables this client backstop. `request_timeout` stays independent.
             turn_duration_limit_grace: The same, for `max_turn_duration_secs`.
+            pre_warm: Sessions to keep open and ready, so a checkout takes one
+                instead of dialing. `__aenter__` opens them (see `pre_warm_wait`)
+                and they are replaced in the background as checkouts take them; a
+                checkout waits for one already dialing. They count against
+                `max_processes`; a larger `pre_warm` raises
+                `MontyConfigurationError`. A server may close one that waits too
+                long, which is then replaced. `metadata` is also called for each
+                of these sessions, from a pool thread without the caller's
+                contextvars. A checkout takes one only if its own `metadata` call
+                returned the same value; otherwise it closes the ready sessions
+                and dials for itself, so this helps only while `metadata` is stable:
+                leave it off when one pool's checkouts send different metadata,
+                such as per-user credentials.
+            pre_warm_wait: `__aenter__` waits until the `pre_warm` sessions are
+                open, raising if one cannot open (the default); `False` opens them
+                in the background instead, where a failed open is retried with a
+                backoff and not raised; a checkout that finds none ready dials
+                for itself and raises what that dial does.
             auto_resume: When a server that stores sessions drains one, open a
                 new stream, load the state it named into a new session and re-send the
                 request it did not run, instead of raising `MontyShutdown`; the
@@ -1194,9 +1358,11 @@ class AsyncMontyRemote:
                 `True` means the server never stores it on its own and it gets
                 no `session_id`; `False` asks for it to be stored; `None` takes
                 the server's default. Servers that store nothing ignore it.
-            profile: The name of the server-side profile to run the session
-                under; `None` takes the server's default. Sent to the server
-                as-is; the `monty` worker itself ignores it.
+            profile: The server-defined profile to run the session under;
+                Logfire Agent Sandboxes takes the UUID it generates for a
+                profile, which selects the volumes the session mounts. `None`
+                takes the server's default. Sent to the server as-is; the
+                `monty` worker itself ignores it.
         """
 
 @deprecated('`AsyncMontyWebsocket` is the former name of `AsyncMontyRemote`; use that instead.')
@@ -1234,14 +1400,14 @@ class AsyncMontySession:
         """
         Execute one snippet in the worker and return its result.
 
-        Worker I/O runs off the event loop; external functions (the callable
-        entries in `external_lookup`) may be coroutines, awaited concurrently.
+        Synchronous callbacks run inline in the awaiting task and can change its
+        context variables. Host coroutine functions inherit that context in separate
+        tasks. Print callbacks must be synchronous; blocking callback code blocks
+        the event loop.
         See `MontySession.feed_run` for the shared error types.
 
-        Host callbacks run in copies of the caller's Python context. With tracing
-        enabled, telemetry emitted inside callbacks is parented to the corresponding
-        Monty operation: the execution span for prints, or the host-call span for
-        external functions. Async external functions retain that context across awaits.
+        With tracing enabled, callback telemetry is parented to the execution span
+        for prints or to the corresponding host-call span for other callbacks.
 
         Arguments:
             code: The Python snippet to execute; its trailing expression value
@@ -1410,13 +1576,26 @@ class AsyncMontySession:
         on another thread (the getter never blocks on a running turn).
         """
 
-    @property
-    def session_id(self) -> bytes | None:
+    async def get_session_id(self) -> bytes | None:
         """The opaque ID a server that stores sessions gave this session.
 
         Pass it to `load_session` / `load_snapshot` to start a new session from
         the state as of this one's last park, from any process. `None` for local
         workers, ephemeral sessions and servers that store nothing.
+
+        Opens the session if no request has yet, which costs one round trip and
+        raises what that request would on a refused configuration. Waits for a
+        running turn, and after the session exits returns the last ID seen.
+        Raises `RuntimeError` before the session is entered.
+        """
+
+    @property
+    @deprecated('`session_id` is `None` until the first request opens the session; use `await get_session_id()`.')
+    def session_id(self) -> bytes | None:
+        """Deprecated: use `get_session_id()`.
+
+        The ID as last seen, which is `None` until the session's first request
+        (`feed_run`, `feed_start`, `load_*`, ...) opens it.
         """
 
 @final
@@ -1473,8 +1652,9 @@ class FunctionSnapshot:
     def trace_context(self) -> Context:
         """Return the suspension's OTel context, without activating it or resuming.
 
-        Preserves context entries captured at `feed_start` / `load_snapshot`; without Monty tracing,
-        returns that captured context unchanged. Raises `ImportError` without `opentelemetry-api`
+        Preserves context entries captured at `feed_start` / `load_snapshot`. Without Monty tracing,
+        its span is the one a remote server named for the suspension, else the captured context is
+        returned unchanged. Raises `ImportError` without `opentelemetry-api`
         or `RuntimeError` after resume. Previously returned contexts do not keep the span open.
         """
 
@@ -1574,7 +1754,7 @@ class FutureSnapshot:
 
 @final
 class AsyncFunctionSnapshot:
-    """Async sibling of `FunctionSnapshot`; `resume`/`resume_not_handled` are awaitable."""
+    """Async sibling of `FunctionSnapshot`; a resume claims it when the coroutine starts."""
 
     @property
     def allow_eager_await(self) -> bool:
@@ -1613,7 +1793,7 @@ class AsyncFunctionSnapshot:
 
 @final
 class AsyncNameLookupSnapshot:
-    """Async sibling of `NameLookupSnapshot`."""
+    """Async sibling of `NameLookupSnapshot`; a resume claims it when the coroutine starts."""
 
     @property
     def script_name(self) -> str: ...
@@ -1638,7 +1818,7 @@ class AsyncNameLookupSnapshot:
 
 @final
 class AsyncFutureSnapshot:
-    """Async sibling of `FutureSnapshot`."""
+    """Async sibling of `FutureSnapshot`; a resume claims it when the coroutine starts."""
 
     @property
     def script_name(self) -> str: ...

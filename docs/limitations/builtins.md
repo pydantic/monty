@@ -6,17 +6,18 @@ Python.
 
 ## Implemented builtin functions
 
-`abs`, `all`, `any`, `bin`, `chr`, `divmod`, `enumerate`, `eval`, `exec`, `filter`,
-`format`, `getattr`, `hasattr`, `hash`, `hex`, `id`, `isinstance`, `iter`, `len`,
+`abs`, `all`, `any`, `ascii`, `bin`, `callable`, `chr`, `delattr`, `divmod`, `enumerate`, `eval`, `exec`, `filter`,
+`format`, `getattr`, `hasattr`, `hash`, `hex`, `id`, `isinstance`, `issubclass`, `iter`, `len`,
 `locals`, `map`, `max`, `min`, `next`, `oct`, `open`, `ord`, `pow`, `print`, `repr`,
 `reversed`, `round`, `setattr`, `sorted`, `sum`, `type`, `zip`.
 `eval`, `exec` and `locals` are described in [eval_exec.md](eval_exec.md).
 
 ## Implemented type constructors (also builtins)
 
-`bool`, `bytes`, `complex`, `dict`, `float`, `frozenset`, `int`, `list`, `range`,
-`set`, `slice`, `str`, `tuple`. Exception classes (`ValueError`,
+`bool`, `bytes`, `classmethod`, `complex`, `dict`, `float`, `frozenset`, `int`, `list`, `object`, `property`, `range`,
+`set`, `slice`, `staticmethod`, `str`, `super`, `tuple`. Exception classes (`ValueError`,
 `TypeError`, etc.) are also names in the builtin namespace.
+See [classes](classes.md#object) for limitations on `object`.
 
 ## Builtins that are NOT implemented
 
@@ -25,26 +26,47 @@ These raise `NameError`:
 - **Code objects and imports**: `compile`, `__import__`.
 - **Namespace introspection**: `globals`, `vars`, `dir`.
 - **Interactive**: `input`, `breakpoint`, `help`.
-- **Decorators / descriptors**: `classmethod`, `staticmethod`, `property`,
-    `super`. (`@property` on functions is not recognized; use a method.)
-- **Construction / coercion**: `bytearray`, `memoryview`, `object`, `ascii`.
-- **Other**: `callable`, `delattr`, `issubclass`, `aiter`, `anext`.
+- **Construction / coercion**: `bytearray`, `frozendict`, `memoryview`, `sentinel`.
+- **Other**: `aiter`, `anext`.
 
-`super()` is the biggest practical omission: with no class inheritance either
-(see [classes.md](classes.md)), there is no inheritance mechanism at all.
+## The `builtins` module
+
+`import builtins` gives a module whose attributes are the builtins above, the exception classes Monty exposes as
+builtin names (see [exceptions.md](exceptions.md)), and the constants `True`, `False`, `None`, `Ellipsis`, `NotImplemented` and
+`__debug__`.
+It differs from CPython's:
+
+- **Read-only.** Assigning an attribute raises
+    `AttributeError: 'module' object has no attribute 'len' and no __dict__ for setting new attributes`;
+    deleting one raises `AttributeError: 'module' object has no attribute 'len'`.
+    In CPython `builtins.len = f` succeeds and changes what the bare name `len` means in every module;
+    Monty resolves bare builtin names from a fixed table, so no write can change them.
+- **Only implemented builtins.** The names listed as not implemented above, the exception classes Monty lacks
+    (such as `ExceptionGroup` and `StopAsyncIteration`), `__import__` and `__build_class__` raise `AttributeError`.
+    So do module dunders such as `__name__`, `__doc__`, `__spec__` and `__dict__`.
+- **Not shared.** Each `import builtins` builds a new module object, as for other native modules
+    (see [modules.md](modules.md)).
+- **`repr()`** is `<module 'builtins'>`, without CPython's `(built-in)`.
 
 ## Behavioural divergences
 
-- **No `__class__` on builtin values** — `[].__class__`, `list.__class__` and
-    `list[int].__class__` raise `AttributeError`; only instances of Monty classes
-    carry it (see [classes.md](classes.md)). Use `type(x)`.
-- **Builtin methods are call-only** — reading one without calling it raises
-    `AttributeError`, so `[1].append`, `'a'.upper`, `{}.get`, `dict.fromkeys`
-    and `list.__class_getitem__` cannot be assigned, passed as a callback or
-    reached through `getattr`. Call them directly (`list.__class_getitem__(int)`).
-- **Large integer literal identity** — separate occurrences of the same literal outside the `i64` range are not
-    deduplicated, so `a = 18446744073709551616; b = 18446744073709551616; a is b` is `False` where CPython may reuse a
-    single constant and return `True`.
+- **Sequence repetition counts outside the index range** raise `OverflowError: cannot fit 'int' into an index-sized integer`.
+    CPython 3.15's specialized `str` and `bytes` repetition sometimes reports `Python int too large to convert to C ssize_t` instead.
+- **`__class__` on builtin instances** — some builtin instances, such as lists, raise `AttributeError`
+    when reading `__class__`. Use `type(x)`.
+- **Call-only builtin methods.** Reading `list.__class_getitem__` or `int.bit_length` raises `AttributeError`,
+    even though `list.__class_getitem__(int)` and `(3).bit_length()` work.
+    Direct calls to registered special methods include `list.__getitem__(items, 0)` and `str.__format__('x', '>5')`.
+    Counter's Python-defined methods have additional receiver restrictions (see [collections.md](collections.md#counter)).
+- **`__contains__` exists only on `dict`, `set` and `frozenset`.** Reading it raises `AttributeError` on `list`,
+    `tuple`, named tuples, `str`, `bytes`, `range`, `collections.deque` and dict key and item views, where CPython
+    defines it too; use `item in x`.
+- **Date method receivers.** Direct calls to supported `date` methods accept `datetime` receivers (see [datetime.md](datetime.md)).
+- **`str.translate()`** — a table entry (from a dict or `str.maketrans()`) that maps to a surrogate code point
+    (`0xD800`–`0xDFFF`) raises `ValueError: character mapping must be in range(0x110000)`, because Monty strings cannot
+    hold lone surrogates.
+- **Large integer literal identity** — `a = 18446744073709551616; b = 18446744073709551616; a is b` is `False`
+    in Monty for literals outside the signed 64-bit range. CPython may return `True`.
     Repeated loads of one literal share its identity; use `==` to compare numeric values.
 - **`hash(x)`** — Monty hashes `str`, `bytes`, `float`, `complex` and every container with
     its own algorithm, so the values differ from CPython's. Only `bool`,
@@ -65,30 +87,18 @@ These raise `NameError`:
     Monty also stops a set walk once it has yielded the set's starting length,
     where CPython keeps going: replacing each element as it is visited yields
     every replacement in CPython but only the original elements in Monty.
-- **`is` and `id()` on short strings** — equal strings of 2–15 UTF-8 bytes stored
-    inline share identity by content. Separate runtime results such as `bin(4)` can therefore
-    compare identical and return the same `id()`, where CPython gives those
-    results distinct identities.
-- **copying a dict or rebuilding a set re-hashes the keys** — CPython copies the
-    hash table, so `d.copy()`, `dict(d)`, `{**d}`, `defaultdict.copy()`,
-    `Counter.copy()`, `set(s)` and `frozenset(s)` never call a key's `__hash__`.
-    Monty re-inserts each element, so a key with a custom `__hash__` sees it
-    called again — observable through a counter or other side effect, and a
-    `__hash__` that raises makes the copy fail where CPython's succeeds. Only
-    `set.copy()` clones the storage directly and matches CPython. `copy.copy`
-    inherits this for dicts (see [copy.md](copy.md)).
-- **dict/set lookups under a mutating `__eq__`** — like CPython, a lookup
-    (`in`, `d[k]`, `set.remove`, …) whose user `__eq__` mutates the container
-    keeps probing rather than raising, and a mutation that only *adds* colliding
-    keys never makes it repeat a comparison. Monty re-reads the colliding
-    candidates after each comparison where CPython walks the live probe chain, so
-    an `__eq__` that moves the entry being compared restarts the probe and
-    re-compares the other candidates from scratch — extra `__eq__` calls CPython
-    would not make (CPython restarts and re-compares too, but only after a resize
-    or when that entry's own slot changed). An `__eq__` that adds a colliding key
-    on *every* comparison never finishes in either engine; under a duration
-    limit Monty raises `TimeoutError`. No mutation pattern can panic or corrupt either
-    engine.
+- **`is` and `id()` on short strings** — equal strings of 2–15 UTF-8 bytes can share an identity.
+    For example, `bin(4) is bin(4)` is `True` in Monty and `False` in CPython.
+- **Some dict copies re-hash the keys** — `{**d}` and `copy.copy(d)` call `__hash__` again in Monty, but not in CPython.
+    A `__hash__` that raises can make the copy fail. `dict(d)`, `defaultdict(factory, d)`, `d.copy()` and `Counter.copy()`
+    do not call key methods while copying. Neither does updating an empty `Counter` from a dict before applying
+    keyword counts. `set.copy()` and `frozenset(f)` on a frozenset do not re-hash elements.
+- **Equality callbacks while copying dicts** — Monty's copies that reuse hashes do not call key `__eq__`.
+    CPython may call it when copying a dict after deletions; the call can raise or change which keys survive.
+- **Dict/set lookups under a mutating `__eq__`** can repeat comparisons with other keys more often than CPython if
+    `__eq__` moves the entry being compared. Adding colliding keys alone does not repeat comparisons in Monty.
+    If `__eq__` adds a colliding key on every comparison, the lookup does not finish on its own.
+    Monty raises `TimeoutError` if it hits a duration limit.
 - **Set algebra under a mutating `__eq__`** — `-`, `&`, `^`, in-place intersection (`&=`), and their method
     forms walk one of the two sets while user `__eq__` code can run. Monty
     raises `RuntimeError: Set changed size during iteration` if that code adds
@@ -97,44 +107,28 @@ These raise `NameError`:
     is snapshotted before the operation begins, so mutating that one is never
     observed at all — `s | t` and `t.update(s)` see all of `s`'s original
     elements even when `__eq__` clears `s` partway through, where CPython's
-    merge stops early. A mutation that empties the set being *probed* rather
-    than walked is a resize to neither engine, but they still answer from
-    different sides of it: with `s`'s own `__eq__` clearing `s`,
-    `s.isdisjoint(t)` is `False` in Monty, which keeps the comparison that
-    matched, and `True` in CPython, which restarts the probe and finds the set
-    empty.
-    In-place `|=`, `-=`, `^=`, and `&=` also snapshot their right operand before mutation.
-    Changes to that operand made by user `__eq__` are not observed.
-- **Dict-view set operators re-hash the view's own keys** — `d.keys() - s`,
-    `|`, `^`, `isdisjoint` and the reflected forms collect those keys through a
-    live, resize-checked walk that calls `__hash__` on each one. CPython probes
-    with each key's stored hash and mostly does not call it at all. So a
-    `__hash__` — or a colliding `__eq__` — that resizes the dict raises
-    `RuntimeError: dictionary changed size during iteration` in Monty where
-    CPython completes, as in `d.keys() - s`; CPython raises too wherever its own
-    walk observes the change, as in `s - d.keys()` and `d.items() - s`.
-    `d.keys() & s` diverges the other way: Monty always walks the other operand
-    and probes the live dict, so the view's keys are never hashed and the
-    intersection completes, while CPython walks the view whenever the dict is no
-    larger than the other operand — hashing each of its keys into that operand —
-    and so raises where Monty returns a result.
-    The operand that is *not* the view is snapshotted before the operation
-    begins, so mutating that one is never observed. Absent mutation every result
-    agrees. Set-to-set operators do not re-hash at all, and dict-view equality
-    (`d.keys() == s`) raises exactly where CPython does.
-- **`enumerate`, `zip`, `map`, `filter` and `reversed` are eager, not lazy** —
-    each drains its source and returns a `list`, so `type(enumerate(x)).__name__`
-    is `'list'` rather than `'enumerate'`. Observable several ways: a
-    side-effecting callable runs for every item at the call itself rather than as
-    the result is consumed; the whole result is held in memory at once, so an
-    infinite iterator (e.g. `map(f, itertools.count())`) never returns and runs
-    until a resource limit trips; the result can be indexed and re-iterated, which
-    CPython forbids; and mutating the source from inside the loop body is never
-    observed, so containers that detect mutation during iteration (`dict`, `set`,
-    `collections.deque`) will not raise when looped over via one of these. `zip`
-    and multi-iterable `map` stop at the shortest input, so pairing an infinite
-    iterable with a finite or empty one stays bounded. A plain `for x in container` is lazy and does detect mutation.
+    merge stops early.
+    With `s`'s own `__eq__` clearing `s` on a match, `s.isdisjoint(t)` returns `False` in Monty and `True` in CPython.
+    In-place `|=`, `-=`, `^=`, and `&=` ignore changes that `__eq__` makes to their right operand.
+    The same applies to `difference_update()`, `intersection_update()`, `symmetric_difference_update()`, and `update()`
+    for `set` or `frozenset` arguments.
+- **Dict-view set operators re-hash the view's own keys** — `d.keys() - s`, `|`, `^` and their reflected forms call
+    `__hash__` on each key; CPython usually does not. If `__hash__` or a colliding `__eq__` resizes the dict, Monty
+    raises `RuntimeError: dictionary changed size during iteration` even in cases where CPython completes, such as
+    `d.keys() - s`. Changes to the operand that is not the view are ignored.
+    With a `frozenset` on the left and a keys or items view on the right, `-`, `|`, and `^` return a `frozenset`
+    rather than a `set`.
+- **`enumerate`, `zip` and `reversed` are eager, not lazy** — each returns a `list`, so
+    `type(enumerate(x)).__name__` is `'list'` rather than `'enumerate'`.
+    The whole result is held in memory, and `enumerate(itertools.count())` never returns until a resource limit trips.
+    Results can be indexed and re-iterated, unlike CPython's iterators.
+    Mutating the source from inside the loop body is not observed, so `dict`, `set` and `collections.deque` do not
+    report mutation during iteration through these builtins.
+    `zip` stops at the shortest input, so pairing an infinite iterable with a finite or empty one stays bounded.
     See [itertools.md](itertools.md).
+- **`map` and `filter` callbacks cannot suspend through synchronous consumers**, such as `sorted(map(f, xs))`.
+    Use `list()`, a comprehension or explicit `next()` when the callback needs to call the host.
+    Their iterator attributes have the restrictions listed in [iter.md](iter.md).
 - **Arity-error wording for some str/bytes methods** — a handful of
     keyword-accepting methods (e.g. `str.split`, `str.rsplit` and the `bytes`
     equivalents) report too-many-arguments as `split expected at most 2 arguments, got 3`, where CPython 3.14's Argument
@@ -143,33 +137,23 @@ These raise `NameError`:
     (`encode`, `decode`,
     `expandtabs`, `splitlines`, `replace`, …) already match; the remainder
     need a per-function `at_most_total` audit.
-- **`getattr(obj, name)`** — if the resolved attribute would be an async
-    coroutine, external function, or OS call, raises `TypeError: "getattr(): attribute is not a simple value"` rather
-    than returning a
-    bound method object. Use direct attribute access (`obj.name(...)`) for
-    these.
 - **`int(x, base=10)`** — string/bytes parsing accepts ASCII digits only;
     CPython also accepts non-ASCII Unicode decimal digits (`int('١٢')` == 12),
     which Monty rejects with `invalid literal for int() with base 10`.
 - **`float(x)`** — string parsing accepts ASCII digits only; CPython also accepts Unicode decimal digits
     (`float('١.٥')` == 1.5), which Monty rejects with `could not convert string to float`.
-- **`bytes(source)`** — an iterable of ints is not supported: CPython's
-    `bytes([65, 66])` == `b'AB'`, Monty raises `TypeError: cannot convert 'list' object to bytes`. The int /
-    str-with-encoding / bytes source forms
-    all work. A count above `i64` (`bytes(2**70)`) raises the same shape of `TypeError`
-    (`cannot convert 'int' object to bytes`), not CPython's
-    `OverflowError: cannot fit 'int' into an index-sized integer`.
-- **`slice`** — `start`, `stop` and `step` are readable, but `slice.indices(length)` is not implemented and
-    raises `AttributeError: 'slice' object has no attribute 'indices'`.
+- **`slice`** — slice bounds and the `length` argument to `slice.indices(length)` are saturated to `i64::MIN`/`i64::MAX` when outside the `i64` range; sequence lengths are represented as `usize`.
+- **User-defined equality in range membership** — Monty does not iterate over the range to compare an arbitrary
+    probe with its elements. CPython can fall back to that comparison for objects outside its integer fast path.
 - **`isinstance(obj, T)`** — `T` must be a built-in type (`int`, `str`,
     `list`, ...), a built-in exception class, a sandbox-defined class (see
     [classes.md](classes.md)), a `|` union of those (see [typing.md](typing.md)),
     or a tuple of those. Passing a host-supplied dataclass / namedtuple as the
     second argument raises `TypeError`.
 - **`iter()`** — see [iter.md](iter.md) for iterator and `iter(callable, sentinel)` divergences.
-- **`pow(base, exp, mod)` with integer operands** rejects negative exponents with `ValueError`
-    instead of computing a modular inverse. Non-modular exponents whose result cannot be materialized raise
-    `OverflowError` (see [resource_limits.md](resource_limits.md)).
+- **`pow(base, exp)` and `base ** exp` with integer operands** raise `OverflowError: exponent too large` for positive exponents above `2**64 - 1`, except for bases 0, 1 and -1.
+    Within that range, an oversized result can still exceed the [memory budget](../resource-limits.md#memory).
+- **`pow(base, exp, mod)`** with large operands can run past the [execution-time budget](../resource-limits.md#time) before Monty stops it.
 - **`pow(base, exp)` and `**` with float operands and a real result** — overflow raises
     `OverflowError` like CPython, always worded
     `(34, 'Numerical result out of range')` (glibc's `strerror(ERANGE)`; CPython
@@ -177,13 +161,9 @@ These raise `NameError`:
     text as one string rather than CPython's `(34, '...')` tuple.
 - **`sorted(iterable, *, key=None, reverse=False)`** — `key` and `reverse`
     must be passed by keyword; positional forms raise `TypeError`.
-- **`round(n, ndigits)`** — `ndigits` values outside the i64 range are
-    clamped by sign. For floats this matches CPython (which clamps to
-    `Py_ssize_t`); for an int `n` with a hugely negative `ndigits`, CPython
-    tries to materialise `10**-ndigits` and dies with `MemoryError` where
-    Monty returns `0` immediately.
-- **`print`** — writes via the host print callback. `file=`, `flush=` are
-    not honoured; `sep=` and `end=` are.
+- **`round(n, ndigits)` for an int `n`** — `ndigits` values outside the i64 range are clamped by sign.
+    For a hugely negative `ndigits`, CPython tries to materialise `10**-ndigits` and dies with `MemoryError`
+    where Monty returns `0` immediately.
 - **Identity of host-supplied callables** — host functions passed in as inputs
     (`MontyObject::function(...)`) lose their host object identity at the sandbox
     boundary. Live external functions are identified by lookup name, so distinct

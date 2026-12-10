@@ -9,6 +9,7 @@
 
 use std::fmt::Write;
 
+use monty_macros::pyattrs;
 use monty_types::FormatComplex;
 
 use crate::{
@@ -19,13 +20,14 @@ use crate::{
     hash::{HashValue, hash_f64},
     heap::{Heap, HeapData, HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
+    py_attrs::PyAttrs,
     py_value::PyValue,
     types::{
-        LazyHeapSet, PyTrait, Type,
-        str::{StringRepr, allocate_string},
+        LazyHeapSet, PyTrait, Type, TypeRef,
+        str::{PyStr, StringRepr},
         r#type::strip_underscores,
     },
-    value::{EitherStr, Value, eq_f64},
+    value::{Value, eq_f64},
 };
 
 /// A Python `complex`: real and imaginary IEEE doubles.
@@ -58,7 +60,7 @@ impl Complex {
 
     /// Allocates this complex on the heap, handing back the owning value.
     pub(crate) fn into_value(self, heap: &Heap) -> Value {
-        Value::Ref(heap.allocate(HeapData::Complex(self)))
+        Value::allocate(self, heap)
     }
 
     /// `-z`.
@@ -378,8 +380,8 @@ fn init_single(value: Value, vm: &mut VM<'_>) -> RunResult<Value> {
         return Ok(value);
     }
     defer_drop!(value, vm);
-    let parsed = match value.as_either_str(vm.heap) {
-        Some(text) => Some(parse(text.as_str(vm.interns))?),
+    let parsed = match value.as_str(vm) {
+        Some(text) => Some(parse(text)?),
         // `Decimal.__complex__`; Decimals take no part in complex arithmetic.
         None if let PyValue::Decimal(d) = value.py_value(vm) => Some(Complex::new(d.get(vm.heap).to_f64()?, 0.0)),
         None => operand(value, vm)?.map(widen),
@@ -425,37 +427,30 @@ impl FromValue for Part {
     const EXPECTED_TYPE_NAME: Option<&'static str> = Some("a real number");
 
     fn from_value(value: Value, vm: &mut VM<'_>) -> Result<Self, FromValueFail> {
-        let result = if let PyValue::Decimal(d) = value.py_value(vm) {
-            // `Decimal.__float__`, as for `complex(Decimal)`.
-            d.get(vm.heap).to_f64().map(Self::Real).map_err(FromValueFail::Raise)
+        let decimal_res = match value.py_value(vm) {
+            PyValue::Decimal(d) => Some(d.get(vm.heap).to_f64().map(Self::Real).map_err(FromValueFail::Raise)),
+            _ => None,
+        };
+        if let Some(res) = decimal_res {
+            value.drop_with(vm);
+            res
         } else {
             match operand(&value, vm) {
-                Ok(Some(Operand::Real(r))) => Ok(Self::Real(r)),
-                Ok(Some(Operand::Complex(c))) => Ok(Self::Complex(c)),
-                Ok(None) => Err(FromValueFail::WrongType),
-                Err(err) => Err(FromValueFail::Raise(err)),
+                Ok(Some(Operand::Real(r))) => {
+                    value.drop_with(vm);
+                    Ok(Self::Real(r))
+                }
+                Ok(Some(Operand::Complex(c))) => {
+                    value.drop_with(vm);
+                    Ok(Self::Complex(c))
+                }
+                Ok(None) => Err(FromValueFail::WrongType(value)),
+                Err(err) => {
+                    value.drop_with(vm);
+                    Err(FromValueFail::Raise(err))
+                }
             }
-        };
-        value.drop_with(vm);
-        result
-    }
-}
-
-/// `complex.from_number(x)`: a number or complex, never a string.
-pub(crate) fn class_from_number(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let value = args.get_one_arg("complex.from_number", vm.heap)?;
-    if let Value::Ref(id) = &value
-        && matches!(vm.heap.get(*id), HeapData::Complex(_))
-    {
-        return Ok(value);
-    }
-    defer_drop!(value, vm);
-    match operand(value, vm)? {
-        Some(op) => Ok(widen(op).into_value(vm.heap)),
-        None => Err(ExcType::type_error(format!(
-            "must be real number, not {}",
-            value.py_type_name(vm)
-        ))),
+        }
     }
 }
 
@@ -567,12 +562,8 @@ impl HeapItem for Complex {
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, Complex> {
-    fn py_type(&self, _vm: &VM<'h>) -> Type {
-        Type::Complex
-    }
-
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
+    fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
+        Type::Complex.into()
     }
 
     /// Equal to another complex part-wise, and to a real number when the
@@ -580,7 +571,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Complex> {
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         let c = *self.get(vm.heap);
         Ok(match other {
-            Value::Ref(id) if let HeapData::Complex(o) = vm.heap.get(*id) => Some(c.eq(*o)),
+            value if let Some(o) = value.get_as::<Complex>(vm.heap) => Some(c.eq(*o)),
             _ => eq_f64(c.real, other, vm).map(|real_eq| real_eq && c.imag == 0.0),
         })
     }
@@ -618,7 +609,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Complex> {
             imag: c.imag,
         }
         .to_string();
-        Ok(allocate_string(text, vm.heap))
+        Ok(Value::from_str(text, vm.heap))
     }
 
     fn py_abs_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -737,18 +728,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Complex> {
         Ok(Some(widen(base).pow(c)?.into_value(vm.heap)))
     }
 
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        if attr.static_string(vm.interns) == Some(StaticStrings::Conjugate) {
-            let c = *self.get(vm.heap);
-            args.check_zero_args("complex.conjugate", vm.heap)?;
-            return Ok(CallResult::Value(c.conjugate().into_value(vm.heap)));
-        }
-        Err(ExcType::attribute_error_method(Type::Complex, attr, args, vm))
-    }
-
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let c = *self.get(vm.heap);
-        Ok(match attr.static_string(vm.interns) {
+        Ok(match attr.static_string(vm) {
             Some(StaticStrings::Real) => Some(CallResult::Value(Value::Float(c.real))),
             Some(StaticStrings::Imag) => Some(CallResult::Value(Value::Float(c.imag))),
             _ => None,
@@ -757,11 +739,43 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Complex> {
 
     /// `real` and `imag` exist but are read-only, which CPython words differently
     /// from a missing attribute.
-    fn py_set_attr(&mut self, name: &EitherStr, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+    fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         value.drop_with(vm);
-        Err(match name.static_string(vm.interns) {
+        Err(match name.static_string(vm) {
             Some(StaticStrings::Real | StaticStrings::Imag) => ExcType::attribute_error_readonly(),
-            _ => ExcType::attribute_error_no_setattr(&self.py_type_name(vm), name.as_str(vm.interns)),
+            _ => ExcType::attribute_error_no_setattr(&self.py_type_name(vm), name.as_str(vm)),
         })
+    }
+}
+
+pub(crate) struct PyComplexImpl;
+
+#[pyattrs]
+impl<'heap> PyAttrs<'heap> for PyComplexImpl {
+    type Receiver = HeapObjectRead<'heap, Complex>;
+
+    #[pymethod(Conjugate)]
+    fn conjugate<'h>(value: &mut HeapObjectRead<'h, Complex>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let c = *value.get(vm.heap);
+        args.check_zero_args("complex.conjugate", vm.heap)?;
+        Ok(c.conjugate().into_value(vm.heap))
+    }
+
+    #[pyclassmethod(FromNumber)]
+    fn from_number(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        let value = args.get_one_arg("complex.from_number", vm.heap)?;
+        if let Value::Ref(id) = &value
+            && matches!(vm.heap.get(*id), HeapData::Complex(_))
+        {
+            return Ok(CallResult::Value(value));
+        }
+        defer_drop!(value, vm);
+        match operand(value, vm)? {
+            Some(op) => Ok(CallResult::Value(widen(op).into_value(vm.heap))),
+            None => Err(ExcType::type_error(format!(
+                "must be real number, not {}",
+                value.py_type_name(vm)
+            ))),
+        }
     }
 }

@@ -103,7 +103,7 @@ pub(crate) fn repr_items_fmt(
 /// and stops (tested in `resource_limits.rs`). A memory error propagates instead,
 /// since a truncated repr would let the feed carry on past `max_memory`.
 pub(crate) fn repr_should_truncate(i: usize, vm: &VM<'_>) -> RunResult<bool> {
-    match vm.heap.tracker.check_memory_time_every(i) {
+    match vm.heap.tracker().check_memory_time_every(i) {
         Ok(()) => Ok(false),
         Err(ResourceError::Time { .. }) => Ok(true),
         Err(err) => Err(err.into()),

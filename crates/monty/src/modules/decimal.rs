@@ -6,14 +6,12 @@
 
 use crate::{
     args::ArgValues,
-    builtins::Builtins,
     bytecode::VM,
     exception_private::{ExcType, RunResult},
-    heap::{HeapData, HeapId},
     intern::StaticStrings,
     modules::ModuleFunctions,
     types::{
-        BuiltinType, Module, NamedTupleClass, allocate_string,
+        Module, NamedTupleClass, Type,
         decimal::{
             context::{MAX_EMAX, MAX_PREC, MIN_EMIN, MIN_ETINY, Rounding},
             py_context::{self, IEEE_CONTEXT_MAX_BITS, Template},
@@ -23,16 +21,17 @@ use crate::{
 };
 
 /// The functions of the `decimal` module.
+#[monty_macros::explicit_discriminants(checksum = 0x99d1_733d_2b53_6f20)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::Display, serde::Serialize, serde::Deserialize)]
 pub(crate) enum DecimalFunctions {
     #[strum(serialize = "getcontext")]
-    Getcontext,
+    Getcontext = 0,
     #[strum(serialize = "setcontext")]
-    Setcontext,
+    Setcontext = 1,
     #[strum(serialize = "localcontext")]
-    Localcontext,
+    Localcontext = 2,
     #[strum(serialize = "IEEEContext")]
-    IeeeContext,
+    IeeeContext = 3,
 }
 
 /// The signal and condition classes, as `(attribute, exception type)`.
@@ -66,18 +65,10 @@ const ROUNDING_NAMES: [StaticStrings; 8] = [
 ];
 
 /// Creates the `decimal` module.
-pub fn create_module(vm: &mut VM<'_>) -> HeapId {
+pub fn create_module(vm: &mut VM<'_>) -> Module {
     let mut module = Module::new(StaticStrings::DecimalMod, vm.interns);
-    module.set_attr(
-        StaticStrings::DecimalType,
-        Value::Builtin(Builtins::Type(BuiltinType::Decimal)),
-        vm,
-    );
-    module.set_attr(
-        StaticStrings::ContextType,
-        Value::Builtin(Builtins::Type(BuiltinType::DecimalContext)),
-        vm,
-    );
+    module.set_attr(StaticStrings::DecimalType, Value::from(Type::Decimal), vm);
+    module.set_attr(StaticStrings::ContextType, Value::from(Type::DecimalContext), vm);
     for (name, function) in [
         (StaticStrings::Getcontext, DecimalFunctions::Getcontext),
         (StaticStrings::Setcontext, DecimalFunctions::Setcontext),
@@ -87,10 +78,10 @@ pub fn create_module(vm: &mut VM<'_>) -> HeapId {
         module.set_attr(name, Value::ModuleFunction(ModuleFunctions::Decimal(function)), vm);
     }
     for (name, exc_type) in EXCEPTIONS {
-        module.set_attr(name, Value::Builtin(Builtins::ExcType(exc_type)), vm);
+        module.set_attr(name, Value::from(Type::from(exc_type)), vm);
     }
     for (name, rounding) in ROUNDING_NAMES.into_iter().zip(Rounding::ALL) {
-        module.set_attr(name, allocate_string(rounding.name(), vm.heap), vm);
+        module.set_attr(name, Value::from_str(rounding.name(), vm.heap), vm);
     }
     for (name, template) in [
         (StaticStrings::DefaultContext, Template::Default),
@@ -112,15 +103,15 @@ pub fn create_module(vm: &mut VM<'_>) -> HeapId {
     }
     module.set_attr(StaticStrings::HaveThreads, Value::Bool(true), vm);
     module.set_attr(StaticStrings::HaveContextvar, Value::Bool(true), vm);
-    module.set_attr(StaticStrings::DunderVersion, allocate_string("1.70", vm.heap), vm);
+    module.set_attr(StaticStrings::DunderVersion, Value::from_str("1.70", vm.heap), vm);
     module.set_attr(
         StaticStrings::DunderLibmpdecVersion,
-        allocate_string("4.0.1", vm.heap),
+        Value::from_str("4.0.1", vm.heap),
         vm,
     );
     let decimal_tuple = decimal_tuple_class(vm);
     module.set_attr(StaticStrings::DecimalTuple, decimal_tuple, vm);
-    vm.heap.allocate(HeapData::Module(Box::new(module)))
+    module
 }
 
 /// `decimal.DecimalTuple`, the named tuple class `Decimal.as_tuple()` builds.
@@ -134,7 +125,7 @@ fn decimal_tuple_class(vm: &mut VM<'_>) -> Value {
     let name = field(StaticStrings::DecimalTuple);
     let module = Value::InternString(vm.interns.intern_static(StaticStrings::DecimalMod));
     let class = NamedTupleClass::new(name, fields, Vec::new(), module);
-    Value::Ref(vm.heap.allocate(HeapData::NamedTupleClass(Box::new(class))))
+    Value::allocate(class, vm.heap)
 }
 
 /// Dispatches a `decimal` module function.

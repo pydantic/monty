@@ -12,15 +12,15 @@ use std::{
 
 use super::LazyHeapSet;
 use crate::{
-    args::ArgValues,
+    args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::HashValue,
-    heap::{HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
+    heap::{DropGuard, HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
-    types::{PyTrait, Type},
-    value::{EitherStr, Value},
+    types::{PyTrait, Tuple, Type, TypeRef, str::PyStr},
+    value::Value,
 };
 
 /// Python slice object representing start:stop:step indices.
@@ -80,7 +80,7 @@ impl Slice {
             _ => return Err(ExcType::type_error_at_most("slice", 3, pos_args.len())),
         };
 
-        Ok(Value::Ref(vm.heap.allocate(HeapData::Slice(slice))))
+        Ok(Value::allocate(slice, vm.heap))
     }
 
     /// Computes concrete indices for a sequence of the given length.
@@ -139,8 +139,7 @@ impl Slice {
 /// Used for slice construction from both the `slice()` builtin and
 /// `[start:stop:step]` syntax, and for the `start`/`end` arguments of the
 /// sequence searches (`str.find`, `bytes.startswith`, ...) that accept `None`
-/// for the same purpose — CPython gives them all the same converter, hence the
-/// same "or None" in the `TypeError`.
+/// for the same purpose.
 pub(crate) fn value_to_option_i64(value: &Value, vm: &mut VM<'_>) -> RunResult<Option<i64>> {
     match value {
         Value::None => Ok(None),
@@ -151,11 +150,34 @@ pub(crate) fn value_to_option_i64(value: &Value, vm: &mut VM<'_>) -> RunResult<O
     }
 }
 
-/// [`value_to_option_i64`] for the `index()` searches that do **not** accept
-/// `None` (`list.index`, `tuple.index`, `deque.index`), whose `TypeError` drops
-/// the "or None" because they have no bound to leave unset.
+/// Positional arguments shared by `list.index` and `tuple.index`.
+#[derive(FromArgs)]
+#[from_args(name = "index", style = unpack)]
+struct SequenceIndexArgs {
+    #[from_args(pos_only)]
+    value: Value,
+    #[from_args(pos_only, default = Value::Int(0))]
+    start: Value,
+    #[from_args(pos_only, default = Value::Int(i64::MAX))]
+    stop: Value,
+}
+
+/// Returns the search value and coerced bounds before the caller reads the sequence length.
+pub(crate) fn sequence_index_args(args: ArgValues, name: &str, vm: &mut VM<'_>) -> RunResult<(Value, i64, i64)> {
+    let SequenceIndexArgs { value, start, stop } =
+        SequenceIndexArgs::from_args(args.reject_kwargs(name, vm.heap)?, vm)?;
+    let bounds = (start, stop);
+    defer_drop!(bounds, vm);
+    let mut value = DropGuard::new(value, vm);
+    let vm = value.ctx();
+    let start = value_to_i64_bound(&bounds.0, vm)?;
+    let stop = value_to_i64_bound(&bounds.1, vm)?;
+    Ok((value.into_inner(), start, stop))
+}
+
+/// Converts a bound for searches that do not accept `None`, such as `list.index`.
 pub(crate) fn value_to_i64_bound(value: &Value, vm: &mut VM<'_>) -> RunResult<i64> {
-    saturating_slice_index(value, vm)?.ok_or_else(ExcType::type_error_slice_indices_no_none)
+    saturating_slice_index(value, vm)?.ok_or_else(ExcType::type_error_slice_indices)
 }
 
 /// [`value_to_option_i64`] normalized against a sequence length, which is the
@@ -234,17 +256,12 @@ fn normalize_index(index: i64, length: i64, lower: i64, upper: i64) -> i64 {
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, Slice> {
-    fn py_type(&self, _vm: &VM<'h>) -> Type {
-        Type::Slice
-    }
-
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        // Slices don't have a length in Python
-        None
+    fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
+        Type::Slice.into()
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        let Some(HeapReadOutput::Slice(other)) = other.read_heap(vm) else {
+        let Some(other) = other.read_as::<Slice>(vm.heap) else {
             return Ok(None);
         };
         let a = self.get(vm.heap);
@@ -273,13 +290,35 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Slice> {
         Ok(f.write_char(')')?)
     }
 
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let this = self.get(vm.heap);
-        match attr.static_string(vm.interns) {
+        match attr.static_string(vm) {
             Some(StaticStrings::Start) => Ok(Some(CallResult::Value(option_i64_to_value(this.start)))),
             Some(StaticStrings::Stop) => Ok(Some(CallResult::Value(option_i64_to_value(this.stop)))),
             Some(StaticStrings::Step) => Ok(Some(CallResult::Value(option_i64_to_value(this.step)))),
             _ => Ok(None),
+        }
+    }
+
+    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
+        match attr.static_string(vm) {
+            Some(StaticStrings::Indices) => {
+                let args = args.reject_kwargs("slice.indices", vm.heap)?;
+                let len_val = args.get_one_arg("slice.indices", vm.heap)?;
+                defer_drop!(len_val, vm);
+                let index = len_val.saturating_index(vm)?;
+                if index < 0 {
+                    return Err(ExcType::value_error("length should not be negative"));
+                }
+                let len_usize = usize::try_from(index).unwrap_or(usize::MAX);
+                let this = self.get(vm.heap);
+                let (start, stop, step) = this.indices(len_usize)?;
+                Ok(CallResult::Value(Tuple::three(
+                    [Value::Int(start), Value::Int(stop), Value::Int(step)],
+                    vm.heap,
+                )))
+            }
+            _ => Err(ExcType::attribute_error_method(Type::Slice, attr, args, vm)),
         }
     }
 }
@@ -328,7 +367,7 @@ pub(crate) fn slice_collect_iterator<Iter: DoubleEndedIterator + Clone, U, T: Fr
 
     let mut i = 0usize;
     let final_collect_op = |item| -> RunResult<U> {
-        vm.heap.tracker.check_time_every(i)?;
+        vm.heap.tracker().check_time_every(i)?;
         i += 1;
         Ok(collect_map(item))
     };

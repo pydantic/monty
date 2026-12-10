@@ -238,6 +238,32 @@ try:
 except IndexError as e:
     assert str(e) == 'no such group'
 
+# === start(), end() and span() take group names too ===
+assert m.start('first') == 0
+assert m.end('first') == 5
+assert m.span('second') == (6, 11)
+m = re.search(r'(?P<first>\w+)?@(?P<second>\w+)', '@host')
+assert m is not None
+assert m.start('first') == -1
+assert m.end('first') == -1
+assert m.span('first') == (-1, -1)
+assert m.span('second') == (1, 5)
+for method in (m.start, m.end, m.span):
+    try:
+        method('nonexistent')
+        assert False, 'non-existent named group should raise IndexError'
+    except IndexError as e:
+        assert str(e) == 'no such group'
+# Names built at runtime past the inline string capacity are heap strings
+m = re.search(r'(?P<a_long_group_name>\w+)', 'word')
+assert m is not None
+assert m.span('a_long_' + 'group_name') == (0, 4)
+try:
+    m.start('a_long_' + 'missing_name')
+    assert False, 'non-existent named group should raise IndexError'
+except IndexError as e:
+    assert str(e) == 'no such group'
+
 # === m.group() with multiple arguments ===
 m = re.search(r'(\w+)\s+(\w+)\s+(\w+)', 'a b c')
 assert m is not None
@@ -286,3 +312,36 @@ try:
     assert False, 'groupdict pos + kwarg should raise'
 except TypeError as e:
     assert str(e) == 'groupdict() takes at most 1 argument (2 given)', f'dup: {e}'
+
+# === m.groups(default) ===
+m = re.search(r'(\w+)?@(\w+)(!)?', '@host')
+assert m is not None
+assert m.groups() == (None, 'host', None)
+assert m.groups('N/A') == ('N/A', 'host', 'N/A')
+assert m.groups(default=0) == (0, 'host', 0)
+assert m.groups(None) == (None, 'host', None)
+fill = []
+assert m.groups(fill)[0] is fill
+assert re.match(r'(a)', 'a').groups('N/A') == ('a',)
+
+for call, message in [
+    (lambda: m.groups(wrong='N/A'), "groups() got an unexpected keyword argument 'wrong'"),
+    (lambda: m.groups('N/A', default='N/A'), 'groups() takes at most 1 argument (2 given)'),
+    (lambda: m.groups(1, 2), 'groups() takes at most 1 argument (2 given)'),
+]:
+    try:
+        call()
+        assert False, 'expected TypeError'
+    except TypeError as e:
+        assert str(e) == message
+
+# === Named group repeated zero times ===
+# fancy-regex before 0.19.2 panicked building a match for this pattern
+p = re.compile('(?P<n>a){0}')
+m = p.match('b')
+assert m is not None
+assert m.span() == (0, 0)
+assert m.group('n') is None
+assert m.groupdict() == {'n': None}
+assert re.findall('(?P<n>a){0}b', 'ab b') == ['', '']
+assert re.sub('(?P<n>a){0}b', 'X', 'abb') == 'aXX'

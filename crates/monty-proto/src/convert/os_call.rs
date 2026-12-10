@@ -1,17 +1,18 @@
-//! Conversions for `OsCall` suspensions: the typed wire arms of
-//! `monty.v1.OsCall` and [`OsFunctionCall`] map 1:1, so payloads (write data,
-//! paths) *move* between the wire and the call — never clone. The one
-//! value-typed argument (`Getenv.default`) indexes the message's arena.
+//! Conversions between `monty.v1.OsCall` and [`OsFunctionCall`].
+//! Payloads move between the wire and the call without cloning.
+//! The value-typed argument `Getenv.default` indexes the message's arena.
 
 use std::{collections::HashSet, time::Duration};
 
 use monty_types::{
-    GetenvArgs, ImportArgs, MAX_TIMEZONE_OFFSET_SECONDS, MIN_TIMEZONE_OFFSET_SECONDS, MkdirCallArgs, MontyPath,
-    MontyTimeZone, MontyUuid, OpenCallArgs, OsFunctionCall, PathBytesDataArgs, PathStringDataArgs, RenameCallArgs,
-    ScanArgs, SourceRange, TypeHintsTarget, UrandomArgs, sleep_duration, unstable,
+    CreateExclusiveCallArgs, GetenvArgs, ImportArgs, MAX_TIMEZONE_OFFSET_SECONDS, MIN_TIMEZONE_OFFSET_SECONDS,
+    MkdirCallArgs, MontyPath, MontyTimeZone, MontyUuid, OpenCallArgs, OsFunctionCall, PathBytesDataArgs,
+    PathStringDataArgs, RenameCallArgs, ScanArgs, SourceRange, TypeHintsTarget, UrandomArgs, WriteBytesAtArgs,
+    sleep_duration, unstable,
 };
 
 use crate::{
+    BudgetVec,
     convert::{ProtoConvertError, root_object},
     pb::{
         self, TimeZone, Unit,
@@ -74,9 +75,19 @@ fn call_to_proto(call: OsFunctionCall) -> (os_call::Call, Option<WireArena>) {
         OsFunctionCall::AppendText(a) => Call::AppendText(text_write(a)),
         OsFunctionCall::WriteBytes(a) => Call::WriteBytes(bytes_write(a)),
         OsFunctionCall::AppendBytes(a) => Call::AppendBytes(bytes_write(a)),
+        OsFunctionCall::WriteBytesAt(a) => Call::WriteBytesAt(os_call::WriteBytesAt {
+            path: a.path.into_string(),
+            offset: a.offset,
+            data: a.data.into(),
+        }),
         OsFunctionCall::Open(a) => Call::Open(os_call::Open {
             path: a.path.into_string(),
             mode: a.mode.as_str().to_owned(),
+        }),
+        OsFunctionCall::CreateExclusive(a) => Call::CreateExclusive(os_call::CreateExclusive {
+            path: a.path.into_string(),
+            mode: a.mode.as_str().to_owned(),
+            permissions: a.permissions,
         }),
         OsFunctionCall::Mkdir(a) => Call::Mkdir(os_call::Mkdir {
             path: a.path.into_string(),
@@ -122,6 +133,14 @@ fn call_to_proto(call: OsFunctionCall) -> (os_call::Call, Option<WireArena>) {
         }),
         OsFunctionCall::ImportStubs(modules) => Call::ImportStubs(os_call::ImportStubs {
             modules: modules.into(),
+            file: None,
+        }),
+        OsFunctionCall::ImportTypeFile(a) => Call::ImportStubs(os_call::ImportStubs {
+            modules: BudgetVec::default(),
+            file: Some(os_call::Import {
+                module: a.module,
+                search_path: a.search_path.into(),
+            }),
         }),
         OsFunctionCall::GetTypeHints(target) => Call::GetTypeHints(os_call::GetTypeHints {
             target: Some(match target {
@@ -164,10 +183,34 @@ impl TryFrom<os_call::Call> for OsFunctionCall {
             os_call::Call::AppendText(a) => Self::AppendText(text_args(a)),
             os_call::Call::WriteBytes(a) => Self::WriteBytes(bytes_args(a)),
             os_call::Call::AppendBytes(a) => Self::AppendBytes(bytes_args(a)),
+            os_call::Call::WriteBytesAt(a) => {
+                let args = WriteBytesAtArgs {
+                    path: MontyPath::new(a.path),
+                    offset: a.offset,
+                    data: a.data.into(),
+                };
+                args.validate().map_err(|reason| ProtoConvertError::InvalidValue {
+                    field: "WriteBytesAt.offset",
+                    reason: reason.to_owned(),
+                })?;
+                Self::WriteBytesAt(args)
+            }
             os_call::Call::Open(o) => Self::Open(OpenCallArgs {
                 mode: o.mode.parse().map_err(|_| ProtoConvertError::InvalidFileMode(o.mode))?,
                 path: MontyPath::new(o.path),
             }),
+            os_call::Call::CreateExclusive(c) => {
+                let args = CreateExclusiveCallArgs {
+                    path: MontyPath::new(c.path),
+                    mode: c.mode.parse().map_err(|_| ProtoConvertError::InvalidFileMode(c.mode))?,
+                    permissions: c.permissions,
+                };
+                args.validate().map_err(|reason| ProtoConvertError::InvalidValue {
+                    field: "CreateExclusive.permissions",
+                    reason: reason.to_owned(),
+                })?;
+                Self::CreateExclusive(args)
+            }
             os_call::Call::Mkdir(m) => Self::Mkdir(MkdirCallArgs {
                 path: MontyPath::new(m.path),
                 parents: m.parents,
@@ -205,6 +248,18 @@ impl TryFrom<os_call::Call> for OsFunctionCall {
                 search_path: i.search_path.into_iter().collect(),
             }),
             os_call::Call::ImportStubs(i) => {
+                if let Some(file) = i.file {
+                    if !i.modules.is_empty() || file.search_path.is_empty() {
+                        return Err(ProtoConvertError::InvalidValue {
+                            field: "ImportStubs.file",
+                            reason: "file lookup requires a search path and no host module names".to_owned(),
+                        });
+                    }
+                    return Ok(Self::ImportTypeFile(ImportArgs {
+                        module: file.module,
+                        search_path: file.search_path.into_iter().collect(),
+                    }));
+                }
                 // the worker asks about each module once; a repeat would multiply the host's factory work
                 let modules: Vec<String> = i.modules.into_iter().collect();
                 let mut seen = HashSet::with_capacity(modules.len());
@@ -254,8 +309,8 @@ fn timezone_to_proto(tz: MontyTimeZone) -> TimeZone {
     }
 }
 
-/// Validates a child-supplied fixed offset into the range `datetime.timezone`
-/// accepts, so a compromised child cannot hand the host an impossible zone.
+/// Validates a worker-supplied fixed offset into the range `datetime.timezone`
+/// accepts, so a compromised worker cannot hand the host an impossible zone.
 fn timezone_from_proto(tz: TimeZone) -> Result<MontyTimeZone, ProtoConvertError> {
     if !(MIN_TIMEZONE_OFFSET_SECONDS..=MAX_TIMEZONE_OFFSET_SECONDS).contains(&tz.offset_seconds) {
         return Err(ProtoConvertError::InvalidValue {
@@ -274,7 +329,7 @@ fn timezone_from_proto(tz: TimeZone) -> Result<MontyTimeZone, ProtoConvertError>
 
 /// Validates wire seconds into a `Duration`.
 ///
-/// A child may be compromised, so a NaN, negative or unrepresentable delay is
+/// A worker may be compromised, so a NaN, negative or unrepresentable delay is
 /// refused here rather than reaching a host that would convert it — and panic
 /// doing so.
 fn field_sleep_duration(seconds: f64, field: &'static str) -> Result<Duration, ProtoConvertError> {

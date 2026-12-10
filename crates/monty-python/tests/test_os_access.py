@@ -24,6 +24,57 @@ from pydantic_monty import CallbackFile, MemoryFile, MontyRuntimeError, OSAccess
 # Alias for brevity in tests
 P = PurePosixPath
 
+
+def test_create_exclusive_callback_preserves_collisions():
+    osa = OSAccess([MemoryFile('/existing', 'original')])
+    handle = osa(
+        name='Path.create_exclusive',
+        args=(P('/new'), 'wb'),
+        kwargs={'permissions': 0o600},
+        is_async=False,
+    )
+    assert (handle.path, handle.mode, handle.position) == snapshot(('/new', 'wb', 0))
+    assert osa.path_read_bytes(P('/new')) == snapshot(b'')
+    assert osa.path_stat(P('/new')).st_mode & 0o777 == snapshot(0o600)
+    for path in ['/existing', '/new']:
+        with pytest.raises(FileExistsError):
+            osa.path_create_exclusive(P(path), 'w', permissions=0o600)
+    assert osa.path_read_text(P('/existing')) == snapshot('original')
+
+
+def test_create_exclusive_validation_precedes_mutation():
+    osa = OSAccess([MemoryFile('/existing', 'original')])
+    for permissions in [-1, 0o1000]:
+        with pytest.raises(ValueError, match='permissions must be between'):
+            osa.path_create_exclusive(P('/new'), 'w', permissions=permissions)
+    for permissions in [0o001, 0o010, 0o100, 0o777]:
+        with pytest.raises(ValueError, match='execute permission bits'):
+            osa.path_create_exclusive(P('/new'), 'w', permissions=permissions)
+    with pytest.raises(ValueError, match='update modes'):
+        osa.path_create_exclusive(P('/new'), 'w+', permissions=0o600)
+    with pytest.raises(FileNotFoundError):
+        osa.path_create_exclusive(P('/missing/new'), 'w', permissions=0o600)
+    with pytest.raises(FileExistsError):
+        osa.path_create_exclusive(P('/'), 'w', permissions=0o600)
+    assert osa.path_exists(P('/new')) == snapshot(False)
+    assert osa.path_read_text(P('/existing')) == snapshot('original')
+
+
+@pytest.mark.parametrize('mode', ['w', 'wb', 'a', 'ab'])
+def test_create_exclusive_handle_works_in_sandbox(monty_run: RunMonty, mode: str):
+    osa = OSAccess()
+    handle = osa.path_create_exclusive(P('/new'), mode, permissions=0o600)
+    content = b'created' if handle.binary else 'created'
+    result = monty_run(
+        'f.write(content); f.close(); f.closed',
+        inputs={'f': handle, 'content': content},
+        os=osa,
+        skip_type_check=True,
+    )
+    assert result is True
+    assert osa.path_read_bytes(P('/new')) == snapshot(b'created')
+
+
 # =============================================================================
 # OSAccess Initialization & Validation
 # =============================================================================
@@ -913,17 +964,18 @@ def test_path_open_returns_monty_file_handle():
 
 
 def test_path_open_normalizes_mode():
-    """`mode='rt'` is canonicalized to `'r'`. `+` modes are rejected (see
-    `test_path_open_rejects_plus_modes`)."""
+    """Text spellings and binary update spellings expose canonical modes."""
     fs = OSAccess([MemoryFile('/data/file.txt', content='x')])
     assert fs.path_open(P('/data/file.txt'), 'rt').mode == snapshot('r')
+    handle = fs.path_open(P('/data/file.txt'), 'wb+')
+    assert handle.mode == 'wb+'
+    assert (handle.binary, handle.readable, handle.writable) == (True, True, True)
 
 
-def test_path_open_rejects_plus_modes():
-    """`+` (update) modes are rejected — Monty's wrapper has no read-position
-    tracking, so honoring them would silently destroy data on the first write."""
+def test_path_open_rejects_deferred_update_modes():
+    """Only binary write/update mode is supported."""
     fs = OSAccess([MemoryFile('/data/file.txt', content='x')])
-    for mode in ('r+', 'rb+', 'r+b', 'w+', 'wb+', 'a+', 'ab+'):
+    for mode in ('r+', 'rb+', 'r+b', 'w+', 'a+', 'ab+'):
         with pytest.raises(ValueError) as exc_info:
             fs.path_open(P('/data/file.txt'), mode)
         assert exc_info.value.args[0] == snapshot("update modes ('+') are not yet supported")

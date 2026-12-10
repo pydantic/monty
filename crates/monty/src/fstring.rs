@@ -667,7 +667,9 @@ impl fmt::Display for FormatError {
 ///
 /// Returns a `ValueError` if the format type character is incompatible with the value type.
 pub fn format_with_spec(value: &Value, spec: &ParsedFormatSpec, vm: &mut VM<'_>) -> Result<String, RunError> {
-    let value_type = value.py_type(vm);
+    let value_type_ref = value.py_type(vm);
+    // A class instance formats like any other non-numeric object.
+    let value_type = value_type_ref.native().unwrap_or(Type::Object);
 
     // Bool is an `int` subclass: every integer/float presentation applies to it
     // using the numeric value (`1`/`0`), so treat it as an int for dispatch
@@ -701,7 +703,7 @@ pub fn format_with_spec(value: &Value, spec: &ParsedFormatSpec, vm: &mut VM<'_>)
         return format_string(
             value.as_str(vm).expect("string type checked above"),
             spec,
-            &vm.heap.tracker,
+            vm.heap.tracker(),
         );
     }
 
@@ -746,7 +748,7 @@ pub fn format_with_spec(value: &Value, spec: &ParsedFormatSpec, vm: &mut VM<'_>)
             format!(
                 "Unknown format code '{}' for object of type '{}'",
                 c.as_char(),
-                value_type.name(vm.heap, vm.interns)
+                value_type_ref.name(vm.heap, vm.interns)
             ),
         )
         .into());
@@ -839,40 +841,40 @@ pub fn format_with_spec(value: &Value, spec: &ParsedFormatSpec, vm: &mut VM<'_>)
         if finite_parts > 0 {
             // Fractional grouping (`f"{v:.{p}_f}"`) weaves in one separator per
             // three emitted digits, so the native string reaches ~4/3 × precision
-            // before `allocate_string` accounts for it; budget the separators too.
+            // before `Value::from_str` accounts for it; budget the separators too.
             let separators = if spec.frac_grouping.is_some() {
                 precision.saturating_sub(1) / 3
             } else {
                 0
             };
-            check_repeat_size(precision.saturating_add(separators), finite_parts, &vm.heap.tracker)?;
+            check_repeat_size(precision.saturating_add(separators), finite_parts, vm.heap.tracker())?;
         }
     }
 
     match (value.py_value(vm), spec.type_char) {
         (PyValue::Int(integer), _) => integer.format_spec(spec, vm),
-        (PyValue::Complex(value), _) => format_complex(*value.get(vm.heap), spec, &vm.heap.tracker),
+        (PyValue::Complex(value), _) => format_complex(*value.get(vm.heap), spec, vm.heap.tracker()),
 
         // Float formatting. A type-less spec with no precision uses the repr
         // (shortest) digits, *not* `g` — only an explicit `g`/`G` or a type-less
         // spec that carries a precision selects the `g` algorithm.
-        (PyValue::Float(f), None) if spec.precision.is_none() => format_float_default(f, spec, &vm.heap.tracker),
+        (PyValue::Float(f), None) if spec.precision.is_none() => format_float_default(f, spec, vm.heap.tracker()),
         // `n` on a float behaves like `g` (locale-aware in CPython; C-locale
         // here, so plain `g`).
         (PyValue::Float(f), None | Some(TypeChar::G | TypeChar::GUpper | TypeChar::N)) => {
-            format_float_g(f, spec, &vm.heap.tracker)
+            format_float_g(f, spec, vm.heap.tracker())
         }
-        (PyValue::Float(f), Some(TypeChar::F | TypeChar::FUpper)) => format_float_f(f, spec, &vm.heap.tracker),
-        (PyValue::Float(f), Some(TypeChar::E)) => format_float_e(f, spec, false, &vm.heap.tracker),
-        (PyValue::Float(f), Some(TypeChar::EUpper)) => format_float_e(f, spec, true, &vm.heap.tracker),
-        (PyValue::Float(f), Some(TypeChar::Percent)) => format_float_percent(f, spec, &vm.heap.tracker),
+        (PyValue::Float(f), Some(TypeChar::F | TypeChar::FUpper)) => format_float_f(f, spec, vm.heap.tracker()),
+        (PyValue::Float(f), Some(TypeChar::E)) => format_float_e(f, spec, false, vm.heap.tracker()),
+        (PyValue::Float(f), Some(TypeChar::EUpper)) => format_float_e(f, spec, true, vm.heap.tracker()),
+        (PyValue::Float(f), Some(TypeChar::Percent)) => format_float_percent(f, spec, vm.heap.tracker()),
 
         // No type specifier on a non-string value: convert to string and
         // format. (`str` values are handled by the short-circuit above.)
         (_, None) => {
             let s = value.py_str(vm)?;
             defer_drop!(s, vm);
-            format_string(s.as_str(vm).expect("py_str returns str"), spec, &vm.heap.tracker)
+            format_string(s.as_str(vm).expect("py_str returns str"), spec, vm.heap.tracker())
         }
 
         // Type mismatch errors
@@ -881,7 +883,7 @@ pub fn format_with_spec(value: &Value, spec: &ParsedFormatSpec, vm: &mut VM<'_>)
             format!(
                 "Unknown format code '{}' for object of type '{}'",
                 c.as_char(),
-                value_type.name(vm.heap, vm.interns)
+                value_type_ref.name(vm.heap, vm.interns)
             ),
         )
         .into()),
@@ -891,7 +893,7 @@ pub fn format_with_spec(value: &Value, spec: &ParsedFormatSpec, vm: &mut VM<'_>)
 impl<'h> PyInt<'h> {
     /// Formats an integer after the caller has validated its numeric presentation.
     fn format_spec(&self, spec: &ParsedFormatSpec, vm: &VM<'h>) -> RunResult<String> {
-        let tracker = &vm.heap.tracker;
+        let tracker = vm.heap.tracker();
         self.with_value(
             vm,
             |value| match spec.type_char {
@@ -1428,7 +1430,7 @@ pub fn format_int_base(
 /// is always `Type::Int` here.
 ///
 /// `tracker` guards the radix conversion: `BigInt::to_str_radix` materializes
-/// the full digit string on the (untracked) Rust heap before `allocate_string`
+/// the full digit string on the (untracked) Rust heap before `Value::from_str`
 /// runs, so a huge `LongInt` formatted as `:b`/`:o`/`:x` could allocate gigabytes
 /// outside the resource limit (`f"{1 << n:b}"`). Each radix render is size-checked
 /// up front against `tracker`.

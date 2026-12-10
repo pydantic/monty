@@ -10,38 +10,44 @@
 //! turns, the liveness signal a relay behind a proxy relies on.
 
 use std::{
+    cmp::min,
     collections::VecDeque,
     error::Error,
     fmt::Display,
+    hash::{BuildHasher, RandomState},
     sync::{Arc, Once, OnceLock},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use bytes::Bytes;
 use h2::Reason;
-use http::uri::PathAndQuery;
+use http::{Response, StatusCode, uri::PathAndQuery};
 use monty_proto::{
     FrameError, MAX_FRAME_LEN, encode_to_capped_vec,
     grpc::{BytesCodec, Cause, SESSION_PATH},
     pb,
 };
-use rustls::crypto::aws_lc_rs::default_provider;
+use rustls::crypto::{CryptoProvider, aws_lc_rs::default_provider};
+use rustls_platform_verifier::Verifier;
 use tokio::{
     runtime::Handle,
     sync::{
-        Semaphore,
+        Notify, Semaphore,
         mpsc::{self, WeakSender},
+        oneshot,
     },
     task::JoinHandle,
-    time::{Instant, timeout, timeout_at},
+    time::{Instant, sleep_until, timeout, timeout_at},
 };
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{
     Code, Extensions, Request, Status, Streaming,
+    body::Body,
     client::Grpc,
     metadata::{MetadataKey, MetadataMap, MetadataValue},
     transport::{Channel, ClientTlsConfig, Endpoint},
 };
+use tower::ServiceExt;
 
 use crate::{
     PoolError, RemoteDisconnect,
@@ -66,9 +72,23 @@ pub(crate) struct Remote {
     /// at `max_processes`: past it a close resets the stream, so what peers
     /// can buffer on retired streams tracks the pool's size, not its churn.
     closing: Arc<Semaphore>,
+    closing_complete: Arc<Notify>,
 }
 
 impl Remote {
+    /// Wait for departed streams, without waiting for checkouts that are still live.
+    pub(crate) async fn wait_closed(&self, max_processes: usize) {
+        loop {
+            let changed = self.closing_complete.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.closing.available_permits() == max_processes.max(1) {
+                return;
+            }
+            changed.await;
+        }
+    }
+
     /// Prepares the channel for `url` without connecting; the first stream
     /// dials. A URL tonic cannot parse fails here, so a pool with a bad URL
     /// fails at `Pool::new` rather than at its first checkout.
@@ -78,11 +98,11 @@ impl Remote {
         keep_alive: Option<Duration>,
         max_processes: usize,
     ) -> Result<Self, PoolError> {
-        let spawn_error = |err: &dyn Display| PoolError::Spawn(format!("{url}: {err}"));
+        let connect_error = |err: &dyn Display| connection_failure(url, err.to_string());
         let mut endpoint = Endpoint::from_shared(dial_url(url)?)
-            .map_err(|err| spawn_error(&err))?
+            .map_err(|err| connect_error(&err))?
             .user_agent(USER_AGENT_VALUE)
-            .map_err(|err| spawn_error(&err))?
+            .map_err(|err| connect_error(&err))?
             .connect_timeout(dial_timeout)
             .tcp_nodelay(true)
             // fixed windows, the connection's well above a stream's: adaptive
@@ -101,10 +121,13 @@ impl Remote {
                 .keep_alive_while_idle(false);
         }
         if endpoint.uri().scheme_str() == Some("https") {
-            install_crypto_provider();
+            // The server certificate is checked against the OS trust store:
+            // macOS and Windows verify it themselves, revocation included; Linux
+            // reads the distro CA bundle now, and a host with none fails here.
+            let verifier = Verifier::new(install_crypto_provider()).map_err(|err| connect_error(&err))?;
             endpoint = endpoint
-                .tls_config(ClientTlsConfig::new().with_webpki_roots())
-                .map_err(|err| spawn_error(&err))?;
+                .tls_config_with_verifier(ClientTlsConfig::new(), Arc::new(verifier))
+                .map_err(|err| connect_error(&err))?;
         }
         Ok(Self {
             url: url.to_owned(),
@@ -112,6 +135,7 @@ impl Remote {
             dial_timeout,
             decode_permits: Arc::new(Semaphore::new(max_processes.max(1))),
             closing: Arc::new(Semaphore::new(max_processes.max(1))),
+            closing_complete: Arc::new(Notify::new()),
         })
     }
 
@@ -120,33 +144,43 @@ impl Remote {
     /// admitted the stream — sent its response headers — so a refusal
     /// (capacity, authentication, no worker) surfaces here as a
     /// [`PoolError::Refused`] carrying the server's status, and a dial that
-    /// fails or times out as a [`PoolError::Spawn`], never as a worker that
-    /// fails its first turn.
+    /// fails, times out or reaches no gRPC server as a [`PoolError::Connect`],
+    /// never as a worker that fails its first turn.
     pub(crate) async fn open(
         &self,
         metadata: &[(String, String)],
         max_decode_bytes: usize,
+        checkout_deadline: Option<Instant>,
     ) -> Result<RemoteWorker, PoolError> {
         let url = &self.url;
         let mut map = MetadataMap::new();
-        // a malformed name/value is a caller bug: fail the dial
         for (name, value) in metadata {
             let key = MetadataKey::from_bytes(name.as_bytes())
-                .map_err(|err| PoolError::Spawn(format!("{url}: metadata entry {name:?}: {err}")))?;
+                .map_err(|err| PoolError::Configuration(format!("{url}: metadata entry {name:?}: {err}")))?;
             let value = MetadataValue::try_from(value.as_str())
-                .map_err(|err| PoolError::Spawn(format!("{url}: metadata entry {name:?} value: {err}")))?;
+                .map_err(|err| PoolError::Configuration(format!("{url}: metadata entry {name:?} value: {err}")))?;
             // never indexed: a token must not sit in the connection's HPACK
             // table, which every stream on it shares
             let mut value = value;
             value.set_sensitive(true);
             map.insert(key, value);
         }
-        let mut grpc = Grpc::new(self.channel.clone())
+        let channel = self.channel.clone().map_response(|mut response: Response<Body>| {
+            let status = response.status();
+            response.extensions_mut().insert(status);
+            response
+        });
+        let mut grpc = Grpc::new(channel)
             .max_decoding_message_size(message_limit(max_decode_bytes))
             .max_encoding_message_size(MAX_FRAME_LEN as usize);
         // an unrepresentable timeout (`Duration::MAX`) leaves the dial unbounded
-        let deadline = Instant::now().checked_add(self.dial_timeout);
+        let dial_deadline = Instant::now().checked_add(self.dial_timeout);
         let mut retries = 0;
+        let mut retry: Option<(Instant, RemoteDisconnect)> = None;
+        let refused = |refusal| PoolError::Refused {
+            url: url.to_owned(),
+            refusal: Box::new(refusal),
+        };
         let (requests, response) = loop {
             let (requests, request_body) = mpsc::channel::<Bytes>(REQUEST_CHANNEL_DEPTH);
             let request = Request::from_parts(map.clone(), Extensions::default(), ReceiverStream::new(request_body));
@@ -155,11 +189,33 @@ impl Remote {
                 grpc.streaming(request, PathAndQuery::from_static(SESSION_PATH), BytesCodec)
                     .await
             };
-            let opened = match deadline {
-                Some(deadline) => timeout_at(deadline, open).await,
-                None => Ok(open.await),
+            let opened = match (&retry, dial_deadline) {
+                // Deadline first so a delayed wake-up cannot start or accept a late retry.
+                (Some((deadline, refusal)), _) => tokio::select! {
+                    biased;
+                    () = sleep_until(*deadline) => return Err(refused(refusal.clone())),
+                    result = open => Ok(result),
+                },
+                (None, Some(deadline)) => timeout_at(deadline, open).await,
+                (None, None) => Ok(open.await),
             };
             match opened {
+                // tonic opens a stream on any response without a `grpc-status`,
+                // so a plain web server's error page would only fail later, mid-
+                // session, as an undecodable body: refuse it here as a misconfiguration
+                Ok(Ok(response)) if !is_grpc_response(response.metadata()) => {
+                    return Err(connection_failure(
+                        url,
+                        format!(
+                            "not a gRPC server: HTTP {}, the response's content-type is {}",
+                            response
+                                .extensions()
+                                .get::<StatusCode>()
+                                .map_or_else(|| "status unknown".to_owned(), ToString::to_string),
+                            describe_content_type(response.metadata())
+                        ),
+                    ));
+                }
                 Ok(Ok(response)) => break (requests, response),
                 // the server closed the connection under the stream before
                 // taking it (a GOAWAY as it drains, a refused stream): the
@@ -170,25 +226,48 @@ impl Remote {
                 // source error, and any other code (`UNIMPLEMENTED` from a URL
                 // that is no Monty server) is a misconfiguration, not a refusal
                 Ok(Err(status)) if Error::source(&status).is_none() && refuses_admission(status.code()) => {
-                    return Err(PoolError::Refused {
-                        url: url.to_owned(),
-                        refusal: Box::new(RemoteDisconnect::from_status(&status)),
-                    });
+                    let refusal = RemoteDisconnect::from_refusal(&status);
+                    if retry.is_none()
+                        && let Some(delay) = admission_retry_delay(refusal.retry_after, admission_retry_jitter)
+                    {
+                        let now = Instant::now();
+                        let retry_deadline = dial_deadline
+                            .into_iter()
+                            .chain(checkout_deadline)
+                            .fold(now + MAX_ADMISSION_RETRY_TIME, min);
+                        let retry_at = now + delay;
+                        if retry_at < retry_deadline {
+                            drop(requests);
+                            sleep_until(retry_at).await;
+                            retry = Some((retry_deadline, refusal));
+                            continue;
+                        }
+                    }
+                    return Err(refused(refusal));
                 }
                 Ok(Err(status)) => {
-                    return Err(PoolError::Spawn(format!("{url}: {}", describe_status(&status))));
+                    let details = RemoteDisconnect::from_connect_status(url, &status);
+                    return Err(PoolError::Connect {
+                        url: url.to_owned(),
+                        details: Box::new(details),
+                    });
                 }
                 Err(_) => {
-                    return Err(PoolError::Spawn(format!(
-                        "{url}: connect timed out after {:?}",
-                        self.dial_timeout
-                    )));
+                    return Err(connection_failure(
+                        url,
+                        format!(
+                            "the server did not accept the session within {:?} (request_timeout)",
+                            self.dial_timeout
+                        ),
+                    ));
                 }
             }
         };
         let (events_tx, events) = mpsc::channel(EVENT_CHANNEL_DEPTH);
         let disconnect = Arc::new(OnceLock::new());
+        let (reader_alive, ended) = oneshot::channel();
         let reader = tokio::spawn(read_events(
+            reader_alive,
             response.into_inner(),
             events_tx,
             requests.downgrade(),
@@ -201,8 +280,10 @@ impl Remote {
             events,
             disconnect,
             reader: Some(reader),
+            ended: Some(ended),
             runtime: Handle::current(),
             closing: Arc::clone(&self.closing),
+            closing_complete: Arc::clone(&self.closing_complete),
         })
     }
 }
@@ -232,6 +313,53 @@ fn refuses_admission(code: Code) -> bool {
     )
 }
 
+/// Give the server time to recover even when its hint is zero or in the past.
+const MIN_ADMISSION_RETRY_WAIT: Duration = Duration::from_millis(100);
+/// Leave longer waits to the caller so backoff does not tie up a pool slot.
+const MAX_ADMISSION_RETRY_AFTER: Duration = Duration::from_secs(2);
+/// Spread clients that receive the same hint across a short extra interval.
+const MAX_ADMISSION_RETRY_JITTER_MS: u64 = 250;
+/// Bound the backoff and second dial together even without a caller deadline.
+const MAX_ADMISSION_RETRY_TIME: Duration = Duration::from_secs(5);
+
+fn admission_retry_jitter() -> Duration {
+    Duration::from_millis(RandomState::new().hash_one(0_u8) % (MAX_ADMISSION_RETRY_JITTER_MS + 1))
+}
+
+fn admission_retry_delay(retry_after: Option<Duration>, jitter: impl FnOnce() -> Duration) -> Option<Duration> {
+    let delay = retry_after.filter(|&delay| delay <= MAX_ADMISSION_RETRY_AFTER)?;
+    Some(delay.max(MIN_ADMISSION_RETRY_WAIT) + jitter())
+}
+
+/// Whether a response's headers are a gRPC server's: the protocol requires a
+/// `content-type` of `application/grpc`, optionally with a `+format` or
+/// `;params` suffix, on every response.
+fn is_grpc_response(metadata: &MetadataMap) -> bool {
+    metadata
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_ascii_lowercase)
+        .is_some_and(|value| {
+            value
+                .strip_prefix(GRPC_CONTENT_TYPE)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(['+', ';']))
+        })
+}
+
+/// A response's `content-type` for an error message: quoted, or `missing`.
+fn describe_content_type(metadata: &MetadataMap) -> String {
+    metadata.get(CONTENT_TYPE).map_or_else(
+        || "missing".to_owned(),
+        |value| format!("{:?}", value.to_str().unwrap_or("<non-ASCII>")),
+    )
+}
+
+/// The `content-type` header, as tonic's metadata names it.
+const CONTENT_TYPE: &str = "content-type";
+
+/// The media type every gRPC response carries, before any suffix.
+const GRPC_CONTENT_TYPE: &str = "application/grpc";
+
 /// How many more times a stream the server never took is opened: once on the
 /// connection that was closing, once on the one the channel dials to replace it.
 const OPEN_RETRIES: u32 = 2;
@@ -244,29 +372,31 @@ pub(crate) struct RemoteWorker {
     /// signal a server ends the session on.
     requests: Option<mpsc::Sender<Bytes>>,
     /// Decoded events (or the terminal error) forwarded by the reader task.
-    events: mpsc::Receiver<Result<(pb::ChildEvent, usize), FrameError>>,
+    events: mpsc::Receiver<Result<(pb::WorkerEvent, usize), FrameError>>,
     /// The first failure, retained independently of queued protocol events.
     disconnect: Arc<OnceLock<RemoteDisconnect>>,
     /// The task owning the response stream; `None` once `close` detached it.
     reader: Option<JoinHandle<()>>,
+    /// Resolves when the reader task exits, i.e. the stream has ended;
+    /// `None` once [`Self::take_ended`] handed it out.
+    ended: Option<oneshot::Receiver<()>>,
     /// The runtime the reader runs on, which carries it through a close even
     /// when the worker is dropped outside any runtime.
     runtime: Handle,
     /// See [`Remote::closing`].
     closing: Arc<Semaphore>,
+    closing_complete: Arc<Notify>,
 }
 
 impl RemoteWorker {
-    /// Sends one request, returning its encoded size. An oversize request is
-    /// rejected before any I/O so the stream stays in sync; a torn-down
-    /// worker fails as [`FrameError::Truncated`].
+    /// Sends one encoded request, returning its size. A torn-down worker
+    /// fails as [`FrameError::Truncated`].
     ///
     /// A stream the server ended under the request is not a failure here:
     /// what it ended with — a final event such as a deadline's exception, then
     /// its status — is on the read side, so the turn goes on to [`Self::recv`]
     /// and reports the server's last word rather than a bare send failure.
-    pub(crate) async fn send(&mut self, request: &pb::ParentRequest) -> Result<usize, FrameError> {
-        let body = encode_to_capped_vec(request)?;
+    pub(crate) async fn send(&mut self, body: Vec<u8>) -> Result<usize, FrameError> {
         let len = body.len();
         match &self.requests {
             Some(requests) => {
@@ -281,7 +411,7 @@ impl RemoteWorker {
     /// channel receive consumes nothing when dropped. A torn-down worker or a
     /// finished reader is [`FrameError::Truncated`] — a
     /// [`PoolError::Disconnected`].
-    pub(crate) async fn recv(&mut self) -> Result<(pb::ChildEvent, usize), FrameError> {
+    pub(crate) async fn recv(&mut self) -> Result<(pb::WorkerEvent, usize), FrameError> {
         if self.requests.is_none() {
             return Err(FrameError::Truncated);
         }
@@ -289,6 +419,11 @@ impl RemoteWorker {
             Some(result) => result,
             None => Err(FrameError::Truncated),
         }
+    }
+
+    /// What resolves when the stream ends, for the pool to evict a ready session.
+    pub(crate) const fn take_ended(&mut self) -> Option<oneshot::Receiver<()>> {
+        self.ended.take()
     }
 
     /// Copies the first recorded failure before teardown can add a local one.
@@ -299,8 +434,8 @@ impl RemoteWorker {
     /// Ends the stream: half-close the request side and leave the detached
     /// reader holding the response stream open until the server ends its side
     /// (bounded by [`CLOSE_GRACE`]), then call `on_closed`. Returns at once:
-    /// what the server does before ending — a relay parks the session — is not
-    /// the host's wait.
+    /// the checkout does not wait for the server's final work, such as parking.
+    /// [`crate::Pool::close`] waits for these detached readers.
     ///
     /// The half-close is what a *proxied* server sees: a bare stream reset may
     /// stop at a load balancer, leaving the session (and its capacity slot)
@@ -310,7 +445,11 @@ impl RemoteWorker {
         self.requests = None;
         // runs `on_closed` however this ends, including a runtime shut down
         // under the detached task
-        let closed = OnDrop(Some(on_closed));
+        let closing_complete = Arc::clone(&self.closing_complete);
+        let closed = OnDrop(Some(move || {
+            on_closed();
+            closing_complete.notify_waiters();
+        }));
         if let Some(reader) = self.reader.take() {
             let abort = reader.abort_handle();
             match Arc::clone(&self.closing).try_acquire_owned() {
@@ -419,10 +558,12 @@ const EVENT_CHANNEL_DEPTH: usize = 1;
 ///
 /// Reserving the slot before polling keeps the reader polling (and ponging)
 /// rather than blocked holding an event. `pongs` is weak so this task never
-/// keeps the request body open after the worker half-closed it.
+/// keeps the request body open after the worker half-closed it. `_alive` is
+/// dropped as the task exits, which is how an idle session's end is noticed.
 async fn read_events(
+    _alive: oneshot::Sender<()>,
     mut stream: Streaming<Bytes>,
-    events: mpsc::Sender<Result<(pb::ChildEvent, usize), FrameError>>,
+    events: mpsc::Sender<Result<(pb::WorkerEvent, usize), FrameError>>,
     pongs: WeakSender<Bytes>,
     disconnect: Arc<OnceLock<RemoteDisconnect>>,
     max_decode_bytes: usize,
@@ -447,7 +588,7 @@ async fn read_events(
                         decode_event(&body, max_decode_bytes)
                     };
                     match decoded {
-                        Ok(event) if matches!(event.kind, Some(pb::child_event::Kind::Ping(_))) => {
+                        Ok(event) if matches!(event.kind, Some(pb::worker_event::Kind::Ping(_))) => {
                             // no turn deadline covers an idle stream, so a ping
                             // too large or too frequent ends it instead
                             if let Err(abuse) = pings.admit(body.len()) {
@@ -477,6 +618,7 @@ async fn read_events(
                         status_message: None,
                         cause: None,
                         transport_error: None,
+                        retry_after: None,
                     });
                     break Err(FrameError::Truncated);
                 }
@@ -569,14 +711,37 @@ fn oversized_message(status: &Status) -> Option<FrameError> {
 
 /// The encoded `Pong` request, built once per answer (it is two bytes).
 fn pong_body() -> Bytes {
-    let pong = pb::ParentRequest {
-        kind: Some(pb::parent_request::Kind::Pong(pb::Pong {})),
-        trace_parent: None,
+    let pong = pb::ClientRequest {
+        kind: Some(pb::client_request::Kind::Pong(pb::Pong {})),
+        traceparent: None,
     };
     Bytes::from(encode_to_capped_vec(&pong).expect("a Pong is far below the frame cap"))
 }
 
 impl RemoteDisconnect {
+    /// Adds a TLS hint to an HTTP/2 framing failure on a plaintext URL.
+    fn from_connect_status(url: &str, status: &Status) -> Self {
+        let mut details = Self::from_status(status);
+        if url
+            .split_once("://")
+            .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("ws"))
+            && let Some(error) = &mut details.transport_error
+        {
+            let mut source = Error::source(status);
+            while let Some(cause) = source {
+                if cause
+                    .downcast_ref::<h2::Error>()
+                    .is_some_and(|err| err.reason() == Some(Reason::FRAME_SIZE_ERROR))
+                {
+                    error.push_str("; the server may require https:// instead of http://");
+                    break;
+                }
+                source = cause.source();
+            }
+        }
+        details
+    }
+
     /// Classifies a status that ended the stream: one the server sent carries
     /// its code, message and cause; one tonic synthesised for a transport
     /// failure (it has a source error) is recorded as that failure instead.
@@ -589,7 +754,23 @@ impl RemoteDisconnect {
                 status_message: Some(status.message().to_owned()),
                 cause: Cause::of(status),
                 transport_error: None,
+                retry_after: None,
             }
+        }
+    }
+
+    /// Classifies an admission refusal, keeping the server's `Retry-After`:
+    /// retry hints mean nothing once a session exists.
+    fn from_refusal(status: &Status) -> Self {
+        let hints = status.metadata().get_all("retry-after");
+        let mut hints = hints.iter();
+        Self {
+            retry_after: hints
+                .next()
+                .filter(|_| hints.next().is_none())
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| retry_after(value, SystemTime::now())),
+            ..Self::from_status(status)
         }
     }
 
@@ -600,7 +781,34 @@ impl RemoteDisconnect {
             status_message: None,
             cause: None,
             transport_error: Some(message.into()),
+            retry_after: None,
         }
+    }
+}
+
+/// Parses an HTTP delay or date without retaining invalid server metadata,
+/// capped at [`MAX_RETRY_AFTER`] so a host timer cannot overflow.
+fn retry_after(value: &str, now: SystemTime) -> Option<Duration> {
+    let delay = if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
+        // all digits but too long for a `u64` is still a valid, huge delay
+        Duration::from_secs(value.parse().unwrap_or(u64::MAX))
+    } else {
+        httpdate::parse_http_date(value)
+            .ok()?
+            .duration_since(now)
+            .unwrap_or_default()
+    };
+    Some(delay.min(MAX_RETRY_AFTER))
+}
+
+/// The longest `Retry-After` delay reported; a server asking for more gets this.
+const MAX_RETRY_AFTER: Duration = Duration::from_hours(1);
+
+/// Records a connection failure for which the server sent no gRPC status.
+fn connection_failure(url: &str, message: impl Into<String>) -> PoolError {
+    PoolError::Connect {
+        url: url.to_owned(),
+        details: Box::new(RemoteDisconnect::failure(message)),
     }
 }
 
@@ -674,36 +882,42 @@ fn code_name(code: Code) -> &'static str {
 fn dial_url(url: &str) -> Result<String, PoolError> {
     let (scheme, rest) = url
         .split_once("://")
-        .ok_or_else(|| PoolError::Spawn(format!("{url}: invalid URI")))?;
+        .ok_or_else(|| connection_failure(url, "invalid URI"))?;
     let normalised = if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("ws") {
         "http"
     } else if scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("wss") {
         "https"
     } else {
-        return Err(PoolError::Spawn(format!(
-            "{url}: unsupported URL scheme {scheme:?}, expected http or https"
-        )));
+        return Err(connection_failure(
+            url,
+            format!("unsupported URL scheme {scheme:?}, expected http or https"),
+        ));
     };
     let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     if !matches!(&rest[authority_end..], "" | "/") {
-        return Err(PoolError::Spawn(format!(
-            "{url}: a URL path, query or fragment is not supported; the session path is fixed"
-        )));
+        return Err(connection_failure(
+            url,
+            "a URL path, query or fragment is not supported; use only the scheme and host, with an optional port",
+        ));
     }
     Ok(format!("{normalised}://{rest}"))
 }
 
 /// Installs the process-level rustls `CryptoProvider` exactly once before the
-/// first `https://` dial. rustls 0.23 panics on first TLS use when it can't
+/// first `https://` dial and returns the one in force, for the verifier to
+/// check signatures with. rustls 0.23 panics on first TLS use when it can't
 /// pick a provider automatically (both `aws-lc-rs` and `ring`, or neither,
 /// compiled in), so we name `aws_lc_rs` explicitly. Idempotent via `Once`, and
 /// the install error is ignored: another part of the process (e.g. a host
 /// embedding the pool) may have already installed a provider, which is fine.
-fn install_crypto_provider() {
+fn install_crypto_provider() -> Arc<CryptoProvider> {
     static INSTALL: Once = Once::new();
     INSTALL.call_once(|| {
         let _ = default_provider().install_default();
     });
+    CryptoProvider::get_default()
+        .expect("a rustls CryptoProvider is installed above")
+        .clone()
 }
 
 #[cfg(test)]
