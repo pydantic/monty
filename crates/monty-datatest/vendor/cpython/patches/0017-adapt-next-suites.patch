@@ -10,7 +10,7 @@ requiring unsupported APIs or CPython-only fixtures.
      it fragments are released when it ends.  A dummy run stays in the process.
      """
 +    if sys.platform == 'monty':
-+        return _id  # The Monty runner excludes big-memory methods.
++        return unittest.skip('requires the CPython big-memory test fixture')
 +
      def decorator(f):
          from test.support import isolation

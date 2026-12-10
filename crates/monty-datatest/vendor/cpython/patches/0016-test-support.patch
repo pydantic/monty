@@ -187,7 +187,7 @@ Monty functions take no attributes, so mark() sets no label there.
  def nomemtest(test):
      """Check that we can use this test with `_testcapi.set_nomemory`."""
 +    if sys.platform == 'monty':
-+        return test  # The runner excludes tests that need CPython allocator fault injection.
++        return unittest.skip('requires CPython allocator fault injection')(test)
      from .import_helper import import_module
  
      @functools.wraps(test)

@@ -2,8 +2,8 @@ Type-check excluded probes and deliberate runtime edge cases without changing up
 
 --- a/test/test_string/test_string.py
 +++ b/test/test_string/test_string.py
-@@ -3,7 +3,7 @@
- import types
+@@ -4,7 +4,7 @@
+ from test.support import cpython_only
  
  try:
 -    from string import Template
@@ -488,7 +488,7 @@ Type-check excluded probes and deliberate runtime edge cases without changing up
          _SpecialForm = BadMeta('_SpecialForm', (), {})
 @@ -1167,30 +1167,30 @@
  
-     @_cpython_decorator(lambda: cpython_only)
+     @cpython_only
      def test_or_type_operator_reference_cycle(self):
 -        import gc
 +        import gc  # ty: ignore[import-not-found]

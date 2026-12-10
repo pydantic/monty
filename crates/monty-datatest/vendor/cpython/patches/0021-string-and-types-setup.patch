@@ -12,12 +12,12 @@ Defer CPython-only fixtures and imports needed by excluded tests, and separate s
      return load_package_tests(os.path.dirname(__file__), *args)
 --- a/test/test_string/test_string.py
 +++ b/test/test_string/test_string.py
-@@ -1,15 +1,19 @@
+@@ -1,15 +1,20 @@
  import unittest
  import string
 -from string import Template
  import types
--from test.support import cpython_only
+ from test.support import cpython_only
 -from test.support.import_helper import ensure_lazy_imports
 +
 +try:
@@ -27,19 +27,17 @@ Defer CPython-only fixtures and imports needed by excluded tests, and separate s
  
  
  class LazyImportTest(unittest.TestCase):
--    @cpython_only
+     @cpython_only
      def test_lazy_import(self):
--        ensure_lazy_imports("string", {"re", "collections"})
-+        from test.support import cpython_only
 +        from test.support.import_helper import ensure_lazy_imports
 +
-+        cpython_only(lambda: ensure_lazy_imports("string", {"re", "collections"}))()
+         ensure_lazy_imports("string", {"re", "collections"})
  
  
  class ModuleTest(unittest.TestCase):
 --- a/test/test_types.py
 +++ b/test/test_types.py
-@@ -1,32 +1,31 @@
+@@ -1,32 +1,26 @@
  # Python test set -- part 6, built-in types
  
 -from test.support import (
@@ -71,24 +69,19 @@ Defer CPython-only fixtures and imports needed by excluded tests, and separate s
 -
 -T = typing.TypeVar("T")
 +import unittest
++from test.support import cpython_only
 +
 +if hasattr(sys, 'implementation'):
 +    import collections.abc
-+    from test.support import MISSING_C_DOCSTRINGS, cpython_only, no_rerun, run_with_locale
++    from test.support import MISSING_C_DOCSTRINGS, no_rerun, run_with_locale
 +
 +    T = typing.TypeVar("T")
-+else:
-+    def cpython_only(function):
-+        return function
-+
-+    def no_rerun(reason):
-+        return cpython_only
 +
 +
 +def _cpython_decorator(make_decorator):
 +    if hasattr(sys, 'implementation'):
 +        return make_decorator()
-+    return cpython_only
++    return lambda function: function
  
  class Example:
      pass
@@ -208,8 +201,7 @@ Defer CPython-only fixtures and imports needed by excluded tests, and separate s
          with self.assertRaises((TypeError, ZeroDivisionError)):
              str | _SpecialForm()
  
--    @cpython_only
-+    @_cpython_decorator(lambda: cpython_only)
+     @cpython_only
      def test_or_type_operator_reference_cycle(self):
 +        import gc
 +
@@ -432,9 +424,8 @@ Defer CPython-only fixtures and imports needed by excluded tests, and separate s
          from test.support import channels  # noqa: F401
          cls.create_channel = staticmethod(channels.create)
  
--    @cpython_only
+     @cpython_only
 -    @no_rerun('channels (and queues) might have a refleak; see gh-122199')
-+    @_cpython_decorator(lambda: cpython_only)
 +    @_cpython_decorator(lambda: no_rerun('channels (and queues) might have a refleak; see gh-122199'))
      def test_static_types_inherited_slots(self):
 +        from pathlib import Path
