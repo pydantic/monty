@@ -751,6 +751,12 @@ impl Worker {
         // the caller explicitly excluded them from checking, so later snippets
         // must not be checked against their (unchecked) bindings either
         let type_checked = !feed.skip_type_check && self.type_check.is_some();
+        // A parse failure must end the feed as a SyntaxError, not as a TypingError
+        // carrying invalid-syntax diagnostics from ty's recovered AST.
+        if type_checked && let Err(error) = repl.check_syntax(&code) {
+            self.state = SessionState::Ready(repl);
+            return error_event_from(&error);
+        }
         // The import scan and ty both parse the snippet and recurse through its AST unguarded.
         // `check_source` already ran the lexer scan, so only the AST walk is left.
         if type_checked && let Err(error) = type_check_nesting_exception(&code, &self.script_name, usize::MAX) {
