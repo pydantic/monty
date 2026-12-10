@@ -2,7 +2,7 @@ Register only Monty's selected modules and their type-checking dependencies.
 
 --- a/VERSIONS
 +++ b/VERSIONS
-@@ -1,350 +1,56 @@
+@@ -1,350 +1,58 @@
 -# The structure of this file is as follows:
 -# - Blank lines and comments starting with `#` are ignored.
 -# - Lines contain the name of a module, followed by a colon,
@@ -82,6 +82,7 @@ Register only Monty's selected modules and their type-checking dependencies.
 -_threading_local: 3.0-
 -_tkinter: 3.0-
 -_tracemalloc: 3.4-
++_operator: 3.4-  # not importable at runtime, only for type checking (operator re-exports from it)
 +_stat: 3.0-  # not importable at runtime, only for type checking (stat re-exports from it)
  _typeshed: 3.0-  # not present at runtime, only for type checking
 -_warnings: 3.0-
@@ -241,7 +242,7 @@ Register only Monty's selected modules and their type-checking dependencies.
 -nturl2path: 3.0-
 -numbers: 3.0-
 -opcode: 3.0-
--operator: 3.0-
+ operator: 3.0-
 -optparse: 3.0-
  os: 3.0-
 -ossaudiodev: 3.0-3.12

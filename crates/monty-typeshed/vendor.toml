@@ -13,6 +13,7 @@ files = [
     "_collections_abc.pyi",
     "_heapq.pyi",
     "_io.pyi",
+    "_operator.pyi",
     "_stat.pyi",
     "_typeshed/__init__.pyi",
     # ty uses TypedDictFallback to resolve TypedDict members (issue #799).
@@ -46,6 +47,7 @@ files = [
     "json/encoder.pyi",
     "keyword.pyi",
     "math/__init__.pyi",
+    "operator.pyi",
     "os/__init__.pyi",
     "os/path.pyi",
     "pathlib/__init__.pyi",
