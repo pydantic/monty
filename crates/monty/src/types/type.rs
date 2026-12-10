@@ -50,7 +50,9 @@ impl Type {
     /// is bare.
     #[must_use]
     pub(crate) fn dunder_module(self) -> &'static str {
-        if let Some((module, _)) = self.name().rsplit_once('.') {
+        if let Some(module) = self.module() {
+            module
+        } else if let Some((module, _)) = self.name().rsplit_once('.') {
             module
         } else {
             match self {

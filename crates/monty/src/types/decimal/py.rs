@@ -141,6 +141,14 @@ fn binary_operator(
     Ok(Some(decimal_value(result, vm)))
 }
 
+/// Borrow a native decimal without numeric coercion during validation.
+pub(crate) fn as_decimal<'a>(value: &Value, vm: &'a VM<'_>) -> Option<&'a Decimal> {
+    match vm.heap.get(value.ref_id()?) {
+        HeapData::Decimal(decimal) => Some(decimal),
+        _ => None,
+    }
+}
+
 /// The `Decimal` stored at `id`.
 fn decimal_at<'a>(vm: &'a VM<'_>, id: HeapId) -> &'a Decimal {
     match vm.heap.get(id) {

@@ -1567,6 +1567,12 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // The JSON encoder preflights each doubling of its output buffer.
         // Center the estimate between the observed Linux and macOS accounting.
         ("import json\njson.dumps(['x' * 1000] * 2000)", 1_105_348),
+        // A validated JSON array is far larger than its text: the output list
+        // preflights each doubling like `List.append`.
+        (
+            "from pydantic import TypeAdapter\nTypeAdapter(list[int]).validate_json('[' + '1,' * 150_000 + '1]')",
+            1_170_450,
+        ),
         // `randbytes` charges its word buffer and the byte buffer it fills.
         ("import random\nrandom.seed(0)\nrandom.randbytes(600_000)", 1_249_543),
         // A `range` population can be as long as `i64::MAX` while costing nothing,
@@ -1888,6 +1894,41 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         (
             "src = b'\\xff' * (11 * 1024 * 1024)\nstr(src, 'latin-1')",
             24 * 1024 * 1024,
+        ),
+        // Each line error materializes the shared Literal expectation in its message and context.
+        (
+            "from pydantic import TypeAdapter\nfrom typing import Literal\nexpected = 'x' * (512 * 1024)\nTypeAdapter(list[Literal[expected]]).validate_python([None] * 128)",
+            24 * 1024 * 1024,
+        ),
+        // A union member label also needs a separate copy in every stored error location.
+        (
+            "from pydantic import TypeAdapter\nfrom typing import Literal\nexpected = 'x' * (512 * 1024)\nTypeAdapter(list[list[Literal[expected]] | int]).validate_python([None] * 128)",
+            24 * 1024 * 1024,
+        ),
+        // The input and pending steps fit; materializing the integer-only location does not.
+        (
+            "from pydantic import ValidationError\nloc = [0] * 1_000_000\ntry:\n    ValidationError.from_exception_data('T', [{'type': 'missing', 'loc': loc}])\nexcept ValidationError:\n    pass",
+            55 * 1024 * 1024,
+        ),
+        // Location parsing copies text before the final error is built.
+        (
+            "from pydantic import ValidationError\nkey = 'x' * (11 * 1024 * 1024)\nValidationError.from_exception_data('T', [{'type': 'missing', 'loc': [key]}])",
+            17 * 1024 * 1024,
+        ),
+        (
+            "from pydantic import ValidationError\nkey = 'x' * (16 * 1024)\nValidationError.from_exception_data('T', [{'type': 'missing', 'loc': [key] * 2048}])",
+            17 * 1024 * 1024,
+        ),
+        (
+            r"from pydantic import ValidationError
+key = 'x' * (16 * 1024)
+
+class Key:
+    def __repr__(self):
+        return key
+
+ValidationError.from_exception_data('T', [{'type': 'missing', 'loc': [Key()] * 2048}])",
+            17 * 1024 * 1024,
         ),
         // Async cases carry storage the guest never sees: the wait input list,
         // one wait slot per input, fanned-out exception copies and timer

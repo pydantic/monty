@@ -74,6 +74,11 @@ impl DateTime {
     pub(crate) fn tzinfo_ref(&self) -> Option<HeapId> {
         self.tzinfo_ref
     }
+
+    /// The name of the attached time zone, if it has one.
+    pub(crate) fn timezone_name(&self) -> Option<&str> {
+        self.timezone_name.as_deref()
+    }
 }
 
 impl Hash for DateTime {
@@ -158,6 +163,28 @@ fn datetime_with_zone(
 
     attach_or_allocate_tzinfo_ref(&mut datetime, tzinfo_ref, heap);
     Ok(datetime)
+}
+
+/// Allocates a `datetime` parsed from text or a timestamp, aware with a fixed
+/// offset when `offset_seconds` is given; `None` for a year outside Python's range.
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn allocate_parsed(
+    year: i32,
+    month: i32,
+    day: i32,
+    hour: i32,
+    minute: i32,
+    second: i32,
+    microsecond: i32,
+    offset_seconds: Option<i32>,
+    heap: &mut HeapReader<'_>,
+) -> Option<Value> {
+    let tzinfo = offset_seconds.map(|offset_seconds| TimeZone {
+        offset_seconds,
+        name: None,
+    });
+    let datetime = from_components(year, month, day, hour, minute, second, microsecond, tzinfo, None, heap).ok()?;
+    Some(Value::allocate(datetime, heap))
 }
 
 /// Allocates a naive `datetime` from already-in-range components.
