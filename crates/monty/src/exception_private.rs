@@ -987,6 +987,19 @@ pub(crate) trait ExcTypeExt: Sized {
         .into()
     }
 
+    /// Creates CPython's `PurePath` segment TypeError:
+    /// `argument should be a str or an os.PathLike object where __fspath__ returns a str, not '{type}'`.
+    #[must_use]
+    fn type_error_pathlike_str(type_name: &str) -> RunError {
+        SimpleException::new_msg(
+            ExcType::TypeError,
+            format!(
+                "argument should be a str or an os.PathLike object where __fspath__ returns a str, not '{type_name}'"
+            ),
+        )
+        .into()
+    }
+
     /// Creates the `dir_fd` converter TypeError:
     /// `argument should be integer or None, not {type}`
     #[must_use]

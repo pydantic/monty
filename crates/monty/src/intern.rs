@@ -2082,6 +2082,8 @@ pub enum StaticStrings {
     IsNormalized,
     /// `Decimal.is_qnan()` / `Context.is_qnan()`.
     IsQnan,
+    /// `Path.is_relative_to()` method.
+    IsRelativeTo,
     /// `Path.is_reserved()` method.
     IsReserved,
     /// `Decimal.is_signed()` / `Context.is_signed()`.
@@ -2574,7 +2576,7 @@ pub enum StaticStrings {
     /// Named-tuple type name of the `os.stat()` result.
     #[strum(serialize = "StatResult")]
     OsStatResult,
-    /// Kwarg name `other` — the binary `Decimal` methods.
+    /// Kwarg name `other` — the binary `Decimal` and `Path` methods.
     Other,
     /// `decimal.Overflow` signal.
     #[strum(serialize = "Overflow")]
@@ -2800,6 +2802,8 @@ pub enum StaticStrings {
     Reduce,
     /// Kwarg name `rel_tol` — `math.isclose(rel_tol=...)`.
     RelTol,
+    /// `Path.relative_to()` method.
+    RelativeTo,
     /// `sys.version_info.releaselevel` field.
     Releaselevel,
     /// `os.path.relpath()` function.
@@ -3442,6 +3446,8 @@ pub enum StaticStrings {
     Wait,
     /// `os.walk()` / `Path.walk()` — yields a host scan.
     Walk,
+    /// Kwarg name `walk_up` — `Path.relative_to(walk_up=...)`.
+    WalkUp,
     /// `sys.flags.warn_default_encoding` field.
     WarnDefaultEncoding,
     /// Kwarg name `warnings` — `TypeAdapter.dump_*`.
