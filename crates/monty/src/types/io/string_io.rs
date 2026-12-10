@@ -163,11 +163,8 @@ impl StringIo {
         let translated = if self.newline == Newline::Universal && text.contains('\r') {
             tracker.check_allocation(text.len())?;
             Some(translate_newlines(text))
-        } else if let Some(replacement) = self.newline.write_replacement(text) {
-            tracker.check_allocation(text.len().saturating_mul(replacement.len()))?;
-            Some(text.replace('\n', replacement))
         } else {
-            None
+            self.newline.translate_write(text, tracker)?
         };
         if self.newline.is_universal() {
             self.seen.record(text);

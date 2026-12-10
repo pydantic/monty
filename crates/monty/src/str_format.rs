@@ -97,15 +97,16 @@ fn render(
     recursion_remaining: u8,
     vm: &mut VM<'_>,
 ) -> RunResult<String> {
-    vm.heap.tracker().check_time()?;
     let bytes = template.as_bytes();
-    let mut output = StringBuilder::new(vm.heap.tracker());
+    let tracker = vm.heap.tracker();
+    tracker.check_time()?;
+    let mut output = StringBuilder::new(tracker);
     let mut literal_start = 0;
     let mut index = 0;
     let mut steps = 0;
 
     while index < bytes.len() {
-        vm.heap.tracker().check_time_every(steps)?;
+        tracker.check_time_every(steps)?;
         steps += 1;
         match bytes[index] {
             b'{' => {

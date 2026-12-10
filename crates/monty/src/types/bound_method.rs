@@ -139,8 +139,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BoundMethod> {
         }
         match name {
             "__func__" => return Ok(Some(CallResult::Value(bound.func.clone_with_heap(vm.heap)))),
-            "__annotations__" | "__annotate__" | "__defaults__" | "__kwdefaults__" | "__name__" | "__qualname__"
-            | "__doc__" | "__module__" => {}
+            name if is_function_attr(name) => {}
             _ => return Ok(None),
         }
         let func = bound.func.clone_with_heap(vm.heap);
@@ -151,10 +150,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BoundMethod> {
     fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
         let name = attr.as_str();
         // Forward direct metadata calls to the underlying Python function.
-        if matches!(
-            name,
-            "__annotations__" | "__annotate__" | "__defaults__" | "__kwdefaults__"
-        ) {
+        if is_function_attr(name) {
             let bound = self.get(vm.heap);
             if !matches!(bound.func, Value::NativeMethod(_)) {
                 let function = bound.func.clone_with_heap(vm.heap);
@@ -201,4 +197,19 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, BoundMethod> {
 pub(crate) fn bind_method(func: &Value, receiver: HeapId, vm: &VM<'_>) -> Value {
     vm.heap.inc_ref(receiver);
     BoundMethod::allocate(Value::Ref(receiver), func.clone_with_heap(vm.heap), vm.heap)
+}
+
+/// Attributes of a Python function that a bound method reads from its `__func__`.
+fn is_function_attr(name: &str) -> bool {
+    matches!(
+        name,
+        "__annotations__"
+            | "__annotate__"
+            | "__defaults__"
+            | "__kwdefaults__"
+            | "__name__"
+            | "__qualname__"
+            | "__doc__"
+            | "__module__"
+    )
 }

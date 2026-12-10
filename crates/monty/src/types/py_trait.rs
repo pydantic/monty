@@ -251,10 +251,8 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     /// Returns the Python `repr()` as a resource-tracked Rust string.
     fn py_repr_string(&self, vm: &mut VM<'h>) -> RunResult<String> {
         let mut out = StringBuilder::new(vm.heap.tracker());
-        let result = self.py_repr_fmt(&mut out, vm, &mut LazyHeapSet::default());
-        let text = out.finish_raw()?;
-        result?;
-        Ok(text)
+        out.push_with(|out| self.py_repr_fmt(out, vm, &mut LazyHeapSet::default()))?;
+        out.finish_raw()
     }
 
     /// Returns the Python `str()` string for this value.

@@ -5,7 +5,10 @@
 //! `\n` becomes on write. Files translate when their content is loaded;
 //! `StringIO` translates as text is written, as CPython's does.
 
-use crate::{heap::Heap, types::Tuple, value::Value};
+use memchr::memchr_iter;
+use monty_types::ResourceTracker;
+
+use crate::{exception_private::RunResult, heap::Heap, string_builder::StringBuilder, types::Tuple, value::Value};
 
 /// The `newline` argument: where lines end on read, whether `\r\n` / `\r` are
 /// translated to `\n`, and what `\n` becomes on write.
@@ -64,27 +67,26 @@ impl Newline {
         }
     }
 
-    /// Applies the write-side translation: `\n` becomes `\r` or `\r\n` for
-    /// those modes, every other mode writes `text` as passed. Also returns the
-    /// original char count when the payload changed, since `write()` reports
-    /// the length of the text it was given rather than what was stored.
-    pub(crate) fn translate_write(self, text: String) -> (String, Option<usize>) {
-        if let Some(replacement) = self.write_replacement(&text) {
-            let chars = text.chars().count();
-            (text.replace('\n', replacement), Some(chars))
-        } else {
-            (text, None)
-        }
-    }
-
-    /// The replacement for `\n` if writing this text changes its line endings.
-    pub(crate) fn write_replacement(self, text: &str) -> Option<&'static str> {
+    /// Replaces `\n` with the configured terminator, returning `None` if the text is unchanged.
+    pub(crate) fn translate_write(self, text: &str, tracker: &ResourceTracker) -> RunResult<Option<String>> {
         let replacement = match self {
             Self::Cr => "\r",
             Self::CrLf => "\r\n",
-            _ => return None,
+            Self::Universal | Self::Passthrough | Self::Lf => return Ok(None),
         };
-        text.contains('\n').then_some(replacement)
+        let count = bytecount::count(text.as_bytes(), b'\n');
+        if count == 0 {
+            return Ok(None);
+        }
+        let capacity = text.len().saturating_add(count * (replacement.len() - 1));
+        let mut translated = StringBuilder::with_capacity(capacity, tracker)?;
+        let mut start = 0;
+        for end in memchr_iter(b'\n', text.as_bytes()) {
+            translated.push_str_parts([&text[start..end], replacement])?;
+            start = end + 1;
+        }
+        translated.push_str(&text[start..])?;
+        translated.finish_raw().map(Some)
     }
 }
 

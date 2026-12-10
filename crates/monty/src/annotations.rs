@@ -12,6 +12,7 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
+    function,
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     heap_data::FunctionDefaults,
     intern::{FunctionId, StaticStrings},
@@ -32,9 +33,10 @@ def __monty_class_annotations(cls, annotate, classdict, call_annotate, cache):
     return result
 ";
 
-/// `f.__name__`, `f.__qualname__`, `f.__doc__`, `f.__module__`, `f.__annotate__`,
-/// `f.__annotations__`, `f.__defaults__`, and `f.__kwdefaults__` of a `def`,
-/// closure, or function with defaults; `None` for any other name.
+/// `f.__annotate__`, `f.__annotations__`, `f.__defaults__`, `f.__kwdefaults__` and the
+/// [metadata](function::metadata_attr) of a `def`, the only attributes Monty's functions have
+/// (see `limitations/language.md`); `None` for any other name. `globals` is the exec dict the
+/// `def` was made under, if any.
 pub(crate) fn function_getattr<'h>(
     func_id: FunctionId,
     globals: Option<HeapId>,
@@ -43,24 +45,6 @@ pub(crate) fn function_getattr<'h>(
     vm: &mut VM<'h>,
 ) -> Option<RunResult<CallResult>> {
     match attr.as_str() {
-        "__name__" | "__qualname__" => {
-            let function = vm.interns.get_function(func_id);
-            Some(Ok(CallResult::Value(Value::InternString(function.name.name_id))))
-        }
-        "__doc__" => Some(Ok(CallResult::Value(Value::None))),
-        "__module__" => {
-            if let Some(globals_id) = globals
-                && let HeapData::Dict(dict) = vm.heap.get(globals_id)
-            {
-                return match dict.get_by_str(StaticStrings::DunderName.into(), vm.heap, vm.interns) {
-                    Some(mod_name) => Some(Ok(CallResult::Value(mod_name.clone_with_heap(vm.heap)))),
-                    None => Some(Ok(CallResult::Value(Value::None))),
-                };
-            }
-            Some(Ok(CallResult::Value(Value::InternString(
-                vm.interns.intern_static(StaticStrings::DunderMain),
-            ))))
-        }
         "__defaults__" => {
             let sig = &vm.interns.get_function(func_id).signature;
             Some(Ok(CallResult::Value(sig.defaults_tuple(defaults, vm.heap))))
@@ -71,7 +55,7 @@ pub(crate) fn function_getattr<'h>(
         }
         "__annotate__" => Some(Ok(CallResult::Value(function_annotate(func_id, globals, vm)))),
         "__annotations__" => Some(function_annotations(func_id, globals, vm)),
-        _ => None,
+        name => function::metadata_attr(func_id, globals, name, vm).map(|value| Ok(CallResult::Value(value))),
     }
 }
 

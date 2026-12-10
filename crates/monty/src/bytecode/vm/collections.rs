@@ -4,8 +4,9 @@ use super::VM;
 use crate::{
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    heap::{DropGuard, DropWithContext, HeapData, HeapReadOutput},
-    intern::StringId,
+    function,
+    heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
+    intern::{FunctionId, StringId},
     resource_checks::check_estimated_size,
     types::{
         Dict, List, PyTrait, Set, Slice, Tuple, TupleVec, collect_iterable, collect_iterable_bounded,
@@ -178,31 +179,32 @@ impl VM<'_> {
     /// `dict_ref` (pushed back on success, dropped on error).
     pub(super) fn dict_merge(&mut self, func_name_id: u16) -> Result<(), RunError> {
         // CPython names the function object being called, not the expression that called it:
-        // after `g = f`, `g(a=1, **{'a': 2})` reports `f()`, and a lambda reports `<lambda>()`.
+        // after `g = f`, `g(a=1, **{'a': 2})` reports `__main__.f()`, and a lambda `__main__.<lambda>()`.
         // The callable sits 4 slots below TOS: `[callable, args_tuple, kwargs_dict, mapping]`.
-        let callable_name = self
+        // The name is only built for the error; the callable stays on the stack until then.
+        let callee = self
             .stack
             .len()
             .checked_sub(4)
-            .and_then(|index| self.def_function_name(&self.stack[index]));
-        let func_name = callable_name.unwrap_or_else(|| func_name_for_dict_merge(func_name_id, self));
-        self.dict_merge_inner(&func_name)
+            .and_then(|index| self.def_function(&self.stack[index]));
+        self.dict_merge_inner(|vm| match callee {
+            Some((func_id, globals)) => function::display_name(func_id, globals, vm),
+            None => func_name_for_dict_merge(func_name_id, vm),
+        })
     }
 
-    /// The `def`/`lambda` name of a Python function value (`<lambda>` for a lambda);
-    /// `None` for any other callable (builtin, class, bound method, ...).
-    fn def_function_name(&self, value: &Value) -> Option<String> {
-        let func_id = match value {
-            Value::DefFunction(func_id) => *func_id,
+    /// The `def` or `lambda` behind a function value and its globals dict, for its
+    /// [`display_name`](function::display_name); `None` for any other callable.
+    fn def_function(&self, value: &Value) -> Option<(FunctionId, Option<HeapId>)> {
+        match value {
+            Value::DefFunction(func_id) => Some((*func_id, None)),
             Value::Ref(id) => match self.heap.get(*id) {
-                HeapData::FunctionDefaults(function) => function.func_id,
-                HeapData::Closure(closure) => closure.func_id,
-                _ => return None,
+                HeapData::FunctionDefaults(function) => Some((function.func_id, function.globals)),
+                HeapData::Closure(closure) => Some((closure.func_id, closure.globals)),
+                _ => None,
             },
-            _ => return None,
-        };
-        let name_id = self.interns.get_function(func_id).name.name_id;
-        Some(self.interns.get_str(name_id).to_string())
+            _ => None,
+        }
     }
 
     /// Method-call variant of [`Self::dict_merge`]. Qualifies the error wording
@@ -219,12 +221,12 @@ impl VM<'_> {
             let recv_type = self.stack[self.stack.len() - 4].py_type_name(self);
             format!("{recv_type}.{method}")
         };
-        self.dict_merge_inner(&func_name)
+        self.dict_merge_inner(|_| func_name)
     }
 
     /// Shared body of [`Self::dict_merge`] and [`Self::method_dict_merge`] —
     /// only the `func_name` used in error wording differs between them.
-    fn dict_merge_inner(&mut self, func_name: &str) -> Result<(), RunError> {
+    fn dict_merge_inner(&mut self, func_name: impl FnOnce(&Self) -> String) -> Result<(), RunError> {
         let this = self;
 
         let mapping = this.pop();
@@ -269,7 +271,7 @@ impl VM<'_> {
 
                 if let Some(old_value) = dict.set(key, value, this)? {
                     old_value.drop_with(this);
-                    return Err(ExcType::type_error_multiple_values(func_name, &key_str));
+                    return Err(ExcType::type_error_multiple_values(&func_name(this), &key_str));
                 }
             }
         }
