@@ -389,7 +389,7 @@
 
 [suites."test_decorators.py".exclude]
 "test.test_decorators.TestDecorators.test_argforms" = "Monty functions do not allow setting arbitrary attributes."
-"test.test_decorators.TestDecorators.test_classmethod" = "Monty's classmethod wrapper does not forward function metadata such as __module__."
+"test.test_decorators.TestDecorators.test_classmethod" = "Monty builds a new function __annotations__ dict on each access, and a classmethod's repr omits its function."
 "test.test_decorators.TestDecorators.test_dbcheck" = "Monty does not support subclassing Exception or implement compile()."
 "test.test_decorators.TestDecorators.test_dotted" = "Monty functions do not expose __dict__."
 "test.test_decorators.TestDecorators.test_double" = "Monty functions do not expose __dict__."
@@ -397,7 +397,7 @@
 "test.test_decorators.TestDecorators.test_eval_order" = "Monty does not dispatch __getattr__."
 "test.test_decorators.TestDecorators.test_expressions" = "Monty does not implement compile()."
 "test.test_decorators.TestDecorators.test_memoize" = "Monty does not allow setting a function's __name__."
-"test.test_decorators.TestDecorators.test_staticmethod" = "Monty's staticmethod wrapper does not forward function metadata such as __module__."
+"test.test_decorators.TestDecorators.test_staticmethod" = "Monty builds a new function __annotations__ dict on each access, and a staticmethod's repr omits its function."
 [suites."test_defaultdict.py".exclude]
 "test.test_defaultdict.TestDefaultDict.test_basic" = "Deleting defaultdict.default_factory removes the attribute instead of resetting it to None."
 "test.test_defaultdict.TestDefaultDict.test_factory_conflict_with_set_value" = "Monty returns the value already inserted by a recursive default factory."

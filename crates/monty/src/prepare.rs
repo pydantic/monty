@@ -911,6 +911,8 @@ impl<'i, 'g> Prepare<'i, 'g> {
                             is_generator,
                             annotate,
                             is_annotate,
+                            qualname_prefix,
+                            doc,
                         },
                     decorators,
                 } => {
@@ -924,6 +926,8 @@ impl<'i, 'g> Prepare<'i, 'g> {
                     let mut func =
                         self.prepare_function_def(name, &signature, body, is_async, annotate, is_annotate)?;
                     func.is_generator = is_generator;
+                    func.qualname_prefix = qualname_prefix;
+                    func.doc = doc;
                     // In a class body, the method name becomes a bound member
                     // only now — its own parameter defaults (evaluated in class
                     // scope, above) must see the pre-binding state.
@@ -1310,14 +1314,16 @@ impl<'i, 'g> Prepare<'i, 'g> {
             }
             Expr::GeneratorRaw {
                 name_id,
+                qualname_prefix,
                 elt,
                 generators,
             } => {
-                return self.prepare_generator_expression(name_id, *elt, generators, position);
+                return self.prepare_generator_expression(name_id, qualname_prefix, *elt, generators, position);
             }
             Expr::Generator(_) => unreachable!("prepared generator before scope preparation"),
             Expr::LambdaRaw {
                 name_id,
+                qualname_prefix,
                 signature,
                 body,
                 is_generator,
@@ -1326,6 +1332,7 @@ impl<'i, 'g> Prepare<'i, 'g> {
                 let mut prepared = self.prepare_lambda(name_id, &signature, &body, position)?;
                 if let Expr::Lambda { func_def } = &mut prepared.expr {
                     func_def.is_generator = is_generator;
+                    func_def.qualname_prefix = qualname_prefix;
                 }
                 return Ok(prepared);
             }
@@ -1571,6 +1578,7 @@ impl<'i, 'g> Prepare<'i, 'g> {
     fn prepare_generator_expression(
         &mut self,
         name_id: StringId,
+        qualname_prefix: Option<StringId>,
         elt: ExprLoc,
         mut generators: Vec<Comprehension>,
         position: CodeRange,
@@ -1661,6 +1669,8 @@ impl<'i, 'g> Prepare<'i, 'g> {
             is_generator: true,
             annotate: None,
             is_annotate: false,
+            qualname_prefix,
+            doc: None,
         };
         Ok(ExprLoc::new(
             position,
@@ -1986,7 +1996,11 @@ impl<'i, 'g> Prepare<'i, 'g> {
     /// through the `Function` that owns it, never through a namespace.
     fn prepare_annotate(&mut self, def: RawFunctionDef) -> Result<Box<PreparedFunctionDef>, ParseError> {
         let RawFunctionDef {
-            name, signature, body, ..
+            name,
+            signature,
+            body,
+            qualname_prefix,
+            ..
         } = def;
         let name = Identifier::new_with_scope(
             name.name_id,
@@ -1994,8 +2008,9 @@ impl<'i, 'g> Prepare<'i, 'g> {
             NamespaceId::new(0).expect("slot 0 fits in u16"),
             NameScope::Local,
         );
-        self.prepare_function_scope(name, &signature, body, false, None, true)
-            .map(Box::new)
+        let mut annotate = self.prepare_function_scope(name, &signature, body, false, None, true)?;
+        annotate.qualname_prefix = qualname_prefix;
+        Ok(Box::new(annotate))
     }
 
     /// Prepares a function scope whose `name` is already resolved: the body of a
@@ -2162,6 +2177,8 @@ impl<'i, 'g> Prepare<'i, 'g> {
             is_generator: false,
             annotate,
             is_annotate,
+            qualname_prefix: None,
+            doc: None,
         })
     }
 
@@ -2358,6 +2375,8 @@ impl<'i, 'g> Prepare<'i, 'g> {
             is_generator: false,
             annotate: None,
             is_annotate: false,
+            qualname_prefix: None,
+            doc: None,
         };
 
         Ok(Node::ClassDef {
@@ -2527,6 +2546,8 @@ impl<'i, 'g> Prepare<'i, 'g> {
             is_generator: false,
             annotate: None,
             is_annotate: false,
+            qualname_prefix: None,
+            doc: None,
         };
 
         Ok(ExprLoc::new(
