@@ -371,6 +371,8 @@ test('an invalid module name is refused when a call reaches it', async () => {
     ['operator', 'TypeError: externalModules.operator is provided by the sandbox and cannot be replaced'],
     ['_operator', 'TypeError: externalModules._operator is provided by the sandbox and cannot be replaced'],
     ['quopri', 'TypeError: externalModules.quopri is provided by the sandbox and cannot be replaced'],
+    ['html', 'TypeError: externalModules.html is provided by the sandbox and cannot be replaced'],
+    ['_markupbase', 'TypeError: externalModules._markupbase is provided by the sandbox and cannot be replaced'],
   ]
   for (const [name, message] of cases) {
     const probe = () => 'hidden'

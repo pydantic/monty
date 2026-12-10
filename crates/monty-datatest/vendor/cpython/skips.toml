@@ -937,3 +937,9 @@
 [suites."test_unicode_identifiers.py".exclude]
 "test.test_unicode_identifiers.PEP3131Test.test_invalid" = "Monty reports different syntax error messages and does not expose their position attributes."
 "test.test_unicode_identifiers.PEP3131Test.test_non_bmp_normalized" = "Monty does not implement dir()."
+
+[suites."test_htmlparser.py".exclude]
+"test.test_htmlparser.HTMLParserTestCase.test_eof_no_quadratic_complexity" = "CPython skips it without the cpu resource."
+"test.test_htmlparser.HTMLParserTestCase.test_incremental_no_quadratic_complexity" = "CPython skips it without the cpu resource."
+"test.test_htmlparser.HTMLParserTestCase.test_invalid_nonascii_closing_tag" = "Monty ignores re.ASCII, so an IGNORECASE end-tag pattern matches non-ASCII case variants such as 'ſ'."
+"test.test_htmlparser.TestInheritance.test_base_class_methods_called" = "Monty does not provide unittest.mock."
