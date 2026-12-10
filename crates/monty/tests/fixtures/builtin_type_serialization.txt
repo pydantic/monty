@@ -107,4 +107,5 @@ ClassMethod 170
 StaticMethod 171
 MethodDescriptor 172
 Super 173
-GeneratorExit 174
+TypeAdapter 174
+GeneratorExit 179

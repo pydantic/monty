@@ -880,6 +880,8 @@ pub struct VM<'h> {
     /// maintain it. Not serialized: it is reconstructed from the active frame
     /// count, excluding root and frozen frames, on `restore` and async switches.
     recursion_depth: usize,
+    /// Active native walk levels charged by `recursion_guard_capped`; cannot suspend.
+    capped_recursion_depth: usize,
     /// Steps taken by native list walks, shared across recursive comparisons.
     list_iteration_steps: usize,
     /// Active implementation frames, independently bounded and reconstructed on restore/task switches.
@@ -947,6 +949,7 @@ impl<'h> VM<'h> {
             pending_effect: None,
             pending_lookup_effect: None,
             recursion_depth: 0,
+            capped_recursion_depth: 0,
             list_iteration_steps: 0,
             frozen_frame_depth: 0,
             namespace_scratch: Vec::new(),
@@ -1026,6 +1029,7 @@ impl<'h> VM<'h> {
             pending_effect: snapshot.pending_effect,
             pending_lookup_effect: snapshot.pending_lookup_effect,
             recursion_depth: current_frame_depth,
+            capped_recursion_depth: 0,
             list_iteration_steps: 0,
             frozen_frame_depth: current_frozen_depth,
             namespace_scratch: Vec::new(),

@@ -928,3 +928,40 @@ assert_type(errorcode.get(EACCES), str | None)
 ";
     assert_eq!(check_concise(code, "main.py"), None);
 }
+
+/// The bundled `pydantic` stub covers `TypeAdapter` and `ValidationError`, so
+/// code using them type-checks, and a misuse is reported.
+#[test]
+fn pydantic_stub() {
+    let code = "\
+from pydantic import PydanticSchemaGenerationError, PydanticUserError, TypeAdapter, ValidationError
+
+adapter = TypeAdapter(list[int])
+PydanticUserError('message', code=None)
+PydanticSchemaGenerationError('message')
+try:
+    values = adapter.validate_python(['1', 2], experimental_allow_partial=False)
+    adapter.validate_json('[1, 2]', experimental_allow_partial='off')
+except ValidationError as exc:
+    count = exc.error_count()
+    details = exc.errors(include_url=False)
+    text = exc.json(indent=2)
+    print(exc.title)
+    ";
+    assert!(check(code, "main.py").is_none());
+
+    let code = "\
+from pydantic import PydanticSchemaGenerationError, PydanticUserError, TypeAdapter
+
+adapter = TypeAdapter(int)
+adapter.validate(1)
+PydanticUserError('message')
+PydanticSchemaGenerationError()
+    ";
+    let error_diagnostics = check_concise(code, "main.py").expect("expected type errors");
+    assert_snapshot!(error_diagnostics, @"
+    main.py:4:1: error[missing-attribute] Object of type `TypeAdapter[int]` has no attribute `validate`
+    main.py:5:1: error[missing-argument] No argument provided for required parameter `code` of `PydanticUserError.__init__`
+    main.py:6:1: error[missing-argument] No argument provided for required parameter `message` of `PydanticSchemaGenerationError.__init__`
+    ");
+}

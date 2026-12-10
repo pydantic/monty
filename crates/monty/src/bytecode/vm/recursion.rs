@@ -73,7 +73,23 @@ impl<'h> VM<'h> {
     /// Returns `Err(ResourceError::Recursion)` if the limit would be exceeded.
     pub(crate) fn recursion_guard(&mut self) -> Result<RecursionGuard<'_, 'h>, ResourceError> {
         self.incr_recursion()?;
-        Ok(RecursionGuard { vm: self })
+        Ok(RecursionGuard {
+            vm: self,
+            native: false,
+        })
+    }
+
+    /// Also charges a fixed native stack budget, independent of the Python call depth.
+    pub(crate) fn recursion_guard_capped(&mut self, limit: usize) -> Result<RecursionGuard<'_, 'h>, ResourceError> {
+        if self.capped_recursion_depth >= limit {
+            return Err(ResourceError::Recursion {
+                limit,
+                depth: self.capped_recursion_depth + 1,
+            });
+        }
+        self.incr_recursion()?;
+        self.capped_recursion_depth += 1;
+        Ok(RecursionGuard { vm: self, native: true })
     }
 
     /// Reserves one recursion level as a standalone [`RecursionToken`], released
@@ -111,6 +127,7 @@ impl<'h> VM<'h> {
 /// reserved level is released when the guard is dropped on any code path.
 pub(crate) struct RecursionGuard<'a, 'h> {
     vm: &'a mut VM<'h>,
+    native: bool,
 }
 
 impl<'h> Deref for RecursionGuard<'_, 'h> {
@@ -128,6 +145,9 @@ impl DerefMut for RecursionGuard<'_, '_> {
 
 impl Drop for RecursionGuard<'_, '_> {
     fn drop(&mut self) {
+        if self.native {
+            self.vm.capped_recursion_depth -= 1;
+        }
         self.vm.decr_recursion();
     }
 }

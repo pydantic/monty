@@ -20,6 +20,12 @@ Bytes paths are rejected with `TypeError`.
 A backslash is read as a separator, so `Path('a\\b')` is `a/b` and `Path('a').with_name('b\\c')` is `b/c`.
 On POSIX, CPython keeps the backslash as part of the name.
 
+Two leading slashes are collapsed to one (`Path('//a')` becomes `Path('/a')` with `root == '/'`),
+whereas POSIX CPython preserves `//` as a distinct root.
+As a result, `Path('//a') == Path('/a')` and ordering compares them as equal.
+`Path('//a/b').is_relative_to('/a')` is `True`, and `Path('//a/b').relative_to('/a')` returns `Path('b')`
+instead of raising `ValueError`.
+
 `Path.cwd()`, on the class or any instance, returns the sandbox's virtual working directory without a host
 round-trip; the host sets it per feed and relative paths are resolved against
 it before any I/O method reaches the host (see [os.md](os.md)). `Path.home()`
@@ -28,8 +34,8 @@ is **not** implemented: the sandbox has no home directory.
 ## Pure (no I/O) methods and attributes
 
 Implemented: `name`, `parent`, `stem`, `suffix`, `suffixes`, `parts`,
-`anchor`, `drive`, `root`, `is_absolute()`, `joinpath(*other)`,
-`with_name(name)`, `with_stem(stem)`, `with_suffix(suffix)`,
+`anchor`, `drive`, `root`, `is_absolute()`, `is_relative_to(other)`, `relative_to(other, *, walk_up=False)`,
+`joinpath(*other)`, `with_name(name)`, `with_stem(stem)`, `with_suffix(suffix)`,
 `match(path_pattern, *, case_sensitive=None)`, `as_posix()`, `__fspath__()`.
 
 `with_name`, `with_stem` and `with_suffix` take only a `str`.
@@ -37,10 +43,14 @@ Any other argument raises `TypeError: expected string, not <type>`, where CPytho
 `argument of type 'int' is not a container or iterable` from `with_name`, for example, or an `AttributeError` about
 `startswith` from `with_suffix`.
 
+`relative_to`, `is_relative_to` and `match` accept `str`, `Path` and `os.DirEntry`,
+but do not invoke `__fspath__` on user-defined classes (see [os.md](os.md)).
+
 The `/` operator works in both directions (`Path("a") / "b"`,
 `Path("a") / Path("b")`, `"a" / Path("b")`).
+Paths also support rich ordering (`<`, `<=`, `>`, `>=`).
 
-Not implemented: `relative_to`, `full_match`, `with_segments`.
+Not implemented: `full_match`, `with_segments`.
 
 ## I/O methods (yield to host)
 
@@ -64,8 +74,10 @@ A relative target remains relative in the returned value; the host receives an a
 Both methods use the same host rename operation, so overwrite behavior depends on the backend
 (see [os.md](os.md)).
 
-`Path.glob()`, `Path.rglob()`, `Path.walk()`, `Path.match()`, `with_name()`, `with_stem()` and `with_suffix()` count only
-the visible parameters in arity errors, excluding bound `self`.
+`Path.glob()`, `rglob()`, `walk()`, `match()`, `relative_to()`, `is_relative_to()`, `with_name()`, `with_stem()` and
+`with_suffix()` count only the visible parameters in arity errors, excluding bound `self`.
+Calling an instance method unbound on `Path` requires passing `self` positionally
+(`Path.relative_to(p, '/a')`), not as `self=...`.
 
 Not implemented: `touch`, `chmod`, `lchmod`, `owner`,
 `group`, `symlink_to`, `hardlink_to`, `link_to`, `readlink`, `lstat`,

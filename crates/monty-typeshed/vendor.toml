@@ -6,7 +6,7 @@ commit = "dfd3ec383b518324f18730cb75e15af49faaf68e"
 license_sha256 = "295f8538c94ae5c3043301cf7cff1c852dab6a786a8ddee471e061b40d5ecabe"
 
 # Stub-only helpers live in _typeshed; asyncio and sys replace upstream packages.
-additions = ["_typeshed/_monty.pyi", "asyncio.pyi", "sys.pyi"]
+additions = ["_typeshed/_monty.pyi", "asyncio.pyi", "pydantic/__init__.pyi", "sys.pyi"]
 
 files = [
     "VERSIONS",
