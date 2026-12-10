@@ -180,10 +180,10 @@ pub(super) fn field(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // would hit them.
     let [init, repr, hash, compare, metadata, kw_only, doc] = flags;
     let unimplemented = [
-        ("init", !init.py_bool(vm)?),
-        ("repr", !repr.py_bool(vm)?),
+        ("init", !init.py_bool_sync(vm)?),
+        ("repr", !repr.py_bool_sync(vm)?),
         ("hash", !matches!(hash, Value::None)),
-        ("compare", !compare.py_bool(vm)?),
+        ("compare", !compare.py_bool_sync(vm)?),
         ("metadata", !matches!(metadata, Value::None)),
         ("kw_only", !is_missing(kw_only)),
         ("doc", !matches!(doc, Value::None)),

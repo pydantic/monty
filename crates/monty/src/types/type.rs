@@ -218,7 +218,7 @@ impl Type {
 
     /// Calls this type as a constructor (e.g., `list(x)`, `int(x)`).
     ///
-    /// Iterator acquisition may suspend in user code; other constructors complete natively.
+    /// Iterator acquisition and truth testing may suspend in user code.
     pub(crate) fn call(self, vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         match self.def().ctor {
             Constructor::Value(new) => new(vm, args).map(CallResult::Value),
@@ -278,12 +278,12 @@ pub(crate) fn float_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 }
 
 /// `bool(x=False, /)`: the truth value of `x`.
-pub(crate) fn bool_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+pub(crate) fn bool_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let Some(v) = args.reject_kwargs("bool", vm.heap)?.get_zero_one_arg("bool", vm.heap)? else {
-        return Ok(Value::Bool(false));
+        return Ok(CallResult::Value(Value::Bool(false)));
     };
     defer_drop!(v, vm);
-    Ok(Value::Bool(v.py_bool(vm)?))
+    v.py_bool(vm)
 }
 
 /// `typing.Union(...)`: CPython words this differently from other uncallable types.
@@ -410,7 +410,7 @@ pub(crate) fn int_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 fn int_convert(x: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
     if let Some(value) = x.py_int_impl(vm)? {
         Ok(value)
-    } else if let Some(value) = x.py_index_impl(vm)? {
+    } else if let Some(value) = x.py_index_impl_sync(vm)? {
         Ok(value)
     } else {
         match x.py_value(vm) {

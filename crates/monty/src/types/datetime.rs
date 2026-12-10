@@ -412,7 +412,7 @@ pub(crate) fn timestamp_parts(
             0,
         ))),
         PyValue::Float(f) => split_float_timestamp(f, rounding).map(Some),
-        _ => match value.py_index_impl(vm)? {
+        _ => match value.py_index_impl_sync(vm)? {
             Some(index) => {
                 defer_drop!(index, vm);
                 timestamp_parts(index, rounding, vm)
@@ -1013,10 +1013,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DateTime> {
             return Ok(CmpOrder::Ordered(utc_micros(a).cmp(&utc_micros(b))));
         }
         Ok(CmpOrder::Ordered(local_micros(a).cmp(&local_micros(b))))
-    }
-
-    fn py_bool(&self, _vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(true)
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {

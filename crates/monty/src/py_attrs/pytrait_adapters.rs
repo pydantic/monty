@@ -62,13 +62,11 @@ impl<'h> Sequence<'h> for PyStr<'h> {
     }
 }
 
-pub(crate) fn length<'h>(receiver: &impl PyTrait<'h>, vm: &VM<'h>) -> RunResult<Value> {
-    let len = receiver
-        .py_len(vm)?
-        .ok_or_else(|| ExcType::type_error_no_len(&receiver.py_type_name(vm)))?;
-    i64::try_from(len)
+pub(crate) fn length<'h>(receiver: &impl PyTrait<'h>, vm: &mut VM<'h>) -> RunResult<Value> {
+    receiver
+        .py_len_impl_sync(vm)?
         .map(Value::Int)
-        .map_err(|_| ExcType::overflow_c_ssize_t())
+        .ok_or_else(|| ExcType::type_error_no_len(&receiver.py_type_name(vm)))
 }
 
 pub(crate) fn repr<'h>(receiver: &PyValue<'h>, vm: &mut VM<'h>) -> RunResult<Value> {

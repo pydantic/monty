@@ -891,7 +891,7 @@ fn integer_operand(value: &Value, conversion: u8, argument: &FormatArgument, vm:
         _ if decimal && let Some(int) = value.py_int_impl(vm)? => Ok(int),
         _ => {
             let requirement = if decimal { "a real number" } else { "an integer" };
-            value.py_index_impl(vm)?.ok_or_else(|| {
+            value.py_index_impl_sync(vm)?.ok_or_else(|| {
                 argument.error(
                     ExcType::TypeError,
                     format_args!(
@@ -1048,7 +1048,7 @@ fn char_text(value: &Value, argument: &FormatArgument, vm: &mut VM<'_>) -> RunRe
                 )),
             }
         }
-        _ => match value.py_index_impl(vm)? {
+        _ => match value.py_index_impl_sync(vm)? {
             Some(index) => {
                 defer_drop!(index, vm);
                 char_text(index, argument, vm)
@@ -1095,7 +1095,7 @@ fn byte_char(value: &Value, argument: &FormatArgument, vm: &mut VM<'_>) -> RunRe
                 vm,
             )),
         },
-        _ => match value.py_index_impl(vm)? {
+        _ => match value.py_index_impl_sync(vm)? {
             Some(index) => {
                 defer_drop!(index, vm);
                 byte_char(index, argument, vm)

@@ -388,13 +388,14 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
     }
 
     #[inline(always)]
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(match self {
+    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let truth = match self {
             Self::Small(value) => *value != 0,
             // Interned big integers cannot be zero: zero is stored inline.
             Self::Interned(_) => true,
             Self::Heap(value) => !value.get(vm.heap).is_zero(),
-        })
+        };
+        Ok(CallResult::Value(Value::Bool(truth)))
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -410,8 +411,8 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
     }
 
     #[inline(always)]
-    fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        self.py_pos_impl(vm)
+    fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        self.py_pos_impl(vm).map(|result| result.map(CallResult::Value))
     }
 
     fn py_abs_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -729,7 +730,7 @@ struct SsizeArg(isize);
 
 impl FromValue for SsizeArg {
     fn from_value(value: Value, vm: &mut VM<'_>) -> Result<Self, FromValueFail> {
-        let index = match value.py_index_impl(vm) {
+        let index = match value.py_index_impl_sync(vm) {
             Ok(Some(idx)) => {
                 value.drop_with(vm);
                 idx
@@ -1237,14 +1238,14 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, LongInt> {
         Type::Int.into()
     }
 
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(!self.get(vm.heap).is_zero())
+    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        Ok(CallResult::Value(Value::Bool(!self.get(vm.heap).is_zero())))
     }
 
     /// A `LongInt` *is* an int, so it indexes as itself — the caller narrows it
     /// (or reports the overflow its own way).
-    fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        Ok(Some(self.clone_value(vm.heap)))
+    fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        Ok(Some(CallResult::Value(self.clone_value(vm.heap))))
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {

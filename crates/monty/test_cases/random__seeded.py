@@ -2,6 +2,7 @@
 # the fixture pins the MT19937 core, the seeding and the draw order of each
 # method. Nothing draws from an unseeded generator (that would need the host).
 import random
+import sys
 
 # === random() / getrandbits() / randbytes() ===
 random.seed(42)
@@ -36,6 +37,31 @@ x = list(range(20))
 assert random.shuffle(x) is None
 assert x == [12, 7, 18, 11, 14, 19, 16, 9, 6, 15, 1, 17, 3, 2, 4, 10, 13, 5, 0, 8]
 
+
+class ChangingLength:
+    def __init__(self, next_length):
+        self.calls = 0
+        self.next_length = next_length
+
+    def __len__(self):
+        self.calls += 1
+        if self.calls == 1:
+            return 1
+        if self.next_length is None:
+            raise ValueError('second length failed')
+        return self.next_length
+
+    def __getitem__(self, index):
+        return index
+
+
+assert random.Random(0).choice(ChangingLength(2)) == 1
+try:
+    random.Random(0).choice(ChangingLength(None))
+    assert False, 'expected ValueError on the second length check'
+except ValueError as exc:
+    assert str(exc) == 'second length failed'
+
 # === sample(): the pool branch (small populations) and the set branch ===
 assert random.sample(range(100), 3) == [68, 15, 48]
 assert random.sample([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 8) == [2, 9, 5, 7, 6, 8, 3, 4]
@@ -53,6 +79,15 @@ assert random.choices('abc', weights=[1, 2, 3], k=6) == ['c', 'c', 'a', 'a', 'c'
 assert random.choices([1, 2, 3], cum_weights=[1.0, 1.5, 4.0], k=4) == [3, 3, 3, 2]
 assert random.choices([1, 2], k=0) == []
 assert random.choices([1, 2], k=-3) == []
+
+
+# === Logical population lengths and sampled indices can exceed 32 bits ===
+if sys.maxsize > 2**40:
+    wide = range(2**40)
+    assert random.Random(0).choice(wide) == 849735321549
+    assert random.Random(0).sample(wide, 3) == [849735321549, 87705687125, 1067347797602]
+    assert random.Random(0).choices(wide, k=3) == [928451644499, 833379679356, 462423343435]
+    assert random.Random(0).sample(['red', 'blue'], 2, counts=[2**40, 2**40]) == ['blue', 'red']
 
 
 # === real-valued distributions: same libm on the same platform, so compare

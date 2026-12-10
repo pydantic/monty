@@ -304,7 +304,7 @@ impl<'h> PyValue<'h> {
     /// Returns `None` for unsupported operands; out-of-range counts raise `OverflowError`.
     /// Negative counts within range become zero.
     pub(crate) fn repeat_count(self, vm: &mut VM<'h>) -> RunResult<Option<usize>> {
-        let count = self.py_index_impl(vm)?;
+        let count = self.py_index_impl_sync(vm)?;
         // An integer may return itself; release its reader before cleaning up the result.
         drop(self);
         let Some(count) = count else {
@@ -648,19 +648,19 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
         forward_py_value!(self, |value| value.py_type_name(vm), else self.py_type(vm).name(vm.heap, vm.interns))
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
-        forward_py_value!(self, |value| value.py_len(vm), else Ok(None))
+    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        forward_py_value!(self, |value| value.py_len_impl(vm), else Ok(None))
     }
 
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
+    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
         forward_py_value!(self, |value| value.py_bool(vm), {
             Self::NotImplemented => Err(SimpleException::new_msg(
                 ExcType::TypeError, "NotImplemented should not be used in a boolean context",
             ).into()),
-            Self::Undefined | Self::None => Ok(false),
-            Self::Bool(value) => Ok(*value),
-            Self::Float(value) => Ok(*value != 0.0),
-            _ => Ok(true),
+            Self::Undefined | Self::None => Ok(CallResult::Value(Value::Bool(false))),
+            Self::Bool(value) => Ok(CallResult::Value(Value::Bool(*value))),
+            Self::Float(value) => Ok(CallResult::Value(Value::Bool(*value != 0.0))),
+            _ => Ok(CallResult::Value(Value::Bool(true))),
         })
     }
 
@@ -807,9 +807,9 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
     numeric_binary!(py_rshift_impl);
     numeric_binary!(py_rrshift_impl);
 
-    fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+    fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         forward_py_value!(self, |value| value.py_index_impl(vm), {
-            Self::Bool(value) => Ok(Some(Value::Int(i64::from(*value)))),
+            Self::Bool(value) => Ok(Some(CallResult::Value(Value::Int(i64::from(*value))))),
             _ => Ok(None),
         })
     }

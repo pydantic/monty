@@ -17,8 +17,9 @@ use super::{
     builder::{CodeBuilder, JumpLabel, JumpTarget, Offset},
     code::{Code, HandlerKind},
     op::{
-        FORMAT_VALUE_HAS_SPEC, FORMAT_VALUE_STATIC_SPEC, IMPORT_STAR_BIND, IMPORT_STAR_LOAD, IMPORT_STAR_NAMES,
-        NAME_CALLABLE, NAME_GLOBAL_ONLY, NAME_REQUIRE_BINDING, Opcode, YIELD_FROM, YIELD_VALUE, assert_flags,
+        ASSERT_CHECKED, FORMAT_VALUE_HAS_SPEC, FORMAT_VALUE_STATIC_SPEC, IMPORT_STAR_BIND, IMPORT_STAR_LOAD,
+        IMPORT_STAR_NAMES, NAME_CALLABLE, NAME_GLOBAL_ONLY, NAME_REQUIRE_BINDING, Opcode, YIELD_FROM, YIELD_VALUE,
+        assert_flags,
     },
 };
 use crate::{
@@ -41,6 +42,23 @@ use crate::{
     types::Type,
     value::Value,
 };
+
+/// The stack result requested from a short-circuiting expression.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ExprResult {
+    Value,
+    Truth,
+    ValueAndTruth,
+    /// In a value-producing `and`/`or`, fuse nested boolean operators only.
+    ShortCircuitValueAndTruth,
+}
+
+impl ExprResult {
+    /// Whether to keep the original operand below the computed truth value.
+    fn retains_operand(self) -> bool {
+        matches!(self, Self::ValueAndTruth | Self::ShortCircuitValueAndTruth)
+    }
+}
 
 /// Maximum number of arguments allowed in a function call.
 ///
@@ -1397,13 +1415,14 @@ impl<'a, 'i> Compiler<'a, 'i> {
             }
 
             Expr::ChainCmp { left, comparisons } => {
-                self.compile_chain_comparison(left, comparisons, expr_loc.position)?;
+                self.compile_chain_comparison(left, comparisons, expr_loc.position, ExprResult::Value)?;
             }
 
             Expr::Not(operand) => {
                 self.compile_expr(operand)?;
                 // Restore the full expression's position for traceback caret range
                 self.code.set_location(expr_loc.position, None);
+                self.code.emit(Opcode::ToBool)?;
                 self.code.emit(Opcode::UnaryNot)?;
             }
 
@@ -1535,7 +1554,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
             }
 
             Expr::IfElse { test, body, orelse } => {
-                self.compile_if_else_expr(test, body, orelse)?;
+                self.compile_if_else_expr(test, body, orelse, ExprResult::Value)?;
             }
 
             Expr::AttrGet { object, attr } => {
@@ -1897,31 +1916,85 @@ impl<'a, 'i> Compiler<'a, 'i> {
         right: &ExprLoc,
         parent_pos: CodeRange,
     ) -> Result<(), CompileError> {
-        match op {
-            // Short-circuit AND: evaluate left, jump if falsy
-            Operator::And => {
-                self.compile_expr(left)?;
-                let end_jump = self.code.emit_jump(Opcode::JumpIfFalseOrPop)?;
-                self.compile_expr(right)?;
-                self.code.patch_jump(end_jump)?;
-            }
+        if matches!(op, Operator::And | Operator::Or) {
+            self.compile_bool_op(left, op, right, ExprResult::Value)
+        } else {
+            self.compile_expr(left)?;
+            self.compile_expr(right)?;
+            self.code.set_location(parent_pos, None);
+            self.code.emit(operator_to_opcode(op))
+        }
+    }
 
-            // Short-circuit OR: evaluate left, jump if truthy
-            Operator::Or => {
-                self.compile_expr(left)?;
-                let end_jump = self.code.emit_jump(Opcode::JumpIfTrueOrPop)?;
-                self.compile_expr(right)?;
-                self.code.patch_jump(end_jump)?;
-            }
+    /// Passes the left operand's already-computed truth to the caller on short circuit.
+    fn compile_bool_op(
+        &mut self,
+        left: &ExprLoc,
+        op: &Operator,
+        right: &ExprLoc,
+        result: ExprResult,
+    ) -> Result<(), CompileError> {
+        let left_result = if result == ExprResult::Value {
+            ExprResult::ShortCircuitValueAndTruth
+        } else {
+            result
+        };
+        self.compile_expr_result(left, left_result)?;
+        let jump = match (op, result) {
+            (Operator::And, ExprResult::Value) => Opcode::JumpIfFalse,
+            (Operator::Or, ExprResult::Value) => Opcode::JumpIfTrue,
+            (Operator::And, _) => Opcode::JumpIfFalseOrPop,
+            (Operator::Or, _) => Opcode::JumpIfTrueOrPop,
+            _ => unreachable!("not a boolean operator"),
+        };
+        let end = self.code.emit_jump(jump)?;
+        if left_result.retains_operand() {
+            self.code.emit(Opcode::Pop)?;
+        }
+        self.compile_expr_result(right, result)?;
+        self.code.patch_jump(end)
+    }
 
-            // Regular binary operators
+    /// Compiles a truth context without re-testing a short-circuited operand.
+    pub(super) fn compile_expr_result(&mut self, expr: &ExprLoc, result: ExprResult) -> Result<(), CompileError> {
+        if result == ExprResult::Value {
+            return self.compile_expr(expr);
+        }
+        match &expr.expr {
+            Expr::Op {
+                left,
+                op: op @ (Operator::And | Operator::Or),
+                right,
+            } => self.compile_bool_op(left, op, right, result),
+            Expr::ChainCmp { left, comparisons } if result != ExprResult::ShortCircuitValueAndTruth => {
+                self.compile_chain_comparison(left, comparisons, expr.position, result)
+            }
+            Expr::IfElse { test, body, orelse } if result != ExprResult::ShortCircuitValueAndTruth => {
+                self.compile_if_else_expr(test, body, orelse, result)
+            }
+            Expr::Not(operand) if result != ExprResult::ShortCircuitValueAndTruth => {
+                self.compile_expr_result(operand, ExprResult::Truth)?;
+                self.code.set_location(expr.position, None);
+                self.code.emit(Opcode::UnaryNot)?;
+                if result == ExprResult::ValueAndTruth {
+                    self.code.emit(Opcode::Dup)?;
+                }
+                Ok(())
+            }
             _ => {
-                self.compile_expr(left)?;
-                self.compile_expr(right)?;
-                // Restore the full expression's position for traceback caret range
-                self.code.set_location(parent_pos, None);
-                self.code.emit(operator_to_opcode(op))?;
+                self.compile_expr(expr)?;
+                self.emit_expr_truth(result)
             }
+        }
+    }
+
+    /// Converts the stack-top value to truth when requested, preserving it for failure details.
+    fn emit_expr_truth(&mut self, result: ExprResult) -> Result<(), CompileError> {
+        if result.retains_operand() {
+            self.code.emit(Opcode::Dup)?;
+        }
+        if result != ExprResult::Value {
+            self.code.emit(Opcode::ToBool)?;
         }
         Ok(())
     }
@@ -1938,13 +2011,15 @@ impl<'a, 'i> Compiler<'a, 'i> {
     /// Dup                 # Stack: [a, b, b]
     /// Rot3                # Stack: [b, a, b]
     /// CompareLt           # Stack: [b, result1]
-    /// JumpIfFalseOrPop    # if false: jump to cleanup; if true: pop, stack=[b]
+    /// Dup; ToBool         # Stack: [b, result1, bool(result1)]
+    /// JumpIfFalse @cleanup
+    /// Pop                 # Stack: [b]
     /// eval c              # Stack: [b, c]
     /// CompareLt           # Stack: [result2]
     /// Jump @end
-    /// @cleanup:           # Stack: [b, False]
-    /// Rot2                # Stack: [False, b]
-    /// Pop                 # Stack: [False]
+    /// @cleanup:           # Stack: [b, result1]
+    /// Rot2                # Stack: [result1, b]
+    /// Pop                 # Stack: [result1]
     /// @end:
     /// ```
     fn compile_chain_comparison(
@@ -1952,6 +2027,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         left: &ExprLoc,
         comparisons: &[(CmpOperator, ExprLoc)],
         position: CodeRange,
+        result: ExprResult,
     ) -> Result<(), CompileError> {
         let n = comparisons.len();
 
@@ -1980,20 +2056,29 @@ impl<'a, 'i> Compiler<'a, 'i> {
 
             if !is_last {
                 // Short-circuit: if false, jump to cleanup
-                let jump = self.code.emit_jump(Opcode::JumpIfFalseOrPop)?;
+                let jump = if result == ExprResult::Truth {
+                    self.code.emit_truth_jump(Opcode::JumpIfFalse)?
+                } else {
+                    self.code.emit_truth_jump_or_pop(Opcode::JumpIfFalse)?
+                };
                 cleanup_jumps.push(jump);
             }
         }
+        self.emit_expr_truth(result)?;
 
         // Jump past cleanup (result already on stack).
         let end_jump = self.code.emit_jump(Opcode::Jump)?;
 
-        // Cleanup: remove the saved intermediate value, keep False result.
         for jump in cleanup_jumps {
             self.code.patch_jump(jump)?;
         }
-        self.code.emit(Opcode::Rot2)?; // [False, intermediate]
-        self.code.emit(Opcode::Pop)?; // [False]
+        if result != ExprResult::Truth {
+            self.code.emit(Opcode::Rot2)?;
+        }
+        self.code.emit(Opcode::Pop)?;
+        if result != ExprResult::Value {
+            self.code.emit(Opcode::LoadFalse)?;
+        }
 
         self.code.patch_jump(end_jump)?;
         Ok(())
@@ -2010,7 +2095,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         body: &'a [PreparedNode],
         or_else: &'a [PreparedNode],
     ) -> Result<(), CompileError> {
-        self.compile_expr(test)?;
+        self.compile_expr_result(test, ExprResult::Truth)?;
 
         if or_else.is_empty() {
             // Simple if without else
@@ -2030,15 +2115,20 @@ impl<'a, 'i> Compiler<'a, 'i> {
     }
 
     /// Compiles a ternary conditional expression.
-    fn compile_if_else_expr(&mut self, test: &ExprLoc, body: &ExprLoc, orelse: &ExprLoc) -> Result<(), CompileError> {
-        self.compile_expr(test)?;
+    fn compile_if_else_expr(
+        &mut self,
+        test: &ExprLoc,
+        body: &ExprLoc,
+        orelse: &ExprLoc,
+        result: ExprResult,
+    ) -> Result<(), CompileError> {
+        self.compile_expr_result(test, ExprResult::Truth)?;
         let else_jump = self.code.emit_jump(Opcode::JumpIfFalse)?;
-        self.compile_expr(body)?;
+        self.compile_expr_result(body, result)?;
         let end_jump = self.code.emit_jump(Opcode::Jump)?;
         self.code.patch_jump(else_jump)?;
-        self.compile_expr(orelse)?;
-        self.code.patch_jump(end_jump)?;
-        Ok(())
+        self.compile_expr_result(orelse, result)?;
+        self.code.patch_jump(end_jump)
     }
 
     /// Compiles a function call expression.
@@ -2931,7 +3021,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
             break_jumps: Vec::new(),
         }));
 
-        self.compile_expr(test)?;
+        self.compile_expr_result(test, ExprResult::Truth)?;
         let end_jump = self.code.emit_jump(Opcode::JumpIfFalse)?;
 
         self.compile_block(body)?;
@@ -3405,7 +3495,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         // (both are `loop_start + K`).
         let mut filter_skip_jumps = Vec::with_capacity(generator.ifs.len());
         for cond in &generator.ifs {
-            self.compile_expr(cond)?;
+            self.compile_expr_result(cond, ExprResult::Truth)?;
             filter_skip_jumps.push(self.code.emit_jump(Opcode::JumpIfFalse)?);
         }
 
@@ -3728,7 +3818,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         // Without annotations, compile the ordinary `AssertionError` path.
 
         // Compile test
-        self.compile_expr(test)?;
+        self.compile_expr_result(test, ExprResult::Truth)?;
         // Jump over raise if truthy
         let skip_jump = self.code.emit_jump(Opcode::JumpIfTrue)?;
 
@@ -3752,8 +3842,8 @@ impl<'a, 'i> Compiler<'a, 'i> {
 
     /// Compiles an assert with Monty's introspected failure messages.
     ///
-    /// Bare asserts use fused opcodes. Explicit-message comparisons duplicate
-    /// operands so failures can format them without eagerly evaluating `msg`.
+    /// Retains operands for failure detail while comparison and truth testing can suspend.
+    /// Explicit messages are evaluated only after the test fails.
     fn compile_assert_with_message(&mut self, test: &ExprLoc, msg: Option<&ExprLoc>) -> Result<(), CompileError> {
         if let Expr::CmpOp { left, op, right } = &test.expr {
             self.compile_expr(left)?;
@@ -3763,7 +3853,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
             if let Some(msg_expr) = msg {
                 self.code.emit(Opcode::Dup2)?;
                 self.code.emit(cmp_operator_to_opcode(*op))?;
-                let pass = self.code.emit_jump(Opcode::JumpIfTrue)?;
+                let pass = self.code.emit_truth_jump(Opcode::JumpIfTrue)?;
                 // Failure: [lhs, rhs] retained for the message.
                 self.compile_expr(msg_expr)?;
                 self.code.set_location(test.position, None);
@@ -3773,14 +3863,19 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 self.code.emit(Opcode::Pop)?;
                 self.code.emit(Opcode::Pop)?;
             } else {
-                self.code.emit_u8(Opcode::Assert, assert_flags(Some(*op)))?;
+                self.code.emit(Opcode::Dup2)?;
+                self.code.emit(cmp_operator_to_opcode(*op))?;
+                self.code.emit(Opcode::ToBool)?;
+                self.code
+                    .emit_u8(Opcode::Assert, assert_flags(Some(*op)) | ASSERT_CHECKED)?;
             }
         } else {
-            self.compile_expr(test)?;
+            self.compile_expr_result(test, ExprResult::ValueAndTruth)?;
             self.code.set_location(test.position, None);
             if let Some(msg_expr) = msg {
                 // Keep the falsy test value for the failure message.
-                let fail = self.code.emit_jump(Opcode::JumpIfFalseOrPop)?;
+                let fail = self.code.emit_jump(Opcode::JumpIfFalse)?;
+                self.code.emit(Opcode::Pop)?;
                 let end = self.code.emit_jump(Opcode::Jump)?;
                 self.code.patch_jump(fail)?;
                 self.compile_expr(msg_expr)?;
@@ -3788,7 +3883,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 self.code.emit_u8(Opcode::AssertFailed, assert_flags(None))?;
                 self.code.patch_jump(end)?;
             } else {
-                self.code.emit_u8(Opcode::Assert, assert_flags(None))?;
+                self.code.emit_u8(Opcode::Assert, ASSERT_CHECKED)?;
             }
         }
         Ok(())
@@ -4071,7 +4166,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
 
         self.code.emit(Opcode::WithExceptStart)?;
         // Stack: [ctx, exc, suppress]
-        let swallow_jump = self.code.emit_jump(Opcode::JumpIfTrue)?;
+        let swallow_jump = self.code.emit_truth_jump(Opcode::JumpIfTrue)?;
         // Falsy path: stack = [ctx, exc]. Drop both and re-raise.
         self.code.emit(Opcode::Pop)?;
         self.code.emit(Opcode::Pop)?;
@@ -4117,7 +4212,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 // stack across the check on both match and no-match paths.
                 self.compile_expr(exc_type)?;
                 self.code.emit(Opcode::CheckExcMatch)?;
-                Some(self.code.emit_jump(Opcode::JumpIfFalse)?)
+                Some(self.code.emit_truth_jump(Opcode::JumpIfFalse)?)
             } else {
                 // Bare `except:` (must be the last handler per Python rules).
                 None
