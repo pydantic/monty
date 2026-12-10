@@ -48,14 +48,6 @@ pub(crate) fn percent_format_bytes(template: &[u8], args: &Value, vm: &mut VM<'_
     format_template::<BytesTarget>(template, args, vm)
 }
 
-/// Copies a `bytes` template through the tracker, so a template near the
-/// memory limit reports `MemoryError` rather than tripping the hard ceiling.
-pub(crate) fn copy_bytes_template(template: &[u8], tracker: &ResourceTracker) -> RunResult<Vec<u8>> {
-    let mut copy = BytesBuilder::with_capacity(template.len(), tracker)?;
-    copy.push_slice(template)?;
-    Ok(copy.finish())
-}
-
 /// Bytes scanned between tracker clock polls while looking for the next `%`.
 const SCAN_CHUNK: usize = 4096;
 
@@ -400,6 +392,7 @@ impl<'t> OutputBuilder<'t> for BytesBuilder<'t> {
 
 /// Walks the template, copying literal runs and rendering each `%` directive.
 fn format_template<T: Target>(template: &T::Template, args: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
+    vm.heap.tracker().check_time()?;
     let bytes = T::as_bytes(template);
     let arguments = Arguments::new(args, T::IS_BYTES, vm)?;
     defer_drop!(arguments, vm);
@@ -1086,7 +1079,7 @@ fn byte_char(value: &Value, argument: &FormatArgument, vm: &mut VM<'_>) -> RunRe
             .and_then(|i| u8::try_from(i).ok())
             .ok_or_else(|| argument.error(ExcType::OverflowError, "%c argument not in range(256)", vm)),
         PyValue::Bool(value) => Ok(u8::from(value)),
-        PyValue::Bytes(value) => match value.as_slice(vm) {
+        PyValue::Bytes(value) => match value.as_slice() {
             [byte] => Ok(*byte),
             bytes => Err(argument.error(
                 ExcType::TypeError,

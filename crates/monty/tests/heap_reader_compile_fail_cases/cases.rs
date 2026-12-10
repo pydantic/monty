@@ -211,3 +211,9 @@ fn string_guard(reader: &mut HeapReader<'_>, id: HeapId) {
 fn string_slice_escape<'h>(reader: &HeapReader<'h>, id: HeapId) -> &'h str {
     reader.read_as::<HeapStr>(id).unwrap().as_str()
 }
+
+#[cfg(heap_reader_compile_fail_test_string_guard)]
+fn bytes_guard(reader: &mut HeapReader<'_>, id: HeapId) {
+    let bytes = reader.read_as::<Bytes>(id).unwrap();
+    let _: &mut Bytes = bytes.get_mut(reader);
+}

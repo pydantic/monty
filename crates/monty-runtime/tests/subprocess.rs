@@ -1592,7 +1592,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ),
         (
             "import _io\ns = b'x' * 300_000\nb = _io.BytesIO()\nfor _ in range(3):\n    b.write(s)",
-            1_254_799,
+            1_554_799,
         ),
         // `readlines` grows its list under the same checks as `splitlines`.
         ("import _io\n_io.StringIO('\\n' * 100_000).readlines()", 1_194_779),
@@ -3160,8 +3160,7 @@ fn translate_checks_args_before_allocating_output() {
     child.shutdown();
 }
 
-/// A write to a closed `BytesIO` reports the closure even when copying its payload would cross
-/// `max_memory`, as CPython checks closure before it copies.
+/// A closed `BytesIO` reports closure before checking the growth of its buffer.
 #[test]
 fn closed_bytes_io_write_reports_closure_before_memory() {
     let mut child = ChildProc::spawn();

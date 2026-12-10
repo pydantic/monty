@@ -921,7 +921,7 @@ impl Value {
         match self {
             Self::InternString(id) => PyValue::Str(PyStr::Interned(*id, vm.interns)),
             Self::InlineString(text) => PyValue::Str(PyStr::Inline(*text)),
-            Self::InternBytes(id) => PyValue::Bytes(PyBytes::Interned(*id)),
+            Self::InternBytes(id) => PyValue::Bytes(PyBytes::Interned(*id, vm.interns)),
             Self::Int(value) => PyValue::Int(PyInt::Small(*value)),
             Self::InternLongInt(id) => PyValue::Int(PyInt::Interned(*id)),
             Self::Ref(id) => PyValue::from_heap(*id, vm.heap),

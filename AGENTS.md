@@ -398,7 +398,6 @@ Changes to this module require careful review of the safety invariants documente
 - **`HeapObjectRead<'a, T>`** — A typed heap-object guard holding its identity and reader count. `heap.read(id)` returns a `HeapReadOutput<'a>` variant containing one.
 - **`HeapReadMut<'a, T>`** — A mutable-access capability exposed only by shared reference from object guards and `protect_mut` wrappers. Its `get_mut(&self, &mut HeapReader)` serializes payload access through the reader.
 - **`HeapRead<'a, T>`** — A read-only capability exposed by shared dereference from mutable capabilities and `protect` wrappers. Capabilities must never be extracted, cloned or exposed via `DerefMut`: swapping them would detach their pointers from their owners.
-- **`HeapView<'a, T>`** — Shared payload access for generic helpers. Slice projections resolve their current storage on each access rather than cache pointers invalidated by parent mutation.
 
 #### Reading and mutating heap data
 
@@ -422,7 +421,7 @@ Key borrowing rules:
 - `get(&self, &HeapReader)` → `&T` — immutable access, prevents heap mutation while reference lives
 - `get_mut(&self, &mut HeapReader)` → `&mut T` — mutable access through `HeapReadMut`, exclusive via the reader
 - Both accessors borrow the capability and reader for the returned reference's lifetime, retaining the owner or protected source
-- A `HeapObjectRead<HeapStr>` exposes only `HeapRead`. Its `as_str()` slice borrows the guard, not the reader.
+- `HeapObjectRead<HeapStr>` and `HeapObjectRead<Bytes>` expose only `HeapRead`. Their `as_str()` and `as_slice()` borrow the guard, not the reader.
     Keep a Python reference alive until the guard drops. Never expose `&mut Heap` through a live reader.
 - Multiple capability aliases can coexist; their payload borrows cannot conflict
 - `dec_ref()` panics if releasing the last reference would free an entry with an active reader.

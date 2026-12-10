@@ -188,6 +188,25 @@ pub(crate) fn optional_sequence_bound(value: &Value, default: usize, len: usize,
     Ok(bound.map_or(default, |i| normalize_sequence_index(i, len)))
 }
 
+/// Positional arguments shared by `str` and `bytes` searches.
+#[derive(FromArgs)]
+#[from_args(name = dynamic, style = unpack)]
+pub(super) struct SearchArgs {
+    #[from_args(pos_only)]
+    pub(super) sub: Value,
+    #[from_args(pos_only, default = Value::None)]
+    pub(super) start: Value,
+    #[from_args(pos_only, default = Value::None)]
+    pub(super) end: Value,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Search {
+    First,
+    Last,
+    Count,
+}
+
 /// The `(start, end)` range of a `str` or `bytes` search, or `None` for a
 /// `start` past `end`, where nothing is found — see [`search_range`].
 pub(crate) type SearchRange = Option<(usize, usize)>;

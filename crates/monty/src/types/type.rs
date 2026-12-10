@@ -271,7 +271,7 @@ pub(crate) fn float_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     } else {
         match v.py_value(vm) {
             PyValue::Str(value) => Ok(Value::Float(parse_f64_from_str(value.as_str())?)),
-            PyValue::Bytes(value) => Ok(Value::Float(parse_f64_from_bytes(value.as_slice(vm))?)),
+            PyValue::Bytes(value) => Ok(Value::Float(parse_f64_from_bytes(value.as_slice())?)),
             _ => Err(ExcType::type_error_float_conversion(&v.py_type_name(vm))),
         }
     }
@@ -399,7 +399,7 @@ pub(crate) fn int_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
             let base = int_base(base, vm)?;
             match x.py_value(vm) {
                 PyValue::Str(value) => parse_int_from_str(value.as_str(), base, vm.heap),
-                PyValue::Bytes(value) => parse_int_from_bytes(value.as_slice(vm), base, vm.heap),
+                PyValue::Bytes(value) => parse_int_from_bytes(value.as_slice(), base, vm.heap),
                 _ => Err(ExcType::type_error_int_non_string_with_base()),
             }
         }
@@ -415,7 +415,7 @@ fn int_convert(x: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
     } else {
         match x.py_value(vm) {
             PyValue::Str(value) => parse_int_from_str(value.as_str(), 10, vm.heap),
-            PyValue::Bytes(value) => parse_int_from_bytes(value.as_slice(vm), 10, vm.heap),
+            PyValue::Bytes(value) => parse_int_from_bytes(value.as_slice(), 10, vm.heap),
             _ => Err(ExcType::type_error_int_conversion(&x.py_type_name(vm))),
         }
     }

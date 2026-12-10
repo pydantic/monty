@@ -21,7 +21,7 @@ use serde::{de::Error as _, ser::SerializeStruct};
 
 use crate::{
     asyncio::{Awaiter, ExternalFutureState, GatherState, TaskFutureState, WaitFutureState},
-    types::{ExtFunction, HeapStr, HostClassType, TimeZone, Tuple, TypeRef, decimal::py_context::DecimalSlot},
+    types::{Bytes, ExtFunction, HeapStr, HostClassType, TimeZone, Tuple, TypeRef, decimal::py_context::DecimalSlot},
     value::Value,
 };
 // Re-export items moved to `heap_traits` so that `crate::heap::DropGuard` etc. continue
@@ -514,14 +514,14 @@ pub(crate) trait HeapPayload: Sized {
 }
 
 macro_rules! object_capability {
-    (Str, $lt:lifetime, $payload:ty) => { HeapRead<$lt, $payload> };
-    ($variant:ident, $lt:lifetime, $payload:ty) => { HeapReadMut<$lt, $payload> };
+    ($lt:lifetime, $payload:ty, readonly) => { HeapRead<$lt, $payload> };
+    ($lt:lifetime, $payload:ty) => { HeapReadMut<$lt, $payload> };
 }
 
 macro_rules! define_heap_read_support {
     ($(
         $(#[$meta:meta])*
-        $variant:ident($storage:ident $payload:ty)
+        $variant:ident($storage:ident $payload:ty $(, $access:ident)?)
     ),* $(,)?) => {
         /// A type-safe read handle for any payload stored in the heap.
         /// Variants mirror `HeapData`, which carries their docs; its serde attributes
@@ -543,7 +543,7 @@ macro_rules! define_heap_read_support {
 
         $(
             impl<'a> Deref for HeapObjectRead<'a, $payload> {
-                type Target = object_capability!($variant, 'a, $payload);
+                type Target = object_capability!('a, $payload $(, $access)?);
 
                 fn deref(&self) -> &Self::Target {
                     &self.read
@@ -634,7 +634,7 @@ impl<C: ContainsHeap, T> DropWithContext<C> for HeapAllocation<'_, T> {
 pub struct HeapObjectRead<'a, T: ?Sized> {
     /// Identity of the complete Python object exposed by `read`.
     id: HeapId,
-    /// Only mutable payload types expose this capability; strings expose the inner `HeapRead`.
+    /// Read-only payloads expose only the inner `HeapRead`.
     read: HeapReadMut<'a, T>,
     /// Owned reader count, keeping this entry alive until the guard is dropped.
     readers: NonNull<Cell<usize>>,
@@ -651,15 +651,28 @@ impl<'a, T: ?Sized> HeapObjectRead<'a, T> {
         heap.inc_ref(self.id);
         Value::Ref(self.id)
     }
+
+    fn readonly(&self) -> &T
+    where
+        Self: Deref<Target = HeapRead<'a, T>>,
+    {
+        // SAFETY: the reader count keeps the entry live, and guards for this payload have
+        // no mutable capability. The reference borrows the guard, not the reader brand.
+        unsafe { self.deref().value.as_ref() }
+    }
 }
 
 impl HeapObjectRead<'_, HeapStr> {
-    /// Lends the text across VM calls without granting access to the rest of the heap.
+    /// Lends the text across VM calls.
     pub(crate) fn as_str(&self) -> &str {
-        // SAFETY: the guard's reader count keeps the entry live. All object handles for
-        // HeapStr dereference only to HeapRead, so none can replace the boxed text.
-        // The slice borrows this guard, not the reader brand.
-        unsafe { self.read.read.value.as_ref() }.as_str()
+        self.readonly().as_str()
+    }
+}
+
+impl HeapObjectRead<'_, Bytes> {
+    /// Lends the byte buffer across VM calls.
+    pub(crate) fn as_slice(&self) -> &[u8] {
+        self.readonly().as_slice()
     }
 }
 
@@ -770,39 +783,6 @@ impl<'a, T: ?Sized> HeapReadMut<'a, T> {
             },
             original: PhantomData,
         }
-    }
-}
-
-/// Read-only payload access, including projections that must re-resolve their storage.
-///
-/// A vector may be replaced between accesses through another capability;
-/// its projection must borrow the current allocation rather than cache a pointer.
-pub(crate) trait HeapView<'a, T: ?Sized> {
-    /// Borrows the current payload for the joint lifetime of the view and reader.
-    fn get<'r>(&'r self, reader: &'r HeapReader<'a>) -> &'r T;
-}
-
-impl<'a, T: ?Sized> HeapView<'a, T> for HeapRead<'a, T> {
-    fn get<'r>(&'r self, reader: &'r HeapReader<'a>) -> &'r T {
-        self.get(reader)
-    }
-}
-
-impl<'a, T> HeapRead<'a, Vec<T>> {
-    /// Projects the current vector buffer without retaining its allocation address.
-    pub fn as_slice(&self) -> HeapSliceRead<'_, 'a, T> {
-        HeapSliceRead { source: self }
-    }
-}
-
-/// A vector projection that observes buffer replacement between reader borrows.
-pub struct HeapSliceRead<'source, 'a, T> {
-    source: &'source HeapRead<'a, Vec<T>>,
-}
-
-impl<'a, T> HeapView<'a, [T]> for HeapSliceRead<'_, 'a, T> {
-    fn get<'r>(&'r self, reader: &'r HeapReader<'a>) -> &'r [T] {
-        self.source.get(reader).as_slice()
     }
 }
 
@@ -1069,7 +1049,7 @@ impl<'a> HeapPtr<'a> {
         macro_rules! read_heap_payload {
             ($(
                 $(#[$meta:meta])*
-                $variant:ident($storage:ident $payload:ty)
+                $variant:ident($storage:ident $payload:ty $(, readonly)?)
             ),* $(,)?) => {
                 // SAFETY: `base` points to this live entry's `UnsafeHeapData`.
                 match unsafe { &*base } {

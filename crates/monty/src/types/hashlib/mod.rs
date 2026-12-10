@@ -17,7 +17,6 @@ mod rustcrypto;
 
 use std::{
     fmt::Write,
-    mem,
     ops::{Deref, DerefMut},
 };
 
@@ -371,14 +370,6 @@ impl HashObject {
     }
 }
 
-/// The placeholder `update()` leaves in the heap while the real state is
-/// lifted out; an empty MD5 allocates nothing, and nothing can observe it.
-impl Default for HashObject {
-    fn default() -> Self {
-        Self::new(HashAlgorithm::Md5)
-    }
-}
-
 impl Blake2Params<'static> {
     /// The parameters of a plain `blake2b()` / `blake2s()` call.
     pub(crate) fn default_for(digest_size: u8) -> Self {
@@ -523,10 +514,10 @@ fn xof_length(length: u64, bytes_per_output: usize, vm: &VM<'_>) -> RunResult<us
 
 /// Borrows the bytes a hash accepts, with the two messages `_hashlib` uses:
 /// `str` is told to encode first, anything else is not a buffer.
-pub(crate) fn hash_input<'a, 'h>(value: &'a PyValue<'h>, vm: &'a VM<'h>) -> RunResult<&'a [u8]> {
+pub(crate) fn hash_input<'a>(value: &'a PyValue<'_>) -> RunResult<&'a [u8]> {
     match value {
         PyValue::Str(_) => Err(ExcType::type_error("Strings must be encoded before hashing")),
-        PyValue::Bytes(bytes) => Ok(bytes.as_slice(vm)),
+        PyValue::Bytes(bytes) => Ok(bytes.as_slice()),
         _ => Err(ExcType::type_error("object supporting the buffer API required")),
     }
 }
@@ -553,12 +544,10 @@ impl<'heap> PyAttrs<'heap> for PyHashImpl {
             let data = args.get_one_arg(&method("update"), vm.heap)?;
             defer_drop!(data, vm);
             let data = data.py_value(vm);
-            // The input borrows the heap, so the state is lifted out while
-            // it is absorbed and put back on every path.
-            let mut hash = mem::take(this.get_mut(vm.heap));
-            let absorbed = hash_input(&data, vm).and_then(|input| hash.update(input, vm.heap.tracker()));
-            *this.get_mut(vm.heap) = hash;
-            absorbed.map(|()| CallResult::Value(Value::None))
+            let input = hash_input(&data)?;
+            let tracker = vm.heap.tracker();
+            this.get_mut(vm.heap).update(input, tracker)?;
+            Ok(CallResult::Value(Value::None))
         }
     }
 

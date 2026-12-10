@@ -404,12 +404,10 @@ impl<'h> HeapObjectRead<'h, BytesIo> {
             return Err(ExcType::type_error_bytes_like_required(&data.py_type_name(vm)));
         };
         ensure_open(self.get(vm.heap))?;
-        let data = copy_payload(bytes.as_slice(vm), vm)?;
+        let data = bytes.as_slice();
         let stream = self.get(vm.heap);
-        vm.heap
-            .tracker()
-            .check_pending_allocation(stream.write_growth(&data)?)?;
-        self.get_mut(vm.heap).write(&data);
+        vm.heap.tracker().check_pending_allocation(stream.write_growth(data)?)?;
+        self.get_mut(vm.heap).write(data);
         Ok(position_value(data.len()))
     }
 
@@ -486,14 +484,9 @@ fn initial_payload(initial_bytes: &Value, vm: &VM<'_>) -> RunResult<Vec<u8>> {
 
 /// A copy of a `bytes` value's data, or CPython's bytes-like `TypeError`.
 fn bytes_payload(value: &Value, vm: &VM<'_>) -> RunResult<Vec<u8>> {
-    match value.py_value(vm) {
-        PyValue::Bytes(bytes) => copy_payload(bytes.as_slice(vm), vm),
-        _ => Err(ExcType::type_error_bytes_like_required(&value.py_type_name(vm))),
-    }
-}
-
-/// A copy of `data`, preflighted since a payload can be most of the budget.
-fn copy_payload(data: &[u8], vm: &VM<'_>) -> RunResult<Vec<u8>> {
+    let data = value
+        .as_bytes(vm)
+        .ok_or_else(|| ExcType::type_error_bytes_like_required(&value.py_type_name(vm)))?;
     vm.heap.tracker().check_allocation(data.len())?;
     Ok(data.to_vec())
 }

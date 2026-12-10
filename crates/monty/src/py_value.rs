@@ -130,19 +130,19 @@ macro_rules! define_py_value {
             }
         }
     };
-    (@collect [$($out:tt)*] $(#[$meta:meta])* Str($storage:ident $payload:ty), $($rest:tt)*) => {
+    (@collect [$($out:tt)*] $(#[$meta:meta])* Str($storage:ident $payload:ty $(, readonly)?), $($rest:tt)*) => {
         define_py_value!(@view Str, PyStr, $payload);
         define_py_value!(@collect [$($out)*] $($rest)*);
     };
-    (@collect [$($out:tt)*] $(#[$meta:meta])* Bytes($storage:ident $payload:ty), $($rest:tt)*) => {
+    (@collect [$($out:tt)*] $(#[$meta:meta])* Bytes($storage:ident $payload:ty $(, readonly)?), $($rest:tt)*) => {
         define_py_value!(@view Bytes, PyBytes, $payload);
         define_py_value!(@collect [$($out)*] $($rest)*);
     };
-    (@collect [$($out:tt)*] $(#[$meta:meta])* LongInt($storage:ident $payload:ty), $($rest:tt)*) => {
+    (@collect [$($out:tt)*] $(#[$meta:meta])* LongInt($storage:ident $payload:ty $(, readonly)?), $($rest:tt)*) => {
         define_py_value!(@view Int, PyInt, $payload);
         define_py_value!(@collect [$($out)*] $($rest)*);
     };
-    (@collect [$($out:tt)*] $(#[$meta:meta])* $variant:ident($storage:ident $payload:ty), $($rest:tt)*) => {
+    (@collect [$($out:tt)*] $(#[$meta:meta])* $variant:ident($storage:ident $payload:ty $(, readonly)?), $($rest:tt)*) => {
         define_py_value!(@collect [$($out)* $variant($payload),] $($rest)*);
     };
     ($($registry:tt)*) => { define_py_value!(@collect [] $($registry)*); };
@@ -1153,7 +1153,7 @@ mod tests {
                         false,
                     ),
                     PyValue::Bytes(bytes) => (
-                        bytes.as_slice(vm).iter().map(u8::to_string).collect(),
+                        bytes.as_slice().iter().map(u8::to_string).collect(),
                         Type::BytesIterator,
                         true,
                     ),

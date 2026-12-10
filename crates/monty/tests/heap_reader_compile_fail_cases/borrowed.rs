@@ -97,17 +97,17 @@ fn projected_get_escape(heap: &mut Heap) {
     });
 }
 
-/// A slice projection cannot outlive its vector's allocation.
+/// A byte slice cannot outlive its heap guard.
 #[cfg(heap_reader_compile_fail_test_slice_get_escape)]
 fn slice_get_escape(heap: &mut Heap) {
     HeapReader::with(heap, &ResourceTracker::default(), &mut (), |heap, ()| {
+        let owner = heap.allocate_as(Bytes::new(vec![123]));
         let escaped = {
-            let source = vec![123_u64];
-            let protected = heap.protect(&source);
-            let slice = protected.as_slice();
-            slice.get(heap)
+            let guard = heap.read_as::<Bytes>(owner.id()).unwrap();
+            guard.as_slice()
         };
-        assert_eq!(escaped[0], 123);
+        assert_eq!(escaped, &[123]);
+        owner.drop_with(heap);
     });
 }
 
@@ -221,14 +221,13 @@ fn projected_get_mut_escape(heap: &mut Heap) {
     });
 }
 
-/// Replacing a vector is blocked while a projected slice reference is live.
+/// Replacing a vector is blocked while a slice borrows its contents.
 #[cfg(heap_reader_compile_fail_test_projection_live_borrow)]
 fn projection_live_borrow(heap: &mut Heap) {
     HeapReader::with(heap, &ResourceTracker::default(), &mut (), |heap, ()| {
         let mut source = vec![123_u64];
         let protected = heap.protect_mut(&mut source);
-        let slice = protected.as_slice();
-        let borrowed = slice.get(heap);
+        let borrowed = protected.get(heap).as_slice();
         *protected.get_mut(heap) = vec![456];
         assert_eq!(borrowed, &[123]);
     });

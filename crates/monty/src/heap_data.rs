@@ -36,15 +36,16 @@ macro_rules! heap_storage_type {
 
 /// Invokes a consumer macro with every concrete payload stored by the heap.
 ///
-/// This is the single payload registry. Dumps tag each variant by its serde name, so
+/// `readonly` guards expose `HeapRead` rather than `HeapReadMut`.
+/// Dumps tag each variant by its serde name, so
 /// renaming a variant needs an alias; hot variants take one letter to keep dumps small.
 macro_rules! heap_payloads {
     ($consumer:ident) => {
         $consumer! {
             #[serde(rename = "S")]
-            Str(inline $crate::types::HeapStr),
+            Str(inline $crate::types::HeapStr, readonly),
             #[serde(rename = "B")]
-            Bytes(inline $crate::types::Bytes),
+            Bytes(inline $crate::types::Bytes, readonly),
             #[serde(rename = "L")]
             List(inline $crate::types::List),
             /// `collections.deque` — a double-ended queue with an optional `maxlen`.
@@ -215,7 +216,7 @@ pub(crate) use heap_payloads;
 macro_rules! define_heap_data {
     ($(
         $(#[$meta:meta])*
-        $variant:ident($storage:ident $payload:ty)
+        $variant:ident($storage:ident $payload:ty $(, readonly)?)
     ),* $(,)?) => {
         /// Every runtime value that can be stored in the heap arena.
         #[derive(Debug, serde::Serialize, serde::Deserialize)]

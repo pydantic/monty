@@ -218,7 +218,7 @@ fn projected_get_escape() {
     check_compile_fail("projected_get_escape");
 }
 
-/// Slice projections preserve the vector's lifetime.
+/// A heap byte slice cannot escape its guard.
 #[test]
 fn slice_get_escape() {
     check_compile_fail("slice_get_escape");

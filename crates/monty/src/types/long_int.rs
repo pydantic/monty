@@ -810,7 +810,7 @@ pub(crate) fn int_from_bytes(args: ArgValues, as_bool: bool, vm: &mut VM<'_>) ->
     let (borrowed_bytes, owned_bytes);
     let slice: &[u8] = if let Some(py_bytes) = PyBytes::from_value(bytes, vm) {
         borrowed_bytes = py_bytes;
-        borrowed_bytes.as_slice(vm)
+        borrowed_bytes.as_slice()
     } else if matches!(bytes.py_value(vm), PyValue::Str(_)) {
         return Err(ExcType::type_error_bytes_init(&bytes.py_type_name(vm)));
     } else {

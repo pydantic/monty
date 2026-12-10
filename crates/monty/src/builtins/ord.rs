@@ -25,7 +25,7 @@ pub fn builtin_ord(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
                 _ => Err(length_error(s.chars().count())),
             }
         }
-        PyValue::Bytes(bytes) => match bytes.as_slice(vm) {
+        PyValue::Bytes(bytes) => match bytes.as_slice() {
             [byte] => Ok(Value::Int(i64::from(*byte))),
             other => Err(length_error(other.len())),
         },

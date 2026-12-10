@@ -46,7 +46,7 @@ use crate::{
         LazyHeapSet, Slice, Tuple, Type, TypeRef,
         list::ListBuilder,
         py_trait::PyObjectIdentity,
-        slice::{SearchRange, search_range, slice_collect_iterator},
+        slice::{Search, SearchArgs, SearchRange, search_range, slice_collect_iterator},
     },
     value::{Value, eq_str},
 };
@@ -443,7 +443,6 @@ impl<'h> PyTrait<'h> for PyStr<'h> {
     }
 
     fn py_mod_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        vm.heap.tracker().check_time()?;
         percent_format(self.as_str(), other, vm).map(Some)
     }
 
@@ -1645,24 +1644,6 @@ fn affix_matches(
         "str",
         &affix.py_type_name(vm),
     ))
-}
-
-#[derive(FromArgs)]
-#[from_args(name = dynamic, style = unpack)]
-struct SearchArgs {
-    #[from_args(pos_only)]
-    sub: Value,
-    #[from_args(pos_only, default = Value::None)]
-    start: Value,
-    #[from_args(pos_only, default = Value::None)]
-    end: Value,
-}
-
-#[derive(Clone, Copy)]
-enum Search {
-    First,
-    Last,
-    Count,
 }
 
 /// Returns a character index or match count within the requested bounds.
