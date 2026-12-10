@@ -1,0 +1,24 @@
+# Security-critical code: changes need a review from a code owner.
+# See AGENTS.md ("Important Security Notice").
+
+# These rules themselves
+/.github/CODEOWNERS @rewitt94 @davidhewitt @samuelcolvin
+
+# Heap: unsafe code underpinning HeapReader soundness
+/crates/monty/src/heap/ @rewitt94 @davidhewitt @samuelcolvin
+
+# Filesystem mount boundary, and the dispatch that enforces mount modes
+/crates/monty-fs/src/ @rewitt94 @davidhewitt @samuelcolvin
+
+# Wire protocol decoding: frames from a worker are untrusted.
+# The schema and its generator decide which decoders use budgeted allocation.
+/crates/monty-proto/proto/ @rewitt94 @davidhewitt @samuelcolvin
+/crates/monty-proto/src/bin/ @rewitt94 @davidhewitt @samuelcolvin
+/crates/monty-proto/src/generated/ @rewitt94 @davidhewitt @samuelcolvin
+/crates/monty-proto/src/frame.rs @rewitt94 @davidhewitt @samuelcolvin
+/crates/monty-proto/src/decode_budget.rs @rewitt94 @davidhewitt @samuelcolvin
+/crates/monty-proto/src/budget_vec.rs @rewitt94 @davidhewitt @samuelcolvin
+/crates/monty-proto/src/budgeted_prost.rs @rewitt94 @davidhewitt @samuelcolvin
+/crates/monty-proto/src/wire.rs @rewitt94 @davidhewitt @samuelcolvin
+/crates/monty-proto/src/wire/ @rewitt94 @davidhewitt @samuelcolvin
+/crates/monty-proto/src/convert/ @rewitt94 @davidhewitt @samuelcolvin
