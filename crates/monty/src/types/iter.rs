@@ -58,7 +58,8 @@ pub(crate) fn call_validate_iterator(args: ArgValues, vm: &mut VM<'_>) -> RunRes
     }
 }
 
-/// Joins can borrow built-in sequence elements since appending a string or bytes item never calls Python.
+/// Visits the elements of an iterable for `str.join` and `bytes.join`.
+/// Appending an item never calls Python, so built-in sequences can lend their elements directly.
 pub(crate) fn for_each_join_item<'h>(
     iterable: Value,
     vm: &mut VM<'h>,
@@ -70,17 +71,19 @@ pub(crate) fn for_each_join_item<'h>(
             vm.heap.tracker().check_memory_time_every(index)?;
             items.map_item(index, |item| append(index, item, vm))
         });
+        // py_next also checks the step that discovers exhaustion, at index len.
         let result = result.and_then(|()| Ok(vm.heap.tracker().check_memory_time_every(len)?));
         iterable.drop_with(vm);
         return result;
     }
-    // Preserve errors raised by a user-defined __iter__.
+    // Only a missing iteration protocol gets join's TypeError. A user-defined __iter__ may raise its own error.
     if !iterable.py_is_iterable(vm) {
         iterable.drop_with(vm);
         return Err(ExcType::type_error_join_not_iterable());
     }
     let iter = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
     defer_drop!(iter, vm);
+    // The iterator view counts steps for its periodic resource checks. Keep it across calls to py_next.
     let mut iter = iter.read(vm);
     let mut index = 0;
     while let Some(item) = iter.py_next(vm)? {

@@ -1305,10 +1305,14 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         let s = s.as_str(vm);
         let limit = usize::try_from(count.0).unwrap_or(usize::MAX);
         let tracker = vm.heap.tracker();
+        // Replacing one ASCII byte with another preserves the byte length. At most s.len() matches can occur,
+        // so a count that large lets us replace every match after one allocation check.
         if let (&[from], &[to]) = (old.as_bytes(), new.as_bytes())
             && limit >= s.len()
         {
             tracker.check_allocation(s.len())?;
+            // Rust's single-byte replace can process the whole input at once. With a deadline,
+            // use it only when the input fits between two clock checks.
             if !tracker.has_time_limit() || s.len() <= STRING_SCAN_CHUNK {
                 let result = s.replace(old, new);
                 if s.len() >= ResourceTracker::LOOP_CHECK_INTERVAL {
@@ -1326,6 +1330,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
                 vm.heap,
             ));
         }
+        // An ASCII byte cannot occur inside a multibyte UTF-8 character, so memchr returns valid slice boundaries.
         let result = if let [from] = old.as_bytes() {
             replace_matches(
                 s,

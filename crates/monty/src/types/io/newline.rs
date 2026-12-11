@@ -98,7 +98,8 @@ impl Newline {
         let capacity = text.len().saturating_add(count);
         let mut translated = tracker.string_with_capacity(capacity)?;
         let mut start = 0;
-        for end in memchr_iter(b'\n', text.as_bytes()) {
+        for (index, end) in memchr_iter(b'\n', text.as_bytes()).enumerate() {
+            tracker.check_time_every(index)?;
             translated.push_str(&text[start..end]);
             translated.push_str("\r\n");
             start = end + 1;
@@ -173,5 +174,24 @@ impl SeenNewlines {
             [one] => Value::from_str(*one, heap),
             many => Tuple::allocate(many.iter().map(|text| Value::from_str(*text, heap)).collect(), heap),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use monty_types::{ExcType, ResourceLimits, ResourceTracker};
+
+    use super::Newline;
+    use crate::exception_private::RunError;
+
+    #[test]
+    fn crlf_translation_polls_the_deadline() {
+        let tracker = ResourceTracker::new(ResourceLimits::default().max_turn_duration(Duration::ZERO));
+        tracker.on_execution_start();
+        let text = "\n".repeat(ResourceTracker::LOOP_CHECK_INTERVAL);
+        let result = Newline::CrLf.translate_write(text, &tracker);
+        assert!(matches!(result, Err(RunError::UncatchableExc(e)) if e.exc.exc_type() == ExcType::TimeoutError));
     }
 }
