@@ -129,14 +129,6 @@ It differs from CPython's:
 - **`map` and `filter` callbacks cannot suspend through synchronous consumers**, such as `sorted(map(f, xs))`.
     Use `list()`, a comprehension or explicit `next()` when the callback needs to call the host.
     Their iterator attributes have the restrictions listed in [iter.md](iter.md).
-- **Arity-error wording for some str/bytes methods** — a handful of
-    keyword-accepting methods (e.g. `str.split`, `str.rsplit` and the `bytes`
-    equivalents) report too-many-arguments as `split expected at most 2 arguments, got 3`, where CPython 3.14's Argument
-    Clinic pre-counts
-    positionals *plus* kwargs and says `split() takes at most 2 arguments (3 given)`. Methods audited against CPython
-    (`encode`, `decode`,
-    `expandtabs`, `splitlines`, `replace`, …) already match; the remainder
-    need a per-function `at_most_total` audit.
 - **`slice`** — slice bounds and the `length` argument to `slice.indices(length)` are saturated to `i64::MIN`/`i64::MAX` when outside the `i64` range; sequence lengths are represented as `usize`.
 - **User-defined equality in range membership** — Monty does not iterate over the range to compare an arbitrary
     probe with its elements. CPython can fall back to that comparison for objects outside its integer fast path.
