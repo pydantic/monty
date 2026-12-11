@@ -121,7 +121,7 @@ The pool can terminate a worker if either of these deadlines expires first:
     Each defaults to 1 second; `None` (`null` in JavaScript) disables that backstop without disabling the sandbox limit or `request_timeout`.
 
 Neither backstop covers [host mount I/O](filesystem.md#io-timeouts-and-cancellation).
-The [system sleep cap](security.md#waiting) is separate from `request_timeout`.
+The [system sleep cap](security/architecture.md#waiting) is separate from `request_timeout`.
 
 ### CPU execution clock
 

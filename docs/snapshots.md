@@ -24,7 +24,7 @@ The caller must establish provenance and integrity before loading; Monty does no
 validate their contents.
 Invalid snapshots have no correctness or availability guarantees.
 Use trusted storage or verify a MAC/signature before restoring bytes received through an untrusted channel.
-See [snapshot security](security.md#deserializing-snapshots) for the trust boundary, including direct Rust deserialization.
+See [snapshot security](security/architecture.md#deserializing-snapshots) for the trust boundary, including direct Rust deserialization.
 
 ## Pausing at suspensions
 
