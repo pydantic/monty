@@ -21,7 +21,10 @@ use std::{
 };
 
 use ReprPiece::{Child, Text};
-use chrono::{NaiveDate, NaiveDateTime, NaiveTime, TimeDelta as ChronoTimeDelta};
+use jiff::{
+    SignedDuration,
+    civil::{self, DateTime},
+};
 use num_bigint::BigInt;
 use num_traits::{ToPrimitive, Zero};
 
@@ -30,7 +33,7 @@ use crate::{
     exceptions::ExcType,
     file_mode::FileMode,
     format::{FormatComplex, FormatFloat, StringRepr, bytes_repr_fmt, format_offset_timedelta_repr, string_repr_fmt},
-    graph::{ClassTypeNode, GraphError, MontyGraph, MontyNode, NodeId},
+    graph::{ClassEq, ClassHash, ClassTypeNode, GraphError, MontyGraph, MontyNode, NodeId},
     resource::ResourceError,
     unstable::PushValue,
     uuid::MontyUuid,
@@ -184,6 +187,21 @@ impl MontyObject {
         Self::leaf(MontyNode::Function {
             name: name.into(),
             docstring,
+            is_async: false,
+        })
+    }
+
+    /// A host function whose calls start without waiting for the host.
+    ///
+    /// A call returns an awaitable at once and the worker streams the call to
+    /// the host, which settles it later as a future. Errors, including an
+    /// unknown name, surface at the `await` rather than at the call.
+    #[must_use]
+    pub fn async_function(name: impl Into<String>, docstring: Option<String>) -> Self {
+        Self::leaf(MontyNode::Function {
+            name: name.into(),
+            docstring,
+            is_async: true,
         })
     }
 
@@ -287,6 +305,8 @@ impl MontyObject {
             host_defined,
             is_dataclass,
             attrs,
+            eq: ClassEq::Identity,
+            hash: ClassHash::Identity,
         })));
         Self { graph, root }
     }
@@ -564,8 +584,19 @@ impl<'a> ObjectRef<'a> {
     #[must_use]
     pub fn py_repr(&self) -> String {
         let mut s = String::new();
-        self.repr_fmt(&mut s).expect("Unable to format repr display value");
+        self.repr_fmt(&mut s, false)
+            .expect("Unable to format repr display value");
         s
+    }
+
+    /// Writes the Python `repr()` with each `Repr` node as its bare text, as the
+    /// sandbox printed the original value, where [`py_repr`](Self::py_repr) marks
+    /// it as `Repr('...')` so a host can tell it is not a real string.
+    ///
+    /// # Errors
+    /// Fails only when `f` does.
+    pub fn write_unmarked_repr(&self, f: &mut impl Write) -> fmt::Result {
+        self.repr_fmt(f, true)
     }
 
     /// Whether the value is truthy under Python's rules: `None`, `False`,
@@ -596,8 +627,8 @@ impl<'a> ObjectRef<'a> {
     /// Writes the Python `repr()`. Containers are walked on an explicit stack
     /// of their [`ReprPiece`]s, so a deeply nested value costs heap rather than
     /// native stack; a sub-object shared `n` times renders `n` times, as
-    /// CPython's `repr()` does.
-    fn repr_fmt(&self, f: &mut impl Write) -> fmt::Result {
+    /// CPython's `repr()` does. `unmarked` writes `Repr` nodes as bare text.
+    fn repr_fmt(&self, f: &mut impl Write, unmarked: bool) -> fmt::Result {
         let mut stack: Vec<vec::IntoIter<ReprPiece<'a>>> = Vec::new();
         let mut pending = Some(self.id);
         loop {
@@ -605,7 +636,7 @@ impl<'a> ObjectRef<'a> {
                 let value = self.child(id);
                 match value.repr_pieces() {
                     Some(pieces) => stack.push(pieces.into_iter()),
-                    None => value.leaf_repr_fmt(f)?,
+                    None => value.leaf_repr_fmt(f, unmarked)?,
                 }
             }
             let Some(pieces) = stack.last_mut() else {
@@ -633,6 +664,10 @@ impl<'a> ObjectRef<'a> {
             MontyNode::Tuple(ids) => {
                 pieces.push(Text("("));
                 push_repr_items(&mut pieces, ids);
+                // Python writes `(1,)` so a one-item tuple reads back as a tuple.
+                if ids.len() == 1 {
+                    pieces.push(Text(","));
+                }
                 pieces.push(Text(")"));
             }
             MontyNode::NamedTuple {
@@ -690,8 +725,8 @@ impl<'a> ObjectRef<'a> {
         Some(pieces)
     }
 
-    /// Writes the `repr()` of a leaf node.
-    fn leaf_repr_fmt(&self, f: &mut impl Write) -> fmt::Result {
+    /// Writes the `repr()` of a leaf node; see [`Self::repr_fmt`] for `unmarked`.
+    fn leaf_repr_fmt(&self, f: &mut impl Write, unmarked: bool) -> fmt::Result {
         match self.node() {
             MontyNode::Ellipsis => f.write_str("Ellipsis"),
             MontyNode::NotImplemented => f.write_str("NotImplemented"),
@@ -800,6 +835,7 @@ impl<'a> ObjectRef<'a> {
             MontyNode::Function { name, .. } => write!(f, "<function '{name}' external>"),
             // a module's repr names it without listing its attrs, as CPython's does
             MontyNode::Module { name, .. } => write!(f, "<module {}>", StringRepr(name)),
+            MontyNode::Repr(s) if unmarked => f.write_str(s),
             MontyNode::Repr(s) => write!(f, "Repr({})", StringRepr(s)),
             MontyNode::Cycle(placeholder) => f.write_str(placeholder),
             MontyNode::List(_)
@@ -867,7 +903,7 @@ impl fmt::Display for ObjectRef<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.node() {
             MontyNode::String(s) | MontyNode::Cycle(s) => f.write_str(s),
-            _ => self.repr_fmt(f),
+            _ => self.repr_fmt(f, false),
         }
     }
 }
@@ -1294,6 +1330,10 @@ pub enum MontyType {
     ListIterator,
     #[strum(serialize = "callable_iterator")]
     CallableIterator,
+    /// The lazy builtin `map` iterator type.
+    Map,
+    /// The lazy builtin `filter` iterator type.
+    Filter,
     Tuple,
     NamedTuple,
     Dict,
@@ -1785,8 +1825,14 @@ impl fmt::Display for MontyFileHandle {
     }
 }
 
+/// Wall-clock microseconds for naive datetime equality and hashing.
 fn monty_datetime_local_micros(datetime: &MontyDateTime) -> Option<i64> {
-    monty_datetime_naive(datetime).map(|naive| naive.and_utc().timestamp_micros())
+    i64::try_from(
+        monty_datetime_naive(datetime)?
+            .duration_since(civil::date(1970, 1, 1).at(0, 0, 0, 0))
+            .as_micros(),
+    )
+    .ok()
 }
 
 fn monty_datetime_raw_eq(a: &MontyDateTime, b: &MontyDateTime) -> bool {
@@ -1801,22 +1847,25 @@ fn monty_datetime_raw_eq(a: &MontyDateTime, b: &MontyDateTime) -> bool {
         && a.timezone_name == b.timezone_name
 }
 
+/// UTC microseconds for aware comparisons, including instants outside civil year bounds.
 fn monty_datetime_utc_micros(datetime: &MontyDateTime) -> Option<i64> {
     let offset_seconds = datetime.offset_seconds?;
-    let offset_delta = ChronoTimeDelta::try_seconds(i64::from(offset_seconds))?;
-    let utc = monty_datetime_naive(datetime)?.checked_sub_signed(offset_delta)?;
-    Some(utc.and_utc().timestamp_micros())
+    let local = monty_datetime_naive(datetime)?.duration_since(civil::date(1970, 1, 1).at(0, 0, 0, 0));
+    i64::try_from((local - SignedDuration::from_secs(i64::from(offset_seconds))).as_micros()).ok()
 }
 
-fn monty_datetime_naive(datetime: &MontyDateTime) -> Option<NaiveDateTime> {
-    let date = NaiveDate::from_ymd_opt(datetime.year, u32::from(datetime.month), u32::from(datetime.day))?;
-    let time = NaiveTime::from_hms_micro_opt(
-        u32::from(datetime.hour),
-        u32::from(datetime.minute),
-        u32::from(datetime.second),
-        datetime.microsecond,
-    )?;
-    Some(date.and_time(time))
+/// Validates host-supplied civil components before datetime comparisons.
+fn monty_datetime_naive(datetime: &MontyDateTime) -> Option<DateTime> {
+    DateTime::new(
+        i16::try_from(datetime.year).ok()?,
+        i8::try_from(datetime.month).ok()?,
+        i8::try_from(datetime.day).ok()?,
+        i8::try_from(datetime.hour).ok()?,
+        i8::try_from(datetime.minute).ok()?,
+        i8::try_from(datetime.second).ok()?,
+        i32::try_from(datetime.microsecond.checked_mul(1_000)?).ok()?,
+    )
+    .ok()
 }
 
 /// Whether a `Decimal` string form is a (signed) zero: every mantissa digit is `0`.

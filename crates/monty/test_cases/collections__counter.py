@@ -4,7 +4,6 @@
 # against CPython and Monty, so both must agree exactly.
 #
 # NOT covered in this version (documented in limitations/collections.md):
-# - `del c[key]` (the `del` statement is unimplemented Monty-wide).
 # - `elements()` returns a list rather than a lazy iterator.
 
 from collections import Counter, defaultdict
@@ -16,6 +15,12 @@ assert Counter({'a': 2, 'b': 1}) == {'a': 2, 'b': 1}, 'from a mapping'
 assert Counter(a=2, b=3) == {'a': 2, 'b': 3}, 'from keyword counts'
 assert Counter() == {}, 'empty counter'
 assert dict(Counter(range(3))) == {0: 1, 1: 1, 2: 1}, 'count an iterable of ints'
+
+try:
+    Counter(['a'], ['b'], extra=[])
+    assert False, 'expected Counter with two positionals to raise'
+except TypeError as e:
+    assert str(e) == 'Counter.__init__() takes from 1 to 2 positional arguments but 3 were given'
 
 # === Missing key returns 0 without inserting ===
 c = Counter('aab')
@@ -36,6 +41,35 @@ assert Counter('aabbc').most_common(False) == [], 'False means top 0'
 assert Counter('aab').most_common(2**70) == [('a', 2), ('b', 1)], 'huge n returns all'
 assert Counter('aab').most_common(-(2**70)) == [], 'huge negative n returns none'
 assert Counter('aab').most_common(-1) == [], 'negative n returns none'
+# NaN counts are not ordered, and stay where CPython's sort leaves them
+nan_counts = Counter({'a': 1.0, 'b': float('nan'), 'c': 3.0, 'd': 2.0, 'e': float('nan'), 'f': 0.5, 'g': 3.0})
+assert [k for k, _ in nan_counts.most_common()] == ['a', 'b', 'c', 'g', 'd', 'e', 'f']
+# with `n`, CPython picks with `heapq.nlargest`: `max()` for 1, a heap below the length
+assert [k for k, _ in nan_counts.most_common(1)] == ['c']
+assert [k for k, _ in nan_counts.most_common(2)] == ['b', 'a']
+assert [k for k, _ in nan_counts.most_common(3)] == ['g', 'b', 'c']
+assert [k for k, _ in nan_counts.most_common(6)] == ['a', 'e', 'g', 'd', 'b', 'c']
+nan_many = Counter({i: float('nan') if i % 3 == 0 else float(i % 7) for i in range(40)})
+assert [k for k, _ in nan_many.most_common(9)] == [6, 5, 4, 2, 8, 7, 0, 3, 1]
+# frozensets are only partially ordered, by subset
+set_counts = Counter(
+    {k: frozenset(v) for k, v in zip('abcdefgh', [{1}, {1, 2}, set(), {2}, {1, 2, 3}, {3}, {1, 3}, {2, 3}])}
+)
+assert [k for k, _ in set_counts.most_common(1)] == ['e']
+assert [k for k, _ in set_counts.most_common(3)] == ['e', 'b', 'h']
+assert [k for k, _ in set_counts.most_common(5)] == ['e', 'h', 'b', 'g', 'd']
+# incomparable counts raise from the comparison CPython makes: `>` in `max()`, then `<` in the heap
+mixed_counts = Counter({'a': 1, 'b': 'x', 'c': 2})
+try:
+    mixed_counts.most_common(1)
+    assert False, 'expected TypeError'
+except TypeError as exc:
+    assert str(exc) == "'>' not supported between instances of 'str' and 'int'"
+try:
+    mixed_counts.most_common(2)
+    assert False, 'expected TypeError'
+except TypeError as exc:
+    assert str(exc) == "'<' not supported between instances of 'int' and 'str'"
 try:
     Counter('aab').most_common(1.5)
     assert False, 'expected a float n to fail'

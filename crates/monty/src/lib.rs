@@ -4,6 +4,7 @@ mod boundary_uuid;
 mod heap;
 mod heap_traits;
 
+mod annotations;
 mod args;
 mod asyncio;
 mod builtins;
@@ -29,6 +30,7 @@ mod parse;
 mod percent_format;
 mod predicate;
 mod prepare;
+mod py_attrs;
 mod py_value;
 mod repl;
 mod resource_checks;
@@ -42,7 +44,18 @@ mod string_builder;
 mod stringize;
 mod types;
 mod value;
+mod vec_builder;
 mod virtual_path;
+
+#[cfg(all(
+    heap_reader_compile_fail_tests,
+    any(
+        heap_reader_compile_fail_test_mutable_heap_field,
+        heap_reader_compile_fail_test_mutable_heap_deref
+    )
+))]
+#[path = "../tests/heap_reader_compile_fail_cases/arena.rs"]
+mod heap_reader_arena_compile_fail_cases;
 
 #[cfg(feature = "ref-count-return")]
 pub use crate::run::RefCountOutput;

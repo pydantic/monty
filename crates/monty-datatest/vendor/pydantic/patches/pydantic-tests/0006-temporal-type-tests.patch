@@ -1,0 +1,201 @@
+Keep the unconstrained date, datetime, time and timedelta conversions and parsing-error assertions from tests/types, separately from the duration fixture suite.
+TODO: restore Field(strict=True), multiple_of and schema-error tests once TypeAdapter supports those constraints and the corresponding pydantic_core exception.
+
+--- a/tests/types/test_date.py
++++ b/tests/types/test_date.py
+@@ -1,10 +1,9 @@
+ from datetime import date, datetime
+ from decimal import Decimal
+-from typing import Annotated
+ 
+ import pytest
+ 
+-from pydantic import Field, TypeAdapter, ValidationError
++from pydantic import TypeAdapter, ValidationError
+ 
+ 
+ @pytest.mark.parametrize(
+@@ -51,31 +50,3 @@
+             'ctx': {'error': 'invalid character in year'},
+         }
+     ]
+-
+-
+-def test_strict_date():
+-    ta = TypeAdapter(Annotated[date, Field(strict=True)])
+-
+-    assert ta.validate_python(date(2017, 5, 5)) == date(2017, 5, 5)
+-
+-    with pytest.raises(ValidationError) as exc_info:
+-        ta.validate_python(datetime(2017, 5, 5))
+-    assert exc_info.value.errors(include_url=False) == [
+-        {
+-            'type': 'date_type',
+-            'loc': (),
+-            'msg': 'Input should be a valid date',
+-            'input': datetime(2017, 5, 5),
+-        }
+-    ]
+-
+-    with pytest.raises(ValidationError) as exc_info:
+-        ta.validate_python('2017-05-05')
+-    assert exc_info.value.errors(include_url=False) == [
+-        {
+-            'type': 'date_type',
+-            'loc': (),
+-            'msg': 'Input should be a valid date',
+-            'input': '2017-05-05',
+-        }
+-    ]
+--- a/tests/types/test_datetime.py
++++ b/tests/types/test_datetime.py
+@@ -1,10 +1,9 @@
+ from datetime import date, datetime, timezone
+ from decimal import Decimal
+-from typing import Annotated
+ 
+ import pytest
+ 
+-from pydantic import Field, TypeAdapter, ValidationError
++from pydantic import TypeAdapter, ValidationError
+ 
+ 
+ @pytest.mark.parametrize(
+@@ -57,31 +56,3 @@
+             'ctx': {'error': 'month value is outside expected range of 1-12'},
+         }
+     ]
+-
+-
+-def test_strict_datetime():
+-    ta = TypeAdapter(Annotated[datetime, Field(strict=True)])
+-
+-    assert ta.validate_python(datetime(2017, 5, 5, 10, 10, 10)) == datetime(2017, 5, 5, 10, 10, 10)
+-
+-    with pytest.raises(ValidationError) as exc_info:
+-        ta.validate_python(date(2017, 5, 5))
+-    assert exc_info.value.errors(include_url=False) == [
+-        {
+-            'type': 'datetime_type',
+-            'loc': (),
+-            'msg': 'Input should be a valid datetime',
+-            'input': date(2017, 5, 5),
+-        }
+-    ]
+-
+-    with pytest.raises(ValidationError) as exc_info:
+-        ta.validate_python('2017-05-05T10:10:10')
+-    assert exc_info.value.errors(include_url=False) == [
+-        {
+-            'type': 'datetime_type',
+-            'loc': (),
+-            'msg': 'Input should be a valid datetime',
+-            'input': '2017-05-05T10:10:10',
+-        }
+-    ]
+--- a/tests/types/test_time.py
++++ b/tests/types/test_time.py
+@@ -1,10 +1,9 @@
+ from datetime import time, timezone
+ from decimal import Decimal
+-from typing import Annotated
+ 
+ import pytest
+ 
+-from pydantic import Field, TypeAdapter, ValidationError
++from pydantic import TypeAdapter, ValidationError
+ 
+ 
+ @pytest.mark.parametrize(
+@@ -49,20 +48,3 @@
+             'ctx': {'error': 'hour value is outside expected range of 0-23'},
+         }
+     ]
+-
+-
+-def test_strict_time():
+-    ta = TypeAdapter(Annotated[time, Field(strict=True)])
+-
+-    assert ta.validate_python(time(10, 10, 10)) == time(10, 10, 10)
+-
+-    with pytest.raises(ValidationError) as exc_info:
+-        ta.validate_python('10:10:10')
+-    assert exc_info.value.errors(include_url=False) == [
+-        {
+-            'type': 'time_type',
+-            'loc': (),
+-            'msg': 'Input should be a valid time',
+-            'input': '10:10:10',
+-        }
+-    ]
+--- a/tests/types/test_timedelta.py
++++ b/tests/types/test_timedelta.py
+@@ -1,11 +1,9 @@
+ from datetime import timedelta
+ from decimal import Decimal
+-from typing import Annotated
+ 
+ import pytest
+-from pydantic_core import SchemaError
+ 
+-from pydantic import Field, TypeAdapter, ValidationError
++from pydantic import TypeAdapter, ValidationError
+ 
+ 
+ @pytest.mark.parametrize(
+@@ -47,55 +45,3 @@
+             'ctx': {'error': 'unexpected extra characters at the end of the input'},
+         }
+     ]
+-
+-
+-def test_strict_timedelta():
+-    ta = TypeAdapter(Annotated[timedelta, Field(strict=True)])
+-
+-    assert ta.validate_python(timedelta(days=1)) == timedelta(days=1)
+-
+-    with pytest.raises(ValidationError) as exc_info:
+-        ta.validate_python('1 days')
+-    assert exc_info.value.errors(include_url=False) == [
+-        {
+-            'type': 'time_delta_type',
+-            'loc': (),
+-            'msg': 'Input should be a valid timedelta',
+-            'input': '1 days',
+-        }
+-    ]
+-
+-
+-@pytest.mark.parametrize(
+-    'value',
+-    [timedelta(0), timedelta(minutes=45), timedelta(minutes=-30), timedelta(days=3), 'PT1H', 900],
+-)
+-def test_timedelta_multiple_of(value: object) -> None:
+-
+-    ta = TypeAdapter(Annotated[timedelta, Field(multiple_of=timedelta(minutes=15))])
+-    assert ta.validate_python(value) % timedelta(minutes=15) == timedelta(0)
+-
+-
+-def test_timedelta_multiple_of_error() -> None:
+-    ta = TypeAdapter(Annotated[timedelta, Field(multiple_of=timedelta(minutes=15))])
+-
+-    with pytest.raises(ValidationError) as exc_info:
+-        ta.validate_python(timedelta(minutes=50))
+-    # insert_assert(exc_info.value.errors(include_url=False))
+-    assert exc_info.value.errors(include_url=False) == [
+-        {
+-            'type': 'multiple_of',
+-            'loc': (),
+-            'msg': 'Input should be a multiple of 15 minutes',
+-            'input': timedelta(minutes=50),
+-            'ctx': {'multiple_of': '15 minutes'},
+-        }
+-    ]
+-
+-
+-@pytest.mark.parametrize('multiple_of', [timedelta(0), timedelta(minutes=-15)])
+-def test_timedelta_multiple_of_invalid_constraint(multiple_of: timedelta) -> None:
+-    """https://github.com/pydantic/pydantic/issues/13868"""
+-
+-    with pytest.raises(SchemaError, match="'multiple_of' must be greater than 0"):
+-        TypeAdapter(Annotated[timedelta, Field(multiple_of=multiple_of)])

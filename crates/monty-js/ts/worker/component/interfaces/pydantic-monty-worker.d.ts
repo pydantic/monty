@@ -372,15 +372,7 @@ export interface OsPolicy {
  * ## `"github"`
  */
 export type TypeCheckFormat =
-  | 'full'
-  | 'concise'
-  | 'azure'
-  | 'json'
-  | 'json-lines'
-  | 'rdjson'
-  | 'pylint'
-  | 'gitlab'
-  | 'github'
+  'full' | 'concise' | 'azure' | 'json' | 'json-lines' | 'rdjson' | 'pylint' | 'gitlab' | 'github'
 export interface ConfigureRequest {
   scriptName: string
   limits?: ResourceLimits
@@ -403,12 +395,17 @@ export interface RaisedError {
   excType: string
   message: string
 }
+export interface ModuleFile {
+  path: string
+  source: string
+}
 export type CallResult =
   | CallResultReturnValue
   | CallResultError
   | CallResultPendingFuture
   | CallResultNotFound
   | CallResultNotHandled
+  | CallResultModuleFile
 export interface CallResultReturnValue {
   tag: 'return-value'
   val: number
@@ -427,6 +424,10 @@ export interface CallResultNotFound {
 }
 export interface CallResultNotHandled {
   tag: 'not-handled'
+}
+export interface CallResultModuleFile {
+  tag: 'module-file'
+  val: ModuleFile
 }
 export interface ResumeCallRequest {
   callId: number
@@ -573,6 +574,7 @@ export type Event =
   | EventOk
   | EventFatalError
   | EventShutdown
+  | EventSessionRefused
 export interface EventPrint {
   tag: 'print'
   val: PrintEvent
@@ -619,6 +621,10 @@ export interface EventFatalError {
 export interface EventShutdown {
   tag: 'shutdown'
   val: Uint8Array | undefined
+}
+export interface EventSessionRefused {
+  tag: 'session-refused'
+  val: string
 }
 export interface DispatchResult {
   status: Status

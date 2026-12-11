@@ -19,7 +19,7 @@
 //! conversions, then wire the new variant into the fs/ dispatcher and any
 //! host backends.
 
-use std::{borrow::Cow, mem};
+use std::{mem, sync::Arc};
 
 use ahash::AHashSet;
 use monty_types::{
@@ -30,10 +30,10 @@ use monty_types::{
 
 use crate::{
     args::{ArgValues, FromArgs, LaxBool},
-    bytecode::{CallResult, VM},
+    bytecode::{CallResult, PendingImport, VM},
     defer_drop,
     exception_private::{ExcTypeExt, RunError, RunResult, SimpleException},
-    heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapId},
+    heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapId, HeapReader},
     intern::{Interns, StaticStrings},
     modules::{
         os::{PathArgError, check_mode},
@@ -47,7 +47,8 @@ use crate::{
     types::{
         Path, Type,
         dir_scan::ScanEffect,
-        file::{FileName, translate_newlines},
+        file::FileName,
+        io::translate_newlines,
         random::RandomTarget,
     },
     value::Value,
@@ -82,6 +83,8 @@ pub(crate) enum PendingEffect {
     /// Builds a walk, scandir or glob result from a `Path.scan` reply — or
     /// from the `OSError` it answered with (see [`ScanEffect::absorbs`]).
     Scan(ScanEffect),
+    /// Resolves an `import` call's answer: a module, a file to run, or a miss.
+    Import(PendingImport),
 }
 
 impl PendingEffect {
@@ -92,6 +95,7 @@ impl PendingEffect {
         match self {
             Self::Pre(effect) => Some(effect.operation_name()),
             Self::Scan(effect) => Some(effect.operation_name()),
+            Self::Import(_) => Some("import"),
             Self::Post(PostConversionEffect::OpenName { .. }) => Some("open"),
             // The parse answers the `json.load` call; a future would hand Python the text.
             Self::Post(PostConversionEffect::JsonLoad { .. }) => Some("json.load"),
@@ -102,16 +106,16 @@ impl PendingEffect {
             // The reading still has to become a `struct_time` or a string, which
             // a future defers past the point the sandbox needs it.
             Self::Post(PostConversionEffect::ClockReading { .. }) => Some("time.time"),
-            // The load answers a `ForIter` or `next()` that is waiting for the
-            // buffer; a future would land on the stack where the file is expected.
+            // Advancing the iterator needs a line, not a future for the raw buffer.
             Self::Post(PostConversionEffect::BufferLoad { .. } | PostConversionEffect::FileNext { .. }) => {
                 Some("file iteration")
             }
             // The replayed call expects its argument loaded; a future would stand in for the call's result.
             Self::Post(PostConversionEffect::LoadThenCall { .. }) => Some("file loading"),
+            Self::Post(PostConversionEffect::FileSeekEnd { .. }) => Some("file.seek"),
             // A future strands these instead: the awaited value is the raw host reply.
             Self::Post(PostConversionEffect::BufferStore { .. } | PostConversionEffect::WritePosition { .. }) => None,
-            // `asyncio.sleep` wants the future: `resume_with_result` moves the
+            // The sleeps want the future: `resume_with_result` moves the
             // result onto the pending awaitable instead.
             Self::Post(PostConversionEffect::SleepResult { .. }) => None,
         }
@@ -121,7 +125,7 @@ impl PendingEffect {
     /// held across the host yield (see [`PostConversionEffect::release`]).
     pub(crate) fn release(self, heap: &mut impl ContainsHeap) {
         match self {
-            Self::Pre(_) => {}
+            Self::Pre(_) | Self::Import(_) => {}
             Self::Post(effect) => effect.release(heap),
             Self::Scan(effect) => effect.release(heap),
         }
@@ -230,11 +234,11 @@ impl PreConversionEffect {
             Self::ReadText => Ok(read_text_reply(value)),
             Self::RenamePath { target } | Self::ReplacePath { target } => Ok(MontyObject::path(target)),
             Self::Unlink { .. } => Ok(MontyObject::none()),
-            Self::IterdirPaths { path } => iterdir_paths(value, &path, &vm.heap.tracker),
+            Self::IterdirPaths { path } => iterdir_paths(value, &path, vm.heap.tracker()),
             Self::UrandomLength { size } => urandom_reply(value, size),
             Self::Chdir { path, spelled } => {
                 check_chdir_stat(&value, &spelled)?;
-                vm.env.cwd = Cow::Owned(normalize_virtual_path(&path).into_owned());
+                *vm.cwd = Arc::from(normalize_virtual_path(&path));
                 Ok(MontyObject::none())
             }
             Self::StatField(field) => stat_field_reply(&value, field),
@@ -246,9 +250,9 @@ impl PreConversionEffect {
                 first,
                 first_identity,
                 second,
-            } => samefile_second_reply(&value, &first, &first_identity, &second, &vm.env.cwd),
+            } => samefile_second_reply(&value, &first, &first_identity, &second, vm.cwd),
             Self::ExpandUser { tail, is_bytes } => expand_user_reply(&value, &tail, is_bytes),
-            Self::ExpandVars { path, is_bytes } => expand_vars_reply(&value, &path, is_bytes, &vm.heap.tracker),
+            Self::ExpandVars { path, is_bytes } => expand_vars_reply(&value, &path, is_bytes, vm.heap.tracker()),
         };
         reply.map(Reshaped::Value)
     }
@@ -336,9 +340,9 @@ pub(crate) fn invalid_reply(operation: &str, expected: &str, value: &MontyObject
 
 /// Applies the converted host value to VM state. The file variants and
 /// `SeedRandom`'s instance target own a reference to their heap object across
-/// the host yield (see `inc_ref_for_pending_oscall`) and `SleepResult` owns its
-/// value; each is released exactly once — on apply, or via [`Self::release`]
-/// when the effect is discarded.
+/// the host yield (see `inc_ref_for_pending_oscall`), and `SleepResult` owns its
+/// result (plus the wait future when routed to a wait); each is released exactly
+/// once — on apply, or via [`Self::release`] when the effect is discarded.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) enum PostConversionEffect {
     /// Store a full-file read result into the file buffer, then compute the
@@ -347,13 +351,16 @@ pub(crate) enum PostConversionEffect {
     /// [`BufferStore`](Self::BufferStore), then parse the rest of the file as
     /// JSON: `json.load(fp)` on a file whose buffer is not loaded yet.
     JsonLoad { file_id: HeapId },
-    /// Store a full-file read result into the file buffer and push nothing:
-    /// the `ForIter` that found the file unloaded re-dispatches against it.
+    /// Pre-v17 file loops replay the saved `ForIter` after installing the buffer, without pushing an item.
     BufferLoad { file_id: HeapId },
-    /// Store a full-file read result into the file buffer, then answer
-    /// `next(file, default)`: the first line, `default` at EOF, or
-    /// `StopIteration`. Owns `default`'s reference across the yield.
-    FileNext { file_id: HeapId, default: Option<Value> },
+    /// Answer a file advancement; only pre-v17 `next(file, default)` stores its default here.
+    FileNext {
+        file_id: HeapId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default: Option<Value>,
+    },
+    /// Refresh a write-only file's unknown length before seeking from EOF.
+    FileSeekEnd { file_id: HeapId, offset: i64 },
     /// Advance the file's logical position by the successful write result.
     WritePosition {
         /// File whose position is updated.
@@ -363,6 +370,9 @@ pub(crate) enum PostConversionEffect {
         previous_position: u64,
         /// Known file length before dispatch, restored on host exception.
         previous_length: u64,
+        /// Bound for a binary write reply; absent on older pending writes.
+        #[serde(default)]
+        payload_length: Option<u64>,
         /// Length of the text as passed to `write()` when newline translation
         /// lengthened the payload: CPython reports that, not what reached the file.
         #[serde(default)]
@@ -401,12 +411,27 @@ pub(crate) enum PostConversionEffect {
     /// asked for it returns — a `struct_time`, a formatted string or
     /// nanoseconds. Holds no heap reference, so nothing to release.
     ClockReading { reading: ClockReading },
-    /// Drop the host's answer and produce `result` from an awaitable, so
-    /// `asyncio.sleep(delay, result)` is awaitable whether the host answered
-    /// immediately (a settled awaitable) or with a future (the pending
-    /// awaitable takes `result` over; see `ExternalFuture::sleep_result`).
-    /// Owns `result`'s reference; released by [`release_pending_effect`].
-    SleepResult { result: Value },
+    /// Drop the host's answer and produce an awaitable from a sleep call.
+    /// `asyncio.sleep` resolves with `result`; `asyncio.wait` installs it as
+    /// the timeout timer and returns the wait future instead. Owns `result`,
+    /// plus the wait future on `SleepDestination::Wait`; released by
+    /// [`release_pending_effect`].
+    SleepResult {
+        result: Value,
+        #[serde(default)]
+        destination: SleepDestination,
+    },
+}
+
+/// Where the awaitable produced by a host sleep reply goes.
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+pub(crate) enum SleepDestination {
+    /// `asyncio.sleep`: the awaitable becomes the call's value.
+    #[default]
+    Value,
+    /// `asyncio.wait`: the awaitable is installed as the wait's timeout
+    /// timer, and the wait future becomes the call's value.
+    Wait(Value),
 }
 
 impl PostConversionEffect {
@@ -415,30 +440,36 @@ impl PostConversionEffect {
     /// and a sleep's result. The single place that knows which variants carry a refcount.
     pub(crate) fn release(self, heap: &mut impl ContainsHeap) {
         match self {
+            Self::FileNext { file_id, default } => {
+                heap.dec_ref(file_id);
+                default.drop_with(heap);
+            }
             Self::BufferStore { file_id }
             | Self::JsonLoad { file_id }
             | Self::BufferLoad { file_id }
+            | Self::FileSeekEnd { file_id, .. }
             | Self::WritePosition { file_id, .. } => {
-                heap.heap_mut().dec_ref(file_id);
-            }
-            Self::FileNext { file_id, default } => {
-                heap.heap_mut().dec_ref(file_id);
-                default.drop_with(heap);
+                heap.dec_ref(file_id);
             }
             Self::LoadThenCall {
                 file_id,
                 callable,
                 args,
             } => {
-                heap.heap_mut().dec_ref(file_id);
+                heap.dec_ref(file_id);
                 callable.drop_with(heap);
                 args.drop_with(heap);
             }
             Self::OpenName { .. } | Self::DiscardResult | Self::ClockReading { .. } => {}
-            Self::SleepResult { result } => result.drop_with(heap),
+            Self::SleepResult { result, destination } => {
+                result.drop_with(heap);
+                if let SleepDestination::Wait(wait) = destination {
+                    wait.drop_with(heap);
+                }
+            }
             Self::SeedRandom { target, retry } => {
                 if let RandomTarget::Instance(id) = target {
-                    heap.heap_mut().dec_ref(id);
+                    heap.dec_ref(id);
                 }
                 retry.drop_with(heap);
             }
@@ -457,14 +488,31 @@ pub(crate) fn release_pending_effect(effect: Option<PendingEffect>, heap: &mut i
     }
 }
 
+/// The error CPython raises for `call`'s paths as the user wrote them, before any I/O:
+/// `ValueError` for a NUL byte, else `FileNotFoundError` for `''`.
+///
+/// Must run before [`resolve_call_paths`], which would turn `''` into the working directory.
+pub(crate) fn check_raw_call_paths(call: &OsFunctionCall) -> RunResult<()> {
+    if let Err(message) = call.check_path_null_bytes() {
+        Err(ExcType::value_error(message))
+    } else if call.has_empty_path() {
+        Err(match (call.fs_primary_path(), call.rename_destination()) {
+            (Some(src), Some(dst)) => ExcType::file_not_found_error_pair(src, dst),
+            (path, _) => ExcType::file_not_found_error(path.unwrap_or_default()),
+        })
+    } else {
+        Ok(())
+    }
+}
+
 /// Resolves every relative path in `call` against `cwd` (see [`posix_join`]).
 ///
-/// Runs at the VM's single OS-call exit, so builtins and `Path` methods can
-/// hand over paths exactly as the user wrote them. Absolute and empty paths
-/// are left untouched, not copied.
+/// Runs at the VM's single OS-call exit, after [`check_raw_call_paths`] has
+/// rejected `''`, so builtins and `Path` methods can hand over paths exactly as
+/// the user wrote them. Absolute paths are left untouched, not copied.
 pub(crate) fn resolve_call_paths(call: &mut OsFunctionCall, cwd: &str) {
     for path in call.fs_paths_mut() {
-        if !path.is_empty() && !path.starts_with('/') {
+        if !path.starts_with('/') {
             *path = MontyPath::new(posix_join(cwd, path));
         }
     }
@@ -593,34 +641,6 @@ fn directory_entries(value: MontyObject, receiver: Option<(&str, &ResourceTracke
 // Path-method dispatcher (used by `types/path.rs`).
 // =============================================================================
 
-/// Pre-flight check for [`build_path_os_call`]: lets the caller decide whether
-/// to commit ownership of the path/args to the builder.
-#[must_use]
-pub(crate) fn is_path_os_method(method: StaticStrings) -> bool {
-    matches!(
-        method,
-        StaticStrings::Exists
-            | StaticStrings::IsFile
-            | StaticStrings::IsDir
-            | StaticStrings::IsSymlink
-            | StaticStrings::ReadText
-            | StaticStrings::ReadBytes
-            | StaticStrings::StatMethod
-            | StaticStrings::Iterdir
-            | StaticStrings::Resolve
-            | StaticStrings::Absolute
-            | StaticStrings::Unlink
-            | StaticStrings::Rmdir
-            | StaticStrings::WriteText
-            | StaticStrings::AppendText
-            | StaticStrings::WriteBytes
-            | StaticStrings::AppendBytes
-            | StaticStrings::Mkdir
-            | StaticStrings::Rename
-            | StaticStrings::Replace
-    )
-}
-
 /// Builds a host request and its resume action for a `pathlib.Path` OS method.
 /// Owns `args` and cleans up its references on every error path.
 pub(crate) fn build_path_os_call(
@@ -705,7 +725,7 @@ pub(crate) fn build_path_os_call(
         }
         _ => {
             args.drop_with(vm.heap);
-            unreachable!("is_path_os_method gates the call");
+            unreachable!("the registered Path method selects the call");
         }
     };
     Ok(CallResult::OsCall(call))
@@ -717,12 +737,12 @@ fn extract_str_data(
     method: &'static str,
     path: MontyPath,
     args: ArgValues,
-    heap: &mut Heap,
+    heap: &mut HeapReader<'_>,
     interns: &Interns,
 ) -> RunResult<PathStringDataArgs> {
     let data = arg_or_missing_data(method, args, heap)?;
     // Only `str`: a path-like is not text, so CPython refuses `Path` and `DirEntry` here.
-    let data_str = data.to_str_heap(heap, interns).ok().map(str::to_owned);
+    let data_str = data.try_as_str_heap(heap, interns).ok().map(str::to_owned);
 
     // CPython names the type by its `__name__`: no module (`DirEntry`, not
     // `posix.DirEntry`), but a class's own name (`Point` for a named tuple).
@@ -745,11 +765,11 @@ fn extract_bytes_data(
     method: &'static str,
     path: MontyPath,
     args: ArgValues,
-    heap: &mut Heap,
+    heap: &mut HeapReader<'_>,
     interns: &Interns,
 ) -> RunResult<PathBytesDataArgs> {
     let data = arg_or_missing_data(method, args, heap)?;
-    let bytes = value_to_owned_bytes(&data, heap, interns);
+    let bytes = data.as_bytes_heap(heap, interns).map(<[u8]>::to_vec);
 
     let py_type = data.py_type_name_heap(heap, interns);
     data.drop_with(heap);
@@ -875,7 +895,7 @@ fn build_path_unlink(path: MontyPath, args: ArgValues, vm: &mut VM<'_>) -> RunRe
 
 /// Pulls the single `data` arg out of `args`, raising the CPython-style
 /// `missing 1 required positional argument: 'data'` error when absent.
-fn arg_or_missing_data(method: &'static str, args: ArgValues, heap: &mut Heap) -> RunResult<Value> {
+fn arg_or_missing_data(method: &'static str, args: ArgValues, heap: &mut HeapReader<'_>) -> RunResult<Value> {
     if matches!(args, ArgValues::Empty) {
         return Err(ExcType::type_error(format!(
             "Path.{method}() missing 1 required positional argument: 'data'"
@@ -893,25 +913,15 @@ pub(crate) fn value_to_owned_string(value: &Value, heap: &Heap, interns: &Intern
 
 /// The text of a `str`, `Path` or `DirEntry` `value`, borrowed, else `None`:
 /// what [`value_to_owned_string`] copies, for sizing the copy first.
-pub(crate) fn value_as_path_str<'a>(value: &Value, heap: &'a Heap, interns: &'a Interns) -> Option<&'a str> {
+pub(crate) fn value_as_path_str<'a>(value: &'a Value, heap: &'a Heap, interns: &'a Interns) -> Option<&'a str> {
+    if let Some(text) = value.as_str_heap(heap, interns) {
+        return Some(text);
+    }
+
     match value {
-        Value::InternString(id) => Some(interns.get_str(*id)),
         Value::Ref(id) => match heap.get(*id) {
-            HeapData::Str(s) => Some(s.as_str()),
             HeapData::Path(p) => Some(p.as_str()),
             HeapData::DirScan(scan) => scan.fspath(),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-/// Owned `Vec<u8>` if `value` is a `bytes` (interned or heap), else `None`.
-pub(crate) fn value_to_owned_bytes(value: &Value, heap: &Heap, interns: &Interns) -> Option<Vec<u8>> {
-    match value {
-        Value::InternBytes(id) => Some(interns.get_bytes(*id).to_owned()),
-        Value::Ref(id) => match heap.get(*id) {
-            HeapData::Bytes(b) => Some(b.as_slice().to_owned()),
             _ => None,
         },
         _ => None,

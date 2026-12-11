@@ -8,7 +8,7 @@ import {
   MeterProvider,
   PeriodicExportingMetricReader,
 } from '@opentelemetry/sdk-metrics'
-import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base'
+import { TracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace'
 import { test } from 'vitest'
 
 import { t } from './assertions.js'
@@ -25,7 +25,7 @@ test('standard OpenTelemetry components receive Monty telemetry', async (ctx) =>
   instrumentation.disable()
 
   const spanExporter = new InMemorySpanExporter()
-  const tracerProvider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(spanExporter)] })
+  const tracerProvider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter: spanExporter })] })
   const tracer = tracerProvider.getTracer('test')
 
   const logExporter = new InMemoryLogRecordExporter()
@@ -75,7 +75,8 @@ test('standard OpenTelemetry components receive Monty telemetry', async (ctx) =>
   const [run, session] = spans
   t.is(session?.parentSpanContext?.spanId, parent.spanContext().spanId)
   t.is(session?.parentSpanContext?.isRemote, false)
-  t.is(run?.parentSpanContext?.spanId, session?.spanContext().spanId)
+  // the feed is a child of the span it was called under, not of the session
+  t.is(run?.parentSpanContext?.spanId, parent.spanContext().spanId)
   t.is(session?.attributes.script_name, 'calculation.py')
   const output = run?.attributes.output
   t.is(typeof output, 'string')
