@@ -187,6 +187,14 @@ impl<'h> PyInt<'h> {
         }
     }
 
+    pub(crate) fn as_bigint<'a>(&'a self, vm: &'a VM<'h>) -> Cow<'a, BigInt> {
+        match self {
+            Self::Small(value) => Cow::Owned(BigInt::from(*value)),
+            Self::Interned(id) => Cow::Borrowed(vm.interns.get_long_int(*id)),
+            Self::Heap(value) => Cow::Borrowed(value.get(vm.heap).inner()),
+        }
+    }
+
     /// Computes `int.bit_length()`.
     fn bit_length(&self, vm: &VM<'h>) -> Value {
         self.with_value(

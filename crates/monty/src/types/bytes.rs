@@ -351,16 +351,9 @@ pub(crate) fn collect_bytes_from_iterator(iterator: Value, vm: &mut VM<'_>) -> R
 
 /// Converts one item from an iterable passed to `bytes()`.
 pub(crate) fn index_byte(item: &Value, vm: &mut VM<'_>) -> RunResult<u8> {
-    let index = item.py_index(vm)?;
-    defer_drop!(index, vm);
-    match index {
-        Value::Int(n) => u8::try_from(*n).map_err(|_| ExcType::value_error_bytes_range()),
-        Value::Bool(b) => Ok(u8::from(*b)),
-        _ => index
-            .as_long_int(vm)
-            .and_then(ToPrimitive::to_u8)
-            .ok_or_else(ExcType::value_error_bytes_range),
-    }
+    // Fast path: as_int_with_overflow reads immediate integers directly.
+    let index = item.as_int_with_overflow(vm, ExcType::value_error_bytes_range)?;
+    u8::try_from(index).map_err(|_| ExcType::value_error_bytes_range())
 }
 
 /// Argument shape for `bytes(source=..., encoding=..., errors=...)`, all

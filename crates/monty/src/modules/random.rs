@@ -36,7 +36,7 @@ use crate::{
     types::{
         Bytes, List, LongInt, Module, PyTrait, Tuple, Type,
         iter::collect_owned_iterable,
-        long_int::{bigint_to_f64_checked, integer_value},
+        long_int::{PyInt, bigint_to_f64_checked},
         random::{Mt19937, RandomTarget, SEED_BYTES, seed_key_from_value},
         tuple::TupleVec,
     },
@@ -562,6 +562,19 @@ fn randrange(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResul
     defer_drop!(stop, vm);
     defer_drop!(step, vm);
 
+    // Fast path: use immediate bounds and step without building owned index views.
+    let small_range = match (start, stop, step.as_ref()) {
+        (Value::Int(limit), Value::None, None | Some(Value::Int(1))) => Some((0, *limit, 1)),
+        (Value::Int(first), Value::Int(limit), None) => Some((*first, *limit, 1)),
+        (Value::Int(first), Value::Int(limit), Some(Value::Int(step))) if *step != 0 => Some((*first, *limit, *step)),
+        _ => None,
+    };
+    if let Some((first, limit, step)) = small_range
+        && let Some(value) = randrange_small(target, first, limit, step, vm)?
+    {
+        return Ok(value);
+    }
+
     let istart = start.py_index(vm)?;
     defer_drop!(istart, vm);
     let istop = if matches!(stop, Value::None) {
@@ -575,30 +588,21 @@ fn randrange(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResul
         (None, Some(step)) if !matches!(step, Value::Int(1)) => {
             return Err(ExcType::type_error("Missing a non-None stop argument"));
         }
-        (Some(_), Some(step)) => step.py_index(vm)?,
-        _ => Value::Int(1),
+        (Some(_), Some(step)) => Some(step.py_index(vm)?),
+        _ => None,
     };
     defer_drop!(istep, vm);
-    if matches!(istep, Value::Int(0)) {
+    let istep = istep.as_deref().unwrap_or(&PyInt::Small(1));
+    if matches!(istep, PyInt::Small(0)) {
         return Err(ExcType::value_error("zero step for randrange()"));
     }
 
-    let (first, limit) = match istop {
+    let (first, limit): (&PyInt, &PyInt) = match istop.as_deref() {
         Some(istop) => (istart, istop),
-        None => (&Value::Int(0), istart),
+        None => (&PyInt::Small(0), istart),
     };
-    let result = if let (Value::Int(first), Value::Int(limit), Value::Int(step)) = (first, limit, istep) {
-        let (first, limit, step) = (i128::from(*first), i128::from(*limit), i128::from(*step));
-        let n = range_count(limit - first, &step);
-        if n > 0 {
-            let offset =
-                target.with_generator(vm, |random, vm| random.rng().randbelow(as_u128(n), vm.heap.tracker()))?;
-            Some(int_value(
-                first + step * i128::try_from(offset).expect("offset below n"),
-            ))
-        } else {
-            None
-        }
+    let result = if let (PyInt::Small(first), PyInt::Small(limit), PyInt::Small(step)) = (first, limit, istep) {
+        randrange_small(target, *first, *limit, *step, vm)?
     } else {
         randrange_big(target, first, limit, istep, vm)?
     };
@@ -609,7 +613,7 @@ fn randrange(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResul
     } else {
         let start = randrange_arg_str(start, vm)?;
         let stop = randrange_arg_str(stop, vm)?;
-        let message = if matches!(istep, Value::Int(1)) {
+        let message = if matches!(istep, PyInt::Small(1)) {
             format!("empty range in randrange({start}, {stop})")
         } else {
             let step = randrange_arg_str(step.as_ref().expect("a non-unit step was supplied"), vm)?;
@@ -619,18 +623,37 @@ fn randrange(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResul
     }
 }
 
-/// Draws from a range whose already-coerced arguments do not all fit in `i64`.
-fn randrange_big(
+fn randrange_small(
     target: RandomTarget,
-    start: &Value,
-    stop: &Value,
-    step: &Value,
+    first: i64,
+    limit: i64,
+    step: i64,
     vm: &mut VM<'_>,
 ) -> RunResult<Option<Value>> {
+    let (first, limit, step) = (i128::from(first), i128::from(limit), i128::from(step));
+    let n = range_count(limit - first, &step);
+    Ok(if n > 0 {
+        let offset = target.with_generator(vm, |random, vm| random.rng().randbelow(as_u128(n), vm.heap.tracker()))?;
+        Some(int_value(
+            first + step * i128::try_from(offset).expect("offset below n"),
+        ))
+    } else {
+        None
+    })
+}
+
+/// Draws from a range whose already-coerced arguments do not all fit in `i64`.
+fn randrange_big<'h>(
+    target: RandomTarget,
+    start: &PyInt<'h>,
+    stop: &PyInt<'h>,
+    step: &PyInt<'h>,
+    vm: &mut VM<'h>,
+) -> RunResult<Option<Value>> {
     target.with_generator(vm, |random, vm| {
-        let start = integer_value(start, vm).expect("__index__ returned an integer");
-        let stop = integer_value(stop, vm).expect("__index__ returned an integer");
-        let step = integer_value(step, vm).expect("__index__ returned an integer");
+        let start = start.as_bigint(vm);
+        let stop = stop.as_bigint(vm);
+        let step = step.as_bigint(vm);
         let n = range_count(stop.as_ref() - start.as_ref(), step.as_ref());
         if n.is_positive() {
             let offset = random.rng().randbelow_big(n.magnitude(), vm.heap.tracker())?;
