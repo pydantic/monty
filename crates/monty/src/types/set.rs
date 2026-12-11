@@ -1875,7 +1875,7 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, FrozenSet> {
 
 pub(crate) struct PyFrozenSetImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__iter__))]
 impl<'heap> PyAttrs<'heap> for PyFrozenSetImpl {
     type Receiver = HeapObjectRead<'heap, FrozenSet>;
 
@@ -1964,7 +1964,7 @@ impl<'heap> PyAttrs<'heap> for PyFrozenSetImpl {
 
 pub(crate) struct PySetImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__iter__))]
 impl<'heap> PyAttrs<'heap> for PySetImpl {
     type Receiver = HeapObjectRead<'heap, Set>;
 

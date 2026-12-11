@@ -157,8 +157,6 @@ pure-Python functions accept.
 
 - Popping an empty heap raises `IndexError: pop from empty list` (CPython: `index out of range`).
 
-- `heapq.merge()` ignores a `__next__` assigned directly to an iterator instance. CPython calls it.
-
 `operator` always uses the pure-Python definitions.
 The type checker resolves `_operator` for the `operator` stub, but the runtime reserves the name: `import _operator`
 raises `ModuleNotFoundError` without consulting the host.

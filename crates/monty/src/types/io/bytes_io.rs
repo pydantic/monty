@@ -218,7 +218,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BytesIo> {
 /// `BytesIO`'s methods; the `closed` attribute stays in `py_getattr`.
 pub(crate) struct PyBytesIoImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__iter__, __next__))]
 impl<'heap> PyAttrs<'heap> for PyBytesIoImpl {
     type Receiver = HeapObjectRead<'heap, BytesIo>;
 

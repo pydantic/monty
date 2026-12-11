@@ -990,7 +990,7 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Deque> {
 
 pub(crate) struct PyDequeImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__iter__))]
 impl<'heap> PyAttrs<'heap> for PyDequeImpl {
     type Receiver = HeapObjectRead<'heap, Deque>;
 

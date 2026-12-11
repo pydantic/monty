@@ -1087,7 +1087,7 @@ impl<'heap> PyAttrs<'heap> for PyDirEntryImpl {
 
 pub(crate) struct PyScandirImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__iter__, __next__))]
 impl<'heap> PyAttrs<'heap> for PyScandirImpl {
     type Receiver = HeapObjectRead<'heap, DirScan>;
 

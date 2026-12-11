@@ -179,7 +179,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Generator> {
 /// The `generator` type's methods.
 pub(crate) struct PyGeneratorImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__iter__, __next__))]
 impl<'heap> PyAttrs<'heap> for PyGeneratorImpl {
     type Receiver = HeapObjectRead<'heap, Generator>;
 
@@ -187,13 +187,6 @@ impl<'heap> PyAttrs<'heap> for PyGeneratorImpl {
     fn send<'h>(this: &HeapObjectRead<'h, Generator>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
         let value = args.get_one_arg("generator.send", vm.heap)?;
         vm.resume_generator(this.id(), value)?
-            .ok_or_else(ExcType::stop_iteration)
-    }
-
-    #[pymethod(DunderNext)]
-    fn next<'h>(this: &HeapObjectRead<'h, Generator>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        args.check_zero_args("generator.__next__", vm.heap)?;
-        vm.resume_generator(this.id(), Value::None)?
             .ok_or_else(ExcType::stop_iteration)
     }
 }
