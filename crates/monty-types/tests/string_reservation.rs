@@ -12,7 +12,7 @@ fn no_growth_reservations_succeed_above_the_soft_limit() {
     BASELINE_MEMORY.store(0, Ordering::Relaxed);
     LIVE_MEMORY.store(17, Ordering::Relaxed);
 
-    assert!(tracker.string_with_capacity(0).unwrap().is_empty());
+    assert_eq!(tracker.string_with_capacity(0).unwrap(), "");
     tracker.reserve_string_to(&mut text, capacity).unwrap();
     assert!(tracker.reserve_string_to(&mut text, capacity + 1).is_err());
     assert_eq!(text.capacity(), capacity);
