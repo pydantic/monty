@@ -203,10 +203,7 @@ date, and its zone resolves through `utcoffset(dt)`.
 
 ## `timedelta`
 
-Constructor: `timedelta(days=0, seconds=0, microseconds=0, *, milliseconds=0, minutes=0, hours=0, weeks=0)`.
-`milliseconds`,
-`minutes`, `hours`, and `weeks` are keyword-only in Monty; CPython accepts
-all seven positionally.
+Constructor: `timedelta(days=0, seconds=0, microseconds=0, milliseconds=0, minutes=0, hours=0, weeks=0)`.
 Attributes: `days`, `seconds`, `microseconds`.
 Methods: `total_seconds`.
 
