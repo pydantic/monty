@@ -555,7 +555,7 @@ impl ResourceTracker {
 
     /// Reserves a total byte capacity, charging only growth beyond the current allocation.
     pub fn reserve_string_to(&self, string: &mut String, capacity: usize) -> Result<(), ResourceError> {
-        self.check_allocation(capacity.saturating_sub(string.capacity()))?;
+        self.check_pending_allocation(capacity.saturating_sub(string.capacity()))?;
         if capacity > isize::MAX as usize {
             return Err(ResourceError::Memory {
                 limit: isize::MAX as usize,
