@@ -621,24 +621,24 @@ impl<'h> HeapObjectRead<'h, Time> {
     }
 }
 
-/// Keyword arguments for `time.replace()`.
+/// Optional positional-or-keyword arguments for `time.replace()`.
 ///
-/// All keyword-only, matching `datetime.replace()` (CPython accepts positionals
-/// for both; see limitations/datetime.md). `tzinfo` is an `Option<Value>` so
-/// "kwarg absent" (keep the current zone) stays distinct from `tzinfo=None`
-/// (make the time naive).
+/// `hour`, `minute`, `second`, `microsecond`, and `tzinfo` accept positional or
+/// keyword arguments, while `fold` is keyword-only, matching CPython. `tzinfo`
+/// is an `Option<Value>` so an omitted argument (keep the current zone) stays
+/// distinct from `None` (make the time naive).
 #[derive(FromArgs)]
-#[from_args(name = "replace")]
+#[from_args(name = "replace", style = c_named, at_most_total)]
 struct TimeReplaceArgs {
-    #[from_args(kw_only, default)]
+    #[from_args(default)]
     hour: Option<CInt>,
-    #[from_args(kw_only, default)]
+    #[from_args(default)]
     minute: Option<CInt>,
-    #[from_args(kw_only, default)]
+    #[from_args(default)]
     second: Option<CInt>,
-    #[from_args(kw_only, default)]
+    #[from_args(default)]
     microsecond: Option<CInt>,
-    #[from_args(kw_only, default)]
+    #[from_args(default)]
     tzinfo: Option<Value>,
     #[from_args(kw_only, default)]
     fold: Option<CInt>,
