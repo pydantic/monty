@@ -75,10 +75,13 @@ A search already running in the regex engine cannot be interrupted by a [duratio
 ## `re.Match` objects
 
 Attributes: `re`, `string`.
-Methods: `group`, `groups`, `groupdict`, `start`, `end`, `span`.
+Methods: `group`, `groups`, `groupdict`, `start`, `end`, `span`, `expand`.
 
-Not implemented: `lastindex`, `lastgroup`, `expand`, `pos`, `endpos`,
-`regs`.
+Not implemented: `lastindex`, `lastgroup`, `pos`, `endpos`, `regs`.
+
+A `template` for `Match.expand` that is a `list` raises
+`decoding to str: need a bytes-like object, list found` rather than CPython's
+`unhashable type: 'list'` (same as `repl` in `re.sub`).
 
 ## `re.PatternError` / `re.error`
 

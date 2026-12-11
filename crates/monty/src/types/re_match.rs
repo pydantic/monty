@@ -2,7 +2,7 @@
 //!
 //! Match objects keep capture spans into the original, immutable subject.
 
-use std::{cell::OnceCell, cmp::Ordering, fmt::Write};
+use std::{borrow::Cow, cell::OnceCell, cmp::Ordering, fmt::Write};
 
 use monty_macros::pyattrs;
 use smallvec::smallvec;
@@ -15,7 +15,14 @@ use crate::{
     heap::{DropGuard, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReader},
     intern::StaticStrings,
     py_attrs::PyAttrs,
-    types::{Dict, LazyHeapSet, PyTrait, Tuple, Type, TypeRef, re_text::ReInput, str::PyStr},
+    string_builder::BytesBuilder,
+    types::{
+        Dict, LazyHeapSet, PyTrait, Tuple, Type, TypeRef,
+        re_pattern::{append_replacement, check_mixed_expansion},
+        re_syntax::{CaptureGroups, Replacement},
+        re_text::ReInput,
+        str::PyStr,
+    },
     value::Value,
 };
 
@@ -284,6 +291,44 @@ impl ReMatch {
         }
     }
 
+    /// Returns the raw byte span of capture `group` (0 for the full match, 1..=N for groups).
+    fn group_span(&self, group: usize) -> Option<(usize, usize)> {
+        if group == 0 {
+            Some((self.start, self.end))
+        } else {
+            self.group_spans.get(group - 1).copied().flatten()
+        }
+    }
+
+    /// Expands a replacement template against this match's captures, matching `re.Match.expand`.
+    fn expand(&self, template: &Value, vm: &VM<'_>) -> RunResult<Value> {
+        let template_input = ReInput::from_value(template, vm)
+            .ok_or_else(|| ExcType::type_error_decoding_need_bytes(template.py_type_name(vm)))?;
+        let heap = &*vm.heap;
+        let tracker = heap.tracker();
+        let groups = CaptureGroups::Match {
+            captures_len: self.group_spans.len() + 1,
+            named_groups: &self.named_groups,
+        };
+        let replacement = Replacement::parse(template_input, groups, tracker)?;
+        if replacement.groups.is_empty() && matches!(replacement.literals, Cow::Borrowed(_)) {
+            return Ok(template.clone_with_heap(heap));
+        }
+        let subject = self.subject_input(vm);
+        if template_input.is_bytes() != subject.is_bytes() {
+            check_mixed_expansion(&replacement, |g| self.group_span(g), template_input.is_bytes(), tracker)?;
+        }
+        let mut output = BytesBuilder::from_existing(Vec::new(), tracker);
+        append_replacement(
+            &replacement,
+            |g| self.group_span(g),
+            subject.as_bytes(),
+            &mut output,
+            tracker,
+        )?;
+        Ok(template_input.output_value(output.finish(), heap))
+    }
+
     /// Returns a `(start, end)` tuple for a given group.
     ///
     /// Group 0 is the full match. Returns `(-1, -1)` for unmatched optional groups
@@ -433,6 +478,13 @@ fn group_index(n: i64) -> usize {
     (n - 1) as usize
 }
 
+/// Argument shape for `re.Match.expand(template)`.
+#[derive(FromArgs)]
+#[from_args(name = "expand", style = c_named, at_most_total)]
+struct ExpandArgs {
+    template: Value,
+}
+
 /// Argument shape for `re.Match.groups(default=None)` — one optional
 /// pos-or-keyword `default` value used to fill groups that didn't match.
 #[derive(FromArgs)]
@@ -516,5 +568,12 @@ impl<'heap> PyAttrs<'heap> for PyReMatchImpl {
     fn span<'h>(m: &HeapRead<'h, ReMatch>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let n = extract_optional_group_arg(m, args, "re.Match.span", vm)?;
         m.get(vm.heap).get_span(n, vm)
+    }
+
+    #[pymethod(Expand)]
+    fn expand<'h>(m: &HeapRead<'h, ReMatch>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let ExpandArgs { template } = ExpandArgs::from_args(args, vm)?;
+        defer_drop!(template, vm);
+        m.get(vm.heap).expand(template, vm)
     }
 }
