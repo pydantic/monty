@@ -269,7 +269,7 @@ impl Bytes {
         if let Some(data) = try_bytes_from_size(source, vm)? {
             return Ok(Some(Self::allocate(data, vm.heap)));
         }
-        if source.py_type(vm).is_sync_iterable() {
+        if vm.interns.synchronous_collections() || source.py_type(vm).is_sync_iterable() {
             return Self::init_sync(vm, source).map(Some);
         }
         if !source.py_is_iterable(vm) {
@@ -279,7 +279,13 @@ impl Bytes {
     }
 
     fn init_sync(vm: &mut VM<'_>, source: &Value) -> RunResult<Value> {
-        let iterator = source.py_iter(vm)?.require_synchronous(vm)?;
+        let iterator = match source.py_iter(vm).and_then(|call| call.require_synchronous(vm)) {
+            Ok(iter) => iter,
+            Err(error) if error.is_catchable(ExcType::TypeError) => {
+                return Err(ExcType::type_error_bytes_init(&source.py_type_name(vm)));
+            }
+            Err(error) => return Err(error),
+        };
         let data = collect_bytes_from_iterator(iterator, vm)?;
         Ok(Self::allocate(data, vm.heap))
     }

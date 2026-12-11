@@ -1,22 +1,37 @@
-//! Implementation of the zip() builtin function.
+//! Argument binding for `zip()`.
 
 use crate::{
     args::{ArgValues, FromArgs},
-    bytecode::VM,
+    bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
-    exception_private::{ExcType, RunError, RunResult, SimpleException},
-    heap::DropGuard,
-    types::{List, PyTrait, Tuple, tuple::TupleVec},
+    exception_private::{ExcType, ExcTypeExt, RunResult},
+    heap::{DropGuard, DropWithContext},
+    types::{
+        List, PyTrait, Tuple, TupleVec,
+        map_filter::{MapFilter, length_error},
+    },
     value::Value,
 };
 
-/// Implementation of the zip() builtin function.
-///
-/// Returns a list of tuples, where the i-th tuple contains the i-th element
-/// from each of the argument iterables. Stops when the shortest iterable is exhausted.
-/// When `strict=True`, raises `ValueError` if any iterable has a different length.
-/// Note: In Python this returns an iterator, but we return a list for simplicity.
-pub fn builtin_zip(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+pub(crate) fn builtin_zip(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+    let keyword_count = args.keyword_count();
+    if keyword_count > 1 {
+        args.drop_with(vm);
+        return Err(ExcType::type_error_method_at_most("zip", 1, keyword_count, true));
+    }
+    let ZipArgs { iterables, strict } = ZipArgs::from_args(args, vm)?;
+    let mut iterables = DropGuard::new(iterables, vm);
+    let strict = {
+        let vm = iterables.ctx();
+        defer_drop!(strict, vm);
+        strict.py_bool(vm)?
+    };
+    let (iterables, vm) = iterables.into_parts();
+    MapFilter::new_zip(iterables, strict, vm)
+}
+
+/// Materializes rows for sessions restored from version 18 or earlier.
+pub(crate) fn legacy_zip(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let ZipArgs { iterables, strict } = ZipArgs::from_args(args, vm)?;
     defer_drop_mut!(iterables, vm);
     // CPython's `strict` is truthy-checked (not strict typed), so test the raw
@@ -29,7 +44,6 @@ pub fn builtin_zip(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         return Ok(List::empty(vm.heap));
     }
 
-    // Create iterators for each iterable
     let iterators: Vec<Value> = Vec::with_capacity(iterables.len());
     defer_drop_mut!(iterators, vm);
     for iterable in iterables.drain(..) {
@@ -40,7 +54,6 @@ pub fn builtin_zip(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let mut result_guard = DropGuard::new(Vec::new(), vm);
     let (result, vm) = result_guard.as_parts_mut();
 
-    // Zip until shortest iterator is exhausted
     'outer: loop {
         let mut items_guard = DropGuard::new(TupleVec::with_capacity(iterators.len()), vm);
         let (tuple_items, vm) = items_guard.as_parts_mut();
@@ -49,23 +62,14 @@ pub fn builtin_zip(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
             if let Some(item) = iter.py_next(vm)? {
                 tuple_items.push(item);
             } else {
-                // This iterator is exhausted - stop zipping
-
                 if strict {
-                    // In strict mode, if i > 0 then argument i+1 ran out before
-                    // the earlier ones, so it is "shorter."
                     if i > 0 {
-                        return Err(strict_length_error(i + 1, i, "shorter"));
+                        return Err(length_error("zip", i, false));
                     }
-                    // i == 0: first iterator exhausted — verify every remaining
-                    // iterator is also exhausted. If any still yields a value,
-                    // that argument is "longer" than all preceding exhausted ones.
-                    // j is the 0-based index; iterators 0..j are all exhausted,
-                    // so j gives the count for the error message.
                     for (j, remaining) in iterators.iter_mut().enumerate().skip(1) {
                         if let Some(extra) = remaining.py_next(vm)? {
                             extra.drop_with(vm);
-                            return Err(strict_length_error(j + 1, j, "longer"));
+                            return Err(length_error("zip", j, true));
                         }
                     }
                 }
@@ -82,10 +86,6 @@ pub fn builtin_zip(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     Ok(List::allocate(result, vm.heap))
 }
 
-/// Argument shape for `zip(*iterables, strict=False)`.
-///
-/// `strict` is held as a `Value` because CPython evaluates it via truthiness
-/// (`py_bool`), not strict-type equality, so accepting any value is correct.
 #[derive(FromArgs)]
 #[from_args(name = "zip")]
 struct ZipArgs {
@@ -93,22 +93,4 @@ struct ZipArgs {
     iterables: Vec<Value>,
     #[from_args(default = Value::Bool(false))]
     strict: Value,
-}
-
-/// Builds the `ValueError` for `zip(strict=True)` when iterables have different lengths.
-///
-/// Matches CPython's error format:
-/// - `"zip() argument 2 is shorter than argument 1"` (singular)
-/// - `"zip() argument 4 is shorter than arguments 1-3"` (plural)
-fn strict_length_error(exhausted_arg: usize, num_longer_args: usize, relation: &str) -> RunError {
-    let others = if num_longer_args == 1 {
-        "argument 1".to_owned()
-    } else {
-        format!("arguments 1-{num_longer_args}")
-    };
-    SimpleException::new_msg(
-        ExcType::ValueError,
-        format!("zip() argument {exhausted_arg} is {relation} than {others}"),
-    )
-    .into()
 }

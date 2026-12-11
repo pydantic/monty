@@ -804,6 +804,28 @@ with open(root / 'lines.bin', 'rb') as f:
     assert list(f) == [b'a\n', b'b\n', b'c']
 with open(root / 'iter.txt') as f:
     assert tuple(f) == ('first\n', 'second\n', 'third')
+
+
+class FileLines:
+    def __init__(self, file):
+        self.file = file
+
+    def __iter__(self):
+        return self.file
+
+
+with open(root / 'iter.txt') as f:
+    numbered = enumerate(FileLines(f), 4)
+    assert f.tell() == 0
+    assert next(numbered) == (4, 'first\n')
+    assert list(numbered) == [(5, 'second\n'), (6, 'third')]
+
+with open(root / 'lines.bin', 'rb') as f:
+    assert tuple(zip(range(2), FileLines(f))) == ((0, b'a\n'), (1, b'b\n'))
+
+with open(root / 'iter.txt') as f:
+    assert sorted(f, reverse=True) == ['third', 'second\n', 'first\n']
+
 # Advancing a generator expression with `next()` can suspend to read the file.
 with open(root / 'iter.txt') as f:
     lines = (line.strip() for line in f)

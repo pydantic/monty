@@ -84,10 +84,16 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
         // preflight above, and a Rust-side source reaches no checkpoint of its
         // own. `batch.len()` is monotonic, so it keys the amortization.
         vm.heap.tracker().check_memory_time_every(batch.len())?;
-        let Some(item) = next_source(source, vm)? else {
-            break;
-        };
-        batch.push(item);
+        match next_source(source, vm) {
+            Ok(Some(item)) => batch.push(item),
+            Ok(None) => break,
+            Err(error) => {
+                if vm.interns.legacy_iterator_mode.is_none() {
+                    finish(iter, vm);
+                }
+                return Err(error);
+            }
+        }
     }
 
     let empty = batch.is_empty();

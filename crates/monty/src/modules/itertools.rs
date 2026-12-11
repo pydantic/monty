@@ -11,20 +11,25 @@ use monty_macros::pyattrs;
 
 use crate::{
     args::{ArgValues, FromArgs, LaxBool},
-    bytecode::VM,
+    builtins::Builtins,
+    bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    frozen::{FrozenFunction, FrozenFunctions},
     heap::{DropGuard, DropWithContext, HEAP_ENTRY_SIZE, HeapRead},
     intern::StaticStrings,
     modules::ModuleFunctions,
     py_attrs::PyAttrs,
+    py_value::PyValue,
     resource_checks::check_estimated_size,
     types::{
-        ItertoolsIter, Module, Tuple, Type,
+        ItertoolsIter, List, Module, PyTrait, Tuple, TupleVec, Type,
         iter::collect_owned_iterable,
         itertools::{
             Accumulate, Batched, Chain, Combinations, Compress, Count, Cycle, DropWhile, FilterFalse, GroupBy, Islice,
-            Pairwise, Permutations, Product, Repeat, StarMap, TakeWhile, ZipLongest, tee,
+            Pairwise, Permutations, Product, Repeat, StarMap, TakeWhile, ZipLongest,
+            suspended::{Adaptor, helper, type_value},
+            tee,
         },
     },
     value::{VALUE_SIZE, Value},
@@ -93,7 +98,7 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
 }
 
 /// Dispatches a call to one of the module's two plain functions.
-pub(crate) fn call(vm: &mut VM<'_>, function: ItertoolsFunctions, args: ArgValues) -> RunResult<Value> {
+pub(crate) fn call(vm: &mut VM<'_>, function: ItertoolsFunctions, args: ArgValues) -> RunResult<CallResult> {
     match function {
         ItertoolsFunctions::Tee => call_tee(vm, args),
         ItertoolsFunctions::ChainFromIterable => call_chain_from_iterable(vm, args),
@@ -117,10 +122,10 @@ impl<'h> PyAttrs<'h> for PyChainImpl {
 ///
 /// # Panics
 /// Panics on a type this module does not own, which `Type::call` never passes.
-pub(crate) fn construct(type_: Type, vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+pub(crate) fn construct(type_: Type, vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     match type_ {
-        Type::ItertoolsCount => call_count(vm, args),
-        Type::ItertoolsRepeat => call_repeat(vm, args),
+        Type::ItertoolsCount => call_count(vm, args).map(CallResult::Value),
+        Type::ItertoolsRepeat => call_repeat(vm, args).map(CallResult::Value),
         Type::ItertoolsPairwise => call_pairwise(vm, args),
         Type::ItertoolsCompress => call_compress(vm, args),
         Type::ItertoolsIslice => call_islice(vm, args),
@@ -147,6 +152,167 @@ pub(crate) fn construct(type_: Type, vm: &mut VM<'_>, args: ArgValues) -> RunRes
         }
         other => unreachable!("{other} is not an itertools type"),
     }
+}
+
+pub(crate) fn can_iterate_inline(value: &Value, vm: &VM<'_>) -> bool {
+    value.py_type(vm).is_sync_iterable()
+        || PyValue::native_iterator(value, vm).is_some()
+        || value.get_as::<ItertoolsIter>(vm.heap).is_some_and(|iter| {
+            !matches!(
+                iter,
+                ItertoolsIter::Suspended(_)
+                    | ItertoolsIter::GroupBy(_)
+                    | ItertoolsIter::Grouper(_)
+                    | ItertoolsIter::Tee(_)
+            )
+        })
+}
+
+fn needs_frame<'a>(sources: impl IntoIterator<Item = &'a Value>, vm: &VM<'_>) -> bool {
+    vm.interns.legacy_iterator_mode.is_none() && sources.into_iter().any(|source| !can_iterate_inline(source, vm))
+}
+
+fn index_value(index: usize) -> Value {
+    Value::Int(i64::try_from(index).expect("itertools indices fit in a signed machine word"))
+}
+
+pub(crate) const SETUP_SOURCE: &str = r"
+def __monty_itertools_setup(type_, inputs, extra, acquire, finish, reacquire):
+    ready = [acquire(item) for item in inputs]
+    if reacquire:
+        ready[0] = acquire(ready[0])
+    return finish(type_, ready, extra)
+";
+
+fn setup(type_: Type, raw: Vec<Value>, extra: Vec<Value>, vm: &mut VM<'_>) -> RunResult<CallResult> {
+    let acquire = if matches!(
+        type_,
+        Type::ItertoolsCombinations
+            | Type::ItertoolsCombinationsWithReplacement
+            | Type::ItertoolsPermutations
+            | Type::ItertoolsProduct
+    ) {
+        Type::Tuple
+    } else {
+        Type::Iterator
+    };
+    let raw = Tuple::allocate(TupleVec::from_vec(raw), vm.heap);
+    let extra = Tuple::allocate(TupleVec::from_vec(extra), vm.heap);
+    vm.call_frozen_exact(
+        FrozenFunction::ItertoolsSetup,
+        [
+            type_value(type_),
+            raw,
+            extra,
+            type_value(acquire),
+            helper(FrozenFunctions::ItertoolsSetup),
+            Value::Bool(type_ == Type::ItertoolsTee),
+        ],
+    )
+}
+
+#[derive(FromArgs)]
+#[from_args(name = "itertools_setup")]
+struct SetupArgs {
+    #[from_args(pos_only)]
+    type_: Value,
+    #[from_args(pos_only)]
+    ready: Value,
+    #[from_args(pos_only)]
+    extra: Value,
+}
+
+pub(crate) fn finish_setup(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+    let SetupArgs { type_, ready, extra } = SetupArgs::from_args(args, vm)?;
+    let Value::Builtin(Builtins::Type(type_)) = type_ else {
+        unreachable!("itertools setup has a native type");
+    };
+    defer_drop!(ready, vm);
+    defer_drop!(extra, vm);
+    let ready = ready.read_as::<List>(vm.heap).expect("itertools setup produced a list");
+    let extra = extra
+        .read_as::<Tuple>(vm.heap)
+        .expect("itertools setup retains extra arguments");
+    match type_ {
+        Type::ItertoolsCombinations | Type::ItertoolsCombinationsWithReplacement | Type::ItertoolsPermutations => {
+            let pool = ready.clone_item(0, vm);
+            defer_drop!(pool, vm);
+            let pool = pool
+                .read_as::<Tuple>(vm.heap)
+                .expect("acquired pool is a tuple")
+                .cloned_items(vm)?;
+            let r = &extra.get(vm.heap).as_slice()[0];
+            if type_ == Type::ItertoolsPermutations {
+                let r = r.clone_with_heap(vm.heap);
+                finish_permutations(pool, r, vm)
+            } else {
+                let Value::Int(r) = *r else {
+                    unreachable!("converted r is an integer")
+                };
+                let r = usize::try_from(r).expect("validated nonnegative r");
+                finish_combinations(pool, r, type_ == Type::ItertoolsCombinationsWithReplacement, vm)
+            }
+        }
+        Type::ItertoolsProduct => {
+            let slots = saved_index(&extra.get(vm.heap).as_slice()[0]);
+            let pools = Vec::new();
+            defer_drop_mut!(pools, vm);
+            for index in 0..ready.get(vm.heap).len() {
+                let pool = ready.clone_item(index, vm);
+                defer_drop!(pool, vm);
+                pools.push(
+                    pool.read_as::<Tuple>(vm.heap)
+                        .expect("acquired pool is a tuple")
+                        .cloned_items(vm)?,
+                );
+            }
+            finish_product(mem::take(pools), slots, vm)
+        }
+        Type::ItertoolsGroupBy => {
+            let key = extra.get(vm.heap).as_slice()[0].clone_with_heap(vm.heap);
+            let source = ready.clone_item(0, vm);
+            Ok(Value::allocate(
+                ItertoolsIter::GroupBy(Box::new(GroupBy::new(source, key))),
+                vm.heap,
+            ))
+        }
+        Type::ItertoolsTee => {
+            let consumers = saved_index(&extra.get(vm.heap).as_slice()[0]);
+            let source = ready.clone_item(0, vm);
+            Ok(finish_tee(source, consumers, vm))
+        }
+        Type::ItertoolsZipLongest => {
+            let fill = extra.get(vm.heap).as_slice()[0].clone_with_heap(vm.heap);
+            let active = index_value(ready.get(vm.heap).len());
+            Ok(Adaptor::allocate(
+                type_,
+                vec![ready.clone_value(vm.heap), fill, active],
+                vm,
+            ))
+        }
+        _ => {
+            let mut state = extra.cloned_items(vm)?;
+            if type_ == Type::ItertoolsCompress {
+                state.push(ready.clone_item(1, vm));
+            }
+            state.insert(0, ready.clone_item(0, vm));
+            match type_ {
+                Type::ItertoolsPairwise => state.extend([Value::Bool(false), Value::None]),
+                Type::ItertoolsChain => state.push(Value::None),
+                Type::ItertoolsCycle => state.extend([Value::allocate(List::new(Vec::new()), vm.heap), Value::Int(0)]),
+                Type::ItertoolsAccumulate => state.extend([Value::Bool(false), Value::None]),
+                _ => {}
+            }
+            Ok(Adaptor::allocate(type_, state, vm))
+        }
+    }
+}
+
+fn saved_index(value: &Value) -> usize {
+    let Value::Int(index) = *value else {
+        unreachable!("itertools index is an integer")
+    };
+    usize::try_from(index).expect("saved index fits in usize")
 }
 
 /// Argument shape for `count(start=0, step=1)`.
@@ -264,13 +430,16 @@ struct PairwiseArgs {
 }
 
 /// `itertools.pairwise(iterable)` — successive overlapping pairs.
-fn call_pairwise(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+fn call_pairwise(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let PairwiseArgs { iterable } = PairwiseArgs::from_args(args, vm)?;
+    if needs_frame([&iterable], vm) {
+        return setup(Type::ItertoolsPairwise, vec![iterable], vec![], vm);
+    }
     // Resolve to an iterator up front, as CPython does: a non-iterable raises
     // here rather than on the first `next()`.
     let source = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
     let iter = ItertoolsIter::Pairwise(Pairwise::new(source));
-    Ok(Value::allocate(iter, vm.heap))
+    Ok(CallResult::Value(Value::allocate(iter, vm.heap)))
 }
 
 /// Argument shape for `compress(data, selectors)`.
@@ -286,8 +455,14 @@ struct CompressArgs {
 }
 
 /// `itertools.compress(data, selectors)` — data items with a truthy selector.
-fn call_compress(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+fn call_compress(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let CompressArgs { data, selectors } = CompressArgs::from_args(args, vm)?;
+    if vm.interns.legacy_iterator_mode.is_none()
+        && (!can_iterate_inline(&data, vm)
+            || !matches!(selectors.get_as::<ItertoolsIter>(vm.heap), Some(ItertoolsIter::Repeat(repeat)) if repeat.repeats_scalar()))
+    {
+        return setup(Type::ItertoolsCompress, vec![data, selectors], vec![], vm);
+    }
     // `into_py_iter` consumes its receiver, so each conversion guards the other
     // argument: whichever is not being converted is released if this one raises.
     let mut guard = DropGuard::new(selectors, vm);
@@ -297,7 +472,7 @@ fn call_compress(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let selectors = selectors.into_py_iter(guard.ctx())?.require_synchronous(guard.ctx())?;
     let (data, vm) = guard.into_parts();
     let iter = ItertoolsIter::Compress(Compress::new(data, selectors));
-    Ok(Value::allocate(iter, vm.heap))
+    Ok(CallResult::Value(Value::allocate(iter, vm.heap)))
 }
 
 /// Argument shape for `islice(iterable, [start,] stop[, step])`.
@@ -319,7 +494,7 @@ struct IsliceArgs {
 }
 
 /// `itertools.islice(iterable, [start,] stop[, step])` — a slice of an iterator.
-fn call_islice(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+fn call_islice(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let IsliceArgs {
         iterable,
         first,
@@ -337,10 +512,23 @@ fn call_islice(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     third.drop_with(vm);
     let (start, stop, step) = bounds?;
     let (iterable, vm) = guard.into_parts();
+    if needs_frame([&iterable], vm) {
+        return setup(
+            Type::ItertoolsIslice,
+            vec![iterable],
+            vec![
+                index_value(start),
+                stop.map_or(Value::None, index_value),
+                index_value(step),
+                Value::Int(0),
+            ],
+            vm,
+        );
+    }
 
     let source = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
     let iter = ItertoolsIter::Islice(Islice::new(source, start, stop, step));
-    Ok(Value::allocate(iter, vm.heap))
+    Ok(CallResult::Value(Value::allocate(iter, vm.heap)))
 }
 
 /// Resolves `islice`'s overloaded positional slots into `(start, stop, step)`.
@@ -417,12 +605,21 @@ fn islice_index(value: &Value, vm: &mut VM<'_>) -> RunResult<IsliceBound> {
 /// Uses `into_pos_only` because the derive cannot express unbounded `*args`
 /// with no keywords: `style = unpack` models a fixed `min..max` and rejects
 /// `varargs`.
-fn call_chain(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+fn call_chain(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let iterables: Vec<Value> = args.into_pos_only("chain", vm.heap)?.collect();
+    if needs_frame(&iterables, vm) {
+        let arguments = Tuple::allocate(TupleVec::from_vec(iterables), vm.heap);
+        let source = arguments.into_py_iter(vm)?.require_synchronous(vm)?;
+        return Ok(CallResult::Value(Adaptor::allocate(
+            Type::ItertoolsChain,
+            vec![source, Value::None],
+            vm,
+        )));
+    }
     // Arguments are NOT resolved here: CPython calls `iter()` on each only as it
     // reaches it, so `chain([1], 5)` constructs and raises mid-consumption.
     let iter = ItertoolsIter::Chain(Chain::new(iterables));
-    Ok(Value::allocate(iter, vm.heap))
+    Ok(CallResult::Value(Value::allocate(iter, vm.heap)))
 }
 
 /// Argument shape for `cycle(iterable)`.
@@ -437,12 +634,15 @@ struct CycleArgs {
 }
 
 /// `itertools.cycle(iterable)` — the source's items, repeating forever.
-fn call_cycle(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+fn call_cycle(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let CycleArgs { iterable } = CycleArgs::from_args(args, vm)?;
+    if needs_frame([&iterable], vm) {
+        return setup(Type::ItertoolsCycle, vec![iterable], vec![], vm);
+    }
     // Unlike `chain`, CPython resolves eagerly here, so `cycle(5)` raises now.
     let source = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
     let iter = ItertoolsIter::Cycle(Cycle::new(source));
-    Ok(Value::allocate(iter, vm.heap))
+    Ok(CallResult::Value(Value::allocate(iter, vm.heap)))
 }
 
 /// Argument shape shared by `takewhile`, `dropwhile`, `filterfalse` and
@@ -471,35 +671,62 @@ callable_and_iterable_args!(FilterFalseArgs, "filterfalse");
 callable_and_iterable_args!(StarMapArgs, "starmap");
 
 /// `itertools.takewhile(predicate, iterable)` — the leading passing run.
-fn call_takewhile(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+fn call_takewhile(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let TakeWhileArgs { callable, iterable } = TakeWhileArgs::from_args(args, vm)?;
+    if vm.interns.legacy_iterator_mode.is_none() {
+        return setup(
+            Type::ItertoolsTakeWhile,
+            vec![iterable],
+            vec![callable, Value::Int(0)],
+            vm,
+        );
+    }
     let (predicate, source) = resolve_source(callable, iterable, vm)?;
     let iter = ItertoolsIter::TakeWhile(TakeWhile::new(predicate, source));
-    Ok(Value::allocate(iter, vm.heap))
+    Ok(CallResult::Value(Value::allocate(iter, vm.heap)))
 }
 
 /// `itertools.dropwhile(predicate, iterable)` — everything past that run.
-fn call_dropwhile(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+fn call_dropwhile(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let DropWhileArgs { callable, iterable } = DropWhileArgs::from_args(args, vm)?;
+    if vm.interns.legacy_iterator_mode.is_none() {
+        return setup(
+            Type::ItertoolsDropWhile,
+            vec![iterable],
+            vec![callable, Value::Int(1)],
+            vm,
+        );
+    }
     let (predicate, source) = resolve_source(callable, iterable, vm)?;
     let iter = ItertoolsIter::DropWhile(DropWhile::new(predicate, source));
-    Ok(Value::allocate(iter, vm.heap))
+    Ok(CallResult::Value(Value::allocate(iter, vm.heap)))
 }
 
 /// `itertools.filterfalse(predicate, iterable)` — the items it rejects.
-fn call_filterfalse(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+fn call_filterfalse(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let FilterFalseArgs { callable, iterable } = FilterFalseArgs::from_args(args, vm)?;
+    if vm.interns.legacy_iterator_mode.is_none() {
+        return setup(
+            Type::ItertoolsFilterFalse,
+            vec![iterable],
+            vec![callable, Value::Int(2)],
+            vm,
+        );
+    }
     let (predicate, source) = resolve_source(callable, iterable, vm)?;
     let iter = ItertoolsIter::FilterFalse(FilterFalse::new(predicate, source));
-    Ok(Value::allocate(iter, vm.heap))
+    Ok(CallResult::Value(Value::allocate(iter, vm.heap)))
 }
 
 /// `itertools.starmap(function, iterable)` — each item spread as arguments.
-fn call_starmap(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+fn call_starmap(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let StarMapArgs { callable, iterable } = StarMapArgs::from_args(args, vm)?;
+    if vm.interns.legacy_iterator_mode.is_none() {
+        return setup(Type::ItertoolsStarMap, vec![iterable], vec![callable], vm);
+    }
     let (function, source) = resolve_source(callable, iterable, vm)?;
     let iter = ItertoolsIter::StarMap(StarMap::new(function, source));
-    Ok(Value::allocate(iter, vm.heap))
+    Ok(CallResult::Value(Value::allocate(iter, vm.heap)))
 }
 
 /// Argument shape for `accumulate(iterable, func=None, *, initial=None)`.
@@ -523,12 +750,16 @@ struct AccumulateArgs {
 }
 
 /// `itertools.accumulate(iterable, func=None, *, initial=None)` — running totals.
-fn call_accumulate(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+fn call_accumulate(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let AccumulateArgs {
         iterable,
         func,
         initial,
     } = AccumulateArgs::from_args(args, vm)?;
+    if vm.interns.legacy_iterator_mode.is_none() && (!matches!(func, Value::None) || !can_iterate_inline(&iterable, vm))
+    {
+        return setup(Type::ItertoolsAccumulate, vec![iterable], vec![func, initial], vm);
+    }
     // `func` is held across the resolve so a non-iterable releases it too.
     let (func, source) = match resolve_source(func, iterable, vm) {
         Ok(resolved) => resolved,
@@ -544,7 +775,7 @@ fn call_accumulate(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         initial => Some(initial),
     };
     let iter = ItertoolsIter::Accumulate(Box::new(Accumulate::new(source, func, initial)));
-    Ok(Value::allocate(iter, vm.heap))
+    Ok(CallResult::Value(Value::allocate(iter, vm.heap)))
 }
 
 /// Argument shape for `batched(iterable, n, *, strict=False)`.
@@ -567,7 +798,7 @@ struct BatchedArgs {
 }
 
 /// `itertools.batched(iterable, n, *, strict=False)` — consecutive n-tuples.
-fn call_batched(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+fn call_batched(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let BatchedArgs { iterable, n, strict } = BatchedArgs::from_args(args, vm)?;
     let strict = strict.bool();
     // `n` is validated before the iterable is resolved, matching CPython's
@@ -582,9 +813,17 @@ fn call_batched(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         }
     };
 
+    if needs_frame([&iterable], vm) {
+        return setup(
+            Type::ItertoolsBatched,
+            vec![iterable],
+            vec![index_value(size), Value::Bool(strict)],
+            vm,
+        );
+    }
     let source = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
     let iter = ItertoolsIter::Batched(Batched::new(source, size, strict));
-    Ok(Value::allocate(iter, vm.heap))
+    Ok(CallResult::Value(Value::allocate(iter, vm.heap)))
 }
 
 /// Coerces `batched`'s `n` and enforces CPython's "at least one" floor.
@@ -613,12 +852,7 @@ fn ssize_arg(value: &Value, vm: &mut VM<'_>) -> RunResult<isize> {
     isize::try_from(n).map_err(|_| ExcType::overflow_c_ssize_t())
 }
 
-/// Argument shape for `zip_longest(*iterables, fillvalue=None)`.
-///
-/// The only adaptor with both `*args` and a keyword. CPython hand-rolls the
-/// parse rather than using a parser family, and its rejection names no
-/// argument (`zip_longest() got an unexpected keyword argument`) — the derive
-/// appends the offending name, which `limitations/itertools.md` records.
+/// Argument shape retained for older dumps.
 #[derive(FromArgs)]
 #[from_args(name = "zip_longest")]
 struct ZipLongestArgs {
@@ -629,8 +863,11 @@ struct ZipLongestArgs {
 }
 
 /// `itertools.zip_longest(*iterables, fillvalue=None)` — zip to the longest.
-fn call_zip_longest(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let ZipLongestArgs { iterables, fillvalue } = ZipLongestArgs::from_args(args, vm)?;
+fn call_zip_longest(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+    let ZipLongestArgs { iterables, fillvalue } = zip_longest_args(args, vm)?;
+    if needs_frame(&iterables, vm) {
+        return setup(Type::ItertoolsZipLongest, iterables, vec![fillvalue], vm);
+    }
     // Every argument is resolved up front, unlike `chain`'s lazy ones, so a
     // later non-iterable must release the arguments never reached as well. The
     // `Value::None` swap leaves those in the guard's vec: draining it instead
@@ -650,7 +887,30 @@ fn call_zip_longest(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     }
     let (sources, vm) = guard.into_parts();
     let iter = ItertoolsIter::ZipLongest(ZipLongest::new(sources, fillvalue));
-    Ok(Value::allocate(iter, vm.heap))
+    Ok(CallResult::Value(Value::allocate(iter, vm.heap)))
+}
+
+fn zip_longest_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<ZipLongestArgs> {
+    if vm.interns.legacy_iterator_mode.is_some() {
+        return ZipLongestArgs::from_args(args, vm);
+    }
+    let (positional, keywords) = args.into_parts();
+    defer_drop!(keywords, vm);
+    let fillvalue = if keywords.is_empty() {
+        Value::None
+    } else if let Some(value) = keywords
+        .get("fillvalue", vm.heap, vm.interns)
+        .filter(|_| keywords.len() == 1)
+    {
+        value.clone_with_heap(vm.heap)
+    } else {
+        positional.drop_with(vm);
+        return Err(ExcType::type_error("zip_longest() got an unexpected keyword argument"));
+    };
+    Ok(ZipLongestArgs {
+        iterables: positional.collect(),
+        fillvalue,
+    })
 }
 
 /// Argument shape for `combinations(iterable, r)` and its
@@ -676,20 +936,20 @@ iterable_and_r_args!(CombinationsArgs, "combinations");
 iterable_and_r_args!(CombinationsWithReplacementArgs, "combinations_with_replacement");
 
 /// `itertools.combinations(iterable, r)` — `r`-length subsequences.
-fn call_combinations(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+fn call_combinations(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let CombinationsArgs { iterable, r } = CombinationsArgs::from_args(args, vm)?;
     build_combinations(iterable, r, false, vm)
 }
 
 /// `itertools.combinations_with_replacement(iterable, r)` — the same, with
 /// each item allowed to repeat.
-fn call_combinations_with_replacement(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+fn call_combinations_with_replacement(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let CombinationsWithReplacementArgs { iterable, r } = CombinationsWithReplacementArgs::from_args(args, vm)?;
     build_combinations(iterable, r, true, vm)
 }
 
 /// Builds either `combinations` flavour, validating `r` before consuming the iterable.
-fn build_combinations(iterable: Value, r: Value, replacement: bool, vm: &mut VM<'_>) -> RunResult<Value> {
+fn build_combinations(iterable: Value, r: Value, replacement: bool, vm: &mut VM<'_>) -> RunResult<CallResult> {
     let converted =
         ssize_arg(&r, vm).and_then(|r| usize::try_from(r).map_err(|_| ExcType::value_error("r cannot be negative")));
     r.drop_with(vm);
@@ -700,7 +960,19 @@ fn build_combinations(iterable: Value, r: Value, replacement: bool, vm: &mut VM<
             return Err(error);
         }
     };
+    if needs_frame([&iterable], vm) {
+        let type_ = if replacement {
+            Type::ItertoolsCombinationsWithReplacement
+        } else {
+            Type::ItertoolsCombinations
+        };
+        return setup(type_, vec![iterable], vec![index_value(r)], vm);
+    }
     let pool: Vec<Value> = collect_owned_iterable(iterable, vm)?;
+    finish_combinations(pool, r, replacement, vm).map(CallResult::Value)
+}
+
+fn finish_combinations(pool: Vec<Value>, r: usize, replacement: bool, vm: &mut VM<'_>) -> RunResult<Value> {
     let mut pool_guard = DropGuard::new(pool, vm);
     let (pool, vm) = pool_guard.as_parts_mut();
     // Without replacement `r` past the pool yields nothing and allocates
@@ -732,11 +1004,18 @@ struct PermutationsArgs {
 }
 
 /// `itertools.permutations(iterable, r=None)` — `r`-length orderings.
-fn call_permutations(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+fn call_permutations(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let PermutationsArgs { iterable, r } = PermutationsArgs::from_args(args, vm)?;
+    if needs_frame([&iterable], vm) {
+        return setup(Type::ItertoolsPermutations, vec![iterable], vec![r], vm);
+    }
     let mut r_guard = DropGuard::new(r, vm);
     let pool: Vec<Value> = collect_owned_iterable(iterable, r_guard.ctx())?;
     let (r, vm) = r_guard.into_parts();
+    finish_permutations(pool, r, vm).map(CallResult::Value)
+}
+
+fn finish_permutations(pool: Vec<Value>, r: Value, vm: &mut VM<'_>) -> RunResult<Value> {
     let mut pool_guard = DropGuard::new(pool, vm);
     let (pool, vm) = pool_guard.as_parts_mut();
     let r = permutations_r(r, pool.len(), vm)?;
@@ -779,20 +1058,32 @@ struct ProductArgs {
 }
 
 /// `itertools.product(*iterables, repeat=1)` — the cartesian product.
-fn call_product(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+fn call_product(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+    let keywords = args.keyword_count();
+    if vm.interns.legacy_iterator_mode.is_none() && keywords > 1 {
+        args.drop_with(vm);
+        return Err(ExcType::type_error(format!(
+            "product() takes at most 1 keyword argument ({keywords} given)"
+        )));
+    }
     let ProductArgs { iterables, repeat } = ProductArgs::from_args(args, vm)?;
-    // Each argument is moved out of the vec as it is collected; the ones a
-    // `repeat` of zero never reaches stay in it and are released by the guard,
-    // as `zip_longest` does — see there for why not `drain`.
-    defer_drop_mut!(iterables, vm);
+    let mut iterables = DropGuard::new(iterables, vm);
+    let vm = iterables.ctx();
     let converted = ssize_arg(&repeat, vm);
     repeat.drop_with(vm);
     let repeat = usize::try_from(converted?).map_err(|_| ExcType::product_negative_repeat())?;
 
     // `repeat=0` never touches the arguments: CPython skips collecting them,
     // so `product(5, repeat=0)` is the single empty tuple, not a `TypeError`.
-    let width = if repeat == 0 { 0 } else { iterables.len() };
+    let (source_values, vm) = iterables.as_parts_mut();
+    let width = if repeat == 0 { 0 } else { source_values.len() };
     let slots = product_slots(width, repeat)?;
+    if width != 0 && needs_frame(source_values.iter(), vm) {
+        let (source_values, vm) = iterables.into_parts();
+        return setup(Type::ItertoolsProduct, source_values, vec![index_value(slots)], vm);
+    }
+    let (iterables, vm) = iterables.into_parts();
+    defer_drop_mut!(iterables, vm);
 
     let mut pools_guard = DropGuard::new(Vec::with_capacity(width), vm);
     for slot in iterables.iter_mut().take(width) {
@@ -801,6 +1092,12 @@ fn call_product(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         let pool: Vec<Value> = collect_owned_iterable(iterable, vm)?;
         pools.push(pool);
     }
+    let (pools, vm) = pools_guard.into_parts();
+    finish_product(pools, slots, vm).map(CallResult::Value)
+}
+
+fn finish_product(pools: Vec<Vec<Value>>, slots: usize, vm: &mut VM<'_>) -> RunResult<Value> {
+    let mut pools_guard = DropGuard::new(pools, vm);
     // The index vector and every result tuple scale with `repeat` alone, so
     // they are preflighted (`product('ab', repeat=10**9)`). An empty pool
     // empties the product, and `Product::new` then allocates nothing at all —
@@ -852,11 +1149,15 @@ struct GroupbyArgs {
 }
 
 /// `itertools.groupby(iterable, key=None)` — `(key, group)` per run of equal keys.
-fn call_groupby(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+fn call_groupby(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let GroupbyArgs { iterable, key } = GroupbyArgs::from_args(args, vm)?;
+    if vm.interns.legacy_iterator_mode.is_none() && (!matches!(key, Value::None) || !can_iterate_inline(&iterable, vm))
+    {
+        return setup(Type::ItertoolsGroupBy, vec![iterable], vec![key], vm);
+    }
     let (key, source) = resolve_source(key, iterable, vm)?;
     let iter = ItertoolsIter::GroupBy(Box::new(GroupBy::new(source, key)));
-    Ok(Value::allocate(iter, vm.heap))
+    Ok(CallResult::Value(Value::allocate(iter, vm.heap)))
 }
 
 /// `itertools.chain.from_iterable(iterable)` — the items of each of
@@ -864,7 +1165,7 @@ fn call_groupby(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 ///
 /// `METH_O` in CPython, so keywords are rejected wholesale and the arity
 /// wording is `takes exactly one argument (N given)`.
-fn call_chain_from_iterable(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+fn call_chain_from_iterable(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let mut positional = args.into_pos_only("chain.from_iterable", vm.heap)?;
     let count = positional.len();
     if count != 1 {
@@ -872,12 +1173,15 @@ fn call_chain_from_iterable(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value
         return Err(ExcType::type_error_arg_count("chain.from_iterable", 1, count));
     }
     let iterable = positional.next().expect("exactly one positional argument");
+    if vm.interns.legacy_iterator_mode.is_none() {
+        return setup(Type::ItertoolsChain, vec![iterable], vec![], vm);
+    }
     // The outer iterable is resolved now — `chain.from_iterable(5)` raises
     // here — while its items are resolved one at a time, as `chain`'s
     // arguments are.
     let outer = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
     let iter = ItertoolsIter::Chain(Chain::from_iterable(outer));
-    Ok(Value::allocate(iter, vm.heap))
+    Ok(CallResult::Value(Value::allocate(iter, vm.heap)))
 }
 
 /// Argument shape for `tee(iterable, n=2)`.
@@ -897,7 +1201,7 @@ struct TeeArgs {
 }
 
 /// `itertools.tee(iterable, n=2)` — `n` iterators over one source.
-fn call_tee(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+fn call_tee(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let TeeArgs { iterable, n } = TeeArgs::from_args(args, vm)?;
     let consumers = match n {
         None => Ok(2),
@@ -919,13 +1223,20 @@ fn call_tee(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // iterable in that case: `tee(5, 0)` is the empty tuple, not a `TypeError`.
     if consumers == 0 {
         iterable.drop_with(vm);
-        return Ok(Tuple::empty(vm.heap));
+        return Ok(CallResult::Value(Tuple::empty(vm.heap)));
     }
 
     // Resolved first, then tested: CPython calls `iter()` before it reaches for
     // `__copy__`, so an object whose `__iter__` hands back an existing `_tee`
     // is copied too rather than being drained into a second buffer.
+    if needs_frame([&iterable], vm) {
+        return setup(Type::ItertoolsTee, vec![iterable], vec![index_value(consumers)], vm);
+    }
     let source = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
+    Ok(CallResult::Value(finish_tee(source, consumers, vm)))
+}
+
+fn finish_tee(source: Value, consumers: usize, vm: &mut VM<'_>) -> Value {
     // An existing `_tee` is copied rather than drained, so the copies replay
     // from where it stands — CPython reaches for `__copy__` for the same
     // reason. Anything else becomes the source of a fresh group.
@@ -935,7 +1246,7 @@ fn call_tee(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     } else {
         tee::new_group(source, consumers, vm)
     };
-    Ok(Tuple::allocate(tees, vm.heap))
+    Tuple::allocate(tees, vm.heap)
 }
 
 /// Coerces `tee`'s `n` and enforces CPython's "not negative" floor.

@@ -20,11 +20,14 @@ use strum::VariantNames;
 use crate::{
     args::ArgValues,
     builtins::{
+        enumerate::builtin_enumerate,
         filter::builtin_filter,
         iter::builtin_iter,
         map::builtin_map,
         object::{Object, builtin_object},
+        reversed::builtin_reversed,
         type_::builtin_type,
+        zip::builtin_zip,
     },
     bytecode::{CallResult, PyGeneratorImpl, VM},
     exception_private::{ExcType, RunResult, exc_new},
@@ -94,6 +97,8 @@ pub(crate) enum Constructor {
     Call(for<'h> fn(&mut VM<'h>, ArgValues) -> RunResult<CallResult>),
     /// Shared by a family of types, so it is told which one was called.
     Typed(for<'h> fn(Type, &mut VM<'h>, ArgValues) -> RunResult<Value>),
+    /// Shared by a family whose constructors may suspend.
+    TypedCall(for<'h> fn(Type, &mut VM<'h>, ArgValues) -> RunResult<CallResult>),
 }
 
 impl TypeDef {
@@ -478,6 +483,15 @@ impl Type {
             Self::PydanticSerializationError => 176,
             Self::PydanticUserError => 177,
             Self::PydanticSchemaGenerationError => 178,
+            Self::Zip => 179,
+            Self::Enumerate => 180,
+            Self::Reversed => 181,
+            Self::ListReverseIterator => 182,
+            Self::DictReverseKeyIterator => 183,
+            Self::DictReverseItemIterator => 184,
+            Self::DictReverseValueIterator => 185,
+            Self::DequeReverseIterator => 186,
+            Self::LongRangeIterator => 187,
         }
     }
 
@@ -872,11 +886,11 @@ native_types! {
     ItertoolsCount("itertools.count")
         .iterator()
         .sync_iterable()
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     ItertoolsRepeat("itertools.repeat")
         .iterator()
         .sync_iterable()
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     /// A `dataclasses.Field` from a class's `__dataclass_fields__` — displays
     /// as "Field", the name CPython's `Field.__name__` reports.
     DataclassField("Field"),
@@ -896,21 +910,21 @@ native_types! {
         .sync_iterable(),
     ItertoolsPairwise("itertools.pairwise")
         .iterator()
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     ItertoolsCompress("itertools.compress")
         .iterator()
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     ItertoolsIslice("itertools.islice")
         .iterator()
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     ItertoolsChain("itertools.chain")
         .attrs(<itertools::PyChainImpl as PyAttrs<'static>>::TABLE)
         .class_getitem()
         .iterator()
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     ItertoolsCycle("itertools.cycle")
         .iterator()
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     /// The `__dataclass_params__` of a `@dataclass`, named as CPython's
     /// private `dataclasses._DataclassParams` reports itself.
     DataclassParams("_DataclassParams"),
@@ -918,16 +932,16 @@ native_types! {
     MissingType("dataclasses._MISSING_TYPE"),
     ItertoolsTakeWhile("itertools.takewhile")
         .iterator()
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     ItertoolsDropWhile("itertools.dropwhile")
         .iterator()
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     ItertoolsFilterFalse("itertools.filterfalse")
         .iterator()
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     ItertoolsStarMap("itertools.starmap")
         .iterator()
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     /// `object`, the root of every class.
     Object("object")
         .attrs(<Object as PyAttrs<'static>>::TABLE)
@@ -947,13 +961,13 @@ native_types! {
         .ctor(Constructor::Value(Partial::init)),
     ItertoolsAccumulate("itertools.accumulate")
         .iterator()
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     ItertoolsBatched("itertools.batched")
         .iterator()
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     ItertoolsZipLongest("itertools.zip_longest")
         .iterator()
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     /// `types.GenericAlias`, the type of `list[int]`; qualified like
     /// `functools.partial`, so `type(list[int])` reads `<class 'types.GenericAlias'>`.
     GenericAlias("types.GenericAlias"),
@@ -965,37 +979,37 @@ native_types! {
     ItertoolsCombinations("itertools.combinations")
         .iterator()
         .sync_iterable()
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     ItertoolsCombinationsWithReplacement("itertools.combinations_with_replacement")
         .iterator()
         .sync_iterable()
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     ItertoolsPermutations("itertools.permutations")
         .iterator()
         .sync_iterable()
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     ItertoolsProduct("itertools.product")
         .iterator()
         .sync_iterable()
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     ItertoolsGroupBy("itertools.groupby")
         .iterator()
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     /// The sub-iterator `groupby` yields for each group — CPython's private
     /// `itertools._grouper`, named as such so `type()` matches.
     ItertoolsGrouper("itertools._grouper")
         .iterator()
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     /// The iterator `tee()` hands out — CPython's private `itertools._tee`,
     /// which it nonetheless exposes on the module.
     ItertoolsTee("itertools._tee")
         .iterator()
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     /// The read-ahead buffer those iterators share, CPython's
     /// `itertools._tee_dataobject`. Never reachable from Python except as
     /// that name.
     ItertoolsTeeDataObject("itertools._tee_dataobject")
-        .ctor(Constructor::Typed(itertools::construct)),
+        .ctor(Constructor::TypedCall(itertools::construct)),
     /// `random.Random`, qualified like `collections.deque` so `type(rng)`
     /// reads `<class 'random.Random'>`.
     Random("random.Random")
@@ -1321,6 +1335,15 @@ native_types! {
     /// `pydantic.errors.PydanticSchemaGenerationError`, for a type with no schema.
     PydanticSchemaGenerationError("pydantic.errors.PydanticSchemaGenerationError", PydanticUserError)
         .exc(ExcType::PydanticSchemaGenerationError),
+    Zip("zip").builtin().iterator().ctor(Constructor::Call(builtin_zip)),
+    Enumerate("enumerate").builtin().iterator().ctor(Constructor::Call(builtin_enumerate)),
+    Reversed("reversed").builtin().iterator().ctor(Constructor::Call(builtin_reversed)),
+    ListReverseIterator("list_reverseiterator").iterator().sync_iterable(),
+    DictReverseKeyIterator("dict_reversekeyiterator").iterator().sync_iterable(),
+    DictReverseItemIterator("dict_reverseitemiterator").iterator().sync_iterable(),
+    DictReverseValueIterator("dict_reversevalueiterator").iterator().sync_iterable(),
+    DequeReverseIterator("_collections._deque_reverse_iterator").iterator().sync_iterable(),
+    LongRangeIterator("longrange_iterator").iterator().sync_iterable(),
 }
 
 #[cfg(test)]

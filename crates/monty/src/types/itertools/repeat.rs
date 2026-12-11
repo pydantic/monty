@@ -33,6 +33,13 @@ impl Repeat {
         Self { object, remaining }
     }
 
+    pub(crate) fn repeats_scalar(&self) -> bool {
+        matches!(
+            self.object,
+            Value::None | Value::Bool(_) | Value::Int(_) | Value::Float(_)
+        )
+    }
+
     /// Returns the exact number of values not yet yielded, and `0` when
     /// unbounded (see [`ItertoolsIter::size_hint`]).
     pub(crate) fn size_hint(&self) -> usize {

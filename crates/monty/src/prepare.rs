@@ -1409,7 +1409,7 @@ impl<'i, 'g> Prepare<'i, 'g> {
                 self.names_assigned_in_order.contains(&name.name_id) || self.globals.globals.contains(name.name_id);
             // Comprehension targets are tracked separately from module bindings.
             if !already_bound
-                && let Ok(builtin) = name_str.parse::<Builtins>()
+                && let Some(builtin) = Builtins::for_name(name_str, self.interner.legacy_iterator_mode())
                 && !self
                     .comp_name_scopes
                     .iter()

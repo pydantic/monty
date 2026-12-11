@@ -4,11 +4,13 @@ use std::{cmp::Ordering, mem};
 
 use crate::{
     args::{ArgValues, FromArgs},
-    bytecode::VM,
+    bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    heap::DropGuard,
-    types::{CmpOrder, PyTrait},
+    frozen::{FrozenFunction, FrozenFunctions},
+    heap::{DropGuard, DropWithContext},
+    modules::ModuleFunctions,
+    types::{CmpOrder, List, PyTrait},
     value::Value,
 };
 
@@ -18,7 +20,7 @@ use crate::{
 /// Supports two forms:
 /// - `min(iterable)` - returns smallest item from iterable
 /// - `min(arg1, arg2, ...)` - returns smallest of the arguments
-pub fn builtin_min(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+pub fn builtin_min(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let MinArgs { args, key, default } = MinArgs::from_args(args, vm)?;
     run_min_max(vm, args, key, default, true)
 }
@@ -29,15 +31,101 @@ pub fn builtin_min(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// Supports two forms:
 /// - `max(iterable)` - returns largest item from iterable
 /// - `max(arg1, arg2, ...)` - returns largest of the arguments
-pub fn builtin_max(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+pub fn builtin_max(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let MaxArgs { args, key, default } = MaxArgs::from_args(args, vm)?;
     run_min_max(vm, args, key, default, false)
+}
+
+pub(crate) const SOURCE: &str = r"
+def __monty_extremum(source, key, has_default, default, is_min, wins, empty):
+    found = False
+    best = None
+    best_key = None
+    for item in source:
+        item_key = item if key is None else key(item)
+        if not found or wins(best_key, item_key, is_min):
+            best = item
+            best_key = item_key
+            found = True
+    if found:
+        return best
+    if has_default:
+        return default
+    return empty(is_min)
+";
+
+fn run_min_max(
+    vm: &mut VM<'_>,
+    mut args: Vec<Value>,
+    key: Value,
+    default: Option<Value>,
+    is_min: bool,
+) -> RunResult<CallResult> {
+    let single = args.len() == 1;
+    let can_suspend = !matches!(key, Value::None) || single && !args[0].py_type(vm).is_sync_iterable();
+    if vm.interns.legacy_iterator_mode.is_some() || !can_suspend || args.is_empty() {
+        return run_min_max_sync(vm, args, key, default, is_min).map(CallResult::Value);
+    }
+    if !single && default.is_some() {
+        (args, (key, default)).drop_with(vm);
+        return Err(default_with_multiple_args(if is_min { "min" } else { "max" }));
+    }
+    let source = if single {
+        args.pop().expect("single source")
+    } else {
+        Value::allocate(List::new(args), vm.heap)
+    };
+    vm.call_frozen_exact(
+        FrozenFunction::Extremum,
+        [
+            source,
+            key,
+            Value::Bool(default.is_some()),
+            default.unwrap_or(Value::None),
+            Value::Bool(is_min),
+            Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::ExtremumWins)),
+            Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::ExtremumEmpty)),
+        ],
+    )
+}
+
+#[derive(FromArgs)]
+#[from_args(name = "extremum_wins")]
+struct WinsArgs {
+    #[from_args(pos_only)]
+    current: Value,
+    #[from_args(pos_only)]
+    candidate: Value,
+    #[from_args(pos_only)]
+    is_min: bool,
+}
+
+pub(crate) fn wins(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+    let WinsArgs {
+        current,
+        candidate,
+        is_min,
+    } = WinsArgs::from_args(args, vm)?;
+    defer_drop!(current, vm);
+    defer_drop!(candidate, vm);
+    candidate_wins(current, candidate, is_min, vm).map(Value::Bool)
+}
+
+pub(crate) fn empty(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+    let is_min = args.get_one_arg("extremum_empty", vm.heap)?;
+    defer_drop!(is_min, vm);
+    Err(empty_iterable(is_min.py_bool(vm)?))
+}
+
+fn empty_iterable(is_min: bool) -> RunError {
+    let name = if is_min { "min" } else { "max" };
+    ExcType::value_error(format!("{name}() iterable argument is empty"))
 }
 
 /// Shared implementation for min() and max() after argument extraction.
 ///
 /// When `is_min` is true, returns the minimum; otherwise returns the maximum.
-fn run_min_max(
+fn run_min_max_sync(
     vm: &mut VM<'_>,
     args: Vec<Value>,
     key: Value,
@@ -80,11 +168,7 @@ fn run_min_max(
             if let Some(default) = default.take() {
                 return Ok(default);
             }
-            return Err(SimpleException::new_msg(
-                ExcType::ValueError,
-                format!("{func_name}() iterable argument is empty"),
-            )
-            .into());
+            return Err(empty_iterable(is_min));
         };
 
         if let Some(key_fn) = key_fn {
