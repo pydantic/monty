@@ -44,13 +44,7 @@ use crate::{
         random::RandomRetry,
         time::ClockReading,
     },
-    types::{
-        Path, Type,
-        dir_scan::ScanEffect,
-        file::FileName,
-        io::translate_newlines,
-        random::RandomTarget,
-    },
+    types::{Path, Type, dir_scan::ScanEffect, file::FileName, io::translate_newlines, random::RandomTarget},
     value::Value,
     virtual_path::posix_join,
 };
