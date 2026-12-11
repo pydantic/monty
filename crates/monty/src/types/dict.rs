@@ -1411,6 +1411,33 @@ impl<'h> HeapRead<'h, Dict> {
 }
 
 impl<'h> HeapReadMut<'h, Dict> {
+    /// Looks up `key`, returning a clone of its existing value if present;
+    /// otherwise inserts `key -> default` and returns a clone of `default`.
+    ///
+    /// Shared by `dict.setdefault()` and `defaultdict.__missing__()`.
+    pub(crate) fn set_default(&self, key: Value, default: Value, vm: &mut VM<'h>) -> RunResult<Value> {
+        // Hashing/equality can raise before either argument is stored.
+        let mut pending = DropGuard::new((key, default), vm);
+        let ((key, _), vm) = pending.as_parts();
+        let (found, hash) = self.find_index_hash(key, vm)?;
+        if let Some(slot) = found {
+            Ok(self.get(vm.heap).table.entry(&slot).value.clone_with_heap(vm.heap))
+        } else {
+            // No Python code runs after the probe, so insertion can reuse its hash without another lookup.
+            self.get(vm.heap).table.check_growth(vm.heap.tracker())?;
+            let ((key, default), vm) = pending.into_parts();
+            let result = default.clone_with_heap(vm.heap);
+            let dict = self.get_mut(vm.heap);
+            dict.contains_refs |= matches!(key, Value::Ref(_)) || matches!(default, Value::Ref(_));
+            dict.table.push(DictEntry {
+                key,
+                value: default,
+                hash,
+            });
+            Ok(result)
+        }
+    }
+
     /// Handles dict attribute assignment. Only `defaultdict.default_factory` is
     /// settable, and it accepts *any* value (see the note below); it returns the
     /// previous factory for the caller to drop. Every other attribute — and any
@@ -1458,6 +1485,18 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Dict> {
         let old_value = self.set_default_factory_attr(name, value, vm)?;
         old_value.drop_with(vm);
         Ok(())
+    }
+
+    fn py_del_attr(&mut self, name: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        if name.static_string(vm) == Some(StaticStrings::DefaultFactory) && self.get(vm.heap).is_defaultdict() {
+            Ok(Some(
+                self.get_mut(vm.heap)
+                    .replace_default_factory(None)
+                    .unwrap_or(Value::None),
+            ))
+        } else {
+            Ok(None)
+        }
     }
 
     fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
@@ -2306,27 +2345,7 @@ impl<'heap> PyAttrs<'heap> for PyDictImpl {
     #[pymethod(Setdefault)]
     fn setdefault<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let (key, default) = args.get_one_two_args("setdefault", vm.heap)?;
-        // Hashing/equality can raise before either argument is stored.
-        let mut pending = DropGuard::new((key, default), vm);
-        let ((key, _), vm) = pending.as_parts();
-        let (found, hash) = this.find_index_hash(key, vm)?;
-        if let Some(slot) = found {
-            Ok(this.get(vm.heap).table.entry(&slot).value.clone_with_heap(vm.heap))
-        } else {
-            // No Python code runs after the probe, so insertion can reuse its hash without another lookup.
-            this.get(vm.heap).table.check_growth(vm.heap.tracker())?;
-            let ((key, default), vm) = pending.into_parts();
-            let default = default.unwrap_or(Value::None);
-            let result = default.clone_with_heap(vm.heap);
-            let dict = this.get_mut(vm.heap);
-            dict.contains_refs |= matches!(key, Value::Ref(_)) || matches!(default, Value::Ref(_));
-            dict.table.push(DictEntry {
-                key,
-                value: default,
-                hash,
-            });
-            Ok(result)
-        }
+        this.set_default(key, default.unwrap_or(Value::None), vm)
     }
 
     #[pymethod(Popitem)]

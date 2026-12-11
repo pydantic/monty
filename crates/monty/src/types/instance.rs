@@ -412,6 +412,15 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
         Ok(())
     }
 
+    fn py_del_attr(&mut self, name: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        let key = name.clone_value(vm.heap);
+        defer_drop!(key, vm);
+        Ok(self.attrs_mut().pop(key, vm)?.map(|(key, value)| {
+            key.drop_with(vm);
+            value
+        }))
+    }
+
     /// Returns `NotImplemented`; comparisons dispatch at the `Value` level because
     /// user and synthesized dataclass equality require the instance's `HeapId`.
     fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {

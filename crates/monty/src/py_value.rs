@@ -544,6 +544,10 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
         )
     }
 
+    fn py_del_attr(&mut self, name: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        forward_py_value!(self, |item| item.py_del_attr(name, vm), else Ok(None))
+    }
+
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         forward_py_value!(
             self,
