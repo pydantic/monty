@@ -17,7 +17,6 @@ pub use monty_types::{StringRepr, string_repr_fmt};
 use self::fast_offsets::Anchor;
 use super::{
     Bytes, CmpOrder, Dict, PyTrait,
-    bytes::{REPLACE_CHUNK, replace_byte},
     unicode_type::{casefold, is_space, lowercase, map_case, type_record, uppercase},
     unicode_type_data::TypeRecord,
 };
@@ -610,7 +609,7 @@ fn str_getitem<'h>(s: &PyStr<'h>, key: &Value, vm: &mut VM<'h>) -> RunResult<Val
     }
 }
 
-const FORMAT_TEMPLATE_COPY_CHUNK: usize = 64 * 1024;
+const STRING_SCAN_CHUNK: usize = 64 * 1024;
 
 /// Copies a formatting template with resource checks before Python callbacks can mutate the heap.
 pub(crate) fn copy_format_template(template: &str, tracker: &ResourceTracker) -> RunResult<String> {
@@ -619,7 +618,7 @@ pub(crate) fn copy_format_template(template: &str, tracker: &ResourceTracker) ->
     let mut start = 0;
     while start < template.len() {
         tracker.check_time()?;
-        let mut end = start.saturating_add(FORMAT_TEMPLATE_COPY_CHUNK).min(template.len());
+        let mut end = start.saturating_add(STRING_SCAN_CHUNK).min(template.len());
         while !template.is_char_boundary(end) {
             end -= 1;
         }
@@ -1306,19 +1305,22 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         let s = s.as_str(vm);
         let limit = usize::try_from(count.0).unwrap_or(usize::MAX);
         let tracker = vm.heap.tracker();
-        if let ([from], [to]) = (old.as_bytes(), new.as_bytes())
+        if let (&[from], &[to]) = (old.as_bytes(), new.as_bytes())
             && limit >= s.len()
         {
             tracker.check_allocation(s.len())?;
-            if !tracker.has_time_limit() || s.len() <= REPLACE_CHUNK {
+            if !tracker.has_time_limit() || s.len() <= STRING_SCAN_CHUNK {
                 let result = s.replace(old, new);
                 if s.len() >= ResourceTracker::LOOP_CHECK_INTERVAL {
                     tracker.check_time()?;
                 }
                 return Ok(Value::from_str(result, vm.heap));
             }
-            let mut bytes = s.as_bytes().to_vec();
-            replace_byte(&mut bytes, *from, *to, tracker)?;
+            let mut bytes = Vec::with_capacity(s.len());
+            for chunk in s.as_bytes().chunks(STRING_SCAN_CHUNK) {
+                bytes.extend(chunk.iter().map(|&byte| if byte == from { to } else { byte }));
+                tracker.check_time()?;
+            }
             return Ok(Value::from_str(
                 String::from_utf8(bytes).expect("ASCII replacement preserves UTF-8"),
                 vm.heap,
