@@ -205,7 +205,7 @@ and `b` and drops `</ſtyle>`, where CPython reports `a</ſtyle>b`.
     set).
 - `diff_bytes` raises `NotImplementedError` when an argument holds a non-ASCII byte, because it decodes with the
     `surrogateescape` handler (see [encoding.md](encoding.md)).
-- `HtmlDiff.make_file(charset=...)` raises `LookupError` for a charset Monty has no codec for, such as `iso-8859-1`
+- `HtmlDiff.make_file(charset=...)` raises `LookupError` for a charset Monty has no codec for, such as `cp1252`
     (see [encoding.md](encoding.md)).
 
 ## Star imports
