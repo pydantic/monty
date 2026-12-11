@@ -400,6 +400,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
         Ok(())
     }
 
+    fn py_del_attr(&mut self, name: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        let key = name.clone_value(vm.heap);
+        defer_drop!(key, vm);
+        self.pop_attr(key, vm)
+    }
+
     fn py_hash(&self, _vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         // Class objects hash by identity (like CPython type objects).
         Ok(Some(identity_hash(self.id())))

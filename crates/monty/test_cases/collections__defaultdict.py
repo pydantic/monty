@@ -247,8 +247,14 @@ try:
 except KeyError as e:
     assert str(e) == "'missing'"
 
-# Heap-allocated (closure) and self-referential factories release cleanly on delete
-dd_closure = defaultdict(lambda: [1, 2])
+
+# Heap-allocated closure and self-referential factories release cleanly on delete
+def make_closure_factory():
+    captured = [1, 2]
+    return lambda: captured
+
+
+dd_closure = defaultdict(make_closure_factory())
 del dd_closure.default_factory
 assert dd_closure.default_factory is None
 
