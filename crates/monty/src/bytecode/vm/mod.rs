@@ -41,6 +41,7 @@ pub(crate) use namespace::{FrameGlobals, FrameNamespace, MissingNames, function_
 pub(crate) use recursion::{ContainsVM, RecursionToken, RunReentryGuard};
 use recursion::{frame_recursion_depth, frozen_frame_depth};
 use scheduler::Scheduler;
+use smallvec::SmallVec;
 pub(crate) use snapshot_dump::{SnapshotDumpRef, SuspendedExecution};
 
 use crate::{
@@ -894,6 +895,10 @@ pub struct VM<'h> {
     /// charge before returning a suspending `CallResult`. Checked by [`Self::snapshot`].
     run_reentry_depth: u8,
 
+    /// A factory's `__repr__` can call `repr` again with a fresh set of container IDs.
+    /// Track the factory across these synchronous calls, even for shared factories.
+    pub(crate) active_factory_reprs: SmallVec<[HeapId; 1]>,
+
     /// Per-run cache of compiled patterns for module-level `re.*` calls. Not
     /// snapshotted (a pure performance cache), so default-initialized on restore.
     pub(crate) re_pattern_cache: RePatternCache,
@@ -952,6 +957,7 @@ impl<'h> VM<'h> {
             frozen_frame_depth: 0,
             namespace_scratch: Vec::new(),
             run_reentry_depth: recursion::MAX_RUN_REENTRY_DEPTH,
+            active_factory_reprs: SmallVec::new(),
             re_pattern_cache: RePatternCache::default(),
             random: &mut state.random,
             modules: &mut state.modules,
@@ -1033,6 +1039,7 @@ impl<'h> VM<'h> {
             namespace_scratch: Vec::new(),
             // Always default value at a restore boundary — see the `run_reentry_depth` field doc.
             run_reentry_depth: recursion::MAX_RUN_REENTRY_DEPTH,
+            active_factory_reprs: SmallVec::new(),
             re_pattern_cache: RePatternCache::default(),
             random: &mut state.random,
             modules: &mut state.modules,
