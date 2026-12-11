@@ -227,6 +227,14 @@ impl DataclassMethod {
         self.kind.dunder()
     }
 
+    /// Clones a repr, eq, or hash method's field names before running user code.
+    fn clone_field_names(&self) -> Vec<StringId> {
+        match &self.kind {
+            MethodKind::Repr(names) | MethodKind::Eq(names) | MethodKind::Hash(names) => names.clone(),
+            _ => Vec::new(),
+        }
+    }
+
     /// `C.__init__`, as CPython's generated `__qualname__` reads.
     fn qualname(&self) -> String {
         let dunder: &'static str = self.kind.dunder().into();
@@ -314,18 +322,18 @@ fn call_method(method_id: HeapId, args: ArgValues, vm: &mut VM<'_>) -> RunResult
         }
         StaticStrings::DunderRepr => {
             let mut repr = StringBuilder::new(vm.heap.tracker());
-            let names = field_names(method_id, vm);
+            let names = method_at(method_id, vm).clone_field_names();
             repr.push_with(|out| dataclass_repr_fmt(self_id, &names, out, vm, &mut LazyHeapSet::default()))?;
             repr.finish(vm.heap)
         }
         StaticStrings::DunderEq => {
-            let names = field_names(method_id, vm);
+            let names = method_at(method_id, vm).clone_field_names();
             let other = required(rest, 0).clone_with_heap(vm.heap);
             defer_drop!(other, vm);
             Ok(dataclass_eq(self_id, &names, other, vm)?.map_or(Value::NotImplemented, Value::Bool))
         }
         StaticStrings::DunderHash => {
-            let names = field_names(method_id, vm);
+            let names = method_at(method_id, vm).clone_field_names();
             let hash = dataclass_hash(self_id, &names, vm)?;
             Ok(Value::Int(hash.raw().cast_signed()))
         }
@@ -352,15 +360,6 @@ fn method_at<'a>(method_id: HeapId, vm: &'a VM<'_>) -> &'a DataclassMethod {
     }
 }
 
-/// A repr/eq/hash method's field names, cloned out so the heap is free while
-/// the fields are read (which can run user `__eq__`/`__repr__`).
-fn field_names(method_id: HeapId, vm: &VM<'_>) -> Vec<StringId> {
-    match &method_at(method_id, vm).kind {
-        MethodKind::Repr(names) | MethodKind::Eq(names) | MethodKind::Hash(names) => names.clone(),
-        _ => Vec::new(),
-    }
-}
-
 /// The instance `self` names, or the `TypeError` Monty raises for any other `self`.
 fn require_instance(this: &Value, qualname: &str, vm: &VM<'_>) -> RunResult<HeapId> {
     match this {
@@ -372,17 +371,16 @@ fn require_instance(this: &Value, qualname: &str, vm: &VM<'_>) -> RunResult<Heap
     }
 }
 
-/// The generated method `class_id` stores under `dunder`, if that member is one
-/// of the matching kind — the test the VM's dunder paths make before taking
-/// the direct route.
-pub(crate) fn generated_method(class_id: HeapId, dunder: &str, vm: &VM<'_>) -> Option<HeapId> {
-    let method = class_dunder(class_id, dunder, vm)?.read_as::<DataclassMethod>(vm.heap)?;
-    (<&'static str>::from(method.get(vm.heap).kind.dunder()) == dunder).then(|| method.id())
+/// Field names of the generated repr, eq, or hash under `dunder`.
+pub(crate) fn generated_fields(class_id: HeapId, dunder: &str, vm: &VM<'_>) -> Option<Vec<StringId>> {
+    generated_method(class_id, dunder, vm).map(DataclassMethod::clone_field_names)
 }
 
-/// [`generated_method`] for a repr/eq/hash dunder, returning its field names.
-pub(crate) fn generated_fields(class_id: HeapId, dunder: &str, vm: &VM<'_>) -> Option<Vec<StringId>> {
-    generated_method(class_id, dunder, vm).map(|id| field_names(id, vm))
+/// Looks up a generated method whose kind matches the name it is stored under.
+fn generated_method<'a>(class_id: HeapId, dunder: &str, vm: &'a VM<'_>) -> Option<&'a DataclassMethod> {
+    let method = class_dunder(class_id, dunder, vm)?.get_as::<DataclassMethod>(vm.heap)?;
+    let method_dunder: &str = method.dunder().into();
+    (method_dunder == dunder).then_some(method)
 }
 
 /// Whether `value` is a generated `__init__`, which construction calls directly.
