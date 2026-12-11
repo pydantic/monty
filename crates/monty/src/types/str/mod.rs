@@ -1626,6 +1626,10 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     }
 }
 
+/// Builds the replacement string from the matches selected by the caller's count limit.
+///
+/// Each offset starts a match of `old_len` bytes in `s`. Matches must be ordered and
+/// non-overlapping, with both ends on UTF-8 character boundaries.
 fn replace_matches(
     s: &str,
     old_len: usize,
