@@ -2724,6 +2724,12 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(ExcType::RePatternError, msg).into()
     }
 
+    /// The error for a regex subject that is neither a string nor a bytes-like object.
+    #[must_use]
+    fn re_subject_type(type_name: impl fmt::Display) -> RunError {
+        Self::type_error(format_args!("expected string or bytes-like object, got '{type_name}'"))
+    }
+
     /// Creates the mixed `str`/`bytes` error raised by regex matching.
     #[must_use]
     fn re_subject_mismatch(bytes_pattern: bool) -> RunError {

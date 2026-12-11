@@ -28,7 +28,7 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     intern::{StaticStrings, StringId},
-    modules::{ModuleFunctions, StandardLib},
+    modules::ModuleFunctions,
     object_bridge::MontyObjectExt,
     os_dispatch::{PreConversionEffect, value_to_owned_string},
     types::{
@@ -99,8 +99,10 @@ pub fn create_module(vm: &mut VM<'_>) -> Module {
             StaticStrings::Environ,
             Value::Property(Property::Os(ZeroArgOsProperty::GetEnviron)),
         ),
-        // `os.path` is its own module object, like CPython's `posixpath`.
-        (StaticStrings::Path, Value::Ref(StandardLib::OsPath.create(vm))),
+        (
+            StaticStrings::Path,
+            Value::Ref(vm.import_native(StaticStrings::Posixpath).expect("posixpath is native")),
+        ),
         // POSIX path constants — the sandbox path model is POSIX on every host.
         (StaticStrings::Sep, Value::InternString(StringId::from_ascii(b'/'))),
         (StaticStrings::Pathsep, Value::InternString(StringId::from_ascii(b':'))),

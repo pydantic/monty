@@ -13,14 +13,15 @@ from os.path import join, splitext
 from pathlib import Path
 
 # === import forms ===
-assert os.path is not None
+assert os.path is posixpath
 assert posixpath.join('a', 'b') == 'a/b'
 assert os_path_alias.join('a', 'b') == 'a/b'
 assert join('a', 'b') == 'a/b'
 assert splitext('a.b') == ('a', '.b')
 import os.path as osp
 
-assert osp.join('a', 'b') == 'a/b'
+assert osp is os_path_alias
+assert osp is posixpath
 
 # === constants ===
 assert os.path.sep == '/'

@@ -40,7 +40,7 @@ use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::FrozenFunction,
     heap::{ContainsHeap, DropGuard, DropWithContext, Heap},
     intern::StaticStrings,
@@ -228,7 +228,7 @@ fn call_search(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let resolved = resolve_pattern(pattern, flags, vm)?;
     defer_drop!(resolved, vm);
     let pattern = resolved.get(vm.heap);
-    pattern.search(string, subject_input(pattern, string, vm)?, vm.heap)
+    pattern.search(string, pattern.subject_input(string, vm)?, vm.heap)
 }
 
 /// `re.match(pattern, string, flags=0)` — match anchored at position 0, returning a
@@ -239,7 +239,7 @@ fn call_match(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let resolved = resolve_pattern(pattern, flags, vm)?;
     defer_drop!(resolved, vm);
     let pattern = resolved.get(vm.heap);
-    pattern.match_start(string, subject_input(pattern, string, vm)?, vm.heap)
+    pattern.match_start(string, pattern.subject_input(string, vm)?, vm.heap)
 }
 
 /// `re.fullmatch(pattern, string, flags=0)` — match the whole string, returning a
@@ -250,7 +250,7 @@ fn call_fullmatch(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let resolved = resolve_pattern(pattern, flags, vm)?;
     defer_drop!(resolved, vm);
     let pattern = resolved.get(vm.heap);
-    pattern.fullmatch(string, subject_input(pattern, string, vm)?, vm.heap)
+    pattern.fullmatch(string, pattern.subject_input(string, vm)?, vm.heap)
 }
 
 /// `re.findall(pattern, string, flags=0)` — all non-overlapping matches, as a list of
@@ -261,7 +261,7 @@ fn call_findall(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let resolved = resolve_pattern(pattern, flags, vm)?;
     defer_drop!(resolved, vm);
     let pattern = resolved.get(vm.heap);
-    pattern.findall(subject_input(pattern, string, vm)?, vm.heap)
+    pattern.findall(pattern.subject_input(string, vm)?, vm.heap)
 }
 
 /// `re.sub(pattern, repl, string, count=0, flags=0)` — replace matches; `count=0`
@@ -288,7 +288,7 @@ fn call_sub(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 
     let count = extract_count(count.take(), vm)?;
     let pattern = resolved.get(vm.heap);
-    let step = pattern.sub_step(repl, string, count, vm, || subject_type_error(string, vm))?;
+    let step = pattern.sub_step(repl, string, count, vm)?;
     finish_sub(step, repl, string, vm)
 }
 
@@ -335,7 +335,7 @@ fn call_split(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
     let maxsplit = extract_maxsplit(maxsplit.take(), vm)?;
     let pattern = resolved.get(vm.heap);
-    pattern.split(subject_input(pattern, string, vm)?, maxsplit, vm.heap)
+    pattern.split(pattern.subject_input(string, vm)?, maxsplit, vm.heap)
 }
 
 /// Argument shape for `re.sub(pattern, repl, string, count=0, flags=0)`.
@@ -460,19 +460,6 @@ struct ReFinditerArgs {
     string: Value,
     #[from_args(default = Value::Int(0))]
     flags: Value,
-}
-
-/// Borrows a subject once compilation has succeeded and the pattern's kind is known.
-fn subject_input<'a>(pattern: &RePattern, value: &'a Value, vm: &'a VM<'_>) -> RunResult<ReInput<'a>> {
-    pattern.subject_input(value, vm, || subject_type_error(value, vm))
-}
-
-/// CPython's subject type error, using `type(value).__name__`.
-fn subject_type_error(value: &Value, vm: &VM<'_>) -> RunError {
-    ExcType::type_error(format!(
-        "expected string or bytes-like object, got '{}'",
-        value.py_type_name(vm)
-    ))
 }
 
 /// The `pattern` argument for module-level `re` functions: an owned source,
@@ -726,7 +713,7 @@ fn call_finditer(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let resolved = resolve_pattern(pattern, flags, vm)?;
     defer_drop!(resolved, vm);
     let pattern = resolved.get(vm.heap);
-    pattern.finditer(string, subject_input(pattern, string, vm)?, vm.heap)
+    pattern.finditer(string, pattern.subject_input(string, vm)?, vm.heap)
 }
 
 /// `re.escape(pattern)` — backslash-escape regex metacharacters and whitespace,

@@ -20,6 +20,7 @@ files = [
     "_markupbase.py",
     "colorsys.py",
     "difflib.py",
+    "fnmatch.py",
     "heapq.py",
     "html/__init__.py",
     "html/entities.py",

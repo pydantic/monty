@@ -2176,11 +2176,30 @@ impl<'h> VM<'h> {
         }
     }
 
-    /// Loads a native module before consulting the file cache, vendored sources or host.
+    /// Resolves native names before looking for vendored, file or host modules.
     pub(super) fn import_absolute(&mut self, name: &str, static_name: Option<StaticStrings>) -> RunResult<CallResult> {
-        match static_name.and_then(StandardLib::from_static) {
-            Some(module) => Ok(CallResult::Value(Value::Ref(module.create(self)))),
+        match static_name.and_then(|name| self.import_native(name)) {
+            Some(id) => Ok(CallResult::Value(Value::Ref(id))),
             None => self.import_top_level(name),
+        }
+    }
+
+    /// Returns an owned reference if `name` is native. `os.path` and `posixpath` share one entry.
+    pub(crate) fn import_native(&mut self, name: StaticStrings) -> Option<HeapId> {
+        let module = StandardLib::from_static(name)?;
+        let key = if module == StandardLib::OsPath {
+            StaticStrings::Posixpath
+        } else {
+            name
+        }
+        .into();
+        if let Some(id) = self.modules.get_id(key) {
+            self.heap.inc_ref(id);
+            Some(id)
+        } else {
+            let id = module.create(self);
+            self.modules.insert_native(key, id, self.heap);
+            Some(id)
         }
     }
 

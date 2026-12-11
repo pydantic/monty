@@ -1,5 +1,5 @@
 Keep upstream runtime probes that intentionally violate stdlib stubs: invalid arguments and the integer textwrap flag.
-Suppress missing API diagnostics in fnmatch methods excluded from Monty runtime execution.
+Suppress missing API diagnostics for excluded imports and private helpers absent from the stubs.
 Declare the textwrap fixture attribute initialized by subclasses.
 
 --- a/test/test_fnmatch.py
@@ -26,40 +26,6 @@ Declare the textwrap fixture attribute initialized by subclasses.
  
          blocks = ['a^b', '***', '?', '?', '[a-z]', '[1-9]', '*', '++', '[[a']
          parts, star_indices = _translate(''.join(blocks), '*', '.')
-@@ -348,7 +348,7 @@
- class FilterFalseTestCase(unittest.TestCase):
- 
-     def test_filterfalse(self):
--        from fnmatch import filterfalse
-+        from fnmatch import filterfalse  # ty: ignore[missing-module-member]
- 
-         actual = filterfalse(['Python', 'Ruby', 'Perl', 'Tcl'], 'P*')
-         self.assertListEqual(actual, ['Ruby', 'Tcl'])
-@@ -356,13 +356,13 @@
-         self.assertListEqual(actual, [b'Ruby', b'Tcl'])
- 
-     def test_mix_bytes_str(self):
--        from fnmatch import filterfalse
-+        from fnmatch import filterfalse  # ty: ignore[missing-module-member]
- 
-         self.assertRaises(TypeError, filterfalse, ['test'], b'*')
-         self.assertRaises(TypeError, filterfalse, [b'test'], '*')
- 
-     def test_case(self):
--        from fnmatch import filterfalse
-+        from fnmatch import filterfalse  # ty: ignore[missing-module-member]
- 
-         self.assertEqual(filterfalse(['Test.py', 'Test.rb', 'Test.PL'], '*.p*'),
-                          ['Test.rb'] if IGNORECASE else ['Test.rb', 'Test.PL'])
-@@ -370,7 +370,7 @@
-                          ['Test.rb'] if IGNORECASE else ['Test.py', 'Test.rb',])
- 
-     def test_sep(self):
--        from fnmatch import filterfalse
-+        from fnmatch import filterfalse  # ty: ignore[missing-module-member]
- 
-         self.assertEqual(filterfalse(['usr/bin', 'usr', 'usr\\lib'], 'usr/*'),
-                          ['usr'] if NORMSEP else ['usr', 'usr\\lib'])
 --- a/test/test_keyword.py
 +++ b/test/test_keyword.py
 @@ -10,7 +10,7 @@

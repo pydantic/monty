@@ -29,7 +29,7 @@ use crate::{
     hash::{HashValue, identity_hash},
     heap::{ContainsHeap, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
-    modules::{StandardLib, typing},
+    modules::typing,
     py_attrs::PyAttrs,
     string_builder::StringBuilder,
     types::{
@@ -465,9 +465,9 @@ impl<'h> HeapObjectRead<'h, ForwardRef> {
 }
 
 /// The globals a `module=` name selects for `ForwardRef.evaluate()`, as CPython's
-/// `sys.modules[module].__dict__`: `None` (the session slots) for `__main__`, a file
-/// module's namespace, or a copy of a bundled module's attributes. Bundled modules
-/// need no prior import; a host module or unknown name gives `Ok(None)`.
+/// `sys.modules[module].__dict__`: `None` (the session slots) for `__main__`, an
+/// imported file module's namespace, or a copy of a native module's attributes.
+/// Only native modules can be found without a prior import.
 fn module_globals(module: &Value, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
     let Some(name) = module.as_str(vm) else {
         return Ok(None);
@@ -481,20 +481,22 @@ fn module_globals(module: &Value, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
     } else if let Some(namespace) = file_namespace {
         vm.heap.inc_ref(namespace);
         Ok(Some(Value::Ref(namespace)))
-    } else if let Some(bundled) = StaticStrings::from_str(name).ok().and_then(StandardLib::from_static) {
-        bundled_module_dict(bundled, vm).map(Some)
+    } else if let Some(id) = StaticStrings::from_str(name)
+        .ok()
+        .and_then(|name| vm.import_native(name))
+    {
+        bundled_module_dict(id, vm).map(Some)
     } else {
         Ok(None)
     }
 }
 
-/// A fresh dict holding a newly created bundled module's attributes.
-fn bundled_module_dict(bundled: StandardLib, vm: &mut VM<'_>) -> RunResult<Value> {
-    let module_id = bundled.create(vm);
+/// A copy of a native module's attributes for annotation evaluation.
+fn bundled_module_dict(module_id: HeapId, vm: &mut VM<'_>) -> RunResult<Value> {
     let module = Value::Ref(module_id);
     defer_drop!(module, vm);
     let HeapData::Module(module) = vm.heap.get(module_id) else {
-        unreachable!("StandardLib::create allocates a module");
+        unreachable!("import_native returns a module");
     };
     let pairs = module
         .attrs()
