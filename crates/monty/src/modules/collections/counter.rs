@@ -317,7 +317,7 @@ pub(crate) fn counter_update<'h>(
     if let Some(source) = source
         && !matches!(source, Value::None)
     {
-        let is_mapping = matches!(&source, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Dict(_) | HeapData::FrozenDict(_)));
+        let is_mapping = any_dict(&source, vm.heap).is_some();
         if is_mapping {
             defer_drop!(source, vm);
             let Value::Ref(src_id) = source else {

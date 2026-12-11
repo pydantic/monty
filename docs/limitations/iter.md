@@ -6,8 +6,8 @@
 `for` loops, comprehensions, and `functools.reduce()` can suspend while acquiring or advancing an iterator.
 `next()` can suspend while advancing an iterator.
 
-`list()`, `tuple()`, `set()`, `frozenset()`, `dict()`, `bytes()`, `collections.deque()`, `collections.Counter()`,
-and `collections.defaultdict()` can suspend while consuming an iterable.
+`list()`, `tuple()`, `set()`, `frozenset()`, `dict()`, `frozendict()`, `bytes()`, `collections.deque()`,
+`collections.Counter()` and `collections.defaultdict()` can suspend while consuming an iterable.
 On the suspendable path, `tuple()` builds a temporary list, `frozenset()` builds a temporary set, and `bytes()` fills
 a temporary byte buffer.
 
