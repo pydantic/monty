@@ -196,10 +196,11 @@ mod tests {
                 .unwrap(),
             5120
         );
-        assert!(text.access_cache.has_cursor());
         assert_eq!(minicbor_serde::to_vec(&text).unwrap(), cold);
         let restored: HeapStr = minicbor_serde::from_slice(&cold).unwrap();
-        for reset in [text.clone(), restored] {
+        let cloned = text.clone();
+        assert!(text.access_cache.has_cursor());
+        for reset in [cloned, restored] {
             assert!(!reset.access_cache.has_cursor());
             assert_eq!(reset.checked_char_len(|| tracker.check_time()).unwrap(), char_len);
             assert_eq!(minicbor_serde::to_vec(&reset).unwrap(), cold);
