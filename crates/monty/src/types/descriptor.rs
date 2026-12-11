@@ -7,7 +7,7 @@
 use super::{
     Dict, TupleVec, Type, bind_method,
     builtin_descriptor::{self, DescriptorMethod},
-    instance::{class_defines, class_dunder, class_member, implicit_receiver, is_method_value},
+    instance::{class_defines, class_dunder, class_dunder_hashed, class_member, implicit_receiver, is_method_value},
     str::PyStr,
 };
 use crate::{
@@ -17,6 +17,7 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
+    hash::{HashValue, hash_python_str},
     heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId},
     intern::StaticStrings,
     modules::{ModuleFunctions, dataclasses},
@@ -172,6 +173,16 @@ impl AttributeResolution<'_> {
 
 /// Apply read precedence once: data getter, instance storage, then the class member.
 pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> AttributeResolution<'a> {
+    resolve_instance_hashed(id, name, hash_python_str(name), vm)
+}
+
+/// Resolve an instance attribute whose canonical string hash is known already.
+pub(crate) fn resolve_instance_hashed<'a>(
+    id: HeapId,
+    name: &str,
+    hash: HashValue,
+    vm: &'a VM<'_>,
+) -> AttributeResolution<'a> {
     let HeapData::Instance(instance) = vm.heap.get(id) else {
         unreachable!("instance resolver requires an instance")
     };
@@ -179,7 +190,7 @@ pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> At
     let HeapData::Class(class) = vm.heap.get(class_id) else {
         unreachable!("instance owns its class")
     };
-    let stored = instance.attrs().get_by_str(name, vm.heap, vm.interns);
+    let stored = instance.attrs().get_by_str_hashed(name, hash, vm.heap, vm.interns);
     if (class.descriptor_free() || class.data_descriptor_free())
         && let Some(value) = stored
     {
@@ -189,8 +200,8 @@ pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> At
         // `__qualname__` belongs to the type object, never inherited by instances.
         "__qualname__" => None,
         // Each class defines its own `__module__`; older dumps without one fall back below.
-        "__module__" => class.namespace().get_by_str(name, vm.heap, vm.interns),
-        _ => class_dunder(class_id, name, vm),
+        "__module__" => class.namespace().get_by_str_hashed(name, hash, vm.heap, vm.interns),
+        _ => class_dunder_hashed(class_id, name, hash, vm),
     };
     let getter = !class.descriptor_free() && member.is_some_and(|member| has_get(member, vm));
     // A setter alone never overrides a read; only a data descriptor with a getter does.
