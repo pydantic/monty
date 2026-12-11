@@ -26,12 +26,9 @@ use crate::{
     },
     py_value::PyValue,
     resource_checks::check_estimated_size,
-    types::{Bytes, Module, PyTrait, Type},
+    types::{Bytes, Module, PyTrait, Type, bytes::hex_encode},
     value::Value,
 };
-
-/// Lowercase hex digits, `hexlify`'s output alphabet.
-const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 
 /// `binascii` module functions, one variant per Python-visible function.
 #[monty_macros::explicit_discriminants(checksum = 0x7ea4_5f35_3381_27f4)]
@@ -138,7 +135,12 @@ fn call_hexlify(vm: &mut VM<'_>, args: ArgValues, name: &str) -> RunResult<Value
     defer_drop!(sep, vm);
 
     let separator = hex_separator(sep.as_ref(), vm)?;
-    let encoded = hex_encode(data.try_as_bytes(vm)?, separator, bytes_per_sep, vm.heap.tracker())?;
+    let encoded = hex_encode(
+        data.try_as_bytes(vm)?,
+        separator,
+        i64::from(bytes_per_sep),
+        vm.heap.tracker(),
+    )?;
     Ok(Bytes::allocate(encoded, vm.heap))
 }
 
@@ -428,44 +430,6 @@ fn wrapping_u32(value: &Value, vm: &mut VM<'_>) -> RunResult<u32> {
         PyValue::Bool(value) => u32::from(value),
         _ => unreachable!("py_index returned a non-integer"),
     })
-}
-
-/// Encodes bytes as lowercase hex, inserting `sep` every `bytes_per_sep` bytes.
-///
-/// A positive `bytes_per_sep` groups from the right, so any short group leads;
-/// a negative one groups from the left. Zero, or no separator, means none.
-fn hex_encode(data: &[u8], sep: Option<u8>, bytes_per_sep: i32, tracker: &ResourceTracker) -> RunResult<Vec<u8>> {
-    let group = match sep {
-        Some(_) if bytes_per_sep != 0 && !data.is_empty() => usize::try_from(bytes_per_sep.unsigned_abs())
-            .expect("u32 fits usize on supported targets")
-            .min(data.len()),
-        // Without a separator, or with an empty input, emit one flat run.
-        _ => data.len().max(1),
-    };
-    // Groups are measured from the right when positive, so the leading group
-    // absorbs the remainder.
-    let lead = if bytes_per_sep > 0 {
-        match data.len() % group {
-            0 => group,
-            remainder => remainder,
-        }
-    } else {
-        group
-    };
-
-    let capacity = data.len() * 2 + data.len() / group;
-    check_estimated_size(capacity, tracker)?;
-    let mut out = Vec::with_capacity(capacity);
-    for (index, byte) in data.iter().enumerate() {
-        if let Some(sep) = sep
-            && (index == lead || (index > lead && (index - lead) % group == 0))
-        {
-            out.push(sep);
-        }
-        out.push(HEX_DIGITS[usize::from(byte >> 4)]);
-        out.push(HEX_DIGITS[usize::from(byte & 0x0f)]);
-    }
-    Ok(out)
 }
 
 /// Decodes hex of either case, CPython's `unhexlify`.

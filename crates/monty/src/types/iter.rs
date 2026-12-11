@@ -14,7 +14,7 @@ use crate::{
     py_attrs::PyAttrs,
     py_value::PyValue,
     resource_checks::check_estimated_size,
-    types::{Instance, PyTrait},
+    types::{Instance, PyTrait, sequence::SequenceItems},
     value::{VALUE_SIZE, Value, ValueRead},
 };
 
@@ -56,6 +56,39 @@ pub(crate) fn call_validate_iterator(args: ArgValues, vm: &mut VM<'_>) -> RunRes
         iterator.drop_with(vm);
         Err(error)
     }
+}
+
+/// Joins can borrow built-in sequence elements since appending a string or bytes item never calls Python.
+pub(crate) fn for_each_join_item<'h>(
+    iterable: Value,
+    vm: &mut VM<'h>,
+    mut append: impl FnMut(usize, &Value, &VM<'h>) -> RunResult<()>,
+) -> RunResult<()> {
+    if let Some(items) = SequenceItems::from_value(&iterable, vm.heap) {
+        let len = items.len();
+        let result = (0..len).try_for_each(|index| {
+            vm.heap.tracker().check_memory_time_every(index)?;
+            items.map_item(index, |item| append(index, item, vm))
+        });
+        let result = result.and_then(|()| Ok(vm.heap.tracker().check_memory_time_every(len)?));
+        iterable.drop_with(vm);
+        return result;
+    }
+    // Preserve errors raised by a user-defined __iter__.
+    if !iterable.py_is_iterable(vm) {
+        iterable.drop_with(vm);
+        return Err(ExcType::type_error_join_not_iterable());
+    }
+    let iter = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
+    defer_drop!(iter, vm);
+    let mut iter = iter.read(vm);
+    let mut index = 0;
+    while let Some(item) = iter.py_next(vm)? {
+        defer_drop!(item, vm);
+        append(index, item, vm)?;
+        index += 1;
+    }
+    Ok(())
 }
 
 /// Largest iterator hint used to preallocate a native collection.

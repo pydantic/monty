@@ -88,13 +88,7 @@ impl<'t> StringBuilder<'t> {
     /// Use when the final size is known or bounded (e.g. padding to a given
     /// width). One up-front check covers pushes within `capacity`.
     pub fn with_capacity(capacity: usize, tracker: &'t ResourceTracker) -> Result<Self, ResourceError> {
-        tracker.check_allocation(capacity)?;
-        check_string_capacity(capacity)?;
-        Ok(Self {
-            inner: String::with_capacity(capacity),
-            tracker,
-            pending_error: None,
-        })
+        Ok(Self::from_existing(string_with_capacity(capacity, tracker)?, tracker))
     }
 
     /// Appends a character after checking any required capacity increase.
@@ -271,6 +265,13 @@ impl<'t> BytesBuilder<'t> {
     pub fn finish(self) -> Vec<u8> {
         self.inner.into_vec()
     }
+}
+
+/// Allocates a checked string for callers that know the exact byte length.
+pub(crate) fn string_with_capacity(capacity: usize, tracker: &ResourceTracker) -> Result<String, ResourceError> {
+    tracker.check_allocation(capacity)?;
+    check_string_capacity(capacity)?;
+    Ok(String::with_capacity(capacity))
 }
 
 /// Computes the capacity to reserve so the checked and actual growth agree.
