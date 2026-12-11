@@ -156,3 +156,16 @@ assert b'hello'[::I64_MIN] == b'o'
 assert [0, 1, 2, 3, 4][::I64_MIN] == [4]
 assert (0, 1, 2, 3, 4)[::I64_MIN] == (4,)
 assert list(range(10)[::I64_MIN]) == [9]
+
+# === Arbitrary-precision slice bounds ===
+big_slice = slice(10**30)
+assert big_slice.start is None
+assert big_slice.stop == 10**30
+assert big_slice.step is None
+assert repr(big_slice) == f'slice(None, {10**30}, None)'
+assert big_slice == slice(10**30)
+assert big_slice != slice(10**30 + 1)
+assert hash(big_slice) == hash(slice(10**30))
+assert [0, 1, 2][10**30 :] == []
+assert [0, 1, 2][: 10**30] == [0, 1, 2]
+assert [0, 1, 2][:: -(10**30)] == [2]
