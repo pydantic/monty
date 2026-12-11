@@ -9,7 +9,7 @@ use crate::{
     bytecode::{CallResult, VM},
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, checked_type_error},
     expressions::CmpOperator,
-    heap::{DropWithContext, HeapObjectRead},
+    heap::{DropWithContext, HeapObjectRead, HeapPayload},
     py_value::PyValue,
     string_builder::StringBuilder,
     types::{LazyHeapSet, List, PyTrait, Type, str::PyStr},
@@ -149,6 +149,7 @@ pub(crate) fn inplace_add<'h, T>(
     vm: &mut VM<'h>,
 ) -> RunResult<Value>
 where
+    T: HeapPayload,
     HeapObjectRead<'h, T>: PyTrait<'h>,
 {
     Ok(if receiver.py_iadd_impl(other, vm)? {
@@ -164,6 +165,7 @@ pub(crate) fn inplace_repeat<'h, T>(
     vm: &mut VM<'h>,
 ) -> RunResult<Value>
 where
+    T: HeapPayload,
     HeapObjectRead<'h, T>: PyTrait<'h>,
 {
     if receiver.py_imul_impl(count, vm)? {

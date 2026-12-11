@@ -79,7 +79,7 @@ impl Builder<'_> {
             // The bare `typing.List` and friends: the builtin with `Any` items.
             Value::Marker(form) if let Some(ty) = typing_container(*form) => self.builtin(ty, hint, vm),
             Value::Builtin(Builtins::Type(ty)) => self.builtin(*ty, hint, vm),
-            Value::Ref(id) => self.heap_hint(*id, hint, vm),
+            Value::Ref(_, id) => self.heap_hint(*id, hint, vm),
             _ => Err(schema_error(hint, vm)),
         }
     }
@@ -373,7 +373,7 @@ fn fields_owner(class_id: HeapId, vm: &VM<'_>) -> HeapId {
 /// What a dataclass field gets when the input omits it, read from its `Field`.
 fn field_default(field: &Value, vm: &VM<'_>) -> FieldDefault {
     match field {
-        Value::Ref(id) => match vm.heap.get(*id) {
+        Value::Ref(_, id) => match vm.heap.get(*id) {
             HeapData::DataclassField(field) => match (field.default(), field.default_factory()) {
                 (Some(value), _) => FieldDefault::Value(value.clone_with_heap(vm.heap)),
                 (None, Some(factory)) => FieldDefault::Factory(factory.clone_with_heap(vm.heap)),
@@ -391,7 +391,7 @@ fn type_hints(class_id: HeapId, vm: &mut VM<'_>) -> RunResult<Value> {
     let get_type_hints = Value::ModuleFunction(ModuleFunctions::Typing(TypingFunctions::GetTypeHints));
     vm.heap.inc_ref(class_id);
     let args = ArgValues::ArgsKargs {
-        args: vec![Value::Ref(class_id)],
+        args: vec![Value::Ref(vm.heap.get(class_id).kind(), class_id)],
         kwargs: KwargsValues::Inline(vec![(
             vm.interns.intern_static(StaticStrings::IncludeExtras),
             Value::Bool(true),
@@ -403,7 +403,7 @@ fn type_hints(class_id: HeapId, vm: &mut VM<'_>) -> RunResult<Value> {
 /// The dict a `get_type_hints` result is.
 fn dict_of<'a>(value: &Value, vm: &'a VM<'_>) -> &'a Dict {
     match value {
-        Value::Ref(id) => match vm.heap.get(*id) {
+        Value::Ref(_, id) => match vm.heap.get(*id) {
             HeapData::Dict(dict) => dict,
             _ => unreachable!("get_type_hints returns a dict"),
         },
@@ -444,7 +444,7 @@ fn display(
         Value::Ellipsis => f.write_str("...")?,
         Value::Marker(Marker(name)) => f.write_str(name.into())?,
         Value::Builtin(Builtins::Type(ty)) => f.write_str(ty.dunder_name())?,
-        Value::Ref(id) => match vm.heap.get(*id) {
+        Value::Ref(_, id) => match vm.heap.get(*id) {
             HeapData::GenericAlias(alias) => {
                 let (origin, args) = (alias.origin(), alias.args(vm.heap));
                 defer_drop!(args, vm);
@@ -495,7 +495,7 @@ fn display(
 fn display_value(value: &Value, f: &mut impl Write, vm: &VM<'_>) -> RunResult<()> {
     let function = match value {
         Value::DefFunction(id) => Some(*id),
-        Value::Ref(id) => match vm.heap.get(*id) {
+        Value::Ref(_, id) => match vm.heap.get(*id) {
             HeapData::Closure(closure) => Some(closure.func_id),
             HeapData::FunctionDefaults(defaults) => Some(defaults.func_id),
             _ => None,

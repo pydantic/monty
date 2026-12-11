@@ -48,7 +48,7 @@ pub(crate) fn super_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(receiver, vm);
     let unbound = Value::None;
     let (start, receiver) = if let Some(start) = start {
-        let start_type = TypeRef::from_value(start, vm.heap).ok_or_else(|| {
+        let start_type = TypeRef::from_value(start).ok_or_else(|| {
             let got = start.py_type(vm).cpython_arg_name(vm.heap, vm.interns);
             ExcType::type_error_bad_arg_pos("super", 1, "a type", got)
         })?;
@@ -89,7 +89,7 @@ fn implicit_super_args<'a>(vm: &'a VM<'_>) -> RunResult<(TypeRef, &'a Value)> {
         .ok_or_else(|| ExcType::runtime_error_super("__class__ cell not found"))?;
     if matches!(class, Value::Undefined) {
         Err(ExcType::runtime_error_super("empty __class__ cell"))
-    } else if let Some(class) = TypeRef::from_value(class, vm.heap) {
+    } else if let Some(class) = TypeRef::from_value(class) {
         Ok((class, receiver))
     } else {
         Err(ExcType::runtime_error_super(format_args!(
@@ -101,7 +101,7 @@ fn implicit_super_args<'a>(vm: &'a VM<'_>) -> RunResult<(TypeRef, &'a Value)> {
 
 /// Resolves the type whose MRO to search: a subclass receiver itself, or an instance's type.
 fn supercheck(start: TypeRef, receiver: &Value, vm: &VM<'_>) -> RunResult<TypeRef> {
-    let class_receiver = TypeRef::from_value(receiver, vm.heap);
+    let class_receiver = TypeRef::from_value(receiver);
     if let Some(ty) = class_receiver
         && ty.is_subclass_of(start, vm.heap)
     {
@@ -191,7 +191,7 @@ impl<'h> HeapRead<'h, Super> {
     /// Binds Python methods or defers a descriptor to the read or call path.
     fn bind_value(&self, member: Value, name: &str, receiver_type: TypeRef, vm: &VM<'h>) -> Member {
         let proxy = self.get(vm.heap);
-        let class_bound = TypeRef::from_value(&proxy.receiver, vm.heap) == Some(receiver_type);
+        let class_bound = TypeRef::from_value(&proxy.receiver) == Some(receiver_type);
         if let TypeRef::Class(owner) = receiver_type
             && descriptor::has_get(&member, vm)
         {
@@ -206,7 +206,7 @@ impl<'h> HeapRead<'h, Super> {
                     | BuiltinsFunctions::ObjectInitSubclass
             ))
         );
-        let bind = object_method || is_method_value(&member, vm);
+        let bind = object_method || is_method_value(&member);
         let receiver = match name {
             "__new__" => None,
             "__init_subclass__" if bind => Some(receiver_type.to_value(vm.heap)),
@@ -230,8 +230,8 @@ impl<'h> HeapRead<'h, Super> {
             }
             Some(Member::Method(owner, key, _, receiver_type)) => {
                 let receiver = &self.get(vm.heap).receiver;
-                let bound = (TypeRef::from_value(receiver, vm.heap) != Some(receiver_type))
-                    .then(|| receiver.clone_with_heap(vm.heap));
+                let bound =
+                    (TypeRef::from_value(receiver) != Some(receiver_type)).then(|| receiver.clone_with_heap(vm.heap));
                 Ok(Some(CallResult::Value(py_attrs::native_method_value(
                     owner, key, bound, vm,
                 ))))
@@ -328,7 +328,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Super> {
             }
             Some(Member::Method(owner, _, call, receiver_type)) => {
                 let receiver = &self.get(vm.heap).receiver;
-                if TypeRef::from_value(receiver, vm.heap) == Some(receiver_type) {
+                if TypeRef::from_value(receiver) == Some(receiver_type) {
                     py_attrs::call_unbound(owner, attr, call, args, vm)
                 } else {
                     py_attrs::call_method(owner, &mut receiver.py_value(vm), attr, call, args, vm)

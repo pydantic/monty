@@ -93,7 +93,8 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    heap::{DropGuard, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadMut, HeapReadOutput},
+    heap::{DropGuard, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadMut},
+    heap_data::HeapKind,
     intern::StaticStrings,
     os_dispatch::{PostConversionEffect, stat_result_field},
     py_attrs::PyAttrs,
@@ -405,7 +406,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, OpenFile> {
             Ok(Some(self.buffer_load_call(
                 vm,
                 PostConversionEffect::FileNext {
-                    file_id: self.id(),
+                    file_id: self.clone_id(vm.heap),
                     default: None,
                 },
             )))
@@ -547,8 +548,7 @@ impl<'h> HeapObjectRead<'h, OpenFile> {
             file.ensure_open()?;
             if whence == 2 && matches!(file.length_state, FileLengthState::Unknown) {
                 let path = MontyPath::new(file.path().to_owned());
-                let file_id = self.id();
-                inc_ref_for_pending_oscall(vm, file_id);
+                let file_id = self.clone_id(vm.heap);
                 return Ok(CallResult::OsCallWithEffect {
                     call: OsFunctionCall::Stat(path),
                     effect: PostConversionEffect::FileSeekEnd { file_id, offset }.into(),
@@ -584,7 +584,7 @@ impl<'h> HeapObjectRead<'h, OpenFile> {
     pub(crate) fn read_all_with(
         &mut self,
         vm: &mut VM<'h>,
-        effect: fn(HeapId) -> PostConversionEffect,
+        effect: fn(HeapId<OpenFile>) -> PostConversionEffect,
     ) -> RunResult<CallResult> {
         self.read_with_effect(vm, ReadSpec::All, effect)
     }
@@ -597,7 +597,7 @@ impl<'h> HeapObjectRead<'h, OpenFile> {
         &mut self,
         vm: &mut VM<'h>,
         spec: ReadSpec,
-        effect: fn(HeapId) -> PostConversionEffect,
+        effect: fn(HeapId<OpenFile>) -> PostConversionEffect,
     ) -> RunResult<CallResult> {
         self.check_readable(vm)?;
         let buffer_loaded = self.get(vm.heap).buffer.is_some();
@@ -608,7 +608,7 @@ impl<'h> HeapObjectRead<'h, OpenFile> {
 
         // First buffered op: stash spec, yield to host for the full content.
         self.get_mut(vm.heap).pending_read = Some(spec);
-        let effect = effect(self.id());
+        let effect = effect(self.clone_id(vm.heap));
         Ok(self.buffer_load_call(vm, effect))
     }
 
@@ -658,7 +658,6 @@ impl<'h> HeapObjectRead<'h, OpenFile> {
         } else {
             OsFunctionCall::ReadText(path)
         };
-        inc_ref_for_pending_oscall(vm, self.id());
         CallResult::OsCallWithEffect {
             call,
             effect: effect.into(),
@@ -808,8 +807,7 @@ impl<'h> HeapObjectRead<'h, OpenFile> {
             vm.heap.dec_ref(buffer);
         }
 
-        let file_id = self.id();
-        inc_ref_for_pending_oscall(vm, file_id);
+        let file_id = self.clone_id(vm.heap);
         // The effect travels with the call and is armed at dispatch, so a
         // call rejected before dispatch cannot leave stale write state.
         let effect = PostConversionEffect::WritePosition {
@@ -914,21 +912,6 @@ impl OpenFile {
     }
 }
 
-/// Increments `file_id`'s refcount by 1 to pin the file across the host yield.
-///
-/// The buffered read/write OS calls carry only the file's path, never a
-/// `Value::Ref` to the file object, so there is no argument ref to release at
-/// the host boundary. The single pin travels in the returned
-/// `CallResult::OsCallWithEffect` until dispatch arms it on the VM's
-/// `pending_effect` slot, and is released by exactly one site per path:
-/// [`apply_buffer_store`] / [`apply_buffer_load`] / [`apply_file_next`] /
-/// [`apply_write_position`] (success),
-/// `resume_with_exception` (host raised), `VM::drop` (abandoned), or
-/// `CallResult`'s drop (call discarded before dispatch).
-fn inc_ref_for_pending_oscall(vm: &VM<'_>, file_id: HeapId) {
-    vm.heap.inc_ref(file_id);
-}
-
 /// Attaches the caller's filename and `newline` mode to the host-returned file
 /// without changing its I/O target.
 ///
@@ -973,7 +956,7 @@ pub(crate) fn apply_open_name(
 /// [`CallResult::OsCallWithEffect`](crate::bytecode::CallResult::OsCallWithEffect).
 ///
 /// Invariants on entry:
-/// - `result` is `Value::Ref(_)` (or an interned `String`/`Bytes`) coming
+/// - `result` is `Value::Ref(..)` (or an interned `String`/`Bytes`) coming
 ///   from `OsFunction::ReadText` / `ReadBytes`. The host boundary guarantees
 ///   one of these for the OS functions we emit.
 /// - `OpenFile::pending_read` is `Some(_)`. If it isn't (snapshot/restore
@@ -986,18 +969,12 @@ pub(crate) fn apply_open_name(
 /// **Error handling**: `pending_read` is taken up-front so every subsequent
 /// error path leaves the file in a retry-safe state — a user-caught
 /// exception followed by a retry sees no stale slice spec.
-pub(crate) fn apply_buffer_store(file_id: HeapId, result: Value, vm: &mut VM<'_>) -> RunResult<Value> {
-    // Ensure `file_id` is dec_ref'd on every path at end of this function.
-    let pin = Value::Ref(file_id);
-    defer_drop!(pin, vm);
+pub(crate) fn apply_buffer_store(file_id: HeapId<OpenFile>, result: Value, vm: &mut VM<'_>) -> RunResult<Value> {
+    defer_drop!(file_id, vm);
     let mut result_guard = DropGuard::new(result, vm);
     let (_, vm) = result_guard.as_parts_mut();
 
-    let HeapReadOutput::OpenFile(file) = vm.heap.read(file_id) else {
-        return Err(RunError::internal(
-            "apply_buffer_store: file_id does not point to an OpenFile",
-        ));
-    };
+    let file = file_id.read(vm.heap);
     let Some(spec) = file.get_mut(vm.heap).pending_read.take() else {
         return Err(RunError::internal("apply_buffer_store: OpenFile has no pending_read"));
     };
@@ -1011,36 +988,24 @@ pub(crate) fn apply_buffer_store(file_id: HeapId, result: Value, vm: &mut VM<'_>
 
 /// Installs host content before replaying a consumer that required a loaded file.
 /// Consumes the pin on `file_id` and the host's result.
-pub(crate) fn apply_buffer_load(file_id: HeapId, result: Value, vm: &mut VM<'_>) -> RunResult<()> {
-    let pin = Value::Ref(file_id);
-    defer_drop!(pin, vm);
-    let HeapReadOutput::OpenFile(file) = vm.heap.read(file_id) else {
-        result.drop_with(vm);
-        return Err(RunError::internal(
-            "apply_buffer_load: file_id does not point to an OpenFile",
-        ));
-    };
+pub(crate) fn apply_buffer_load(file_id: HeapId<OpenFile>, result: Value, vm: &mut VM<'_>) -> RunResult<()> {
+    defer_drop!(file_id, vm);
+    let file = file_id.read(vm.heap);
     install_buffer(&file, result, vm)
 }
 
 /// Installs the host content, then returns the first line or raises `StopIteration`.
 /// A frozen caller handles exhaustion when the original operation supplied a default.
 pub(crate) fn apply_file_next(
-    file_id: HeapId,
+    file_id: HeapId<OpenFile>,
     default: Option<Value>,
     result: Value,
     vm: &mut VM<'_>,
 ) -> RunResult<Value> {
-    let pin = Value::Ref(file_id);
-    defer_drop!(pin, vm);
+    defer_drop!(file_id, vm);
     let mut default_guard = DropGuard::new(default, vm);
     let (_, vm) = default_guard.as_parts_mut();
-    let HeapReadOutput::OpenFile(file) = vm.heap.read(file_id) else {
-        result.drop_with(vm);
-        return Err(RunError::internal(
-            "apply_file_next: file_id does not point to an OpenFile",
-        ));
-    };
+    let file = file_id.read(vm.heap);
     install_buffer(&file, result, vm)?;
     match next_line(&file, vm)? {
         Some(line) => Ok(line),
@@ -1072,12 +1037,13 @@ fn install_buffer<'h>(file: &HeapReadMut<'h, OpenFile>, result: Value, vm: &mut 
             let bytes = vm.interns.get_bytes(*bytes_id).to_vec();
             Some(Bytes::allocate(bytes, vm.heap))
         }
-        Value::Ref(id) => match vm.heap.get(*id) {
-            HeapData::Str(text) if translate && text.as_str().contains('\r') => {
-                Some(allocate_string_on_heap(translate_newlines(text.as_str()), vm.heap))
-            }
-            _ => None,
-        },
+        _ if translate
+            && let Some(text) = result.as_str(vm)
+            && text.contains('\r') =>
+        {
+            Some(allocate_string_on_heap(translate_newlines(text), vm.heap))
+        }
+        Value::Ref(..) => None,
         _ => {
             return Err(RunError::internal(
                 "install_buffer: OS result must be a string or bytes value",
@@ -1129,13 +1095,12 @@ pub(crate) fn unloaded_iteration_error(file_type: Type) -> RunError {
 
 /// Completes a seek from EOF after a failed write made the tracked length unknown.
 pub(crate) fn apply_file_seek_end(
-    file_id: HeapId,
+    file_id: HeapId<OpenFile>,
     offset: i64,
     result: &MontyObject,
     vm: &mut VM<'_>,
 ) -> RunResult<Value> {
-    let pin = Value::Ref(file_id);
-    defer_drop!(pin, vm);
+    defer_drop!(file_id, vm);
     let Some(MontyNode::Int(length)) = stat_result_field(result, "st_size") else {
         return Err(RunError::internal(
             "file.seek requires a stat result with an integer st_size",
@@ -1144,9 +1109,7 @@ pub(crate) fn apply_file_seek_end(
     let file_length =
         u64::try_from(*length).map_err(|_| RunError::internal("file.seek received a negative st_size"))?;
     let target = resolve_seek_target(offset, 2, 0, *length)?;
-    let HeapReadOutput::OpenFile(file) = vm.heap.read(file_id) else {
-        return Err(RunError::internal("file seek effect does not refer to an open file"));
-    };
+    let file = file_id.read(vm.heap);
     let file = file.get_mut(vm.heap);
     file.file_length = file_length;
     file.length_state = FileLengthState::Known;
@@ -1170,15 +1133,14 @@ pub(crate) fn apply_file_seek_end(
 /// As with [`apply_buffer_store`], the pending-file-effect pin on `file_id`
 /// is released by `defer_drop!` regardless of which path the function takes.
 pub(crate) fn apply_write_position(
-    file_id: HeapId,
+    file_id: HeapId<OpenFile>,
     payload_length: Option<u64>,
     text_length: Option<u64>,
     result_none: bool,
     result: Value,
     vm: &mut VM<'_>,
 ) -> RunResult<Value> {
-    let pin = Value::Ref(file_id);
-    defer_drop!(pin, vm);
+    defer_drop!(file_id, vm);
     let mut result_guard = DropGuard::new(result, vm);
     let (result_ref, vm) = result_guard.as_parts_mut();
 
@@ -1191,11 +1153,7 @@ pub(crate) fn apply_write_position(
         return Err(RunError::internal("write count exceeds the supplied data length"));
     }
 
-    let HeapReadOutput::OpenFile(file) = vm.heap.read(file_id) else {
-        return Err(RunError::internal(
-            "apply_write_position: file_id does not point to an OpenFile",
-        ));
-    };
+    let file = file_id.read(vm.heap);
     let f = file.get_mut(vm.heap);
     let new_position = f
         .position
@@ -1355,7 +1313,7 @@ fn compute_slice_text<'h>(
             ReadSpec::All => {
                 let value = if byte_position == 0 {
                     vm.heap.inc_ref(buffer_id);
-                    Value::Ref(buffer_id)
+                    Value::Ref(HeapKind::Str, buffer_id)
                 } else {
                     Value::from_str(tail.to_owned(), vm.heap)
                 };
@@ -1438,7 +1396,7 @@ fn compute_slice_binary<'h>(
             ReadSpec::All => {
                 let value = if clamped_position == 0 {
                     vm.heap.inc_ref(buffer_id);
-                    Value::Ref(buffer_id)
+                    Value::Ref(HeapKind::Bytes, buffer_id)
                 } else {
                     Bytes::allocate(tail.to_vec(), vm.heap)
                 };
@@ -1685,7 +1643,7 @@ fn validate_write_data(data: &Value, binary: bool, vm: &VM<'_>) -> RunResult<()>
                 data.py_type_name(vm)
             )))
         }
-    } else if data.is_str(vm.heap) {
+    } else if data.is_str() {
         Ok(())
     } else {
         Err(ExcType::type_error(format!(
@@ -1704,10 +1662,10 @@ pub(crate) fn extract_str_payload(data: &Value, vm: &VM<'_>) -> Option<String> {
 }
 
 /// Returns whether a value is a Python `bytes` object.
-fn is_bytes(data: &Value, heap: &Heap) -> bool {
+fn is_bytes(data: &Value, _heap: &Heap) -> bool {
     match data {
         Value::InternBytes(_) => true,
-        Value::Ref(id) => matches!(heap.get(*id), HeapData::Bytes(_)),
+        Value::Ref(kind, _) => matches!(kind, HeapKind::Bytes),
         _ => false,
     }
 }

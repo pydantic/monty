@@ -41,6 +41,7 @@ use crate::{
         DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput,
         HeapReader,
     },
+    heap_data::HeapKind,
     intern::{Interns, StaticStrings, StringId},
     modules::copy::{Memo, PyDeepCopy, deep_copy_slots},
     py_attrs::{MethodCall, PyAttrs, native_method_value},
@@ -146,7 +147,7 @@ impl NamedTuple {
             items.len(),
             "NamedTuple field_names and items must have same length"
         );
-        let contains_refs = items.iter().any(|v| matches!(v, Value::Ref(_)));
+        let contains_refs = items.iter().any(|v| matches!(v, Value::Ref(..)));
         Self {
             name: name.into(),
             field_names,
@@ -451,7 +452,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
     /// CPython (the field names describe one instance only, so they cannot
     /// survive concatenation). A non-tuple-like right operand returns `None`.
     fn py_add_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let Some(other) = other.ref_id().and_then(|id| SequenceItems::from_tuple(vm.heap.get(id))) else {
+        let Some(other) = SequenceItems::from_tuple(other, vm.heap) else {
             return Ok(None);
         };
         let items = SequenceItems::from_slice(self.get(vm.heap).items());
@@ -461,7 +462,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
     /// Reflected concatenation (`tuple + namedtuple`), reached when the left
     /// tuple's `py_add_impl` declined the namedtuple right operand.
     fn py_radd_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let Some(other) = other.ref_id().and_then(|id| SequenceItems::from_tuple(vm.heap.get(id))) else {
+        let Some(other) = SequenceItems::from_tuple(other, vm.heap) else {
             return Ok(None);
         };
         let items = SequenceItems::from_slice(self.get(vm.heap).items());
@@ -507,7 +508,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
         // plain tuple with the same elements (class name is ignored). Both
         // directions of the tuple case are covered here, so `Tuple::py_eq_impl`
         // need not know about namedtuples.
-        match other.read_heap(vm) {
+        match other.read_heap_kind(vm, &[HeapKind::NamedTuple, HeapKind::Tuple]) {
             Some(HeapReadOutput::NamedTuple(other)) => {
                 if self.get(vm.heap).len() != other.get(vm.heap).len() {
                     return Ok(Some(false));
@@ -645,7 +646,7 @@ impl HeapItem for NamedTuple {
             return;
         }
         for obj in &mut self.items {
-            if let Value::Ref(id) = obj {
+            if let Value::Ref(_, id) = obj {
                 stack.push(*id);
                 #[cfg(feature = "memory-model-checks")]
                 obj.dec_ref_forget();
@@ -840,7 +841,7 @@ impl NamedTupleClass {
     /// `module` is taken by value: the class owns that reference from here on.
     #[must_use]
     pub fn new(name: impl Into<EitherStr>, field_names: Vec<EitherStr>, defaults: Vec<Value>, module: Value) -> Self {
-        let contains_refs = defaults.iter().any(|v| matches!(v, Value::Ref(_))) || matches!(module, Value::Ref(_));
+        let contains_refs = defaults.iter().any(|v| matches!(v, Value::Ref(..))) || matches!(module, Value::Ref(..));
         Self {
             name: name.into(),
             field_names,
@@ -1031,7 +1032,7 @@ impl HeapItem for NamedTupleClass {
         // MUST report exactly the same ids as the `NamedTupleClass` arm of
         // `for_each_child_id` — `module` is owned just like the defaults are.
         for obj in self.defaults.iter_mut().chain(once(&mut self.module)) {
-            if let Value::Ref(id) = obj {
+            if let Value::Ref(_, id) = obj {
                 stack.push(*id);
                 #[cfg(feature = "memory-model-checks")]
                 obj.dec_ref_forget();

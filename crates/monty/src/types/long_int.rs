@@ -718,7 +718,7 @@ impl FromValue for SsizeArg {
             Value::Int(i) => isize::try_from(i)
                 .map(Self)
                 .map_err(|_| FromValueFail::Raise(ExcType::overflow_c_ssize_t())),
-            Value::Ref(id) if matches!(vm.heap.get(id), HeapData::LongInt(_)) => {
+            Value::Ref(_, id) if matches!(vm.heap.get(id), HeapData::LongInt(_)) => {
                 Err(FromValueFail::Raise(ExcType::overflow_c_ssize_t()))
             }
             Value::InternLongInt(_) => Err(FromValueFail::Raise(ExcType::overflow_c_ssize_t())),

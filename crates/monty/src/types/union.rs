@@ -17,7 +17,8 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::{HashValue, hash_one},
-    heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapPayload},
+    heap::{ContainsHeap, DropGuard, DropWithContext, HeapId, HeapItem, HeapObjectRead, HeapPayload},
+    heap_data::HeapKind,
     intern::StaticStrings,
     types::{
         LazyHeapSet, PyTrait, Tuple, TupleVec, Type, TypeRef, generic_alias::repr_type_arg, repr::repr_should_truncate,
@@ -101,7 +102,7 @@ impl Union {
     /// `typing.Optional[key]` is `key | None`. Takes ownership of `key`.
     pub(crate) fn optional(key: Value, vm: &mut VM<'_>) -> RunResult<Value> {
         // CPython rejects a tuple as a whole, naming it in the error.
-        if matches!(&key, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Tuple(_))) {
+        if matches!(&key, Value::Ref(HeapKind::Tuple, _)) {
             defer_drop!(key, vm);
             let repr = key.py_repr(vm)?;
             defer_drop!(repr, vm);
@@ -149,7 +150,7 @@ impl Union {
 
     /// Invokes `on_child` for the heap id this union owns (GC trace hook).
     pub(crate) fn for_each_child_id(&self, mut on_child: impl FnMut(HeapId)) {
-        if let Value::Ref(id) = self.args {
+        if let Value::Ref(_, id) = self.args {
             on_child(id);
         }
     }
@@ -207,20 +208,17 @@ fn push_unique(flat: &mut TupleVec, member: &Value, vm: &mut VM<'_>) -> RunResul
 
 /// Classifies `value` for [`Union::try_or`]; `None` for a value `|` never
 /// unions with (an instance, a number, a string, ...).
-fn operand_kind(value: &Value, vm: &VM<'_>) -> Option<Operand> {
+fn operand_kind(value: &Value, _vm: &VM<'_>) -> Option<Operand> {
     match value {
         Value::None => Some(Operand::NoneValue),
         Value::Builtin(Builtins::Type(_)) => Some(Operand::TypeLike),
         // `typing.Any`, `typing.List` and the other forms all define `__or__`.
         Value::Marker(marker) if marker.py_type() == Type::SpecialForm => Some(Operand::TypeLike),
-        Value::Ref(id) => match vm.heap.get(*id) {
-            HeapData::Union(_) => Some(Operand::Union),
-            HeapData::Class(_)
-            | HeapData::NamedTupleClass(_)
-            | HeapData::HostClassType(_)
-            | HeapData::GenericAlias(_) => Some(Operand::TypeLike),
-            _ => None,
-        },
+        Value::Ref(HeapKind::Union, _) => Some(Operand::Union),
+        Value::Ref(
+            HeapKind::Class | HeapKind::NamedTupleClass | HeapKind::HostClassType | HeapKind::GenericAlias,
+            _,
+        ) => Some(Operand::TypeLike),
         _ => None,
     }
 }
@@ -229,8 +227,7 @@ fn operand_kind(value: &Value, vm: &VM<'_>) -> Option<Operand> {
 /// tuple (a namedtuple key is one member, as in CPython). Preflights the
 /// clone like `clone_all_pairs`.
 pub(crate) fn tuple_items(value: &Value, vm: &mut VM<'_>) -> RunResult<Option<Vec<Value>>> {
-    let Value::Ref(id) = value else { return Ok(None) };
-    let HeapData::Tuple(tuple) = vm.heap.get(*id) else {
+    let Some(tuple) = value.get_as::<Tuple>(vm.heap) else {
         return Ok(None);
     };
     let items = tuple.as_slice();
@@ -242,11 +239,10 @@ pub(crate) fn tuple_items(value: &Value, vm: &mut VM<'_>) -> RunResult<Option<Ve
 
 /// Owned clones of a union's members, or `None` when `value` is not a union.
 fn tuple_items_of_union(value: &Value, vm: &mut VM<'_>) -> RunResult<Option<Vec<Value>>> {
-    let Value::Ref(id) = value else { return Ok(None) };
-    let HeapData::Union(union) = vm.heap.get(*id) else {
+    let Some(union) = value.read_as::<Union>(vm.heap) else {
         return Ok(None);
     };
-    let args = union.args(vm.heap);
+    let args = union.get(vm.heap).args(vm.heap);
     defer_drop!(args, vm);
     tuple_items(args, vm)
 }

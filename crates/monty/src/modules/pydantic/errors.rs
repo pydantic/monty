@@ -544,7 +544,7 @@ fn errors_list(data: &ValidationErrorData, includes: &Includes, vm: &mut VM<'_>)
         items.push(line_dict(line, includes, vm)?);
     }
     let (items, vm) = guard.into_parts();
-    Ok(Value::Ref(vm.heap.allocate(HeapData::List(List::new(items)))))
+    Ok(Value::allocate(List::new(items), vm.heap))
 }
 
 /// The `errors()` dict for one line error.
@@ -584,7 +584,7 @@ fn line_dict(line: &ValidationLineError, includes: &Includes, vm: &mut VM<'_>) -
     }
     let (pairs, vm) = guard.into_parts();
     let dict = Dict::from_pairs(pairs, vm)?;
-    Ok(Value::Ref(vm.heap.allocate(HeapData::Dict(dict))))
+    Ok(Value::allocate(dict, vm.heap))
 }
 
 /// The `ctx` dict of one line error, each value restored from its snapshot.
@@ -597,7 +597,7 @@ fn ctx_dict(ctx: &[(String, MontyObject)], vm: &mut VM<'_>) -> RunResult<Value> 
     }
     let (pairs, vm) = guard.into_parts();
     let dict = Dict::from_pairs(pairs, vm)?;
-    Ok(Value::Ref(vm.heap.allocate(HeapData::Dict(dict))))
+    Ok(Value::allocate(dict, vm.heap))
 }
 
 /// `json()`: the `errors()` list as a JSON document.
@@ -726,14 +726,12 @@ fn from_exception_data(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult
     };
     let (lines, vm) = lines.into_parts();
     let exc = build(&title, input_type, lines, hide_input, vm)?;
-    Ok(CallResult::Value(Value::Ref(
-        vm.heap.allocate(HeapData::Exception(exc.into())),
-    )))
+    Ok(CallResult::Value(Value::allocate(ExceptionValue::from(exc), vm.heap)))
 }
 
 /// Owned copies of a list's items; `None` for anything else, a tuple included.
 fn list_items(value: &Value, vm: &VM<'_>) -> Option<Vec<Value>> {
-    let Value::Ref(id) = value else { return None };
+    let Value::Ref(_, id) = value else { return None };
     match vm.heap.get(*id) {
         HeapData::List(list) => Some(list.items().cloned(vm.heap).collect()),
         _ => None,
@@ -742,7 +740,7 @@ fn list_items(value: &Value, vm: &VM<'_>) -> Option<Vec<Value>> {
 
 /// One `from_exception_data` entry: a dict with `type`, `loc`, `input` and an optional `ctx`.
 fn line_from_dict(entry: &Value, loc_text_since_check: &mut usize, vm: &mut VM<'_>) -> RunResult<LineError> {
-    if !matches!(entry, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Dict(_))) {
+    if !matches!(entry, Value::Ref(_, id) if matches!(vm.heap.get(*id), HeapData::Dict(_))) {
         return Err(ExcType::type_error_not_instance(&entry.py_type_name(vm), "dict"));
     }
     let get = |name: &str, vm: &VM<'_>| {
@@ -820,7 +818,7 @@ fn loc_item(item: &Value, vm: &mut VM<'_>) -> RunResult<LocItem> {
 /// Holds the input steps while `repr()` can run Python to convert them.
 fn snapshot_loc_items(value: &Value, vm: &VM<'_>) -> RunResult<Vec<Value>> {
     let invalid_loc = || ExcType::type_error("Location must be a list or tuple of strings and ints");
-    let Value::Ref(id) = value else {
+    let Value::Ref(_, id) = value else {
         return Err(invalid_loc());
     };
     let preflight = |len: usize| {
@@ -843,7 +841,7 @@ fn snapshot_loc_items(value: &Value, vm: &VM<'_>) -> RunResult<Vec<Value>> {
 
 /// The dict a `Value::Ref` names; the caller checked it is one.
 fn dict_of<'a>(value: &Value, vm: &'a VM<'_>) -> &'a Dict {
-    let Value::Ref(id) = value else {
+    let Value::Ref(_, id) = value else {
         unreachable!("line_from_dict checked for a dict")
     };
     match vm.heap.get(*id) {
@@ -855,7 +853,7 @@ fn dict_of<'a>(value: &Value, vm: &'a VM<'_>) -> &'a Dict {
 /// A dict's entries as owned `(key, value)` snapshots, for callers that run
 /// Python between steps.
 pub(crate) fn dict_pairs(value: &Value, vm: &VM<'_>) -> Option<Vec<(Value, Value)>> {
-    let Value::Ref(id) = value else { return None };
+    let Value::Ref(_, id) = value else { return None };
     match vm.heap.get(*id) {
         HeapData::Dict(dict) => Some(
             dict.iter()
