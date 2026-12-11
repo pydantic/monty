@@ -771,11 +771,10 @@ pub(crate) fn tzinfo_from_value(
 ) -> RunResult<(Option<TimeZone>, Option<HeapId>)> {
     match value {
         Value::None => Ok((None, None)),
-        Value::Ref(id) => match heap.get(*id) {
-            HeapData::TimeZone(tz) => Ok((Some(tz.clone()), Some(*id))),
-            other => Err(ExcType::type_error_tzinfo(&other.py_type().name(heap, interns))),
-        },
-        _ => Err(ExcType::type_error_tzinfo(value.py_type_shallow().name())),
+        Value::Ref(id) if let Some(tz) = value.get_as::<TimeZone>(heap) => Ok((Some(tz.clone()), Some(*id))),
+        _ => Err(ExcType::type_error_tzinfo(
+            &value.py_type_heap(heap).name(heap, interns),
+        )),
     }
 }
 
