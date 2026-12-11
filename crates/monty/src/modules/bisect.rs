@@ -152,7 +152,7 @@ fn search(vm: &mut VM<'_>, a: &Value, x: &Value, bounds: (i64, i64), key: &Value
         // Ranges can exceed usize without allocating elements. Use their exact
         // length so Monty's fixed i64 index limit also applies on 32-bit wasm.
         hi = if let Some(range) = a.read_as::<Range>(vm.heap) {
-            i64::try_from(range.get(vm.heap).len_i128()).map_err(|_| ExcType::overflow_c_ssize_t())?
+            range.get(vm.heap).len_i64_checked()?
         } else {
             let len = a
                 .py_len(vm)?

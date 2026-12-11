@@ -448,15 +448,6 @@ every construction request. Divergences:
     therefore raises at `slice(...)` rather than at use, and one that is neither
     `None`, an `int`, nor `__index__`-able is rejected up front instead of on
     first use.
-- **Slice bounds are stored saturated to `i64`.** Because bounds are coerced at
-    construction (above), one beyond `i64` is clamped to `i64::MIN`/`i64::MAX`
-    rather than kept exact: `slice(10**30).stop` is `9223372036854775807`, where
-    CPython reports `10**30`. *Slicing* with such a bound still matches CPython —
-    it clamps to the sequence either way, so `[1, 2, 3][10**30:]` is `[]` — the
-    divergence is only visible by reading the attribute back. This applies to
-    bounds written as literals and to those returned by `__index__` alike. Plain
-    indexing is unaffected: `[1, 2, 3][10**30]` raises `IndexError` as CPython
-    does.
 - `__contains__` cannot suspend on an external or OS call; it raises `NotImplementedError` inside the method.
     `__iter__` and `__next__` have the same restriction in synchronous native iterator consumers such as `sorted()`.
     These methods can suspend in collection constructors, `for` loops, comprehensions, direct `iter()` and `next()` calls,

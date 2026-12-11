@@ -10,7 +10,7 @@ use crate::{
     resource_checks::check_estimated_size,
     types::{
         Dict, List, PyTrait, Set, Slice, Tuple, TupleVec, collect_iterable, collect_iterable_bounded,
-        instance::instance_defines_iter, sequence::SequenceItems, slice::value_to_option_i64,
+        instance::instance_defines_iter, sequence::SequenceItems, slice::value_to_slice_bound,
     },
     value::{VALUE_SIZE, Value},
 };
@@ -101,11 +101,11 @@ impl VM<'_> {
         let start_val = this.pop();
         defer_drop!(start_val, this);
 
-        let start = value_to_option_i64(start_val, this)?;
-        let stop = value_to_option_i64(stop_val, this)?;
-        let step = value_to_option_i64(step_val, this)?;
+        let start = value_to_slice_bound(start_val, this)?;
+        let stop = value_to_slice_bound(stop_val, this)?;
+        let step = value_to_slice_bound(step_val, this)?;
 
-        let slice = Slice::new(start, stop, step);
+        let slice = Slice::from_bounds(start, stop, step);
         this.push(Value::allocate(slice, this.heap));
         Ok(())
     }

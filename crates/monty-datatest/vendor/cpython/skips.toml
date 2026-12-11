@@ -725,27 +725,16 @@
 "test.test_positional_only_arg.PositionalOnlyTestCase.test_too_many_arguments" = "Monty does not implement compile()."
 
 [suites."test_range.py".exclude]
-"test.test_range.RangeTest.test_comparison_large_operands" = "Monty range bounds and steps must fit a signed 64-bit integer."
-"test.test_range.RangeTest.test_count_large_operands" = "Monty range bounds and steps must fit a signed 64-bit integer."
 "test.test_range.RangeTest.test_exhausted_iterator_pickling" = "Monty does not provide pickle."
-"test.test_range.RangeTest.test_index_large_operands" = "Monty range bounds and steps must fit a signed 64-bit integer."
 "test.test_range.RangeTest.test_index_user_equality" = "Monty does not support subclassing Exception."
-"test.test_range.RangeTest.test_invalid_invocation_large_operand" = "Monty range bounds and steps must fit a signed 64-bit integer."
-"test.test_range.RangeTest.test_iterator_invalid_setstate" = "Monty range bounds and steps must fit a signed 64-bit integer."
+"test.test_range.RangeTest.test_iterator_invalid_setstate" = "Monty does not expose range iterator __setstate__."
 "test.test_range.RangeTest.test_iterator_pickling" = "Monty does not provide pickle."
 "test.test_range.RangeTest.test_iterator_pickling_overflowing_index" = "Monty does not provide pickle."
 "test.test_range.RangeTest.test_iterator_setstate" = "Monty does not expose range iterator __setstate__."
 "test.test_range.RangeTest.test_iterator_unpickle_compat" = "Monty does not provide pickle."
 "test.test_range.RangeTest.test_large_exhausted_iterator_pickling" = "Monty does not provide pickle."
-"test.test_range.RangeTest.test_large_operands" = "Monty range bounds and steps must fit a signed 64-bit integer."
-"test.test_range.RangeTest.test_large_range" = "Monty range does not accept indices beyond the signed 64-bit range."
 "test.test_range.RangeTest.test_pickling" = "Monty does not provide pickle."
-"test.test_range.RangeTest.test_range_iterators" = "Monty range bounds and steps must fit a signed 64-bit integer."
-"test.test_range.RangeTest.test_range_iterators_invocation" = "Monty range bounds and steps must fit a signed 64-bit integer."
-"test.test_range.RangeTest.test_reverse_iteration_large_operands" = "Monty range bounds and steps must fit a signed 64-bit integer."
-"test.test_range.RangeTest.test_slice_large_operands" = "Monty range bounds and steps must fit a signed 64-bit integer."
 "test.test_range.RangeTest.test_types" = "Monty range membership does not fall back to user-defined equality."
-"test.test_range.RangeTest.test_user_index_method" = "Monty range bounds and steps must fit a signed 64-bit integer."
 
 [suites."test_shlex.py".exclude]
 "test.test_shlex.ShlexTest.testDebugEOFInEscape" = "Monty does not provide unittest.mock."

@@ -708,18 +708,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ForwardRef> {
                 }
             }
             Value::Ref(id) if let HeapData::Slice(slice) = vm.heap.get(*id) => {
-                let (start, stop, step) = (slice.start, slice.stop, slice.step);
-                for (index, bound) in [start, stop].into_iter().enumerate() {
-                    if index > 0 {
-                        text.push(':')?;
-                    }
-                    if let Some(bound) = bound {
-                        text.push_fmt(format_args!("{bound}"))?;
-                    }
-                }
-                if let Some(step) = step {
-                    text.push_fmt(format_args!(":{step}"))?;
-                }
+                slice.write_subscript(&mut text)?;
             }
             _ => render_operand(key, Precedence::Test, vm, &mut text)?,
         }
