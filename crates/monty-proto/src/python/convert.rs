@@ -22,14 +22,14 @@ use strum::{IntoEnumIterator, VariantNames};
 
 use super::exceptions::exc_class_to_py;
 
-/// Inverse of [`host_type_object`]: maps a host class passed *into* the sandbox
+/// Inverse of `host_type_object`: maps a host class passed *into* the sandbox
 /// to the Monty [`MontyType`] it represents, so it round-trips instead of degrading to
 /// a callable. Matches by type-object **identity**, not `__module__`/`__name__` —
 /// the latter is spoofable and churns across Python versions (e.g. `pathlib` paths
 /// report `pathlib._local` on 3.13). Every `pathlib` path class collapses to
-/// [`MontyType::Path`]. Returns `None` for classes Monty does not model, which the
-/// caller then represents as a function node.
-pub(super) fn py_type_object_to_monty(ty: &Bound<'_, PyType>) -> PyResult<Option<MontyType>> {
+/// [`MontyType::Path`]. Returns `None` for classes Monty does not model: the encoder
+/// sends those as a function node, a type hint as the class's dotted name.
+pub fn py_type_object_to_monty(ty: &Bound<'_, PyType>) -> PyResult<Option<MontyType>> {
     let py = ty.py();
     for (obj, t) in round_trip_type_table(py)? {
         if ty.is(obj) {
@@ -385,13 +385,6 @@ fn get_datetime_timezone_utc(py: Python<'_>) -> PyResult<&Py<PyAny>> {
     })
 }
 
-/// Cached import of `collections.namedtuple` function.
-pub(super) fn get_namedtuple(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
-    static NAMEDTUPLE: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
-
-    NAMEDTUPLE.import(py, "collections", "namedtuple")
-}
-
 /// Cached import of `pathlib.PurePosixPath` class.
 pub(super) fn get_pure_posix_path(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
     static PUREPOSIX: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
@@ -501,6 +494,24 @@ pub fn get_name(f: &Bound<'_, PyAny>) -> String {
     f.getattr(intern!(f.py(), "__name__"))
         .and_then(|n| n.extract::<String>())
         .unwrap_or_else(|_| "<unknown>".to_string())
+}
+
+/// Classifies host callables for the sandbox, which must know a function is
+/// async before calling it so its calls can start without waiting for the host.
+pub trait CoroutineFunctionExt {
+    /// Whether this is a coroutine function by `inspect.iscoroutinefunction`
+    /// (an `async def`, or a `functools.partial` of one). A failing check counts as not async.
+    fn is_coroutine_function(&self) -> bool;
+}
+
+impl CoroutineFunctionExt for Bound<'_, PyAny> {
+    fn is_coroutine_function(&self) -> bool {
+        let py = self.py();
+        py.import(intern!(py, "inspect"))
+            .and_then(|inspect| inspect.call_method1(intern!(py, "iscoroutinefunction"), (self,)))
+            .and_then(|result| result.is_truthy())
+            .unwrap_or(false)
+    }
 }
 
 /// get the `__doc__` attribute from a (hopefully) function

@@ -26,6 +26,16 @@ use crate::{
     intern::{FunctionId, Interns},
 };
 
+/// Bounds implementation-only call cycles without reducing the user's Python recursion budget.
+const MAX_FROZEN_FRAME_DEPTH: usize = 1024;
+
+/// Reconstructs the independent implementation-frame budget on restore and task switches.
+pub(super) fn frozen_frame_depth(frames: impl Iterator<Item = Option<FunctionId>>, interns: &Interns) -> usize {
+    frames
+        .filter(|id| id.is_some_and(|id| interns.is_internal_function(id)))
+        .count()
+}
+
 /// Counts charged frames when restoring a VM or switching tasks.
 /// The first frame is the uncharged root; frozen implementation frames never contribute.
 pub(super) fn frame_recursion_depth(frames: impl Iterator<Item = Option<FunctionId>>, interns: &Interns) -> usize {
@@ -36,6 +46,19 @@ pub(super) fn frame_recursion_depth(frames: impl Iterator<Item = Option<Function
 }
 
 impl<'h> VM<'h> {
+    /// Reserve one implementation frame until it returns or unwinds.
+    pub(super) fn enter_frozen_frame(&mut self) -> Result<(), ResourceError> {
+        if self.frozen_frame_depth >= MAX_FROZEN_FRAME_DEPTH {
+            Err(ResourceError::Recursion {
+                limit: MAX_FROZEN_FRAME_DEPTH,
+                depth: self.frozen_frame_depth,
+            })
+        } else {
+            self.frozen_frame_depth += 1;
+            Ok(())
+        }
+    }
+
     /// Enters a lexically-scoped recursive operation, returning a guard that
     /// releases the depth level when dropped.
     ///
@@ -50,7 +73,23 @@ impl<'h> VM<'h> {
     /// Returns `Err(ResourceError::Recursion)` if the limit would be exceeded.
     pub(crate) fn recursion_guard(&mut self) -> Result<RecursionGuard<'_, 'h>, ResourceError> {
         self.incr_recursion()?;
-        Ok(RecursionGuard { vm: self })
+        Ok(RecursionGuard {
+            vm: self,
+            native: false,
+        })
+    }
+
+    /// Also charges a fixed native stack budget, independent of the Python call depth.
+    pub(crate) fn recursion_guard_capped(&mut self, limit: usize) -> Result<RecursionGuard<'_, 'h>, ResourceError> {
+        if self.capped_recursion_depth >= limit {
+            return Err(ResourceError::Recursion {
+                limit,
+                depth: self.capped_recursion_depth + 1,
+            });
+        }
+        self.incr_recursion()?;
+        self.capped_recursion_depth += 1;
+        Ok(RecursionGuard { vm: self, native: true })
     }
 
     /// Reserves one recursion level as a standalone [`RecursionToken`], released
@@ -68,7 +107,7 @@ impl<'h> VM<'h> {
     /// depth counter.
     #[inline]
     pub(crate) fn incr_recursion(&mut self) -> Result<(), ResourceError> {
-        self.heap.tracker.check_recursion_depth(self.recursion_depth)?;
+        self.heap.tracker().check_recursion_depth(self.recursion_depth)?;
         self.recursion_depth += 1;
         Ok(())
     }
@@ -88,6 +127,7 @@ impl<'h> VM<'h> {
 /// reserved level is released when the guard is dropped on any code path.
 pub(crate) struct RecursionGuard<'a, 'h> {
     vm: &'a mut VM<'h>,
+    native: bool,
 }
 
 impl<'h> Deref for RecursionGuard<'_, 'h> {
@@ -105,6 +145,9 @@ impl DerefMut for RecursionGuard<'_, '_> {
 
 impl Drop for RecursionGuard<'_, '_> {
     fn drop(&mut self) {
+        if self.native {
+            self.vm.capped_recursion_depth -= 1;
+        }
         self.vm.decr_recursion();
     }
 }
@@ -112,7 +155,7 @@ impl Drop for RecursionGuard<'_, '_> {
 /// Hard cap on native Rust call-stack re-entry, enforced by
 /// [`VM::enter_run_reentry`] and released by [`RunReentryGuard`]. Much smaller
 /// than the 1000-frame Python recursion limit because each level costs a real
-/// nested call to [`VM::run`], not a switch of the VM's current frame.
+/// nested dispatch or call to [`VM::run`], not just a switch of the VM's current frame.
 ///
 /// Tuned conservatively from the smallest native stack observed while fixing
 /// recursive callback crashes. A debug monty-datatest worker with an ~2 MiB

@@ -5,7 +5,7 @@
 //! write per `writerows`); any other target's `write`, bound at construction, runs as a
 //! Python call.
 
-use std::{fmt::Write, mem, sync::Arc};
+use std::{fmt::Write, sync::Arc};
 
 use monty_types::ResourceTracker;
 use serde::{Deserialize, Serialize};
@@ -16,18 +16,21 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     fstring::FormatFloat,
-    heap::{ContainsHeap, DropWithContext, HeapData, HeapId, HeapRead},
+    heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapRead},
     intern::StaticStrings,
     os_dispatch::{PendingEffect, PostConversionEffect},
+    resource_checks::check_estimated_size,
     string_builder::StringBuilder,
     types::{
-        CsvObject, PyTrait, Type,
+        CsvObject, PyTrait, Type, TypeRef,
         csv::dialect::{Dialect, Quoting},
         instance,
+        io::{is_memory_stream, is_native_stream},
         iter::collect_owned_iterable,
-        str::allocate_string,
+        sequence::SequenceItems,
+        str::PyStr,
     },
-    value::{EitherStr, VALUE_SIZE, Value},
+    value::{VALUE_SIZE, Value},
 };
 
 /// A `_csv.writer`: the target, its `write` callable and the dialect.
@@ -36,8 +39,8 @@ pub(crate) struct Writer {
     /// The `csvfile` argument. Owned.
     target: Value,
     /// `csvfile.write`, bound at construction as CPython does, so rebinding the attribute
-    /// later does not redirect writes. `None` for a file target, whose write is a host call
-    /// through `target`. Owned.
+    /// later does not redirect writes. `None` for a file or io stream target, whose `write`
+    /// is called by name through `target`. Owned.
     write: Value,
     /// Shared with each record written, so a row costs no copy of the dialect's strings.
     pub(crate) dialect: Arc<Dialect>,
@@ -57,9 +60,9 @@ impl Writer {
         is_file(&self.target, vm)
     }
 
-    /// An owned clone of the bound `write` (`None` for a file target).
-    pub(crate) fn write_method(&self, heap: &impl ContainsHeap) -> Value {
-        self.write.clone_with_heap(heap)
+    /// Owned clones of the target and its bound `write` (`None` for a file or io stream).
+    pub(crate) fn target_and_write(&self, heap: &impl ContainsHeap) -> (Value, Value) {
+        (self.target.clone_with_heap(heap), self.write.clone_with_heap(heap))
     }
 
     /// Invokes `on_child` for each heap id this writer owns (GC trace hook).
@@ -82,10 +85,10 @@ impl Writer {
 /// does: `Some(Value::None)` for a file target (its write is a host call), `None` when
 /// `target` cannot back a writer. The caller owns the returned callable.
 pub(crate) fn write_method(target: &Value, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
-    if is_file(target, vm) {
+    if is_native_stream(target, vm.heap) {
         return Ok(Some(Value::None));
     }
-    let name = EitherStr::Interned(vm.interns.intern_static(StaticStrings::Write));
+    let name = PyStr::Interned(vm.interns.intern_static(StaticStrings::Write));
     match target.py_getattr(&name, vm) {
         Ok(CallResult::Value(method)) if method.is_callable(vm) => Ok(Some(method)),
         Ok(result) => {
@@ -117,7 +120,9 @@ pub(super) fn write_fields<'h>(
     defer_drop!(target, vm);
     defer_drop!(write, vm);
     let terminator_chars = terminator_chars(&dialect.lineterminator);
-    let line = format_items(&dialect, &terminator_chars, items, &mut String::new(), vm)?;
+    let mut line = StringBuilder::new(vm.heap.tracker());
+    format_row(&dialect, &terminator_chars, items, &mut line, vm)?;
+    let line = line.finish(vm.heap)?;
     write_line(target, write, line, vm)
 }
 
@@ -135,7 +140,7 @@ pub(super) fn writerows<'h>(obj: &HeapRead<'h, CsvObject>, args: ArgValues, vm: 
     if is_file(target, vm) {
         let rows: Vec<Value> = collect_owned_iterable(rows.clone_with_heap(vm.heap), vm)?;
         defer_drop!(rows, vm);
-        let mut lines = String::new();
+        let mut lines = StringBuilder::new(vm.heap.tracker());
         for row in rows {
             let items = row_items(row, vm)?;
             defer_drop!(items, vm);
@@ -144,38 +149,49 @@ pub(super) fn writerows<'h>(obj: &HeapRead<'h, CsvObject>, args: ArgValues, vm: 
         if rows.is_empty() {
             Ok(CallResult::Value(Value::None))
         } else {
-            let lines = StringBuilder::from_existing(lines, &vm.heap.tracker).finish(vm.heap)?;
+            let lines = lines.finish(vm.heap)?;
             write_line(target, write, lines, vm).map(discard_write_result)
         }
     } else {
         let iterator = rows.py_iter(vm)?.require_synchronous(vm)?;
         defer_drop!(iterator, vm);
         // One line buffer serves every row, so each costs a single exact-size allocation.
-        let mut line = String::new();
+        let mut line = StringBuilder::new(vm.heap.tracker());
         // One view across the loop: its step count is what polls the time limit.
         let mut rows = iterator.read(vm);
         while let Some(row) = rows.py_next(vm)? {
             defer_drop!(row, vm);
             let items = row_items(row, vm)?;
             defer_drop!(items, vm);
-            writerow_now(write, &dialect, &terminator_chars, items, &mut line, vm)?;
+            writerow_now(target, write, &dialect, &terminator_chars, items, &mut line, vm)?;
         }
         Ok(CallResult::Value(Value::None))
     }
 }
 
-/// Formats `items` through `line` and runs the bound `write` to completion; the per-row step
+/// Formats `items` through `line` and runs the target's `write` to completion; the per-row step
 /// of `writerows` and `DictWriter.writerows` on a target that is not a file.
 pub(super) fn writerow_now(
+    target: &Value,
     write: &Value,
     dialect: &Dialect,
     terminator_chars: &[char],
     items: &[Value],
-    line: &mut String,
+    line: &mut StringBuilder<'_>,
     vm: &mut VM<'_>,
 ) -> RunResult<()> {
-    let line = format_items(dialect, terminator_chars, items, line, vm)?;
-    vm.evaluate_function(write, ArgValues::One(line))?.drop_with(vm);
+    line.clear();
+    format_row(dialect, terminator_chars, items, line, vm)?;
+    check_estimated_size(line.len(), vm.heap.tracker())?;
+    let line = Value::from_str(line.as_str(), vm.heap);
+    let written = if is_memory_stream(target, vm.heap) {
+        let name = vm.interns.intern_static(StaticStrings::Write);
+        vm.call_attr(target.clone_with_heap(vm.heap), name, ArgValues::One(line))?
+            .require_synchronous(vm)?
+    } else {
+        vm.evaluate_function(write, ArgValues::One(line))?
+    };
+    written.drop_with(vm);
     Ok(())
 }
 
@@ -189,40 +205,21 @@ pub(super) fn terminator_chars(lineterminator: &str) -> Vec<char> {
     chars
 }
 
-/// One record as a `str`, formatted through `line`, which is cleared first and keeps its
-/// capacity for the caller's next record.
-fn format_items(
+/// Appends an escaped record, including its line terminator.
+fn format_row(
     dialect: &Dialect,
     terminator_chars: &[char],
     items: &[Value],
-    line: &mut String,
-    vm: &mut VM<'_>,
-) -> RunResult<Value> {
-    line.clear();
-    format_row(dialect, terminator_chars, items, line, vm)?;
-    // From the slice: one exact-size allocation, bounded by the tracker-grown buffer.
-    Ok(allocate_string(line.as_str(), vm.heap))
-}
-
-/// Appends one record to `out`: `join_append` per field plus the line terminator.
-///
-/// `out` grows through a tracker-checked builder at each step, since a record copies its
-/// fields' `str()` forms (twice for a quote-doubled field) before the next checkpoint. The
-/// builder cannot outlive a field's `str()` call, which re-enters the VM, so it wraps `out`
-/// per step rather than owning it.
-pub(crate) fn format_row(
-    dialect: &Dialect,
-    terminator_chars: &[char],
-    items: &[Value],
-    out: &mut String,
+    out: &mut StringBuilder<'_>,
     vm: &mut VM<'_>,
 ) -> RunResult<()> {
-    let mut record_len = 0usize;
-    let mut field_buffer = String::new();
+    let tracker = vm.heap.tracker();
+    let start = out.len();
+    let mut field_buffer = StringBuilder::new(tracker);
     let mut number = String::new();
     for (index, item) in items.iter().enumerate() {
         // A `None` field skips the polled character loop, so poll per field as well.
-        vm.heap.tracker.check_time_every(index)?;
+        vm.heap.tracker().check_time_every(index)?;
         let mut quoted = match dialect.quoting {
             Quoting::Nonnumeric => !is_number(item, vm),
             Quoting::All => true,
@@ -231,7 +228,6 @@ pub(crate) fn format_row(
             Quoting::Minimal | Quoting::None => false,
         };
         field_buffer.clear();
-        let tracker = &vm.heap.tracker;
         match item {
             Value::None => {}
             // `str()` of an int or float is written to a stack or scratch buffer: the
@@ -259,42 +255,36 @@ pub(crate) fn format_row(
                 append_field_data(
                     dialect,
                     terminator_chars,
-                    text.to_str(vm)?,
+                    text.as_str(vm).expect("py_str returns str"),
                     &mut quoted,
                     &mut field_buffer,
-                    &vm.heap.tracker,
+                    tracker,
                 )?;
             }
         }
-        record_len += append_field(dialect, &field_buffer, quoted, index > 0, out, &vm.heap.tracker)?;
+        append_field(dialect, field_buffer.as_str(), quoted, index > 0, out)?;
     }
     // A lone empty field would write as an empty line, which reads back as no record at all.
-    if items.len() == 1 && record_len == 0 {
+    if items.len() == 1 && out.len() == start {
         if matches!(dialect.quoting, Quoting::None | Quoting::Strings | Quoting::Notnull) {
             return Err(ExcType::csv_error("single empty field record must be quoted"));
         }
-        append_field(dialect, "", true, false, out, &vm.heap.tracker)?;
+        append_field(dialect, "", true, false, out)?;
     }
-    let mut builder = StringBuilder::from_existing(mem::take(out), &vm.heap.tracker);
-    builder.push_str(&dialect.lineterminator)?;
-    *out = builder.finish_raw()?;
-    Ok(())
+    Ok(out.push_str(&dialect.lineterminator)?)
 }
 
 /// Longest stretch of a field scanned between clock polls: a field with no special
 /// character is otherwise one run, however long, and never reaches the poll.
 const FIELD_SCAN_CHUNK: usize = 64 * 1024;
 
-/// Escapes or quote-doubles the characters of one field into `buffer`, as
-/// `join_append_data` does, upgrading `quoted` when a special character requires it.
-/// `buffer` is at most twice `text`, which is already tracked; the loop polls the clock
-/// at least once per [`FIELD_SCAN_CHUNK`] of input.
+/// Escapes one field, setting `quoted` when required by the dialect.
 fn append_field_data(
     dialect: &Dialect,
     terminator_chars: &[char],
     text: &str,
     quoted: &mut bool,
-    buffer: &mut String,
+    buffer: &mut StringBuilder<'_>,
     tracker: &ResourceTracker,
 ) -> RunResult<()> {
     let is_special = |c: char| {
@@ -305,8 +295,7 @@ fn append_field_data(
             || c == '\r'
             || terminator_chars.binary_search(&c).is_ok()
     };
-    // One reservation for the common no-escape case, rather than doubling per chunk.
-    buffer.reserve(text.len());
+    buffer.reserve(text.len())?;
     let mut rest = text;
     let mut polls = 0usize;
     while !rest.is_empty() {
@@ -316,11 +305,11 @@ fn append_field_data(
         // most a chunk at a time so a long ordinary field still reaches the poll above.
         let window = &rest[..rest.floor_char_boundary(FIELD_SCAN_CHUNK)];
         let Some(run) = window.find(is_special) else {
-            buffer.push_str(window);
+            buffer.push_str(window)?;
             rest = &rest[window.len()..];
             continue;
         };
-        buffer.push_str(&rest[..run]);
+        buffer.push_str(&rest[..run])?;
         rest = &rest[run..];
         let Some(c) = rest.chars().next() else {
             break;
@@ -330,7 +319,7 @@ fn append_field_data(
         if !want_escape {
             if Some(c) == dialect.quotechar {
                 if dialect.doublequote {
-                    buffer.push(c);
+                    buffer.push(c)?;
                 } else {
                     want_escape = true;
                 }
@@ -345,50 +334,43 @@ fn append_field_data(
             let Some(escapechar) = dialect.escapechar else {
                 return Err(ExcType::csv_error("need to escape, but no escapechar set"));
             };
-            buffer.push(escapechar);
+            buffer.push(escapechar)?;
         }
-        buffer.push(c);
+        buffer.push(c)?;
     }
     Ok(())
 }
 
-/// Appends a prepared field to `out`, after a delimiter when asked and quoted when asked,
-/// returning the bytes written (the delimiter included): the caller only tests it for zero.
+/// Appends a field with its delimiter and quotes, if needed.
 fn append_field(
     dialect: &Dialect,
     text: &str,
     quoted: bool,
     delimited: bool,
-    out: &mut String,
-    tracker: &ResourceTracker,
-) -> RunResult<usize> {
-    let mut builder = StringBuilder::from_existing(mem::take(out), tracker);
-    let mut written = text.len();
+    out: &mut StringBuilder<'_>,
+) -> RunResult<()> {
     if delimited {
-        builder.push(dialect.delimiter)?;
-        written += 1;
+        out.push(dialect.delimiter)?;
     }
     if quoted {
         let quotechar = dialect.quotechar.expect("quoting requires a quotechar");
-        builder.push(quotechar)?;
-        builder.push_str(text)?;
-        builder.push(quotechar)?;
-        written += 2;
+        out.push(quotechar)?;
+        out.push_str(text)?;
+        out.push(quotechar)?;
     } else {
-        builder.push_str(text)?;
+        out.push_str(text)?;
     }
-    *out = builder.finish_raw()?;
-    Ok(written)
+    Ok(())
 }
 
 /// `PyNumber_Check`: built-in numbers and instances with `__int__`, `__float__`, or `__index__`, without conversions.
 fn is_number(value: &Value, vm: &VM<'_>) -> bool {
     match value.py_type(vm) {
-        Type::Int | Type::Float | Type::Bool | Type::Complex => true,
-        Type::Instance(class_id) => ["__int__", "__float__", "__index__"]
+        TypeRef::Native(Type::Int | Type::Float | Type::Bool | Type::Complex) => true,
+        TypeRef::Class(class_id) => ["__int__", "__float__", "__index__"]
             .iter()
             .any(|dunder| instance::class_defines(class_id, dunder, vm)),
-        _ => false,
+        TypeRef::Native(_) => false,
     }
 }
 
@@ -397,39 +379,34 @@ fn is_file(value: &Value, vm: &VM<'_>) -> bool {
     matches!(value, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::OpenFile(_)))
 }
 
-/// The fields of one row, as `writerow`'s `iter(row)` sees them: a non-iterable row is
-/// `_csv.Error`, unlike `writerows`' plain `TypeError`. A `list` or `tuple`, the usual row,
-/// is copied without an iterator.
+/// Copies the row before field formatting can call Python. A non-iterable row raises `_csv.Error`.
 fn row_items(row: &Value, vm: &mut VM<'_>) -> RunResult<Vec<Value>> {
-    let direct = match row {
-        Value::Ref(id) => match vm.heap.get(*id) {
-            HeapData::List(list) => Some(list.as_slice()),
-            HeapData::Tuple(tuple) => Some(tuple.as_slice()),
-            _ => None,
-        },
-        _ => None,
-    };
-    if let Some(items) = direct {
-        vm.heap.tracker.check_allocation(items.len() * VALUE_SIZE)?;
-        Ok(items.iter().map(|item| item.clone_with_heap(vm.heap)).collect())
-    } else {
-        let iterator = match row.py_iter(vm).and_then(|call| call.require_synchronous(vm)) {
-            Ok(iterator) => iterator,
-            Err(err) if err.is_catchable(ExcType::TypeError) => {
-                return Err(ExcType::csv_error(format!(
-                    "iterable expected, not {}",
-                    row.py_type_name(vm)
-                )));
-            }
-            Err(err) => return Err(err),
-        };
-        collect_owned_iterable(iterator, vm)
+    let mut fields = DropGuard::new(Vec::new(), vm);
+    let (output, vm) = fields.as_parts_mut();
+    if let Some(items) = SequenceItems::from_value(row, vm.heap) {
+        vm.heap
+            .tracker()
+            .check_allocation(items.len().saturating_mul(VALUE_SIZE))?;
+        output.reserve_exact(items.len());
+        items.extend_cloned(output, vm.heap)?;
+        return Ok(fields.into_inner());
     }
+    let iterator = match row.py_iter(vm).and_then(|call| call.require_synchronous(vm)) {
+        Ok(iterator) => iterator,
+        Err(err) if err.is_catchable(ExcType::TypeError) => {
+            return Err(ExcType::csv_error(format!(
+                "iterable expected, not {}",
+                row.py_type_name(vm)
+            )));
+        }
+        Err(err) => return Err(err),
+    };
+    collect_owned_iterable(iterator, vm)
 }
 
-/// `write(line)`: the host call of a file target, otherwise the bound `write`.
+/// `write(line)`: called by name on a file or io stream target, otherwise the bound `write`.
 fn write_line(target: &Value, write: &Value, line: Value, vm: &mut VM<'_>) -> RunResult<CallResult> {
-    if is_file(target, vm) {
+    if is_native_stream(target, vm.heap) {
         let name = vm.interns.intern_static(StaticStrings::Write);
         vm.call_attr(target.clone_with_heap(vm.heap), name, ArgValues::One(line))
     } else {

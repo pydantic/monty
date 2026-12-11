@@ -35,6 +35,48 @@ for x in Countdown(2):
     collected.append(x)
 assert collected == [2, 1]
 
+
+# === Only advancement consumes StopIteration ===
+def stop():
+    raise StopIteration('not exhaustion')
+
+
+class NoStart:
+    def __iter__(self):
+        return stop()
+
+
+for action in (
+    lambda: [x for x in NoStart()],
+    lambda: [x for x, y in [NoStart()]],
+    lambda: [stop() for x in Countdown(1)],
+    lambda: [x for x in Countdown(1) if stop()],
+):
+    try:
+        action()
+        assert False, 'expected StopIteration outside advancement'
+    except StopIteration as exc:
+        assert str(exc) == 'not exhaustion'
+
+try:
+    for x in Countdown(1):
+        stop()
+    assert False, 'expected StopIteration from loop body'
+except StopIteration as exc:
+    assert str(exc) == 'not exhaustion'
+
+# Exhaustion is a branch, not an except suite: a bare raise still sees the outer exception.
+try:
+    try:
+        raise ValueError('outer')
+    except ValueError:
+        for x in Countdown(0):
+            assert False, 'empty iterator yielded'
+        else:
+            raise
+except ValueError as exc:
+    assert str(exc) == 'outer'
+
 # === iter() interposes no wrapper ===
 c = Countdown(2)
 assert iter(c) is c
@@ -172,7 +214,7 @@ try:
     iter(BadIter())
     assert False, 'expected TypeError for a non-iterator __iter__'
 except TypeError as e:
-    assert str(e) == "iter() returned non-iterator of type 'int'"
+    assert str(e) == 'BadIter.__iter__() must return an iterator, not int'
 
 
 class NoNext:
@@ -188,7 +230,7 @@ try:
     list(ReturnsNoNext())
     assert False, 'expected TypeError for an __iter__ result without __next__'
 except TypeError as e:
-    assert str(e) == "iter() returned non-iterator of type 'NoNext'"
+    assert str(e) == 'ReturnsNoNext.__iter__() must return an iterator, not NoNext'
 
 
 # === __next__ without __iter__: next() works, iter() does not ===
@@ -428,4 +470,4 @@ for consume in [iter, list, tuple, sum]:
         consume(InvalidResult())
         assert False, 'expected invalid iterator rejection'
     except TypeError as exc:
-        assert str(exc) == "iter() returned non-iterator of type 'list'"
+        assert str(exc) == 'InvalidResult.__iter__() must return an iterator, not list'

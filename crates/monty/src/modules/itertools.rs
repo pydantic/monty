@@ -7,18 +7,20 @@
 
 use std::mem;
 
+use monty_macros::pyattrs;
+
 use crate::{
     args::{ArgValues, FromArgs, LaxBool},
-    builtins::Builtins,
     bytecode::VM,
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    heap::{DropGuard, DropWithContext, HEAP_ENTRY_SIZE, HeapData, HeapId},
+    heap::{DropGuard, DropWithContext, HEAP_ENTRY_SIZE, HeapObjectRead},
     intern::StaticStrings,
     modules::ModuleFunctions,
+    py_attrs::PyAttrs,
     resource_checks::check_estimated_size,
     types::{
-        BuiltinType, ItertoolsIter, Module, TupleVec, Type, allocate_tuple,
+        ItertoolsIter, Module, Tuple, Type,
         iter::collect_owned_iterable,
         itertools::{
             Accumulate, Batched, Chain, Combinations, Compress, Count, Cycle, DropWhile, FilterFalse, GroupBy, Islice,
@@ -34,51 +36,52 @@ use crate::{
 /// Monty — `itertools.count` IS `Type::ItertoolsCount`, constructed through
 /// [`construct`]. Only `tee` is a plain function there, and `from_iterable` is
 /// reached through the `chain` type rather than the module.
+#[monty_macros::explicit_discriminants(checksum = 0xd321_9a55_cf78_bc1f)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::Display, serde::Serialize, serde::Deserialize)]
 #[strum(serialize_all = "snake_case")]
 pub(crate) enum ItertoolsFunctions {
-    Tee,
+    Tee = 0,
     /// `chain.from_iterable`, an attribute of the `chain` type rather than a
     /// name in the module — resolved by `Value::py_getattr`.
     #[strum(serialize = "from_iterable")]
-    ChainFromIterable,
+    ChainFromIterable = 1,
 }
 
 /// The module's type objects, by the name each is bound to.
-const ITERTOOLS_TYPES: &[(StaticStrings, BuiltinType)] = &[
-    (StaticStrings::Count, BuiltinType::ItertoolsCount),
-    (StaticStrings::Repeat, BuiltinType::ItertoolsRepeat),
-    (StaticStrings::Pairwise, BuiltinType::ItertoolsPairwise),
-    (StaticStrings::Compress, BuiltinType::ItertoolsCompress),
-    (StaticStrings::Islice, BuiltinType::ItertoolsIslice),
-    (StaticStrings::Chain, BuiltinType::ItertoolsChain),
-    (StaticStrings::Cycle, BuiltinType::ItertoolsCycle),
-    (StaticStrings::Takewhile, BuiltinType::ItertoolsTakeWhile),
-    (StaticStrings::Dropwhile, BuiltinType::ItertoolsDropWhile),
-    (StaticStrings::Filterfalse, BuiltinType::ItertoolsFilterFalse),
-    (StaticStrings::Starmap, BuiltinType::ItertoolsStarMap),
-    (StaticStrings::Accumulate, BuiltinType::ItertoolsAccumulate),
-    (StaticStrings::Batched, BuiltinType::ItertoolsBatched),
-    (StaticStrings::ZipLongest, BuiltinType::ItertoolsZipLongest),
-    (StaticStrings::Combinations, BuiltinType::ItertoolsCombinations),
+const ITERTOOLS_TYPES: &[(StaticStrings, Type)] = &[
+    (StaticStrings::Count, Type::ItertoolsCount),
+    (StaticStrings::Repeat, Type::ItertoolsRepeat),
+    (StaticStrings::Pairwise, Type::ItertoolsPairwise),
+    (StaticStrings::Compress, Type::ItertoolsCompress),
+    (StaticStrings::Islice, Type::ItertoolsIslice),
+    (StaticStrings::Chain, Type::ItertoolsChain),
+    (StaticStrings::Cycle, Type::ItertoolsCycle),
+    (StaticStrings::Takewhile, Type::ItertoolsTakeWhile),
+    (StaticStrings::Dropwhile, Type::ItertoolsDropWhile),
+    (StaticStrings::Filterfalse, Type::ItertoolsFilterFalse),
+    (StaticStrings::Starmap, Type::ItertoolsStarMap),
+    (StaticStrings::Accumulate, Type::ItertoolsAccumulate),
+    (StaticStrings::Batched, Type::ItertoolsBatched),
+    (StaticStrings::ZipLongest, Type::ItertoolsZipLongest),
+    (StaticStrings::Combinations, Type::ItertoolsCombinations),
     (
         StaticStrings::CombinationsWithReplacement,
-        BuiltinType::ItertoolsCombinationsWithReplacement,
+        Type::ItertoolsCombinationsWithReplacement,
     ),
-    (StaticStrings::Permutations, BuiltinType::ItertoolsPermutations),
-    (StaticStrings::Product, BuiltinType::ItertoolsProduct),
-    (StaticStrings::Groupby, BuiltinType::ItertoolsGroupBy),
-    (StaticStrings::Grouper, BuiltinType::ItertoolsGrouper),
-    (StaticStrings::TeeType, BuiltinType::ItertoolsTee),
-    (StaticStrings::TeeDataObject, BuiltinType::ItertoolsTeeDataObject),
+    (StaticStrings::Permutations, Type::ItertoolsPermutations),
+    (StaticStrings::Product, Type::ItertoolsProduct),
+    (StaticStrings::Groupby, Type::ItertoolsGroupBy),
+    (StaticStrings::Grouper, Type::ItertoolsGrouper),
+    (StaticStrings::TeeType, Type::ItertoolsTee),
+    (StaticStrings::TeeDataObject, Type::ItertoolsTeeDataObject),
 ];
 
-/// Creates the `itertools` module on the heap.
-pub fn create_module(vm: &mut VM<'_>) -> HeapId {
+/// Creates the `itertools` module.
+pub fn create_module(vm: &mut VM<'_>) -> Module {
     let mut module = Module::new(StaticStrings::Itertools, vm.interns);
 
-    for (name, type_) in ITERTOOLS_TYPES {
-        module.set_attr(*name, Value::Builtin(Builtins::Type(*type_)), vm);
+    for &(name, type_) in ITERTOOLS_TYPES {
+        module.set_attr(name, Value::from(type_), vm);
     }
     module.set_attr(
         StaticStrings::Tee,
@@ -86,7 +89,7 @@ pub fn create_module(vm: &mut VM<'_>) -> HeapId {
         vm,
     );
 
-    vm.heap.allocate(HeapData::Module(Box::new(module)))
+    module
 }
 
 /// Dispatches a call to one of the module's two plain functions.
@@ -94,6 +97,19 @@ pub(crate) fn call(vm: &mut VM<'_>, function: ItertoolsFunctions, args: ArgValue
     match function {
         ItertoolsFunctions::Tee => call_tee(vm, args),
         ItertoolsFunctions::ChainFromIterable => call_chain_from_iterable(vm, args),
+    }
+}
+
+/// The chain namespace also exposes its factory as a callable value.
+pub(crate) struct PyChainImpl;
+
+#[pyattrs(pytrait_adapters(__iter__, __next__))]
+impl<'h> PyAttrs<'h> for PyChainImpl {
+    type Receiver = HeapObjectRead<'h, ItertoolsIter>;
+
+    #[pyvalue(FromIterable)]
+    fn from_iterable(_vm: &mut VM<'_>) -> Value {
+        Value::ModuleFunction(ModuleFunctions::Itertools(ItertoolsFunctions::ChainFromIterable))
     }
 }
 
@@ -127,7 +143,7 @@ pub(crate) fn construct(type_: Type, vm: &mut VM<'_>, args: ArgValues) -> RunRes
         // arguments its internals use. See `limitations/itertools.md`.
         Type::ItertoolsGrouper | Type::ItertoolsTee | Type::ItertoolsTeeDataObject => {
             args.drop_with(vm);
-            Err(ExcType::type_error_not_callable(&type_.name(vm.heap, vm.interns)))
+            Err(ExcType::type_error_not_callable(type_.name()))
         }
         other => unreachable!("{other} is not an itertools type"),
     }
@@ -155,7 +171,7 @@ fn call_count(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // Rejecting here means `py_next` can add without a defined-ness check.
     if is_number(&start, vm) && is_number(&step, vm) {
         let iter = ItertoolsIter::Count(Count::new(normalize_bool(start), normalize_bool(step)));
-        Ok(Value::Ref(vm.heap.allocate(HeapData::Itertools(iter))))
+        Ok(Value::allocate(iter, vm.heap))
     } else {
         start.drop_with(vm);
         step.drop_with(vm);
@@ -194,7 +210,7 @@ fn call_repeat(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         }
     };
     let iter = ItertoolsIter::Repeat(Repeat::new(object, remaining));
-    Ok(Value::Ref(vm.heap.allocate(HeapData::Itertools(iter))))
+    Ok(Value::allocate(iter, vm.heap))
 }
 
 /// Whether `value` satisfies CPython's `PyNumber_Check` for `count()`.
@@ -203,8 +219,8 @@ fn call_repeat(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `LongInt` — all reported as [`Type::Int`]), `float`, `complex` and `bool`.
 fn is_number(value: &Value, vm: &VM<'_>) -> bool {
     matches!(
-        value.py_type_heap(vm.heap),
-        Type::Int | Type::Float | Type::Complex | Type::Bool
+        value.py_type_heap(vm.heap).native(),
+        Some(Type::Int | Type::Float | Type::Complex | Type::Bool)
     )
 }
 
@@ -254,7 +270,7 @@ fn call_pairwise(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // here rather than on the first `next()`.
     let source = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
     let iter = ItertoolsIter::Pairwise(Pairwise::new(source));
-    Ok(Value::Ref(vm.heap.allocate(HeapData::Itertools(iter))))
+    Ok(Value::allocate(iter, vm.heap))
 }
 
 /// Argument shape for `compress(data, selectors)`.
@@ -281,7 +297,7 @@ fn call_compress(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let selectors = selectors.into_py_iter(guard.ctx())?.require_synchronous(guard.ctx())?;
     let (data, vm) = guard.into_parts();
     let iter = ItertoolsIter::Compress(Compress::new(data, selectors));
-    Ok(Value::Ref(vm.heap.allocate(HeapData::Itertools(iter))))
+    Ok(Value::allocate(iter, vm.heap))
 }
 
 /// Argument shape for `islice(iterable, [start,] stop[, step])`.
@@ -324,7 +340,7 @@ fn call_islice(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
     let source = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
     let iter = ItertoolsIter::Islice(Islice::new(source, start, stop, step));
-    Ok(Value::Ref(vm.heap.allocate(HeapData::Itertools(iter))))
+    Ok(Value::allocate(iter, vm.heap))
 }
 
 /// Resolves `islice`'s overloaded positional slots into `(start, stop, step)`.
@@ -406,7 +422,7 @@ fn call_chain(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // Arguments are NOT resolved here: CPython calls `iter()` on each only as it
     // reaches it, so `chain([1], 5)` constructs and raises mid-consumption.
     let iter = ItertoolsIter::Chain(Chain::new(iterables));
-    Ok(Value::Ref(vm.heap.allocate(HeapData::Itertools(iter))))
+    Ok(Value::allocate(iter, vm.heap))
 }
 
 /// Argument shape for `cycle(iterable)`.
@@ -426,7 +442,7 @@ fn call_cycle(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // Unlike `chain`, CPython resolves eagerly here, so `cycle(5)` raises now.
     let source = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
     let iter = ItertoolsIter::Cycle(Cycle::new(source));
-    Ok(Value::Ref(vm.heap.allocate(HeapData::Itertools(iter))))
+    Ok(Value::allocate(iter, vm.heap))
 }
 
 /// Argument shape shared by `takewhile`, `dropwhile`, `filterfalse` and
@@ -459,7 +475,7 @@ fn call_takewhile(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let TakeWhileArgs { callable, iterable } = TakeWhileArgs::from_args(args, vm)?;
     let (predicate, source) = resolve_source(callable, iterable, vm)?;
     let iter = ItertoolsIter::TakeWhile(TakeWhile::new(predicate, source));
-    Ok(Value::Ref(vm.heap.allocate(HeapData::Itertools(iter))))
+    Ok(Value::allocate(iter, vm.heap))
 }
 
 /// `itertools.dropwhile(predicate, iterable)` — everything past that run.
@@ -467,7 +483,7 @@ fn call_dropwhile(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let DropWhileArgs { callable, iterable } = DropWhileArgs::from_args(args, vm)?;
     let (predicate, source) = resolve_source(callable, iterable, vm)?;
     let iter = ItertoolsIter::DropWhile(DropWhile::new(predicate, source));
-    Ok(Value::Ref(vm.heap.allocate(HeapData::Itertools(iter))))
+    Ok(Value::allocate(iter, vm.heap))
 }
 
 /// `itertools.filterfalse(predicate, iterable)` — the items it rejects.
@@ -475,7 +491,7 @@ fn call_filterfalse(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let FilterFalseArgs { callable, iterable } = FilterFalseArgs::from_args(args, vm)?;
     let (predicate, source) = resolve_source(callable, iterable, vm)?;
     let iter = ItertoolsIter::FilterFalse(FilterFalse::new(predicate, source));
-    Ok(Value::Ref(vm.heap.allocate(HeapData::Itertools(iter))))
+    Ok(Value::allocate(iter, vm.heap))
 }
 
 /// `itertools.starmap(function, iterable)` — each item spread as arguments.
@@ -483,7 +499,7 @@ fn call_starmap(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let StarMapArgs { callable, iterable } = StarMapArgs::from_args(args, vm)?;
     let (function, source) = resolve_source(callable, iterable, vm)?;
     let iter = ItertoolsIter::StarMap(StarMap::new(function, source));
-    Ok(Value::Ref(vm.heap.allocate(HeapData::Itertools(iter))))
+    Ok(Value::allocate(iter, vm.heap))
 }
 
 /// Argument shape for `accumulate(iterable, func=None, *, initial=None)`.
@@ -528,7 +544,7 @@ fn call_accumulate(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         initial => Some(initial),
     };
     let iter = ItertoolsIter::Accumulate(Box::new(Accumulate::new(source, func, initial)));
-    Ok(Value::Ref(vm.heap.allocate(HeapData::Itertools(iter))))
+    Ok(Value::allocate(iter, vm.heap))
 }
 
 /// Argument shape for `batched(iterable, n, *, strict=False)`.
@@ -568,7 +584,7 @@ fn call_batched(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
     let source = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
     let iter = ItertoolsIter::Batched(Batched::new(source, size, strict));
-    Ok(Value::Ref(vm.heap.allocate(HeapData::Itertools(iter))))
+    Ok(Value::allocate(iter, vm.heap))
 }
 
 /// Coerces `batched`'s `n` and enforces CPython's "at least one" floor.
@@ -634,7 +650,7 @@ fn call_zip_longest(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     }
     let (sources, vm) = guard.into_parts();
     let iter = ItertoolsIter::ZipLongest(ZipLongest::new(sources, fillvalue));
-    Ok(Value::Ref(vm.heap.allocate(HeapData::Itertools(iter))))
+    Ok(Value::allocate(iter, vm.heap))
 }
 
 /// Argument shape for `combinations(iterable, r)` and its
@@ -643,8 +659,7 @@ fn call_zip_longest(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// Argument Clinic with both parameters keyword-capable, so `c_named` (see
 /// [`AccumulateArgs`]), and `at_most_total` because a stray keyword reports
 /// `takes at most 2 arguments (3 given)`. `r` stays a raw `Value`: its
-/// `Py_ssize_t` conversion runs in the body, ahead of the pool being collected
-/// and before the sign check, as the clinic converter and body order them.
+/// `Py_ssize_t` conversion and sign check both run before collecting the pool.
 macro_rules! iterable_and_r_args {
     ($struct_name:ident, $py_name:literal) => {
         #[derive(FromArgs)]
@@ -673,13 +688,10 @@ fn call_combinations_with_replacement(vm: &mut VM<'_>, args: ArgValues) -> RunRe
     build_combinations(iterable, r, true, vm)
 }
 
-/// Collects the pool and builds either `combinations` flavour.
-///
-/// `r` is converted before the pool is collected, but its sign is checked
-/// after: `combinations(5, -1)` reports the non-iterable, `combinations(5, 'x')`
-/// the bad `r`.
+/// Builds either `combinations` flavour, validating `r` before consuming the iterable.
 fn build_combinations(iterable: Value, r: Value, replacement: bool, vm: &mut VM<'_>) -> RunResult<Value> {
-    let converted = ssize_arg(&r, vm);
+    let converted =
+        ssize_arg(&r, vm).and_then(|r| usize::try_from(r).map_err(|_| ExcType::value_error("r cannot be negative")));
     r.drop_with(vm);
     let r = match converted {
         Ok(r) => r,
@@ -691,7 +703,6 @@ fn build_combinations(iterable: Value, r: Value, replacement: bool, vm: &mut VM<
     let pool: Vec<Value> = collect_owned_iterable(iterable, vm)?;
     let mut pool_guard = DropGuard::new(pool, vm);
     let (pool, vm) = pool_guard.as_parts_mut();
-    let r = usize::try_from(r).map_err(|_| ExcType::combinatoric_negative_r())?;
     // Without replacement `r` past the pool yields nothing and allocates
     // nothing; with it `r` is unbounded, so the index vector and the result
     // tuples it sizes are preflighted (`combinations_with_replacement('a', 10**9)`).
@@ -700,11 +711,11 @@ fn build_combinations(iterable: Value, r: Value, replacement: bool, vm: &mut VM<
     // a capacity that overflows.
     if replacement && !pool.is_empty() {
         let bytes = index_bytes(r).ok_or_else(ExcType::allocation_too_large)?;
-        check_estimated_size(bytes.saturating_add(r.saturating_mul(VALUE_SIZE)), &vm.heap.tracker)?;
+        check_estimated_size(bytes.saturating_add(r.saturating_mul(VALUE_SIZE)), vm.heap.tracker())?;
     }
     let (pool, vm) = pool_guard.into_parts();
     let iter = ItertoolsIter::Combinations(Box::new(Combinations::new(pool, r, replacement)));
-    Ok(Value::Ref(vm.heap.allocate(HeapData::Itertools(iter))))
+    Ok(Value::allocate(iter, vm.heap))
 }
 
 /// Argument shape for `permutations(iterable, r=None)`.
@@ -731,7 +742,7 @@ fn call_permutations(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let r = permutations_r(r, pool.len(), vm)?;
     let (pool, vm) = pool_guard.into_parts();
     let iter = ItertoolsIter::Permutations(Box::new(Permutations::new(pool, r)));
-    Ok(Value::Ref(vm.heap.allocate(HeapData::Itertools(iter))))
+    Ok(Value::allocate(iter, vm.heap))
 }
 
 /// Resolves `permutations`' `r`: `None` means every item, and only a real
@@ -744,7 +755,7 @@ fn permutations_r(r: Value, n: usize, vm: &mut VM<'_>) -> RunResult<usize> {
     defer_drop!(r, vm);
     if matches!(r, Value::None) {
         Ok(n)
-    } else if matches!(r.py_type_heap(vm.heap), Type::Int | Type::Bool) {
+    } else if matches!(r.py_type_heap(vm.heap).native(), Some(Type::Int | Type::Bool)) {
         usize::try_from(ssize_arg(r, vm)?).map_err(|_| ExcType::combinatoric_negative_r())
     } else {
         Err(ExcType::permutations_bad_r())
@@ -797,11 +808,11 @@ fn call_product(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // pays.
     let (pools, vm) = pools_guard.as_parts_mut();
     if pools.iter().all(|pool| !pool.is_empty()) {
-        check_estimated_size(slots.saturating_mul(size_of::<usize>() + VALUE_SIZE), &vm.heap.tracker)?;
+        check_estimated_size(slots.saturating_mul(size_of::<usize>() + VALUE_SIZE), vm.heap.tracker())?;
     }
     let (pools, vm) = pools_guard.into_parts();
     let iter = ItertoolsIter::Product(Box::new(Product::new(pools, slots)));
-    Ok(Value::Ref(vm.heap.allocate(HeapData::Itertools(iter))))
+    Ok(Value::allocate(iter, vm.heap))
 }
 
 /// The number of slots `product` will step, rejecting a `repeat` that puts the
@@ -845,7 +856,7 @@ fn call_groupby(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let GroupbyArgs { iterable, key } = GroupbyArgs::from_args(args, vm)?;
     let (key, source) = resolve_source(key, iterable, vm)?;
     let iter = ItertoolsIter::GroupBy(Box::new(GroupBy::new(source, key)));
-    Ok(Value::Ref(vm.heap.allocate(HeapData::Itertools(iter))))
+    Ok(Value::allocate(iter, vm.heap))
 }
 
 /// `itertools.chain.from_iterable(iterable)` — the items of each of
@@ -866,7 +877,7 @@ fn call_chain_from_iterable(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value
     // arguments are.
     let outer = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
     let iter = ItertoolsIter::Chain(Chain::from_iterable(outer));
-    Ok(Value::Ref(vm.heap.allocate(HeapData::Itertools(iter))))
+    Ok(Value::allocate(iter, vm.heap))
 }
 
 /// Argument shape for `tee(iterable, n=2)`.
@@ -908,7 +919,7 @@ fn call_tee(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // iterable in that case: `tee(5, 0)` is the empty tuple, not a `TypeError`.
     if consumers == 0 {
         iterable.drop_with(vm);
-        return Ok(allocate_tuple(TupleVec::new(), vm.heap));
+        return Ok(Tuple::empty(vm.heap));
     }
 
     // Resolved first, then tested: CPython calls `iter()` before it reaches for
@@ -924,7 +935,7 @@ fn call_tee(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     } else {
         tee::new_group(source, consumers, vm)
     };
-    Ok(allocate_tuple(TupleVec::from_vec(tees), vm.heap))
+    Ok(Tuple::allocate(tees, vm.heap))
 }
 
 /// Coerces `tee`'s `n` and enforces CPython's "not negative" floor.
@@ -941,7 +952,7 @@ fn tee_n(value: &Value, vm: &mut VM<'_>) -> RunResult<usize> {
         .checked_mul(per_consumer)
         .filter(|bytes| *bytes <= isize::MAX.cast_unsigned())
         .ok_or_else(ExcType::allocation_too_large)?;
-    check_estimated_size(bytes, &vm.heap.tracker)?;
+    check_estimated_size(bytes, vm.heap.tracker())?;
     Ok(n)
 }
 

@@ -1,3 +1,7 @@
+# /// monty
+# cpython-requires-decimal = true
+# ///
+
 from decimal import (
     ROUND_DOWN,
     ROUND_FLOOR,
@@ -242,6 +246,12 @@ except InvalidOperation as e:
     assert str(e) == "[<class 'decimal.DivisionImpossible'>]"
 try:
     D(0).fma(D('Infinity'), 1)
+    assert False, 'expected InvalidOperation'
+except InvalidOperation as e:
+    assert str(e) == "[<class 'decimal.InvalidOperation'>]"
+# sorting compares with `<`, which signals on a NaN
+try:
+    sorted([D(1), D('NaN')])
     assert False, 'expected InvalidOperation'
 except InvalidOperation as e:
     assert str(e) == "[<class 'decimal.InvalidOperation'>]"

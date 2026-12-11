@@ -1,9 +1,18 @@
 use std::{
+    borrow::Cow,
     cell::OnceCell,
     fmt::{self, Write},
 };
 
-use crate::{args::Signature, bytecode::Code, expressions::Identifier, intern::Interns, namespace::NamespaceId};
+use crate::{
+    args::Signature,
+    bytecode::{Code, VM},
+    expressions::Identifier,
+    heap::{HeapData, HeapId},
+    intern::{FunctionId, Interns, StaticStrings, StringId},
+    namespace::NamespaceId,
+    value::Value,
+};
 
 /// How an exact positional call can bypass argument binding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +89,10 @@ pub(crate) struct Function {
     /// and starts execution only when awaited.
     #[serde(rename = "A")]
     pub is_async: bool,
+    /// Whether the body yields: calling it binds the arguments into a `Generator`
+    /// whose frame runs only when advanced. Never set together with `is_async`.
+    #[serde(rename = "Y", default)]
+    pub is_generator: bool,
     /// Cached binder-free call plan, derived from the fields above and cached
     /// via [`Self::exact_positional_call`].
     ///
@@ -89,6 +102,17 @@ pub(crate) struct Function {
     /// than merely checked.
     #[serde(skip)]
     exact_positional_call: OnceCell<Option<ExactPositionalCall>>,
+    /// The compiled `__annotate__(format)` of an annotated `def` (PEP 649), run
+    /// for `f.__annotations__` and `typing.get_type_hints()`; `None` when unannotated.
+    #[serde(rename = "T", default, skip_serializing_if = "Option::is_none")]
+    pub annotate: Option<FunctionId>,
+    /// What precedes the name in its `__qualname__` (`C.`, `f.<locals>.`), shared by every function
+    /// defined in the same scope; `None` when the qualname is the bare name.
+    #[serde(rename = "Q", default, skip_serializing_if = "Option::is_none")]
+    pub qualname_prefix: Option<StringId>,
+    /// `__doc__`: the cleaned docstring, `None` without one (or from a dump that predates it).
+    #[serde(rename = "O", default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<StringId>,
     /// Compiled body borrowed by active frames, which track body-relative instruction offsets.
     #[serde(rename = "B")]
     pub code: Code,
@@ -133,8 +157,48 @@ impl Function {
             cell_param_indices,
             defaults_count,
             is_async,
+            is_generator: false,
             exact_positional_call: OnceCell::new(),
+            annotate: None,
+            qualname_prefix: None,
+            doc: None,
             code,
+        }
+    }
+
+    /// Marks the function as a generator, so a call creates a `Generator`.
+    #[must_use]
+    pub fn with_generator(mut self, is_generator: bool) -> Self {
+        self.is_generator = is_generator;
+        self
+    }
+
+    /// Attaches the compiled `__annotate__` function.
+    #[must_use]
+    pub fn with_annotate(mut self, annotate: Option<FunctionId>) -> Self {
+        self.annotate = annotate;
+        self
+    }
+
+    /// Attaches the parsed `__qualname__` prefix; `None` means the qualname is the name.
+    #[must_use]
+    pub fn with_qualname_prefix(mut self, prefix: Option<StringId>) -> Self {
+        self.qualname_prefix = prefix;
+        self
+    }
+
+    /// Attaches the cleaned docstring.
+    #[must_use]
+    pub fn with_doc(mut self, doc: Option<StringId>) -> Self {
+        self.doc = doc;
+        self
+    }
+
+    /// The `__qualname__`, which `repr()` shows, built only when read.
+    pub(crate) fn qualname(&self) -> Qualname {
+        Qualname {
+            prefix: self.qualname_prefix,
+            name: self.name.name_id,
         }
     }
 
@@ -148,7 +212,8 @@ impl Function {
 
     /// Derives the binder-free call plan from authoritative function metadata.
     fn derive_exact_positional_call(&self) -> Option<ExactPositionalCall> {
-        if self.cell_var_slots.is_empty() && self.free_var_slots.is_empty() {
+        // A generator call never pushes a frame, so it takes the ordinary binding path.
+        if !self.is_generator && self.cell_var_slots.is_empty() && self.free_var_slots.is_empty() {
             self.signature.exact_positional_count().map(|count| {
                 if self.is_async {
                     ExactPositionalCall::Async(count)
@@ -162,8 +227,73 @@ impl Function {
     }
 
     /// Writes the Python repr() string for this function to a formatter, as
-    /// CPython does: `<function name at 0x...>`, with the name unquoted.
+    /// CPython does: `<function qualname at 0x...>`, with the name unquoted.
     pub fn py_repr_fmt<W: Write>(&self, f: &mut W, interns: &Interns, py_id: impl fmt::LowerHex) -> fmt::Result {
-        write!(f, "<function {} at 0x{:x}>", interns.get_str(self.name.name_id), py_id)
+        write!(f, "<function {} at 0x{:x}>", self.qualname().render(interns), py_id)
+    }
+}
+
+/// A function's `__qualname__` as its shared scope prefix and its own name, so that error
+/// paths can carry it cheaply and build the string only when they report it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Qualname {
+    pub prefix: Option<StringId>,
+    pub name: StringId,
+}
+
+impl Qualname {
+    /// The `__qualname__` text.
+    pub fn render(self, interns: &Interns) -> Cow<'_, str> {
+        let name = interns.get_str(self.name);
+        match self.prefix {
+            None => Cow::Borrowed(name),
+            Some(prefix) => Cow::Owned(format!("{}{name}", interns.get_str(prefix))),
+        }
+    }
+}
+
+/// How CPython's call errors name the `def` or `lambda` `func_id` (`_PyObject_FunctionStr`):
+/// `module.qualname`, or the bare `__qualname__` when `__module__` is not a string or is `'builtins'`.
+pub(crate) fn display_name(func_id: FunctionId, globals: Option<HeapId>, vm: &VM<'_>) -> String {
+    let qualname = vm.interns.get_function(func_id).qualname().render(vm.interns);
+    let module = match globals.map(|globals| vm.heap.get(globals)) {
+        Some(HeapData::Dict(dict)) => match dict.get_by_str("__name__", vm.heap, vm.interns) {
+            Some(Value::InternString(id)) => Some(vm.interns.get_str(*id)),
+            Some(Value::InlineString(text)) => Some(text.as_str()),
+            Some(Value::Ref(id)) => match vm.heap.get(*id) {
+                HeapData::Str(text) => Some(text.as_str()),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => Some("__main__"),
+    };
+    match module {
+        Some(module) if module != "builtins" => format!("{module}.{qualname}"),
+        _ => qualname.into_owned(),
+    }
+}
+
+/// `__name__`, `__qualname__`, `__doc__` or `__module__` of the `def` or `lambda` `func_id`,
+/// `None` for any other attribute.
+///
+/// `__module__` is the `__name__` of the globals dict the function was made under (`None`
+/// if it has none, as in CPython), or `'__main__'` for module code without one.
+pub(crate) fn metadata_attr(func_id: FunctionId, globals: Option<HeapId>, attr: &str, vm: &VM<'_>) -> Option<Value> {
+    let function = vm.interns.get_function(func_id);
+    match attr {
+        "__name__" => Some(Value::InternString(function.name.name_id)),
+        "__qualname__" => Some(match function.qualname_prefix {
+            None => Value::InternString(function.name.name_id),
+            Some(_) => Value::from_str(&*function.qualname().render(vm.interns), vm.heap),
+        }),
+        "__doc__" => Some(function.doc.map_or(Value::None, Value::InternString)),
+        "__module__" => Some(match globals.map(|globals| vm.heap.get(globals)) {
+            Some(HeapData::Dict(dict)) => dict
+                .get_by_str("__name__", vm.heap, vm.interns)
+                .map_or(Value::None, |name| name.clone_with_heap(vm.heap)),
+            _ => Value::InternString(vm.interns.intern_static(StaticStrings::DunderMain)),
+        }),
+        _ => None,
     }
 }

@@ -14,44 +14,43 @@ use std::mem;
 
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
-    builtins::Builtins,
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
+    heap::{DropGuard, DropWithContext},
     intern::StaticStrings,
     modules::ModuleFunctions,
     os_dispatch::PostConversionEffect,
     types::{
-        BuiltinType, CsvObject, List, Module, PyTrait, Type,
+        CsvObject, List, Module, OpenFile, PyTrait, Type,
         csv::{
             DIALECT_NAMES, Dialect, DictReader, DictWriter, FIELD_SIZE_LIMIT, FmtParams, Quoting, Reader, Writer,
             write_method,
         },
         iter::collect_iterable,
-        str::allocate_string,
     },
     value::Value,
 };
 
 /// Module-level `csv` functions; `DictReader` and `DictWriter` are types.
+#[monty_macros::explicit_discriminants(checksum = 0x761e_5c0a_a9b7_9c94)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::Display, serde::Serialize, serde::Deserialize)]
 #[strum(serialize_all = "snake_case")]
 pub(crate) enum CsvFunctions {
     /// `csv.reader(csvfile, dialect='excel', **fmtparams)`.
-    Reader,
+    Reader = 0,
     /// `csv.writer(csvfile, dialect='excel', **fmtparams)`.
-    Writer,
+    Writer = 1,
     /// `csv.get_dialect(name)`.
-    GetDialect,
+    GetDialect = 2,
     /// `csv.list_dialects()`.
-    ListDialects,
+    ListDialects = 3,
     /// `csv.field_size_limit([new_limit])`.
-    FieldSizeLimit,
+    FieldSizeLimit = 4,
 }
 
-/// Allocates the `csv` module and returns its `HeapId`.
-pub fn create_module(vm: &mut VM<'_>) -> HeapId {
+/// Creates the `csv` module.
+pub fn create_module(vm: &mut VM<'_>) -> Module {
     let mut module = Module::new(StaticStrings::Csv, vm.interns);
 
     for (name, function) in [
@@ -64,11 +63,11 @@ pub fn create_module(vm: &mut VM<'_>) -> HeapId {
         module.set_attr(name, Value::ModuleFunction(ModuleFunctions::Csv(function)), vm);
     }
     for (name, type_) in [
-        (StaticStrings::DictReader, BuiltinType::CsvDictReader),
-        (StaticStrings::DictWriter, BuiltinType::CsvDictWriter),
-        (StaticStrings::DialectClass, BuiltinType::CsvDialect),
+        (StaticStrings::DictReader, Type::CsvDictReader),
+        (StaticStrings::DictWriter, Type::CsvDictWriter),
+        (StaticStrings::DialectClass, Type::CsvDialect),
     ] {
-        module.set_attr(name, Value::Builtin(Builtins::Type(type_)), vm);
+        module.set_attr(name, Value::from(type_), vm);
     }
     for (name, quoting) in [
         (StaticStrings::QuoteMinimal, Quoting::Minimal),
@@ -80,11 +79,8 @@ pub fn create_module(vm: &mut VM<'_>) -> HeapId {
     ] {
         module.set_attr(name, Value::Int(quoting.as_int()), vm);
     }
-    module.set_attr(
-        StaticStrings::ErrorClass,
-        Value::Builtin(Builtins::ExcType(ExcType::CsvError)),
-        vm,
-    );
+    module.set_attr(StaticStrings::ErrorClass, Value::from(Type::CsvError), vm);
+    module.set_attr(StaticStrings::DunderVersion, Value::from_str("1.0", vm.heap), vm);
     // CPython's are classes; Monty exposes the resolved dialects, which `dialect=` accepts alike.
     for (name, dialect) in [
         (StaticStrings::Excel, Dialect::excel()),
@@ -94,7 +90,7 @@ pub fn create_module(vm: &mut VM<'_>) -> HeapId {
         module.set_attr(name, CsvObject::Dialect(dialect).allocate(vm), vm);
     }
 
-    vm.heap.allocate(HeapData::Module(Box::new(module)))
+    module
 }
 
 /// Dispatches a call to a `csv` module function.
@@ -119,7 +115,7 @@ fn call_reader(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 
 /// `csv.DictReader(f, ...)` as called from Python, loading an unread file first.
 pub(crate) fn dict_reader_call(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let callable = Value::Builtin(Builtins::Type(BuiltinType::CsvDictReader));
+    let callable = Value::from(Type::CsvDictReader);
     match load_then_call(callable, args, Some("f"), vm) {
         Ok(load) => Ok(load),
         Err(args) => dict_reader_init(vm, args).map(CallResult::Value),
@@ -135,23 +131,16 @@ fn load_then_call(
     file_keyword: Option<&str>,
     vm: &mut VM<'_>,
 ) -> Result<CallResult, ArgValues> {
-    let file = args
+    let Some(file) = args
         .first_positional()
-        .or_else(|| file_keyword.and_then(|name| args.keyword(name, vm.heap, vm.interns)));
-    let file_id = match file {
-        Some(Value::Ref(id))
-            if let HeapReadOutput::OpenFile(file) = vm.heap.read(*id)
-                && file.needs_buffer_load(vm) =>
-        {
-            *id
-        }
-        _ => return Err(args),
-    };
-    let HeapReadOutput::OpenFile(file) = vm.heap.read(file_id) else {
-        unreachable!("checked above")
+        .or_else(|| file_keyword.and_then(|name| args.keyword(name, vm.heap, vm.interns)))
+        .and_then(|value| value.read_as::<OpenFile>(vm.heap))
+        .filter(|file| file.needs_buffer_load(vm))
+    else {
+        return Err(args);
     };
     let effect = PostConversionEffect::LoadThenCall {
-        file_id,
+        file_id: file.id(),
         callable,
         args,
     };
@@ -246,11 +235,7 @@ fn call_writer(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 fn call_get_dialect(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let GetDialectArgs { name } = GetDialectArgs::from_args(args, vm)?;
     defer_drop!(name, vm);
-    let dialect = if name.is_str(vm.heap) {
-        Dialect::by_name(name.to_str(vm)?)
-    } else {
-        None
-    };
+    let dialect = name.as_str(vm).and_then(Dialect::by_name);
     dialect
         .map(|dialect| CsvObject::Dialect(dialect).allocate(vm))
         .ok_or_else(ExcType::csv_unknown_dialect)
@@ -261,9 +246,9 @@ fn call_list_dialects(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     args.check_zero_args("list_dialects", vm.heap)?;
     let names = DIALECT_NAMES
         .iter()
-        .map(|name| allocate_string(*name, vm.heap))
+        .map(|name| Value::from_str(*name, vm.heap))
         .collect();
-    Ok(Value::Ref(vm.heap.allocate(HeapData::List(List::new(names)))))
+    Ok(List::allocate(names, vm.heap))
 }
 
 /// `get_dialect(name)`: Argument Clinic, so `name` may be a keyword.
@@ -472,21 +457,19 @@ fn materialize_fieldnames(fieldnames: &mut Value, vm: &mut VM<'_>) -> RunResult<
     defer_drop!(iterator, vm);
     if iterator.is(fieldnames) {
         let names = collect_iterable(fieldnames, vm)?;
-        let list = Value::Ref(vm.heap.allocate(HeapData::List(List::new(names))));
-        mem::replace(fieldnames, list).drop_with(vm);
+        mem::replace(fieldnames, List::allocate(names, vm.heap)).drop_with(vm);
     }
     Ok(())
 }
 
 /// `extrasaction.lower()`, which must be `'raise'` or `'ignore'` and is what gets stored.
 fn check_extrasaction(extrasaction: &Value, vm: &VM<'_>) -> RunResult<Value> {
-    if !extrasaction.is_str(vm.heap) {
-        return Err(ExcType::attribute_error(extrasaction.py_type_name(vm), "lower"));
-    }
-    let text = extrasaction.to_str(vm)?;
+    let text = extrasaction
+        .as_str(vm)
+        .ok_or_else(|| ExcType::attribute_error(extrasaction.py_type_name(vm), "lower"))?;
     let lowered = text.to_lowercase();
     if lowered == "raise" || lowered == "ignore" {
-        Ok(allocate_string(lowered, vm.heap))
+        Ok(Value::from_str(lowered, vm.heap))
     } else {
         Err(ExcType::value_error(format!(
             "extrasaction ({text}) must be 'raise' or 'ignore'"

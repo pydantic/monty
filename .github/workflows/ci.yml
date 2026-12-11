@@ -18,7 +18,6 @@ permissions: {}
 
 env:
   COLUMNS: 150
-  UV_PYTHON: '3.14'
   UV_FROZEN: '1'
   DEBUG: 'napi:*'
   LLVM_COV_IGNORE_FILENAME_REGEX: '(tests/|test_cases/|/tests\.rs$$)'
@@ -30,7 +29,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
@@ -39,13 +38,13 @@ jobs:
       # default so bare `cargo clippy` (make lint-rs) resolves to stable — dtolnay's
       # install order alone does not reliably control which toolchain is the default.
       # no release versioning, see https://github.com/dtolnay/rust-toolchain/issues/180
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+      - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: nightly
           components: rustfmt
 
       # no release versioning, see https://github.com/dtolnay/rust-toolchain/issues/180
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+      - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: stable
           components: clippy
@@ -53,39 +52,43 @@ jobs:
       - name: Set stable as the default toolchain (clippy on stable; fmt pins +nightly)
         run: rustup default stable
 
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           lookup-only: false # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
           cache-on-failure: true
           save-if: ${{ env.SAVE_CI_CACHE }}
           prefix-key: 'v1-rust'
 
-      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version-file: .python-version
+
+      - uses: astral-sh/setup-uv@v10.4.0
         with:
           enable-cache: true # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
           save-cache: ${{ env.SAVE_CI_CACHE }}
 
-      - run: uv sync --all-packages --only-dev
+      - run: make install-py
 
-      - uses: ./.github/actions/install-js
+      - uses: $/.github/actions/install-js
         with:
-          node-version: 24
+          node-version: 26
 
       # prek-action has no restore-only option, so manage its cache separately.
-      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+      - uses: actions/cache/restore@v6.1.0
         id: prek-cache
         with:
           path: ~/.cache/prek
           key: prek-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.pre-commit-config.yaml') }}
 
       - name: Run prek
-        uses: j178/prek-action@1382ad72dea72f9d53832f2bcb65b3e87a947204 # v3.0.1
+        uses: j178/prek-action@v3.1.1
         with:
           cache: false
         env:
           SKIP: no-commit-to-branch
 
-      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+      - uses: actions/cache/save@v6.1.0
         if: env.SAVE_CI_CACHE == 'true' && steps.prek-cache.outputs.cache-hit != 'true'
         with:
           path: ~/.cache/prek
@@ -95,8 +98,14 @@ jobs:
       - name: Check generated protobuf code is in sync
         run: make check-proto
 
+      - name: Test the vendoring tools
+        run: uv run pytest scripts/test_vendor_*.py
+
       - name: Check vendored typeshed stubs are in sync
         run: make check-typeshed
+
+      - name: Check vendored CPython stdlib sources are in sync
+        run: make check-stdlib
 
       # packaging resolves every crate's dependencies against crates.io, which
       # catches manifests that only break at release time (e.g. a versioned
@@ -107,6 +116,10 @@ jobs:
       # the str character-property tables are generated from the pinned CPython
       - name: Check generated str Unicode tables are in sync
         run: make check-unicode-type
+
+      # the type checker's warm-up snippet is generated from the vendored builtins stub
+      - name: Check the type checker warm-up snippet is in sync
+        run: make check-type-check-warm-up
 
       # rustdoc JSON is nightly-only and format-unstable, so the API reference
       # is generated with the exact nightly matching monty-apidoc's pinned
@@ -121,170 +134,235 @@ jobs:
 
       - run: cargo test -p monty-apidoc
 
-  # The interpreter itself, under every feature config. Each `--features` flag
-  # forces a full rebuild of `monty`, so the three configs are kept together
-  # here; the crates layered on top run in parallel in `test-rust-crates`.
+  # Keep the interpreter's feature builds separate from the default-feature crate tests.
   test-rust:
-    runs-on: ubuntu-latest
+    name: test interpreter on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
       # no release versioning, see https://github.com/dtolnay/rust-toolchain/issues/180
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+      - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: stable
-          components: llvm-tools
+          components: ${{ runner.os == 'Linux' && 'llvm-tools' || '' }}
 
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           save-if: ${{ env.SAVE_CI_CACHE }}
           lookup-only: false # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
           cache-on-failure: true
 
-      - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
+      - uses: taiki-e/install-action@v2.90.8
+        if: runner.os == 'Linux'
         with:
           tool: cargo-llvm-cov
 
-      # this means pyo3 will use Python 3.14 in tests
-      - name: set up python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@v7.1.0
         with:
-          python-version: '3.14'
-          # resolve the newest 3.14 patch, not whatever the runner image preinstalled
-          check-latest: true
+          python-version-file: .python-version
+
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          enable-cache: true # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
+          save-cache: ${{ env.SAVE_CI_CACHE }}
+
+      # the pydantic test cases import pydantic from the dev virtualenv
+      - run: uv sync --all-packages --only-dev
 
       - run: rustc --version --verbose
-      - run: python3 -V
+      - run: python -V
       - run: cargo llvm-cov clean --workspace
+        if: runner.os == 'Linux'
 
-      # coverage for `make test-no-features`
-      # `test-rust-os` has no Linux entry, so this is the only Linux run of
-      # monty-fs: its race soaks are enabled here or they never run on Linux.
-      - run: cargo llvm-cov --no-report -p monty -p monty-fs
+      - name: Test default features
+        if: runner.os == 'Linux'
         env:
           MONTY_FS_SOAK: '1'
-      - run: cargo llvm-cov run --no-report -p monty-datatest
-      # coverage for `make test-memory-model-checks`
-      - run: cargo llvm-cov --no-report -p monty --features memory-model-checks
-      - run: cargo llvm-cov run --no-report -p monty-datatest --features memory-model-checks
-      # coverage for `make test-ref-count-return`
-      - run: cargo llvm-cov --no-report -p monty --features ref-count-return
-      - run: cargo llvm-cov run --no-report -p monty-datatest --features ref-count-return
-      # Generating text report:
-      - run: cargo llvm-cov report --ignore-filename-regex "$LLVM_COV_IGNORE_FILENAME_REGEX"
-      # Generate codecov report (use `report` subcommand to avoid recompilation)
-      - run: cargo llvm-cov report --codecov --output-path=rust-coverage.json --ignore-filename-regex "$LLVM_COV_IGNORE_FILENAME_REGEX"
+        run: |
+          cargo llvm-cov --no-report -p monty -p monty-fs -p monty-types
+          cargo llvm-cov run --no-report -p monty-datatest
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Test with memory model checks
+        run: |
+          cargo ${{ runner.os == 'Linux' && 'llvm-cov --no-report' || 'test' }} -p monty --features memory-model-checks,test-hooks
+          cargo ${{ runner.os == 'Linux' && 'llvm-cov run --no-report' || 'run' }} -p monty-datatest --features memory-model-checks
+
+      - name: Test with reference-count return checks
+        if: runner.os == 'Linux'
+        run: |
+          cargo llvm-cov --no-report -p monty --features ref-count-return
+          cargo llvm-cov run --no-report -p monty-datatest --features ref-count-return
+
+      - name: Test filesystem and shared types on macOS and Windows
+        if: runner.os != 'Linux'
+        run: |
+          cargo test -p monty-fs -p monty-types
+          MONTY_FS_SOAK=1 cargo test -p monty-fs --test mount_confinement
+
+      - name: Generate interpreter coverage reports
+        if: runner.os == 'Linux'
+        run: |
+          cargo llvm-cov report --ignore-filename-regex "$LLVM_COV_IGNORE_FILENAME_REGEX"
+          cargo llvm-cov report --lcov --output-path=rust-coverage.info --ignore-filename-regex "$LLVM_COV_IGNORE_FILENAME_REGEX"
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: runner.os == 'Linux'
         with:
           name: rust-coverage-report
-          path: rust-coverage.json
+          path: rust-coverage.info
           if-no-files-found: error
 
-  # The crates layered on top of the interpreter: the type checker (which does
-  # not depend on `monty` at all), the subprocess stack and the docs harness.
-  # They build `monty` only with default features, so this job pays no
-  # feature-flag rebuilds and runs in parallel with `test-rust`.
   test-rust-crates:
-    runs-on: ubuntu-latest
+    name: test downstream crates on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
       # no release versioning, see https://github.com/dtolnay/rust-toolchain/issues/180
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+      - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: stable
-          components: llvm-tools
+          components: ${{ runner.os == 'Linux' && 'llvm-tools' || '' }}
 
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           save-if: ${{ env.SAVE_CI_CACHE }}
           lookup-only: false # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
           cache-on-failure: true
 
-      - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
+      - uses: taiki-e/install-action@v2.90.8
+        if: runner.os == 'Linux'
         with:
           tool: cargo-llvm-cov
 
-      # this means pyo3 will use Python 3.14 in tests
-      - name: set up python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@v7.1.0
         with:
-          python-version: '3.14'
-          # resolve the newest 3.14 patch, not whatever the runner image preinstalled
-          check-latest: true
+          python-version-file: .python-version
 
       - run: rustc --version --verbose
-      - run: python3 -V
+      - run: python -V
       - run: cargo llvm-cov clean --workspace
+        if: runner.os == 'Linux'
 
-      # coverage for `make test-type-checking`
-      - run: cargo llvm-cov --no-report -p monty-type-checking -p monty-typeshed
-      # subprocess protocol + child mode + worker pool. The pool tests spawn a
-      # real `monty` binary: build it plainly first (outside the llvm-cov
-      # target dir) and point the tests at it explicitly.
+      - name: Test the type checker and proc macros
+        run: cargo ${{ runner.os == 'Linux' && 'llvm-cov --no-report' || 'test' }} -p monty-type-checking -p monty-typeshed -p monty-macros
+
+      - name: Restore the pinned CPython test archive
+        uses: actions/cache/restore@v6.1.0
+        id: cpython-test-cache
+        with:
+          path: crates/monty-datatest/vendor/cpython/work/cache
+          key: cpython-tests-${{ runner.os }}-${{ hashFiles('crates/monty/stdlib/vendor.toml') }}
+      - name: Prepare the pinned CPython test tree
+        run: python scripts/vendor_stdlib.py --prepare-tests
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          enable-cache: true # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
+          save-cache: ${{ env.SAVE_CI_CACHE }}
+      - name: Install Python test dependencies
+        run: uv sync --all-packages --only-dev
+      - name: Run the upstream suites on Monty and CPython
+        run: |
+          cargo --config profile.dev.package.monty.opt-level=1 run -p monty-datatest --features cpython-tests -- run_test_cases_monty_stdlib --nocapture
+          cargo --config profile.dev.package.monty.opt-level=1 run -p monty-datatest --features cpython-tests -- run_test_cases_cpython_stdlib --nocapture
+      - name: Type-check the upstream suites
+        if: runner.os == 'Linux'
+        run: cargo --config profile.dev.package.monty.opt-level=1 run -p monty-datatest --features cpython-tests -- run_type_check_stdlib --nocapture
+      - uses: actions/cache/save@v6.1.0
+        if: env.SAVE_CI_CACHE == 'true' && steps.cpython-test-cache.outputs.cache-hit != 'true'
+        with:
+          path: crates/monty-datatest/vendor/cpython/work/cache
+          key: ${{ steps.cpython-test-cache.outputs.cache-primary-key }}
+      - name: Check every vendored CPython stdlib patch is still needed
+        if: runner.os == 'Linux'
+        run: python scripts/vendor_stdlib.py --check-patches
+
+      - name: Run the enabled upstream Pydantic cases on both interpreters
+        if: runner.os == 'Linux'
+        run: make test-pydantic
+
+      # Build the worker the pool tests spawn outside the coverage target dir.
       - run: cargo build -p monty-runtime
-      - run: cargo llvm-cov --no-report -p monty-proto -p monty-runtime -p monty-pool --features monty-pool/telemetry
+      - run: cargo build -p monty-pool --example cpu-test-worker --target-dir target/llvm-cov-target
+        if: runner.os == 'Linux'
+      - name: Test the subprocess stack
+        run: cargo ${{ runner.os == 'Linux' && 'llvm-cov --no-report' || 'test' }} -p monty-proto -p monty-runtime -p monty-pool -p monty-pgo --features monty-pool/telemetry
         env:
-          MONTY_TEST_BIN: ${{ github.workspace }}/target/debug/monty
-      - name: Compile Rust documentation examples
+          MONTY_TEST_BIN: ${{ github.workspace }}/target/debug/monty${{ runner.os == 'Windows' && '.exe' || '' }}
+      - name: Test Rust documentation examples
         run: cargo test --doc -p monty-doctest
-      # Generating text report:
-      - run: cargo llvm-cov report --ignore-filename-regex "$LLVM_COV_IGNORE_FILENAME_REGEX"
-      # Generate codecov report (use `report` subcommand to avoid recompilation)
-      - run: cargo llvm-cov report --codecov --output-path=rust-crates-coverage.json --ignore-filename-regex "$LLVM_COV_IGNORE_FILENAME_REGEX"
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Generate crate coverage reports
+        if: runner.os == 'Linux'
+        run: |
+          cargo llvm-cov report --ignore-filename-regex "$LLVM_COV_IGNORE_FILENAME_REGEX"
+          cargo llvm-cov report --lcov --output-path=rust-crates-coverage.info --ignore-filename-regex "$LLVM_COV_IGNORE_FILENAME_REGEX"
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: runner.os == 'Linux'
         with:
           name: rust-crates-coverage-report
-          path: rust-crates-coverage.json
+          path: rust-crates-coverage.info
           if-no-files-found: error
 
   test-python-coverage:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
       # no release versioning, see https://github.com/dtolnay/rust-toolchain/issues/180
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+      - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: stable
           components: llvm-tools
 
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           lookup-only: false # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
           cache-on-failure: true
           save-if: ${{ env.SAVE_CI_CACHE }}
 
-      - uses: taiki-e/install-action@f7e5d7c961414b23f5b25b2da9294395d08513ad # v2.87.26
+      - uses: taiki-e/install-action@v2.90.8
         with:
           tool: cargo-llvm-cov
 
       - name: set up python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@v7.1.0
         with:
-          python-version: '3.14'
-          # resolve the newest 3.14 patch, not whatever the runner image preinstalled
-          check-latest: true
+          python-version-file: .python-version
 
-      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - uses: astral-sh/setup-uv@v10.4.0
         with:
           enable-cache: true # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
           save-cache: ${{ env.SAVE_CI_CACHE }}
 
       - run: rustc --version --verbose
       - run: python3 -V
-      - run: uv sync --all-packages --only-dev
+      - run: make install-py
 
       # the tests need the `monty` worker binary on PATH; build it from the
       # workspace (plain build, outside the llvm-cov env, so the worker binary
@@ -300,12 +378,12 @@ jobs:
           cargo test -p pydantic-monty-client --lib
           uv run --package pydantic-monty-client --only-dev pytest crates/monty-python/tests
           cargo llvm-cov report --ignore-filename-regex "$LLVM_COV_IGNORE_FILENAME_REGEX"
-          cargo llvm-cov report --codecov --output-path=python-rust-coverage.json --ignore-filename-regex "$LLVM_COV_IGNORE_FILENAME_REGEX"
+          cargo llvm-cov report --lcov --output-path=python-rust-coverage.info --ignore-filename-regex "$LLVM_COV_IGNORE_FILENAME_REGEX"
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: python-rust-coverage-report
-          path: python-rust-coverage.json
+          path: python-rust-coverage.info
           if-no-files-found: error
 
   coverage-upload:
@@ -323,11 +401,11 @@ jobs:
       pull-requests: write
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/download-artifact@v8.0.2
         with:
           pattern: '*-coverage-report'
           merge-multiple: true
@@ -336,19 +414,28 @@ jobs:
       - name: List coverage reports
         run: ls -lh coverage-reports
 
-      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+      - name: Merge coverage reports
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes lcov
+          lcov --add-tracefile coverage-reports/rust-coverage.info \
+            --add-tracefile coverage-reports/rust-crates-coverage.info \
+            --add-tracefile coverage-reports/python-rust-coverage.info \
+            --output-file coverage-reports/merged.info
+
+      - uses: codecov/codecov-action@v7.1.1
         with:
-          files: coverage-reports/rust-coverage.json,coverage-reports/rust-crates-coverage.json,coverage-reports/python-rust-coverage.json
+          files: coverage-reports/merged.info
           disable_search: true
           token: ${{ secrets.CODECOV_TOKEN }}
           name: rust-coverage
 
-      - uses: getsentry/codecov-action@88418cdae07a8bac2beaec1550bcafff9ec55c8b # 0.4.3
+      - uses: getsentry/coverage-action@0.4.4
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          files: coverage-reports/rust-coverage.json,coverage-reports/rust-crates-coverage.json,coverage-reports/python-rust-coverage.json
+          files: coverage-reports/merged.info
           disable-search: true
-          coverage-format: codecov
+          coverage-format: lcov
           post-pr-comment: true
           name: rust-coverage
 
@@ -361,16 +448,16 @@ jobs:
       matrix:
         profile: [dev, release]
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
       # no release versioning, see https://github.com/dtolnay/rust-toolchain/issues/180
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+      - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: stable
 
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           key: ${{ matrix.profile }}
           lookup-only: false # zizmor: ignore[cache-poisoning] -- Artifacts are only used for tests in this workflow run
@@ -378,7 +465,11 @@ jobs:
           cache-workspace-crates: true
           save-if: ${{ env.SAVE_CI_CACHE }}
 
-      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version-file: .python-version
+
+      - uses: astral-sh/setup-uv@v10.4.0
         with:
           enable-cache: true # zizmor: ignore[cache-poisoning] -- Artifacts are only used for tests in this workflow run
           save-cache: ${{ env.SAVE_CI_CACHE }}
@@ -387,7 +478,10 @@ jobs:
       - name: Build runtime wheel
         run: uv run maturin build -m crates/monty-runtime/Cargo.toml --profile ${{ matrix.profile }} --out runtime-wheels
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Check runtime wheel licences
+        run: uv run --no-sync scripts/check_licenses.py --wheels runtime-wheels/*.whl
+
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: python-worker-${{ matrix.profile }}
           path: runtime-wheels/*.whl
@@ -402,22 +496,25 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.14t', '3.15', '3.15t']
+        python-version: ['3.11', '3.12', '3.13', '3.14', '3.14t', '3.15', '3.15t']
 
     env:
       UV_PYTHON: ${{ matrix.python-version }}
+      # grpcio has no free-threaded wheels and its sdist does not build with GCC 15, so skip the
+      # relay there; the remote-transport tests skip without it
+      UV_NO_GROUP: ${{ endsWith(matrix.python-version, 't') && 'grpc' || '' }}
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
       # no release versioning, see https://github.com/dtolnay/rust-toolchain/issues/180
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+      - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: stable
 
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           # `pyo3-ffi` bakes in the ABI of the interpreter it was built against, and
           # free-threaded builds lay `PyObject` out differently. Without the version in
@@ -430,17 +527,17 @@ jobs:
           cache-workspace-crates: true
           save-if: ${{ env.SAVE_CI_CACHE }}
 
-      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - uses: astral-sh/setup-uv@v10.4.0
         with:
           enable-cache: true # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
           save-cache: ${{ env.SAVE_CI_CACHE }}
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/download-artifact@v8.0.2
         with:
           pattern: python-worker-*
           path: runtime-wheels
 
-      - run: uv sync --all-packages --only-dev
+      - run: make install-py
       # workaround for https://github.com/PyO3/maturin/pull/3299
       # (dev-py doesn't invalidate all cache properly)
       - run: cargo clean -p pyo3-ffi
@@ -454,92 +551,37 @@ jobs:
         # test uv run exercise script
       - run: uv run --no-sync crates/monty-python/exercise.py
 
-  test-rust-os:
-    name: test rust on ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-latest
-          - os: windows-latest
-
-    runs-on: ${{ matrix.os }}
-
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      # no release versioning, see https://github.com/dtolnay/rust-toolchain/issues/180
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
-        with:
-          toolchain: stable
-
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          lookup-only: false # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
-          cache-on-failure: true
-          save-if: ${{ env.SAVE_CI_CACHE }}
-
-      - name: set up python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version: '3.14'
-          # resolve the newest 3.14 patch, not whatever the runner image preinstalled
-          check-latest: true
-
-      - run: cargo test -p monty --features memory-model-checks
-      # monty-fs does host filesystem I/O, so its mount/path-security tests must
-      # pass on all three OSes (it has no memory-model-checks feature — the
-      # mount table never touches the interpreter heap).
-      - run: cargo test -p monty-fs
-      # monty-types holds the resource tracker, including the snapshot-restore limit caps.
-      - run: cargo test -p monty-types
-      # The two race soaks are opt-in so a local `cargo test -p monty-fs` does
-      # not pay ~5s for them, but they are regression guards on the
-      # descriptor-relative open and the FIFO re-check, so CI must run them.
-      - name: Test monty-fs race soaks
-        run: cargo test -p monty-fs --test mount_confinement
-        env:
-          MONTY_FS_SOAK: '1'
-      - run: cargo run -p monty-datatest --features memory-model-checks
-      - run: cargo build -p monty-runtime
-      - name: Test subprocess crates (Unix)
-        if: runner.os != 'Windows'
-        run: cargo test -p monty-proto -p monty-runtime -p monty-pool --features monty-pool/telemetry
-        env:
-          MONTY_TEST_BIN: ${{ github.workspace }}/target/debug/monty
-      - name: Test subprocess crates (Windows)
-        if: runner.os == 'Windows'
-        run: cargo test -p monty-proto -p monty-runtime -p monty-pool --features monty-pool/telemetry
-        env:
-          MONTY_TEST_BIN: ${{ github.workspace }}\target\debug\monty.exe
-
   bench-test:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
       # no release versioning, see https://github.com/dtolnay/rust-toolchain/issues/180
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+      - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: stable
 
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           lookup-only: false # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
           cache-on-failure: true
           save-if: ${{ env.SAVE_CI_CACHE }}
 
       - name: set up python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@v7.1.0
         with:
-          python-version: '3.14'
-          # resolve the newest 3.14 patch, not whatever the runner image preinstalled
-          check-latest: true
+          python-version-file: .python-version
+
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          enable-cache: true # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
+          save-cache: ${{ env.SAVE_CI_CACHE }}
+
+      # the pydantic test cases import pydantic from the dev virtualenv
+      - run: uv sync --all-packages --only-dev
 
       - run: make dev-bench
 
@@ -547,17 +589,17 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
       # no release versioning, see https://github.com/dtolnay/rust-toolchain/issues/180
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+      - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: nightly
           components: miri
 
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           lookup-only: false # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
           cache-on-failure: true
@@ -575,21 +617,20 @@ jobs:
       matrix:
         target:
           - tokens_input_panic
-          # disable until https://github.com/astral-sh/ruff/issues/23198 is fixed
-          # - string_input_panic
+          - string_input_panic
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
       # no release versioning, see https://github.com/dtolnay/rust-toolchain/issues/180
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+      - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: nightly
 
       - id: cache-rust
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        uses: Swatinem/rust-cache@v2.9.3
         with:
           lookup-only: false # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
           cache-on-failure: true
@@ -616,11 +657,11 @@ jobs:
       - test-rust-crates
       - test-python-coverage
       - coverage-upload
-      - test-rust-os
       - test-python
       - build-python-worker
       - test-js
       - test-js-packages
+      - test-js-musl-packages
       - test-js-browser-package
       - test-browser
       - bench-test
@@ -628,12 +669,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Decide whether the needed jobs succeeded or failed
-        uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
+        uses: re-actors/alls-green@v1.3.0
         with:
           jobs: ${{ toJSON(needs) }}
           # Match the full-build condition below; unexpected skips must still fail the check.
           allowed-skips: >-
-            ${{ (startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main' || contains(github.event.pull_request.labels.*.name, 'Full Build') || (github.event_name == 'workflow_dispatch' && inputs.run_release)) && '[]' || '["test-js-packages", "test-js-browser-package"]' }}
+            ${{ (startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main' || contains(github.event.pull_request.labels.*.name, 'Full Build') || (github.event_name == 'workflow_dispatch' && inputs.run_release)) && '[]' || '["test-js-packages", "test-js-musl-packages", "test-js-browser-package"]' }}
 
   # Publish the docs source read by pydantic/unified-docs: docs/, mkdocs.yml,
   # the Python package (for the `::: pydantic_monty` autodoc block) and the
@@ -656,12 +697,12 @@ jobs:
       contents: write
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
       # no release versioning, see https://github.com/dtolnay/rust-toolchain/issues/180
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+      - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: stable
 
@@ -669,14 +710,14 @@ jobs:
       - name: Install the nightly pinned for rustdoc JSON
         run: rustup toolchain install nightly-2026-08-31 --profile minimal
 
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           lookup-only: false # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts; it pushes generated markdown only
           cache-on-failure: true
           save-if: ${{ env.SAVE_CI_CACHE }}
           prefix-key: 'v1-rust'
 
-      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - uses: astral-sh/setup-uv@v10.4.0
         with:
           enable-cache: true # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts; it pushes generated markdown only
           save-cache: ${{ env.SAVE_CI_CACHE }}
@@ -705,7 +746,7 @@ jobs:
           git push --force "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:docs-source
 
       - name: Generate app token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        uses: actions/create-github-app-token@v3.4.0
         id: app-token
         with:
           client-id: ${{ vars.DOCS_APP_CLIENT_ID }}
@@ -724,22 +765,22 @@ jobs:
   build-sdist:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@v7.1.0
         with:
-          python-version: '3.12'
+          python-version-file: .python-version
 
-      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+      - uses: PyO3/maturin-action@v1.51.0
         with:
           command: sdist
           args: --out dist
           rust-toolchain: stable
           working-directory: crates/monty-python
 
-      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+      - uses: PyO3/maturin-action@v1.51.0
         with:
           command: sdist
           args: --out dist
@@ -755,7 +796,7 @@ jobs:
           tar -xzf crates/monty-python/dist/pydantic_monty_client-*.tar.gz -C sdist-check --strip-components=1
           cargo check --manifest-path sdist-check/crates/monty-python/Cargo.toml
 
-      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - uses: astral-sh/setup-uv@v10.4.0
         with:
           enable-cache: true # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
           save-cache: ${{ env.SAVE_CI_CACHE }}
@@ -767,17 +808,17 @@ jobs:
         run: uv build --out-dir dist
         working-directory: packages/pydantic-monty
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: pypi_files-cli-sdist
           path: crates/monty-runtime/dist
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: pypi_files-sdist
           path: crates/monty-python/dist
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: pypi_files-meta
           path: packages/pydantic-monty/dist
@@ -796,10 +837,12 @@ jobs:
             pgo-runtime: true
           - os: linux
             target: aarch64
-            runs-on: ubuntu-24.04-arm
+            runs-on: ubuntu-26.04-arm
             pgo-runtime: true
           - os: linux
             target: i686
+            # pinned back: https://github.com/actions/runner-images/issues/14790
+            runs-on: ubuntu-24.04
             pgo-runtime: false
           - os: linux
             target: armv7
@@ -833,76 +876,55 @@ jobs:
 
     runs-on: ${{ matrix.runs-on || (matrix.os == 'linux' && 'ubuntu-latest') || (matrix.os == 'macos' && 'macos-latest') || (matrix.os == 'windows' && 'windows-latest') }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
       - name: build Python wheels
-        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        uses: PyO3/maturin-action@v1.51.0
         with:
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux || 'manylinux_2_28' }}
-          args: --release --out dist -i 3.10 3.11 3.12 3.13 3.14 3.14t 3.15 3.15t
+          args: --release --out dist -i 3.11 3.12 3.13 3.14 3.14t 3.15 3.15t
           rust-toolchain: stable
           docker-options: -e CI
           working-directory: crates/monty-python
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: pypi_files-python-${{ matrix.os }}-${{ matrix.target }}-${{ matrix.manylinux || 'manylinux' }}
           path: crates/monty-python/dist
 
-      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
-        if: matrix.os != 'linux' && matrix.pgo-runtime
-        with:
-          enable-cache: false
-
       - name: prepare host PGO interpreter
         if: matrix.os != 'linux' && matrix.pgo-runtime
         id: pgo-python
-        shell: bash
-        run: |
-          uv python install 3.14
-          echo "python=$(uv python find --managed-python 3.14)" >> "$GITHUB_OUTPUT"
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version-file: .python-version
 
-      # The working directory is mounted in the maturin container, so the installer can be verified on the host:
-      - name: get uv installer
+      - name: select manylinux PGO interpreter
         if: matrix.os == 'linux' && matrix.pgo-runtime
-        working-directory: crates/monty-runtime
+        id: manylinux-python
         run: |
-          curl -LsSf https://astral.sh/uv/install.sh -o uv-installer.sh
-          gh attestation verify uv-installer.sh \
-            --repo astral-sh/uv \
-            --signer-workflow astral-sh/uv/.github/workflows/release.yml \
-            --deny-self-hosted-runners
-        env:
-          GH_TOKEN: ${{ github.token }}
+          tag=$(awk -F. '{print "cp" $1 $2}' .python-version)
+          echo "python-path=/opt/python/${tag}-${tag}/bin/python" >> "$GITHUB_OUTPUT"
 
       # Maturin performs one PGO cycle for bin bindings for all versions (runtime is not
       # tied to the Python ABI).
       - name: build runtime wheel
-        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        uses: PyO3/maturin-action@v1.51.0
         with:
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux || 'manylinux_2_28' }}
-          # Resolve uv's interpreter inside the container and give Maturin a stable path.
-          before-script-linux: |
-            if [[ "$PGO_RUNTIME" == 'true' ]]; then
-              env UV_UNMANAGED_INSTALL=/usr/local/bin sh uv-installer.sh
-              export UV_PYTHON_INSTALL_DIR=/opt/uv-python
-              uv python install 3.14
-              ln -s "$(uv python find --managed-python 3.14)" /opt/pgo-python
-            fi
           args: >-
             --release
-            ${{ matrix.pgo-runtime && format('--pgo -i "{0}"', matrix.os == 'linux' && '/opt/pgo-python' || steps.pgo-python.outputs.python) || '' }}
+            ${{ matrix.pgo-runtime && format('--pgo -i "{0}"', steps.manylinux-python.outputs.python-path || steps.pgo-python.outputs.python-path) || '' }}
             --out dist
           rust-toolchain: stable
           rustup-components: ${{ matrix.pgo-runtime && 'llvm-tools-preview' || '' }}
-          docker-options: -e CI -e UV_PYTHON -e PGO_RUNTIME -e RUSTFLAGS -e CFLAGS_s390x_unknown_linux_gnu
+          docker-options: -e CI -e RUSTFLAGS -e CFLAGS_s390x_unknown_linux_gnu
           working-directory: crates/monty-runtime
         env:
-          PGO_RUNTIME: ${{ matrix.pgo-runtime }}
           # Workaround issue with PGO observed in Rust 1.99
           # https://github.com/rust-lang/rust/issues/163616
           RUSTFLAGS: ${{ matrix.pgo-runtime && '-Cllvm-args=-pgo-instr-select=false' || '' }}
@@ -910,7 +932,7 @@ jobs:
           # instruction `psm` (via ruff's `stacker`) uses; z10 is Rust's baseline.
           CFLAGS_s390x_unknown_linux_gnu: -march=z10
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: pypi_files-runtime-${{ matrix.os }}-${{ matrix.target }}-${{ matrix.manylinux || 'manylinux' }}
           path: crates/monty-runtime/dist
@@ -927,21 +949,21 @@ jobs:
         target: [aarch64, armv7, s390x, ppc64le]
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/download-artifact@v8.0.2
         with:
           pattern: pypi_files-*-linux-${{ matrix.target }}-*
           merge-multiple: true
           path: dist
 
-      - uses: uraimo/run-on-arch-action@fa1f3e7de95534497266c7265950b5188355fbfb # v3.2.1
+      - uses: uraimo/run-on-arch-action@v3.3
         name: install & test
         with:
           arch: ${{ matrix.target }}
-          distro: ubuntu22.04
+          distro: ubuntu24.04
           dockerRunArgs: --volume "${{ github.workspace }}/dist:/dist"
           install: |
             apt-get update
@@ -979,15 +1001,15 @@ jobs:
             runs-on: windows-latest
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@v7.1.0
         with:
-          python-version: '3.12'
+          python-version-file: .python-version
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/download-artifact@v8.0.2
         with:
           pattern: pypi_files-*-${{ matrix.os }}-*
           merge-multiple: true
@@ -1024,11 +1046,11 @@ jobs:
     needs: [build, build-sdist]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/download-artifact@v8.0.2
         with:
           pattern: pypi_files-*
           merge-multiple: true
@@ -1038,10 +1060,14 @@ jobs:
         run: |
           ls -lhR dist/
           count=$(find dist/ -maxdepth 1 -type f | wc -l)
-          echo "Found $count files; expected 112 (8 Python variants × 12 platforms + 12 runtime wheels + 2 sdists + 2 metapackage files)"
-          test "$count" -eq 112
+          echo "Found $count files; expected 100 (7 Python variants × 12 platforms + 12 runtime wheels + 2 sdists + 2 metapackage files)"
+          test "$count" -eq 100
 
-      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version-file: .python-version
+
+      - uses: astral-sh/setup-uv@v10.4.0
         with:
           enable-cache: false
 
@@ -1051,6 +1077,7 @@ jobs:
         run: |
           for whl in dist/*.whl; do unzip -qt "$whl"; done
           uv run --no-sync twine check --strict dist/*
+          uv run --no-sync scripts/check_licenses.py --sdist dist/pydantic_monty_runtime-*.tar.gz --wheels dist/pydantic_monty_runtime-*.whl
 
   # Release to PyPI
   release-python:
@@ -1067,27 +1094,27 @@ jobs:
       id-token: write
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - uses: astral-sh/setup-uv@v10.4.0
         with:
           enable-cache: false
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/download-artifact@v8.0.2
         with:
           pattern: pypi_files-*
           merge-multiple: true
           path: dist
 
       - id: check-version
-        uses: samuelcolvin/check-python-version@17d859ba0a6af9ffcaac5c70608fed36ed33e32a # v5.1
+        uses: samuelcolvin/check-python-version@v5.1
         with:
           version_file_path: 'Cargo.toml'
 
       - name: check the pydantic-monty metapackage version
-        uses: samuelcolvin/check-python-version@17d859ba0a6af9ffcaac5c70608fed36ed33e32a # v5.1
+        uses: samuelcolvin/check-python-version@v5.1
         with:
           version_file_path: 'packages/pydantic-monty/pyproject.toml'
 
@@ -1111,22 +1138,22 @@ jobs:
       id-token: write
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
       # no release versioning, see https://github.com/dtolnay/rust-toolchain/issues/180
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+      - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: stable
 
       # exchanges the GitHub OIDC token for a short-lived crates.io token,
       # exported as CARGO_REGISTRY_TOKEN for the publish step
-      - uses: rust-lang/crates-io-auth-action@c6f97d42243bad5fab37ca0427f495c86d5b1a18 # v1.0.5
+      - uses: rust-lang/crates-io-auth-action@v1.0.6
         id: auth
 
       - id: check-version
-        uses: samuelcolvin/check-python-version@17d859ba0a6af9ffcaac5c70608fed36ed33e32a # v5.1
+        uses: samuelcolvin/check-python-version@v5.1
         with:
           version_file_path: 'Cargo.toml'
 
@@ -1145,26 +1172,27 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         node:
-          - '20'
           - '22'
+          - '24'
+          - '26'
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
       # no release versioning, see https://github.com/dtolnay/rust-toolchain/issues/180
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+      - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: stable
 
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           lookup-only: false # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
           cache-on-failure: true
           save-if: ${{ env.SAVE_CI_CACHE }}
 
-      - uses: ./.github/actions/install-js
+      - uses: $/.github/actions/install-js
         with:
           node-version: ${{ matrix.node }}
 
@@ -1216,21 +1244,40 @@ jobs:
             triple: linux-x64-gnu
             napi-cross: true
           - host: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            triple: linux-x64-musl
+            cross-compile: true
+          - host: ubuntu-latest
             target: aarch64-unknown-linux-gnu
             triple: linux-arm64-gnu
             napi-cross: true
+          - host: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            triple: linux-arm64-musl
+            cross-compile: true
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
       # no release versioning, see https://github.com/dtolnay/rust-toolchain/issues/180
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+      - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: stable
           targets: ${{ matrix.settings.target }}
 
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: mlugg/setup-zig@v2.2.1
+        if: matrix.settings.cross-compile
+        with:
+          version: 0.15.2
+          use-cache: false
+
+      - uses: taiki-e/install-action@v2.90.8
+        if: matrix.settings.cross-compile
+        with:
+          tool: cargo-zigbuild@0.23.3
+
+      - uses: Swatinem/rust-cache@v2.9.3
         if: ${{ !startsWith(github.ref, 'refs/tags/') && !inputs.run_release }}
         with:
           lookup-only: false # zizmor: ignore[cache-poisoning] -- Cache is disabled on tag and release runs, which produce release artifacts
@@ -1241,7 +1288,7 @@ jobs:
       - name: Setup node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24
+          node-version: 26
           package-manager-cache: false
 
       - name: Install node dependencies
@@ -1250,7 +1297,9 @@ jobs:
 
       # `--use-napi-cross` downloads the napi-rs cross toolchain itself.
       - name: Build the napi shared library
-        run: npx napi build --platform --release --esm --target ${{ matrix.settings.target }} ${{ matrix.settings.napi-cross && '--use-napi-cross' || '' }}
+        run: >-
+          npx napi build --platform --release --esm --target ${{ matrix.settings.target }}
+          ${{ matrix.settings.napi-cross && '--use-napi-cross' || matrix.settings.cross-compile && '--cross-compile' || '' }}
         working-directory: crates/monty-js
 
       # If the toolchain download fails, the CLI only warns and builds with the host
@@ -1264,7 +1313,7 @@ jobs:
         working-directory: crates/monty-js
 
       - name: Upload artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: monty-addon-${{ matrix.settings.triple }}
           path: crates/monty-js/monty.${{ matrix.settings.triple }}.node
@@ -1274,21 +1323,21 @@ jobs:
     name: build wasm
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
-      - uses: ./.github/actions/install-js
+      - uses: $/.github/actions/install-js
         with:
-          node-version: 24
+          node-version: 26
           cache: ${{ !startsWith(github.ref, 'refs/tags/') && !inputs.run_release }}
 
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+      - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: stable
           targets: wasm32-wasip1
 
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@v2.9.3
         if: ${{ !startsWith(github.ref, 'refs/tags/') && !inputs.run_release }}
         with:
           lookup-only: false # zizmor: ignore[cache-poisoning] -- Cache is disabled on tag and release runs, which produce release artifacts
@@ -1300,7 +1349,7 @@ jobs:
         run: make check-wasm-types
 
       - name: Upload artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: wasm-bindings
           path: crates/monty-js/dist/worker/component
@@ -1314,20 +1363,20 @@ jobs:
       - build-wasm
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
-      - uses: ./.github/actions/install-js
+      - uses: $/.github/actions/install-js
         with:
-          node-version: 24
+          node-version: 26
 
       - name: Build TypeScript
         run: npm run build:ts
         working-directory: crates/monty-js
 
       - name: Download wasm component
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        uses: actions/download-artifact@v8.0.2
         with:
           name: wasm-bindings
           path: crates/monty-js/dist/worker/component
@@ -1349,18 +1398,18 @@ jobs:
       - build-wasm
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f
+      - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: stable
 
       - name: Setup node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24
+          node-version: 26
           package-manager-cache: false
 
       - name: Install dependencies
@@ -1374,19 +1423,19 @@ jobs:
         working-directory: crates/monty-js
 
       - name: Download native addon artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        uses: actions/download-artifact@v8.0.2
         with:
           pattern: monty-addon-*
           path: crates/monty-js/artifacts
 
       - name: Download runtime wheel artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        uses: actions/download-artifact@v8.0.2
         with:
           pattern: pypi_files-runtime-*
           path: crates/monty-js/artifacts
 
       - name: Download wasm component
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        uses: actions/download-artifact@v8.0.2
         with:
           name: wasm-bindings
           path: crates/monty-js/dist/worker/component
@@ -1396,7 +1445,7 @@ jobs:
         working-directory: crates/monty-js
 
       - name: Upload package tarballs
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: js-package-tarballs
           path: crates/monty-js/package-tarballs/*.tgz
@@ -1409,7 +1458,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: ['20', '24']
+        node: ['22', '24', '26']
         platform:
           - os: macos-15-intel
             triple: darwin-x64
@@ -1417,13 +1466,13 @@ jobs:
             triple: darwin-arm64
           - os: ubuntu-latest
             triple: linux-x64-gnu
-          - os: ubuntu-24.04-arm
+          - os: ubuntu-26.04-arm
             triple: linux-arm64-gnu
           - os: windows-latest
             triple: win32-x64-msvc
     runs-on: ${{ matrix.platform.os }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
@@ -1434,13 +1483,13 @@ jobs:
           package-manager-cache: false
 
       - name: Download package tarballs
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        uses: actions/download-artifact@v8.0.2
         with:
           name: js-package-tarballs
           path: crates/monty-js/package-tarballs
 
       - name: Install packed packages
-        run: npm install ../package-tarballs/monty-main.tgz ../package-tarballs/monty-${{ matrix.platform.triple }}.tgz --force --no-save --no-package-lock
+        run: npm install ../package-tarballs/monty-main.tgz ../package-tarballs/monty-${{ matrix.platform.triple }}.tgz --force --no-save --no-package-lock # zizmor: ignore[adhoc-packages] -- Tests the tarballs built by this workflow.
         working-directory: crates/monty-js/smoke-test
 
       - name: Exercise the packed Node package
@@ -1453,29 +1502,62 @@ jobs:
       - assemble-js-packages
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
       - name: Setup node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24
+          node-version: 26
           package-manager-cache: false
 
       - name: Download package tarballs
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        uses: actions/download-artifact@v8.0.2
         with:
           name: js-package-tarballs
           path: crates/monty-js/package-tarballs
 
       - name: Install packed package
-        run: npm install ../package-tarballs/monty-main.tgz ../package-tarballs/monty-linux-x64-gnu.tgz --force --no-save --no-package-lock
+        run: npm install ../package-tarballs/monty-main.tgz ../package-tarballs/monty-linux-x64-gnu.tgz --force --no-save --no-package-lock # zizmor: ignore[adhoc-packages] -- Tests the tarballs built by this workflow.
         working-directory: crates/monty-js/smoke-test
 
       - name: Exercise the packed browser package
         run: npx playwright install --with-deps chromium && npm run test:browser
         working-directory: crates/monty-js/smoke-test
+
+  test-js-musl-packages:
+    name: test ${{ matrix.platform.triple }} JS package on node@${{ matrix.node }}
+    needs:
+      - assemble-js-packages
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22', '24', '26']
+        platform:
+          - os: ubuntu-latest
+            triple: linux-x64-musl
+          - os: ubuntu-24.04-arm
+            triple: linux-arm64-musl
+    runs-on: ${{ matrix.platform.os }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download package tarballs
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: js-package-tarballs
+          path: crates/monty-js/package-tarballs
+
+      - name: Install and run the Alpine package
+        run: |
+          docker run --rm \
+            --volume "${{ github.workspace }}:/workspace" \
+            --workdir /workspace/crates/monty-js/smoke-test \
+            node:${{ matrix.node }}-alpine \
+            sh -c 'npm install ../package-tarballs/monty-main.tgz ../package-tarballs/monty-${{ matrix.platform.triple }}.tgz --force --no-save --no-package-lock && npm run test:node'
 
   release-js:
     name: Release to NPM
@@ -1484,6 +1566,7 @@ jobs:
       - check
       - test-js
       - test-js-packages
+      - test-js-musl-packages
       - test-js-browser-package
       - test-browser
       - release-python
@@ -1494,12 +1577,12 @@ jobs:
       - name: Setup node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24
+          node-version: 26
           package-manager-cache: false
           registry-url: 'https://registry.npmjs.org'
 
       - name: Download tested package tarballs
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        uses: actions/download-artifact@v8.0.2
         with:
           name: js-package-tarballs
           path: package-tarballs

@@ -1,4 +1,5 @@
 use std::{
+    collections::{BTreeMap, BTreeSet},
     error::Error,
     fmt::{self, Display},
     str::FromStr,
@@ -7,6 +8,8 @@ use std::{
 pub use ruff_python_stdlib::identifiers::is_identifier;
 use serde::{Deserialize, Serialize};
 use strum::VariantNames;
+
+use crate::import::ModuleFile;
 
 /// How type-check diagnostics are rendered into text.
 ///
@@ -100,6 +103,15 @@ pub struct TypeCheckState {
     /// Modules already requested from the host, including modules without stubs, to avoid asking twice.
     #[serde(default)]
     pub asked_modules: Vec<String>,
+    /// Host modules named in stub replies, including those offered without stubs.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub offered_modules: BTreeSet<String>,
+    /// File sources used for the current check, to verify first loads during execution.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pending_module_files: BTreeMap<String, ModuleFile>,
+    /// Mounted stubs and source files retained for later inference.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cached_type_files: BTreeMap<String, ModuleFile>,
 }
 
 /// A host module's `.pyi`, written as a module or package tree for the type checker.
@@ -116,19 +128,25 @@ impl ModuleStub {
     /// by [`validate_module_name`] or [`CHECKER_MODULE_NAMES`].
     pub fn new(module: impl Into<String>, source: impl Into<String>) -> Result<Self, ModuleStubError> {
         let module = module.into();
-        let mut parts = module.split('.');
-        let top = parts.next().unwrap_or_default();
-        validate_module_name(top).map_err(|_| invalid_path(&module, top))?;
-        if CHECKER_MODULE_NAMES.contains(&top) {
-            return Err(ModuleStubError::ReservedName(top.to_owned()));
-        }
-        if let Some(part) = parts.find(|part| !is_identifier(part)) {
-            return Err(invalid_path(&module, part));
-        }
+        Self::validate_module(&module)?;
         Ok(Self {
             module,
             source: source.into(),
         })
+    }
+
+    /// Validates a borrowed dotted path before constructing a stub.
+    pub fn validate_module(module: &str) -> Result<(), ModuleStubError> {
+        let mut parts = module.split('.');
+        let top = parts.next().unwrap_or_default();
+        validate_module_name(top).map_err(|_| invalid_path(module, top))?;
+        if CHECKER_MODULE_NAMES.contains(&top) {
+            return Err(ModuleStubError::ReservedName(top.to_owned()));
+        }
+        if let Some(part) = parts.find(|part| !is_identifier(part)) {
+            return Err(invalid_path(module, part));
+        }
+        Ok(())
     }
 
     /// The dotted module path.
@@ -170,7 +188,7 @@ fn invalid_path(path: &str, part: &str) -> ModuleStubError {
 pub enum ModuleStubError {
     /// Not a Python identifier, or a keyword.
     InvalidName(String),
-    /// A module the sandbox provides itself, or one its type stubs rely on.
+    /// A name reserved by the sandbox or its type checker.
     ReservedName(String),
 }
 
@@ -188,35 +206,60 @@ impl Display for ModuleStubError {
 
 impl Error for ModuleStubError {}
 
-/// Sandbox module names, excluding the dotted name `os.path`.
-/// Imports of these modules never reach the host, so host modules cannot use these names.
-/// Keep in sync with the runtime's `StandardLib`.
+/// Module names reserved by the sandbox, excluding the dotted name `os.path`.
+/// Imports of these names never reach the host, even when the runtime does not provide the module.
+/// Keep in sync with the runtime's `StandardLib` and the vendored modules in `crates/monty/stdlib/vendor.toml`.
 pub const SANDBOX_MODULE_NAMES: &[&str] = &[
+    "_heapq",
+    "_io",
+    "_markupbase",
+    "_operator",
+    "_stat",
+    "annotationlib",
     "asyncio",
     "base64",
     "binascii",
     "bisect",
+    "builtins",
     "collections",
+    "colorsys",
     "copy",
     "csv",
     "dataclasses",
     "datetime",
     "decimal",
+    "difflib",
+    "errno",
     "fnmatch",
     "functools",
     "gc",
     "hashlib",
+    "heapq",
+    "html",
+    "io",
     "itertools",
     "json",
+    "keyword",
     "math",
+    "operator",
     "os",
     "pathlib",
     "posixpath",
+    "pydantic",
+    "quopri",
     "random",
     "re",
+    "shlex",
+    "stat",
+    "statistics",
+    "string",
     "sys",
+    "textwrap",
+    "this",
     "time",
+    "token",
     "tomllib",
+    "types",
     "typing",
     "unicodedata",
 ];
@@ -228,14 +271,10 @@ pub const CHECKER_MODULE_NAMES: &[&str] = &[
     "__future__",
     "__main__",
     "_collections_abc",
-    "_io",
     "_typeshed",
     "abc",
-    "builtins",
     "enum",
     "genericpath",
-    "io",
     "ty_extensions",
-    "types",
     "typing_extensions",
 ];

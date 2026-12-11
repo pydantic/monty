@@ -1,4 +1,5 @@
 import json
+from collections import namedtuple
 
 # === indent edge cases ===
 assert json.dumps([1, 2], indent=False) == '[\n1,\n2\n]'
@@ -20,6 +21,8 @@ assert json.dumps([1, 2], separators=(' , ', ' : ')) == '[1 , 2]'
 
 # === separators as list ===
 assert json.dumps({'a': 1}, separators=[',', ':']) == '{"a":1}'
+Separators = namedtuple('Separators', 'item key')
+assert json.dumps({'a': 1}, separators=Separators(',', ':')) == '{"a":1}'
 
 # === indent with explicit separators ===
 assert json.dumps({'a': 1}, indent=2, separators=(',', ': ')) == '{\n  "a": 1\n}'
@@ -55,16 +58,14 @@ assert json.dumps(big) == '9223372036854775809'
 assert json.dumps(-big) == '-9223372036854775809'
 
 # === string escaping ===
+assert json.dumps('') == '""'
+assert json.dumps('\x7fé😀') == '"\\u007f\\u00e9\\ud83d\\ude00"'
 assert json.dumps('a\\b') == '"a\\\\b"'
 assert json.dumps('a"b') == '"a\\"b"'
-assert json.dumps('\x00') == '"\\u0000"'
 assert json.dumps('\x01') == '"\\u0001"'
-assert json.dumps('\x1f') == '"\\u001f"'
-assert json.dumps('\x7f') == '"\\u007f"'
-assert json.dumps('\x7f', ensure_ascii=False) == '"\x7f"'
-assert json.dumps('😀') == '"\\ud83d\\ude00"'
-assert json.dumps('😀', ensure_ascii=False) == '"😀"'
 assert json.dumps('ascii😀"\\\x01z') == '"ascii\\ud83d\\ude00\\"\\\\\\u0001z"'
+assert json.dumps('é😀猫', ensure_ascii=False) == '"é😀猫"'
+assert json.dumps('é"😀\x7f猫', ensure_ascii=False) == '"é\\"😀\x7f猫"'
 
 # === default= ===
 # the callable sees each value no JSON type covers, and its result is encoded in place
