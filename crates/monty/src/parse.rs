@@ -796,10 +796,13 @@ impl<'a, 'i> Parser<'a, 'i> {
                 Ok(Node::FunctionDef { def, decorators })
             }
             Stmt::ClassDef(c) => self.parse_class_def(c),
-            Stmt::Return(ast::StmtReturn { value, .. }) => Ok(Node::Return(match value {
-                Some(value) => Some(self.parse_expression(*value)?),
-                None => None,
-            })),
+            Stmt::Return(ast::StmtReturn { value, range, .. }) => {
+                self.check_return_scope(range)?;
+                Ok(Node::Return(match value {
+                    Some(value) => Some(self.parse_expression(*value)?),
+                    None => None,
+                }))
+            }
             Stmt::Delete(d) => self.parse_delete(d.targets),
             Stmt::TypeAlias(t) => Err(ParseError::not_implemented("type aliases", self.convert_range(t.range))),
             Stmt::Assign(ast::StmtAssign {
@@ -1684,6 +1687,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                     }
                     body.push(self.parse_delete(d.targets)?);
                 }
+                Stmt::Return(ast::StmtReturn { range, .. }) => self.check_return_scope(range)?,
                 // `pass` and `...` (the common `class C: ...` stub idiom) are
                 // no-ops. A leading string literal is the class docstring and
                 // becomes the synthesized `__doc__` value; later bare string
@@ -3099,6 +3103,19 @@ impl<'a, 'i> Parser<'a, 'i> {
         self.comprehension.in_generator = was_in_generator;
         self.yield_scope = outer;
         result
+    }
+
+    /// Rejects `return` when the current scope is not a function, as CPython's
+    /// compiler does. A class body has its own [`YieldScope::Outside`].
+    fn check_return_scope(&self, range: TextRange) -> Result<(), ParseError> {
+        if self.yield_scope == YieldScope::Outside {
+            Err(ParseError::syntax(
+                "'return' outside function",
+                self.convert_range(range),
+            ))
+        } else {
+            Ok(())
+        }
     }
 
     /// Marks the innermost function as a generator, or rejects a `yield` it cannot own.

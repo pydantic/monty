@@ -403,12 +403,17 @@ fn starts_in_prefix(diagnostic: &Diagnostic, main_file: File, offset: TextSize) 
 
 /// Filter out diagnostics we want to ignore.
 ///
+/// `await` and `return` outside a function are the interpreter's `SyntaxError`,
+/// not a type error, so the compiler reports them after a passing type check.
+///
 /// Should only be necessary until <https://github.com/astral-sh/ty/issues/2599> is fixed.
 fn filter_diagnostics(d: &Diagnostic) -> bool {
     !(matches!(d.id(), DiagnosticId::InvalidSyntax)
         && matches!(
             d.headline_message(),
-            "`await` statement outside of a function" | "`await` outside of an asynchronous function"
+            "`await` statement outside of a function"
+                | "`await` outside of an asynchronous function"
+                | "`return` statement outside of a function"
         ))
 }
 

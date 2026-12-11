@@ -46,6 +46,16 @@ result = add(1, 2)
     assert!(check(code, "main.py").is_none());
 }
 
+/// `return` outside a function is the interpreter's `SyntaxError`; the type
+/// checker must leave it for the compiler to report.
+#[test]
+fn return_outside_function_is_not_a_type_error() {
+    for code in ["return 1", "if True:\n    return 1", "class C:\n    return 1"] {
+        assert_eq!(check_concise(code, "main.py"), None, "{code}");
+    }
+    assert_eq!(check_concise("def f():\n    return 1", "main.py"), None);
+}
+
 #[test]
 fn narrowed_stdlib_stubs_accept_supported_calls() {
     let code = r"
