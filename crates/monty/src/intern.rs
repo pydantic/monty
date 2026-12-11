@@ -1681,6 +1681,8 @@ pub enum StaticStrings {
     Exp,
     /// `math.exp2()` function.
     Exp2,
+    /// `re.Match.expand()` method.
+    Expand,
     /// `str.expandtabs()` method.
     Expandtabs,
     /// `os.path.expanduser()` function.
@@ -3198,6 +3200,8 @@ pub enum StaticStrings {
     TeeType,
     /// `file.tell()` method.
     Tell,
+    /// Kwarg name `template` — `re.Match.expand(template=...)`.
+    Template,
     /// `io.text_encoding()` function.
     TextEncoding,
     /// `io.TextIOWrapper` file class.

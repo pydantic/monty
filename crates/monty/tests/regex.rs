@@ -221,3 +221,20 @@ else:
 ");
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn match_expand_respects_memory_limit() {
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        "import re\nm = re.match('(.*)', 'a' * 1024)\ntpl = r'\\1' * 512",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+
+    *repl.tracker_mut() = ResourceTracker::new(ResourceLimits::default().max_memory(64 * 1024));
+    let err = repl
+        .feed_run("m.expand(tpl)", vec![], PrintWriter::Disabled)
+        .unwrap_err();
+    assert_eq!(err.exc_type(), ExcType::MemoryError);
+}
