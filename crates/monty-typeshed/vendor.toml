@@ -42,6 +42,7 @@ files = [
     "genericpath.pyi",
     "hashlib.pyi",
     "heapq.pyi",
+    "hmac.pyi",
     "html/__init__.pyi",
     "html/entities.pyi",
     "html/parser.pyi",

@@ -6,6 +6,7 @@ import decimal
 import fnmatch
 import functools
 import hashlib
+import hmac
 import html
 import html.entities
 import html.parser
@@ -973,3 +974,11 @@ collector = TagCollector(convert_charrefs=False)
 collector.feed('<p>')
 assert_type(collector.getpos(), tuple[int, int])
 assert_type(collector.get_starttag_text(), str | None)
+# === hmac ===
+
+assert_type(hmac.new(b'key', b'msg', 'sha256'), hmac.HMAC)
+assert_type(hmac.new(b'key', digestmod=hashlib.sha256).hexdigest(), str)
+assert_type(hmac.HMAC(b'key', digestmod='md5').copy().digest_size, int)
+assert_type(hmac.digest(b'key', b'msg', 'sha256'), bytes)
+assert_type(hmac.compare_digest(b'a', b'b'), bool)
+assert_type(hmac.compare_digest('a', 'b'), bool)

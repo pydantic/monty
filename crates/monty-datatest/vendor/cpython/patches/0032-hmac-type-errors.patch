@@ -1,0 +1,297 @@
+Type-check test_hmac against the stdlib stubs: suppress the optional accelerator imports, attributes of the None module placeholders, private hmac helpers, the RuntimeWarning, bytearray, memoryview and callable names Monty lacks, the compare_digest overrides, the class attributes set outside class fixtures, and the intentionally incomplete digestmod object.
+
+--- a/test/test_hmac.py
++++ b/test/test_hmac.py
+@@ -104,14 +104,14 @@
+     _TestCase = object
+ 
+ try:
+-    import _hashlib
+-    from _hashlib import compare_digest as openssl_compare_digest
++    import _hashlib  # ty: ignore[import-not-found]
++    from _hashlib import compare_digest as openssl_compare_digest  # ty: ignore[import-not-found]
+ except ImportError:
+     _hashlib = None
+     openssl_compare_digest = None
+ 
+ try:
+-    import _sha2 as sha2
++    import _sha2 as sha2  # ty: ignore[import-not-found]
+ except ImportError:
+     sha2 = None
+ 
+@@ -141,7 +141,7 @@
+ 
+ if sys.platform == 'monty':
+     # Monty runs no class fixtures, and its hmac never imports _hashlib or _hmac.
+-    PyModuleMixin.hmac = hmac
++    PyModuleMixin.hmac = hmac  # ty: ignore[invalid-assignment]
+ 
+ 
+ @hashlib_helper.requires_builtin_hmac()
+@@ -213,7 +213,7 @@
+ 
+     def hmac_new(self, key, msg=None, digestmod=DIGESTMOD_SENTINEL):
+         """Create a HMAC object via a module-level class constructor."""
+-        return _call_newobj_func(self.hmac.HMAC, key, msg, digestmod)
++        return _call_newobj_func(self.hmac.HMAC, key, msg, digestmod)  # ty: ignore[missing-union-attribute]
+ 
+     def hmac_digest(self, key, msg=None, digestmod=DIGESTMOD_SENTINEL):
+         """Call the digest() method on a HMAC object obtained by hmac_new()."""
+@@ -225,11 +225,11 @@
+ 
+     def hmac_new(self, key, msg=None, digestmod=DIGESTMOD_SENTINEL):
+         """Create a HMAC object via a module-level function."""
+-        return _call_newobj_func(self.hmac.new, key, msg, digestmod)
++        return _call_newobj_func(self.hmac.new, key, msg, digestmod)  # ty: ignore[missing-union-attribute]
+ 
+     def hmac_digest(self, key, msg=None, digestmod=DIGESTMOD_SENTINEL):
+         """One-shot HMAC digest computation."""
+-        return _call_digest_func(self.hmac.digest, key, msg, digestmod)
++        return _call_digest_func(self.hmac.digest, key, msg, digestmod)  # ty: ignore[missing-union-attribute]
+ 
+ 
+ @hashlib_helper.requires_openssl_hashlib()
+@@ -237,10 +237,10 @@
+     """Mixin delegating to _hashlib.hmac_new() and _hashlib.hmac_digest()."""
+ 
+     def hmac_new(self, key, msg=None, digestmod=DIGESTMOD_SENTINEL):
+-        return _call_newobj_func(_hashlib.hmac_new, key, msg, digestmod)
++        return _call_newobj_func(_hashlib.hmac_new, key, msg, digestmod)  # ty: ignore[missing-union-attribute]
+ 
+     def hmac_digest(self, key, msg=None, digestmod=DIGESTMOD_SENTINEL):
+-        return _call_digest_func(_hashlib.hmac_digest, key, msg, digestmod)
++        return _call_digest_func(_hashlib.hmac_digest, key, msg, digestmod)  # ty: ignore[missing-union-attribute]
+ 
+ 
+ class ThroughBuiltinAPIMixin(BuiltinModuleMixin, CreatorMixin, DigestMixin):
+@@ -891,7 +891,7 @@
+         # assert one-shot HMAC at the same time
+         with self.subTest(key=key, msg=msg, hashname=hashname):
+             func = getattr(self.hmac, f'compute_{hashname}')
+-            self.assertTrue(callable(func))
++            self.assertTrue(callable(func))  # ty: ignore[unresolved-reference]
+             self.check_hmac_hexdigest(key, msg, hexdigest, digest_size, func)
+ 
+ 
+@@ -975,8 +975,8 @@
+         self.assertRaises(TypeError, hmac_on_key_and_msg, b"key", "msg")
+ 
+     def do_test_constructor_supported_types(self, hmac_on_key_and_msg):
+-        for tp_key in [bytes, bytearray]:
+-            for tp_msg in [bytes, bytearray, memoryview]:
++        for tp_key in [bytes, bytearray]:  # ty: ignore[unresolved-reference]
++            for tp_msg in [bytes, bytearray, memoryview]:  # ty: ignore[unresolved-reference]
+                 with self.subTest(tp_key=tp_key, tp_msg=tp_msg):
+                     h = hmac_on_key_and_msg(tp_key(self.key), tp_msg(self.msg))
+                     self.assertEqual(h.name, "hmac-sha256")
+@@ -1006,11 +1006,11 @@
+ 
+     @requires_builtin_sha2()
+     def test_constructor_with_module(self):
+-        self.do_test_constructor(self.bind_hmac_new(sha2.sha256))
++        self.do_test_constructor(self.bind_hmac_new(sha2.sha256))  # ty: ignore[missing-union-attribute]
+ 
+     @requires_builtin_sha2()
+     def test_digest_with_module(self):
+-        digest = self.hmac_digest(self.key, self.msg, sha2.sha256)
++        digest = self.hmac_digest(self.key, self.msg, sha2.sha256)  # ty: ignore[missing-union-attribute]
+         self.assertEqual(digest, binascii.unhexlify(self.res))
+ 
+ 
+@@ -1082,11 +1082,11 @@
+ 
+     @property
+     def obj_type(self):
+-        return _hashlib.HMAC
++        return _hashlib.HMAC  # ty: ignore[missing-union-attribute]
+ 
+     @property
+     def exc_type(self):
+-        return _hashlib.UnsupportedDigestmodError
++        return _hashlib.UnsupportedDigestmodError  # ty: ignore[missing-union-attribute]
+ 
+     def test_hmac_digest_digestmod_parameter(self):
+         for value in [object, 'unknown', 1234, None]:
+@@ -1100,7 +1100,7 @@
+     def test_hmac_new_xof_digestmod(self, xof_name):
+         # gh-145200: XOF digests (SHAKE) are not supported by HMAC.
+         # Verify that the error path does not leak the EVP_MAC_CTX.
+-        with self.assertRaises(_hashlib.UnsupportedDigestmodError):
++        with self.assertRaises(_hashlib.UnsupportedDigestmodError):  # ty: ignore[missing-union-attribute]
+             self.hmac_new(b'key', digestmod=xof_name)
+ 
+ 
+@@ -1186,7 +1186,7 @@
+ 
+ 
+ if sys.platform == 'monty':
+-    PySanityTestCase.hmac_class = hmac.HMAC
++    PySanityTestCase.hmac_class = hmac.HMAC  # ty: ignore[invalid-assignment]
+     PySanityTestCase.digestname = 'sha256'
+     PySanityTestCase.digest_size = 32
+     PySanityTestCase.block_size = 64
+@@ -1199,7 +1199,7 @@
+     @classmethod
+     def setUpClass(cls):
+         super().setUpClass()
+-        cls.hmac_class = _hashlib.HMAC
++        cls.hmac_class = _hashlib.HMAC  # ty: ignore[missing-union-attribute]
+         cls.digestname = 'sha256'
+         cls.digest_size = 32
+         cls.block_size = 64
+@@ -1276,18 +1276,18 @@
+ 
+     @property
+     def gil_minsize(self):
+-        return sha2._GIL_MINSIZE
++        return sha2._GIL_MINSIZE  # ty: ignore[missing-union-attribute]
+ 
+ 
+ @hashlib_helper.requires_openssl_hashdigest('sha256')
+ class OpenSSLUpdateTestCase(UpdateTestCaseMixin, unittest.TestCase):
+ 
+     def HMAC(self, key, msg=None):
+-        return _hashlib.hmac_new(key, msg, digestmod='sha256')
++        return _hashlib.hmac_new(key, msg, digestmod='sha256')  # ty: ignore[missing-union-attribute]
+ 
+     @property
+     def gil_minsize(self):
+-        return _hashlib._GIL_MINSIZE
++        return _hashlib._GIL_MINSIZE  # ty: ignore[missing-union-attribute]
+ 
+ 
+ class BuiltinUpdateTestCase(BuiltinModuleMixin,
+@@ -1318,7 +1318,7 @@
+     def test_attributes(self):
+         # Testing if attributes are of same type.
+         h1 = hmac.HMAC.__new__(hmac.HMAC)
+-        h1._init_old(b"key", b"msg", digestmod="sha256")
++        h1._init_old(b"key", b"msg", digestmod="sha256")  # ty: ignore[missing-attribute]
+         self.assertIsNone(h1._hmac)
+         self.assertIsNotNone(h1._inner)
+         self.assertIsNotNone(h1._outer)
+@@ -1333,7 +1333,7 @@
+     def test_realcopy(self):
+         # Testing if the copy method created a real copy.
+         h1 = hmac.HMAC.__new__(hmac.HMAC)
+-        h1._init_old(b"key", b"msg", digestmod="sha256")
++        h1._init_old(b"key", b"msg", digestmod="sha256")  # ty: ignore[missing-attribute]
+         h2 = h1.copy()
+         # Using id() in case somebody has overridden __eq__/__ne__.
+         self.assertNotEqual(id(h1), id(h2))
+@@ -1453,28 +1453,28 @@
+ 
+     def test_bytearray(self):
+         # Testing bytearrays of same lengths, same values
+-        a, b = bytearray(b"foobar"), bytearray(b"foobar")
++        a, b = bytearray(b"foobar"), bytearray(b"foobar")  # ty: ignore[unresolved-reference]
+         self.assert_digest_equal(a, b)
+ 
+         # Testing bytearrays of different lengths
+-        a, b = bytearray(b"foobar"), bytearray(b"foo")
++        a, b = bytearray(b"foobar"), bytearray(b"foo")  # ty: ignore[unresolved-reference]
+         self.assert_digest_not_equal(a, b)
+ 
+         # Testing bytearrays of same lengths, different values
+-        a, b = bytearray(b"foobar"), bytearray(b"foobaz")
++        a, b = bytearray(b"foobar"), bytearray(b"foobaz")  # ty: ignore[unresolved-reference]
+         self.assert_digest_not_equal(a, b)
+ 
+     def test_mixed_types(self):
+         # Testing byte and bytearray of same lengths, same values
+-        a, b = bytearray(b"foobar"), b"foobar"
++        a, b = bytearray(b"foobar"), b"foobar"  # ty: ignore[unresolved-reference]
+         self.assert_digest_equal(a, b)
+ 
+         # Testing byte bytearray of different lengths
+-        a, b = bytearray(b"foobar"), b"foo"
++        a, b = bytearray(b"foobar"), b"foo"  # ty: ignore[unresolved-reference]
+         self.assert_digest_not_equal(a, b)
+ 
+         # Testing byte and bytearray of same lengths, different values
+-        a, b = bytearray(b"foobar"), b"foobaz"
++        a, b = bytearray(b"foobar"), b"foobaz"  # ty: ignore[unresolved-reference]
+         self.assert_digest_not_equal(a, b)
+ 
+     def test_string(self):
+@@ -1516,7 +1516,7 @@
+ 
+ 
+ class HMACCompareDigestTestCase(CompareDigestMixin, unittest.TestCase):
+-    compare_digest = hmac.compare_digest
++    compare_digest = hmac.compare_digest  # ty: ignore[incompatible-method-override]
+ 
+     def test_compare_digest_func(self):
+         if openssl_compare_digest is not None:
+@@ -1531,7 +1531,7 @@
+ 
+ 
+ class OperatorCompareDigestTestCase(CompareDigestMixin, unittest.TestCase):
+-    compare_digest = operator_compare_digest
++    compare_digest = operator_compare_digest  # ty: ignore[incompatible-method-override]
+ 
+ 
+ class PyMiscellaneousTests(unittest.TestCase):
+@@ -1585,30 +1585,30 @@
+                 return h
+ 
+         with warnings.catch_warnings():
+-            warnings.simplefilter('error', RuntimeWarning)
+-            with self.assertRaises(RuntimeWarning):
+-                hmac.HMAC(b'a', b'b', digestmod=MockCrazyHash)
++            warnings.simplefilter('error', RuntimeWarning)  # ty: ignore[unresolved-reference]
++            with self.assertRaises(RuntimeWarning):  # ty: ignore[unresolved-reference]
++                hmac.HMAC(b'a', b'b', digestmod=MockCrazyHash)  # ty: ignore[invalid-argument-type]
+                 self.fail('Expected warning about missing block_size')
+-            with self.assertRaises(RuntimeWarning):
+-                hmac.digest(b'a', b'b', MockCrazyHash)
++            with self.assertRaises(RuntimeWarning):  # ty: ignore[unresolved-reference]
++                hmac.digest(b'a', b'b', MockCrazyHash)  # ty: ignore[invalid-argument-type]
+                 self.fail('Expected warning about missing block_size')
+ 
+-            MockCrazyHash.block_size = 1
+-            with self.assertRaises(RuntimeWarning):
+-                hmac.HMAC(b'a', b'b', digestmod=MockCrazyHash)
++            MockCrazyHash.block_size = 1  # ty: ignore[missing-attribute]
++            with self.assertRaises(RuntimeWarning):  # ty: ignore[unresolved-reference]
++                hmac.HMAC(b'a', b'b', digestmod=MockCrazyHash)  # ty: ignore[invalid-argument-type]
+                 self.fail('Expected warning about small block_size')
+-            with self.assertRaises(RuntimeWarning):
+-                hmac.digest(b'a', b'b', MockCrazyHash)
++            with self.assertRaises(RuntimeWarning):  # ty: ignore[unresolved-reference]
++                hmac.digest(b'a', b'b', MockCrazyHash)  # ty: ignore[invalid-argument-type]
+                 self.fail('Expected warning about small block_size')
+ 
+         # gh-155428: hmac.HMAC() and hmac.digest() must both
+         # fall back to the default block size (64 for SHA-256).
+         expect = hmac.digest(b'a', b'b', 'sha256')
+         with warnings.catch_warnings():
+-            warnings.simplefilter('ignore', RuntimeWarning)
+-            h = hmac.HMAC(b'a', b'b', digestmod=MockCrazyHash)
++            warnings.simplefilter('ignore', RuntimeWarning)  # ty: ignore[unresolved-reference]
++            h = hmac.HMAC(b'a', b'b', digestmod=MockCrazyHash)  # ty: ignore[invalid-argument-type]
+             self.assertEqual(h.digest(), expect)
+-            self.assertEqual(hmac.digest(b'a', b'b', MockCrazyHash), expect)
++            self.assertEqual(hmac.digest(b'a', b'b', MockCrazyHash), expect)  # ty: ignore[invalid-argument-type]
+ 
+     @hashlib_helper.requires_hashdigest('sha256')
+     def test_with_fallback(self):
+@@ -1626,7 +1626,7 @@
+     def test_hmac_digest_reject_memoryview_for_key(self):
+         hmac = import_fresh_module("hmac", blocked=["_hashlib", "_hmac"])
+         with self.assertRaises(TypeError):
+-            hmac.digest(memoryview(b"small"), b"world", "md5")
++            hmac.digest(memoryview(b"small"), b"world", "md5")  # ty: ignore[unresolved-reference]
+ 
+     @hashlib_helper.requires_openssl_hashdigest("md5")
+     @bigmemtest(size=_4G + 5, memuse=2, dry_run=False)
+@@ -1688,7 +1688,7 @@
+ 
+     def assert_hmac_blake_correctness(self, digest, key, msg, hashfunc):
+         self.assertIsInstance(digest, bytes)
+-        expect = hmac._compute_digest_fallback(key, msg, hashfunc)
++        expect = hmac._compute_digest_fallback(key, msg, hashfunc)  # ty: ignore[missing-attribute]
+         self.assertEqual(digest, expect)
+ 
+     def test_compute_blake2b_32(self):

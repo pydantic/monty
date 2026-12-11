@@ -1,0 +1,22 @@
+Check the key against bytes alone: Monty has no bytearray, so naming it raises NameError.
+
+--- a/hmac.py
++++ b/hmac.py
+@@ -88,7 +88,7 @@
+                    recommended, though not required for legacy API reasons.
+         """
+ 
+-        if not isinstance(key, (bytes, bytearray)):
++        if not isinstance(key, bytes):
+             raise TypeError(f"key: expected bytes or bytearray, "
+                             f"but got {type(key).__name__!r}")
+ 
+@@ -262,7 +262,7 @@
+ 
+ 
+ def _compute_digest_fallback(key, msg, digest):
+-    if not isinstance(key, (bytes, bytearray)):
++    if not isinstance(key, bytes):
+         raise TypeError(f"key: expected bytes or bytearray, "
+                         f"but got {type(key).__name__!r}")
+     digest_cons = _get_digest_constructor(digest)
