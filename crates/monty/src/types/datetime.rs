@@ -1194,19 +1194,15 @@ impl<'h> HeapObjectRead<'h, DateTime> {
             second,
             microsecond,
             tzinfo,
+            fold,
         } = DatetimeReplaceArgs::from_args(args, vm)?;
 
-        // `tzinfo` is `Some(v)` only when the caller actually passed the kwarg;
-        // absent → preserve existing tzinfo. The guard has to span `from_components`,
-        // which is where the new datetime takes its own reference: an argument built
-        // in the call, `replace(tzinfo=timezone(...))`, has no other holder until then.
+        // `tzinfo` is `Some(v)` only when the caller passed it; absent → preserve
+        // existing tzinfo. The guard has to span `datetime_with_zone`, which is where
+        // the new datetime takes its own reference: an argument built in the call,
+        // `replace(tzinfo=timezone(...))`, has no other holder until then.
         defer_drop_mut!(tzinfo, vm);
-        let (new_tz, new_tz_ref) = match &*tzinfo {
-            None => (current_tz, current_tz_ref),
-            Some(tzinfo_value) => tzinfo_from_value(tzinfo_value, vm.heap, vm.interns)?,
-        };
-
-        let new_dt = from_components(
+        let new_naive = civil_datetime(
             year.map_or_else(|| i32::from(naive.date().year()), |CInt(new)| new),
             month.map_or_else(|| i32::from(naive.month()), |CInt(new)| new),
             day.map_or_else(|| i32::from(naive.day()), |CInt(new)| new),
@@ -1214,37 +1210,45 @@ impl<'h> HeapObjectRead<'h, DateTime> {
             minute.map_or_else(|| i32::from(naive.minute()), |CInt(new)| new),
             second.map_or_else(|| i32::from(naive.second()), |CInt(new)| new),
             microsecond.map_or_else(|| naive.subsec_nanosecond() / 1_000, |CInt(new)| new),
-            new_tz,
-            new_tz_ref,
-            vm.heap,
+            fold.map_or(0, |CInt(new)| new),
         )?;
+        let (new_tz, new_tz_ref) = match &*tzinfo {
+            None => (current_tz, current_tz_ref),
+            Some(tzinfo_value) => tzinfo_from_value(tzinfo_value, vm.heap, vm.interns)?,
+        };
+
+        let new_dt = datetime_with_zone(new_naive, new_tz, new_tz_ref, vm.heap)?;
         Ok(Value::allocate(new_dt, vm.heap))
     }
 }
 
-/// Keyword arguments for `datetime.replace()`. All keyword-only; absent fields
-/// inherit the existing datetime component via `map_or_else` at the call
-/// site. `tzinfo` uses `Option<Value>` to distinguish "kwarg absent" (preserve
-/// existing) from "tzinfo=None" (clear).
+/// Optional positional-or-keyword arguments for `datetime.replace()`.
+///
+/// Absent fields inherit the existing datetime component via `map_or_else` at
+/// the call site. `tzinfo` uses `Option<Value>` to distinguish an omitted
+/// argument (preserve existing) from `None` (clear). `fold` is keyword-only and
+/// validated (0 or 1) for CPython parity, though Monty does not store it.
 #[derive(FromArgs)]
-#[from_args(name = "replace")]
+#[from_args(name = "replace", style = c_named, at_most_total)]
 struct DatetimeReplaceArgs {
-    #[from_args(kw_only, default)]
+    #[from_args(default)]
     year: Option<CInt>,
-    #[from_args(kw_only, default)]
+    #[from_args(default)]
     month: Option<CInt>,
-    #[from_args(kw_only, default)]
+    #[from_args(default)]
     day: Option<CInt>,
-    #[from_args(kw_only, default)]
+    #[from_args(default)]
     hour: Option<CInt>,
-    #[from_args(kw_only, default)]
+    #[from_args(default)]
     minute: Option<CInt>,
-    #[from_args(kw_only, default)]
+    #[from_args(default)]
     second: Option<CInt>,
-    #[from_args(kw_only, default)]
+    #[from_args(default)]
     microsecond: Option<CInt>,
-    #[from_args(kw_only, default)]
+    #[from_args(default)]
     tzinfo: Option<Value>,
+    #[from_args(kw_only, default)]
+    fold: Option<CInt>,
 }
 
 pub(crate) struct PyDateTimeImpl;
