@@ -1,0 +1,21 @@
+# Not a member of Monty's uv workspace (see `exclude` in the root pyproject.toml), so pydantic-ai stays out of uv.lock.
+[project]
+name = "pyversion-survey"
+version = "0"
+description = "Which Python version do LLMs write correctly? Informs whether Monty targets 3.14 or 3.15."
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic-ai-slim[anthropic,google,openai]>=2.63",
+]
+
+[tool.uv]
+package = false
+# the root pyproject.toml's supply-chain settings, which a non-member does not inherit
+exclude-newer = "7 days"
+exclude-newer-package = { certifi = "0 days" }
+
+[tool.ruff]
+extend = "../../pyproject.toml"
+target-version = "py312"
+include = ["pyversion_survey/*.py"]
+extend-exclude = ["pyversion_survey/cases"]
