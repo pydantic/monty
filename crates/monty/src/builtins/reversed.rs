@@ -5,7 +5,7 @@ use crate::{
     bytecode::VM,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     heap::HeapData,
-    types::{List, iter::collect_owned_iterable},
+    types::{List, Range, RangeIterator, iter::collect_owned_iterable},
     value::Value,
 };
 
@@ -22,10 +22,18 @@ struct ReversedArgs {
 
 /// Implementation of the reversed() builtin function.
 ///
-/// Returns a list with elements in reverse order.
-/// Note: In Python this returns an iterator, but we return a list for simplicity.
+/// Returns a lazy `range_iterator` for `range` objects (matching CPython and avoiding
+/// eager materialization of large ranges) and a reversed list for other sequences.
 pub fn builtin_reversed(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let ReversedArgs { sequence } = ReversedArgs::from_args(args, vm)?;
+
+    let reversed_range = sequence
+        .read_as::<Range>(vm.heap)
+        .map(|range| RangeIterator::allocate_reversed(range.get(vm.heap), vm));
+    if let Some(result) = reversed_range {
+        sequence.drop_with(vm);
+        return result;
+    }
 
     // Being iterable is not enough: CPython needs `__reversed__`, or
     // `__len__` + `__getitem__`. Check before iterating so unordered and

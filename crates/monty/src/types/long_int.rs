@@ -911,7 +911,7 @@ pub(crate) fn call_subtype_descriptor<'h>(
 }
 
 /// Formats large integers consistently across interned and heap storage.
-fn bigint_repr_fmt(value: &BigInt, f: &mut impl Write) -> RunResult<()> {
+pub(crate) fn bigint_repr_fmt(value: &BigInt, f: &mut impl Write) -> RunResult<()> {
     check_bigint_str_digits_limit(value)?;
     Ok(write!(f, "{value}")?)
 }

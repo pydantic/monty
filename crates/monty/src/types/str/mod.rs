@@ -580,7 +580,7 @@ fn str_getitem<'h>(s: &PyStr<'h>, key: &Value, vm: &mut VM<'h>) -> RunResult<Val
         let text = s.as_str(vm);
         let length = s.checked_char_len(vm)?;
         let ascii = length == text.len();
-        if slice.step.unwrap_or(1) == 1 {
+        if slice.is_unit_step() {
             let (start, stop, _) = slice.indices(length)?;
             if start >= stop {
                 return Ok(Value::from_str("", vm.heap));

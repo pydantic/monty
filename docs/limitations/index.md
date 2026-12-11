@@ -157,7 +157,7 @@ Each links to the page that owns it, which is where the full account lives:
     empty `AssertionError`.
     Turn it off with `assert_message_annotations=False` on `checkout()`
     ([assert.md](assert.md)).
-- **`enumerate`, `zip` and `reversed` are eager**, not lazy.
+- **`enumerate`, `zip` and most `reversed` calls are eager**, not lazy (`reversed(range(...))` is lazy).
     So `enumerate(itertools.count())` runs until a resource limit trips ([builtins.md](builtins.md)).
     `map` and `filter` are lazy. Their callbacks can suspend when driven by `list()` or `for`.
     `sorted()` runs those callbacks synchronously ([iter.md](iter.md)).

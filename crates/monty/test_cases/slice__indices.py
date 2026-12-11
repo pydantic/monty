@@ -70,3 +70,13 @@ for sl in [
 ]:
     start, stop, step = sl.indices(len(seq))
     assert [seq[i] for i in range(start, stop, step)] == seq[sl]
+
+# Arbitrary-precision slice bounds and lengths
+assert slice(10**30).indices(10**25) == (0, 10**25, 1)
+assert slice(-(10**30), 10**30, -1).indices(10**25) == (-1, 10**25 - 1, -1)
+assert slice(10**20, 10**25, 10**10).indices(10**30) == (10**20, 10**25, 10**10)
+try:
+    slice(1, 2).indices(-(10**30))
+    assert False, 'expected ValueError for negative bigint length'
+except ValueError as exc:
+    assert str(exc) == 'length should not be negative'
