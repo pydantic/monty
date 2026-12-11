@@ -6,7 +6,7 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    heap::{DropGuard, DropWithContext, HeapId, HeapReadMut},
+    heap::{DropGuard, DropWithContext, Heap, HeapId, HeapReadMut},
     resource_checks::check_estimated_size,
     types::{
         Tuple, TupleVec,
@@ -24,6 +24,8 @@ use crate::{
 pub(crate) struct Batched {
     /// `None` once the source is spent, which latches the adaptor.
     source: Option<Value>,
+    #[serde(default)]
+    pub(super) source_is_sync: bool,
     n: usize,
     /// Whether a short final batch raises instead of being yielded.
     strict: bool,
@@ -32,8 +34,9 @@ pub(crate) struct Batched {
 impl Batched {
     /// Takes ownership of `source`, already resolved by `py_iter`; `n` is
     /// validated as at least one by the constructor.
-    pub(crate) fn new(source: Value, n: usize, strict: bool) -> Self {
+    pub(crate) fn new(source: Value, n: usize, strict: bool, heap: &Heap) -> Self {
         Self {
+            source_is_sync: source.is_sync_iterable(heap),
             source: Some(source),
             n,
             strict,

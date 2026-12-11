@@ -41,7 +41,7 @@ pub fn builtin_next(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     };
     // Only bypass the handler for sources known not to call Python. All other iterators
     // get the handler before dispatch, even if they currently always finish inline.
-    if let Some(result) = PyValue::native_iterator(&iterator, vm).map(|mut native| native.next_sync(vm)) {
+    if let Some(result) = PyValue::sync_iterator(&iterator, vm).map(|mut native| native.next_sync(vm)) {
         iterator.drop_with(vm);
         let default = DropGuard::new(default, vm);
         return Ok(CallResult::Value(result?.unwrap_or_else(|| default.into_inner())));

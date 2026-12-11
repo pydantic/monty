@@ -6,7 +6,7 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::RunResult,
-    heap::{DropWithContext, HeapId, HeapReadMut},
+    heap::{DropWithContext, Heap, HeapId, HeapReadMut},
     types::itertools::{ItertoolsIter, step::next_source},
     value::Value,
 };
@@ -19,14 +19,17 @@ use crate::{
 pub(crate) struct Cycle {
     /// The iterator being drained on the first pass; `None` once spent.
     source: Option<Value>,
+    #[serde(default)]
+    pub(super) source_is_sync: bool,
     /// Every item seen so far, replayed once `source` runs out.
     saved: Vec<Value>,
     index: usize,
 }
 
 impl Cycle {
-    pub(crate) fn new(source: Value) -> Self {
+    pub(crate) fn new(source: Value, heap: &Heap) -> Self {
         Self {
+            source_is_sync: source.is_sync_iterable(heap),
             source: Some(source),
             saved: Vec::new(),
             index: 0,

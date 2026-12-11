@@ -2559,6 +2559,13 @@ fn timeout_in_itertools_adaptor_loops() {
     }
 }
 
+#[test]
+fn timeout_collecting_repeated_set_items() {
+    for expr in ["set(itertools.cycle([1]))", "frozenset(itertools.cycle([1]))"] {
+        assert_timeout_in_builtin(&format!("import itertools\n{expr}"), expr);
+    }
+}
+
 /// Native filtering must poll even when neither its source nor its predicate dispatches bytecode.
 #[test]
 fn timeout_in_native_filter_loops() {

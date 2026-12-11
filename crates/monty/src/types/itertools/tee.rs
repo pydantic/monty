@@ -34,6 +34,8 @@ pub(crate) struct Tee {
     block: Value,
     /// How far into that block this consumer has read.
     index: usize,
+    #[serde(default)]
+    pub(super) source_is_sync: bool,
 }
 
 impl Tee {
@@ -106,11 +108,12 @@ impl TeeBlock {
 
 /// Builds `consumers` iterators over `source`, all starting at one new chain.
 pub(crate) fn new_group(source: Value, consumers: usize, vm: &mut VM<'_>) -> TupleVec {
+    let source_is_sync = source.is_sync_iterable(vm.heap);
     let block = TeeBlock::new(source);
     let block_id = vm
         .heap
         .allocate(HeapData::Itertools(ItertoolsIter::TeeBlock(Box::new(block))));
-    let tees = consumers_at(block_id, 0, consumers, vm);
+    let tees = consumers_at(block_id, 0, consumers, source_is_sync, vm);
     // The allocation's own reference belongs to no consumer, so it goes here.
     Value::Ref(block_id).drop_with(vm);
     tees
@@ -127,17 +130,19 @@ pub(crate) fn fork_group(tee: &Value, consumers: usize, vm: &mut VM<'_>) -> Opti
     let ItertoolsIter::Tee(existing) = read.get(vm.heap) else {
         return None;
     };
-    let (block, index) = (existing.block.clone_with_heap(vm.heap), existing.index);
+    let block = existing.block.clone_with_heap(vm.heap);
+    let index = existing.index;
+    let source_is_sync = existing.source_is_sync;
     drop(read);
     defer_drop!(block, vm);
     let Value::Ref(block_id) = block else {
         unreachable!("a tee's block is always a heap value")
     };
-    Some(consumers_at(*block_id, index, consumers, vm))
+    Some(consumers_at(*block_id, index, consumers, source_is_sync, vm))
 }
 
 /// Makes `consumers` iterators, each reading `block_id` from `index`.
-fn consumers_at(block_id: HeapId, index: usize, consumers: usize, vm: &mut VM<'_>) -> TupleVec {
+fn consumers_at(block_id: HeapId, index: usize, consumers: usize, source_is_sync: bool, vm: &mut VM<'_>) -> TupleVec {
     let mut tees = TupleVec::with_capacity(consumers);
     for _ in 0..consumers {
         // Each consumer owns one reference to the block.
@@ -145,6 +150,7 @@ fn consumers_at(block_id: HeapId, index: usize, consumers: usize, vm: &mut VM<'_
         let tee = ItertoolsIter::Tee(Tee {
             block: Value::Ref(block_id),
             index,
+            source_is_sync,
         });
         tees.push(Value::allocate(tee, vm.heap));
     }
