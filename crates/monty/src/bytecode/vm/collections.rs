@@ -19,7 +19,7 @@ impl VM<'_> {
     /// Builds a list from the top n stack values.
     pub(super) fn build_list(&mut self, count: usize) {
         let items = self.pop_n(count);
-        self.push(List::allocate(items, self.heap));
+        self.push(List::allocate_packed(items, self.heap));
     }
 
     /// Builds a tuple from the top n stack values.
@@ -144,7 +144,7 @@ impl VM<'_> {
                 .and_then(|id| this.heap.read_as::<List>(id))
                 .ok_or_else(|| RunError::internal("ListExtend: expected list on stack"))?;
             let items = collect_iterable(iterable, this)?;
-            list.get_mut(this.heap).extend_owned(items);
+            list.extend_values(this, items)?;
         }
 
         // Push list_ref back on the stack (don't drop it)
@@ -473,7 +473,7 @@ impl VM<'_> {
                     .check_allocation(capacity.saturating_mul(VALUE_SIZE))?;
                 this.stack.reserve_exact(count);
             }
-            this.stack.extend(items.cloned(this.heap).rev());
+            items.extend_cloned_reversed(&mut this.stack, this.heap);
             return Ok(());
         }
         let items = unpack_exact(value, count, this)?;
@@ -532,7 +532,7 @@ impl VM<'_> {
 
         // Middle items as a list (starred target)
         let middle_list: Vec<Value> = items.drain(before..).collect();
-        this.push(List::allocate(middle_list, this.heap));
+        this.push(List::allocate_packed(middle_list, this.heap));
 
         // Before items
         for item in items.drain(..).rev() {
