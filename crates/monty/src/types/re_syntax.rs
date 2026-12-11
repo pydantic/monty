@@ -58,6 +58,27 @@ pub(crate) fn translate(pattern: ReInput<'_>, flags: u16, tracker: &ResourceTrac
     translator.finish()
 }
 
+/// Capture group metadata needed to parse and validate a replacement template.
+#[derive(Clone, Copy)]
+pub(super) enum CaptureGroups<'a> {
+    /// A compiled regex (used by `re.sub` and `Pattern.sub`).
+    Regex(&'a Regex),
+    /// A materialized match's capture count and `(name, index)` pairs (used by `Match.expand`).
+    Match {
+        captures_len: usize,
+        named_groups: &'a [(String, usize)],
+    },
+}
+
+impl CaptureGroups<'_> {
+    fn captures_len(self) -> usize {
+        match self {
+            Self::Regex(pattern) => pattern.captures_len(),
+            Self::Match { captures_len, .. } => captures_len,
+        }
+    }
+}
+
 /// A replacement's cooked literals and the capture references interleaved between them.
 pub(super) struct Replacement<'a> {
     pub(super) literals: Cow<'a, [u8]>,
@@ -67,7 +88,11 @@ pub(super) struct Replacement<'a> {
 
 impl<'a> Replacement<'a> {
     /// Parses and validates a replacement even if there are no matches to expand.
-    pub(super) fn parse(input: ReInput<'a>, pattern: &Regex, tracker: &ResourceTracker) -> RunResult<Self> {
+    pub(super) fn parse(
+        input: ReInput<'a>,
+        capture_groups: CaptureGroups<'_>,
+        tracker: &ResourceTracker,
+    ) -> RunResult<Self> {
         let bytes = input.as_bytes();
         if !bytes.contains(&b'\\') {
             return Ok(Self {
@@ -84,7 +109,7 @@ impl<'a> Replacement<'a> {
         while let Some(token) = source.get()? {
             tracker.check_time_every(i)?;
             i += 1;
-            match replacement_item(token, &mut source, pattern, &mut names, tracker)? {
+            match replacement_item(token, &mut source, capture_groups, &mut names, tracker)? {
                 ReplacementItem::Group(group) => {
                     push_checked(&mut groups, (literals.len(), group), tracker)?;
                 }
@@ -118,7 +143,7 @@ enum ReplacementItem {
 fn replacement_item<'p>(
     token: Token,
     source: &mut Tokenizer<'_>,
-    pattern: &'p Regex,
+    capture_groups: CaptureGroups<'p>,
     names: &mut Option<ReplacementNames<'p>>,
     tracker: &ResourceTracker,
 ) -> RunResult<ReplacementItem> {
@@ -130,13 +155,13 @@ fn replacement_item<'p>(
             }
             let name = source.get_until('>', "group name")?;
             if name.bytes().all(|c| c.is_ascii_digit()) {
-                return replacement_group(source, &name, name.len() + 1, pattern.captures_len())
+                return replacement_group(source, &name, name.len() + 1, capture_groups.captures_len())
                     .map(ReplacementItem::Group);
             }
             source.check_group_name(&name, 1)?;
             let names = match names {
                 Some(names) => names,
-                None => names.insert(ReplacementNames::new(pattern, tracker)?),
+                None => names.insert(ReplacementNames::new(capture_groups, tracker)?),
             };
             if let Some(group) = names.group(&name) {
                 Ok(ReplacementItem::Group(group))
@@ -146,7 +171,7 @@ fn replacement_item<'p>(
                 Err(SimpleException::new(ExcType::IndexError, Some(message.finish_raw()?)).into())
             }
         }
-        Token::Escape(c @ '0'..='9') => replacement_number(c, source, pattern.captures_len()),
+        Token::Escape(c @ '0'..='9') => replacement_number(c, source, capture_groups.captures_len()),
         Token::Escape(c) => Ok(ReplacementItem::Literal(match c {
             'a' => Token::Char('\x07'),
             'b' => Token::Char('\x08'),
@@ -166,16 +191,27 @@ fn replacement_item<'p>(
 struct ReplacementNames<'p>(Vec<(&'p str, usize)>);
 
 impl<'p> ReplacementNames<'p> {
-    /// Preflights the engine's iterator buffer and this template's name index.
-    fn new(pattern: &'p Regex, tracker: &ResourceTracker) -> RunResult<Self> {
-        // `capture_names()` allocates a slot for every group, including unnamed ones.
-        tracker.check_allocation(pattern.captures_len().saturating_mul(size_of::<Option<&str>>()))?;
-        let mut entries = Vec::new();
-        for (index, name) in pattern.capture_names().enumerate() {
-            if let Some(name) = name {
-                push_checked(&mut entries, (name, index), tracker)?;
+    /// Preflights the name index (and the engine's iterator buffer for compiled regexes).
+    fn new(capture_groups: CaptureGroups<'p>, tracker: &ResourceTracker) -> RunResult<Self> {
+        let mut entries = match capture_groups {
+            CaptureGroups::Regex(pattern) => {
+                // `capture_names()` allocates a slot for every group, including unnamed ones.
+                tracker.check_allocation(pattern.captures_len().saturating_mul(size_of::<Option<&str>>()))?;
+                let mut entries = Vec::new();
+                for (index, name) in pattern.capture_names().enumerate() {
+                    if let Some(name) = name {
+                        push_checked(&mut entries, (name, index), tracker)?;
+                    }
+                }
+                entries
             }
-        }
+            CaptureGroups::Match { named_groups, .. } => {
+                tracker.check_allocation(named_groups.len().saturating_mul(size_of::<(&str, usize)>()))?;
+                let mut entries = Vec::with_capacity(named_groups.len());
+                entries.extend(named_groups.iter().map(|(name, index)| (name.as_str(), *index)));
+                entries
+            }
+        };
         entries.sort_unstable_by_key(|&(name, _)| name);
         Ok(Self(entries))
     }
