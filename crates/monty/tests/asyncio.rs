@@ -81,6 +81,37 @@ fn allow_eager_await_keeps_existing_resume_semantics() {
     assert_eq!(done.into_complete().unwrap(), MontyObject::int(42));
 }
 
+/// The scheduler owns the outer task and the pending host call owns the inner task.
+#[test]
+fn pending_task_handles_survive_dump() {
+    let code = r"
+import asyncio
+
+async def child():
+    return await asyncio.create_task(foo())
+
+await asyncio.create_task(child())
+";
+    let (state, calls) = drive_to_resolve_futures(start_external(code));
+    assert_eq!(calls.len(), 1);
+    let progress = RunProgress::ResolveFutures(state);
+    let bytes = dump("test.py", None, &[], SessionRef::Running(&progress)).unwrap();
+    let Session::Running(loaded) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected a running session");
+    };
+    for progress in [progress, *loaded] {
+        let result = progress
+            .into_resolve_futures()
+            .unwrap()
+            .resume(
+                vec![(calls[0], ExtFunctionResult::Return(MontyObject::int(42)))],
+                PrintWriter::Stdout,
+            )
+            .unwrap();
+        assert_eq!(result.into_complete().unwrap(), MontyObject::int(42));
+    }
+}
+
 /// A discarded Task handle must stay alive until its completion is delivered.
 ///
 /// The creator parks on an external call, the scheduler runs the fire-and-forget

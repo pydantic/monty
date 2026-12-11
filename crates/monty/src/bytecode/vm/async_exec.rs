@@ -20,8 +20,8 @@ use super::{
 use crate::{
     asyncio::{
         AwaitedGather, Awaiter, CallId, Coroutine, CoroutineState, ExternalFuture, ExternalFutureState, GatherFuture,
-        GatherState, PendingChildren, TaskFuture, TaskFutureState, TaskId, UnawaitedWait, WaitCondition, WaitFuture,
-        WaitFutureState, WaitPending,
+        GatherState, PendingChildren, TaskFuture, TaskFutureState, TaskHandle, TaskId, UnawaitedWait, WaitCondition,
+        WaitFuture, WaitFutureState, WaitPending,
     },
     bytecode::vm::scheduler::SerializedTaskFrame,
     defer_drop, defer_drop_mut,
@@ -467,7 +467,7 @@ impl<'h> VM<'h> {
     }
 
     /// Spawns the task behind a Python-visible `asyncio.Task` handle.
-    pub(crate) fn spawn_python_task(&mut self, coroutine_id: HeapId, handle: HeapId) -> Option<TaskId> {
+    pub(crate) fn spawn_python_task(&mut self, coroutine_id: HeapId, handle: &TaskHandle) -> Option<TaskId> {
         self.scheduler.spawn_python_task(self.heap, coroutine_id, handle)
     }
 
@@ -479,7 +479,11 @@ impl<'h> VM<'h> {
     /// the way a coroutine body would. A terminal error (a resource limit, say)
     /// cannot be cached, so it propagates from `create_task` instead of letting
     /// the program continue past it.
-    pub(crate) fn start_wait_task(&mut self, wait: HeapObjectRead<'h, WaitFuture>, handle: HeapId) -> RunResult<()> {
+    pub(crate) fn start_wait_task(
+        &mut self,
+        wait: HeapObjectRead<'h, WaitFuture>,
+        handle: &TaskHandle,
+    ) -> RunResult<()> {
         let result = self.await_wait_future(&wait, Awaiter::user_task(handle, self.heap));
         drop(wait);
         match result {
@@ -499,12 +503,9 @@ impl<'h> VM<'h> {
 
     /// Gives a `create_task` handle its final state without running anything,
     /// for an awaitable that had already settled or could not start.
-    pub(crate) fn settle_task_handle(&mut self, handle: HeapId, state: TaskFutureState) {
-        let HeapReadOutput::Task(task) = self.heap.read(handle) else {
-            unreachable!("create_task allocated a non-task handle")
-        };
+    pub(crate) fn settle_task_handle(&mut self, handle: &TaskHandle, state: TaskFutureState) {
         // drop-lint: ignore drop asyncio::TaskFutureState — TODO: triage refcount finding.
-        task.get_mut(self.heap).state = state;
+        handle.read(self.heap).get_mut(self.heap).state = state;
     }
 
     /// Awaits an `asyncio.wait()` future.
@@ -1451,10 +1452,8 @@ impl<'h> VM<'h> {
     /// Stores `value` on the heap task `handle` and returns its waiters, or an
     /// empty list when the task already settled. The task keeps its own clone;
     /// the caller still owns `value`.
-    fn record_task_success(&mut self, handle: HeapId, value: &Value) -> Vec<Awaiter> {
-        let HeapReadOutput::Task(task) = self.heap.read(handle) else {
-            panic!("record_task_success: handle is not a Task")
-        };
+    fn record_task_success(&mut self, handle: &TaskHandle, value: &Value) -> Vec<Awaiter> {
+        let task = handle.read(self.heap);
         if !matches!(task.get(self.heap).state, TaskFutureState::Pending) {
             return Vec::new();
         }
@@ -1466,10 +1465,8 @@ impl<'h> VM<'h> {
 
     /// Stores `error` on the heap task `handle` and returns its waiters, or an
     /// empty list when the task already settled.
-    fn record_task_failure(&mut self, handle: HeapId, error: &RunError) -> Vec<Awaiter> {
-        let HeapReadOutput::Task(task) = self.heap.read(handle) else {
-            panic!("record_task_failure: handle is not a Task")
-        };
+    fn record_task_failure(&mut self, handle: &TaskHandle, error: &RunError) -> Vec<Awaiter> {
+        let task = handle.read(self.heap);
         if !matches!(task.get(self.heap).state, TaskFutureState::Pending) {
             return Vec::new();
         }
@@ -1514,7 +1511,7 @@ impl<'h> VM<'h> {
                         awaiter = next;
                         value = result;
                     }
-                    Awaiter::UserTask { task } => {
+                    Awaiter::UserTask { ref task } => {
                         let mut waiters = this.record_task_success(task, &value);
                         if waiters.is_empty() {
                             value.drop_with(this);
@@ -1575,7 +1572,7 @@ impl<'h> VM<'h> {
                         }
                         break;
                     }
-                    Awaiter::UserTask { task } => {
+                    Awaiter::UserTask { ref task } => {
                         let mut waiters = this.record_task_failure(task, &error);
                         if waiters.is_empty() {
                             break;
