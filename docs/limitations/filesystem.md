@@ -361,6 +361,14 @@ escapes. That matches CPython, and reveals nothing about the target.
 external processes can observe partial state between writes. See the design
 note in [open.md](open.md).
 
+## Python `OSAccess` timestamps
+
+[`OSAccess`][pydantic_monty.OSAccess] records modification times for file writes and directory
+entry changes made through the virtual filesystem. These timestamps use the host clock,
+independently of the session clock policy. Changes made directly to a backing file object or
+to data behind a callback are outside that tracking. The virtual filesystem reports
+`st_mtime` for both `st_atime` and `st_ctime`.
+
 ## Python `OSAccess` exception attributes
 
 [`OSAccess`][pydantic_monty.OSAccess] raises filesystem `OSError`s (including subclasses) with a message only.

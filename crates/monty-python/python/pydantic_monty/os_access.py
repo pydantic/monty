@@ -9,6 +9,7 @@ import os
 import stat
 import time
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import (
     TYPE_CHECKING,
@@ -918,6 +919,19 @@ class AbstractFile(Protocol):
 Tree: TypeAlias = 'dict[str, AbstractFile | Tree]'
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class _EntryKey:
+    """Hash a live tree entry by identity, including after copying the tree."""
+
+    entry: AbstractFile | Tree
+
+    def __hash__(self) -> int:
+        return id(self.entry)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _EntryKey) and self.entry is other.entry
+
+
 def _is_file(entry: None | AbstractFile | Tree) -> TypeGuard[AbstractFile]:
     return hasattr(entry, 'path')
 
@@ -1179,7 +1193,11 @@ class OSAccess(AbstractOS):
         self.max_sleep = max_sleep
         self.max_total_file_bytes = _check_byte_cap('max_total_file_bytes', max_total_file_bytes)
         # Initialize tree with root directory - / is always present
-        self._tree = {'/': {}}
+        root: Tree = {}
+        self._tree = {'/': root}
+        mtime = time.time()
+        # Track the live tree entries by identity, so moving a name preserves its timestamp.
+        self._mtimes = {_EntryKey(root): mtime}
         root_dir = PurePosixPath(root_dir)
         assert root_dir.is_absolute(), f'Root directory must be absolute, got {root_dir}'
         for file in self.files:
@@ -1191,6 +1209,7 @@ class OSAccess(AbstractOS):
             for part in dir_parts:
                 entry = subtree.setdefault(part, {})
                 if _is_dir(entry):
+                    self._mtimes[_EntryKey(entry)] = mtime
                     subtree = entry
                 else:
                     raise ValueError(f'Cannot put file {file} within sub-directory of file {entry}')
@@ -1198,7 +1217,10 @@ class OSAccess(AbstractOS):
             entry = subtree.get(name)
             if _is_dir(entry):
                 raise ValueError(f'Cannot put file {file} at path of directory {entry}')
+            if _is_file(entry):
+                del self._mtimes[_EntryKey(entry)]
             subtree[name] = file
+            self._mtimes[_EntryKey(file)] = mtime
         # bytes held by `MemoryFile`s in the tree, charged against `max_total_file_bytes`
         self._memory_bytes = sum(_content_size(f.content) for f in self.files if isinstance(f, MemoryFile))
 
@@ -1328,6 +1350,7 @@ class OSAccess(AbstractOS):
         elif self.max_total_file_bytes is not None and new_size > self.max_total_file_bytes:
             raise OSError(errno.ENOSPC, 'No space left on device', str(file_path))
         entry.write_content(content[:offset] + data + content[end:])
+        self._mark_file_modified(entry)
         return len(data)
 
     def _append(self, path: PurePosixPath, data: bytes | str) -> None:
@@ -1344,6 +1367,8 @@ class OSAccess(AbstractOS):
                 bytes_content = content if isinstance(content, bytes) else content.encode()
                 bytes_data = data if isinstance(data, bytes) else data.encode()
                 entry.write_content(bytes_content + bytes_data)
+            if data:
+                self._mark_file_modified(entry)
         elif _is_dir(entry):
             raise IsADirectoryError(f'[Errno 21] Is a directory: {str(path)!r}')
         else:
@@ -1355,6 +1380,7 @@ class OSAccess(AbstractOS):
             if isinstance(entry, MemoryFile):
                 self._charge(path, _content_size(entry.content), _content_size(data))
             entry.write_content(data)
+            self._mark_file_modified(entry)
             return
         elif _is_dir(entry):
             raise IsADirectoryError(f'[Errno 21] Is a directory: {str(path)!r}')
@@ -1365,6 +1391,7 @@ class OSAccess(AbstractOS):
             file_path = PurePosixPath(path)
             self._charge(path, 0, _content_size(data))
             parent_entry[file_path.name] = new_file = MemoryFile(file_path, data)
+            self._mtimes[_EntryKey(parent_entry)] = self._mtimes[_EntryKey(new_file)] = time.time()
             self.files.append(new_file)
         else:
             raise FileNotFoundError(f'[Errno 2] No such file or directory: {str(path)!r}')
@@ -1381,14 +1408,16 @@ class OSAccess(AbstractOS):
 
         parent_entry = self._parent_entry(path)
         if _is_dir(parent_entry):
-            parent_entry[PurePosixPath(path).name] = {}
+            self._make_dir(parent_entry, PurePosixPath(path).name)
             return
         elif _is_file(parent_entry):
             raise NotADirectoryError(f'[Errno 20] Not a directory: {str(path)!r}')
         elif parents:
             subtree = self._tree
             for part in PurePosixPath(path).parts:
-                entry = subtree.setdefault(part, {})
+                entry = subtree.get(part)
+                if entry is None:
+                    entry = self._make_dir(subtree, part)
                 if _is_dir(entry):
                     subtree = entry
                 else:
@@ -1402,6 +1431,7 @@ class OSAccess(AbstractOS):
         parent_dir = self._parent_entry(path)
         assert _is_dir(parent_dir), f'Expected parent of a file to always be a directory, got {parent_dir}'
         del parent_dir[PurePosixPath(path).name]
+        self._mtimes[_EntryKey(parent_dir)] = time.time()
         self._release(file)
 
     def path_rmdir(self, path: PurePosixPath) -> None:
@@ -1414,6 +1444,8 @@ class OSAccess(AbstractOS):
         parent_dir = self._parent_entry(path)
         assert _is_dir(parent_dir), f'Expected parent of a file to always be a directory, got {parent_dir}'
         del parent_dir[PurePosixPath(path).name]
+        del self._mtimes[_EntryKey(dir)]
+        self._mtimes[_EntryKey(parent_dir)] = time.time()
 
     def path_iterdir(self, path: PurePosixPath) -> list[PurePosixPath]:
         # Return full paths as PurePosixPath objects (will be converted to MontyObject::Path)
@@ -1422,12 +1454,13 @@ class OSAccess(AbstractOS):
 
     def path_stat(self, path: PurePosixPath) -> StatResult:
         entry = self._get_entry_exists(path)
+        mtime = self._mtimes[_EntryKey(entry)]
         if _is_file(entry):
             content = entry.read_content()
             size = len(content) if isinstance(content, bytes) else len(content.encode())
-            return StatResult.file_stat(size=size, mode=entry.permissions)
+            return StatResult.file_stat(size=size, mode=entry.permissions, mtime=mtime)
         else:
-            return StatResult.dir_stat()
+            return StatResult.dir_stat(mtime=mtime)
 
     def path_rename(self, path: PurePosixPath, target: PurePosixPath) -> None:
         """Rename a file or directory.
@@ -1454,6 +1487,7 @@ class OSAccess(AbstractOS):
             # tree keys, not `src_entry.path`, which a `CallbackFile` keeps as the path its callbacks see
             del parent_dir[PurePosixPath(path).name]
             target_parent[PurePosixPath(target).name] = src_entry
+            self._mtimes[_EntryKey(parent_dir)] = self._mtimes[_EntryKey(target_parent)] = time.time()
             if _is_file(target_entry):
                 self._release(target_entry)
         else:
@@ -1471,6 +1505,9 @@ class OSAccess(AbstractOS):
             del parent_dir[src_name]
             # and put it in the new directory
             target_parent[target_name] = src_entry
+            self._mtimes[_EntryKey(parent_dir)] = self._mtimes[_EntryKey(target_parent)] = time.time()
+            if _is_dir(target_entry):
+                del self._mtimes[_EntryKey(target_entry)]
 
             # Update paths for all files in the renamed directory
             self._update_paths_recursive(src_entry, PurePosixPath(path), PurePosixPath(target))
@@ -1492,6 +1529,18 @@ class OSAccess(AbstractOS):
     def get_environ(self) -> dict[str, str]:
         return self.environ
 
+    def _mark_file_modified(self, file: AbstractFile) -> None:
+        # A custom write callback can remove the file while handling the write.
+        key = _EntryKey(file)
+        if key in self._mtimes:
+            self._mtimes[key] = time.time()
+
+    def _make_dir(self, parent: Tree, name: str) -> Tree:
+        directory: Tree = {}
+        parent[name] = directory
+        self._mtimes[_EntryKey(parent)] = self._mtimes[_EntryKey(directory)] = time.time()
+        return directory
+
     def _charge(self, path: PurePosixPath, old_size: int, new_size: int) -> None:
         """Account for a `MemoryFile` (`old_size` 0 for a new one) growing or shrinking to `new_size` bytes.
 
@@ -1512,6 +1561,7 @@ class OSAccess(AbstractOS):
         Dropping it from `self.files` lets a sandbox-created payload be freed, so the refund
         to `max_total_file_bytes` matches memory actually released.
         """
+        del self._mtimes[_EntryKey(file)]
         file.delete()
         self.files = [f for f in self.files if f is not file]
         if isinstance(file, MemoryFile):
