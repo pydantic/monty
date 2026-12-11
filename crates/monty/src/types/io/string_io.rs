@@ -379,7 +379,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, StringIo> {
 /// `StringIO`'s methods; `closed`, `newlines` and the other data attributes stay in `py_getattr`.
 pub(crate) struct PyStringIoImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__iter__, __next__))]
 impl<'heap> PyAttrs<'heap> for PyStringIoImpl {
     type Receiver = HeapObjectRead<'heap, StringIo>;
 

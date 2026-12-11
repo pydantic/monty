@@ -12,17 +12,17 @@ use std::{
 
 use jiff::{
     SignedDuration,
-    civil::{self, Date as CivilDate},
+    civil::{self, Date as CivilDate, ISOWeekDate, Weekday},
     fmt::{
         StdFmtWrite,
         strtime::{BrokenDownTime, Config, PosixCustom},
     },
 };
 use monty_macros::pyattrs;
-use monty_types::{OsFunctionCall, ResourceTracker};
+use monty_types::{MontyDate, OsFunctionCall, ResourceTracker};
 
 use crate::{
-    args::{ArgValues, FromArgs, StrArg},
+    args::{ArgValues, CInt, FromArgs, StrArg},
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
@@ -184,6 +184,17 @@ pub(crate) fn to_ymd(date: Date) -> (i32, u32, u32) {
     )
 }
 
+/// The host-value form of a date.
+#[must_use]
+pub(crate) fn to_monty_date(date: Date) -> MontyDate {
+    let (year, month, day) = to_ymd(date);
+    MontyDate {
+        year,
+        month: u8::try_from(month).expect("month is always 1..=12"),
+        day: u8::try_from(day).expect("day is always 1..=31"),
+    }
+}
+
 /// The `datetime.IsoCalendarDate` that `isocalendar()` returns.
 ///
 /// A tuple subclass in CPython; here an internal named tuple, so it has no
@@ -222,6 +233,15 @@ struct DateInitArgs {
     year: Value,
     month: Value,
     day: Value,
+}
+
+/// ISO week date components for `date.fromisocalendar()`.
+#[derive(FromArgs)]
+#[from_args(name = "fromisocalendar", style = c_named, at_most_total)]
+struct FromIsoCalendarArgs {
+    year: CInt,
+    week: CInt,
+    day: CInt,
 }
 
 /// Constructs a `Date` from a proleptic Gregorian day ordinal.
@@ -545,11 +565,11 @@ pub(crate) struct StrftimeArgs {
 #[from_args(name = "replace", style = c_named, at_most_total)]
 struct DateReplaceArgs {
     #[from_args(default)]
-    year: Option<i32>,
+    year: Option<CInt>,
     #[from_args(default)]
-    month: Option<i32>,
+    month: Option<CInt>,
     #[from_args(default)]
-    day: Option<i32>,
+    day: Option<CInt>,
 }
 
 /// Adapts date descriptors to the datetime payload while preserving method-specific results.
@@ -654,9 +674,9 @@ impl<'heap> PyAttrs<'heap> for PyDateImpl {
             day: new_day,
         } = DateReplaceArgs::from_args(args, vm)?;
         let new_date = from_ymd(
-            new_year.unwrap_or(year),
-            new_month.unwrap_or(i32::try_from(month).expect("month in 1..=12")),
-            new_day.unwrap_or(i32::try_from(day).expect("day in 1..=31")),
+            new_year.map_or(year, |CInt(new)| new),
+            new_month.map_or(i32::try_from(month).expect("month in 1..=12"), |CInt(new)| new),
+            new_day.map_or(i32::try_from(day).expect("day in 1..=31"), |CInt(new)| new),
         )?;
         Ok(Value::allocate(new_date, vm.heap))
     }
@@ -687,6 +707,35 @@ impl<'heap> PyAttrs<'heap> for PyDateImpl {
         args.check_zero_args("date.timetuple", vm.heap)?;
         let midnight = value.get(vm.heap).0.to_datetime(civil::Time::midnight());
         Ok(time::naive_struct_time(midnight, vm))
+    }
+
+    #[pyclassmethod(Fromisocalendar)]
+    fn fromisocalendar(_: StaticStrings, class: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        let FromIsoCalendarArgs {
+            year: CInt(year),
+            week: CInt(week),
+            day: CInt(day),
+        } = FromIsoCalendarArgs::from_args(args, vm)?;
+        if !(1..=9999).contains(&year) {
+            return Err(year_out_of_range(year));
+        }
+        let year = i16::try_from(year).expect("validated year");
+        // December 28 always belongs to the last ISO week of its year.
+        if !(1..=i32::from(civil::date(year, 12, 28).iso_week_date().week())).contains(&week) {
+            return Err(ExcType::value_error(format!("Invalid week: {week}")));
+        }
+        let weekday = i8::try_from(day)
+            .ok()
+            .and_then(|day| Weekday::from_monday_one_offset(day).ok())
+            .ok_or_else(|| ExcType::value_error(format!("Invalid weekday: {day} (range is [1, 7])")))?;
+        let date = ISOWeekDate::new(year, i8::try_from(week).expect("validated week"), weekday)
+            .map_err(|_| year_out_of_range(10_000))?
+            .date();
+        if class == Type::DateTime {
+            datetime::naive_value(date.at(0, 0, 0, 0), vm).map(CallResult::Value)
+        } else {
+            Ok(CallResult::Value(Value::allocate(Date(date), vm.heap)))
+        }
     }
 
     #[pyclassmethod(Fromordinal)]

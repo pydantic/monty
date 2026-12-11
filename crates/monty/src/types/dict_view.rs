@@ -849,9 +849,14 @@ pub(crate) fn cloned_items_view_candidate(item: &Value, heap: &HeapReader<'_>) -
     Some((items.clone_item(0, heap), items.clone_item(1, heap)))
 }
 
+#[pyattrs(pytrait_adapters(__iter__))]
+impl<'h> PyAttrs<'h> for DictValuesView {
+    type Receiver = HeapObjectRead<'h, DictValuesView>;
+}
+
 pub(crate) struct PyDictItemsViewImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__iter__))]
 impl<'heap> PyAttrs<'heap> for PyDictItemsViewImpl {
     type Receiver = HeapObjectRead<'heap, DictItemsView>;
 
@@ -870,7 +875,7 @@ impl<'heap> PyAttrs<'heap> for PyDictItemsViewImpl {
 
 pub(crate) struct PyDictKeysViewImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__iter__))]
 impl<'heap> PyAttrs<'heap> for PyDictKeysViewImpl {
     type Receiver = HeapObjectRead<'heap, DictKeysView>;
 

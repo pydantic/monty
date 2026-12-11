@@ -5,9 +5,19 @@ use super::VendoredSource;
 /// Every vendored module, copied from CPython v3.15.3 and sorted by file path.
 pub(super) const SOURCES: &[VendoredSource] = &[
     VendoredSource {
+        name: "_markupbase",
+        file: "_markupbase.py",
+        source: include_str!("../../../stdlib/Lib/_markupbase.py"),
+    },
+    VendoredSource {
         name: "colorsys",
         file: "colorsys.py",
         source: include_str!("../../../stdlib/Lib/colorsys.py"),
+    },
+    VendoredSource {
+        name: "difflib",
+        file: "difflib.py",
+        source: include_str!("../../../stdlib/Lib/difflib.py"),
     },
     VendoredSource {
         name: "fnmatch",
@@ -20,6 +30,21 @@ pub(super) const SOURCES: &[VendoredSource] = &[
         source: include_str!("../../../stdlib/Lib/heapq.py"),
     },
     VendoredSource {
+        name: "html",
+        file: "html/__init__.py",
+        source: include_str!("../../../stdlib/Lib/html/__init__.py"),
+    },
+    VendoredSource {
+        name: "html.entities",
+        file: "html/entities.py",
+        source: include_str!("../../../stdlib/Lib/html/entities.py"),
+    },
+    VendoredSource {
+        name: "html.parser",
+        file: "html/parser.py",
+        source: include_str!("../../../stdlib/Lib/html/parser.py"),
+    },
+    VendoredSource {
         name: "io",
         file: "io.py",
         source: include_str!("../../../stdlib/Lib/io.py"),
@@ -30,6 +55,16 @@ pub(super) const SOURCES: &[VendoredSource] = &[
         source: include_str!("../../../stdlib/Lib/keyword.py"),
     },
     VendoredSource {
+        name: "operator",
+        file: "operator.py",
+        source: include_str!("../../../stdlib/Lib/operator.py"),
+    },
+    VendoredSource {
+        name: "quopri",
+        file: "quopri.py",
+        source: include_str!("../../../stdlib/Lib/quopri.py"),
+    },
+    VendoredSource {
         name: "shlex",
         file: "shlex.py",
         source: include_str!("../../../stdlib/Lib/shlex.py"),
@@ -38,6 +73,11 @@ pub(super) const SOURCES: &[VendoredSource] = &[
         name: "stat",
         file: "stat.py",
         source: include_str!("../../../stdlib/Lib/stat.py"),
+    },
+    VendoredSource {
+        name: "string",
+        file: "string/__init__.py",
+        source: include_str!("../../../stdlib/Lib/string/__init__.py"),
     },
     VendoredSource {
         name: "textwrap",
@@ -53,5 +93,10 @@ pub(super) const SOURCES: &[VendoredSource] = &[
         name: "token",
         file: "token.py",
         source: include_str!("../../../stdlib/Lib/token.py"),
+    },
+    VendoredSource {
+        name: "types",
+        file: "types.py",
+        source: include_str!("../../../stdlib/Lib/types.py"),
     },
 ];

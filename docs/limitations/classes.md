@@ -471,7 +471,6 @@ every construction request. Divergences:
         `TypeError: '{cls}' object is not reversible`. That matches CPython for a
         class defining neither `__reversed__` nor `__len__` + `__getitem__`, and
         diverges for one that does.
-- `__next__` is looked up on the class only, never the instance `__dict__`.
 - **A `__contains__` returning a user instance is always `True`.** The result is
     coerced by Monty's truthiness, which reports every instance as truthy (see
     above), where CPython's `PyObject_IsTrue` consults the returned object's
@@ -537,10 +536,13 @@ of `AttributeError`, so `except AttributeError:` catches it, as in CPython's
 
 - Direct calls (`obj.attr(...)`) evaluate arguments before descriptor binding.
     Read the attribute into a variable first when binding order matters.
-- `property` does not infer `__doc__` from its getter; pass `doc=` explicitly.
-    `__doc__` and `__name__` cannot be reassigned on the property object.
-- `classmethod` and `staticmethod` expose `__func__`, `__wrapped__`, and `__name__`, but do not copy
-    other function metadata (including `__doc__`) or expose a writable wrapper `__dict__`.
+- `__doc__` and `__name__` cannot be reassigned on a `property` object.
+- `classmethod` and `staticmethod` expose `__func__` and `__wrapped__`, plus `__name__`, `__qualname__`, `__module__`
+    and `__doc__` when they wrap a `def` or `lambda`, but not `__annotations__` or a writable wrapper `__dict__`, and
+    their `repr()` omits the function: `<staticmethod object>` where CPython gives
+    `<staticmethod(<function f at 0x...>)>`.
+- Metadata is only taken from a wrapped `def` or `lambda`: `staticmethod(len).__name__` raises `AttributeError`
+    where CPython gives `'len'`, and `property(len).__doc__` is `None` where CPython gives `len`'s docstring.
 - Descriptor types cannot be subclassed, since sandbox classes can only inherit from other sandbox classes, `object` and `type`.
 - Native operations that already run Python hooks synchronously, including dataclass comparison and repr,
     also require descriptor reads to finish synchronously.

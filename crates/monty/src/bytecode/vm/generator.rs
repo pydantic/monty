@@ -7,7 +7,7 @@
 //! `StopIteration(value)` in the caller. `for`, `next()` and synchronous
 //! consumers therefore drive generators through their existing frame handling.
 
-use std::{fmt::Write, mem};
+use std::{borrow::Cow, fmt::Write, mem};
 
 use monty_macros::pyattrs;
 use serde::{Deserialize, Serialize};
@@ -105,9 +105,9 @@ impl Generator {
         format!("<generator object {}>", self.name(interns))
     }
 
-    /// The generator function's name, which both reprs show.
-    fn name<'a>(&self, interns: &'a Interns) -> &'a str {
-        interns.get_str(interns.get_function(self.function_id).name.name_id)
+    /// The generator function's `__qualname__`, which both reprs show.
+    fn name<'a>(&self, interns: &'a Interns) -> Cow<'a, str> {
+        interns.get_function(self.function_id).qualname().render(interns)
     }
 
     /// Visits every owned heap reference, for cycle collection.
@@ -179,7 +179,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Generator> {
 /// The `generator` type's methods.
 pub(crate) struct PyGeneratorImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__iter__, __next__))]
 impl<'heap> PyAttrs<'heap> for PyGeneratorImpl {
     type Receiver = HeapObjectRead<'heap, Generator>;
 
@@ -187,13 +187,6 @@ impl<'heap> PyAttrs<'heap> for PyGeneratorImpl {
     fn send<'h>(this: &HeapObjectRead<'h, Generator>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
         let value = args.get_one_arg("generator.send", vm.heap)?;
         vm.resume_generator(this.id(), value)?
-            .ok_or_else(ExcType::stop_iteration)
-    }
-
-    #[pymethod(DunderNext)]
-    fn next<'h>(this: &HeapObjectRead<'h, Generator>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        args.check_zero_args("generator.__next__", vm.heap)?;
-        vm.resume_generator(this.id(), Value::None)?
             .ok_or_else(ExcType::stop_iteration)
     }
 }

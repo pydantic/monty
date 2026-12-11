@@ -168,11 +168,9 @@ impl Range {
 
         let new_step_i128 = self_step * slice_step;
         let new_start_i128 = self_start + i128::from(start) * self_step;
-
-        // The guarantee on `slice.indices` is that `stop` and `start` are at most
-        // `range_len` apart, so the subtraction won't overflow.
-        let num_elements = div_ceil(i128::from(stop) - i128::from(start), slice_step);
-        let new_stop_i128 = new_start_i128 + num_elements * new_step_i128;
+        // Like CPython, the stop is the slice's stop index mapped through the range,
+        // not rounded up to the next multiple of the new step.
+        let new_stop_i128 = self_start + i128::from(stop) * self_step;
 
         let new_step = i64::try_from(new_step_i128).map_err(|_| ExcType::overflow_c_ssize_t())?;
         let new_start = i64::try_from(new_start_i128).map_err(|_| ExcType::overflow_c_ssize_t())?;
@@ -348,7 +346,7 @@ impl HeapItem for Range {
 
 pub(crate) struct PyRangeImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__iter__))]
 impl<'heap> PyAttrs<'heap> for PyRangeImpl {
     type Receiver = HeapObjectRead<'heap, Range>;
 

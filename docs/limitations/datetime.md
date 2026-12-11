@@ -54,9 +54,8 @@ Methods: `isoformat`, `strftime`, `ctime`, `replace`, `weekday`, `isoweekday`, `
 tuple with no class object, so `type(x).__name__` reports `namedtuple` where CPython reports
 `IsoCalendarDate` (see [namedtuple.md](namedtuple.md)).
 
-Class methods supported: `today()`, `fromisoformat()`, `fromtimestamp()`, `fromordinal()`.
-`fromisocalendar()` is not implemented. `strptime()`, added in CPython 3.14, is not implemented
-either.
+Class methods supported: `today()`, `fromisoformat()`, `fromisocalendar()`, `fromtimestamp()`, `fromordinal()`.
+`strptime()`, added in CPython 3.14, is not implemented.
 
 `today()` reads the clock, so it depends on the embedder granting one —
 see "Reading the clock" below.
@@ -90,7 +89,8 @@ and with the offset from before a DST gap: CPython's `fold=0` reading, since `fo
 `AttributeError`, where CPython returns `1`.
 
 Class methods supported: `today()`, `now(tz=None)`, `fromtimestamp(timestamp, tz=None)`, `fromordinal(ordinal)`,
-`strptime(date_string, format)`, `fromisoformat(date_string)`, `combine(date, time, tzinfo=self.tzinfo)`.
+`strptime(date_string, format)`, `fromisoformat(date_string)`, `fromisocalendar(year, week, day)`,
+`utcnow()`, `utcfromtimestamp(timestamp)`, `combine(date, time, tzinfo=self.tzinfo)`.
 
 - `today()` and `now()` read the clock — see "Reading the clock" below.
 - Host-answered `now(tz)` reconstructs `tzinfo` from its offset and name, so it equals `tz` but is a different object.
@@ -112,7 +112,7 @@ Class methods supported: `today()`, `now(tz=None)`, `fromtimestamp(timestamp, tz
 - A `%z` offset whose minute and second separators disagree is rejected by both, but `'+0102:03'` (a colon before
     the seconds only) raises `ValueError: Inconsistent use of : in +0102:03` in Monty, where CPython leaks
     `ValueError: invalid literal for int() with base 10: ':0'`. The mirrored `'+01:0203'` matches CPython exactly.
-- `utcnow()` (the deprecated class method) is not implemented.
+- `utcnow()` and `utcfromtimestamp()` do not emit CPython's `DeprecationWarning`.
 - A naive `fromtimestamp()` reads the [session zone](#reading-the-clock) where CPython reads the host's.
     Microseconds round half to even and the `time_t`, `NaN` and year errors match CPython on Linux and macOS,
     except where the platform's `gmtime()` / `localtime()` fails and CPython raises `OSError`:
@@ -120,7 +120,7 @@ Class methods supported: `today()`, `now(tz=None)`, `fromtimestamp(timestamp, tz
         `OverflowError: timestamp out of range for platform time_t`.
     - On Windows, where those functions reject negative timestamps and years after 3000, Monty raises the
         year-range `ValueError` for a year outside 1 to 9999 and returns a result for any other.
-- `utcfromtimestamp()` (deprecated in CPython) is not implemented.
+- `utcfromtimestamp()` has the same platform-dependent range differences as `fromtimestamp()` above.
 - `time()` and `timetz()` return a `time` whose `fold` is always 0, since
     `datetime` does not store the flag (above). `combine()` likewise
     discards the `fold` of the `time` it is given, where CPython carries it
@@ -146,9 +146,10 @@ The `time` module's wall clocks share the `datetime` source, and its conversion 
 - A fixed instant never advances: repeated `datetime.now()` calls are equal and elapsed-time calculations stay zero.
     Bindings also set `timezone` unless supplied explicitly: naive Python datetimes and JavaScript dates select UTC;
     aware Python datetimes supply their offset and name.
-    A Rust fixed instant outside years 1–9999 raises `OverflowError: date value out of range` from all three clock calls.
+    A Rust fixed instant outside years 1–9999 raises `OverflowError: date value out of range` when reading the clock.
 - `'call_host'` delegates to the pool's `os=` handler (`OSAccess.date_today()` or `datetime_now()` in Python).
     Unanswered calls raise `RuntimeError: 'date.today' is not supported in this environment` (`datetime.now` likewise).
+    `utcnow()` asks the host for `time.time` and converts its epoch seconds to naive UTC.
     Non-suspending Rust execution instead raises `NotImplementedError`.
     `run` and `feed_run` report `OS function 'datetime.now' not implemented with standard execution`;
     `call_function` reports

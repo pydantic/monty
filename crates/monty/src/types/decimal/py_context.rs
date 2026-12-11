@@ -1243,7 +1243,7 @@ impl<'heap> PyAttrs<'heap> for PyContextImpl {
 /// Python methods for a context's live flags and traps mappings.
 pub(crate) struct PySignalDictImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__iter__))]
 impl<'heap> PyAttrs<'heap> for PySignalDictImpl {
     type Receiver = HeapObjectRead<'heap, SignalDict>;
 

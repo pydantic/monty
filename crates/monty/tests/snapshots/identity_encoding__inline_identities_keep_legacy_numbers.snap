@@ -104,6 +104,10 @@ decimal.Overflow: 2107050
 decimal.Underflow: 2107082
 decimal.FloatOperation: 2107114
 asyncio.exceptions.InvalidStateError: 2107146
+pydantic_core._pydantic_core.ValidationError: 2107210
+pydantic_core._pydantic_core.PydanticSerializationError: 2107242
+pydantic.errors.PydanticUserError: 2107274
+pydantic.errors.PydanticSchemaGenerationError: 2107306
 bool: 2113674
 int: 2113706
 float: 2113738

@@ -1000,5 +1000,8 @@ c = C()
 ";
     let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
     let res = ex.run_no_limits(vec![]).unwrap();
-    assert_eq!(res.py_repr(), "('inner', 'inner', None, '__main__', 'meth', 'meth')");
+    assert_eq!(
+        res.py_repr(),
+        "('inner', 'outer.<locals>.inner', None, '__main__', 'meth', 'C.meth')"
+    );
 }

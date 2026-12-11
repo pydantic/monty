@@ -19,7 +19,7 @@ use monty_types::{
 };
 
 use crate::{
-    args::{ArgValues, FromArgs, StrArg},
+    args::{ArgValues, CInt, FromArgs, StrArg},
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
@@ -73,6 +73,11 @@ impl DateTime {
     /// tzinfo and may sweep it while the datetime still points at the freed slot.
     pub(crate) fn tzinfo_ref(&self) -> Option<HeapId> {
         self.tzinfo_ref
+    }
+
+    /// The name of the attached time zone, if it has one.
+    pub(crate) fn timezone_name(&self) -> Option<&str> {
+        self.timezone_name.as_deref()
     }
 }
 
@@ -158,6 +163,28 @@ fn datetime_with_zone(
 
     attach_or_allocate_tzinfo_ref(&mut datetime, tzinfo_ref, heap);
     Ok(datetime)
+}
+
+/// Allocates a `datetime` parsed from text or a timestamp, aware with a fixed
+/// offset when `offset_seconds` is given; `None` for a year outside Python's range.
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn allocate_parsed(
+    year: i32,
+    month: i32,
+    day: i32,
+    hour: i32,
+    minute: i32,
+    second: i32,
+    microsecond: i32,
+    offset_seconds: Option<i32>,
+    heap: &mut HeapReader<'_>,
+) -> Option<Value> {
+    let tzinfo = offset_seconds.map(|offset_seconds| TimeZone {
+        offset_seconds,
+        name: None,
+    });
+    let datetime = from_components(year, month, day, hour, minute, second, microsecond, tzinfo, None, heap).ok()?;
+    Some(Value::allocate(datetime, heap))
 }
 
 /// Allocates a naive `datetime` from already-in-range components.
@@ -324,6 +351,12 @@ pub(crate) fn class_now(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResul
     .ok_or_else(date_out_of_range)?;
     attach_or_allocate_tzinfo_ref(&mut dt, tz_ref, vm.heap);
     Ok(CallResult::Value(Value::allocate(dt, vm.heap)))
+}
+
+/// Allocates a naive datetime within Python's year range.
+pub(crate) fn naive_value(naive: CivilDateTime, vm: &mut VM<'_>) -> RunResult<Value> {
+    let dt = from_local_naive(naive).ok_or_else(date_out_of_range)?;
+    Ok(Value::allocate(dt, vm.heap))
 }
 
 /// Argument shape for `datetime.fromtimestamp(timestamp, tz=None)`, a
@@ -1174,13 +1207,13 @@ impl<'h> HeapObjectRead<'h, DateTime> {
         };
 
         let new_dt = from_components(
-            year.unwrap_or_else(|| i32::from(naive.date().year())),
-            month.unwrap_or_else(|| i32::from(naive.month())),
-            day.unwrap_or_else(|| i32::from(naive.day())),
-            hour.unwrap_or_else(|| i32::from(naive.hour())),
-            minute.unwrap_or_else(|| i32::from(naive.minute())),
-            second.unwrap_or_else(|| i32::from(naive.second())),
-            microsecond.unwrap_or_else(|| naive.subsec_nanosecond() / 1_000),
+            year.map_or_else(|| i32::from(naive.date().year()), |CInt(new)| new),
+            month.map_or_else(|| i32::from(naive.month()), |CInt(new)| new),
+            day.map_or_else(|| i32::from(naive.day()), |CInt(new)| new),
+            hour.map_or_else(|| i32::from(naive.hour()), |CInt(new)| new),
+            minute.map_or_else(|| i32::from(naive.minute()), |CInt(new)| new),
+            second.map_or_else(|| i32::from(naive.second()), |CInt(new)| new),
+            microsecond.map_or_else(|| naive.subsec_nanosecond() / 1_000, |CInt(new)| new),
             new_tz,
             new_tz_ref,
             vm.heap,
@@ -1190,26 +1223,26 @@ impl<'h> HeapObjectRead<'h, DateTime> {
 }
 
 /// Keyword arguments for `datetime.replace()`. All keyword-only; absent fields
-/// inherit the existing datetime component via `unwrap_or_else` at the call
+/// inherit the existing datetime component via `map_or_else` at the call
 /// site. `tzinfo` uses `Option<Value>` to distinguish "kwarg absent" (preserve
 /// existing) from "tzinfo=None" (clear).
 #[derive(FromArgs)]
 #[from_args(name = "replace")]
 struct DatetimeReplaceArgs {
     #[from_args(kw_only, default)]
-    year: Option<i32>,
+    year: Option<CInt>,
     #[from_args(kw_only, default)]
-    month: Option<i32>,
+    month: Option<CInt>,
     #[from_args(kw_only, default)]
-    day: Option<i32>,
+    day: Option<CInt>,
     #[from_args(kw_only, default)]
-    hour: Option<i32>,
+    hour: Option<CInt>,
     #[from_args(kw_only, default)]
-    minute: Option<i32>,
+    minute: Option<CInt>,
     #[from_args(kw_only, default)]
-    second: Option<i32>,
+    second: Option<CInt>,
     #[from_args(kw_only, default)]
-    microsecond: Option<i32>,
+    microsecond: Option<CInt>,
     #[from_args(kw_only, default)]
     tzinfo: Option<Value>,
 }
@@ -1417,6 +1450,21 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
         };
         attach_or_allocate_tzinfo_ref(&mut dt, tz_ref, vm.heap);
         Ok(CallResult::Value(Value::allocate(dt, vm.heap)))
+    }
+
+    #[pyclassmethod(Utcfromtimestamp)]
+    fn utcfromtimestamp(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        let timestamp = args.get_one_arg("datetime.utcfromtimestamp", vm.heap)?;
+        defer_drop!(timestamp, vm);
+        let (seconds, micros) = timestamp_parts(timestamp, TimestampRounding::HalfEven, vm)?
+            .ok_or_else(|| ExcType::type_error_not_real_number(&timestamp.py_type_name(vm)))?;
+        naive_value(timestamp_wall_clock(seconds, micros, 0)?, vm).map(CallResult::Value)
+    }
+
+    #[pyclassmethod(Utcnow)]
+    fn utcnow(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        args.check_zero_args("datetime.utcnow", vm.heap)?;
+        time_module::utcnow(vm)
     }
 
     #[pyclassmethod(Now)]

@@ -753,6 +753,10 @@ pub enum StaticStrings {
     BuiltinModuleNames,
     /// Module name for `import builtins`.
     Builtins,
+    /// Kwarg name `by_alias` — `TypeAdapter` methods.
+    ByAlias,
+    /// Kwarg name `by_name` — `TypeAdapter` methods.
+    ByName,
     /// `sys.byteorder` attribute.
     Byteorder,
     /// `bytes` parameter of `int.from_bytes()`.
@@ -839,6 +843,8 @@ pub enum StaticStrings {
     /// The class parameter of the decorator `@dataclass(...)` returns, which
     /// CPython spells `def wrap(cls)` and so accepts by keyword.
     Cls,
+    /// `code` keyword of `PydanticUserError()`.
+    Code,
     /// `gc.collect()` function.
     Collect,
     /// Module name for `import collections`.
@@ -870,6 +876,8 @@ pub enum StaticStrings {
     Compile,
     /// `itertools.compress()` function.
     Compress,
+    /// Kwarg name `config` — `TypeAdapter()`.
+    Config,
     /// `complex.conjugate()` method.
     Conjugate,
     /// Kwarg name `context` — the `decimal` methods.
@@ -1103,6 +1111,10 @@ pub enum StaticStrings {
     DstDirFd,
     /// `json.dump()` function.
     Dump,
+    /// `dump_json()` method of `pydantic.TypeAdapter`.
+    DumpJson,
+    /// `dump_python()` method of `pydantic.TypeAdapter`.
+    DumpPython,
     /// `json.dumps()` function.
     Dumps,
     #[strum(serialize = "__add__")]
@@ -1248,7 +1260,7 @@ pub enum StaticStrings {
     /// `object.__new__` instance construction hook.
     #[strum(serialize = "__new__")]
     DunderNew,
-    /// `generator.__next__`.
+    /// `__next__` of a native iterator.
     #[strum(serialize = "__next__")]
     DunderNext,
     /// `__origin__` of a `types.GenericAlias`.
@@ -1293,7 +1305,7 @@ pub enum StaticStrings {
     /// `Decimal.__trunc__()`.
     #[strum(serialize = "__trunc__")]
     DunderTrunc,
-    /// `decimal.__version__` attribute.
+    /// `decimal.__version__` and `pydantic.__version__` attributes.
     #[strum(serialize = "__version__")]
     DunderVersion,
     /// The uncached callable.
@@ -1586,6 +1598,8 @@ pub enum StaticStrings {
     ErrorClass,
     /// Numeric errno values mapped to their symbolic names.
     Errorcode,
+    /// `error_count()` method of `pydantic.ValidationError`.
+    ErrorCount,
     /// Kwarg name `errors` — `open(errors=...)`.
     Errors,
     /// `re.escape()` function
@@ -1638,6 +1652,16 @@ pub enum StaticStrings {
     ExcelTab,
     /// `asyncio.Task.exception()` method.
     Exception,
+    /// Kwarg name `exclude` — `TypeAdapter.dump_*`.
+    Exclude,
+    /// Kwarg name `exclude_computed_fields` — `TypeAdapter.dump_*`.
+    ExcludeComputedFields,
+    /// Kwarg name `exclude_defaults` — `TypeAdapter.dump_*`.
+    ExcludeDefaults,
+    /// Kwarg name `exclude_none` — `TypeAdapter.dump_*`.
+    ExcludeNone,
+    /// Kwarg name `exclude_unset` — `TypeAdapter.dump_*`.
+    ExcludeUnset,
     #[strum(serialize = "EXDEV")]
     Exdev,
     /// `sys.exec_prefix` attribute.
@@ -1663,6 +1687,8 @@ pub enum StaticStrings {
     Expanduser,
     /// `os.path.expandvars()` function.
     Expandvars,
+    /// Kwarg name `experimental_allow_partial` — `TypeAdapter` methods.
+    ExperimentalAllowPartial,
     /// `math.expm1()` function.
     Expm1,
     /// `DecimalTuple.exponent` field.
@@ -1676,6 +1702,8 @@ pub enum StaticStrings {
     ExtendedContext,
     /// `deque.extendleft()` method.
     Extendleft,
+    /// Kwarg name `extra` — `TypeAdapter` methods.
+    Extra,
     /// `extrasaction` parameter and attribute of `csv.DictWriter`.
     Extrasaction,
     /// `os.extsep` constant name.
@@ -1688,6 +1716,8 @@ pub enum StaticStrings {
     Fabs,
     /// `math.factorial()` function.
     Factorial,
+    /// Kwarg name `fallback` — `TypeAdapter.dump_*`.
+    Fallback,
     /// `repr()`/`str()` text of `False`, interned so rendering allocates nothing.
     #[strum(serialize = "False")]
     FalseRepr,
@@ -1782,8 +1812,12 @@ pub enum StaticStrings {
     Fp,
     /// `math.frexp()` function.
     Frexp,
+    /// Kwarg name `from_attributes` — `TypeAdapter.validate_python()`.
+    FromAttributes,
     /// `int.from_bytes()` classmethod.
     FromBytes,
+    /// `from_exception_data()` class method of `pydantic.ValidationError`.
+    FromExceptionData,
     /// `Decimal.from_float()`.
     FromFloat,
     /// `chain.from_iterable` — the one attribute an `itertools` type carries.
@@ -1793,6 +1827,8 @@ pub enum StaticStrings {
     FromNumber,
     /// `bytes.fromhex()` and `float.fromhex()` classmethods.
     Fromhex,
+    /// `date.fromisocalendar()` classmethod.
+    Fromisocalendar,
     /// `date.fromisoformat()` / `datetime.fromisoformat()` classmethod.
     Fromisoformat,
     /// `dict.fromkeys()` classmethod.
@@ -1925,6 +1961,8 @@ pub enum StaticStrings {
     Hexversion,
     /// `hi` in the bisect module.
     Hi,
+    /// Kwarg name `hide_input` — `ValidationError.from_exception_data()`.
+    HideInput,
     /// `high` parameter of `random.triangular()`.
     High,
     /// `CacheInfo.hits` field.
@@ -1951,8 +1989,16 @@ pub enum StaticStrings {
     Ignorechars,
     /// `complex.imag` attribute.
     Imag,
+    /// Kwarg name `include` — `TypeAdapter.dump_*`.
+    Include,
+    /// Kwarg name `include_context` — `ValidationError.errors()`.
+    IncludeContext,
     /// `include_extras` parameter of `typing.get_type_hints()`.
     IncludeExtras,
+    /// Kwarg name `include_input` — `ValidationError.errors()`.
+    IncludeInput,
+    /// Kwarg name `include_url` — `ValidationError.errors()`.
+    IncludeUrl,
     /// `binascii.Incomplete` exception class.
     #[strum(serialize = "Incomplete")]
     IncompleteClass,
@@ -1976,6 +2022,10 @@ pub enum StaticStrings {
     InitialValue,
     /// `inner_size` parameter of `hashlib.blake2b()`.
     InnerSize,
+    /// `input` key of a `ValidationError.errors()` entry.
+    Input,
+    /// Kwarg name `input_type` — `ValidationError.from_exception_data()`.
+    InputType,
     /// `list.insert()` method.
     Insert,
     /// `insort` in the bisect module.
@@ -1986,6 +2036,8 @@ pub enum StaticStrings {
     InsortRight,
     /// `sys.flags.inspect` field.
     Inspect,
+    /// Positional name `instance` — `TypeAdapter.dump_*`.
+    Instance,
     /// `sys.flags.int_max_str_digits` field.
     IntMaxStrDigits,
     /// `sys.flags.interactive` field.
@@ -2032,6 +2084,8 @@ pub enum StaticStrings {
     IsNormalized,
     /// `Decimal.is_qnan()` / `Context.is_qnan()`.
     IsQnan,
+    /// `Path.is_relative_to()` method.
+    IsRelativeTo,
     /// `Path.is_reserved()` method.
     IsReserved,
     /// `Decimal.is_signed()` / `Context.is_signed()`.
@@ -2146,6 +2200,8 @@ pub enum StaticStrings {
     /// `json.JSONDecodeError` exception.
     #[strum(serialize = "JSONDecodeError")]
     JsonDecodeError,
+    /// `json_schema()` method of `pydantic.TypeAdapter`.
+    JsonSchema,
     /// `kappa` parameter of `random.vonmisesvariate()`.
     Kappa,
     /// Kwarg name `keepends` — `str.splitlines(keepends=...)`.
@@ -2178,6 +2234,8 @@ pub enum StaticStrings {
     Lib,
     /// `StringIO.line_buffering` attribute.
     LineBuffering,
+    /// Kwarg name `line_errors` — `ValidationError.from_exception_data()`.
+    LineErrors,
     /// `line_num` attribute of the `csv` readers.
     LineNum,
     /// `os.linesep` constant name.
@@ -2209,6 +2267,8 @@ pub enum StaticStrings {
     Load,
     /// `json.loads()` and `tomllib.loads()` functions.
     Loads,
+    /// `loc` key of a `ValidationError.errors()` entry.
+    Loc,
     /// `decimal.localcontext()` function.
     Localcontext,
     /// `localns` parameter of `typing.get_type_hints()`.
@@ -2326,6 +2386,8 @@ pub enum StaticStrings {
     MedianLow,
     /// `memo` parameter of `copy.deepcopy()`.
     Memo,
+    /// `message` parameter of `PydanticUserError()`.
+    Message,
     /// `field(metadata=...)`.
     Metadata,
     /// `method` parameter of `statistics.quantiles()`.
@@ -2402,6 +2464,8 @@ pub enum StaticStrings {
     /// `Counter.most_common()` method.
     #[strum(serialize = "most_common")]
     MostCommon,
+    /// `msg` key of a `ValidationError.errors()` entry.
+    Msg,
     /// `mu` parameter of `random.gauss()` and the other normal variates.
     Mu,
     /// `re.MULTILINE` flag
@@ -2514,7 +2578,7 @@ pub enum StaticStrings {
     /// Named-tuple type name of the `os.stat()` result.
     #[strum(serialize = "StatResult")]
     OsStatResult,
-    /// Kwarg name `other` — the binary `Decimal` methods.
+    /// Kwarg name `other` — the binary `Decimal` and `Path` methods.
     Other,
     /// `decimal.Overflow` signal.
     #[strum(serialize = "Overflow")]
@@ -2534,6 +2598,9 @@ pub enum StaticStrings {
     Pardir,
     /// `Path.parent` property.
     Parent,
+    /// Kwarg name `_parent_depth` — `TypeAdapter()`.
+    #[strum(serialize = "_parent_depth")]
+    ParentDepth,
     /// Value of `os.pardir`.
     #[strum(serialize = "..")]
     ParentDirString,
@@ -2602,6 +2669,8 @@ pub enum StaticStrings {
     Platlibdir,
     /// `Context.plus()`.
     Plus,
+    /// Kwarg name `polymorphic_serialization` — `TypeAdapter.dump_*`.
+    PolymorphicSerialization,
     /// `pop()` method, shared by `list`, `dict`, `set` and `deque`.
     Pop,
     /// `dict.popitem()` method.
@@ -2644,6 +2713,17 @@ pub enum StaticStrings {
     Pvariance,
     /// `sys.pycache_prefix` attribute.
     PycachePrefix,
+    /// The `pydantic` module.
+    Pydantic,
+    /// `pydantic.PydanticSchemaGenerationError` exception class.
+    #[strum(serialize = "PydanticSchemaGenerationError")]
+    PydanticSchemaGenerationError,
+    /// `pydantic.PydanticSerializationError` exception class.
+    #[strum(serialize = "PydanticSerializationError")]
+    PydanticSerializationError,
+    /// `pydantic.PydanticUserError` exception class.
+    #[strum(serialize = "PydanticUserError")]
+    PydanticUserError,
     /// `statistics.quantiles()` function.
     Quantiles,
     /// `Decimal.quantize()` / `Context.quantize()`.
@@ -2724,6 +2804,8 @@ pub enum StaticStrings {
     Reduce,
     /// Kwarg name `rel_tol` — `math.isclose(rel_tol=...)`.
     RelTol,
+    /// `Path.relative_to()` method.
+    RelativeTo,
     /// `sys.version_info.releaselevel` field.
     Releaselevel,
     /// `os.path.relpath()` function.
@@ -2800,6 +2882,8 @@ pub enum StaticStrings {
     /// `decimal.ROUND_HALF_UP` rounding mode.
     #[strum(serialize = "ROUND_HALF_UP")]
     RoundHalfUp,
+    /// Kwarg name `round_trip` — `TypeAdapter.dump_*`.
+    RoundTrip,
     /// `decimal.ROUND_UP` rounding mode.
     #[strum(serialize = "ROUND_UP")]
     RoundUp,
@@ -2880,6 +2964,8 @@ pub enum StaticStrings {
     Sequence,
     /// `sys.version_info.serial` field.
     Serial,
+    /// Kwarg name `serialize_as_any` — `TypeAdapter.dump_*`.
+    SerializeAsAny,
     /// `asyncio.Task.set_name()` method.
     SetName,
     /// `typing.Set` marker.
@@ -3219,9 +3305,15 @@ pub enum StaticStrings {
     /// `typing.Type` marker.
     #[strum(serialize = "Type")]
     Type,
+    /// `pydantic.TypeAdapter` class.
+    #[strum(serialize = "TypeAdapter")]
+    TypeAdapter,
     /// `typing.TYPE_CHECKING` constant.
     #[strum(serialize = "TYPE_CHECKING")]
     TypeChecking,
+    /// `type` key of a `ValidationError.errors()` entry.
+    #[strum(serialize = "type")]
+    TypeKey,
     /// `type_params` parameter of `ForwardRef.evaluate()`.
     TypeParams,
     /// `typing.TypeVar` marker.
@@ -3296,6 +3388,8 @@ pub enum StaticStrings {
     Upper,
     /// `os.urandom()` function.
     Urandom,
+    /// `url` key of a `ValidationError.errors()` entry.
+    Url,
     /// `base64.urlsafe_b64decode()` function.
     #[strum(serialize = "urlsafe_b64decode")]
     UrlsafeB64Decode,
@@ -3308,6 +3402,10 @@ pub enum StaticStrings {
     UserFunction,
     /// `timezone.utc` class constant.
     Utc,
+    /// `datetime.utcfromtimestamp()` classmethod.
+    Utcfromtimestamp,
+    /// `datetime.utcnow()` classmethod.
+    Utcnow,
     /// `utcoffset()` method of `time`, `datetime` and `timezone`.
     Utcoffset,
     /// `sys.flags.utf8_mode` field.
@@ -3318,6 +3416,15 @@ pub enum StaticStrings {
     /// `validate` parameter of `base64.b64decode()`.
     #[strum(serialize = "validate")]
     Validate,
+    /// `validate_json()` method of `pydantic.TypeAdapter`.
+    ValidateJson,
+    /// `validate_python()` method of `pydantic.TypeAdapter`.
+    ValidatePython,
+    /// `validate_strings()` method of `pydantic.TypeAdapter`.
+    ValidateStrings,
+    /// `pydantic.ValidationError` exception class.
+    #[strum(serialize = "ValidationError")]
+    ValidationError,
     /// Kwarg name `value` — `decimal.Decimal()`; also `StopIteration.value`.
     Value,
     /// `annotationlib.Format.VALUE` member.
@@ -3345,8 +3452,12 @@ pub enum StaticStrings {
     Wait,
     /// `os.walk()` / `Path.walk()` — yields a host scan.
     Walk,
+    /// Kwarg name `walk_up` — `Path.relative_to(walk_up=...)`.
+    WalkUp,
     /// `sys.flags.warn_default_encoding` field.
     WarnDefaultEncoding,
+    /// Kwarg name `warnings` — `TypeAdapter.dump_*`.
+    Warnings,
     /// `@dataclass(weakref_slot=...)`.
     WeakrefSlot,
     /// `IsoCalendarDate.week` field.

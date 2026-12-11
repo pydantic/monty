@@ -2189,7 +2189,7 @@ impl<'h> PyBytes<'h> {
         }
     }
 }
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__iter__))]
 impl<'h> PyAttrs<'h> for PyBytes<'h> {
     type Receiver = PyBytes<'h>;
 

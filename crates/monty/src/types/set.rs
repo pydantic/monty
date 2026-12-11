@@ -25,7 +25,7 @@ use crate::{
         LazyHeapSet, Type, TypeRef,
         hash_table::{CloneTableEntry, Live, PyHashTable, TableCursor, TableEntry, TableProbe, TableSource, TableWalk},
         key_hash::{HashRole, hash_as, set_element_hash},
-        list::repr_items_fmt,
+        repr::repr_items_fmt,
     },
     value::{VALUE_SIZE, Value},
 };
@@ -1875,7 +1875,7 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, FrozenSet> {
 
 pub(crate) struct PyFrozenSetImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__iter__))]
 impl<'heap> PyAttrs<'heap> for PyFrozenSetImpl {
     type Receiver = HeapObjectRead<'heap, FrozenSet>;
 
@@ -1964,7 +1964,7 @@ impl<'heap> PyAttrs<'heap> for PyFrozenSetImpl {
 
 pub(crate) struct PySetImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__iter__))]
 impl<'heap> PyAttrs<'heap> for PySetImpl {
     type Receiver = HeapObjectRead<'heap, Set>;
 

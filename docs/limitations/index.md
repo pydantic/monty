@@ -79,7 +79,8 @@ For compilation and runtime limits, see [resource limits](../resource-limits.md)
 
 ## Standard library
 
-The following modules are present:
+The following modules are present.
+`pydantic` is not part of CPython's standard library: Monty implements a subset of it natively.
 
 | Module          | Divergences                                       |
 | --------------- | ------------------------------------------------- |
@@ -97,42 +98,50 @@ The following modules are present:
 | `dataclasses`   | [dataclasses.md](dataclasses.md)                  |
 | `datetime`      | [datetime.md](datetime.md)                        |
 | `decimal`       | [decimal.md](decimal.md)                          |
+| `difflib`       | [modules.md](modules.md#vendored-cpython-modules) |
 | `errno`         | [errno.md](errno.md)                              |
 | `fnmatch`       | [fnmatch.md](fnmatch.md)                          |
 | `functools`     | [functools.md](functools.md)                      |
 | `hashlib`       | [hashlib.md](hashlib.md)                          |
 | `heapq`         | [modules.md](modules.md#vendored-cpython-modules) |
+| `html`          | [modules.md](modules.md#vendored-cpython-modules) |
+| `html.entities` | [modules.md](modules.md#vendored-cpython-modules) |
+| `html.parser`   | [modules.md](modules.md#vendored-cpython-modules) |
 | `io`            | [io.md](io.md)                                    |
 | `itertools`     | [itertools.md](itertools.md)                      |
 | `json`          | [json.md](json.md)                                |
 | `keyword`       | [modules.md](modules.md#vendored-cpython-modules) |
 | `math`          | [math.md](math.md)                                |
+| `operator`      | [modules.md](modules.md#vendored-cpython-modules) |
 | `os`            | [os.md](os.md)                                    |
 | `os.path`       | [os.md](os.md)                                    |
 | `pathlib`       | [pathlib.md](pathlib.md)                          |
 | `posixpath`     | [os.md](os.md)                                    |
+| `pydantic`      | [pydantic.md](pydantic.md)                        |
+| `quopri`        | [modules.md](modules.md#vendored-cpython-modules) |
 | `random`        | [random.md](random.md)                            |
 | `re`            | [re.md](re.md)                                    |
 | `shlex`         | [modules.md](modules.md#vendored-cpython-modules) |
 | `stat`          | [modules.md](modules.md#vendored-cpython-modules) |
 | `statistics`    | [statistics.md](statistics.md)                    |
+| `string`        | [string.md](string.md)                            |
 | `sys`           | [sys.md](sys.md)                                  |
 | `textwrap`      | [modules.md](modules.md#vendored-cpython-modules) |
 | `this`          | [modules.md](modules.md#vendored-cpython-modules) |
 | `time`          | [time.md](time.md)                                |
 | `token`         | [modules.md](modules.md#vendored-cpython-modules) |
 | `tomllib`       | [tomllib.md](tomllib.md)                          |
+| `types`         | [types.md](types.md)                              |
 | `typing`        | [typing.md](typing.md)                            |
 | `unicodedata`   | [unicodedata.md](unicodedata.md)                  |
 
 Many of these modules implement a subset of their CPython API.
-`colorsys`, `fnmatch`, `heapq`, `io`, `keyword`, `shlex`, `stat`, `textwrap`, `this` and `token` run vendored CPython source.
+`colorsys`, `difflib`, `fnmatch`, `heapq`, `html`, `io`, `keyword`, `operator`, `quopri`, `shlex`, `stat`, `string`, `textwrap`, `this`, `token` and `types` run vendored CPython source.
 `itertools` implements every exported name, and `hashlib` implements every guaranteed algorithm.
 `tomllib` implements all its public names.
-The absent names are missing from the module namespace rather than stubbed, so they fail type checking as well as
-raising `AttributeError` at runtime.
+Absent names raise `AttributeError` at runtime and generally fail type checking too.
 
-Notably absent: `enum`, `contextlib`, `string`, `struct`, `operator`,
+Notably absent: `enum`, `contextlib`, `struct`,
 `inspect`, `logging`, `traceback`, `uuid`, `urllib`.
 Some of those are absent by design — `socket`, `subprocess`, `multiprocessing`, `threading` and `ctypes` would breach
 the sandbox — and others are simply not implemented yet.

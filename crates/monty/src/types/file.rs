@@ -1714,7 +1714,7 @@ fn is_bytes(data: &Value, heap: &Heap) -> bool {
 
 pub(crate) struct PyFileImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__iter__, __next__))]
 impl<'heap> PyAttrs<'heap> for PyFileImpl {
     type Receiver = HeapObjectRead<'heap, OpenFile>;
 

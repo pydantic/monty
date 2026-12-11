@@ -1,9 +1,14 @@
 Monty includes selected modules from CPython under the accompanying Python licence.
 The upstream revision is recorded in vendor.toml. Monty embeds the source and
-compiles it on import. The files colorsys.py, keyword.py, shlex.py, textwrap.py
-and this.py are unmodified. In stat, Monty removes the optional _stat
+compiles it on import. The files _markupbase.py, colorsys.py, heapq.py,
+html/__init__.py, html/entities.py, html/parser.py, keyword.py, quopri.py, shlex.py,
+textwrap.py and this.py are unmodified. In stat, Monty removes the optional _stat
 accelerator import. In io, Monty removes the abstract base classes, the Reader
-and Writer protocols and the _io names it does not provide. In heapq, Monty
-calls next() on each iterator in merge rather than binding its __next__ method.
-In token, Monty builds tok_name from locals() instead of globals(). See patches/
-for the source changes.
+and Writer protocols and the _io names it does not provide.
+In token, Monty builds tok_name from locals() instead of globals(). In string,
+Monty does not import _string or export Formatter and Template. In types, Monty
+retains only the supported type aliases and class helpers, and avoids list slice
+assignment and namespace introspection. In operator, Monty accepts native ints in index and
+native sequences in concat and iconcat without looking up their dunder methods.
+In difflib, Monty replaces the lazy _colorize import with a theme that never
+colours unified_diff output. See patches/ for the source changes.
