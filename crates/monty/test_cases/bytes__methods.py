@@ -262,6 +262,10 @@ assert b'abc'.replace(b'', b'-') == b'-a-b-c-'
 assert b'abc'.replace(b'', b'-', 2) == b'-a-bc'
 assert b'abc'.replace(b'', b'-', 0) == b'abc'
 assert b''.replace(b'', b'-') == b'-'
+assert b'abc'.replace(b'', b'') == b'abc'
+assert b'abc'.replace(b'', b'<>', 2) == b'<>a<>bc'
+assert b'abc'.replace(b'', b'<>') == b'<>a<>b<>c<>'
+assert (b'x' * 65).replace(b'', b'-') == b'-x' * 65 + b'-'
 
 # === bytes.center() ===
 assert b'hello'.center(10) == b'  hello   '

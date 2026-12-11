@@ -273,6 +273,10 @@ assert StringIO('a\r\nb', newline='\n').getvalue() == 'a\r\nb'
 assert StringIO('a\nb', newline='\r').getvalue() == 'a\rb'
 assert StringIO('a\nb', newline='\r\n').getvalue() == 'a\r\nb'
 assert StringIO(newline='\r\n').write('a\nb') == 3
+for newline_mode in ('\r', '\r\n'):
+    s = StringIO(newline=newline_mode)
+    assert s.write('é\r猫') == 3
+    assert s.getvalue() == 'é\r猫'
 s = StringIO(newline=None)
 assert s.write('a\r\n') == 3
 assert s.tell() == 2
