@@ -4454,6 +4454,116 @@ fn reset_returns_worker_to_idle_for_reuse() {
     child.shutdown();
 }
 
+#[test]
+fn reset_discards_suspended_name_lookup() {
+    let mut child = reset_test_worker(configure());
+    let (_, event) = child.feed("[1] + missing");
+    let pb::worker_event::Kind::NameLookup(lookup) = event else {
+        panic!("expected NameLookup, got {event:?}");
+    };
+    assert_eq!(lookup.name, "missing");
+    assert_reset_reuses_worker(child);
+}
+
+#[test]
+fn reset_discards_suspended_function_call() {
+    let mut child = reset_test_worker(configure());
+    let (_, event) = child.feed("([1], fetch([2]))");
+    let pb::worker_event::Kind::FunctionCall(call) = event else {
+        panic!("expected FunctionCall, got {event:?}");
+    };
+    assert_eq!(call.function_name, "fetch");
+    assert_eq!(call_args(&call), [MontyObject::list([MontyObject::int(2)])]);
+    assert_reset_reuses_worker(child);
+}
+
+#[test]
+fn reset_discards_suspended_os_call() {
+    let mut child = reset_test_worker(pb::Configure {
+        os_policy: Some((&call_host()).into()),
+        ..configure()
+    });
+    let (_, event) = child.feed("import time\n([1], time.sleep(1))");
+    let pb::worker_event::Kind::OsCall(call) = event else {
+        panic!("expected OsCall, got {event:?}");
+    };
+    assert_eq!(
+        call.call,
+        Some(pb::os_call::Call::Sleep(pb::os_call::Sleep { seconds: 1.0 }))
+    );
+    assert_reset_reuses_worker(child);
+}
+
+#[test]
+fn reset_discards_pending_futures() {
+    let mut child = reset_test_worker(configure());
+    let (_, mut event) = child.feed(
+        "import asyncio\nasync def run(i):\n    return await fetch([i])\n([1], asyncio.run(asyncio.gather(run(1), run(2))))",
+    );
+    for i in [1, 2] {
+        let pb::worker_event::Kind::FunctionCall(call) = event else {
+            panic!("expected FunctionCall, got {event:?}");
+        };
+        assert_eq!(call.function_name, "fetch");
+        assert_eq!(call_args(&call), [MontyObject::list([MontyObject::int(i)])]);
+        event = child.resume_future(call.call_id).1;
+    }
+    let pb::worker_event::Kind::ResolveFutures(futures) = event else {
+        panic!("expected ResolveFutures, got {event:?}");
+    };
+    assert_eq!(futures.pending_call_ids.len(), 2);
+    assert_reset_reuses_worker(child);
+}
+
+#[test]
+fn reset_before_configuration_and_after_repeated_reset() {
+    let mut child = ChildProc::spawn();
+    reset_worker(&mut child);
+    child.create_repl();
+    assert_eq!(child.feed_complete("old_global = 7"), MontyObject::none());
+    reset_worker(&mut child);
+    assert_reset_reuses_worker(child);
+}
+
+#[test]
+fn reset_while_awaiting_import_stubs() {
+    let mut child = reset_test_worker(pb::Configure {
+        type_check: true,
+        ..configure()
+    });
+    assert_eq!(child.feed_complete("old_global"), MontyObject::int(7));
+    let (_, event) = child.feed("from external_pkg import value");
+    assert!(matches!(event, pb::worker_event::Kind::OsCall(call) if call.call_id == IMPORT_STUBS_CALL_ID));
+    assert_reset_reuses_worker(child);
+}
+
+fn reset_test_worker(config: pb::Configure) -> ChildProc {
+    let mut child = ChildProc::spawn();
+    child.create_repl_with(config);
+    assert_eq!(child.feed_complete("old_global = 7"), MontyObject::none());
+    child
+}
+
+fn reset_worker(child: &mut ChildProc) {
+    child.send(pb::client_request::Kind::Reset(pb::Reset {}));
+    match child.recv() {
+        pb::worker_event::Kind::Ok(_) => {}
+        other => panic!("expected Ok for Reset, got {other:?}"),
+    }
+}
+
+fn assert_reset_reuses_worker(mut child: ChildProc) {
+    reset_worker(&mut child);
+    child.create_repl();
+    assert_eq!(child.feed_complete("6 * 7"), MontyObject::int(42));
+    let (_, event) = child.feed("old_global");
+    let pb::worker_event::Kind::NameLookup(lookup) = event else {
+        panic!("expected NameLookup after reset, got {event:?}");
+    };
+    assert_eq!(lookup.name, "old_global");
+    child.shutdown();
+}
+
 /// Closes the child's stdin without dropping the rest of the harness.
 fn drop_stdin(_child: &mut ChildProc) {
     // ChildProc owns ChildStdin; nothing to do — the test just stops
