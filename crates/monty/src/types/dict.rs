@@ -1487,6 +1487,18 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Dict> {
         Ok(())
     }
 
+    fn py_del_attr(&mut self, name: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        if name.static_string(vm) == Some(StaticStrings::DefaultFactory) && self.get(vm.heap).is_defaultdict() {
+            Ok(Some(
+                self.get_mut(vm.heap)
+                    .replace_default_factory(None)
+                    .unwrap_or(Value::None),
+            ))
+        } else {
+            Ok(None)
+        }
+    }
+
     fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
         Ok(CallResult::Value(DictKeyIterator::allocate(
             self.id(),

@@ -5,8 +5,7 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    heap::{DropWithContext, HeapData, HeapReadOutput},
-    intern::StaticStrings,
+    heap::HeapData,
     modules::dataclasses,
     types::{descriptor, instance::class_name, str::PyStr},
     value::Value,
@@ -36,34 +35,7 @@ pub(crate) fn builtin_delattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Cal
         defer_drop!(member, vm);
         return descriptor::mutate(member, object, None, vm);
     }
-    if let Value::Ref(id) = object
-        && attr.static_string(vm) == Some(StaticStrings::DefaultFactory)
-        && matches!(vm.heap.get(*id), HeapData::Dict(dict) if dict.is_defaultdict())
-    {
-        let old = match vm.heap.read(*id) {
-            HeapReadOutput::Dict(dict) => dict.get_mut(vm.heap).replace_default_factory(None),
-            _ => unreachable!("checked above"),
-        };
-        // Drop after releasing the `HeapObjectRead` guard above, because a
-        // self-referential `default_factory` (e.g. `d.default_factory = d`)
-        // decrements this dict's refcount on drop.
-        old.drop_with(vm);
-        return Ok(CallResult::Value(Value::None));
-    }
-    let key = attr.clone_value(vm.heap);
-    defer_drop!(key, vm);
-    let removed = match object {
-        Value::Ref(id) => match vm.heap.read(*id) {
-            HeapReadOutput::Instance(instance) => instance.attrs_mut().pop(key, vm)?.map(|(key, value)| {
-                key.drop_with(vm);
-                value
-            }),
-            HeapReadOutput::Class(class) => class.pop_attr(key, vm)?,
-            _ => None,
-        },
-        _ => None,
-    };
-    if let Some(value) = removed {
+    if let Some(value) = object.py_del_attr(&attr, vm)? {
         value.drop_with(vm);
         Ok(CallResult::Value(Value::None))
     } else if let Value::Ref(id) = object

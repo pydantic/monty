@@ -703,6 +703,15 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
         Err(ExcType::attribute_error_no_setattr(&type_name, name.as_str(vm)))
     }
 
+    /// Python attribute deletion (`del obj.attr` / `delattr(obj, name)`).
+    ///
+    /// Returns `Ok(Some(removed))` when the attribute was deleted so the caller
+    /// can drop `removed` after releasing this receiver's heap read guard, or
+    /// `Ok(None)` when the attribute does not exist or deletion is unsupported.
+    fn py_del_attr(&mut self, _name: &PyStr<'h>, _vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        Ok(None)
+    }
+
     /// Python attribute get operation (`__getattr__`), e.g., `obj.attr`.
     ///
     /// Returns the value associated with the attribute (owned), or `Ok(None)` if the type

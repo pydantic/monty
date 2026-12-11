@@ -1470,6 +1470,16 @@ impl Value {
         }
     }
 
+    /// Deletes an attribute via [`PyTrait::py_del_attr`], returning any removed value
+    /// after the receiver's heap read guard is released.
+    pub fn py_del_attr<'h>(&self, name: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<Self>> {
+        if let Self::Ref(heap_id) = self {
+            PyValue::from_heap(*heap_id, vm.heap).py_del_attr(name, vm)
+        } else {
+            Ok(None)
+        }
+    }
+
     /// Extracts an integer value from the Value.
     ///
     /// Accepts `Int`, `Bool` (True=1, False=0) and `LongInt` (if it fits in
