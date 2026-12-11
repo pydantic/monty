@@ -14,6 +14,13 @@ assert b'hello'.count(b'l') == 2
 assert b'hello'.count(b'll') == 1
 assert b'hello'.count(b'x') == 0
 assert b'aaa'.count(b'aa') == 1
+# matches straddling and ending past the 64 KiB scan chunk boundary
+assert (b'a' * 65535 + b'bcd').count(b'abcd') == 1
+assert (b'xy' * 70000).count(b'xyx') == 35000
+assert (b'a' * 65537).count(b'aa') == 32768
+assert b' a  b\tc '.split() == [b'a', b'b', b'c']
+assert b' a  b\tc '.rsplit(None, 1) == [b' a  b', b'c']
+assert b' a  b\tc '.split(None, 1) == [b'a', b'b\tc ']
 assert b''.count(b'x') == 0
 assert b'hello'.count(b'') == 6
 
@@ -662,7 +669,9 @@ assert raises(lambda: b'abc'.partition([])) == "TypeError: a bytes-like object i
 assert raises(lambda: b'abc'.split(1)) == "TypeError: a bytes-like object is required, not 'int'"
 assert raises(lambda: b'abc'.replace(1, b'')) == "TypeError: a bytes-like object is required, not 'int'"
 assert raises(lambda: b'a'.center(5, 1)) == 'TypeError: center() argument 2 must be a byte string of length 1, not int'
-assert raises(lambda: b'a'.center(5, 'x')) == 'TypeError: center() argument 2 must be a byte string of length 1, not str'
+assert (
+    raises(lambda: b'a'.center(5, 'x')) == 'TypeError: center() argument 2 must be a byte string of length 1, not str'
+)
 assert (
     raises(lambda: b'a'.ljust(5, None)) == 'TypeError: ljust() argument 2 must be a byte string of length 1, not None'
 )
@@ -680,4 +689,6 @@ assert raises(lambda: b'abc'.lstrip(chars=b'a')) == 'TypeError: bytes.lstrip() t
 assert raises(lambda: b'a b'.split(None, 1, 2)) == 'TypeError: split() takes at most 2 arguments (3 given)'
 assert raises(lambda: b'a b'.rsplit(None, maxsplit=1, x=2)) == 'TypeError: rsplit() takes at most 2 arguments (3 given)'
 assert raises(lambda: b'a'.splitlines(1, 2)) == 'TypeError: splitlines() takes at most 1 argument (2 given)'
-assert raises(lambda: b'a'.splitlines(True, keepends=True)) == 'TypeError: splitlines() takes at most 1 argument (2 given)'
+assert (
+    raises(lambda: b'a'.splitlines(True, keepends=True)) == 'TypeError: splitlines() takes at most 1 argument (2 given)'
+)

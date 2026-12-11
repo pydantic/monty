@@ -503,47 +503,50 @@ fn split_by<T: StrLike + ?Sized>(
 ///
 /// Leading and trailing whitespace never produce empty parts, but once `maxsplit` is reached the
 /// remainder is kept whole, including whitespace at the far end: `' a b '.split(None, 1) == ['a', 'b ']`.
+/// One pass: a single unit iterator alternately skips a whitespace run and finds the end of a word.
 fn split_whitespace<T: StrLike + ?Sized>(
     s: &T,
     maxsplit: Option<usize>,
     direction: Direction,
     sink: &mut PartSink<'_, '_>,
 ) -> RunResult<()> {
+    let len = s.as_bytes().len();
     let mut splits = 0;
-    let mut can_split = || {
-        let allowed = maxsplit.is_none_or(|max| splits < max);
-        splits += 1;
-        allowed
-    };
-    let rest = match direction {
+    match direction {
         Direction::Forward => {
-            let mut rest = trim(s, StripSide::Start, T::is_space);
-            while !rest.as_bytes().is_empty()
-                && can_split()
-                && let Some((end, _)) = rest.units().find(|&(_, unit)| T::is_space(unit))
-            {
-                sink.push(&rest[0..end])?;
-                rest = trim(&rest[end..rest.as_bytes().len()], StripSide::Start, T::is_space);
+            let mut units = s.units();
+            while let Some((start, _)) = units.find(|&(_, unit)| !T::is_space(unit)) {
+                // Once the split budget is spent, the rest from this word on is the final part.
+                let end = if maxsplit == Some(splits) {
+                    None
+                } else {
+                    units.find(|&(_, unit)| T::is_space(unit))
+                };
+                match end {
+                    Some((end, _)) => sink.push(&s[start..end])?,
+                    None => return sink.push(&s[start..len]),
+                }
+                splits += 1;
             }
-            rest
         }
         Direction::Reverse => {
-            let mut rest = trim(s, StripSide::End, T::is_space);
-            while !rest.as_bytes().is_empty()
-                && can_split()
-                && let Some((start, unit)) = rest.units().rev().find(|&(_, unit)| T::is_space(unit))
-            {
-                sink.push(&rest[start + T::unit_len(unit)..rest.as_bytes().len()])?;
-                rest = trim(&rest[0..start], StripSide::End, T::is_space);
+            let mut units = s.units().rev();
+            while let Some((offset, unit)) = units.find(|&(_, unit)| !T::is_space(unit)) {
+                let end = offset + T::unit_len(unit);
+                let start = if maxsplit == Some(splits) {
+                    None
+                } else {
+                    units.find(|&(_, unit)| T::is_space(unit))
+                };
+                match start {
+                    Some((offset, unit)) => sink.push(&s[offset + T::unit_len(unit)..end])?,
+                    None => return sink.push(&s[0..end]),
+                }
+                splits += 1;
             }
-            rest
         }
-    };
-    if rest.as_bytes().is_empty() {
-        Ok(())
-    } else {
-        sink.push(rest)
     }
+    Ok(())
 }
 
 // =============================================================================
@@ -669,15 +672,35 @@ fn rfind_with(
 }
 
 /// Counts non-overlapping occurrences of `needle` in `haystack`.
+///
+/// Scans a chunk at a time, polling `check_time()` once per chunk rather than restarting a
+/// search per match. A one-byte needle is a SIMD byte count; longer needles iterate matches over
+/// a window reaching `needle.len() - 1` past the chunk, then resume after the last match.
 fn count_non_overlapping(haystack: &[u8], needle: &[u8], tracker: &ResourceTracker) -> Result<usize, ResourceError> {
+    if let &[byte] = needle {
+        let mut count = 0;
+        for chunk in haystack.chunks(SCAN_CHUNK) {
+            tracker.check_time()?;
+            count += bytecount::count(chunk, byte);
+        }
+        return Ok(count);
+    }
     let Some(finder) = finder_for(needle, haystack) else {
         return Ok(0);
     };
+    let stride = SCAN_CHUNK.max(needle.len());
     let mut count = 0;
     let mut pos = 0;
-    while let Some(found) = find_with(&finder, &haystack[pos..], tracker)? {
-        count += 1;
-        pos += found + needle.len();
+    while pos < haystack.len() {
+        tracker.check_time()?;
+        let chunk_end = pos.saturating_add(stride).min(haystack.len());
+        let window_end = chunk_end.saturating_add(needle.len() - 1).min(haystack.len());
+        let mut next = chunk_end;
+        for found in finder.find_iter(&haystack[pos..window_end]) {
+            count += 1;
+            next = pos + found + needle.len();
+        }
+        pos = next.max(chunk_end);
     }
     Ok(count)
 }

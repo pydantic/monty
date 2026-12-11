@@ -219,6 +219,11 @@ assert 'hello'.count('l') == 2
 assert 'hello'.count('ll') == 1
 assert 'hello'.count('x') == 0
 assert 'hello'.count('') == 6
+# matches straddling and ending past the 64 KiB scan chunk boundary
+assert ('a' * 65535 + 'bcd' + 'a' * 10).count('abcd') == 1
+assert ('xy' * 70000).count('xyx') == 35000
+assert ('a' * 65537).count('aa') == 32768
+assert ('ab' * 40000).count('b') == 40000
 assert 'aaa'.count('a') == 3
 
 # startswith()
