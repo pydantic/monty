@@ -891,7 +891,7 @@ fn regex_options(
         .multi_line(flags & MULTILINE != 0)
         .dot_matches_new_line(flags & DOTALL != 0)
         .max_prog_size(MAX_PROG_SIZE);
-    // `re.ASCII` has no effect on str patterns; bytes patterns are always ASCII-mode.
+    // Text patterns implement ASCII matching in the translator so matches stay on UTF-8 boundaries.
     if is_bytes {
         builder.bytes_mode(BytesMode::Ascii);
     }
