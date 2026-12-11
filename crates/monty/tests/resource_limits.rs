@@ -751,6 +751,24 @@ fn time_limit_covers_export_repr() {
 }
 
 #[test]
+fn ascii_replacement_with_deadline_preserves_chunk_boundaries() {
+    let code = "\
+for size in (65536, 65537):
+    prefix = 'a' * 4095
+    suffix = 'a' * (size - 4097)
+    text = prefix + 'é' + suffix
+    assert text.replace('a', 'b') == 'b' * len(prefix) + 'é' + 'b' * len(suffix)
+
+data = b'a' * 4095 + b'xxa'
+assert data.replace(b'a', b'b') == b'b' * 4095 + b'xxb'
+";
+    let mut run = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let limits = ResourceLimits::default().max_turn_duration(Duration::from_secs(30));
+    run.run(vec![], ResourceTracker::new(limits), PrintWriter::Disabled)
+        .unwrap();
+}
+
+#[test]
 fn time_limit_not_exceeded() {
     // Simple code that runs quickly
     let code = "x = 1 + 2\nx";
@@ -2944,6 +2962,15 @@ fn bytes_iterable_respects_max_memory() {
     .unwrap();
     let tracker = ResourceTracker::new(ResourceLimits::default().max_memory(10_000));
     let err = ex.run(vec![], tracker, PrintWriter::Stdout).unwrap_err();
+    assert_eq!(err.exc_type(), ExcType::MemoryError);
+}
+
+#[test]
+fn multibyte_replacement_respects_max_memory() {
+    let code = "text = '猫' * 128\nreplacement = 'x' * 1024\ntext.replace('猫', replacement)";
+    let mut run = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let tracker = ResourceTracker::new(ResourceLimits::default().max_memory(16 * 1024));
+    let err = run.run(vec![], tracker, PrintWriter::Disabled).unwrap_err();
     assert_eq!(err.exc_type(), ExcType::MemoryError);
 }
 
