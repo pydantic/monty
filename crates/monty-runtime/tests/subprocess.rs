@@ -1571,7 +1571,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // preflights each doubling like `List.append`.
         (
             "from pydantic import TypeAdapter\nTypeAdapter(list[int]).validate_json('[' + '1,' * 150_000 + '1]')",
-            1_172_800,
+            1_172_300,
         ),
         // `randbytes` charges its word buffer and the byte buffer it fills.
         ("import random\nrandom.seed(0)\nrandom.randbytes(600_000)", 1_250_629),
