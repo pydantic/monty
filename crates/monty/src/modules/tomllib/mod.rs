@@ -131,7 +131,7 @@ fn call_load(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     }
     if file.needs_buffer_load(vm) {
         let effect = PostConversionEffect::LoadThenCall {
-            file_id: file.id(),
+            file_id: file.clone_id(vm.heap),
             callable: Value::ModuleFunction(ModuleFunctions::Tomllib(TomllibFunctions::Load)),
             args: ArgValues::One(fp.clone_with_heap(vm.heap)),
         };

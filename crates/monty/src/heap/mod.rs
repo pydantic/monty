@@ -99,6 +99,19 @@ impl<T: HeapPayload> HeapId<T> {
     }
 }
 
+impl<T: HeapPayload> TryFrom<Value> for HeapId<T> {
+    type Error = Value;
+
+    fn try_from(value: Value) -> Result<Self, Value> {
+        if matches!(&value, Value::Ref(kind, _) if *kind == T::KIND) {
+            let id = value.into_ref_id().expect("matched a heap reference");
+            Ok(Self(id.index(), PhantomData))
+        } else {
+            Err(value)
+        }
+    }
+}
+
 impl<C: ContainsHeap, T: HeapPayload> DropWithContext<C> for HeapId<T> {
     fn drop_with(self, ctx: &mut C) {
         ctx.dec_ref(self.untyped());
@@ -689,8 +702,16 @@ impl<'a, T: ?Sized> HeapObjectRead<'a, T> {
     where
         T: HeapPayload,
     {
+        self.clone_id(heap).into_value()
+    }
+
+    /// Retains the object beyond this read, including across suspension.
+    pub(crate) fn clone_id(&self, heap: &HeapReader<'a>) -> HeapId<T>
+    where
+        T: HeapPayload,
+    {
         heap.inc_ref(self.id);
-        Value::Ref(T::KIND, self.id)
+        HeapId(self.id.index(), PhantomData)
     }
 }
 
@@ -2335,8 +2356,8 @@ fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
                 if let Some(Value::Ref(_, id)) = &unawaited.return_when {
                     on_child(*id);
                 }
-                if let Some(timer) = unawaited.timer {
-                    on_child(timer);
+                if let Some(timer) = &unawaited.timer {
+                    on_child(timer.untyped());
                 }
             }
             WaitFutureState::Pending(pending) => {
@@ -2346,8 +2367,8 @@ fn for_each_child_id<F: FnMut(HeapId)>(data: &HeapData, mut on_child: F) {
                 if let Some(id) = pending.awaiter.as_ref().and_then(Awaiter::heap_ref) {
                     on_child(id);
                 }
-                if let Some(timer) = pending.timer {
-                    on_child(timer);
+                if let Some(timer) = &pending.timer {
+                    on_child(timer.untyped());
                 }
             }
             WaitFutureState::Consumed => {}
@@ -2511,21 +2532,7 @@ fn py_dec_ref_ids_for_data(data: &mut HeapData, stack: &mut Vec<HeapId>) {
                 value.py_dec_ref_ids(stack);
             }
         }
-        HeapData::WaitFuture(wait) => match &mut wait.state {
-            WaitFutureState::Unawaited(unawaited) => {
-                unawaited.fs.py_dec_ref_ids(stack);
-                if let Some(return_when) = &mut unawaited.return_when {
-                    return_when.py_dec_ref_ids(stack);
-                }
-                stack.extend(unawaited.timer);
-            }
-            WaitFutureState::Pending(pending) => {
-                stack.extend(pending.inputs.iter().copied());
-                stack.extend(pending.awaiter.as_ref().and_then(Awaiter::heap_ref));
-                stack.extend(pending.timer);
-            }
-            WaitFutureState::Consumed => {}
-        },
+        HeapData::WaitFuture(wait) => wait.py_dec_ref_ids(stack),
         HeapData::DateTime(dt) => {
             // Mirror `for_each_child_id`: when an aware datetime is freed we must
             // also drop the retained tzinfo reference so its refcount is balanced.

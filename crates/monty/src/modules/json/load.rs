@@ -18,7 +18,7 @@ use crate::{
     intern::StaticStrings,
     os_dispatch::PostConversionEffect,
     types::{
-        Bytes, Dict, HeapStr, List, LongInt, PyTrait,
+        Bytes, Dict, HeapStr, List, LongInt, OpenFile, PyTrait,
         file::apply_buffer_store,
         list::ListBuilder,
         long_int::{check_decimal_digit_count, decimal_digit_count_ascii},
@@ -143,7 +143,7 @@ pub(super) fn call_load(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResul
 
 /// `JsonLoad` resume: installs the host's content as the file buffer, exactly
 /// as `fp.read()` would, then parses it.
-pub(crate) fn apply_json_load(file_id: HeapId, result: Value, vm: &mut VM<'_>) -> RunResult<Value> {
+pub(crate) fn apply_json_load(file_id: HeapId<OpenFile>, result: Value, vm: &mut VM<'_>) -> RunResult<Value> {
     let text = apply_buffer_store(file_id, result, vm)?;
     parse_owned(text, vm)
 }

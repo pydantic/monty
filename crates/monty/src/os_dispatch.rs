@@ -44,7 +44,7 @@ use crate::{
         random::RandomRetry,
         time::ClockReading,
     },
-    types::{DirScan, Path, Type, dir_scan::ScanEffect, file::FileName, random::RandomTarget},
+    types::{DirScan, OpenFile, Path, Type, dir_scan::ScanEffect, file::FileName, random::RandomTarget},
     value::Value,
     virtual_path::posix_join,
 };
@@ -320,31 +320,30 @@ pub(crate) fn invalid_reply(operation: &str, expected: &str, value: &MontyObject
 
 /// Applies the converted host value to VM state. The file variants and
 /// `SeedRandom`'s instance target own a reference to their heap object across
-/// the host yield (see `inc_ref_for_pending_oscall`), and `SleepResult` owns its
-/// result (plus the wait future when routed to a wait); each is released exactly
-/// once — on apply, or via [`Self::release`] when the effect is discarded.
+/// the host yield. `SleepResult` owns its result and any associated wait future.
+/// Applying or discarding the effect releases those references.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) enum PostConversionEffect {
     /// Store a full-file read result into the file buffer, then compute the
     /// pending read/seek slice (see `types/file.rs`).
-    BufferStore { file_id: HeapId },
+    BufferStore { file_id: HeapId<OpenFile> },
     /// [`BufferStore`](Self::BufferStore), then parse the rest of the file as
     /// JSON: `json.load(fp)` on a file whose buffer is not loaded yet.
-    JsonLoad { file_id: HeapId },
+    JsonLoad { file_id: HeapId<OpenFile> },
     /// Pre-v17 file loops replay the saved `ForIter` after installing the buffer, without pushing an item.
-    BufferLoad { file_id: HeapId },
+    BufferLoad { file_id: HeapId<OpenFile> },
     /// Answer a file advancement; only pre-v17 `next(file, default)` stores its default here.
     FileNext {
-        file_id: HeapId,
+        file_id: HeapId<OpenFile>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         default: Option<Value>,
     },
     /// Refresh a write-only file's unknown length before seeking from EOF.
-    FileSeekEnd { file_id: HeapId, offset: i64 },
+    FileSeekEnd { file_id: HeapId<OpenFile>, offset: i64 },
     /// Advance the file's logical position by the successful write result.
     WritePosition {
         /// File whose position is updated.
-        file_id: HeapId,
+        file_id: HeapId<OpenFile>,
         /// Position before the write was dispatched, used to restore state if
         /// the host raises before returning a count.
         previous_position: u64,
@@ -366,7 +365,7 @@ pub(crate) enum PostConversionEffect {
     /// argument the file is (`csv.reader(f)`, `tomllib.load(f)`): the consumer
     /// never sees an unloaded file. Owns the callable and the arguments across the yield.
     LoadThenCall {
-        file_id: HeapId,
+        file_id: HeapId<OpenFile>,
         callable: Value,
         args: ArgValues,
     },
@@ -421,7 +420,7 @@ impl PostConversionEffect {
     pub(crate) fn release(self, heap: &mut impl ContainsHeap) {
         match self {
             Self::FileNext { file_id, default } => {
-                heap.dec_ref(file_id);
+                file_id.drop_with(heap);
                 default.drop_with(heap);
             }
             Self::BufferStore { file_id }
@@ -429,14 +428,14 @@ impl PostConversionEffect {
             | Self::BufferLoad { file_id }
             | Self::FileSeekEnd { file_id, .. }
             | Self::WritePosition { file_id, .. } => {
-                heap.dec_ref(file_id);
+                file_id.drop_with(heap);
             }
             Self::LoadThenCall {
                 file_id,
                 callable,
                 args,
             } => {
-                heap.dec_ref(file_id);
+                file_id.drop_with(heap);
                 callable.drop_with(heap);
                 args.drop_with(heap);
             }
@@ -458,7 +457,7 @@ impl PostConversionEffect {
 }
 
 /// Releases an effect that will never be resumed, dropping the heap pin,
-/// arguments or sleep result it carried (see `inc_ref_for_pending_oscall`).
+/// arguments or sleep result it carried.
 ///
 /// Reached via the owner's `drop_with`, or `Drop for VM` once the effect is
 /// armed and no owning value remains.

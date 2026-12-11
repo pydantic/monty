@@ -364,7 +364,7 @@ pub(crate) struct UnawaitedWait {
     pub return_when: Option<Value>,
     /// Timeout sleep awaitable for a positive timeout, owned until completion.
     /// A settled one means the timeout already elapsed.
-    pub timer: Option<HeapId>,
+    pub timer: Option<HeapId<ExternalFuture>>,
     /// A timeout that elapsed before a timer awaitable existed: `timeout` is
     /// NaN or `<= 0`, or the sleep policy settles immediately. A settled
     /// `timer` is checked at first await.
@@ -392,7 +392,7 @@ pub(crate) struct WaitPending {
     /// The task or gather that receives the completed `(done, pending)` tuple.
     pub awaiter: Option<Awaiter>,
     /// Timeout sleep awaitable while it can still fire, owned until completion.
-    pub timer: Option<HeapId>,
+    pub timer: Option<HeapId<ExternalFuture>>,
     /// Whether the timer fired before every child settled.
     pub timed_out: bool,
     /// Turns the awaiting task has yielded to ready tasks before its first

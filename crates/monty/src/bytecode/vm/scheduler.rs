@@ -13,7 +13,7 @@ use smallvec::{SmallVec, smallvec};
 
 use super::{FrameNamespace, GeneratorRole, exceptions::CaughtException};
 use crate::{
-    asyncio::{Awaiter, CallId, TaskHandle, TaskId},
+    asyncio::{Awaiter, CallId, ExternalFuture, TaskHandle, TaskId},
     exception_private::RunResult,
     heap::{ContainsHeap, DropWithContext, Heap, HeapId, HeapReadOutput, HeapReader},
     intern::{FunctionId, StringId},
@@ -159,7 +159,7 @@ pub(crate) struct Scheduler {
     /// each value until the host resolves or fails the call — that ref keeps
     /// the future entry alive between yield and resume even if no awaiter is
     /// holding a `Value::Ref` to it.
-    pending_externals: AHashMap<CallId, HeapId>,
+    pending_externals: AHashMap<CallId, HeapId<ExternalFuture>>,
     /// Index mapping a spawned coroutine's `HeapId` to the `TaskId` driving
     /// it. Populated by [`Scheduler::spawn_gather_child`] and
     /// [`Scheduler::spawn_python_task`], and removed in
@@ -243,9 +243,8 @@ impl Scheduler {
     /// The scheduler inc_refs `future_id` so the entry stays alive between
     /// the yield to the host and the matching `resolve_future` / `fail_future`
     /// call, even if no awaiter holds a `Value::Ref` to it.
-    pub fn add_pending_external(&mut self, call_id: CallId, future_id: HeapId, heap: &Heap) {
-        heap.inc_ref(future_id);
-        let prev = self.pending_externals.insert(call_id, future_id);
+    pub fn add_pending_external(&mut self, call_id: CallId, future_id: &HeapId<ExternalFuture>, heap: &Heap) {
+        let prev = self.pending_externals.insert(call_id, future_id.clone_with_heap(heap));
         debug_assert!(prev.is_none(), "add_pending_external: CallId already registered");
     }
 
@@ -253,13 +252,13 @@ impl Scheduler {
     ///
     /// The caller becomes responsible for the inc_ref previously held by the
     /// scheduler (typically dec_ref'd once the state transition is committed).
-    pub fn take_pending_external(&mut self, call_id: CallId) -> Option<HeapId> {
+    pub fn take_pending_external(&mut self, call_id: CallId) -> Option<HeapId<ExternalFuture>> {
         self.pending_externals.remove(&call_id)
     }
 
     /// Returns the registered `ExternalFuture` for `call_id` without consuming it.
-    pub fn pending_external(&self, call_id: CallId) -> Option<HeapId> {
-        self.pending_externals.get(&call_id).copied()
+    pub fn pending_external(&self, call_id: CallId) -> Option<&HeapId<ExternalFuture>> {
+        self.pending_externals.get(&call_id)
     }
 
     /// Marks the current task as `Blocked` on the awaitable at `awaitable_id`.
@@ -485,7 +484,7 @@ impl Scheduler {
     pub fn cleanup(&mut self, heap: &mut HeapReader<'_>) {
         // Release the inc_refs the scheduler holds on each pending future.
         for (_, future_id) in mem::take(&mut self.pending_externals) {
-            heap.dec_ref(future_id);
+            future_id.drop_with(heap);
         }
         let task_ids: Vec<TaskId> = self.tasks.keys().copied().collect();
         for task_id in task_ids {

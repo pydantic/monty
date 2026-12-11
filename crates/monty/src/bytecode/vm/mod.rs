@@ -73,7 +73,7 @@ use crate::{
     py_value::PyValue,
     run::{Program, SessionTables, VmEnv},
     types::{
-        Dict, PyTrait, SessionRandom,
+        Dict, OpenFile, PyTrait, SessionRandom,
         file::{
             apply_buffer_load, apply_buffer_store, apply_file_next, apply_file_seek_end, apply_open_name,
             apply_write_position,
@@ -2365,7 +2365,7 @@ impl<'h> VM<'h> {
     /// next, since the replay may itself suspend (a second unread file).
     fn resume_load_then_call(
         &mut self,
-        file_id: HeapId,
+        file_id: HeapId<OpenFile>,
         callable: Value,
         args: ArgValues,
         value: Value,
@@ -2439,11 +2439,8 @@ impl<'h> VM<'h> {
                 PendingEffect::Post(
                     PostConversionEffect::BufferStore { file_id } | PostConversionEffect::JsonLoad { file_id },
                 ) => {
-                    if let HeapReadOutput::OpenFile(file) = self.heap.read(file_id) {
-                        file.get_mut(self.heap).clear_pending_read();
-                        drop(file);
-                    }
-                    self.heap.dec_ref(file_id);
+                    file_id.read(self.heap).get_mut(self.heap).clear_pending_read();
+                    file_id.drop_with(self.heap);
                 }
                 PendingEffect::Post(PostConversionEffect::WritePosition {
                     file_id,
@@ -2451,12 +2448,11 @@ impl<'h> VM<'h> {
                     previous_length,
                     ..
                 }) => {
-                    if let HeapReadOutput::OpenFile(file) = self.heap.read(file_id) {
-                        file.get_mut(self.heap)
-                            .rollback_write_position(previous_position, previous_length);
-                        drop(file);
-                    }
-                    self.heap.dec_ref(file_id);
+                    file_id
+                        .read(self.heap)
+                        .get_mut(self.heap)
+                        .rollback_write_position(previous_position, previous_length);
+                    file_id.drop_with(self.heap);
                 }
                 // Nothing was installed or seeded, so there is nothing to roll
                 // back: dropping the pin and any stashed value is the whole undo.

@@ -816,12 +816,12 @@ impl HeapItem for WaitFuture {
                 if let Some(return_when) = &mut wait.return_when {
                     return_when.py_dec_ref_ids(stack);
                 }
-                stack.extend(wait.timer);
+                stack.extend(wait.timer.as_ref().map(HeapId::untyped));
             }
             WaitFutureState::Pending(wait) => {
                 stack.extend(wait.inputs.iter().copied());
                 stack.extend(wait.awaiter.as_ref().and_then(Awaiter::heap_ref));
-                stack.extend(wait.timer);
+                stack.extend(wait.timer.as_ref().map(HeapId::untyped));
             }
             WaitFutureState::Consumed => {}
         }
