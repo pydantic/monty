@@ -1312,7 +1312,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         {
             tracker.check_allocation(s.len())?;
             // Rust's single-byte replace can process the whole input at once. With a deadline,
-            // use it only when the input fits between two clock checks.
+            // keep the single call bounded to 64 KiB and poll more often for larger inputs.
             if !tracker.has_time_limit() || s.len() <= STRING_SCAN_CHUNK {
                 let result = s.replace(old, new);
                 if s.len() >= ResourceTracker::LOOP_CHECK_INTERVAL {
@@ -1321,7 +1321,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
                 return Ok(Value::from_str(result, vm.heap));
             }
             let mut bytes = Vec::with_capacity(s.len());
-            for chunk in s.as_bytes().chunks(STRING_SCAN_CHUNK) {
+            for chunk in s.as_bytes().chunks(super::bytes::REPLACE_CHUNK) {
                 bytes.extend(chunk.iter().map(|&byte| if byte == from { to } else { byte }));
                 tracker.check_time()?;
             }

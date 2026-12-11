@@ -1577,7 +1577,7 @@ struct BytesReplaceArgs {
 }
 
 /// Maximum bytes transformed between deadline checks in a fixed-size replacement.
-const REPLACE_CHUNK: usize = 4096;
+pub(super) const REPLACE_CHUNK: usize = 4096;
 
 /// Maps a byte in place, polling after each block, including the final partial block.
 pub(crate) fn replace_byte(bytes: &mut [u8], from: u8, to: u8, tracker: &ResourceTracker) -> RunResult<()> {
