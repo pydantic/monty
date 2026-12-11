@@ -7,6 +7,7 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{RunError, RunResult},
+    expressions::CmpOperator,
     heap::{DropGuard, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput, HeapReader},
     py_attrs::PyAttrs,
     types::{
@@ -14,7 +15,6 @@ use crate::{
         dict::{DictItemIterator, DictKeyIterator, DictValueIterator},
         iter::checked_preallocation_hint,
         sequence::SequenceItems,
-        set::SetStorage,
     },
     value::Value,
 };
@@ -71,22 +71,13 @@ impl DictKeysView {
 }
 
 impl<'h> HeapRead<'h, DictKeysView> {
-    /// This view as an operand of `&` or `isdisjoint`.
+    /// This view as a set-like operand.
     fn set_like(&self, vm: &VM<'h>) -> SetLikeView {
         SetLikeView::Keys(self.get(vm.heap).dict_id)
     }
 
     fn dict(&self, vm: &mut VM<'h>) -> HeapObjectRead<'h, Dict> {
         read_view_dict(self.get(vm.heap).dict_id, vm)
-    }
-
-    fn eq_set(&self, other: &HeapRead<'h, SetStorage>, vm: &mut VM<'h>) -> RunResult<bool> {
-        dict_keys_eq_set_like(
-            &self.dict(vm),
-            other.get(vm.heap).len(),
-            |item, vm| other.contains(item, vm),
-            vm,
-        )
     }
 
     /// Materializes the view's current live keys into a plain `set`.
@@ -158,29 +149,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DictKeysView> {
         Ok(Some(self.get(vm.heap).dict(vm.heap).len()))
     }
 
+    fn py_cmp_op(&self, other: &Value, op: CmpOperator, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
+        self.set_like(vm).compare(other, op, vm)
+    }
+
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        match other.read_heap(vm) {
-            Some(HeapReadOutput::DictKeysView(other)) => {
-                if self.get(vm.heap).dict_id == other.get(vm.heap).dict_id {
-                    return Ok(Some(true));
-                }
-                let left = self.dict(vm);
-                let right = other.dict(vm);
-                dict_keys_eq_set_like(
-                    &left,
-                    right.get(vm.heap).len(),
-                    |key, vm| right.contains_key(key, vm),
-                    vm,
-                )
-                .map(Some)
-            }
-            Some(HeapReadOutput::DictItemsView(other)) => {
-                let view = other.set_like(vm);
-                dict_keys_eq_set_like(&self.dict(vm), view.len(vm), |key, vm| view.contains(key, vm), vm).map(Some)
-            }
-            Some(other) => other.set_storage().map(|storage| self.eq_set(&storage, vm)).transpose(),
-            None => Ok(None),
-        }
+        self.set_like(vm).compare(other, CmpOperator::Eq, vm)
     }
 
     fn py_sub_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -253,22 +227,13 @@ impl DictItemsView {
 }
 
 impl<'h> HeapRead<'h, DictItemsView> {
-    /// This view as an operand of `&` or `isdisjoint`.
+    /// This view as a set-like operand.
     fn set_like(&self, vm: &VM<'h>) -> SetLikeView {
         SetLikeView::Items(self.get(vm.heap).dict_id)
     }
 
     fn dict(&self, vm: &mut VM<'h>) -> HeapObjectRead<'h, Dict> {
         read_view_dict(self.get(vm.heap).dict_id, vm)
-    }
-
-    fn eq_set(&self, other: &HeapRead<'h, SetStorage>, vm: &mut VM<'h>) -> RunResult<bool> {
-        dict_items_eq_set_like(
-            &self.dict(vm),
-            other.get(vm.heap).len(),
-            |item, vm| other.contains(item, vm),
-            vm,
-        )
     }
 
     /// Materializes the view's current live `(key, value)` pairs into a plain `set`.
@@ -338,29 +303,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DictItemsView> {
         Ok(Some(self.get(vm.heap).dict(vm.heap).len()))
     }
 
+    fn py_cmp_op(&self, other: &Value, op: CmpOperator, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
+        self.set_like(vm).compare(other, op, vm)
+    }
+
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        match other.read_heap(vm) {
-            Some(HeapReadOutput::DictItemsView(other)) => {
-                if self.get(vm.heap).dict_id == other.get(vm.heap).dict_id {
-                    return Ok(Some(true));
-                }
-                let left = self.dict(vm);
-                let right = other.dict(vm);
-                Ok(Some(left.eq_dict(&right, vm)?))
-            }
-            Some(HeapReadOutput::DictKeysView(other)) => {
-                let right = other.dict(vm);
-                dict_items_eq_set_like(
-                    &self.dict(vm),
-                    right.get(vm.heap).len(),
-                    |item, vm| right.contains_key(item, vm),
-                    vm,
-                )
-                .map(Some)
-            }
-            Some(other) => other.set_storage().map(|storage| self.eq_set(&storage, vm)).transpose(),
-            None => Ok(None),
-        }
+        self.set_like(vm).compare(other, CmpOperator::Eq, vm)
     }
 
     fn py_sub_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -499,17 +447,11 @@ impl HeapItem for DictValuesView {
     }
 }
 
-/// Compares a dict's live keys to another set-like container by membership.
-fn dict_keys_eq_set_like<'h>(
+fn all_keys<'h>(
     dict: &HeapRead<'h, Dict>,
-    other_len: usize,
     mut contains: impl FnMut(&Value, &mut VM<'h>) -> RunResult<bool>,
     vm: &mut VM<'h>,
 ) -> RunResult<bool> {
-    if dict.get(vm.heap).len() != other_len {
-        return Ok(false);
-    }
-
     // `contains` runs user `__hash__`/`__eq__`, which can resize this very dict,
     // so the walk goes through `DictIter`: it re-checks the live length each step
     // and raises like CPython instead of indexing an entry that is gone. Its
@@ -524,17 +466,11 @@ fn dict_keys_eq_set_like<'h>(
     Ok(true)
 }
 
-/// Compares a dict's live items to another set-like container by membership.
-fn dict_items_eq_set_like<'h>(
+fn all_items<'h>(
     dict: &HeapRead<'h, Dict>,
-    other_len: usize,
     mut contains: impl FnMut(&Value, &mut VM<'h>) -> RunResult<bool>,
     vm: &mut VM<'h>,
 ) -> RunResult<bool> {
-    if dict.get(vm.heap).len() != other_len {
-        return Ok(false);
-    }
-
     // Mutation-safe for the same reason as the keys twin above.
     let iter = dict.iter(vm)?;
     defer_drop_mut!(iter, vm);
@@ -612,9 +548,9 @@ fn write_dict_values_contents<'h>(
     Ok(())
 }
 
-/// A keys or items view as an operand of `&` or `isdisjoint`, holding its dict's id.
+/// A set-like view holding its dict's id.
 ///
-/// CPython implements those two by probing a view's own `__contains__` while
+/// CPython implements ordering, `&` and `isdisjoint` by probing a view's own `__contains__` while
 /// iterating the other operand, rather than building a set from it, so an item
 /// that will not hash is a dict key error and a view needs no hashable items.
 #[derive(Clone, Copy)]
@@ -648,6 +584,42 @@ impl SetLikeView {
 
     fn dict<'h>(self, vm: &VM<'h>) -> HeapObjectRead<'h, Dict> {
         read_view_dict(self.dict_id(), vm)
+    }
+
+    fn compare(self, other: &Value, op: CmpOperator, vm: &mut VM<'_>) -> RunResult<Option<bool>> {
+        let Some(other) = Self::from_value(other, vm) else {
+            // Set ordering is handled by the reflected comparison in SetStorage.
+            if matches!(op, CmpOperator::Eq)
+                && let Some(value) = other.read_heap(vm)
+                && let Some(set) = value.set_storage()
+            {
+                return Ok(Some(
+                    self.len(vm) == set.get(vm.heap).len() && self.all(|item, vm| set.contains(item, vm), vm)?,
+                ));
+            }
+            return Ok(None);
+        };
+
+        let left = self.len(vm);
+        let right = other.len(vm);
+        let (subset, superset) = match op {
+            CmpOperator::Eq if left == right => (self, other),
+            CmpOperator::Lt if left < right => (self, other),
+            CmpOperator::LtE if left <= right => (self, other),
+            CmpOperator::Gt if left > right => (other, self),
+            CmpOperator::GtE if left >= right => (other, self),
+            _ => return Ok(Some(false)),
+        };
+        // Membership compares the stored value first, which matters for user-defined equality.
+        subset.all(|item, vm| superset.contains(item, vm), vm).map(Some)
+    }
+
+    fn all<'h>(self, contains: impl FnMut(&Value, &mut VM<'h>) -> RunResult<bool>, vm: &mut VM<'h>) -> RunResult<bool> {
+        let dict = self.dict(vm);
+        match self {
+            Self::Keys(_) => all_keys(&dict, contains, vm),
+            Self::Items(_) => all_items(&dict, contains, vm),
+        }
     }
 
     /// The view's `__contains__`: a key lookup, or for items a `(key, value)`

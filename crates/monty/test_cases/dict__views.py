@@ -50,6 +50,48 @@ assert items != {('a', 1): None}.keys()
 assert {}.keys() == {}.items()
 assert ({'a': 1}.values() == {'a': 1}.values()) is False
 
+# === Ordering between live views ===
+required = {'a': 1}
+required_keys = required.keys()
+assert required_keys < keys
+assert keys >= required_keys
+assert required.items() <= items
+assert items > required.items()
+assert not keys < d.keys()
+assert not {'c': 3}.keys() <= keys
+assert not {'a': 2}.items() <= items
+assert pair_keys >= items
+assert required.items() < pair_keys
+assert {'a': []}.items() <= {'a': []}.items()
+required['c'] = 3
+assert not required_keys <= keys
+
+
+class Value:
+    def __init__(self, name):
+        self.name = name
+
+    def __eq__(self, other):
+        compared.append(self.name)
+        return True
+
+
+compared = []
+assert {1: Value('left')}.items() == {1: Value('right')}.items()
+assert compared == ['right']
+
+
+class BadValue:
+    def __eq__(self, other):
+        raise RuntimeError
+
+
+try:
+    {1: BadValue()}.items() <= {1: BadValue()}.items()
+    assert False, 'items comparison should propagate equality errors'
+except RuntimeError:
+    pass
+
 # === Live behavior after mutation ===
 live = {'x': 10}
 live_keys = live.keys()
