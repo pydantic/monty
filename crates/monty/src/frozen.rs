@@ -19,8 +19,8 @@ use crate::{
     parse::parse_with_interner,
     prepare::prepare_with_existing_names,
     types::{
-        bytes, deque, descriptor, dict, forward_ref, generic_alias, io::bytes_io, iter, list, lru_cache, map_filter,
-        set, tuple,
+        bytes, deque, descriptor, dict, forward_ref, frozendict, generic_alias, io::bytes_io, iter, list, lru_cache,
+        map_filter, set, tuple,
     },
 };
 
@@ -49,6 +49,9 @@ pub(crate) enum FrozenFunction {
     /// Build a dict from a suspendable sequence of pairs.
     #[serde(rename = "builtins.dict")]
     Dict,
+    /// Build a frozendict from a suspendable sequence of pairs.
+    #[serde(rename = "builtins.frozendict")]
+    FrozenDict,
     /// Build bytes from a suspendable iterator.
     #[serde(rename = "builtins.bytes")]
     Bytes,
@@ -153,6 +156,7 @@ impl FrozenFunction {
             Self::Set => set::SET_SOURCE,
             Self::Deque => deque::DEQUE_SOURCE,
             Self::Dict => dict::DICT_SOURCE,
+            Self::FrozenDict => frozendict::FROZENDICT_SOURCE,
             Self::Bytes => bytes::BYTES_SOURCE,
             Self::Counter => collections::COUNTER_SOURCE,
             Self::DefaultDict => collections::DEFAULTDICT_SOURCE,

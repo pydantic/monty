@@ -39,6 +39,8 @@ pub(crate) enum HashRole {
     SetElement,
     /// Wrapped as `cannot use 'T' as a dict key (...)`.
     DictKey,
+    /// Wrapped as `cannot use 'T' as a frozendict key (...)`.
+    FrozenDictKey,
     /// Unwrapped, as [`plain_hash`] reports it.
     Plain,
 }
@@ -48,6 +50,7 @@ pub(crate) fn hash_as(value: &Value, role: HashRole, vm: &mut VM<'_>) -> RunResu
     match role {
         HashRole::SetElement => wrapped_hash(value, ExcType::type_error_unhashable_set_element, vm),
         HashRole::DictKey => wrapped_hash(value, ExcType::type_error_unhashable_dict_key, vm),
+        HashRole::FrozenDictKey => wrapped_hash(value, ExcType::type_error_unhashable_frozendict_key, vm),
         HashRole::Plain => plain_hash(value, vm).map(HashValue::raw),
     }
 }
@@ -66,15 +69,17 @@ fn wrapped_hash(value: &Value, wrap: fn(&str, &str) -> RunError, vm: &mut VM<'_>
 }
 
 /// Hashes `value`, or returns the type name of the innermost value that will
-/// not hash: a tuple's culprit item rather than `tuple`, as CPython names it.
+/// not hash: a tuple's or frozendict's culprit item rather than the container,
+/// as CPython names it.
 ///
 /// Monty's `py_hash` reports an unhashable value as `None` without saying
-/// which item refused, so tuple-likes are walked here in the same hashing pass.
+/// which item refused, so these containers are walked here in the same hashing pass.
 pub(crate) fn hash_or_culprit(value: &Value, vm: &mut VM<'_>) -> RunResult<Result<HashValue, String>> {
     let hash = match value {
         Value::Ref(id) => match PyValue::from_heap(*id, vm.heap) {
             PyValue::Tuple(tuple) => return tuple.hash_or_culprit(vm),
             PyValue::NamedTuple(namedtuple) => return namedtuple.hash_or_culprit(vm),
+            PyValue::FrozenDict(frozen) => return frozen.hash_or_culprit(vm),
             other => other.py_hash(vm)?,
         },
         _ => value.py_hash(vm)?,

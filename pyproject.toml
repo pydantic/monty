@@ -49,6 +49,8 @@ docs = [
 
 # https://beta.ruff.rs/docs/configuration/
 [tool.ruff]
+# a Python 3.15 builtin, unknown at ruff's 3.11 target
+builtins = ["frozendict"]
 line-length = 120
 include = [
     "scripts/**/*.py",

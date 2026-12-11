@@ -19,7 +19,7 @@ use crate::{
     heap_data::CellValue,
     intern::{CompileInterns, FunctionId, StaticStrings, StringId},
     prepare::SnippetNames,
-    types::{Dict, ForwardRef},
+    types::{Dict, ForwardRef, Type, frozendict::AnyDict},
     value::Value,
 };
 
@@ -656,17 +656,27 @@ impl<'h> VM<'h> {
 
     /// Looks `name_id` up in a namespace dict, returning an owned value.
     fn namespace_get(&mut self, dict_id: HeapId, name_id: StringId) -> RunResult<Option<Value>> {
-        let HeapReadOutput::Dict(dict) = self.heap.read(dict_id) else {
+        let Some(dict) = AnyDict::read_id(dict_id, self.heap) else {
             return Err(RunError::internal("namespace is not a dict"));
         };
-        dict.dict_get(&Value::InternString(name_id), self)
+        dict.dict().dict_get(&Value::InternString(name_id), self)
     }
 
     /// Binds `name_id` to `value` in a namespace dict, releasing any old value.
+    ///
+    /// A caller-supplied namespace (e.g. `ForwardRef.evaluate(locals=...)`) can
+    /// be a frozendict, which refuses the store as CPython does.
     fn namespace_set(&mut self, dict_id: HeapId, name_id: StringId, value: Value) -> RunResult<()> {
-        let HeapReadOutput::Dict(dict) = self.heap.read(dict_id) else {
-            value.drop_with(self);
-            return Err(RunError::internal("namespace is not a dict"));
+        let dict = match self.heap.read(dict_id) {
+            HeapReadOutput::Dict(dict) => dict,
+            other => {
+                value.drop_with(self);
+                return Err(if matches!(other, HeapReadOutput::FrozenDict(_)) {
+                    ExcType::type_error_not_sub_assignment(Type::FrozenDict.name())
+                } else {
+                    RunError::internal("namespace is not a dict")
+                });
+            }
         };
         let old = dict.set(Value::InternString(name_id), value, self)?;
         old.drop_with(self);
@@ -675,8 +685,12 @@ impl<'h> VM<'h> {
 
     /// Removes `name_id` from a namespace dict; `false` if it was not bound.
     fn namespace_pop(&mut self, dict_id: HeapId, name_id: StringId) -> RunResult<bool> {
-        let HeapReadOutput::Dict(dict) = self.heap.read(dict_id) else {
-            return Err(RunError::internal("namespace is not a dict"));
+        let dict = match self.heap.read(dict_id) {
+            HeapReadOutput::Dict(dict) => dict,
+            HeapReadOutput::FrozenDict(_) => {
+                return Err(ExcType::type_error_not_sub_deletion(Type::FrozenDict.name(), false));
+            }
+            _ => return Err(RunError::internal("namespace is not a dict")),
         };
         match dict.pop(&Value::InternString(name_id), self)? {
             Some((key, value)) => {

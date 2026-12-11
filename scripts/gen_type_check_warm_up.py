@@ -27,6 +27,7 @@ METHOD_TYPES = (
     'list',
     'tuple',
     'dict',
+    'frozendict',
     'set',
     'frozenset',
     'range',
@@ -48,6 +49,7 @@ b'a' + b'b'
 (1,) + (2,)
 {1} | {2}
 {'a': 1} | {'b': 2}
+frozendict(a=1) | frozendict(b=2)
 f'{1:>3}'
 """
 

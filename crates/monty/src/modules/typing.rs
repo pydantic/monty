@@ -823,7 +823,7 @@ fn not_a_dict_error(class_id: HeapId, vm: &mut VM<'_>) -> RunError {
 pub(crate) fn namespace_dict(value: &Value, function: &str, param: &str, vm: &VM<'_>) -> RunResult<Option<HeapId>> {
     match value {
         Value::None => Ok(None),
-        Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Dict(_)) => Ok(Some(*id)),
+        Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Dict(_) | HeapData::FrozenDict(_)) => Ok(Some(*id)),
         _ => Err(ExcType::type_error(format!(
             "{function}() {param} must be a dict, not {}",
             value.py_type_name(vm)

@@ -21,6 +21,11 @@ Iterators return type placeholders, and a host-function proxy returned from the 
 Python and JavaScript hosts cannot distinguish these from ordinary sandbox strings with the same text.
 Rust hosts can distinguish the corresponding `MontyNode` variants.
 
+`collections.defaultdict`, `collections.Counter` and `frozendict` values cross as a plain `dict` does: a `dict` in
+Python, a `Map` in JavaScript.
+The three type objects cross as the `dict` type.
+A `frozendict` passed back in arrives as a mutable `dict`.
+
 Sandbox-defined class objects cross without class attributes.
 Passing a [`MontyClassTypeProxy`][pydantic_monty.MontyClassTypeProxy] back after its class has been freed raises
 [`MontyRuntimeError`][pydantic_monty.MontyRuntimeError].

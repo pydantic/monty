@@ -75,6 +75,9 @@ assert_type(tomllib.load(open('config.toml', 'rb')), dict[str, Any])
 assert_type(csv.reader(['a,b']).dialect.delimiter, str)
 assert_type(hashlib.sha256().copy().digest(), bytes)
 assert_type(hashlib.shake_128().hexdigest(3), str)
+assert_type(frozendict(a=1) | {'b': 2}, frozendict[str, int])
+assert_type({'b': 2} | frozendict(a=1), dict[str, int])
+assert_type(str.maketrans(frozendict(a='b')), dict[int, str])
 
 class Seconds:
     def __float__(self) -> float:
@@ -183,7 +186,6 @@ async def main() -> None:
 
 asyncio.run(main(), debug=True)
 
-frozendict()
 sentinel('missing')
 raise ImportCycleError()
 ";
@@ -209,9 +211,8 @@ raise ImportCycleError()
     unsupported.py:41:26: error[invalid-argument-type] Argument to function `gather` is incorrect: Expected `_Future[Unknown] | Coroutine[Any, Any, Unknown]`, found `CustomAwaitable`
     unsupported.py:42:26: error[unknown-argument] Argument `return_exceptions` does not match any known parameter of function `gather`
     unsupported.py:44:21: error[unknown-argument] Argument `debug` does not match any known parameter of function `run`
-    unsupported.py:46:1: error[unresolved-reference] Name `frozendict` used when not defined
-    unsupported.py:47:1: error[unresolved-reference] Name `sentinel` used when not defined
-    unsupported.py:48:7: error[unresolved-reference] Name `ImportCycleError` used when not defined
+    unsupported.py:46:1: error[unresolved-reference] Name `sentinel` used when not defined
+    unsupported.py:47:7: error[unresolved-reference] Name `ImportCycleError` used when not defined
     ");
 }
 

@@ -106,7 +106,6 @@ if sys.platform == 'monty':
     assert repr(type(MISSING)) == "<class 'dataclasses._MISSING_TYPE'>"
     assert type(MISSING).__name__ == '_MISSING_TYPE'
     assert missing_repr.startswith('<dataclasses._MISSING_TYPE object at 0x')
-    metadata_repr = 'mappingproxy({})'
     constructor_error = "cannot create 'dataclasses._MISSING_TYPE' instances"
     try:
         MISSING | int
@@ -117,7 +116,6 @@ else:
     assert repr(type(MISSING)) == "<class 'sentinel'>"
     assert type(MISSING).__name__ == 'sentinel'
     assert missing_repr == 'MISSING'
-    metadata_repr = 'frozendict()'
     constructor_error = 'sentinel() takes exactly 1 positional argument (0 given)'
     assert (MISSING | int).__args__ == (MISSING, int)
 try:
@@ -132,12 +130,15 @@ assert hash(MISSING) == hash(MISSING)
 # An unadopted `field()` has no annotation.
 assert repr(field()) == (
     f'Field(name=None,type=None,default={missing_repr},default_factory={missing_repr},'
-    f'init=True,repr=True,hash=None,compare=True,metadata={metadata_repr},'
+    'init=True,repr=True,hash=None,compare=True,metadata=frozendict(),'
     f'kw_only={missing_repr},doc=None,_field_type=None)'
 )
 # It is what an unset default or factory reads as, on both kinds of field.
 assert Plain.__dataclass_fields__['a'].default == 5
 assert Plain.__dataclass_fields__['a'].default_factory is MISSING
+# Empty metadata is an empty frozendict.
+assert Plain.__dataclass_fields__['a'].metadata == {}
+assert type(Plain.__dataclass_fields__['a'].metadata) is frozendict
 assert Bag.__dataclass_fields__['xs'].default is MISSING
 assert Bag.__dataclass_fields__['xs'].default_factory is list
 

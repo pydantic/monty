@@ -338,6 +338,17 @@ pub(crate) trait ExcTypeExt: Sized {
         .into()
     }
 
+    /// The `super().update(mapping)` failure of `Counter.update` called unbound on an
+    /// empty mapping that is not a Counter.
+    #[must_use]
+    fn type_error_counter_super(type_: &str) -> RunError {
+        SimpleException::new_msg(
+            ExcType::TypeError,
+            format!("super(type, obj): obj (instance of {type_}) is not an instance or subtype of type (Counter)."),
+        )
+        .into()
+    }
+
     /// Creates the TypeError for `del obj[key]` on an unsupported type.
     #[must_use]
     fn type_error_not_sub_deletion(type_: &str, contracted: bool) -> RunError {
@@ -362,6 +373,17 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(
             ExcType::TypeError,
             format!("cannot use '{key_type}' as a dict key ({reason})"),
+        )
+        .into()
+    }
+
+    /// Creates CPython's TypeError for a frozendict key that will not hash, e.g.
+    /// `cannot use 'list' as a frozendict key (unhashable type: 'list')`.
+    #[must_use]
+    fn type_error_unhashable_frozendict_key(key_type: &str, reason: &str) -> RunError {
+        SimpleException::new_msg(
+            ExcType::TypeError,
+            format!("cannot use '{key_type}' as a frozendict key ({reason})"),
         )
         .into()
     }

@@ -89,6 +89,8 @@ entry than CPython's would, and reusing one memo dict across separate
 Passing a `memo` that is neither a dict nor `None` raises
 `TypeError: deepcopy() memo must be a dict or None, not <type>`, where CPython
 fails later and less clearly (`AttributeError: 'int' object has no attribute 'get'`).
+A `frozendict` memo raises the same error, even for an atomic `x`; CPython returns an atomic `x` and raises
+`TypeError: 'frozendict' object does not support item assignment` only when it stores a copy in the memo.
 
 Passing the object being copied as its own memo — `copy.deepcopy(d, d)` — raises
 `RuntimeError: dictionary changed size during iteration`, because recording the

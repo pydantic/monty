@@ -232,7 +232,7 @@ impl GraphExporter {
                 // (as its repr does too).
                 HeapData::List(_) | HeapData::Deque(_) => "[...]",
                 HeapData::Tuple(_) | HeapData::NamedTuple(_) => "(...)",
-                HeapData::Dict(_) => "{...}",
+                HeapData::Dict(_) | HeapData::FrozenDict(_) => "{...}",
                 _ => "...",
             };
             return self.push_node(MontyNode::Cycle(placeholder.to_owned()));
@@ -329,6 +329,12 @@ impl GraphExporter {
             HeapReadOutput::Dict(dict) => {
                 // Snapshot before recursing: a nested `__repr__` may mutate this dict.
                 let children = snapshot_dict_pairs(dict.get(vm.heap), vm.heap);
+                defer_drop!(children, vm);
+                MontyNode::Dict(self.push_pairs(children, vm))
+            }
+            // No host frozendict type: it crosses as a plain dict.
+            HeapReadOutput::FrozenDict(frozen) => {
+                let children = snapshot_dict_pairs(frozen.get(vm.heap).dict(), vm.heap);
                 defer_drop!(children, vm);
                 MontyNode::Dict(self.push_pairs(children, vm))
             }
@@ -861,9 +867,9 @@ impl MontyTypeExt for MontyType {
             Type::Tuple => Self::Tuple,
             Type::NamedTuple => Self::NamedTuple,
             Type::Dict => Self::Dict,
-            // No host-side defaultdict/Counter type; both degrade to `dict`,
-            // consistent with their values crossing as `MontyNode::Dict`.
-            Type::DefaultDict | Type::Counter => Self::Dict,
+            // No host-side defaultdict/Counter/frozendict type; all degrade to
+            // `dict`, consistent with their values crossing as `MontyNode::Dict`.
+            Type::DefaultDict | Type::Counter | Type::FrozenDict => Self::Dict,
             Type::DictKeys => Self::DictKeys,
             Type::DictItems => Self::DictItems,
             Type::DictValues => Self::DictValues,

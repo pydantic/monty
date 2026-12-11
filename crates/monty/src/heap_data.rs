@@ -58,6 +58,8 @@ macro_rules! heap_payloads {
             NamedTupleClass(boxed $crate::types::NamedTupleClass),
             #[serde(rename = "D")]
             Dict(inline $crate::types::Dict),
+            /// A `frozendict`; boxed, its cached hash taking it past the slot ceiling.
+            FrozenDict(boxed $crate::types::FrozenDict),
             DictKeysView(inline $crate::types::DictKeysView),
             DictItemsView(inline $crate::types::DictItemsView),
             DictValuesView(inline $crate::types::DictValuesView),
@@ -268,6 +270,7 @@ impl HeapData {
             | Self::NamedTuple(_)
             | Self::NamedTupleClass(_)
             | Self::Dict(_)
+            | Self::FrozenDict(_)
             | Self::DictKeysView(_)
             | Self::DictItemsView(_)
             | Self::DictValuesView(_)
@@ -383,7 +386,8 @@ impl HeapData {
             Self::Deque(_) => Type::Deque,
             Self::Tuple(_) | Self::NamedTuple(_) => Type::Tuple,
             Self::NamedTupleClass(_) => Type::Type,
-            Self::Dict(_) => Type::Dict,
+            Self::Dict(dict) => dict.kind_type(),
+            Self::FrozenDict(_) => Type::FrozenDict,
             Self::Partial(_) => Type::Partial,
             Self::Random(_) => Type::Random,
             Self::HashObject(hash) => hash.algorithm().py_type(),

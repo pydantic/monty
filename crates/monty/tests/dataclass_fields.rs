@@ -56,27 +56,22 @@ fn field_repr_matches_cpython() {
     };
     assert_snapshot!(
         repr("y"),
-        @"Field(name='y',type=<class 'int'>,default=5,default_factory=MISSING,init=True,repr=True,hash=None,compare=True,metadata=mappingproxy({}),kw_only=False,doc=None,_field_type=_FIELD)"
+        @"Field(name='y',type=<class 'int'>,default=5,default_factory=MISSING,init=True,repr=True,hash=None,compare=True,metadata=frozendict(),kw_only=False,doc=None,_field_type=_FIELD)"
     );
     assert_snapshot!(
         repr("x"),
-        @"Field(name='x',type=<class 'int'>,default=MISSING,default_factory=MISSING,init=True,repr=True,hash=None,compare=True,metadata=mappingproxy({}),kw_only=False,doc=None,_field_type=_FIELD)"
+        @"Field(name='x',type=<class 'int'>,default=MISSING,default_factory=MISSING,init=True,repr=True,hash=None,compare=True,metadata=frozendict(),kw_only=False,doc=None,_field_type=_FIELD)"
     );
 }
 
-/// The `Field` attributes whose values need an object Monty does not have.
-/// `default`/`default_factory` are no longer among them: `MISSING` exists.
+/// The `Field` attribute whose value needs an object Monty does not have.
+/// `default`/`default_factory`/`metadata` are no longer among them.
 #[test]
 fn unmodelled_field_attributes_are_not_implemented() {
-    for (attr, missing) in [
-        ("metadata", "types.MappingProxyType"),
-        ("_field_type", "dataclasses._FIELD"),
-    ] {
-        assert_eq!(
-            expect_error(&format!("Point.__dataclass_fields__['y'].{attr}")),
-            format!("Field.{attr} is not yet supported, {missing} is not implemented")
-        );
-    }
+    assert_eq!(
+        expect_error("Point.__dataclass_fields__['y']._field_type"),
+        "Field._field_type is not yet supported, dataclasses._FIELD is not implemented"
+    );
 }
 
 /// CPython keeps `ClassVar` entries in `__dataclass_fields__` (marked

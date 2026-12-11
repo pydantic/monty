@@ -44,9 +44,9 @@ around a decoration will not catch these.
     `NotImplementedError: field() does not yet support the <name> argument`, at the `field()` call rather than at
     decoration. These always read back as CPython's defaults (`f.init is True`, `f.kw_only is False`,
     `f.doc is None`).
-- **`Field.metadata` and `Field._field_type`** — raise
-    `NotImplementedError: Field.metadata is not yet supported, types.MappingProxyType is not implemented` (and likewise
-    `dataclasses._FIELD`), the objects behind them being unimplemented.
+- **`Field._field_type`** — raises
+    `NotImplementedError: Field._field_type is not yet supported, dataclasses._FIELD is not implemented`, the object
+    behind it being unimplemented.
 - **Module helpers** — `fields`, `asdict`, `astuple` and `replace` do not exist: accessing them raises
     `AttributeError`, not `NotImplementedError`, since the module has no such attribute.
 - **`__replace__`** is never generated, so `C.__replace__` raises `AttributeError` where CPython gives a method;
@@ -69,6 +69,8 @@ field after a defaulted one
     has a key such as `1` is decorated without it, where CPython raises
     `TypeError: attribute name must be string, not 'int'`; a key built at run time (`'a' + b`) is skipped too,
     where CPython makes it a field.
+- **`Field.metadata` is a new empty `frozendict` on each read**, where CPython shares one `_EMPTY_METADATA` object,
+    so `f.metadata is g.metadata` is `False` in Monty.
 - **`__dataclass_fields__` holds only real fields.** CPython includes `ClassVar` and `InitVar` entries in the mapping.
 - **`Field` renders differently.** `repr(field)` follows CPython's layout, but
     `repr(type(field))` is `<class 'Field'>`,
@@ -78,7 +80,6 @@ field after a defaulted one
     Attribute errors such as `MISSING.foo` name those respective types.
     `type(MISSING)()` raises `TypeError: cannot create 'dataclasses._MISSING_TYPE' instances` in Monty; CPython raises `TypeError: sentinel() takes exactly 1 positional argument (0 given)`.
     CPython accepts `MISSING | int` as a union, but Monty raises `TypeError`.
-- **`repr(field())` shows empty metadata as `mappingproxy({})`**, where CPython 3.15 shows `frozendict()`.
 - **Descriptor defaults are read from the class namespace directly.** Decoration does not call
     `descriptor.__get__(None, cls)` to determine the default value.
 - **`default_factory`, `__post_init__`, and data-descriptor setters in the synthesized initializer cannot suspend.**
