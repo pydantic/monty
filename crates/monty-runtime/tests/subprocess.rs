@@ -3522,7 +3522,7 @@ fn type_checked_script_named_like_stubs_file_is_rejected() {
         type_check_stubs: Some("x: int\n".to_owned()),
         ..configure()
     });
-    let (_, event) = child.feed("from typing import TypeVar\nT = TypeVar('T");
+    let (_, event) = child.feed("from typing import TypeVar\nT = TypeVar('T')\n");
     let error = expect_error(event);
     assert_eq!(
         error.message.as_deref(),
@@ -3660,6 +3660,35 @@ fn type_checked_session_rejects_bad_snippets_and_remembers_good_ones() {
         panic!("expected TypingError for undefined x, got {event:?}");
     };
     child.shutdown();
+}
+
+/// A snippet that fails to parse reports the compiler's `SyntaxError` before
+/// the type checker runs. Otherwise ty returns `invalid-syntax` alongside
+/// diagnostics from the recovered AST, and the host sees a typing rejection
+/// for source that never parsed.
+#[test]
+fn type_checked_session_reports_syntax_errors_as_syntax_errors() {
+    let mut untyped = ChildProc::spawn();
+    untyped.create_repl();
+    let mut typed = ChildProc::spawn();
+    typed.create_repl_with(pb::Configure {
+        type_check: true,
+        ..configure()
+    });
+
+    for code in ["for in x:\n    pass\n", "x = 1 +* 2\n", "x := 1\n"] {
+        let (_, event) = untyped.feed(code);
+        let expected = expect_error(event);
+        assert_eq!(expected.exc_type, "SyntaxError", "{code:?}");
+
+        let (_, event) = typed.feed(code);
+        let actual = expect_error(event);
+        assert_eq!(actual.exc_type, "SyntaxError", "{code:?}");
+        assert!(actual == expected, "type-checked syntax error differs for {code:?}");
+    }
+
+    untyped.shutdown();
+    typed.shutdown();
 }
 
 /// The format is chosen on `Configure` because rendering happens in the worker
