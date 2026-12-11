@@ -1311,6 +1311,24 @@ impl<'h, C: ContainsVM<'h>> DropWithContext<C> for DictIter<'_, 'h> {
 }
 
 impl<'h> HeapRead<'h, Dict> {
+    /// Render a recursive `defaultdict` factory as `...` while still showing the mapping.
+    fn write_factory_repr(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
+        let Some(factory) = self.get(vm.heap).default_factory().map(|v| v.clone_with_heap(vm.heap)) else {
+            return Ok(f.write_str("None")?);
+        };
+        defer_drop!(factory, vm);
+        let Some(id) = factory.ref_id() else {
+            return factory.py_repr_fmt(f, vm, heap_ids);
+        };
+        if vm.active_factory_reprs.contains(&id) {
+            return Ok(f.write_str("...")?);
+        }
+        vm.active_factory_reprs.push(id);
+        let result = factory.py_repr_fmt(f, vm, heap_ids);
+        vm.active_factory_reprs.pop();
+        result
+    }
+
     /// Writes the plain `{k: v, ...}` mapping repr — the body shared by `dict`
     /// and the `defaultdict(<factory>, <body>)` wrapper.
     fn write_map_repr(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -1568,14 +1586,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Dict> {
         // A defaultdict renders as `defaultdict(<factory repr>, <dict repr>)`.
         if self.get(vm.heap).is_defaultdict() {
             f.write_str("defaultdict(")?;
-            let factory = self.get(vm.heap).default_factory().map(|v| v.clone_with_heap(vm.heap));
-            match factory {
-                Some(factory) => {
-                    defer_drop!(factory, vm);
-                    factory.py_repr_fmt(f, vm, heap_ids)?;
-                }
-                None => f.write_str("None")?,
-            }
+            self.write_factory_repr(f, vm, heap_ids)?;
             f.write_str(", ")?;
             self.write_map_repr(f, vm, heap_ids)?;
             return Ok(f.write_char(')')?);

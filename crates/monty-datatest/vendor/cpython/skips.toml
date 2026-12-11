@@ -404,7 +404,6 @@
 "test.test_defaultdict.TestDefaultDict.test_keyerror_without_factory" = "Monty stores the display string rather than a non-string key in KeyError.args."
 "test.test_defaultdict.TestDefaultDict.test_pickling" = "Monty does not provide pickle."
 "test.test_defaultdict.TestDefaultDict.test_recursive_repr" = "Monty does not support subclassing defaultdict."
-"test.test_defaultdict.TestDefaultDict.test_repr_recursive_factory" = "A factory repr that calls repr on its defaultdict raises RecursionError on Monty."
 
 [suites."test_dictcomps.py".exclude]
 "test.test_dictcomps.DictComprehensionTest.test_exception_locations" = "Monty does not expose traceback objects."
