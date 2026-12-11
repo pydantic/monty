@@ -1,6 +1,7 @@
 //! Error types for filesystem mount operations.
 
 use std::{
+    borrow::Cow,
     error::Error,
     fmt,
     io::{self, ErrorKind},
@@ -42,8 +43,22 @@ pub enum MountError {
         dst: String,
     },
 
+    /// Malformed filesystem operation arguments, reported as `ValueError`.
+    InvalidArgument(String),
+
     /// An I/O error from the host filesystem.
     Io(io::Error, String),
+
+    /// An I/O error from a rename, which CPython reports with both paths
+    /// (`'src' -> 'dst'`) whichever end caused it. See [`Self::for_rename`].
+    RenameIo {
+        /// The underlying error.
+        err: io::Error,
+        /// The source virtual path.
+        src: String,
+        /// The destination virtual path.
+        dst: String,
+    },
 
     /// A file contained bytes that could not be decoded as UTF-8. Carries the
     /// details needed to reproduce CPython's `UnicodeDecodeError` wording
@@ -114,6 +129,7 @@ impl MountError {
             // argument, not a denied path, and answering `PermissionError`
             // implied the sandbox had refused something it could have allowed.
             Self::EmbeddedNullByte(message) => MontyException::new(ExcType::ValueError, Some(message.to_owned())),
+            Self::InvalidArgument(message) => MontyException::new(ExcType::ValueError, Some(message)),
             Self::ReadOnly(path) => MontyException::new(
                 ExcType::PermissionError,
                 Some(format!("[Errno 30] Read-only file system: {}", StringRepr(&path))),
@@ -126,41 +142,10 @@ impl MountError {
                     StringRepr(&dst)
                 )),
             ),
-            // Use hardcoded POSIX errno values rather than `raw_os_error()` so
-            // sandboxed code sees consistent error codes regardless of host OS.
-            // Windows uses different native codes (e.g. 3 for ERROR_PATH_NOT_FOUND
-            // vs POSIX 2 for ENOENT).
-            Self::Io(err, path) => match err.kind() {
-                ErrorKind::NotFound => MontyException::new(
-                    ExcType::FileNotFoundError,
-                    Some(format!("[Errno 2] No such file or directory: {}", StringRepr(&path))),
-                ),
-                ErrorKind::AlreadyExists => MontyException::new(
-                    ExcType::FileExistsError,
-                    Some(format!("[Errno 17] File exists: {}", StringRepr(&path))),
-                ),
-                ErrorKind::PermissionDenied => MontyException::new(
-                    ExcType::PermissionError,
-                    Some(format!("[Errno 13] Permission denied: {}", StringRepr(&path))),
-                ),
-                ErrorKind::IsADirectory => MontyException::new(
-                    ExcType::IsADirectoryError,
-                    Some(format!("[Errno 21] Is a directory: {}", StringRepr(&path))),
-                ),
-                ErrorKind::NotADirectory => MontyException::new(
-                    ExcType::NotADirectoryError,
-                    Some(format!("[Errno 20] Not a directory: {}", StringRepr(&path))),
-                ),
-                ErrorKind::DirectoryNotEmpty => MontyException::new(
-                    ExcType::OSError,
-                    Some(format!("[Errno 39] Directory not empty: {}", StringRepr(&path))),
-                ),
-                ErrorKind::InvalidFilename => MontyException::new(
-                    ExcType::OSError,
-                    Some(format!("[Errno 36] File name too long: {}", StringRepr(&path))),
-                ),
-                _ => MontyException::new(ExcType::OSError, Some(format!("{err}: {}", StringRepr(&path)))),
-            },
+            Self::Io(err, path) => io_exception(&err, &StringRepr(&path).to_string()),
+            Self::RenameIo { err, src, dst } => {
+                io_exception(&err, &format!("{} -> {}", StringRepr(&src), StringRepr(&dst)))
+            }
             Self::InvalidUtf8 {
                 start,
                 end,
@@ -217,6 +202,20 @@ impl MountError {
         Self::Io(io::Error::new(kind, msg), vpath.to_owned())
     }
 
+    /// Reports an I/O error from renaming `src` to `dst` with both paths, as
+    /// CPython does. Other errors pass through: a sandbox refusal such as
+    /// [`Self::PathEscape`] names only the path it refused.
+    pub(super) fn for_rename(self, src: &str, dst: &str) -> Self {
+        match self {
+            Self::Io(err, _) => Self::RenameIo {
+                err,
+                src: src.to_owned(),
+                dst: dst.to_owned(),
+            },
+            other => other,
+        }
+    }
+
     /// Shorthand for a "not found" error.
     pub(super) fn not_found(vpath: &str) -> Self {
         Self::io_err(ErrorKind::NotFound, "No such file or directory", vpath)
@@ -232,9 +231,11 @@ impl fmt::Display for MountError {
             Self::ReadOnly(path) => write!(f, "read-only mount: {path}"),
             Self::CrossMountRename { src, dst } => write!(f, "cross-mount rename: {src} -> {dst}"),
             Self::Io(err, path) => write!(f, "I/O error on {path}: {err}"),
+            Self::RenameIo { err, src, dst } => write!(f, "I/O error on {src} -> {dst}: {err}"),
             Self::InvalidUtf8 { start, first_byte, .. } => {
                 write!(f, "invalid UTF-8 byte 0x{first_byte:02x} at position {start}")
             }
+            Self::InvalidArgument(message) => write!(f, "{message}"),
             Self::InvalidMount(msg) => write!(f, "invalid mount: {msg}"),
             Self::OverlappingMounts {
                 virtual_path,
@@ -265,10 +266,30 @@ impl fmt::Display for MountError {
 impl Error for MountError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Io(err, _) => Some(err),
+            Self::Io(err, _) | Self::RenameIo { err, .. } => Some(err),
             _ => None,
         }
     }
+}
+
+/// Converts a host I/O error into the matching `OSError` subclass naming
+/// `subject`: one quoted path, or CPython's `'src' -> 'dst'` pair.
+///
+/// Uses hardcoded POSIX errno values rather than `raw_os_error()` so sandboxed
+/// code sees the same codes on every host: Windows uses different native codes
+/// (e.g. 3 for ERROR_PATH_NOT_FOUND vs POSIX 2 for ENOENT).
+fn io_exception(err: &io::Error, subject: &str) -> MontyException {
+    let (exc_type, reason): (ExcType, Cow<'_, str>) = match err.kind() {
+        ErrorKind::NotFound => (ExcType::FileNotFoundError, "[Errno 2] No such file or directory".into()),
+        ErrorKind::AlreadyExists => (ExcType::FileExistsError, "[Errno 17] File exists".into()),
+        ErrorKind::PermissionDenied => (ExcType::PermissionError, "[Errno 13] Permission denied".into()),
+        ErrorKind::IsADirectory => (ExcType::IsADirectoryError, "[Errno 21] Is a directory".into()),
+        ErrorKind::NotADirectory => (ExcType::NotADirectoryError, "[Errno 20] Not a directory".into()),
+        ErrorKind::DirectoryNotEmpty => (ExcType::OSError, "[Errno 39] Directory not empty".into()),
+        ErrorKind::InvalidFilename => (ExcType::OSError, "[Errno 36] File name too long".into()),
+        _ => (ExcType::OSError, err.to_string().into()),
+    };
+    MontyException::new(exc_type, Some(format!("{reason}: {subject}")))
 }
 
 /// Formats a byte count as a human-readable string using decimal SI units.

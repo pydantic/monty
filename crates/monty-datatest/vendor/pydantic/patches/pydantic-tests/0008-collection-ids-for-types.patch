@@ -1,0 +1,653 @@
+Name retained rows by their IDs in the pristine release and export module test names. Removing earlier rows would renumber IDs containing an argument index. No assertions or parameter values change.
+TODO: remove the explicit IDs and name exports when Monty runs upstream pytest collection with IdMaker on full modules.
+
+--- a/tests/types/test_bool.py
++++ b/tests/types/test_bool.py
+@@ -16,54 +16,54 @@
+         pytest.param(True, True, id='True_bool'),
+         pytest.param(1, True, id='1_int'),
+         pytest.param(1.0, True, id='1.0_float'),
+-        (Decimal(1), True),
+-        ('y', True),
+-        ('Y', True),
+-        ('yes', True),
+-        ('Yes', True),
+-        ('YES', True),
+-        ('true', True),
++        pytest.param(Decimal(1), True, id='value3-True'),
++        pytest.param('y', True, id='y-True'),
++        pytest.param('Y', True, id='Y-True'),
++        pytest.param('yes', True, id='yes-True'),
++        pytest.param('Yes', True, id='Yes-True'),
++        pytest.param('YES', True, id='YES-True'),
++        pytest.param('true', True, id='true-True'),
+         pytest.param('True', True, id='True_str'),
+         pytest.param('TRUE', True, id='TRUE_str'),
+-        ('on', True),
+-        ('On', True),
+-        ('ON', True),
++        pytest.param('on', True, id='on-True'),
++        pytest.param('On', True, id='On-True'),
++        pytest.param('ON', True, id='ON-True'),
+         pytest.param('1', True, id='1_str'),
+-        ('t', True),
+-        ('T', True),
++        pytest.param('t', True, id='t-True'),
++        pytest.param('T', True, id='T-True'),
+         pytest.param(b'TRUE', True, id='TRUE_bytes'),
+         pytest.param(False, False, id='False_bool'),
+         pytest.param(0, False, id='0_int'),
+         pytest.param(0.0, False, id='0.0_float'),
+-        (Decimal(0), False),
+-        ('n', False),
+-        ('N', False),
+-        ('no', False),
+-        ('No', False),
+-        ('NO', False),
+-        ('false', False),
++        pytest.param(Decimal(0), False, id='value22-False'),
++        pytest.param('n', False, id='n-False'),
++        pytest.param('N', False, id='N-False'),
++        pytest.param('no', False, id='no-False'),
++        pytest.param('No', False, id='No-False'),
++        pytest.param('NO', False, id='NO-False'),
++        pytest.param('false', False, id='false-False'),
+         pytest.param('False', False, id='False_str'),
+         pytest.param('FALSE', False, id='FALSE_str'),
+-        ('off', False),
+-        ('Off', False),
+-        ('OFF', False),
++        pytest.param('off', False, id='off-False'),
++        pytest.param('Off', False, id='Off-False'),
++        pytest.param('OFF', False, id='OFF-False'),
+         pytest.param('0', False, id='0_str'),
+-        ('f', False),
+-        ('F', False),
++        pytest.param('f', False, id='f-False'),
++        pytest.param('F', False, id='F-False'),
+         pytest.param(b'FALSE', False, id='FALSE_bytes'),
+-        (None, ValidationError),
+-        ('', ValidationError),
+-        ([], ValidationError),
+-        ({}, ValidationError),
+-        ([1, 2, 3, 4], ValidationError),
+-        ({1: 2, 3: 4}, ValidationError),
++        pytest.param(None, ValidationError, id='None-ValidationError'),
++        pytest.param('', ValidationError, id='-ValidationError'),
++        pytest.param([], ValidationError, id='value40-ValidationError'),
++        pytest.param({}, ValidationError, id='value41-ValidationError'),
++        pytest.param([1, 2, 3, 4], ValidationError, id='value42-ValidationError'),
++        pytest.param({1: 2, 3: 4}, ValidationError, id='value43-ValidationError'),
+         pytest.param(b'2', ValidationError, id='2_bytes'),
+         pytest.param('2', ValidationError, id='2_str'),
+         pytest.param(2, ValidationError, id='2_int'),
+-        (2.0, ValidationError),
+-        (Decimal(2), ValidationError),
+-        (b'\x81', ValidationError),
+-        (BoolCastable(), ValidationError),
++        pytest.param(2.0, ValidationError, id='2.0-ValidationError'),
++        pytest.param(Decimal(2), ValidationError, id='value48-ValidationError'),
++        pytest.param(b'\x81', ValidationError, id='\\x81-ValidationError'),
++        pytest.param(BoolCastable(), ValidationError, id='value50-ValidationError'),
+     ],
+ )
+ def test_bool_validation(value, expected):
+@@ -88,9 +88,19 @@
+ 
+ @pytest.mark.parametrize(
+     'input_value,output_value',
+-    [('false', False), ('true', True), ('0', False), ('1', True), ('"yes"', True), ('"no"', False)],
++    [
++        pytest.param('false', False, id='false-False'),
++        pytest.param('true', True, id='true-True'),
++        pytest.param('0', False, id='0-False'),
++        pytest.param('1', True, id='1-True'),
++        pytest.param('"yes"', True, id='"yes"-True'),
++        pytest.param('"no"', False, id='"no"-False'),
++    ],
+ )
+ def test_bool_validate_json(input_value, output_value):
+     ta = TypeAdapter(bool)
+ 
+     assert ta.validate_json(input_value) is output_value
++
++
++_monty_test_names = [name for name in locals() if name.startswith('test_')]
+--- a/tests/types/test_bytes.py
++++ b/tests/types/test_bytes.py
+@@ -9,10 +9,10 @@
+         pytest.param('s', b's', id='s_str'),
+         pytest.param('  s  ', b'  s  ', id='s_str_untouched'),
+         pytest.param(b's', b's', id='s_bytes'),
+-        (1, ValidationError),
+-        (True, ValidationError),
+-        (False, ValidationError),
+-        ({}, ValidationError),
++        pytest.param(1, ValidationError, id='1-ValidationError'),
++        pytest.param(True, ValidationError, id='True-ValidationError'),
++        pytest.param(False, ValidationError, id='False-ValidationError'),
++        pytest.param({}, ValidationError, id='value7-ValidationError'),
+         pytest.param('x' * 11, b'x' * 11, id='long_str'),
+         pytest.param(b'x' * 11, b'x' * 11, id='long_bytes'),
+     ],
+@@ -35,3 +35,6 @@
+         ta.validate_json('false')
+     with pytest.raises(ValidationError, match=r'Input should be a valid bytes \[type=bytes_type,'):
+         ta.validate_json('123')
++
++
++_monty_test_names = [name for name in locals() if name.startswith('test_')]
+--- a/tests/types/test_date.py
++++ b/tests/types/test_date.py
+@@ -9,20 +9,20 @@
+ @pytest.mark.parametrize(
+     'value,expected',
+     [
+-        (date(2017, 5, 5), date(2017, 5, 5)),
+-        (datetime(2017, 5, 5), date(2017, 5, 5)),
++        pytest.param(date(2017, 5, 5), date(2017, 5, 5), id='value0-expected0'),
++        pytest.param(datetime(2017, 5, 5), date(2017, 5, 5), id='value1-expected1'),
+         pytest.param('2017-05-05', date(2017, 5, 5), id='2017-05-05_str'),
+         pytest.param(b'2017-05-05', date(2017, 5, 5), id='2017-05-05_bytes'),
+-        (1493942400000, date(2017, 5, 5)),
+-        (1493942400, date(2017, 5, 5)),
+-        (1493942400000.0, date(2017, 5, 5)),
+-        (Decimal(1493942400000), date(2017, 5, 5)),
+-        (datetime(2017, 5, 5, 10), ValidationError),
++        pytest.param(1493942400000, date(2017, 5, 5), id='1493942400000-expected4'),
++        pytest.param(1493942400, date(2017, 5, 5), id='1493942400-expected5'),
++        pytest.param(1493942400000.0, date(2017, 5, 5), id='1493942400000.0-expected6'),
++        pytest.param(Decimal(1493942400000), date(2017, 5, 5), id='value7-expected7'),
++        pytest.param(datetime(2017, 5, 5, 10), ValidationError, id='value8-ValidationError'),
+         pytest.param('2017-5-5', ValidationError, id='2017-5-5_str'),
+         pytest.param(b'2017-5-5', ValidationError, id='2017-5-5_bytes'),
+-        (1493942401000, ValidationError),
+-        (1493942401000.0, ValidationError),
+-        (Decimal(1493942401000), ValidationError),
++        pytest.param(1493942401000, ValidationError, id='1493942401000-ValidationError'),
++        pytest.param(1493942401000.0, ValidationError, id='1493942401000.0-ValidationError'),
++        pytest.param(Decimal(1493942401000), ValidationError, id='value13-ValidationError'),
+     ],
+ )
+ def test_date_validation(value, expected):
+@@ -50,3 +50,6 @@
+             'ctx': {'error': 'invalid character in year'},
+         }
+     ]
++
++
++_monty_test_names = [name for name in locals() if name.startswith('test_')]
+--- a/tests/types/test_datetime.py
++++ b/tests/types/test_datetime.py
+@@ -9,24 +9,24 @@
+ @pytest.mark.parametrize(
+     'value,expected',
+     [
+-        (datetime(2017, 5, 5, 10, 10, 10), datetime(2017, 5, 5, 10, 10, 10)),
+-        (date(2017, 5, 5), datetime(2017, 5, 5, 0, 0, 0)),
++        pytest.param(datetime(2017, 5, 5, 10, 10, 10), datetime(2017, 5, 5, 10, 10, 10), id='value0-expected0'),
++        pytest.param(date(2017, 5, 5), datetime(2017, 5, 5, 0, 0, 0), id='value1-expected1'),
+         pytest.param(
+             '2017-05-05T10:10:10.0002',
+             datetime(2017, 5, 5, 10, 10, 10, microsecond=200),
+             id='2017-05-05T10:10:10.0002_str',
+         ),
+-        ('2017-05-05 10:10:10', datetime(2017, 5, 5, 10, 10, 10)),
+-        ('2017-05-05 10:10:10+00:00', datetime(2017, 5, 5, 10, 10, 10, tzinfo=timezone.utc)),
++        pytest.param('2017-05-05 10:10:10', datetime(2017, 5, 5, 10, 10, 10), id='2017-05-05 10:10:10-expected3'),
++        pytest.param('2017-05-05 10:10:10+00:00', datetime(2017, 5, 5, 10, 10, 10, tzinfo=timezone.utc), id='2017-05-05 10:10:10+00:00-expected4'),
+         pytest.param(
+             b'2017-05-05T10:10:10.0002',
+             datetime(2017, 5, 5, 10, 10, 10, microsecond=200),
+             id='2017-05-05T10:10:10.0002_bytes',
+         ),
+-        (1493979010000, datetime(2017, 5, 5, 10, 10, 10, tzinfo=timezone.utc)),
+-        (1493979010, datetime(2017, 5, 5, 10, 10, 10, tzinfo=timezone.utc)),
+-        (1493979010000.0, datetime(2017, 5, 5, 10, 10, 10, tzinfo=timezone.utc)),
+-        (Decimal(1493979010), datetime(2017, 5, 5, 10, 10, 10, tzinfo=timezone.utc)),
++        pytest.param(1493979010000, datetime(2017, 5, 5, 10, 10, 10, tzinfo=timezone.utc), id='1493979010000-expected6'),
++        pytest.param(1493979010, datetime(2017, 5, 5, 10, 10, 10, tzinfo=timezone.utc), id='1493979010-expected7'),
++        pytest.param(1493979010000.0, datetime(2017, 5, 5, 10, 10, 10, tzinfo=timezone.utc), id='1493979010000.0-expected8'),
++        pytest.param(Decimal(1493979010), datetime(2017, 5, 5, 10, 10, 10, tzinfo=timezone.utc), id='value9-expected9'),
+         pytest.param('2017-5-5T10:10:10', ValidationError, id='2017-5-5T10:10:10_str'),
+         pytest.param(b'2017-5-5T10:10:10', ValidationError, id='2017-5-5T10:10:10_bytes'),
+     ],
+@@ -56,3 +56,6 @@
+             'ctx': {'error': 'month value is outside expected range of 1-12'},
+         }
+     ]
++
++
++_monty_test_names = [name for name in locals() if name.startswith('test_')]
+--- a/tests/types/test_decimal.py
++++ b/tests/types/test_decimal.py
+@@ -64,3 +64,6 @@
+     assert ta.validate_python('1.1') == Decimal('1.1')
+     assert ta.validate_json('1') == Decimal('1')
+     assert ta.validate_python(1) == Decimal('1')
++
++
++_monty_test_names = [name for name in locals() if name.startswith('test_')]
+--- a/tests/types/test_dict.py
++++ b/tests/types/test_dict.py
+@@ -45,3 +45,6 @@
+     ta = TypeAdapter(dict[str, Any])
+ 
+     assert ta.validate_json('{"1": 1, "2": "a", "3": null}') == {'1': 1, '2': 'a', '3': None}
++
++
++_monty_test_names = [name for name in locals() if name.startswith('test_')]
+--- a/tests/types/test_float.py
++++ b/tests/types/test_float.py
+@@ -11,13 +11,13 @@
+     [
+         pytest.param(1, 1.0, id='1_int'),
+         pytest.param(1.0, 1.0, id='1.0_float'),
+-        (Decimal(1.0), 1.0),
++        pytest.param(Decimal(1.0), 1.0, id='value2-1.0'),
+         pytest.param('1.0', 1.0, id='1.0_str'),
+         pytest.param('1', 1.0, id='1_str'),
+         pytest.param(b'1.0', 1.0, id='1.0_bytes'),
+         pytest.param(b'1', 1.0, id='1_bytes'),
+-        (True, 1.0),
+-        (False, 0.0),
++        pytest.param(True, 1.0, id='True-1.0'),
++        pytest.param(False, 0.0, id='False-0.0'),
+         pytest.param('t', ValidationError, id='t_str'),
+         pytest.param(b't', ValidationError, id='t_bytes'),
+     ],
+@@ -43,13 +43,13 @@
+ @pytest.mark.parametrize(
+     'input_value,expected',
+     [
+-        ('123.4', 123.4),
++        pytest.param('123.4', 123.4, id='123.4-123.4'),
+         pytest.param('123.0', 123.0, id='123.0_number'),
+         pytest.param('123', 123.0, id='123_number'),
+-        ('"123.4"', 123.4),
++        pytest.param('"123.4"', 123.4, id='"123.4"-123.4'),
+         pytest.param('"123.0"', 123.0, id='123.0_str'),
+         pytest.param('"123"', 123.0, id='123_str'),
+-        ('"string"', ValidationError),
++        pytest.param('"string"', ValidationError, id='"string"-ValidationError'),
+     ],
+ )
+ def test_float_validate_json(input_value, expected):
+@@ -62,3 +62,6 @@
+             ta.validate_json(input_value)
+     else:
+         assert ta.validate_json(input_value) == expected
++
++
++_monty_test_names = [name for name in locals() if name.startswith('test_')]
+--- a/tests/types/test_frozenset.py
++++ b/tests/types/test_frozenset.py
+@@ -8,11 +8,11 @@
+ @pytest.mark.parametrize(
+     'value,expected',
+     [
+-        (frozenset(['1', '2']), frozenset(['1', '2'])),
+-        (['1', '2', '1', '2'], frozenset(['1', '2'])),
+-        (('1', '2', '1', '2'), frozenset(['1', '2'])),
+-        ({'1', '2'}, frozenset(['1', '2'])),
+-        ({'1': 1, '2': 2}, ValidationError),
++        pytest.param(frozenset(['1', '2']), frozenset(['1', '2']), id='value0-expected0'),
++        pytest.param(['1', '2', '1', '2'], frozenset(['1', '2']), id='value1-expected1'),
++        pytest.param(('1', '2', '1', '2'), frozenset(['1', '2']), id='value2-expected2'),
++        pytest.param({'1', '2'}, frozenset(['1', '2']), id='value3-expected3'),
++        pytest.param({'1': 1, '2': 2}, ValidationError, id='value6-ValidationError'),
+     ],
+ )
+ def test_frozenset_validation(value, expected):
+@@ -60,10 +60,10 @@
+ @pytest.mark.parametrize(
+     'value,result',
+     [
+-        ([1, 2, 3], frozenset([1, 2, 3])),
+-        ({1, 2, 3}, frozenset([1, 2, 3])),
+-        ((1, 2, 3), frozenset([1, 2, 3])),
+-        (deque([1, 2, 3]), frozenset([1, 2, 3])),
++        pytest.param([1, 2, 3], frozenset([1, 2, 3]), id='value0-result0'),
++        pytest.param({1, 2, 3}, frozenset([1, 2, 3]), id='value1-result1'),
++        pytest.param((1, 2, 3), frozenset([1, 2, 3]), id='value2-result2'),
++        pytest.param(deque([1, 2, 3]), frozenset([1, 2, 3]), id='value3-result3'),
+     ],
+ )
+ def test_frozenset_field_conversion(value, result):
+@@ -77,3 +77,6 @@
+ 
+     with pytest.raises(ValidationError, match=r'frozenset'):
+         ta.validate_python(42)
++
++
++_monty_test_names = [name for name in locals() if name.startswith('test_')]
+--- a/tests/types/test_int.py
++++ b/tests/types/test_int.py
+@@ -11,13 +11,13 @@
+     'value,expected',
+     [
+         pytest.param(1, 1, id='1_int'),
+-        (1.0, 1),
+-        (1.9, ValidationError),
+-        (Decimal(1), 1),
+-        (Decimal(1.9), ValidationError),
++        pytest.param(1.0, 1, id='1.0-1'),
++        pytest.param(1.9, ValidationError, id='1.9-ValidationError'),
++        pytest.param(Decimal(1), 1, id='value3-1'),
++        pytest.param(Decimal(1.9), ValidationError, id='value4-ValidationError'),
+         pytest.param('1', 1, id='1_str'),
+         pytest.param('1.9', ValidationError, id='1.9_str'),
+-        (b'1', 1),
++        pytest.param(b'1', 1, id='1-1'),
+         pytest.param(12, 12, id='12_int'),
+         pytest.param('12', 12, id='12_str'),
+         pytest.param(b'12', 12, id='12_bytes'),
+@@ -40,8 +40,8 @@
+         pytest.param(False, None, '123', 123, id='False-None-123_str-123_int'),
+         pytest.param(None, None, 123, 123, id='None-None-123_int-123_int'),
+         pytest.param(None, None, '123', 123, id='None-None-123_str-123_int'),
+-        (True, None, 123, 123),
+-        (True, None, '123', ValidationError),
++        pytest.param(True, None, 123, 123, id='True-None-123-123'),
++        pytest.param(True, None, '123', ValidationError, id='True-None-123-ValidationError'),
+     ],
+ )
+ def test_int_strict_argument(strict_argument, strict_in_type, input_value, expected):
+@@ -61,12 +61,12 @@
+ 
+ @pytest.mark.parametrize(
+     ('input', 'expected_json'),
+-    (
+-        (9_223_372_036_854_775_807, b'9223372036854775807'),
+-        (-9_223_372_036_854_775_807, b'-9223372036854775807'),
+-        (1433352099889938534014333520998899385340, b'1433352099889938534014333520998899385340'),
+-        (-1433352099889938534014333520998899385340, b'-1433352099889938534014333520998899385340'),
+-    ),
++    [
++        pytest.param(9_223_372_036_854_775_807, b'9223372036854775807', id='9223372036854775807-9223372036854775807'),
++        pytest.param(-9_223_372_036_854_775_807, b'-9223372036854775807', id='-9223372036854775807--9223372036854775807'),
++        pytest.param(1433352099889938534014333520998899385340, b'1433352099889938534014333520998899385340', id='1433352099889938534014333520998899385340-1433352099889938534014333520998899385340'),
++        pytest.param(-1433352099889938534014333520998899385340, b'-1433352099889938534014333520998899385340', id='-1433352099889938534014333520998899385340--1433352099889938534014333520998899385340'),
++    ],
+ )
+ def test_big_int_json(input, expected_json):
+     v = TypeAdapter(int)
+@@ -81,14 +81,14 @@
+ @pytest.mark.parametrize(
+     'input_value,expected',
+     [
+-        ('123', 123),
+-        ('"123"', 123),
+-        ('123.0', 123),
+-        ('"123.0"', 123),
+-        (_BIG_NUMBER_STR, int(_BIG_NUMBER_STR)),
++        pytest.param('123', 123, id='123-123'),
++        pytest.param('"123"', 123, id='"123"-123'),
++        pytest.param('123.0', 123, id='123.0-123'),
++        pytest.param('"123.0"', 123, id='"123.0"-123'),
++        pytest.param(_BIG_NUMBER_STR, int(_BIG_NUMBER_STR), id='10000000000000000000000000000000000000000-10000000000000000000000000000000000000000'),
+         pytest.param('123.4', ValidationError, id='123.4_number'),
+         pytest.param('"123.4"', ValidationError, id='123.4_str'),
+-        ('"string"', ValidationError),
++        pytest.param('"string"', ValidationError, id='"string"-ValidationError'),
+     ],
+ )
+ def test_int_validate_json(input_value, expected):
+@@ -99,3 +99,6 @@
+             ta.validate_json(input_value)
+     else:
+         assert ta.validate_json(input_value) == expected
++
++
++_monty_test_names = [name for name in locals() if name.startswith('test_')]
+--- a/tests/types/test_list.py
++++ b/tests/types/test_list.py
+@@ -8,9 +8,9 @@
+ @pytest.mark.parametrize(
+     'value,result',
+     [
+-        ([1, 2, '3'], [1, 2, '3']),
+-        ((1, 2, '3'), [1, 2, '3']),
+-        (deque([1, 2, 3]), [1, 2, 3]),
++        pytest.param([1, 2, '3'], [1, 2, '3'], id='value0-result0'),
++        pytest.param((1, 2, '3'), [1, 2, '3'], id='value1-result1'),
++        pytest.param(deque([1, 2, 3]), [1, 2, 3], id='value3-result3'),
+     ],
+ )
+ def test_list_success(value, result):
+@@ -50,9 +50,9 @@
+ @pytest.mark.parametrize(
+     'value,expected',
+     [
+-        (['1', '2'], ['1', '2']),
+-        (('1', '2'), ['1', '2']),
+-        ({'1': 1, '2': 2}, ValidationError),
++        pytest.param(['1', '2'], ['1', '2'], id='value0-expected0'),
++        pytest.param(('1', '2'), ['1', '2'], id='value1-expected1'),
++        pytest.param({'1': 1, '2': 2}, ValidationError, id='value6-ValidationError'),
+     ],
+ )
+ def test_list_validation(value, expected):
+@@ -116,3 +116,6 @@
+     assert exc_info.value.errors(include_url=False) == [
+         {'type': 'int_type', 'loc': (0,), 'msg': 'Input should be a valid integer', 'input': '1'}
+     ]
++
++
++_monty_test_names = [name for name in locals() if name.startswith('test_')]
+--- a/tests/types/test_literal.py
++++ b/tests/types/test_literal.py
+@@ -53,3 +53,6 @@
+     ta = TypeAdapter(typing_literal['foo'])
+ 
+     assert ta.validate_python('foo') == 'foo'
++
++
++_monty_test_names = [name for name in locals() if name.startswith('test_')]
+--- a/tests/types/test_none.py
++++ b/tests/types/test_none.py
+@@ -12,3 +12,6 @@
+ 
+ def test_none_validate_json():
+     assert TypeAdapter(None).validate_json('null') is None
++
++
++_monty_test_names = [name for name in locals() if name.startswith('test_')]
+--- a/tests/types/test_set.py
++++ b/tests/types/test_set.py
+@@ -5,12 +5,12 @@
+ 
+ @pytest.mark.parametrize(
+     'value,result',
+-    (
+-        ({1, 2, '3'}, {1, 2, '3'}),
+-        ((1, 2, 2, '3'), {1, 2, '3'}),
+-        ([1, 2, 2, '3'], {1, 2, '3'}),
+-        ({i**2 for i in range(5)}, {0, 1, 4, 9, 16}),
+-    ),
++    [
++        pytest.param({1, 2, '3'}, {1, 2, '3'}, id='value0-result0'),
++        pytest.param((1, 2, 2, '3'), {1, 2, '3'}, id='value1-result1'),
++        pytest.param([1, 2, 2, '3'], {1, 2, '3'}, id='value2-result2'),
++        pytest.param({i**2 for i in range(5)}, {0, 1, 4, 9, 16}, id='value3-result3'),
++    ],
+ )
+ def test_set_success(value, result):
+     ta = TypeAdapter(set)
+@@ -44,11 +44,11 @@
+ @pytest.mark.parametrize(
+     'value,expected',
+     [
+-        ({'1', '2'}, {'1', '2'}),
+-        (['1', '2', '1', '2'], {'1', '2'}),
+-        (('1', '2', '1', '2'), {'1', '2'}),
+-        (frozenset(['1', '2']), {'1', '2'}),
+-        ({'1': 1, '2': 2}, ValidationError),
++        pytest.param({'1', '2'}, {'1', '2'}, id='value0-expected0'),
++        pytest.param(['1', '2', '1', '2'], {'1', '2'}, id='value1-expected1'),
++        pytest.param(('1', '2', '1', '2'), {'1', '2'}, id='value2-expected2'),
++        pytest.param(frozenset(['1', '2']), {'1', '2'}, id='value3-expected3'),
++        pytest.param({'1': 1, '2': 2}, ValidationError, id='value6-ValidationError'),
+     ],
+ )
+ def test_set_validation(value, expected):
+@@ -118,3 +118,6 @@
+     # Sets are not ordered
+     del err_info[0]['loc']
+     assert err_info == [{'type': 'int_type', 'msg': 'Input should be a valid integer', 'input': '1'}]
++
++
++_monty_test_names = [name for name in locals() if name.startswith('test_')]
+--- a/tests/types/test_str.py
++++ b/tests/types/test_str.py
+@@ -11,3 +11,6 @@
+         ta.validate_json('false')
+     with pytest.raises(ValidationError, match=r'Input should be a valid string \[type=string_type,'):
+         ta.validate_json('123')
++
++
++_monty_test_names = [name for name in locals() if name.startswith('test_')]
+--- a/tests/types/test_time.py
++++ b/tests/types/test_time.py
+@@ -9,18 +9,18 @@
+ @pytest.mark.parametrize(
+     'value,expected',
+     [
+-        (time(10, 10, 10), time(10, 10, 10)),
+-        ('10:10:10.0002', time(10, 10, 10, microsecond=200)),
+-        (b'10:10:10.0002', time(10, 10, 10, microsecond=200)),
+-        (3720, time(1, 2, tzinfo=timezone.utc)),
+-        (3720.0002, time(1, 2, microsecond=200, tzinfo=timezone.utc)),
+-        (Decimal(3720.0002), time(1, 2, microsecond=200, tzinfo=timezone.utc)),
++        pytest.param(time(10, 10, 10), time(10, 10, 10), id='value0-expected0'),
++        pytest.param('10:10:10.0002', time(10, 10, 10, microsecond=200), id='10:10:10.0002-expected1'),
++        pytest.param(b'10:10:10.0002', time(10, 10, 10, microsecond=200), id='10:10:10.0002-expected2'),
++        pytest.param(3720, time(1, 2, tzinfo=timezone.utc), id='3720-expected3'),
++        pytest.param(3720.0002, time(1, 2, microsecond=200, tzinfo=timezone.utc), id='3720.0002-expected4'),
++        pytest.param(Decimal(3720.0002), time(1, 2, microsecond=200, tzinfo=timezone.utc), id='value5-expected5'),
+         pytest.param('1:1:1', ValidationError, id='1:1:1_str'),
+         pytest.param(b'1:1:1', ValidationError, id='1:1:1_bytes'),
+-        (-1, ValidationError),
+-        (86400, ValidationError),
+-        (86400.0, ValidationError),
+-        (Decimal(86400), ValidationError),
++        pytest.param(-1, ValidationError, id='-1-ValidationError'),
++        pytest.param(86400, ValidationError, id='86400-ValidationError'),
++        pytest.param(86400.0, ValidationError, id='86400.0-ValidationError'),
++        pytest.param(Decimal(86400), ValidationError, id='value11-ValidationError'),
+     ],
+ )
+ def test_time_validation(value, expected):
+@@ -48,3 +48,6 @@
+             'ctx': {'error': 'hour value is outside expected range of 0-23'},
+         }
+     ]
++
++
++_monty_test_names = [name for name in locals() if name.startswith('test_')]
+--- a/tests/types/test_timedelta.py
++++ b/tests/types/test_timedelta.py
+@@ -9,13 +9,13 @@
+ @pytest.mark.parametrize(
+     'value,expected',
+     [
+-        (timedelta(days=1), timedelta(days=1)),
+-        ('1 days 10:10', timedelta(days=1, seconds=36600)),
+-        ('1 d 10:10', timedelta(days=1, seconds=36600)),
+-        (b'1 days 10:10', timedelta(days=1, seconds=36600)),
+-        (123_000, timedelta(days=1, seconds=36600)),
+-        (123_000.0002, timedelta(days=1, seconds=36600, microseconds=200)),
+-        (Decimal(123_000.0002), timedelta(days=1, seconds=36600, microseconds=200)),
++        pytest.param(timedelta(days=1), timedelta(days=1), id='value0-expected0'),
++        pytest.param('1 days 10:10', timedelta(days=1, seconds=36600), id='1 days 10:10-expected1'),
++        pytest.param('1 d 10:10', timedelta(days=1, seconds=36600), id='1 d 10:10-expected2'),
++        pytest.param(b'1 days 10:10', timedelta(days=1, seconds=36600), id='1 days 10:10-expected3'),
++        pytest.param(123_000, timedelta(days=1, seconds=36600), id='123000-expected4'),
++        pytest.param(123_000.0002, timedelta(days=1, seconds=36600, microseconds=200), id='123000.0002-expected5'),
++        pytest.param(Decimal(123_000.0002), timedelta(days=1, seconds=36600, microseconds=200), id='value6-expected6'),
+         pytest.param('1 10:10', ValidationError, id='1 10:10_str'),
+         pytest.param(b'1 10:10', ValidationError, id='1 10:10_bytes'),
+     ],
+@@ -45,3 +45,6 @@
+             'ctx': {'error': 'unexpected extra characters at the end of the input'},
+         }
+     ]
++
++
++_monty_test_names = [name for name in locals() if name.startswith('test_')]
+--- a/tests/types/test_tuple.py
++++ b/tests/types/test_tuple.py
+@@ -8,9 +8,9 @@
+ @pytest.mark.parametrize(
+     'value,result',
+     [
+-        ([1, 2, '3'], (1, 2, '3')),
+-        ((1, 2, '3'), (1, 2, '3')),
+-        (deque([1, 2, 3]), (1, 2, 3)),
++        pytest.param([1, 2, '3'], (1, 2, '3'), id='value0-result0'),
++        pytest.param((1, 2, '3'), (1, 2, '3'), id='value1-result1'),
++        pytest.param(deque([1, 2, 3]), (1, 2, 3), id='value3-result3'),
+     ],
+ )
+ def test_tuple_success(value, result):
+@@ -34,9 +34,9 @@
+ @pytest.mark.parametrize(
+     'value,cls,result',
+     [
+-        ([1, 2, '3'], int, (1, 2, 3)),
+-        ((1, 2, '3'), int, (1, 2, 3)),
+-        (('a', 'b', 'c'), str, ('a', 'b', 'c')),
++        pytest.param([1, 2, '3'], int, (1, 2, 3), id='value0-int-result0'),
++        pytest.param((1, 2, '3'), int, (1, 2, 3), id='value1-int-result1'),
++        pytest.param(('a', 'b', 'c'), str, ('a', 'b', 'c'), id='value3-str-result3'),
+     ],
+ )
+ def test_tuple_variable_len_success(value, cls, result):
+@@ -48,7 +48,7 @@
+ @pytest.mark.parametrize(
+     'value, cls, exc',
+     [
+-        (
++        pytest.param(
+             ('a', 'b', [1, 2], 'c'),
+             str,
+             [
+@@ -59,8 +59,9 @@
+                     'input': [1, 2],
+                 }
+             ],
++            id='value0-str-exc0',
+         ),
+-        (
++        pytest.param(
+             ('a', 'b', [1, 2], 'c', [3, 4]),
+             str,
+             [
+@@ -77,6 +78,7 @@
+                     'input': [3, 4],
+                 },
+             ],
++            id='value1-str-exc1',
+         ),
+     ],
+ )
+@@ -91,9 +93,9 @@
+ @pytest.mark.parametrize(
+     'value,expected',
+     [
+-        (('1', '2'), ('1', '2')),
+-        (['1', '2'], ('1', '2')),
+-        ({'1': 1, '2': 2}, ValidationError),
++        pytest.param(('1', '2'), ('1', '2'), id='value0-expected0'),
++        pytest.param(['1', '2'], ('1', '2'), id='value1-expected1'),
++        pytest.param({'1': 1, '2': 2}, ValidationError, id='value6-ValidationError'),
+     ],
+ )
+ def test_tuple_validation(value, expected):
+@@ -123,3 +125,6 @@
+     assert exc_info.value.errors(include_url=False) == [
+         {'type': 'int_type', 'loc': (0,), 'msg': 'Input should be a valid integer', 'input': '1'}
+     ]
++
++
++_monty_test_names = [name for name in locals() if name.startswith('test_')]

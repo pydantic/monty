@@ -7,12 +7,11 @@
 
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::{Builtins, BuiltinsFunctions},
+    builtins::BuiltinsFunctions,
     bytecode::{CallResult, VM},
     defer_drop,
-    exception_private::{ExcType, RunResult},
+    exception_private::RunResult,
     frozen::FrozenFunction,
-    heap::{HeapData, HeapId},
     intern::StaticStrings,
     modules::ModuleFunctions,
     types::{Module, PyTrait, Type, lru_cache},
@@ -25,12 +24,12 @@ def __monty_functools_reduce(function, iterable, accumulator, has_initial, iter_
     try:
         iterator = iter_(iterable)
     except type_error:
-        raise type_error('reduce() arg 2 must support iteration') from None
+        raise type_error('reduce() arg 2 must support iteration')
     if not has_initial:
         try:
             accumulator = next_(iterator)
         except stop_iteration:
-            raise type_error('reduce() of empty iterable with no initial value') from None
+            raise type_error('reduce() of empty iterable with no initial value')
     while True:
         try:
             item = next_(iterator)
@@ -43,16 +42,17 @@ def __monty_functools_reduce(function, iterable, accumulator, has_initial, iter_
 ///
 /// `partial` is absent because it is exposed as a type object rather than a
 /// function, so `type(p) is functools.partial` holds.
+#[monty_macros::explicit_discriminants(checksum = 0x3394_8a45_b69b_a9c5)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::Display, serde::Serialize, serde::Deserialize)]
 #[strum(serialize_all = "snake_case")]
 pub(crate) enum FunctoolsFunctions {
-    Reduce,
-    Cache,
-    LruCache,
+    Reduce = 0,
+    Cache = 1,
+    LruCache = 2,
 }
 
-/// Creates the `functools` module on the heap.
-pub fn create_module(vm: &mut VM<'_>) -> HeapId {
+/// Creates the `functools` module.
+pub fn create_module(vm: &mut VM<'_>) -> Module {
     let mut module = Module::new(StaticStrings::Functools, vm.interns);
 
     module.set_attr(
@@ -60,11 +60,7 @@ pub fn create_module(vm: &mut VM<'_>) -> HeapId {
         Value::ModuleFunction(ModuleFunctions::Functools(FunctoolsFunctions::Reduce)),
         vm,
     );
-    module.set_attr(
-        StaticStrings::Partial,
-        Value::Builtin(Builtins::Type(Type::Partial)),
-        vm,
-    );
+    module.set_attr(StaticStrings::Partial, Value::from(Type::Partial), vm);
 
     module.set_attr(
         StaticStrings::Cache,
@@ -76,7 +72,7 @@ pub fn create_module(vm: &mut VM<'_>) -> HeapId {
         Value::ModuleFunction(ModuleFunctions::Functools(FunctoolsFunctions::LruCache)),
         vm,
     );
-    vm.heap.allocate(HeapData::Module(Box::new(module)))
+    module
 }
 
 /// Dispatches a call to a `functools` module function.
@@ -125,10 +121,10 @@ fn call_reduce(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
             iterable,
             initial.unwrap_or(Value::None),
             Value::Bool(has_initial),
-            Value::Builtin(Builtins::Type(Type::Iterator)),
-            Value::Builtin(Builtins::Function(BuiltinsFunctions::Next)),
-            Value::Builtin(Builtins::ExcType(ExcType::StopIteration)),
-            Value::Builtin(Builtins::ExcType(ExcType::TypeError)),
+            Value::from(Type::Iterator),
+            Value::from(BuiltinsFunctions::Next),
+            Value::from(Type::StopIteration),
+            Value::from(Type::TypeError),
         ],
     )
 }

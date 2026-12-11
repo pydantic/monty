@@ -8,6 +8,7 @@
 
 use std::{cell::Cell, fmt::Write, mem::take};
 
+use monty_macros::pyattrs;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -18,13 +19,15 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
     hash::{HashValue, identity_hash},
-    heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
+    heap::{ContainsHeap, DropGuard, DropWithContext, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
     intern::StaticStrings,
-    modules::ModuleFunctions,
+    py_attrs::PyAttrs,
     types::{
-        Dict, LazyHeapSet, NamedTuple, PyTrait, Type,
+        Dict, LazyHeapSet, NamedTuple, PyTrait, Tuple, Type, TypeRef,
         hash_table::{PyHashTable, Slot, TableEntry, TableProbe, TableSource},
-        tuple::{TupleVec, allocate_tuple},
+        key_hash::plain_hash,
+        str::PyStr,
+        tuple::TupleVec,
     },
     value::{EitherStr, Value},
 };
@@ -74,6 +77,11 @@ impl LruCache {
             cache: PyHashTable::default(),
             clock: 0,
         }
+    }
+
+    /// The wrapped callable (`__wrapped__`), or `None` for a decorator awaiting one.
+    pub(crate) fn wrapped(&self) -> Option<&Value> {
+        self.func.as_ref()
     }
 
     /// Invokes `on_child` for each heap id this wrapper owns (GC trace hook).
@@ -151,10 +159,9 @@ pub(crate) fn call(cache_id: HeapId, args: ArgValues, vm: &mut VM<'_>) -> RunRes
         Ok(CallResult::Value(value))
     } else {
         cache.get_mut(vm.heap).misses += 1;
-        let kwargs = Dict::from_pairs(take(keywords), vm)?;
-        let kwargs = Value::Ref(vm.heap.allocate(HeapData::Dict(kwargs)));
-        let args = allocate_tuple(TupleVec::from_vec(take(positional)), vm.heap);
-        let store = Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::Store));
+        let kwargs = Dict::allocate_from_pairs(take(keywords), vm)?;
+        let args = Tuple::allocate(TupleVec::from_vec(take(positional)), vm.heap);
+        let store = Value::from(FrozenFunctions::Store);
         let function = func.clone_with_heap(vm);
         vm.heap.inc_ref(cache_id);
         let (key, vm) = key_guard.into_parts();
@@ -197,7 +204,7 @@ fn decorate(maxsize: Option<u64>, typed: bool, args: ArgValues, vm: &mut VM<'_>)
 pub(crate) fn allocate(func: Option<Value>, maxsize: Option<u64>, typed: bool, vm: &mut VM<'_>) -> RunResult<Value> {
     if func.as_ref().is_none_or(|func| func.is_callable(vm)) {
         let cache = LruCache::new(func, maxsize, typed);
-        Ok(Value::Ref(vm.heap.allocate(HeapData::LruCache(Box::new(cache)))))
+        Ok(Value::allocate(cache, vm.heap))
     } else {
         func.drop_with(vm);
         Err(ExcType::partial_not_callable())
@@ -233,10 +240,10 @@ struct StoreArgs {
 }
 
 /// Hashes a cache key before entering the mutation-aware table probe.
+///
+/// CPython hashes cache keys with `PyObject_Hash`, so unlike a dict key's hash error, a cache key's is not wrapped.
 fn key_hash(key: &Value, vm: &mut VM<'_>) -> RunResult<u64> {
-    key.py_hash(vm)?
-        .map(HashValue::raw)
-        .ok_or_else(|| ExcType::type_error_unhashable_dict_key(&key.py_type_name(vm)))
+    plain_hash(key, vm).map(HashValue::raw)
 }
 
 /// Stores a successful frozen call's result. Consumes the key; borrows the wrapper and value.
@@ -244,12 +251,8 @@ fn key_hash(key: &Value, vm: &mut VM<'_>) -> RunResult<u64> {
 fn store_result(cache: &Value, key: Value, value: &Value, vm: &mut VM<'_>) -> RunResult<()> {
     let mut key_guard = DropGuard::new(key, vm);
     let (key, vm) = key_guard.as_parts_mut();
-    let cache_id = match cache {
-        Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::LruCache(_)) => *id,
-        _ => return Err(ExcType::type_error("store() requires a cache wrapper")),
-    };
-    let HeapReadOutput::LruCache(mut cache) = vm.heap.read(cache_id) else {
-        unreachable!("checked cache type above")
+    let Some(mut cache) = cache.read_as::<LruCache>(vm.heap) else {
+        return Err(ExcType::type_error("store() requires a cache wrapper"));
     };
     if cache.get(vm.heap).maxsize == Some(0) {
         return Ok(());
@@ -271,7 +274,7 @@ fn store_result(cache: &Value, key: Value, value: &Value, vm: &mut VM<'_>) -> Ru
         }
         Ok(())
     } else {
-        cache.get(vm.heap).cache.check_growth(&vm.heap.tracker)?;
+        cache.get(vm.heap).cache.check_growth(vm.heap.tracker())?;
         let (key, vm) = key_guard.into_parts();
         insert_new(&mut cache, key, hash, value, vm);
         Ok(())
@@ -318,7 +321,7 @@ fn make_key(positional: &[Value], keywords: &[(Value, Value)], typed: bool, vm: 
     if !typed
         && keywords.is_empty()
         && let [only] = positional
-        && matches!(only.py_type(vm), Type::Int | Type::Str)
+        && matches!(only.py_type(vm).native(), Some(Type::Int | Type::Str))
     {
         return Ok(only.clone_with_heap(vm));
     }
@@ -339,29 +342,13 @@ fn make_key(positional: &[Value], keywords: &[(Value, Value)], typed: bool, vm: 
     }
 
     // CPython hashes the key eagerly (that is what `_HashedSeq` is for), so an
-    // unhashable argument is reported as itself; leaving it to the lookup would
-    // blame the key tuple built around it instead.
-    let key = allocate_tuple(items, vm.heap);
+    // unhashable argument is reported as `hash()` reports the key tuple: by the
+    // innermost unhashable type, not as a dict key.
+    let key = Tuple::allocate(items, vm.heap);
     let mut key_guard = DropGuard::new(key, vm);
     let (key, vm) = key_guard.as_parts_mut();
-    if key.py_hash(vm)?.is_none() {
-        return Err(unhashable_argument_error(positional, keywords, vm));
-    }
+    plain_hash(key, vm)?;
     Ok(key_guard.into_inner())
-}
-
-/// Names the argument that made the key unhashable.
-///
-/// Falls back to the whole key's type if every argument hashes on its own,
-/// which nothing currently produces.
-#[cold]
-fn unhashable_argument_error(positional: &[Value], keywords: &[(Value, Value)], vm: &mut VM<'_>) -> RunError {
-    for value in positional.iter().chain(keywords.iter().map(|(_, value)| value)) {
-        if matches!(value.py_hash(vm), Ok(None)) {
-            return ExcType::type_error_unhashable(&value.py_type_name(vm));
-        }
-    }
-    ExcType::type_error_unhashable("tuple")
 }
 
 impl HeapItem for LruCache {
@@ -381,12 +368,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, LruCache> {
         call(self.id(), args, vm)
     }
 
-    fn py_type(&self, _: &VM<'h>) -> Type {
-        Type::LruCacheWrapper
-    }
-
-    fn py_len(&self, _: &VM<'h>) -> Option<usize> {
-        None
+    fn py_type(&self, _: &VM<'h>) -> TypeRef {
+        Type::LruCacheWrapper.into()
     }
 
     fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
@@ -408,8 +391,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, LruCache> {
     }
 
     /// `__wrapped__` — the callable being cached.
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        if attr.static_string(vm.interns) == Some(StaticStrings::DunderWrapped)
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        if attr.static_string(vm) == Some(StaticStrings::DunderWrapped)
             && let Some(func) = self.get(vm.heap).func.as_ref()
         {
             let func = func.clone_with_heap(vm);
@@ -419,35 +402,16 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, LruCache> {
         }
     }
 
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        let value = match attr.static_string(vm.interns) {
-            Some(StaticStrings::CacheInfo) => {
-                args.check_zero_args("_lru_cache_wrapper.cache_info", vm.heap)?;
-                self.cache_info(vm)
-            }
-            Some(StaticStrings::CacheClear) => {
-                args.check_zero_args("_lru_cache_wrapper.cache_clear", vm.heap)?;
-                self.cache_clear(vm);
-                Value::None
-            }
-            Some(StaticStrings::CacheParameters) => {
-                args.check_zero_args("_lru_cache_wrapper.cache_parameters", vm.heap)?;
-                self.cache_parameters(vm)?
-            }
-            // `f.__wrapped__(...)` is an ordinary call of the attribute's
-            // value, not a method of the wrapper, so hand it straight on —
-            // uncached, which is the point of reaching for `__wrapped__`.
-            Some(StaticStrings::DunderWrapped) if let Some(func) = self.get(vm.heap).func.as_ref() => {
-                let func = func.clone_with_heap(vm);
-                defer_drop!(func, vm);
-                return vm.call_function(func, args);
-            }
-            _ => {
-                args.drop_with(vm);
-                return Err(ExcType::attribute_error(Type::LruCacheWrapper, attr.as_str(vm.interns)));
-            }
-        };
-        Ok(CallResult::Value(value))
+    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
+        // __wrapped__ is a stored callable, so it bypasses the native method table.
+        if attr.static_string(vm) == Some(StaticStrings::DunderWrapped)
+            && let Some(func) = self.get(vm.heap).func.as_ref()
+        {
+            let func = func.clone_with_heap(vm);
+            defer_drop!(func, vm);
+            return vm.call_function(func, args);
+        }
+        Err(ExcType::attribute_error_method(Type::LruCacheWrapper, attr, args, vm))
     }
 }
 
@@ -471,7 +435,7 @@ impl<'h> HeapObjectRead<'h, LruCache> {
             ],
             items,
         );
-        Value::Ref(vm.heap.allocate(HeapData::NamedTuple(Box::new(info))))
+        Value::allocate(info, vm.heap)
     }
 
     /// Empties the cache and resets the hit/miss counters, as CPython does.
@@ -496,8 +460,7 @@ impl<'h> HeapObjectRead<'h, LruCache> {
                 Value::Bool(this.typed),
             ),
         ];
-        let dict = Dict::from_pairs(pairs, vm)?;
-        Ok(Value::Ref(vm.heap.allocate(HeapData::Dict(dict))))
+        Dict::allocate_from_pairs(pairs, vm)
     }
 }
 
@@ -563,4 +526,40 @@ fn count_value(count: u64) -> Value {
 /// `maxsize` as Python sees it: an `int`, or `None` when unbounded.
 fn maxsize_value(maxsize: Option<u64>) -> Value {
     maxsize.map_or(Value::None, count_value)
+}
+
+pub(crate) struct PyLruCacheImpl;
+
+#[pyattrs]
+impl<'heap> PyAttrs<'heap> for PyLruCacheImpl {
+    type Receiver = HeapObjectRead<'heap, LruCache>;
+
+    #[pymethod(CacheInfo)]
+    fn cache_info<'h>(this: &mut HeapObjectRead<'h, LruCache>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        Ok({
+            args.check_zero_args("_lru_cache_wrapper.cache_info", vm.heap)?;
+            this.cache_info(vm)
+        })
+    }
+
+    #[pymethod(CacheClear)]
+    fn cache_clear<'h>(this: &mut HeapObjectRead<'h, LruCache>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        Ok({
+            args.check_zero_args("_lru_cache_wrapper.cache_clear", vm.heap)?;
+            this.cache_clear(vm);
+            Value::None
+        })
+    }
+
+    #[pymethod(CacheParameters)]
+    fn cache_parameters<'h>(
+        this: &mut HeapObjectRead<'h, LruCache>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<Value> {
+        Ok({
+            args.check_zero_args("_lru_cache_wrapper.cache_parameters", vm.heap)?;
+            this.cache_parameters(vm)?
+        })
+    }
 }

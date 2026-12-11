@@ -11,6 +11,7 @@
 
 use std::{borrow::Cow, fmt::Write};
 
+use monty_macros::pyattrs;
 use monty_types::{
     MontyObject, MontyPath, OsFunctionCall, ResourceError, ResourceTracker, ScanArgs, StringRepr,
     scan::{
@@ -19,24 +20,23 @@ use monty_types::{
     },
 };
 use serde::{Deserialize, Serialize};
-use smallvec::smallvec;
 
 use crate::{
     args::{ArgValues, FromArgs, LaxBool},
     bytecode::{CallResult, VM},
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    exception_private::{ExcType, ExcTypeExt, ExceptionValue, RunError, RunResult, SimpleException},
     hash::{HashValue, identity_hash},
     heap::{ContainsHeap, HeapData, HeapId, HeapItem, HeapObjectRead},
     identity::Identity,
     intern::StaticStrings,
-    os_dispatch::value_as_path_str,
+    py_attrs::PyAttrs,
     types::{
-        LazyHeapSet, List, Path, PyTrait, Type, allocate_tuple,
+        LazyHeapSet, List, Path, PyTrait, Tuple, Type, TypeRef,
         list::ListIterator,
-        str::{allocate_string, string_repr_fmt},
+        str::{PyStr, string_repr_fmt},
     },
-    value::{EitherStr, Value},
+    value::Value,
 };
 
 /// The heap payload for every object a directory scan produces.
@@ -180,12 +180,8 @@ struct PendingDirnames {
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, DirScan> {
-    fn py_type(&self, vm: &VM<'h>) -> Type {
-        self.get(vm.heap).py_type()
-    }
-
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
+    fn py_type(&self, vm: &VM<'h>) -> TypeRef {
+        self.get(vm.heap).py_type().into()
     }
 
     fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
@@ -212,7 +208,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DirScan> {
         }
     }
 
-    fn py_next(&mut self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+    fn py_next(&mut self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         match self.get_mut(vm.heap) {
             DirScan::Entry(_) => Err(ExcType::type_error_not_iterator(&self.py_type_name(vm))),
             DirScan::Scandir(iter) => {
@@ -222,10 +218,11 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DirScan> {
                 iter.position += 1;
                 let path = os_path_join(&iter.dir, &name);
                 let entry = DirScan::Entry(DirEntry { name, path, info });
-                Ok(Some(Value::Ref(vm.heap.allocate(HeapData::DirScan(Box::new(entry))))))
+                Ok(Some(Value::allocate(entry, vm.heap)))
             }
             DirScan::Walk(_) => walk_next(self, vm),
         }
+        .map(|item| item.map(CallResult::Value))
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -267,47 +264,26 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DirScan> {
         }
     }
 
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        let value = match (self.get(vm.heap), attr.static_string(vm.interns)) {
-            (DirScan::Entry(entry), Some(StaticStrings::Name)) => allocate_string(entry.name.as_str(), vm.heap),
-            (DirScan::Entry(entry), Some(StaticStrings::Path)) => allocate_string(entry.path.as_str(), vm.heap),
-            _ => return Err(ExcType::attribute_error(self.py_type_name(vm), attr.as_str(vm.interns))),
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        let value = match (self.get(vm.heap), attr.static_string(vm)) {
+            (DirScan::Entry(entry), Some(StaticStrings::Name)) => Value::from_str(entry.name.as_str(), vm.heap),
+            (DirScan::Entry(entry), Some(StaticStrings::Path)) => Value::from_str(entry.path.as_str(), vm.heap),
+            _ => return Ok(None),
         };
         Ok(Some(CallResult::Value(value)))
     }
 
-    fn py_set_attr(&mut self, name: &EitherStr, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+    fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         value.drop_with(vm);
         let readonly = matches!(self.get(vm.heap), DirScan::Entry(_))
-            && matches!(
-                name.static_string(vm.interns),
-                Some(StaticStrings::Name | StaticStrings::Path)
-            );
+            && matches!(name.static_string(vm), Some(StaticStrings::Name | StaticStrings::Path));
         if readonly {
             Err(ExcType::attribute_error_readonly())
         } else {
             Err(ExcType::attribute_error_no_setattr(
                 &self.py_type_name(vm),
-                name.as_str(vm.interns),
+                name.as_str(vm),
             ))
-        }
-    }
-
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        let method = attr.static_string(vm.interns);
-        match (self.get(vm.heap), method) {
-            (DirScan::Entry(entry), Some(method)) if ENTRY_METHODS.contains(&method) => {
-                let (info, path) = (entry.info, entry.path.clone());
-                entry_method(method, info, path, args, vm)
-            }
-            (DirScan::Scandir(_), Some(StaticStrings::Close)) => {
-                args.check_zero_args("ScandirIterator.close", vm.heap)?;
-                if let DirScan::Scandir(iter) = self.get_mut(vm.heap) {
-                    iter.position = iter.entries.len();
-                }
-                Ok(CallResult::Value(Value::None))
-            }
-            _ => Err(ExcType::attribute_error_method(self.py_type_name(vm), attr, args, vm)),
         }
     }
 }
@@ -322,58 +298,6 @@ impl DirScan {
             Self::Walk(walk) => format!("<generator object {}>", walk.qualname()),
         }
     }
-}
-
-/// The `DirEntry` methods [`entry_method`] answers.
-const ENTRY_METHODS: [StaticStrings; 6] = [
-    StaticStrings::IsDir,
-    StaticStrings::IsFile,
-    StaticStrings::IsSymlink,
-    StaticStrings::IsJunction,
-    StaticStrings::StatMethod,
-    StaticStrings::Fspath,
-];
-
-/// Runs a `DirEntry` method from what the scan saw; only `stat()` asks the host.
-fn entry_method(
-    method: StaticStrings,
-    info: EntryInfo,
-    path: String,
-    args: ArgValues,
-    vm: &mut VM<'_>,
-) -> RunResult<CallResult> {
-    let value = match method {
-        StaticStrings::IsDir => {
-            let IsDirArgs { follow_symlinks } = IsDirArgs::from_args(args, vm)?;
-            Value::Bool(info.is_dir && (follow_symlinks.bool() || !info.is_symlink))
-        }
-        StaticStrings::IsFile => {
-            let IsFileArgs { follow_symlinks } = IsFileArgs::from_args(args, vm)?;
-            Value::Bool(info.is_file && (follow_symlinks.bool() || !info.is_symlink))
-        }
-        StaticStrings::IsSymlink => {
-            args.check_zero_args("is_symlink", vm.heap)?;
-            Value::Bool(info.is_symlink)
-        }
-        StaticStrings::IsJunction => {
-            args.check_zero_args("is_junction", vm.heap)?;
-            Value::Bool(false)
-        }
-        StaticStrings::StatMethod => {
-            let StatArgs { follow_symlinks } = StatArgs::from_args(args, vm)?;
-            // `lstat` of anything but a link is its `stat`.
-            return if follow_symlinks.bool() || !info.is_symlink {
-                Ok(CallResult::OsCall(OsFunctionCall::Stat(MontyPath::new(path))))
-            } else {
-                Err(ExcType::not_implemented_os_arg(Some("stat"), "follow_symlinks"))
-            };
-        }
-        _ => {
-            args.check_zero_args("__fspath__", vm.heap)?;
-            allocate_string(path, vm.heap)
-        }
-    };
-    Ok(CallResult::Value(value))
 }
 
 /// `DirEntry.is_dir(*, follow_symlinks=True)`.
@@ -445,8 +369,8 @@ fn walk_step<'h>(this: &mut HeapObjectRead<'h, DirScan>, vm: &mut VM<'h>) -> Run
                     let RunError::Exc(raise) = error else {
                         return Err(error);
                     };
-                    let exc = Value::Ref(vm.heap.allocate(HeapData::Exception(raise.exc)));
-                    let result = vm.evaluate_function(onerror, ArgValues::One(exc))?;
+                    let result =
+                        vm.evaluate_function(onerror, ArgValues::One(ExceptionValue::allocate(raise.exc, vm.heap)))?;
                     result.drop_with(vm);
                 }
             }
@@ -457,22 +381,27 @@ fn walk_step<'h>(this: &mut HeapObjectRead<'h, DirScan>, vm: &mut VM<'h>) -> Run
                 files,
             } => {
                 let path_flavor = walk_mut(this, vm).path_flavor;
-                let dirpath = if path_flavor {
-                    Value::Ref(vm.heap.allocate(HeapData::Path(Path::new(spelled.clone()))))
-                } else {
-                    allocate_string(spelled.as_str(), vm.heap)
-                };
                 let dirs = string_list(dirs, vm);
                 let files = string_list(files, vm);
-                if let (Some(relative), Value::Ref(dirnames)) = (relative, &dirs) {
-                    vm.heap.inc_ref(*dirnames);
-                    walk_mut(this, vm).pending = Some(PendingDirnames {
-                        relative,
-                        spelled,
-                        dirnames: *dirnames,
-                    });
-                }
-                return Ok(Some(allocate_tuple(smallvec![dirpath, dirs, files], vm.heap)));
+                let dirpath = match (relative, &dirs) {
+                    (Some(relative), Value::Ref(dirnames)) => {
+                        let dirpath = if path_flavor {
+                            Path::allocate(spelled.clone(), vm.heap)
+                        } else {
+                            Value::from_str(spelled.as_str(), vm.heap)
+                        };
+                        vm.heap.inc_ref(*dirnames);
+                        walk_mut(this, vm).pending = Some(PendingDirnames {
+                            relative,
+                            spelled,
+                            dirnames: *dirnames,
+                        });
+                        dirpath
+                    }
+                    _ if path_flavor => Path::allocate(spelled, vm.heap),
+                    _ => Value::from_str(spelled, vm.heap),
+                };
+                return Ok(Some(Tuple::three([dirpath, dirs, files], vm.heap)));
             }
         }
     }
@@ -480,8 +409,7 @@ fn walk_step<'h>(this: &mut HeapObjectRead<'h, DirScan>, vm: &mut VM<'h>) -> Run
 
 /// Queues the subdirectories still named in a top-down walk's yielded `dirnames`.
 ///
-/// Names may be `str` or path-like, as `os.path.join` takes them. Like CPython,
-/// a name that is not a directory is still visited (and reported to `onerror`);
+/// Entries must be `str`. A name that is not a directory is still visited (and reported to `onerror`);
 /// a symlink is skipped unless the walk follows links. A name is looked up in
 /// the tree normalized, as it is stored; one leaving the tree (absolute, or
 /// `..` above the top) is visited as missing, where CPython would list it.
@@ -497,31 +425,28 @@ fn descend_into_dirnames<'h>(
     } = pending;
     let dirnames = Value::Ref(dirnames);
     defer_drop!(dirnames, vm);
-    let Value::Ref(list_id) = dirnames else {
-        unreachable!("constructed as a Ref above")
-    };
-    let HeapData::List(list) = vm.heap.get(*list_id) else {
+    let Some(list) = dirnames.get_as::<List>(vm.heap) else {
         unreachable!("a walk's dirnames is always a list")
     };
     // Each name is copied, then joined onto the directory and spelled for its
     // step; charged first, since a list can repeat one long name many times.
-    let mut total = 0_usize;
-    for item in list.as_slice() {
-        let Some(name) = value_as_path_str(item, vm.heap, vm.interns) else {
-            return Err(ExcType::type_error(format!(
-                "join() argument must be str, bytes, or os.PathLike object, not '{}'",
-                item.py_type_name_heap(vm.heap, vm.interns)
-            )));
-        };
-        let step = name.len() * 3 + relative.len() + spelled.len() + size_of::<WalkStep>();
-        total = total.saturating_add(step);
-    }
-    vm.heap.tracker.check_allocation(total)?;
-    let names: Vec<String> = list
-        .as_slice()
-        .iter()
-        .filter_map(|item| value_as_path_str(item, vm.heap, vm.interns))
-        .map(str::to_owned)
+    let items = list.items();
+    let total = items
+        .map(|item| {
+            let Some(name) = item.as_str_heap(vm.heap, vm.interns) else {
+                return Err(ExcType::binary_type_error(
+                    "+",
+                    Type::Str.into(),
+                    "str",
+                    item.py_type_name_heap(vm.heap, vm.interns),
+                ));
+            };
+            Ok(name.len() * 3 + relative.len() + spelled.len() + size_of::<WalkStep>())
+        })
+        .try_fold(0_usize, |total, size| size.map(|size| total.saturating_add(size)))?;
+    vm.heap.tracker().check_allocation(total)?;
+    let names: Vec<String> = items
+        .filter_map(|item| item.as_str_heap(vm.heap, vm.interns).map(str::to_owned))
         .collect();
     let walk = walk_mut(this, vm);
     for name in names.iter().rev() {
@@ -565,8 +490,8 @@ fn walk_mut<'a, 'h>(this: &'a mut HeapObjectRead<'h, DirScan>, vm: &'a mut VM<'h
 
 /// Allocates a list of `str`.
 fn string_list(items: Vec<String>, vm: &VM<'_>) -> Value {
-    let items = items.into_iter().map(|item| allocate_string(item, vm.heap)).collect();
-    Value::Ref(vm.heap.allocate(HeapData::List(List::new(items))))
+    let items = items.into_iter().map(|item| Value::from_str(item, vm.heap)).collect();
+    List::allocate(items, vm.heap)
 }
 
 /// What [`WalkIterator::step`] decided, carried out once its borrow ends.
@@ -760,7 +685,7 @@ impl ScanEffect {
     /// CPython does for its `scandir` failures. `os.scandir` raises.
     pub(crate) fn absorbs(&self, error: &RunError) -> bool {
         !matches!(self, Self::Scandir { .. })
-            && matches!(error, RunError::Exc(raise) if raise.exc.exc_type().is_subclass_of(ExcType::OSError))
+            && matches!(error, RunError::Exc(raise) if Type::from(raise.exc.exc_type()).is_subclass_of(Type::OSError))
     }
 
     /// Builds the result from the host's reply, or from an error [`Self::absorbs`] accepted.
@@ -769,7 +694,7 @@ impl ScanEffect {
         // reply is bounded by its own budget; this keeps a large one from
         // overrunning the sandbox's limits before the next instruction checkpoint.
         if let Ok(reply) = &reply
-            && let Err(err) = vm.heap.tracker.check_allocation(indexed_size(reply))
+            && let Err(err) = vm.heap.tracker().check_allocation(indexed_size(reply))
         {
             self.release(vm.heap);
             return Err(err.into());
@@ -798,7 +723,7 @@ impl ScanEffect {
                 return Err(other);
             }
         };
-        if let Err(err) = vm.heap.tracker.check_time() {
+        if let Err(err) = vm.heap.tracker().check_time() {
             self.release(vm.heap);
             return Err(err.into());
         }
@@ -819,7 +744,7 @@ impl ScanEffect {
                     entries,
                     position: 0,
                 });
-                Ok(Value::Ref(vm.heap.allocate(HeapData::DirScan(Box::new(iter)))))
+                Ok(Value::allocate(iter, vm.heap))
             }
             Self::Walk(setup) => {
                 let (tree, root_error) = match reply {
@@ -845,24 +770,19 @@ impl ScanEffect {
                     root_error,
                     running: false,
                 });
-                Ok(Value::Ref(vm.heap.allocate(HeapData::DirScan(Box::new(walk)))))
+                Ok(Value::allocate(walk, vm.heap))
             }
             Self::Glob(setup) => {
                 let matches = match reply {
-                    Ok(reply) => setup.matches(reply, &vm.heap.tracker)?,
+                    Ok(reply) => setup.matches(reply, vm.heap.tracker())?,
                     Err(_) => Vec::new(),
                 };
-                vm.heap.tracker.check_time()?;
+                vm.heap.tracker().check_time()?;
                 let total: usize = matches.iter().map(|path| path.len() + size_of::<Value>()).sum();
-                vm.heap.tracker.check_allocation(total)?;
-                let paths = matches
-                    .into_iter()
-                    .map(|path| Value::Ref(vm.heap.allocate(HeapData::Path(Path::new(path)))))
-                    .collect();
+                vm.heap.tracker().check_allocation(total)?;
+                let paths = matches.into_iter().map(|path| Path::allocate(path, vm.heap)).collect();
                 let list = vm.heap.allocate(HeapData::List(List::new(paths)));
-                Ok(Value::Ref(
-                    vm.heap.allocate(HeapData::ListIterator(ListIterator::new(list))),
-                ))
+                Ok(Value::allocate(ListIterator::new(list), vm.heap))
             }
         }
     }
@@ -1058,4 +978,125 @@ pub(crate) fn glob_call(
         })
         .into(),
     })
+}
+
+pub(crate) struct PyDirEntryImpl;
+
+#[pyattrs]
+impl<'heap> PyAttrs<'heap> for PyDirEntryImpl {
+    type Receiver = HeapObjectRead<'heap, DirScan>;
+
+    #[pymethod(IsDir)]
+    fn is_dir<'h>(this: &mut HeapObjectRead<'h, DirScan>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let DirScan::Entry(entry) = this.get(vm.heap) else {
+            unreachable!("DirEntry table receiver")
+        };
+        let info = entry.info;
+        let value = {
+            let IsDirArgs { follow_symlinks } = IsDirArgs::from_args(args, vm)?;
+            Value::Bool(info.is_dir && (follow_symlinks.bool() || !info.is_symlink))
+        };
+        Ok(CallResult::Value(value))
+    }
+
+    #[pymethod(IsFile)]
+    fn is_file<'h>(this: &mut HeapObjectRead<'h, DirScan>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let DirScan::Entry(entry) = this.get(vm.heap) else {
+            unreachable!("DirEntry table receiver")
+        };
+        let info = entry.info;
+        let value = {
+            let IsFileArgs { follow_symlinks } = IsFileArgs::from_args(args, vm)?;
+            Value::Bool(info.is_file && (follow_symlinks.bool() || !info.is_symlink))
+        };
+        Ok(CallResult::Value(value))
+    }
+
+    #[pymethod(IsSymlink)]
+    fn is_symlink<'h>(
+        this: &mut HeapObjectRead<'h, DirScan>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        let DirScan::Entry(entry) = this.get(vm.heap) else {
+            unreachable!("DirEntry table receiver")
+        };
+        let info = entry.info;
+        let value = {
+            args.check_zero_args("is_symlink", vm.heap)?;
+            Value::Bool(info.is_symlink)
+        };
+        Ok(CallResult::Value(value))
+    }
+
+    #[pymethod(IsJunction)]
+    fn is_junction<'h>(
+        this: &mut HeapObjectRead<'h, DirScan>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        let DirScan::Entry(_) = this.get(vm.heap) else {
+            unreachable!("DirEntry table receiver")
+        };
+        let value = {
+            args.check_zero_args("is_junction", vm.heap)?;
+            Value::Bool(false)
+        };
+        Ok(CallResult::Value(value))
+    }
+
+    #[pymethod(StatMethod)]
+    fn stat_method<'h>(
+        this: &mut HeapObjectRead<'h, DirScan>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        let DirScan::Entry(entry) = this.get(vm.heap) else {
+            unreachable!("DirEntry table receiver")
+        };
+        let info = entry.info;
+        let path = entry.path.clone();
+        {
+            let StatArgs { follow_symlinks } = StatArgs::from_args(args, vm)?;
+            // `lstat` of anything but a link is its `stat`.
+            if follow_symlinks.bool() || !info.is_symlink {
+                Ok(CallResult::OsCall(OsFunctionCall::Stat(MontyPath::new(path))))
+            } else {
+                Err(ExcType::not_implemented_os_arg(Some("stat"), "follow_symlinks"))
+            }
+        }
+    }
+
+    #[pymethod(Fspath)]
+    fn __fspath__<'h>(
+        this: &mut HeapObjectRead<'h, DirScan>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        let DirScan::Entry(entry) = this.get(vm.heap) else {
+            unreachable!("DirEntry table receiver")
+        };
+        let path = entry.path.clone();
+        let value = {
+            args.check_zero_args("__fspath__", vm.heap)?;
+            Value::from_str(path, vm.heap)
+        };
+        Ok(CallResult::Value(value))
+    }
+}
+
+pub(crate) struct PyScandirImpl;
+
+#[pyattrs(pytrait_adapters(__iter__, __next__))]
+impl<'heap> PyAttrs<'heap> for PyScandirImpl {
+    type Receiver = HeapObjectRead<'heap, DirScan>;
+
+    #[pymethod(Close)]
+    fn close<'h>(this: &mut HeapObjectRead<'h, DirScan>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        args.check_zero_args("ScandirIterator.close", vm.heap)?;
+        if let DirScan::Scandir(iter) = this.get_mut(vm.heap) {
+            iter.position = iter.entries.len();
+        }
+        Ok(CallResult::Value(Value::None))
+    }
 }

@@ -1,0 +1,73 @@
+Defer the pprint and unittest.mock imports test_htmlparser uses only on failure and in an excluded method, so Monty can load the suite.
+Monty has no inspect or functools.wraps, so test.support.subTests skips both there.
+
+--- a/test/support/__init__.py
++++ b/test/support/__init__.py
+@@ -1024,7 +1024,7 @@
+ 
+         # A synchronous wrapper would discard the coroutine without awaiting
+         # it, so an asynchronous test would not run at all.
+-        if inspect.iscoroutinefunction(func):
++        if sys.platform != 'monty' and inspect.iscoroutinefunction(func):
+             @functools.wraps(func)
+             async def wrapper(self, /, *args, **kwargs):
+                 for subtest_kwargs in iter_subtest_kwargs():
+@@ -1033,7 +1033,9 @@
+                     if _do_cleanups:
+                         self.doCleanups()
+         else:
+-            @functools.wraps(func)
++            # Monty has no functools.wraps.
++            wraps = functools.wraps(func) if sys.platform != 'monty' else lambda wrapper: wrapper
++            @wraps
+             def wrapper(self, /, *args, **kwargs):
+                 for subtest_kwargs in iter_subtest_kwargs():
+                     with self.subTest(**subtest_kwargs):
+--- a/test/test_htmlparser.py
++++ b/test/test_htmlparser.py
+@@ -1,10 +1,8 @@
+ """Tests for HTMLParser.py."""
+ 
+ import html.parser
+-import pprint
+ import unittest
+ 
+-from unittest.mock import patch
+ from test import support
+ 
+ 
+@@ -127,6 +125,8 @@
+         parser.close()
+         events = parser.get_events()
+         if events != expected_events:
++            import pprint
++
+             self.fail("received events did not match expected events" +
+                       "\nSource:\n" + repr(source) +
+                       "\nExpected:\n" + pprint.pformat(expected_events) +
+@@ -1267,13 +1267,18 @@
+ 
+ class TestInheritance(unittest.TestCase):
+ 
+-    @patch("_markupbase.ParserBase.__init__")
+-    @patch("_markupbase.ParserBase.reset")
+-    def test_base_class_methods_called(self, super_reset_method, super_init_method):
+-        with patch('_markupbase.ParserBase') as parser_base:
+-            EventCollector()
+-            super_init_method.assert_called_once()
+-            super_reset_method.assert_called_once()
++    def test_base_class_methods_called(self):
++        from unittest.mock import patch
++
++        @patch("_markupbase.ParserBase.__init__")
++        @patch("_markupbase.ParserBase.reset")
++        def check(super_reset_method, super_init_method):
++            with patch('_markupbase.ParserBase') as parser_base:
++                EventCollector()
++                super_init_method.assert_called_once()
++                super_reset_method.assert_called_once()
++
++        check()
+ 
+ 
+ if __name__ == "__main__":

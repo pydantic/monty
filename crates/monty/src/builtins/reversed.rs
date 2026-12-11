@@ -42,8 +42,7 @@ pub fn builtin_reversed(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // Reverse in place
     items.reverse();
 
-    let heap_id = vm.heap.allocate(HeapData::List(List::new(items)));
-    Ok(Value::Ref(heap_id))
+    Ok(List::allocate(items, vm.heap))
 }
 
 /// Whether `reversed()` accepts this value, mirroring CPython's requirement of
@@ -55,7 +54,7 @@ pub fn builtin_reversed(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// dispatched, see `limitations/classes.md`.
 fn is_reversible(value: &Value, vm: &VM<'_>) -> bool {
     match value {
-        Value::InternString(_) | Value::InternBytes(_) => true,
+        Value::InternString(_) | Value::InlineString(_) | Value::InternBytes(_) => true,
         Value::Ref(id) => matches!(
             vm.heap.get(*id),
             HeapData::List(_)

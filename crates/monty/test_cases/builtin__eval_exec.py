@@ -91,17 +91,17 @@ try:
     eval('x', [])
     assert False, 'expected TypeError'
 except TypeError as e:
-    assert str(e) == 'globals must be a real dict; try eval(expr, {}, mapping)'
+    assert str(e) == 'globals must be a real dict or a frozendict; try eval(expr, {}, mapping)'
 try:
     eval('x', 1)
     assert False, 'expected TypeError'
 except TypeError as e:
-    assert str(e) == 'globals must be a dict'
+    assert str(e) == 'globals must be a dict or a frozendict'
 try:
     exec('x', [])
     assert False, 'expected TypeError'
 except TypeError as e:
-    assert str(e) == 'exec() globals must be a dict, not list'
+    assert str(e) == 'exec() globals must be a dict or a frozendict, not list'
 try:
     eval('x', {}, 3)
     assert False, 'expected TypeError'
@@ -145,6 +145,36 @@ try:
 except SyntaxError as e:
     assert str(e) == "'await' outside function (<string>, line 4)"
 try:
+    exec('def f():\n    await x')
+    assert False, 'expected SyntaxError'
+except SyntaxError as e:
+    assert str(e) == "'await' outside async function (<string>, line 2)"
+try:
+    exec('f = lambda: await x')
+    assert False, 'expected SyntaxError'
+except SyntaxError as e:
+    assert str(e) == "'await' outside async function (<string>, line 1)"
+try:
+    exec('async def f():\n    def g():\n        await x')
+    assert False, 'expected SyntaxError'
+except SyntaxError as e:
+    assert str(e) == "'await' outside async function (<string>, line 3)"
+try:
+    exec('def g():\n    x = await y\n    yield x')
+    assert False, 'expected SyntaxError'
+except SyntaxError as e:
+    assert str(e) == "'await' outside async function (<string>, line 2)"
+try:
+    eval('await x')
+    assert False, 'expected SyntaxError'
+except SyntaxError as e:
+    assert str(e) == "'await' outside function (<string>, line 1)"
+try:
+    eval('lambda: await x')
+    assert False, 'expected SyntaxError'
+except SyntaxError as e:
+    assert str(e) == "'await' outside async function (<string>, line 1)"
+try:
     eval(b'\xff')
     assert False, 'expected SyntaxError'
 except SyntaxError as e:
@@ -158,13 +188,47 @@ try:
     assert False, 'expected SyntaxError'
 except SyntaxError as e:
     assert str(e).endswith('(<string>, line 1)')
-# leading blank lines are skipped by eval but still counted in the line number
+# eval skips leading spaces and tabs only; line numbers count from the start of the source
 for source, line in [('\n)', 2), ('\n\n  )', 3), ('  \n\n*', 3)]:
     try:
         eval(source)
         assert False, 'expected SyntaxError'
     except SyntaxError as e:
         assert str(e).endswith(f'(<string>, line {line})')
+# an indented line after a newline, and other whitespace, are not stripped
+for source, line in [('\n\n  1', 3), ('  \r\n  1', 2), ('\xa01', 1), ('\x0b1', 1)]:
+    try:
+        eval(source)
+        assert False, 'expected SyntaxError'
+    except SyntaxError as e:
+        assert str(e).endswith(f'(<string>, line {line})')
+assert eval('\x0c1') == 1
+assert eval('\t\n1') == 1
+assert eval('  #c\n1') == 1
+assert eval(' \t \r\n2') == 2
+# a last line of only indentation, with no newline after it, is an unexpected indent
+for source, line in [('1\n  ', 2), ('1\n\t', 2), ('(1\n  )\n  ', 3), ('1\r\n  ', 2), ('1\n\x0c ', 2)]:
+    try:
+        eval(source)
+        assert False, 'expected SyntaxError'
+    except SyntaxError as e:
+        assert str(e).endswith(f'(<string>, line {line})')
+assert eval('1\n  \n') == 1
+assert eval('1\n  #c') == 1
+assert eval('1\n \x0c') == 1
+assert eval('1\\\n  ') == 1
+# a byte-order mark is an invalid character in a snippet string
+for source in ['\ufeff1', '\ufeff\n1', ' \ufeff1']:
+    try:
+        eval(source)
+        assert False, 'expected SyntaxError'
+    except SyntaxError as e:
+        assert str(e) == 'invalid non-printable character U+FEFF (<string>, line 1)'
+try:
+    exec('\ufeffx = 1')
+    assert False, 'expected SyntaxError'
+except SyntaxError as e:
+    assert str(e) == 'invalid non-printable character U+FEFF (<string>, line 1)'
 
 
 # === async functions and methods inside snippets still accept await ===

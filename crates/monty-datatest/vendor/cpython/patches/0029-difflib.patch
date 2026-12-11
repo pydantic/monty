@@ -1,0 +1,49 @@
+Adapt test_difflib for Monty: drop the doctest load_tests hook, which Monty's runner cannot run and whose module Monty lacks, defer the import_helper import to the lazy-import test, let force_colorized build its wrapper without functools.wraps, and let findfile() search the test directory when sys.path is absent.
+
+--- a/test/support/__init__.py
++++ b/test/support/__init__.py
+@@ -831,7 +831,8 @@
+         return filename
+     if subdir is not None:
+         filename = os.path.join(subdir, filename)
+-    path = [TEST_HOME_DIR] + sys.path
++    # Monty has no sys.path; its suites find fixtures in the test directory.
++    path = [TEST_HOME_DIR] + getattr(sys, 'path', [])
+     for dn in path:
+         fn = os.path.join(dn, filename)
+         if os.path.exists(fn): return fn
+@@ -3192,7 +3193,7 @@
+ 
+ def force_colorized(func):
+     """Force the terminal to be colorized."""
+-    @functools.wraps(func)
++    # Monty has no functools.wraps; unittest finds the test by its attribute name.
+     def wrapper(*args, **kwargs):
+         with force_color(True):
+             return func(*args, **kwargs)
+--- a/test/test_difflib.py
++++ b/test/test_difflib.py
+@@ -1,9 +1,7 @@
+ import difflib
+ from test import support
+ from test.support import findfile, force_colorized
+-from test.support.import_helper import ensure_lazy_imports
+ import unittest
+-import doctest
+ import sys
+ 
+ 
+@@ -672,12 +670,8 @@
+ class LazyImportTest(unittest.TestCase):
+     @support.cpython_only
+     def test_lazy_import(self):
++        from test.support.import_helper import ensure_lazy_imports
+         ensure_lazy_imports("difflib", {"_colorize"})
+-
+-
+-def load_tests(loader, tests, pattern):
+-    tests.addTest(doctest.DocTestSuite(difflib))
+-    return tests
+ 
+ 
+ if __name__ == '__main__':

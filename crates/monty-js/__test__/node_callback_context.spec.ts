@@ -13,14 +13,14 @@ function runChild(source: string): void {
     import { AsyncLocalStorage } from 'node:async_hooks'
     import { context, trace, propagation, createContextKey, diag } from '@opentelemetry/api'
     import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks'
-    import { AlwaysOffSampler, BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base'
+    import { AlwaysOffSampler, TracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace'
     import { Monty, MontyComplete, FunctionSnapshot, NameLookupSnapshot, FutureSnapshot, instrumentTelemetry, flushTelemetry } from ${JSON.stringify(new URL('../dist/node.js', import.meta.url).href)}
 
     const manager = new AsyncLocalStorageContextManager().enable()
     context.setGlobalContextManager(manager)
     const storage = new AsyncLocalStorage()
     const exporter = new InMemorySpanExporter()
-    const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] })
+    const provider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] })
     const tracer = provider.getTracer('callbacks')
     ${source}
     await flushTelemetry()
@@ -101,7 +101,7 @@ test('concurrent host callbacks inherit their Monty span and caller async storag
 test.each(['disabled', 'broken-tracer', 'broken-context', 'sampled-out'])('callback context fallback: %s', (mode) => {
   runChild(`
     const mode = ${JSON.stringify(mode)}
-    const offProvider = new BasicTracerProvider({ sampler: new AlwaysOffSampler() })
+    const offProvider = new TracerProvider({ sampler: new AlwaysOffSampler() })
     const offTracer = offProvider.getTracer('not-recording')
     let runSpan
     if (mode !== 'disabled') instrumentTelemetry({ tracer: {
@@ -283,7 +283,7 @@ test('manual snapshot contexts stay isolated across concurrent async handlers', 
 test.each(['disabled', 'broken-tracer', 'broken-context', 'sampled-out'])('snapshot context fallback: %s', (mode) => {
   runChild(`
     const mode = ${JSON.stringify(mode)}
-    const offProvider = new BasicTracerProvider({ sampler: new AlwaysOffSampler() })
+    const offProvider = new TracerProvider({ sampler: new AlwaysOffSampler() })
     const offTracer = offProvider.getTracer('not-recording')
     const warnings = []
     diag.setLogger({
@@ -396,5 +396,44 @@ test('snapshot resumes capture the resuming caller storage and retain the Monty 
       const parent = spans.find(parent => parent.spanContext().spanId === span.parentSpanContext.spanId)
       assert.equal(parent.name, expected)
     }
+  `)
+})
+
+test('streamed calls run under their call span and each feed caller async storage', () => {
+  runChild(`
+    instrumentTelemetry({ tracer })
+    const pool = await Monty.create({ streamAsyncCalls: true })
+    const session = await pool.checkout()
+    // two feeds on one session: the sink is installed once, but each feed binds its own context
+    for (const index of [1, 2]) {
+      await storage.run(index, () => tracer.startActiveSpan('host ' + index, async host => {
+        try {
+          const result = await session.feedRun('pending = fetch()\\nawait pending', {
+            externalLookup: {
+              async fetch() {
+                assert.equal(storage.getStore(), index)
+                tracer.startActiveSpan('streamed ' + index, span => span.end())
+                return index
+              },
+            },
+          })
+          assert.equal(result, index)
+        } finally { host.end() }
+      }))
+    }
+    await session.close()
+    await pool.close()
+    await flushTelemetry()
+    const spans = exporter.getFinishedSpans()
+    const byId = new Map(spans.map(span => [span.spanContext().spanId, span]))
+    const calls = [1, 2].map(index => {
+      const span = spans.find(span => span.name === 'streamed ' + index)
+      assert.ok(span)
+      const call = byId.get(span.parentSpanContext.spanId)
+      assert.equal(call.name, 'call {function_name}')
+      assert.equal(byId.get(call.parentSpanContext.spanId).name, 'run code')
+      return call.spanContext().spanId
+    })
+    assert.notEqual(calls[0], calls[1])
   `)
 })

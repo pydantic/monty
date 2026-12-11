@@ -210,11 +210,23 @@ assert b'a  b  c'.split() == [b'a', b'b', b'c']
 assert b'a,b,c'.split(b',', 1) == [b'a', b'b,c']
 assert b''.split() == []
 assert b'hello'.split(b'x') == [b'hello']
+assert b'aaa'.split(b'aa') == [b'', b'a']
+assert b'<>alpha<><>'.split(b'<>', 2) == [b'', b'alpha', b'<>']
+assert b' \talpha  beta \r'.split(maxsplit=0) == [b'alpha  beta \r']
+assert b' \talpha  beta \r'.split(maxsplit=1) == [b'alpha', b'beta \r']
+assert b' \t\r'.split(maxsplit=1) == []
 
 # === bytes.rsplit() ===
 assert b'a,b,c'.rsplit(b',') == [b'a', b'b', b'c']
 assert b'a,b,c'.rsplit(b',', 1) == [b'a,b', b'c']
 assert b'a b c'.rsplit() == [b'a', b'b', b'c']
+# Overlapping separators pair up from the right
+assert b'aaa'.rsplit(b'aa') == [b'a', b'']
+assert b'<><>alpha<>'.rsplit(b'<>', 2) == [b'<>', b'alpha', b'']
+assert b' \talpha  beta \r'.rsplit(maxsplit=0) == [b' \talpha  beta']
+assert b' \talpha  beta \r'.rsplit(maxsplit=1) == [b' \talpha', b'beta']
+assert b' \t\r'.rsplit(maxsplit=1) == []
+assert 'aaa'.rsplit('aa') == ['a', '']
 
 # === bytes.splitlines() ===
 assert b'a\nb\nc'.splitlines() == [b'a', b'b', b'c']
@@ -242,9 +254,14 @@ assert b'hello world here'.rpartition(b' ') == (b'hello world', b' ', b'here')
 # === bytes.replace() ===
 assert b'hello'.replace(b'l', b'L') == b'heLLo'
 assert b'hello'.replace(b'l', b'L', 1) == b'heLlo'
+assert b'hello'.replace(b'l', b'L', count=1) == b'heLlo'
 assert b'hello'.replace(b'x', b'y') == b'hello'
 assert b'aaa'.replace(b'a', b'bb') == b'bbbbbb'
 assert b'aaa'.replace(b'aa', b'b') == b'ba'
+assert b'abc'.replace(b'', b'-') == b'-a-b-c-'
+assert b'abc'.replace(b'', b'-', 2) == b'-a-bc'
+assert b'abc'.replace(b'', b'-', 0) == b'abc'
+assert b''.replace(b'', b'-') == b'-'
 
 # === bytes.center() ===
 assert b'hello'.center(10) == b'  hello   '
@@ -288,20 +305,14 @@ assert b'\x01\x02\x03'.hex(':', 2) == '01:0203'
 # Test negative bytes_per_sep (partial group at end)
 assert b'\x01\x02\x03\x04\x05'.hex(':', -2) == '0102:0304:05'
 assert b'\x01\x02\x03'.hex(':', -2) == '0102:03'
-# bytes_per_sep is parsed as a C int by CPython; out-of-range values raise OverflowError.
+# The separator interval is a signed size, not a C int.
+assert b'\x01\x02\x03'.hex(':', -(2**63)) == '010203'
+assert b'\x01\x02\x03'.hex(':', 2**31) == '010203'
 try:
-    b'A'.hex(':', -9223372036854775808)
-    assert False, 'expected OverflowError for i64::MIN'
+    b'A'.hex(':', 2**63)
+    assert False, 'expected OverflowError for i64::MAX + 1'
 except OverflowError as exc:
-    assert str(exc) == 'Python int too large to convert to C int'
-try:
-    b'A'.hex(':', 2147483648)
-    assert False, 'expected OverflowError for i32::MAX + 1'
-except OverflowError as exc:
-    assert str(exc) == 'Python int too large to convert to C int'
-# Values at the i32 boundary are still accepted and processed as a single chunk.
-assert b'\x01\x02\x03'.hex(':', -2147483648) == '010203'
-assert b'\x01\x02\x03'.hex(':', 2147483647) == '010203'
+    assert str(exc) == 'Python int too large to convert to C ssize_t'
 
 # === bytes.fromhex() ===
 assert bytes.fromhex('deadbeef') == b'\xde\xad\xbe\xef'
@@ -380,13 +391,34 @@ assert b'hello'.count(b'', 5) == 1
 assert b'hello'.startswith(b'', 5)
 assert b'hello'.endswith(b'', 5)
 
-# TODO: These edge cases when start > len need to be fixed
-# CPython returns -1/0/False for these, currently Monty doesn't handle this correctly
-# assert b'hello'.find(b'', 10) == -1, 'find empty when start > len returns -1'
-# assert b'hello'.count(b'', 10) == 0, 'count empty when start > len returns 0'
-# assert not b'hello'.startswith(b'', 10), 'startswith empty when start > len is false'
-# assert not b'hello'.endswith(b'', 10), 'endswith empty when start > len is false'
-# assert b'hello'.rfind(b'', 10) == -1, 'rfind empty when start > len returns -1'
+# A start past the end, or past `end`, finds nothing, not even the empty subsequence
+assert b'hello'.find(b'', 10) == -1
+assert b'hello'.count(b'', 10) == 0
+assert not b'hello'.startswith(b'', 10), 'startswith empty when start > len is false'
+assert not b'hello'.endswith(b'', 10), 'endswith empty when start > len is false'
+assert b'hello'.rfind(b'', 10) == -1
+assert b'hello'.find(b'', 3, 2) == -1
+assert b'hello'.count(b'', 3, 2) == 0
+assert not b'hello'.endswith((b'x', b''), 3, 2), 'endswith tuple when start > end is false'
+for search in (lambda: b'hello'.index(b'', 10), lambda: b'hello'.rindex(b'', 3, 2)):
+    try:
+        search()
+        assert False, 'index empty with start past end should raise'
+    except ValueError as e:
+        assert str(e) == 'subsection not found'
+
+# A bad start or end raises before anything is searched
+for search in (
+    lambda: b'hello'.count(b'l', 'x'),
+    lambda: b'hello'.index(b'l', None, 'x'),
+    lambda: b'hello'.rfind(b'l', 'x'),
+    lambda: b'hello'.rindex(b'l', 0, 'x'),
+):
+    try:
+        search()
+        assert False, 'expected TypeError'
+    except TypeError as e:
+        assert str(e) == 'slice indices must be integers or have an __index__ method'
 
 # === bytes.hex() non-ASCII separator errors ===
 try:

@@ -1,0 +1,1194 @@
+Keep the upstream module-scoped timedelta_ta factory, all rows of its three consumers, and their Err helper. Leave the test bodies unchanged. TODO: restore the rest of test_datetime and conftest as BaseModel, constrained types and conftest plugins become available. Remove the explicit stock pytest IDs and module name snapshot once Monty runs pytest collection and IdMaker.
+
+--- a/tests/conftest.py
++++ b/tests/conftest.py
+@@ -1,133 +1,6 @@
+-from __future__ import annotations
+-
+-import functools
+-import importlib.util
+-import inspect
+-import json
+-import os
+ import re
+-import secrets
+-import subprocess
+-import sys
+-import textwrap
+-from collections.abc import Callable
+ from dataclasses import dataclass
+-from pathlib import Path
+-from types import FunctionType, ModuleType
+-from typing import Any, Final, Generic, Literal, TypeVar
+-
+-import pytest
+-from _pytest.assertion.rewrite import AssertionRewritingHook
+-from _pytest.nodes import Item
+-from typing_extensions import TypedDict
+-
+-from pydantic import BaseModel, TypeAdapter
+-from pydantic._internal._generate_schema import GenerateSchema
+-from pydantic.json_schema import GenerateJsonSchema
+-
+-try:
+-    is_free_threaded = not sys._is_gil_enabled()
+-except AttributeError:
+-    is_free_threaded = False
+-
+-
+-def pytest_addoption(parser: pytest.Parser):
+-    parser.addoption('--test-mypy', action='store_true', help='run mypy tests')
+-    parser.addoption('--update-mypy', action='store_true', help='update mypy tests')
+-
+-
+-def _extract_source_code_from_function(function: FunctionType):
+-    if function.__code__.co_argcount:
+-        raise RuntimeError(f'function {function.__qualname__} cannot have any arguments')
+-
+-    code_lines = ''
+-    body_started = False
+-    for line in textwrap.dedent(inspect.getsource(function)).split('\n'):
+-        if line.startswith('def '):
+-            body_started = True
+-            continue
+-        elif body_started:
+-            code_lines += f'{line}\n'
+-
+-    return textwrap.dedent(code_lines)
+-
+-
+-def _create_module_file(code: str, tmp_path: Path, name: str) -> tuple[str, str]:
+-    # Max path length in Windows is 260. Leaving some buffer here
+-    max_name_len = 240 - len(str(tmp_path))
+-    # Windows does not allow these characters in paths. Linux bans slashes only.
+-    sanitized_name = re.sub('[' + re.escape('<>:"/\\|?*') + ']', '-', name)[:max_name_len]
+-    name = f'{sanitized_name}_{secrets.token_hex(5)}'
+-    path = tmp_path / f'{name}.py'
+-    path.write_text(code)
+-    return name, str(path)
+-
+-
+-@pytest.fixture(scope='session', autouse=True)
+-def disable_error_urls():
+-    # Don't add URLs during docs tests when printing
+-    # Otherwise we'll get version numbers in the URLs that will update frequently
+-    os.environ['PYDANTIC_ERRORS_INCLUDE_URL'] = 'false'
+-
+-
+-@pytest.fixture
+-def create_module(
+-    tmp_path: Path, request: pytest.FixtureRequest
+-) -> Callable[[FunctionType | str, bool, str | None], ModuleType]:
+-    def run(
+-        source_code_or_function: FunctionType | str,
+-        rewrite_assertions: bool = True,
+-        module_name_prefix: str | None = None,
+-    ) -> ModuleType:
+-        """
+-        Create module object, execute it and return
+-        Can be used as a decorator of the function from the source code of which the module will be constructed
+-
+-        :param source_code_or_function string or function with body as a source code for created module
+-        :param rewrite_assertions: whether to rewrite assertions in module or not
+-        :param module_name_prefix: string prefix to use in the name of the module, does not affect the name of the file.
+-
+-        """
+-        if isinstance(source_code_or_function, FunctionType):
+-            source_code = _extract_source_code_from_function(source_code_or_function)
+-        else:
+-            source_code = source_code_or_function
+-
+-        module_name, filename = _create_module_file(source_code, tmp_path, request.node.name)
+-        if module_name_prefix:
+-            module_name = module_name_prefix + module_name
+-
+-        if rewrite_assertions:
+-            loader = AssertionRewritingHook(config=request.config)
+-            loader.mark_rewrite(module_name)
+-        else:
+-            loader = None
+-
+-        spec = importlib.util.spec_from_file_location(module_name, filename, loader=loader)
+-        sys.modules[module_name] = module = importlib.util.module_from_spec(spec)  # pyright: ignore[reportArgumentType]
+-        spec.loader.exec_module(module)  # pyright: ignore[reportOptionalMemberAccess]
+-        return module
+-
+-    return run
+-
+-
+-@pytest.fixture
+-def subprocess_run_code(tmp_path: Path):
+-    if sys.platform == 'emscripten':
+-        pytest.skip('No subprocess support in emscripten')
+-
+-    def run_code(source_code_or_function) -> str:
+-        if isinstance(source_code_or_function, FunctionType):
+-            source_code = _extract_source_code_from_function(source_code_or_function)
+-        else:
+-            source_code = source_code_or_function
+-
+-        py_file = tmp_path / 'test.py'
+-        py_file.write_text(source_code)
+-
+-        return subprocess.check_output([sys.executable, str(py_file)], cwd=tmp_path, encoding='utf8')
+-
+-    return run_code
++from typing import Any
+ 
+ 
+ @dataclass
+@@ -143,140 +16,3 @@
+ 
+     def message_escaped(self):
+         return re.escape(self.message)
+-
+-
+-@dataclass
+-class CallCounter:
+-    count: int = 0
+-
+-    def reset(self) -> None:
+-        self.count = 0
+-
+-
+-@pytest.fixture
+-def generate_schema_calls(monkeypatch: pytest.MonkeyPatch) -> CallCounter:
+-    orig_generate_schema = GenerateSchema.generate_schema
+-    counter = CallCounter()
+-    depth = 0  # generate_schema can be called recursively
+-
+-    def generate_schema_call_counter(*args: Any, **kwargs: Any) -> Any:
+-        nonlocal depth
+-        counter.count += 1 if depth == 0 else 0
+-        depth += 1
+-        try:
+-            return orig_generate_schema(*args, **kwargs)
+-        finally:
+-            depth -= 1
+-
+-    monkeypatch.setattr(GenerateSchema, 'generate_schema', generate_schema_call_counter)
+-    return counter
+-
+-
+-@pytest.fixture(scope='function', autouse=True)
+-def validate_json_schemas(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
+-    orig_generate = GenerateJsonSchema.generate
+-
+-    if sys.platform != 'emscripten':
+-        # Until https://github.com/pyodide/pyodide/issues/6234 is fixed:
+-
+-        from jsonschema import Draft202012Validator, SchemaError
+-
+-        def generate(*args: Any, **kwargs: Any) -> Any:
+-            json_schema = orig_generate(*args, **kwargs)
+-            if not request.node.get_closest_marker('skip_json_schema_validation'):
+-                try:
+-                    Draft202012Validator.check_schema(json_schema)
+-                except SchemaError:
+-                    pytest.fail(
+-                        'Failed to validate the JSON Schema against the Draft 2020-12 spec. '
+-                        'If this is expected, you can mark the test function with the `skip_json_schema_validation` '
+-                        'marker. Note that this validation only takes place during tests, and is not active at runtime.'
+-                    )
+-
+-            return json_schema
+-
+-        monkeypatch.setattr(GenerateJsonSchema, 'generate', generate)
+-
+-
+-class AutoDataclass:
+-    def __init_subclass__(cls) -> None:
+-        super().__init_subclass__()
+-        dataclass()(cls)
+-
+-
+-@pytest.fixture(params=['model', 'typed_dict', 'dataclass'])
+-def container_class(request: pytest.FixtureRequest) -> type[Any]:
+-    if request.param == 'model':
+-        return BaseModel
+-    elif request.param == 'typed_dict':
+-        return TypedDict
+-    else:
+-        return AutoDataclass
+-
+-
+-_thread_unsafe_fixtures = (
+-    'generate_schema_calls',  # Monkeypatches Pydantic code
+-    'benchmark',  # Fixture can't be reused
+-    'tmp_path',  # Duplicate paths
+-    'tmpdir',  # Duplicate dirs
+-    'copy_method',  # Uses `pytest.warns()`
+-    'reset_plugins',  # Monkeypatching
+-)
+-
+-
+-# Note: it is important to add the marker in the `pytest_itemcollected` hook.
+-# `pytest-run-parallel` also implements this hook (and ours is running before),
+-# and this wouldn't work if we were to add the "thread_unsafe" marker in say
+-# `pytest_collection_modifyitems` (which is the last collection hook to be run).
+-def pytest_itemcollected(item: Item) -> None:
+-    """Mark tests as thread unsafe if they make use of fixtures that doesn't play well across threads."""
+-    fixtures: tuple[str, ...] = getattr(item, 'fixturenames', ())
+-    if any(fixture in fixtures for fixture in _thread_unsafe_fixtures):
+-        item.add_marker('thread_unsafe')
+-
+-
+-T = TypeVar('T')
+-
+-
+-class PyAndJsonAdapter(Generic[T]):
+-    def __init__(
+-        self,
+-        ty: type[T],
+-        *,
+-        validator_type: Literal['json', 'python'] | None = None,
+-    ):
+-        self.adapter: Final = TypeAdapter(ty)
+-        self.validator_type = validator_type
+-
+-    def validate_python(self, py_input, strict: bool | None = None, context: Any = None):
+-        return self.adapter.validate_python(py_input, strict=strict, context=context)
+-
+-    def validate_json(self, json_str: str, strict: bool | None = None, context: Any = None):
+-        return self.adapter.validate_json(json_str, strict=strict, context=context)
+-
+-    def validate_test(
+-        self,
+-        py_input,
+-        strict: bool | None = None,
+-        context: Any = None,
+-    ):
+-        if self.validator_type == 'json':
+-            return self.adapter.validate_json(
+-                json.dumps(py_input),
+-                strict=strict,
+-                context=context,
+-            )
+-        else:
+-            assert self.validator_type == 'python', self.validator_type
+-            return self.adapter.validate_python(py_input, strict=strict, context=context)
+-
+-
+-PyAndJson = type[PyAndJsonAdapter]
+-
+-
+-@pytest.fixture(params=['python', 'json'])
+-def py_and_json(request) -> PyAndJson:
+-    class ChosenPyAndJsonApapter(PyAndJsonAdapter):
+-        __init__ = functools.partialmethod(PyAndJsonAdapter.__init__, validator_type=request.param)
+-
+-    return ChosenPyAndJsonApapter
+--- a/tests/test_datetime.py
++++ b/tests/test_datetime.py
+@@ -1,358 +1,11 @@
+-import json
+-import re
+-from datetime import date, datetime, time, timedelta, timezone
+-from typing import Annotated, Any
++from __future__ import annotations
++
++from datetime import timedelta
+ 
+ import pytest
+-from dirty_equals import HasRepr
+-from pydantic_core import to_jsonable_python
+-
+-from pydantic import (
+-    AwareDatetime,
+-    BaseModel,
+-    FutureDate,
+-    FutureDatetime,
+-    NaiveDatetime,
+-    PastDate,
+-    PastDatetime,
+-    PydanticUserError,
+-    TypeAdapter,
+-    ValidationError,
+-    condate,
+-)
++from pydantic import TypeAdapter, ValidationError
+ 
+ from .conftest import Err
+-
+-
+-def create_tz(minutes):
+-    return timezone(timedelta(minutes=minutes))
+-
+-
+-@pytest.fixture(scope='module', params=[FutureDate, Annotated[date, FutureDate()]])
+-def future_date_type(request):
+-    return request.param
+-
+-
+-@pytest.fixture(scope='module', params=[PastDate, Annotated[date, PastDate()]])
+-def past_date_type(request):
+-    return request.param
+-
+-
+-@pytest.fixture(scope='module', params=[FutureDatetime, Annotated[datetime, FutureDatetime()]])
+-def future_datetime_type(request):
+-    return request.param
+-
+-
+-@pytest.fixture(scope='module', params=[PastDatetime, Annotated[datetime, PastDatetime()]])
+-def past_datetime_type(request):
+-    return request.param
+-
+-
+-@pytest.fixture(scope='module', params=[AwareDatetime, Annotated[datetime, AwareDatetime()]])
+-def aware_datetime_type(request):
+-    return request.param
+-
+-
+-@pytest.fixture(scope='module', params=[NaiveDatetime, Annotated[datetime, NaiveDatetime()]])
+-def naive_datetime_type(request):
+-    return request.param
+-
+-
+-@pytest.fixture(scope='module', name='DateModel')
+-def date_model_fixture():
+-    class DateModel(BaseModel):
+-        d: date
+-
+-    return DateModel
+-
+-
+-@pytest.mark.parametrize(
+-    'value,result',
+-    [
+-        # Valid inputs
+-        (1_493_942_400, date(2017, 5, 5)),
+-        (1_493_942_400_000, date(2017, 5, 5)),
+-        (0, date(1970, 1, 1)),
+-        ('2012-04-23', date(2012, 4, 23)),
+-        (b'2012-04-23', date(2012, 4, 23)),
+-        (date(2012, 4, 9), date(2012, 4, 9)),
+-        (datetime(2012, 4, 9, 0, 0), date(2012, 4, 9)),
+-        # Invalid inputs
+-        (datetime(2012, 4, 9, 12, 15), Err('Datetimes provided to dates should have zero time - e.g. be exact dates')),
+-        ('x20120423', Err('Input should be a valid date or datetime, input is too short')),
+-        ('2012-04-56', Err('Input should be a valid date or datetime, day value is outside expected range')),
+-        (19_999_958_400, date(2603, 10, 11)),  # just before watershed
+-        (20000044800, Err('type=date_from_datetime_inexact,')),  # just after watershed
+-        (1_549_238_400, date(2019, 2, 4)),  # nowish in s
+-        (1_549_238_400_000, date(2019, 2, 4)),  # nowish in ms
+-        (1_549_238_400_000_000, Err('Input should be a valid date or datetime, dates after 9999')),  # nowish in μs
+-        (1_549_238_400_000_000_000, Err('Input should be a valid date or datetime, dates after 9999')),  # nowish in ns
+-        ('infinity', Err('Input should be a valid date or datetime, input is too short')),
+-        (float('inf'), Err('Input should be a valid date or datetime, dates after 9999')),
+-        (int('1' + '0' * 100), Err('Input should be a valid date or datetime, dates after 9999')),
+-        (1e1000, Err('Input should be a valid date or datetime, dates after 9999')),
+-        (float('-infinity'), Err('Input should be a valid date or datetime, dates before 0000')),
+-        (float('nan'), Err('Input should be a valid date or datetime, NaN values not permitted')),
+-    ],
+-)
+-def test_date_parsing(DateModel, value, result):
+-    if isinstance(result, Err):
+-        with pytest.raises(ValidationError, match=result.message_escaped()):
+-            DateModel(d=value)
+-    else:
+-        assert DateModel(d=value).d == result
+-
+-
+-@pytest.fixture(scope='module', name='TimeModel')
+-def time_model_fixture():
+-    class TimeModel(BaseModel):
+-        d: time
+-
+-    return TimeModel
+-
+-
+-@pytest.mark.parametrize(
+-    'value,result',
+-    [
+-        # Valid inputs
+-        ('09:15:00', time(9, 15)),
+-        ('10:10', time(10, 10)),
+-        ('10:20:30.400', time(10, 20, 30, 400_000)),
+-        (b'10:20:30.400', time(10, 20, 30, 400_000)),
+-        (time(4, 8, 16), time(4, 8, 16)),
+-        (3610, time(1, 0, 10, tzinfo=timezone.utc)),
+-        (3600.5, time(1, 0, 0, 500000, tzinfo=timezone.utc)),
+-        (86400 - 1, time(23, 59, 59, tzinfo=timezone.utc)),
+-        # Invalid inputs
+-        ('4:8:16', Err('Input should be in a valid time format, invalid character in hour [type=time_parsing,')),
+-        (86400, Err('Input should be in a valid time format, numeric times may not exceed 86,399 seconds')),
+-        ('xxx', Err('Input should be in a valid time format, input is too short [type=time_parsing,')),
+-        ('091500', Err('Input should be in a valid time format, invalid time separator, expected `:`')),
+-        (b'091500', Err('Input should be in a valid time format, invalid time separator, expected `:`')),
+-        ('09:15:90', Err('Input should be in a valid time format, second value is outside expected range of 0-59')),
+-        ('11:05:00Y', Err('Input should be in a valid time format, invalid timezone sign')),
+-        # https://github.com/pydantic/speedate/issues/10
+-        ('11:05:00-05:30', time(11, 5, 0, tzinfo=create_tz(-330))),
+-        ('11:05:00-0530', time(11, 5, 0, tzinfo=create_tz(-330))),
+-        ('11:05:00Z', time(11, 5, 0, tzinfo=timezone.utc)),
+-        ('11:05:00+00:00', time(11, 5, 0, tzinfo=timezone.utc)),
+-        ('11:05-06:00', time(11, 5, 0, tzinfo=create_tz(-360))),
+-        ('11:05+06:00', time(11, 5, 0, tzinfo=create_tz(360))),
+-        ('11:05:00-25:00', Err('Input should be in a valid time format, timezone offset must be less than 24 hours')),
+-    ],
+-)
+-def test_time_parsing(TimeModel, value, result):
+-    if isinstance(result, Err):
+-        with pytest.raises(ValidationError, match=result.message_escaped()):
+-            TimeModel(d=value)
+-    else:
+-        assert TimeModel(d=value).d == result
+-
+-
+-@pytest.fixture(scope='module', name='DatetimeModel')
+-def datetime_model_fixture():
+-    class DatetimeModel(BaseModel):
+-        dt: datetime
+-
+-    return DatetimeModel
+-
+-
+-@pytest.mark.parametrize(
+-    'value,result',
+-    [
+-        # Valid inputs
+-        # values in seconds
+-        (1_494_012_444.883_309, datetime(2017, 5, 5, 19, 27, 24, 883_309, tzinfo=timezone.utc)),
+-        (1_494_012_444, datetime(2017, 5, 5, 19, 27, 24, tzinfo=timezone.utc)),
+-        # values in ms
+-        (1_494_012_444_000, datetime(2017, 5, 5, 19, 27, 24, tzinfo=timezone.utc)),
+-        ('2012-04-23T09:15:00', datetime(2012, 4, 23, 9, 15)),
+-        ('2012-04-23T09:15:00Z', datetime(2012, 4, 23, 9, 15, 0, 0, timezone.utc)),
+-        ('2012-04-23T10:20:30.400+02:30', datetime(2012, 4, 23, 10, 20, 30, 400_000, create_tz(150))),
+-        ('2012-04-23T10:20:30.400+02:00', datetime(2012, 4, 23, 10, 20, 30, 400_000, create_tz(120))),
+-        ('2012-04-23T10:20:30.400-02:00', datetime(2012, 4, 23, 10, 20, 30, 400_000, create_tz(-120))),
+-        (b'2012-04-23T10:20:30.400-02:00', datetime(2012, 4, 23, 10, 20, 30, 400_000, create_tz(-120))),
+-        (datetime(2017, 5, 5), datetime(2017, 5, 5)),
+-        (0, datetime(1970, 1, 1, 0, 0, 0, tzinfo=timezone.utc)),
+-        # Numeric inputs as strings
+-        ('1494012444.883309', datetime(2017, 5, 5, 19, 27, 24, 883309, tzinfo=timezone.utc)),
+-        ('1494012444', datetime(2017, 5, 5, 19, 27, 24, tzinfo=timezone.utc)),
+-        (b'1494012444', datetime(2017, 5, 5, 19, 27, 24, tzinfo=timezone.utc)),
+-        ('1494012444000.883309', datetime(2017, 5, 5, 19, 27, 24, 883, tzinfo=timezone.utc)),
+-        ('-1494012444000.883309', datetime(1922, 8, 29, 4, 32, 35, 999117, tzinfo=timezone.utc)),
+-        (19_999_999_999, datetime(2603, 10, 11, 11, 33, 19, tzinfo=timezone.utc)),  # just before watershed
+-        (20_000_000_001, datetime(1970, 8, 20, 11, 33, 20, 1000, tzinfo=timezone.utc)),  # just after watershed
+-        (1_549_316_052, datetime(2019, 2, 4, 21, 34, 12, 0, tzinfo=timezone.utc)),  # nowish in s
+-        (1_549_316_052_104, datetime(2019, 2, 4, 21, 34, 12, 104_000, tzinfo=timezone.utc)),  # nowish in ms
+-        # Invalid inputs
+-        (1_549_316_052_104_324, Err('Input should be a valid datetime, dates after 9999')),  # nowish in μs
+-        (1_549_316_052_104_324_096, Err('Input should be a valid datetime, dates after 9999')),  # nowish in ns
+-        (float('inf'), Err('Input should be a valid datetime, dates after 9999')),
+-        (float('-inf'), Err('Input should be a valid datetime, dates before 0000')),
+-        (1e50, Err('Input should be a valid datetime, dates after 9999')),
+-        (float('nan'), Err('Input should be a valid datetime, NaN values not permitted')),
+-    ],
+-)
+-def test_datetime_parsing(DatetimeModel, value, result):
+-    if isinstance(result, Err):
+-        with pytest.raises(ValidationError, match=result.message_escaped()):
+-            DatetimeModel(dt=value)
+-    else:
+-        assert DatetimeModel(dt=value).dt == result
+-
+-
+-@pytest.mark.parametrize(
+-    'val_temporal_unit, input_value, expected',
+-    [
+-        # 'seconds' mode: treat as seconds since epoch
+-        ('seconds', 1654646400, datetime(2022, 6, 8, tzinfo=timezone.utc)),
+-        ('seconds', '1654646400', datetime(2022, 6, 8, tzinfo=timezone.utc)),
+-        ('seconds', 1654646400.123456, datetime(2022, 6, 8, 0, 0, 0, 123456, tzinfo=timezone.utc)),
+-        ('seconds', 8640000000.0, datetime(2243, 10, 17, tzinfo=timezone.utc)),
+-        ('seconds', 92534400000.0, datetime(4902, 4, 20, tzinfo=timezone.utc)),
+-        # 'milliseconds' mode: treat as milliseconds since epoch
+-        ('milliseconds', 1654646400, datetime(1970, 1, 20, 3, 37, 26, 400000, tzinfo=timezone.utc)),
+-        ('milliseconds', 1654646400123, datetime(2022, 6, 8, 0, 0, 0, 123000, tzinfo=timezone.utc)),
+-        ('milliseconds', '1654646400123', datetime(2022, 6, 8, 0, 0, 0, 123000, tzinfo=timezone.utc)),
+-        ('milliseconds', 8640000000.0, datetime(1970, 4, 11, tzinfo=timezone.utc)),
+-        ('milliseconds', 92534400000.0, datetime(1972, 12, 7, tzinfo=timezone.utc)),
+-        (
+-            'milliseconds',
+-            1654646400123.456,
+-            datetime(2022, 6, 8, 0, 0, 0, 123456, tzinfo=timezone.utc),
+-        ),
+-        # 'infer' mode: large numbers are ms, small are s
+-        ('infer', 1654646400, datetime(2022, 6, 8, tzinfo=timezone.utc)),
+-        ('infer', 1654646400123, datetime(2022, 6, 8, 0, 0, 0, 123000, tzinfo=timezone.utc)),
+-        (
+-            'infer',
+-            1654646400123.456,
+-            datetime(2022, 6, 8, 0, 0, 0, 123456, tzinfo=timezone.utc),
+-        ),
+-        ('infer', 8640000000.0, datetime(2243, 10, 17, tzinfo=timezone.utc)),
+-        ('infer', 92534400000.0, datetime(1972, 12, 7, tzinfo=timezone.utc)),
+-    ],
+-)
+-def test_val_temporal_unit_datetime(val_temporal_unit, input_value, expected):
+-    class DatetimeModel(BaseModel):
+-        dt: datetime
+-
+-        model_config = {
+-            'val_temporal_unit': val_temporal_unit,
+-        }
+-
+-    assert DatetimeModel(dt=input_value).dt == expected
+-
+-
+-@pytest.mark.parametrize(
+-    'val_temporal_unit, input_value, expected',
+-    [
+-        # 'seconds' mode: treat as seconds since epoch
+-        ('seconds', 1654646400, date(2022, 6, 8)),
+-        ('seconds', '1654646400', date(2022, 6, 8)),
+-        ('seconds', 1654646400.0, date(2022, 6, 8)),
+-        ('seconds', 8640000000.0, date(2243, 10, 17)),
+-        ('seconds', 92534400000.0, date(4902, 4, 20)),
+-        # 'milliseconds' mode: treat as milliseconds since epoch
+-        ('milliseconds', 1654646400000, date(2022, 6, 8)),
+-        ('milliseconds', '1654646400000', date(2022, 6, 8)),
+-        ('milliseconds', 1654646400000.0, date(2022, 6, 8)),
+-        ('milliseconds', 8640000000.0, date(1970, 4, 11)),
+-        ('milliseconds', 92534400000.0, date(1972, 12, 7)),
+-        # 'infer' mode: large numbers are ms, small are s
+-        ('infer', 1654646400, date(2022, 6, 8)),
+-        ('infer', 1654646400000, date(2022, 6, 8)),
+-        ('infer', 8640000000.0, date(2243, 10, 17)),
+-        ('infer', 92534400000.0, date(1972, 12, 7)),
+-    ],
+-)
+-def test_val_temporal_unit_date(val_temporal_unit, input_value, expected):
+-    class DateModel(BaseModel):
+-        dt: date
+-
+-        model_config = {
+-            'val_temporal_unit': val_temporal_unit,
+-        }
+-
+-    assert DateModel(dt=input_value).dt == expected
+-
+-
+-@pytest.mark.parametrize(
+-    'value,result',
+-    [
+-        # Invalid inputs
+-        ('2012-4-9 4:8:16', Err('Input should be a valid datetime or date, invalid character in month')),
+-        ('x20120423091500', Err('Input should be a valid datetime or date, invalid character in year')),
+-        ('2012-04-56T09:15:90', Err('Input should be a valid datetime or date, day value is outside expected range')),
+-        (
+-            '2012-04-23T11:05:00-25:00',
+-            Err('Input should be a valid datetime or date, unexpected extra characters at the end of the input'),
+-        ),
+-        ('infinity', Err('Input should be a valid datetime or date, input is too short')),
+-    ],
+-)
+-def test_datetime_parsing_from_str(DatetimeModel, value, result):
+-    if isinstance(result, Err):
+-        with pytest.raises(ValidationError, match=result.message_escaped()):
+-            DatetimeModel(dt=value)
+-    else:
+-        assert DatetimeModel(dt=value).dt == result
+-
+-
+-def test_aware_datetime_validation_success(aware_datetime_type):
+-    class Model(BaseModel):
+-        foo: aware_datetime_type
+-
+-    value = datetime.now(tz=timezone.utc)
+-
+-    assert Model(foo=value).foo == value
+-
+-
+-def test_aware_datetime_validation_fails(aware_datetime_type):
+-    class Model(BaseModel):
+-        foo: aware_datetime_type
+-
+-    value = datetime.now()
+-
+-    with pytest.raises(ValidationError) as exc_info:
+-        Model(foo=value)
+-
+-    assert exc_info.value.errors(include_url=False) == [
+-        {
+-            'type': 'timezone_aware',
+-            'loc': ('foo',),
+-            'msg': 'Input should have timezone info',
+-            'input': value,
+-        }
+-    ]
+-
+-
+-def test_naive_datetime_validation_success(naive_datetime_type):
+-    class Model(BaseModel):
+-        foo: naive_datetime_type
+-
+-    value = datetime.now()
+-
+-    assert Model(foo=value).foo == value
+-
+-
+-def test_naive_datetime_validation_fails(naive_datetime_type):
+-    class Model(BaseModel):
+-        foo: naive_datetime_type
+-
+-    value = datetime.now(tz=timezone.utc)
+-
+-    with pytest.raises(ValidationError) as exc_info:
+-        Model(foo=value)
+-
+-    assert exc_info.value.errors(include_url=False) == [
+-        {
+-            'type': 'timezone_naive',
+-            'loc': ('foo',),
+-            'msg': 'Input should not have timezone info',
+-            'input': value,
+-        }
+-    ]
+ 
+ 
+ @pytest.fixture(scope='module', name='timedelta_ta')
+@@ -363,13 +16,13 @@
+ @pytest.mark.parametrize(
+     'delta',
+     [
+-        timedelta(days=4, minutes=15, seconds=30, milliseconds=100),  # fractions of seconds
+-        timedelta(hours=10, minutes=15, seconds=30),  # hours, minutes, seconds
+-        timedelta(days=4, minutes=15, seconds=30),  # multiple days
+-        timedelta(days=1, minutes=00, seconds=00),  # single day
+-        timedelta(days=-4, minutes=15, seconds=30),  # negative durations
+-        timedelta(minutes=15, seconds=30),  # minute & seconds
+-        timedelta(seconds=30),  # seconds
++        pytest.param(timedelta(days=4, minutes=15, seconds=30, milliseconds=100), id='delta0'),  # fractions of seconds
++        pytest.param(timedelta(hours=10, minutes=15, seconds=30), id='delta1'),  # hours, minutes, seconds
++        pytest.param(timedelta(days=4, minutes=15, seconds=30), id='delta2'),  # multiple days
++        pytest.param(timedelta(days=1, minutes=00, seconds=00), id='delta3'),  # single day
++        pytest.param(timedelta(days=-4, minutes=15, seconds=30), id='delta4'),  # negative durations
++        pytest.param(timedelta(minutes=15, seconds=30), id='delta5'),  # minute & seconds
++        pytest.param(timedelta(seconds=30), id='delta6'),  # seconds
+     ],
+ )
+ def test_parse_python_format(timedelta_ta: TypeAdapter[timedelta], delta):
+@@ -381,46 +34,46 @@
+     'value,result',
+     [
+         # seconds
+-        (timedelta(seconds=30), timedelta(seconds=30)),
+-        (30, timedelta(seconds=30)),
+-        (30.1, timedelta(seconds=30, milliseconds=100)),
+-        (9.9e-05, timedelta(microseconds=99)),
++        pytest.param(timedelta(seconds=30), timedelta(seconds=30), id='value0-result0'),
++        pytest.param(30, timedelta(seconds=30), id='30-result1'),
++        pytest.param(30.1, timedelta(seconds=30, milliseconds=100), id='30.1-result2'),
++        pytest.param(9.9e-05, timedelta(microseconds=99), id='9.9e-05-result3'),
+         # minutes seconds
+-        ('00:15:30', timedelta(minutes=15, seconds=30)),
+-        ('00:05:30', timedelta(minutes=5, seconds=30)),
++        pytest.param('00:15:30', timedelta(minutes=15, seconds=30), id='00:15:30-result4'),
++        pytest.param('00:05:30', timedelta(minutes=5, seconds=30), id='00:05:30-result5'),
+         # hours minutes seconds
+-        ('10:15:30', timedelta(hours=10, minutes=15, seconds=30)),
+-        ('01:15:30', timedelta(hours=1, minutes=15, seconds=30)),
++        pytest.param('10:15:30', timedelta(hours=10, minutes=15, seconds=30), id='10:15:30-result6'),
++        pytest.param('01:15:30', timedelta(hours=1, minutes=15, seconds=30), id='01:15:30-result7'),
+         # ('100:200:300', timedelta(hours=100, minutes=200, seconds=300)),
+         # days
+-        ('4d,00:15:30', timedelta(days=4, minutes=15, seconds=30)),
+-        ('4d,10:15:30', timedelta(days=4, hours=10, minutes=15, seconds=30)),
++        pytest.param('4d,00:15:30', timedelta(days=4, minutes=15, seconds=30), id='4d,00:15:30-result8'),
++        pytest.param('4d,10:15:30', timedelta(days=4, hours=10, minutes=15, seconds=30), id='4d,10:15:30-result9'),
+         # fractions of seconds
+-        ('00:15:30.1', timedelta(minutes=15, seconds=30, milliseconds=100)),
+-        ('00:15:30.01', timedelta(minutes=15, seconds=30, milliseconds=10)),
+-        ('00:15:30.001', timedelta(minutes=15, seconds=30, milliseconds=1)),
+-        ('00:15:30.0001', timedelta(minutes=15, seconds=30, microseconds=100)),
+-        ('00:15:30.00001', timedelta(minutes=15, seconds=30, microseconds=10)),
+-        ('00:15:30.000001', timedelta(minutes=15, seconds=30, microseconds=1)),
+-        (b'00:15:30.000001', timedelta(minutes=15, seconds=30, microseconds=1)),
++        pytest.param('00:15:30.1', timedelta(minutes=15, seconds=30, milliseconds=100), id='00:15:30.1-result10'),
++        pytest.param('00:15:30.01', timedelta(minutes=15, seconds=30, milliseconds=10), id='00:15:30.01-result11'),
++        pytest.param('00:15:30.001', timedelta(minutes=15, seconds=30, milliseconds=1), id='00:15:30.001-result12'),
++        pytest.param('00:15:30.0001', timedelta(minutes=15, seconds=30, microseconds=100), id='00:15:30.0001-result13'),
++        pytest.param('00:15:30.00001', timedelta(minutes=15, seconds=30, microseconds=10), id='00:15:30.00001-result14'),
++        pytest.param('00:15:30.000001', timedelta(minutes=15, seconds=30, microseconds=1), id='00:15:30.000001-result15'),
++        pytest.param(b'00:15:30.000001', timedelta(minutes=15, seconds=30, microseconds=1), id='00:15:30.000001-result16'),
+         # negative
+-        ('-4d,00:15:30', timedelta(days=-4, minutes=-15, seconds=-30)),
+-        (-172800, timedelta(days=-2)),
+-        ('-00:15:30', timedelta(minutes=-15, seconds=-30)),
+-        ('-01:15:30', timedelta(hours=-1, minutes=-15, seconds=-30)),
+-        (-30.1, timedelta(seconds=-30, milliseconds=-100)),
++        pytest.param('-4d,00:15:30', timedelta(days=-4, minutes=-15, seconds=-30), id='-4d,00:15:30-result17'),
++        pytest.param(-172800, timedelta(days=-2), id='-172800-result18'),
++        pytest.param('-00:15:30', timedelta(minutes=-15, seconds=-30), id='-00:15:30-result19'),
++        pytest.param('-01:15:30', timedelta(hours=-1, minutes=-15, seconds=-30), id='-01:15:30-result20'),
++        pytest.param(-30.1, timedelta(seconds=-30, milliseconds=-100), id='-30.1-result21'),
+         # iso_8601
+-        ('30', Err('Input should be a valid timedelta, "day" identifier')),
+-        ('P4Y', timedelta(days=1460)),
+-        ('P4M', timedelta(days=120)),
+-        ('P4W', timedelta(days=28)),
+-        ('P4D', timedelta(days=4)),
+-        ('P0.5D', timedelta(hours=12)),
+-        ('PT5H', timedelta(hours=5)),
+-        ('PT5M', timedelta(minutes=5)),
+-        ('PT5S', timedelta(seconds=5)),
+-        ('PT0.000005S', timedelta(microseconds=5)),
+-        (b'PT0.000005S', timedelta(microseconds=5)),
++        pytest.param('30', Err('Input should be a valid timedelta, "day" identifier'), id='30-result22'),
++        pytest.param('P4Y', timedelta(days=1460), id='P4Y-result23'),
++        pytest.param('P4M', timedelta(days=120), id='P4M-result24'),
++        pytest.param('P4W', timedelta(days=28), id='P4W-result25'),
++        pytest.param('P4D', timedelta(days=4), id='P4D-result26'),
++        pytest.param('P0.5D', timedelta(hours=12), id='P0.5D-result27'),
++        pytest.param('PT5H', timedelta(hours=5), id='PT5H-result28'),
++        pytest.param('PT5M', timedelta(minutes=5), id='PT5M-result29'),
++        pytest.param('PT5S', timedelta(seconds=5), id='PT5S-result30'),
++        pytest.param('PT0.000005S', timedelta(microseconds=5), id='PT0.000005S-result31'),
++        pytest.param(b'PT0.000005S', timedelta(microseconds=5), id='PT0.000005S-result32'),
+     ],
+ )
+ def test_parse_durations(timedelta_ta: TypeAdapter[timedelta], value, result):
+@@ -434,10 +87,10 @@
+ @pytest.mark.parametrize(
+     'value',
+     [
+-        999_999_999 * 86400 + 86400,
+-        86400 * 2**32,
+-        86400 * (2**32 + 5),
+-        -86400 * (2**32 + 5),
++        pytest.param(999_999_999 * 86400 + 86400, id='86400000000000'),
++        pytest.param(86400 * 2**32, id='371085174374400'),
++        pytest.param(86400 * (2**32 + 5), id='371085174806400'),
++        pytest.param(-86400 * (2**32 + 5), id='-371085174806400'),
+     ],
+ )
+ def test_parse_durations_large_int(timedelta_ta: TypeAdapter[timedelta], value: int) -> None:
+@@ -451,431 +104,4 @@
+         timedelta_ta.validate_json(str(value))
+ 
+ 
+-@pytest.mark.parametrize(
+-    'field, value, error_message',
+-    [
+-        ('dt', [], 'Input should be a valid datetime'),
+-        ('dt', {}, 'Input should be a valid datetime'),
+-        ('dt', object, 'Input should be a valid datetime'),
+-        ('d', [], 'Input should be a valid date'),
+-        ('d', {}, 'Input should be a valid date'),
+-        ('d', object, 'Input should be a valid date'),
+-        ('t', [], 'Input should be a valid time'),
+-        ('t', {}, 'Input should be a valid time'),
+-        ('t', object, 'Input should be a valid time'),
+-        ('td', [], 'Input should be a valid timedelta'),
+-        ('td', {}, 'Input should be a valid timedelta'),
+-        ('td', object, 'Input should be a valid timedelta'),
+-    ],
+-)
+-def test_model_type_errors(field, value, error_message):
+-    class Model(BaseModel):
+-        dt: datetime | None = None
+-        d: date | None = None
+-        t: time | None = None
+-        td: timedelta | None = None
+-
+-    with pytest.raises(ValidationError) as exc_info:
+-        Model(**{field: value})
+-    assert len(exc_info.value.errors(include_url=False)) == 1
+-    error = exc_info.value.errors(include_url=False)[0]
+-    assert error['msg'] == error_message
+-
+-
+-@pytest.mark.parametrize('field', ['dt', 'd', 't'])
+-def test_unicode_decode_error(field):
+-    class Model(BaseModel):
+-        dt: datetime | None = None
+-        d: date | None = None
+-        t: time | None = None
+-        td: timedelta | None = None
+-
+-    with pytest.raises(ValidationError) as exc_info:
+-        Model(**{field: b'\x81\x81\x81\x81\x81\x81\x81\x81'})
+-    assert exc_info.value.error_count() == 1
+-    # errors vary
+-
+-
+-def test_nan():
+-    class Model(BaseModel):
+-        dt: datetime
+-        d: date
+-
+-    with pytest.raises(ValidationError) as exc_info:
+-        Model(dt=float('nan'), d=float('nan'))
+-    # insert_assert(exc_info.value.errors(include_url=False))
+-    assert exc_info.value.errors(include_url=False) == [
+-        {
+-            'type': 'datetime_parsing',
+-            'loc': ('dt',),
+-            'msg': 'Input should be a valid datetime, NaN values not permitted',
+-            'input': HasRepr('nan'),
+-            'ctx': {'error': 'NaN values not permitted'},
+-        },
+-        {
+-            'type': 'date_from_datetime_parsing',
+-            'loc': ('d',),
+-            'msg': 'Input should be a valid date or datetime, NaN values not permitted',
+-            'input': HasRepr('nan'),
+-            'ctx': {'error': 'NaN values not permitted'},
+-        },
+-    ]
+-
+-
+-@pytest.mark.parametrize(
+-    'constraint,msg,ok_value,error_value',
+-    [
+-        ('gt', 'greater than', date(2020, 1, 2), date(2019, 12, 31)),
+-        ('gt', 'greater than', date(2020, 1, 2), date(2020, 1, 1)),
+-        ('ge', 'greater than or equal to', date(2020, 1, 2), date(2019, 12, 31)),
+-        ('ge', 'greater than or equal to', date(2020, 1, 1), date(2019, 12, 31)),
+-        ('lt', 'less than', date(2019, 12, 31), date(2020, 1, 2)),
+-        ('lt', 'less than', date(2019, 12, 31), date(2020, 1, 1)),
+-        ('le', 'less than or equal to', date(2019, 12, 31), date(2020, 1, 2)),
+-        ('le', 'less than or equal to', date(2020, 1, 1), date(2020, 1, 2)),
+-    ],
+-)
+-def test_date_constraints(constraint, msg, ok_value, error_value):
+-    class Model(BaseModel):
+-        a: condate(**{constraint: date(2020, 1, 1)})
+-
+-    assert Model(a=ok_value).model_dump() == {'a': ok_value}
+-
+-    with pytest.raises(ValidationError, match=re.escape(f'Input should be {msg} 2020-01-01')):
+-        Model(a=error_value)
+-
+-
+-@pytest.mark.parametrize(
+-    'value,result',
+-    (
+-        ('1996-01-22', date(1996, 1, 22)),
+-        (date(1996, 1, 22), date(1996, 1, 22)),
+-    ),
+-)
+-def test_past_date_validation_success(value, result, past_date_type):
+-    class Model(BaseModel):
+-        foo: past_date_type
+-
+-    assert Model(foo=value).foo == result
+-
+-
+-@pytest.mark.parametrize(
+-    'value',
+-    (
+-        date.today(),
+-        date.today() + timedelta(1),
+-        '2064-06-01',
+-    ),
+-)
+-def test_past_date_validation_fails(value, past_date_type):
+-    class Model(BaseModel):
+-        foo: past_date_type
+-
+-    with pytest.raises(ValidationError) as exc_info:
+-        Model(foo=value)
+-    # insert_assert(exc_info.value.errors(include_url=False))
+-    assert exc_info.value.errors(include_url=False) == [
+-        {
+-            'type': 'date_past',
+-            'loc': ('foo',),
+-            'msg': 'Date should be in the past',
+-            'input': value,
+-        }
+-    ]
+-
+-
+-@pytest.mark.parametrize(
+-    'value,result',
+-    (
+-        (date.today() + timedelta(1), date.today() + timedelta(1)),
+-        ('2064-06-01', date(2064, 6, 1)),
+-    ),
+-)
+-def test_future_date_validation_success(value, result, future_date_type):
+-    class Model(BaseModel):
+-        foo: future_date_type
+-
+-    assert Model(foo=value).foo == result
+-
+-
+-@pytest.mark.parametrize(
+-    'value',
+-    (
+-        date.today(),
+-        date.today() - timedelta(1),
+-        '1996-01-22',
+-    ),
+-)
+-def test_future_date_validation_fails(value, future_date_type):
+-    class Model(BaseModel):
+-        foo: future_date_type
+-
+-    with pytest.raises(ValidationError) as exc_info:
+-        Model(foo=value)
+-    # insert_assert(exc_info.value.errors(include_url=False))
+-    assert exc_info.value.errors(include_url=False) == [
+-        {
+-            'type': 'date_future',
+-            'loc': ('foo',),
+-            'msg': 'Date should be in the future',
+-            'input': value,
+-        }
+-    ]
+-
+-
+-@pytest.mark.parametrize(
+-    'value,result',
+-    (
+-        ('1996-01-22T10:20:30', datetime(1996, 1, 22, 10, 20, 30)),
+-        (datetime(1996, 1, 22, 10, 20, 30), datetime(1996, 1, 22, 10, 20, 30)),
+-    ),
+-)
+-def test_past_datetime_validation_success(value, result, past_datetime_type):
+-    class Model(BaseModel):
+-        foo: past_datetime_type
+-
+-    assert Model(foo=value).foo == result
+-
+-
+-@pytest.mark.parametrize(
+-    'value',
+-    (
+-        datetime.now() + timedelta(1),
+-        '2064-06-01T10:20:30',
+-    ),
+-)
+-def test_past_datetime_validation_fails(value, past_datetime_type):
+-    class Model(BaseModel):
+-        foo: past_datetime_type
+-
+-    with pytest.raises(ValidationError) as exc_info:
+-        Model(foo=value)
+-    assert exc_info.value.errors(include_url=False) == [
+-        {
+-            'type': 'datetime_past',
+-            'loc': ('foo',),
+-            'msg': 'Input should be in the past',
+-            'input': value,
+-        }
+-    ]
+-
+-
+-def test_future_datetime_validation_success(future_datetime_type):
+-    class Model(BaseModel):
+-        foo: future_datetime_type
+-
+-    d = datetime.now() + timedelta(1)
+-    assert Model(foo=d).foo == d
+-    assert Model(foo='2064-06-01T10:20:30').foo == datetime(2064, 6, 1, 10, 20, 30)
+-
+-
+-@pytest.mark.parametrize(
+-    'value',
+-    (
+-        datetime.now(),
+-        datetime.now() - timedelta(1),
+-        '1996-01-22T10:20:30',
+-    ),
+-)
+-def test_future_datetime_validation_fails(value, future_datetime_type):
+-    class Model(BaseModel):
+-        foo: future_datetime_type
+-
+-    with pytest.raises(ValidationError) as exc_info:
+-        Model(foo=value)
+-    assert exc_info.value.errors(include_url=False) == [
+-        {
+-            'type': 'datetime_future',
+-            'loc': ('foo',),
+-            'msg': 'Input should be in the future',
+-            'input': value,
+-        }
+-    ]
+-
+-
+-@pytest.mark.parametrize(
+-    'annotation',
+-    (
+-        PastDate,
+-        PastDatetime,
+-        FutureDate,
+-        FutureDatetime,
+-        NaiveDatetime,
+-        AwareDatetime,
+-    ),
+-)
+-def test_invalid_annotated_type(annotation):
+-    with pytest.raises(PydanticUserError, match=f"'{annotation.__name__}' cannot annotate 'str'."):
+-
+-        class Model(BaseModel):
+-            foo: Annotated[str, annotation()]
+-
+-
+-def test_tzinfo_could_be_reused():
+-    class Model(BaseModel):
+-        value: datetime
+-
+-    m = Model(value='2015-10-21T15:28:00.000000+01:00')
+-    assert m.model_dump_json() == '{"value":"2015-10-21T15:28:00+01:00"}'
+-
+-    target = datetime(1955, 11, 12, 14, 38, tzinfo=m.value.tzinfo)
+-    assert target == datetime(1955, 11, 12, 14, 38, tzinfo=timezone(timedelta(hours=1)))
+-
+-    now = datetime.now(tz=m.value.tzinfo)
+-    assert isinstance(now, datetime)
+-
+-
+-def test_datetime_from_date_str():
+-    class Model(BaseModel):
+-        value: datetime
+-
+-    m = Model(value='2015-10-21')
+-    assert m.value == datetime(2015, 10, 21, 0, 0)
+-
+-
+-@pytest.mark.parametrize(
+-    'dt,expected_to_json,mode',
+-    [
+-        (
+-            datetime(2024, 1, 1, 0, 0, 0),
+-            b'"2024-01-01T00:00:00"',
+-            'iso8601',
+-        ),
+-        (
+-            datetime(2024, 1, 1, 0, 0, 0),
+-            b'1704067200.0',
+-            'seconds',
+-        ),
+-        (
+-            datetime(2024, 1, 1, 0, 0, 0),
+-            b'1704067200000.0',
+-            'milliseconds',
+-        ),
+-        (
+-            datetime(2024, 1, 1, 1, 1, 1, 23),
+-            b'1704070861.000023',
+-            'seconds',
+-        ),
+-        (
+-            datetime(2024, 1, 1, 1, 1, 1, 23),
+-            b'1704070861000.023',
+-            'milliseconds',
+-        ),
+-    ],
+-)
+-def test_config_datetime(dt: datetime, expected_to_json, mode):
+-    ta = TypeAdapter(datetime, config={'ser_json_temporal': mode})
+-
+-    instance = ta.validate_python(dt)
+-
+-    assert instance == dt
+-    assert ta.dump_json(instance) == expected_to_json
+-
+-
+-@pytest.mark.parametrize(
+-    'dt,expected_to_json,mode',
+-    [
+-        (
+-            date(2024, 1, 1),
+-            b'"2024-01-01"',
+-            'iso8601',
+-        ),
+-        (
+-            date(2024, 1, 1),
+-            b'1704067200.0',
+-            'seconds',
+-        ),
+-        (
+-            date(2024, 1, 1),
+-            b'1704067200000.0',
+-            'milliseconds',
+-        ),
+-    ],
+-)
+-def test_config_date(dt: date, expected_to_json, mode):
+-    ta = TypeAdapter(date, config={'ser_json_temporal': mode})
+-
+-    instance = ta.validate_python(dt)
+-
+-    assert instance == dt
+-    assert ta.dump_json(instance) == expected_to_json
+-
+-
+-@pytest.mark.parametrize(
+-    't,expected_to_json,mode',
+-    [
+-        (
+-            time(3, 14, 1, 59263),
+-            b'"03:14:01.059263"',
+-            'iso8601',
+-        ),
+-        (
+-            time(3, 14, 1, 59263),
+-            b'11641.059263',
+-            'seconds',
+-        ),
+-        (
+-            time(3, 14, 1, 59263),
+-            b'11641059.263',
+-            'milliseconds',
+-        ),
+-    ],
+-)
+-def test_config_time(t: date, expected_to_json, mode):
+-    ta = TypeAdapter(time, config={'ser_json_temporal': mode})
+-
+-    instance = ta.validate_python(t)
+-
+-    assert instance == t
+-    assert ta.dump_json(instance) == expected_to_json
+-
+-
+-TEMPORAL_VALUES = {
+-    'datetime': datetime(2024, 1, 1),
+-    'date': date(2024, 1, 1),
+-    'time': time(1),
+-    'timedelta': timedelta(seconds=1),
+-    datetime(2024, 1, 1): 'datetime_key',
+-    timedelta(seconds=1): 'timedelta_key',
+-}
+-
+-
+-@pytest.mark.parametrize(
+-    ['config', 'expected'],
+-    [
+-        (
+-            {'ser_json_timedelta': 'float'},
+-            {
+-                'datetime': '2024-01-01T00:00:00',
+-                'date': '2024-01-01',
+-                'time': '01:00:00',
+-                'timedelta': 1.0,
+-                '2024-01-01T00:00:00': 'datetime_key',
+-                '1': 'timedelta_key',
+-            },
+-        ),
+-        (
+-            {'ser_json_temporal': 'milliseconds', 'ser_json_timedelta': 'float'},
+-            {
+-                'datetime': 1704067200000.0,
+-                'date': 1704067200000.0,
+-                'time': 3600000.0,
+-                'timedelta': 1000.0,
+-                '1704067200000': 'datetime_key',
+-                '1000': 'timedelta_key',
+-            },
+-        ),
+-    ],
+-)
+-def test_ser_json_timedelta_only_applies_to_timedelta_inference(config, expected) -> None:
+-    """`ser_json_timedelta` should only apply to timedeltas when serializing unknown types (by inference)."""
+-    ta = TypeAdapter(Any, config=config)
+-
+-    assert ta.dump_python(TEMPORAL_VALUES, mode='json') == expected
+-    assert json.loads(ta.dump_json(TEMPORAL_VALUES)) == expected
+-
+-    temporal_mode = config.get('ser_json_temporal', 'iso8601')
+-    assert (
+-        to_jsonable_python(TEMPORAL_VALUES, timedelta_mode=config['ser_json_timedelta'], temporal_mode=temporal_mode)
+-        == expected
+-    )
++_monty_test_names = [name for name in locals() if name.startswith('test_')]
