@@ -855,15 +855,24 @@ for count in [0, -1]:
     except re.PatternError as e:
         assert str(e) == 'octal escape value \\400 outside of range 0-0o377 at position 0'
 
-# The positive-count Pattern.sub path still checks the subject type.
-try:
-    pattern.sub('X', 123)
-    assert False, 'expected TypeError for non-string Pattern.sub subject'
-except TypeError as e:
-    if _monty:
-        assert str(e) == 'expected string, not int'
-    else:
-        assert str(e) == "expected string or bytes-like object, got 'int'"
+# Pattern methods report CPython's wording for unsupported subject types.
+for pat in (re.compile('a'), re.compile(b'a')):
+    repl = 'X' if isinstance(pat.pattern, str) else b'X'
+    for bad, expected_type in ((123, 'int'), ([1], 'list'), (None, 'NoneType')):
+        for call in (
+            lambda p=pat, b=bad: p.search(b),
+            lambda p=pat, b=bad: p.match(b),
+            lambda p=pat, b=bad: p.fullmatch(b),
+            lambda p=pat, b=bad: p.findall(b),
+            lambda p=pat, b=bad: p.finditer(b),
+            lambda p=pat, b=bad: p.split(b),
+            lambda p=pat, r=repl, b=bad: p.sub(r, b),
+        ):
+            try:
+                call()
+                assert False, 'expected TypeError for non-string/bytes Pattern subject'
+            except TypeError as e:
+                assert str(e) == f"expected string or bytes-like object, got '{expected_type}'"
 
 # Three-digit octal escapes above 0o377 are invalid replacement templates.
 for repl, count, expected in [

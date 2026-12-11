@@ -65,11 +65,6 @@ mapping), `scanner`.
 When `pos` is past `endpos` all three return `None`, while CPython's `match` can still return an empty match at `pos`
 for some patterns: `re.compile('').match('abc', 2, 1)` is `<re.Match object; span=(2, 2), match=''>`.
 
-Pattern methods report `expected string, not {type}` for unsupported subject types, rather than CPython's
-`expected string or bytes-like object, got '{type}'`.
-Mixed `str`/`bytes` patterns and subjects raise CPython's mixed-type errors.
-The module-level functions use CPython's wording for unsupported subject types.
-
 A search already running in the regex engine cannot be interrupted by a [duration check](../resource-limits.md#time).
 
 ## `re.Match` objects
