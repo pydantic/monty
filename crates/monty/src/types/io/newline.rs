@@ -11,7 +11,6 @@ use monty_types::ResourceTracker;
 use crate::{
     exception_private::RunResult,
     heap::Heap,
-    string_builder::string_with_capacity,
     types::{Tuple, bytes::replace_byte},
     value::Value,
 };
@@ -97,7 +96,7 @@ impl Newline {
             return Ok((text, None));
         }
         let capacity = text.len().saturating_add(count);
-        let mut translated = string_with_capacity(capacity, tracker)?;
+        let mut translated = tracker.string_with_capacity(capacity)?;
         let mut start = 0;
         for end in memchr_iter(b'\n', text.as_bytes()) {
             translated.push_str(&text[start..end]);

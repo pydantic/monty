@@ -546,6 +546,26 @@ impl ResourceTracker {
         Ok(())
     }
 
+    /// Allocates a string after checking its byte capacity against the memory budget.
+    pub fn string_with_capacity(&self, capacity: usize) -> Result<String, ResourceError> {
+        let mut string = String::new();
+        self.reserve_string_to(&mut string, capacity)?;
+        Ok(string)
+    }
+
+    /// Reserves a total byte capacity, charging only growth beyond the current allocation.
+    pub fn reserve_string_to(&self, string: &mut String, capacity: usize) -> Result<(), ResourceError> {
+        self.check_allocation(capacity.saturating_sub(string.capacity()))?;
+        if capacity > isize::MAX as usize {
+            return Err(ResourceError::Memory {
+                limit: isize::MAX as usize,
+                used: capacity,
+            });
+        }
+        string.reserve_exact(capacity.saturating_sub(string.len()));
+        Ok(())
+    }
+
     /// Called periodically to check allocator-backed memory and time limits.
     ///
     /// Returns `Ok(())` while configured limits are respected, or the relevant
