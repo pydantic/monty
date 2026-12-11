@@ -13,7 +13,7 @@ use smallvec::{SmallVec, smallvec};
 
 use super::{FrameNamespace, GeneratorRole, exceptions::CaughtException};
 use crate::{
-    asyncio::{Awaiter, CallId, TaskId},
+    asyncio::{Awaiter, CallId, TaskHandle, TaskId},
     exception_private::RunResult,
     heap::{ContainsHeap, DropWithContext, Heap, HeapId, HeapReadOutput, HeapReader},
     intern::{FunctionId, StringId},
@@ -60,7 +60,7 @@ pub(crate) struct Task {
     /// Python-visible `asyncio.Task` handle for a task created by
     /// `asyncio.create_task`, owned by the scheduler until it completes, fails or is cancelled.
     #[serde(default)]
-    pub python_handle: Option<HeapId>,
+    pub python_handle: Option<TaskHandle>,
     /// Current execution state.
     state: TaskState,
 }
@@ -80,9 +80,7 @@ impl<C: ContainsHeap> DropWithContext<C> for Task {
         if let Some(awaiter) = self.awaiter.take() {
             awaiter.drop_with(heap);
         }
-        if let Some(handle) = self.python_handle.take() {
-            heap.dec_ref(handle);
-        }
+        self.python_handle.drop_with(heap);
     }
 }
 
@@ -306,12 +304,12 @@ impl Scheduler {
     ///
     /// `coroutine_id` and `handle` become **owning** references held by the new
     /// task; the matching `dec_ref` happens in [`Scheduler::cancel_task`].
-    pub fn spawn_python_task(&mut self, heap: &Heap, coroutine_id: HeapId, handle: HeapId) -> Option<TaskId> {
+    pub fn spawn_python_task(&mut self, heap: &Heap, coroutine_id: HeapId, handle: &TaskHandle) -> Option<TaskId> {
         self.spawn_inner(heap, coroutine_id, SpawnTarget::Handle(handle))
     }
 
     /// Shared construction for both spawn targets, after the duplicate check.
-    fn spawn_inner(&mut self, heap: &Heap, coroutine_id: HeapId, target: SpawnTarget) -> Option<TaskId> {
+    fn spawn_inner(&mut self, heap: &Heap, coroutine_id: HeapId, target: SpawnTarget<'_>) -> Option<TaskId> {
         if self.coroutine_to_task.contains_key(&coroutine_id) {
             return None;
         }
@@ -334,10 +332,7 @@ impl Scheduler {
                     None,
                 )
             }
-            SpawnTarget::Handle(handle) => {
-                heap.inc_ref(handle);
-                (None, Some(handle))
-            }
+            SpawnTarget::Handle(handle) => (None, Some(handle.clone_with_heap(heap))),
         };
 
         let mut task = Task::new(task_id, Some(coroutine_id), awaiter);
@@ -515,11 +510,11 @@ impl Default for Scheduler {
 /// The two variants own different references; passing them separately keeps a
 /// mistyped swap from compiling.
 #[derive(Clone, Copy)]
-enum SpawnTarget {
+enum SpawnTarget<'a> {
     /// Report completion through a slot in this gather.
     Gather(HeapId),
     /// Complete this Python-visible `asyncio.Task` handle.
-    Handle(HeapId),
+    Handle(&'a TaskHandle),
 }
 
 /// FIFO of runnable tasks with O(1) removal.

@@ -6,7 +6,7 @@
 
 use crate::{
     args::{ArgValues, FromArgs},
-    asyncio::{Awaiter, ExternalFutureState, TaskFuture, TaskFutureState},
+    asyncio::{Awaiter, ExternalFutureState, TaskFuture, TaskFutureState, TaskHandle},
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, ExceptionValue, RunError, RunResult, SimpleException},
@@ -66,17 +66,15 @@ pub(crate) fn create_task(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> 
         .into_ref_id()
         .expect("validated create_task argument is heap-backed");
 
-    let handle = vm
-        .heap
-        .allocate(HeapData::Task(Box::new(TaskFuture::new(None, coro_id, name))));
+    let handle = vm.heap.allocate_as(TaskFuture::new(None, coro_id, name)).into_id();
 
     match start {
-        TaskStart::Coroutine => start_coroutine_task(vm, coro_id, handle),
-        TaskStart::ExternalFuture => start_external_future_task(vm, coro_id, handle),
-        TaskStart::WaitFuture => vm.start_wait_task(coro_id, handle)?,
+        TaskStart::Coroutine => start_coroutine_task(vm, coro_id, &handle),
+        TaskStart::ExternalFuture => start_external_future_task(vm, coro_id, &handle),
+        TaskStart::WaitFuture => vm.start_wait_task(coro_id, &handle)?,
     }
 
-    Ok(Value::Ref(HeapKind::Task, handle))
+    Ok(handle.into_value())
 }
 
 /// How `create_task` starts the supplied awaitable.
@@ -191,13 +189,9 @@ pub(crate) fn task_call_method<'h>(
 
 /// Queues a coroutine-backed task, or marks its handle failed when the
 /// coroutine is already driving another scheduler task.
-fn start_coroutine_task(vm: &mut VM<'_>, coro_id: HeapId, handle: HeapId) {
+fn start_coroutine_task(vm: &mut VM<'_>, coro_id: HeapId, handle: &TaskHandle) {
     if let Some(task_id) = vm.spawn_python_task(coro_id, handle) {
-        let HeapReadOutput::Task(task) = vm.heap.read(handle) else {
-            unreachable!("create_task allocated a non-task handle")
-        };
-
-        task.get_mut(vm.heap).task_id = Some(task_id);
+        handle.read(vm.heap).get_mut(vm.heap).task_id = Some(task_id);
     } else {
         vm.settle_task_handle(
             handle,
@@ -207,7 +201,7 @@ fn start_coroutine_task(vm: &mut VM<'_>, coro_id: HeapId, handle: HeapId) {
 }
 
 /// Adopts a host future as the state source for a Python-visible task.
-fn start_external_future_task(vm: &mut VM<'_>, future_id: HeapId, handle: HeapId) {
+fn start_external_future_task(vm: &mut VM<'_>, future_id: HeapId, handle: &TaskHandle) {
     let start = match vm.heap.get(future_id) {
         HeapData::ExternalFuture(future) => match &future.state {
             ExternalFutureState::Pending { awaiter: None } => ExternalStart::Pending,

@@ -227,7 +227,7 @@ pub(crate) enum Awaiter {
     /// An adopted host future settled: complete this heap task and fan its
     /// result out to the task's own awaiters.
     UserTask {
-        task: HeapId,
+        task: TaskHandle,
     },
 }
 
@@ -239,9 +239,10 @@ impl Awaiter {
     }
 
     /// A [`Self::UserTask`] that takes its own reference to `task`.
-    pub fn user_task(task: HeapId, heap: &impl ContainsHeap) -> Self {
-        heap.heap().inc_ref(task);
-        Self::UserTask { task }
+    pub fn user_task(task: &TaskHandle, heap: &impl ContainsHeap) -> Self {
+        Self::UserTask {
+            task: task.clone_with_heap(heap.heap()),
+        }
     }
 
     /// The heap reference this awaiter owns, if any.
@@ -253,7 +254,7 @@ impl Awaiter {
         match self {
             Self::Task(_) => None,
             Self::GatherSlot { gather: id, .. } | Self::WaitSlot { wait: id, .. } => Some(*id),
-            Self::UserTask { task } => Some(*task),
+            Self::UserTask { task } => Some(task.untyped()),
         }
     }
 }
@@ -265,6 +266,9 @@ impl<C: ContainsHeap> DropWithContext<C> for Awaiter {
         }
     }
 }
+
+/// An owned reference to the Python task, distinct from its scheduler `TaskId`.
+pub(crate) type TaskHandle = HeapId<TaskFuture>;
 
 /// A user-created `asyncio.Task` wrapping a coroutine or a host future.
 ///
