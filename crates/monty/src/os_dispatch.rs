@@ -44,7 +44,7 @@ use crate::{
         random::RandomRetry,
         time::ClockReading,
     },
-    types::{Path, Type, dir_scan::ScanEffect, file::FileName, random::RandomTarget},
+    types::{Path, Type, dir_scan::ScanEffect, file::FileName, io::translate_newlines, random::RandomTarget},
     value::Value,
     virtual_path::posix_join,
 };
@@ -214,6 +214,9 @@ pub(crate) enum PreConversionEffect {
         /// Whether the argument was `bytes`, so the result is too.
         is_bytes: bool,
     },
+    /// `Path.read_text()`: translate universal newlines in the decoded text,
+    /// matching the default `newline=None` of the `open()` call it wraps.
+    TranslateNewlines,
 }
 
 impl PreConversionEffect {
@@ -244,6 +247,17 @@ impl PreConversionEffect {
             } => samefile_second_reply(&value, &first, &first_identity, &second, vm.cwd),
             Self::ExpandUser { tail, is_bytes } => expand_user_reply(&value, &tail, is_bytes),
             Self::ExpandVars { path, is_bytes } => expand_vars_reply(&value, &path, is_bytes, vm.heap.tracker()),
+            Self::TranslateNewlines => {
+                // This runs before the VM loop starts its execution clock.
+                let tracker = vm.heap.tracker();
+                tracker.on_execution_start();
+                let translated = translate_newlines_reply(value, tracker);
+                tracker.on_execution_stop();
+                translated.and_then(|value| {
+                    tracker.check_time()?;
+                    Ok(value)
+                })
+            }
         };
         reply.map(Reshaped::Value)
     }
@@ -264,8 +278,20 @@ impl PreConversionEffect {
             Self::SamefileFirst { .. } | Self::SamefileSecond { .. } => "os.path.samefile",
             Self::ExpandUser { .. } => "os.path.expanduser",
             Self::ExpandVars { .. } => "os.path.expandvars",
+            Self::TranslateNewlines => "Path.read_text",
         }
     }
+}
+
+/// Translates `\r\n` and lone `\r` to `\n` in a `Path.read_text` reply,
+/// leaving any non-`str` reply untouched for the normal conversion.
+fn translate_newlines_reply(value: MontyObject, tracker: &ResourceTracker) -> Result<MontyObject, RunError> {
+    let Some(text) = value.as_ref().as_str().filter(|text| text.contains('\r')) else {
+        return Ok(value);
+    };
+    // The original reply remains allocated while we build a new buffer.
+    tracker.check_allocation(text.len())?;
+    Ok(MontyObject::string(translate_newlines(text)))
 }
 
 /// What a [`PreConversionEffect`] makes of the host's reply: the value the
@@ -643,7 +669,13 @@ pub(crate) fn build_path_os_call(
         StaticStrings::IsFile => path_only!("is_file", IsFile),
         StaticStrings::IsDir => path_only!("is_dir", IsDir),
         StaticStrings::IsSymlink => path_only!("is_symlink", IsSymlink),
-        StaticStrings::ReadText => path_only!("read_text", ReadText),
+        StaticStrings::ReadText => {
+            args.check_zero_args("read_text", vm.heap)?;
+            return Ok(CallResult::OsCallWithEffect {
+                call: OsFunctionCall::ReadText(path),
+                effect: PreConversionEffect::TranslateNewlines.into(),
+            });
+        }
         StaticStrings::ReadBytes => path_only!("read_bytes", ReadBytes),
         StaticStrings::StatMethod => {
             let PathStatArgs {
