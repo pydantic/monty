@@ -1,0 +1,59 @@
+guards = ['heap_traits::DropGuard']
+
+calls = [
+    # The contextual destructor takes responsibility for cleanup. The scan still checks its body.
+    '''<.+ as DropWithContext<.+>>::drop_with''',
+    # Construction defers cleanup, accessors lend, and into_* transfers ownership back to the caller.
+    '''heap_traits::DropGuard::<.+>::(?:new|as_parts|as_parts_mut|ctx|into_inner|into_parts)''',
+    # Coercion owns the raw input on both the success and the error paths.
+    '''<.+ as (?:args::(?:from_value::)?)?FromValue>::(?:extract|from_value|report_extract_fail)''',
+    # These extracted owners override ordinary drop; Option delegates to its payload.
+    '''<(?:value::Value|StrArg|(?:std::option::)?Option<(?:value::Value|StrArg)>) as FromValue>::drop_extracted::<.+>''',
+    # The ExcTypeExt implementation uses the default method, which releases the rejected args.
+    '''<ExcType as ExcTypeExt>::attribute_error_method::<native::Type>''',
+    # Allocation moves the payload into owning heap storage.
+    '''value::Value::allocate::<.+>''',
+    '''(?:heap::stable_heap::)?StableHeap::<heap::HeapEntry>::allocate(?:_with_slot)?''',
+    # The iterators transfer their next element, or are exhausted into Vec.
+    '''<(?:(?:args::)?ArgPosIter|(?:args::)?KwargsValuesIter) as (?:std::iter::)?Iterator>::collect::<std::vec::Vec<.+>>''',
+    '''<&mut (?:(?:args::)?ArgPosIter|(?:args::)?KwargsValuesIter) as (?:std::iter::)?IntoIterator>::into_iter''',
+    '''<(?:(?:args::)?ArgPosIter|(?:args::)?KwargsValuesIter) as (?:std::iter::)?Iterator>::by_ref''',
+    # entry_mut lends a live entry; removal transfers it to the caller.
+    '''(?:types::hash_table::)?PyHashTable::<.+>::entry_mut''',
+    '''(?:types::hash_table::)?PyHashTable::<.+>::(?:remove|pop_last)''',
+    # The allocation handle retains ownership while a read borrows it, or transfers it as a Value.
+    '''(?:heap::)?HeapAllocation::<'_, .+>::(?:read|into_value)''',
+    # Allocation moves the payload into the heap; protect_mut only lends existing storage.
+    '''(?:heap::)?HeapReader::<'_>::allocate_as::<(?:types::dict::)?Dict>''',
+    '''(?:heap::)?HeapReader::<'_>::protect_mut::<(?:(?:types::dict::)?Dict|SetStorage)>''',
+    # Completion contextual-drops a successful exit on a resource error and otherwise returns it.
+    '''VM::<'_>::finish_host_turn::<FrameExit>''',
+    # This const-sized binder releases rejected arguments and returns the rest as an array.
+    '''exact_args::<\d+>''',
+    # The permutation uses swaps, with no replacement or discard of elements.
+    '''(?:sorting::)?apply_permutation::<(?:value::Value|\(value::Value, value::Value\))>''',
+    # These standard collections exhaust the positional iterator into the result.
+    '''<&?(?:mut )?(?:args::)?ArgPosIter as (?:std::iter::)?Iterator>::collect::<(?:smallvec::)?SmallVec<\[value::Value; 2\]>>''',
+]
+
+storage_calls = [
+    # These sorts reorder the borrowed slice without transferring out elements.
+    '''(?:sorting::)?with_reversal::<value::Value, \{closure@[^}]+\}>''',
+    '''(?:sorting::timsort::)?sort_short::<value::Value, \{closure@[^}]+\}>''',
+    # Insertion transfers the task into the table and returns any replaced task.
+    '''(?:ahash::)?AHashMap::<TaskId, Task>::insert''',
+    # The typed argument slot takes the converted value; overwrites release the old one.
+    '''<.+ as (?:args::(?:from_value::)?)?FromValue>::extract_into''',
+    # Insertion stores the entry; replacement returns the displaced entry to the caller.
+    '''(?:types::hash_table::)?PyHashTable::<.+>::(?:push|replace)''',
+    # List extension stores all of the concrete collection's items.
+    '''(?:list::)?List::extend_owned::<(?:std::vec::Vec<value::Value>|(?:smallvec::)?SmallVec<\[value::Value; 2\]>)>''',
+    # Keyword merging stores the incoming pairs and releases replaced pairs with the VM.
+    '''merge_keywords::<(?:std::vec::Drain<'_, \(value::Value, value::Value\)>|(?:args::)?KwargsValuesIter)>''',
+]
+
+[aggregate_storage]
+# Frame cleanup releases the namespace and generator role.
+'bytecode::vm::CallFrame' = { __struct__ = ['namespace', 'generator'] }
+# The VM owns these slots until teardown or transfer to a snapshot.
+'bytecode::vm::VM' = { __struct__ = ['stack', 'exception_stack', 'json_string_cache', 'pending_lookup_effect'] }

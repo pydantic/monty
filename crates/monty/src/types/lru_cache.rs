@@ -359,6 +359,7 @@ impl HeapItem for LruCache {
         for mut entry in self.cache.take_entries() {
             entry.key.py_dec_ref_ids(stack);
             entry.value.py_dec_ref_ids(stack);
+            // drop-lint: ignore drop types::lru_cache::CacheEntry — Both fields hand off and mark their refs before entry drops.
         }
     }
 }

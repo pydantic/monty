@@ -227,8 +227,9 @@ impl VM<'_> {
         };
 
         if let Some(result) = result {
-            // Both operands are immediate values, so neither needs heap cleanup.
+            // drop-lint: ignore drop value::Value — Both matched stack operands are immediate.
             self.stack[len - 2] = result;
+            // drop-lint: allow Vec::truncate value::Value -- The matched right operand is an immediate int or float.
             self.stack.truncate(len - 1);
             true
         } else {
@@ -253,8 +254,9 @@ impl VM<'_> {
         };
 
         if let Some(result) = result {
-            // Both operands are immediate values, so neither needs heap cleanup.
+            // drop-lint: ignore drop value::Value — Both matched stack operands are immediate.
             self.stack[len - 2] = result;
+            // drop-lint: allow Vec::truncate value::Value -- The matched divisor is an immediate int or float.
             self.stack.truncate(len - 1);
             true
         } else {

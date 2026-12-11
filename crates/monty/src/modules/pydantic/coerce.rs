@@ -263,6 +263,7 @@ pub(crate) fn parse_datetime(bytes: &[u8]) -> Result<SpeedDateTime, ErrorType> {
 /// pydantic raises (not reports) for a duration `timedelta` cannot hold.
 pub(crate) fn bytes_as_timedelta(bytes: &[u8], heap: &Heap) -> RunResult<Result<Value, ErrorType>> {
     match Duration::parse_bytes_with_config(bytes, &time_config()) {
+        // drop-lint: ignore call std::result::Result<value::Value, exception_private::RunError> -- TODO: triage
         Ok(duration) => duration_value(&duration, heap).map(Ok),
         Err(err) => Ok(Err(ErrorType::TimeDeltaParsing {
             error: parse_error_text(&err),
@@ -365,6 +366,7 @@ pub(crate) fn float_as_duration(total_seconds: f64, heap: &Heap) -> RunResult<Re
 /// A `speedate` duration, or its construction error, as a `timedelta`.
 fn checked_duration_value(duration: Result<Duration, ParseError>, heap: &Heap) -> RunResult<Result<Value, ErrorType>> {
     match duration {
+        // drop-lint: ignore call std::result::Result<value::Value, exception_private::RunError> -- TODO: triage
         Ok(duration) => duration_value(&duration, heap).map(Ok),
         Err(err) => Ok(Err(ErrorType::TimeDeltaParsing {
             error: parse_error_text(&err),

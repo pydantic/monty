@@ -190,6 +190,7 @@ impl VM<'_> {
         )?
         else {
             unreachable!("frozen class pattern lookup installs a frame")
+            // drop-lint: ignore drop bytecode::vm::call::CallResult — call_frozen_exact only succeeds with FramePushed.
         };
         // Both pattern continuations return the opcode's two stack values as a pair.
         this.current_frame_mut().result = FrameResult::MatchAttr;
@@ -381,6 +382,8 @@ fn class_pattern_names(
         } {
             MatchArgs::SelfMatch => names.push(Value::None),
             MatchArgs::Names(positional) => {
+                // drop-lint: ignore call &mut smallvec::SmallVec<[value::Value; 2]> — TODO: triage refcount finding.
+                // drop-lint: ignore call std::vec::Vec<value::Value> — TODO: triage refcount finding.
                 names.extend(positional);
             }
         }

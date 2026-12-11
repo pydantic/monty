@@ -81,6 +81,7 @@ impl<'h> HeapObjectRead<'h, Object> {
             }
             value => value,
         })
+        // drop-lint: ignore 2 drop value::Value -- The unused class is the immediate builtin type object.
     }
 }
 

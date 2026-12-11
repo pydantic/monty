@@ -424,6 +424,7 @@ impl VM<'_> {
             let key = Value::from_str(key, self.heap);
             // Few string keys into an empty dict: hashing cannot fail and growth is negligible.
             dict.set_without_growth_check(key, value, self)
+                // drop-lint: ignore drop std::option::Option<value::Value> — TODO: triage refcount finding.
                 .expect("module dunder keys are strings, so hashing cannot fail");
         }
         self.heap.allocate(HeapData::Dict(dict))

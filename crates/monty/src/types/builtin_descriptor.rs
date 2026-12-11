@@ -214,6 +214,8 @@ pub(crate) fn mutate(id: HeapId, object: &Value, value: Option<Value>, vm: &mut 
         Err(missing_accessor(id, object, accessor, vm)?)
     } else {
         let mut args = smallvec![object.clone_with_heap(vm.heap)];
+        // drop-lint: ignore call &mut smallvec::SmallVec<[value::Value; 2]> — TODO: triage refcount finding.
+        // drop-lint: ignore call std::option::Option<value::Value> — TODO: triage refcount finding.
         args.extend(value.as_ref().map(|v| v.clone_with_heap(vm.heap)));
         super::descriptor::discard_call(function.clone_with_heap(vm.heap), args, vm)
     }
@@ -448,6 +450,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BuiltinDescriptor> {
         let (_, vm) = guard.as_parts_mut();
         let Some(CallResult::Value(callable)) = self.py_getattr(attr, vm)? else {
             return Err(ExcType::attribute_error(self.get(vm.heap).kind(), attr.as_str(vm)));
+            // drop-lint: ignore drop bytecode::vm::call::CallResult — The getter only returns None or a Value result.
         };
         let (args, vm) = guard.into_parts();
         defer_drop!(callable, vm);
@@ -488,6 +491,7 @@ fn def_function(function: &Value, vm: &VM<'_>) -> Option<(FunctionId, Option<Hea
 
 /// A property's `__name__`: the one `__set_name__` stored, else its current getter's, as in CPython.
 fn property_name(name: Option<&Value>, fget: &Value, vm: &VM<'_>) -> Option<Value> {
+    // drop-lint: ignore call std::option::Option<value::Value> — TODO: triage refcount finding.
     name.map(|name| name.clone_with_heap(vm.heap))
         .or_else(|| getter_attr(fget, "__name__", vm))
 }

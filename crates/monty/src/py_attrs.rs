@@ -125,6 +125,7 @@ pub(crate) fn read_member<'h>(ty: Type, attr: &PyStr<'h>, instance: Option<&Valu
     let (owner, definition) = ty.lookup_static_attr(key)?;
     let receiver = match definition {
         AttrDef::Value(get) => return instance.is_none().then(|| get(vm)),
+        // drop-lint: allow Option::map_or value::Value -- The unused default is a builtin type, not a heap reference.
         AttrDef::ClassMethod(_) => Some(instance.map_or(Value::from(ty), |value| value.py_class(vm).to_value(vm.heap))),
         AttrDef::Method(_) => instance.map(|value| value.clone_with_heap(vm)),
     };

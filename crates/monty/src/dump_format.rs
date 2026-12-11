@@ -196,6 +196,7 @@ impl Dump {
                     "trailing bytes after the payload",
                 )))
             }
+            // drop-lint: ignore drop dump_format::Dump — TODO: triage refcount finding.
         }
     }
 }

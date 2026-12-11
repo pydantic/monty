@@ -74,8 +74,10 @@ fn upgrade_names<'h>(value: &HeapReadMut<'h, impl StoredNames>, heap: &mut HeapR
         .into_iter()
         .map(|text| text.map(|text| EitherStr::new(text, heap)))
         .collect();
+    // drop-lint: ignore call std::vec::Vec<std::option::Option<value::EitherStr>> — TODO: triage refcount finding.
     for (name, replacement) in value.get_mut(heap).names_mut().zip(replacements) {
         if let Some(replacement) = replacement {
+            // drop-lint: ignore drop value::EitherStr — TODO: triage refcount finding.
             *name = replacement;
         }
     }

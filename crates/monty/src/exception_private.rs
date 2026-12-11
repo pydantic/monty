@@ -3187,6 +3187,7 @@ fn stop_iteration_call(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// The value keeps its identity, so `return obj` in a generator reaches
 /// `except StopIteration as e: e.value is obj`. Flattened so dumps written
 /// before the value existed still load.
+// drop-lint: ignore 2 drop std::option::Option<std::boxed::Box<value::Value>> — TODO: triage refcount finding.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ExceptionValue {
     #[serde(flatten)]
@@ -3484,6 +3485,7 @@ impl<'h> HeapRead<'h, ExceptionValue> {
             pydantic::errors::call_method(&data, attr, args, vm)
         } else {
             let type_name: &'static str = self.get(vm.heap).exc_type.into();
+            // drop-lint: ignore call args::ArgValues -- TODO: triage
             Err(ExcType::attribute_error_method(type_name, attr, args, vm))
         }
     }

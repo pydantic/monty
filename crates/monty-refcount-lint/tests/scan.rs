@@ -1,0 +1,657 @@
+use std::{fs, path::Path, process::Command};
+
+use monty_refcount_lint::{Finding, Mir, ScanMode, discover_context_owners, scan};
+use tempfile::tempdir;
+
+#[test]
+fn scans_rustc_emitted_context_owners_and_discards() {
+    let dir = tempdir().unwrap();
+    let output = dir.path().join("fixture.mir");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fixtures/refcount_mir.rs");
+    let status = Command::new("rustc")
+        .args([
+            "--edition=2024",
+            "--crate-type=lib",
+            "-Copt-level=0",
+            "-Cpanic=unwind",
+            "--emit=mir",
+            "-o",
+        ])
+        .arg(&output)
+        .arg(fixture)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let text = fs::read_to_string(output).unwrap();
+    let mir = Mir::parse(&text).unwrap();
+    assert_eq!(
+        discover_context_owners(&mir),
+        ["GenericOwner", "OwnedException", "heap::HeapOwner"].into()
+    );
+
+    let policy = "owned = ['OwnedException']";
+    let normal = scan(&mir, policy, ScanMode::Drops, false).unwrap();
+    let unwind = scan(&mir, policy, ScanMode::Drops, true).unwrap();
+    let findings = |function, operation| {
+        normal
+            .iter()
+            .filter(move |f| f.function == function && f.operation == operation)
+            .count()
+    };
+    assert_eq!(findings("early_return", "drop"), 1);
+    assert_eq!(
+        unwind
+            .iter()
+            .filter(|f| f.function == "early_return" && f.operation == "drop")
+            .count(),
+        2
+    );
+    assert_eq!(findings("partial_move", "drop"), 1);
+    assert_eq!(findings("discard_error", "Result::ok"), 1);
+    assert_eq!(findings("discard_ok", "Result::err"), 1);
+    assert_eq!(findings("eager_conditional", "bool::then_some"), 1);
+    assert_eq!(findings("eager_option_default", "Option::unwrap_or"), 1);
+    assert_eq!(findings("eager_option_map", "Option::map_or"), 1);
+    assert_eq!(findings("discard_vec_items", "Vec::truncate"), 1);
+
+    let explicit = scan(&mir, policy, ScanMode::ExplicitDiscards, false).unwrap();
+    assert!(explicit.iter().all(|f| f.operation != "drop"));
+    assert!(
+        explicit
+            .iter()
+            .any(|f| f.function == "discard_heap_owner" && f.operation == "VecDeque::clear")
+    );
+    assert!(
+        explicit
+            .iter()
+            .any(|f| f.function == "discard_generic" && f.operation == "std::mem::drop")
+    );
+
+    let whole_crate = scan(&mir, policy, ScanMode::WholeCrate, false).unwrap();
+    let operations = |function| {
+        whole_crate
+            .iter()
+            .filter(|f| f.function == function)
+            .map(|f| f.operation.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(operations("take_option"), [] as [&str; 0]);
+    assert_eq!(operations("discard_taken_option"), ["drop"]);
+    assert_eq!(operations("take_either"), ["drop", "drop"]);
+    assert_eq!(operations("box_owner"), [] as [&str; 0]);
+    assert_eq!(operations("discard_boxed_owner"), ["drop"]);
+    for finding in &explicit {
+        assert_eq!(
+            whole_crate
+                .iter()
+                .filter(|candidate| same_site(candidate, finding))
+                .count(),
+            1,
+            "{finding:?}"
+        );
+    }
+}
+
+#[test]
+fn table_removal_transfers_entries_but_only_take_entries_empties_the_table() {
+    let check = |method, result| {
+        let text = format!(
+            "\
+fn discard(_1: PyHashTable<Owner>) -> () {{
+    let mut _0: ();
+    let mut _2: &mut PyHashTable<Owner>;
+    let mut _3: {result};
+    bb0: {{
+        _2 = &mut _1;
+        _3 = PyHashTable::<Owner>::{method}(move _2) -> [return: bb1, unwind continue];
+    }}
+    bb1: {{
+        drop(_3) -> [return: bb2, unwind continue];
+    }}
+    bb2: {{
+        drop(_1) -> [return: bb3, unwind continue];
+    }}
+    bb3: {{
+        return;
+    }}
+}}"
+        );
+        let mir = Mir::parse(&text).unwrap();
+        let policy = "owned = ['Owner', 'PyHashTable']\ncalls = ['PyHashTable::<Owner>::pop_last']";
+        scan(&mir, policy, ScanMode::WholeCrate, false)
+            .unwrap()
+            .into_iter()
+            .map(|f| (f.operation, f.place))
+            .collect::<Vec<_>>()
+    };
+    let drop_site = |place: &str| ("drop".to_owned(), place.to_owned());
+    assert_eq!(check("take_entries", "std::vec::Vec<Owner>"), [drop_site("_3")]);
+    assert_eq!(check("pop_last", "Option<Owner>"), [drop_site("_3"), drop_site("_1")]);
+}
+
+#[test]
+fn forwarding_requires_the_return_type_to_preserve_the_payload() {
+    for (callee, input, output) in [
+        ("Box::<Owner>::new", "Owner", "Box<Option<Owner>>"),
+        (
+            "PyHashTable::<Owner>::take_entries",
+            "&mut PyHashTable<Owner>",
+            "Vec<Option<Owner>>",
+        ),
+    ] {
+        let text = format!(
+            "fn wrap(_1: {input}) -> {output} {{
+    let mut _0: {output};
+    bb0: {{
+        _0 = {callee}(move _1) -> [return: bb1, unwind continue];
+    }}
+    bb1: {{
+        return;
+    }}
+}}"
+        );
+        let mir = Mir::parse(&text).unwrap();
+        let policy = if input.starts_with("&mut") {
+            "owned = ['Owner', 'PyHashTable']"
+        } else {
+            "owned = ['Owner']"
+        };
+        let findings = scan(&mir, policy, ScanMode::WholeCrate, false).unwrap();
+        assert_eq!(findings.len(), 1, "{callee}: {findings:?}");
+        assert_eq!(findings[0].operation, format!("unmodeled call {callee}"));
+    }
+}
+
+#[test]
+fn configured_storage_accepts_only_the_named_field() {
+    let mir = Mir::parse(
+        r"
+fn save(_1: Owner, _2: Owner) -> state::Saved<'_> {
+    let mut _0: state::Saved<'_>;
+    bb0: {
+        _0 = state::Saved::<'_> { accepted: move _1, unchecked: move _2 };
+        return;
+    }
+}",
+    )
+    .unwrap();
+    let policy = "owned = ['Owner']\n[aggregate_storage]\n'state::Saved' = { __struct__ = ['accepted'] }";
+    let findings = scan(&mir, policy, ScanMode::WholeCrate, false).unwrap();
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].place, "_2");
+    assert_eq!(findings[0].operation, "unmodeled ownership transfer");
+}
+
+#[test]
+fn infers_nested_aggregate_owners_but_not_borrowers() {
+    let mir = Mir::parse(
+        r"
+fn discard(_1: state::Outer, _2: state::Borrowed) -> () {
+    bb0: {
+        drop(_1) -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        drop(_2) -> [return: bb2, unwind continue];
+    }
+    bb2: {
+        return;
+    }
+}
+fn wrap(_1: state::Record) -> state::Outer {
+    let mut _0: state::Outer;
+    bb0: {
+        _0 = Outer::Saved(move _1);
+        return;
+    }
+}
+fn save(_1: std::vec::Vec<Owner>) -> state::Record {
+    let mut _0: state::Record;
+    bb0: {
+        _0 = Record { field: move _1 };
+        return;
+    }
+}
+fn borrow(_1: &Owner) -> state::Borrowed {
+    let mut _0: state::Borrowed;
+    bb0: {
+        _0 = Borrowed { field: copy _1 };
+        return;
+    }
+}
+fn <impl at example.rs:1:1: 1:1>::drop_with(_1: Owner, _2: &mut ()) -> () {
+    bb0: {
+        return;
+    }
+}",
+    )
+    .unwrap();
+    for policy in ["owned = []", "owned = ['Owner']"] {
+        let findings = scan(&mir, policy, ScanMode::WholeCrate, false).unwrap();
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].function, "discard");
+        assert_eq!(findings[0].ty, "state::Outer");
+        assert_eq!(findings[0].operation, "drop");
+    }
+}
+
+#[test]
+fn return_places_qualify_only_their_scoped_owner_receiver() {
+    let text = r"
+fn slots::<impl at src/slots.rs:1:1: 1:20>::wrap(_1: Owner) -> slots::Record<'_, 7> {
+    let mut _0: one::slots::Record<'_, 7>;
+    bb0: {
+        _0 = slots::Record::<'_, 7> { value: move _1 };
+        return;
+    }
+}
+fn slots::<impl at src/slots.rs:8:1: 8:20>::drop_with(_1: slots::Record<'_, 7>, _2: &mut ()) -> () {
+    bb0: {
+        return;
+    }
+}
+fn discard(_1: one::slots::Record<'_, 7>, _2: two::slots::Record<'_, 7>, _3: one::slots::Record<'_, 42>) -> () {
+    bb0: {
+        drop(_1) -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        drop(_2) -> [return: bb2, unwind continue];
+    }
+    bb2: {
+        drop(_3) -> [return: bb3, unwind continue];
+    }
+    bb3: {
+        return;
+    }
+}";
+    let findings = |text: &str| {
+        scan(
+            &Mir::parse(text).unwrap(),
+            "owned = ['Owner']",
+            ScanMode::WholeCrate,
+            false,
+        )
+        .unwrap()
+        .into_iter()
+        .map(|finding| (finding.operation, finding.ty))
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        findings(text),
+        [("drop".to_owned(), "one::slots::Record<'_, 7>".to_owned())]
+    );
+    let unresolved = [("unmodeled ownership transfer".to_owned(), "Owner".to_owned())];
+    for other in ["slots::<impl at src/other.rs:8", "other::<impl at src/slots.rs:8"] {
+        assert_eq!(
+            findings(&text.replace("slots::<impl at src/slots.rs:8", other)),
+            unresolved
+        );
+    }
+    let conflict = r"
+fn slots::<impl at src/slots.rs:9:1: 9:20>::other() -> slots::Record<'_, 7> {
+    let mut _0: two::slots::Record<'_, 7>;
+    bb0: {
+        unreachable;
+    }
+}
+";
+    assert_eq!(findings(&format!("{text}{conflict}")), unresolved);
+}
+
+#[test]
+fn only_identity_conversions_stored_in_the_returned_product_forward_ownership() {
+    let text = r"
+fn Parcel::make(_1: impl Into<Owner>, _2: Owner) -> Parcel {
+    let mut _0: Parcel;
+    let _3: Owner;
+    bb0: {
+        _3 = <impl Into<Owner> as Into<Owner>>::into(move _1) -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        _0 = Parcel { name: move _3, item: move _2 };
+        return;
+    }
+}
+fn Parcel::wrap(_1: impl Into<Owner>, _2: Owner) -> Parcel {
+    let mut _0: Parcel;
+    bb0: {
+        _0 = Parcel::make::<impl Into<Owner>>(move _1, move _2) -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        return;
+    }
+}
+fn caller(_1: Owner, _2: Owner) -> Parcel {
+    let mut _0: Parcel;
+    bb0: {
+        _0 = Parcel::wrap::<Owner>(move _1, move _2) -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        return;
+    }
+}";
+    let calls = |text: &str| {
+        scan(
+            &Mir::parse(text).unwrap(),
+            "owned = ['Owner', 'Parcel']",
+            ScanMode::WholeCrate,
+            false,
+        )
+        .unwrap()
+        .into_iter()
+        .filter(|f| f.function == "caller")
+        .count()
+    };
+    assert_eq!(calls(text), 0);
+    let discard = text.replace("_0 = Parcel { name: move _3, item: move _2 };", "drop(_2) -> [return: bb2, unwind continue];\n    }\n    bb2: {\n        _0 = Parcel { name: move _3, item: const Owner };");
+    assert_eq!(calls(&discard), 2);
+    assert_eq!(calls(&text.replace("::wrap::<Owner>", "::wrap::<Other>")), 2);
+    assert_eq!(
+        calls(&text.replace("<impl Into<Owner> as Into<Owner>>::into", "unresolved_conversion")),
+        2
+    );
+}
+
+#[test]
+fn payload_constructors_forward_directly_and_as_result_mappers() {
+    let dir = tempdir().unwrap();
+    let source = dir.path().join("parcel.rs");
+    let header = "impl<T> Parcel<T>";
+    fs::write(&source, format!("{header} {{")).unwrap();
+    let text = r"
+fn parcel::<impl at SPAN>::pack(_1: T) -> parcel::Parcel<T> {
+    let mut _0: pkg::parcel::Parcel<T>;
+    bb0: {
+        _0 = parcel::Parcel::<T> { item: move _1 };
+        return;
+    }
+}
+fn direct(_1: Owner) -> () {
+    let _2: pkg::parcel::Parcel<Owner>;
+    bb0: {
+        _2 = parcel::Parcel::<Owner>::pack(move _1) -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        drop(_2) -> [return: bb2, unwind continue];
+    }
+    bb2: {
+        return;
+    }
+}
+fn mapped(_1: Result<Owner, ()>) -> Result<pkg::parcel::Parcel<Owner>, ()> {
+    let mut _0: Result<pkg::parcel::Parcel<Owner>, ()>;
+    bb0: {
+        _0 = Result::<Owner, ()>::map::<parcel::Parcel<Owner>, fn(Owner) -> parcel::Parcel<Owner> {parcel::Parcel::<Owner>::pack}>(move _1, parcel::Parcel::<Owner>::pack) -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        return;
+    }
+}".replace("SPAN", &format!("{}:1:1: 1:{}", source.display(), header.len()+1));
+    let findings = |text: &str| {
+        scan(
+            &Mir::parse(text).unwrap(),
+            "owned = ['Owner']",
+            ScanMode::WholeCrate,
+            false,
+        )
+        .unwrap()
+        .into_iter()
+        .map(|f| (f.function, f.operation))
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(findings(&text), [("direct".to_owned(), "drop".to_owned())]);
+    let lost = findings(&text.replace("_0 = parcel::Parcel::<T> { item: move _1 };", "drop(_1) -> [return: bb1, unwind continue];\n    }\n    bb1: {\n        _0 = replacement() -> [return: bb2, unwind continue];\n    }\n    bb2: {"));
+    assert_eq!(
+        lost.iter()
+            .filter(|(_, op)| op.starts_with("unmodeled call"))
+            .map(|(function, _)| function.as_str())
+            .collect::<Vec<_>>(),
+        ["direct", "mapped"]
+    );
+    assert!(
+        findings(&text.replace("pkg::parcel::Parcel<Owner>", "other::parcel::Parcel<Owner>"))
+            .iter()
+            .any(|(f, op)| f == "mapped" && op.starts_with("unmodeled call"))
+    );
+}
+
+#[test]
+fn enum_layout_distinguishes_unit_variants_from_payloads() {
+    let root = tempdir().unwrap();
+    let src = root.path().join("crates/monty/src");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(
+        src.join("lib.rs"),
+        "pub(crate) enum Choice {\n    Pending(Value),\n    Finished,\n}\n",
+    )
+    .unwrap();
+    let text = r"
+fn Choice::drop_with(_1: Choice, _2: &mut ()) -> () {
+    bb0: {
+        return;
+    }
+}
+fn caller(_1: Choice) -> () {
+    let _2: isize;
+    bb0: {
+        _2 = discriminant(_1);
+        switchInt(copy _2) -> [1: bb1, otherwise: bb2];
+    }
+    bb1: {
+        drop(_1) -> [return: bb2, unwind continue];
+    }
+    bb2: {
+        return;
+    }
+}";
+    for (case, expected) in [("1: bb1", 0), ("0: bb1", 1)] {
+        fs::write(root.path().join("test.mir"), text.replace("1: bb1", case)).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_monty-refcount-lint"))
+            .arg("test.mir")
+            .current_dir(root.path())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(expected), "{output:?}");
+    }
+}
+
+fn same_site(left: &Finding, right: &Finding) -> bool {
+    left.line == right.line && left.operation == right.operation && left.place == right.place && left.ty == right.ty
+}
+
+#[test]
+fn joins_retain_an_owner_unless_every_incoming_path_supplies_an_immediate() {
+    let text = r"
+fn value::Value::drop_with(_1: value::Value) -> () {
+    let mut _0: ();
+    bb0: {
+        return;
+    }
+}
+fn branch(_1: value::Value, _2: bool) -> () {
+    let mut _0: ();
+    let mut _3: value::Value;
+    bb0: {
+        switchInt(copy _2) -> [0: bb1, otherwise: bb2];
+    }
+    bb1: {
+        _3 = value::Value::None;
+        goto -> bb3;
+    }
+    bb2: {
+        _3 = move _1;
+        goto -> bb3;
+    }
+    bb3: {
+        drop(_3) -> [return: bb4, unwind continue];
+    }
+    bb4: {
+        return;
+    }
+}";
+    let check = |text: &str| {
+        let mir = Mir::parse(text).unwrap();
+        scan(&mir, "owned = ['value::Value']", ScanMode::WholeCrate, false)
+            .unwrap()
+            .len()
+    };
+    assert_eq!(check(text), 1);
+    assert_eq!(check(&text.replace("move _1;", "value::Value::Undefined;")), 0);
+    assert_eq!(
+        check(&text.replace("        switchInt", "        _2 = const false;\n        switchInt")),
+        0
+    );
+}
+
+#[test]
+fn optional_payload_proof_follows_the_tested_discriminant_not_the_old_place() {
+    let text = r"
+fn Owner::drop_with(_1: Owner) -> () {
+    let mut _0: ();
+    bb0: {
+        return;
+    }
+}
+fn branch(_1: Option<Owner>, _2: Option<Owner>) -> () {
+    let mut _0: ();
+    let mut _3: isize;
+    bb0: {
+        _3 = discriminant(_1);
+        switchInt(copy _3) -> [0: bb1, otherwise: bb2];
+    }
+    bb1: {
+        drop(_1) -> [return: bb3, unwind continue];
+    }
+    bb2: {
+        drop(_1) -> [return: bb3, unwind continue];
+    }
+    bb3: {
+        return;
+    }
+}";
+    let check = |text: &str| {
+        let mir = Mir::parse(text).unwrap();
+        scan(&mir, "owned = ['Owner']", ScanMode::WholeCrate, false)
+            .unwrap()
+            .into_iter()
+            .map(|f| f.block)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(check(text), ["bb2"]);
+    let replaced = text.replace(
+        "        switchInt(copy _3)",
+        "        _1 = move _2;\n        switchInt(copy _3)",
+    );
+    assert_eq!(check(&replaced), ["bb1", "bb2"]);
+    let borrowed = text.replace(
+        "        switchInt(copy _3)",
+        "        _4 = &mut _1;\n        switchInt(copy _3)",
+    );
+    assert_eq!(check(&borrowed), ["bb1", "bb2"]);
+}
+
+#[test]
+fn resolves_pyattrs_handlers_without_waiving_drops_in_their_bodies() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("handlers.rs");
+    for (attribute, trait_name, resolves) in [
+        ("#[pyattrs]", "PyAttrs", true),
+        (
+            "#[pyattrs(pytrait_adapters(\n    __len__,\n    __iter__\n))]",
+            "PyAttrs",
+            true,
+        ),
+        ("#[monty_macros::pyattrs(pytrait_adapters(__len__))]", "PyAttrs", true),
+        ("#[other::pyattrs(pytrait_adapters(__len__))]", "PyAttrs", false),
+        ("#[pyattrs(pytrait_adapters(__len__))]", "OtherTrait", false),
+    ] {
+        fs::write(&path, format!("{attribute}\nimpl {trait_name} for Methods {{\n}}\n")).unwrap();
+        let end_line = attribute.lines().count();
+        let end_col = attribute.lines().last().unwrap().len() + 1;
+        let handler = format!("<impl at {}:1:1: {end_line}:{end_col}>::handle", path.display());
+        let text = format!(
+            "fn {handler}(_1: &Receiver, _2: ArgValues) -> () {{
+    bb0: {{
+        drop(_2) -> [return: bb1, unwind continue];
+    }}
+    bb1: {{
+        return;
+    }}
+}}
+fn dispatch(_1: &Receiver, _2: ArgValues) -> () {{
+    let mut _0: ();
+    bb0: {{
+        _0 = Methods::handle(copy _1, move _2) -> [return: bb1, unwind continue];
+    }}
+    bb1: {{
+        return;
+    }}
+}}"
+        );
+        let mir = Mir::parse(&text).unwrap();
+        let findings = scan(&mir, "owned = ['ArgValues']", ScanMode::WholeCrate, false).unwrap();
+        let sites: Vec<_> = findings
+            .iter()
+            .map(|f| (f.function.as_str(), f.operation.as_str()))
+            .collect();
+        let mut expected = vec![(handler.as_str(), "drop")];
+        if !resolves {
+            expected.push(("dispatch", "unmodeled call Methods::handle"));
+        }
+        assert_eq!(sites, expected, "{attribute} on {trait_name}");
+    }
+}
+
+#[test]
+fn emitted_callee_handoff_requires_a_tracked_formal_parameter() {
+    let text = "\
+fn Owner::drop_with(_1: Owner) -> () {
+    let mut _0: ();
+    bb0: {
+        return;
+    }
+}
+fn concrete(_1: Owner) -> () {
+    let mut _0: ();
+    bb0: {
+        drop(_1) -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        return;
+    }
+}
+fn generic(_1: T) -> () {
+    let mut _0: ();
+    bb0: {
+        return;
+    }
+}
+fn handoff(_1: Owner, _2: Owner, _3: Owner) -> () {
+    let mut _0: ();
+    bb0: {
+        _0 = concrete(move _1) -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        _0 = generic::<Owner>(move _2) -> [return: bb2, unwind continue];
+    }
+    bb2: {
+        _0 = unknown(move _3) -> [return: bb3, unwind continue];
+    }
+    bb3: {
+        return;
+    }
+}";
+    let mir = Mir::parse(text).unwrap();
+    let findings = scan(&mir, "owned = ['Owner']", ScanMode::WholeCrate, false).unwrap();
+    let operations: Vec<_> = findings
+        .iter()
+        .map(|f| (f.function.as_str(), f.operation.as_str()))
+        .collect();
+    assert_eq!(
+        operations,
+        [
+            ("concrete", "drop"),
+            ("handoff", "unmodeled call generic::<Owner>"),
+            ("handoff", "unmodeled call unknown"),
+        ]
+    );
+}

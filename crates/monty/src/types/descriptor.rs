@@ -159,6 +159,7 @@ impl AttributeResolution<'_> {
                     Some(id) => bind_method(&method, id, vm),
                     None => method,
                 })
+                // drop-lint: ignore drop value::Value -- method is a builtin function, even when bound to a receiver.
             }
             Self::Class(class) => {
                 vm.heap.inc_ref(class);

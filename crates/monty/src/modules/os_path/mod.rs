@@ -644,6 +644,7 @@ fn data_attribute(value: &Value, attr: StaticStrings, vm: &mut VM<'_>) -> RunRes
     let name = Value::InternString(vm.interns.intern_static(attr));
     let getattr = Value::from(BuiltinsFunctions::Getattr);
     vm.evaluate_function(&getattr, ArgValues::Two(value.clone_with_heap(vm), name))
+    // drop-lint: ignore drop value::Value -- getattr is a builtin function, not a heap reference.
 }
 
 // ============================================================================

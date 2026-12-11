@@ -610,6 +610,7 @@ fn allocate_slices(
             .chunks_exact(groups)
             .map(|row| {
                 let mut values = TupleVec::with_capacity(row.len());
+                // drop-lint: ignore call &mut smallvec::SmallVec<[value::Value; 2]> — TODO: triage refcount finding.
                 values.extend(row.iter().map(copy));
                 Tuple::allocate(values, heap)
             })

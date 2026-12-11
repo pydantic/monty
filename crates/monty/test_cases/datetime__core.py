@@ -1,6 +1,7 @@
 # /// monty
 # call-external = true
 # ///
+# ruff: noqa: UP017 - deliberately testing old datetime.timezone.utc attribute
 import datetime
 import sys
 

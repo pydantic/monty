@@ -186,11 +186,10 @@ impl<C: ContainsHeap> DropWithContext<C> for CallResult {
             Self::External { args, .. } | Self::MethodCall { args, .. } => {
                 args.drop_with(heap);
             }
-            Self::OsCall(call) => call.drop_with(heap),
             Self::AttrLookup { effect, .. } => effect.drop_with(heap),
+            Self::OsCall(call) => drop(call),
             Self::FramePushed | Self::CallerRestored => {}
-            Self::OsCallWithEffect { call, effect } => {
-                call.drop_with(heap);
+            Self::OsCallWithEffect { effect, .. } => {
                 // Discarded before it ever became a `FrameExit`.
                 release_pending_effect(Some(effect), heap);
             }
@@ -441,6 +440,7 @@ impl<'h> VM<'h> {
 
         defer_drop!(obj, this);
         obj.py_value(this).py_call_attr(this, &attr, args)
+        // drop-lint: ignore drop std::option::Option<args::ArgValues> — TODO: triage refcount finding.
     }
 
     /// Evaluates a function in a synchronous position that cannot suspend to the host.
@@ -652,6 +652,7 @@ impl<'h> VM<'h> {
         };
 
         // Call the method (args_tuple guard drops at scope exit)
+        // drop-lint: ignore drop std::option::Option<value::Value> — TODO: triage refcount finding.
         let ((obj, _), this) = pending.into_parts();
         this.call_attr(obj, name_id, args)
     }
@@ -699,6 +700,7 @@ impl<'h> VM<'h> {
         };
 
         Ok(ArgValues::from_parts(copied_args, kwargs_values))
+        // drop-lint: ignore drop std::vec::Vec<value::Value> — TODO: triage refcount finding.
     }
 
     /// Builds `ArgValues` from positional args only.
@@ -764,6 +766,7 @@ impl<'h> VM<'h> {
         };
 
         Ok(ArgValues::from_parts(copied_args, kwargs_values))
+        // drop-lint: ignore drop std::vec::Vec<value::Value> — TODO: triage refcount finding.
     }
 
     // ========================================================================
@@ -806,6 +809,7 @@ impl<'h> VM<'h> {
 
         let callable = self.stack.remove(callable_index);
         debug_assert_exact_callable(&callable, func_id);
+        // drop-lint: ignore call &mut std::vec::Vec<value::Value> — TODO: triage refcount finding.
         self.stack
             .resize_with(callable_index + namespace_size, || Value::Undefined);
 
@@ -821,6 +825,7 @@ impl<'h> VM<'h> {
         ))?;
 
         Ok(CallResult::FramePushed)
+        // drop-lint: ignore 2 drop value::Value — TODO: triage refcount finding.
     }
 
     /// Creates a coroutine by moving exact positional arguments into its namespace.
@@ -834,6 +839,7 @@ impl<'h> VM<'h> {
 
         let coroutine = Coroutine::new(func_id, namespace, None);
         CallResult::Value(Value::allocate(coroutine, self.heap))
+        // drop-lint: ignore drop value::Value — TODO: triage refcount finding.
     }
 
     /// Calls an internal function, compiling it on first use.
@@ -857,6 +863,7 @@ impl<'h> VM<'h> {
         assert!(namespace_size >= N, "frozen function has too few local slots");
         let stack_base = vm.stack.len();
         vm.stack.extend(args);
+        // drop-lint: ignore call &mut std::vec::Vec<value::Value> — The N appended arguments fit in namespace_size.
         vm.stack.resize_with(stack_base + namespace_size, || Value::Undefined);
         let frame = CallFrame::new_function(
             &func.code,
@@ -1056,6 +1063,7 @@ impl<'h> VM<'h> {
     /// (which always passes an empty `cells` slice, since it only applies when
     /// `cell_var_slots`/`free_var_slots` are both empty).
     fn install_closure_cells(&mut self, func: &Function, cells: &[HeapId], namespace: &mut Vec<Value>) {
+        // drop-lint: ignore call &mut std::vec::Vec<value::Value> — TODO: triage refcount finding.
         namespace.resize_with(func.namespace_size, || Value::Undefined);
 
         for (i, &slot) in func.cell_var_slots.iter().enumerate() {
@@ -1063,11 +1071,13 @@ impl<'h> VM<'h> {
                 Some(param_idx) => mem::replace(&mut namespace[param_idx], Value::Undefined),
                 None => Value::Undefined,
             };
+            // drop-lint: ignore drop value::Value — TODO: triage refcount finding.
             namespace[slot.index()] = Value::allocate(CellValue(cell_value), self.heap);
         }
 
         for (i, &cell_id) in cells.iter().enumerate() {
             self.heap.inc_ref(cell_id);
+            // drop-lint: ignore drop value::Value — TODO: triage refcount finding.
             namespace[func.free_var_slots[i].index()] = Value::Ref(cell_id);
         }
     }
@@ -1120,6 +1130,7 @@ impl<'h> VM<'h> {
         // so it can return to the pool.
         let (mut namespace, this) = namespace_guard.into_parts();
         this.stack.append(&mut namespace);
+        // drop-lint: ignore drop std::vec::Vec<value::Value> — TODO: triage refcount finding.
         this.namespace_scratch = namespace;
         let (frame_namespace, this) = frame_namespace_guard.into_parts();
 

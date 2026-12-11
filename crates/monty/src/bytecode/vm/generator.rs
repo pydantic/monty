@@ -280,8 +280,10 @@ impl<C: ContainsHeap> DropWithContext<C> for RunningGenerator {
 /// Replaces the state of a generator held by a running frame.
 fn set_state(heap: &mut HeapReader<'_>, id: HeapId, state: GeneratorState) {
     if let HeapReadOutput::Generator(generator) = heap.read(id) {
+        // drop-lint: ignore drop bytecode::vm::generator::GeneratorState — TODO: triage refcount finding.
         generator.get_mut(heap).state = state;
     }
+    // drop-lint: ignore drop GeneratorState — TODO: triage refcount finding.
 }
 
 impl VM<'_> {
@@ -350,7 +352,9 @@ impl VM<'_> {
         if let HeapReadOutput::Generator(generator) = this.heap.read(id)
             && let GeneratorState::Running { stack, exceptions } = &mut generator.get_mut(this.heap).state
         {
+            // drop-lint: ignore drop std::vec::Vec<value::Value> — TODO: triage refcount finding.
             *stack = saved.stack;
+            // drop-lint: ignore drop std::vec::Vec<bytecode::vm::exceptions::CaughtException> — TODO: triage refcount finding.
             *exceptions = saved.exceptions;
         }
 
@@ -417,6 +421,7 @@ impl VM<'_> {
             } = mem::replace(&mut generator.state, GeneratorState::Completed)
             else {
                 unreachable!("a generator frame's generator is running")
+                // drop-lint: ignore drop bytecode::vm::generator::GeneratorState — TODO: triage refcount finding.
             };
             stack.extend(self.stack.drain(frame.stack_base()..));
             exceptions.extend(self.exception_stack.drain(frame.exception_stack_base()..));

@@ -81,11 +81,14 @@ pub(crate) fn bind<const N: usize>(
             return Ok(());
         }
         ArgValues::One(v) if spec.n_required_positional <= 1 && spec.n_positional >= 1 => {
+            // drop-lint: ignore drop std::option::Option<value::Value> — TODO: triage refcount finding.
             bound.slots[0] = Some(v);
             return Ok(());
         }
         ArgValues::Two(v1, v2) if spec.n_required_positional <= 2 && spec.n_positional >= 2 => {
+            // drop-lint: ignore drop std::option::Option<value::Value> — TODO: triage refcount finding.
             bound.slots[0] = Some(v1);
+            // drop-lint: ignore drop std::option::Option<value::Value> — TODO: triage refcount finding.
             bound.slots[1] = Some(v2);
             return Ok(());
         }
@@ -166,6 +169,7 @@ fn bind_slow<const N: usize>(
         return Err(positional_overflow_error(spec, n_pos, n_kw));
     }
     for slot in bound.slots.iter_mut().take(n_pos.min(spec.n_positional)) {
+        // drop-lint: ignore drop std::option::Option<value::Value> — TODO: triage refcount finding.
         *slot = state.pos.next();
     }
     // On (deferred) overflow without `*args` the excess stays in the iterator;

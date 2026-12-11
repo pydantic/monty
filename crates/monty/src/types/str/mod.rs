@@ -703,6 +703,8 @@ fn dict_pairs(x: &Value, vm: &mut VM<'_>) -> RunResult<Vec<(Value, Value)>> {
     Ok(guard.into_inner())
 }
 
+// drop-lint: ignore call std::result::Result<std::option::Option<value::Value>, exception_private::RunError> --
+// The __mod__ adapter forwards Err and Some(value), substituting NotImplemented only for None.
 #[pyattrs(pytrait_adapters(
     __len__,
     __iter__,

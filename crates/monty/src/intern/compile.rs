@@ -37,6 +37,7 @@ impl<'i> CompileInterns<'i> {
     /// Reserves the next IDs without modifying the committed tables.
     pub(crate) fn new(base: &'i Interns) -> Self {
         assert!(!base.compiling.replace(true), "overlapping compilations");
+        // drop-lint: ignore transfer std::option::Option<intern::compile::PendingInterns> — TODO: triage refcount finding.
         Self {
             base,
             pending: Some(PendingInterns::default()),
@@ -71,6 +72,7 @@ impl<'i> CompileInterns<'i> {
                 self.base.long_ints.push(entry);
             }
             for entry in pending.functions.drain(..) {
+                // drop-lint: ignore call std::boxed::Box<function::Function> — TODO: triage refcount finding.
                 self.base.functions.push(Box::new(entry));
             }
             for source in pending.sources.drain(..) {
@@ -231,6 +233,7 @@ impl<'i> CompileInterns<'i> {
         if let Some(pending) = &mut self.pending {
             pending.functions.push(function);
         } else {
+            // drop-lint: ignore call std::boxed::Box<function::Function> — TODO: triage refcount finding.
             self.base.functions.push(Box::new(function));
         }
         index

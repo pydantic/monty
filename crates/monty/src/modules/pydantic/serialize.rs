@@ -77,6 +77,7 @@ pub(crate) fn dump_python(
         pending_keys: Vec::new(),
         result: None,
     };
+    // drop-lint: ignore call &mut modules::pydantic::serialize::PySink -- TODO: triage
     let walked = Serializer::new(arena, options, Surface::Python).value(root, value, &mut sink, vm);
     match walked {
         Ok(()) => sink.result.take().expect("a walk emits one value").build(vm),
@@ -85,6 +86,7 @@ pub(crate) fn dump_python(
             Err(err)
         }
     }
+    // drop-lint: ignore drop modules::pydantic::serialize::PySink -- TODO: triage
 }
 
 /// `dump_json(instance, indent=, ensure_ascii=, exclude_none=)`: the document as `bytes`.
@@ -735,6 +737,7 @@ fn serialization_error(message: String) -> RunError {
 /// A `Value` naming heap entry `id` without owning a reference, for calls
 /// that only read it; never dropped, so it releases nothing.
 fn borrowed_ref(id: HeapId) -> ManuallyDrop<Value> {
+    // drop-lint: ignore call value::Value -- TODO: triage
     ManuallyDrop::new(Value::Ref(id))
 }
 
@@ -835,6 +838,8 @@ impl Out {
                 }
             }
             Self::Map(pairs) => {
+                // drop-lint: ignore call std::vec::Vec<(modules::pydantic::serialize::Out, modules::pydantic::serialize::Out)> -- TODO: triage
+                // drop-lint: ignore call types::dict::Dict -- TODO: triage
                 let mut building = DropGuard::new(Partial::new(Dict::new(), pairs), vm);
                 loop {
                     let (partial, vm) = building.as_parts_mut();
@@ -854,6 +859,7 @@ impl Out {
                 }
                 let (partial, vm) = building.into_parts();
                 Ok(Value::Ref(vm.heap.allocate(HeapData::Dict(partial.built))))
+                // drop-lint: ignore drop std::vec::Vec<(modules::pydantic::serialize::Out, modules::pydantic::serialize::Out)> -- TODO: triage
             }
         }
     }
@@ -861,6 +867,7 @@ impl Out {
 
 /// Builds every item, releasing the rest when one fails.
 fn build_all(items: Vec<Out>, vm: &mut VM<'_>) -> RunResult<Vec<Value>> {
+    // drop-lint: ignore call std::vec::Vec<modules::pydantic::serialize::Out> -- TODO: triage
     let mut building = DropGuard::new(Partial::new(Vec::with_capacity(items.len()), items), vm);
     loop {
         let (partial, vm) = building.as_parts_mut();
@@ -868,11 +875,14 @@ fn build_all(items: Vec<Out>, vm: &mut VM<'_>) -> RunResult<Vec<Value>> {
         let value = item.build(vm)?;
         partial.built.push(value);
     }
+    // drop-lint: ignore drop std::vec::Vec<modules::pydantic::serialize::Out> -- TODO: triage
     Ok(building.into_inner().built)
 }
 
 /// A set or frozenset from its items, in order.
 fn build_set(values: Vec<Value>, frozen: bool, vm: &mut VM<'_>) -> RunResult<Value> {
+    // drop-lint: ignore call std::vec::Vec<value::Value> -- TODO: triage
+    // drop-lint: ignore call types::set::Set -- TODO: triage
     let mut building = DropGuard::new(Partial::new(Set::with_capacity(values.len()), values), vm);
     loop {
         let (partial, vm) = building.as_parts_mut();
@@ -885,6 +895,7 @@ fn build_set(values: Vec<Value>, frozen: bool, vm: &mut VM<'_>) -> RunResult<Val
     } else {
         HeapData::Set(partial.built)
     })))
+    // drop-lint: ignore drop std::vec::Vec<value::Value> -- TODO: triage
 }
 
 /// A container being built from its pending items, both released together
@@ -939,6 +950,7 @@ impl PySink {
                 pairs.push((key, out));
             }
             Some(Out::Value(_)) => unreachable!("only containers are open"),
+            // drop-lint: ignore drop std::option::Option<modules::pydantic::serialize::Out> -- TODO: triage
             None => self.result = Some(out),
         }
     }

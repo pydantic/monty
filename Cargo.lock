@@ -2598,6 +2598,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "monty-refcount-lint"
+version = "1.7.0"
+dependencies = [
+ "regex",
+ "serde",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "monty-runtime"
 version = "1.7.0"
 dependencies = [

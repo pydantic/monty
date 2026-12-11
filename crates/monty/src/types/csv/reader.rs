@@ -366,10 +366,14 @@ impl<'d> Parser<'d> {
     fn save_field(&mut self, fields: &mut Vec<Value>, heap: &HeapReader<'_>) -> RunResult<()> {
         let quoting = self.dialect.quoting;
         let unquoted = self.unquoted_field;
-        let value = if unquoted && self.field_len == 0 && matches!(quoting, Quoting::Notnull | Quoting::Strings) {
+        let numeric = unquoted && self.field_len != 0 && matches!(quoting, Quoting::Nonnumeric | Quoting::Strings);
+        let number = numeric.then(|| parse_f64_from_str(&self.field)).transpose()?;
+        heap.tracker()
+            .check_growth(fields.len(), fields.capacity(), VALUE_SIZE)?;
+        let value = if let Some(number) = number {
+            Value::Float(number)
+        } else if unquoted && self.field_len == 0 && matches!(quoting, Quoting::Notnull | Quoting::Strings) {
             Value::None
-        } else if unquoted && self.field_len != 0 && matches!(quoting, Quoting::Nonnumeric | Quoting::Strings) {
-            Value::Float(parse_f64_from_str(&self.field)?)
         } else {
             // From the slice: one exact-size allocation, and the buffer keeps its capacity.
             Value::from_str(self.field.as_str(), heap)
@@ -377,8 +381,6 @@ impl<'d> Parser<'d> {
         self.field.clear();
         self.field_len = 0;
         self.unquoted_field = false;
-        heap.tracker()
-            .check_growth(fields.len(), fields.capacity(), VALUE_SIZE)?;
         fields.push(value);
         Ok(())
     }

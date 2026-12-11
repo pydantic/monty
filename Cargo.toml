@@ -12,6 +12,7 @@ members = [
     "crates/monty-python",
     "crates/monty-js",
     "crates/monty-apidoc",
+    "crates/monty-refcount-lint",
     "crates/monty-datatest",
     "crates/monty-pgo",
     "crates/monty-doctest",

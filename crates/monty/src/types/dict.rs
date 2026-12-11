@@ -251,6 +251,7 @@ impl Dict {
         if matches!(factory, Some(Value::Ref(_))) {
             self.contains_refs = true;
         }
+        // drop-lint: ignore drop types::dict::DictKind — TODO: triage refcount finding.
         self.kind = DictKind::defaultdict(factory);
     }
 
@@ -262,6 +263,7 @@ impl Dict {
 
     /// Marks this dict as a `collections.Counter`.
     pub fn make_counter(&mut self) {
+        // drop-lint: ignore drop types::dict::DictKind — TODO: triage refcount finding.
         self.kind = DictKind::counter();
     }
 
@@ -291,6 +293,7 @@ impl Dict {
     /// factory reference it carries.
     pub fn set_kind(&mut self, kind: DictKind) {
         self.contains_refs |= kind.contains_refs();
+        // drop-lint: ignore drop types::dict::DictKind — TODO: triage refcount finding.
         self.kind = kind;
     }
 
@@ -327,6 +330,7 @@ impl Dict {
         match self.kind.0.as_deref_mut() {
             Some(DictSpecial::Default(slot)) => mem::replace(slot, factory),
             None | Some(DictSpecial::Counter) => {
+                // drop-lint: ignore drop types::dict::DictKind — Neither old kind can own a factory.
                 self.kind = DictKind::defaultdict(factory);
                 None
             }
@@ -413,6 +417,7 @@ impl Dict {
             self.table.push(entry);
             Ok(None)
         }
+        // drop-lint: ignore 2 drop value::Value — TODO: triage refcount finding.
     }
 }
 
@@ -662,10 +667,9 @@ impl<'h> HeapReadMut<'h, Dict> {
         self.set_with(key, value, vm, GrowthCheck::Skip)
     }
 
-    /// Sets an interned-string key with no VM and no memory preflight, for a dump
-    /// upgrade that runs before any VM exists. Keys match by string content alone,
-    /// so this suits only a dict whose keys are all strings, such as a class namespace.
-    /// Returns the replaced value for the caller to drop.
+    /// Sets an interned-string key without a VM or memory preflight, returning the old value.
+    /// Only use on dicts with string keys: the probe compares string content without calling Python.
+    /// Callers enforcing memory limits must account for storage growth separately.
     pub(crate) fn set_interned_str(
         &self,
         key: StringId,
@@ -881,6 +885,7 @@ impl Dict {
         // Suspendable path
         // Unpacking a pair can also suspend.
         let extra = Self::init_sync(vm, None, mem::replace(extras, KwargsValues::Empty))?;
+        // drop-lint: ignore drop args::KwargsValues -- The discarded field was replaced with KwargsValues::Empty.
         let ((source, _), vm) = inputs.into_parts();
         vm.call_frozen_exact(
             FrozenFunction::Dict,
@@ -1167,6 +1172,7 @@ impl IntoIterator for Dict {
     type IntoIter = DictIntoIter;
     fn into_iter(mut self) -> Self::IntoIter {
         DictIntoIter(self.table.take_entries().into_iter())
+        // drop-lint: ignore drop types::dict::Dict — TODO: triage refcount finding.
     }
 }
 
@@ -1715,6 +1721,7 @@ impl HeapItem for Dict {
                 #[cfg(feature = "memory-model-checks")]
                 entry.value.dec_ref_forget();
             }
+            // drop-lint: ignore drop std::vec::Vec<types::dict::DictEntry> — The loop hands off and marks every owning key and value.
         }
     }
 }
@@ -2377,6 +2384,7 @@ impl<'heap> PyAttrs<'heap> for PyDictImpl {
         let mut dict = dict_guard.into_inner();
         dict.set_kind(kind);
         Ok(CallResult::Value(Value::allocate(dict, vm.heap)))
+        // drop-lint: ignore drop types::dict::DictKind — TODO: triage refcount finding.
     }
 }
 

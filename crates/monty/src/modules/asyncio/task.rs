@@ -224,6 +224,7 @@ fn start_external_future_task(vm: &mut VM<'_>, future_id: HeapId, handle: HeapId
             };
 
             let awaiter = Awaiter::user_task(handle, vm.heap);
+            // drop-lint: ignore drop asyncio::ExternalFutureState — TODO: triage refcount finding.
             future.get_mut(vm.heap).state = ExternalFutureState::Pending { awaiter: Some(awaiter) };
         }
         ExternalStart::Busy => vm.settle_task_handle(

@@ -516,6 +516,7 @@ impl<C: ContainsHeap> DropWithContext<C> for PatternArg {
         if let Self::Compiled(value) = self {
             value.drop_with(heap);
         }
+        // drop-lint: ignore drop PatternArg — TODO: triage refcount finding.
     }
 }
 
@@ -584,6 +585,7 @@ impl<C: ContainsHeap> DropWithContext<C> for ResolvedPattern {
             value.drop_with(heap);
         }
         // `Cached` holds only an `Rc<RePattern>` (no heap references); it drops here.
+        // drop-lint: ignore drop ResolvedPattern — TODO: triage refcount finding.
     }
 }
 

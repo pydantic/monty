@@ -359,6 +359,7 @@ fn counter_kwarg_deltas(kwargs: KwargsValues) -> Vec<(Value, Value)> {
         KwargsValues::Empty => Vec::new(),
         KwargsValues::Inline(kvs) => kvs.into_iter().map(|(id, v)| (Value::InternString(id), v)).collect(),
         KwargsValues::Pairs(kvs) => kvs,
+        // drop-lint: ignore call types::dict::DictIntoIter — TODO: triage refcount finding.
         KwargsValues::Dict(dict) => dict.into_iter().collect(),
     }
 }
@@ -420,6 +421,7 @@ pub(crate) fn counter_update_method<'h>(
     } else {
         dict_update(counter, ArgValues::Kwargs(kwargs), vm)
     }
+    // drop-lint: ignore 2 drop args::ArgPosIter — TODO: triage refcount finding.
 }
 
 /// `Counter.total()` — the sum of all counts.

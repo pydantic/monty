@@ -193,6 +193,7 @@ impl Type {
             "__class__" => Value::from(Self::Type),
             "mro" if self == Self::Type => Value::from(BuiltinsFunctions::TypeMro),
             "mro" => BoundMethod::allocate(Value::from(self), Value::from(BuiltinsFunctions::TypeMro), vm.heap),
+            // drop-lint: ignore drop value::Value — TODO: triage refcount finding.
             "__init_subclass__" => bind_init_subclass(Value::from(self), self.class_constant(attr, vm)?, vm.heap),
             _ => py_attrs::read_member(self, attr, None, vm)?,
         })

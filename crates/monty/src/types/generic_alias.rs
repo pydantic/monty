@@ -395,6 +395,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, GenericAlias> {
                 Ok(Some(CallResult::Value(Tuple::allocate(metadata, vm.heap))))
             }
             _ => match origin {
+                // drop-lint: ignore drop value::Value -- The temporary receiver is a builtin type.
                 AliasOrigin::Builtin(origin) => Value::from(origin).py_getattr(attr, vm).map(Some),
                 // CPython's `_BaseGenericAlias.__getattr__`: a dunder raises with
                 // the bare name, anything else is looked up on the origin.
@@ -457,6 +458,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, GenericAlias> {
                 let (_, vm) = args_guard.as_parts_mut();
                 let Some(CallResult::Value(value)) = self.py_getattr(attr, vm)? else {
                     unreachable!("the alias's own attributes and a dunder's error are plain values")
+                    // drop-lint: ignore drop bytecode::vm::call::CallResult — TODO: triage refcount finding.
                 };
                 let (args, vm) = args_guard.into_parts();
                 defer_drop!(value, vm);
@@ -509,6 +511,7 @@ fn none_to_none_type(key: Value, limit: usize, vm: &mut VM<'_>) -> RunResult<Val
             } else {
                 item
             });
+            // drop-lint: ignore drop value::Value — TODO: triage refcount finding.
         }
         converted
     };
@@ -833,6 +836,7 @@ pub(crate) fn call_alias_with(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Val
     } else {
         Ok(GenericAlias::allocate(origin, resolved.clone_with_heap(vm), vm))
     }
+    // drop-lint: ignore 2 drop value::Value — TODO: triage refcount finding.
 }
 
 /// Arguments of the private `alias_with` helper.

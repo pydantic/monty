@@ -32,6 +32,23 @@ values
     assert_eq!(run(code).unwrap(), MontyObject::list(vec![MontyObject::bool(true); 2]));
 }
 
+#[cfg(feature = "ref-count-return")]
+#[test]
+fn dump_option_errors_release_common_arguments() {
+    for call in [
+        "dump_python(1, mode=0, include=[])",
+        "dump_json(1, indent='bad', include=[])",
+        "dump_json(1, ensure_ascii=1, include=[])",
+    ] {
+        let code = format!(
+            "from pydantic import TypeAdapter\ntry:\n    TypeAdapter(int).{call}\nexcept TypeError:\n    pass\nelse:\n    assert False, 'expected TypeError'"
+        );
+        let mut run = MontyRun::new(code, "test.py", vec![], CompileOptions::default()).unwrap();
+        let output = run.run_ref_counts(vec![]).unwrap();
+        assert!(output.unreachable.is_empty(), "{call}: {:?}", output.unreachable);
+    }
+}
+
 #[test]
 fn json_integer_width_limit() {
     let code = "from pydantic import TypeAdapter\nTypeAdapter(int).dump_json(1 << (128 * 1024))";

@@ -14,7 +14,7 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    heap::{ContainsHeap, DropGuard, HeapData, HeapId, HeapReadOutput, HeapReader},
+    heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput, HeapReader},
     intern::StaticStrings,
     os_dispatch::PostConversionEffect,
     types::{
@@ -207,8 +207,8 @@ fn parse_json_bytes(bytes: &[u8], hooks: &NumberHooks<'_>, vm: &mut VM<'_>) -> R
     // without conflicting borrows. `mem::take` leaves `Default` in its place.
     let mut cache = mem::take(&mut vm.json_string_cache);
     let result = parse_json_value(&mut jiter, 0, &mut cache, hooks, vm);
-    // Always restore the cache before returning, regardless of success/failure.
-    vm.json_string_cache = cache;
+    // A numeric hook can re-enter `json.loads` and populate the VM's cache.
+    mem::replace(&mut vm.json_string_cache, cache).drop_with(vm.heap);
     let value = result.map_err(|error| match error {
         JsonLoadError::Parse(error) => json_number_out_of_range_to_run_error(&error, bytes)
             .unwrap_or_else(|| json_error_to_run_error(&error, bytes)),
@@ -237,7 +237,7 @@ pub(crate) fn materialize_json_value(
     let hooks = NumberHooks::default();
     let mut cache = mem::take(&mut vm.json_string_cache);
     let result = parse_json_value_from_peek(peek, jiter, depth, &mut cache, &hooks, vm);
-    vm.json_string_cache = cache;
+    mem::replace(&mut vm.json_string_cache, cache).drop_with(vm.heap);
     result
 }
 

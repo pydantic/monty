@@ -219,14 +219,13 @@ assert sorted([5]) == [5]
 assert sorted(['c', 'a', 'b']) == ['a', 'b', 'c']
 
 # sorted with heap-allocated strings (from split)
-assert sorted('banana,apple,cherry'.split(',')) == ['apple', 'banana', 'cherry']
-
+assert sorted('banana,apple,cherry'.split(',')) == ['apple', 'banana', 'cherry']  # noqa - split to heap-allocate
 # sorted with multi-char string literals (heap-allocated)
 assert sorted(['banana', 'apple', 'cherry']) == ['apple', 'banana', 'cherry']
 
 # min/max with heap-allocated strings
-assert min('banana,apple,cherry'.split(',')) == 'apple'
-assert max('banana,apple,cherry'.split(',')) == 'cherry'
+assert min('banana,apple,cherry'.split(',')) == 'apple'  # noqa - split to heap-allocate
+assert max('banana,apple,cherry'.split(',')) == 'cherry'  # noqa - split to heap-allocate
 
 # sorted with negative numbers
 assert sorted([-3, 1, -2, 2]) == [-3, -2, 1, 2]

@@ -74,6 +74,7 @@ impl RunProgress {
             Self::FunctionCall(call) => Some(call),
             _ => None,
         }
+        // drop-lint: ignore drop RunProgress — TODO: triage refcount finding.
     }
 
     /// Consumes the progress and returns the [`OsCall`] struct if this is an OS call.
@@ -83,6 +84,7 @@ impl RunProgress {
             Self::OsCall(call) => Some(call),
             _ => None,
         }
+        // drop-lint: ignore drop RunProgress — TODO: triage refcount finding.
     }
 
     /// Consumes the progress and returns the final value if execution completed.
@@ -92,6 +94,7 @@ impl RunProgress {
             Self::Complete(value) => Some(value),
             _ => None,
         }
+        // drop-lint: ignore drop RunProgress — TODO: triage refcount finding.
     }
 
     /// Consumes the progress and returns the [`ResolveFutures`] struct.
@@ -101,6 +104,7 @@ impl RunProgress {
             Self::ResolveFutures(state) => Some(state),
             _ => None,
         }
+        // drop-lint: ignore drop RunProgress — TODO: triage refcount finding.
     }
 
     /// Consumes the progress and returns the [`NameLookup`] struct.
@@ -110,6 +114,7 @@ impl RunProgress {
             Self::NameLookup(lookup) => Some(lookup),
             _ => None,
         }
+        // drop-lint: ignore drop RunProgress — TODO: triage refcount finding.
     }
 }
 
@@ -973,6 +978,7 @@ pub(crate) fn resume_with_result(
                 }
                 effect => {
                     // Other effects have rollback in `resume_with_exception`.
+                    // drop-lint: ignore drop std::option::Option<os_dispatch::PendingEffect> — TODO: triage refcount finding.
                     vm.pending_effect = effect;
                     vm.resume_with_exception(exc.into())
                 }
@@ -999,6 +1005,7 @@ fn resume_run(
     let mut state_guard = DropGuard::new(state, &mut heap);
     let (state, heap_ref) = state_guard.as_parts_mut();
     let (converted, vm_state) = resume_vm(snapshot, &mut executor, state, heap_ref, print, execute);
+    // drop-lint: ignore call std::option::Option<bytecode::vm::VMSnapshot> — TODO: triage refcount finding.
     let vm_state = vm_state.map(|snapshot| SuspendedExecution {
         state: state_guard.into_inner(),
         snapshot,
@@ -1016,6 +1023,7 @@ pub(crate) fn resume_vm(
     print: PrintWriter<'_>,
     execute: impl FnOnce(&mut VM<'_>) -> Result<FrameExit, RunError>,
 ) -> (ConvertedExit, Option<VMSnapshot>) {
+    // drop-lint: ignore transfer VMSnapshot — TODO: triage refcount finding.
     heap.with(&mut (executor, state, print), |reader, (executor, state, print)| {
         let mut vm = VM::restore(
             snapshot,
@@ -1151,6 +1159,7 @@ pub(crate) fn convert_frame_exit(result: RunResult<FrameExit>, vm: &mut VM<'_>) 
             let position = vm.suspension_position();
             // The point of no return: the call is the host's, so a matching
             // `resume` is guaranteed. Every other destination drops it.
+            // drop-lint: ignore drop std::option::Option<os_dispatch::PendingEffect> — TODO: triage refcount finding.
             vm.pending_effect = effect;
             // Only a call a future may answer can be answered eagerly.
             let allow_eager_await = OsFunctionCall::accepts_future(function_call.name()) && vm.allow_eager_await();
@@ -1212,6 +1221,7 @@ pub(crate) fn convert_frame_exit(result: RunResult<FrameExit>, vm: &mut VM<'_>) 
             let position = vm.suspension_position();
             // The lookup is the host's now, so a `resume` is guaranteed to
             // consume the effect (or the next `convert_frame_exit` releases it).
+            // drop-lint: ignore drop std::option::Option<bytecode::vm::attr::PendingLookupEffect> — TODO: triage refcount finding.
             vm.pending_lookup_effect = effect;
             ConvertedExit::NameLookup {
                 name,

@@ -27,6 +27,9 @@ env:
 jobs:
   lint:
     runs-on: ubuntu-latest
+    env:
+      # Keep in sync with REFCOUNT_NIGHTLY in Makefile.
+      REFCOUNT_NIGHTLY: nightly-2026-08-31
 
     steps:
       - uses: actions/checkout@v7.0.1
@@ -100,6 +103,15 @@ jobs:
 
       - name: Test the vendoring tools
         run: uv run pytest scripts/test_vendor_*.py
+
+      - name: Install the nightly pinned for refcount MIR
+        run: rustup toolchain install "$REFCOUNT_NIGHTLY" --profile minimal
+
+      - name: Test the refcount checker
+        run: cargo +"$REFCOUNT_NIGHTLY" test -p monty-refcount-lint
+
+      - name: Enforce refcount policy
+        run: make lint-refcounts
 
       - name: Check vendored typeshed stubs are in sync
         run: make check-typeshed

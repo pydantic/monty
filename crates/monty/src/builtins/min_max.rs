@@ -128,39 +128,33 @@ fn run_min_max(
             return Err(default_with_multiple_args(func_name));
         }
 
+        let remaining = args.drain(..);
+        defer_drop_mut!(remaining, vm);
+        let mut result_guard = DropGuard::new(first_arg, vm);
+        let (result, vm) = result_guard.as_parts_mut();
         if let Some(key_fn) = key_fn {
-            let mut result_guard = DropGuard::new(first_arg, vm);
-            {
-                let (result, vm) = result_guard.as_parts_mut();
-                let result_key = evaluate_key(result.clone_with_heap(vm), key_fn, vm)?;
-                defer_drop_mut!(result_key, vm);
+            let result_key = evaluate_key(result.clone_with_heap(vm), key_fn, vm)?;
+            defer_drop_mut!(result_key, vm);
 
-                for item in args.drain(..) {
-                    defer_drop_mut!(item, vm);
-                    let item_key = evaluate_key(item.clone_with_heap(vm), key_fn, vm)?;
-                    defer_drop_mut!(item_key, vm);
+            for item in remaining {
+                defer_drop_mut!(item, vm);
+                let item_key = evaluate_key(item.clone_with_heap(vm), key_fn, vm)?;
+                defer_drop_mut!(item_key, vm);
 
-                    if candidate_wins(result_key, item_key, is_min, vm)? {
-                        mem::swap(result, item);
-                        mem::swap(result_key, item_key);
-                    }
+                if candidate_wins(result_key, item_key, is_min, vm)? {
+                    mem::swap(result, item);
+                    mem::swap(result_key, item_key);
                 }
             }
-            Ok(result_guard.into_inner())
         } else {
-            let mut result_guard = DropGuard::new(first_arg, vm);
-            let (result, vm) = result_guard.as_parts_mut();
-
-            for item in args.drain(..) {
+            for item in remaining {
                 defer_drop_mut!(item, vm);
-
                 if candidate_wins(result, item, is_min, vm)? {
                     mem::swap(result, item);
                 }
             }
-
-            Ok(result_guard.into_inner())
         }
+        Ok(result_guard.into_inner())
     }
 }
 

@@ -134,6 +134,18 @@ lint-rs:  ## Lint Rust code with clippy and import checks
 	cargo clippy --workspace --tests --all-features -- -D warnings
 	./scripts/check_imports.py
 
+# Keep in sync with the refcount gate in .github/workflows/ci.yml.
+REFCOUNT_NIGHTLY := nightly-2026-08-31
+
+.PHONY: lint-refcounts
+lint-refcounts: ## Check Monty's reference-count ownership against MIR (requires nightly-2026-08-31)
+	@set -eu; \
+		mir_dir=$$(mktemp -d); \
+		trap 'rm -rf "$$mir_dir"' EXIT; \
+		mir="$$mir_dir/monty.mir"; \
+		cargo +$(REFCOUNT_NIGHTLY) rustc -p monty --lib --features memory-model-checks -- -Zmir-include-spans=yes --emit=mir="$$mir"; \
+		cargo +$(REFCOUNT_NIGHTLY) run --quiet --release -p monty-refcount-lint -- "$$mir"
+
 .PHONY: clippy-fix
 clippy-fix: ## Fix Rust code with clippy
 	cargo clippy --workspace --tests -p monty-bench --benches --all-features --fix --allow-dirty

@@ -221,6 +221,7 @@ pub(crate) fn compile_and_push(
             let (namespace, vm) = namespace_guard.into_parts();
             let pushed = vm.push_snippet_frame(func_id, Some(overlay), namespace);
             if pushed.is_ok() {
+                // drop-lint: ignore call &mut std::vec::Vec<value::Value> — TODO: triage refcount finding.
                 vm.globals.resize_with(vm.global_names.len(), || Value::Undefined);
             } else {
                 vm.global_names.truncate(globals_len);
@@ -370,6 +371,7 @@ fn compile_snippet<'h>(
 
     overlay.push_function(function);
     Ok((func_id, overlay))
+    // drop-lint: ignore drop function::Function — TODO: triage refcount finding.
 }
 
 /// The snippet's text: a `str`, or `bytes` decoded as UTF-8.

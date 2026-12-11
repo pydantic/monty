@@ -539,6 +539,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
     fn new(interns: &'a mut CompileInterns<'i>, is_module_scope: bool, frame_locals: u16, flags: ScopeFlags) -> Self {
         let mut code = CodeBuilder::new();
         code.new_code_region(0);
+        // drop-lint: ignore transfer bytecode::builder::CodeBuilder — TODO: triage refcount finding.
         Self {
             code,
             interns,
