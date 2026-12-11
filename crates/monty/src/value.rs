@@ -30,8 +30,8 @@ use crate::{
     py_value::PyValue,
     string_builder::StringBuilder,
     types::{
-        Bytes, BytesIterator, CmpOrder, Complex, HeapStr, LazyHeapSet, LongInt, Property, PyTrait, Tuple, Type,
-        TypeRef,
+        Bytes, BytesIterator, CmpOrder, Complex, HeapStr, LazyHeapSet, LongInt, NamedTuple, Property, PyTrait, Tuple,
+        Type, TypeRef,
         bytes::PyBytes,
         decimal,
         instance::{class_defines, instance_getattr, instance_str, instance_user_eq, subclass_overrides},
@@ -956,15 +956,9 @@ impl Value {
     /// `namedtuple` type, belongs to its class object.
     #[must_use]
     pub(crate) fn py_class(&self, vm: &VM<'_>) -> TypeRef {
-        match self {
-            Self::Ref(id)
-                if let HeapData::NamedTuple(nt) = vm.heap.get(*id)
-                    && let Some(class_id) = nt.class_id() =>
-            {
-                TypeRef::Class(class_id)
-            }
-            _ => self.py_type(vm),
-        }
+        self.get_as::<NamedTuple>(vm.heap)
+            .and_then(NamedTuple::class_id)
+            .map_or_else(|| self.py_type(vm), TypeRef::Class)
     }
 
     /// Whether this is an instance of a user-defined class (`HeapData::Instance`).
@@ -1002,9 +996,7 @@ impl Value {
 
     /// Borrows even heap-backed names while the caller formats a diagnostic.
     pub(crate) fn py_type_name_ref<'a>(&self, vm: &'a VM<'_>) -> &'a str {
-        if let Self::Ref(id) = self
-            && let HeapData::NamedTuple(tuple) = vm.heap.get(*id)
-        {
+        if let Some(tuple) = self.get_as::<NamedTuple>(vm.heap) {
             return tuple.name_either().as_str(vm.heap, vm.interns);
         }
         match self.py_type(vm) {

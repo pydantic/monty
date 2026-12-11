@@ -376,13 +376,8 @@ fn require_instance(this: &Value, qualname: &str, vm: &VM<'_>) -> RunResult<Heap
 /// of the matching kind — the test the VM's dunder paths make before taking
 /// the direct route.
 pub(crate) fn generated_method(class_id: HeapId, dunder: &str, vm: &VM<'_>) -> Option<HeapId> {
-    match class_dunder(class_id, dunder, vm) {
-        Some(Value::Ref(id)) => match vm.heap.get(*id) {
-            HeapData::DataclassMethod(method) if <&'static str>::from(method.kind.dunder()) == dunder => Some(*id),
-            _ => None,
-        },
-        _ => None,
-    }
+    let method = class_dunder(class_id, dunder, vm)?.read_as::<DataclassMethod>(vm.heap)?;
+    (<&'static str>::from(method.get(vm.heap).kind.dunder()) == dunder).then(|| method.id())
 }
 
 /// [`generated_method`] for a repr/eq/hash dunder, returning its field names.

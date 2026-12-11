@@ -229,8 +229,7 @@ fn operand_kind(value: &Value, vm: &VM<'_>) -> Option<Operand> {
 /// tuple (a namedtuple key is one member, as in CPython). Preflights the
 /// clone like `clone_all_pairs`.
 pub(crate) fn tuple_items(value: &Value, vm: &mut VM<'_>) -> RunResult<Option<Vec<Value>>> {
-    let Value::Ref(id) = value else { return Ok(None) };
-    let HeapData::Tuple(tuple) = vm.heap.get(*id) else {
+    let Some(tuple) = value.get_as::<Tuple>(vm.heap) else {
         return Ok(None);
     };
     let items = tuple.as_slice();
@@ -242,8 +241,7 @@ pub(crate) fn tuple_items(value: &Value, vm: &mut VM<'_>) -> RunResult<Option<Ve
 
 /// Owned clones of a union's members, or `None` when `value` is not a union.
 fn tuple_items_of_union(value: &Value, vm: &mut VM<'_>) -> RunResult<Option<Vec<Value>>> {
-    let Value::Ref(id) = value else { return Ok(None) };
-    let HeapData::Union(union) = vm.heap.get(*id) else {
+    let Some(union) = value.get_as::<Union>(vm.heap) else {
         return Ok(None);
     };
     let args = union.args(vm.heap);
