@@ -4546,7 +4546,10 @@ fn reset_test_worker(config: pb::Configure) -> ChildProc {
 
 fn reset_worker(child: &mut ChildProc) {
     child.send(pb::client_request::Kind::Reset(pb::Reset {}));
-    assert!(matches!(child.recv(), pb::worker_event::Kind::Ok(_)));
+    match child.recv() {
+        pb::worker_event::Kind::Ok(_) => {}
+        other => panic!("expected Ok for Reset, got {other:?}"),
+    }
 }
 
 fn assert_reset_reuses_worker(mut child: ChildProc) {
