@@ -1980,29 +1980,21 @@ fn split_whitespace_n(mut remaining: &str, mut maxsplit: usize, reverse: bool) -
 /// Supports both positional and keyword arguments for keepends.
 fn parse_splitlines_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<bool> {
     let SplitlinesArgs { keepends } = SplitlinesArgs::from_args(args, vm)?;
-    let result = keepends.as_ref().is_some_and(value_is_truthy);
+    let Some(keepends) = keepends else {
+        return Ok(false);
+    };
+    let result = keepends.py_bool(vm);
     keepends.drop_with(vm.heap);
-    Ok(result)
+    result
 }
 
-/// Argument shape for `str.splitlines(keepends=False)`. CPython evaluates
-/// `keepends` for truthiness rather than strict-typing, so the field stays as
-/// a raw `Value` for `value_is_truthy` to inspect.
+/// Argument shape for `str.splitlines(keepends=False)`. CPython accepts any
+/// value and tests its truthiness.
 #[derive(FromArgs)]
 #[from_args(name = "splitlines", at_most_total)]
 struct SplitlinesArgs {
     #[from_args(default)]
     keepends: Option<Value>,
-}
-
-/// Checks if a value is truthy for bool conversion.
-fn value_is_truthy(v: &Value) -> bool {
-    match v {
-        Value::Bool(b) => *b,
-        Value::Int(i) => *i != 0,
-        Value::None => false,
-        _ => true, // Most other values are truthy
-    }
 }
 
 // =============================================================================
