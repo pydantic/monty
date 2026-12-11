@@ -399,8 +399,7 @@
 "test.test_decorators.TestDecorators.test_memoize" = "Monty does not allow setting a function's __name__."
 "test.test_decorators.TestDecorators.test_staticmethod" = "Monty builds a new function __annotations__ dict on each access, and a staticmethod's repr omits its function."
 [suites."test_defaultdict.py".exclude]
-"test.test_defaultdict.TestDefaultDict.test_basic" = "Deleting defaultdict.default_factory removes the attribute instead of resetting it to None."
-"test.test_defaultdict.TestDefaultDict.test_factory_conflict_with_set_value" = "Monty returns the value already inserted by a recursive default factory."
+"test.test_defaultdict.TestDefaultDict.test_basic" = "Monty stores the display string rather than a non-string key in KeyError.args."
 "test.test_defaultdict.TestDefaultDict.test_keyerror_without_factory" = "Monty stores the display string rather than a non-string key in KeyError.args."
 "test.test_defaultdict.TestDefaultDict.test_pickling" = "Monty does not provide pickle."
 "test.test_defaultdict.TestDefaultDict.test_recursive_repr" = "Monty does not support subclassing defaultdict."
