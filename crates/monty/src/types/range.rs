@@ -13,6 +13,7 @@ use std::{
 };
 
 use monty_macros::pyattrs;
+use monty_types::ResourceTracker;
 use num_bigint::BigInt;
 use num_integer::{Integer, div_ceil};
 use num_traits::{FromPrimitive, One, Signed, ToPrimitive, Zero};
@@ -26,7 +27,7 @@ use crate::{
     heap::{HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
     py_attrs::PyAttrs,
-    resource_checks::check_mult_size,
+    resource_checks::{check_div_size, check_mult_size},
     types::{
         Complex, LazyHeapSet, LongInt, PyTrait, Slice, Type, TypeRef,
         long_int::{bigint_cmp_i64, bigint_eq_i64, bigint_repr_fmt, wide_i128_into_value},
@@ -175,10 +176,9 @@ impl Range {
     }
 
     /// Checks if an `i64` value is contained within this range (O(1)).
-    #[must_use]
-    pub fn contains_i64(&self, n: i64) -> bool {
+    pub fn contains_i64(&self, n: i64, tracker: &ResourceTracker) -> RunResult<bool> {
         match self {
-            Self::Small { start, stop, step } => contains_i64_small(*start, *stop, *step, n),
+            Self::Small { start, stop, step } => Ok(contains_i64_small(*start, *stop, *step, n)),
             Self::Big(big) => {
                 let in_bounds = if big.step.is_positive() {
                     bigint_cmp_i64(&big.start, n) != Ordering::Greater
@@ -187,19 +187,19 @@ impl Range {
                     bigint_cmp_i64(&big.start, n) != Ordering::Less && bigint_cmp_i64(&big.stop, n) == Ordering::Less
                 };
                 if !in_bounds {
-                    return false;
+                    return Ok(false);
                 }
-                ((BigInt::from(n) - &big.start) % &big.step).is_zero()
+                check_div_size(big.start.bits().max(64).saturating_add(1), tracker)?;
+                Ok(((BigInt::from(n) - &big.start) % &big.step).is_zero())
             }
         }
     }
 
     /// Checks if an arbitrary-precision integer is contained within this range (O(1)).
-    #[must_use]
-    pub fn contains_bigint(&self, n: &BigInt) -> bool {
+    pub fn contains_bigint(&self, n: &BigInt, tracker: &ResourceTracker) -> RunResult<bool> {
         match self {
             Self::Small { start, stop, step } => {
-                n.to_i64().is_some_and(|i| contains_i64_small(*start, *stop, *step, i))
+                Ok(n.to_i64().is_some_and(|i| contains_i64_small(*start, *stop, *step, i)))
             }
             Self::Big(big) => {
                 let in_bounds = if big.step.is_positive() {
@@ -208,9 +208,10 @@ impl Range {
                     n <= &big.start && n > &big.stop
                 };
                 if !in_bounds {
-                    return false;
+                    return Ok(false);
                 }
-                ((n - &big.start) % &big.step).is_zero()
+                check_div_size(n.bits().max(big.start.bits()).saturating_add(1), tracker)?;
+                Ok(((n - &big.start) % &big.step).is_zero())
             }
         }
     }
@@ -407,11 +408,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Range> {
     /// O(1) containment: test the bounds and step alignment of an equal integer.
     fn py_contains_impl(&self, item: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         let range = self.get(vm.heap);
+        let tracker = vm.heap.tracker();
         let real = match item {
-            Value::Int(i) => return Ok(Some(range.contains_i64(*i))),
-            Value::Bool(b) => return Ok(Some(range.contains_i64(i64::from(*b)))),
+            Value::Int(i) => return Ok(Some(range.contains_i64(*i, tracker)?)),
+            Value::Bool(b) => return Ok(Some(range.contains_i64(i64::from(*b), tracker)?)),
             Value::Float(f) => *f,
-            _ if let Some(bi) = item.as_long_int(vm) => return Ok(Some(range.contains_bigint(bi))),
+            _ if let Some(bi) = item.as_long_int(vm) => return Ok(Some(range.contains_bigint(bi, tracker)?)),
             _ => match item.get_as::<Complex>(vm.heap) {
                 Some(z) if z.imag == 0.0 => z.real,
                 _ => return Ok(Some(false)),
@@ -433,7 +435,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Range> {
             }
             Range::Big(_) => {
                 let n = BigInt::from_f64(real).expect("finite integer f64 converts to BigInt");
-                Ok(Some(range.contains_bigint(&n)))
+                Ok(Some(range.contains_bigint(&n, tracker)?))
             }
         }
     }
@@ -653,11 +655,16 @@ impl<'heap> PyAttrs<'heap> for PyRangeImpl {
         let value = args.get_one_arg("range.count", vm.heap)?;
         defer_drop!(value, vm);
 
+        let tracker = vm.heap.tracker();
         match value {
-            Value::Int(v) => return Ok(Value::Int(i64::from(range.get(vm.heap).contains_i64(*v)))),
-            Value::Bool(v) => return Ok(Value::Int(i64::from(range.get(vm.heap).contains_i64(i64::from(*v))))),
+            Value::Int(v) => return Ok(Value::Int(i64::from(range.get(vm.heap).contains_i64(*v, tracker)?))),
+            Value::Bool(v) => {
+                return Ok(Value::Int(i64::from(
+                    range.get(vm.heap).contains_i64(i64::from(*v), tracker)?,
+                )));
+            }
             _ if let Some(bi) = value.as_long_int(vm) => {
-                return Ok(Value::Int(i64::from(range.get(vm.heap).contains_bigint(bi))));
+                return Ok(Value::Int(i64::from(range.get(vm.heap).contains_bigint(bi, tracker)?)));
             }
             _ => {}
         }
@@ -733,7 +740,7 @@ impl<'heap> PyAttrs<'heap> for PyRangeImpl {
                     }
                 }
                 Range::Big(big) => {
-                    if range.get(vm.heap).contains_i64(v) {
+                    if range.get(vm.heap).contains_i64(v, vm.heap.tracker())? {
                         let idx = (BigInt::from(v) - &big.start) / &big.step;
                         Ok(LongInt::new(idx).into_value(vm.heap))
                     } else {
@@ -744,7 +751,7 @@ impl<'heap> PyAttrs<'heap> for PyRangeImpl {
         }
         if let Some(bi) = value.as_long_int(vm) {
             let r = range.get(vm.heap);
-            if r.contains_bigint(bi) {
+            if r.contains_bigint(bi, vm.heap.tracker())? {
                 let idx = (bi - r.start_cow().as_ref()) / r.step_cow().as_ref();
                 return Ok(LongInt::new(idx).into_value(vm.heap));
             }
@@ -1001,7 +1008,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, RangeIterator> {
 
 #[cfg(test)]
 mod tests {
+    use monty_types::ResourceLimits;
+
     use super::*;
+    use crate::exception_private::RunError;
 
     #[derive(serde::Serialize)]
     struct LegacyRange {
@@ -1073,5 +1083,20 @@ mod tests {
         let bytes = minicbor_serde::to_vec(&big_iter).unwrap();
         let decoded: RangeIterator = minicbor_serde::from_slice(&bytes).unwrap();
         assert!(matches!(decoded, RangeIterator::Big(_)));
+    }
+
+    #[test]
+    fn big_range_contains_respects_memory_limit() {
+        // Operand wider than LARGE_RESULT_THRESHOLD (100 KiB = 800_000 bits)
+        // must trip a tight max_memory limit before running BigInt subtraction/remainder.
+        let huge_stop = BigInt::from(1_i64) << 1_000_000;
+        let huge_probe = BigInt::from(1_i64) << 999_999;
+        let range = Range::from_bigints(BigInt::ZERO, huge_stop, BigInt::from(3));
+        let tracker = ResourceTracker::new(ResourceLimits::default().max_memory(1024));
+        let err = range.contains_bigint(&huge_probe, &tracker).unwrap_err();
+        assert!(matches!(
+            err,
+            RunError::UncatchableExc(exc) if exc.exc.exc_type() == ExcType::MemoryError
+        ));
     }
 }
