@@ -1322,7 +1322,37 @@ except TypeError as e:
     else:
         assert str(e) == 'unsupported type for timedelta days component: str', f'td non-int days: {e}'
 
-# timedelta: kw_only milliseconds as wrong type — exercises the kw_only path
+# timedelta: all seven arguments accepted positionally
+assert datetime.timedelta(1, 2, 3, 4, 5, 6, 7) == datetime.timedelta(
+    days=1, seconds=2, microseconds=3, milliseconds=4, minutes=5, hours=6, weeks=7
+)
+assert datetime.timedelta(0, 0, 0, 500) == datetime.timedelta(milliseconds=500)
+assert datetime.timedelta(0, 0, 0, 0, 2) == datetime.timedelta(minutes=2)
+assert datetime.timedelta(0, 0, 0, 0, 0, 3) == datetime.timedelta(hours=3)
+assert datetime.timedelta(0, 0, 0, 0, 0, 0, 1) == datetime.timedelta(weeks=1)
+assert datetime.timedelta(1, 2, 3, 4, hours=6) == datetime.timedelta(
+    days=1, seconds=2, microseconds=3, milliseconds=4, hours=6
+)
+
+try:
+    datetime.timedelta(1, 2, 3, 4, 5, 6, 7, 8)
+    assert False, 'timedelta with 8 positional args should raise TypeError'
+except TypeError as e:
+    assert str(e) == 'timedelta() takes at most 7 arguments (8 given)'
+
+try:
+    datetime.timedelta(1, 2, 3, 4, 5, 6, 7, badkw=1)
+    assert False, 'timedelta with 8 total args should raise TypeError'
+except TypeError as e:
+    assert str(e) == 'timedelta() takes at most 7 arguments (8 given)'
+
+try:
+    datetime.timedelta(1, days=2)
+    assert False, 'timedelta with duplicate days should raise TypeError'
+except TypeError as e:
+    assert str(e) == "argument for timedelta() given by name ('days') and position (1)"
+
+# timedelta: milliseconds as wrong type via keyword argument
 try:
     datetime.timedelta(milliseconds=[1, 2])
     assert False, 'timedelta(milliseconds=non-int) should raise TypeError'
