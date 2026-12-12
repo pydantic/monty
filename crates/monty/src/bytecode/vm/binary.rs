@@ -5,7 +5,7 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::DropGuard,
-    types::{PyTrait, instance::instance_binary_dunder, long_int::wide_i128_into_value},
+    types::{PyTrait, long_int::wide_i128_into_value},
     value::{Value, floor_divmod, py_float_divmod, py_float_mod},
 };
 
@@ -304,20 +304,16 @@ impl VM<'_> {
         let mut lhs_guard = DropGuard::new(this.pop(), this);
         let (lhs, this) = lhs_guard.as_parts_mut();
 
-        if let Value::Ref(id) = *lhs
-            && lhs.is_instance(this.heap)
-        {
-            if let Some(result) = instance_binary_dunder(id, dunder, rhs, this)? {
-                this.push(result);
-                return Ok(());
-            }
-        } else if inplace(lhs, rhs, this)? {
+        if inplace(lhs, rhs, this)? {
             let (lhs, this) = lhs_guard.into_parts();
             this.push(lhs);
             return Ok(());
         }
 
-        let result = binary(lhs, rhs, this)?.ok_or_else(|| lhs.unsupported_binary(rhs, this, symbol))?;
+        let result = match lhs.py_inplace_result(dunder, rhs, this)? {
+            Some(result) => result,
+            None => binary(lhs, rhs, this)?.ok_or_else(|| lhs.unsupported_binary(rhs, this, symbol))?,
+        };
         this.push(result);
         Ok(())
     }

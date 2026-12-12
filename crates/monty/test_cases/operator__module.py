@@ -325,15 +325,18 @@ class Sequence:
         return self
 
 
+from collections import Counter, defaultdict
+
 concat_calls.clear()
 seq = Sequence()
-try:
-    operator.iconcat(seq, 1)
-except TypeError as exc:
-    assert str(exc) == "'Sequence' object can't be concatenated"
-else:
-    assert False, 'expected TypeError'
-assert concat_calls == []
+for invalid in (1, {}, Counter(), defaultdict(int)):
+    try:
+        operator.iconcat(seq, invalid)
+    except TypeError as exc:
+        assert str(exc) == "'Sequence' object can't be concatenated"
+    else:
+        assert False, 'expected TypeError'
+    assert concat_calls == []
 assert operator.iadd(seq, 1) is seq
 assert concat_calls == [1]
 assert operator.iconcat(seq, range(2)) is seq

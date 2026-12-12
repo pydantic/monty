@@ -164,6 +164,9 @@ raises `ModuleNotFoundError` without consulting the host.
 - `operator.concat()` checks only that the left operand is a sequence.
     For a class defining `__getitem__` and `__add__`, `operator.concat(Seq(), 1)` calls `__add__` (CPython:
     `TypeError: 'Seq' object can't be concatenated`).
+    With a user-defined sequence on the left, `operator.iconcat()` also requires a sequence on the right.
+    So `operator.iconcat(Seq(), 1)` raises `TypeError` before calling `__iadd__`, while `operator.iadd(Seq(), 1)`
+    calls `__iadd__` if defined.
 - `operator.index(1.5)` raises `AttributeError: 'float' object has no attribute '__index__'` (CPython:
     `TypeError: 'float' object cannot be interpreted as an integer`).
 - `operator.length_hint()` returns the default for an object without `len()` unless its class defines

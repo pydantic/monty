@@ -34,7 +34,9 @@ use crate::{
         TypeRef,
         bytes::PyBytes,
         decimal,
-        instance::{class_defines, instance_getattr, instance_str, instance_user_eq, subclass_overrides},
+        instance::{
+            class_defines, instance_binary_dunder, instance_getattr, instance_str, instance_user_eq, subclass_overrides,
+        },
         long_int::{
             PyInt, bigint_cmp_f64, bigint_cmp_i64, bigint_divmod_tuple, bigint_eq_f64, bigint_eq_i64, i64_cmp_f64,
         },
@@ -1645,6 +1647,21 @@ impl Value {
         match self {
             Self::InternLongInt(id) => Some(vm.interns.get_long_int(*id)),
             _ => self.get_as::<LongInt>(vm.heap).map(LongInt::inner),
+        }
+    }
+
+    /// After native mutation declines, try the user slot before ordinary binary dispatch.
+    pub(crate) fn py_inplace_result(
+        &self,
+        dunder: &'static str,
+        other: &Self,
+        vm: &mut VM<'_>,
+    ) -> RunResult<Option<Self>> {
+        match self {
+            Self::Ref(id) if matches!(vm.heap.get(*id), HeapData::Instance(_)) => {
+                instance_binary_dunder(*id, dunder, other, vm)
+            }
+            _ => Ok(None),
         }
     }
 
