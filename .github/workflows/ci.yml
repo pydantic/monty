@@ -1307,9 +1307,12 @@ jobs:
       - name: Check the glibc floor
         if: matrix.settings.napi-cross
         run: |
-          newest=$(readelf --dyn-syms -W monty.${{ matrix.settings.triple }}.node | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n1)
+          symbols=$(readelf --dyn-syms -W monty.${{ matrix.settings.triple }}.node)
+          newest=$(printf '%s\n' "$symbols" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n1)
           echo "newest glibc symbol: $newest"
           test "$(printf '%s\nGLIBC_2.17\n' "$newest" | sort -V | tail -n1)" = GLIBC_2.17
+          # Unversioned C23 imports can pass the version check but fail at load time.
+          printf '%s\n' "$symbols" | awk '$7 == "UND" && $8 ~ /^__isoc23_/ { print "undefined symbol:", $8; bad=1 } END { exit bad }'
         working-directory: crates/monty-js
 
       - name: Upload artifact
