@@ -2413,12 +2413,76 @@ asyncio.run(main())
     check_scope_checkpoints(progress, 2);
 }
 
+/// Repeated operands and a shared inner gather must forward cancellation only once.
+/// Joining the cancelled parent waits for the leaf's suspended cleanup.
+#[test]
+fn restored_nested_gather_cancels_shared_task_once() {
+    let progress = start_external(
+        r"
+import asyncio
+
+events = []
+
+async def child():
+    try:
+        await asyncio.Queue().get()
+    finally:
+        events.append('closing')
+        await exchange('release')
+        events.append('closed')
+
+async def waiter(task):
+    inner = asyncio.gather(task, task)
+    for _ in range(14):
+        inner = asyncio.gather(inner, inner)
+    await inner
+
+async def main():
+    leaf = asyncio.create_task(child())
+    parent = asyncio.create_task(waiter(leaf))
+    await exchange('ready')
+    assert parent.cancel()
+    try:
+        await parent
+    except asyncio.CancelledError:
+        pass
+    else:
+        assert False
+    assert leaf.cancelled()
+    assert events == ['closing', 'closed']
+    return True
+
+asyncio.run(main())
+",
+    );
+    let (initial, branches) = resume_scope_checkpoint(progress);
+    let sizes = branches.map(|branch| {
+        let (cleanup, outcomes) = resume_scope_checkpoint(branch);
+        for outcome in outcomes {
+            assert_eq!(outcome.into_complete().unwrap(), MontyObject::bool(true));
+        }
+        cleanup
+    });
+    // Check after consuming both branches. One join per path through this
+    // shared gather would add 32,768 entries for a single dependency.
+    for cleanup in sizes {
+        assert!(cleanup < 2 * initial, "checkpoint grew from {initial} to {cleanup}");
+    }
+}
+
 /// Follow the original and restored branches at each host checkpoint.
 fn check_scope_checkpoints(progress: RunProgress, remaining: usize) {
     if remaining == 0 {
         assert_eq!(progress.into_complete().unwrap(), MontyObject::bool(true));
         return;
     }
+    let (_, branches) = resume_scope_checkpoint(progress);
+    for branch in branches {
+        check_scope_checkpoints(branch, remaining - 1);
+    }
+}
+
+fn resume_scope_checkpoint(progress: RunProgress) -> (usize, [RunProgress; 2]) {
     let call = progress.into_function_call().unwrap();
     let id = call.call_id;
     let progress = call.resume_pending(PrintWriter::Disabled).unwrap();
@@ -2426,17 +2490,16 @@ fn check_scope_checkpoints(progress: RunProgress, remaining: usize) {
     let Session::Running(restored) = Dump::load(&bytes).unwrap().state else {
         panic!("expected a suspended scope");
     };
-    for branch in [progress, *restored] {
+    let branches = [progress, *restored].map(|branch| {
         let wait = branch.into_resolve_futures().unwrap();
         assert_eq!(wait.pending_call_ids(), &[id]);
-        let result = wait
-            .resume(
-                vec![(id, ExtFunctionResult::Return(MontyObject::none()))],
-                PrintWriter::Disabled,
-            )
-            .unwrap();
-        check_scope_checkpoints(result, remaining - 1);
-    }
+        wait.resume(
+            vec![(id, ExtFunctionResult::Return(MontyObject::none()))],
+            PrintWriter::Disabled,
+        )
+        .unwrap()
+    });
+    (bytes.len(), branches)
 }
 
 /// Sharing a heap representation must not expose another async object's methods.

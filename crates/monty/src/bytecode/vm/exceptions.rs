@@ -558,12 +558,7 @@ impl VM<'_> {
             .scheduler
             .current_task_id()
             .is_some_and(|id| self.is_public_task(id))
-            && (unresolved_cleanup_error
-                || self.current_frame.code.native_cleanup_at(self.instruction_ip)
-                || self
-                    .suspended_frames
-                    .iter()
-                    .any(|frame| frame.code.native_cleanup_at(frame.ip.saturating_sub(1))));
+            && (unresolved_cleanup_error || self.in_cleanup_at(Some(self.instruction_ip)));
 
         // Use DropGuard because exc_value is conditionally consumed (pushed onto
         // exception_stack when handler found) or dropped (when no handler found)
@@ -580,20 +575,10 @@ impl VM<'_> {
             let ip = u32::try_from(this.instruction_ip).unwrap_or(u32::MAX);
 
             let entry = code.find_exception_handler(ip, false);
-            let pending = this
-                .scheduler
-                .current_task()
-                .filter(|task| !task.gather_protected)
-                .and_then(|task| task.native_cancel.as_ref())
-                .is_some_and(|cancel| !cancel.delivered);
-            let protected_caller = this
-                .suspended_frames
-                .iter()
-                .any(|frame| frame.code.native_cleanup_at(frame.ip.saturating_sub(1)));
             // Replace at the remaining search site, after all nearer required cleanup.
             // Do not replay a previously completed finally from the original raise site.
-            if pending
-                && !protected_caller
+            if this.native_cancel_pending()
+                && !this.in_cleanup_at(None)
                 && entry.is_none_or(|entry| entry.is_except() && !code.native_cleanup_at(entry.handler() as usize))
             {
                 let RunError::Exc(exc) = &error else {

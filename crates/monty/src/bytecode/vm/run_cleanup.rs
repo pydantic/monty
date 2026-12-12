@@ -31,27 +31,11 @@ impl VM<'_> {
         {
             return None;
         }
-        let children: Vec<_> = self
-            .scheduler
-            .get_task_mut(owner)
-            .gather_children
-            .clone()
-            .into_iter()
-            .filter(|child| {
-                self.scheduler
-                    .task(*child)
-                    .is_some_and(|task| task.cleanup_parent_frame == Some(depth))
-            })
-            .collect();
+        let children: Vec<_> = self.cleanup_children(owner, Some(depth)).collect();
         let calls: Vec<_> = self
             .scheduler
-            .task(owner)
-            .expect("owner")
-            .cleanup_externals
-            .iter()
-            .filter_map(|(call, frame)| {
-                (*frame == depth && self.scheduler.gather_externals.get(call) == Some(&owner)).then_some(*call)
-            })
+            .cleanup_calls(owner)
+            .filter_map(|(call, frame)| (frame == depth).then_some(call))
             .collect();
         if children.is_empty() && calls.is_empty() {
             return None;
@@ -95,18 +79,29 @@ impl VM<'_> {
         }
     }
 
+    fn cleanup_children(&self, owner: TaskId, depth: Option<usize>) -> impl Iterator<Item = TaskId> + '_ {
+        self.scheduler
+            .task(owner)
+            .expect("owner")
+            .gather_children
+            .iter()
+            .copied()
+            .filter(move |id| {
+                self.scheduler
+                    .task(*id)
+                    .is_some_and(|task| task.cleanup_parent_frame == depth)
+            })
+    }
+
     pub(super) fn finish_ordinary_cleanup(&mut self, owner: TaskId) {
         let Some(task) = self.scheduler.task(owner) else { return };
         let Some(id) = task.cleanup_shutdown else { return };
         let depth = task.cleanup_shutdown_frame;
-        if task.gather_children.iter().any(|child| {
-            self.scheduler
-                .task(*child)
-                .is_some_and(|task| task.cleanup_parent_frame == depth)
-        }) || task
-            .cleanup_externals
-            .iter()
-            .any(|(call, frame)| Some(*frame) == depth && self.scheduler.gather_externals.get(call) == Some(&owner))
+        if self.cleanup_children(owner, depth).next().is_some()
+            || self
+                .scheduler
+                .cleanup_calls(owner)
+                .any(|(_, frame)| Some(frame) == depth)
         {
             return;
         }

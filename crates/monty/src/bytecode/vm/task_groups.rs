@@ -1,7 +1,7 @@
 //! Public structured groups over scheduler-owned Tasks, never private scope aliases.
 use std::mem;
 
-use super::{CallResult, VM, scheduler::GatherErrorDelivery};
+use super::{CallResult, VM};
 use crate::{
     asyncio::{CallId, ExternalFuture, ExternalFutureState, TaskGroup, TaskGroupState, TaskId},
     exception_private::{ExcType, ExcTypeExt, ExceptionObject, ExceptionRaise, RunError, RunResult, SimpleException},
@@ -24,8 +24,8 @@ impl VM<'_> {
             Value::Ref(id).drop_with(self);
             return None;
         }
-        let children = self.scheduler.run_tasks(owner);
-        if children.is_empty() && self.scheduler.run_externals(owner).is_empty() {
+        let mut children: Vec<_> = self.scheduler.run_tasks(owner).collect();
+        if children.is_empty() && self.scheduler.run_externals(owner).next().is_none() {
             return None;
         }
         let id = self.new_task_barrier(Some(owner));
@@ -33,12 +33,13 @@ impl VM<'_> {
         self.current_frame.ip = self.instruction_ip;
         self.scheduler.get_task_mut(owner).native_protected = true;
         self.scheduler.block_current_on(id, self.heap);
+        children.sort_unstable();
         for child in children {
             if self.scheduler.task(child).is_some() {
                 self.cancel_public_task(child);
             }
         }
-        for call in self.scheduler.run_externals(owner) {
+        for call in self.scheduler.run_externals(owner).collect::<Vec<_>>() {
             self.fail_future(call.raw(), ExcType::cancelled_error("guest"));
         }
         self.finish_root_shutdown(owner);
@@ -47,11 +48,10 @@ impl VM<'_> {
 
     pub(super) fn root_error_needs_shutdown(&self) -> bool {
         self.at_run_frame()
-            && self.scheduler.current_task().is_some_and(|task| {
-                task.root_shutdown.is_none()
-                    && (!self.scheduler.run_tasks(task.id).is_empty()
-                        || !self.scheduler.run_externals(task.id).is_empty())
-            })
+            && self
+                .scheduler
+                .current_task()
+                .is_some_and(|task| task.root_shutdown.is_none() && self.scheduler.run_pending(task.id))
     }
 
     fn at_run_frame(&self) -> bool {
@@ -104,7 +104,7 @@ impl VM<'_> {
         let pending = if task.run_frame.is_none() {
             !task.gather_children.is_empty() || self.scheduler.gather_externals.values().any(|t| *t == owner)
         } else {
-            !self.scheduler.run_tasks(owner).is_empty() || !self.scheduler.run_externals(owner).is_empty()
+            self.scheduler.run_pending(owner)
         };
         if pending {
             return;
@@ -138,13 +138,16 @@ impl VM<'_> {
         Value::Ref(self.heap.allocate(HeapData::ExternalFuture(Box::new(future))))
     }
 
-    /// Shared preflight before an AnyIO callable or an asyncio coroutine is admitted.
-    pub(crate) fn check_group_admission(&self, id: HeapId) -> RunResult<()> {
+    fn task_group(&self, id: HeapId) -> &TaskGroup {
         let HeapData::ExternalFuture(future) = self.heap.get(id) else {
             unreachable!()
         };
-        let group = future.task_group.as_ref().expect("group");
-        let owner = group.owner;
+        future.task_group.as_ref().expect("group")
+    }
+
+    /// Shared preflight before an AnyIO callable or an asyncio coroutine is admitted.
+    pub(crate) fn check_group_admission(&self, id: HeapId) -> RunResult<()> {
+        let group = self.task_group(id);
         let scope_open = group.cancel_scope.is_none_or(|scope| {
             self.scheduler
                 .current_task()
@@ -152,7 +155,7 @@ impl VM<'_> {
         });
         if group.state != TaskGroupState::Active
             || group.failure_pending
-            || owner != self.scheduler.current_task_id()
+            || group.owner != self.scheduler.current_task_id()
             || !scope_open
         {
             return Err(
@@ -164,17 +167,9 @@ impl VM<'_> {
 
     pub(crate) fn group_create_task(&mut self, id: HeapId, coro: &Value) -> RunResult<Value> {
         self.check_group_admission(id)?;
-        let HeapData::ExternalFuture(future) = self.heap.get(id) else {
-            unreachable!()
-        };
-        let group = future.task_group.as_ref().expect("group");
-        let (owner, scope) = (group.owner, group.cancel_scope);
-        let value = self.spawn_public_task(coro)?;
-        let Value::Ref(child) = value else { unreachable!() };
-        let HeapData::ExternalFuture(future) = self.heap.get(child) else {
-            unreachable!()
-        };
-        let task = future.public_task.as_ref().expect("Task").task.expect("live Task");
+        let scope = self.task_group(id).cancel_scope;
+        let name = self.allocate_task_name();
+        let (task, child) = self.spawn_task_handle(coro, name, Some(id))?;
         if let Some(scope) = scope {
             // A group child inherits the group's lexical ancestry, not temporary
             // scopes subsequently entered by its owner around start_soon.
@@ -185,19 +180,12 @@ impl VM<'_> {
                 Value::Ref(id).drop_with(self);
             }
         }
-        let previous = self.scheduler.get_task_mut(task).lifetime_parent;
-        if let Some(previous) = previous {
-            self.scheduler
-                .get_task_mut(previous)
-                .gather_children
-                .retain(|id| *id != task);
-        }
-        self.scheduler.get_task_mut(task).group_parent = Some(id);
-        self.scheduler.get_task_mut(task).lifetime_parent = owner;
-        self.scheduler
-            .get_task_mut(owner.expect("owner"))
-            .gather_children
-            .push(task);
+        self.retain_group_child(id, child);
+        Ok(Value::Ref(child))
+    }
+
+    /// Keep the outcome until group exit, including an outside task joined by a failing body.
+    fn retain_group_child(&mut self, id: HeapId, child: HeapId) {
         self.heap.inc_ref(child);
         let HeapReadOutput::ExternalFuture(future) = self.heap.read(id) else {
             unreachable!()
@@ -209,34 +197,27 @@ impl VM<'_> {
             .expect("group")
             .children
             .push(child);
-        Ok(value)
     }
 
     pub(super) fn task_group_context(&mut self, id: HeapId, mode: u8, exc: Option<HeapId>) -> RunResult<CallResult> {
         let owner = self.scheduler.current_task_id().expect("current task");
+        let group = self.task_group(id);
         let internal = exc.is_some_and(|exc| {
-            self.scheduler.get_task_mut(owner).groups.clone().iter().any(|id| {
-                matches!(self.heap.get(*id), HeapData::ExternalFuture(f) if f.task_group.as_ref().is_some_and(|group|
-                matches!(&group.interrupt, Some(Value::Ref(signal)) if *signal == exc)))
-            })
+            self.scheduler
+                .current_task()
+                .expect("owner")
+                .groups
+                .iter()
+                .any(|id| matches!(self.task_group(*id).interrupt, Some(Value::Ref(signal)) if signal == exc))
         });
-        let is_anyio =
-            matches!(self.heap.get(id), HeapData::ExternalFuture(f) if f.task_group.as_ref().is_some_and(|g| g.anyio));
         let guest_cancel = exc.is_some_and(|exc| self.anyio_exception_cancelled(exc));
-        let own_cancel = match self.heap.get(id) {
-            HeapData::ExternalFuture(f) => f
-                .task_group
-                .as_ref()
-                .and_then(|g| g.cancel_scope)
-                .is_some_and(|scope| self.anyio_scope_owns_exception(scope, exc)),
-            _ => false,
-        };
-        if mode == 0
-            && matches!(self.heap.get(id), HeapData::ExternalFuture(f) if f.task_group.as_ref().is_some_and(|g| g.state != TaskGroupState::Created))
-        {
+        let own_cancel = group
+            .cancel_scope
+            .is_some_and(|scope| self.anyio_scope_owns_exception(scope, exc));
+        if mode == 0 && group.state != TaskGroupState::Created {
             return Err(SimpleException::new_msg(ExcType::RuntimeError, "TaskGroup has already been entered").into());
         }
-        let new_scope = if mode == 0 && is_anyio {
+        let new_scope = if mode == 0 && group.anyio {
             let scope = self.new_anyio_scope(false)?.into_ref_id().expect("scope carrier");
             match self.anyio_scope_context(scope, None, true) {
                 Ok(result) => result.drop_with(self),
@@ -254,11 +235,6 @@ impl VM<'_> {
         };
         let group = future.get_mut(self.heap).task_group.as_mut().expect("group");
         if mode == 0 {
-            if group.state != TaskGroupState::Created {
-                return Err(
-                    SimpleException::new_msg(ExcType::RuntimeError, "TaskGroup has already been entered").into(),
-                );
-            }
             group.cancel_scope = new_scope;
             group.state = TaskGroupState::Active;
             group.owner = Some(owner);
@@ -281,32 +257,26 @@ impl VM<'_> {
         // Our own interruption wakes the body but is not another user failure.
         let cancelled = matches!((&self.scheduler.get_task_mut(owner).child_cancel_signal, exc),
             (Some(Value::Ref(a)), Some(b)) if *a == b);
+        let cancel = (exc.is_some() && !guest_cancel) || group.failure_pending;
         if let Some(exc) = exc.filter(|_| !internal && !cancelled && !guest_cancel) {
             group.body_error = Some(Value::Ref(exc));
-        }
-        let cancel = (exc.is_some() && !guest_cancel) || group.failure_pending;
-        let children = group.children.clone();
-        if let Some(exc) = exc.filter(|_| !internal && !cancelled && !guest_cancel) {
             self.heap.inc_ref(exc);
         }
         drop(future);
         if cancel {
-            self.cancel_group_children(&children);
+            self.cancel_group_children(id);
         }
         self.finish_task_groups(owner);
         self.heap.inc_ref(id);
         Ok(CallResult::Value(Value::Ref(id)))
     }
 
-    fn cancel_group_children(&mut self, children: &[HeapId]) {
-        let tasks: Vec<_> = children
+    fn cancel_group_children(&mut self, id: HeapId) {
+        let tasks: Vec<_> = self
+            .task_group(id)
+            .children
             .iter()
-            .filter_map(|id| {
-                let HeapData::ExternalFuture(f) = self.heap.get(*id) else {
-                    unreachable!()
-                };
-                f.public_task.as_ref().and_then(|p| p.task)
-            })
+            .filter_map(|child| self.public_task_target(*child))
             .collect();
         for task in tasks {
             self.cancel_public_task(task);
@@ -324,10 +294,9 @@ impl VM<'_> {
             group.failure_pending = true;
         }
         let exiting = group.state == TaskGroupState::Exiting;
-        let children = group.children.clone();
         drop(future);
         if first {
-            self.cancel_group_children(&children);
+            self.cancel_group_children(id);
             if !exiting {
                 self.interrupt_group_owner(id, owner);
             }
@@ -344,46 +313,25 @@ impl VM<'_> {
         let groups = self.scheduler.get_task_mut(owner).groups.clone();
         if let Some(index) = groups.iter().position(|group| *group == id) {
             for nested in &groups[index + 1..] {
-                let HeapData::ExternalFuture(future) = self.heap.get(*nested) else {
-                    unreachable!()
-                };
-                let children = future.task_group.as_ref().expect("group").children.clone();
-                self.cancel_group_children(&children);
+                self.cancel_group_children(*nested);
             }
         }
         let task = self.scheduler.get_task_mut(owner);
-        if task.native_cancel.is_some()
-            || task.native_protected
-            || task.gather_protected
-            || task.drain.is_some()
-            || self.scheduler.blocked_on(owner).is_none()
-        {
+        if task.native_cancel.is_some() || task.native_protected || task.gather_protected || task.drain.is_some() {
             return;
         }
-        let mut waits = vec![self.scheduler.blocked_on(owner).expect("body wait")];
+        let Some(wait) = self.scheduler.blocked_on(owner) else {
+            return;
+        };
         let mut targets = Vec::new();
         let mut handles = Vec::new();
-        // Cancel only operands of the interrupted body's current await graph.
-        // Unjoined outer-group Tasks must survive a caught inner failure.
-        while let Some(wait) = waits.pop() {
-            match self.heap.get(wait) {
-                HeapData::GatherFuture(gather) => waits.extend(gather.items.iter().copied()),
-                HeapData::Coroutine(_) => {
-                    if let Some(task) = self.scheduler.coroutine_task(wait)
-                        && !targets.contains(&task)
-                    {
-                        targets.push(task);
-                    }
-                }
-                HeapData::ExternalFuture(future) => {
-                    if let Some(task) = future.public_task.as_ref().and_then(|p| p.task)
-                        && !targets.contains(&task)
-                    {
-                        targets.push(task);
-                        handles.push(wait);
-                    }
-                }
-                _ => {}
+        // Only operands of this body wait participate, never unrelated outer tasks.
+        for item in self.await_operands(wait) {
+            if let Some(task) = self.public_task_target(item) {
+                handles.push((item, task));
+                targets.push(task);
+            } else if let Some(task) = self.scheduler.coroutine_task(item) {
+                targets.push(task);
             }
         }
         self.cancel_child_task(owner, "TaskGroup child failed");
@@ -394,34 +342,17 @@ impl VM<'_> {
             unreachable!()
         };
         future.get_mut(self.heap).task_group.as_mut().expect("group").interrupt = signal;
-        for handle in handles {
+        drop(future);
+        for (handle, target) in handles {
             self.scheduler
                 .public_gather_waits
                 .entry(owner)
                 .or_default()
-                .extend(match self.heap.get(handle) {
-                    HeapData::ExternalFuture(f) => f.public_task.as_ref().and_then(|p| p.task),
-                    _ => None,
-                });
-            if !future
-                .get(self.heap)
-                .task_group
-                .as_ref()
-                .expect("group")
-                .children
-                .contains(&handle)
-            {
-                self.heap.inc_ref(handle);
-                future
-                    .get_mut(self.heap)
-                    .task_group
-                    .as_mut()
-                    .expect("group")
-                    .children
-                    .push(handle);
+                .push(target);
+            if !self.task_group(id).children.contains(&handle) {
+                self.retain_group_child(id, handle);
             }
         }
-        drop(future);
         for target in &targets {
             if !self.is_public_task(*target) {
                 self.scheduler.get_task_mut(*target).group_parent = Some(id);
@@ -431,8 +362,7 @@ impl VM<'_> {
         if !targets.is_empty() {
             let task = self.scheduler.get_task_mut(owner);
             task.group_body_waits = Some(targets);
-            task.pending_gather_error = GatherErrorDelivery::Draining;
-            self.scheduler.remove_from_ready_queue(owner);
+            self.scheduler.hold_gather_error(owner);
             self.finish_child_drain(owner);
         }
     }
@@ -440,32 +370,23 @@ impl VM<'_> {
     /// Protected cleanup runs to its continuation before the pending group
     /// interruption can enter ordinary body exception routing.
     pub(super) fn pending_group_interrupt(&mut self) -> Option<RunError> {
-        if self.current_frame.code.native_cleanup_at(self.instruction_ip)
-            || self
-                .suspended_frames
-                .iter()
-                .any(|f| f.code.native_cleanup_at(f.ip.saturating_sub(1)))
-        {
+        if self.in_cleanup_at(Some(self.instruction_ip)) {
             return None;
         }
-        let groups = self.scheduler.current_task()?.groups.clone();
-        for id in groups.into_iter().rev() {
+        let id = self.scheduler.current_task()?.groups.iter().rev().copied().find(|id| {
+            let group = self.task_group(*id);
+            group.failure_pending && group.state == TaskGroupState::Active && group.interrupt.is_none()
+        })?;
+        let mut error = ExcType::cancelled_error("TaskGroup child failed");
+        error.materialize_object(self.heap);
+        if let RunError::Exc(error) = &error {
+            let signal = error.object.as_ref().map(|v| v.clone_with_heap(self.heap));
             let HeapReadOutput::ExternalFuture(future) = self.heap.read(id) else {
                 unreachable!()
             };
-            let group = future.get(self.heap).task_group.as_ref().expect("group");
-            if group.failure_pending && group.state == TaskGroupState::Active && group.interrupt.is_none() {
-                let mut error: RunError =
-                    SimpleException::new_msg(ExcType::CancelledError, "TaskGroup child failed").into();
-                error.materialize_object(self.heap);
-                if let RunError::Exc(error) = &error {
-                    let signal = error.object.as_ref().map(|v| v.clone_with_heap(self.heap));
-                    future.get_mut(self.heap).task_group.as_mut().expect("group").interrupt = signal;
-                }
-                return Some(error);
-            }
+            future.get_mut(self.heap).task_group.as_mut().expect("group").interrupt = signal;
         }
-        None
+        Some(error)
     }
 
     /// Complete innermost exits deterministically, retaining every non-cancellation
@@ -483,11 +404,11 @@ impl VM<'_> {
             if group.state != TaskGroupState::Exiting {
                 continue;
             }
-            let children = group.children.clone();
-            if children.iter().any(|child| {
-                matches!(self.heap.get(*child), HeapData::ExternalFuture(f)
-                if f.public_task.as_ref().is_some_and(|p| p.task.is_some()))
-            }) {
+            if group
+                .children
+                .iter()
+                .any(|child| self.public_task_target(*child).is_some())
+            {
                 continue;
             }
             if self.scheduler.group_has_tasks(id)

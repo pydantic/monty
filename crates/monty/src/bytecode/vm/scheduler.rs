@@ -7,7 +7,7 @@
 
 use std::{collections::VecDeque, mem};
 
-use ahash::AHashMap;
+use ahash::{AHashMap, AHashSet};
 use smallvec::{SmallVec, smallvec};
 
 use super::{FrameNamespace, exceptions::CaughtException};
@@ -435,11 +435,12 @@ impl Scheduler {
 
     pub fn owned_subtree(&self, root: TaskId, heap: &HeapReader<'_>) -> Vec<TaskId> {
         let mut ids = vec![root];
+        let mut seen = AHashSet::new();
         let mut index = 0;
         while index < ids.len() {
             if let Some(task) = self.tasks.get(&ids[index]) {
                 for id in task.gather_children.iter().copied().chain(task.live_children(heap)) {
-                    if !ids.contains(&id) {
+                    if id != root && seen.insert(id) {
                         ids.push(id);
                     }
                 }
@@ -505,25 +506,31 @@ impl Scheduler {
     }
 
     /// Membership is captured at admission, not inferred from the execution root.
-    pub fn run_tasks(&self, owner: TaskId) -> Vec<TaskId> {
-        let mut tasks: Vec<_> = self
-            .tasks
+    pub(super) fn run_tasks(&self, owner: TaskId) -> impl Iterator<Item = TaskId> + '_ {
+        self.tasks
             .values()
-            .filter_map(|task| (task.run_owner == Some(owner)).then_some(task.id))
-            .collect();
-        tasks.sort_unstable();
-        tasks
+            .filter_map(move |task| (task.run_owner == Some(owner)).then_some(task.id))
     }
 
-    pub fn run_externals(&self, owner: TaskId) -> Vec<CallId> {
-        let task = self.task(owner).expect("run owner");
-        let Some(depth) = task.run_frame else { return Vec::new() };
-        task.cleanup_externals
+    pub(super) fn cleanup_calls(&self, owner: TaskId) -> impl Iterator<Item = (CallId, usize)> + '_ {
+        self.task(owner)
+            .expect("cleanup owner")
+            .cleanup_externals
             .iter()
-            .filter_map(|(call, frame)| {
-                (*frame >= depth && self.gather_externals.get(call) == Some(&owner)).then_some(*call)
-            })
-            .collect()
+            .copied()
+            .filter(move |(call, _)| self.gather_externals.get(call) == Some(&owner))
+    }
+
+    pub(super) fn run_externals(&self, owner: TaskId) -> impl Iterator<Item = CallId> + '_ {
+        let depth = self.task(owner).expect("run owner").run_frame;
+        self.cleanup_calls(owner)
+            .filter_map(move |(call, frame)| depth.is_some_and(|d| frame >= d).then_some(call))
+    }
+
+    /// A completion only needs to know whether something remains. Sorting
+    /// in task order is required only when initiating shutdown.
+    pub(super) fn run_pending(&self, owner: TaskId) -> bool {
+        self.run_tasks(owner).next().is_some() || self.run_externals(owner).next().is_some()
     }
 
     pub fn group_has_tasks(&self, group: HeapId) -> bool {
@@ -639,6 +646,12 @@ impl Scheduler {
                 .public_gather_waits
                 .get(&owner)
                 .is_some_and(|waits| !waits.is_empty())
+    }
+
+    /// A pending failure cannot resume the owner while its dependents are cleaning up.
+    pub(super) fn hold_gather_error(&mut self, owner: TaskId) {
+        self.get_task_mut(owner).pending_gather_error = GatherErrorDelivery::Draining;
+        self.remove_from_ready_queue(owner);
     }
 
     /// Release a protected gather's first error only after all lifetime obligations settle.

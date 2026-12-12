@@ -215,17 +215,15 @@ impl VM<'_> {
     fn wake_anyio_cancel(&mut self, task: TaskId, scope: HeapId, wait: HeapId) {
         // Direct external gather slots have no Task to signal. Revoke only
         // this interrupted await graph, never unrelated earlier admissions.
-        let mut pending = vec![wait];
-        let mut calls = Vec::new();
-        while let Some(item) = pending.pop() {
-            match self.heap.get(item) {
-                HeapData::GatherFuture(g) => pending.extend(g.items.iter().copied()),
+        let calls: Vec<_> = self
+            .await_operands(wait)
+            .filter_map(|id| match self.heap.get(id) {
                 HeapData::ExternalFuture(f) if self.scheduler.gather_externals.get(&f.call_id) == Some(&task) => {
-                    calls.push(f.call_id);
+                    Some(f.call_id)
                 }
-                _ => {}
-            }
-        }
+                _ => None,
+            })
+            .collect();
         for call in calls {
             self.scheduler.gather_externals.remove(&call);
             let signal = self.scope_signal(scope);

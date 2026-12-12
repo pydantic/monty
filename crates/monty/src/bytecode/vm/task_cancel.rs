@@ -1,5 +1,10 @@
 //! Cancellation delivery shared by public tasks, owned children and AnyIO scopes.
 
+use std::iter;
+
+use ahash::AHashSet;
+use smallvec::{SmallVec, smallvec};
+
 use super::{
     VM,
     scheduler::{InterruptedError, NativeCancellation},
@@ -12,6 +17,49 @@ use crate::{
 };
 
 impl VM<'_> {
+    /// Saved frame IPs point past the call. The active opcode is supplied by
+    /// the caller, or omitted when returning from the frame being unwound.
+    pub(super) fn in_cleanup_at(&self, active_ip: Option<usize>) -> bool {
+        active_ip.is_some_and(|ip| self.current_frame.code.native_cleanup_at(ip))
+            || self
+                .suspended_frames
+                .iter()
+                .any(|frame| frame.code.native_cleanup_at(frame.ip.saturating_sub(1)))
+    }
+
+    pub(super) fn native_cancel_pending(&self) -> bool {
+        self.scheduler.current_task().is_some_and(|task| {
+            !task.gather_protected && task.native_cancel.as_ref().is_some_and(|cancel| !cancel.delivered)
+        })
+    }
+
+    /// Visit each operand of the current await once, in cancellation order.
+    /// A shared nested gather may appear in several slots. Never follow a task
+    /// into its own awaits here: each cancellation policy decides which to forward.
+    pub(super) fn await_operands(&self, root: HeapId) -> impl Iterator<Item = HeapId> + '_ {
+        let mut pending: SmallVec<[HeapId; 4]> = smallvec![root];
+        let mut seen = AHashSet::new();
+        iter::from_fn(move || {
+            loop {
+                let id = pending.pop()?;
+                if !seen.insert(id) {
+                    continue;
+                }
+                match self.heap.get(id) {
+                    HeapData::GatherFuture(gather) => pending.extend(gather.items.iter().copied()),
+                    _ => return Some(id),
+                }
+            }
+        })
+    }
+
+    pub(super) fn public_task_target(&self, handle: HeapId) -> Option<TaskId> {
+        let HeapData::ExternalFuture(future) = self.heap.get(handle) else {
+            return None;
+        };
+        future.public_task.as_ref()?.task
+    }
+
     /// Latch the first request. Protected cleanup and child drains keep their replies.
     pub(super) fn cancel_child_task(&mut self, id: TaskId, reason: &str) {
         let task = self.scheduler.get_task_mut(id);
@@ -28,9 +76,12 @@ impl VM<'_> {
             && let Some(wait) = self.scheduler.blocked_on(id)
         {
             // A forwarded public join stays attached until the target finishes cleanup.
-            let forwarded = matches!(self.heap.get(wait), HeapData::ExternalFuture(f)
-                if f.public_task.as_ref().and_then(|public| public.task).is_some_and(|target|
-                    self.scheduler.public_gather_waits.get(&id).is_some_and(|waits| waits.contains(&target))));
+            let forwarded = self.public_task_target(wait).is_some_and(|target| {
+                self.scheduler
+                    .public_gather_waits
+                    .get(&id)
+                    .is_some_and(|waits| waits.contains(&target))
+            });
             if !forwarded {
                 let signal = self.task_cancel_signal(id, self.task_cancel_diagnostic(id));
                 if let Some(call) = self.interrupt_wait(id, wait, signal) {

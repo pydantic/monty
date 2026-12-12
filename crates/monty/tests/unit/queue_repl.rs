@@ -1,18 +1,15 @@
 //! Live queue/task records and restored abandonment, measured before REPL teardown.
-use super::*;
+use super::{
+    compatibility11_tests::{probe_pending, scoped_repl, start_exchange, start_scoped},
+    *,
+};
 use crate::{Dump, Session, SessionRef, dump};
 
 /// Repeated cancelled and ordinary scopes release cycles, futures and scheduler records.
 #[test]
 fn ownership_queue_scope_records_and_abandonment() {
     for host_cancel in [false, true] {
-        let mut repl = MontyRepl::new("queues.py", ResourceTracker::default(), CompileOptions::default());
-        for source in [
-            include_str!("../fixtures/concurrency/concurrent_io/wrappers.py"),
-            include_str!("../fixtures/concurrency/concurrent_io/scope.py"),
-        ] {
-            repl.feed_run(source, vec![], PrintWriter::Disabled).unwrap();
-        }
+        let mut repl = scoped_repl("queues.py");
         let definitions =
             include_str!("../fixtures/concurrency/private_queues/ownership.py").replace("parent()._native1()", "");
         repl.feed_run(
@@ -90,44 +87,9 @@ fn ownership_queue_fifo_reservation_cancel() {
         (include_str!("../fixtures/concurrency/private_queues/fifo.py"), true),
         (include_str!("../fixtures/concurrency/private_queues/waiters.py"), false),
     ] {
-        let mut repl = MontyRepl::new("queues.py", ResourceTracker::default(), CompileOptions::default());
-        for source in [
-            include_str!("../fixtures/concurrency/concurrent_io/wrappers.py"),
-            include_str!("../fixtures/concurrency/concurrent_io/scope.py"),
-        ] {
-            repl.feed_run(source, vec![], PrintWriter::Disabled).unwrap();
-        }
-        let mut progress = repl
-            .feed_start(
-                fixture,
-                vec![("exchange".into(), MontyObject::function("exchange", None))],
-                PrintWriter::Disabled,
-            )
-            .unwrap();
-        while let ReplProgress::FunctionCall(call) = progress {
-            progress = call.resume_pending(PrintWriter::Disabled).unwrap();
-        }
-        let ReplResolveFutures {
-            snapshot:
-                ReplSnapshot {
-                    mut repl,
-                    mut executor,
-                    vm_state,
-                },
-            ..
-        } = progress.into_resolve_futures().unwrap();
-        repl.heap
-            .with(&mut (&mut executor, &mut repl.state), |reader, (executor, state)| {
-                let mut vm = VM::restore(
-                    vm_state,
-                    state,
-                    &mut executor.tables,
-                    &executor.program,
-                    reader,
-                    PrintWriter::Disabled,
-                );
-                vm.ownership_probe_queue_waiter(put);
-            });
+        probe_pending(start_scoped("queues.py", fixture), |vm| {
+            vm.ownership_probe_queue_waiter(put);
+        });
     }
 }
 
@@ -146,36 +108,6 @@ fn ownership_queue_public_fifo_reservation_cancel() {
         ),
     ] {
         let repl = MontyRepl::new("queues.py", ResourceTracker::default(), CompileOptions::default());
-        let mut progress = repl
-            .feed_start(
-                fixture,
-                vec![("exchange".into(), MontyObject::function("exchange", None))],
-                PrintWriter::Disabled,
-            )
-            .unwrap();
-        while let ReplProgress::FunctionCall(call) = progress {
-            progress = call.resume_pending(PrintWriter::Disabled).unwrap();
-        }
-        let ReplResolveFutures {
-            snapshot:
-                ReplSnapshot {
-                    mut repl,
-                    mut executor,
-                    vm_state,
-                },
-            ..
-        } = progress.into_resolve_futures().unwrap();
-        repl.heap
-            .with(&mut (&mut executor, &mut repl.state), |reader, (executor, state)| {
-                let mut vm = VM::restore(
-                    vm_state,
-                    state,
-                    &mut executor.tables,
-                    &executor.program,
-                    reader,
-                    PrintWriter::Disabled,
-                );
-                vm.ownership_probe_queue_waiter(put);
-            });
+        probe_pending(start_exchange(repl, fixture), |vm| vm.ownership_probe_queue_waiter(put));
     }
 }

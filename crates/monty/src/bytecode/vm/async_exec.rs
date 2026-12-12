@@ -133,11 +133,7 @@ impl<'h> VM<'h> {
                 match poll {
                     Poll::Ready(value) => Ok(AwaitResult::ValueReady(value)),
                     Poll::Pending => {
-                        let protected = this
-                            .suspended_frames
-                            .iter()
-                            .chain([&this.current_frame])
-                            .any(|f| f.code.native_cleanup_at(f.ip.saturating_sub(1)));
+                        let protected = this.in_cleanup_at(Some(this.current_frame.ip.saturating_sub(1)));
                         let task_id = this.scheduler.current_task_id().expect("awaiting task");
                         this.scheduler.get_task_mut(task_id).native_protected = protected;
                         this.scheduler.block_current_on(heap_id, this.heap);
@@ -509,12 +505,7 @@ impl<'h> VM<'h> {
     /// error is caught and its creator completes before the remaining operands.
     fn gather_lifetime_context(&self) -> Option<(TaskId, bool)> {
         let task = self.scheduler.current_task()?;
-        let protected = task.gather_protected
-            || self
-                .suspended_frames
-                .iter()
-                .chain([&self.current_frame])
-                .any(|f| f.code.native_cleanup_at(f.ip.saturating_sub(1)));
+        let protected = task.gather_protected || self.in_cleanup_at(Some(self.current_frame.ip.saturating_sub(1)));
         Some((task.id, protected))
     }
 
@@ -1510,12 +1501,7 @@ impl<'h> VM<'h> {
             .scheduler
             .task(task_id)
             .is_some_and(|task| task.root_shutdown.is_some() || task.cleanup_shutdown.is_some());
-        let protected = barrier
-            || self
-                .suspended_frames
-                .iter()
-                .chain([&self.current_frame])
-                .any(|f| f.code.native_cleanup_at(f.ip.saturating_sub(1)));
+        let protected = barrier || self.in_cleanup_at(Some(self.current_frame.ip.saturating_sub(1)));
         self.scheduler.get_task_mut(task_id).native_protected = protected;
         let mut frames: Vec<SerializedTaskFrame> = self
             .suspended_frames
@@ -2000,8 +1986,7 @@ impl<'h> VM<'h> {
             && task.scope_token.is_none()
             && (!task.gather_children.is_empty() || waiting)
         {
-            task.pending_gather_error = GatherErrorDelivery::Draining;
-            self.scheduler.remove_from_ready_queue(target);
+            self.scheduler.hold_gather_error(target);
             true
         } else {
             false
@@ -2319,14 +2304,7 @@ impl<'h> VM<'h> {
         if let Some(error) = self.pending_group_interrupt() {
             return Err(error);
         }
-        let Some(cancel) = self
-            .scheduler
-            .current_task()
-            .and_then(|task| task.native_cancel.as_ref())
-        else {
-            return Ok(());
-        };
-        if cancel.delivered {
+        if !self.native_cancel_pending() {
             return Ok(());
         }
         if !returning
@@ -2338,12 +2316,7 @@ impl<'h> VM<'h> {
         {
             return Ok(());
         }
-        if (!returning && self.current_frame.code.native_cleanup_at(self.instruction_ip))
-            || self
-                .suspended_frames
-                .iter()
-                .any(|frame| frame.code.native_cleanup_at(frame.ip.saturating_sub(1)))
-        {
+        if self.in_cleanup_at((!returning).then_some(self.instruction_ip)) {
             return Ok(());
         }
         let diagnostic = self.native_matching_diagnostic();
@@ -2391,17 +2364,7 @@ impl<'h> VM<'h> {
 
     /// Interrupt active selection at its continuation; local catchers may recover.
     pub(super) fn native_matching_error(&mut self, returning: bool) -> Option<RunError> {
-        if self.scheduler.current_task()?.gather_protected {
-            return None;
-        }
-        let cancel = self.scheduler.current_task()?.native_cancel.as_ref()?;
-        if cancel.delivered
-            || (!returning && self.current_frame.code.native_cleanup_at(self.instruction_ip))
-            || self
-                .suspended_frames
-                .iter()
-                .any(|f| f.code.native_cleanup_at(f.ip.saturating_sub(1)))
-        {
+        if !self.native_cancel_pending() || self.in_cleanup_at((!returning).then_some(self.instruction_ip)) {
             return None;
         }
         let diagnostic = self.native_matching_diagnostic()?;

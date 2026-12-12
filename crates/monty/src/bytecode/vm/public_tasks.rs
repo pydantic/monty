@@ -1,6 +1,8 @@
 //! Public asyncio Tasks: scheduler-owned execution and handle-owned cached outcomes.
 use std::mem;
 
+use ahash::AHashSet;
+
 use super::{AwaitResult, VM};
 use crate::{
     args::ArgValues,
@@ -15,11 +17,19 @@ use crate::{
 impl VM<'_> {
     /// Admit independently of experimental scopes. The live scheduler owns the
     /// outcome root even when the last guest handle is discarded.
-    pub(crate) fn spawn_public_task(&mut self, value: &Value) -> RunResult<Value> {
-        let name = self.allocate_task_name();
-        self.spawn_named_task(value, name)
-    }
     pub(crate) fn spawn_named_task(&mut self, value: &Value, name: String) -> RunResult<Value> {
+        self.spawn_task_handle(value, name, None)
+            .map(|(_, handle)| Value::Ref(handle))
+    }
+
+    /// Publish the task directly under its final lifetime owner. The returned
+    /// handle owns one reference, and the live task holds the other.
+    pub(super) fn spawn_task_handle(
+        &mut self,
+        value: &Value,
+        name: String,
+        group: Option<HeapId>,
+    ) -> RunResult<(TaskId, HeapId)> {
         if self.native_cancel_reason().is_some()
             || self
                 .scheduler
@@ -43,13 +53,19 @@ impl VM<'_> {
         });
         let id = self.heap.allocate(HeapData::ExternalFuture(Box::new(future)));
         self.heap.inc_ref(id);
-        self.scheduler.get_task_mut(task).child_result = Some(id);
-        // A task's creator may exit before it. Remaining gather obligations
-        // transfer to the explicit run owner, or the legacy execution root.
-        let owner = self.scheduler.get_task_mut(task).run_owner.unwrap_or_default();
-        self.scheduler.get_task_mut(task).lifetime_parent = Some(owner);
+        let creator = self.scheduler.current_task_id();
+        let record = self.scheduler.get_task_mut(task);
+        record.child_result = Some(id);
+        record.group_parent = group;
+        // Group admission already checked the creator. Ungrouped tasks may outlive it.
+        let owner = if group.is_some() {
+            creator.expect("group owner")
+        } else {
+            record.run_owner.unwrap_or_default()
+        };
+        record.lifetime_parent = Some(owner);
         self.scheduler.get_task_mut(owner).gather_children.push(task);
-        Ok(Value::Ref(id))
+        Ok((task, id))
     }
 
     /// Both direct and saved methods reach this point with the receiver removed.
@@ -165,38 +181,33 @@ impl VM<'_> {
     pub(super) fn cancel_public_task_reason(&mut self, root: TaskId, reason: &str) {
         let mut pending = vec![root];
         let mut signals = Vec::new();
+        let mut visited = AHashSet::new();
         // Register the entire forwarding graph before signalling an owned
         // subtree. Otherwise an intermediate coroutine could detach its join
         // before we discover that its awaited public Task also needs cancellation.
         while let Some(task) = pending.pop() {
-            if signals.iter().any(|(visited, _)| *visited == task) || self.scheduler.task(task).is_none() {
+            if !visited.insert(task) {
                 continue;
             }
-            let record = self.scheduler.task(task).expect("live task");
-            let protected = record.native_protected || record.gather_protected;
-            let mut gathered = false;
-            let mut targets = Vec::new();
-            if !protected && let Some(wait) = self.scheduler.blocked_on(task) {
-                gathered = matches!(self.heap.get(wait), HeapData::GatherFuture(_));
-                let mut waits = vec![wait];
-                while let Some(wait) = waits.pop() {
-                    match self.heap.get(wait) {
-                        HeapData::ExternalFuture(future) => {
-                            if let Some(target) = future.public_task.as_ref().and_then(|task| task.task) {
-                                targets.push(target);
-                            }
-                        }
-                        HeapData::GatherFuture(gather) => waits.extend(gather.items.iter().copied()),
-                        _ => {}
-                    }
-                }
-            }
+            let Some(record) = self.scheduler.task(task) else {
+                continue;
+            };
+            let wait = self
+                .scheduler
+                .blocked_on(task)
+                .filter(|_| !record.native_protected && !record.gather_protected);
+            let gathered = wait.is_some_and(|id| matches!(self.heap.get(id), HeapData::GatherFuture(_)));
+            let mut targets: Vec<_> = wait
+                .into_iter()
+                .flat_map(|id| self.await_operands(id))
+                .filter_map(|id| self.public_task_target(id))
+                .collect();
             // Cancel every reachable task, but never add a drain dependency
             // that closes a cycle. The last join must detach to start unwinding.
             pending.extend(targets.iter().copied());
             targets.retain(|target| {
                 let mut stack = vec![*target];
-                let mut seen = ahash::AHashSet::new();
+                let mut seen = AHashSet::new();
                 while let Some(id) = stack.pop() {
                     if id == task {
                         return false;
@@ -209,20 +220,16 @@ impl VM<'_> {
                 }
                 true
             });
+            if !record.gather_children.is_empty() || !record.children.is_empty() {
+                pending.extend(self.scheduler.owned_subtree(task, self.heap).into_iter().skip(1));
+            }
             if !targets.is_empty() {
                 self.scheduler
                     .public_gather_waits
                     .entry(task)
                     .or_default()
-                    .extend(targets.iter().copied());
+                    .extend(targets);
             }
-
-            pending.extend(
-                self.scheduler
-                    .owned_subtree(task, self.heap)
-                    .into_iter()
-                    .filter(|child| *child != task),
-            );
             signals.push((task, gathered));
         }
         for (task, gathered) in signals {
@@ -235,9 +242,7 @@ impl VM<'_> {
                         .get(&task)
                         .is_some_and(|waits| !waits.is_empty()))
             {
-                self.scheduler.get_task_mut(task).pending_gather_error =
-                    super::scheduler::GatherErrorDelivery::Draining;
-                self.scheduler.remove_from_ready_queue(task);
+                self.scheduler.hold_gather_error(task);
             }
         }
     }
