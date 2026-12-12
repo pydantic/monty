@@ -11,7 +11,7 @@ use crate::{
 
 /// Implementation of the ord() builtin function.
 ///
-/// Returns the code point of one character, or the value of one byte in bytes/bytearray.
+/// Returns the Unicode code point of a one-character string, or the value of a one-byte `bytes`.
 pub fn builtin_ord(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("ord", vm.heap)?;
     defer_drop!(value, vm);
@@ -25,22 +25,14 @@ pub fn builtin_ord(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
                 _ => Err(length_error(s.chars().count())),
             }
         }
-    } else if let Some(bytes) = value.as_buffer(vm) {
-        match bytes {
+        _ if let Some(bytes) = value.as_buffer(vm) => match bytes {
             [byte] => Ok(Value::Int(i64::from(*byte))),
-            _ => Err(SimpleException::new_msg(
-                ExcType::TypeError,
-                format!("ord() expected a character, but string of length {} found", bytes.len()),
-            )
-            .into()),
-        }
-    } else {
-        let type_name = value.py_type_name(vm);
-        Err(SimpleException::new_msg(
-            ExcType::TypeError,
-            format!("ord() expected string of length 1, but {type_name} found"),
-        )
-        .into())
+            other => Err(length_error(other.len())),
+        },
+        _ => Err(ExcType::type_error(format!(
+            "ord() expected string of length 1, but {} found",
+            value.py_type_name(vm)
+        ))),
     }
 }
 

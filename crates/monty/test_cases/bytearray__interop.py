@@ -14,8 +14,13 @@ class IgnoredCharacters:
 
 
 encoded = bytearray(b' z')
-assert base64.a85decode(encoded, ignorechars=IgnoredCharacters()) == bytes(4)
-assert encoded == b''
+try:
+    base64.a85decode(encoded, ignorechars=IgnoredCharacters())
+except TypeError:
+    pass
+else:
+    assert False
+assert base64.a85decode(encoded, ignorechars=bytearray(b' ')) == bytes(4)
 
 encoded = bytearray(b'YQ==')
 try:

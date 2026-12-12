@@ -26,7 +26,7 @@ use crate::{
     },
     py_value::PyValue,
     resource_checks::check_estimated_size,
-    types::{Bytes, Module, PyTrait, Type},
+    types::{Bytes, Module, PyTrait, Type, bytearray::export_buffer},
     value::Value,
 };
 
@@ -137,6 +137,11 @@ fn call_hexlify(vm: &mut VM<'_>, args: ArgValues, name: &str) -> RunResult<Value
     defer_drop!(data, vm);
     defer_drop!(sep, vm);
 
+    defer_drop!(bytes_per_sep, vm);
+    data.try_as_bytes(vm)?;
+    let export = data.ref_id().and_then(|id| export_buffer(id, vm));
+    defer_drop!(export, vm);
+    let bytes_per_sep = bytes_per_sep.as_int_with_overflow(vm, ExcType::overflow_c_ssize_t)?;
     let separator = hex_separator(sep.as_ref(), vm)?;
     let encoded = hex_encode(data.try_as_bytes(vm)?, separator, bytes_per_sep, vm.heap.tracker())?;
     Ok(Bytes::allocate(encoded, vm.heap))
@@ -199,6 +204,8 @@ fn call_crc32(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let Crc32Args { data, crc } = Crc32Args::from_args(args, vm)?;
     defer_drop!(data, vm);
     defer_drop!(crc, vm);
+    let export = data.ref_id().and_then(|id| export_buffer(id, vm));
+    defer_drop!(export, vm);
 
     // CPython converts `crc` with the `I` format, which takes any int modulo
     // 2**32 rather than rejecting one out of range.
@@ -220,6 +227,8 @@ fn call_crc_hqx(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let CrcHqxArgs { data, crc } = CrcHqxArgs::from_args(args, vm)?;
     defer_drop!(data, vm);
     defer_drop!(crc, vm);
+    let export = data.ref_id().and_then(|id| export_buffer(id, vm));
+    defer_drop!(export, vm);
 
     data.try_as_bytes(vm)?;
     // The `I` format takes the seed modulo 2**32, then the body narrows it to
@@ -304,8 +313,8 @@ struct HexlifyArgs {
     data: Value,
     #[from_args(default)]
     sep: Option<Value>,
-    #[from_args(default = 1)]
-    bytes_per_sep: i32,
+    #[from_args(default = Value::Int(1))]
+    bytes_per_sep: Value,
 }
 
 /// The same shape under the `b2a_hex` name, which its signature errors report.
@@ -315,8 +324,8 @@ struct B2aHexArgs {
     data: Value,
     #[from_args(default)]
     sep: Option<Value>,
-    #[from_args(default = 1)]
-    bytes_per_sep: i32,
+    #[from_args(default = Value::Int(1))]
+    bytes_per_sep: Value,
 }
 
 /// CPython's `unhexlify` signature, including the unsupported `ignorechars` slot
@@ -434,10 +443,10 @@ fn wrapping_u32(value: &Value, vm: &mut VM<'_>) -> RunResult<u32> {
 ///
 /// A positive `bytes_per_sep` groups from the right, so any short group leads;
 /// a negative one groups from the left. Zero, or no separator, means none.
-fn hex_encode(data: &[u8], sep: Option<u8>, bytes_per_sep: i32, tracker: &ResourceTracker) -> RunResult<Vec<u8>> {
+fn hex_encode(data: &[u8], sep: Option<u8>, bytes_per_sep: i64, tracker: &ResourceTracker) -> RunResult<Vec<u8>> {
     let group = match sep {
         Some(_) if bytes_per_sep != 0 && !data.is_empty() => usize::try_from(bytes_per_sep.unsigned_abs())
-            .expect("u32 fits usize on supported targets")
+            .unwrap_or(usize::MAX)
             .min(data.len()),
         // Without a separator, or with an empty input, emit one flat run.
         _ => data.len().max(1),

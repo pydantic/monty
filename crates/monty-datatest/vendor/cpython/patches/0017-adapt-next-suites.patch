@@ -712,14 +712,6 @@ requiring unsupported APIs or CPython-only fixtures.
 -class ArrayBinASCIITest(BinASCIITest):
 -    def type2test(self, s):
 -        return array.array('B', list(s))
--
--
--class BytearrayBinASCIITest(BinASCIITest):
--    type2test = bytearray
--
--
--class MemoryviewBinASCIITest(BinASCIITest):
--    type2test = memoryview
 +if sys.platform != 'monty':
 +    import array
 +
@@ -728,13 +720,16 @@ requiring unsupported APIs or CPython-only fixtures.
 +            return array.array('B', list(s))
 +
 +
-+    class BytearrayBinASCIITest(BinASCIITest):
-+        type2test = bytearray
-+
-+
 +    class MemoryviewBinASCIITest(BinASCIITest):
 +        type2test = memoryview
-+
+ 
+ 
+ class BytearrayBinASCIITest(BinASCIITest):
+     type2test = bytearray
+ 
+-
+-class MemoryviewBinASCIITest(BinASCIITest):
+-    type2test = memoryview
  
  class ChecksumBigBufferTestCase(unittest.TestCase):
      """bpo-38256 - check that inputs >=4 GiB are handled correctly."""

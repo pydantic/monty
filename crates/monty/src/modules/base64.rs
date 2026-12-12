@@ -23,15 +23,15 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    heap::{HeapData, HeapObjectRead},
+    heap::HeapObjectRead,
     intern::StaticStrings,
     modules::{ModuleFunctions, binascii::hex_decode},
     py_value::PyValue,
     resource_checks::check_estimated_size,
     types::{
-        ByteArray, CmpOrder, Module, PyTrait,
+        ByteArray, Bytes, Module, PyTrait,
         bytearray::export_buffer,
-        bytes::{PyBytes, allocate_bytes, bytes_repr},
+        bytes::{PyBytes, bytes_repr},
         str::PyStr,
     },
     value::Value,
@@ -474,7 +474,7 @@ fn call_a85encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     } else {
         0
     };
-    let mut encoded = a85_encode(b.try_as_bytes(vm)?, keep_padding, fold, framing, &vm.heap.tracker)?;
+    let mut encoded = a85_encode(b.try_as_bytes(vm)?, keep_padding, fold, framing, vm.heap.tracker())?;
 
     if adobe {
         encoded.splice(0..0, *A85_ADOBE_START);
@@ -507,8 +507,6 @@ fn call_a85decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(ignorechars, vm);
 
     let adobe = adobe.py_bool(vm)?;
-    let body = a85_body_range(input.as_slice(vm), adobe)?;
-    let input = input.snapshot_mutable(vm)?;
     let fold = foldspaces.py_bool(vm)?;
     let data = decode_input_described(b, vm, "bytes, buffer or ASCII string")?;
     let ignorechars = ignorechars
@@ -1240,7 +1238,7 @@ impl<'h> DecoderInput<'h> {
     fn snapshot_mutable(self, vm: &VM<'h>) -> RunResult<Self> {
         if let Self::Mutable(bytes) = self {
             let bytes = bytes.get(vm.heap).as_slice();
-            vm.heap.tracker.check_allocation(bytes.len())?;
+            vm.heap.tracker().check_allocation(bytes.len())?;
             Ok(Self::Copied(bytes.to_vec()))
         } else {
             Ok(self)

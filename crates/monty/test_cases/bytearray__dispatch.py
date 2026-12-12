@@ -47,3 +47,11 @@ except TypeError:
     pass
 else:
     assert False
+
+it = data.__iter__()
+assert it.__iter__() is it
+assert it.__next__() == 97
+data[1] = 68
+assert list(it) == [68, 99]
+data.append(69)
+assert next(it, None) is None

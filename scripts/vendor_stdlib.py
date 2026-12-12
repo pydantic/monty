@@ -33,6 +33,7 @@ from pathlib import Path
 from runpy import run_path
 from typing import cast
 
+from run_stdlib_suite import monty_source
 from vendor_bytearray_tests import bytearray_suite
 from vendor_common import (
     REPO,
@@ -100,7 +101,7 @@ def main() -> None:
         else:
             if not (TEST_TREE / 'Lib').is_dir():
                 sys.exit('Run `make prepare-cpython-tests` before editing the generated sources.')
-            with tarfile.open(test_archive(commit), 'r:gz') as archive:
+            with open_test_archive(commit, archive_sha256) as archive:
                 prefix = f'cpython-{commit}/Lib/'
                 sources = {
                     file: read_archive_source(archive, prefix + file) for file in test_files if file != BYTEARRAY_SUITE

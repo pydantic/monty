@@ -245,7 +245,7 @@ fn frames_are_identical(a: &StackFrame, b: &StackFrame) -> bool {
 /// `pydantic_monty/__init__.py`. Both are hand-written, so `monty-proto`'s `exc_type_bridges` test
 /// reads them and pins them here — adding a variant without wiring the bridges fails that test.
 /// Explicit discriminants are permanent exception-class identity codes; never change or reuse them.
-#[monty_macros::explicit_discriminants(checksum = 0x4919_5617_4076_4417)]
+#[monty_macros::explicit_discriminants(checksum = 0xabea_d4c9_ab1a_a19f)]
 #[derive(
     Debug,
     Clone,
@@ -353,7 +353,7 @@ pub enum ExcType {
     /// stream; `io.BlockingIOError` is the same class. Nothing in Monty raises it.
     BlockingIOError = 57,
     /// A buffer operation would invalidate exported storage.
-    BufferError = 58,
+    BufferError = 62,
 
     // --- Standalone exception types ---
     AssertionError = 32,
@@ -457,6 +457,23 @@ pub enum ExcType {
     /// `Task.exception()` while the task is still pending.
     #[strum(serialize = "asyncio.exceptions.InvalidStateError")]
     InvalidStateError = 56,
+
+    /// Subclass of ValueError: `pydantic_core.ValidationError`, carrying its line
+    /// errors as [`ValidationErrorData`].
+    #[strum(serialize = "pydantic_core._pydantic_core.ValidationError")]
+    ValidationError = 58,
+    /// Subclass of ValueError: `pydantic_core.PydanticSerializationError`, raised
+    /// by `dump_json` / `dump_python(mode='json')` for a value with no JSON form.
+    #[strum(serialize = "pydantic_core._pydantic_core.PydanticSerializationError")]
+    PydanticSerializationError = 59,
+    /// Subclass of RuntimeError: `pydantic.errors.PydanticUserError`, the base of
+    /// the errors pydantic raises for misuse of its own API.
+    #[strum(serialize = "pydantic.errors.PydanticUserError")]
+    PydanticUserError = 60,
+    /// Subclass of PydanticUserError: raised for a type pydantic cannot build a
+    /// schema for.
+    #[strum(serialize = "pydantic.errors.PydanticSchemaGenerationError")]
+    PydanticSchemaGenerationError = 61,
 }
 /// Structured payload attached to exception types that carry more than a
 /// message: CPython's unicode and json decode errors, and pydantic's

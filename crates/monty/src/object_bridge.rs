@@ -275,7 +275,7 @@ impl GraphExporter {
             HeapReadOutput::Bytes(b) => MontyNode::Bytes(b.get(vm.heap).as_slice().to_owned()),
             HeapReadOutput::ByteArray(b) => {
                 let bytes = b.get(vm.heap).as_slice();
-                if let Err(err) = vm.heap.tracker.check_allocation(bytes.len()) {
+                if let Err(err) = vm.heap.tracker().check_allocation(bytes.len()) {
                     // Export errors are returned by `finish`, after releasing its pinned references.
                     self.error = Some(err.into());
                     MontyNode::Repr(String::new())

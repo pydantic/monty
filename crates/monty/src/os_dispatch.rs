@@ -741,7 +741,7 @@ fn extract_bytes_data(
     defer_drop!(data, vm);
     match data.as_buffer(vm) {
         Some(bytes) => {
-            vm.heap.tracker.check_allocation(bytes.len())?;
+            vm.heap.tracker().check_allocation(bytes.len())?;
             Ok(PathBytesDataArgs {
                 path,
                 data: bytes.to_vec(),

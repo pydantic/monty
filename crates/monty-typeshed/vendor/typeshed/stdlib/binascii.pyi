@@ -1,8 +1,9 @@
-# Modified from python/typeshed for the buffer types available in Monty.
+# Modified from python/typeshed: Monty omits the new 3.15 codecs and options.
 
 import sys
 from _typeshed import ReadableBuffer
-from typing_extensions import TypeAlias, deprecated
+from typing import SupportsIndex, TypeAlias
+from typing_extensions import deprecated
 
 # Many functions in binascii accept buffer objects
 # or ASCII-only strings.

@@ -46,6 +46,14 @@ impl<'a> ReInput<'a> {
             .or_else(|| value.as_bytes(vm).map(Self::Bytes))
     }
 
+    /// Patterns must be immutable. Subjects and replacements also accept bytearrays.
+    pub(crate) fn from_subject(value: &'a Value, vm: &'a VM<'_>) -> Option<Self> {
+        value
+            .as_str(vm)
+            .map(Self::Str)
+            .or_else(|| value.as_buffer(vm).map(Self::Bytes))
+    }
+
     pub(crate) fn as_bytes(self) -> &'a [u8] {
         match self {
             Self::Str(s) => s.as_bytes(),

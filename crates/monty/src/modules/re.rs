@@ -47,7 +47,7 @@ use crate::{
     modules::ModuleFunctions,
     string_builder::BytesBuilder,
     types::{
-        BoundedCompileError, Module, RePattern, Type,
+        BoundedCompileError, ByteArray, Module, RePattern, Type,
         re_pattern::{extract_count, extract_maxsplit},
         re_text::{ReInput, ReText},
     },
@@ -721,11 +721,11 @@ fn call_finditer(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 fn call_escape(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let ReEscapeArgs { pattern } = ReEscapeArgs::from_args(args, vm)?;
     defer_drop!(pattern, vm);
-    let input = ReInput::from_value(pattern, vm)
+    let input = ReInput::from_subject(pattern, vm)
         .ok_or_else(|| ExcType::type_error_decoding_need_bytes(pattern.py_type_name(vm)))?;
     let bytes = input.as_bytes();
     let escapes = bytes.iter().filter(|&&b| should_escape(b)).count();
-    if escapes == 0 {
+    if escapes == 0 && pattern.get_as::<ByteArray>(vm.heap).is_none() {
         return Ok(pattern.clone_with_heap(vm.heap));
     }
     let mut result = BytesBuilder::with_capacity(bytes.len().saturating_add(escapes), vm.heap.tracker())?;

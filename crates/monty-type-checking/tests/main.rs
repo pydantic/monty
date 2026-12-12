@@ -244,6 +244,9 @@ data[1:] = b'yz'
 data += b'!'
 assert_type(data.copy(), bytearray)
 assert_type(data.split(b','), list[bytearray])
+assert_type(data.replace(b'a', b'b', count=1), bytearray)
+assert_type(b'abc'.partition(data)[1], bytes | bytearray)
+assert_type(b'abc'.rpartition(b'a')[1], bytes)
 data.translate(bytearray.maketrans(b'a', b'z'))
 assert_type(b','.join([data]), bytes)
 assert_type(Path('/data').write_bytes(data), int)

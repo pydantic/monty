@@ -41,8 +41,8 @@ use crate::{
         check_div_size, check_lshift_size, check_mult_size, check_pow_size, check_repeat_size, try_vec_with_capacity,
     },
     types::{
-        LazyHeapSet, PyTrait, Type, TypeRef,
-        bytes::{allocate_bytes, collect_bytes_from_iterator},
+        Bytes, LazyHeapSet, PyTrait, Tuple, Type, TypeRef,
+        bytes::collect_bytes_from_iterator,
         numeric::{round_bigint, round_digits, round_int},
         py_trait::PyObjectIdentity,
         str::PyStr,

@@ -21,8 +21,8 @@ use crate::{
     heap::{DropGuard, HeapData, HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
     py_attrs::PyAttrs,
-    types::{LazyHeapSet, List, PyTrait, Type, TypeRef, bytes::allocate_bytes},
-    value::{EitherStr, VALUE_SIZE, Value},
+    types::{Bytes, LazyHeapSet, PyTrait, Type, TypeRef, bytes::index_byte, list::ListBuilder, str::PyStr},
+    value::Value,
 };
 
 /// The state of one `io.BytesIO`.

@@ -1,5 +1,6 @@
 """Regression tests for vendor patch generation and suite preparation."""
 
+import hashlib
 import tarfile
 import unittest
 from io import BytesIO
@@ -62,7 +63,8 @@ class BytearraySuiteTests(unittest.TestCase):
                 TEST_PATCHES=root / 'patches',
                 bytearray_suite=suite,
             ):
-                vendor_stdlib.prepare_tests('example', [vendor_stdlib.BYTEARRAY_SUITE])
+                digest = hashlib.sha256((cache / 'example.tar.gz').read_bytes()).hexdigest()
+                vendor_stdlib.prepare_tests('example', digest, [vendor_stdlib.BYTEARRAY_SUITE], tree)
             self.assertEqual(
                 (tree / 'Lib' / vendor_stdlib.BYTEARRAY_SUITE).read_bytes(),
                 b'class Result:\n    def selected(self):\r\n        return 42\r\n\n',

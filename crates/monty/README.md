@@ -197,8 +197,8 @@ Bytearray snapshots use named fields and still accept the original byte-string r
 Search methods convert bounds before exporting the receiver for a needle's `__index__` callback.
 `replace` exports mutable `old` and `new` arguments during count conversion; its receiver can still resize unless aliased
 by one of those arguments.
-See [the builtin limitations](../../limitations/builtins.md#bytearray) and
-[host conversion rules](../../limitations/host-values.md#mutable-byte-buffers).
+See [the builtin limitations](../../docs/limitations/builtins.md#bytearray) and
+[host conversion rules](../../docs/limitations/host-values.md#mutable-byte-buffers).
 
 ## License
 

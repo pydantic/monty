@@ -176,7 +176,7 @@ impl RePattern {
 
     /// Borrows a subject of the same kind as the pattern.
     pub(crate) fn subject_input<'a>(&self, value: &'a Value, vm: &'a VM<'_>) -> RunResult<ReInput<'a>> {
-        let input = ReInput::from_value(value, vm).ok_or_else(|| ExcType::re_subject_type(value.py_type_name(vm)))?;
+        let input = ReInput::from_subject(value, vm).ok_or_else(|| ExcType::re_subject_type(value.py_type_name(vm)))?;
         if input.is_bytes() == self.pattern.is_bytes() {
             Ok(input)
         } else {
@@ -279,6 +279,9 @@ impl RePattern {
         vm: &VM<'_>,
     ) -> RunResult<SubStep> {
         if is_callable_repl(repl, vm) {
+            if count.is_none() && subject.get_as::<super::ByteArray>(vm.heap).is_some() {
+                return self.subject_input(subject, vm)?.to_value(vm.heap).map(SubStep::Done);
+            }
             self.sub_parts(subject, count, vm).map(SubStep::CallRepl)
         } else {
             self.sub(repl, subject, count, vm).map(SubStep::Done)
@@ -287,14 +290,18 @@ impl RePattern {
 
     /// Validates the template before the subject, even for a negative count.
     fn sub(&self, repl: &Value, subject: &Value, count: Option<usize>, vm: &VM<'_>) -> RunResult<Value> {
-        let repl = ReInput::from_value(repl, vm)
+        let repl = ReInput::from_subject(repl, vm)
             .ok_or_else(|| ExcType::type_error_decoding_need_bytes(repl.py_type_name(vm)))?;
         let heap = &*vm.heap;
         let tracker = heap.tracker();
         let replacement = Replacement::parse(repl, &self.compiled, tracker)?;
         let text = self.subject_input(subject, vm)?;
         let Some(count) = count else {
-            return Ok(subject.clone_with_heap(heap));
+            return if subject.get_as::<super::ByteArray>(heap).is_some() {
+                text.to_value(heap)
+            } else {
+                Ok(subject.clone_with_heap(heap))
+            };
         };
         let limit = if count == 0 { usize::MAX } else { count };
         let bytes = text.as_bytes();
@@ -317,7 +324,7 @@ impl RePattern {
         }
         if let Some(index) = mixed_at {
             Err(sub_join_error(text.is_bytes(), index))
-        } else if last_end == 0 && output.is_empty() {
+        } else if last_end == 0 && output.is_empty() && subject.get_as::<super::ByteArray>(heap).is_none() {
             Ok(subject.clone_with_heap(heap))
         } else {
             output.push_slice(&bytes[last_end..])?;

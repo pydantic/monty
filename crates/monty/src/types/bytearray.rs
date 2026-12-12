@@ -94,7 +94,7 @@ impl ByteArray {
             let encoding = encoding.as_str(vm);
             let codec = Codec::find(encoding).ok_or_else(|| ExcType::lookup_error_unknown_encoding(encoding))?;
             let errors = errors.as_ref().map_or("strict", |value| value.as_str(vm));
-            return Ok(Self::allocate(codec.encode(text, errors, &vm.heap.tracker)?, vm));
+            return Ok(Self::allocate(codec.encode(text, errors, vm.heap.tracker())?, vm));
         }
 
         if source_str.is_some() {
@@ -150,7 +150,7 @@ struct InitArgs {
 /// Finishes collection before the caller mutates its destination, including when both are aliases.
 fn collect_bytes(value: &Value, vm: &mut VM<'_>) -> RunResult<Vec<u8>> {
     if let Some(bytes) = value.as_buffer(vm) {
-        check_repeat_size(bytes.len(), 1, &vm.heap.tracker)?;
+        check_repeat_size(bytes.len(), 1, vm.heap.tracker())?;
         return Ok(bytes.to_vec());
     }
 
@@ -158,14 +158,14 @@ fn collect_bytes(value: &Value, vm: &mut VM<'_>) -> RunResult<Vec<u8>> {
     let iterator = value.py_iter(vm)?.require_synchronous(vm)?;
     defer_drop!(iterator, vm);
     let mut iterator = iterator.read(vm);
-    let hint = checked_preallocation_hint(iterator.iter_size_hint(vm), 1, &vm.heap.tracker)?;
+    let hint = checked_preallocation_hint(iterator.iter_size_hint(vm), 1, vm.heap.tracker())?;
     let mut bytes = Vec::with_capacity(hint);
     while let Some(value) = iterator.py_next(vm)? {
         defer_drop!(value, vm);
         let byte = byte_value(value, vm)?;
-        vm.heap.tracker.check_growth(bytes.len(), bytes.capacity(), 1)?;
+        vm.heap.tracker().check_growth(bytes.len(), bytes.capacity(), 1)?;
         bytes.push(byte);
-        vm.heap.tracker.check_time_every(bytes.len())?;
+        vm.heap.tracker().check_time_every(bytes.len())?;
     }
     Ok(bytes)
 }
@@ -201,7 +201,7 @@ pub(crate) fn export_buffer<'h>(id: HeapId, vm: &mut VM<'h>) -> Option<BufferExp
 impl<'h> HeapObjectRead<'h, ByteArray> {
     /// Copies storage so mutations to the new bytearray cannot affect the source.
     pub(crate) fn allocate_copy(&self, vm: &VM<'h>) -> RunResult<Value> {
-        check_repeat_size(self.get(vm.heap).bytes.len(), 1, &vm.heap.tracker)?;
+        check_repeat_size(self.get(vm.heap).bytes.len(), 1, vm.heap.tracker())?;
         Ok(ByteArray::allocate(self.get(vm.heap).bytes.clone(), vm))
     }
 }
@@ -212,7 +212,7 @@ impl<'h> HeapReadMut<'h, ByteArray> {
         let data = self.get(vm.heap);
         data.check_resize(new_len)?;
         if new_len > data.bytes.capacity() {
-            vm.heap.tracker.check_allocation(new_len - data.bytes.capacity())?;
+            vm.heap.tracker().check_allocation(new_len - data.bytes.capacity())?;
             let additional = new_len - data.bytes.len();
             self.get_mut(vm.heap)
                 .bytes
@@ -228,8 +228,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ByteArray> {
         Type::ByteArray.into()
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> Option<usize> {
-        Some(self.get(vm.heap).bytes.len())
+    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
+        Ok(Some(self.get(vm.heap).bytes.len()))
     }
 
     fn py_is_iterable(&self, _: &VM<'h>) -> bool {
@@ -404,12 +404,15 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ByteArray> {
 
         let Some(bytes) = other.as_buffer(vm) else {
             // Binary fallback would run a declining __radd__ twice.
-            return Err(ExcType::type_error(format!("can't concat {} to bytearray", other.py_type_name(vm))));
+            return Err(ExcType::type_error(format!(
+                "can't concat {} to bytearray",
+                other.py_type_name(vm)
+            )));
         };
         self.get(vm.heap)
             .check_resize(self.get(vm.heap).bytes.len().saturating_add(bytes.len()))?;
         // Budget the temporary copy while the source is live; copying ends the borrow before mutation.
-        vm.heap.tracker.check_allocation(bytes.len())?;
+        vm.heap.tracker().check_allocation(bytes.len())?;
         let bytes = bytes.to_vec();
         self.prepare_resize(self.get(vm.heap).bytes.len().saturating_add(bytes.len()), vm)?;
         self.get_mut(vm.heap).bytes.extend(bytes);
@@ -432,7 +435,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ByteArray> {
         let Some(count) = other.py_value(vm).repeat_count(vm)? else {
             return Ok(None);
         };
-        check_repeat_size(self.get(vm.heap).bytes.len(), count, &vm.heap.tracker)?;
+        check_repeat_size(self.get(vm.heap).bytes.len(), count, vm.heap.tracker())?;
         // A new result must not alias the source, but zero repetitions need no initial copy.
         let mut data = if count == 0 {
             Vec::new()
@@ -454,7 +457,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ByteArray> {
         };
         let lhs = self.get(vm.heap).as_slice();
         let len = lhs.len().saturating_add(rhs.len());
-        check_repeat_size(len, 1, &vm.heap.tracker)?;
+        check_repeat_size(len, 1, vm.heap.tracker())?;
         // Reserve the complete result so a small suffix cannot double the copied prefix's capacity.
         let mut bytes = Vec::with_capacity(len);
         bytes.extend_from_slice(lhs);
@@ -473,7 +476,7 @@ impl<'h> HeapObjectRead<'h, ByteArray> {
                 match method {
                     StaticStrings::Clear => {
                         self.get(vm.heap).check_resize(0)?;
-                        self.get_mut(vm.heap).bytes.clear();
+                        self.get_mut(vm.heap).bytes = Vec::new();
                     }
                     StaticStrings::Reverse => self.get_mut(vm.heap).bytes.reverse(),
                     _ => return self.allocate_copy(vm).map(CallResult::Value),
@@ -524,7 +527,7 @@ impl<'h> HeapObjectRead<'h, ByteArray> {
                         let data = self.get(vm.heap);
                         data.check_no_exports()?;
                         vm.heap
-                            .tracker
+                            .tracker()
                             .check_growth(data.bytes.len(), data.bytes.capacity(), 1)?;
                         self.get_mut(vm.heap).bytes.push(byte);
                     } else {
@@ -560,7 +563,7 @@ impl<'h> HeapObjectRead<'h, ByteArray> {
                     let data = self.get(vm.heap);
                     data.check_no_exports()?;
                     vm.heap
-                        .tracker
+                        .tracker()
                         .check_growth(data.bytes.len(), data.bytes.capacity(), 1)?;
                     self.get_mut(vm.heap).bytes.insert(
                         usize::try_from(index.clamp(0, len)).expect("clamped buffer index"),
@@ -670,7 +673,7 @@ fn expandtabs<'h>(value: &HeapObjectRead<'h, ByteArray>, args: ArgValues, vm: &m
     let mut column = 0usize;
     for (index, byte) in bytes.iter().enumerate() {
         if index % BYTE_WORK_CHUNK == BYTE_WORK_CHUNK - 1 {
-            vm.heap.tracker.check_time()?;
+            vm.heap.tracker().check_time()?;
         }
         if *byte == b'\t' {
             let spaces = if tabsize == 0 { 0 } else { tabsize - column % tabsize };
@@ -685,7 +688,7 @@ fn expandtabs<'h>(value: &HeapObjectRead<'h, ByteArray>, args: ArgValues, vm: &m
             };
         }
     }
-    check_repeat_size(size, 1, &vm.heap.tracker)?;
+    check_repeat_size(size, 1, vm.heap.tracker())?;
     let mut result = Vec::new();
     result
         .try_reserve_exact(size)
@@ -693,7 +696,7 @@ fn expandtabs<'h>(value: &HeapObjectRead<'h, ByteArray>, args: ArgValues, vm: &m
     column = 0;
     for (index, byte) in bytes.iter().enumerate() {
         if index % BYTE_WORK_CHUNK == BYTE_WORK_CHUNK - 1 {
-            vm.heap.tracker.check_time()?;
+            vm.heap.tracker().check_time()?;
         }
         if *byte == b'\t' {
             let spaces = if tabsize == 0 { 0 } else { tabsize - column % tabsize };
@@ -701,7 +704,7 @@ fn expandtabs<'h>(value: &HeapObjectRead<'h, ByteArray>, args: ArgValues, vm: &m
             // One tab can produce a huge fill even when the input has only one byte.
             while end - result.len() > BYTE_WORK_CHUNK {
                 result.resize(result.len() + BYTE_WORK_CHUNK, b' ');
-                vm.heap.tracker.check_time()?;
+                vm.heap.tracker().check_time()?;
             }
             result.resize(end, b' ');
             column += spaces;
@@ -753,14 +756,14 @@ fn translate<'h>(value: &HeapObjectRead<'h, ByteArray>, args: ArgValues, vm: &mu
         for (index, byte) in buffer_argument(delete, vm)?.iter().enumerate() {
             deleted[usize::from(*byte)] = true;
             if index % BYTE_WORK_CHUNK == BYTE_WORK_CHUNK - 1 {
-                vm.heap.tracker.check_time()?;
+                vm.heap.tracker().check_time()?;
             }
         }
     }
 
     let bytes = value.get(vm.heap).as_slice();
     // The source remains live, and translation can retain every byte.
-    vm.heap.tracker.check_allocation(bytes.len())?;
+    vm.heap.tracker().check_allocation(bytes.len())?;
     let mut result = Vec::with_capacity(bytes.len());
     for chunk in bytes.chunks(BYTE_WORK_CHUNK) {
         result.extend(chunk.iter().filter_map(|byte| {
@@ -770,7 +773,7 @@ fn translate<'h>(value: &HeapObjectRead<'h, ByteArray>, args: ArgValues, vm: &mu
                 Some(table.map_or(*byte, |table| table[usize::from(*byte)]))
             }
         }));
-        vm.heap.tracker.check_time()?;
+        vm.heap.tracker().check_time()?;
     }
     Ok(ByteArray::allocate(result, vm))
 }
@@ -778,7 +781,7 @@ fn translate<'h>(value: &HeapObjectRead<'h, ByteArray>, args: ArgValues, vm: &mu
 // Each descriptor dispatches with its own name, including when saved as a bound method.
 macro_rules! bytearray_methods {
     ($($key:ident),+ $(,)?) => {
-        #[pyattrs]
+        #[pyattrs(pytrait_adapters(__iter__))]
         impl<'h> PyAttrs<'h> for ByteArray {
             type Receiver = HeapObjectRead<'h, ByteArray>;
 
@@ -870,10 +873,10 @@ fn maketrans(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     for (index, (from, to)) in from.iter().zip(to).enumerate() {
         table[usize::from(*from)] = *to;
         if index % BYTE_WORK_CHUNK == BYTE_WORK_CHUNK - 1 {
-            vm.heap.tracker.check_time()?;
+            vm.heap.tracker().check_time()?;
         }
     }
-    Ok(super::bytes::allocate_bytes(table, vm.heap))
+    Ok(super::Bytes::allocate(table, vm.heap))
 }
 
 /// Reuses owned storage for repetition; callers must preflight the final buffer size.

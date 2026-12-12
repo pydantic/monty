@@ -151,8 +151,8 @@ impl Type {
     /// Instance methods take the receiver from the first positional argument.
     /// Class methods receive this class. Other attributes are read and then called.
     /// Generic classes also support a direct call to `__class_getitem__`.
-    pub(crate) fn call_on_class(self, attr: &EitherStr, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        match self.lookup_attr(attr, vm.interns) {
+    pub(crate) fn call_on_class<'h>(self, attr: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        match self.lookup_attr(attr, vm) {
             Some((_, AttrDef::ClassMethod(classmethod))) => {
                 return classmethod(TypeRef::Native(self), args, vm);
             }

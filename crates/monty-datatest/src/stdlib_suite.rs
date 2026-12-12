@@ -4,7 +4,6 @@ use std::{
     collections::BTreeMap,
     error::Error,
     fs,
-    num::NonZeroUsize,
     path::{Path, PathBuf},
     sync::{LazyLock, PoisonError},
 };
@@ -73,10 +72,6 @@ struct Manifest {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct SuitePolicy {
-    /// Use this instead of method exclusions if Monty cannot load the suite.
-    skip: Option<String>,
-    /// Maximum methods sharing a Monty run and its watchdog.
-    batch_size: Option<NonZeroUsize>,
     exclude: BTreeMap<String, String>,
 }
 
@@ -149,32 +144,16 @@ pub(crate) fn run_test_cases_monty_stdlib(path: &Path) -> Result<(), Box<dyn Err
             .call_method1("monty_source", (STDLIB_TESTS_DIR, path, module, exclude))?
             .extract()
     })?;
-    let calls = monty_test_calls(&suite.module, &cases, policy)?;
-    let batch_size = policy
-        .and_then(|policy| policy.batch_size)
-        .map_or(calls.len(), NonZeroUsize::get);
-    let lib = Path::new(STDLIB_TESTS_DIR)
-        .parent()
-        .expect("test directory is under Lib");
-    for batch in calls.chunks(batch_size) {
-        let code = format!(
-            "import {} as _monty_suite\n{MONTY_RUNNER}{}",
-            suite.module,
-            batch.join("\n")
-        );
-        let mut mounts = MountTable::new();
-        mounts.mount("/mnt", lib, MountMode::ReadOnly, None)?;
-        run_monty_case(&suite.path, false, move |path| {
-            try_run_mounted_test(
-                path,
-                &code,
-                &Expectation::NoException,
-                &TestConfig::default(),
-                &mut mounts,
-            )
-        })?;
-    }
-    Ok(())
+    let mut mounts = suite_mounts()?;
+    run_monty_case(&suite.path, false, move |path| {
+        try_run_mounted_test(
+            path,
+            &code,
+            &Expectation::NoException,
+            &TestConfig::default(),
+            &mut mounts,
+        )
+    })
 }
 
 /// Check the suite source, including methods excluded from runtime execution.
@@ -229,36 +208,14 @@ pub(crate) fn run_type_check_stdlib(path: &Path) -> Result<(), Box<dyn Error>> {
     }
 }
 
-/// Render calls for the selected tests and reject stale exclusions or an empty selection.
-fn monty_test_calls(
-    module: &str,
-    cases: &[(String, String, String)],
-    policy: Option<&SuitePolicy>,
-) -> Result<Vec<String>, Box<dyn Error>> {
-    let mut discovered = BTreeSet::new();
-    let mut calls = Vec::new();
-    for (id, class, method) in cases {
-        if !discovered.insert(id) {
-            return Err(format!("{module}: unittest discovered {id} twice").into());
-        }
-        if let Some(reason) = policy.and_then(|policy| policy.exclude.get(id)) {
-            eprintln!("Monty excluded test {id}: {reason}");
-        } else {
-            calls.push(format!("_monty_run_unittest(_monty_suite.{class}, '{method}')"));
-        }
-    }
-    if let Some(policy) = policy {
-        for id in policy.exclude.keys() {
-            if !discovered.contains(id) {
-                return Err(format!("skips.toml: {module} did not discover {id}").into());
-            }
-        }
-    }
-    if calls.is_empty() {
-        Err(format!("{module}: no tests selected on Monty").into())
-    } else {
-        Ok(calls)
-    }
+/// Mounts the same prepared `Lib` tree for execution and type checking.
+fn suite_mounts() -> Result<MountTable, Box<dyn Error>> {
+    let lib = Path::new(STDLIB_TESTS_DIR)
+        .parent()
+        .expect("test directory is under Lib");
+    let mut mounts = MountTable::new();
+    mounts.mount(SUITE_MOUNT, lib, MountMode::ReadOnly, None)?;
+    Ok(mounts)
 }
 
 pub(crate) fn run_test_cases_cpython_stdlib(path: &Path) -> Result<(), Box<dyn Error>> {

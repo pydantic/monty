@@ -86,7 +86,7 @@ impl Codec {
     }
 
     /// Encodes `s` to bytes, validating `errors` only when a character cannot be encoded.
-    /// Only ASCII can raise `UnicodeEncodeError`; every codec can raise `MemoryError`.
+    /// Only ASCII and Latin-1 can raise `UnicodeEncodeError`; every codec can raise `MemoryError`.
     /// Preflights the encoded size while the input is live, including any BOM.
     /// ASCII error handlers build incrementally through the tracker.
     pub(crate) fn encode(self, s: &str, errors: &str, tracker: &ResourceTracker) -> RunResult<Vec<u8>> {
@@ -95,7 +95,8 @@ impl Codec {
                 tracker.check_allocation(s.len())?;
                 Ok(s.as_bytes().to_vec())
             }
-            Self::Ascii => encode_ascii(s, errors, tracker),
+            Self::Ascii => encode_single_byte(s, errors, tracker, "ascii", 0x7f, "ordinal not in range(128)"),
+            Self::Latin1 => encode_single_byte(s, errors, tracker, "latin-1", 0xff, "ordinal not in range(256)"),
             // Bare utf-16/utf-32 write a BOM and use little-endian (CPython
             // uses the platform's native order — identical on all LE hosts).
             Self::Utf16(endian) => encode_utf16(s, endian.unwrap_or(Endian::Little), endian.is_none(), tracker),

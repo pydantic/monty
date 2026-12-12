@@ -107,5 +107,6 @@ ClassMethod 170
 StaticMethod 171
 MethodDescriptor 172
 Super 173
-ByteArray 174
-ByteArrayIterator 175
+TypeAdapter 174
+ByteArray 179
+ByteArrayIterator 180

@@ -26,7 +26,7 @@ These raise `NameError`:
 - **Code objects and imports**: `compile`, `__import__`.
 - **Namespace introspection**: `globals`, `vars`, `dir`.
 - **Interactive**: `input`, `breakpoint`, `help`.
-- **Construction / coercion**: `memoryview`.
+- **Construction / coercion**: `frozendict`, `memoryview`, `sentinel`.
 - **Other**: `aiter`, `anext`.
 
 ## The `builtins` module
@@ -195,4 +195,3 @@ including extended slices such as `buffer[::2] = b''`.
 Constructors and mutation methods collect iterables synchronously; suspendable user iteration is not supported.
 Error messages inherited from shared byte algorithms may refer to `bytes` rather than `bytearray`.
 Bytearrays do not expose `__class__`; use `type(buffer)` instead.
-Their `repr` uses the bytes escaping rules, which omit CPython's extra escape for a single quote inside double quotes.
