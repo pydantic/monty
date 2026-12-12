@@ -45,11 +45,7 @@ match CPython's, with these divergences:
 Supported: `NOFLAG`, `IGNORECASE` / `I`, `MULTILINE` / `M`, `DOTALL` / `S`,
 `VERBOSE` / `X`, `ASCII` / `A`.
 
-`ASCII` restricts `\w`, `\d`, `\s`, their complements, word boundaries and case-insensitive literal and character
-class matches to ASCII rules. `(?a:...)` and `(?u:...)` switch these rules within a group.
-
 Not implemented: `LOCALE` / `L`, `DEBUG`, `UNICODE` / `U`.
-`str` patterns use Unicode matching by default. Bytes patterns always use ASCII character classes and case folding.
 Unknown flag bits within the accepted `u16` range are
 silently accepted; bits above that range are rejected by the integer range
 check.
