@@ -45,7 +45,7 @@ fn nonempty_retry_checks_the_deadline() {
     let pattern = RePattern::compile(ReText::Bytes(b"|.".to_vec()), 0, &ResourceTracker::default()).unwrap();
     let tracker = ResourceTracker::new(ResourceLimits::default().max_turn_duration(Duration::ZERO));
     let text = ReInput::Bytes(b"aa");
-    let mut matches = pattern.matches(&text, &tracker);
+    let mut matches = pattern.matches(&text, 0, &tracker);
     assert_eq!(matches.next().unwrap().unwrap(), (0, 0));
     assert_eq!(matches.next().unwrap().unwrap(), (0, 1));
     assert_eq!(matches.next().unwrap().unwrap(), (1, 1));

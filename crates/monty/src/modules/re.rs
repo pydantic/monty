@@ -261,7 +261,7 @@ fn call_findall(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let resolved = resolve_pattern(pattern, flags, vm)?;
     defer_drop!(resolved, vm);
     let pattern = resolved.get(vm.heap);
-    pattern.findall(pattern.subject_input(string, vm)?, vm.heap)
+    pattern.findall(pattern.subject_input(string, vm)?, 0, vm.heap)
 }
 
 /// `re.sub(pattern, repl, string, count=0, flags=0)` — replace matches; `count=0`
@@ -713,7 +713,7 @@ fn call_finditer(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let resolved = resolve_pattern(pattern, flags, vm)?;
     defer_drop!(resolved, vm);
     let pattern = resolved.get(vm.heap);
-    pattern.finditer(string, pattern.subject_input(string, vm)?, vm.heap)
+    pattern.finditer(string, pattern.subject_input(string, vm)?, 0, vm.heap)
 }
 
 /// `re.escape(pattern)` — backslash-escape regex metacharacters and whitespace,
