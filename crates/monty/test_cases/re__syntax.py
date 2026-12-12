@@ -42,6 +42,14 @@ assert re.findall('\\é', 'é') == ['é']
 
 # $ also matches before one final newline, without consuming it.
 assert [m.span() for m in re.finditer('$', 'é\n\n')] == [(2, 2), (3, 3)]
+assert [m.span() for m in re.finditer('(?:$)+', 'a\n')] == [(1, 1), (2, 2)]
+assert re.fullmatch(rb'x(?:$){2}\n', b'x\n') is not None
+assert re.search(r'a+$', 'a' * 2000 + '!') is None
+assert re.search(r'(?x)a+(?:$ ) # end', 'a' * 2000 + '!') is None
+assert re.findall(r'(?x)(?:(?:$ )) (?#end) +', 'a\n') == ['', '']
+assert re.findall(r'(?:$(?i:))+', 'a\n') == ['', '']
+assert re.search('(?:' * 32 + '$' + '){1}' * 32, 'x\n').span() == (1, 1)
+assert pattern_error('$+') == 'nothing to repeat at position 1'
 assert re.sub('$', '!', 'a\n') == 'a!\n!'
 assert re.findall(r'^(\w+)$', 'café\n') == ['café']
 assert re.findall(rb'x$', b'x\n') == [b'x']

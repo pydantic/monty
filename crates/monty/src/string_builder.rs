@@ -136,6 +136,13 @@ impl<'t> StringBuilder<'t> {
         self.inner.is_empty()
     }
 
+    /// Inserts text at a byte boundary after checking any required capacity increase.
+    pub(crate) fn insert_str(&mut self, index: usize, text: &str) -> Result<(), ResourceError> {
+        self.reserve(text.len())?;
+        self.inner.insert_str(index, text);
+        Ok(())
+    }
+
     /// Clears the text without releasing its capacity.
     pub(crate) fn clear(&mut self) {
         self.inner.clear();
