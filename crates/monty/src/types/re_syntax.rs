@@ -43,19 +43,42 @@ const MAXWIDTH: u128 = 1 << 64;
 /// Group nesting at which `fancy-regex` gives up; checked here first so the recursion stays bounded.
 const MAX_NESTING: usize = 64;
 
+/// The engine's alphabet is fixed for an entire compiled pattern.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    Bytes,
+    AsciiText,
+    Unicode,
+}
+
 /// Translates a CPython regex `pattern` into `fancy-regex` syntax, validating it as CPython does.
 ///
-/// `flags` are the `flags=` argument; they are not applied to the output, only checked for consistency
-/// with inline flags (the caller configures the engine's defaults).
+/// The caller sets the engine's defaults from `flags`. Translation combines them with inline flags
+/// to parse verbose patterns and emit ASCII character classes, word boundaries and case folding.
 ///
 /// # Errors
 ///
 /// `re.PatternError` with CPython's message for an invalid pattern, `OverflowError` for a repeat count
 /// that is too large and `ValueError` for incompatible flags.
-pub(crate) fn translate(pattern: ReInput<'_>, flags: u16, tracker: &ResourceTracker) -> RunResult<String> {
+pub(super) fn translate(pattern: ReInput<'_>, flags: u16, tracker: &ResourceTracker) -> RunResult<(String, Mode)> {
     let mut translator = Translator::new(pattern, flags, tracker)?;
     translator.parse_sub(flags & VERBOSE != 0, 0)?;
-    translator.finish()
+    let mode = if pattern.is_bytes() {
+        Mode::Bytes
+    } else if translator.native_boundary && !translator.needs_unicode {
+        Mode::AsciiText
+    } else {
+        // A later atom can require Unicode after we emitted a native ASCII boundary.
+        // Only this mixed case needs another pass to expand those earlier boundaries.
+        if translator.native_boundary {
+            drop(translator);
+            translator = Translator::new(pattern, flags, tracker)?;
+            translator.needs_unicode = true;
+            translator.parse_sub(flags & VERBOSE != 0, 0)?;
+        }
+        Mode::Unicode
+    };
+    Ok((translator.finish()?, mode))
 }
 
 /// A replacement's cooked literals and the capture references interleaved between them.
@@ -502,7 +525,9 @@ enum ClassItem {
 struct Translator<'t> {
     source: Tokenizer<'t>,
     out: StringBuilder<'t>,
-    /// The `flags=` argument plus any global inline flags.
+    native_boundary: bool,
+    needs_unicode: bool,
+    /// Effective flags, restored on leaving a scoped flag group.
     flags: u16,
     /// Widths of closed groups by number; `None` while open. Index 0 stands for the whole pattern.
     group_widths: Vec<Option<Width>>,
@@ -521,6 +546,8 @@ impl<'t> Translator<'t> {
         Ok(Self {
             source: Tokenizer::new(pattern, tracker)?,
             out: StringBuilder::with_capacity(pattern.len(), tracker)?,
+            native_boundary: false,
+            needs_unicode: false,
             flags,
             group_widths: vec![None],
             group_names: HashMap::default(),
@@ -608,6 +635,7 @@ impl<'t> Translator<'t> {
                 }
                 Token::Char(c @ ('*' | '+' | '?' | '{')) => self.repeat(c, &mut items)?,
                 Token::Char('.') => {
+                    self.needs_unicode = true;
                     self.out.push('.')?;
                     push_checked(&mut items, Item::UNIT, tracker)?;
                 }
@@ -621,7 +649,7 @@ impl<'t> Translator<'t> {
                     push_checked(&mut items, Item::AT, tracker)?;
                 }
                 Token::Char(c) => {
-                    push_literal(&mut self.out, u32::from(c), self.source.is_bytes)?;
+                    self.push_literal(u32::from(c))?;
                     push_checked(&mut items, Item::UNIT, tracker)?;
                 }
             }
@@ -629,17 +657,64 @@ impl<'t> Translator<'t> {
         Ok(items.iter().fold((0, 0), |acc, item| add_widths(acc, item.width)))
     }
 
+    fn ascii_text(&self) -> bool {
+        !self.source.is_bytes && self.flags & ASCII != 0
+    }
+
+    /// ASCII literals can use the native ASCII engine unless they need Unicode case folding.
+    fn push_literal(&mut self, cp: u32) -> RunResult<()> {
+        self.needs_unicode |= cp > 127 || (!self.ascii_text() && self.flags & IGNORECASE != 0);
+        let Some(c) = char::from_u32(cp) else {
+            return Ok(self.out.push_str("[^\\s\\S]")?);
+        };
+        if self.ascii_text() && self.flags & IGNORECASE != 0 {
+            if c.is_ascii_alphabetic() {
+                return self.out.push_fmt(format_args!(
+                    "(?-i:[{}{}])",
+                    c.to_ascii_lowercase(),
+                    c.to_ascii_uppercase()
+                ));
+            }
+            if !c.is_ascii() {
+                return self.out.push_fmt(format_args!("(?-i:{c})"));
+            }
+        }
+        push_literal_char(&mut self.out, c, self.source.is_bytes)
+    }
+
     /// Handles an escape outside a class, port of `_escape`.
     fn escape(&mut self, c: char) -> RunResult<Item> {
         Ok(match c {
             'A' => self.push_at("\\A")?,
-            'b' => self.push_at("\\b")?,
-            'B' => self.push_at("\\B")?,
+            'b' | 'B' if self.ascii_text() && self.needs_unicode => {
+                // A boundary has a word character on exactly one side. Neither assertion consumes it.
+                let word = ascii_category('w');
+                if c == 'b' {
+                    self.out
+                        .push_fmt(format_args!("(?-i:(?<!{word})(?={word})|(?<={word})(?!{word}))"))?;
+                } else {
+                    self.out
+                        .push_fmt(format_args!("(?-i:(?<!{word})(?!{word})|(?<={word})(?={word}))"))?;
+                }
+                Item::AT
+            }
+            'b' | 'B' => {
+                self.native_boundary |= self.ascii_text();
+                self.needs_unicode |= !self.ascii_text();
+                self.push_at(if c == 'b' { "\\b" } else { "\\B" })?
+            }
             // CPython's `\Z` is the end of the string; `fancy-regex`'s also allows trailing newlines.
             'z' | 'Z' => self.push_at("\\z")?,
             'd' | 'D' | 's' | 'S' | 'w' | 'W' => {
-                self.out.push('\\')?;
-                self.out.push(c)?;
+                self.needs_unicode |= !self.ascii_text() || c.is_ascii_uppercase();
+                if self.ascii_text() && self.flags & IGNORECASE != 0 && matches!(c, 'w' | 'W') {
+                    self.out.push_fmt(format_args!("(?-i:{})", ascii_category(c)))?;
+                } else if self.ascii_text() {
+                    self.out.push_str(ascii_category(c))?;
+                } else {
+                    self.out.push('\\')?;
+                    self.out.push(c)?;
+                }
                 Item::UNIT
             }
             '1'..='9' => return self.numbered_escape(c),
@@ -653,7 +728,7 @@ impl<'t> Translator<'t> {
                     None if c.is_ascii_alphabetic() => return Err(self.source.error(format!("bad escape \\{c}"), 2)),
                     None => u32::from(c),
                 };
-                push_literal(&mut self.out, cp, self.source.is_bytes)?;
+                self.push_literal(cp)?;
                 Item::UNIT
             }
         })
@@ -674,7 +749,7 @@ impl<'t> Translator<'t> {
                     let msg = format!("octal escape value \\{digits} outside of range 0-0o377");
                     return Err(self.source.error(msg, digits.len() + 1));
                 }
-                push_literal(&mut self.out, cp, self.source.is_bytes)?;
+                self.push_literal(cp)?;
                 return Ok(Item::UNIT);
             }
         }
@@ -782,7 +857,7 @@ impl<'t> Translator<'t> {
                 }
             }
         }
-        push_class(&mut self.out, negate, &members, self.source.is_bytes, tracker)
+        push_class(self, negate, &members)
     }
 
     /// One class member from its first token, port of `_class_escape` for escapes.
@@ -824,7 +899,7 @@ impl<'t> Translator<'t> {
             _ => self.brace_bounds(here)?,
         };
         let Some((min, max)) = bounds else {
-            push_literal(&mut self.out, u32::from('{'), self.source.is_bytes)?;
+            self.push_literal(u32::from('{'))?;
             return push_checked(items, Item::UNIT, self.source.tracker);
         };
         let offset = self.source.tell() - here + 1;
@@ -887,6 +962,7 @@ impl<'t> Translator<'t> {
 
     /// Emits a reference to the closed group `group`; it matches what the group matched.
     fn push_backref(&mut self, group: usize) -> RunResult<Item> {
+        self.needs_unicode = true;
         self.out.push_fmt(format_args!("\\k<{group}>"))?;
         Ok(Item {
             kind: ItemKind::Other,
@@ -1181,7 +1257,14 @@ impl<'t> Translator<'t> {
                 }
                 self.out.push(':')?;
                 let verbose = (verbose || add & VERBOSE != 0) && del & VERBOSE == 0;
-                self.group_body(start, verbose, nested, None)
+                let outer = self.flags;
+                if add & TYPE_FLAGS != 0 {
+                    self.flags &= !TYPE_FLAGS;
+                }
+                self.flags = (self.flags | add) & !del;
+                let result = self.group_body(start, verbose, nested, None);
+                self.flags = outer;
+                result
             }
         }
     }
@@ -1330,30 +1413,45 @@ fn push_checked<T>(items: &mut Vec<T>, item: T, tracker: &ResourceTracker) -> Ru
     Ok(())
 }
 
-/// Appends `cp` as a literal, in a form `fancy-regex` cannot read as syntax.
-fn push_literal(out: &mut StringBuilder<'_>, cp: u32, is_bytes: bool) -> RunResult<()> {
-    if let Some(c) = char::from_u32(cp) {
-        push_literal_char(out, c, is_bytes)
+fn opposite_ascii_case(c: char) -> char {
+    if c.is_ascii_lowercase() {
+        c.to_ascii_uppercase()
     } else {
-        // A surrogate: no Monty string contains one, so the literal never matches.
-        Ok(out.push_str("[^\\s\\S]")?)
+        c.to_ascii_lowercase()
+    }
+}
+
+fn ascii_category(c: char) -> &'static str {
+    match c {
+        'w' => "[a-zA-Z0-9_]",
+        'W' => "[^a-zA-Z0-9_]",
+        'd' => "[0-9]",
+        'D' => "[^0-9]",
+        's' => r"[\x09-\x0d ]",
+        'S' => r"[^\x09-\x0d ]",
+        _ => unreachable!("expected a character category"),
     }
 }
 
 /// Appends a character class; surrogates are dropped, since no Monty string contains one.
-fn push_class(
-    out: &mut StringBuilder<'_>,
-    negate: bool,
-    members: &[ClassItem],
-    is_bytes: bool,
-    tracker: &ResourceTracker,
-) -> RunResult<()> {
-    let mut body = StringBuilder::new(tracker);
+fn push_class(parser: &mut Translator<'_>, negate: bool, members: &[ClassItem]) -> RunResult<()> {
+    let is_bytes = parser.source.is_bytes;
+    let ascii = parser.ascii_text();
+    parser.needs_unicode |= negate || (!ascii && parser.flags & IGNORECASE != 0);
+    let fold = ascii && parser.flags & IGNORECASE != 0;
+    let mut body = StringBuilder::new(parser.source.tracker);
     for &member in members {
+        parser.needs_unicode |= match member {
+            ClassItem::Literal(cp) | ClassItem::Range(_, cp) => cp > 127,
+            ClassItem::Category(c) => !ascii || c.is_ascii_uppercase(),
+        };
         match member {
             ClassItem::Literal(cp) => {
                 if let Some(c) = char::from_u32(cp) {
                     push_literal_char(&mut body, c, is_bytes)?;
+                    if fold && c.is_ascii_alphabetic() {
+                        body.push(opposite_ascii_case(c))?;
+                    }
                 }
             }
             ClassItem::Range(lo, hi) => {
@@ -1365,8 +1463,19 @@ fn push_class(
                     push_literal_char(&mut body, lo, is_bytes)?;
                     body.push('-')?;
                     push_literal_char(&mut body, hi, is_bytes)?;
+                    if fold {
+                        for (start, end) in [('a', 'z'), ('A', 'Z')] {
+                            let (first, last) = (lo.max(start), hi.min(end));
+                            if first <= last {
+                                body.push(opposite_ascii_case(first))?;
+                                body.push('-')?;
+                                body.push(opposite_ascii_case(last))?;
+                            }
+                        }
+                    }
                 }
             }
+            ClassItem::Category(c) if ascii => body.push_str(ascii_category(c))?,
             ClassItem::Category(c) => {
                 body.push('\\')?;
                 body.push(c)?;
@@ -1374,6 +1483,10 @@ fn push_class(
         }
     }
     let body = body.finish_raw()?;
+    let out = &mut parser.out;
+    if fold {
+        out.push_str("(?-i:")?;
+    }
     match (body.is_empty(), negate) {
         // Only surrogates: the class matches nothing, or anything when negated.
         (true, false) => out.push_str("[^\\s\\S]")?,
@@ -1386,6 +1499,9 @@ fn push_class(
             out.push_str(&body)?;
             out.push(']')?;
         }
+    }
+    if fold {
+        out.push(')')?;
     }
     Ok(())
 }

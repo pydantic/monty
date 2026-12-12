@@ -193,9 +193,6 @@ as attributes:
 `html.parser.HTMLParser` relies on `re`, so it shares that module's divergences (see [re.md](re.md)).
 A start tag left open across about a megabyte of input, such as `<a href='` with no closing quote, raises
 `re.PatternError` from the backtracking limit.
-Monty ignores `re.ASCII`, so inside `<script>`, `<style>`, `<title>` and the other raw-text elements an end tag whose
-name differs only by a non-ASCII case variant is not kept as text: `<style>a</ſtyle>b</style>` reports the data `a`
-and `b` and drops `</ſtyle>`, where CPython reports `a</ſtyle>b`.
 
 `difflib` is patched because Monty has no `_colorize` module and no lazy imports.
 
