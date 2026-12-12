@@ -3,20 +3,14 @@ use std::mem;
 
 use super::{CallResult, VM, scheduler::GatherErrorDelivery};
 use crate::{
-    args::ArgValues,
     asyncio::{CallId, ExternalFuture, ExternalFutureState, TaskGroup, TaskGroupState, TaskId},
     exception_private::{ExcType, ExcTypeExt, ExceptionObject, ExceptionRaise, RunError, RunResult, SimpleException},
     heap::{DropWithContext, HeapData, HeapId, HeapReadOutput},
-    modules::{
-        ModuleFunctions,
-        anyio::{self, AnyioFunctions},
-        asyncio::AsyncioFunctions,
-    },
-    types::{BoundMethod, Tuple, str::PyStr},
+    types::Tuple,
     value::Value,
 };
 
-impl<'h> VM<'h> {
+impl VM<'_> {
     /// Park the root's pending return while unfinished scheduler obligations
     /// logically cancel and drain. The authored return remains on its saved stack.
     pub(super) fn root_shutdown_return(&mut self) -> Option<RunResult<super::AwaitResult>> {
@@ -126,10 +120,10 @@ impl<'h> VM<'h> {
         }
     }
 
-    pub(crate) fn new_task_group(&mut self) -> Value {
-        let mut future = ExternalFuture::new_pending(CallId::new(u32::MAX), None);
+    pub(crate) fn new_task_group(&mut self, anyio: bool) -> Value {
+        let mut future = ExternalFuture::new_pending(CallId::INTERNAL, None);
         future.task_group = Some(TaskGroup {
-            anyio: false,
+            anyio,
             cancel_scope: None,
             cancel_suppressed: false,
             owner: None,
@@ -142,48 +136,6 @@ impl<'h> VM<'h> {
             errors: Vec::new(),
         });
         Value::Ref(self.heap.allocate(HeapData::ExternalFuture(Box::new(future))))
-    }
-
-    pub(crate) fn task_group_method(&mut self, id: HeapId, attr: &PyStr<'h>) -> Option<CallResult> {
-        let HeapData::ExternalFuture(future) = self.heap.get(id) else {
-            return None;
-        };
-        let group = future.task_group.as_ref()?;
-        let anyio = group.anyio;
-        if anyio && attr.as_str(self) == "cancel_scope" {
-            let scope = group.cancel_scope?;
-            self.heap.inc_ref(scope);
-            return Some(CallResult::Value(Value::Ref(scope)));
-        }
-        let function = match (anyio, attr.as_str(self)) {
-            (true, "start_soon") => ModuleFunctions::Anyio(AnyioFunctions::StartSoon),
-            (false, "create_task") => ModuleFunctions::Asyncio(AsyncioFunctions::GroupCreateTask),
-            _ => return None,
-        };
-        self.heap.inc_ref(id);
-        Some(CallResult::Value(Value::Ref(self.heap.allocate(
-            HeapData::BoundMethod(BoundMethod {
-                instance: Value::Ref(id),
-                func: Value::ModuleFunction(function),
-            }),
-        ))))
-    }
-
-    pub(crate) fn call_task_group(&mut self, id: HeapId, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
-        let anyio =
-            matches!(self.heap.get(id), HeapData::ExternalFuture(f) if f.task_group.as_ref().is_some_and(|g| g.anyio));
-        if anyio && attr.as_str(self) == "start_soon" {
-            self.heap.inc_ref(id);
-            return anyio::call(self, AnyioFunctions::StartSoon, args.prepend(Value::Ref(id)));
-        }
-        if anyio || attr.as_str(self) != "create_task" {
-            args.drop_with(self);
-            return Err(ExcType::attribute_error("TaskGroup", attr.as_str(self)));
-        }
-        let coro = args.get_one_arg("create_task", self.heap)?;
-        let result = self.group_create_task(id, &coro).map(CallResult::Value);
-        coro.drop_with(self);
-        result
     }
 
     /// Shared preflight before an AnyIO callable or an asyncio coroutine is admitted.

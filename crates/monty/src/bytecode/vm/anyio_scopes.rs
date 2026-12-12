@@ -1,22 +1,16 @@
 //! Lexical guest cancellation over the existing scheduler, separate from host latches.
 use super::VM;
 use crate::{
-    args::ArgValues,
     asyncio::{
         Awaiter, CallId, CancelScope, CancelScopeState, ExternalFuture, ExternalFutureState, TaskGroupState, TaskId,
     },
     bytecode::CallResult,
     exception_private::{ExcType, ExcTypeExt, ExceptionRaise, RunError, RunResult, SimpleException},
     heap::{DropWithContext, HeapData, HeapId, HeapReadOutput},
-    modules::{
-        ModuleFunctions,
-        anyio::{self, AnyioFunctions},
-    },
-    types::{BoundMethod, str::PyStr},
     value::Value,
 };
 
-impl<'h> VM<'h> {
+impl VM<'_> {
     pub(crate) fn is_anyio_scope(&self, id: HeapId) -> bool {
         matches!(self.heap.get(id), HeapData::ExternalFuture(f) if f.cancel_scope.is_some())
     }
@@ -28,7 +22,7 @@ impl<'h> VM<'h> {
         }
         let (owner, run) = (task.id, task.anyio_run);
         let id = self.scheduler.allocate_anyio_id();
-        let mut future = ExternalFuture::new_pending(CallId::new(u32::MAX), None);
+        let mut future = ExternalFuture::new_pending(CallId::INTERNAL, None);
         future.cancel_scope = Some(CancelScope {
             id,
             owner,
@@ -49,44 +43,6 @@ impl<'h> VM<'h> {
             unreachable!()
         };
         f.cancel_scope.as_ref().expect("scope carrier")
-    }
-
-    pub(crate) fn anyio_scope_attr(&mut self, id: HeapId, attr: &PyStr<'h>) -> Option<CallResult> {
-        let scope = self.scope(id);
-        let value = match attr.as_str(self) {
-            "cancel_called" => Value::Bool(scope.cancel_called),
-            "cancelled_caught" => Value::Bool(scope.cancelled_caught),
-            "shield" => Value::Bool(scope.shield),
-            name @ ("cancel" | "__enter__" | "__exit__") => {
-                let function = match name {
-                    "__enter__" => AnyioFunctions::ScopeEnter,
-                    "__exit__" => AnyioFunctions::ScopeExit,
-                    _ => AnyioFunctions::ScopeCancel,
-                };
-                self.heap.inc_ref(id);
-                Value::Ref(self.heap.allocate(HeapData::BoundMethod(BoundMethod {
-                    instance: Value::Ref(id),
-                    func: Value::ModuleFunction(ModuleFunctions::Anyio(function)),
-                })))
-            }
-            _ => return None,
-        };
-        Some(CallResult::Value(value))
-    }
-
-    pub(crate) fn call_anyio_scope(&mut self, id: HeapId, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
-        let function = match attr.as_str(self) {
-            "cancel" => Some(AnyioFunctions::ScopeCancel),
-            "__enter__" => Some(AnyioFunctions::ScopeEnter),
-            "__exit__" => Some(AnyioFunctions::ScopeExit),
-            _ => None,
-        };
-        let Some(function) = function else {
-            args.drop_with(self);
-            return Err(ExcType::attribute_error("CancelScope", attr.as_str(self)));
-        };
-        self.heap.inc_ref(id);
-        anyio::call(self, function, args.prepend(Value::Ref(id)))
     }
 
     pub(crate) fn anyio_scope_context(

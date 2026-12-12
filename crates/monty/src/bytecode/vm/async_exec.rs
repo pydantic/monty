@@ -1802,7 +1802,7 @@ impl<'h> VM<'h> {
     /// Allocates an internal drain barrier, optionally already awaited by its owner.
     /// Uses the internal call-ID sentinel and never registers a host request.
     pub(super) fn new_task_barrier(&mut self, owner: Option<TaskId>) -> HeapId {
-        let mut future = ExternalFuture::new_pending(CallId::new(u32::MAX), None);
+        let mut future = ExternalFuture::new_pending(CallId::INTERNAL, None);
         future.state = ExternalFutureState::Pending {
             awaiter: owner.map(Awaiter::Task),
         };

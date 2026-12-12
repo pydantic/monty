@@ -4,6 +4,7 @@
 //! `ExternalFuture`; [`task_call_method`] serves the non-suspending `Task`
 //! attributes. The rest of the `asyncio` surface lives in the parent module.
 
+use super::AsyncioFunctions;
 use crate::{
     args::{ArgValues, FromArgs},
     asyncio::{Awaiter, CoroutineState, ExternalFutureState, TaskFuture, TaskFutureState},
@@ -12,8 +13,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     heap::{HeapData, HeapId, HeapObjectRead, HeapReadOutput},
     heap_traits::{DropGuard, DropWithContext},
-    intern::StaticStrings,
-    types::{PyTrait, Type, str::PyStr},
+    types::PyTrait,
     value::Value,
 };
 
@@ -109,28 +109,22 @@ enum TaskStart {
 /// pending access raises CPython's `InvalidStateError`.
 pub(crate) fn task_call_method<'h>(
     task: &HeapObjectRead<'h, TaskFuture>,
-    attr: &PyStr<'h>,
+    method: AsyncioFunctions,
     args: ArgValues,
     vm: &mut VM<'h>,
 ) -> RunResult<CallResult> {
-    let Some(name) = attr.static_string(vm) else {
-        args.drop_with(vm);
-
-        return Err(ExcType::attribute_error(Type::Task.name(), attr.as_str(vm)));
-    };
-
-    let value = match name {
-        StaticStrings::Done => {
+    let value = match method {
+        AsyncioFunctions::TaskDone => {
             args.check_zero_args("Task.done", vm.heap)?;
             Value::Bool(task.get(vm.heap).is_done())
         }
-        StaticStrings::Cancelled => {
+        AsyncioFunctions::TaskCancelled => {
             args.check_zero_args("Task.cancelled", vm.heap)?;
             Value::Bool(
                 matches!(&task.get(vm.heap).state,TaskFutureState::Failed(e) if e.is_catchable(ExcType::CancelledError)),
             )
         }
-        StaticStrings::Cancel => {
+        AsyncioFunctions::TaskCancel => {
             let reason = cancel_reason(args, vm)?;
             let pending = !task.get(vm.heap).is_done();
             if pending {
@@ -138,7 +132,7 @@ pub(crate) fn task_call_method<'h>(
             }
             Value::Bool(pending)
         }
-        StaticStrings::GetName => {
+        AsyncioFunctions::TaskGetName => {
             args.check_zero_args("Task.get_name", vm.heap)?;
             let name = &task.get(vm.heap).name;
             if let Err(error) = vm.heap.tracker().check_allocation(name.len()) {
@@ -146,7 +140,7 @@ pub(crate) fn task_call_method<'h>(
             }
             Value::from_str(name.as_str(), vm.heap)
         }
-        StaticStrings::SetName => {
+        AsyncioFunctions::TaskSetName => {
             let name = args.get_one_arg("Task.set_name", vm.heap)?;
             defer_drop!(name, vm);
 
@@ -155,14 +149,14 @@ pub(crate) fn task_call_method<'h>(
 
             Value::None
         }
-        StaticStrings::GetCoro => {
+        AsyncioFunctions::TaskGetCoro => {
             args.check_zero_args("Task.get_coro", vm.heap)?;
             let id = task.get(vm.heap).coroutine_id;
             vm.heap.inc_ref(id);
 
             Value::Ref(id)
         }
-        StaticStrings::Result => {
+        AsyncioFunctions::TaskResult => {
             args.check_zero_args("Task.result", vm.heap)?;
             match &task.get(vm.heap).state {
                 TaskFutureState::Pending => {
@@ -175,7 +169,7 @@ pub(crate) fn task_call_method<'h>(
                 }
             }
         }
-        StaticStrings::Exception => {
+        AsyncioFunctions::TaskException => {
             args.check_zero_args("Task.exception", vm.heap)?;
             match &task.get(vm.heap).state {
                 TaskFutureState::Pending => {
@@ -194,10 +188,7 @@ pub(crate) fn task_call_method<'h>(
                 }
             }
         }
-        _ => {
-            args.drop_with(vm);
-            return Err(ExcType::attribute_error(Type::Task.name(), attr.as_str(vm)));
-        }
+        _ => unreachable!("expected a task method"),
     };
     Ok(CallResult::Value(value))
 }

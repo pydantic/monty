@@ -8,15 +8,11 @@ use crate::{
     bytecode::CallResult,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     heap::{DropWithContext, HeapData, HeapId, HeapReadOutput},
-    modules::{
-        ModuleFunctions,
-        asyncio::{AsyncioFunctions, cancel_reason, value_to_string},
-    },
-    types::{BoundMethod, str::PyStr},
+    modules::asyncio::{AsyncioFunctions, cancel_reason, value_to_string},
     value::Value,
 };
 
-impl<'h> VM<'h> {
+impl VM<'_> {
     /// Admit independently of experimental scopes. The live scheduler owns the
     /// outcome root even when the last guest handle is discarded.
     pub(crate) fn spawn_public_task(&mut self, value: &Value) -> RunResult<Value> {
@@ -42,7 +38,7 @@ impl<'h> VM<'h> {
             .scheduler
             .spawn(self.heap, *coroutine, None)?
             .ok_or_else(ExcType::cannot_reuse_already_awaited_coroutine)?;
-        let mut future = ExternalFuture::new_pending(CallId::new(u32::MAX), None);
+        let mut future = ExternalFuture::new_pending(CallId::INTERNAL, None);
         self.heap.inc_ref(*coroutine);
         future.public_task = Some(PublicTask {
             name,
@@ -62,55 +58,14 @@ impl<'h> VM<'h> {
         Ok(Value::Ref(id))
     }
 
-    pub(crate) fn public_task_method(&mut self, id: HeapId, attr: &PyStr<'h>) -> Option<CallResult> {
-        let HeapData::ExternalFuture(future) = self.heap.get(id) else {
-            return None;
-        };
-        if future.cancel_scope.is_some() {
-            return self.anyio_scope_attr(id, attr);
-        }
-        if future
-            .queue
-            .as_ref()
-            .is_some_and(|queue| queue.public_maxsize.is_some())
-        {
-            return self.public_queue_method(id, attr);
-        }
-        if future.task_group.is_some() {
-            return self.task_group_method(id, attr);
-        }
-        future.public_task.as_ref()?;
-        let function = match attr.as_str(self) {
-            "get_name" => AsyncioFunctions::TaskGetName,
-            "set_name" => AsyncioFunctions::TaskSetName,
-            "get_coro" => AsyncioFunctions::TaskGetCoro,
-            "done" => AsyncioFunctions::TaskDone,
-            "cancelled" => AsyncioFunctions::TaskCancelled,
-            "cancel" => AsyncioFunctions::TaskCancel,
-            "result" => AsyncioFunctions::TaskResult,
-            "exception" => AsyncioFunctions::TaskException,
-            _ => return None,
-        };
-        self.heap.inc_ref(id);
-        let method = BoundMethod {
-            instance: Value::Ref(id),
-            func: Value::ModuleFunction(ModuleFunctions::Asyncio(function)),
-        };
-        Some(CallResult::Value(Value::Ref(
-            self.heap.allocate(HeapData::BoundMethod(method)),
-        )))
-    }
-
-    pub(crate) fn call_public_task(&mut self, id: HeapId, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
-        let name = attr.as_str(self).to_owned();
-        if !matches!(
-            name.as_str(),
-            "done" | "cancelled" | "cancel" | "result" | "exception" | "get_name" | "set_name" | "get_coro"
-        ) {
-            args.drop_with(self);
-            return Err(ExcType::attribute_error("Task", &name));
-        }
-        if name == "set_name" {
+    /// Both direct and saved methods reach this point with the receiver removed.
+    pub(crate) fn call_public_task(
+        &mut self,
+        id: HeapId,
+        method: AsyncioFunctions,
+        args: ArgValues,
+    ) -> RunResult<CallResult> {
+        if method == AsyncioFunctions::TaskSetName {
             let value = args.get_one_arg("Task.set_name", self.heap)?;
             let text = value_to_string(&value, self);
             value.drop_with(self);
@@ -126,23 +81,32 @@ impl<'h> VM<'h> {
                 .name = text;
             return Ok(CallResult::Value(Value::None));
         }
-        let reason = if name == "cancel" {
+        let reason = if method == AsyncioFunctions::TaskCancel {
             Some(cancel_reason(args, self)?)
         } else {
-            args.check_zero_args(&name, self.heap)?;
+            let name = match method {
+                AsyncioFunctions::TaskGetName => "get_name",
+                AsyncioFunctions::TaskGetCoro => "get_coro",
+                AsyncioFunctions::TaskDone => "done",
+                AsyncioFunctions::TaskCancelled => "cancelled",
+                AsyncioFunctions::TaskResult => "result",
+                AsyncioFunctions::TaskException => "exception",
+                _ => unreachable!("expected a zero-argument task method"),
+            };
+            args.check_zero_args(name, self.heap)?;
             None
         };
         let HeapReadOutput::ExternalFuture(future) = self.heap.read(id) else {
             unreachable!()
         };
         let public = future.get(self.heap).public_task.as_ref().expect("public task");
-        let value = match name.as_str() {
-            "get_name" => {
+        let value = match method {
+            AsyncioFunctions::TaskGetName => {
                 self.heap.tracker().check_allocation(public.name.len())?;
                 let name = public.name.clone();
                 Value::from_str(name, self.heap)
             }
-            "get_coro" => {
+            AsyncioFunctions::TaskGetCoro => {
                 if let Some(id) = public.source {
                     self.heap.inc_ref(id);
                     Value::Ref(id)
@@ -150,9 +114,9 @@ impl<'h> VM<'h> {
                     Value::None
                 }
             }
-            "done" => Value::Bool(public.task.is_none()),
-            "cancelled" => Value::Bool(public.cancelled),
-            "cancel" => {
+            AsyncioFunctions::TaskDone => Value::Bool(public.task.is_none()),
+            AsyncioFunctions::TaskCancelled => Value::Bool(public.cancelled),
+            AsyncioFunctions::TaskCancel => {
                 let task = public.task;
                 drop(future);
                 if let Some(task) = task {
@@ -164,7 +128,7 @@ impl<'h> VM<'h> {
                 ExternalFutureState::Pending { .. } => {
                     return Err(SimpleException::new_msg(
                         ExcType::InvalidStateError,
-                        if name == "result" {
+                        if method == AsyncioFunctions::TaskResult {
                             "Result is not set."
                         } else {
                             "Exception is not set."
@@ -173,14 +137,14 @@ impl<'h> VM<'h> {
                     .into());
                 }
                 ExternalFutureState::Resolved(value) => {
-                    if name == "exception" {
+                    if method == AsyncioFunctions::TaskException {
                         Value::None
                     } else {
                         value.clone_with_heap(self.heap)
                     }
                 }
                 ExternalFutureState::Failed(error) => {
-                    if name == "result" || public.cancelled {
+                    if method == AsyncioFunctions::TaskResult || public.cancelled {
                         self.heap.tracker().check_allocation(error.clone_allocation_size())?;
                         return Err(error.clone_with_heap(self.heap));
                     }

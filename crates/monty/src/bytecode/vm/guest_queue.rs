@@ -1,17 +1,11 @@
 //! Bounded guest queues. A wake reserves permission; only task activation commits.
 use std::{collections::VecDeque, mem::size_of};
 
-use super::{CallResult, VM, scheduler::Scheduler};
+use super::{VM, scheduler::Scheduler};
 use crate::{
-    args::ArgValues,
     asyncio::{Awaiter, CallId, ExternalFuture, ExternalFutureState, GuestQueue, QueueOperation, TaskId},
     exception_private::{ExcType, ExcTypeExt, RunResult},
     heap::{DropWithContext, HeapData, HeapId, HeapReadOutput, HeapReader},
-    modules::{
-        ModuleFunctions,
-        asyncio::{self as asyncio_module, AsyncioFunctions},
-    },
-    types::{BoundMethod, str::PyStr},
     value::Value,
 };
 
@@ -25,10 +19,15 @@ impl VM<'_> {
             .ok()
             .filter(|n| *n > 0)
             .ok_or_else(|| ExcType::value_error("queue capacity must be between 1 and 4294967295"))?;
-        let mut future = ExternalFuture::new_pending(CallId::new(u32::MAX), None);
+        Ok(self.allocate_queue(capacity, None))
+    }
+
+    /// Public and private queues use the same storage and reservation protocol.
+    fn allocate_queue(&mut self, capacity: u32, public_maxsize: Option<i64>) -> Value {
+        let mut future = ExternalFuture::new_pending(CallId::INTERNAL, None);
         future.queue = Some(GuestQueue {
             capacity: capacity as usize,
-            public_maxsize: None,
+            public_maxsize,
             values: VecDeque::new(),
             getters: VecDeque::new(),
             putters: VecDeque::new(),
@@ -36,9 +35,7 @@ impl VM<'_> {
             unfinished: 0,
             reserved: None,
         });
-        Ok(Value::Ref(
-            self.heap.allocate(HeapData::ExternalFuture(Box::new(future))),
-        ))
+        Value::Ref(self.heap.allocate(HeapData::ExternalFuture(Box::new(future))))
     }
 
     /// Public construction uses the same reservation protocol, with zero as unbounded.
@@ -53,19 +50,20 @@ impl VM<'_> {
         } else {
             u32::try_from(size).map_err(|_| ExcType::value_error("Queue maxsize must be at most 4294967295"))?
         };
-        let value = self.new_guest_queue(&Value::Int(1))?;
-        let Value::Ref(id) = &value else { unreachable!() };
-        let HeapReadOutput::ExternalFuture(future) = self.heap.read(*id) else {
-            unreachable!()
-        };
-        let queue = future.get_mut(self.heap).queue.as_mut().expect("queue");
-        queue.capacity = capacity as usize;
-        queue.public_maxsize = Some(size);
-        Ok(value)
+        Ok(self.allocate_queue(capacity, Some(size)))
     }
 
     /// Create a lazy, single-await operation. No queue mutation before await.
     pub(crate) fn new_queue_operation(&mut self, queue: &Value, put: Option<&Value>) -> RunResult<Value> {
+        self.allocate_queue_operation(queue, put, false)
+    }
+
+    /// Join observes the unfinished count only when awaited.
+    pub(crate) fn new_queue_join(&mut self, queue: &Value) -> RunResult<Value> {
+        self.allocate_queue_operation(queue, None, true)
+    }
+
+    fn allocate_queue_operation(&mut self, queue: &Value, put: Option<&Value>, join: bool) -> RunResult<Value> {
         let Value::Ref(id) = queue else {
             return Err(ExcType::type_error("expected a native queue"));
         };
@@ -73,9 +71,9 @@ impl VM<'_> {
             return Err(ExcType::type_error("expected a native queue"));
         }
         self.heap.inc_ref(*id);
-        let mut future = ExternalFuture::new_pending(CallId::new(u32::MAX), None);
+        let mut future = ExternalFuture::new_pending(CallId::INTERNAL, None);
         future.queue_op = Some(QueueOperation {
-            join: false,
+            join,
             join_ready: false,
             queue: Some(*id),
             put: put.map(|v| v.clone_with_heap(self.heap)),
@@ -85,17 +83,6 @@ impl VM<'_> {
         Ok(Value::Ref(
             self.heap.allocate(HeapData::ExternalFuture(Box::new(future))),
         ))
-    }
-
-    /// Join is lazy like put/get; creating it neither registers a waiter nor observes zero.
-    pub(crate) fn new_queue_join(&mut self, queue: &Value) -> RunResult<Value> {
-        let value = self.new_queue_operation(queue, None)?;
-        let Value::Ref(id) = &value else { unreachable!() };
-        let HeapReadOutput::ExternalFuture(future) = self.heap.read(*id) else {
-            unreachable!()
-        };
-        future.get_mut(self.heap).queue_op.as_mut().expect("operation").join = true;
-        Ok(value)
     }
 
     /// A completed get does not acknowledge work; only this explicit call does.
@@ -402,56 +389,5 @@ impl VM<'_> {
             assert_eq!(state.putters.len(), 0);
         }
         eprintln!("queue put={put}: first wake cancelled, next FIFO waiter delivered, values preserved");
-    }
-}
-
-impl<'h> VM<'h> {
-    /// Queue inspection reads committed storage; a reservation has not transferred ownership.
-    pub(crate) fn public_queue_method(&mut self, id: HeapId, attr: &PyStr<'h>) -> Option<CallResult> {
-        let function = match attr.as_str(self) {
-            "maxsize" => {
-                let HeapData::ExternalFuture(future) = self.heap.get(id) else {
-                    unreachable!()
-                };
-                return Some(CallResult::Value(Value::Int(future.queue.as_ref()?.public_maxsize?)));
-            }
-            "put" => AsyncioFunctions::QueuePut,
-            "get" => AsyncioFunctions::QueueGet,
-            "qsize" => AsyncioFunctions::QueueSize,
-            "empty" => AsyncioFunctions::QueueEmpty,
-            "full" => AsyncioFunctions::QueueFull,
-            "task_done" => AsyncioFunctions::QueueTaskDone,
-            "join" => AsyncioFunctions::QueueJoin,
-            _ => return None,
-        };
-        self.heap.inc_ref(id);
-        Some(CallResult::Value(Value::Ref(self.heap.allocate(
-            HeapData::BoundMethod(BoundMethod {
-                instance: Value::Ref(id),
-                func: Value::ModuleFunction(ModuleFunctions::Asyncio(function)),
-            }),
-        ))))
-    }
-}
-
-impl<'h> VM<'h> {
-    /// Direct calls and extracted bound methods share the same argument binder.
-    pub(crate) fn call_public_queue(&mut self, id: HeapId, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
-        let function = match attr.as_str(self) {
-            "put" => AsyncioFunctions::QueuePut,
-            "get" => AsyncioFunctions::QueueGet,
-            "qsize" => AsyncioFunctions::QueueSize,
-            "empty" => AsyncioFunctions::QueueEmpty,
-            "full" => AsyncioFunctions::QueueFull,
-            "task_done" => AsyncioFunctions::QueueTaskDone,
-            "join" => AsyncioFunctions::QueueJoin,
-            name => {
-                let error = ExcType::attribute_error("Queue", name);
-                args.drop_with(self);
-                return Err(error);
-            }
-        };
-        self.heap.inc_ref(id);
-        asyncio_module::call(self, function, args.prepend(Value::Ref(id)))
     }
 }

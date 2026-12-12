@@ -24,7 +24,7 @@ use crate::{
     heap_data::heap_payloads,
     identity::Identity,
     intern::{FunctionId, StaticStrings},
-    modules::{ModuleFunctions, asyncio::task_call_method, collections::defaultdict::defaultdict_missing},
+    modules::{ModuleFunctions, collections::defaultdict::defaultdict_missing},
     py_attrs::NativeMethod,
     types::{
         GenericAlias, LazyHeapSet, LongInt, Property, PyTrait, Type, TypeRef, Union,
@@ -342,12 +342,9 @@ impl<'h> PyValue<'h> {
     ) -> RunResult<CallResult> {
         forward_py_value!(self, |value| value.py_call_attr(vm, attr, args), {
             Self::Module(value) => value.py_call_attr(vm, attr, args),
-            Self::ExternalFuture(value) if value.get(vm.heap).queue.as_ref().is_some_and(|q| q.public_maxsize.is_some()) => vm.call_public_queue(value.id(), attr, args),
-            Self::ExternalFuture(value) if value.get(vm.heap).cancel_scope.is_some() => vm.call_anyio_scope(value.id(), attr, args),
-            Self::ExternalFuture(value) if value.get(vm.heap).task_group.is_some() => vm.call_task_group(value.id(), attr, args),
-            Self::ExternalFuture(value) if value.get(vm.heap).public_task.is_some() => vm.call_public_task(value.id(), attr, args),
+            Self::ExternalFuture(value) => value.call_async_attr(vm, attr, args),
             Self::Exception(value) => value.py_call_attr(vm, attr, args),
-            Self::Task(value) => task_call_method(value, attr, args, vm),
+            Self::Task(value) => value.call_task_attr(vm, attr, args),
             Self::Builtin(Builtins::Type(ty)) => ty.call_on_class(attr, args, vm),
             Self::DefFunction(func_id) => {
                 match annotations::function_call_attr(*func_id, None, &[], attr, args, vm) {
@@ -564,7 +561,8 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
                 match self {
                     Self::Module(m) => Ok(m.py_getattr(attr, vm)),
                     Self::Exception(e) => Ok(e.py_getattr(attr, vm)),
-                    Self::ExternalFuture(future) => Ok(vm.public_task_method(future.id(), attr)),
+                    Self::ExternalFuture(future) => Ok(future.get_async_attr(vm, attr)),
+                    Self::Task(task) => Ok(task.get_task_attr(vm, attr)),
                     _ => Ok(None),
                 }
             }

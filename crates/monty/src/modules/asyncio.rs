@@ -26,7 +26,7 @@ use crate::{
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::FrozenFunction,
-    heap::{HeapData, HeapReader},
+    heap::{DropWithContext, HeapData, HeapReadOutput, HeapReader},
     heap_traits::DropGuard,
     intern::StaticStrings,
     modules::{
@@ -34,10 +34,8 @@ use crate::{
         time::{HostSleep, host_sleep},
     },
     os_dispatch::{PostConversionEffect, SleepDestination},
-    types::{
-        Module, PyTrait, Type,
-        str::{InlineStr, PyStr},
-    },
+    py_attrs::take_receiver,
+    types::{Module, PyTrait, Type},
     value::Value,
 };
 
@@ -217,16 +215,23 @@ pub(crate) fn call(vm: &mut VM<'_>, functions: AsyncioFunctions, args: ArgValues
 
         AsyncioFunctions::TaskGroup => {
             args.check_zero_args("TaskGroup", vm.heap)?;
-            Ok(CallResult::Value(vm.new_task_group()))
+            Ok(CallResult::Value(vm.new_task_group(false)))
         }
         AsyncioFunctions::GroupCreateTask => {
-            let (group, coro) = args.get_two_args("create_task", vm.heap)?;
+            let (group, args) = take_receiver(args).map_err(|args| {
+                args.drop_with(vm);
+                ExcType::type_error("TaskGroup receiver required")
+            })?;
             defer_drop!(group, vm);
+            let coro = args.get_one_arg("create_task", vm.heap)?;
             defer_drop!(coro, vm);
-            let Value::Ref(id) = group else {
+            let Some(id) = group
+                .ref_id()
+                .filter(|id| matches!(vm.heap.get(*id), HeapData::ExternalFuture(f) if f.task_group.is_some()))
+            else {
                 return Err(ExcType::type_error("TaskGroup receiver required"));
             };
-            vm.group_create_task(*id, coro).map(CallResult::Value)
+            vm.group_create_task(id, coro).map(CallResult::Value)
         }
 
         AsyncioFunctions::TaskGetName
@@ -237,32 +242,21 @@ pub(crate) fn call(vm: &mut VM<'_>, functions: AsyncioFunctions, args: ArgValues
         | AsyncioFunctions::TaskCancel
         | AsyncioFunctions::TaskResult
         | AsyncioFunctions::TaskException => {
-            let (value, extra) = args.get_one_two_args("Task method", vm.heap)?;
-            crate::defer_drop!(extra, vm);
+            let (value, args) = take_receiver(args).map_err(|args| {
+                args.drop_with(vm);
+                ExcType::type_error("Task method requires a Task receiver")
+            })?;
             defer_drop!(value, vm);
-            let Value::Ref(id) = value else {
-                return Err(ExcType::type_error("Task method requires a Task receiver"));
-            };
-            if !matches!(vm.heap.get(*id), HeapData::ExternalFuture(future) if future.public_task.is_some()) {
-                return Err(ExcType::type_error("Task method requires a Task receiver"));
+            match value.ref_id().map(|id| vm.heap.read(id)) {
+                Some(HeapReadOutput::Task(task)) => task_call_method(&task, functions, args, vm),
+                Some(HeapReadOutput::ExternalFuture(f)) if f.get(vm.heap).public_task.is_some() => {
+                    vm.call_public_task(f.id(), functions, args)
+                }
+                _ => {
+                    args.drop_with(vm);
+                    Err(ExcType::type_error("Task method requires a Task receiver"))
+                }
             }
-            let name = match functions {
-                AsyncioFunctions::TaskGetName => "get_name",
-                AsyncioFunctions::TaskSetName => "set_name",
-                AsyncioFunctions::TaskGetCoro => "get_coro",
-                AsyncioFunctions::TaskDone => "done",
-                AsyncioFunctions::TaskCancelled => "cancelled",
-                AsyncioFunctions::TaskCancel => "cancel",
-                AsyncioFunctions::TaskResult => "result",
-                _ => "exception",
-            };
-            vm.call_public_task(
-                *id,
-                &PyStr::Inline(InlineStr::new(name).expect("task method names fit inline")),
-                extra
-                    .as_ref()
-                    .map_or(ArgValues::Empty, |v| ArgValues::One(v.clone_with_heap(vm.heap))),
-            )
         }
         AsyncioFunctions::CreateTask => create_task(vm, args).map(CallResult::Value),
         AsyncioFunctions::Gather => gather(vm, args).map(CallResult::Value),

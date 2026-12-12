@@ -4,6 +4,8 @@
 //! and task identifiers. The host acts as the event loop - external function
 //! calls return `ExternalFuture` objects that can be awaited.
 
+mod attributes;
+
 use std::collections::VecDeque;
 
 use ahash::{AHashMap, AHashSet};
@@ -26,6 +28,9 @@ use crate::{
 pub(crate) struct CallId(u32);
 
 impl CallId {
+    /// Snapshot-compatible sentinel for handles that never register a host request.
+    pub(crate) const INTERNAL: Self = Self(u32::MAX);
+
     /// Creates a new CallId from a raw value.
     #[inline]
     pub fn new(id: u32) -> Self {

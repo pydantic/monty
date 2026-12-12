@@ -8,7 +8,6 @@ use crate::{
     defer_drop,
     exception_private::RunResult,
     frozen::FrozenFunction,
-    heap::HeapReadOutput,
     intern::StaticStrings,
     modules::{ModuleFunctions, asyncio::AsyncioFunctions},
     types::{Module, PyTrait, Tuple, Type},
@@ -83,13 +82,7 @@ pub(crate) fn call(vm: &mut VM<'_>, function: AnyioFunctions, args: ArgValues) -
     match function {
         AnyioFunctions::CreateTaskGroup => {
             args.check_zero_args("create_task_group", vm.heap)?;
-            let value = vm.new_task_group();
-            let Value::Ref(id) = value else { unreachable!() };
-            let HeapReadOutput::ExternalFuture(future) = vm.heap.read(id) else {
-                unreachable!()
-            };
-            future.get_mut(vm.heap).task_group.as_mut().expect("new group").anyio = true;
-            Ok(CallResult::Value(value))
+            Ok(CallResult::Value(vm.new_task_group(true)))
         }
         AnyioFunctions::StartSoon => {
             let StartSoonArgs { group, func, args } = StartSoonArgs::from_args(args, vm)?;

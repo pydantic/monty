@@ -136,7 +136,7 @@ Snapshot format support is documented in [snapshots](../snapshots.md#what-restor
     Async iteration is unsupported.
 - `async with` accepts TaskGroup or a simple user-class instance with class-level
     `__aenter__` and `__aexit__` methods returning supported native awaitables.
-    There is no general `__await__` protocol or async contextmanager decorator.
+    [`contextlib.asynccontextmanager`](contextlib.md) also supports async generator bodies with a single yield.
     Missing async methods raise `AttributeError`; non-instance managers raise `TypeError`.
     Exit receives `None` instead of a traceback object, and `__aexit__` is looked
     up again at exit, as with [ordinary context managers](with.md).

@@ -2329,6 +2329,104 @@ asyncio.run(main())
     }
 }
 
+/// Sharing a heap representation must not expose another async object's methods.
+#[test]
+fn async_methods_are_specific_to_the_receiver() {
+    let result = start_external(
+        r"
+import asyncio
+import anyio
+
+private = asyncio._queue(1)
+assert not hasattr(private, 'get')
+assert not hasattr(private, 'maxsize')
+try:
+    private.put(['unreachable'])
+except AttributeError:
+    pass
+else:
+    assert False
+
+group = asyncio.TaskGroup()
+assert not hasattr(group, 'start_soon')
+assert not hasattr(group, 'cancel_scope')
+other = anyio.create_task_group()
+assert not hasattr(other, 'create_task')
+try:
+    other.create_task(None)
+except AttributeError:
+    pass
+else:
+    assert False
+True
+",
+    );
+    assert_eq!(result.into_complete().unwrap(), MontyObject::bool(true));
+}
+
+/// A bound method saved before a checkpoint must accept the same keywords as a direct call.
+#[test]
+fn restored_async_methods_share_direct_call_semantics() {
+    let progress = start_external(
+        r"
+import asyncio
+import anyio
+
+async def child():
+    return 42
+
+async def main():
+    queue = asyncio.Queue(maxsize=2)
+    put, get, done, join = queue.put, queue.get, queue.task_done, queue.join
+    async with asyncio.TaskGroup() as group:
+        spawn = group.create_task
+        task = spawn(child())
+        observer = asyncio.create_task(asyncio.wait([task]))
+        detach = observer.cancel
+        cancel = task.cancel
+        with anyio.CancelScope(shield=True) as scope:
+            checkpoint()
+            assert scope.shield
+            assert detach(msg='stop observing')
+            try:
+                await observer
+            except asyncio.CancelledError as exc:
+                assert exc.args == ('stop observing',)
+            else:
+                assert False
+            assert not task.done()
+            assert cancel(msg='stop now')
+            try:
+                await task
+            except asyncio.CancelledError as exc:
+                await put(exc.args)
+            else:
+                assert False
+    assert queue.maxsize == 2 and queue.qsize() == 1
+    value = await get()
+    done()
+    await join()
+    assert queue.empty()
+    return value
+
+asyncio.run(main())
+",
+    );
+    let bytes = dump("test.py", None, &[], SessionRef::Running(&progress)).unwrap();
+    let Session::Running(restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected a running session");
+    };
+    for progress in [progress, *restored] {
+        let call = progress.into_function_call().unwrap();
+        assert_eq!(call.function_name, "checkpoint");
+        let result = call.resume(MontyObject::none(), PrintWriter::Disabled).unwrap();
+        assert_eq!(
+            result.into_complete().unwrap(),
+            MontyObject::tuple([MontyObject::string("stop now".to_owned())])
+        );
+    }
+}
+
 /// Groups wait on normal exit, return persistent Tasks, preserve every failure,
 /// and reject reuse/foreign admission independently of private child scopes.
 #[test]
