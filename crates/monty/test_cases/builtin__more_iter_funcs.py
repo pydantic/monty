@@ -330,6 +330,89 @@ assert list(enumerate('ab')) == [(0, 'a'), (1, 'b')]
 # enumerate range
 assert list(enumerate(range(3))) == [(0, 0), (1, 1), (2, 2)]
 
+# enumerate counter promotes past i64 like CPython instead of wrapping
+max_i64 = 2**63 - 1
+assert list(enumerate('a', max_i64)) == [(max_i64, 'a')]
+assert list(enumerate('abc', max_i64 - 1)) == [
+    (max_i64 - 1, 'a'),
+    (max_i64, 'b'),
+    (2**63, 'c'),
+]
+assert list(enumerate('ab', 2**80)) == [(2**80, 'a'), (2**80 + 1, 'b')]
+assert list(enumerate('ab', -(2**80))) == [(-(2**80), 'a'), (-(2**80) + 1, 'b')]
+assert list(enumerate([], 2**80)) == []
+assert list(enumerate('ab', -(2**63) - 1)) == [(-(2**63) - 1, 'a'), (-(2**63), 'b')]
+
+
+class EnumerateStartIndex:
+    def __index__(self):
+        return 2**80
+
+
+assert list(enumerate('ab', EnumerateStartIndex())) == [(2**80, 'a'), (2**80 + 1, 'b')]
+assert type(list(enumerate('a', True))[0][0]) is int
+
+try:
+    enumerate(['a'], start=1.5)
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == "'float' object cannot be interpreted as an integer"
+
+# start converts through __index__ before iterator construction
+enumerate_events = []
+
+
+class OrderedEnumerateStart:
+    def __index__(self):
+        enumerate_events.append('index')
+        return 2**80
+
+
+class OrderedEnumerateItems:
+    def __iter__(self):
+        enumerate_events.append('iter')
+        return iter(['heap-backed item'.split()[0]])
+
+
+assert list(enumerate(OrderedEnumerateItems(), OrderedEnumerateStart())) == [(2**80, 'heap-backed')]
+assert enumerate_events == ['index', 'iter']
+
+
+class FailingEnumerateStart:
+    def __index__(self):
+        enumerate_events.append('index failed')
+        raise ValueError('enumerate start failed')
+
+
+enumerate_events.clear()
+try:
+    enumerate(OrderedEnumerateItems(), FailingEnumerateStart())
+    assert False, 'expected ValueError'
+except ValueError as e:
+    assert str(e) == 'enumerate start failed'
+assert enumerate_events == ['index failed']
+
+
+class FailingEnumerateIterator:
+    def __iter__(self):
+        enumerate_events.append('iter failed')
+        raise ValueError('enumerate iterator failed')
+
+
+enumerate_events.clear()
+try:
+    enumerate(FailingEnumerateIterator(), OrderedEnumerateStart())
+    assert False, 'expected ValueError'
+except ValueError as e:
+    assert str(e) == 'enumerate iterator failed'
+assert enumerate_events == ['index', 'iter failed']
+
+try:
+    enumerate(1, start=1.5)
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == "'float' object cannot be interpreted as an integer"
+
 # === zip() ===
 # Basic zip operations
 assert list(zip([1, 2], ['a', 'b'])) == [(1, 'a'), (2, 'b')]
