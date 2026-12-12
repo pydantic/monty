@@ -55,11 +55,11 @@ impl VM<'_> {
 
     /// Tries in-place multiplication, then binary fallback; reflected results may replace the operand.
     pub(super) fn inplace_mult(&mut self) -> Result<(), RunError> {
-        self.inplace_op(PyTrait::py_imul_impl, |lhs, rhs, vm| lhs.py_mul(rhs, vm))
+        self.inplace_op("__imul__", "*=", PyTrait::py_imul_impl, Value::py_mul_result)
     }
 
     /// Binary division.
-    pub(super) fn binary_div(&mut self) -> Result<(), RunError> {
+    pub(super) fn binary_div(&mut self, inplace: bool) -> Result<(), RunError> {
         if self.binary_numeric_division(
             |lhs, rhs| {
                 // Larger integers need exact division before rounding to a float.
@@ -71,11 +71,15 @@ impl VM<'_> {
             return Ok(());
         }
 
-        self.binary_op(|lhs, rhs, vm| lhs.py_truediv(rhs, vm))
+        if inplace {
+            self.inplace_binary("__itruediv__", "/=", Value::py_truediv_result)
+        } else {
+            self.binary_op(|lhs, rhs, vm| lhs.py_truediv(rhs, vm))
+        }
     }
 
     /// Binary floor division.
-    pub(super) fn binary_floordiv(&mut self) -> Result<(), RunError> {
+    pub(super) fn binary_floordiv(&mut self, inplace: bool) -> Result<(), RunError> {
         if self.binary_numeric_division(
             |lhs, rhs| floor_divmod(lhs, rhs).map(|(quotient, _)| Value::Int(quotient)),
             |lhs, rhs| py_float_divmod(lhs, rhs).0,
@@ -83,11 +87,15 @@ impl VM<'_> {
             return Ok(());
         }
 
-        self.binary_op(|lhs, rhs, vm| lhs.py_floordiv(rhs, vm))
+        if inplace {
+            self.inplace_binary("__ifloordiv__", "//=", Value::py_floordiv_result)
+        } else {
+            self.binary_op(|lhs, rhs, vm| lhs.py_floordiv(rhs, vm))
+        }
     }
 
     /// Binary modulo.
-    pub(super) fn binary_mod(&mut self) -> Result<(), RunError> {
+    pub(super) fn binary_mod(&mut self, inplace: bool) -> Result<(), RunError> {
         if self.binary_numeric_division(
             // MIN % -1 is zero even though the quotient overflows i64.
             |lhs, rhs| Some(Value::Int(floor_divmod(lhs, rhs).map_or(0, |(_, remainder)| remainder))),
@@ -96,7 +104,11 @@ impl VM<'_> {
             return Ok(());
         }
 
-        self.binary_op(|lhs, rhs, vm| lhs.py_mod(rhs, vm))
+        if inplace {
+            self.inplace_binary("__imod__", "%=", Value::py_mod_result)
+        } else {
+            self.binary_op(|lhs, rhs, vm| lhs.py_mod(rhs, vm))
+        }
     }
 
     /// Binary power.
@@ -122,7 +134,7 @@ impl VM<'_> {
 
     /// Set symmetric difference mutates the left operand before binary fallback.
     pub(super) fn inplace_xor(&mut self) -> Result<(), RunError> {
-        self.inplace_op(PyTrait::py_ixor_impl, |lhs, rhs, vm| lhs.py_xor(rhs, vm))
+        self.inplace_op("__ixor__", "^=", PyTrait::py_ixor_impl, Value::py_xor_result)
     }
 
     /// Binary left shift.
@@ -146,19 +158,7 @@ impl VM<'_> {
             return Ok(());
         }
 
-        self.inplace_op(PyTrait::py_iadd_impl, |lhs, rhs, vm| {
-            if let Some(value) = lhs.py_add_result(rhs, vm)? {
-                Ok(value)
-            } else {
-                let lhs_type = lhs.py_type(vm);
-                Err(ExcType::binary_type_error(
-                    "+=",
-                    lhs_type,
-                    lhs.py_type_name(vm),
-                    rhs.py_type_name(vm),
-                ))
-            }
-        })
+        self.inplace_op("__iadd__", "+=", PyTrait::py_iadd_impl, Value::py_add_result)
     }
 
     /// `-=` — an in-place mutation (a `Counter` subtracts counts), or binary `-`.
@@ -167,17 +167,17 @@ impl VM<'_> {
             return Ok(());
         }
 
-        self.inplace_op(PyTrait::py_isub_impl, |lhs, rhs, vm| lhs.py_sub(rhs, vm))
+        self.inplace_op("__isub__", "-=", PyTrait::py_isub_impl, Value::py_sub_result)
     }
 
     /// `&=` — an in-place mutation (a `Counter` intersects counts), or binary `&`.
     pub(super) fn inplace_and(&mut self) -> Result<(), RunError> {
-        self.inplace_op(PyTrait::py_iand_impl, |lhs, rhs, vm| lhs.py_and(rhs, vm))
+        self.inplace_op("__iand__", "&=", PyTrait::py_iand_impl, Value::py_and_result)
     }
 
     /// `|=` — an in-place mutation (a `Counter` unions counts), or binary `|`.
     pub(super) fn inplace_or(&mut self) -> Result<(), RunError> {
-        self.inplace_op(PyTrait::py_ior_impl, |lhs, rhs, vm| lhs.py_or(rhs, vm))
+        self.inplace_op("__ior__", "|=", PyTrait::py_ior_impl, Value::py_or_result)
     }
 
     /// Binary matrix multiplication (`@` operator).
@@ -279,34 +279,42 @@ impl VM<'_> {
         Ok(())
     }
 
-    /// Applies an in-place operation, offering the left operand `inplace` (its
-    /// `py_i*_impl` hook) first and otherwise falling back to `binary`.
-    ///
-    /// A handled operation pushes the updated left operand: native mutation keeps
-    /// its identity, while reflected arithmetic may replace it. Otherwise the
-    /// ordinary binary operator produces the result.
+    /// Augmented assignments without a native mutation hook.
+    pub(super) fn inplace_binary(
+        &mut self,
+        dunder: &'static str,
+        symbol: &'static str,
+        binary: impl FnOnce(&Value, &Value, &mut Self) -> RunResult<Option<Value>>,
+    ) -> RunResult<()> {
+        self.inplace_op(dunder, symbol, |_, _, _| Ok(false), binary)
+    }
+
+    /// User slots return an owned result, even when it aliases the left operand.
+    /// Native hooks mutate the guarded value, which we then move back to the stack.
     fn inplace_op(
         &mut self,
+        dunder: &'static str,
+        symbol: &'static str,
         inplace: impl FnOnce(&mut Value, &Value, &mut Self) -> RunResult<bool>,
-        binary: impl FnOnce(&Value, &Value, &mut Self) -> RunResult<Value>,
-    ) -> Result<(), RunError> {
+        binary: impl FnOnce(&Value, &Value, &mut Self) -> RunResult<Option<Value>>,
+    ) -> RunResult<()> {
         let this = self;
-
         let rhs = this.pop();
         defer_drop!(rhs, this);
-        // A `DropGuard` rather than `defer_drop!`: a successful in-place operation
-        // reclaims the left operand to push it back onto the stack.
         let mut lhs_guard = DropGuard::new(this.pop(), this);
         let (lhs, this) = lhs_guard.as_parts_mut();
 
         if inplace(lhs, rhs, this)? {
             let (lhs, this) = lhs_guard.into_parts();
             this.push(lhs);
-            Ok(())
-        } else {
-            let result = binary(lhs, rhs, this)?;
-            this.push(result);
-            Ok(())
+            return Ok(());
         }
+
+        let result = match lhs.py_inplace_result(dunder, rhs, this)? {
+            Some(result) => result,
+            None => binary(lhs, rhs, this)?.ok_or_else(|| lhs.unsupported_binary(rhs, this, symbol))?,
+        };
+        this.push(result);
+        Ok(())
     }
 }

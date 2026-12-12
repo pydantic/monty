@@ -1488,9 +1488,9 @@ impl<'h> VM<'h> {
                 Opcode::BinaryAdd => try_catch!(self, self.binary_add()),
                 Opcode::BinarySub => try_catch!(self, self.binary_sub()),
                 Opcode::BinaryMul => try_catch!(self, self.binary_mult()),
-                Opcode::BinaryDiv => try_catch!(self, self.binary_div()),
-                Opcode::BinaryFloorDiv => try_catch!(self, self.binary_floordiv()),
-                Opcode::BinaryMod => try_catch!(self, self.binary_mod()),
+                Opcode::BinaryDiv => try_catch!(self, self.binary_div(false)),
+                Opcode::BinaryFloorDiv => try_catch!(self, self.binary_floordiv(false)),
+                Opcode::BinaryMod => try_catch!(self, self.binary_mod(false)),
                 Opcode::BinaryPow => try_catch!(self, self.binary_pow()),
                 // Bitwise operations - only work on integers
                 Opcode::BinaryAnd => try_catch!(self, self.binary_and()),
@@ -1527,19 +1527,29 @@ impl<'h> VM<'h> {
                 Opcode::UnaryNeg => try_catch!(self, self.unary_neg()),
                 Opcode::UnaryPos => try_catch!(self, self.unary_pos()),
                 Opcode::UnaryInvert => try_catch!(self, self.unary_invert()),
-                // `+=`, `-=`, `*=`, `&=`, `|=`, and `^=` try mutation before binary fallback.
+                // Augmented assignments try the in-place slot before binary dispatch.
+                Opcode::InplaceMatMul => {
+                    try_catch!(self, self.inplace_binary("__imatmul__", "@=", Value::py_matmul_result));
+                }
                 Opcode::InplaceAdd => try_catch!(self, self.inplace_add()),
                 Opcode::InplaceSub => try_catch!(self, self.inplace_sub()),
                 Opcode::InplaceMul => try_catch!(self, self.inplace_mult()),
-                Opcode::InplaceDiv => try_catch!(self, self.binary_div()),
-                Opcode::InplaceFloorDiv => try_catch!(self, self.binary_floordiv()),
-                Opcode::InplaceMod => try_catch!(self, self.binary_mod()),
-                Opcode::InplacePow => try_catch!(self, self.binary_pow()),
+                Opcode::InplaceDiv => try_catch!(self, self.binary_div(true)),
+                Opcode::InplaceFloorDiv => try_catch!(self, self.binary_floordiv(true)),
+                Opcode::InplaceMod => try_catch!(self, self.binary_mod(true)),
+                Opcode::InplacePow => try_catch!(
+                    self,
+                    self.inplace_binary("__ipow__", "**=", |lhs, rhs, vm| lhs.py_pow_result(rhs, None, vm))
+                ),
                 Opcode::InplaceAnd => try_catch!(self, self.inplace_and()),
                 Opcode::InplaceOr => try_catch!(self, self.inplace_or()),
                 Opcode::InplaceXor => try_catch!(self, self.inplace_xor()),
-                Opcode::InplaceLShift => try_catch!(self, self.binary_lshift()),
-                Opcode::InplaceRShift => try_catch!(self, self.binary_rshift()),
+                Opcode::InplaceLShift => {
+                    try_catch!(self, self.inplace_binary("__ilshift__", "<<=", Value::py_lshift_result));
+                }
+                Opcode::InplaceRShift => {
+                    try_catch!(self, self.inplace_binary("__irshift__", ">>=", Value::py_rshift_result));
+                }
                 // Collection Building - route through exception handling
                 Opcode::BuildList => {
                     let count = self.current_frame.fetch_u16() as usize;

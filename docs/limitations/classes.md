@@ -39,7 +39,7 @@ nested class definitions,
 class and method decorators (including `property`, `classmethod`, and `staticmethod`),
 `__repr__`/`__str__`/`__enter__`/`__exit__`/`__eq__`/`__hash__` dispatch,
 `__call__`, `__getitem__`/`__setitem__`/`__delitem__`, unary `+`/`-`, and binary numeric operators
-(including `@`, `divmod()` and `pow()`) with their reflected forms,
+(including `@`, `divmod()` and `pow()`) with their reflected forms, augmented assignment,
 `obj.__class__`, `Foo.__name__`, `Foo.__qualname__`, `Foo.__module__`/`obj.__module__`, `Foo.__doc__`/`obj.__doc__`,
 `Foo.__annotations__` (evaluated lazily, see [typing.md](typing.md#annotations)),
 `type(obj)`/`isinstance(obj, Foo)`, and the 3-arg
@@ -140,8 +140,8 @@ order and error wording, but with these divergences:
     comparison.
 - **Arithmetic, conversion, rounding and subscript dunders cannot suspend.**
     `__neg__`, `__pos__`, `__abs__`, `__invert__`, `__int__`, `__float__`, `__round__`, `__floor__`, `__ceil__`,
-    `__trunc__`, binary numeric dunders (including reflected forms), and `__getitem__`, `__setitem__` and `__delitem__`
-    run synchronously.
+    `__trunc__`, binary numeric dunders (including reflected and in-place forms), and `__getitem__`, `__setitem__`
+    and `__delitem__` run synchronously.
     An external or OS call raises `NotImplementedError` rather than yielding to the host.
     `__call__` uses the ordinary suspendable call path.
 - **Ordering dunders are still not dispatched**; see the entry above.
@@ -434,8 +434,7 @@ every construction request. Divergences:
     Every decorator in a stack reports that same location; only the callee frame
     identifies which one raised.
 - Dunder protocols not dispatched for user-defined instances include `__new__`, `__ne__`, ordering comparisons,
-    `__bool__`, `__len__`, `__complex__`, `__format__`, and all in-place arithmetic dunders (`__iadd__`, etc.).
-    Augmented assignment falls back to binary arithmetic rather than calling an in-place dunder.
+    `__bool__`, `__len__`, `__complex__`, and `__format__`.
     `__ne__` is always the negation of `__eq__`, so a custom `__ne__` is ignored.
 - **Returning `bool` from `__int__` or `__index__` does not emit a `DeprecationWarning`.**
 - **Subscript assignment does not dispatch `__index__`.** `lst[obj] = x` raises

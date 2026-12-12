@@ -205,8 +205,7 @@ macro_rules! instance_binary_slots {
     ($($method:ident => $dunder:literal,)*) => {
         $(
             fn $method(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-                let args = ArgValues::One(other.clone_with_heap(vm.heap));
-                call_binary_dunder(self.id(), $dunder, args, vm)
+                instance_binary_dunder(self.id(), $dunder, other, vm)
             }
         )*
     };
@@ -746,7 +745,19 @@ fn call_dunder_args_sync(
     }
 }
 
-/// Numeric binary slots alone translate `NotImplemented` into reflected fallback.
+/// Calls a binary or in-place slot with one argument. Only a missing slot or
+/// `NotImplemented` lets the caller try the next slot.
+pub(crate) fn instance_binary_dunder(
+    self_id: HeapId,
+    dunder: &'static str,
+    other: &Value,
+    vm: &mut VM<'_>,
+) -> RunResult<Option<Value>> {
+    let args = ArgValues::One(other.clone_with_heap(vm.heap));
+    call_binary_dunder(self_id, dunder, args, vm)
+}
+
+/// Numeric slots translate `NotImplemented` into a request for fallback.
 fn call_binary_dunder(
     self_id: HeapId,
     dunder: &'static str,

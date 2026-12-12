@@ -1045,6 +1045,35 @@ fn small_memory_limit_leaves_normal_work_alone() {
     child.shutdown();
 }
 
+/// Each failed call owns a fresh RHS large enough to exhaust the budget if retained.
+#[test]
+fn inplace_errors_release_operands() {
+    let code = r"
+class Bad:
+    def __iadd__(self, other):
+        raise ValueError
+
+    def __ipow__(self, other):
+        return NotImplemented
+
+failures = 0
+for i in range(500):
+    x = Bad()
+    try:
+        x += [i] * 512
+    except ValueError:
+        failures += 1
+    try:
+        x **= [i] * 512
+    except TypeError:
+        failures += 1
+failures";
+    let mut child = ChildProc::spawn();
+    child.create_repl_with(configure_with_max_memory(1024 * 1024));
+    assert_eq!(child.feed_complete(code), MontyObject::int(1000));
+    child.shutdown();
+}
+
 /// Building the indent must reject oversized allocations even for an empty document.
 #[test]
 fn json_large_indent_preserves_the_worker() {

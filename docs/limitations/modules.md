@@ -161,9 +161,12 @@ raises `ModuleNotFoundError` without consulting the host.
     `repr(operator.add)` is `<function add at 0x...>`, and `operator.invert is operator.inv`.
     The functions also accept keyword arguments: `operator.add(a=1, b=2)` returns `3` (CPython:
     `TypeError: _operator.add() takes no keyword arguments`).
-- `operator.concat()` and `operator.iconcat()` check only the left operand is a sequence: with a class defining
-    `__getitem__` and `__add__`, `operator.concat(Seq(), 1)` calls `__add__` (CPython:
+- `operator.concat()` checks only that the left operand is a sequence.
+    For a class defining `__getitem__` and `__add__`, `operator.concat(Seq(), 1)` calls `__add__` (CPython:
     `TypeError: 'Seq' object can't be concatenated`).
+    With a user-defined sequence on the left, `operator.iconcat()` also requires a sequence on the right.
+    So `operator.iconcat(Seq(), 1)` raises `TypeError` before calling `__iadd__`, while `operator.iadd(Seq(), 1)`
+    calls `__iadd__` if defined.
 - `operator.index(1.5)` raises `AttributeError: 'float' object has no attribute '__index__'` (CPython:
     `TypeError: 'float' object cannot be interpreted as an integer`).
 - `operator.length_hint()` returns the default for an object without `len()` unless its class defines
@@ -174,8 +177,7 @@ raises `ModuleNotFoundError` without consulting the host.
     `ValueError: __length_hint__() should return >= 0` (CPython: `Hint.__length_hint__() must return a non-negative int`).
 - `operator.indexOf()` uses `enumerate`, which is eager (see [builtins.md](builtins.md)), so it consumes the whole
     iterator before returning and runs until a resource limit on an infinite one.
-- Functions that apply an operator dispatch user dunders as the operator does (see [classes.md](classes.md)):
-    `operator.iadd()` never calls `__iadd__`, and `operator.truth()` and `operator.not_()` ignore `__bool__`.
+- `operator.truth()` and `operator.not_()` ignore `__bool__` (see [classes.md](classes.md)).
 
 Monty patches `operator` because its native types do not expose dunder methods such as `__index__` and `__getitem__`
 as attributes:
@@ -183,7 +185,7 @@ as attributes:
 - `operator.index()` returns `int(a)` for an `int` or `bool` rather than calling `a.__index__()`, and converts a
     `bool` returned by `__index__` to `int` without CPython's `DeprecationWarning`.
 - `operator.concat()` and `operator.iconcat()` accept `str`, `bytes`, `list`, `tuple` and classes defining
-    `__getitem__`.
+    `__getitem__` as the left operand.
     Other native sequences are rejected: `operator.concat(deque([1]), deque([2]))` raises
     `TypeError: 'deque' object can't be concatenated` where CPython returns `deque([1, 2])`.
 
