@@ -528,13 +528,7 @@ impl<'i, 'g> Prepare<'i, 'g> {
     /// Records a freshly-prepared child scope's captures against `self` and
     /// builds the child's closure-slot vectors.
     ///
-    /// Shared tail of [`Self::prepare_function_def`], [`Self::prepare_lambda`]
-    /// and [`Self::prepare_class_def`]. `inner_free_var_map` /
-    /// `inner_cell_var_map` are the child's maps, already moved out of the child
-    /// preparer — which **must** have been dropped first so its `GlobalsRef`
-    /// borrow is released before this mutates `self`. Each name the child
-    /// captured is filed against us as an owned cell or a pass-through free var
-    /// (see [`Self::bubble_up_captured_name`]).
+    /// Consume the child with [`Self::into_function_state`] first to release its borrow of the globals.
     fn finalize_child_scope(
         &mut self,
         inner_free_var_map: AHashMap<StringId, NamespaceId>,
@@ -706,6 +700,14 @@ impl<'i, 'g> Prepare<'i, 'g> {
             is_annotate: false,
             is_generator_expression: false,
         })
+    }
+
+    /// Consumes a child preparer to release its borrow of the module globals.
+    fn into_function_state(self) -> Box<FunctionState> {
+        let PrepareState::Function(state) = self.state else {
+            unreachable!("child preparer was constructed with new_function");
+        };
+        state
     }
 
     /// Recursively prepares a sequence of AST nodes by resolving names and transforming expressions.
@@ -901,21 +903,7 @@ impl<'i, 'g> Prepare<'i, 'g> {
                     let or_else = self.prepare_nodes(or_else)?;
                     new_nodes.push(Node::If { test, body, or_else });
                 }
-                Node::FunctionDef {
-                    def:
-                        RawFunctionDef {
-                            name,
-                            signature,
-                            body,
-                            is_async,
-                            is_generator,
-                            annotate,
-                            is_annotate,
-                            qualname_prefix,
-                            doc,
-                        },
-                    decorators,
-                } => {
+                Node::FunctionDef { def, decorators } => {
                     // Decorators evaluate in the enclosing scope, not the function
                     // body, and before the name binds — so `@f def f()` sees the
                     // previous `f`, as in CPython.
@@ -923,11 +911,7 @@ impl<'i, 'g> Prepare<'i, 'g> {
                         .into_iter()
                         .map(|d| self.prepare_expression(d))
                         .collect::<Result<Vec<_>, ParseError>>()?;
-                    let mut func =
-                        self.prepare_function_def(name, &signature, body, is_async, annotate, is_annotate)?;
-                    func.is_generator = is_generator;
-                    func.qualname_prefix = qualname_prefix;
-                    func.doc = doc;
+                    let func = self.prepare_function_def(def)?;
                     // In a class body, the method name becomes a bound member
                     // only now — its own parameter defaults (evaluated in class
                     // scope, above) must see the pre-binding state.
@@ -1328,13 +1312,20 @@ impl<'i, 'g> Prepare<'i, 'g> {
                 body,
                 is_generator,
             } => {
-                // Convert the raw lambda into a prepared lambda expression
-                let mut prepared = self.prepare_lambda(name_id, &signature, &body, position)?;
-                if let Expr::Lambda { func_def } = &mut prepared.expr {
-                    func_def.is_generator = is_generator;
-                    func_def.qualname_prefix = qualname_prefix;
+                let func_def = self.prepare_function_scope(RawFunctionDef {
+                    name: unbound_function_name(name_id, position),
+                    signature,
+                    body: vec![Node::Return(Some(*body))],
+                    is_async: false,
+                    is_generator,
+                    annotate: None,
+                    is_annotate: false,
+                    qualname_prefix,
+                    doc: None,
+                })?;
+                Expr::Lambda {
+                    func_def: Box::new(func_def),
                 }
-                return Ok(prepared);
             }
             Expr::Lambda { .. } => {
                 // Lambda should only be created during prepare, never during parsing
@@ -1645,16 +1636,12 @@ impl<'i, 'g> Prepare<'i, 'g> {
             .into_values()
             .filter_map(|binding| binding.captured.then_some(binding.slot))
             .collect();
-        let PrepareState::Function(state) = mem::replace(&mut inner.state, PrepareState::Module) else {
-            unreachable!("generator body has a function scope")
-        };
         let FunctionState {
             locals,
             free_var_map,
             cell_var_map,
             ..
-        } = *state;
-        drop(inner);
+        } = *inner.into_function_state();
         let FinalizedScope {
             free_var_enclosing_slots,
             free_var_slots,
@@ -1968,73 +1955,36 @@ impl<'i, 'g> Prepare<'i, 'g> {
         }
     }
 
-    /// Prepares a function definition using a two-pass approach for correct scope resolution.
-    ///
-    /// Pass 1: Scan the function body to collect:
-    /// - Names declared as `global`
-    /// - Names declared as `nonlocal`
-    /// - Names that are assigned (these are local unless declared global/nonlocal)
-    ///
-    /// Pass 2: Prepare the function body with the scope information from pass 1.
-    ///
-    /// # Closure Analysis
-    ///
-    /// When the nested function uses `nonlocal` declarations, those names must exist
-    /// in an enclosing scope. The enclosing scope's variable becomes a cell_var
-    /// (stored in a heap cell), and the nested function captures it as a free_var.
-    fn prepare_function_def(
-        &mut self,
-        name: Identifier,
-        parsed_sig: &ParsedSignature,
-        body: Vec<ParseNode>,
-        is_async: bool,
-        annotate: Option<Box<RawFunctionDef>>,
-        is_annotate: bool,
-    ) -> Result<PreparedFunctionDef, ParseError> {
-        // A `def` (top-level, nested, or method — class bodies are function scopes
-        // too) binds its name in the enclosing scope.
-        self.names_assigned_in_order.insert(name.name_id);
-        let name = self.get_id(name)?;
-        self.prepare_function_scope(name, parsed_sig, body, is_async, annotate, is_annotate)
+    /// A named `def` binds in the enclosing scope before its body is prepared.
+    fn prepare_function_def(&mut self, mut def: RawFunctionDef) -> Result<PreparedFunctionDef, ParseError> {
+        self.names_assigned_in_order.insert(def.name.name_id);
+        def.name = self.get_id(def.name)?;
+        self.prepare_function_scope(def)
     }
 
-    /// Prepares a `def`'s `__annotate__` (see `Parser::synthesize_annotate`) in
-    /// this scope, like its defaults. It binds no name: the function is reached
-    /// through the `Function` that owns it, never through a namespace.
-    fn prepare_annotate(&mut self, def: RawFunctionDef) -> Result<Box<PreparedFunctionDef>, ParseError> {
-        let RawFunctionDef {
-            name,
-            signature,
-            body,
-            qualname_prefix,
-            ..
-        } = def;
-        let name = Identifier::new_with_scope(
-            name.name_id,
-            name.position,
-            NamespaceId::new(0).expect("slot 0 fits in u16"),
-            NameScope::Local,
-        );
-        let mut annotate = self.prepare_function_scope(name, &signature, body, false, None, true)?;
-        annotate.qualname_prefix = qualname_prefix;
-        Ok(Box::new(annotate))
+    /// The owning function reaches `__annotate__` directly, without a namespace binding.
+    fn prepare_annotate(&mut self, mut def: RawFunctionDef) -> Result<Box<PreparedFunctionDef>, ParseError> {
+        def.name = unbound_function_name(def.name.name_id, def.name.position);
+        self.prepare_function_scope(def).map(Box::new)
     }
 
-    /// Prepares a function scope whose `name` is already resolved: the body of a
-    /// `def`, a method or an `__annotate__`.
+    /// Prepares a named function, lambda or `__annotate__` after resolving its name.
     ///
     /// `is_annotate` makes the child an annotate scope (see [`Prepare::is_annotate`]):
     /// it captures nothing, so an enclosing local named in an annotation resolves
     /// by name at run time (a documented divergence, see `limitations/typing.md`).
-    fn prepare_function_scope(
-        &mut self,
-        name: Identifier,
-        parsed_sig: &ParsedSignature,
-        body: Vec<ParseNode>,
-        is_async: bool,
-        annotate: Option<Box<RawFunctionDef>>,
-        is_annotate: bool,
-    ) -> Result<PreparedFunctionDef, ParseError> {
+    fn prepare_function_scope(&mut self, def: RawFunctionDef) -> Result<PreparedFunctionDef, ParseError> {
+        let RawFunctionDef {
+            name,
+            signature: parsed_sig,
+            body,
+            is_async,
+            is_generator,
+            annotate,
+            is_annotate,
+            qualname_prefix,
+            doc,
+        } = def;
         // The annotate function evaluates in this scope, like the defaults.
         let annotate = annotate.map(|def| self.prepare_annotate(*def)).transpose()?;
 
@@ -2088,34 +2038,42 @@ impl<'i, 'g> Prepare<'i, 'g> {
             inner_prepare.prepare_nodes(body)?
         };
 
-        // Take the per-function state out of `inner_prepare` and drop the
-        // child so its `GlobalsRef` borrow is released. We need exclusive
-        // mutable access to `self`'s function state for the bubble-up work
-        // below — the borrow on the module globals can't be live at the
-        // same time. No "global X" bubble-up is needed: the inner preparer's
-        // `get_id` already allocated module slots through the shared handle.
-        let PrepareState::Function(inner_state) = mem::replace(&mut inner_prepare.state, PrepareState::Module) else {
-            unreachable!("child preparer was constructed with new_function");
-        };
         let FunctionState {
-            locals: inner_locals,
-            free_var_map: inner_free_var_map,
-            cell_var_map: inner_cell_var_map,
+            locals,
+            free_var_map,
+            cell_var_map,
             ..
-        } = *inner_state;
-        let namespace_size = inner_locals.len();
-        drop(inner_prepare);
-
-        // Record every variable the inner function captured from us (filing each
-        // as an owned cell or a pass-through free var) and build its slot vectors.
+        } = *inner_prepare.into_function_state();
         let FinalizedScope {
             free_var_enclosing_slots,
             free_var_slots,
             cell_var_slots,
             cell_param_indices,
-        } = self.finalize_child_scope(inner_free_var_map, inner_cell_var_map, &param_names, name.position)?;
+        } = self.finalize_child_scope(free_var_map, cell_var_map, &param_names, name.position)?;
 
-        // Build the runtime Signature from the parsed signature
+        let (signature, default_exprs) = self.prepare_signature(parsed_sig)?;
+        Ok(PreparedFunctionDef {
+            name,
+            signature,
+            body: prepared_body,
+            namespace_size: locals.len(),
+            free_var_names: free_var_slots.iter().map(|slot| locals.names()[slot.index()]).collect(),
+            free_var_enclosing_slots,
+            free_var_slots,
+            cell_var_slots,
+            cell_param_indices,
+            default_exprs,
+            is_async,
+            is_generator,
+            annotate,
+            is_annotate,
+            qualname_prefix,
+            doc,
+        })
+    }
+
+    /// Prepares defaults in the enclosing scope, in the order expected by the argument binder.
+    fn prepare_signature(&mut self, parsed_sig: ParsedSignature) -> Result<(Signature, Vec<ExprLoc>), ParseError> {
         let pos_args: Vec<StringId> = parsed_sig.pos_args.iter().map(|p| p.name).collect();
         let pos_defaults_count = parsed_sig.pos_args.iter().filter(|p| p.default.is_some()).count();
         let args: Vec<StringId> = parsed_sig.args.iter().map(|p| p.name).collect();
@@ -2144,49 +2102,11 @@ impl<'i, 'g> Prepare<'i, 'g> {
             parsed_sig.var_kwargs,
         );
 
-        // Collect and prepare default expressions in order: pos_args -> args -> kwargs
-        // Only includes parameters that actually have defaults.
         let mut default_exprs = Vec::with_capacity(signature.total_defaults_count());
-        for param in &parsed_sig.pos_args {
-            if let Some(ref expr) = param.default {
-                default_exprs.push(self.prepare_expression(expr.clone())?);
-            }
+        for expr in parsed_sig.into_default_exprs() {
+            default_exprs.push(self.prepare_expression(expr)?);
         }
-        for param in &parsed_sig.args {
-            if let Some(ref expr) = param.default {
-                default_exprs.push(self.prepare_expression(expr.clone())?);
-            }
-        }
-        for param in &parsed_sig.kwargs {
-            if let Some(ref expr) = param.default {
-                default_exprs.push(self.prepare_expression(expr.clone())?);
-            }
-        }
-
-        // Return the prepared function definition; the caller wraps it in a
-        // `Node::FunctionDef` or uses it as a `Node::ClassDef`'s body.
-        Ok(PreparedFunctionDef {
-            name,
-            signature,
-            body: prepared_body,
-            namespace_size,
-            free_var_names: free_var_slots
-                .iter()
-                .map(|slot| inner_locals.names()[slot.index()])
-                .collect(),
-            free_var_enclosing_slots,
-            free_var_slots,
-            cell_var_slots,
-            cell_param_indices,
-            default_exprs,
-            is_async,
-            // Set by the `def` caller from the parser's scope tracking.
-            is_generator: false,
-            annotate,
-            is_annotate,
-            qualname_prefix: None,
-            doc: None,
-        })
+        Ok((signature, default_exprs))
     }
 
     /// Prepares a synthesized `__annotate__` body (see `Parser::synthesize_annotate`):
@@ -2303,21 +2223,15 @@ impl<'i, 'g> Prepare<'i, 'g> {
         bound_members.sort_unstable_by_key(|(order, _)| *order);
         let members = bound_members.into_iter().map(|(_, member)| member).collect();
 
-        // Take the per-function state out of the child and drop it so its
-        // `GlobalsRef` borrow is released before we mutate `self` below.
-        let PrepareState::Function(inner_state) = mem::replace(&mut inner_prepare.state, PrepareState::Module) else {
-            unreachable!("class-body preparer was constructed with new_function");
-        };
+        let class_cell_slot = inner_prepare.class_cell_slot;
         let FunctionState {
             locals: inner_locals,
             assigned_names: inner_assigned_names,
             free_var_map: inner_free_var_map,
             cell_var_map: inner_cell_var_map,
             ..
-        } = *inner_state;
+        } = *inner_prepare.into_function_state();
         let namespace_size = inner_locals.len();
-        let class_cell_slot = inner_prepare.class_cell_slot;
-        drop(inner_prepare);
 
         // Same-name collision (a known divergence — see `limitations/classes.md`):
         // a class-body owned cell means a method or nested class captured a
@@ -2356,14 +2270,8 @@ impl<'i, 'g> Prepare<'i, 'g> {
             cell_param_indices.push(None);
         }
 
-        // The class body is a synthetic, never-registered zero-arg function. Its
-        // name reuses the class `name_id` (for tracebacks) with a placeholder slot.
-        let body_name = Identifier::new_with_scope(
-            body_name.name_id,
-            body_name.position,
-            NamespaceId::new(0).expect("slot 0 fits in u16"),
-            NameScope::Local,
-        );
+        // Reuse the class name for tracebacks.
+        let body_name = unbound_function_name(body_name.name_id, body_name.position);
         let body_def = PreparedFunctionDef {
             name: body_name,
             signature: Signature::default(),
@@ -2395,174 +2303,6 @@ impl<'i, 'g> Prepare<'i, 'g> {
             decorators,
             position,
         })
-    }
-
-    /// Prepares a lambda expression, converting it into a prepared function definition.
-    ///
-    /// Lambdas are essentially anonymous functions with an implicit return of their body
-    /// expression. This method follows the same preparation logic as `prepare_function_def`
-    /// but:
-    /// - Uses `<lambda>` as the function name (not registered in scope)
-    /// - Wraps the body expression as `Node::Return(body)`
-    /// - Returns `ExprLoc` with `Expr::Lambda` instead of `PreparedNode`
-    fn prepare_lambda(
-        &mut self,
-        lambda_name_id: StringId,
-        parsed_sig: &ParsedSignature,
-        body: &ExprLoc,
-        position: CodeRange,
-    ) -> Result<ExprLoc, ParseError> {
-        // Create a synthetic <lambda> name identifier (not registered in scope)
-        let lambda_name = Identifier::new_with_scope(
-            lambda_name_id,
-            position,
-            // Slot 0 is the trivial placeholder; the lambda name never lands
-            // in a namespace because lambdas don't have a binding name.
-            NamespaceId::new(0).expect("slot 0 fits in u16"),
-            NameScope::Local,
-        );
-
-        // Wrap the body expression as a return statement for scope analysis
-        let body_as_node: ParseNode = Node::Return(Some(body.clone()));
-        let body_nodes = vec![body_as_node];
-
-        // Extract param names from the parsed signature for scope analysis
-        let param_names: Vec<StringId> = parsed_sig.param_names().collect();
-
-        // Pass 1: Collect scope information from the lambda body
-        // (Lambdas can't have global/nonlocal declarations, but can have nested functions)
-        let scope_info = collect_function_scope_info(&body_nodes, &param_names, self.interner);
-
-        // Build enclosing_locals: names that are local to this scope or
-        // captured from any enclosing scope (see `child_enclosing_locals`).
-        let enclosing_locals = self.child_enclosing_locals();
-
-        // Filter potential_captures to get actual implicit captures
-        let implicit_captures: AHashSet<StringId> = scope_info
-            .potential_captures
-            .into_iter()
-            .filter(|name| enclosing_locals.contains(name))
-            .collect();
-
-        // Re-borrow the live globals handle for the lambda preparer.
-        let globals = self.globals.reborrow();
-
-        // Pass 2: Create child preparer for lambda body with scope info
-        let mut inner_prepare = Prepare::new_function(
-            &param_names,
-            position,
-            scope_info.assigned_names,
-            scope_info.global_names,
-            &scope_info.nonlocal_names,
-            &implicit_captures,
-            globals,
-            enclosing_locals,
-            &scope_info.cell_var_names,
-            self.interner,
-        )?;
-
-        // Prepare the lambda body
-        let prepared_body = inner_prepare.prepare_nodes(body_nodes)?;
-
-        // Move the lambda's per-function state out so its `GlobalsRef` is
-        // released before we touch `self`'s function state.
-        let PrepareState::Function(inner_state) = mem::replace(&mut inner_prepare.state, PrepareState::Module) else {
-            unreachable!("lambda preparer was constructed with new_function");
-        };
-        let FunctionState {
-            locals: inner_locals,
-            free_var_map: inner_free_var_map,
-            cell_var_map: inner_cell_var_map,
-            ..
-        } = *inner_state;
-        let namespace_size = inner_locals.len();
-        drop(inner_prepare);
-
-        // Record every variable the lambda captured from us (filing each as an
-        // owned cell or a pass-through free var) and build its slot vectors.
-        let FinalizedScope {
-            free_var_enclosing_slots,
-            free_var_slots,
-            cell_var_slots,
-            cell_param_indices,
-        } = self.finalize_child_scope(inner_free_var_map, inner_cell_var_map, &param_names, position)?;
-
-        // Build the runtime Signature from the parsed signature
-        let pos_args: Vec<StringId> = parsed_sig.pos_args.iter().map(|p| p.name).collect();
-        let pos_defaults_count = parsed_sig.pos_args.iter().filter(|p| p.default.is_some()).count();
-        let args: Vec<StringId> = parsed_sig.args.iter().map(|p| p.name).collect();
-        let arg_defaults_count = parsed_sig.args.iter().filter(|p| p.default.is_some()).count();
-        let mut kwargs: Vec<StringId> = Vec::with_capacity(parsed_sig.kwargs.len());
-        let mut kwarg_default_map: Vec<Option<usize>> = Vec::with_capacity(parsed_sig.kwargs.len());
-        let mut kwarg_default_index = 0;
-        for param in &parsed_sig.kwargs {
-            kwargs.push(param.name);
-            if param.default.is_some() {
-                kwarg_default_map.push(Some(kwarg_default_index));
-                kwarg_default_index += 1;
-            } else {
-                kwarg_default_map.push(None);
-            }
-        }
-
-        let signature = Signature::new(
-            pos_args,
-            pos_defaults_count,
-            args,
-            arg_defaults_count,
-            parsed_sig.var_args,
-            kwargs,
-            kwarg_default_map,
-            parsed_sig.var_kwargs,
-        );
-
-        // Collect and prepare default expressions (evaluated in enclosing scope)
-        let mut default_exprs = Vec::with_capacity(signature.total_defaults_count());
-        for param in &parsed_sig.pos_args {
-            if let Some(ref expr) = param.default {
-                default_exprs.push(self.prepare_expression(expr.clone())?);
-            }
-        }
-        for param in &parsed_sig.args {
-            if let Some(ref expr) = param.default {
-                default_exprs.push(self.prepare_expression(expr.clone())?);
-            }
-        }
-        for param in &parsed_sig.kwargs {
-            if let Some(ref expr) = param.default {
-                default_exprs.push(self.prepare_expression(expr.clone())?);
-            }
-        }
-
-        // Create the prepared function definition (lambdas are never async)
-        let func_def = PreparedFunctionDef {
-            name: lambda_name,
-            signature,
-            body: prepared_body,
-            namespace_size,
-            free_var_names: free_var_slots
-                .iter()
-                .map(|slot| inner_locals.names()[slot.index()])
-                .collect(),
-            free_var_enclosing_slots,
-            free_var_slots,
-            cell_var_slots,
-            cell_param_indices,
-            default_exprs,
-            is_async: false,
-            is_generator: false,
-            annotate: None,
-            is_annotate: false,
-            qualname_prefix: None,
-            doc: None,
-        };
-
-        Ok(ExprLoc::new(
-            position,
-            Expr::Lambda {
-                func_def: Box::new(func_def),
-            },
-        ))
     }
 
     /// Resolves an identifier to its namespace index and scope, creating a new entry if needed.
@@ -2830,6 +2570,16 @@ struct FunctionScopeInfo {
     /// OR they may be builtin/global reads. The actual implicit captures are determined
     /// by filtering against enclosing_locals in new_function.
     potential_captures: AHashSet<StringId>,
+}
+
+/// Lambdas, class bodies and `__annotate__` need a name for tracebacks but never use their namespace slot.
+fn unbound_function_name(name_id: StringId, position: CodeRange) -> Identifier {
+    Identifier::new_with_scope(
+        name_id,
+        position,
+        NamespaceId::new(0).expect("slot 0 fits in u16"),
+        NameScope::Local,
+    )
 }
 
 /// Builds the parallel owned-cell vectors for a nested scope from its cell-var
@@ -3642,21 +3392,7 @@ fn collect_cell_vars_from_function(
     cell_vars: &mut AHashSet<StringId>,
     interner: &CompileInterns<'_>,
 ) {
-    // This nested function's *default* expressions are evaluated in OUR
-    // scope at definition time, not inside the nested function — so any
-    // name they reference that is one of our locals is captured by us,
-    // regardless of the nested function's own params/assignments (cf.
-    // the `def f(a=a)` gotcha, where the right-hand `a` is enclosing).
-    // Body references are filtered below; defaults are not.
-    for default in signature.default_exprs() {
-        let mut default_referenced = AHashSet::new();
-        collect_referenced_names_from_expr(default, &mut default_referenced, interner);
-        for name in &default_referenced {
-            if our_locals.contains(name) {
-                cell_vars.insert(*name);
-            }
-        }
-    }
+    collect_cell_vars_from_defaults(signature, our_locals, cell_vars, interner);
 
     // Find what names are referenced inside this nested function
     let mut referenced = AHashSet::new();
@@ -3737,6 +3473,21 @@ fn collect_cell_vars_from_function(
     }
 }
 
+/// Defaults run in the enclosing scope, before parameter names shadow its locals.
+/// In `lambda x=(lambda: x): x()`, the inner lambda captures the enclosing `x`.
+fn collect_cell_vars_from_defaults(
+    signature: &ParsedSignature,
+    our_locals: &AHashSet<StringId>,
+    cell_vars: &mut AHashSet<StringId>,
+    interner: &CompileInterns<'_>,
+) {
+    for default in signature.default_exprs() {
+        let mut referenced = AHashSet::new();
+        collect_referenced_names_from_expr(default, &mut referenced, interner);
+        cell_vars.extend(referenced.into_iter().filter(|name| our_locals.contains(name)));
+    }
+}
+
 /// Collects cell_vars from lambda expressions within an expression.
 ///
 /// Recursively searches through an expression tree to find lambda expressions
@@ -3750,23 +3501,7 @@ fn collect_cell_vars_from_expr(
     use crate::expressions::Expr;
     match &expr.expr {
         Expr::LambdaRaw { signature, body, .. } => {
-            // This lambda's *default* expressions are evaluated in OUR scope at
-            // definition time, not inside the lambda — so any name they
-            // reference that is one of our locals is captured by us, regardless
-            // of the lambda's own params. Crucially the default must NOT be
-            // filtered by the lambda's params: in `lambda x=(lambda: x): x()`
-            // the inner lambda captures the enclosing `x`, not the param `x`,
-            // so filtering would drop the required outer cell. Body references
-            // are filtered below; defaults are not.
-            for default in signature.default_exprs() {
-                let mut default_referenced = AHashSet::new();
-                collect_referenced_names_from_expr(default, &mut default_referenced, interner);
-                for name in &default_referenced {
-                    if our_locals.contains(name) {
-                        cell_vars.insert(*name);
-                    }
-                }
-            }
+            collect_cell_vars_from_defaults(signature, our_locals, cell_vars, interner);
 
             // Find what names are referenced in the lambda body
             let mut referenced = AHashSet::new();
@@ -4333,22 +4068,9 @@ fn collect_referenced_names_from_expr(
                 }
             }
 
-            // Default value expressions are evaluated in the enclosing scope, not the lambda's
-            // scope, so they can reference outer scope without filtering.
-            for param in &signature.pos_args {
-                if let Some(ref default) = param.default {
-                    collect_referenced_names_from_expr(default, referenced, interner);
-                }
-            }
-            for param in &signature.args {
-                if let Some(ref default) = param.default {
-                    collect_referenced_names_from_expr(default, referenced, interner);
-                }
-            }
-            for param in &signature.kwargs {
-                if let Some(ref default) = param.default {
-                    collect_referenced_names_from_expr(default, referenced, interner);
-                }
+            // Defaults see the enclosing scope without filtering the lambda's parameters.
+            for default in signature.default_exprs() {
+                collect_referenced_names_from_expr(default, referenced, interner);
             }
         }
         Expr::Lambda { .. } => {
