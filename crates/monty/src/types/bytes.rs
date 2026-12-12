@@ -89,10 +89,10 @@ use crate::{
     py_attrs::PyAttrs,
     py_value::PyValue,
     resource_checks::{check_ascii, check_estimated_size, check_repeat_size, repeated_len, try_vec_with_capacity},
-    string_builder::{BytesBuilder, StringBuilder},
+    string_builder::BytesBuilder,
     types::{
         Slice, Tuple,
-        iter::checked_preallocation_hint,
+        iter::{checked_preallocation_hint, for_each_join_item},
         list::ListBuilder,
         py_trait::PyObjectIdentity,
         slice::{SearchRange, search_range, slice_collect_iterator},
@@ -1531,12 +1531,16 @@ fn bytes_replace<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut 
     let new = new.as_slice(vm);
     let bytes = bytes.get(vm.heap);
     let tracker = vm.heap.tracker();
-    let result = if old.is_empty() {
+    tracker.check_time()?;
+    let result = if let ([from], [to]) = (old, new)
+        && limit >= bytes.len()
+    {
+        replace_byte(bytes, *from, *to, tracker)?
+    } else if old.is_empty() {
         insert_between_bytes(bytes, new, limit, tracker)?
     } else {
         let mut result = BytesBuilder::new(tracker);
         let mut tail = bytes;
-        tracker.check_time()?;
         if limit != 0
             && let Some(finder) = finder_for(old, tail)
         {
@@ -1568,27 +1572,52 @@ struct BytesReplaceArgs {
     count: Value,
 }
 
+/// Poll every 4 KiB during fixed-size replacement, or process the whole input without a deadline.
+pub(super) fn replacement_chunk_size(tracker: &ResourceTracker) -> usize {
+    if tracker.has_time_limit() { 4096 } else { usize::MAX }
+}
+
+/// Copies and substitutes in one pass so large inputs reach the first deadline check promptly.
+pub(super) fn replace_byte(bytes: &[u8], from: u8, to: u8, tracker: &ResourceTracker) -> RunResult<Vec<u8>> {
+    tracker.check_pending_allocation(bytes.len())?;
+    let mut result = try_vec_with_capacity(bytes.len())?;
+    for chunk in bytes.chunks(replacement_chunk_size(tracker)) {
+        result.extend(chunk.iter().map(|&byte| if byte == from { to } else { byte }));
+        tracker.check_time()?;
+    }
+    Ok(result)
+}
+
 /// Replaces an empty pattern, including the boundary after the last byte.
 fn insert_between_bytes(bytes: &[u8], new: &[u8], limit: usize, tracker: &ResourceTracker) -> RunResult<Vec<u8>> {
-    tracker.check_time()?;
     let count = limit.min(bytes.len() + 1);
     let capacity = bytes.len().saturating_add(count.saturating_mul(new.len()));
-    let mut result = BytesBuilder::with_capacity(capacity, tracker)?;
+    tracker.check_pending_allocation(capacity)?;
+    let mut result = try_vec_with_capacity(capacity)?;
     if new.is_empty() {
-        result.push_slice(bytes)?;
-    } else {
-        let (head, tail) = bytes.split_at(count.min(bytes.len()));
-        for (index, &byte) in head.iter().enumerate() {
-            tracker.check_time_every(index)?;
-            result.push_slice(new)?;
-            result.push_slice(&[byte])?;
-        }
-        if count > bytes.len() {
-            result.push_slice(new)?;
-        }
-        result.push_slice(tail)?;
+        result.extend_from_slice(bytes);
+        return Ok(result);
     }
-    Ok(result.finish())
+
+    let (head, tail) = bytes.split_at(count.min(bytes.len()));
+    for chunk in head.chunks(ResourceTracker::LOOP_CHECK_INTERVAL) {
+        if let [insert] = new {
+            result.extend(chunk.iter().flat_map(|&byte| [*insert, byte]));
+        } else {
+            for &byte in chunk {
+                result.extend_from_slice(new);
+                result.push(byte);
+            }
+        }
+        if chunk.len() == ResourceTracker::LOOP_CHECK_INTERVAL {
+            tracker.check_time()?;
+        }
+    }
+    if count > bytes.len() {
+        result.extend_from_slice(new);
+    }
+    result.extend_from_slice(tail);
+    Ok(result)
 }
 
 /// Implements Python's `bytes.center(width[, fillbyte])` method.
@@ -1812,21 +1841,9 @@ fn bytes_expandtabs<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &m
 ///
 /// Joins elements of the iterable with the separator bytes.
 fn bytes_join<'h>(separator: &impl HeapView<'h, [u8]>, iterable: Value, vm: &mut VM<'h>) -> RunResult<Value> {
-    // Checked up front: a user `__iter__` can raise anything, and rewriting that
-    // as "can only join an iterable" would hide it, resource errors included.
-    if !iterable.py_is_iterable(vm) {
-        iterable.drop_with(vm);
-        return Err(ExcType::type_error_join_not_iterable());
-    }
-    let iter = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
-    defer_drop!(iter, vm);
-    let mut iter = iter.read(vm);
-
     let mut result = BytesBuilder::new(vm.heap.tracker());
-    let mut index = 0usize;
 
-    while let Some(item) = iter.py_next(vm)? {
-        defer_drop!(item, vm);
+    for_each_join_item(iterable, vm, |index, item, vm| {
         let item = item
             .as_bytes(vm)
             .ok_or_else(|| ExcType::type_error_bytes_join_item(index, &item.py_type_name(vm)))?;
@@ -1834,8 +1851,8 @@ fn bytes_join<'h>(separator: &impl HeapView<'h, [u8]>, iterable: Value, vm: &mut
             result.push_slice(separator.get(vm.heap))?;
         }
         result.push_slice(item)?;
-        index += 1;
-    }
+        Ok(())
+    })?;
 
     Ok(Bytes::allocate(result.finish(), vm.heap))
 }
@@ -1847,11 +1864,22 @@ fn bytes_join<'h>(separator: &impl HeapView<'h, [u8]>, iterable: Value, vm: &mut
 ///
 /// Returns a string containing the hexadecimal representation of the bytes.
 fn bytes_hex<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-    const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
-
     let (sep, bytes_per_sep) = parse_bytes_hex_args(args, vm)?;
+    let result = hex_encode(bytes.get(vm.heap), sep, bytes_per_sep, vm.heap.tracker())?;
+    Ok(Value::from_str(
+        String::from_utf8(result).expect("separator and hex digits are ASCII"),
+        vm.heap,
+    ))
+}
 
-    let bytes = bytes.get(vm.heap);
+/// Encodes both `bytes.hex` and `binascii.hexlify`. Only the latter accepts non-ASCII separator bytes.
+pub(crate) fn hex_encode(
+    bytes: &[u8],
+    sep: Option<u8>,
+    bytes_per_sep: i64,
+    tracker: &ResourceTracker,
+) -> RunResult<Vec<u8>> {
+    const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
     let group = if sep.is_none() || bytes_per_sep == 0 {
         bytes.len().max(1)
     } else {
@@ -1859,7 +1887,10 @@ fn bytes_hex<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM<'
     };
     let separators = bytes.len().div_ceil(group).saturating_sub(1);
     let capacity = bytes.len().saturating_mul(2).saturating_add(separators);
-    let mut result = StringBuilder::with_capacity(capacity, vm.heap.tracker())?;
+    tracker.check_pending_allocation(capacity)?;
+    let mut result = try_vec_with_capacity(capacity)?;
+    result.resize(capacity, 0);
+    let mut output = result.as_mut_slice();
 
     // Positive grouping counts from the right, leaving a potentially shorter first group.
     let first_len = if bytes_per_sep > 0 {
@@ -1872,48 +1903,37 @@ fn bytes_hex<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM<'
         if index > 0
             && let Some(sep) = sep
         {
-            result.push(sep)?;
+            output[0] = sep;
+            output = &mut output[1..];
         }
-        for &byte in chunk {
-            result.push(char::from(HEX_DIGITS[usize::from(byte >> 4)]))?;
-            result.push(char::from(HEX_DIGITS[usize::from(byte & 0xf)]))?;
+        let (digits, tail) = output.split_at_mut(chunk.len() * 2);
+        for (&byte, pair) in chunk.iter().zip(digits.as_chunks_mut::<2>().0) {
+            *pair = [HEX_DIGITS[usize::from(byte >> 4)], HEX_DIGITS[usize::from(byte & 0xf)]];
         }
+        output = tail;
     }
-    result.finish(vm.heap)
+    Ok(result)
 }
 
 /// Parses arguments for bytes.hex method.
-fn parse_bytes_hex_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Option<char>, i64)> {
+fn parse_bytes_hex_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Option<u8>, i64)> {
     let BytesHexArgs { sep, bytes_per_sep } = BytesHexArgs::from_args(args, vm)?;
     defer_drop!(sep, vm);
     defer_drop!(bytes_per_sep, vm);
 
-    let Some(sep_value) = (match &sep {
-        Value::None => None,
-        v => Some(v),
-    }) else {
+    if matches!(sep, Value::None) {
         // CPython treats absent `sep` as "no separator", regardless of `bytes_per_sep`.
         return Ok((None, 1));
-    };
+    }
 
-    let sep_char = match sep_value.py_value(vm) {
-        PyValue::Str(sep) => match sep.as_str(vm).as_bytes() {
-            [b] if b.is_ascii() => *b as char,
-            _ => {
-                return Err(
-                    SimpleException::new_msg(ExcType::ValueError, "sep must be a single ASCII character").into(),
-                );
-            }
-        },
-        PyValue::Bytes(sep) => match sep.as_slice(vm) {
-            [b] if b.is_ascii() => *b as char,
-            _ => {
-                return Err(
-                    SimpleException::new_msg(ExcType::ValueError, "sep must be a single ASCII character").into(),
-                );
-            }
-        },
-        _ => return Err(ExcType::type_error("sep must be str or bytes")),
+    let separator = sep
+        .as_str(vm)
+        .map(str::as_bytes)
+        .or_else(|| sep.as_bytes(vm))
+        .ok_or_else(|| ExcType::type_error("sep must be str or bytes"))?;
+    let sep_char = match separator {
+        [b] if b.is_ascii() => *b,
+        _ => return Err(SimpleException::new_msg(ExcType::ValueError, "sep must be a single ASCII character").into()),
     };
 
     let bytes_per_sep = match bytes_per_sep {

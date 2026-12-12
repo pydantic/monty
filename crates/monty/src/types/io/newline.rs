@@ -8,7 +8,12 @@
 use memchr::memchr_iter;
 use monty_types::ResourceTracker;
 
-use crate::{exception_private::RunResult, heap::Heap, string_builder::StringBuilder, types::Tuple, value::Value};
+use crate::{
+    exception_private::RunResult,
+    heap::Heap,
+    types::{Tuple, bytes::replacement_chunk_size},
+    value::Value,
+};
 
 /// The `newline` argument: where lines end on read, whether `\r\n` / `\r` are
 /// translated to `\n`, and what `\n` becomes on write.
@@ -72,25 +77,45 @@ impl Newline {
     /// original char count when the payload changed, since `write()` reports
     /// the length of the text it was given rather than what was stored.
     pub(crate) fn translate_write(self, text: String, tracker: &ResourceTracker) -> RunResult<(String, Option<usize>)> {
-        let replacement = match self {
-            Self::Cr => "\r",
-            Self::CrLf => "\r\n",
+        match self {
+            Self::Cr => return translate_cr(text, tracker),
+            Self::CrLf => {}
             Self::Universal | Self::Passthrough | Self::Lf => return Ok((text, None)),
-        };
+        }
         let count = bytecount::count(text.as_bytes(), b'\n');
         if count == 0 {
             return Ok((text, None));
         }
-        let capacity = text.len().saturating_add(count * (replacement.len() - 1));
-        let mut translated = StringBuilder::with_capacity(capacity, tracker)?;
+        let capacity = text.len().saturating_add(count);
+        let mut translated = tracker.string_with_capacity(capacity)?;
         let mut start = 0;
-        for end in memchr_iter(b'\n', text.as_bytes()) {
-            translated.push_str_parts([&text[start..end], replacement])?;
+        for (index, end) in memchr_iter(b'\n', text.as_bytes()).enumerate() {
+            tracker.check_time_every(index)?;
+            translated.push_str(&text[start..end]);
+            translated.push_str("\r\n");
             start = end + 1;
         }
-        translated.push_str(&text[start..])?;
-        Ok((translated.finish_raw()?, Some(bytecount::num_chars(text.as_bytes()))))
+        translated.push_str(&text[start..]);
+        Ok((translated, Some(bytecount::num_chars(text.as_bytes()))))
     }
+}
+
+/// LF and CR are both single-byte ASCII characters, so the input buffer can be reused.
+#[inline(never)] // Inlining this loop slows down the CRLF expansion loop on Apple silicon.
+fn translate_cr(text: String, tracker: &ResourceTracker) -> RunResult<(String, Option<usize>)> {
+    if !text.contains('\n') {
+        return Ok((text, None));
+    }
+    let mut bytes = text.into_bytes();
+    for chunk in bytes.chunks_mut(replacement_chunk_size(tracker)) {
+        for byte in chunk {
+            *byte = if *byte == b'\n' { b'\r' } else { *byte };
+        }
+        tracker.check_time()?;
+    }
+    let text = String::from_utf8(bytes).expect("ASCII replacement preserves UTF-8");
+    let chars = bytecount::num_chars(text.as_bytes());
+    Ok((text, Some(chars)))
 }
 
 /// Rewrites `\r\n` and lone `\r` to `\n` in one pass: universal newlines on
@@ -158,5 +183,40 @@ impl SeenNewlines {
             [one] => Value::from_str(*one, heap),
             many => Tuple::allocate(many.iter().map(|text| Value::from_str(*text, heap)).collect(), heap),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use monty_types::{ExcType, ResourceLimits, ResourceTracker};
+
+    use super::{Newline, replacement_chunk_size};
+    use crate::exception_private::RunError;
+
+    #[test]
+    fn cr_translation_chunks_only_with_a_deadline() {
+        let tracker = ResourceTracker::default();
+        assert_eq!(replacement_chunk_size(&tracker), usize::MAX);
+        let text = "é\n".repeat(2048);
+        let (translated, chars) = Newline::Cr.translate_write(text.clone(), &tracker).unwrap();
+        assert_eq!(translated, "é\r".repeat(2048));
+        assert_eq!(chars, Some(4096));
+
+        let tracker = ResourceTracker::new(ResourceLimits::default().max_turn_duration(Duration::ZERO));
+        assert_eq!(replacement_chunk_size(&tracker), 4096);
+        tracker.on_execution_start();
+        let result = Newline::Cr.translate_write(text, &tracker);
+        assert!(matches!(result, Err(RunError::UncatchableExc(e)) if e.exc.exc_type() == ExcType::TimeoutError));
+    }
+
+    #[test]
+    fn crlf_translation_polls_the_deadline() {
+        let tracker = ResourceTracker::new(ResourceLimits::default().max_turn_duration(Duration::ZERO));
+        tracker.on_execution_start();
+        let text = "\n".repeat(ResourceTracker::LOOP_CHECK_INTERVAL);
+        let result = Newline::CrLf.translate_write(text, &tracker);
+        assert!(matches!(result, Err(RunError::UncatchableExc(e)) if e.exc.exc_type() == ExcType::TimeoutError));
     }
 }

@@ -88,13 +88,7 @@ impl<'t> StringBuilder<'t> {
     /// Use when the final size is known or bounded (e.g. padding to a given
     /// width). One up-front check covers pushes within `capacity`.
     pub fn with_capacity(capacity: usize, tracker: &'t ResourceTracker) -> Result<Self, ResourceError> {
-        tracker.check_allocation(capacity)?;
-        check_string_capacity(capacity)?;
-        Ok(Self {
-            inner: String::with_capacity(capacity),
-            tracker,
-            pending_error: None,
-        })
+        Ok(Self::from_existing(tracker.string_with_capacity(capacity)?, tracker))
     }
 
     /// Appends a character after checking any required capacity increase.
@@ -204,10 +198,9 @@ impl<'t> StringBuilder<'t> {
     #[cold]
     #[inline(never)]
     fn grow(&mut self, additional: usize) -> Result<(), ResourceError> {
-        let len = self.inner.len();
-        let target = growth_capacity(self.inner.capacity(), len.saturating_add(additional), self.tracker)?;
-        self.inner.reserve_exact(target - len);
-        Ok(())
+        let needed = self.inner.len().saturating_add(additional);
+        let target = self.inner.capacity().saturating_mul(2).max(needed).max(8);
+        self.tracker.reserve_string_to(&mut self.inner, target)
     }
 }
 
@@ -273,31 +266,8 @@ impl<'t> BytesBuilder<'t> {
     }
 }
 
-/// Computes the capacity to reserve so the checked and actual growth agree.
-fn growth_capacity(capacity: usize, needed: usize, tracker: &ResourceTracker) -> Result<usize, ResourceError> {
-    let target = capacity.saturating_mul(2).max(needed).max(8);
-    tracker.check_allocation(target - capacity)?;
-    check_string_capacity(target)?;
-    Ok(target)
-}
-
-const MAX_STRING_CAPACITY: usize = isize::MAX as usize;
-
 /// Fill bytes appended between tracker clock polls by `push_repeated`.
 const FILL_CHUNK: usize = 4096;
-
-/// A capacity above `isize::MAX` panics inside the reservation itself, before
-/// the allocator can refuse it, so both reservation paths fence it here.
-fn check_string_capacity(capacity: usize) -> Result<(), ResourceError> {
-    if capacity > MAX_STRING_CAPACITY {
-        Err(ResourceError::Memory {
-            limit: MAX_STRING_CAPACITY,
-            used: capacity,
-        })
-    } else {
-        Ok(())
-    }
-}
 
 /// `fmt::Write` impl so `write!(builder, ...)` and `format_args!` work
 /// against any tracker-protected builder. A tracker rejection is converted

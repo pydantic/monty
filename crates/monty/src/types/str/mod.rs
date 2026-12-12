@@ -19,6 +19,7 @@ pub use monty_types::{StringRepr, string_repr_fmt};
 use self::fast_offsets::Anchor;
 use super::{
     Bytes, CmpOrder, Dict, PyTrait,
+    bytes::replace_byte,
     unicode_type::{casefold, is_space, lowercase, map_case, type_record, uppercase},
     unicode_type_data::TypeRecord,
 };
@@ -40,6 +41,7 @@ use crate::{
     string_builder::StringBuilder,
     types::{
         LazyHeapSet, Slice, Tuple, Type, TypeRef,
+        iter::for_each_join_item,
         list::ListBuilder,
         py_trait::PyObjectIdentity,
         slice::{SearchRange, search_range, slice_collect_iterator},
@@ -661,7 +663,7 @@ fn str_getitem<'h>(s: &PyStr<'h>, key: &Value, vm: &mut VM<'h>) -> RunResult<Val
     }
 }
 
-const FORMAT_TEMPLATE_COPY_CHUNK: usize = 64 * 1024;
+const STRING_SCAN_CHUNK: usize = 64 * 1024;
 
 /// Copies a formatting template with resource checks before Python callbacks can mutate the heap.
 pub(crate) fn copy_format_template(template: &str, tracker: &ResourceTracker) -> RunResult<String> {
@@ -670,7 +672,7 @@ pub(crate) fn copy_format_template(template: &str, tracker: &ResourceTracker) ->
     let mut start = 0;
     while start < template.len() {
         tracker.check_time()?;
-        let mut end = start.saturating_add(FORMAT_TEMPLATE_COPY_CHUNK).min(template.len());
+        let mut end = start.saturating_add(STRING_SCAN_CHUNK).min(template.len());
         while !template.is_char_boundary(end) {
             end -= 1;
         }
@@ -1357,15 +1359,42 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         let s = s.as_str(vm);
         let limit = usize::try_from(count.0).unwrap_or(usize::MAX);
         let tracker = vm.heap.tracker();
-        let mut result = StringBuilder::new(tracker);
-        let mut start = 0;
-        for (index, (pos, _)) in s.match_indices(old).take(limit).enumerate() {
-            tracker.check_time_every(index)?;
-            result.push_str_parts([&s[start..pos], new])?;
-            start = pos + old.len();
-        }
-        result.push_str(&s[start..])?;
-        result.finish(vm.heap)
+        // Replacing one ASCII byte with another preserves the byte length. At most s.len() matches can occur,
+        // so a count that large lets us replace every match after one allocation check.
+        let result = if let (&[from], &[to]) = (old.as_bytes(), new.as_bytes())
+            && limit >= s.len()
+        {
+            // Bound the native call when a deadline is active. Larger inputs share bytes.replace's polling.
+            if tracker.has_time_limit() && s.len() > STRING_SCAN_CHUNK {
+                let bytes = replace_byte(s.as_bytes(), from, to, tracker)?;
+                String::from_utf8(bytes).expect("ASCII replacement preserves UTF-8")
+            } else {
+                tracker.check_pending_allocation(s.len())?;
+                let result = s.replace(old, new);
+                if s.len() >= ResourceTracker::LOOP_CHECK_INTERVAL {
+                    tracker.check_time()?;
+                }
+                result
+            }
+        } else if let [from] = old.as_bytes() {
+            // An ASCII byte cannot occur inside a multibyte UTF-8 character.
+            replace_matches(
+                s,
+                old.len(),
+                new,
+                memchr::memchr_iter(*from, s.as_bytes()).take(limit),
+                tracker,
+            )?
+        } else {
+            replace_matches(
+                s,
+                old.len(),
+                new,
+                s.match_indices(old).take(limit).map(|(pos, _)| pos),
+                tracker,
+            )?
+        };
+        Ok(Value::from_str(result, vm.heap))
     }
 
     /// Implements Python's `str.center(width, fillchar?)` method.
@@ -1643,35 +1672,46 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     }
 }
 
+/// Builds the replacement string from the matches selected by the caller's count limit.
+///
+/// Each offset starts a match of `old_len` bytes in `s`. Matches must be ordered and
+/// non-overlapping, with both ends on UTF-8 character boundaries.
+fn replace_matches(
+    s: &str,
+    old_len: usize,
+    new: &str,
+    positions: impl Iterator<Item = usize>,
+    tracker: &ResourceTracker,
+) -> RunResult<String> {
+    let mut result = StringBuilder::new(tracker);
+    let mut start = 0;
+    for (index, pos) in positions.enumerate() {
+        tracker.check_time_every(index)?;
+        result.push_str_parts([&s[start..pos], new])?;
+        start = pos + old_len;
+    }
+    result.push_str(&s[start..])?;
+    result.finish_raw()
+}
+
 /// Joins an iterable of strings with the separator, rejecting non-string elements.
 fn str_join<'h>(separator: &PyStr<'h>, iterable: Value, vm: &mut VM<'h>) -> RunResult<Value> {
-    // Checked up front: a user `__iter__` can raise anything, and rewriting that
-    // as "can only join an iterable" would hide it, resource errors included.
-    if !iterable.py_is_iterable(vm) {
-        iterable.drop_with(vm);
-        return Err(ExcType::type_error_join_not_iterable());
-    }
-    let iter = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
-    defer_drop!(iter, vm);
-    let mut iter = iter.read(vm);
-
     let mut result = StringBuilder::new(vm.heap.tracker());
-    let mut index = 0usize;
     let mut char_len = Some(0);
+    let separator_len = separator.known_char_len(vm);
 
-    while let Some(item) = iter.py_next(vm)? {
-        defer_drop!(item, vm);
+    for_each_join_item(iterable, vm, |index, item, vm| {
         let text =
             PyStr::from_value(item, vm).ok_or_else(|| ExcType::type_error_join_item(index, &item.py_type_name(vm)))?;
         if index > 0 {
             result.push_str_parts([separator.as_str(vm), text.as_str(vm)])?;
-            char_len = char_len.and_then(|len| separator.known_char_len(vm).map(|count| len + count));
+            char_len = char_len.zip(separator_len).map(|(len, count)| len + count);
         } else {
             result.push_str(text.as_str(vm))?;
         }
         char_len = char_len.and_then(|len| text.known_char_len(vm).map(|count| len + count));
-        index += 1;
-    }
+        Ok(())
+    })?;
 
     let result = result.finish_raw()?;
     match char_len {
@@ -2295,10 +2335,14 @@ mod tests {
         let program = Program::for_tests();
         heap.tracker.on_execution_start();
         program.with_test_vm(&mut heap, &mut tables, |vm| {
-            let value = allocate_string_on_heap("é".repeat(48_000), vm.heap);
+            let value = allocate_string_on_heap("éa".repeat(48_000), vm.heap);
             defer_drop!(value, vm);
             for (method, args) in [
                 (StaticStrings::DunderLen, ArgValues::Empty),
+                (
+                    StaticStrings::Replace,
+                    ArgValues::Two(Value::from_str("a", vm.heap), Value::from_str("b", vm.heap)),
+                ),
                 (
                     StaticStrings::DunderContains,
                     ArgValues::One(Value::from_str("x", vm.heap)),
