@@ -361,9 +361,25 @@ def iand(a, b):
 
 def iconcat(a, b):
     "Same as a += b, for a and b sequences."
-    if not (isinstance(a, (str, bytes, list, tuple)) or hasattr(a, '__getitem__')):
-        msg = "'%s' object can't be concatenated" % type(a).__name__
-        raise TypeError(msg)
+    if isinstance(a, list):
+        # Monty cannot yet iterate a sequence that only defines __getitem__.
+        if not hasattr(type(b), '__iter__') and hasattr(type(b), '__getitem__'):
+            i = 0
+            while True:
+                try:
+                    item = b[i]
+                except (IndexError, StopIteration):
+                    return a
+                a.append(item)
+                i += 1
+        return list.__iadd__(a, b)
+    if not isinstance(a, (str, bytes, tuple)):
+        from collections import deque
+        native_sequences = (str, bytes, list, tuple, range, deque)
+        if not hasattr(type(a), '__getitem__') or not (
+            isinstance(b, native_sequences) or hasattr(type(b), '__getitem__')
+        ):
+            raise TypeError("'%s' object can't be concatenated" % type(a).__name__)
     a += b
     return a
 

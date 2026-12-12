@@ -278,6 +278,67 @@ try:
 except TypeError as exc:
     assert str(exc) == "'int' object is not iterable"
 
+# === iconcat bypasses reflected arithmetic for lists ===
+concat_calls = []
+
+
+class Indexed:
+    def __getitem__(self, index):
+        concat_calls.append(index)
+        if index == 1:
+            raise IndexError
+        return 7
+
+    def __radd__(self, other):
+        concat_calls.append('radd')
+        return 'replacement'
+
+
+class Iterable(Indexed):
+    def __iter__(self):
+        concat_calls.append('iter')
+        return iter([8])
+
+
+for source, expected, calls in [(Indexed(), [7], [0, 1]), (Iterable(), [8], ['iter'])]:
+    concat_calls.clear()
+    target = []
+    assert operator.iconcat(target, source) is target
+    assert target == expected
+    assert concat_calls == calls
+    concat_calls.clear()
+    assert operator.iadd(target, source) == 'replacement'
+    assert concat_calls == ['radd']
+    assert target == expected
+
+target = [1]
+assert operator.iconcat(target, target) is target
+assert target == [1, 1]
+
+
+class Sequence:
+    def __getitem__(self, index):
+        raise IndexError
+
+    def __iadd__(self, other):
+        concat_calls.append(other)
+        return self
+
+
+concat_calls.clear()
+seq = Sequence()
+try:
+    operator.iconcat(seq, 1)
+except TypeError as exc:
+    assert str(exc) == "'Sequence' object can't be concatenated"
+else:
+    assert False, 'expected TypeError'
+assert concat_calls == []
+assert operator.iadd(seq, 1) is seq
+assert concat_calls == [1]
+assert operator.iconcat(seq, range(2)) is seq
+assert concat_calls == [1, range(2)]
+
 # === call ===
 assert operator.call(len, 'abc') == 3
 assert operator.call(dict, a=1) == {'a': 1}
