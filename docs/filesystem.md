@@ -144,6 +144,7 @@ The divergences are in [`limitations/os.md`](limitations/os.md).
 `import helpers` runs the package `helpers/__init__.py`, or else `helpers.py`, from the working directory when no
 [host module](host-functions.md#importing-host-modules) of that name exists, so a module file in a mount imports
 directly.
+Modules inside a package can import each other with relative imports (`from . import sibling`, `from ..pkg import x`).
 The host reads each candidate itself, as a `Path.read_text` call to the `os` callback first and through the mounts when
 the callback declines it, so the whole search costs one round trip; each module that imports successfully runs once per
 session.
@@ -151,7 +152,8 @@ This is the reverse of `open()`, where mounts go first: the callback can serve a
 and shadow a mounted file before it runs as code.
 To refuse one, raise `FileNotFoundError`, `NotADirectoryError`, `IsADirectoryError` or `PermissionError`, which skips
 that file even when a mount holds it; any other error fails the import.
-Only a name `external_modules` lacks is searched for: a factory exception is the import's error, and no file is read:
+Only a name `external_modules` lacks is searched for: a factory exception is the import's error, and no file is read.
+With [type checking](type-checking.md#imports-from-mounted-files) enabled, the checker reads a neighbouring `.pyi` or falls back to `.py` without running it:
 
 === "Python"
 
@@ -162,13 +164,13 @@ Only a name `external_modules` lacks is searched for: a factory exception is the
     from pydantic_monty import Monty, MountDir
 
     with tempfile.TemporaryDirectory() as tmp:
-        Path(tmp, 'helpers.py').write_text('def double(x):\n    return x * 2\n')
+        Path(tmp, 'helpers.py').write_text('def double(x: int) -> int:\n    return x * 2\n')
 
         code = 'import helpers\nhelpers.double(21)'
 
         with MountDir(host_path=tmp, virtual_path='/data', mode='read-only') as mount:
             with Monty() as pool:
-                with pool.checkout() as session:
+                with pool.checkout(type_check=True) as session:
                     print(session.feed_run(code, mount=mount))
                     #> 42
     ```
@@ -184,14 +186,14 @@ Only a name `external_modules` lacks is searched for: a factory exception is the
     import { MountDir } from '@pydantic/monty/node'
 
     const tmp = mkdtempSync(join(tmpdir(), 'monty-'))
-    writeFileSync(join(tmp, 'helpers.py'), 'def double(x):\n    return x * 2\n')
+    writeFileSync(join(tmp, 'helpers.py'), 'def double(x: int) -> int:\n    return x * 2\n')
 
     const code = 'import helpers\nhelpers.double(21)'
 
     {
       using mount = new MountDir({ hostPath: tmp, virtualPath: '/data', mode: 'read-only' })
       await using pool = await Monty.create()
-      await using session = await pool.checkout()
+      await using session = await pool.checkout({ typeCheck: true })
       console.log(await session.feedRun(code, { mount })) // 42
     }
     rmSync(tmp, { recursive: true })
@@ -236,6 +238,8 @@ Mounts are serviced by the host, including for remote workers; the worker never 
 Closing a mount prevents new feeds from using it, but an in-flight feed keeps its own reference.
 Each directory `mkdir` creates, parents included, counts as [`DIRECTORY_WRITE_BYTES`](api/rust/monty-fs.md#directory_write_bytes)
 (4,096 bytes) against `write_bytes_limit`.
+Mounts reject a positional binary write that starts past the end of the file, so writes cannot create zero-filled gaps.
+The first positional mutation of a backing file in a memory overlay charges the resulting materialized content.
 
 The names are keyword-only on purpose: mount tools disagree on whether host or virtual comes first (`docker -v` versus
 nginx's `alias`), so requiring names removes the ambiguity.
@@ -442,6 +446,19 @@ A write past it raises `OSError` in the sandbox, and `None` removes the cap; see
 [`CallbackFile`][pydantic_monty.CallbackFile] read and write callbacks run in the host and can reach real resources.
 That is the point of it, but it means an `OSAccess` containing a `CallbackFile` is exactly as sandboxed as the callback
 you wrote.
+
+Binary writes in `wb` and `w+b` mode call
+[`AbstractOS.path_write_bytes_at(path, offset, data)`][pydantic_monty.AbstractOS.path_write_bytes_at].
+It overwrites an existing file at the byte offset, preserves surrounding content, and returns the number of bytes written.
+A non-empty write whose offset is past the end of the file raises `ValueError`.
+Overrides must reject these too, or one byte at a huge offset grows the host file by the whole offset.
+The default uses `path_stat`, `path_read_bytes` and `path_write_bytes` and caps the replacement at 50 MB.
+The handler must enforce allocation bounds in `path_read_bytes`; a stat check cannot bound a read if the file grows.
+Handlers that cannot bound reads under concurrent modification must override `path_write_bytes_at`.
+It requires read access and can overwrite concurrent changes between reading and writing.
+An incomplete replacement write raises `OSError` and may leave the file partially replaced.
+Override it for native positional writes, stronger concurrency guarantees, or larger files.
+`OSAccess` implements the method for its registered files.
 
 For anything more specific, subclass `OSAccess` and override the methods you want to change, or implement every
 abstract method of `AbstractOS` yourself; the optional hooks (`path_open`, the append methods, `date_today`,

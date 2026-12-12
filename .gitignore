@@ -21,6 +21,8 @@
 /.worktrees/
 /.zed/
 /scripts/json_files/
+/crates/monty-datatest/vendor/cpython/work/
+/crates/monty-datatest/vendor/pydantic/work/
 .DS_Store
 /.codex/
 

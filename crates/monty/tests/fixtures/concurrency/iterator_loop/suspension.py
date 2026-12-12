@@ -72,7 +72,7 @@ async def main():
         for item in Invalid(pending):
             assert False
     except TypeError as error:
-        assert str(error) == "iter() returned non-iterator of type 'int'"
+        assert str(error) == 'Invalid.__iter__() must return an iterator, not int'
     else:
         assert False
     assert await pending.pop() == 'ok'

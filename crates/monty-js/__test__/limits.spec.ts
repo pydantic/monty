@@ -82,7 +82,7 @@ test('an allocation refused at an interpreter checkpoint leaves the session usab
   const maxMemory = 1024 * 1024
   await using session = await pool().checkout({ limits: { maxMemory } })
   const error = await t.throwsAsync(() => session.feedRun('[str(i) for i in range(131_072)]'), isRuntimeError)
-  assertMemoryError(error, isWasm ? 1_084_156 : 1_095_329, maxMemory)
+  assertMemoryError(error, isWasm ? 1_084_156 : 1_096_469, maxMemory)
   t.is(await session.feedRun('1 + 1'), 2)
 })
 
@@ -104,12 +104,12 @@ test('limits with inputs', async () => {
 
 test('pow memory limit', async () => {
   const error = await t.throwsAsync(() => run('2 ** 10000000', { limits: { maxMemory: 1_000_000 } }), isRuntimeError)
-  assertMemoryError(error, isWasm ? 10_035_233 : 10_046_390, 1_000_000)
+  assertMemoryError(error, isWasm ? 10_035_233 : 10_047_658, 1_000_000)
 })
 
 test('lshift memory limit', async () => {
   const error = await t.throwsAsync(() => run('1 << 10000000', { limits: { maxMemory: 1_000_000 } }), isRuntimeError)
-  assertMemoryError(error, isWasm ? 1_285_234 : 1_296_391, 1_000_000)
+  assertMemoryError(error, isWasm ? 1_285_234 : 1_297_659, 1_000_000)
 })
 
 test('mult memory limit', async () => {
@@ -118,7 +118,7 @@ big = 2 ** 4000000
 result = big * big
 `
   const error = await t.throwsAsync(() => run(code, { limits: { maxMemory: 1_000_000 } }), isRuntimeError)
-  assertMemoryError(error, isWasm ? 4_035_677 : 4_046_842, 1_000_000)
+  assertMemoryError(error, isWasm ? 4_035_677 : 4_047_982, 1_000_000)
 })
 
 test('small operations within limit', async () => {
@@ -399,7 +399,7 @@ test('WASM pool validates unknown execution clocks before spawning workers', () 
 })
 
 test.skipIf(isWasm)('native pool validates its clock and CPU wall deadline', async () => {
-  const { Monty } = await import('@pydantic/monty')
+  const { Monty, MontyConfigurationError } = await import('@pydantic/monty')
   const invalid = await t.throwsAsync(() =>
     Monty.create({
       // @ts-expect-error Verify the runtime boundary for untyped callers.
@@ -407,7 +407,9 @@ test.skipIf(isWasm)('native pool validates its clock and CPU wall deadline', asy
     }),
   )
   t.true(String(invalid).includes("executionClock must be 'wall' or 'cpu'"))
-  const unbounded = await t.throwsAsync(() => Monty.create({ executionClock: 'cpu' }))
+  const unbounded = await t.throwsAsync(() => Monty.create({ executionClock: 'cpu' }), {
+    instanceOf: MontyConfigurationError,
+  })
   t.true(
     String(unbounded).includes(
       supportsCpuClock
@@ -415,4 +417,8 @@ test.skipIf(isWasm)('native pool validates its clock and CPU wall deadline', asy
         : 'CPU execution clock is only supported for subprocess workers on Linux',
     ),
   )
+  // a non-finite timeout is an invalid argument, not an incompatible setting
+  const infinite = await t.throwsAsync(() => Monty.create({ executionClock: 'cpu', requestTimeout: Infinity }))
+  t.false(infinite instanceof MontyConfigurationError)
+  t.true(String(infinite).includes('invalid requestTimeout'))
 })

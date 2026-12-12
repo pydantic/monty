@@ -12,11 +12,11 @@ use crate::{
         anyio::{self, AnyioFunctions},
         asyncio::AsyncioFunctions,
     },
-    types::{BoundMethod, allocate_tuple},
-    value::{EitherStr, Value},
+    types::{BoundMethod, Tuple, str::PyStr},
+    value::Value,
 };
 
-impl VM<'_> {
+impl<'h> VM<'h> {
     /// Park the root's pending return while unfinished scheduler obligations
     /// logically cancel and drain. The authored return remains on its saved stack.
     pub(super) fn root_shutdown_return(&mut self) -> Option<RunResult<super::AwaitResult>> {
@@ -144,18 +144,18 @@ impl VM<'_> {
         Value::Ref(self.heap.allocate(HeapData::ExternalFuture(Box::new(future))))
     }
 
-    pub(crate) fn task_group_method(&mut self, id: HeapId, attr: &EitherStr) -> Option<CallResult> {
+    pub(crate) fn task_group_method(&mut self, id: HeapId, attr: &PyStr<'h>) -> Option<CallResult> {
         let HeapData::ExternalFuture(future) = self.heap.get(id) else {
             return None;
         };
         let group = future.task_group.as_ref()?;
         let anyio = group.anyio;
-        if anyio && attr.as_str(self.interns) == "cancel_scope" {
+        if anyio && attr.as_str(self) == "cancel_scope" {
             let scope = group.cancel_scope?;
             self.heap.inc_ref(scope);
             return Some(CallResult::Value(Value::Ref(scope)));
         }
-        let function = match (anyio, attr.as_str(self.interns)) {
+        let function = match (anyio, attr.as_str(self)) {
             (true, "start_soon") => ModuleFunctions::Anyio(AnyioFunctions::StartSoon),
             (false, "create_task") => ModuleFunctions::Asyncio(AsyncioFunctions::GroupCreateTask),
             _ => return None,
@@ -169,16 +169,16 @@ impl VM<'_> {
         ))))
     }
 
-    pub(crate) fn call_task_group(&mut self, id: HeapId, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
+    pub(crate) fn call_task_group(&mut self, id: HeapId, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
         let anyio =
             matches!(self.heap.get(id), HeapData::ExternalFuture(f) if f.task_group.as_ref().is_some_and(|g| g.anyio));
-        if anyio && attr.as_str(self.interns) == "start_soon" {
+        if anyio && attr.as_str(self) == "start_soon" {
             self.heap.inc_ref(id);
             return anyio::call(self, AnyioFunctions::StartSoon, args.prepend(Value::Ref(id)));
         }
-        if anyio || attr.as_str(self.interns) != "create_task" {
+        if anyio || attr.as_str(self) != "create_task" {
             args.drop_with(self);
-            return Err(ExcType::attribute_error("TaskGroup", attr.as_str(self.interns)));
+            return Err(ExcType::attribute_error("TaskGroup", attr.as_str(self)));
         }
         let coro = args.get_one_arg("create_task", self.heap)?;
         let result = self.group_create_task(id, &coro).map(CallResult::Value);
@@ -605,8 +605,8 @@ impl VM<'_> {
                         error.simple.to_string()
                     })
                     .collect();
-                let exceptions = allocate_tuple(errors.into_iter().collect(), self.heap);
-                let args = allocate_tuple(smallvec::smallvec![exceptions], self.heap);
+                let exceptions = Tuple::allocate(errors.into_iter().collect(), self.heap);
+                let args = Tuple::allocate(smallvec::smallvec![exceptions], self.heap);
                 let simple = SimpleException::new_msg(
                     ExcType::RuntimeError,
                     format!(

@@ -147,8 +147,9 @@ Python snapshots expose [`trace_context()`][pydantic_monty.FunctionSnapshot.trac
 `traceContext()`.
 Both return a standard OpenTelemetry `Context`, preserving baggage and other entries captured at feed/load entry and
 replacing its span with the suspension's span when Monty tracing is enabled.
+Without Monty tracing, the span is replaced with the one a remote server named for the suspension, if it named one.
 The returned context does not depend on which thread or task later calls the method.
-Without Monty tracing, including on Browser/WASM, the methods return the captured context unchanged.
+Without either, including on Browser/WASM, the methods return the captured context unchanged.
 If JavaScript context composition fails, `traceContext()` returns the captured context and reports the error through
 OpenTelemetry's `diag.warn`; disabled tracing does not produce a warning.
 Python's method requires `opentelemetry-api` and raises `ImportError` if it is not installed.
@@ -368,8 +369,6 @@ Calling a loader after a feed or a previous load is rejected before restoration,
     `{ __monty_type__: 'Type', ... }` marker in JavaScript), method calls on them
     raise `RuntimeError`, lazy attributes raise `AttributeError`, and [`ClassType`][pydantic_monty.ClassType] construction raises `RuntimeError`.
     See [host objects](host-objects.md#snapshots).
-- **The accumulated time budget travels with the dump**, so a restored session resumes where it left off rather than
-    getting a fresh budget.
 - **Only the suspension limit travels.** A restored session keeps `max_suspensions`, but the pool resets its count to
     zero, and a `max_suspensions` set on the restoring `checkout()` caps the dump's.
 - **Mounts do not travel.** Host paths are never part of a dump.
@@ -389,18 +388,22 @@ Calling a loader after a feed or a previous load is rejected before restoration,
 - **Dumps carry a format version.** The bytes are Monty's own dump format, a `MONTY\0` magic followed by a dump-format
     version, then the state encoded as CBOR with every field and variant named.
     This pre-release fork makes no cross-version snapshot compatibility guarantee.
-    This build writes format 48 and accepts formats 40 through 48.
+    This build writes format 61 and accepts fork formats 40 through 61.
+    Version 61 adds TypeAdapter and structured Pydantic errors.
+    Version 49 stores compact source locations and still reads older location maps.
     The frozen v40 baseline loads without conversion; older readers reject the new loop-adapter format.
     Incompatible representation or captured-code changes raise the format and minimum version;
     older snapshots are rejected before their payload is decoded.
     Preserve the producing build if you need to resume its experimental snapshots.
     Current-format snapshots retain the same resume semantics across supported execution backends.
     The same bytes load in-process, in a subprocess and over gRPC.
+- **Restoring a dump does not pin builtin behavior.**
 
 ## Async
 
 [`AsyncMonty`][pydantic_monty.AsyncMonty] sessions expose the same `feed_start`, `load_session`, `load_snapshot` and `dump`, with awaitable
 `resume(...)` and `resume_auto()`.
+Creating a resume coroutine does not claim the snapshot; the first resume to start running claims it after validation.
 A coroutine host function, or a coroutine answer to `asyncio.sleep()` under `os_policy={'sleep': 'call_host'}`, is awaited directly by `resume_auto()` when the
 snapshot's `allow_eager_await` is true,
 which it is for a call that is awaited immediately while no other sandbox task can run and no external future is pending.

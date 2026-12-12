@@ -5,4 +5,4 @@
 # so `load_local` indexed past the allocated stack slots.
 def f(x, x):
     return x
-# Raise=SyntaxError("duplicate argument 'x' in function definition")
+# Raise=SyntaxError("duplicate parameter 'x' in function definition")

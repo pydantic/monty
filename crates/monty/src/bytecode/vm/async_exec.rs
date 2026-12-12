@@ -8,20 +8,22 @@
 
 use std::{mem, task::Poll};
 
-use ahash::AHashMap;
+use ahash::{AHashMap, AHashSet};
 use monty_types::{InvalidInputError, MontyException, ResourceError, ResourceTracker};
 use smallvec::{SmallVec, smallvec};
 
 #[cfg(test)]
 use super::exceptions::CaughtException;
 use super::{
-    AwaitResult, CallFrame, FrameExit, Opcode, VM, frame_code, function_namespace, recursion::frame_recursion_depth,
+    AwaitResult, CallFrame, FrameExit, Opcode, VM, frame_code, function_namespace,
+    recursion::{frame_recursion_depth, frozen_frame_depth},
     stack_index,
 };
 use crate::{
     asyncio::{
         AwaitedGather, Awaiter, CallId, Coroutine, CoroutineState, ExternalFuture, ExternalFutureState, GatherFuture,
-        GatherState, PendingChildren, TaskGroupState, TaskId,
+        GatherState, PendingChildren, TaskFuture, TaskFutureState, TaskGroupState, TaskId, UnawaitedWait,
+        WaitCondition, WaitFuture, WaitFutureState, WaitPending,
     },
     bytecode::vm::scheduler::{GatherErrorDelivery, SerializedTaskFrame},
     defer_drop, defer_drop_mut,
@@ -30,10 +32,11 @@ use crate::{
         ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapObjectRead, HeapReadMut, HeapReadOutput,
         HeapReader,
     },
-    intern::FunctionId,
+    intern::{FunctionId, StaticStrings},
     object_bridge::MontyObjectExt,
     run_progress::{ExtFunctionResult, ExtFunctionResultExt},
-    types::List,
+    string_builder::StringBuilder,
+    types::{List, PyTrait, Set, Tuple, collect_iterable, set::SetEntry},
     value::Value,
 };
 
@@ -52,7 +55,7 @@ impl<'h> VM<'h> {
     /// - `GatherFuture`: spawns tasks for coroutines and tracks external futures
     ///
     /// Returns `AwaitResult` indicating what action the VM should take.
-    pub(super) fn exec_get_awaitable(&mut self) -> Result<AwaitResult, RunError> {
+    pub(super) fn exec_get_awaitable(&mut self, at_await_opcode: bool) -> Result<AwaitResult, RunError> {
         let this = self;
         let awaitable = this.pop();
         defer_drop!(awaitable, this);
@@ -103,7 +106,28 @@ impl<'h> VM<'h> {
                             return Err(error);
                         }
                     },
-                    HeapReadOutput::ExternalFuture(fut) => this.await_external_future(&fut, awaiter)?,
+                    HeapReadOutput::ExternalFuture(fut) => {
+                        let is_sleep = fut.get(this.heap).is_sleep;
+                        match this.await_external_future(&fut, awaiter)? {
+                            Poll::Ready(value) if is_sleep => {
+                                this.push(value);
+                                return this.yield_to_ready_tasks();
+                            }
+                            poll => poll,
+                        }
+                    }
+                    HeapReadOutput::Task(task) => this.await_task(&task, awaiter)?,
+                    HeapReadOutput::WaitFuture(wait) => {
+                        if at_await_opcode && this.scheduler.has_ready_tasks() && this.take_wait_turn(&wait)? {
+                            // Re-run this `Await` once the ready tasks have stepped.
+                            drop(wait);
+                            this.push(awaitable.clone_with_heap(this));
+                            this.current_frame.ip -= 1;
+                            return this.yield_to_ready_tasks();
+                        }
+                        this.await_wait_future(&wait, awaiter)?
+                    }
+
                     _ => return Err(ExcType::object_not_awaitable(&awaitable.py_type_name(this))),
                 };
                 match poll {
@@ -208,7 +232,7 @@ impl<'h> VM<'h> {
             // this check a nest that fits under `max_memory` commits its way
             // past the allocator's hard ceiling, taking the worker down instead
             // of ending the run.
-            if let Err(err) = self.heap.tracker.check_memory_time_every(steps) {
+            if let Err(err) = self.heap.tracker().check_memory_time_every(steps) {
                 break Err(err.into());
             }
             steps += 1;
@@ -218,7 +242,7 @@ impl<'h> VM<'h> {
                 // Descend: the nested gather's own items must be committed
                 // before the frame that owns its result slot can continue.
                 Ok(Some(nested)) => {
-                    if let Err(err) = check_commit_stack_growth(stack.len(), stack.capacity(), &self.heap.tracker) {
+                    if let Err(err) = check_commit_stack_growth(stack.len(), stack.capacity(), self.heap.tracker()) {
                         nested.drop_with(self.heap);
                         break Err(err.into());
                     }
@@ -295,7 +319,7 @@ impl<'h> VM<'h> {
     /// [`Self::unwind_gather_commits`] settles.
     fn step_gather_commit(&mut self, frame: &mut GatherCommit) -> Result<Option<GatherCommit>, RunError> {
         while frame.next < frame.results.len() {
-            self.heap.tracker.check_memory_time_every(frame.next)?;
+            self.heap.tracker().check_memory_time_every(frame.next)?;
             match self.step_gather_item(frame) {
                 Ok(Some(child)) => return Ok(Some(child)),
                 Ok(None) => {}
@@ -426,6 +450,26 @@ impl<'h> VM<'h> {
                     };
                     return Ok(Some(self.open_gather_commit(item_id, sub_awaiter, Some(idx))));
                 }
+            }
+            HeapReadOutput::Task(task) => {
+                self.heap.inc_ref(gather_id);
+                self.await_task(
+                    &task,
+                    Awaiter::GatherSlot {
+                        gather: gather_id,
+                        source: item_id,
+                    },
+                )?
+            }
+            HeapReadOutput::WaitFuture(wait) => {
+                self.heap.inc_ref(gather_id);
+                self.await_wait_future(
+                    &wait,
+                    Awaiter::GatherSlot {
+                        gather: gather_id,
+                        source: item_id,
+                    },
+                )?
             }
             _ => panic!("gather item is not a Coroutine, ExternalFuture, or GatherFuture"),
         };
@@ -630,6 +674,632 @@ impl<'h> VM<'h> {
         Ok(())
     }
 
+    pub(crate) fn task_claimed(&self, id: HeapId) -> bool {
+        self.scheduler.has_coroutine_task(id)
+    }
+    pub(crate) fn allocate_task_name(&mut self) -> String {
+        self.scheduler.allocate_task_name()
+    }
+    /// Adopt a wait future. Catchable errors while committing the wait are cached on the task
+    /// rather than raised from `create_task`, so awaiting the task reports them
+    /// the way a coroutine body would. A terminal error (a resource limit, say)
+    /// cannot be cached, so it propagates from `create_task` instead of letting
+    /// the program continue past it.
+    pub(crate) fn start_wait_task(&mut self, wait_id: HeapId, handle: HeapId) -> RunResult<()> {
+        let HeapReadOutput::WaitFuture(wait) = self.heap.read(wait_id) else {
+            panic!("create_task's wait future disappeared")
+        };
+
+        let result = self.await_wait_future(&wait, Awaiter::user_task(handle, self.heap));
+        drop(wait);
+        match result {
+            Ok(Poll::Ready(value)) => {
+                self.settle_task_handle(handle, TaskFutureState::Completed(value));
+                Ok(())
+            }
+            Ok(Poll::Pending) => Ok(()),
+            Err(error @ RunError::Exc(_)) => {
+                self.settle_task_handle(handle, TaskFutureState::Failed(error));
+                Ok(())
+            }
+            // A terminal error leaves refcounts undefined, so the handle is not released.
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Gives a `create_task` handle its final state without running anything,
+    /// for an awaitable that had already settled or could not start.
+    pub(crate) fn settle_task_handle(&mut self, handle: HeapId, mut state: TaskFutureState) {
+        if let TaskFutureState::Failed(e) = &mut state {
+            e.materialize_object(self.heap);
+        }
+        let HeapReadOutput::Task(task) = self.heap.read(handle) else {
+            unreachable!("create_task allocated a non-task handle")
+        };
+        task.get_mut(self.heap).state = state;
+    }
+
+    /// Awaits an `asyncio.wait()` future.
+    ///
+    /// The first await materialises `fs` (see [`Self::begin_wait`]). The
+    /// awaiter then receives the `(done, pending)` tuple at once if the wait's
+    /// condition already holds, or when a child or the timer completes it.
+    fn await_wait_future(
+        &mut self,
+        wait: &HeapObjectRead<'h, WaitFuture>,
+        awaiter: Awaiter,
+    ) -> Result<Poll<Value>, RunError> {
+        let mut awaiter_guard = DropGuard::new(awaiter, self);
+        awaiter_guard.ctx().begin_wait(wait)?;
+        let (awaiter, this) = awaiter_guard.into_parts();
+
+        let WaitFutureState::Pending(pending) = &mut wait.get_mut(this.heap).state else {
+            unreachable!("begin_wait leaves a pending wait future")
+        };
+        pending.awaiter = Some(awaiter);
+        let complete = pending.is_complete();
+        if !complete {
+            return Ok(Poll::Pending);
+        }
+
+        // The awaiter only owns a gather or task reference, which an immediate
+        // result never needs.
+        let (awaiter, value) = this
+            .finish_wait(wait.id())
+            .expect("a complete wait with an awaiter finishes");
+        awaiter.drop_with(this);
+        value.map(Poll::Ready)
+    }
+
+    /// Commits the wait if needed and reports whether its awaiting task should
+    /// yield to the ready tasks before reading the result.
+    ///
+    /// CPython's waiting task resumes two loop iterations after its `await`:
+    /// one runs the done callbacks or the timeout, the next its wake-up. So a
+    /// ready task gets two steps first, and one that finishes in them is
+    /// reported as done even with `timeout=0`.
+    fn take_wait_turn(&mut self, wait: &HeapObjectRead<'h, WaitFuture>) -> RunResult<bool> {
+        self.begin_wait(wait)?;
+        let WaitFutureState::Pending(pending) = &mut wait.get_mut(self.heap).state else {
+            unreachable!("begin_wait leaves a pending wait future")
+        };
+        let yields = pending.turns_given < WAIT_TURNS;
+        if yields {
+            pending.turns_given += 1;
+            pending.retry_owner = self.scheduler.current_task_id();
+        }
+        Ok(yields)
+    }
+
+    /// Commits a wait future on its first await, leaving it `Pending` with no
+    /// awaiter yet.
+    ///
+    /// A pending wait without an awaiter is one whose first `Await` is being
+    /// re-run after yielding to ready tasks; only the task that yielded may
+    /// pick it up. Any other await of an in-progress wait raises as CPython
+    /// does for a coroutine another task is awaiting.
+    fn begin_wait(&mut self, wait: &HeapObjectRead<'h, WaitFuture>) -> RunResult<()> {
+        let current = self.scheduler.current_task_id();
+        match &wait.get(self.heap).state {
+            WaitFutureState::Consumed => return Err(ExcType::cannot_reuse_already_awaited_coroutine()),
+            WaitFutureState::Pending(pending) => {
+                return if pending.awaiter.is_none() && current.is_some() && pending.retry_owner == current {
+                    Ok(())
+                } else {
+                    Err(ExcType::coroutine_being_awaited_already())
+                };
+            }
+            WaitFutureState::Unawaited(_) => {}
+        }
+        let WaitFutureState::Unawaited(unawaited) =
+            mem::replace(&mut wait.get_mut(self.heap).state, WaitFutureState::Consumed)
+        else {
+            unreachable!("the wait was unawaited a moment ago")
+        };
+        self.commit_wait_unawaited(wait.id(), unawaited)
+    }
+
+    /// Preflights the temporary and result storage for a wait over `inputs` entries.
+    ///
+    /// The inputs come from a guest iterable, so neither the commit bookkeeping
+    /// nor the result sets may reserve guest-counted capacity without a check:
+    /// the next checkpoint would otherwise be after the allocator's hard limit.
+    fn preflight_wait_storage(&self, inputs: usize) -> Result<(), ResourceError> {
+        let per_input = mem::size_of::<SetEntry>()
+            .saturating_mul(2)
+            .saturating_add(mem::size_of::<HeapId>().saturating_mul(5))
+            .saturating_add(mem::size_of::<Awaiter>());
+        self.heap.tracker().check_allocation(inputs.saturating_mul(per_input))
+    }
+
+    /// Validates and materialises the first await of a wait future.
+    ///
+    /// Every input still pending gets a [`Awaiter::WaitSlot`], even when the
+    /// condition already holds: the awaiting task may yield before reading the
+    /// result, and a child settling meanwhile must still be recorded.
+    fn commit_wait_unawaited(&mut self, wait_id: HeapId, unawaited: UnawaitedWait) -> RunResult<()> {
+        let UnawaitedWait {
+            fs,
+            return_when,
+            timer,
+            timed_out,
+        } = unawaited;
+
+        // The guard releases whatever has not been handed on yet, on every
+        // early return; fields are taken as their ownership moves on.
+        let this = self;
+        let args = WaitCommitArgs {
+            fs: Some(fs),
+            return_when,
+            timer,
+        };
+        defer_drop_mut!(args, this);
+
+        // CPython's order: the single-awaitable check, `if not fs`,
+        // `return_when`, then the elements.
+        let fs = args.fs.as_ref().expect("wait arguments hold the input set");
+        if let Some(label) = single_waitable_label(fs, this.heap) {
+            return Err(ExcType::type_error(format!("expect a list of futures, not {label}")));
+        }
+        if !fs.py_bool(this)? {
+            return Err(ExcType::wait_empty_input());
+        }
+        let condition = parse_wait_condition(args.return_when.as_ref(), this)?;
+
+        let entries = collect_iterable(fs, this)?;
+        // Release the guest's input set before preflighting; holding it as well
+        // as the entries would double-count the same storage.
+        args.fs
+            .take()
+            .expect("wait arguments hold the input set")
+            .drop_with(this);
+        defer_drop_mut!(entries, this);
+        this.preflight_wait_storage(entries.len())?;
+        validate_wait_entries(entries, this)?;
+
+        let mut inputs = Vec::with_capacity(entries.len());
+        let mut seen = AHashSet::with_capacity(entries.len());
+        for value in entries.drain(..) {
+            let id = value.into_ref_id().expect("wait inputs are validated tasks or futures");
+            if seen.insert(id) {
+                inputs.push(id);
+            } else {
+                Value::Ref(id).drop_with(this);
+            }
+        }
+        if inputs.is_empty() {
+            return Err(ExcType::wait_empty_input());
+        }
+
+        let mut done = Vec::new();
+        let mut pending = AHashSet::new();
+        let mut failed_any = false;
+        for id in &inputs {
+            let (settled, failed) = wait_child_status(this.heap, *id);
+            failed_any |= failed;
+            if settled {
+                done.push(*id);
+            } else {
+                pending.insert(*id);
+            }
+        }
+
+        // A timer answer can arrive before the first await, leaving a settled
+        // awaitable in the slot; it counts exactly like a post-commit firing.
+        let timed_out = timed_out || this.wait_timer_has_fired(args.timer);
+
+        for id in &pending {
+            let slot = Awaiter::wait_slot(wait_id, *id, this.heap);
+            match this.heap.read(*id) {
+                HeapReadOutput::Task(task) => task.get_mut(this.heap).awaiters.push(slot),
+                HeapReadOutput::ExternalFuture(f) if f.get(this.heap).public_task.is_some() => {
+                    f.get_mut(this.heap).public_task.as_mut().unwrap().waiters.push(slot)
+                }
+                HeapReadOutput::ExternalFuture(future) => {
+                    future.get_mut(this.heap).state = ExternalFutureState::Pending { awaiter: Some(slot) };
+                }
+                _ => unreachable!("wait inputs are validated tasks or futures"),
+            }
+        }
+
+        let HeapReadOutput::WaitFuture(wait) = this.heap.read(wait_id) else {
+            panic!("wait id stopped referring to a WaitFuture")
+        };
+        wait.get_mut(this.heap).state = WaitFutureState::Pending(WaitPending {
+            inputs,
+            pending,
+            done,
+            failed_any,
+            return_when: condition,
+            awaiter: None,
+            timer: args.timer.take(),
+            timed_out,
+            turns_given: 0,
+            retry_owner: None,
+        });
+
+        Ok(())
+    }
+
+    /// Builds the `(done, pending)` tuple from the inputs a wait future owns.
+    fn wait_result(&mut self, inputs: Vec<HeapId>, done: &[HeapId]) -> RunResult<Value> {
+        if let Err(err) = self.preflight_wait_storage(inputs.len()) {
+            self.drop_wait_inputs(inputs);
+            return Err(err.into());
+        }
+
+        let done_ids: AHashSet<HeapId> = done.iter().copied().collect();
+
+        let mut done_set = Set::with_capacity(done.len());
+        let mut pending_set = Set::with_capacity(inputs.len().saturating_sub(done.len()));
+
+        for id in inputs {
+            let value = Value::Ref(id);
+
+            if done_ids.contains(&id) {
+                done_set.add(value, self)?;
+            } else {
+                pending_set.add(value, self)?;
+            }
+        }
+
+        let done_value = Value::allocate(done_set, self.heap);
+        let pending_value = Value::allocate(pending_set, self.heap);
+
+        Ok(Tuple::two([done_value, pending_value], self.heap))
+    }
+
+    /// Cancels and releases an owned wait timer.
+    fn drop_wait_timer(&mut self, timer: HeapId) {
+        if let HeapReadOutput::ExternalFuture(future) = self.heap.read(timer) {
+            let call_id = future.get(self.heap).call_id;
+            if self.scheduler.take_pending_external(call_id).is_some() {
+                self.heap.dec_ref(timer);
+            }
+        }
+        self.heap.dec_ref(timer);
+    }
+
+    /// Resolves a child that completed successfully; the wait result ignores
+    /// the child's value because it only reports which children finished.
+    fn resolve_wait_child_success(
+        &mut self,
+        wait_id: HeapId,
+        source: HeapId,
+        value: Value,
+    ) -> Option<(Awaiter, RunResult<Value>)> {
+        value.drop_with(self);
+        self.complete_wait_after_child(wait_id, source, true)
+    }
+
+    /// Resolves a failed child: `wait` completes normally with the child in
+    /// its done set, and only `FIRST_EXCEPTION` looks at the failure flag.
+    fn resolve_wait_child_failure(
+        &mut self,
+        wait_id: HeapId,
+        source: HeapId,
+        _error: &RunError,
+    ) -> Option<(Awaiter, RunResult<Value>)> {
+        self.complete_wait_after_child(wait_id, source, false)
+    }
+
+    /// Records a settled child and completes the wait if its condition is met.
+    fn complete_wait_after_child(
+        &mut self,
+        wait_id: HeapId,
+        source: HeapId,
+        success: bool,
+    ) -> Option<(Awaiter, RunResult<Value>)> {
+        let HeapReadOutput::WaitFuture(wait) = self.heap.read(wait_id) else {
+            return None;
+        };
+        let complete = {
+            let WaitFutureState::Pending(pending) = &mut wait.get_mut(self.heap).state else {
+                return None;
+            };
+            if pending.timer == Some(source) {
+                pending.timed_out = true;
+            } else if !pending.pending.remove(&source) {
+                return None;
+            } else {
+                pending.done.push(source);
+                pending.failed_any |= !success;
+            }
+            // Without an awaiter the waiting task is yielding before its first
+            // result read, which finishes the wait itself.
+            pending.awaiter.is_some() && pending.is_complete()
+        };
+        if complete { self.finish_wait(wait_id) } else { None }
+    }
+
+    /// Consumes a completed `WaitPending` and returns its awaiter.
+    ///
+    /// Inputs still pending when an early condition (`FIRST_COMPLETED`,
+    /// `FIRST_EXCEPTION`, a timeout) finishes the wait lose their
+    /// [`Awaiter::WaitSlot`] links here. Nothing else can reach the consumed
+    /// wait, and each leftover slot would keep its `Awaiter` (and the wait
+    /// reference it owns) alive until that input settled, so a
+    /// "wait until something finishes" loop would retain one slot per input
+    /// per round. The delivering slot still owns a reference, so the wait
+    /// entry cannot be freed under this call.
+    fn finish_wait(&mut self, wait_id: HeapId) -> Option<(Awaiter, RunResult<Value>)> {
+        let old = {
+            let HeapReadOutput::WaitFuture(wait) = self.heap.read(wait_id) else {
+                return None;
+            };
+
+            mem::replace(&mut wait.get_mut(self.heap).state, WaitFutureState::Consumed)
+        };
+
+        let WaitFutureState::Pending(WaitPending {
+            inputs,
+            pending,
+            done,
+            awaiter,
+            timer,
+            ..
+        }) = old
+        else {
+            return None;
+        };
+
+        self.detach_wait_slots(wait_id, &pending);
+        if let Some(timer) = timer {
+            self.drop_wait_timer(timer);
+        }
+
+        let Some(awaiter) = awaiter else {
+            self.drop_wait_inputs(inputs);
+            return None;
+        };
+        Some((awaiter, self.wait_result(inputs, &done)))
+    }
+
+    /// An adopted host call has a single owner. Revoke that call before
+    /// waking joiners. Cancelling an adopted wait only detaches its observers.
+    pub(crate) fn cancel_adopted_task(&mut self, handle: HeapId, source: HeapId, reason: &str) {
+        let signal = ExcType::cancelled_error(reason);
+        if let HeapData::ExternalFuture(f) = self.heap.get(source) {
+            self.fail_future(f.call_id.raw(), signal);
+        } else {
+            // The wait owns one UserTask edge. Keep a replacement alive
+            // while detaching the original edge and its pending timer.
+            let route = Awaiter::user_task(handle, self.heap);
+            self.detach_observer(source, TaskId::default());
+            self.deliver_awaiter_failure(route, signal);
+        }
+    }
+
+    /// Release observers and timeout ownership without cancelling any input.
+    pub(super) fn detach_observer(&mut self, id: HeapId, owner: TaskId) -> bool {
+        match self.heap.read(id) {
+            HeapReadOutput::Task(task) => {
+                task.get_mut(self.heap)
+                    .awaiters
+                    .retain(|a| !matches!(a,Awaiter::Task(t) if *t==owner));
+            }
+            HeapReadOutput::WaitFuture(wait) => {
+                let state = mem::replace(&mut wait.get_mut(self.heap).state, WaitFutureState::Consumed);
+                drop(wait);
+                if let WaitFutureState::Pending(w) = state {
+                    self.detach_wait_slots(id, &w.pending);
+                    if let Some(timer) = w.timer {
+                        self.drop_wait_timer(timer);
+                    }
+                    w.awaiter.drop_with(self);
+                    self.drop_wait_inputs(w.inputs);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Removes `wait_id`'s [`Awaiter::WaitSlot`] links from inputs that are
+    /// still pending, releasing the wait reference each slot owns.
+    ///
+    /// A task holds several awaiters (a gather or another wait may also be
+    /// watching it), so only this wait's slots are retained away; an external
+    /// future holds a single awaiter and returns to the unawaited state.
+    fn detach_wait_slots(&mut self, wait_id: HeapId, pending: &AHashSet<HeapId>) {
+        for id in pending {
+            let removed = match self.heap.read(*id) {
+                HeapReadOutput::ExternalFuture(f) if f.get(self.heap).public_task.is_some() => {
+                    let list = &mut f.get_mut(self.heap).public_task.as_mut().unwrap().waiters;
+                    let before = list.len();
+                    list.retain(|a| !matches!(a,Awaiter::WaitSlot{wait,..} if *wait==wait_id));
+                    before - list.len()
+                }
+                HeapReadOutput::Task(task) => {
+                    let awaiters = &mut task.get_mut(self.heap).awaiters;
+                    let before = awaiters.len();
+
+                    awaiters.retain(|awaiter| !matches!(awaiter, Awaiter::WaitSlot { wait, .. } if *wait == wait_id));
+                    before - awaiters.len()
+                }
+                HeapReadOutput::ExternalFuture(future) => {
+                    let state = &mut future.get_mut(self.heap).state;
+
+                    if matches!(
+                        state,
+                        ExternalFutureState::Pending {
+                            awaiter: Some(Awaiter::WaitSlot { wait, .. })
+                        } if *wait == wait_id
+                    ) {
+                        *state = ExternalFutureState::Pending { awaiter: None };
+
+                        1
+                    } else {
+                        0
+                    }
+                }
+                _ => 0,
+            };
+
+            for _ in 0..removed {
+                self.heap.dec_ref(wait_id);
+            }
+        }
+    }
+
+    /// Releases raw owned heap ids that are not yet inside a `Value`.
+    fn drop_wait_inputs(&mut self, inputs: Vec<HeapId>) {
+        for id in inputs {
+            self.heap.dec_ref(id);
+        }
+    }
+
+    /// Awaits a Python-visible task.
+    ///
+    /// Completed tasks clone their cached result and failed tasks replay their
+    /// exception. A pending task accumulates an awaiter, so several coroutines
+    /// may await it; a task awaiting itself is rejected before it can deadlock.
+    fn await_task(&mut self, task: &HeapObjectRead<'h, TaskFuture>, awaiter: Awaiter) -> Result<Poll<Value>, RunError> {
+        let current = self
+            .scheduler
+            .current_task_id()
+            .expect("exec_get_awaitable called without a current task");
+
+        let mut awaiter_guard = DropGuard::new(awaiter, self);
+        let this = awaiter_guard.ctx();
+
+        match &task.get(this.heap).state {
+            TaskFutureState::Completed(value) => Ok(Poll::Ready(value.clone_with_heap(this))),
+            TaskFutureState::Failed(error) => {
+                this.heap.tracker().check_allocation(error.clone_allocation_size())?;
+                Err(error.clone_with_heap(this.heap))
+            }
+            TaskFutureState::Pending => {
+                if task.get(this.heap).task_id == Some(current) {
+                    let name = &task.get(this.heap).name;
+
+                    let error = SimpleException::new_msg(
+                        ExcType::RuntimeError,
+                        format!("Task cannot await on itself: <Task pending name='{name}'>"),
+                    );
+
+                    return Err(error.into());
+                }
+
+                let awaiter = awaiter_guard.into_inner();
+                task.get_mut(self.heap).awaiters.push(awaiter);
+
+                Ok(Poll::Pending)
+            }
+        }
+    }
+
+    /// Requeues the current task behind every task that is already ready,
+    /// then switches to the first of them.
+    ///
+    /// The current task resumes with whatever is on its stack now. CPython's
+    /// `sleep` and `wait` always give up the event loop once, even when their
+    /// result is already known, and tasks created earlier rely on that turn.
+    fn yield_to_ready_tasks(&mut self) -> Result<AwaitResult, RunError> {
+        let Some(next_task_id) = self.scheduler.next_ready_task() else {
+            return Ok(AwaitResult::FramePushed);
+        };
+        self.scheduler.requeue_current();
+        self.activate_task(next_task_id)?;
+        Ok(AwaitResult::FramePushed)
+    }
+    fn wait_timer_has_fired(&self, timer: Option<HeapId>) -> bool {
+        let Some(timer) = timer else {
+            return false;
+        };
+
+        match self.heap.read(timer) {
+            HeapReadOutput::ExternalFuture(future) => matches!(
+                future.get(self.heap).state,
+                ExternalFutureState::Resolved(_) | ExternalFutureState::Failed(_)
+            ),
+            _ => false,
+        }
+    }
+
+    /// Installs `timer` as `wait`'s timeout and returns the wait future so the
+    /// caller can make it the pending call's value.
+    ///
+    /// Takes ownership of both values: the wait keeps the timer entry alive,
+    /// and a pending timer keeps the wait alive through its [`Awaiter::WaitSlot`].
+    /// An already-settled timer needs no awakener; the first await sees it as
+    /// fired, which also makes a rejected host call count as a timeout.
+    pub(crate) fn install_wait_timer(&mut self, wait: Value, timer: Value) -> Value {
+        let Some(wait_id) = wait.into_ref_id() else {
+            panic!("wait timer effect does not own a WaitFuture")
+        };
+
+        let Some(timer_id) = timer.into_ref_id() else {
+            panic!("wait timer is not a heap reference")
+        };
+
+        let HeapReadOutput::WaitFuture(wait_future) = self.heap.read(wait_id) else {
+            panic!("wait timer effect does not point to a WaitFuture")
+        };
+
+        match &mut wait_future.get_mut(self.heap).state {
+            WaitFutureState::Unawaited(unawaited) => unawaited.timer = Some(timer_id),
+            WaitFutureState::Pending(_) | WaitFutureState::Consumed => {
+                unreachable!("wait() returns only after its timer is installed")
+            }
+        }
+
+        drop(wait_future);
+
+        let HeapReadOutput::ExternalFuture(timer_future) = self.heap.read(timer_id) else {
+            panic!("wait timer is not an ExternalFuture")
+        };
+
+        let pending = matches!(
+            timer_future.get(self.heap).state,
+            ExternalFutureState::Pending { awaiter: None }
+        );
+
+        drop(timer_future);
+
+        if pending {
+            let slot = Awaiter::wait_slot(wait_id, timer_id, self.heap);
+            let HeapReadOutput::ExternalFuture(timer_future) = self.heap.read(timer_id) else {
+                panic!("wait timer is not an ExternalFuture")
+            };
+
+            let ExternalFutureState::Pending { awaiter } = &mut timer_future.get_mut(self.heap).state else {
+                unreachable!("the timer was pending a moment ago")
+            };
+
+            *awaiter = Some(slot);
+        }
+
+        Value::Ref(wait_id)
+    }
+
+    fn record_task_success(&mut self, handle: HeapId, value: &Value) -> Vec<Awaiter> {
+        let HeapReadOutput::Task(task) = self.heap.read(handle) else {
+            panic!("record_task_success: handle is not a Task")
+        };
+        if !matches!(task.get(self.heap).state, TaskFutureState::Pending) {
+            return Vec::new();
+        }
+        let value = value.clone_with_heap(self.heap);
+        let task = task.get_mut(self.heap);
+        task.state = TaskFutureState::Completed(value);
+        mem::take(&mut task.awaiters)
+    }
+
+    /// Stores `error` on the heap task `handle` and returns its waiters, or an
+    /// empty list when the task already settled.
+    fn record_task_failure(&mut self, handle: HeapId, error: &RunError) -> Vec<Awaiter> {
+        let HeapReadOutput::Task(task) = self.heap.read(handle) else {
+            panic!("record_task_failure: handle is not a Task")
+        };
+        if !matches!(task.get(self.heap).state, TaskFutureState::Pending) {
+            return Vec::new();
+        }
+        let error = error.clone_with_heap(self.heap);
+        let task = task.get_mut(self.heap);
+        task.state = TaskFutureState::Failed(error);
+        mem::take(&mut task.awaiters)
+    }
     /// Selects another task after blocking, or yields to the host with the current context intact.
     pub(super) fn switch_or_yield(&mut self) -> Result<AwaitResult, RunError> {
         if let Some(next_task_id) = self.scheduler.next_ready_task() {
@@ -799,7 +1469,7 @@ impl<'h> VM<'h> {
             }
             match &waiting.awaiter {
                 Awaiter::GatherSlot { gather, .. } => id = *gather,
-                Awaiter::Task(_) => return false,
+                _ => return false,
             }
         }
     }
@@ -848,6 +1518,7 @@ impl<'h> VM<'h> {
                 exception_stack_base: f.exception_stack_base(),
                 call_offset: f.call_offset,
                 is_initializer: f.is_initializer,
+                result: f.result,
                 namespace: f.namespace,
                 generator_activation: f.generator_activation,
                 import_from_module: f.import_from_module,
@@ -863,6 +1534,7 @@ impl<'h> VM<'h> {
             exception_stack_base: current.exception_stack_base(),
             call_offset: current.call_offset,
             is_initializer: current.is_initializer,
+            result: current.result,
             namespace: mem::take(&mut current.namespace),
             generator_activation: current.generator_activation.take(),
             import_from_module: current.import_from_module,
@@ -872,6 +1544,7 @@ impl<'h> VM<'h> {
         // the global counter so the next task gets a clean budget.
         let task_depth = frame_recursion_depth(frames.iter().map(|f| f.function_id), self.interns);
         self.recursion_depth -= task_depth;
+        self.frozen_frame_depth -= frozen_frame_depth(frames.iter().map(|f| f.function_id), self.interns);
 
         // Save VM state into the task
         let task = self.scheduler.get_task_mut(task_id);
@@ -956,6 +1629,7 @@ impl<'h> VM<'h> {
         // Restore this task's recursion depth contribution to the global counter
         let task_depth = frame_recursion_depth(frames.iter().map(|f| f.function_id), self.interns);
         self.recursion_depth += task_depth;
+        self.frozen_frame_depth += frozen_frame_depth(frames.iter().map(|f| f.function_id), self.interns);
 
         if !frames.is_empty() {
             // Task has existing context - restore it
@@ -982,6 +1656,7 @@ impl<'h> VM<'h> {
                         namespace: sf.namespace,
                         generator_activation: sf.generator_activation,
                         is_initializer: sf.is_initializer,
+                        result: sf.result,
                         import_from_module: sf.import_from_module,
                     }
                 })
@@ -1028,6 +1703,9 @@ impl<'h> VM<'h> {
 
         // Extract coroutine data
         let func_id = coro.get(self.heap).func_id;
+        if self.interns.is_uncharged_function(func_id) {
+            self.enter_frozen_frame()?;
+        }
         let globals = coro.get(self.heap).globals;
         let namespace_values: Vec<Value> = coro
             .get(self.heap)
@@ -1208,6 +1886,27 @@ impl<'h> VM<'h> {
         loop {
             match awaiter {
                 Awaiter::Task(t) => return this.deliver_value_to_task(t, value),
+                Awaiter::WaitSlot { wait, source } => {
+                    let guard = Value::Ref(wait);
+                    defer_drop!(guard, this);
+                    let (next, result) = this.resolve_wait_child_success(wait, source, value)?;
+                    awaiter = next;
+                    value = match result {
+                        Ok(v) => v,
+                        Err(e) => return this.deliver_awaiter_failure(awaiter, e),
+                    };
+                }
+                Awaiter::UserTask { task } => {
+                    let waiters = this.record_task_success(task, &value);
+                    this.heap.dec_ref(task);
+                    let mut first = None;
+                    for waiter in waiters {
+                        let v = value.clone_with_heap(this.heap);
+                        first = first.or(this.deliver_awaiter_success(waiter, v));
+                    }
+                    value.drop_with(this);
+                    return first;
+                }
                 Awaiter::GatherSlot { gather, source } => {
                     let gather_val = Value::Ref(gather);
                     defer_drop!(gather_val, this);
@@ -1233,6 +1932,24 @@ impl<'h> VM<'h> {
         let target = loop {
             let next = match awaiter {
                 Awaiter::Task(t) => break *t,
+                Awaiter::WaitSlot { wait, source } => {
+                    let result = this.resolve_wait_child_failure(*wait, *source, &error);
+                    error.drop_with(this);
+                    return result.and_then(|(a, v)| match v {
+                        Ok(v) => this.deliver_awaiter_success(a, v),
+                        Err(e) => this.deliver_awaiter_failure(a, e),
+                    });
+                }
+                Awaiter::UserTask { task } => {
+                    let waiters = this.record_task_failure(*task, &error);
+                    let mut first = None;
+                    for waiter in waiters {
+                        let e = error.clone_with_heap(this.heap);
+                        first = first.or(this.deliver_awaiter_failure(waiter, e));
+                    }
+                    error.drop_with(this);
+                    return first;
+                }
                 Awaiter::GatherSlot { gather, .. } => {
                     if this.gather_collects_error(*gather, &error) {
                         let value = this.gather_error_value(&mut error);
@@ -1382,6 +2099,13 @@ impl<'h> VM<'h> {
     /// Allocates the pending `ExternalFuture`, indexes it for the host's
     /// resolution and pushes it as the call's value.
     fn push_pending_future(&mut self, call_id: CallId, sleep_result: Option<Value>) {
+        let value = self.allocate_pending_future(call_id, sleep_result);
+        self.push(value);
+    }
+
+    /// Allocates an `ExternalFuture` for `call_id`, registers it with the
+    /// scheduler, and returns the owned `Value::Ref` without pushing it.
+    pub(crate) fn allocate_pending_future(&mut self, call_id: CallId, sleep_result: Option<Value>) -> Value {
         let future_id = self
             .heap
             .allocate(HeapData::ExternalFuture(Box::new(ExternalFuture::new_pending(
@@ -1389,32 +2113,43 @@ impl<'h> VM<'h> {
                 sleep_result,
             ))));
         self.scheduler.add_pending_external(call_id, future_id, self.heap);
-        self.push(Value::Ref(future_id));
+        Value::Ref(future_id)
     }
 
     /// Allocates an `ExternalFuture` already resolved with `value`, for an OS
-    /// call whose result the sandbox awaits (`asyncio.sleep`).
+    /// call the host answered immediately (a `wait` timer).
     ///
-    /// The host answered immediately, so nothing is registered with the
-    /// scheduler — awaiting the future hands the value straight back, and
-    /// dropping it unawaited releases the value like any other awaitable. The
-    /// call id is allocated rather than reused so it stays unique if the
-    /// future is ever inspected.
+    /// Nothing is registered with the scheduler — awaiting the future hands the
+    /// value straight back, and dropping it unawaited releases the value like
+    /// any other awaitable. The call id is allocated rather than reused so it
+    /// stays unique if the future is ever inspected.
     pub(crate) fn settled_awaitable(&mut self, value: Value) -> Value {
+        self.allocate_settled_future(value, false)
+    }
+
+    /// Like [`Self::settled_awaitable`], for an `asyncio.sleep` that finished
+    /// before its await; awaiting it still lets the other ready tasks run.
+    pub(crate) fn settled_sleep(&mut self, value: Value) -> Value {
+        self.allocate_settled_future(value, true)
+    }
+
+    /// Allocates a resolved `ExternalFuture` under a fresh call id.
+    fn allocate_settled_future(&mut self, value: Value, is_sleep: bool) -> Value {
         let call_id = self.allocate_call_id();
         let future = ExternalFuture {
-            protected_group_entry: false,
-            cancel_scope: None,
-            public_task: None,
-            task_group: None,
             call_id,
             state: ExternalFutureState::Resolved(value),
             sleep_result: None,
             child: None,
             queue: None,
             queue_op: None,
+            task_group: None,
+            cancel_scope: None,
+            public_task: None,
+            protected_group_entry: false,
+            is_sleep,
         };
-        Value::Ref(self.heap.allocate(HeapData::ExternalFuture(Box::new(future))))
+        Value::allocate(future, self.heap)
     }
 
     /// Raises `exc` uncatchably at the suspension point, for hosts enforcing
@@ -1422,10 +2157,7 @@ impl<'h> VM<'h> {
     ///
     /// A `ResolveFutures` snapshot is parked when the last runnable task
     /// finished with the rest still blocked, so the VM holds a placeholder
-    /// frame and every real frame lives in the scheduler. Raising there would
-    /// point the traceback at line 1, so the main task is reloaded first: it
-    /// is always alive while futures are pending, and its `await` is the
-    /// suspension the user sees.
+    /// frame and every real frame lives in the scheduler. Restore the main task first.
     pub fn abort(&mut self, exc: MontyException) -> RunResult<FrameExit> {
         let main = TaskId::default();
         if self.current_frame.is_parked && self.scheduler.main_task().is_some_and(|task| !task.frames.is_empty()) {
@@ -1435,12 +2167,53 @@ impl<'h> VM<'h> {
         self.resume_with_exception(RunError::uncatchable(exc))
     }
 
+    fn future_result_is_ignored(&self, call_id: u32) -> bool {
+        let Some(future_id) = self.scheduler.pending_external(CallId::new(call_id)) else {
+            return true;
+        };
+        let HeapReadOutput::ExternalFuture(future) = self.heap.read(future_id) else {
+            return false;
+        };
+        let wait_id = match &future.get(self.heap).state {
+            ExternalFutureState::Pending {
+                awaiter: Some(Awaiter::WaitSlot { wait, .. }),
+            } => Some(*wait),
+            ExternalFutureState::Pending { .. } => None,
+            ExternalFutureState::Resolved(_) | ExternalFutureState::Failed(_) => return true,
+        };
+        drop(future);
+        wait_id.is_some_and(|wait_id| self.is_wait_timer(wait_id, future_id))
+    }
+
+    /// Returns whether `future_id` is the timer of the wait future at `wait_id`.
+    fn is_wait_timer(&self, wait_id: HeapId, future_id: HeapId) -> bool {
+        let HeapReadOutput::WaitFuture(wait) = self.heap.read(wait_id) else {
+            return false;
+        };
+        match &wait.get(self.heap).state {
+            WaitFutureState::Unawaited(unawaited) => unawaited.timer == Some(future_id),
+            WaitFutureState::Pending(pending) => pending.timer == Some(future_id),
+            WaitFutureState::Consumed => false,
+        }
+    }
+
     /// Caches host results and wakes their awaiters without executing bytecode.
     /// Eager results have no awaiter yet; their following `await` reads the cached result.
+    ///
+    /// Delivery is charged to the execution clock: resolving a large batch builds
+    /// Python objects and wakes tasks, so it must not escape the time budget.
+    /// The memory limit is re-checked too, since the batch may have allocated heavily.
     pub fn apply_future_results(&mut self, results: Vec<(u32, ExtFunctionResult)>) -> RunResult<()> {
+        self.heap.tracker().on_execution_start();
+        let result = self.apply_future_results_inner(results);
+        self.heap.tracker().on_execution_stop();
+        result?;
+        self.heap.tracker().check_memory_time().map_err(RunError::from)
+    }
+
+    /// Applies a host result batch; `apply_future_results` owns clock accounting.
+    fn apply_future_results_inner(&mut self, results: Vec<(u32, ExtFunctionResult)>) -> RunResult<()> {
         for (call_id, ext_result) in results {
-            // First settlement wins, including within one batch and after revocation.
-            // Ignore before value import so stale replies cannot abort protected cleanup.
             if !self.scheduler.has_pending_call(call_id) {
                 continue;
             }
@@ -1448,12 +2221,16 @@ impl<'h> VM<'h> {
                 ExtFunctionResult::Return(obj) => {
                     // A resource error is a `MemoryError` here as in `resume`,
                     // so a large host value is not misreported as a bad type.
-                    let value = obj.to_value(self).map_err(|e| match e {
-                        InvalidInputError::Resource(err) => RunError::from(err),
-                        other @ InvalidInputError::InvalidType(_) => RunError::from(MontyException::runtime_error(
-                            format!("Invalid return value for call {call_id}: {other}"),
-                        )),
-                    })?;
+                    let value = if self.future_result_is_ignored(call_id) {
+                        Value::None
+                    } else {
+                        obj.to_value(self).map_err(|e| match e {
+                            InvalidInputError::Resource(err) => RunError::from(err),
+                            other @ InvalidInputError::InvalidType(_) => RunError::from(MontyException::runtime_error(
+                                format!("Invalid return value for call {call_id}: {other}"),
+                            )),
+                        })?
+                    };
                     self.resolve_future(call_id, value);
                 }
                 ExtFunctionResult::Error(exc) => self.fail_future(call_id, RunError::from(exc)),
@@ -1461,7 +2238,9 @@ impl<'h> VM<'h> {
                 ExtFunctionResult::NotFound(function_name) => {
                     self.fail_future(call_id, ExtFunctionResult::not_found_exc(&function_name));
                 }
-                ExtFunctionResult::ModuleFile(_) => self.fail_future(call_id, ExcType::module_file_for_non_import()),
+                ExtFunctionResult::ModuleFile(_) => {
+                    self.fail_future(call_id, ExcType::module_file_for_non_import());
+                }
             }
         }
         Ok(())
@@ -1962,3 +2741,139 @@ impl VM<'_> {
         result
     }
 }
+struct WaitCommitArgs {
+    fs: Option<Value>,
+    return_when: Option<Value>,
+    timer: Option<HeapId>,
+}
+
+impl<'h> DropWithContext<VM<'h>> for WaitCommitArgs {
+    fn drop_with(self, vm: &mut VM<'h>) {
+        if let Some(fs) = self.fs {
+            fs.drop_with(vm);
+        }
+
+        if let Some(return_when) = self.return_when {
+            return_when.drop_with(vm);
+        }
+
+        if let Some(timer) = self.timer {
+            vm.drop_wait_timer(timer);
+        }
+    }
+}
+
+/// Names a single awaitable passed where `asyncio.wait` expects an iterable.
+fn single_waitable_label(value: &Value, heap: &HeapReader<'_>) -> Option<&'static str> {
+    let Value::Ref(id) = value else {
+        return None;
+    };
+    Some(match heap.read(*id) {
+        HeapReadOutput::Task(_) => "Task",
+        HeapReadOutput::ExternalFuture(f) if f.get(heap).public_task.is_some() => "Task",
+        HeapReadOutput::ExternalFuture(_) => "Future",
+        HeapReadOutput::Coroutine(_) | HeapReadOutput::WaitFuture(_) => "coroutine",
+        HeapReadOutput::GatherFuture(_) => "GatheringFuture",
+        _ => return None,
+    })
+}
+
+/// Rejects `asyncio.wait` elements that cannot be waited on, in CPython's order.
+///
+/// A coroutine anywhere in the set is reported before any other bad element,
+/// because CPython scans for coroutines before attaching callbacks. A host
+/// future another task already awaits has no free awaiter slot.
+fn validate_wait_entries(entries: &[Value], vm: &VM<'_>) -> RunResult<()> {
+    let kind = |value: &Value| match value {
+        Value::Ref(id) => match vm.heap.read(*id) {
+            HeapReadOutput::Coroutine(_) | HeapReadOutput::WaitFuture(_) => WaitEntry::Coroutine,
+            HeapReadOutput::Task(_) => WaitEntry::Input,
+            HeapReadOutput::ExternalFuture(future) => {
+                if matches!(
+                    future.get(vm.heap).state,
+                    ExternalFutureState::Pending { awaiter: Some(_) }
+                ) {
+                    WaitEntry::Busy
+                } else {
+                    WaitEntry::Input
+                }
+            }
+            _ => WaitEntry::Other,
+        },
+        _ => WaitEntry::Other,
+    };
+
+    if entries.iter().any(|value| kind(value) == WaitEntry::Coroutine) {
+        let message = "Passing coroutines is forbidden, use tasks explicitly.";
+        return Err(SimpleException::new_msg(ExcType::TypeError, message).into());
+    }
+    if let Some(value) = entries.iter().find(|value| kind(value) == WaitEntry::Other) {
+        return Err(ExcType::wait_input_not_future(&value.py_type_name(vm)));
+    }
+    if entries.iter().any(|value| kind(value) == WaitEntry::Busy) {
+        return Err(ExcType::cannot_reuse_already_awaited_future());
+    }
+    Ok(())
+}
+
+/// How `asyncio.wait` classifies one element of `fs`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WaitEntry {
+    /// A coroutine or another wait, which CPython refuses outright.
+    Coroutine,
+    /// A task or a host future with a free awaiter slot.
+    Input,
+    /// A pending host future that something else already awaits.
+    Busy,
+    /// Anything else; CPython fails attaching its done callback.
+    Other,
+}
+
+/// Parses `asyncio.wait`'s `return_when` argument.
+///
+/// CPython tests membership in the three constants with `==`, so an object that
+/// compares equal is accepted and an object that merely stringifies to one is
+/// not. Use Python equality here rather than `str()` to preserve that.
+fn parse_wait_condition(value: Option<&Value>, vm: &mut VM<'_>) -> RunResult<WaitCondition> {
+    let Some(value) = value else {
+        return Ok(WaitCondition::AllCompleted);
+    };
+    for (name, condition) in [
+        (StaticStrings::FirstCompleted, WaitCondition::FirstCompleted),
+        (StaticStrings::FirstException, WaitCondition::FirstException),
+        (StaticStrings::AllCompleted, WaitCondition::AllCompleted),
+    ] {
+        let constant = Value::InternString(vm.interns.intern_static(name));
+        if value.py_eq_operator(&constant, vm)? {
+            return Ok(condition);
+        }
+    }
+    let rendered = value.py_str(vm)?;
+    defer_drop!(rendered, vm);
+    let text = rendered.as_str(vm).expect("str() always returns a string");
+    let prefix = "Invalid return_when value: ";
+    let mut message = StringBuilder::with_capacity(prefix.len().saturating_add(text.len()), vm.heap.tracker())?;
+    message.push_str(prefix)?;
+    message.push_str(text)?;
+    let message = message.finish_raw()?;
+    Err(SimpleException::new(ExcType::ValueError, Some(message)).into())
+}
+
+/// Returns whether a wait input has settled and whether it failed.
+fn wait_child_status(heap: &HeapReader<'_>, id: HeapId) -> (bool, bool) {
+    match heap.read(id) {
+        HeapReadOutput::Task(task) => match &task.get(heap).state {
+            TaskFutureState::Completed(_) => (true, false),
+            TaskFutureState::Failed(_) => (true, true),
+            TaskFutureState::Pending => (false, false),
+        },
+        HeapReadOutput::ExternalFuture(future) => match &future.get(heap).state {
+            ExternalFutureState::Resolved(_) => (true, false),
+            ExternalFutureState::Failed(_) => (true, true),
+            ExternalFutureState::Pending { .. } => (false, false),
+        },
+        _ => unreachable!("wait inputs are validated tasks or futures"),
+    }
+}
+
+const WAIT_TURNS: u8 = 2;

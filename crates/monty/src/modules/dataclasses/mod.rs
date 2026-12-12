@@ -15,8 +15,8 @@ mod options;
 pub(crate) use self::{
     field::DataclassField,
     method::{
-        DataclassMethod, dataclass_eq, dataclass_hash, dataclass_repr_fmt, frozen_assignment_error, generated_fields,
-        is_generated_init, run_init,
+        DataclassMethod, dataclass_eq, dataclass_hash, dataclass_repr_fmt, frozen_assignment_error,
+        frozen_deletion_error, generated_fields, is_generated_init, run_init, run_post_init,
     },
     options::{DataclassOptions, DataclassParams},
 };
@@ -26,7 +26,6 @@ use self::{
 };
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::Builtins,
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
@@ -37,10 +36,12 @@ use crate::{
         typing::{self, HintFormat, HintsRequest, HintsTask},
     },
     types::{
-        Class, Dict, Module, PyTrait, TupleVec, allocate_tuple,
+        Class, Dict, ForwardRef, GenericAlias, Module, PyTrait, Tuple, TupleVec, Type, TypeRef,
+        class::class_getattr,
         generic_alias::AliasOrigin,
         host_class::host_class_type,
         instance::{class_defines, namespace_member},
+        str::PyStr,
     },
     value::{Marker, Value},
 };
@@ -63,8 +64,8 @@ pub(crate) enum DataclassesFunctions {
     Configured(DataclassOptions),
 }
 
-/// Creates the `dataclasses` module and allocates it on the heap.
-pub fn create_module(vm: &mut VM<'_>) -> HeapId {
+/// Creates the `dataclasses` module.
+pub fn create_module(vm: &mut VM<'_>) -> Module {
     let mut module = Module::new(StaticStrings::Dataclasses, vm.interns);
     module.set_attr(
         StaticStrings::Dataclass,
@@ -78,7 +79,7 @@ pub fn create_module(vm: &mut VM<'_>) -> HeapId {
     );
     module.set_attr(
         StaticStrings::FrozenInstanceError,
-        Value::Builtin(Builtins::ExcType(ExcType::FrozenInstanceError)),
+        Value::from(Type::FrozenInstanceError),
         vm,
     );
     module.set_attr(
@@ -93,7 +94,7 @@ pub fn create_module(vm: &mut VM<'_>) -> HeapId {
         Value::Marker(Marker(StaticStrings::Missing)),
         vm,
     );
-    vm.heap.allocate_as(module).into_id()
+    module
 }
 
 /// Dispatches a `dataclasses` module function call.
@@ -271,6 +272,11 @@ fn decorate_class(cls: &Value, class_id: HeapId, options: DataclassOptions, vm: 
         unreachable!("the caller checked the class")
     };
     let fields = build_dataclass_fields(&class, annotations, vm)?;
+    // After the fields, as CPython rejects a bad field before a frozen mismatch.
+    if let Err(err) = check_frozen_inheritance(class.get(vm.heap), options, vm) {
+        fields.drop_with(vm);
+        return Err(err);
+    }
     let Value::Ref(fields_id) = fields else {
         unreachable!("the fields mapping is a dict")
     };
@@ -283,6 +289,31 @@ fn decorate_class(cls: &Value, class_id: HeapId, options: DataclassOptions, vm: 
     store_dataclass_params(&class, options, vm)?;
     install_generated_methods(class_id, &class, fields_id, options, &mut Installer(vm))?;
     store_match_args(&class, fields_id, vm)
+}
+
+/// CPython's rule that a dataclass matches the frozenness of every dataclass it inherits from.
+fn check_frozen_inheritance(class: &Class, options: DataclassOptions, vm: &VM<'_>) -> RunResult<()> {
+    let base_params = class.ancestors().iter().filter_map(|ancestor| match ancestor {
+        TypeRef::Class(id) => match vm.heap.get(*id) {
+            HeapData::Class(base) => base
+                .namespace()
+                .get_by_str("__dataclass_params__", vm.heap, vm.interns)
+                .and_then(|params| params.get_as::<DataclassParams>(vm.heap))
+                .map(DataclassParams::options),
+            _ => None,
+        },
+        TypeRef::Native(_) => None,
+    });
+    for base in base_params {
+        if base.frozen != options.frozen {
+            return Err(ExcType::type_error(if options.frozen {
+                "cannot inherit frozen dataclass from a non-frozen one"
+            } else {
+                "cannot inherit non-frozen dataclass from a frozen one"
+            }));
+        }
+    }
+    Ok(())
 }
 
 /// `dataclass()` applied to something that is not a class.
@@ -380,7 +411,7 @@ fn store_dataclass_params<'h>(
     options: DataclassOptions,
     vm: &mut VM<'h>,
 ) -> RunResult<()> {
-    let params = vm.heap.allocate_as(DataclassParams::new(options)).into_value();
+    let params = Value::allocate(DataclassParams::new(options), vm.heap);
     let name = Value::InternString(vm.interns.intern_static(StaticStrings::DataclassParams));
     let replaced = class.set_attr(name, params, vm)?;
     replaced.drop_with(vm);
@@ -400,8 +431,7 @@ fn store_match_args<'h>(class: &HeapReadMut<'h, Class>, fields_id: HeapId, vm: &
         .into_iter()
         .map(|(name, _)| Value::InternString(name))
         .collect();
-    let match_args = allocate_tuple(names, vm.heap);
-    let replaced = class.set_attr(Value::InternString(name_id), match_args, vm)?;
+    let replaced = class.set_attr(Value::InternString(name_id), Tuple::allocate(names, vm.heap), vm)?;
     replaced.drop_with(vm);
     Ok(())
 }
@@ -423,7 +453,7 @@ fn install_generated_methods<'h>(
     let class_name = class
         .get(installer.heap())
         .name()
-        .as_str(installer.interns())
+        .as_str(installer.heap(), installer.interns())
         .to_owned();
     let names: Vec<StringId> = adopted_field_ids(fields_id, installer.heap())
         .into_iter()
@@ -435,7 +465,7 @@ fn install_generated_methods<'h>(
     let explicit_hash = installer
         .member(class_id, "__hash__")
         .is_some_and(|hash| !(matches!(hash, Value::None) && installer.defines(class_id, "__eq__")));
-    let post_init = installer.defines(class_id, "__post_init__");
+    let post_init = installer.has_post_init(class_id)?;
 
     if !installer.defines(class_id, "__init__") {
         let init = DataclassMethod::init(
@@ -478,7 +508,7 @@ fn install_generated_methods<'h>(
 
 /// Each field's `__init__` parameter: its name and the default or factory
 /// captured at decoration, as owned references for the method to hold.
-fn init_fields(fields_id: HeapId, heap: &Heap) -> Vec<(StringId, FieldInit)> {
+fn init_fields(fields_id: HeapId, heap: &HeapReader<'_>) -> Vec<(StringId, FieldInit)> {
     adopted_field_ids(fields_id, heap)
         .into_iter()
         .map(|(name, field_id)| {
@@ -505,6 +535,26 @@ impl<'h> Installer<'_, 'h> {
         self.0.interns
     }
 
+    /// CPython decides whether to call the hook with `hasattr(cls, '__post_init__')`.
+    fn has_post_init(&mut self, class_id: HeapId) -> RunResult<bool> {
+        let vm = &mut *self.0;
+        let name = PyStr::Interned(vm.interns.intern_static(StaticStrings::PostInit));
+        match class_getattr(class_id, &name, vm)
+            .and_then(|result| result.map(|result| result.require_synchronous(vm)).transpose())
+        {
+            Ok(Some(value)) => {
+                value.drop_with(vm);
+                Ok(true)
+            }
+            Ok(None) => Ok(false),
+            Err(err) if err.is_catchable(ExcType::AttributeError) => {
+                err.drop_with(vm);
+                Ok(false)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
     /// Borrows `name` from the class's own namespace.
     fn member(&self, class_id: HeapId, name: &str) -> Option<&Value> {
         namespace_member(class_id, name, self.heap(), self.interns())
@@ -518,7 +568,7 @@ impl<'h> Installer<'_, 'h> {
     /// Allocates `method` and stores it in the class namespace under its dunder.
     fn set_method(&mut self, class: &HeapReadMut<'h, Class>, method: DataclassMethod) -> RunResult<()> {
         let dunder = method.dunder();
-        let method = self.heap().allocate_as(method).into_value();
+        let method = Value::allocate(method, self.heap());
         self.set_member(class, dunder, method)
     }
 
@@ -613,7 +663,7 @@ fn collect_annotated_fields<'h>(class: &HeapRead<'h, Class>, annotations: &Value
             fields.push(bound.expect("adoptable_field matched a bound value"));
         } else {
             let field = DataclassField::new(name_id, annotation, bound);
-            fields.push(vm.heap.allocate_as(field).into_value());
+            fields.push(Value::allocate(field, vm.heap));
         }
     }
     guard.into_parts().0
@@ -642,10 +692,7 @@ fn field_annotation(annotations: &Value, name: StringId, vm: &VM<'_>) -> Value {
 
 /// The evaluated annotations as a dict (`get_annotations` always returns one).
 fn annotations_dict<'a>(annotations: &Value, vm: &'a VM<'_>) -> &'a Dict {
-    let Value::Ref(id) = annotations else {
-        unreachable!("get_annotations returns a dict")
-    };
-    let HeapData::Dict(dict) = vm.heap.get(*id) else {
+    let Some(dict) = annotations.get_as::<Dict>(vm.heap) else {
         unreachable!("get_annotations returns a dict")
     };
     dict
@@ -655,11 +702,10 @@ fn annotations_dict<'a>(annotations: &Value, vm: &'a VM<'_>) -> &'a Dict {
 /// also matches by name; `None` for an evaluated object.
 fn annotation_text(annotation: &Value, vm: &VM<'_>) -> Option<String> {
     match annotation {
-        Value::Ref(id) if let HeapData::ForwardRef(forward_ref) = vm.heap.get(*id) => forward_ref
-            .arg()
-            .as_either_str(vm.heap)
-            .map(|s| s.into_string(vm.interns)),
-        _ => annotation.as_either_str(vm.heap).map(|s| s.into_string(vm.interns)),
+        value if let Some(forward_ref) = value.get_as::<ForwardRef>(vm.heap) => {
+            forward_ref.arg().as_str(vm).map(str::to_owned)
+        }
+        _ => annotation.as_str(vm).map(str::to_owned),
     }
 }
 
@@ -707,8 +753,7 @@ fn validate_fields(vm: &mut VM<'_>, fields: &[Value]) -> RunResult<()> {
 /// A collected field's name, annotation text, and a **cloned** default — the
 /// three things validation needs, read before it takes the heap mutably.
 fn read_field(field: &Value, vm: &VM<'_>) -> Option<(StringId, Option<Value>, Option<Value>)> {
-    let Value::Ref(id) = field else { return None };
-    let field = field_at_id(vm.heap, *id)?;
+    let field = field.get_as::<DataclassField>(vm.heap)?;
     Some((
         field.name().expect("collection adopts every field"),
         field.annotation().map(|a| a.clone_with_heap(vm.heap)),
@@ -724,8 +769,7 @@ fn read_field(field: &Value, vm: &VM<'_>) -> Option<(StringId, Option<Value>, Op
 fn first_non_default_after_default(fields: &[Value], vm: &VM<'_>) -> Option<(StringId, StringId)> {
     let mut last_default = None;
     fields.iter().find_map(|field| {
-        let Value::Ref(id) = field else { return None };
-        let field = field_at_id(vm.heap, *id)?;
+        let field = field.get_as::<DataclassField>(vm.heap)?;
         let name = field.name().expect("collection adopts every field");
         match (field.has_default(), last_default) {
             (true, _) => {
@@ -748,7 +792,7 @@ fn first_non_default_after_default(fields: &[Value], vm: &VM<'_>) -> Option<(Str
 fn is_classvar(annotation: &Value, vm: &VM<'_>) -> bool {
     match annotation {
         Value::Marker(Marker(StaticStrings::ClassVar)) => true,
-        Value::Ref(id) if let HeapData::GenericAlias(alias) = vm.heap.get(*id) => {
+        value if let Some(alias) = value.get_as::<GenericAlias>(vm.heap) => {
             alias.origin() == AliasOrigin::Special(Marker(StaticStrings::ClassVar))
         }
         _ => annotation_text(annotation, vm).is_some_and(|text| annotation_head(&text, "ClassVar")),

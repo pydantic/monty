@@ -1,0 +1,5 @@
+---
+source: crates/monty/tests/identity_encoding.rs
+expression: result.to_string()
+---
+[2367499, 2367531, 2367563, 2375691]

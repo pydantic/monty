@@ -8,7 +8,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::FrozenFunction,
     heap::DropWithContext,
-    types::BuiltinType,
+    types::Type,
     value::Value,
 };
 
@@ -26,7 +26,7 @@ pub fn builtin_enumerate(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResu
         [
             iterable.clone_with_heap(vm.heap),
             index,
-            Value::Builtin(Builtins::Type(BuiltinType::Iterator)),
+            Value::Builtin(Builtins::Type(Type::Iterator)),
             Value::Builtin(Builtins::Function(BuiltinsFunctions::Next)),
         ],
     )
@@ -146,10 +146,9 @@ fn take_kwarg(kv: (Value, Value), expected: &str, vm: &mut VM<'_>) -> RunResult<
 /// `check_keyword`: a non-string key raises `keywords must be strings`, any
 /// other name the `invalid keyword argument` wording.
 fn key_check(key: &Value, expected: &str, vm: &VM<'_>) -> RunResult<()> {
-    let Some(key) = key.as_either_str(vm.heap) else {
+    let Some(key) = key.as_str(vm) else {
         return Err(ExcType::type_error_kwargs_nonstring_key());
     };
-    let key = key.as_str(vm.interns);
     if key == expected {
         Ok(())
     } else {

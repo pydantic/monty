@@ -1,4 +1,4 @@
-# Error paths of `hashlib`, with CPython 3.14's messages.
+# Error paths of `hashlib`, with CPython 3.15's messages.
 import hashlib
 
 DATA_STRING = (
@@ -96,7 +96,9 @@ raises(TypeError, lambda: hashlib.blake2b(b'a').update(data=b'b'), 'blake2b.upda
 raises(TypeError, lambda: hashlib.blake2b().digest(1), 'blake2b.digest() takes no arguments (1 given)')
 raises(TypeError, lambda: hashlib.blake2b(b'a').digest(x=1), 'blake2b.digest() takes no keyword arguments')
 raises(TypeError, lambda: hashlib.blake2b().hexdigest(1), 'blake2b.hexdigest() takes no arguments (1 given)')
-raises(TypeError, lambda: hashlib.blake2s().copy(1), 'blake2s.copy() takes no arguments (1 given)')
+raises(TypeError, lambda: hashlib.blake2s().copy(1), 'copy() takes no arguments')
+raises(TypeError, lambda: hashlib.blake2s().copy(x=1), 'copy() takes no arguments')
+raises(TypeError, lambda: hashlib.blake2b().copy(x=1), 'copy() takes no arguments')
 
 # === shake digest lengths ===
 raises(TypeError, lambda: hashlib.shake_128().digest(), "digest() missing required argument 'length' (pos 1)")
@@ -150,11 +152,11 @@ raises(TypeError, lambda: type(hashlib.sha256())(), "cannot create '_hashlib.HAS
 raises(TypeError, lambda: type(hashlib.shake_256())(), "cannot create '_hashlib.HASHXOF' instances")
 
 # === new() ===
-raises(ValueError, lambda: hashlib.new('nope'), 'unsupported hash type nope')
-raises(ValueError, lambda: hashlib.new(''), 'unsupported hash type ')
-raises(ValueError, lambda: hashlib.new('Blake2b'), 'unsupported hash type Blake2b')
-raises(ValueError, lambda: hashlib.new('SHAKE_128'), 'unsupported hash type SHAKE_128')
-raises(ValueError, lambda: hashlib.new('Sha3_256'), 'unsupported hash type Sha3_256')
+raises(ValueError, lambda: hashlib.new('nope'), 'unsupported hash algorithm nope')
+raises(ValueError, lambda: hashlib.new(''), 'unsupported hash algorithm ')
+raises(ValueError, lambda: hashlib.new('Blake2b'), 'unsupported hash algorithm Blake2b')
+raises(ValueError, lambda: hashlib.new('SHAKE_128'), 'unsupported hash algorithm SHAKE_128')
+raises(ValueError, lambda: hashlib.new('Sha3_256'), 'unsupported hash algorithm Sha3_256')
 raises(TypeError, lambda: hashlib.new(1), "new() argument 'name' must be str, not int")
 raises(TypeError, lambda: hashlib.new(b'sha256'), "new() argument 'name' must be str, not bytes")
 raises(TypeError, lambda: hashlib.new(name=1), "new() argument 'name' must be str, not int")
@@ -191,69 +193,69 @@ raises(TypeError, lambda: hashlib.new('blake2b', data=b'a', string=b'a'), DATA_S
 raises(
     ValueError,
     lambda: hashlib.new('blake2s', digest_size=0),
-    'digest_size for Blake2s must be between 1 and 32 bytes, here it is 0',
+    'digest_size for blake2s must be between 1 and 32 bytes, got 0',
 )
 
 # === blake2 parameters, checked in signature order ===
 raises(
     ValueError,
     lambda: hashlib.blake2b(digest_size=0),
-    'digest_size for Blake2b must be between 1 and 64 bytes, here it is 0',
+    'digest_size for blake2b must be between 1 and 64 bytes, got 0',
 )
 raises(
     ValueError,
     lambda: hashlib.blake2b(digest_size=65),
-    'digest_size for Blake2b must be between 1 and 64 bytes, here it is 65',
+    'digest_size for blake2b must be between 1 and 64 bytes, got 65',
 )
 raises(
     ValueError,
     lambda: hashlib.blake2b(digest_size=-1),
-    'digest_size for Blake2b must be between 1 and 64 bytes, here it is -1',
+    'digest_size for blake2b must be between 1 and 64 bytes, got -1',
 )
 raises(
     ValueError,
     lambda: hashlib.blake2s(digest_size=33),
-    'digest_size for Blake2s must be between 1 and 32 bytes, here it is 33',
+    'digest_size for blake2s must be between 1 and 32 bytes, got 33',
 )
 raises(OverflowError, lambda: hashlib.blake2b(digest_size=2**70), 'Python int too large to convert to C int')
 raises(TypeError, lambda: hashlib.blake2b(digest_size='x'), "'str' object cannot be interpreted as an integer")
 raises(TypeError, lambda: hashlib.blake2b(digest_size=1.5), "'float' object cannot be interpreted as an integer")
 raises(TypeError, lambda: hashlib.blake2b(digest_size=None), "'NoneType' object cannot be interpreted as an integer")
-raises(ValueError, lambda: hashlib.blake2b(key=b'x' * 65), 'maximum key length is 64 bytes')
-raises(ValueError, lambda: hashlib.blake2s(key=b'x' * 33), 'maximum key length is 32 bytes')
-raises(ValueError, lambda: hashlib.blake2b(salt=b'x' * 17), 'maximum salt length is 16 bytes')
-raises(ValueError, lambda: hashlib.blake2s(salt=b'x' * 9), 'maximum salt length is 8 bytes')
-raises(ValueError, lambda: hashlib.blake2b(person=b'x' * 17), 'maximum person length is 16 bytes')
-raises(ValueError, lambda: hashlib.blake2s(person=b'x' * 9), 'maximum person length is 8 bytes')
+raises(ValueError, lambda: hashlib.blake2b(key=b'x' * 65), 'maximum key length is 64 bytes, got 65')
+raises(ValueError, lambda: hashlib.blake2s(key=b'x' * 33), 'maximum key length is 32 bytes, got 33')
+raises(ValueError, lambda: hashlib.blake2b(salt=b'x' * 17), 'maximum salt length is 16 bytes, got 17')
+raises(ValueError, lambda: hashlib.blake2s(salt=b'x' * 9), 'maximum salt length is 8 bytes, got 9')
+raises(ValueError, lambda: hashlib.blake2b(person=b'x' * 17), 'maximum person length is 16 bytes, got 17')
+raises(ValueError, lambda: hashlib.blake2s(person=b'x' * 9), 'maximum person length is 8 bytes, got 9')
 raises(TypeError, lambda: hashlib.blake2b(key='x'), "a bytes-like object is required, not 'str'")
 raises(TypeError, lambda: hashlib.blake2b(key=None), "a bytes-like object is required, not 'NoneType'")
 raises(TypeError, lambda: hashlib.blake2b(salt='x'), "a bytes-like object is required, not 'str'")
 raises(TypeError, lambda: hashlib.blake2b(person=1), "a bytes-like object is required, not 'int'")
-raises(ValueError, lambda: hashlib.blake2b(fanout=256), 'fanout must be between 0 and 255')
-raises(ValueError, lambda: hashlib.blake2b(fanout=-1), 'fanout must be between 0 and 255')
+raises(ValueError, lambda: hashlib.blake2b(fanout=256), "'fanout' must be between 0 and 255")
+raises(ValueError, lambda: hashlib.blake2b(fanout=-1), "'fanout' must be between 0 and 255")
 raises(OverflowError, lambda: hashlib.blake2b(fanout=2**70), 'Python int too large to convert to C int')
 raises(TypeError, lambda: hashlib.blake2b(fanout='x'), "'str' object cannot be interpreted as an integer")
-raises(ValueError, lambda: hashlib.blake2b(depth=0), 'depth must be between 1 and 255')
-raises(ValueError, lambda: hashlib.blake2b(depth=256), 'depth must be between 1 and 255')
+raises(ValueError, lambda: hashlib.blake2b(depth=0), "'depth' must be between 1 and 255")
+raises(ValueError, lambda: hashlib.blake2b(depth=256), "'depth' must be between 1 and 255")
 # `leaf_size` is a C `unsigned long`, so on Windows CPython the conversion itself overflows
 raises(
     OverflowError,
     lambda: hashlib.blake2b(leaf_size=2**32),
-    'leaf_size is too large',
+    "'leaf_size' is too large",
     'Python int too large for C unsigned long',
 )
 raises(OverflowError, lambda: hashlib.blake2b(leaf_size=2**64), 'Python int too large for C unsigned long')
 raises(ValueError, lambda: hashlib.blake2b(leaf_size=-1), 'Cannot convert negative int')
 raises(TypeError, lambda: hashlib.blake2b(leaf_size='x'), "'str' object cannot be interpreted as an integer")
 raises(OverflowError, lambda: hashlib.blake2b(node_offset=2**64), 'Python int too large for C unsigned long long')
-raises(OverflowError, lambda: hashlib.blake2s(node_offset=2**48), 'node_offset is too large')
+raises(OverflowError, lambda: hashlib.blake2s(node_offset=2**48), "'node_offset' is too large")
 raises(ValueError, lambda: hashlib.blake2b(node_offset=-1), 'Cannot convert negative int')
 raises(TypeError, lambda: hashlib.blake2b(node_offset='x'), "'str' object cannot be interpreted as an integer")
-raises(ValueError, lambda: hashlib.blake2b(node_depth=256), 'node_depth must be between 0 and 255')
-raises(ValueError, lambda: hashlib.blake2b(node_depth=-1), 'node_depth must be between 0 and 255')
-raises(ValueError, lambda: hashlib.blake2b(inner_size=65), 'inner_size must be between 0 and is 64')
-raises(ValueError, lambda: hashlib.blake2b(inner_size=-1), 'inner_size must be between 0 and is 64')
-raises(ValueError, lambda: hashlib.blake2s(inner_size=33), 'inner_size must be between 0 and is 32')
+raises(ValueError, lambda: hashlib.blake2b(node_depth=256), "'node_depth' must be between 0 and 255")
+raises(ValueError, lambda: hashlib.blake2b(node_depth=-1), "'node_depth' must be between 0 and 255")
+raises(ValueError, lambda: hashlib.blake2b(inner_size=65), "'inner_size' must be between 0 and 64")
+raises(ValueError, lambda: hashlib.blake2b(inner_size=-1), "'inner_size' must be between 0 and 64")
+raises(ValueError, lambda: hashlib.blake2s(inner_size=33), "'inner_size' must be between 0 and 32")
 # conversions run in signature order, before any range check
 raises(TypeError, lambda: hashlib.blake2b(person=1, digest_size=0), "a bytes-like object is required, not 'int'")
 raises(TypeError, lambda: hashlib.blake2b(key=1, fanout=-1), "a bytes-like object is required, not 'int'")
@@ -268,23 +270,23 @@ raises(ValueError, lambda: hashlib.blake2b(leaf_size=-1, node_depth='x'), 'Canno
 raises(
     ValueError,
     lambda: hashlib.blake2b(digest_size=0, key=b'x' * 65),
-    'digest_size for Blake2b must be between 1 and 64 bytes, here it is 0',
+    'digest_size for blake2b must be between 1 and 64 bytes, got 0',
 )
 raises(
     ValueError,
     lambda: hashlib.blake2b(salt=b'x' * 17, person=b'x' * 17, key=b'x' * 65),
-    'maximum salt length is 16 bytes',
+    'maximum key length is 64 bytes, got 65',
 )
-raises(ValueError, lambda: hashlib.blake2b(person=b'x' * 17, fanout=0), 'maximum person length is 16 bytes')
-raises(ValueError, lambda: hashlib.blake2b(fanout=-1, inner_size=65), 'fanout must be between 0 and 255')
-raises(OverflowError, lambda: hashlib.blake2s(node_offset=2**48, inner_size=-1), 'node_offset is too large')
-raises(ValueError, lambda: hashlib.blake2b(inner_size=-1, key=b'x' * 65), 'inner_size must be between 0 and is 64')
-raises(ValueError, lambda: hashlib.blake2b(key=b'x' * 65, data='x'), 'maximum key length is 64 bytes')
-raises(ValueError, lambda: hashlib.blake2b(data='x', fanout=-1), 'fanout must be between 0 and 255')
+raises(ValueError, lambda: hashlib.blake2b(person=b'x' * 17, fanout=0), 'maximum person length is 16 bytes, got 17')
+raises(ValueError, lambda: hashlib.blake2b(fanout=-1, inner_size=65), "'fanout' must be between 0 and 255")
+raises(ValueError, lambda: hashlib.blake2s(node_offset=2**48, inner_size=-1), "'inner_size' must be between 0 and 32")
+raises(ValueError, lambda: hashlib.blake2b(inner_size=-1, key=b'x' * 65), 'maximum key length is 64 bytes, got 65')
+raises(ValueError, lambda: hashlib.blake2b(key=b'x' * 65, data='x'), 'maximum key length is 64 bytes, got 65')
+raises(ValueError, lambda: hashlib.blake2b(data='x', fanout=-1), "'fanout' must be between 0 and 255")
 raises(
     ValueError,
     lambda: hashlib.blake2b(data=1, digest_size=0),
-    'digest_size for Blake2b must be between 1 and 64 bytes, here it is 0',
+    'digest_size for blake2b must be between 1 and 64 bytes, got 0',
 )
 raises(
     TypeError,

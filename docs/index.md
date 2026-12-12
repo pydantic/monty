@@ -15,17 +15,11 @@ description: "A secure Python sandbox written in Rust for code written by AI. St
   <a href="https://logfire.pydantic.dev/docs/join-slack/"><img src="https://img.shields.io/badge/Slack-Join%20Slack-4A154B?logo=slack" alt="Join Slack"></a>
 </p>
 
-!!! success "🎉 Monty v1.0.0 is released"
-
-    Monty has reached its first stable release, and we now consider it ready for production use
-    (although it is provided "as is" without any warranty, as per the [license](https://github.com/pydantic/monty/blob/main/LICENSE)).
-    See the [v1.0.0 release notes on GitHub](https://github.com/pydantic/monty/releases/tag/v1.0.0) for what's changed.
-
 A minimal, secure Python sandbox written in Rust for code written by AI.
 
 Monty avoids the latency, complexity and cost of a container based sandbox for running LLM generated code.
-It comes in two forms: **OSS Monty**, the MIT licensed Python 3.14 sandbox you install as a package, and
-[**Full Monty**](server.md), the commercial server that runs the same sandbox behind a gRPC stream as a service.
+It comes in two forms: **OSS Monty**, the MIT licensed Python 3.15 sandbox you install as a package, and
+[**Agent Sandboxes**](server.md), the same sandbox hosted in Pydantic Logfire.
 
 ## Latency
 
@@ -34,31 +28,30 @@ It comes in two forms: **OSS Monty**, the MIT licensed Python 3.14 sandbox you i
 | Sandbox            | New sandbox¹ | Agent run² | Combined³ | Execution env⁴ |
 | ------------------ | ------------ | ---------- | --------- | -------------- |
 | OSS Monty          | 0.80 ms      | 0.40 ms    | 1.20 ms   | local          |
-| Full Monty         | 1.70 ms      | 4.90 ms    | 6.60 ms   | remote         |
+| Agent Sandboxes    | 24 ms        | 125 ms     | 150 ms    | remote         |
 | WASI / wasmtime    | 16 ms        | 180 ms     | 200 ms    | local          |
 | local Docker       | 195 ms       | 700 ms     | 900 ms    | local          |
 | Sandboxing service | 1500 ms      | 400 ms     | 1900 ms   | remote         |
 | Pyodide in Deno    | 2700 ms      | 35 ms      | 2700 ms   | local          |
 
 1. **New sandbox**: the time to get a fresh sandbox and run `1 + 1` in it.
-    For OSS Monty and Full Monty that is a checkout from a pool the application already created.
+    For OSS Monty and Agent Sandboxes that is a checkout from a pool the application already created.
     The others have no pool, so each new sandbox starts from nothing.
 1. **Agent run**: 10 commands run in a REPL against a sandbox that already exists, as you might expect from a simple
     agent with code mode.
-    OSS Monty and Full Monty keep the session, so each command is one feed; the others have no persistent interpreter,
+    OSS Monty and Agent Sandboxes keep the session, so each command is one feed; the others have no persistent interpreter,
     so command *n* re-runs commands 1 to *n*.
 1. **Combined**: the time to create the sandbox and perform the agent run: the two columns added together.
 1. **Execution env**: OSS Monty, WASI, local Docker and Pyodide run the code on the same machine as the application
     calling them.
-    Full Monty and sandboxing services run it remotely, which reduces the blast radius of an escape and lets the
+    Agent Sandboxes and sandboxing services run it remotely, which reduces the blast radius of an escape and lets the
     sandboxes scale independently of the hosts calling them.
 
 Learn more in the [comparison to alternatives](alternatives.md).
 
-!!! tip "Commercial support"
+!!! tip "Agent Sandboxes"
 
-    If you're interested in running Monty in the most secure and scalable setup, please see
-    [Full Monty](server.md).
+    If you want Monty hosted and traced for you, see [Agent Sandboxes](server.md).
     If you're interested in being a design partner for Monty development in any deployment setup, please
     [get in touch](https://pydantic.dev/contact).
 
@@ -79,8 +72,8 @@ Learn more in the [comparison to alternatives](alternatives.md).
     See [resource limits](resource-limits.md).
 1. **Local package for development, commercial option for scale.** OSS Monty provides packages for Python, JS and Rust,
     making it trivial to get started with Monty. For greater security guards and larger scale deployments,
-    [Full Monty](server.md) runs the same workers behind gRPC as a container image, adding OS-level isolation
-    and horizontal scaling.
+    [Agent Sandboxes](server.md) runs the same workers in Pydantic Logfire, keeping sandboxed code off your machines
+    and tracing every run.
 
 ## Example
 
@@ -171,7 +164,7 @@ All of them need somewhere safe to run the generated code, and Monty is that pla
 
 - Getting started with [Python](quickstart/python.md), [JavaScript](quickstart/javascript.md) or
     [Rust](quickstart/rust.md).
-- [Commercial support](server.md): Full Monty, the same workers behind gRPC as a container image.
+- [Agent Sandboxes](server.md): the same workers hosted in Pydantic Logfire.
 - [Security model](security.md) for what "secure" does and does not mean here.
 - [Examples](examples.md), including Code Mode in Pydantic AI.
 - [Limitations](limitations/index.md): the Python subset, and every known divergence from CPython.

@@ -33,7 +33,7 @@ impl<C: ContainsHeap> DropWithContext<C> for TaskState {
         match self {
             Self::Ready(Err(error)) => error.drop_with(heap),
             Self::Ready(Ok(())) => {}
-            Self::Blocked(id) => heap.heap_mut().dec_ref(id),
+            Self::Blocked(id) => heap.dec_ref(id),
         }
     }
 }
@@ -214,10 +214,10 @@ impl<C: ContainsHeap> DropWithContext<C> for Task {
             frame.generator_activation.drop_with(heap);
         }
         for id in self.anyio_scopes.drain(..) {
-            heap.heap_mut().dec_ref(id);
+            heap.dec_ref(id);
         }
         for id in self.groups.drain(..) {
-            heap.heap_mut().dec_ref(id);
+            heap.dec_ref(id);
         }
         self.scope_token.take().drop_with(heap);
         self.child_cancel_signal.take().drop_with(heap);
@@ -234,10 +234,10 @@ impl<C: ContainsHeap> DropWithContext<C> for Task {
             .chain(self.root_shutdown.take())
             .chain(self.cleanup_shutdown.take())
         {
-            heap.heap_mut().dec_ref(id);
+            heap.dec_ref(id);
         }
         if let Some(coro_id) = self.coroutine_id.take() {
-            heap.heap_mut().dec_ref(coro_id);
+            heap.dec_ref(coro_id);
         }
         if let Some(awaiter) = self.awaiter.take() {
             awaiter.drop_with(heap);
@@ -267,6 +267,8 @@ pub(crate) struct SerializedTaskFrame {
     pub call_offset: Option<u32>,
     /// Whether this frame is a class `__init__` or an imported module body (see `CallFrame.is_initializer`).
     pub is_initializer: bool,
+    #[serde(default)]
+    pub result: super::FrameResult,
     /// Frame namespace, owning its dict references (see `CallFrame.namespace`).
     pub namespace: Option<Box<FrameNamespace>>,
     /// Persisted synchronous generator activation, when this frame drives one.
@@ -330,11 +332,13 @@ pub(crate) struct Scheduler {
     /// All tasks keyed by their `TaskId`.
     tasks: AHashMap<TaskId, Task>,
     /// Tasks ready to execute or raise a pending exception.
-    ready_queue: VecDeque<TaskId>,
+    ready_queue: ReadyQueue,
     /// Task whose context is in the VM, or `None` when that context has been discarded.
     current_task: Option<TaskId>,
     /// Counter for generating new task IDs.
     next_task_id: u32,
+    #[serde(default = "default_next_task_name")]
+    next_task_name: u32,
     /// Shared monotonically increasing run/scope identities, never recycled.
     #[serde(default)]
     next_anyio_id: u64,
@@ -375,9 +379,10 @@ impl Scheduler {
         tasks.insert(main_task_id, main_task);
         Self {
             tasks,
-            ready_queue: VecDeque::new(), // Main task is current, not in ready queue
+            ready_queue: ReadyQueue::default(), // Main task is current, not in ready queue
             current_task: Some(main_task_id),
             next_task_id: 1,
+            next_task_name: 2,
             next_anyio_id: 0,
             next_call_id: 0,
             host_id_floor: Some(0),
@@ -577,6 +582,9 @@ impl Scheduler {
     }
 
     /// An absent known registration is settled or revoked; never import its reply again.
+    pub fn pending_external(&self, id: CallId) -> Option<HeapId> {
+        self.pending_externals.get(&id).copied()
+    }
     pub fn has_pending_call(&self, id: u32) -> bool {
         self.pending_externals.contains_key(&CallId::new(id))
     }
@@ -621,7 +629,7 @@ impl Scheduler {
 
     /// Removes the queue entry when delivering directly to an exiting task's waiter.
     pub fn remove_from_ready_queue(&mut self, task_id: TaskId) {
-        self.ready_queue.retain(|&id| id != task_id);
+        self.ready_queue.remove(task_id);
     }
 
     /// Release a protected gather's first error only after all lifetime obligations settle.
@@ -714,7 +722,7 @@ impl Scheduler {
     }
 
     /// Wakes a blocked task with a value already on its stack, or an exception to raise.
-    pub fn make_ready(&mut self, task_id: TaskId, result: RunResult<()>, heap: &mut Heap) {
+    pub fn make_ready(&mut self, task_id: TaskId, result: RunResult<()>, heap: &mut HeapReader<'_>) {
         let task = self.get_task_mut(task_id);
         debug_assert!(matches!(task.state, TaskState::Blocked(_)));
         let old_state = mem::replace(&mut task.state, TaskState::Ready(result));
@@ -766,7 +774,7 @@ impl Scheduler {
             self.coroutine_to_task.remove(&coroutine_id);
         }
 
-        self.ready_queue.retain(|&id| id != task_id);
+        self.ready_queue.remove(task_id);
         self.public_gather_waits.remove(&task_id);
 
         pending.extend(task.gather_children.iter().copied());
@@ -884,5 +892,99 @@ impl Scheduler {
 impl Default for Scheduler {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+fn default_next_task_name() -> u32 {
+    2
+}
+impl Scheduler {
+    pub fn allocate_task_name(&mut self) -> String {
+        let name = format!("Task-{}", self.next_task_name);
+        self.next_task_name += 1;
+        name
+    }
+    pub fn has_ready_tasks(&self) -> bool {
+        !self.ready_queue.is_empty()
+    }
+    pub fn requeue_current(&mut self) {
+        if let Some(id) = self.current_task {
+            self.ready_queue.push_back(id);
+        }
+    }
+}
+
+/// FIFO of runnable tasks with O(1) removal.
+///
+/// Removal drops the task from `live`; its slot is skipped when it reaches the
+/// front. Pushing an already-live task gives it a newer generation, moving it to
+/// the back. Dumps write only live entries, keeping the wire shape a list of ids.
+#[derive(Debug, Default)]
+struct ReadyQueue {
+    /// Slots in FIFO order; a slot is live only while `live` holds its generation.
+    entries: VecDeque<(TaskId, u64)>,
+    /// Generation of each queued task's live slot.
+    live: AHashMap<TaskId, u64>,
+    /// Source of slot generations.
+    next_generation: u64,
+}
+
+impl ReadyQueue {
+    /// Appends a live slot, invalidating any earlier slot for the same task.
+    fn push_back(&mut self, task_id: TaskId) {
+        let generation = self.next_generation;
+
+        self.next_generation = self.next_generation.wrapping_add(1);
+        self.live.insert(task_id, generation);
+        self.entries.push_back((task_id, generation));
+    }
+
+    /// Drops the task's live slot in O(1); the stale entry is skipped on pop.
+    fn remove(&mut self, task_id: TaskId) {
+        self.live.remove(&task_id);
+    }
+
+    /// Pops the next live task, discarding stale entries.
+    fn pop_front(&mut self) -> Option<TaskId> {
+        while let Some((task_id, generation)) = self.entries.pop_front() {
+            if self.live.get(&task_id) == Some(&generation) {
+                self.live.remove(&task_id);
+                return Some(task_id);
+            }
+        }
+
+        None
+    }
+
+    /// Whether any task is ready; stale entries do not count.
+    fn is_empty(&self) -> bool {
+        self.live.is_empty()
+    }
+}
+
+impl serde::Serialize for ReadyQueue {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // Collect first so the sequence has an exact length, matching the previous
+        // `VecDeque<TaskId>` encoding.
+        let ids: Vec<TaskId> = self
+            .entries
+            .iter()
+            .filter(|&&(task_id, generation)| self.live.get(&task_id) == Some(&generation))
+            .map(|&(task_id, _)| task_id)
+            .collect();
+        serializer.collect_seq(ids)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ReadyQueue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let ids = <Vec<TaskId> as serde::Deserialize>::deserialize(deserializer)?;
+        let mut queue = Self::default();
+
+        for task_id in ids {
+            queue.push_back(task_id);
+        }
+
+        Ok(queue)
     }
 }

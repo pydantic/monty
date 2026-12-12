@@ -295,46 +295,81 @@ try:
     assert False, 're.sub with int subject and negative count should raise TypeError'
 except TypeError as e:
     assert str(e) == "expected string or bytes-like object, got 'int'", f're.sub negative count subject: {e}'
-# ... and a non-str repl is rejected too — CPython processes the replacement
-# template before its match loop, even when zero substitutions will run
-# (messages differ: callable replacement is a Monty feature gap, see
-# limitations/re.md)
+# CPython processes the replacement template before matching, even for a negative count.
 try:
     re.sub(r'\d', 123, '1a2', -1)
     assert False, 're.sub with int repl and negative count should raise TypeError'
 except TypeError as e:
-    if _monty:
-        assert str(e) == 'callable replacement is not yet supported in re.sub()', f're.sub neg-count repl: {e}'
-    else:
-        assert str(e) == 'decoding to str: need a bytes-like object, int found', f're.sub neg-count repl: {e}'
+    assert str(e) == 'decoding to str: need a bytes-like object, int found'
 # ... with the repl error winning over a bad subject
 try:
     re.sub(r'\d', None, 456, -1)
     assert False, 're.sub with bad repl and bad subject should raise for the repl'
 except TypeError as e:
-    if _monty:
-        assert str(e) == 'callable replacement is not yet supported in re.sub()', f're.sub repl-first: {e}'
-    else:
-        assert str(e) == 'decoding to str: need a bytes-like object, NoneType found', f're.sub repl-first: {e}'
+    assert str(e) == 'decoding to str: need a bytes-like object, NoneType found'
 # Pattern.sub applies the same order
 try:
     re.compile(r'\d').sub(123, '1a2', -1)
     assert False, 'Pattern.sub with int repl and negative count should raise TypeError'
 except TypeError as e:
-    if _monty:
-        assert str(e) == 'callable replacement is not yet supported in re.sub()', f'Pattern.sub neg-count repl: {e}'
-    else:
-        assert str(e) == 'decoding to str: need a bytes-like object, int found', f'Pattern.sub neg-count repl: {e}'
+    assert str(e) == 'decoding to str: need a bytes-like object, int found'
 
 # === re.sub() non-str repl (positive-count path) ===
 try:
     re.sub(r'\d', None, '1a2')
     assert False, 're.sub with None repl should raise TypeError'
 except TypeError as e:
-    if _monty:
-        assert str(e) == 'callable replacement is not yet supported in re.sub()', f're.sub None repl: {e}'
-    else:
-        assert str(e) == 'decoding to str: need a bytes-like object, NoneType found', f're.sub None repl: {e}'
+    assert str(e) == 'decoding to str: need a bytes-like object, NoneType found'
+
+# === re.sub() callable repl ===
+assert re.sub(r'\d+', lambda m: str(int(m.group()) * 2), 'a1b22c') == 'a2b44c'
+assert re.sub(r'a', lambda m: m.group().upper(), 'aaaa', count=2) == 'AAaa'
+assert re.sub(r'a', lambda m: 'b', 'aaa', count=-1) == 'aaa'
+assert re.sub(r'a', lambda m: None, 'xaya') == 'xy'
+assert re.sub(r'', lambda m: '-', 'abc') == '-a-b-c-'
+assert re.sub(r'(?P<w>\w+)', lambda m: m['w'][::-1], 'hello big world', 2) == 'olleh gib world'
+assert re.sub(r'é', lambda m: '[' + m.group() + ']', 'aéb€é') == 'a[é]b€[é]'
+assert re.compile(r'a').sub(lambda m: 'b', 'aaa', 1) == 'baa'
+assert re.compile(r'(\w)(\w)').sub(lambda m: m.group(2) + m.group(1), 'abcd') == 'badc'
+calls = []
+assert re.sub(r'\d', lambda m: calls.append(m.start()), 'x') == 'x'
+assert calls == []
+assert re.sub(r'\d', lambda m: calls.append(m.start()), 'a1b2') == 'ab'
+assert calls == [1, 3]
+
+
+def double(m):
+    return m.group() * 2
+
+
+assert re.sub(r'[aeiou]', double, 'monty') == 'moonty'
+assert re.sub(rb'\d', lambda m: m.group() * 2, b'a1b2') == b'a11b22'
+assert re.compile(b'a').sub(lambda m: None, b'xaya') == b'xy'
+assert re.sub(b'x', lambda m: b'y', b'') == b''
+try:
+    re.sub(b'a', lambda m: 'b', b'xa')
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == 'sequence item 1: expected a bytes-like object, str found'
+try:
+    re.sub(r'a', lambda m: 1, 'xaya')
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == 'sequence item 1: expected str instance, int found'
+try:
+    re.compile(r'a').sub(lambda m: 1, 'a', -1)
+except TypeError:
+    assert False, 'a negative count never calls repl'
+try:
+    re.sub(r'a', lambda m: 1 / 0, 'a')
+    assert False, 'expected ZeroDivisionError'
+except ZeroDivisionError as e:
+    assert str(e) == 'division by zero'
+try:
+    re.sub(r'a', lambda m: m, 123)
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == "expected string or bytes-like object, got 'int'"
 
 # === Pattern.sub() error: missing repl ===
 pattern = re.compile(r'\d+')
@@ -508,6 +543,14 @@ assert isinstance(re.search(r'\w+', 'hello'), re.Match)
 assert str(type(re.compile(r'\d+'))) == "<class 're.Pattern'>"
 assert str(type(re.search(r'\w+', 'hello'))) == "<class 're.Match'>"
 
+# === match uses the first position even with multiline and backtracking ===
+p = re.compile(r'^(?P<x>é)\1', re.MULTILINE)
+assert p.search('\néé').span() == (1, 3)
+assert p.match('\néé') is None
+m = p.match('éé\n')
+assert m.span() == (0, 2)
+assert m.groupdict() == {'x': 'é'}
+
 # === fullmatch with alternation ===
 # fullmatch must try all alternatives to find a full-string match,
 # not just pick the first alternative that matches somewhere
@@ -577,7 +620,6 @@ assert m.group(1) is None
 assert m.group(2) == 'bbb'
 
 # === match and fullmatch of a pattern that ends in a VERBOSE comment ===
-# match() and fullmatch() wrap the pattern, so a trailing `#` comment must not hide the end of the wrapper
 m = re.match(r'(?x)a # comment', 'ab')
 assert m is not None
 assert m.group() == 'a'
@@ -813,15 +855,21 @@ for count in [0, -1]:
     except re.PatternError as e:
         assert str(e) == 'octal escape value \\400 outside of range 0-0o377 at position 0'
 
-# The positive-count Pattern.sub path still checks the subject type.
+for call in [pattern.search, pattern.match, pattern.fullmatch, pattern.findall, pattern.finditer, pattern.split]:
+    for subject, type_name in [(123, 'int'), ([1], 'list')]:
+        try:
+            call(subject)
+        except TypeError as e:
+            assert str(e) == f"expected string or bytes-like object, got '{type_name}'"
+        else:
+            assert False, 'expected TypeError for non-string subject'
+
 try:
     pattern.sub('X', 123)
-    assert False, 'expected TypeError for non-string Pattern.sub subject'
 except TypeError as e:
-    if _monty:
-        assert str(e) == 'expected string, not int'
-    else:
-        assert str(e) == "expected string or bytes-like object, got 'int'"
+    assert str(e) == "expected string or bytes-like object, got 'int'"
+else:
+    assert False, 'expected TypeError for non-string Pattern.sub subject'
 
 # Three-digit octal escapes above 0o377 are invalid replacement templates.
 for repl, count, expected in [
@@ -834,6 +882,12 @@ for repl, count, expected in [
         assert False, 'expected PatternError for out-of-range octal escape'
     except re.PatternError as e:
         assert str(e) == expected
+
+# From CPython Lib/test/test_re.py::ReTests.test_sub_template_numeric_escape.
+assert re.sub('x', r'\377', 'x') == '\377'
+assert re.sub('(((((((((((x)))))))))))', r'\11', 'x') == 'x'
+assert re.sub('((((((((((y))))))))))(.)', r'\118', 'xyz') == 'xz8'
+assert re.sub('((((((((((y))))))))))(.)', r'\11a', 'xyz') == 'xza'
 
 # === \g<N> numeric backreference in replacement ===
 result = re.sub(r'(\w+)\s+(\w+)', r'\g<2> \g<1>', 'hello world')
@@ -974,6 +1028,11 @@ assert result == ['a', 'b', 'c']
 result = p.split('a,b;c', maxsplit=1)
 assert result == ['a', 'b;c']
 
+# From CPython Lib/test/test_re.py: an empty match does not suppress a nonempty match at that offset.
+assert re.findall(r'\b|\w+', 'a::bc') == ['', 'a', '', '', 'bc', '']
+assert [m.span() for m in re.finditer(r'\b|:+', 'a::bc')] == [(0, 0), (1, 1), (1, 3), (3, 3), (5, 5)]
+assert re.sub(r'(\b|:+)', r'[\1]', 'a::bc') == '[]a[][::][]bc[]'
+
 # === re.finditer() ===
 matches = list(re.finditer(r'\d+', 'a1 b22 c333'))
 assert len(matches) == 3
@@ -1002,3 +1061,24 @@ assert len(matches) == 2
 assert matches[0].group(1) == 'a'
 assert matches[0].group(2) == '1'
 assert matches[1].group(1) == 'b'
+
+# === Flags: VERBOSE ===
+assert re.X == re.VERBOSE == 64
+pattern = re.compile(
+    r"""
+    (\d+)   # digits
+    \s*     # optional space
+    ([a-z]+)
+    """,
+    re.VERBOSE,
+)
+m = pattern.match('12 abc')
+assert m is not None
+assert m.groups() == ('12', 'abc')
+assert re.search('a b', 'ab', re.X) is not None
+assert re.search('a b', 'a b', re.X) is None
+assert repr(re.compile('a', re.X)) == "re.compile('a', re.VERBOSE)"
+assert (
+    repr(re.compile('a', re.I | re.M | re.S | re.X | re.A))
+    == "re.compile('a', re.IGNORECASE|re.MULTILINE|re.DOTALL|re.VERBOSE|re.ASCII)"
+)

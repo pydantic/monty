@@ -3,6 +3,7 @@
 //! Concrete iterator state lives beside its iterable type. This module only
 //! provides iterator validation, suspendable collection and native-only drains.
 
+use monty_macros::pyattrs;
 use monty_types::{ResourceError, ResourceTracker};
 
 use crate::{
@@ -14,15 +15,24 @@ use crate::{
     frozen::{FrozenFunction, FrozenFunctions},
     heap::{DropGuard, DropWithContext, HeapData, HeapReadOutput},
     modules::ModuleFunctions,
+    py_attrs::PyAttrs,
+    py_value::PyValue,
     resource_checks::check_estimated_size,
-    types::{List, PyTrait, Tuple, Type, str},
+    types::{Instance, List, PyTrait, Tuple, str},
     value::{VALUE_SIZE, Value, ValueRead},
 };
+
+pub(crate) struct IteratorMethods;
+
+#[pyattrs(pytrait_adapters(__iter__, __next__))]
+impl<'h> PyAttrs<'h> for IteratorMethods {
+    type Receiver = PyValue<'h>;
+}
 
 /// Validates a user `__iter__` result after any suspension in the method.
 pub(crate) const ITER_SOURCE: &str = r"
 def __monty_iter(object, get_iter, validate):
-    return validate(get_iter(object))
+    return validate(get_iter(object), object)
 ";
 
 /// Advances an already acquired custom iterator through ordinary VM calls.
@@ -42,7 +52,7 @@ def __monty_for_iterator(iterator, next_, stop_iteration):
 pub(crate) fn call_get_iter(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
     let object = args.get_one_arg("get_iter", vm.heap)?;
     defer_drop!(object, vm);
-    let Some(HeapReadOutput::Instance(instance)) = object.read_heap(vm) else {
+    let Some(instance) = object.read_as::<Instance>(vm.heap) else {
         unreachable!("only instances need frozen iterator validation")
     };
     instance.call_iter(vm)
@@ -50,11 +60,16 @@ pub(crate) fn call_get_iter(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallR
 
 /// Returns an owned iterator unchanged, rejecting invalid user `__iter__` results.
 pub(crate) fn call_validate_iterator(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
-    let iterator = args.get_one_arg("validate_iterator", vm.heap)?;
+    // Older dumps can retain the one-argument call in their frozen helper.
+    let (iterator, iterable) = args.get_one_two_args("validate_iterator", vm.heap)?;
+    defer_drop!(iterable, vm);
     if iterator.py_is_iterator(vm) {
         Ok(iterator)
     } else {
-        let error = ExcType::type_error_iter_returned_non_iterator(&iterator.py_type_name(vm));
+        let error = ExcType::type_error_iter_returned_non_iterator(
+            iterable.as_ref().map(|value| value.py_type_name(vm)).as_deref(),
+            &iterator.py_type_name(vm),
+        );
         iterator.drop_with(vm);
         Err(error)
     }
@@ -99,8 +114,8 @@ impl<'h, I: CollectIter<'h>> Iterator for HeapedIterator<'_, 'h, I> {
                 // Size alone does not bound a source whose items are cheap or
                 // interned, and the drain reaches no VM dispatch checkpoint of
                 // its own, so the time limits need their own poll here.
-                let checked = check_estimated_size(estimated, &self.vm.heap.tracker)
-                    .and_then(|()| self.vm.heap.tracker.check_time_every(self.yielded));
+                let checked = check_estimated_size(estimated, self.vm.heap.tracker())
+                    .and_then(|()| self.vm.heap.tracker().check_time_every(self.yielded));
                 match checked {
                     Ok(()) => Some(value),
                     Err(error) => {
@@ -160,7 +175,7 @@ where
 {
     defer_drop!(iterator, vm);
     let mut iterator = iterator.read(vm);
-    let preallocation_hint = checked_preallocation_hint(iterator.iter_size_hint(vm), VALUE_SIZE, &vm.heap.tracker)?;
+    let preallocation_hint = checked_preallocation_hint(iterator.iter_size_hint(vm), VALUE_SIZE, vm.heap.tracker())?;
     let mut values_guard = DropGuard::new(T::default(), vm);
     let (values, vm) = values_guard.as_parts_mut();
     let mut error = None;
@@ -254,23 +269,30 @@ def __monty_generator_next(generator, next_):
 ";
 
 /// Native operation applied after the VM has finished collecting an iterable.
+#[monty_macros::explicit_discriminants(checksum = 0x2db5_88a7_bf5f_95e6)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) enum CollectionResult {
-    List,
-    Tuple,
-    Sorted,
-    Join,
+    List = 0,
+    Tuple = 1,
+    Sorted = 2,
+    Join = 3,
     /// Validate before replay so a collected iterator does not acquire list error wording.
-    Unpack,
+    Unpack = 4,
 }
 
 /// Exact sequences can be copied without running iterator methods or host calls.
 pub(crate) fn is_materialized(value: &Value, vm: &VM<'_>) -> bool {
-    matches!(value.py_type(vm), Type::List | Type::Tuple)
+    super::sequence::SequenceItems::from_value(value, vm.heap).is_some()
+}
+
+/// Native sources and simple map/filter chains cannot suspend while being drained.
+pub(crate) fn can_collect_sync(value: &Value, vm: &VM<'_>) -> bool {
+    value.py_type(vm).is_sync_iterable()
+        || matches!(value.read_heap(vm), Some(HeapReadOutput::MapFilter(adaptor)) if adaptor.get(vm.heap).can_collect_sync(vm))
 }
 
 /// Collects on normal VM frames, then applies a native operation to the resulting list.
-/// Exact sequences and integer ranges cannot call user code; native collection
+/// Built-in sequences and list cursors cannot call user code; native collection
 /// also preserves their exact capacity hints instead of growing a list incrementally.
 pub(crate) fn collect_then(
     iterable: Value,
@@ -279,7 +301,7 @@ pub(crate) fn collect_then(
     limit: Option<usize>,
     vm: &mut VM<'_>,
 ) -> RunResult<CallResult> {
-    if is_materialized(&iterable, vm) || iterable.py_type(vm) == Type::Range {
+    if can_collect_sync(&iterable, vm) {
         let mut owned = DropGuard::new((iterable, context), vm);
         let ((iterable, _), vm) = owned.as_parts();
         let items = match limit {
@@ -329,7 +351,8 @@ pub(crate) fn finish_collection(result: CollectionResult, args: ArgValues, vm: &
         }
         CollectionResult::Tuple => {
             context.drop_with(vm);
-            Tuple::init(vm, ArgValues::One(items))
+            // A pre-v60 checkpoint already materialized the items as a list.
+            Tuple::init(vm, ArgValues::One(items))?.require_synchronous(vm)
         }
         CollectionResult::Sorted => sorted::finish_sorted(items, context, vm),
         CollectionResult::Join => str::finish_join(items, context, vm),

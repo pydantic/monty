@@ -1,3 +1,15 @@
+import sys
+
+
+def check_repetition_overflow(exc):
+    expected = "cannot fit 'int' into an index-sized integer"
+    if sys.platform == 'monty':
+        assert str(exc) == expected
+    else:
+        # CPython's specialized repetition can report C ssize_t overflow instead.
+        assert str(exc) in (expected, 'Python int too large to convert to C ssize_t')
+
+
 # === Interned and computed operands ===
 for left in [b'\x00\x80\xff', b''.join([b'\x00', b'\x80\xff'])]:
     for right in [b'ab', b''.join([b'a', b'b'])]:
@@ -43,16 +55,12 @@ for left in [b'\x00\x80\xff', b''.join([b'\x00', b'\x80\xff'])]:
         assert False, 'expected left * 2**62 to raise'
     except OverflowError as exc:
         assert str(exc) == 'repeated bytes are too long'
-    try:
-        left * 2**63
-        assert False, 'expected left * 2**63 to raise'
-    except OverflowError as exc:
-        assert str(exc) == "cannot fit 'int' into an index-sized integer"
-    try:
-        left * -(2**70)
-        assert False, 'expected left * -(2**70) to raise'
-    except OverflowError as exc:
-        assert str(exc) == "cannot fit 'int' into an index-sized integer"
+    for count in (2**63, -(2**70), 2**100):
+        try:
+            left * count
+            assert False, 'expected an oversized repetition count to raise'
+        except OverflowError as exc:
+            check_repetition_overflow(exc)
     try:
         'a' in left
         assert False, 'expected a string probe to raise'
@@ -64,15 +72,10 @@ for left in [b'\x00\x80\xff', b''.join([b'\x00', b'\x80\xff'])]:
     except ValueError as exc:
         assert str(exc) == 'byte must be in range(0, 256)'
     try:
-        left * 2**100
-        assert False, 'expected an oversized repetition count to raise'
-    except OverflowError as exc:
-        assert str(exc) == "cannot fit 'int' into an index-sized integer"
-    try:
         2**100 * left
         assert False, 'expected an oversized reflected repetition count to raise'
     except OverflowError as exc:
-        assert str(exc) == "cannot fit 'int' into an index-sized integer"
+        check_repetition_overflow(exc)
     try:
         left[3]
         assert False, 'expected bytes index out of range'

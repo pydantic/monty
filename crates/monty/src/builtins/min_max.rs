@@ -9,7 +9,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     frozen::FrozenFunction,
     heap::DropGuard,
-    types::{CmpOrder, PyTrait, allocate_tuple, str::allocate_string},
+    types::{CmpOrder, PyTrait, Tuple},
     value::Value,
 };
 
@@ -60,10 +60,10 @@ fn dispatch_min_max(
     let iterable = if args.len() == 1 {
         args.pop().expect("one argument checked")
     } else {
-        allocate_tuple(args.into(), vm.heap)
+        Tuple::allocate(args.into(), vm.heap)
     };
     let supplied = Value::Bool(default.is_some());
-    let message = allocate_string(format!("{name}() iterable argument is empty"), vm.heap);
+    let message = Value::from_str(format!("{name}() iterable argument is empty"), vm.heap);
     vm.call_frozen_exact(
         FrozenFunction::MinMax,
         [
@@ -72,7 +72,7 @@ fn dispatch_min_max(
             default.unwrap_or(Value::None),
             supplied,
             Value::Bool(is_min),
-            Value::Builtin(Builtins::ExcType(ExcType::ValueError)),
+            Value::Builtin(Builtins::Type(crate::types::Type::ValueError)),
             message,
         ],
     )

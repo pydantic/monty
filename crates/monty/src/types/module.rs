@@ -9,8 +9,8 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapRead, HeapReadOutput},
     intern::{Interns, StaticStrings, StringId},
-    types::Dict,
-    value::{EitherStr, Value},
+    types::{Dict, List, str::PyStr},
+    value::Value,
 };
 
 /// A Python module with a name and attribute dictionary.
@@ -98,6 +98,20 @@ impl Module {
         }
     }
 
+    /// The name CPython gives this module in error messages: the `__name__` in a
+    /// file module's namespace, which its code may rebind, else the import name.
+    /// `Err` holds a rebound `__name__` that is not a `str`.
+    pub fn error_name<'a>(&'a self, vm: &'a VM<'_>) -> Result<&'a str, &'a Value> {
+        let rebound = self.namespace().and_then(|namespace| match vm.heap.get(namespace) {
+            HeapData::Dict(dict) => dict.get_by_str("__name__", vm.heap, vm.interns),
+            _ => None,
+        });
+        match rebound {
+            Some(name) => name.as_str(vm).ok_or(name),
+            None => Ok(self.name_str(vm.interns)),
+        }
+    }
+
     /// `<module 'name'>`, or `<module 'name' from 'path'>` for a file module,
     /// both quoted as `repr()` quotes a string.
     pub fn repr(&self, interns: &Interns) -> String {
@@ -141,6 +155,36 @@ impl Module {
             .expect("module attribute keys are interned, so hashing cannot fail");
     }
 
+    /// Sets an attribute whose name has no `StaticStrings` variant, interning it at runtime.
+    ///
+    /// For modules whose names come from a table, such as `builtins`.
+    pub fn set_attr_runtime(&mut self, name: &str, value: Value, vm: &mut VM<'_>) {
+        let key = Value::InternString(vm.interns.intern_runtime(name));
+        // Infallible for the same reason as `set_attr`: the key is interned.
+        self.attrs
+            .set_without_growth_check(key, value, vm)
+            .expect("module attribute keys are interned, so hashing cannot fail");
+    }
+
+    /// Sets `__all__` to the module's public attribute names in the order they
+    /// were set, less `excluded`: CPython's `__all__` cut to what Monty implements.
+    /// Call it last, once every attribute is set.
+    pub fn set_dunder_all(&mut self, excluded: &[StaticStrings], vm: &mut VM<'_>) {
+        let names = (&self.attrs)
+            .into_iter()
+            .filter_map(|(key, _)| match key {
+                Value::InternString(id) => Some(*id),
+                _ => None,
+            })
+            .filter(|&id| {
+                !vm.interns.get_str(id).starts_with('_')
+                    && !excluded.iter().any(|&name| vm.interns.intern_static(name) == id)
+            })
+            .map(Value::InternString)
+            .collect();
+        self.set_attr(StaticStrings::DunderAll, List::allocate(names, vm.heap), vm);
+    }
+
     /// Calls `on_child` for every heap reference the module holds, for the cycle collector.
     pub fn for_each_child_id(&self, mut on_child: impl FnMut(HeapId)) {
         if let Some(namespace) = self.namespace() {
@@ -173,8 +217,8 @@ impl<'h> HeapRead<'h, Module> {
     /// Returns the attribute value if found, or `None` if the attribute doesn't exist.
     /// For `Property` values, invokes the property getter rather than returning
     /// the Property itself - this implements Python's descriptor protocol.
-    pub fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> Option<CallResult> {
-        let value = self.attr_value(attr.as_str(vm.interns), vm)?;
+    pub fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<CallResult> {
+        let value = self.attr_value(attr.as_str(vm), vm)?;
         // If the value is a Property, invoke its getter to compute the actual value
         if let Value::Property(prop) = value {
             Some(prop.get())
@@ -190,31 +234,31 @@ impl<'h> HeapRead<'h, Module> {
     ///
     /// Returns `CallResult` because module functions may need OS operations
     /// (e.g., `os.getenv()`) that require host involvement.
-    pub fn py_call_attr(&self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
+    pub fn py_call_attr(&self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
         let mut args_guard = DropGuard::new(args, vm);
         let vm = args_guard.ctx();
 
-        match self.attr_value(attr.as_str(vm.interns), vm) {
+        match self.attr_value(attr.as_str(vm), vm) {
             Some(value) => {
                 let (args, vm) = args_guard.into_parts();
                 defer_drop!(value, vm);
                 vm.call_function(value, args)
             }
             None => Err(ExcType::attribute_error_module(
-                self.get(vm.heap).name_str(vm.interns),
-                attr.as_str(vm.interns),
+                self.get(vm.heap).error_name(vm).ok(),
+                attr.as_str(vm),
             )),
         }
     }
 
     /// Binds an attribute on a file module's namespace, so the module's own
     /// functions see it; other modules reject assignment.
-    pub fn py_set_attr(&self, name: &EitherStr, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+    pub fn py_set_attr(&self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         let Some(namespace) = self.get(vm.heap).namespace() else {
             value.drop_with(vm);
-            return Err(ExcType::attribute_error_no_setattr("module", name.as_str(vm.interns)));
+            return Err(ExcType::attribute_error_no_setattr("module", name.as_str(vm)));
         };
-        let key = name.as_value(vm.heap);
+        let key = name.clone_value(vm.heap);
         let HeapReadOutput::Dict(dict) = vm.heap.read(namespace) else {
             key.drop_with(vm);
             value.drop_with(vm);

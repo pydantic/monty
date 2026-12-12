@@ -4,7 +4,9 @@
 //! namespace and caught exceptions. Suspension moves these owners, never clones
 //! them. Physical disposal releases owners without dispatching guest cleanup.
 
-use std::{collections::HashSet, mem};
+use std::{collections::HashSet, fmt::Write, mem};
+
+use monty_macros::pyattrs;
 
 use super::{CallFrame, CallResult, CaughtException, SerializedFrame, VM, stack_index};
 use crate::{
@@ -12,13 +14,13 @@ use crate::{
     builtins::{Builtins, BuiltinsFunctions},
     exception_private::{ExcType, ExcTypeExt, ExceptionObject, RunError, RunResult, SimpleException},
     frozen::FrozenFunction,
-    heap::{
-        ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput,
-        HeapReader,
-    },
+    hash::{HashValue, identity_hash},
+    heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
     intern::FunctionId,
-    types::{BuiltinType, PyTrait, Type, allocate_tuple},
-    value::{EitherStr, Value},
+    py_attrs::PyAttrs,
+    py_value::PyValue,
+    types::{LazyHeapSet, PyTrait, Tuple, Type, py_trait::PyObjectIdentity, str::PyStr},
+    value::Value,
 };
 
 /// A boxed payload to keep the native/Wasm heap slot ceilings unchanged.
@@ -81,7 +83,7 @@ impl<C: ContainsHeap> DropWithContext<C> for GeneratorActivation {
     fn drop_with(self, ctx: &mut C) {
         // Running has no dormant roots. Closing never executes finally/close.
         if let Value::Ref(id) = &self.generator {
-            HeapReader::with(ctx.heap_mut(), &mut (), |heap, ()| {
+            ctx.with_reader(|heap| {
                 let HeapReadOutput::Generator(generator) = heap.read(*id) else {
                     unreachable!("activation pin must name a generator")
                 };
@@ -169,11 +171,23 @@ struct ThrowArgs {
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, Generator> {
-    fn py_type(&self, _: &VM<'h>) -> Type {
-        Type::WalkGenerator
+    fn py_type(&self, _: &VM<'h>) -> crate::types::TypeRef {
+        Type::WalkGenerator.into()
     }
-    fn py_len(&self, _: &VM<'h>) -> Option<usize> {
-        None
+    fn py_hash(&self, _: &mut VM<'h>) -> RunResult<Option<HashValue>> {
+        Ok(Some(identity_hash(self.id())))
+    }
+    fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _: &mut LazyHeapSet) -> RunResult<()> {
+        let name = vm
+            .interns
+            .get_function(self.get(vm.heap).function)
+            .qualname()
+            .render(vm.interns);
+        let identity = self.py_identity().encoded();
+        Ok(write!(f, "<generator object {name} at 0x{identity:x}>")?)
+    }
+    fn py_len(&self, _: &VM<'h>) -> RunResult<Option<usize>> {
+        Ok(None)
     }
     fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
         Ok(None)
@@ -187,14 +201,14 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Generator> {
     fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
         Ok(CallResult::Value(self.clone_value(vm.heap)))
     }
-    fn py_next(&mut self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+    fn py_next(&mut self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let generator = self.clone_value(vm.heap);
         let call = vm.call_frozen_exact(
             FrozenFunction::GeneratorNext,
             [generator, Value::Builtin(Builtins::Function(BuiltinsFunctions::Next))],
         )?;
         match call.require_synchronous(vm) {
-            Ok(value) => Ok(Some(value)),
+            Ok(value) => Ok(Some(CallResult::Value(value))),
             Err(error) if error.is_stop_iteration() => {
                 error.drop_with(vm);
                 Ok(None)
@@ -202,15 +216,15 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Generator> {
             Err(error) => Err(error),
         }
     }
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, name: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        if name.as_str(vm.interns) == "_native1" {
+    fn py_call_attr(&mut self, vm: &mut VM<'h>, name: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
+        if name.as_str(vm) == "_native1" {
             args.check_zero_args("_native1", vm.heap)?;
             Ok(CallResult::NativeGenerator(self.clone_value(vm.heap)))
-        } else if name.as_str(vm.interns) == "close" {
+        } else if name.as_str(vm) == "close" {
             args.check_zero_args("close", vm.heap)?;
             Ok(CallResult::CloseGenerator(self.clone_value(vm.heap)))
-        } else if matches!(name.as_str(vm.interns), "send" | "throw") {
-            let throwing = name.as_str(vm.interns) == "throw";
+        } else if matches!(name.as_str(vm), "send" | "throw") {
+            let throwing = name.as_str(vm) == "throw";
             let mut value = if throwing {
                 ThrowArgs::from_args(args, vm)?.exception
             } else {
@@ -218,7 +232,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Generator> {
             };
             if throwing {
                 match &value {
-                    Value::Builtin(Builtins::ExcType(exc)) => value = exc.call(vm, ArgValues::Empty)?,
+                    Value::Builtin(Builtins::Type(ty)) if let Some(exc) = ty.exc_type() => {
+                        value = exc.call(vm, ArgValues::Empty)?
+                    }
                     Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Exception(_)) => {}
                     _ => {
                         value.drop_with(vm);
@@ -236,7 +252,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Generator> {
             })
         } else {
             args.drop_with(vm);
-            Err(ExcType::attribute_error("generator", name.as_str(vm.interns)))
+            Err(ExcType::attribute_error("generator", name.as_str(vm)))
         }
     }
 }
@@ -395,7 +411,7 @@ impl VM<'_> {
                 }
                 if throwing {
                     default.drop_with(self);
-                    if delegated && matches!(input.py_type(self), Type::Exception(ExcType::StopIteration)) {
+                    if delegated && input.py_type(self) == Type::StopIteration {
                         // A New/Closed delegate's throw raises StopIteration as
                         // protocol completion; no running body raised this error.
                         let Some(HeapReadOutput::Exception(exception)) = input.read_heap(self) else {
@@ -460,6 +476,7 @@ impl VM<'_> {
                             is_parked: false,
                             namespace: saved.namespace,
                             is_initializer: false,
+                            result: saved.result,
                             import_from_module: saved.import_from_module,
                             generator_activation: None,
                         },
@@ -509,19 +526,6 @@ impl VM<'_> {
         }
     }
 
-    /// Wraps a custom loop iterator once, retaining it on ordinary generator frames.
-    pub(super) fn loop_iterator(&mut self, iterator: Value) -> RunResult<Value> {
-        self.frozen_awaitable(
-            FrozenFunction::ForIterator,
-            vec![
-                iterator,
-                Value::Builtin(Builtins::Function(BuiltinsFunctions::Next)),
-                Value::Builtin(Builtins::ExcType(ExcType::StopIteration)),
-            ],
-            true,
-        )
-    }
-
     /// The delegate occupies one owning operand slot in the parent. Child
     /// activations carry only their pin and the persisted return-route flag.
     pub(super) fn delegate_generator(&mut self) -> RunResult<()> {
@@ -532,13 +536,13 @@ impl VM<'_> {
                 FrozenFunction::DelegateIterable,
                 vec![
                     iterable,
-                    Value::Builtin(Builtins::Type(BuiltinType::Iterator)),
+                    Value::Builtin(Builtins::Type(Type::Iterator)),
                     Value::Builtin(Builtins::Function(BuiltinsFunctions::Next)),
                     Value::Builtin(Builtins::Function(BuiltinsFunctions::Getattr)),
-                    Value::Builtin(Builtins::ExcType(ExcType::StopIteration)),
-                    Value::Builtin(Builtins::ExcType(ExcType::GeneratorExit)),
-                    Value::Builtin(Builtins::ExcType(ExcType::BaseException)),
-                    Value::Builtin(Builtins::ExcType(ExcType::AttributeError)),
+                    Value::Builtin(Builtins::Type(crate::types::Type::StopIteration)),
+                    Value::Builtin(Builtins::Type(crate::types::Type::GeneratorExit)),
+                    Value::Builtin(Builtins::Type(crate::types::Type::BaseException)),
+                    Value::Builtin(Builtins::Type(crate::types::Type::AttributeError)),
                 ],
                 true,
             )?;
@@ -706,14 +710,23 @@ impl VM<'_> {
 
     /// Build an owning completion without retaining any result on Closed.
     fn generator_completion_error(&mut self, value: Value) -> RunError {
+        let message = if let Some(text) = value.as_str(self) {
+            if let Err(e) = self.heap.tracker().check_allocation(text.len()) {
+                value.drop_with(self);
+                return e.into();
+            }
+            Some(text.to_owned())
+        } else {
+            None
+        };
         let values = if matches!(value, Value::None) {
             smallvec::smallvec![]
         } else {
             smallvec::smallvec![value]
         };
-        let args = allocate_tuple(values, self.heap);
+        let args = Tuple::allocate(values, self.heap);
         let object = Value::Ref(self.heap.allocate(HeapData::Exception(Box::new(ExceptionObject {
-            simple: SimpleException::new_none(ExcType::StopIteration),
+            simple: SimpleException::new(ExcType::StopIteration, message),
             args: Some(args),
             chain: None,
         }))));
@@ -726,3 +739,38 @@ impl VM<'_> {
 #[cfg(all(test, feature = "ref-count-return"))]
 #[path = "../../../tests/unit/generator_ownership.rs"]
 mod tests;
+
+/// Native descriptors share the same resumable activation as next() and send().
+pub(crate) struct PyGeneratorImpl;
+#[pyattrs(pytrait_adapters(__iter__))]
+impl<'heap> PyAttrs<'heap> for PyGeneratorImpl {
+    type Receiver = PyValue<'heap>;
+    #[pymethod(Send)]
+    fn send<'h>(this: &mut PyValue<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let input = args.get_one_arg("generator.send", vm.heap)?;
+        // Directory walkers share Python's generator type but keep native walk state.
+        let PyValue::Generator(this) = this else {
+            input.drop_with(vm);
+            return this.py_next(vm)?.ok_or_else(ExcType::stop_iteration);
+        };
+        Ok(CallResult::ResumeGenerator {
+            generator: this.clone_value(vm.heap),
+            input,
+            throwing: false,
+            default: None,
+        })
+    }
+    #[pymethod(DunderNext)]
+    fn next<'h>(this: &mut PyValue<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        args.check_zero_args("generator.__next__", vm.heap)?;
+        let PyValue::Generator(this) = this else {
+            return this.py_next(vm)?.ok_or_else(ExcType::stop_iteration);
+        };
+        Ok(CallResult::ResumeGenerator {
+            generator: this.clone_value(vm.heap),
+            input: Value::None,
+            throwing: false,
+            default: None,
+        })
+    }
+}

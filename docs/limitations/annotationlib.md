@@ -44,8 +44,9 @@ Divergences:
 - **`evaluate()` in `VALUE` or `FORWARDREF` format takes a dict or `None` for `globals` / `locals`.**
     Anything else raises `TypeError: ForwardRef.evaluate() globals must be a dict, not list`, where CPython accepts
     some non-dicts (a list behaves as empty) and fails inside `eval()` on others.
-- **`module=` names a bundled module whether or not it was imported**, so `ForwardRef('pi', module='math')`
+- **`module=` can name a native module before it is imported**, so `ForwardRef('pi', module='math')`
     evaluates without `import math`, where CPython requires the module in `sys.modules`.
+    Vendored modules such as `fnmatch` and modules from files must be imported first.
     A host module is never found, so its name falls back to the reference's other globals.
 - **A class owner supplies the session globals** to `evaluate()`, where CPython reads the class's module from
     `sys.modules`.

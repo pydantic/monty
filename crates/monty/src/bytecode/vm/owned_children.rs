@@ -156,7 +156,9 @@ impl VM<'_> {
             return;
         }
         self.cancel_queue_operation(id);
-        let (external, call_id) = if let HeapReadOutput::ExternalFuture(future) = self.heap.read(wait) {
+        let (external, call_id) = if self.detach_observer(wait, id) {
+            (false, 0)
+        } else if let HeapReadOutput::ExternalFuture(future) = self.heap.read(wait) {
             let external = future.get(self.heap).child.is_none()
                 && future.get(self.heap).queue_op.is_none()
                 && future.get(self.heap).public_task.is_none();

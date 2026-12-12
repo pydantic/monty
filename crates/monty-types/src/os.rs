@@ -39,7 +39,7 @@ pub const IMPORT_STUBS_CALL: &str = "import_stubs";
 /// functions and classes they sent, before other OS handlers.
 pub const GET_TYPE_HINTS_CALL: &str = "typing.get_type_hints";
 
-/// Reserved pre-feed [`OsFunctionCall::ImportStubs`] ID, outside the interpreter's IDs counted from zero.
+/// Reserved ID for both forms of `import_stubs`, outside the interpreter's IDs counted from zero.
 pub const IMPORT_STUBS_CALL_ID: u32 = u32::MAX;
 
 /// Tagged dispatch value for OS-level operations.
@@ -101,6 +101,9 @@ pub enum OsFunctionCall {
     /// Append bytes to file.
     #[strum(serialize = "Path.append_bytes")]
     AppendBytes(PathBytesDataArgs),
+    /// Overwrite bytes at an absolute offset in an existing file.
+    #[strum(serialize = "Path.write_bytes_at")]
+    WriteBytesAt(WriteBytesAtArgs),
 
     // ---- FS mutate (custom shapes) ----------------------------------------
     /// Open a file. The host performs the open-time effect (truncate for
@@ -185,6 +188,9 @@ pub enum OsFunctionCall {
     /// or `not_found` / `not_handled` for no stubs.
     #[strum(serialize = "import_stubs")] // IMPORT_STUBS_CALL
     ImportStubs(Vec<String>),
+    /// The file-search form of `import_stubs`; the host returns a `.pyi` or `.py` file for the checker.
+    #[strum(serialize = "import_stubs")]
+    ImportTypeFile(ImportArgs),
     /// `typing.get_type_hints()` of a host function or host class. The host
     /// answers with a dict of hints, which the call returns as is; a host
     /// that does not handle it gives `{}`.
@@ -240,6 +246,7 @@ impl OsFunctionCall {
             // Multi-field variants delegate to their derived `ToArgs`.
             Self::WriteText(a) | Self::AppendText(a) => a.to_args(),
             Self::WriteBytes(a) | Self::AppendBytes(a) => a.to_args(),
+            Self::WriteBytesAt(a) => a.to_args(),
             Self::Open(a) => a.to_args(),
             Self::CreateExclusive(a) => a.to_args(),
             Self::Mkdir(a) => a.to_args(),
@@ -254,7 +261,7 @@ impl OsFunctionCall {
             Self::Sleep(delay) | Self::SystemSleep(delay) | Self::AsyncSleep(delay) | Self::AsyncSystemSleep(delay) => {
                 single_arg(MontyNode::Float(delay.as_secs_f64()))
             }
-            Self::Import(a) => {
+            Self::Import(a) | Self::ImportTypeFile(a) => {
                 let mut call = single_arg(MontyObject::string(a.module));
                 call.push_arg(MontyObject::list(a.search_path.into_iter().map(MontyObject::string)));
                 call
@@ -274,6 +281,7 @@ impl OsFunctionCall {
             | Self::WriteBytes(_)
             | Self::AppendText(_)
             | Self::AppendBytes(_)
+            | Self::WriteBytesAt(_)
             | Self::Mkdir(_)
             | Self::CreateExclusive(_)
             | Self::Unlink(_)
@@ -367,6 +375,7 @@ impl OsFunctionCall {
             | Self::Rmdir(p) => Some(p.as_str()),
             Self::WriteText(a) | Self::AppendText(a) => Some(a.path.as_str()),
             Self::WriteBytes(a) | Self::AppendBytes(a) => Some(a.path.as_str()),
+            Self::WriteBytesAt(a) => Some(a.path.as_str()),
             Self::Open(a) => Some(a.path.as_str()),
             Self::CreateExclusive(a) => Some(a.path.as_str()),
             Self::Mkdir(a) => Some(a.path.as_str()),
@@ -384,6 +393,7 @@ impl OsFunctionCall {
             | Self::AsyncSystemSleep(_)
             | Self::Import(_)
             | Self::ImportStubs(_)
+            | Self::ImportTypeFile(_)
             | Self::GetTypeHints(_) => None,
         }
     }
@@ -419,6 +429,7 @@ impl OsFunctionCall {
             | Self::Rmdir(p) => (Some(p), None),
             Self::WriteText(a) | Self::AppendText(a) => (Some(&mut a.path), None),
             Self::WriteBytes(a) | Self::AppendBytes(a) => (Some(&mut a.path), None),
+            Self::WriteBytesAt(a) => (Some(&mut a.path), None),
             Self::Open(a) => (Some(&mut a.path), None),
             Self::CreateExclusive(a) => (Some(&mut a.path), None),
             Self::Mkdir(a) => (Some(&mut a.path), None),
@@ -436,18 +447,19 @@ impl OsFunctionCall {
             | Self::AsyncSystemSleep(_)
             | Self::Import(_)
             | Self::ImportStubs(_)
+            | Self::ImportTypeFile(_)
             | Self::GetTypeHints(_) => (None, None),
         };
         primary.into_iter().chain(dst)
     }
 
-    /// The answer when no handler accepted this call: `not_found` for an import,
-    /// which the sandbox raises as `ModuleNotFoundError`, no hints (`{}`) for
-    /// `get_type_hints`, else the [`on_no_handler`](Self::on_no_handler) exception.
+    /// The answer when no handler accepted this call: `not_found` for imports
+    /// and type-check file lookups, no hints (`{}`) for `get_type_hints`, else
+    /// the [`on_no_handler`](Self::on_no_handler) exception.
     #[must_use]
     pub fn no_handler_result(&self) -> ExtFunctionResult {
         match self {
-            Self::Import(_) => ExtFunctionResult::NotFound(IMPORT_CALL.to_owned()),
+            Self::Import(_) | Self::ImportTypeFile(_) => ExtFunctionResult::NotFound(self.name().to_owned()),
             Self::GetTypeHints(_) => ExtFunctionResult::Return(MontyObject::dict([])),
             _ => ExtFunctionResult::Error(self.on_no_handler()),
         }
@@ -626,6 +638,31 @@ pub struct PathBytesDataArgs {
     pub data: Vec<u8>,
 }
 
+/// A binary overwrite; hosts must validate the range before modifying storage.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, monty_macros::ToArgs)]
+pub struct WriteBytesAtArgs {
+    pub path: MontyPath,
+    pub offset: u64,
+    #[serde(with = "serde_bytes")]
+    pub data: Vec<u8>,
+}
+
+impl WriteBytesAtArgs {
+    /// Restricts positions and their sum to the signed file-position range.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.offset > i64::MAX as u64
+            || self
+                .offset
+                .checked_add(self.data.len() as u64)
+                .is_none_or(|end| end > i64::MAX as u64)
+        {
+            Err("write range exceeds the supported file-position range")
+        } else {
+            Ok(())
+        }
+    }
+}
+
 /// Arguments to `open()`: a virtual path and a parsed file mode.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, monty_macros::ToArgs)]
 pub struct OpenCallArgs {
@@ -646,7 +683,7 @@ pub struct CreateExclusiveCallArgs {
 }
 
 impl CreateExclusiveCallArgs {
-    /// Rejects update modes, execute bits and permission bits outside the access mask.
+    /// Rejects unsupported update modes, execute bits and bits outside the access mask.
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.permissions > 0o777 {
             Err("permissions must be between 0 and 0o777")
@@ -654,7 +691,7 @@ impl CreateExclusiveCallArgs {
             Err("execute permission bits are not supported")
         } else if matches!(
             self.mode,
-            FileMode::ReadUpdate(_) | FileMode::WriteUpdate(_) | FileMode::AppendUpdate(_)
+            FileMode::ReadUpdate(_) | FileMode::WriteUpdate(false) | FileMode::AppendUpdate(_)
         ) {
             Err("update modes ('+') are not yet supported")
         } else {

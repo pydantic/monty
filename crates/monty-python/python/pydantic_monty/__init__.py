@@ -25,11 +25,14 @@ from ._monty import (
     MontyClassProxy,
     MontyClassTypeProxy,
     MontyComplete,
+    MontyConfigurationError,
+    MontyConnectError,
     MontyConversionError,
     MontyCrashedError,
     MontyDisconnectError,
     MontyError,
     MontyFileHandle,
+    MontyNamedTuple,
     MontyRefusedError,
     MontyRuntimeError,
     MontySession,
@@ -98,7 +101,10 @@ __all__ = (
     'MontyDisconnectError',
     'MontyError',
     'MontyFileHandle',
+    'MontyNamedTuple',
     'MontyRefusedError',
+    'MontyConfigurationError',
+    'MontyConnectError',
     'MontySession',
     'MontyShutdown',
     'MontySyntaxError',
@@ -266,6 +272,7 @@ ExcType = Literal[
     'IndexError',
     'KeyError',
     'RuntimeError',
+    'asyncio.exceptions.InvalidStateError',
     'NotImplementedError',
     'RecursionError',
     'AttributeError',
@@ -292,10 +299,12 @@ ExcType = Literal[
     'StopIteration',
     'SyntaxError',
     'TimeoutError',
+    'BlockingIOError',
     'TypeError',
     're.PatternError',
     'binascii.Error',
     'binascii.Incomplete',
+    'statistics.StatisticsError',
     'decimal.DecimalException',
     'decimal.Clamped',
     'decimal.InvalidOperation',
@@ -310,15 +319,21 @@ ExcType = Literal[
     'decimal.Overflow',
     'decimal.Underflow',
     'decimal.FloatOperation',
+    'pydantic_core._pydantic_core.ValidationError',
+    'pydantic_core._pydantic_core.PydanticSerializationError',
+    'pydantic.errors.PydanticUserError',
+    'pydantic.errors.PydanticSchemaGenerationError',
 ]
 """String names of Python exception types that Monty understands.
 
 Used by `ExternalExceptionData` to identify an exception by name rather than
 passing a concrete Python exception instance. Names match Python's built-in
 exception classes, except for `json.JSONDecodeError`, `tomllib.TOMLDecodeError`,
-`re.PatternError`, `binascii.Error`, `binascii.Incomplete`, `_csv.Error` and the
-`decimal` signals (`decimal.InvalidOperation`, ...), which are dotted to
-disambiguate from their `ValueError` / `Exception` / `ArithmeticError` parents.
+`asyncio.exceptions.InvalidStateError`, `re.PatternError`, `binascii.Error`, `binascii.Incomplete`, `statistics.StatisticsError`, `_csv.Error`, the
+`decimal` signals (`decimal.InvalidOperation`, ...) and the `pydantic` errors
+(`pydantic_core._pydantic_core.ValidationError`, ...), which are dotted to
+disambiguate from their `ValueError` / `Exception` / `ArithmeticError` /
+`RuntimeError` parents.
 """
 
 

@@ -1,0 +1,16 @@
+Use the pure-Python stat implementation without importing _stat.
+Permanent: Importing stat must not ask the host for an optional accelerator.
+
+--- a/stat.py
++++ b/stat.py
+@@ -218,10 +218,3 @@
+ STATX_ATTR_VERITY = 0x00100000
+ STATX_ATTR_DAX = 0x00200000
+ STATX_ATTR_WRITE_ATOMIC = 0x00400000
+-
+-
+-# If available, use C implementation
+-try:
+-    from _stat import *
+-except ImportError:
+-    pass

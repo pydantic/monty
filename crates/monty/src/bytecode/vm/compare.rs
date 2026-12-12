@@ -1,11 +1,13 @@
 //! Comparison operation helpers for the VM.
 
+use std::cmp::Ordering;
+
 use super::VM;
 use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     expressions::CmpOperator,
-    types::{CmpOrder, PyTrait},
+    types::{PyTrait, long_int::i64_cmp_f64},
     value::Value,
 };
 
@@ -35,6 +37,10 @@ impl VM<'_> {
 
     /// Executes direct `==`, preserving an arbitrary value returned by `__eq__`.
     pub(super) fn compare_eq(&mut self) -> Result<(), RunError> {
+        if self.compare_numeric(|ordering| ordering == Some(Ordering::Equal)) {
+            return Ok(());
+        }
+
         let this = self;
         let rhs = this.pop();
         defer_drop!(rhs, this);
@@ -48,6 +54,10 @@ impl VM<'_> {
 
     /// Executes direct `!=`; user `__ne__` dispatch is not yet supported.
     pub(super) fn compare_ne(&mut self) -> Result<(), RunError> {
+        if self.compare_numeric(|ordering| ordering != Some(Ordering::Equal)) {
+            return Ok(());
+        }
+
         let this = self;
         let rhs = this.pop();
         defer_drop!(rhs, this);
@@ -65,6 +75,16 @@ impl VM<'_> {
     /// unordered values such as `NaN` and incomparable operand types.
     #[inline]
     fn cmp_ordering(&mut self, op: CmpOperator, lhs: &Value, rhs: &Value) -> RunResult<bool> {
+        if let (Value::Int(a), Value::Int(b)) = (lhs, rhs) {
+            return Ok(match op {
+                CmpOperator::Lt => a < b,
+                CmpOperator::LtE => a <= b,
+                CmpOperator::Gt => a > b,
+                CmpOperator::GtE => a >= b,
+                _ => unreachable!("cmp_ordering reached with a non-ordering operator"),
+            });
+        }
+
         // A type whose ordering no `CmpOrder` describes (a `Counter` compares as
         // a multiset) answers the operator itself. Hooked in here rather than at
         // the opcode so the fused-assert path, which calls `cmp_values` directly,
@@ -86,22 +106,29 @@ impl VM<'_> {
             return Ok(result);
         }
 
-        match lhs.py_cmp(rhs, self)? {
-            CmpOrder::Ordered(ordering) => Ok(match op {
-                CmpOperator::Lt => ordering.is_lt(),
-                CmpOperator::LtE => ordering.is_le(),
-                CmpOperator::Gt => ordering.is_gt(),
-                CmpOperator::GtE => ordering.is_ge(),
-                // `cmp_values` calls this only for ordering operators.
-                _ => unreachable!("cmp_ordering reached with a non-ordering operator"),
-            }),
-            CmpOrder::Unordered => Ok(false),
-            CmpOrder::Incomparable => {
-                let left_type = lhs.py_type_name(self);
-                let right_type = rhs.py_type_name(self);
-                Err(ExcType::type_error_ordering(op.as_str(), &left_type, &right_type))
-            }
-        }
+        lhs.py_cmp(rhs, self)?
+            .test_order(op)
+            .ok_or_else(|| ExcType::type_error_ordering(op.as_str(), &lhs.py_type_name(self), &rhs.py_type_name(self)))
+    }
+
+    /// Compares immediate int/float pairs without owning heap references.
+    /// The callback receives `None` for NaN operands.
+    #[inline]
+    fn compare_numeric(&mut self, compare: impl FnOnce(Option<Ordering>) -> bool) -> bool {
+        let len = self.stack.len();
+        let ordering = match (&self.stack[len - 2], &self.stack[len - 1]) {
+            (Value::Int(lhs), Value::Int(rhs)) => Some(lhs.cmp(rhs)),
+            (Value::Float(lhs), Value::Float(rhs)) => lhs.partial_cmp(rhs),
+            // Casting integers to floats would lose precision above 2**53.
+            (Value::Int(lhs), Value::Float(rhs)) => i64_cmp_f64(*lhs, *rhs),
+            (Value::Float(lhs), Value::Int(rhs)) => i64_cmp_f64(*rhs, *lhs).map(Ordering::reverse),
+            _ => return false,
+        };
+        let result = compare(ordering);
+
+        self.stack[len - 2] = Value::Bool(result);
+        self.stack.truncate(len - 1);
+        true
     }
 
     /// Pops both operands and pushes a boolean comparison result.
@@ -110,6 +137,17 @@ impl VM<'_> {
         // Rejects a bad `OP` at compile time, which makes the `else` dead.
         const { assert!(CmpOperator::from_repr(OP).is_some(), "invalid CmpOperator operand") };
         let op = CmpOperator::from_repr(OP).expect("invalid CmpOperator operand");
+        let handled = match op {
+            CmpOperator::Lt => self.compare_numeric(|ordering| ordering.is_some_and(Ordering::is_lt)),
+            CmpOperator::LtE => self.compare_numeric(|ordering| ordering.is_some_and(Ordering::is_le)),
+            CmpOperator::Gt => self.compare_numeric(|ordering| ordering.is_some_and(Ordering::is_gt)),
+            CmpOperator::GtE => self.compare_numeric(|ordering| ordering.is_some_and(Ordering::is_ge)),
+            _ => false,
+        };
+        if handled {
+            return Ok(());
+        }
+
         let this = self;
 
         let rhs = this.pop();

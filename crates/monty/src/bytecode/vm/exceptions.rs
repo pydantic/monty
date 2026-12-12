@@ -17,7 +17,7 @@ use crate::{
     expressions::CmpOperator,
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     intern::{StaticStrings, StringId},
-    types::{LazyHeapSet, PyTrait, Type},
+    types::{LazyHeapSet, PyTrait, Tuple, Type, TypeRef},
     value::Value,
 };
 
@@ -162,7 +162,9 @@ impl VM<'_> {
             }
             // Exception type (e.g., `raise ValueError` instead of `raise ValueError()`)
             // Instantiate with no message
-            Value::Builtin(Builtins::ExcType(exc_type)) => SimpleException::new_none(*exc_type),
+            Value::Builtin(Builtins::Type(ty)) if let Some(exc_type) = ty.exc_type() => {
+                SimpleException::new_none(exc_type)
+            }
             // Invalid exception value
             _ => SimpleException::new_msg(ExcType::TypeError, "exceptions must derive from BaseException"),
         };
@@ -232,7 +234,9 @@ impl VM<'_> {
     fn exception_object(&mut self, value: Value) -> Result<Value, Value> {
         match value {
             Value::Ref(id) if matches!(self.heap.get(id), HeapData::Exception(_)) => Ok(value),
-            Value::Builtin(Builtins::ExcType(exc_type)) => Ok(self.allocate_exception(exc_type)),
+            Value::Builtin(Builtins::Type(ty)) if let Some(exc_type) = ty.exc_type() => {
+                Ok(self.allocate_exception(exc_type))
+            }
             other => Err(other),
         }
     }
@@ -289,7 +293,7 @@ impl VM<'_> {
                 self.set_exception_context(cursor, None);
                 break;
             }
-            self.heap.tracker.check_time_every(step)?;
+            self.heap.tracker().check_time_every(step)?;
             cursor = next;
         }
         self.heap.inc_ref(handled_id);
@@ -634,8 +638,7 @@ impl VM<'_> {
                     value.drop_with(this);
                 }
 
-                // Push the exception only for handlers that read it; cleanup
-                // handlers re-raise straight from `exception_stack`.
+                this.current_frame_mut().ip = handler_offset;
                 if pushes_exception {
                     let exc_for_stack = exc_value.clone_with_heap(this);
                     this.push(exc_for_stack);
@@ -663,10 +666,42 @@ impl VM<'_> {
                 };
                 this.exception_stack.push(caught);
 
-                // Jump to handler
-                this.current_frame_mut().ip = handler_offset;
-
                 return ExceptionHandlingResult::Caught;
+            }
+
+            // PEP 479 applies only after the body's handlers have declined the
+            // error. A normal generator return bypasses this path entirely.
+            if (this.current_frame.generator_activation.is_some()
+                || this.is_coroutine_frame(this.current_frame.function_id))
+                && error.is_stop_iteration()
+            {
+                error.drop_with(this);
+                let message = if this.current_frame.generator_activation.is_none() {
+                    "coroutine raised StopIteration"
+                } else if this.is_coroutine_frame(this.current_frame.function_id) {
+                    "async generator raised StopIteration"
+                } else {
+                    "generator raised StopIteration"
+                };
+                error = this.attach_frame_to_error(SimpleException::new_msg(ExcType::RuntimeError, message).into());
+                let RunError::Exc(exc) = &error else {
+                    unreachable!("catchable generator error")
+                };
+                let replacement = this.create_exception_value(exc);
+                let original = mem::replace(exc_value, replacement);
+                let Some(HeapReadOutput::Exception(object)) = exc_value.read_heap(this) else {
+                    unreachable!("PEP 479 replacement")
+                };
+                let original_id = original.into_ref_id().expect("materialized StopIteration");
+                this.heap.inc_ref(original_id);
+                let object = object.get_mut(this.heap);
+                object.set_cause(Some(original_id));
+                // Transfer the original owned reference to context; cause owns the clone.
+                object.set_context(Some(original_id));
+                let RunError::Exc(exc) = &mut error else {
+                    unreachable!("PEP 479 RuntimeError")
+                };
+                exc.object = Some(exc_value.clone_with_heap(this.heap));
             }
 
             // An escaping asyncio root error also cancels/drains unfinished
@@ -703,36 +738,6 @@ impl VM<'_> {
                 }
 
                 return ExceptionHandlingResult::Unhandled(error);
-            }
-
-            // PEP 479 applies only after the body's handlers have declined the
-            // error. A normal generator return bypasses this path entirely.
-            if this.current_frame.generator_activation.is_some() && error.is_stop_iteration() {
-                error.drop_with(this);
-                let message = if this.is_coroutine_frame(this.current_frame.function_id) {
-                    "async generator raised StopIteration"
-                } else {
-                    "generator raised StopIteration"
-                };
-                error = this.attach_frame_to_error(SimpleException::new_msg(ExcType::RuntimeError, message).into());
-                let RunError::Exc(exc) = &error else {
-                    unreachable!("catchable generator error")
-                };
-                let replacement = this.create_exception_value(exc);
-                let original = mem::replace(exc_value, replacement);
-                let Some(HeapReadOutput::Exception(object)) = exc_value.read_heap(this) else {
-                    unreachable!("PEP 479 replacement")
-                };
-                let original_id = original.into_ref_id().expect("materialized StopIteration");
-                this.heap.inc_ref(original_id);
-                let object = object.get_mut(this.heap);
-                object.set_cause(Some(original_id));
-                // Transfer the original owned reference to context; cause owns the clone.
-                object.set_context(Some(original_id));
-                let RunError::Exc(exc) = &mut error else {
-                    unreachable!("PEP 479 RuntimeError")
-                };
-                exc.object = Some(exc_value.clone_with_heap(this.heap));
             }
 
             // Get the caller's call-site offset before popping frame.
@@ -778,6 +783,11 @@ impl VM<'_> {
             }
             if should_return {
                 return ExceptionHandlingResult::Unhandled(error);
+            }
+            // Look up the caller's handler at the faulting call, not its return IP
+            // (which may already be outside the protected region).
+            if let Some(offset) = call_offset {
+                this.instruction_ip = offset as usize;
             }
         }
     }
@@ -850,49 +860,40 @@ impl VM<'_> {
     /// earlier element already matched (e.g. `except (TypeError, (ValueError,))`
     /// raising `TypeError` still raises the `TypeError` about catching classes).
     pub(super) fn check_exc_match(&self, exception: &Value, exc_type: &Value) -> Result<bool, RunError> {
-        let exc_type_enum = exception.py_type(self);
-        match exc_type {
-            // Single exception class.
-            Value::Builtin(Builtins::ExcType(handler_type)) => {
-                Ok(Self::exc_matches_handler(exc_type_enum, *handler_type))
-            }
-            // Flat tuple of exception classes. CPython does not descend into
-            // nested tuples in this position, so neither do we.
-            Value::Ref(id) => {
-                if let HeapData::Tuple(tuple) = self.heap.get(*id) {
-                    let mut matched = false;
-                    for v in tuple.as_slice() {
-                        match v {
-                            Value::Builtin(Builtins::ExcType(handler_type)) => {
-                                if !matched && Self::exc_matches_handler(exc_type_enum, *handler_type) {
-                                    matched = true;
-                                }
-                            }
-                            // A nested tuple or any non-exception value is
-                            // rejected exactly as CPython rejects it, even if a
-                            // previous element already matched.
-                            _ => return Err(ExcType::except_invalid_type_error()),
-                        }
-                    }
-                    Ok(matched)
-                } else {
-                    // A non-tuple heap value (e.g. an exception instance) is not
-                    // a valid exception type for an `except` clause.
-                    Err(ExcType::except_invalid_type_error())
-                }
-            }
-            // Any other value is invalid for an `except` clause.
-            _ => Err(ExcType::except_invalid_type_error()),
+        let raised = exception.py_type(self);
+        if let Some(handler) = self.exception_class(exc_type) {
+            return Ok(raised.is_subclass_of(handler, self.heap));
         }
+        // Flat tuple of exception classes. CPython does not descend into
+        // nested tuples in this position, so neither do we.
+        let Some(tuple) = exc_type.get_as::<Tuple>(self.heap) else {
+            // A non-tuple heap value (e.g. an exception instance) is not a
+            // valid exception type for an `except` clause.
+            return Err(ExcType::except_invalid_type_error());
+        };
+        let mut matched = false;
+        for value in tuple.as_slice() {
+            // A nested tuple or any non-exception value is rejected exactly as
+            // CPython rejects it, even if a previous element already matched.
+            let handler = self
+                .exception_class(value)
+                .ok_or_else(ExcType::except_invalid_type_error)?;
+            matched = matched || raised.is_subclass_of(handler, self.heap);
+        }
+        Ok(matched)
     }
 
-    /// Returns whether a raised exception's type is caught by `handler_type`.
+    /// The type `value` denotes if it is an exception class, for an `except` clause.
     ///
-    /// Helper shared by the single-class and flat-tuple arms of
-    /// [`check_exc_match`]; the raised value only matches when its type is an
-    /// exception that is a subclass of the handler's class.
-    fn exc_matches_handler(exc_type_enum: Type, handler_type: ExcType) -> bool {
-        matches!(exc_type_enum, Type::Exception(et) if et.is_subclass_of(handler_type))
+    /// Every native exception class carries an `ExcType`, so only a user class
+    /// needs its MRO walked.
+    fn exception_class(&self, value: &Value) -> Option<TypeRef> {
+        match TypeRef::from_value(value, self.heap)? {
+            native @ TypeRef::Native(ty) => ty.exc_type().is_some().then_some(native),
+            class => class
+                .is_subclass_of(TypeRef::Native(Type::BaseException), self.heap)
+                .then_some(class),
+        }
     }
 }
 

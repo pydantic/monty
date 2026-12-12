@@ -7,7 +7,7 @@ use crate::types::List;
 /// A shared reference cannot escape an externally owned allocation.
 #[cfg(heap_reader_compile_fail_test_protected_get_escape)]
 fn protected_get_escape(heap: &mut Heap) {
-    HeapReader::with(heap, &mut (), |heap, ()| {
+    HeapReader::with(heap, &ResourceTracker::default(), &mut (), |heap, ()| {
         let escaped = {
             let source = Box::new(123_u64);
             let protected = heap.protect(&*source);
@@ -21,7 +21,7 @@ fn protected_get_escape(heap: &mut Heap) {
 /// Shared access through an exclusive handle still borrows its source.
 #[cfg(heap_reader_compile_fail_test_protected_mut_get_escape)]
 fn protected_mut_get_escape(heap: &mut Heap) {
-    HeapReader::with(heap, &mut (), |heap, ()| {
+    HeapReader::with(heap, &ResourceTracker::default(), &mut (), |heap, ()| {
         let escaped = {
             let mut source = Box::new(123_u64);
             let protected = heap.protect_mut(&mut *source);
@@ -35,7 +35,7 @@ fn protected_mut_get_escape(heap: &mut Heap) {
 /// An exclusive reference cannot escape an externally owned allocation.
 #[cfg(heap_reader_compile_fail_test_protected_get_mut_escape)]
 fn protected_get_mut_escape(heap: &mut Heap) {
-    HeapReader::with(heap, &mut (), |heap, ()| {
+    HeapReader::with(heap, &ResourceTracker::default(), &mut (), |heap, ()| {
         let escaped = {
             let mut source = Box::new(123_u64);
             let protected = heap.protect_mut(&mut *source);
@@ -49,7 +49,7 @@ fn protected_get_mut_escape(heap: &mut Heap) {
 /// A shared protected reference excludes mutation through the original owner.
 #[cfg(heap_reader_compile_fail_test_protected_get_alias)]
 fn protected_get_alias(heap: &mut Heap) {
-    HeapReader::with(heap, &mut (), |heap, ()| {
+    HeapReader::with(heap, &ResourceTracker::default(), &mut (), |heap, ()| {
         let mut source = Box::new(123_u64);
         let protected = heap.protect(&*source);
         let borrowed = protected.get(heap);
@@ -61,7 +61,7 @@ fn protected_get_alias(heap: &mut Heap) {
 /// Shared access through an exclusive handle also excludes source mutation.
 #[cfg(heap_reader_compile_fail_test_protected_mut_get_alias)]
 fn protected_mut_get_alias(heap: &mut Heap) {
-    HeapReader::with(heap, &mut (), |heap, ()| {
+    HeapReader::with(heap, &ResourceTracker::default(), &mut (), |heap, ()| {
         let mut source = Box::new(123_u64);
         let protected = heap.protect_mut(&mut *source);
         let borrowed = protected.get(heap);
@@ -73,7 +73,7 @@ fn protected_mut_get_alias(heap: &mut Heap) {
 /// An exclusive protected reference excludes reads through the original owner.
 #[cfg(heap_reader_compile_fail_test_protected_get_mut_alias)]
 fn protected_get_mut_alias(heap: &mut Heap) {
-    HeapReader::with(heap, &mut (), |heap, ()| {
+    HeapReader::with(heap, &ResourceTracker::default(), &mut (), |heap, ()| {
         let mut source = Box::new(123_u64);
         let protected = heap.protect_mut(&mut *source);
         let borrowed = protected.get_mut(heap);
@@ -85,7 +85,7 @@ fn protected_get_mut_alias(heap: &mut Heap) {
 /// A field projection must preserve the protected source's lifetime.
 #[cfg(heap_reader_compile_fail_test_projected_get_escape)]
 fn projected_get_escape(heap: &mut Heap) {
-    HeapReader::with(heap, &mut (), |heap, ()| {
+    HeapReader::with(heap, &ResourceTracker::default(), &mut (), |heap, ()| {
         let escaped = {
             let source = Box::new((123_u64,));
             let protected = heap.protect(&*source);
@@ -100,7 +100,7 @@ fn projected_get_escape(heap: &mut Heap) {
 /// A slice projection cannot outlive its vector's allocation.
 #[cfg(heap_reader_compile_fail_test_slice_get_escape)]
 fn slice_get_escape(heap: &mut Heap) {
-    HeapReader::with(heap, &mut (), |heap, ()| {
+    HeapReader::with(heap, &ResourceTracker::default(), &mut (), |heap, ()| {
         let escaped = {
             let source = vec![123_u64];
             let protected = heap.protect(&source);
@@ -111,15 +111,15 @@ fn slice_get_escape(heap: &mut Heap) {
     });
 }
 
-/// A box projection cannot outlive its box's allocation.
+/// Borrowed box contents cannot outlive the box's allocation.
 #[cfg(heap_reader_compile_fail_test_box_get_escape)]
 fn box_get_escape(heap: &mut Heap) {
-    HeapReader::with(heap, &mut (), |heap, ()| {
+    HeapReader::with(heap, &ResourceTracker::default(), &mut (), |heap, ()| {
         let escaped = {
             let source = Box::new(123_u64);
             let protected = heap.protect(&source);
-            let boxed = protected.as_box_value();
-            boxed.get(heap)
+            let boxed = protected.get(heap);
+            boxed.as_ref()
         };
         assert_eq!(*escaped, 123);
     });
@@ -129,7 +129,7 @@ fn box_get_escape(heap: &mut Heap) {
 #[cfg(heap_reader_compile_fail_test_mutable_inner_swap)]
 #[expect(unused_mut, reason = "the rejected DerefMut operations would require mutable owners")]
 fn mutable_inner_swap(heap: &mut Heap) {
-    HeapReader::with(heap, &mut (), |heap, ()| {
+    HeapReader::with(heap, &ResourceTracker::default(), &mut (), |heap, ()| {
         let mut source = 123_u64;
         let mut outer = heap.protect_mut(&mut source);
         {
@@ -145,7 +145,7 @@ fn mutable_inner_swap(heap: &mut Heap) {
 #[cfg(heap_reader_compile_fail_test_shared_inner_swap)]
 #[expect(unused_mut, reason = "the rejected DerefMut operations would require mutable owners")]
 fn shared_inner_swap(heap: &mut Heap) {
-    HeapReader::with(heap, &mut (), |heap, ()| {
+    HeapReader::with(heap, &ResourceTracker::default(), &mut (), |heap, ()| {
         let source = 123_u64;
         let mut outer = heap.protect(&source);
         {
@@ -161,7 +161,7 @@ fn shared_inner_swap(heap: &mut Heap) {
 #[cfg(heap_reader_compile_fail_test_counted_inner_swap)]
 #[expect(unused_mut, reason = "the rejected DerefMut operations would require mutable owners")]
 fn counted_inner_swap(list_id: HeapId, heap: &mut Heap) {
-    HeapReader::with(heap, &mut (), |heap, ()| {
+    HeapReader::with(heap, &ResourceTracker::default(), &mut (), |heap, ()| {
         let HeapReadOutput::List(mut object) = heap.read(list_id) else {
             unreachable!()
         };
@@ -174,7 +174,7 @@ fn counted_inner_swap(list_id: HeapId, heap: &mut Heap) {
 /// A shared source borrow never authorizes payload mutation.
 #[cfg(heap_reader_compile_fail_test_readonly_mutation)]
 fn readonly_mutation(heap: &mut Heap) {
-    HeapReader::with(heap, &mut (), |heap, ()| {
+    HeapReader::with(heap, &ResourceTracker::default(), &mut (), |heap, ()| {
         let source = 123_u64;
         let protected = heap.protect(&source);
         *protected.get_mut(heap) = 456;
@@ -184,7 +184,7 @@ fn readonly_mutation(heap: &mut Heap) {
 /// A read-only capability cannot be upgraded by projecting a mutable field.
 #[cfg(heap_reader_compile_fail_test_readonly_mutable_projection)]
 fn readonly_mutable_projection(heap: &mut Heap) {
-    HeapReader::with(heap, &mut (), |heap, ()| {
+    HeapReader::with(heap, &ResourceTracker::default(), &mut (), |heap, ()| {
         let source = (123_u64,);
         let protected = heap.protect(&source);
         let read: &HeapRead<'_, (u64,)> = &protected;
@@ -196,7 +196,7 @@ fn readonly_mutable_projection(heap: &mut Heap) {
 /// Aliased capabilities still cannot create overlapping mutable and shared payload borrows.
 #[cfg(heap_reader_compile_fail_test_aliased_payload_borrows)]
 fn aliased_payload_borrows(heap: &mut Heap) {
-    HeapReader::with(heap, &mut (), |heap, ()| {
+    HeapReader::with(heap, &ResourceTracker::default(), &mut (), |heap, ()| {
         let mut source = 123_u64;
         let protected = heap.protect_mut(&mut source);
         let first: &HeapReadMut<'_, u64> = &protected;
@@ -209,7 +209,7 @@ fn aliased_payload_borrows(heap: &mut Heap) {
 /// Mutable field references retain the source borrow through the projection.
 #[cfg(heap_reader_compile_fail_test_projected_get_mut_escape)]
 fn projected_get_mut_escape(heap: &mut Heap) {
-    HeapReader::with(heap, &mut (), |heap, ()| {
+    HeapReader::with(heap, &ResourceTracker::default(), &mut (), |heap, ()| {
         let escaped = {
             let mut source = (123_u64,);
             let protected = heap.protect_mut(&mut source);
@@ -224,7 +224,7 @@ fn projected_get_mut_escape(heap: &mut Heap) {
 /// Replacing a vector is blocked while a projected slice reference is live.
 #[cfg(heap_reader_compile_fail_test_projection_live_borrow)]
 fn projection_live_borrow(heap: &mut Heap) {
-    HeapReader::with(heap, &mut (), |heap, ()| {
+    HeapReader::with(heap, &ResourceTracker::default(), &mut (), |heap, ()| {
         let mut source = vec![123_u64];
         let protected = heap.protect_mut(&mut source);
         let slice = protected.as_slice();

@@ -1,22 +1,38 @@
-use std::fmt::{self, Write as _};
+use std::{
+    collections::BTreeMap,
+    fmt::{self, Write as _},
+    io::ErrorKind,
+    mem,
+};
 
-use monty_types::{ModuleStub, TypeCheckingConfig, TypeCheckingFormat};
+use monty_types::{ModuleFile, ModuleStub, TypeCheckingConfig, TypeCheckingFormat};
 use ruff_db::{
     Db as _,
     diagnostic::{
-        Annotation, Diagnostic, DiagnosticFormat, DiagnosticId, DisplayDiagnosticConfig, DisplayDiagnostics,
-        UnifiedFile,
+        Annotation, Diagnostic, DiagnosticId, DisplayDiagnosticConfig, UnifiedFile,
+        render::{
+            AzureRenderer, ConciseRenderer, FullRenderer, GithubRenderer, GitlabRenderer, JsonLinesRenderer,
+            JsonRenderer, PylintRenderer, RdjsonRenderer, Renderer,
+        },
     },
     file_revision::FileRevision,
     files::{File, system_path_to_file},
-    system::{DbWithWritableSystem as _, SystemPath, SystemPathBuf},
+    system::{DbWithTestSystem as _, DbWithWritableSystem as _, SystemPath, SystemPathBuf},
 };
 use ruff_python_stdlib::identifiers::is_identifier;
 use ruff_text_size::{TextRange, TextSize};
 use salsa::Setter as _;
 use ty_python_semantic::{Db as _, check_file_unwrap};
 
-use crate::db::{MemoryDb, SRC_ROOT};
+use crate::{
+    db::{MemoryDb, SRC_ROOT},
+    import_files::package_dir,
+};
+
+/// Snippet checked by [`TypeChecker::warm_up`].
+const WARM_UP_SOURCE: &str = include_str!("warm_up.py");
+/// The hyphen makes it an invalid module name, so checked code cannot import the warm-up snippet.
+const WARM_UP_PATH: &str = "monty-warm-up.py";
 
 /// Definition of a source file.
 #[derive(Debug, Clone, Copy)]
@@ -50,6 +66,8 @@ pub struct TypeCheckContext<'a> {
 pub struct TypeChecker {
     db: MemoryDb,
     next_revision: u128,
+    /// Paths of file dependencies installed for the previous check.
+    import_paths: Vec<SystemPathBuf>,
 }
 
 impl TypeChecker {
@@ -78,6 +96,19 @@ impl TypeChecker {
         self.run_with(python_source, &context, config)
     }
 
+    /// Type checks a snippet touching every builtin, so the database already holds what any later check resolves.
+    ///
+    /// Use it to build a checker ahead of a session; it adds roughly 6 MiB to the checker.
+    /// The snippet is written under a path no import can name, so it stays invisible to checked code.
+    /// `Err` means the snippet no longer type-checks clean against the stubs; the checker is still usable.
+    pub fn warm_up(&mut self) -> Result<(), String> {
+        let source = SourceFile::new(WARM_UP_SOURCE, WARM_UP_PATH);
+        match self.run(&source, None, TypeCheckingConfig::default())? {
+            None => Ok(()),
+            Some(diagnostics) => Err(diagnostics.to_string()),
+        }
+    }
+
     /// [`run`](Self::run) with host module stubs and committed imports.
     /// The prelude precedes the stubs' star import so later bindings shadow imports as at runtime.
     /// Diagnostics use the snippet's original line numbers.
@@ -87,9 +118,22 @@ impl TypeChecker {
         context: &TypeCheckContext<'_>,
         config: TypeCheckingConfig,
     ) -> Result<Option<TypeCheckingDiagnostics<'a>>, String> {
+        self.run_with_imports(python_source, context, &BTreeMap::new(), config)
+    }
+
+    /// Checks the snippet with resolved file modules available for type inference.
+    /// `modules` is keyed by dotted module name; imported bodies are not checked separately.
+    pub fn run_with_imports<'a>(
+        &'a mut self,
+        python_source: &SourceFile<'_>,
+        context: &TypeCheckContext<'_>,
+        modules: &BTreeMap<String, ModuleFile>,
+        config: TypeCheckingConfig,
+    ) -> Result<Option<TypeCheckingDiagnostics<'a>>, String> {
         let src_root = SystemPathBuf::from(SRC_ROOT);
         let main_path = src_root.join(python_source.path);
         let main_source = python_source.source_code;
+        self.install_imports(&src_root, &main_path, modules)?;
 
         for (path, source) in stub_files(context.module_stubs)? {
             self.write_root_file(&src_root.join(path), source)?;
@@ -171,6 +215,59 @@ impl TypeChecker {
         }
     }
 
+    /// Replaces the previous check's file imports rather than retaining unresolved modules.
+    fn install_imports(
+        &mut self,
+        root: &SystemPath,
+        main: &SystemPath,
+        modules: &BTreeMap<String, ModuleFile>,
+    ) -> Result<(), String> {
+        let paths = modules
+            .iter()
+            .map(|(name, file)| {
+                ModuleStub::validate_module(name).map_err(to_string)?;
+                let stem = name.replace('.', "/");
+                let extension = if file.is_stub() { "pyi" } else { "py" };
+                let path = if package_dir(&file.path).is_some() {
+                    root.join(format!("{stem}/__init__.{extension}"))
+                } else {
+                    root.join(format!("{stem}.{extension}"))
+                };
+                Ok((path, file.source.as_str()))
+            })
+            .collect::<Result<BTreeMap<_, _>, String>>()?;
+        if paths.contains_key(&SystemPath::absolute(main, root)) {
+            return Err(format!("script `{main}` collides with an imported module"));
+        }
+        for path in mem::take(&mut self.import_paths) {
+            if !paths.contains_key(&path) {
+                self.remove_import(root, &path)?;
+            }
+        }
+        for (path, source) in paths {
+            self.write_root_file(&path, source)?;
+            self.import_paths.push(path);
+        }
+        Ok(())
+    }
+
+    /// Removes empty ancestor directories so ty cannot resolve a stale namespace package.
+    fn remove_import(&mut self, root: &SystemPath, path: &SystemPath) -> Result<(), String> {
+        self.db.remove_file(path).map_err(to_string)?;
+        let fs = self.db.test_system().memory_file_system();
+        let mut ancestor = path.parent();
+        while let Some(dir) = ancestor.filter(|dir| *dir != root) {
+            match fs.remove_directory(dir) {
+                Ok(()) => ancestor = dir.parent(),
+                Err(err) if err.kind() == ErrorKind::DirectoryNotEmpty => break,
+                Err(err) => return Err(to_string(err)),
+            }
+        }
+        File::sync_path(&mut self.db, path);
+        self.bump_revisions(path);
+        Ok(())
+    }
+
     /// Write a source file and invalidate cached queries for its path.
     fn write_root_file(&mut self, path: &SystemPathBuf, source: &str) -> Result<File, String> {
         self.db.write_file(path, source).map_err(to_string)?;
@@ -243,22 +340,20 @@ pub struct TypeCheckingDiagnostics<'a> {
 
 impl fmt::Display for TypeCheckingDiagnostics<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let format = match self.config.format {
-            TypeCheckingFormat::Full => DiagnosticFormat::Full,
-            TypeCheckingFormat::Concise => DiagnosticFormat::Concise,
-            TypeCheckingFormat::Azure => DiagnosticFormat::Azure,
-            TypeCheckingFormat::Json => DiagnosticFormat::Json,
-            TypeCheckingFormat::JsonLines => DiagnosticFormat::JsonLines,
-            TypeCheckingFormat::Rdjson => DiagnosticFormat::Rdjson,
-            TypeCheckingFormat::Pylint => DiagnosticFormat::Pylint,
-            TypeCheckingFormat::Gitlab => DiagnosticFormat::Gitlab,
-            TypeCheckingFormat::Github => DiagnosticFormat::Github,
-        };
-
-        let config = DisplayDiagnosticConfig::new("monty")
-            .format(format)
-            .color(self.config.color);
-        DisplayDiagnostics::new(&self.type_checker.db, &config, &self.diagnostics).fmt(f)
+        let config = DisplayDiagnosticConfig::new("monty").color(self.config.color);
+        let db = &self.type_checker.db;
+        let diagnostics = &self.diagnostics;
+        match self.config.format {
+            TypeCheckingFormat::Full => FullRenderer::new(db, &config).render(f, diagnostics),
+            TypeCheckingFormat::Concise => ConciseRenderer::new(db, &config).render(f, diagnostics),
+            TypeCheckingFormat::Azure => AzureRenderer::new(db, &config).render(f, diagnostics),
+            TypeCheckingFormat::Json => JsonRenderer::new(db, &config).render(f, diagnostics),
+            TypeCheckingFormat::JsonLines => JsonLinesRenderer::new(db, &config).render(f, diagnostics),
+            TypeCheckingFormat::Rdjson => RdjsonRenderer::new(db, &config).render(f, diagnostics),
+            TypeCheckingFormat::Pylint => PylintRenderer::new(db, &config).render(f, diagnostics),
+            TypeCheckingFormat::Gitlab => GitlabRenderer::new(db, &config).render(f, diagnostics),
+            TypeCheckingFormat::Github => GithubRenderer::new(db, &config).render(f, diagnostics),
+        }
     }
 }
 

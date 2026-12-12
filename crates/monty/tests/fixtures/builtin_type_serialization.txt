@@ -103,3 +103,8 @@ DecimalContext 103
 DecimalSignalDict 104
 DecimalContextManager 105
 ForwardRef 106
+ClassMethod 172
+StaticMethod 173
+MethodDescriptor 174
+Super 175
+TypeAdapter 176

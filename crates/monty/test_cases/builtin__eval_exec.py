@@ -91,17 +91,17 @@ try:
     eval('x', [])
     assert False, 'expected TypeError'
 except TypeError as e:
-    assert str(e) == 'globals must be a real dict; try eval(expr, {}, mapping)'
+    assert str(e) == 'globals must be a real dict or a frozendict; try eval(expr, {}, mapping)'
 try:
     eval('x', 1)
     assert False, 'expected TypeError'
 except TypeError as e:
-    assert str(e) == 'globals must be a dict'
+    assert str(e) == 'globals must be a dict or a frozendict'
 try:
     exec('x', [])
     assert False, 'expected TypeError'
 except TypeError as e:
-    assert str(e) == 'exec() globals must be a dict, not list'
+    assert str(e) == 'exec() globals must be a dict or a frozendict, not list'
 try:
     eval('x', {}, 3)
     assert False, 'expected TypeError'
@@ -144,6 +144,36 @@ try:
     assert False, 'expected SyntaxError'
 except SyntaxError as e:
     assert str(e) == "'await' outside function (<string>, line 4)"
+try:
+    exec('def f():\n    await x')
+    assert False, 'expected SyntaxError'
+except SyntaxError as e:
+    assert str(e) == "'await' outside async function (<string>, line 2)"
+try:
+    exec('f = lambda: await x')
+    assert False, 'expected SyntaxError'
+except SyntaxError as e:
+    assert str(e) == "'await' outside async function (<string>, line 1)"
+try:
+    exec('async def f():\n    def g():\n        await x')
+    assert False, 'expected SyntaxError'
+except SyntaxError as e:
+    assert str(e) == "'await' outside async function (<string>, line 3)"
+try:
+    exec('def g():\n    x = await y\n    yield x')
+    assert False, 'expected SyntaxError'
+except SyntaxError as e:
+    assert str(e) == "'await' outside async function (<string>, line 2)"
+try:
+    eval('await x')
+    assert False, 'expected SyntaxError'
+except SyntaxError as e:
+    assert str(e) == "'await' outside function (<string>, line 1)"
+try:
+    eval('lambda: await x')
+    assert False, 'expected SyntaxError'
+except SyntaxError as e:
+    assert str(e) == "'await' outside async function (<string>, line 1)"
 try:
     eval(b'\xff')
     assert False, 'expected SyntaxError'

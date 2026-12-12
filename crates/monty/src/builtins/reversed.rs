@@ -35,6 +35,13 @@ pub fn builtin_reversed(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResul
         return Err(ExcType::type_error_not_reversible(&sequence.py_type_name(vm)));
     }
     if let Value::Ref(id) = sequence {
+        if let HeapData::List(list) = vm.heap.get(*id) {
+            let iterator = crate::types::list::ListIterator::reversed(*id, list.len());
+            vm.heap.inc_ref(*id);
+            return Ok(CallResult::Value(Value::Ref(
+                vm.heap.allocate(HeapData::ListIterator(iterator)),
+            )));
+        }
         if let HeapData::Range(range) = vm.heap.get(*id) {
             let range = *range;
             return Ok(CallResult::Value(RangeIterator::allocate_reversed(range, vm)));
@@ -67,8 +74,8 @@ pub fn builtin_reversed(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResul
         [
             sequence.clone_with_heap(vm.heap),
             Value::Builtin(Builtins::Function(BuiltinsFunctions::Len)),
-            Value::Builtin(Builtins::ExcType(ExcType::StopIteration)),
-            Value::Builtin(Builtins::ExcType(ExcType::IndexError)),
+            Value::Builtin(Builtins::Type(crate::types::Type::StopIteration)),
+            Value::Builtin(Builtins::Type(crate::types::Type::IndexError)),
         ],
     )
 }

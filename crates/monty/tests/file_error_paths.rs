@@ -113,8 +113,7 @@ f.readline()
 }
 
 // ---------------------------------------------------------------------------
-// Iteration loads the buffer through its own effects (`BufferLoad` for the
-// `ForIter` opcode, `FileNext` for the `next()` builtin). A host failure must
+// Iteration loads the buffer through `FileNext` for both `for` and `next()`. A host failure must
 // surface at the loop / call and leave the file ready to retry, and the
 // empty-file reply (interned `""`) must exhaust the iterator cleanly.
 // ---------------------------------------------------------------------------
@@ -166,6 +165,64 @@ except OSError as exc:
             ]),
         ])
     );
+}
+
+/// Snapshot an unread file and resume with data, EOF or an error. As in the
+/// upstream v16 fixtures, a second iterator must still exhaust normally.
+#[test]
+fn pending_file_iteration() {
+    let lines = MontyObject::list([MontyObject::string("a\n"), MontyObject::string("b")]);
+    for (expr, nonempty, empty) in [
+        ("[line for line in f]", lines, MontyObject::list([])),
+        (
+            "next(f, ['fallback'])",
+            MontyObject::string("a\n"),
+            MontyObject::list([MontyObject::string("fallback")]),
+        ),
+    ] {
+        let code = format!(
+            r"
+class Empty:
+    def __iter__(self): return self
+    def __next__(self): raise StopIteration('done')
+f = open('/x')
+try:
+    result = {expr}
+except OSError as exc:
+    result = str(exc)
+assert [x for x in Empty()] == []
+result"
+        );
+        let runner = MontyRun::new(code, "test.py", vec![], CompileOptions::default()).unwrap();
+        let progress = runner
+            .start(vec![], ResourceTracker::default(), PrintWriter::Disabled)
+            .unwrap()
+            .into_os_call()
+            .unwrap()
+            .resume(MontyObject::file_handle(file_handle("/x", "r")), PrintWriter::Disabled)
+            .unwrap();
+        let bytes = dump("test.py", None, &[], SessionRef::Running(&progress)).unwrap();
+        for (reply, expected) in [
+            (MontyObject::string("a\nb").into(), nonempty),
+            (MontyObject::string("").into(), empty),
+            (
+                ExtFunctionResult::Error(MontyException::new(ExcType::OSError, Some("transient".into()))),
+                MontyObject::string("transient"),
+            ),
+        ] {
+            let Session::Running(progress) = Dump::load(&bytes).unwrap().state else {
+                panic!("expected running session")
+            };
+            let call = progress.into_os_call().unwrap();
+            assert_eq!(call.function_call.name(), "Path.read_text");
+            let result = call
+                .resume(reply, PrintWriter::Disabled)
+                .unwrap()
+                .into_complete()
+                .unwrap();
+            assert_eq!(result, expected);
+        }
+    }
 }
 
 #[test]
@@ -292,8 +349,13 @@ except OSError:
 f.tell()
 ";
     let host_exc = MontyException::new(ExcType::OSError, Some("io".to_owned()));
-    let result = run_with_open_then_io(code, "Path.append_bytes", file_handle("/x.bin", "wb"), host_exc.into())
-        .expect("script should complete");
+    let result = run_with_open_then_io(
+        code,
+        "Path.write_bytes_at",
+        file_handle("/x.bin", "wb"),
+        host_exc.into(),
+    )
+    .expect("script should complete");
     assert_eq!(result, MontyObject::int(0));
 }
 

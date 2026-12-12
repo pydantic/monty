@@ -41,6 +41,7 @@ def sources():
             REPO / 'crates/monty/tests/asynccontextmanager_contract.rs',
             REPO / 'crates/monty/tests/generator_runtime/support.rs',
             REPO / 'crates/monty-js/scripts/build-component.mjs',
+            REPO / 'crates/monty-js/scripts/component-assets.ts',
             REPO / 'crates/monty-js/package.json',
             REPO / 'crates/monty-js/package-lock.json',
         ]
@@ -84,7 +85,7 @@ def preflight(suite='regression'):
         for name, case in json.loads((frozen / 'contract.json').read_text())['cases'].items()
     }
     cases.update(replay.strict_json((ROOT / 'cases.json').read_text()))
-    replay.check(len(cases) == 32, 'unexpected case inventory')
+    replay.check(len(cases) == 33, 'unexpected case inventory')
     if suite == 'asynccontextmanager':
         cases = replay.strict_json((ROOT / 'asynccontextmanager.json').read_text())
         replay.check(

@@ -12,11 +12,11 @@ use crate::{
         ModuleFunctions,
         anyio::{self, AnyioFunctions},
     },
-    types::BoundMethod,
-    value::{EitherStr, Value},
+    types::{BoundMethod, str::PyStr},
+    value::Value,
 };
 
-impl VM<'_> {
+impl<'h> VM<'h> {
     pub(crate) fn is_anyio_scope(&self, id: HeapId) -> bool {
         matches!(self.heap.get(id), HeapData::ExternalFuture(f) if f.cancel_scope.is_some())
     }
@@ -51,9 +51,9 @@ impl VM<'_> {
         f.cancel_scope.as_ref().expect("scope carrier")
     }
 
-    pub(crate) fn anyio_scope_attr(&mut self, id: HeapId, attr: &EitherStr) -> Option<CallResult> {
+    pub(crate) fn anyio_scope_attr(&mut self, id: HeapId, attr: &PyStr<'h>) -> Option<CallResult> {
         let scope = self.scope(id);
-        let value = match attr.as_str(self.interns) {
+        let value = match attr.as_str(self) {
             "cancel_called" => Value::Bool(scope.cancel_called),
             "cancelled_caught" => Value::Bool(scope.cancelled_caught),
             "shield" => Value::Bool(scope.shield),
@@ -74,8 +74,8 @@ impl VM<'_> {
         Some(CallResult::Value(value))
     }
 
-    pub(crate) fn call_anyio_scope(&mut self, id: HeapId, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        let function = match attr.as_str(self.interns) {
+    pub(crate) fn call_anyio_scope(&mut self, id: HeapId, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
+        let function = match attr.as_str(self) {
             "cancel" => Some(AnyioFunctions::ScopeCancel),
             "__enter__" => Some(AnyioFunctions::ScopeEnter),
             "__exit__" => Some(AnyioFunctions::ScopeExit),
@@ -83,7 +83,7 @@ impl VM<'_> {
         };
         let Some(function) = function else {
             args.drop_with(self);
-            return Err(ExcType::attribute_error("CancelScope", attr.as_str(self.interns)));
+            return Err(ExcType::attribute_error("CancelScope", attr.as_str(self)));
         };
         self.heap.inc_ref(id);
         anyio::call(self, function, args.prepend(Value::Ref(id)))
@@ -283,6 +283,10 @@ impl VM<'_> {
         }
         self.cancel_queue_operation(task);
         let signal = self.scope_signal(scope);
+        if self.detach_observer(wait, task) {
+            self.deliver_awaiter_failure(Awaiter::Task(task), signal);
+            return;
+        }
         let HeapReadOutput::ExternalFuture(f) = self.heap.read(wait) else {
             // Gather routes own their downstream. Fail the route, preserving
             // inherited descendant lifetime roots for the normal drain policy.

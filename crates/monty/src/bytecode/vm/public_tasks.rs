@@ -9,14 +9,18 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     heap::{DropWithContext, HeapData, HeapId, HeapReadOutput},
     modules::{ModuleFunctions, asyncio::AsyncioFunctions},
-    types::BoundMethod,
-    value::{EitherStr, Value},
+    types::{BoundMethod, str::PyStr},
+    value::Value,
 };
 
-impl VM<'_> {
+impl<'h> VM<'h> {
     /// Admit independently of experimental scopes. The live scheduler owns the
     /// outcome root even when the last guest handle is discarded.
     pub(crate) fn spawn_public_task(&mut self, value: &Value) -> RunResult<Value> {
+        let name = self.allocate_task_name();
+        self.spawn_named_task(value, name)
+    }
+    pub(crate) fn spawn_named_task(&mut self, value: &Value, name: String) -> RunResult<Value> {
         if self.native_cancel_reason().is_some()
             || self
                 .scheduler
@@ -36,7 +40,10 @@ impl VM<'_> {
             .spawn(self.heap, *coroutine, None)
             .ok_or_else(ExcType::cannot_reuse_already_awaited_coroutine)?;
         let mut future = ExternalFuture::new_pending(CallId::new(u32::MAX), None);
+        self.heap.inc_ref(*coroutine);
         future.public_task = Some(PublicTask {
+            name,
+            source: Some(*coroutine),
             task: Some(task),
             cancelled: false,
             waiters: Vec::new(),
@@ -52,7 +59,7 @@ impl VM<'_> {
         Ok(Value::Ref(id))
     }
 
-    pub(crate) fn public_task_method(&mut self, id: HeapId, attr: &EitherStr) -> Option<CallResult> {
+    pub(crate) fn public_task_method(&mut self, id: HeapId, attr: &PyStr<'h>) -> Option<CallResult> {
         let HeapData::ExternalFuture(future) = self.heap.get(id) else {
             return None;
         };
@@ -70,7 +77,10 @@ impl VM<'_> {
             return self.task_group_method(id, attr);
         }
         future.public_task.as_ref()?;
-        let function = match attr.as_str(self.interns) {
+        let function = match attr.as_str(self) {
+            "get_name" => AsyncioFunctions::TaskGetName,
+            "set_name" => AsyncioFunctions::TaskSetName,
+            "get_coro" => AsyncioFunctions::TaskGetCoro,
             "done" => AsyncioFunctions::TaskDone,
             "cancelled" => AsyncioFunctions::TaskCancelled,
             "cancel" => AsyncioFunctions::TaskCancel,
@@ -88,31 +98,77 @@ impl VM<'_> {
         )))
     }
 
-    pub(crate) fn call_public_task(&mut self, id: HeapId, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        let name = attr.as_str(self.interns).to_owned();
-        if !matches!(name.as_str(), "done" | "cancelled" | "cancel" | "result" | "exception") {
+    pub(crate) fn call_public_task(&mut self, id: HeapId, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
+        let name = attr.as_str(self).to_owned();
+        if !matches!(
+            name.as_str(),
+            "done" | "cancelled" | "cancel" | "result" | "exception" | "get_name" | "set_name" | "get_coro"
+        ) {
             args.drop_with(self);
             return Err(ExcType::attribute_error("Task", &name));
         }
-        args.check_zero_args(&name, self.heap)?;
+        if name == "set_name" {
+            let value = args.get_one_arg("Task.set_name", self.heap)?;
+            let text = crate::modules::asyncio::value_to_string(&value, self);
+            value.drop_with(self);
+            let text = text?;
+            let HeapReadOutput::ExternalFuture(future) = self.heap.read(id) else {
+                unreachable!()
+            };
+            future
+                .get_mut(self.heap)
+                .public_task
+                .as_mut()
+                .expect("public task")
+                .name = text;
+            return Ok(CallResult::Value(Value::None));
+        }
+        let reason = if name == "cancel" {
+            let msg = args.get_zero_one_arg("Task.cancel", self.heap)?;
+            Some(crate::modules::asyncio::cancel_reason(msg, self)?)
+        } else {
+            args.check_zero_args(&name, self.heap)?;
+            None
+        };
         let HeapReadOutput::ExternalFuture(future) = self.heap.read(id) else {
             unreachable!()
         };
         let public = future.get(self.heap).public_task.as_ref().expect("public task");
         let value = match name.as_str() {
+            "get_name" => {
+                self.heap.tracker().check_allocation(public.name.len())?;
+                let name = public.name.clone();
+                Value::from_str(name, self.heap)
+            }
+            "get_coro" => {
+                if let Some(id) = public.source {
+                    self.heap.inc_ref(id);
+                    Value::Ref(id)
+                } else {
+                    Value::None
+                }
+            }
             "done" => Value::Bool(public.task.is_none()),
             "cancelled" => Value::Bool(public.cancelled),
             "cancel" => {
                 let task = public.task;
                 drop(future);
                 if let Some(task) = task {
-                    self.cancel_public_task(task);
+                    self.cancel_public_task_reason(task, reason.as_deref().expect("cancel reason"));
                 }
                 return Ok(CallResult::Value(Value::Bool(task.is_some())));
             }
             _ => match &future.get(self.heap).state {
                 ExternalFutureState::Pending { .. } => {
-                    return Err(SimpleException::new_msg(ExcType::RuntimeError, "Result is not ready.").into());
+                    return Err(SimpleException::new_msg(
+                        ExcType::InvalidStateError,
+                        if name == "result" {
+                            "Result is not set."
+                        } else {
+                            "Exception is not set."
+                        },
+                    )
+                    .into());
                 }
                 ExternalFutureState::Resolved(value) => {
                     if name == "exception" {
@@ -174,6 +230,24 @@ impl VM<'_> {
                     }
                 }
             }
+            // Cancel every reachable task, but never add a drain dependency
+            // that closes a cycle. The last join must detach to start unwinding.
+            pending.extend(targets.iter().copied());
+            targets.retain(|target| {
+                let mut stack = vec![*target];
+                let mut seen = ahash::AHashSet::new();
+                while let Some(id) = stack.pop() {
+                    if id == task {
+                        return false;
+                    }
+                    if seen.insert(id)
+                        && let Some(deps) = self.scheduler.public_gather_waits.get(&id)
+                    {
+                        stack.extend(deps.iter().copied());
+                    }
+                }
+                true
+            });
             if !targets.is_empty() {
                 self.scheduler
                     .public_gather_waits
@@ -181,7 +255,7 @@ impl VM<'_> {
                     .or_default()
                     .extend(targets.iter().copied());
             }
-            pending.extend(targets);
+
             pending.extend(
                 self.scheduler
                     .owned_subtree(task, self.heap)
@@ -213,7 +287,9 @@ impl VM<'_> {
         };
         let public = future.public_task.as_ref().expect("public task");
         if matches!(awaiter, Awaiter::Task(task) if public.task == Some(*task)) {
-            return Err(SimpleException::new_msg(ExcType::RuntimeError, "Task cannot await on itself").into());
+            return Err(
+                SimpleException::new_msg(ExcType::RuntimeError, "Task cannot await on itself: pending Task").into(),
+            );
         }
         Ok(())
     }

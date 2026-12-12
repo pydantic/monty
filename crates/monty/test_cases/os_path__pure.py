@@ -13,14 +13,15 @@ from os.path import join, splitext
 from pathlib import Path
 
 # === import forms ===
-assert os.path is not None
+assert os.path is posixpath
 assert posixpath.join('a', 'b') == 'a/b'
 assert os_path_alias.join('a', 'b') == 'a/b'
 assert join('a', 'b') == 'a/b'
 assert splitext('a.b') == ('a', '.b')
 import os.path as osp
 
-assert osp.join('a', 'b') == 'a/b'
+assert osp is os_path_alias
+assert osp is posixpath
 
 # === constants ===
 assert os.path.sep == '/'
@@ -46,7 +47,11 @@ assert os.path.join('a', '', 'b') == 'a/b'
 assert os.path.join('/a', 'b', 'c') == '/a/b/c'
 assert os.path.join('a', 'b', '/c', 'd') == '/c/d'
 assert os.path.join('', '') == ''
-assert os.path.join(a='x') == 'x'
+try:
+    os.path.join(a='x')
+    assert False, 'expected TypeError'
+except TypeError as exc:
+    assert str(exc) == "join() got some positional-only arguments passed as keyword arguments: 'a'"
 assert os.path.join(Path('a'), 'b') == 'a/b'
 assert os.path.join('a', Path('b')) == 'a/b'
 assert os.path.join(b'a', b'b') == b'a/b'
@@ -126,7 +131,11 @@ assert os.path.split('a/') == ('a', '')
 assert os.path.split('a/b') == ('a', 'b')
 assert os.path.split('//a//b//') == ('//a//b', '')
 assert os.path.split('/a//') == ('/a', '')
-assert os.path.split(p='a/b') == ('a', 'b')
+try:
+    os.path.split(p='a/b')
+    assert False, 'expected split to reject keyword arguments'
+except TypeError as e:
+    assert str(e) == "split() got some positional-only arguments passed as keyword arguments: 'p'"
 assert os.path.split(Path('a/b')) == ('a', 'b')
 assert os.path.split(b'a/b') == (b'a', b'b')
 assert os.path.basename('') == ''
@@ -204,7 +213,11 @@ assert os.path.splitroot('///') == ('', '/', '//')
 assert os.path.splitroot('//a') == ('', '//', 'a')
 assert os.path.splitroot('///a') == ('', '/', '//a')
 assert os.path.splitroot('a') == ('', '', 'a')
-assert os.path.splitroot(p='a') == ('', '', 'a')
+try:
+    os.path.splitroot(p='a')
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == 'posix._path_splitroot_ex() takes no keyword arguments'
 assert os.path.splitroot(b'//a') == (b'', b'//', b'a')
 try:
     os.path.splitroot(1)
@@ -215,12 +228,12 @@ try:
     os.path.splitroot()
     assert False, 'expected TypeError'
 except TypeError as e:
-    assert str(e) == "_path_splitroot_ex() missing required argument 'p' (pos 1)"
+    assert str(e) == 'posix._path_splitroot_ex() takes exactly one argument (0 given)'
 try:
     os.path.splitroot('a', 'b')
     assert False, 'expected TypeError'
 except TypeError as e:
-    assert str(e) == '_path_splitroot_ex() takes at most 1 argument (2 given)'
+    assert str(e) == 'posix._path_splitroot_ex() takes exactly one argument (2 given)'
 
 # === isabs / normcase ===
 assert os.path.isabs('') == False
@@ -231,7 +244,11 @@ assert os.path.isabs(b'/x') == True
 assert os.path.isabs(b'') == False
 assert os.path.isabs(Path('/x')) == True
 assert os.path.isabs(Path('x')) == False
-assert os.path.isabs(s='/') == True
+try:
+    os.path.isabs(s='/')
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == "isabs() got some positional-only arguments passed as keyword arguments: 's'"
 assert os.path.normcase('/A/b') == '/A/b'
 assert os.path.normcase(b'A') == b'A'
 assert os.path.normcase(Path('/x')) == '/x'
@@ -432,6 +449,11 @@ except TypeError as e:
     assert str(e) == "'int' object is not iterable"
 
 # === commonprefix ===
+try:
+    os.path.commonprefix(m=[])
+    assert False, 'expected commonprefix to reject keyword arguments'
+except TypeError as e:
+    assert str(e) == "commonprefix() got some positional-only arguments passed as keyword arguments: 'm'"
 assert os.path.commonprefix([]) == ''
 assert os.path.commonprefix(['abc', 'abd']) == 'ab'
 assert os.path.commonprefix(['a', 'a']) == 'a'
@@ -439,7 +461,7 @@ assert os.path.commonprefix(['', 'a']) == ''
 assert os.path.commonprefix(['é1', 'é2']) == 'é'
 assert os.path.commonprefix('abc') == ''
 assert os.path.commonprefix(('ab',)) == 'ab'
-assert os.path.commonprefix(m=['xy', 'xz']) == 'x'
+assert os.path.commonprefix(['xy', 'xz']) == 'x'
 assert os.path.commonprefix([b'abc', b'abd']) == b'ab'
 assert os.path.commonprefix([Path('a/b'), 'a/c']) == 'a/'
 assert os.path.commonprefix(['ab', Path('ab')]) == 'ab'
@@ -524,7 +546,7 @@ try:
 except AttributeError as e:
     assert str(e) == "'int' object has no attribute 'st_ino'"
 try:
-    os.path.samestat(s1=1.5, s2=2)
+    os.path.samestat(1.5, 2)
     assert False, 'expected AttributeError'
 except AttributeError as e:
     assert str(e) == "'float' object has no attribute 'st_ino'"
@@ -533,6 +555,12 @@ try:
     assert False, 'expected TypeError'
 except TypeError as e:
     assert str(e) == "samestat() missing 2 required positional arguments: 's1' and 's2'"
+for bad_kwargs in ({'s1': None, 's2': None}, {'unknown': [], 's2': [], 's1': []}):
+    try:
+        os.path.samestat(**bad_kwargs)
+        assert False, 'expected samestat to reject keyword arguments'
+    except TypeError as e:
+        assert str(e) == "samestat() got some positional-only arguments passed as keyword arguments: 's1, s2'"
 
 
 # any object with the two attributes will do

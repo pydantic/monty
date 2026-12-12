@@ -100,12 +100,12 @@ for bad in ['bad', [], None, NotImplemented, convertible]:
         int(convertible)
         assert False, 'expected __int__ result validation'
     except TypeError as exc:
-        assert str(exc) == f'__int__ returned non-int (type {type(bad).__name__})'
+        assert str(exc) == f'Convertible.__int__() must return an int, not {type(bad).__name__}'
     try:
         float(convertible)
         assert False, 'expected __float__ result validation'
     except TypeError as exc:
-        assert str(exc) == f'Convertible.__float__ returned non-float (type {type(bad).__name__})'
+        assert str(exc) == f'Convertible.__float__() must return a float, not {type(bad).__name__}'
     assert calls == ['int', 'float']
 
 convertible.real = 1
@@ -113,7 +113,7 @@ try:
     float(convertible)
     assert False, 'expected an integer __float__ result to fail'
 except TypeError as exc:
-    assert str(exc) == 'Convertible.__float__ returned non-float (type int)'
+    assert str(exc) == 'Convertible.__float__() must return a float, not int'
 
 # Rounding hooks take precedence over float and index conversion.
 for name, operation in [('__floor__', math.floor), ('__ceil__', math.ceil), ('__trunc__', math.trunc)]:
@@ -288,7 +288,7 @@ for operation in index_consumers:
         operation(Index([]))
         assert False, 'expected invalid __index__ result'
     except TypeError as exc:
-        assert str(exc) == '__index__ returned non-int (type list)'
+        assert str(exc) == 'Index.__index__() must return an int, not list'
     DisabledIndex = type('DisabledIndex', (), {'__index__': None})
     try:
         operation(DisabledIndex())

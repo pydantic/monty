@@ -2,8 +2,7 @@
 
 `deque`, `namedtuple`, `defaultdict`, and `Counter` are implemented and
 feature-complete against CPython 3.14 apart from the divergences below. The
-exact supported surface is pinned by the custom typeshed stub
-(`crates/monty-typeshed/custom/collections/__init__.pyi`) and
+exact supported surface is pinned by the narrowed typeshed stub and
 `crates/monty/tests/collections.rs`. `defaultdict` and `Counter` are exposed as
 the type objects themselves (like `deque`), so `type(d) is defaultdict` and
 `isinstance(c, Counter)` hold.
@@ -30,9 +29,9 @@ too, rather than something that type-checks and then fails at runtime.
 - **Returned to the host as a plain `list`**, so the `maxlen` bound and the
     deque-ness are lost; sending it back yields a `list`. (Same as
     defaultdict/Counter, which arrive as plain dicts.)
-    `del d[i]` and subclassing (`class Q(deque)`) both fail at *compile* time: the
-    `del` statement and class inheritance are unimplemented Monty-wide (see
-    [language.md](language.md) / [classes.md](classes.md)), not deque limitations.
+
+Subclassing (`class Q(deque)`) raises `TypeError`: Monty only supports inheriting from Python-defined classes
+and `object` (see [classes.md](classes.md#inheritance)).
 
 ## `namedtuple`
 
@@ -52,9 +51,18 @@ divergences. `repr(Point)` is `<class 'Point'>` where CPython gives
 
 ## `Counter`
 
+- **Unbound Python-defined methods use native receiver representations.**
+    `Counter.most_common(mapping)`, `Counter.total(mapping)`, `Counter.elements(mapping)`,
+    `Counter.update(mapping, ...)` and `Counter.subtract(mapping, ...)` accept native dictionaries,
+    including defaultdicts, but do not invoke a custom receiver's `items`, `values`, or `get` methods.
+    Their argument parsing also follows Monty's native method conventions: `self` must be positional,
+    and keyword acceptance and argument-count messages can differ from CPython's Python-defined methods.
+    `Counter.copy(value)` supports native constructors; custom receiver classes are not supported.
+
 - **`elements()` returns a list**, not CPython's lazy iterator. The values and
     order match, but the whole sequence is built up front, so a very large count
     can hit the memory limit where CPython would stream.
+
 - **Crosses the host boundary as a plain `dict`.**
 
 ## Qualified vs bare type names
@@ -69,3 +77,8 @@ surfaces.
 except `repr(Counter)`, which is `<class 'collections.Counter'>` where Monty
 writes `<class 'Counter'>`. Everywhere else — `__name__`, the `cannot use ...`
 unhashable clause, other type-naming errors — the bare name matches.
+
+Counting an unhashable element (`Counter([[1]])`, `Counter().update([[1]])`) raises
+`TypeError: cannot use 'list' as a dict key (unhashable type: 'list')`, where CPython's `_count_elements` says only
+`unhashable type: 'list'`.
+`Counter.subtract()` matches CPython, which counts through `dict.get()` there.

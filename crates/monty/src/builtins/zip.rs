@@ -7,10 +7,10 @@ use crate::{
     builtins::{Builtins, BuiltinsFunctions},
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
-    exception_private::{ExcType, RunResult},
+    exception_private::RunResult,
     frozen::FrozenFunction,
     heap::HeapData,
-    types::{BuiltinType, List, PyTrait},
+    types::{List, PyTrait, Type},
     value::Value,
 };
 
@@ -26,12 +26,12 @@ pub fn builtin_zip(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         [
             sources,
             Value::Bool(strict),
-            Value::Builtin(Builtins::Type(BuiltinType::Iterator)),
+            Value::Builtin(Builtins::Type(Type::Iterator)),
             Value::Builtin(Builtins::Function(BuiltinsFunctions::Next)),
-            Value::Builtin(Builtins::Type(BuiltinType::Tuple)),
-            Value::Builtin(Builtins::ExcType(ExcType::StopIteration)),
-            Value::Builtin(Builtins::ExcType(ExcType::ValueError)),
-            Value::Builtin(Builtins::Type(BuiltinType::Str)),
+            Value::Builtin(Builtins::Type(Type::Tuple)),
+            Value::Builtin(Builtins::Type(crate::types::Type::StopIteration)),
+            Value::Builtin(Builtins::Type(crate::types::Type::ValueError)),
+            Value::Builtin(Builtins::Type(Type::Str)),
         ],
     )
 }

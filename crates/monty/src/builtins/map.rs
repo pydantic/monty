@@ -1,58 +1,52 @@
-//! Implementation of the map() builtin function.
+//! Argument binding for the lazy map iterator.
 
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::{Builtins, BuiltinsFunctions},
     bytecode::{CallResult, VM},
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    frozen::FrozenFunction,
-    heap::{DropWithContext, HeapData},
-    types::List,
+    heap::{DropGuard, DropWithContext},
+    types::{PyTrait, map_filter::MapFilter},
     value::Value,
 };
 
-/// Acquire sources eagerly and apply the callback only when advanced.
-/// The Python 3.14 `strict` keyword remains unsupported.
+/// Binds `map(function, iterable, *iterables, strict=False)` without consuming any source.
 pub fn builtin_map(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    // CPython's map() uses a bespoke arity message
-    // (`map() must have at least two arguments.`) rather than the generic
-    // "missing N required positional arguments" wording the macro would
-    // otherwise produce. Pre-check before delegating to MapArgs so we
-    // match byte-for-byte; cleanup is handled by the early-return drop.
-    //
-    // Only fire the arity check when no kwargs are present — otherwise
-    // `map(abs, bogus=1)` would report the arity error when CPython reports
-    // the unknown-kwarg error. Delegating to the macro produces the
-    // correct `got an unexpected keyword argument` message instead.
-    let kwargs_empty = match &args {
-        ArgValues::Kwargs(kwargs) => kwargs.is_empty(),
-        ArgValues::ArgsKargs { kwargs, .. } => kwargs.is_empty(),
-        _ => true,
+    let keyword_count = match &args {
+        ArgValues::Kwargs(kwargs) | ArgValues::ArgsKargs { kwargs, .. } => kwargs.len(),
+        _ => 0,
     };
-    if args.count() < 2 && kwargs_empty {
-        args.drop_with(vm.heap);
+    if keyword_count > 1 {
+        args.drop_with(vm);
+        return Err(ExcType::type_error_method_at_most("map", 1, keyword_count, true));
+    }
+    let MapArgs { args, strict } = MapArgs::from_args(args, vm)?;
+    let mut sources = DropGuard::new(args, vm);
+    let strict = {
+        let vm = sources.ctx();
+        defer_drop!(strict, vm);
+        strict.py_bool(vm)?
+    };
+    // CPython validates keywords and truth-tests strict before its bespoke positional arity check.
+    if sources.as_parts().0.len() < 2 {
         return Err(ExcType::type_error_map_arity());
     }
-    let MapArgs {
-        function,
-        first_iterable,
-        extra_iterables,
-    } = MapArgs::from_args(args, vm)?;
-    let mut sources = vec![first_iterable];
-    sources.extend(extra_iterables);
-    let sources = Value::Ref(vm.heap.allocate(HeapData::List(List::new(sources))));
-    vm.call_frozen_exact(
-        FrozenFunction::Map,
-        [
-            function,
-            sources,
-            Value::Builtin(Builtins::Function(BuiltinsFunctions::Zip)),
-            Value::Builtin(Builtins::Function(BuiltinsFunctions::Next)),
-        ],
-    )
+    let (mut iterables, vm) = sources.into_parts();
+    let function = iterables.remove(0);
+    MapFilter::new_map(function, iterables, strict, vm)
 }
 
-/// Ordinary method frames allow retry after source or callback errors.
+/// Binds keywords before the custom positional-arity check and source acquisition.
+#[derive(FromArgs)]
+#[from_args(name = "map")]
+struct MapArgs {
+    #[from_args(varargs)]
+    args: Vec<Value>,
+    #[from_args(kw_only, default = Value::Bool(false))]
+    strict: Value,
+}
+
+/// Legacy frozen source retained for sessions created before native iterators.
 pub(crate) const MAP_SOURCE: &str = r"
 def __monty_map(function, sources, zip_, next_):
     class map:
@@ -68,19 +62,3 @@ def __monty_map(function, sources, zip_, next_):
 
     return map(function, zip_(*sources))
 ";
-
-/// Argument shape for `map(function, iterable, *iterables)`.
-///
-/// `function` and the first `iterable` are required; any further iterables
-/// are collected by `extra_iterables`. `map` doesn't accept kwargs, so the
-/// macro's default unknown-kwarg error path is exactly what we want.
-#[derive(FromArgs)]
-#[from_args(name = "map")]
-struct MapArgs {
-    #[from_args(pos_only)]
-    function: Value,
-    #[from_args(pos_only)]
-    first_iterable: Value,
-    #[from_args(varargs)]
-    extra_iterables: Vec<Value>,
-}

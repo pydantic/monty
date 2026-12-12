@@ -7,22 +7,27 @@
 //! and [`Dump::load`]; whether the session was idle or suspended is the
 //! [`Session`] discriminant, not a separate tag.
 //!
-//! Inline builtin types serialize through `Type`, preserving the names and payloads
-//! written before `BuiltinType` was split out. Its own enum order is not the wire
-//! order: postcard encoding for builtin `id()` retains `Type::Instance`'s slot.
-//! See `builtin_type_tests` in `types/builtin_type.rs` and the legacy serialization fixture.
+//! Inline builtin types serialize as `Type` variant names; `Builtins` reads the
+//! shapes written before exception classes and `type` joined the native type table.
+//! Numeric identities retain their explicit legacy codes independently of the dump encoding.
+//! See the tests in `types/native.rs` and the legacy serialization fixture.
 //!
-//! # Naming contract
+//! # Compatibility contract
 //!
-//! The payload is self-describing: structs are maps keyed by field name and
-//! enums are keyed by variant name, so serde's derive evolves the schema on
-//! its own. A dumped type may gain a field with `#[serde(default)]`, lose a
-//! field, or have variants inserted anywhere, and older dumps still load.
-//! Tuple structs and tuple variants are positional, so their fields may only
-//! be appended.
-//! The names themselves are the contract: renaming a serialized field or
-//! variant needs `#[serde(alias = "old")]` (or a [`DUMP_VERSION`] bump), and
-//! `#[serde(deny_unknown_fields)]` must never be added to a dumped type.
+//! Published releases with the same dump version must read and resume each
+//! other's dumps. This guarantee does not extend to unreleased Git revisions.
+//!
+//! By default, Serde encodes named structs as maps keyed by field name and
+//! externally tagged enums by variant name. Untagged enums, transparent newtypes
+//! and custom serializers can use other layouts.
+//! Adding a named field is compatible if newer readers accept its absence (e.g.
+//! with `#[serde(default)]`) and older readers ignore it when present.
+//! Removing a field requires older readers to tolerate its absence.
+//! Writing a new variant can break older readers. An alias lets newer readers
+//! accept an older name; it does not make older readers accept a new name.
+//! Tuple structs and tuple variants are positional, so appending fields also
+//! requires compatibility in both directions. `#[serde(deny_unknown_fields)]`
+//! must never be added to a dumped type.
 
 use std::{convert::Infallible, error::Error, fmt, mem::size_of};
 
@@ -43,12 +48,15 @@ const MAGIC: &[u8; 6] = b"MONTY\0";
 
 /// Version of the dump schema.
 ///
-/// The payload names its fields and variants, so adding a field with a default,
-/// removing one or reordering them does not need a bump (see the module docs).
-/// Bump for every release where
-/// the *meaning* of serialized data changes: opcodes or their operand shapes,
-/// `BuiltinsFunctions` order (its discriminants are bytecode operands),
-/// `CmpOperator` values, the compiler's constant layout, how a dict or set key
+/// Bump for the first incompatible change since the last published release, even
+/// for a patch release. Further bumps before the next release are allowed but
+/// not required. Check both directions: reading older dumps does not make a new
+/// encoding readable by older releases.
+///
+/// Changes to the *meaning* of serialized data can also break compatibility:
+/// opcodes or their operand shapes, `BuiltinsFunctions` discriminants (bytecode
+/// operands), `CmpOperator` values,
+/// the compiler's constant layout, numeric identities, how a dict or set key
 /// hashes (entries persist their hash), or a semantic change to a stored value.
 /// Frozen code is persisted too: incompatible changes to its Rust entry arguments or
 /// private native helper contracts need compatibility handling or a bump. Compatible
@@ -91,7 +99,20 @@ const MAGIC: &[u8; 6] = b"MONTY\0";
 // Version 46 changes filter from an eager list to a lazy frozen iterator.
 // Version 47 adds lazy map/reversed and defaulted reverse iterator cursors.
 // Version 48 adds lazy generator expressions and suspendable collection continuations.
-pub const DUMP_VERSION: u16 = 48;
+// Version 49 writes compact location tables. Earlier readers expect entry maps.
+// Version 50 adds ImportStar after the fork's generator and exception opcodes.
+// Version 51 writes native type-table classes and inherited class metadata.
+// Version 52 adds reverse list cursors. Earlier readers would advance them forward.
+// Version 53 stores native map and filter state and deferred iteration frames.
+// Version 54 adds wait futures and named task handles.
+// Version 55 persists descriptor continuation results.
+// Version 56 adds deletion bytecode and native method descriptors.
+// Version 57 retains heap-backed class and namedtuple names by reference.
+// Version 58 adds bytes regex state.
+// Version 59 adds metaclass selection and the re.sub continuation.
+// Version 60 adds suspendable container constructors and the bytes append helper.
+// Version 61 adds TypeAdapter and structured Pydantic errors.
+pub const DUMP_VERSION: u16 = 61;
 
 /// Experimental snapshots have no cross-version compatibility guarantee.
 /// This build also accepts the frozen v40 baseline without conversion.
@@ -152,7 +173,7 @@ pub fn dump(
 ///
 /// The metadata travels with the state because a restored session is otherwise
 /// silently downgraded — losing `script_name` corrupts tracebacks, and losing
-/// `type_check` disables enforcement the parent asked for.
+/// `type_check` disables enforcement the client asked for.
 #[derive(Debug, Deserialize)]
 pub struct Dump {
     /// Script name used for tracebacks and type-check diagnostics.
@@ -366,68 +387,53 @@ impl Error for DumpEncodeError {
 mod tests {
     use std::str::FromStr;
 
-    use monty_types::{BuiltinsFunctions, ExcType, MontyType, TypeCheckingFormat};
+    use monty_types::{ExcType, MontyType, TypeCheckingFormat};
     use serde::Serialize;
-    use strum::VariantNames;
+    use strum::{IntoEnumIterator, VariantNames};
 
     use super::DUMP_VERSION;
-    use crate::{
-        bytecode::opcode_fingerprint, expressions::comparison_operators_fingerprint, heap::HeapId, types::Type,
-    };
+    use crate::{bytecode::opcode_operand_shapes_fingerprint, expressions::CmpOperator, types::Type};
 
-    /// If a component changes incompatibly, bump `DUMP_VERSION` before updating its
-    /// expected fingerprint. Compatible changes only require a fingerprint update.
-    ///
-    /// NB this test is not exhaustive of all possible compatibility issues, it just helps
-    /// catch the obvious ones!
+    /// Flags changes to persisted components for review. Before updating a fingerprint,
+    /// check compatibility in both directions and bump the dump version if required
+    /// by the policy on `DUMP_VERSION`.
     #[test]
     fn serialized_components_match_dump_version() {
+        let operand_shapes = opcode_operand_shapes_fingerprint();
         assert_eq!(
-            opcode_fingerprint(),
-            0x95d2_90c1_42ea_0b24,
-            "opcodes changed for dump version {DUMP_VERSION}, actual: {}",
-            grouped_hex(opcode_fingerprint())
+            operand_shapes,
+            0x7009_156a_e3a4_5ee8,
+            "opcode operand shapes changed for dump version {DUMP_VERSION}, actual: {}",
+            grouped_hex(operand_shapes)
         );
+
+        let comparison_names: Vec<String> = CmpOperator::iter()
+            .map(|op| encoded_variant_name(&minicbor_serde::to_vec(op).unwrap()))
+            .collect();
         assert_eq!(
-            comparison_operators_fingerprint(),
-            0x8ecc_d26b_160d_9c0b,
-            "comparison operators changed for dump version {DUMP_VERSION}, actual: {}",
-            grouped_hex(comparison_operators_fingerprint())
+            variant_name_fingerprint(&comparison_names),
+            0x763a_c25e_b7af_0536,
+            "CmpOperator variants changed for dump version {DUMP_VERSION}, actual: {}",
+            grouped_hex(variant_name_fingerprint(&comparison_names))
         );
-        // `VariantNames` keeps the `#[strum(disabled)]` variants that `EnumString`
-        // drops, so the counts below cover every serialized variant once the
-        // disabled ones are supplied by hand. Asserted rather than assumed, so a
-        // strum upgrade that changed it says so instead of quietly narrowing the guard.
-        assert!(Type::VARIANTS.contains(&"instance"));
         assert!(MontyType::VARIANTS.contains(&"exception"));
 
-        let type_names = serde_variant_names(
-            Type::VARIANTS,
-            &[
-                Type::Instance(HeapId::from_index(0)),
-                Type::Exception(ExcType::ValueError),
-            ],
-        );
+        let type_names: Vec<String> = Type::ALL
+            .iter()
+            .map(|ty| encoded_variant_name(&minicbor_serde::to_vec(ty).unwrap()))
+            .collect();
         assert_eq!(
             variant_name_fingerprint(&type_names),
-            0x4db8_c44f_dbcb_fb2a,
+            0x6a87_3747_4dd7_66c7,
             "Type variants changed for dump version {DUMP_VERSION}, actual: {}",
             grouped_hex(variant_name_fingerprint(&type_names))
         );
         let monty_type_names = serde_variant_names(MontyType::VARIANTS, &[MontyType::Exception(ExcType::ValueError)]);
         assert_eq!(
             variant_name_fingerprint(&monty_type_names),
-            0xa95a_cc16_8f6c_5e31,
+            0x4791_e0b4_5926_cccd,
             "MontyType variants changed for dump version {DUMP_VERSION}, actual: {}",
             grouped_hex(variant_name_fingerprint(&monty_type_names))
-        );
-        // Builtin discriminants are `CallBuiltinFunction` operands, so the enum
-        // is append-only: a new builtin goes after the last variant.
-        assert_eq!(
-            variant_order_fingerprint(BuiltinsFunctions::VARIANTS),
-            0xcdd8_09b1_2adc_3852,
-            "BuiltinsFunctions variants changed for dump version {DUMP_VERSION}, actual: {}",
-            grouped_hex(variant_order_fingerprint(BuiltinsFunctions::VARIANTS))
         );
     }
 
@@ -440,22 +446,9 @@ mod tests {
         format!("0x{s}")
     }
 
-    /// FNV-1a over variant names in declaration order.
-    ///
-    /// `BuiltinsFunctions` discriminants are bytecode operands, so inserting a
-    /// variant rewrites what older dumps execute rather than failing the version
-    /// check. Appending leaves this unchanged for every existing variant;
-    /// inserting or reordering does not.
-    fn variant_order_fingerprint(variants: &[&str]) -> u64 {
-        fnv1a(variants)
-    }
-
     /// FNV-1a over variant names in sorted order.
     ///
-    /// `Type` and `MontyType` are encoded by variant name inside a `Dump`, so
-    /// order is free but a rename or removal breaks older dumps: fix it with
-    /// `#[serde(alias)]` or bump `DUMP_VERSION`. Adding a variant only needs
-    /// the expected hash updated.
+    /// Reordering is compatible for enums encoded by name, but older readers may reject a new variant.
     fn variant_name_fingerprint(names: &[String]) -> u64 {
         let mut sorted = names.to_vec();
         sorted.sort_unstable();
@@ -509,10 +502,8 @@ mod tests {
         String::from_utf8(text[start..start + len].to_vec()).unwrap()
     }
 
-    /// `TypeCheckingFormat` reaches the dump schema through
-    /// `monty_types::TypeCheckState` and serializes by variant name, so the
-    /// names are compared in sorted order: renaming one needs `#[serde(alias)]`
-    /// or a `DUMP_VERSION` bump, adding one only needs this list updated.
+    /// Pins the serialized names of `TypeCheckingFormat` in `monty_types::TypeCheckState`.
+    /// An older reader may reject a new variant; check both directions before updating the list.
     #[test]
     fn type_checking_format_variants_match_dump_version() {
         let mut variants = serde_variant_names::<TypeCheckingFormat>(TypeCheckingFormat::VARIANTS, &[]);

@@ -1,8 +1,8 @@
 //! The host-facing names of the OS calls hosts answer before their `os` handlers.
 
 use monty_types::{
-    CreateExclusiveCallArgs, FileMode, GET_TYPE_HINTS_CALL, IMPORT_CALL, IMPORT_STUBS_CALL, ImportArgs, OsFunctionCall,
-    TypeHintsTarget,
+    CreateExclusiveCallArgs, ExtFunctionResult, FileMode, GET_TYPE_HINTS_CALL, IMPORT_CALL, IMPORT_STUBS_CALL,
+    ImportArgs, OsFunctionCall, TypeHintsTarget,
 };
 
 #[test]
@@ -11,6 +11,18 @@ fn host_call_names_match_their_variants() {
     assert_eq!(OsFunctionCall::ImportStubs(vec![]).name(), IMPORT_STUBS_CALL);
     let hints = OsFunctionCall::GetTypeHints(TypeHintsTarget::Function("f".to_owned()));
     assert_eq!(hints.name(), GET_TYPE_HINTS_CALL);
+}
+
+#[test]
+fn an_unhandled_type_check_file_lookup_is_a_miss() {
+    let call = OsFunctionCall::ImportTypeFile(ImportArgs {
+        module: "tools".to_owned(),
+        search_path: vec!["/mnt".to_owned()],
+    });
+    let ExtFunctionResult::NotFound(name) = call.no_handler_result() else {
+        panic!("expected a miss for an unhandled file lookup");
+    };
+    assert_eq!(name, IMPORT_STUBS_CALL);
 }
 
 #[test]

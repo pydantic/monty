@@ -1,14 +1,11 @@
-#[cfg(test)]
-use strum::IntoEnumIterator;
-
 use crate::{
-    args::{ArgExprs, Signature},
+    args::{ArgExprs, Kwarg, Signature},
     builtins::Builtins,
     fstring::FStringPart,
     intern::{BytesId, LongIntId, StringId},
     namespace::NamespaceId,
     parse::{CodeRange, ParsedSignature, Try},
-    value::{EitherStr, Marker},
+    value::Marker,
 };
 
 /// Indicates which namespace a variable reference belongs to.
@@ -114,7 +111,7 @@ impl Identifier {
 pub struct Submodule {
     /// The attribute name (`b`).
     pub name: StringId,
-    /// The path through this component (`a.b`).
+    /// The path through this component (`a.b`); in a relative import it keeps the dots (`..a`).
     pub path: StringId,
 }
 
@@ -210,7 +207,7 @@ pub enum Expr {
     /// like `a.b.c.method()`.
     AttrCall {
         object: Box<ExprLoc>,
-        attr: EitherStr,
+        attr: StringId,
         /// same as above for Box
         args: Box<ArgExprs>,
     },
@@ -230,7 +227,7 @@ pub enum Expr {
     /// special attribute handling. Supports chained attribute access.
     AttrGet {
         object: Box<ExprLoc>,
-        attr: EitherStr,
+        attr: StringId,
     },
     Op {
         left: Box<ExprLoc>,
@@ -339,6 +336,7 @@ pub enum Expr {
     GeneratorComp {
         name_id: StringId,
         parameter_id: StringId,
+        qualname_prefix: Option<StringId>,
         elt: Box<ExprLoc>,
         generators: Vec<Comprehension>,
     },
@@ -370,8 +368,12 @@ pub enum Expr {
     /// During the prepare phase, it gets converted to `Expr::Lambda` with a
     /// fully prepared `PreparedFunctionDef`.
     LambdaRaw {
+        /// Whether the lambda body contains a lexical yield.
+        is_generator: bool,
         /// The interned `<lambda>` name ID.
         name_id: StringId,
+        /// What precedes `<lambda>` in the `__qualname__`; `None` when it is just `<lambda>`.
+        qualname_prefix: Option<StringId>,
         /// The parsed lambda signature (parameters and defaults).
         signature: ParsedSignature,
         /// The lambda body expression (not yet prepared).
@@ -402,18 +404,13 @@ pub enum Expr {
     },
 }
 
-/// Target for tuple unpacking - a name, attribute, subscript, nested tuple or
-/// starred target.
+/// Target for unpacking or deletion: a name, attribute, subscript, nested group
+/// or starred target. Deletion allows empty groups but not starred targets.
 ///
 /// Supports recursive structures like `(a, b), c` or `a, (b, c)`.
 /// Also supports starred targets like `first, *rest = [1, 2, 3, 4]`.
-/// Used in assignment statements, for loop targets, and comprehension targets.
-///
-/// `Attr` and `Subscript` mirror the same-named [`AssignTarget`] variants and
-/// compile to the same stores, so `self.x, self.y = pair` behaves as the two
-/// single-target assignments would. Comprehension targets are the exception:
-/// their leaves live on the operand stack as comp-var slots, so only names
-/// reach that path (`prepare` rejects the rest).
+/// Comprehension targets only accept names at their leaves; other contexts
+/// can store to or delete attributes and subscripts.
 ///
 /// Their expressions are boxed: `Node::For` and `Node::With` embed a target
 /// inline, so an inline `ExprLoc` here would grow every `Node`.
@@ -434,10 +431,10 @@ pub enum UnpackTarget {
     Starred(Box<Self>),
     /// Attribute target: `obj.attr`.
     Attr {
-        /// Expression evaluating to the object whose attribute is being set.
+        /// Expression evaluating to the object whose attribute is being modified.
         object: Box<ExprLoc>,
         /// The attribute name.
-        attr: EitherStr,
+        attr: StringId,
         /// Position of the full attribute expression (for traceback carets).
         position: CodeRange,
     },
@@ -585,7 +582,7 @@ pub enum AssignTarget {
         /// Expression evaluating to the object whose attribute is being set.
         object: ExprLoc,
         /// The attribute name.
-        attr: EitherStr,
+        attr: StringId,
         /// Position of the full attribute expression (for traceback carets).
         target_position: CodeRange,
     },
@@ -675,6 +672,8 @@ pub enum Node<F> {
     /// No-op statement. Only present in parsed form, filtered out during prepare.
     Pass,
     Expr(ExprLoc),
+    /// Deletion targets, evaluated from left to right without unpacking a value.
+    Delete(Vec<UnpackTarget>),
     Return(Option<ExprLoc>),
     /// `raise exc from cause`; a bare `raise` has neither.
     Raise {
@@ -742,7 +741,7 @@ pub enum Node<F> {
     /// or a chained attribute access.
     AttrOpAssign {
         object: ExprLoc,
-        attr: EitherStr,
+        attr: StringId,
         op: Operator,
         value: ExprLoc,
         /// Position of the attribute expression (e.g., `point.x`) for traceback carets.
@@ -755,7 +754,7 @@ pub enum Node<F> {
     /// Supports chained attribute access on the left-hand side.
     AttrAssign {
         object: ExprLoc,
-        attr: EitherStr,
+        attr: StringId,
         target_position: CodeRange,
         value: ExprLoc,
     },
@@ -833,23 +832,22 @@ pub enum Node<F> {
     /// synthetic zero-argument function ([`body`](Self::ClassDef::body), riding
     /// the same `F` = Raw→Prepared pipeline as [`Node::FunctionDef`]) that
     /// executes the class statements top-to-bottom into its own scope, then
-    /// assembles the namespace and returns a `Class`. Methods are ordinary
-    /// `FunctionDef`s in that body (with `self` as the first parameter); class
-    /// variables are `Assign`s. Class decorators are supported (see
-    /// [`decorators`](Self::ClassDef::decorators)); inheritance, metaclasses and
-    /// decorators on a `def` — including `classmethod`/`staticmethod`/`property`
-    /// — are rejected at parse time. See `limitations/classes.md`.
+    /// assembles and returns the class namespace. The enclosing scope selects the
+    /// metaclass, constructs the class and applies its decorators.
     ClassDef {
         /// The class name identifier (resolved to an enclosing-scope slot at prepare time).
         name: Identifier,
+        /// The base classes to inherit from (may include `*unpack` items).
+        bases: Vec<SequenceItem>,
+        /// Keyword arguments passed to the class definition (e.g. `class Sub(Base, extra="val"):`).
+        keywords: Vec<Kwarg>,
         /// The synthetic class-body function: its body is the class statements
         /// in source order. Prepared and compiled exactly like a function; its
         /// emitted code ends by building the namespace `Dict` and returning the
         /// `Class` object.
         body: F,
-        /// Top-level member names (methods + class vars) in source order.
-        /// Each is resolved to a class-body-local slot during prepare; the
-        /// compiler uses them to assemble the namespace dict.
+        /// Surviving class-body members in insertion order, filled by prepare.
+        /// The compiler uses their local slots to assemble the namespace dict.
         members: Vec<Identifier>,
         /// In source order; evaluated in the enclosing scope and applied
         /// bottom-up (`cls = deco(cls)`), like CPython.
@@ -938,6 +936,22 @@ pub enum Node<F> {
         /// Source position for error reporting.
         position: CodeRange,
     },
+    /// Wildcard import (`from m import *`), binding the names in `m.__all__`,
+    /// or every public name of `m` when it has none.
+    ///
+    /// The names are only known at runtime, so the compiler emits a loop that
+    /// binds each one by name; see `Opcode::ImportStar`. Only allowed at module
+    /// level: preparation rejects it in a function or class body.
+    ImportStar {
+        /// The top-level module to load (`a` for `from a.b import *`).
+        module_name: StringId,
+        /// The further components of a dotted module name, in order.
+        submodules: Vec<Submodule>,
+        /// Source position of the whole statement, for runtime errors.
+        position: CodeRange,
+        /// Position of the `*`, where CPython anchors the module-level `SyntaxError`.
+        star_position: CodeRange,
+    },
 }
 
 /// A prepared function definition with resolved names and scope information.
@@ -1003,6 +1017,10 @@ pub struct PreparedFunctionDef {
     /// Whether this is a synthesized `__annotate__`, named so in tracebacks
     /// whatever a class body binds it as (`__annotate_func__`).
     pub is_annotate: bool,
+    /// What precedes the name in the `__qualname__`; `None` when the qualname is the name.
+    pub qualname_prefix: Option<StringId>,
+    /// The cleaned docstring, `__doc__`.
+    pub doc: Option<StringId>,
 }
 
 /// Type alias for prepared AST nodes (output of prepare phase).
@@ -1050,7 +1068,9 @@ pub enum Operator {
 ///
 /// The strum `serialize` attribute on each variant is the source-level symbol,
 /// and drives both `Display` and [`as_str`](Self::as_str).
+#[monty_macros::explicit_discriminants(checksum = 0xd46b_2244_bab2_8bcb)]
 #[repr(u8)]
+#[cfg_attr(test, derive(strum::EnumIter))]
 #[derive(
     Clone,
     Copy,
@@ -1059,7 +1079,6 @@ pub enum Operator {
     serde::Serialize,
     serde::Deserialize,
     strum::Display,
-    strum::EnumIter,
     strum::FromRepr,
     strum::IntoStaticStr,
 )]
@@ -1100,39 +1119,4 @@ impl CmpOperator {
     pub const fn as_operand(self) -> u8 {
         self as u8
     }
-}
-
-/// Computes an FNV-1a hash over comparison-operator identities and serialization.
-#[cfg(test)]
-pub(crate) fn comparison_operators_fingerprint() -> u64 {
-    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-    const PRIME: u64 = 0x0100_0000_01b3;
-
-    fn update(hash: &mut u64, bytes: &[u8]) {
-        for byte in u32::try_from(bytes.len())
-            .expect("fingerprint field length fits u32")
-            .to_le_bytes()
-        {
-            *hash ^= u64::from(byte);
-            *hash = hash.wrapping_mul(PRIME);
-        }
-        for byte in bytes {
-            *hash ^= u64::from(*byte);
-            *hash = hash.wrapping_mul(PRIME);
-        }
-    }
-
-    let mut operators = CmpOperator::iter().collect::<Vec<_>>();
-    operators.sort_unstable_by_key(|operator| *operator as u8);
-    let mut hash = OFFSET_BASIS;
-    for operator in operators {
-        update(&mut hash, &[operator as u8]);
-        update(&mut hash, format!("{operator:?}").as_bytes());
-        update(&mut hash, operator.as_str().as_bytes());
-        update(
-            &mut hash,
-            &postcard::to_allocvec(&operator).expect("CmpOperator serialization cannot fail"),
-        );
-    }
-    hash
 }

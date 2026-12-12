@@ -1,3 +1,7 @@
+# /// monty
+# cpython-requires-decimal = true
+# ///
+
 import copy
 import math
 from decimal import (
@@ -68,12 +72,12 @@ try:
     D(1).quantize()
     assert False, 'expected TypeError'
 except TypeError as e:
-    assert str(e) == "function missing required argument 'exp' (pos 1)"
+    assert str(e) == "quantize() missing required argument 'exp' (pos 1)"
 try:
     D(1).quantize(D(1), None, None, None)
     assert False, 'expected TypeError'
 except TypeError as e:
-    assert str(e) == 'function takes at most 3 arguments (4 given)'
+    assert str(e) == 'quantize() takes at most 3 arguments (4 given)'
 try:
     D(1).quantize(D(1), context=5)
     assert False, 'expected TypeError'
@@ -304,7 +308,7 @@ try:
     D(1).compare()
     assert False, 'expected TypeError'
 except TypeError as e:
-    assert str(e) == "function missing required argument 'other' (pos 1)"
+    assert str(e) == "compare() missing required argument 'other' (pos 1)"
 try:
     D(1).sqrt(1)
     assert False, 'expected TypeError'
@@ -331,6 +335,16 @@ assert str(D(3).max(D('nan'))) == '3'
 assert str(D(-3).max_mag(D(2))) == '-3'
 assert str(D(1).min(D('1.0'))) == '1.0'
 assert str(D(-3).min_mag(D(2))) == '2'
+
+# Decimal methods with a second operand also accept it by keyword.
+assert str(D(1).compare_total(other=D('1.0'))) == '1'
+assert str(D(1).compare_signal(other=2)) == '-1'
+assert str(D(3).max(other=2)) == '3'
+assert str(D(1).min(other=2)) == '1'
+assert str(D(1).copy_sign(other=-2)) == '-1'
+assert str(D(1).scaleb(other=2)) == '1E+2'
+assert str(D(1).quantize(exp=D('1.0'))) == '1.0'
+
 try:
     D(1).compare_signal(D('nan'))
     assert False, 'expected InvalidOperation'
@@ -345,6 +359,7 @@ assert str(D.from_float(7)) == '7'
 assert str(D.from_number(D('1.5'))) == '1.5'
 assert str(D.from_number(2.5)) == '2.5'
 assert str(D((1, (0, 0, 1, 2), -2))) == '-0.12'
+assert str(D(DecimalTuple(1, (1, 2), -2))) == '-0.12'
 assert str(D([0, [1], 0])) == '1'
 assert str(D((0, (), 'F'))) == 'Infinity'
 assert str(D((1, (1,), 'n'))) == '-NaN1'
@@ -394,7 +409,7 @@ try:
     D(1, 2, 3)
     assert False, 'expected TypeError'
 except TypeError as e:
-    assert str(e) == 'function takes at most 2 arguments (3 given)'
+    assert str(e) == 'Decimal() takes at most 2 arguments (3 given)'
 try:
     D('1', 5)
     assert False, 'expected TypeError'

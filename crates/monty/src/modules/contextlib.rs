@@ -4,9 +4,8 @@ use crate::{
     args::{ArgValues, FromArgs},
     builtins::{Builtins, BuiltinsFunctions},
     bytecode::{CallResult, VM},
-    exception_private::{ExcType, RunResult},
+    exception_private::RunResult,
     frozen::FrozenFunction,
-    heap::{HeapData, HeapId},
     intern::StaticStrings,
     modules::ModuleFunctions,
     types::Module,
@@ -14,7 +13,7 @@ use crate::{
 };
 
 /// Creates the bounded `contextlib` namespace.
-pub(super) fn create_module(vm: &mut VM<'_>) -> HeapId {
+pub(super) fn create_module(vm: &mut VM<'_>) -> Module {
     let mut module = Module::new(StaticStrings::Contextlib, vm.interns);
     module.set_attr(
         StaticStrings::Contextmanager,
@@ -31,7 +30,7 @@ pub(super) fn create_module(vm: &mut VM<'_>) -> HeapId {
         Value::ModuleFunction(ModuleFunctions::Asynccontextmanager),
         vm,
     );
-    vm.heap.allocate(HeapData::Module(Box::new(module)))
+    module
 }
 
 #[derive(FromArgs)]
@@ -48,9 +47,9 @@ pub(super) fn call(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         [
             func,
             Value::Builtin(Builtins::Function(BuiltinsFunctions::Next)),
-            Value::Builtin(Builtins::ExcType(ExcType::StopIteration)),
-            Value::Builtin(Builtins::ExcType(ExcType::RuntimeError)),
-            Value::Builtin(Builtins::ExcType(ExcType::BaseException)),
+            Value::Builtin(Builtins::Type(crate::types::Type::StopIteration)),
+            Value::Builtin(Builtins::Type(crate::types::Type::RuntimeError)),
+            Value::Builtin(Builtins::Type(crate::types::Type::BaseException)),
         ],
     )
 }
@@ -152,9 +151,9 @@ pub(super) fn asynccontextmanager(vm: &mut VM<'_>, args: ArgValues) -> RunResult
         [
             func,
             Value::Builtin(Builtins::Function(BuiltinsFunctions::Next)),
-            Value::Builtin(Builtins::ExcType(ExcType::StopIteration)),
-            Value::Builtin(Builtins::ExcType(ExcType::RuntimeError)),
-            Value::Builtin(Builtins::ExcType(ExcType::BaseException)),
+            Value::Builtin(Builtins::Type(crate::types::Type::StopIteration)),
+            Value::Builtin(Builtins::Type(crate::types::Type::RuntimeError)),
+            Value::Builtin(Builtins::Type(crate::types::Type::BaseException)),
         ],
     )
 }

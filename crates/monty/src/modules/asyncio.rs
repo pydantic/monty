@@ -5,78 +5,89 @@
 //! - `gather(*awaitables)`: Collects coroutines for concurrent execution
 //! - `sleep(delay, result=None)`: An awaitable governed by the session's `SleepMode`
 //!
-//! - `create_task(coro)`: Schedules a coroutine and returns a persistent Task handle
-//!
-//! Queue provides bounded/unbounded FIFO coroutine operations.
-//! TaskGroup provides structured waiting and failure drain; other functions (`wait`, etc.) are not implemented.
-//! The host acts as the event loop - Monty yields control when tasks are blocked.
+//! `create_task` and the `Task` methods live in the [`task`] submodule, and
+//! `wait` lives in [`wait`]. The host acts as the event loop - Monty yields
+//! control when tasks are blocked.
+
+mod task;
+mod wait;
 
 use std::mem;
 
 use monty_types::{OsFunctionCall, sleep_duration_saturating};
 use num_traits::ToPrimitive;
+pub(crate) use task::{cancel_reason, create_task, task_call_method, value_to_string};
+pub(crate) use wait::wait;
 
 use crate::{
     args::{ArgValues, FromArgs},
     asyncio::GatherFuture,
-    builtins::Builtins,
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::FrozenFunction,
-    heap::{Heap, HeapData, HeapId},
+    heap::{HeapData, HeapReader},
     heap_traits::DropGuard,
     intern::StaticStrings,
     modules::{
         ModuleFunctions,
         time::{HostSleep, host_sleep},
     },
-    os_dispatch::PostConversionEffect,
-    types::{Module, PyTrait},
-    value::{EitherStr, Value},
+    os_dispatch::{PostConversionEffect, SleepDestination},
+    types::{
+        Module, PyTrait, Type,
+        str::{InlineStr, PyStr},
+    },
+    value::Value,
 };
 
 /// Async Functions.
+#[monty_macros::explicit_discriminants(checksum = 0xfabd_a6a0_02ac_4684)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::Display, serde::Serialize, serde::Deserialize)]
 #[strum(serialize_all = "lowercase")]
 pub(crate) enum AsyncioFunctions {
-    Gather,
-    Run,
-    Sleep,
-    CreateTask,
-    TaskGroup,
-    GroupCreateTask,
-    TaskDone,
-    TaskCancelled,
-    TaskCancel,
-    TaskResult,
-    TaskException,
-    NativeSpawn,
-    NativeScope,
-    NativeCancel,
-    NativeDrain,
-    NativeQueue,
-    NativeQueuePut,
-    NativeQueueGet,
-    Queue,
-    QueuePut,
-    QueueGet,
-    QueueSize,
-    QueueEmpty,
-    QueueFull,
-    QueueTaskDone,
-    QueueJoin,
+    Gather = 0,
+    Run = 1,
+    Sleep = 2,
+    #[strum(serialize = "create_task")]
+    CreateTask = 3,
+    TaskGroup = 4,
+    GroupCreateTask = 5,
+    TaskDone = 6,
+    TaskCancelled = 7,
+    TaskCancel = 8,
+    TaskResult = 9,
+    TaskException = 10,
+    NativeSpawn = 11,
+    NativeScope = 12,
+    NativeCancel = 13,
+    NativeDrain = 14,
+    NativeQueue = 15,
+    NativeQueuePut = 16,
+    NativeQueueGet = 17,
+    Queue = 18,
+    QueuePut = 19,
+    QueueGet = 20,
+    QueueSize = 21,
+    QueueEmpty = 22,
+    QueueFull = 23,
+    QueueTaskDone = 24,
+    QueueJoin = 25,
+    Wait = 26,
+    TaskGetName = 27,
+    TaskSetName = 28,
+    TaskGetCoro = 29,
 }
 
-/// Creates the `asyncio` module and allocates it on the heap.
+/// Creates the `asyncio` module.
 ///
-/// Public asyncio support includes Tasks, TaskGroup and Queue; private native child-scope
-/// primitives are experimental authoring bindings, not additional asyncio parity.
-pub fn create_module(vm: &mut VM<'_>) -> HeapId {
+/// The module exposes `run`, `gather`, `sleep`, `create_task`, `wait`, `Task`,
+/// `InvalidStateError` and the `wait` completion constants.
+pub fn create_module(vm: &mut VM<'_>) -> Module {
     let mut module = Module::new(StaticStrings::Asyncio, vm.interns);
     module.set_attr(
         StaticStrings::CancelledError,
-        Value::Builtin(Builtins::ExcType(ExcType::CancelledError)),
+        Value::from(crate::types::Type::CancelledError),
         vm,
     );
 
@@ -93,6 +104,32 @@ pub fn create_module(vm: &mut VM<'_>) -> HeapId {
     module.set_attr(
         StaticStrings::Sleep,
         Value::ModuleFunction(ModuleFunctions::Asyncio(AsyncioFunctions::Sleep)),
+        vm,
+    );
+    module.set_attr(
+        StaticStrings::Wait,
+        Value::ModuleFunction(ModuleFunctions::Asyncio(AsyncioFunctions::Wait)),
+        vm,
+    );
+    module.set_attr(StaticStrings::Task, Value::from(Type::Task), vm);
+    module.set_attr(
+        StaticStrings::InvalidStateError,
+        Value::from(Type::InvalidStateError),
+        vm,
+    );
+    module.set_attr(
+        StaticStrings::FirstCompleted,
+        Value::from_str("FIRST_COMPLETED", vm.heap),
+        vm,
+    );
+    module.set_attr(
+        StaticStrings::FirstException,
+        Value::from_str("FIRST_EXCEPTION", vm.heap),
+        vm,
+    );
+    module.set_attr(
+        StaticStrings::AllCompleted,
+        Value::from_str("ALL_COMPLETED", vm.heap),
         vm,
     );
 
@@ -123,7 +160,7 @@ pub fn create_module(vm: &mut VM<'_>) -> HeapId {
     ] {
         module.set_attr(name, Value::ModuleFunction(ModuleFunctions::Asyncio(function)), vm);
     }
-    vm.heap.allocate(HeapData::Module(Box::new(module)))
+    module
 }
 pub(crate) fn call(vm: &mut VM<'_>, functions: AsyncioFunctions, args: ArgValues) -> RunResult<CallResult> {
     match functions {
@@ -196,12 +233,16 @@ pub(crate) fn call(vm: &mut VM<'_>, functions: AsyncioFunctions, args: ArgValues
             vm.group_create_task(*id, coro).map(CallResult::Value)
         }
 
-        AsyncioFunctions::TaskDone
+        AsyncioFunctions::TaskGetName
+        | AsyncioFunctions::TaskSetName
+        | AsyncioFunctions::TaskGetCoro
+        | AsyncioFunctions::TaskDone
         | AsyncioFunctions::TaskCancelled
         | AsyncioFunctions::TaskCancel
         | AsyncioFunctions::TaskResult
         | AsyncioFunctions::TaskException => {
-            let value = args.get_one_arg("Task method", vm.heap)?;
+            let (value, extra) = args.get_one_two_args("Task method", vm.heap)?;
+            crate::defer_drop!(extra, vm);
             defer_drop!(value, vm);
             let Value::Ref(id) = value else {
                 return Err(ExcType::type_error("Task method requires a Task receiver"));
@@ -210,19 +251,24 @@ pub(crate) fn call(vm: &mut VM<'_>, functions: AsyncioFunctions, args: ArgValues
                 return Err(ExcType::type_error("Task method requires a Task receiver"));
             }
             let name = match functions {
+                AsyncioFunctions::TaskGetName => "get_name",
+                AsyncioFunctions::TaskSetName => "set_name",
+                AsyncioFunctions::TaskGetCoro => "get_coro",
                 AsyncioFunctions::TaskDone => "done",
                 AsyncioFunctions::TaskCancelled => "cancelled",
                 AsyncioFunctions::TaskCancel => "cancel",
                 AsyncioFunctions::TaskResult => "result",
                 _ => "exception",
             };
-            vm.call_public_task(*id, &EitherStr::Heap(name.to_owned()), ArgValues::Empty)
+            vm.call_public_task(
+                *id,
+                &PyStr::Inline(InlineStr::new(name).expect("task method names fit inline")),
+                extra
+                    .as_ref()
+                    .map_or(ArgValues::Empty, |v| ArgValues::One(v.clone_with_heap(vm.heap))),
+            )
         }
-        AsyncioFunctions::CreateTask => {
-            let value = args.get_one_arg("create_task", vm.heap)?;
-            defer_drop!(value, vm);
-            vm.spawn_public_task(value).map(CallResult::Value)
-        }
+        AsyncioFunctions::CreateTask => create_task(vm, args).map(CallResult::Value),
         AsyncioFunctions::Gather => gather(vm, args).map(CallResult::Value),
         AsyncioFunctions::Run => run(vm.heap, args),
         AsyncioFunctions::Sleep => sleep(vm, args),
@@ -261,6 +307,7 @@ pub(crate) fn call(vm: &mut VM<'_>, functions: AsyncioFunctions, args: ArgValues
             args.check_zero_args("_drain", vm.heap)?;
             vm.drain_owned_children().map(CallResult::Value)
         }
+        AsyncioFunctions::Wait => wait(vm, args),
     }
 }
 
@@ -286,11 +333,15 @@ fn sleep(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         Some(HostSleep::CallHost(delay)) => OsFunctionCall::AsyncSleep(delay),
         // Avoid a host round trip for a zero-length system sleep.
         Some(HostSleep::System(delay)) if !delay.is_zero() => OsFunctionCall::AsyncSystemSleep(delay),
-        _ => return Ok(CallResult::Value(vm.settled_awaitable(result))),
+        _ => return Ok(CallResult::Value(vm.settled_sleep(result))),
     };
     Ok(CallResult::OsCallWithEffect {
         call,
-        effect: PostConversionEffect::SleepResult { result }.into(),
+        effect: PostConversionEffect::SleepResult {
+            result,
+            destination: SleepDestination::Value,
+        }
+        .into(),
     })
 }
 
@@ -301,7 +352,7 @@ fn sleep(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 struct SleepArgs {
     #[from_args(static_string = "Delay")]
     delay: Value,
-    #[from_args(static_string = "ResultArg", default = Value::None)]
+    #[from_args(static_string = "Result", default = Value::None)]
     result: Value,
 }
 
@@ -330,28 +381,30 @@ fn delay_seconds(delay: &Value, vm: &VM<'_>) -> RunResult<f64> {
 ///
 /// Returns `CallResult::AwaitValue` so the VM executes `exec_get_awaitable` on
 /// the value, which handles validation that it's actually a coroutine/awaitable.
-fn run(heap: &mut Heap, args: ArgValues) -> RunResult<CallResult> {
+fn run(heap: &mut HeapReader<'_>, args: ArgValues) -> RunResult<CallResult> {
     let coroutine = args.get_one_arg("asyncio.run", heap)?;
     Ok(CallResult::AwaitValue(coroutine))
 }
 
 /// Implementation of `asyncio.gather(*awaitables)`.
 ///
-/// Collects coroutines and external futures for concurrent execution. Does NOT
-/// spawn tasks immediately - just validates and stores the references. Tasks are
-/// spawned when the returned `GatherFuture` is awaited (in the `Await` opcode handler).
+/// Collects awaitables for concurrent execution. Does NOT spawn tasks
+/// immediately - just validates and stores the references. Tasks are spawned
+/// when the returned `GatherFuture` is awaited (in the `Await` opcode handler).
 ///
 /// # Behavior when awaited
 ///
 /// 1. Each coroutine is spawned as a separate Task
 /// 2. External futures are tracked for resolution by the host
-/// 3. The current task blocks until all items complete
-/// 4. Results are collected in order and returned as a list
-/// 5. Child failures either propagate or fill result slots, according to return_exceptions.
+/// 3. Nested gather and wait futures use the existing awaiter chains
+/// 4. The current task blocks until all items complete
+/// 5. Results are collected in order and returned as a list
+/// 6. On any task failure the exception propagates; siblings keep running and
+///    their later results are discarded (see `GatherFuture::fail`)
 ///
 /// # Arguments
 /// * `heap` - The heap for allocating the GatherFuture
-/// * `args` - Variadic awaitable arguments (coroutines or external futures)
+/// * `args` - Variadic awaitable arguments
 ///
 /// # Errors
 /// Returns `TypeError` if any argument is not awaitable.
@@ -372,7 +425,11 @@ pub(crate) fn gather(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
             Value::Ref(id)
                 if matches!(
                     vm.heap.get(*id),
-                    HeapData::Coroutine(_) | HeapData::ExternalFuture(_) | HeapData::GatherFuture(_) | HeapData::Generator(_)
+                    HeapData::Coroutine(_)
+                        | HeapData::ExternalFuture(_)
+                        | HeapData::GatherFuture(_)
+                        | HeapData::Task(_)
+                        | HeapData::WaitFuture(_)
                 )
         ) {
             return Err(ExcType::type_error(

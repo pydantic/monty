@@ -19,13 +19,18 @@ fn milestone_sources_compile() {
 
 #[test]
 fn yield_does_not_escape_its_lexical_function_scope() {
-    for source in [
-        "yield 1",
-        "def outer():\n    class C:\n        x = (yield 1)",
-        "def outer():\n    f = lambda: (yield 1)",
-    ] {
+    for source in ["yield 1", "def outer():\n    class C:\n        x = (yield 1)"] {
         let error = MontyRun::new(source.to_owned(), "generator.py", vec![], CompileOptions::default()).unwrap_err();
         assert_eq!(error.exc_type(), ExcType::SyntaxError);
+    }
+}
+
+/// A lambda owns its yield even inside a normal or asynchronous function.
+#[test]
+fn lambda_yield_has_its_own_scope() {
+    for prefix in ["def", "async def"] {
+        let source = format!("{prefix} outer():\n    f = lambda: (yield 1)\n    return f");
+        MontyRun::new(source, "generator.py", vec![], CompileOptions::default()).unwrap();
     }
 }
 
@@ -42,7 +47,6 @@ fn native_async_generator_boundaries() {
     for source in [
         "async def manager():\n    yield from values()",
         "async def outer():\n    class C:\n        x = (yield 1)",
-        "async def outer():\n    f = lambda: (yield 1)",
         "async def outer():\n    return [(yield 1) for x in [1]]",
     ] {
         let error = MontyRun::new(source.to_owned(), "generator.py", vec![], CompileOptions::default()).unwrap_err();

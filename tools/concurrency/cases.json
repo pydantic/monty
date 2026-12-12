@@ -1411,5 +1411,66 @@
     ],
     "result": "ok",
     "step": true
+  },
+  "upstream_merge/late_reply": {
+    "steps": [
+      [
+        [
+          "A",
+          "B"
+        ],
+        [
+          "A",
+          "B"
+        ]
+      ],
+      [
+        [],
+        [
+          "A"
+        ]
+      ],
+      [
+        [
+          "release"
+        ],
+        [
+          "release"
+        ]
+      ],
+      [
+        [],
+        [
+          "release"
+        ]
+      ],
+      [
+        [
+          "audit:[\"B-done\", \"released\"]"
+        ],
+        [
+          "audit:[\"B-done\", \"released\"]"
+        ]
+      ]
+    ],
+    "batches": [
+      {
+        "B": "B-done"
+      },
+      {
+        "$cancel": "stop"
+      },
+      {
+        "A": "late-A"
+      },
+      {
+        "release": "released"
+      },
+      {
+        "audit:[\"B-done\", \"released\"]": "ok"
+      }
+    ],
+    "cancelled": "stop",
+    "source": "upstream_merge/late_reply.py"
   }
 }

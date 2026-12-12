@@ -184,6 +184,7 @@ pairs = [(1, 2), (3, 4)]
 assert list(a + b for a, b in pairs) == [3, 7]
 
 # list of strings join
+# === String joining ===
 assert ''.join(str(x) for x in range(5)) == '01234'
 a = '1', '2', '3'
 assert ''.join(a) == '123'

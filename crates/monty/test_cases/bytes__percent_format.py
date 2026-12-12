@@ -112,7 +112,7 @@ assert b'%(a)s %(b)d' % {b'a': b'x', b'b': 2.5} == b'x 2'
 assert b'%(a)5.1f|' % {b'a': 3.14159} == b'  3.1|'
 assert capture_error(b'%s %(a)s', {b'a': b'x'}) == (
     'TypeError',
-    "%b requires a bytes-like object, or an object that implements __bytes__, not 'dict'",
+    'format argument: %b requires a bytes-like object, or an object that implements __bytes__, not dict',
 )
 assert b'abc' % {} == b'abc'
 assert b'abc' % [] == b'abc'
@@ -134,112 +134,154 @@ assert b'%c' % b'x'.upper() == b'X'
 assert (b'%' + b'5.2f') % 3.14159 == b' 3.14'
 assert (b'%(' + b'A)s') % {b'a'.upper(): b'1'} == b'1'
 assert (b'\xff%s' + b'\xff') % b'x' == b'\xffx\xff'
-assert capture_error(b'%' + b'z', 1) == ('ValueError', "unsupported format character 'z' (0x7a) at index 1")
-assert capture_error(b'abc'.upper(), b'x') == ('TypeError', 'not all arguments converted during bytes formatting')
-assert capture_error(b'%s %s' * 1, name) == ('TypeError', 'not enough arguments for format string')
+assert capture_error(b'%' + b'z', 1) == ('ValueError', 'unsupported format %z at position 0')
+assert capture_error(b'abc'.upper(), b'x') == (
+    'TypeError',
+    'not all arguments converted during bytes formatting (required 0, got 1)',
+)
+assert capture_error(b'%s %s' * 1, name) == ('TypeError', 'not enough arguments for format string (got 1)')
 
 # === Argument count errors ===
-assert capture_error(b'%s %s', b'a') == ('TypeError', 'not enough arguments for format string')
-assert capture_error(b'%s', ()) == ('TypeError', 'not enough arguments for format string')
-assert capture_error(b'%(a)s %s', {b'a': b'x'}) == ('TypeError', 'not enough arguments for format string')
-assert capture_error(b'%5%', ()) == ('TypeError', 'not enough arguments for format string')
-assert capture_error(b'%*%', (5,)) == ('TypeError', 'not enough arguments for format string')
-assert capture_error(b'%s', (b'a', b'b')) == ('TypeError', 'not all arguments converted during bytes formatting')
-assert capture_error(b'%d %s', (1, b'x', b'y')) == ('TypeError', 'not all arguments converted during bytes formatting')
-assert capture_error(b'%%', 5) == ('TypeError', 'not all arguments converted during bytes formatting')
-assert capture_error(b'abc', 5) == ('TypeError', 'not all arguments converted during bytes formatting')
-assert capture_error(b'abc', b'x') == ('TypeError', 'not all arguments converted during bytes formatting')
+assert capture_error(b'%s %s', b'a') == ('TypeError', 'not enough arguments for format string (got 1)')
+assert capture_error(b'%s', ()) == ('TypeError', 'not enough arguments for format string (got 0)')
+assert capture_error(b'%(a)s %s', {b'a': b'x'}) == (
+    'ValueError',
+    'format requires a parenthesised mapping key at position 6',
+)
+assert capture_error(b'%5%', ()) == ('TypeError', 'not enough arguments for format string (got 0)')
+assert capture_error(b'%*%', (5,)) == ('TypeError', 'not enough arguments for format string (got 1)')
+assert capture_error(b'%s', (b'a', b'b')) == (
+    'TypeError',
+    'not all arguments converted during bytes formatting (required 1, got 2)',
+)
+assert capture_error(b'%d %s', (1, b'x', b'y')) == (
+    'TypeError',
+    'not all arguments converted during bytes formatting (required 2, got 3)',
+)
+assert capture_error(b'%%', 5) == (
+    'TypeError',
+    'not all arguments converted during bytes formatting (required 0, got 1)',
+)
+assert capture_error(b'abc', 5) == (
+    'TypeError',
+    'not all arguments converted during bytes formatting (required 0, got 1)',
+)
+assert capture_error(b'abc', b'x') == (
+    'TypeError',
+    'not all arguments converted during bytes formatting (required 0, got 1)',
+)
 
 # === Mapping errors ===
 # the key text differs, see limitations/exceptions.md on `KeyError` arguments
 missing_key = capture_error(b'%(a)s', {'a': b'x'})
 assert missing_key is not None
 assert missing_key[0] == 'KeyError'
-assert capture_error(b'%(a)s', (1,)) == ('TypeError', 'format requires a mapping')
-assert capture_error(b'%(a)s', 5) == ('TypeError', 'format requires a mapping')
+assert capture_error(b'%(a)s', (1,)) == ('TypeError', 'format requires a mapping, not tuple')
+assert capture_error(b'%(a)s', 5) == ('TypeError', 'format requires a mapping, not int')
 assert capture_error(b'%(a)s', [1]) == ('TypeError', 'list indices must be integers or slices, not bytes')
-assert capture_error(b'%(a', {}) == ('ValueError', 'incomplete format key')
-assert capture_error(b'%(a)', {b'a': 1}) == ('ValueError', 'incomplete format')
+assert capture_error(b'%(a', {}) == ('ValueError', 'stray % or incomplete format key at position 0')
+assert capture_error(b'%(a)', {b'a': 1}) == ('ValueError', 'stray % at position 0')
 
 # === Malformed directives ===
-assert capture_error(b'%', ()) == ('ValueError', 'incomplete format')
-assert capture_error(b'%5', 1) == ('ValueError', 'incomplete format')
-assert capture_error(b'%z', 1) == ('ValueError', "unsupported format character 'z' (0x7a) at index 1")
-assert capture_error(b'%5%', 5) == ('ValueError', "unsupported format character '%' (0x25) at index 2")
-assert capture_error(b'%hhd', 5) == ('ValueError', "unsupported format character 'h' (0x68) at index 2")
-assert capture_error(b'%ll', 1) == ('ValueError', "unsupported format character 'l' (0x6c) at index 2")
-assert capture_error(b'%\xe9', 1) == ('OverflowError', 'character argument not in range(0x110000)')
-assert capture_error(b'ab%\xe9', 1) == ('OverflowError', 'character argument not in range(0x110000)')
-assert capture_error(b'%\x1f', 1) == ('ValueError', "unsupported format character '\x1f' (0x1f) at index 1")
-assert capture_error(b'%\x7f', 1) == ('ValueError', "unsupported format character '\x7f' (0x7f) at index 1")
+assert capture_error(b'%', ()) == ('ValueError', 'stray % at position 0')
+assert capture_error(b'%5', 1) == ('ValueError', 'stray % at position 0')
+assert capture_error(b'%z', 1) == ('ValueError', 'unsupported format %z at position 0')
+assert capture_error(b'%5%', 5) == (
+    'ValueError',
+    "stray % at position 0 or unexpected format character '%' at position 2",
+)
+assert capture_error(b'%hhd', 5) == ('ValueError', 'unsupported format %h at position 0')
+assert capture_error(b'%ll', 1) == ('ValueError', 'unsupported format %l at position 0')
+assert capture_error(b'%\xe9', 1) == (
+    'ValueError',
+    'stray % at position 0 or unexpected format character with code 0xe9 at position 1',
+)
+assert capture_error(b'ab%\xe9', 1) == (
+    'ValueError',
+    'stray % at position 2 or unexpected format character with code 0xe9 at position 3',
+)
+assert capture_error(b'%\x1f', 1) == (
+    'ValueError',
+    'stray % at position 0 or unexpected format character with code 0x1f at position 1',
+)
+assert capture_error(b'%\x7f', 1) == (
+    'ValueError',
+    'stray % at position 0 or unexpected format character with code 0x7f at position 1',
+)
 assert capture_error(b'%.2147483645d', 1) == ('OverflowError', 'precision too large')
 assert capture_error(b'%.*x', (2147483647, 1)) == ('OverflowError', 'precision too large')
-assert capture_error(b'%99999999999999999999d', 1) == ('ValueError', 'width too big')
-assert capture_error(b'%*d', (b'a', 1)) == ('TypeError', '* wants int')
-assert capture_error(b'%*d', (10**30, 1)) == ('OverflowError', 'Python int too large to convert to C ssize_t')
-assert capture_error(b'%.*s', (10**30, b'x')) == ('OverflowError', 'Python int too large to convert to C int')
-assert capture_error(b'%.*s', (2**31, b'x')) == ('OverflowError', 'Python int too large to convert to C int')
+assert capture_error(b'%99999999999999999999d', 1) == ('ValueError', 'width too big at position 0')
+assert capture_error(b'%*d', (b'a', 1)) == ('TypeError', 'format argument 1: * requires int, not bytes')
+assert capture_error(b'%*d', (10**30, 1)) == ('OverflowError', 'format argument 1: too big for width')
+assert capture_error(b'%.*s', (10**30, b'x')) == ('OverflowError', 'format argument 1: too big for precision')
+assert capture_error(b'%.*s', (2**31, b'x')) == ('OverflowError', 'format argument 1: too big for precision')
 assert b'%.*s' % (2**31 - 1, b'x') == b'x'
 # the float conversion caps the precision at INT_MAX - 1024, finite or not
 assert b'%.2147482623g' % 1.0 == b'1'
 assert capture_error(b'%.2147482624g', 1.0) == ('ValueError', 'precision too big')
 assert capture_error(b'%.*f', (2147482624, float('inf'))) == ('ValueError', 'precision too big')
-assert capture_error(b'%.3000000000d', 1) == ('ValueError', 'prec too big')
-assert capture_error(b'%.99999999999999999999d', 1) == ('ValueError', 'prec too big')
+assert capture_error(b'%.3000000000d', 1) == ('ValueError', 'precision too big at position 0')
+assert capture_error(b'%.99999999999999999999d', 1) == ('ValueError', 'precision too big at position 0')
 
 # === Operand type errors ===
 assert capture_error(b'%s', 'x') == (
     'TypeError',
-    "%b requires a bytes-like object, or an object that implements __bytes__, not 'str'",
+    'format argument: %b requires a bytes-like object, or an object that implements __bytes__, not str',
 )
 assert capture_error(b'%b', 'x') == (
     'TypeError',
-    "%b requires a bytes-like object, or an object that implements __bytes__, not 'str'",
+    'format argument: %b requires a bytes-like object, or an object that implements __bytes__, not str',
 )
 assert capture_error(b'%s', 5) == (
     'TypeError',
-    "%b requires a bytes-like object, or an object that implements __bytes__, not 'int'",
+    'format argument: %b requires a bytes-like object, or an object that implements __bytes__, not int',
 )
 assert capture_error(b'%s', None) == (
     'TypeError',
-    "%b requires a bytes-like object, or an object that implements __bytes__, not 'NoneType'",
+    'format argument: %b requires a bytes-like object, or an object that implements __bytes__, not NoneType',
 )
 assert capture_error(b'%s', ['x']) == (
     'TypeError',
-    "%b requires a bytes-like object, or an object that implements __bytes__, not 'list'",
+    'format argument: %b requires a bytes-like object, or an object that implements __bytes__, not list',
 )
 assert capture_error(b'%s', {b'a': b'x'}) == (
     'TypeError',
-    "%b requires a bytes-like object, or an object that implements __bytes__, not 'dict'",
+    'format argument: %b requires a bytes-like object, or an object that implements __bytes__, not dict',
 )
 assert capture_error(b'%s', Shown()) == (
     'TypeError',
-    "%b requires a bytes-like object, or an object that implements __bytes__, not 'Shown'",
+    'format argument: %b requires a bytes-like object, or an object that implements __bytes__, not Shown',
 )
-assert capture_error(b'%c', 256) == ('OverflowError', '%c arg not in range(256)')
-assert capture_error(b'%c', -1) == ('OverflowError', '%c arg not in range(256)')
-assert capture_error(b'%c', 2**70) == ('OverflowError', '%c arg not in range(256)')
+assert capture_error(b'%c', 256) == ('OverflowError', 'format argument: %c argument not in range(256)')
+assert capture_error(b'%c', -1) == ('OverflowError', 'format argument: %c argument not in range(256)')
+assert capture_error(b'%c', 2**70) == ('OverflowError', 'format argument: %c argument not in range(256)')
 assert capture_error(b'%c', b'AB') == (
     'TypeError',
-    '%c requires an integer in range(256) or a single byte, not a bytes object of length 2',
+    'format argument: %c requires an integer in range(256) or a single byte, not a bytes object of length 2',
 )
 assert capture_error(b'%c', b'') == (
     'TypeError',
-    '%c requires an integer in range(256) or a single byte, not a bytes object of length 0',
+    'format argument: %c requires an integer in range(256) or a single byte, not a bytes object of length 0',
 )
-assert capture_error(b'%c', 'A') == ('TypeError', '%c requires an integer in range(256) or a single byte, not str')
-assert capture_error(b'%c', 3.5) == ('TypeError', '%c requires an integer in range(256) or a single byte, not float')
+assert capture_error(b'%c', 'A') == (
+    'TypeError',
+    'format argument: %c requires an integer in range(256) or a single byte, not str',
+)
+assert capture_error(b'%c', 3.5) == (
+    'TypeError',
+    'format argument: %c requires an integer in range(256) or a single byte, not float',
+)
 assert capture_error(b'%c', None) == (
     'TypeError',
-    '%c requires an integer in range(256) or a single byte, not NoneType',
+    'format argument: %c requires an integer in range(256) or a single byte, not NoneType',
 )
-assert capture_error(b'%d', 'x') == ('TypeError', '%d format: a real number is required, not str')
-assert capture_error(b'%x', 3.5) == ('TypeError', '%x format: an integer is required, not float')
-assert capture_error(b'%f', 'x') == ('TypeError', 'float argument required, not str')
-assert capture_error(b'%f', None) == ('TypeError', 'float argument required, not NoneType')
+assert capture_error(b'%d', 'x') == ('TypeError', 'format argument: %d requires a real number, not str')
+assert capture_error(b'%x', 3.5) == ('TypeError', 'format argument: %x requires an integer, not float')
+assert capture_error(b'%f', 'x') == ('TypeError', 'format argument: %f requires a real number, not str')
+assert capture_error(b'%f', None) == ('TypeError', 'format argument: %f requires a real number, not NoneType')
 assert capture_error(b'%d', float('inf')) == ('OverflowError', 'cannot convert float infinity to integer')
-assert capture_error(b'%f', 10**400) == ('TypeError', 'float argument required, not int')
-assert capture_error(b'%e', 2**1024) == ('TypeError', 'float argument required, not int')
+assert capture_error(b'%f', 10**400) == ('OverflowError', 'int too large to convert to float')
+assert capture_error(b'%e', 2**1024) == ('OverflowError', 'int too large to convert to float')
 
 # === Other operand types stay unsupported ===
 assert capture_error(5, b'x') == ('TypeError', "unsupported operand type(s) for %: 'int' and 'bytes'")

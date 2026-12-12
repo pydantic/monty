@@ -83,6 +83,19 @@ for call in (
     except TypeError as exc:
         assert str(exc) == 'slice indices must be integers or have an __index__ method'
 
+# === Positional argument binding ===
+for sequence, name in (([1], 'list'), ((1,), 'tuple')):
+    for args, kwargs, expected in (
+        ((), {}, 'index expected at least 1 argument, got 0'),
+        ((1, 0, 1, 2), {}, 'index expected at most 3 arguments, got 4'),
+        ((1,), {'start': 0}, f'{name}.index() takes no keyword arguments'),
+    ):
+        try:
+            sequence.index(*args, **kwargs)
+            assert False, 'expected TypeError'
+        except TypeError as exc:
+            assert str(exc) == expected
+
 # === Bounds that are not integers at all ===
 for call in (
     lambda: 'abcabc'.find('b', 'x'),
@@ -94,7 +107,7 @@ for call in (
         call()
         assert False, 'expected TypeError'
     except TypeError as exc:
-        assert str(exc) == 'slice indices must be integers or None or have an __index__ method'
+        assert str(exc) == 'slice indices must be integers or have an __index__ method'
 
 for call in (
     lambda: [1, 2, 3].index(2, 'x'),

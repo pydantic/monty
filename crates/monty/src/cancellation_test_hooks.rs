@@ -84,7 +84,7 @@ pub(crate) fn prepare_export(vm: &mut VM<'_>) {
         if s.mode == "depth" {
             // Exercise the real recursion_guard / DepthLimit branch, not a fake
             // export result. Tightening happens only at cancelled return export.
-            vm.heap.tracker.lower_recursion_limit(16).expect("test ceiling");
+            vm.heap.tracker().lower_recursion_limit(16).expect("test ceiling");
         }
         s.export_ready = matches!(s.mode.as_str(), "depth" | "terminal");
     });

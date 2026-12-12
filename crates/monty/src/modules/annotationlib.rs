@@ -8,43 +8,38 @@
 
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::Builtins,
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    heap::{HeapData, HeapId},
     intern::StaticStrings,
     modules::{
         ModuleFunctions,
         typing::{HintFormat, HintsRequest, HintsTask, collect_hints, namespace_dict},
     },
-    types::{BuiltinType, Class, Dict, Module, PyTrait, forward_ref::format_code},
+    types::{Class, Dict, Module, PyTrait, Type, forward_ref::format_code},
     value::{EitherStr, Value},
 };
 
-/// Creates the `annotationlib` module and allocates it on the heap.
-pub fn create_module(vm: &mut VM<'_>) -> HeapId {
+/// Creates the `annotationlib` module.
+pub fn create_module(vm: &mut VM<'_>) -> Module {
     let mut module = Module::new(StaticStrings::Annotationlib, vm.interns);
     let format = format_class(vm);
     module.set_attr(StaticStrings::FormatClass, format, vm);
-    module.set_attr(
-        StaticStrings::ForwardRef,
-        Value::Builtin(Builtins::Type(BuiltinType::ForwardRef)),
-        vm,
-    );
+    module.set_attr(StaticStrings::ForwardRef, Value::from(Type::ForwardRef), vm);
     module.set_attr(
         StaticStrings::GetAnnotations,
         Value::ModuleFunction(ModuleFunctions::Annotationlib(AnnotationlibFunctions::GetAnnotations)),
         vm,
     );
-    vm.heap.allocate(HeapData::Module(Box::new(module)))
+    module
 }
 
 /// `annotationlib` module functions, each a Python-visible callable.
+#[monty_macros::explicit_discriminants(checksum = 0xec85_305b_4380_4f1f)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::Display, serde::Serialize, serde::Deserialize)]
 #[strum(serialize_all = "snake_case")]
 pub(crate) enum AnnotationlibFunctions {
-    GetAnnotations,
+    GetAnnotations = 0,
 }
 
 /// Dispatches an `annotationlib` module function call.
@@ -63,6 +58,10 @@ fn format_class(vm: &mut VM<'_>) -> Value {
         (StaticStrings::Forwardref, Value::Int(3)),
         (StaticStrings::StringFormat, Value::Int(4)),
         (StaticStrings::DunderDoc, Value::None),
+        (
+            StaticStrings::DunderModule,
+            Value::InternString(vm.interns.intern_static(StaticStrings::Annotationlib)),
+        ),
     ];
     let mut namespace = Dict::new();
     for (name, value) in members {
@@ -74,7 +73,7 @@ fn format_class(vm: &mut VM<'_>) -> Value {
             .expect("class attribute keys are interned, so hashing cannot fail");
     }
     let name = EitherStr::Interned(vm.interns.intern_static(StaticStrings::FormatClass));
-    Value::Ref(vm.heap.allocate(HeapData::Class(Box::new(Class::new(name, namespace)))))
+    Value::allocate(Class::new(name, namespace, vm.heap), vm.heap)
 }
 
 /// Arguments of `get_annotations(obj, *, globals=None, locals=None, eval_str=False, format=Format.VALUE)`.

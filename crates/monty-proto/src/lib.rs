@@ -9,6 +9,7 @@ mod convert;
 mod decode_budget;
 mod frame;
 mod generated;
+mod opening;
 // The gRPC transport's path, codec and status vocabulary; opt-in because it
 // links tonic, which stdio-only consumers (the runtime) never need.
 #[cfg(feature = "grpc")]
@@ -21,49 +22,26 @@ mod requirement;
 #[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod test_util;
+mod traceparent;
 mod wire;
 #[cfg(feature = "worker")]
 pub mod worker;
 
-/// Version of the wire schema this build speaks, sent in
-/// [`pb::Configure::protocol_version`] and range-checked by the child.
+/// The protocol version a client built from this code declares in
+/// [`pb::Configure::protocol_version`], and the newest a worker built from it serves.
 ///
-/// Bump on any change a peer at the previous version could mis-read: removing
-/// or repurposing a field, changing a field's meaning, or adding one the child
-/// requires. Purely additive changes an older peer can ignore do not need a
-/// bump.
-///
-/// `Configure.persistence`, `Configure.profile` and `ChildEvent.session_id` did not bump it: a
-/// serving relay and its client act on them, children ignore them, and a
-/// child that drops them loses nothing. Version 6 added the `import` and
-/// `import_stubs` OS calls, which version 5 parents cannot answer.
-/// Version 7 adds `ResumeFutures.native_cancel`, which older workers silently
-/// ignore. Version 8 requires policy7 catchable delivery and bounded interrupted
-/// diagnostics. Cancellation-aware parents declare version 8 without downgrade.
-// Version 9 requires the dedicated asyncio.CancelledError wire type.
-// Version 10 adds GeneratorExit; older peers cannot decode this exception type.
-// Version 11 integrates gRPC liveness, module-file replies and execution-clock negotiation.
-// Pre-merge version 10 workers do not implement these contracts.
-pub const PROTOCOL_VERSION: u32 = 11;
+/// Workers check this version during configuration. Increment it when a new
+/// client needs behavior that an older worker cannot provide.
+/// Versions 7–10 introduced native cancellation, protected delivery,
+/// CancelledError and GeneratorExit. Version 11 also requires gRPC liveness,
+/// module-file replies and execution-clock negotiation.
+/// Version 12 adds positional binary writes.
+pub const PROTOCOL_VERSION: u32 = 12;
 
-/// Oldest [`PROTOCOL_VERSION`] this build still serves.
-///
-/// Raising this cuts off every deployed peer at the older versions, so avoid
-/// it: an additive wire change bumps [`PROTOCOL_VERSION`] alone and older
-/// peers keep working for everything but the new thing. Raising it is a
-/// breaking change that requires a major version bump.
-///
-/// Version 4 and below are not served. Version 3 carried values as recursive
-/// `MontyObject` trees, where this build carries one flat `Arena` per message.
-/// Version 4 both lacked `max_feed_duration`/`max_turn_duration` and had the
-/// per-session `max_duration` this build dropped: a version 4 parent would
-/// send a budget nothing enforces, and a version 4 child would accept the new
-/// budgets and ignore them. Neither side can be told apart from a working one,
-/// so both are refused.
-// Older peers cannot represent GeneratorExit or the cancellation exception contract.
+/// Older clients cannot represent the fork's cancellation and exception contracts.
 pub const MIN_SUPPORTED_PROTOCOL_VERSION: u32 = 11;
 
-/// How long the child holds buffered `print()` output before emitting it as a
+/// How long the worker holds buffered `print()` output before emitting it as a
 /// `Print` event, when [`pb::Configure::print_flush_interval_ms`] says nothing.
 ///
 /// Short enough to read as live output, long enough that a printing loop emits
@@ -109,7 +87,7 @@ pub use budget_vec::BudgetVec;
 pub use convert::{
     ProtoConvertError, ext_result_from_proto, ext_result_to_proto, future_results_from_proto, future_results_to_proto,
     import_stubs_from_answer, named_values_from_proto, named_values_to_proto, os_call_from_proto, os_call_to_proto,
-    resume_call_from_proto,
+    resume_call_from_proto, validate_import_stubs_answer,
 };
 #[cfg(feature = "test-util")]
 #[doc(hidden)]
@@ -119,5 +97,7 @@ pub use frame::{
     encode_framed_into, encode_to_capped_vec, exceeds_max_frame_len, write_frame,
 };
 pub use generated::pb;
+pub use opening::{OpeningRequest, TracedRequest};
 pub use requirement::validate_requirement;
+pub use traceparent::Traceparent;
 pub use wire::{WireArena, WireFunctionCall, WireIndexes, WireNamedTuple, WireNodePairs};

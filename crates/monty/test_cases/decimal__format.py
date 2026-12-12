@@ -1,3 +1,7 @@
+# /// monty
+# cpython-requires-decimal = true
+# ///
+
 from decimal import ROUND_DOWN, ROUND_UP, Context, Decimal, localcontext
 
 
@@ -158,6 +162,7 @@ assert '{0!r}'.format(y) == "Decimal('1234.5')"
 assert '{:^12}'.format(y) == '   1234.5   '
 assert format(y) == '1234.5'
 assert y.__format__('.1f') == '1234.5'
+assert Decimal(1).__format__('.0f') is chr(49)
 try:
     y.__format__('.1f', Context())
     assert False, 'expected TypeError'
@@ -199,8 +204,8 @@ assert f'{Decimal(1): <5}' == '1    '
 assert f'{x:<20}' == '1234567.891         '
 assert format_error(x, ',n') == 'ValueError: invalid format string'
 assert format_error(x, 'ff') == 'ValueError: invalid format string'
-assert format_error(x, '99999999999999999999') == "OverflowError: cannot fit 'int' into an index-sized integer"
-assert format_error(x, '.99999999999999999999f') == "OverflowError: cannot fit 'int' into an index-sized integer"
+assert format_error(x, '99999999999999999999') == 'OverflowError: Python int too large to convert to C ssize_t'
+assert format_error(x, '.99999999999999999999f') == 'OverflowError: Python int too large to convert to C ssize_t'
 assert format_error(x, 1) == 'TypeError: format() argument 2 must be str, not int'
 try:
     f'{x:x}'
@@ -211,14 +216,14 @@ try:
     '%x' % Decimal(10)
     assert False, 'expected TypeError'
 except TypeError as exc:
-    assert str(exc) == '%x format: an integer is required, not decimal.Decimal'
+    assert str(exc) == 'format argument: %x requires an integer, not decimal.Decimal'
 try:
     '%c' % Decimal(65)
     assert False, 'expected TypeError'
 except TypeError as exc:
-    assert str(exc) == '%c requires an int or a unicode character, not decimal.Decimal'
+    assert str(exc) == 'format argument: %c requires an integer or a unicode character, not decimal.Decimal'
 try:
     x.__format__(1)
     assert False, 'expected TypeError'
 except TypeError as exc:
-    assert str(exc) == 'format arg must be str'
+    assert str(exc) == '__format__() argument 1 must be str, not int'

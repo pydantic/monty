@@ -21,7 +21,7 @@ fn ownership_queue_scope_records_and_abandonment() {
             PrintWriter::Disabled,
         )
         .unwrap();
-        repl.heap.collect_cycles();
+        repl.heap.with(&mut (), |heap, ()| heap.collect_cycles());
         let baseline = repl.heap.entry_count();
         for _ in 0..24 {
             let mut progress = repl
@@ -43,7 +43,7 @@ fn ownership_queue_scope_records_and_abandonment() {
                     panic!("suspended")
                 };
                 let mut abandoned = copy.into_repl();
-                abandoned.heap.collect_cycles();
+                abandoned.heap.with(&mut (), |heap, ()| heap.collect_cycles());
                 assert_eq!(
                     abandoned.heap.entry_count(),
                     baseline,
@@ -51,8 +51,8 @@ fn ownership_queue_scope_records_and_abandonment() {
                 );
                 let pending = progress.into_resolve_futures().unwrap();
                 if parent_cleanup {
-                    assert_eq!(pending.vm_state.ownership_child_counts(), (1, 0, 0));
-                    assert_eq!(pending.vm_state.ownership_gather_counts(), (0, 0, 0, 0));
+                    assert_eq!(pending.snapshot.vm_state.ownership_child_counts(), (1, 0, 0));
+                    assert_eq!(pending.snapshot.vm_state.ownership_gather_counts(), (0, 0, 0, 0));
                     saw_parent = true;
                 }
                 let results = if host_cancel && first {
@@ -71,7 +71,7 @@ fn ownership_queue_scope_records_and_abandonment() {
             }
             assert!(saw_parent);
             let (mut completed, _) = progress.into_complete().unwrap();
-            completed.heap.collect_cycles();
+            completed.heap.with(&mut (), |heap, ()| heap.collect_cycles());
             assert_eq!(
                 completed.heap.entry_count(),
                 baseline,
@@ -108,28 +108,26 @@ fn ownership_queue_fifo_reservation_cancel() {
             progress = call.resume_pending(PrintWriter::Disabled).unwrap();
         }
         let ReplResolveFutures {
-            mut repl,
-            mut executor,
-            vm_state,
+            snapshot:
+                ReplSnapshot {
+                    mut repl,
+                    mut executor,
+                    vm_state,
+                },
             ..
         } = progress.into_resolve_futures().unwrap();
-        HeapReader::with(&mut repl.heap, &mut executor, |reader, executor| {
-            let mut vm = VM::restore(
-                vm_state,
-                &mut executor.tables,
-                &executor.program,
-                reader,
-                PrintWriter::Disabled,
-            );
-            vm.ownership_probe_queue_waiter(put);
-            reclaim_vm_state(
-                &mut repl.globals,
-                &mut repl.cwd,
-                &mut repl.random,
-                &mut repl.modules,
-                &mut vm,
-            );
-        });
+        repl.heap
+            .with(&mut (&mut executor, &mut repl.state), |reader, (executor, state)| {
+                let mut vm = VM::restore(
+                    vm_state,
+                    state,
+                    &mut executor.tables,
+                    &executor.program,
+                    reader,
+                    PrintWriter::Disabled,
+                );
+                vm.ownership_probe_queue_waiter(put);
+            });
     }
 }
 
@@ -159,27 +157,25 @@ fn ownership_queue_public_fifo_reservation_cancel() {
             progress = call.resume_pending(PrintWriter::Disabled).unwrap();
         }
         let ReplResolveFutures {
-            mut repl,
-            mut executor,
-            vm_state,
+            snapshot:
+                ReplSnapshot {
+                    mut repl,
+                    mut executor,
+                    vm_state,
+                },
             ..
         } = progress.into_resolve_futures().unwrap();
-        HeapReader::with(&mut repl.heap, &mut executor, |reader, executor| {
-            let mut vm = VM::restore(
-                vm_state,
-                &mut executor.tables,
-                &executor.program,
-                reader,
-                PrintWriter::Disabled,
-            );
-            vm.ownership_probe_queue_waiter(put);
-            reclaim_vm_state(
-                &mut repl.globals,
-                &mut repl.cwd,
-                &mut repl.random,
-                &mut repl.modules,
-                &mut vm,
-            );
-        });
+        repl.heap
+            .with(&mut (&mut executor, &mut repl.state), |reader, (executor, state)| {
+                let mut vm = VM::restore(
+                    vm_state,
+                    state,
+                    &mut executor.tables,
+                    &executor.program,
+                    reader,
+                    PrintWriter::Disabled,
+                );
+                vm.ownership_probe_queue_waiter(put);
+            });
     }
 }

@@ -5,14 +5,13 @@ use crate::{
     bytecode::VM,
     exception_private::RunResult,
     frozen::FrozenFunction,
-    heap::{HeapData, HeapId},
     intern::StaticStrings,
     modules::ModuleFunctions,
     types::Module,
     value::Value,
 };
 
-pub(super) fn create_module(vm: &mut VM<'_>) -> HeapId {
+pub(super) fn create_module(vm: &mut VM<'_>) -> Module {
     let mut module = Module::new(StaticStrings::Sandbox, vm.interns);
     module.set_attr(
         StaticStrings::SandboxReadFile,
@@ -69,7 +68,7 @@ pub(super) fn create_module(vm: &mut VM<'_>) -> HeapId {
         Value::ModuleFunction(ModuleFunctions::SandboxCapability(Capability::DisplayDocument)),
         vm,
     );
-    vm.heap.allocate(HeapData::Module(Box::new(module)))
+    module
 }
 
 #[derive(FromArgs)]
@@ -80,23 +79,24 @@ struct ReadFileArgs {
 
 pub(super) fn read_file(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let ReadFileArgs { path } = ReadFileArgs::from_args(args, vm)?;
-    let exchange = vm.heap.get_ext_function("sandbox.exchange");
+    let exchange = vm.heap.get_ext_function("sandbox.exchange", false);
     vm.frozen_awaitable(FrozenFunction::SandboxReadFile, vec![path, exchange], false)
 }
 
 /// Platform contract names, not authority: every request is authorized by the host.
+#[monty_macros::explicit_discriminants(checksum = 0x44f5_fb0e_b67a_36d2)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Capability {
-    Ask,
-    Echo,
-    Random,
-    Sample,
-    Decision,
-    DocumentCreate,
-    DocumentRead,
-    DocumentEdit,
-    PresentChoices,
-    DisplayDocument,
+    Ask = 0,
+    Echo = 1,
+    Random = 2,
+    Sample = 3,
+    Decision = 4,
+    DocumentCreate = 5,
+    DocumentRead = 6,
+    DocumentEdit = 7,
+    PresentChoices = 8,
+    DisplayDocument = 9,
 }
 impl Capability {
     pub(crate) fn name(self) -> &'static str {
@@ -132,6 +132,6 @@ impl Capability {
 pub(super) fn call(capability: Capability, vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let request = args.get_one_arg(capability.name(), vm.heap)?;
     let name = Value::InternString(vm.interns.intern_static(capability.attribute()));
-    let exchange = vm.heap.get_ext_function("sandbox.exchange");
+    let exchange = vm.heap.get_ext_function("sandbox.exchange", false);
     vm.frozen_awaitable(FrozenFunction::SandboxCapability, vec![name, request, exchange], false)
 }

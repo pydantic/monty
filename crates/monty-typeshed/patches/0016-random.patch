@@ -1,0 +1,76 @@
+Expose Monty's random generators and distributions rather than the full upstream API.
+
+--- a/random.pyi
++++ b/random.pyi
+@@ -1,10 +1,9 @@
+-import _random
++# Modified from python/typeshed to describe Monty's random API.
+ import sys
+ from _typeshed import FloatInt, SupportsLenAndGetItem
+ from collections.abc import Callable, Iterable, MutableSequence, Sequence, Set as AbstractSet
+-from fractions import Fraction
+-from typing import Any, ClassVar, TypeVar, overload
+-from typing_extensions import Never, deprecated
++from typing import Any, TypeVar, overload
++from typing_extensions import deprecated
+ 
+ __all__ = [
+     "Random",
+@@ -30,7 +29,6 @@
+     "setstate",
+     "getrandbits",
+     "choices",
+-    "SystemRandom",
+     "randbytes",
+ ]
+ 
+@@ -39,26 +37,28 @@
+ 
+ _T = TypeVar("_T")
+ 
+-class Random(_random.Random):
+-    VERSION: ClassVar[int]
+-    def __init__(self, x: float | int | str | bytes | bytearray | None = None) -> None: ...
+-    def seed(self, a: float | int | str | bytes | bytearray | None = None, version: int = 2) -> None: ...  # type: ignore[override]
++class Random:
++    VERSION: int
++    def __init__(self, x: float | int | str | bytes | None = None) -> None: ...
++    def seed(self, a: float | int | str | bytes | None = None, version: int = 2) -> None: ...
+     def getstate(self) -> tuple[Any, ...]: ...
+     def setstate(self, state: tuple[Any, ...]) -> None: ...
+     def randrange(self, start: int, stop: int | None = None, step: int = 1) -> int: ...
+     def randint(self, a: int, b: int) -> int: ...
++    def random(self) -> float: ...
++    def getrandbits(self, k: int, /) -> int: ...
+     def randbytes(self, n: int) -> bytes: ...
+     def choice(self, seq: SupportsLenAndGetItem[_T]) -> _T: ...
+     def choices(
+         self,
+         population: SupportsLenAndGetItem[_T],
+-        weights: Sequence[FloatInt | Fraction] | None = None,
++        weights: Sequence[FloatInt] | None = None,
+         *,
+-        cum_weights: Sequence[FloatInt | Fraction] | None = None,
++        cum_weights: Iterable[FloatInt] | None = None,
+         k: int = 1,
+     ) -> list[_T]: ...
+     if sys.version_info >= (3, 11):
+-        def shuffle(self, x: MutableSequence[Any]) -> None: ...
++        def shuffle(self, x: list[Any]) -> None: ...
+     else:
+         @overload
+         def shuffle(self, x: MutableSequence[Any]) -> None: ...
+@@ -97,13 +97,7 @@
+     def paretovariate(self, alpha: FloatInt) -> float: ...
+     def weibullvariate(self, alpha: FloatInt, beta: FloatInt) -> float: ...
+ 
+-# SystemRandom is not implemented for all OS's; good on Windows & Linux
+-class SystemRandom(Random):
+-    def getrandbits(self, k: int) -> int: ...  # k can be passed by keyword
+-    def getstate(self, *args: Any, **kwds: Any) -> Never: ...
+-    def setstate(self, *args: Any, **kwds: Any) -> Never: ...
+-
+ _inst: Random
+ seed = _inst.seed
+ random = _inst.random
+ uniform = _inst.uniform

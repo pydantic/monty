@@ -1,0 +1,38 @@
+Retain the IDs collected by stock pytest on the pristine module. Dropped rows would renumber the list, tuple and dict cases; the sandbox does not implement pytest auto-ID generation.
+
+--- a/tests/test_type_adapter.py
++++ b/tests/test_type_adapter.py
+@@ -9,13 +9,13 @@
+ @pytest.mark.parametrize(
+     'tp, val, expected',
+     [
+-        (list[str], ['1', '2'], ['1', '2']),
+-        (tuple[str], ('1',), ('1',)),
+-        (tuple[str, int], ('1', 1), ('1', 1)),
+-        (tuple[str, ...], ('1',), ('1',)),
+-        (dict[str, int], {'foo': 123}, {'foo': 123}),
+-        (Union[int, str], 1, 1),  # noqa: UP007
+-        (Union[int, str], '2', '2'),  # noqa: UP007
++        pytest.param(list[str], ['1', '2'], ['1', '2'], id='list-val4-expected4'),
++        pytest.param(tuple[str], ('1',), ('1',), id='tuple-val5-expected5'),
++        pytest.param(tuple[str, int], ('1', 1), ('1', 1), id='tuple-val6-expected6'),
++        pytest.param(tuple[str, ...], ('1',), ('1',), id='tuple-val7-expected7'),
++        pytest.param(dict[str, int], {'foo': 123}, {'foo': 123}, id='dict-val8-expected8'),
++        pytest.param(Union[int, str], 1, 1, id='Union-1-1'),
++        pytest.param(Union[int, str], '2', '2', id='Union-2-2'),
+     ],
+ )
+ def test_types(tp: Any, val: Any, expected: Any):
+@@ -27,7 +27,11 @@
+     x: int
+ 
+ 
+-@pytest.mark.parametrize('type_,repr_', [(int, 'int'), (list[int], 'list[int]'), (SimpleDataclass, 'SimpleDataclass')])
++@pytest.mark.parametrize('type_,repr_', [
++    pytest.param(int, 'int', id='int-int'),
++    pytest.param(list[int], 'list[int]', id='list-list[int]'),
++    pytest.param(SimpleDataclass, 'SimpleDataclass', id='SimpleDataclass-SimpleDataclass'),
++])
+ def test_ta_repr(type_: Any, repr_: str) -> None:
+     ta = TypeAdapter(type_)
+     assert repr(ta) == f'TypeAdapter({repr_})'

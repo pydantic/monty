@@ -9,6 +9,7 @@
 
 use std::{borrow::Cow, fmt::Write, mem};
 
+use monty_macros::pyattrs;
 use monty_types::{RandomSeed, RandomStart, ResourceTracker};
 use num_bigint::{BigInt, BigUint};
 use serde::{Deserialize, Serialize};
@@ -20,15 +21,16 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     hash::{HashValue, hash_python_bytes, hash_python_str, identity_hash},
-    heap::{DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput},
+    heap::{HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput},
     intern::StaticStrings,
     modules::{
         copy::{Memo, PyDeepCopy},
         random::{RandomFunctions, random_dispatch},
     },
+    py_attrs::PyAttrs,
     py_value::PyValue,
-    types::{LazyHeapSet, PyTrait, Type, py_trait::PyObjectIdentity},
-    value::{EitherStr, Value},
+    types::{LazyHeapSet, PyTrait, Type, TypeRef, py_trait::PyObjectIdentity, str::PyStr},
+    value::Value,
 };
 
 /// Words in the MT19937 state vector.
@@ -148,7 +150,7 @@ impl Random {
         } else {
             Self::seeded(Mt19937::from_key(&seed_key_from_value(x, SEED_VERSION_DEFAULT, vm)?))
         };
-        Ok(Value::Ref(vm.heap.allocate(HeapData::Random(Box::new(random)))))
+        Ok(Value::allocate(random, vm.heap))
     }
 }
 
@@ -552,6 +554,15 @@ impl Mt19937 {
         Ok(out)
     }
 
+    /// Draws `k > 0` bits, preflighting the word buffer and the integer built from it.
+    pub(crate) fn getrandbits_big(&mut self, k: u64, tracker: &ResourceTracker) -> RunResult<BigUint> {
+        let words = usize::try_from(k.div_ceil(32)).map_err(|_| ExcType::value_error("number of bits too large"))?;
+        // On 64-bit targets `BigUint::new` packs the u32 buffer into a separate u64 buffer;
+        // on 32-bit targets it can reuse the input. Budget for both buffers.
+        tracker.check_allocation(words.saturating_mul(8))?;
+        Ok(BigUint::new(self.getrandbits_words(k, words, tracker)?))
+    }
+
     /// `_randbelow_with_getrandbits(n)`: an int in `[0, n)` for `n > 0`, by
     /// rejection sampling `bit_length(n)` bits at a time.
     pub(crate) fn randbelow(&mut self, n: u128, tracker: &ResourceTracker) -> RunResult<u128> {
@@ -563,6 +574,23 @@ impl Mt19937 {
             attempts = attempts.wrapping_add(1);
             let r = self.getrandbits_u128(k);
             if r < n {
+                return Ok(r);
+            }
+        }
+    }
+
+    /// Draws uniformly below a positive bound without narrowing it.
+    pub(crate) fn randbelow_big(&mut self, n: &BigUint, tracker: &ResourceTracker) -> RunResult<BigUint> {
+        if let Ok(n) = u128::try_from(n) {
+            return Ok(BigUint::from(self.randbelow(n, tracker)?));
+        }
+        let k = n.bits();
+        let mut attempts = 0usize;
+        loop {
+            tracker.check_time_every(attempts)?;
+            attempts = attempts.wrapping_add(1);
+            let r = self.getrandbits_big(k, tracker)?;
+            if &r < n {
                 return Ok(r);
             }
         }
@@ -598,16 +626,12 @@ impl HeapItem for Random {
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, Random> {
-    fn py_type(&self, _: &VM<'h>) -> Type {
-        Type::Random
+    fn py_type(&self, _: &VM<'h>) -> TypeRef {
+        Type::Random.into()
     }
 
     fn py_type_name(&self, _: &VM<'h>) -> Cow<'h, str> {
         Cow::Borrowed("Random")
-    }
-
-    fn py_len(&self, _: &VM<'h>) -> Option<usize> {
-        None
     }
 
     fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
@@ -628,21 +652,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Random> {
     }
 
     /// `VERSION`, the state-format number `getstate()` reports.
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        Ok((attr.static_string(vm.interns) == Some(StaticStrings::RandomVersion))
-            .then_some(CallResult::Value(Value::Int(3))))
-    }
-
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        if let Some(function) = attr
-            .static_string(vm.interns)
-            .and_then(RandomFunctions::from_static_string)
-        {
-            random_dispatch(RandomTarget::Instance(self.id()), function, args, vm)
-        } else {
-            args.drop_with(vm);
-            Err(ExcType::attribute_error("Random", attr.as_str(vm.interns)))
-        }
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        Ok((attr.static_string(vm) == Some(StaticStrings::RandomVersion)).then_some(CallResult::Value(Value::Int(3))))
     }
 }
 
@@ -660,7 +671,7 @@ impl<'h> HeapRead<'h, Random> {
             rng: source.rng.clone(),
             gauss_next: source.gauss_next,
         };
-        Value::Ref(vm.heap.allocate(HeapData::Random(Box::new(copy))))
+        Value::allocate(copy, vm.heap)
     }
 }
 
@@ -669,5 +680,226 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Random> {
     #[inline(never)]
     fn py_deep_copy(&self, _source: &Value, _memo: &mut Memo, vm: &mut VM<'h>) -> RunResult<Value> {
         Ok(self.allocate_like(vm))
+    }
+}
+
+pub(crate) struct PyRandomImpl;
+
+#[pyattrs]
+impl<'heap> PyAttrs<'heap> for PyRandomImpl {
+    type Receiver = HeapObjectRead<'heap, Random>;
+
+    #[pymethod(Random)]
+    fn random<'h>(this: &mut HeapObjectRead<'h, Random>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        random_dispatch(RandomTarget::Instance(this.id()), RandomFunctions::Random, args, vm)
+    }
+
+    #[pymethod(Seed)]
+    fn seed<'h>(this: &mut HeapObjectRead<'h, Random>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        random_dispatch(RandomTarget::Instance(this.id()), RandomFunctions::Seed, args, vm)
+    }
+
+    #[pymethod(Getstate)]
+    fn getstate<'h>(this: &mut HeapObjectRead<'h, Random>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        random_dispatch(RandomTarget::Instance(this.id()), RandomFunctions::Getstate, args, vm)
+    }
+
+    #[pymethod(Setstate)]
+    fn setstate<'h>(this: &mut HeapObjectRead<'h, Random>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        random_dispatch(RandomTarget::Instance(this.id()), RandomFunctions::Setstate, args, vm)
+    }
+
+    #[pymethod(Getrandbits)]
+    fn getrandbits<'h>(
+        this: &mut HeapObjectRead<'h, Random>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        random_dispatch(
+            RandomTarget::Instance(this.id()),
+            RandomFunctions::Getrandbits,
+            args,
+            vm,
+        )
+    }
+
+    #[pymethod(Randbytes)]
+    fn randbytes<'h>(this: &mut HeapObjectRead<'h, Random>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        random_dispatch(RandomTarget::Instance(this.id()), RandomFunctions::Randbytes, args, vm)
+    }
+
+    #[pymethod(Randrange)]
+    fn randrange<'h>(this: &mut HeapObjectRead<'h, Random>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        random_dispatch(RandomTarget::Instance(this.id()), RandomFunctions::Randrange, args, vm)
+    }
+
+    #[pymethod(Randint)]
+    fn randint<'h>(this: &mut HeapObjectRead<'h, Random>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        random_dispatch(RandomTarget::Instance(this.id()), RandomFunctions::Randint, args, vm)
+    }
+
+    #[pymethod(Choice)]
+    fn choice<'h>(this: &mut HeapObjectRead<'h, Random>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        random_dispatch(RandomTarget::Instance(this.id()), RandomFunctions::Choice, args, vm)
+    }
+
+    #[pymethod(Choices)]
+    fn choices<'h>(this: &mut HeapObjectRead<'h, Random>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        random_dispatch(RandomTarget::Instance(this.id()), RandomFunctions::Choices, args, vm)
+    }
+
+    #[pymethod(Shuffle)]
+    fn shuffle<'h>(this: &mut HeapObjectRead<'h, Random>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        random_dispatch(RandomTarget::Instance(this.id()), RandomFunctions::Shuffle, args, vm)
+    }
+
+    #[pymethod(Sample)]
+    fn sample<'h>(this: &mut HeapObjectRead<'h, Random>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        random_dispatch(RandomTarget::Instance(this.id()), RandomFunctions::Sample, args, vm)
+    }
+
+    #[pymethod(Uniform)]
+    fn uniform<'h>(this: &mut HeapObjectRead<'h, Random>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        random_dispatch(RandomTarget::Instance(this.id()), RandomFunctions::Uniform, args, vm)
+    }
+
+    #[pymethod(Triangular)]
+    fn triangular<'h>(
+        this: &mut HeapObjectRead<'h, Random>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        random_dispatch(RandomTarget::Instance(this.id()), RandomFunctions::Triangular, args, vm)
+    }
+
+    #[pymethod(Normalvariate)]
+    fn normalvariate<'h>(
+        this: &mut HeapObjectRead<'h, Random>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        random_dispatch(
+            RandomTarget::Instance(this.id()),
+            RandomFunctions::Normalvariate,
+            args,
+            vm,
+        )
+    }
+
+    #[pymethod(Gauss)]
+    fn gauss<'h>(this: &mut HeapObjectRead<'h, Random>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        random_dispatch(RandomTarget::Instance(this.id()), RandomFunctions::Gauss, args, vm)
+    }
+
+    #[pymethod(Lognormvariate)]
+    fn lognormvariate<'h>(
+        this: &mut HeapObjectRead<'h, Random>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        random_dispatch(
+            RandomTarget::Instance(this.id()),
+            RandomFunctions::Lognormvariate,
+            args,
+            vm,
+        )
+    }
+
+    #[pymethod(Expovariate)]
+    fn expovariate<'h>(
+        this: &mut HeapObjectRead<'h, Random>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        random_dispatch(
+            RandomTarget::Instance(this.id()),
+            RandomFunctions::Expovariate,
+            args,
+            vm,
+        )
+    }
+
+    #[pymethod(Vonmisesvariate)]
+    fn vonmisesvariate<'h>(
+        this: &mut HeapObjectRead<'h, Random>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        random_dispatch(
+            RandomTarget::Instance(this.id()),
+            RandomFunctions::Vonmisesvariate,
+            args,
+            vm,
+        )
+    }
+
+    #[pymethod(Gammavariate)]
+    fn gammavariate<'h>(
+        this: &mut HeapObjectRead<'h, Random>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        random_dispatch(
+            RandomTarget::Instance(this.id()),
+            RandomFunctions::Gammavariate,
+            args,
+            vm,
+        )
+    }
+
+    #[pymethod(Betavariate)]
+    fn betavariate<'h>(
+        this: &mut HeapObjectRead<'h, Random>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        random_dispatch(
+            RandomTarget::Instance(this.id()),
+            RandomFunctions::Betavariate,
+            args,
+            vm,
+        )
+    }
+
+    #[pymethod(Paretovariate)]
+    fn paretovariate<'h>(
+        this: &mut HeapObjectRead<'h, Random>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        random_dispatch(
+            RandomTarget::Instance(this.id()),
+            RandomFunctions::Paretovariate,
+            args,
+            vm,
+        )
+    }
+
+    #[pymethod(Weibullvariate)]
+    fn weibullvariate<'h>(
+        this: &mut HeapObjectRead<'h, Random>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        random_dispatch(
+            RandomTarget::Instance(this.id()),
+            RandomFunctions::Weibullvariate,
+            args,
+            vm,
+        )
+    }
+
+    #[pymethod(Binomialvariate)]
+    fn binomialvariate<'h>(
+        this: &mut HeapObjectRead<'h, Random>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        random_dispatch(
+            RandomTarget::Instance(this.id()),
+            RandomFunctions::Binomialvariate,
+            args,
+            vm,
+        )
     }
 }

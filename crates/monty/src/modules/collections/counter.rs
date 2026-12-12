@@ -10,21 +10,88 @@
 
 use std::{cmp::Ordering, mem};
 
-use smallvec::smallvec;
-
 use crate::{
     args::{ArgValues, KwargsValues},
-    bytecode::VM,
+    bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     expressions::CmpOperator,
-    heap::{DropGuard, DropWithContext, HeapData, HeapObjectRead, HeapReadOutput},
+    heap::{DropGuard, DropWithContext, HeapData, HeapObjectRead},
+    intern::StaticStrings,
+    py_attrs::{self, MethodCall},
     py_value::PyValue,
     resource_checks::check_repeat_size,
     sorting::{py_eq_item, py_lt, sort_indices, sort_indices_by},
-    types::{Dict, List, PyTrait, allocate_tuple, iter::collect_owned_iterable, py_trait::CmpOrder},
+    types::{
+        Dict, List, PyTrait, Tuple, Type, dict::dict_update, iter::collect_owned_iterable, key_hash::plain_hash,
+        py_trait::CmpOrder, str::PyStr,
+    },
     value::{VALUE_SIZE, Value},
 };
+
+/// Counter's Python-defined methods accept native mappings without a Counter descriptor check.
+pub(crate) fn call_unbound<'h>(
+    attr: &PyStr<'h>,
+    call: MethodCall,
+    args: ArgValues,
+    vm: &mut VM<'h>,
+) -> RunResult<CallResult> {
+    let name = attr.static_string(vm);
+    if !matches!(
+        name,
+        Some(
+            StaticStrings::MostCommon
+                | StaticStrings::Elements
+                | StaticStrings::Total
+                | StaticStrings::Copy
+                | StaticStrings::Update
+                | StaticStrings::Subtract
+        )
+    ) {
+        // These methods come from dict and keep dict's receiver validation and error name.
+        return py_attrs::call_unbound(Type::Dict, attr, call, args, vm);
+    }
+    let (receiver, args) = match py_attrs::take_receiver(args) {
+        Ok(parts) => parts,
+        Err(args) => {
+            args.drop_with(vm);
+            return Err(ExcType::type_error(format!(
+                "Counter.{}() missing 1 required positional argument: 'self'",
+                attr.as_str(vm)
+            )));
+        }
+    };
+    let mut pending = DropGuard::new((receiver, args), vm);
+    let ((receiver, args), vm) = pending.as_parts_mut();
+    let receiver_type = receiver.py_type(vm);
+    if name == Some(StaticStrings::Copy) {
+        let ((receiver, args), vm) = pending.into_parts();
+        defer_drop!(receiver, vm);
+        args.check_zero_args("Counter.copy", vm.heap)?;
+        // copy() constructs self.__class__(self), even for a native non-mapping receiver.
+        let copy = receiver.clone_with_heap(vm);
+        let class = receiver_type.to_value(vm.heap);
+        defer_drop!(class, vm);
+        return vm.call_function(class, ArgValues::One(copy));
+    }
+    if !receiver_type.is_subclass_of(Type::Dict.into(), vm.heap) {
+        // Without a source or keyword counts, these Python methods never access self.
+        if matches!(name, Some(StaticStrings::Update | StaticStrings::Subtract))
+            && matches!(args, ArgValues::Empty | ArgValues::One(Value::None))
+        {
+            return Ok(Value::None.into());
+        }
+        let missing = match name {
+            Some(StaticStrings::Total) => "values",
+            Some(StaticStrings::Update | StaticStrings::Subtract) => "get",
+            _ => "items",
+        };
+        return Err(ExcType::attribute_error(receiver.py_type_name(vm), missing));
+    }
+    let ((receiver, args), vm) = pending.into_parts();
+    defer_drop!(receiver, vm);
+    call(&mut receiver.py_value(vm), args, vm)
+}
 
 /// Adds (or subtracts) `delta` from two counts, with CPython's operator wording
 /// when the operand types have no numeric `+`/`-`.
@@ -173,6 +240,10 @@ pub(crate) fn counter_update<'h>(
     subtract: bool,
     vm: &mut VM<'h>,
 ) -> RunResult<()> {
+    // Copying or folding the source can fail before keyword counts are applied.
+    let mut kwargs_guard = DropGuard::new(kwargs, vm);
+    let vm = kwargs_guard.ctx();
+
     // An explicit `None` source is a no-op (CPython skips it before dispatch), so
     // `Counter(None)` and `c.update(None)` only apply the keyword counts below.
     if let Some(source) = source
@@ -180,21 +251,28 @@ pub(crate) fn counter_update<'h>(
     {
         let is_mapping = matches!(&source, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Dict(_)));
         if is_mapping {
+            defer_drop!(source, vm);
             let Value::Ref(src_id) = source else {
                 unreachable!("mapping is a ref");
             };
-            // Snapshot (key, delta) pairs first so `c.update(c)` is well-defined.
-            let pairs: Vec<(Value, Value)> = {
-                let Some(src) = vm.heap.read_as::<Dict>(src_id) else {
+            // Only an empty additive update can copy counts verbatim; other updates
+            // must add to existing counts, and subtract must negate incoming counts.
+            if !subtract && counter.get(vm.heap).is_empty() {
+                let Some(src) = vm.heap.read_as::<Dict>(*src_id) else {
                     unreachable!("mapping is a dict");
                 };
-                let src = src.get(vm.heap);
-                src.iter()
-                    .map(|(k, v)| (k.clone_with_heap(vm.heap), v.clone_with_heap(vm.heap)))
-                    .collect()
-            };
-            source.drop_with(vm);
-            counter_merge_mapping(counter, pairs, subtract, vm)?;
+                let copy = src.copy_as(counter.get(vm.heap).cloned_kind(vm.heap), vm)?;
+                mem::replace(counter.get_mut(vm.heap), copy).drop_with(vm);
+            } else {
+                // Snapshot first so `c.update(c)` is well-defined, then release the read guard before callbacks.
+                let pairs = {
+                    let Some(src) = vm.heap.read_as::<Dict>(*src_id) else {
+                        unreachable!("mapping is a dict");
+                    };
+                    src.clone_all_pairs(vm)?
+                };
+                counter_merge_mapping(counter, pairs, subtract, vm)?;
+            }
         } else {
             // `_count_elements`: `self[elem] = self_get(elem, 0) + 1`, so the
             // existing count is the left operand here.
@@ -203,7 +281,12 @@ pub(crate) fn counter_update<'h>(
             // items it never reached.
             defer_drop_mut!(items, vm);
             for item in items.by_ref() {
-                counter_bump(counter, item, &Value::Int(1), subtract, false, vm)?;
+                // `subtract` is pure Python (`self.get(elem, 0) - 1`), keeping the dict key error.
+                if subtract {
+                    counter_bump(counter, item, &Value::Int(1), true, false, vm)?;
+                } else {
+                    counter_count_element(counter, item, vm)?;
+                }
             }
         }
     }
@@ -211,8 +294,27 @@ pub(crate) fn counter_update<'h>(
     // Keyword counts, e.g. `Counter(a=2)` / `c.update(a=5)`. CPython recurses
     // via `self.update(kwds)`, so these follow the mapping path — including the
     // empty-Counter fast path, re-evaluated after the iterable was folded in.
+    let (kwargs, vm) = kwargs_guard.into_parts();
     let kwarg_pairs = counter_kwarg_deltas(kwargs);
     counter_merge_mapping(counter, kwarg_pairs, subtract, vm)?;
+    Ok(())
+}
+
+/// Counts one occurrence of `item` as `_count_elements` does: one bare
+/// `PyObject_Hash`, reused for the lookup and the store, so an unhashable item
+/// raises `hash()`'s error rather than the dict key one.
+fn counter_count_element<'h>(counter: &mut HeapObjectRead<'h, Dict>, item: Value, vm: &mut VM<'h>) -> RunResult<()> {
+    let mut item_guard = DropGuard::new(item, vm);
+    let (item, vm) = item_guard.as_parts_mut();
+    let hash = plain_hash(item, vm)?.raw();
+    let base = counter.get_known_hash(item, hash, vm)?.unwrap_or(Value::Int(0));
+    let total = count_arith(&base, &Value::Int(1), false, vm);
+    base.drop_with(vm);
+    let total = total?;
+    let (item, vm) = item_guard.into_parts();
+    if let Some(old) = counter.set_known_hash(item, total, hash, vm)? {
+        old.drop_with(vm);
+    }
     Ok(())
 }
 
@@ -286,8 +388,38 @@ pub(crate) fn counter_update_method<'h>(
         kwargs.drop_with(vm);
         return Err(ExcType::type_error_too_many_positional_range(name, 1, 2, total + 1, 0));
     }
-    counter_update(counter, source, kwargs, subtract, vm)?;
-    Ok(Value::None)
+    let mut pending = DropGuard::new((source, kwargs), vm);
+    let ((source, _), vm) = pending.as_parts_mut();
+    let is_counter = counter.get(vm.heap).is_counter();
+    if !is_counter
+        && !subtract
+        && counter.get(vm.heap).is_empty()
+        && source
+            .as_ref()
+            .is_some_and(|source| source.py_type(vm).is_subclass_of(Type::Dict.into(), vm.heap))
+    {
+        return Err(ExcType::type_error(format!(
+            "super(type, obj): obj (instance of {}) is not an instance or subtype of type (Counter).",
+            counter.py_type_name(vm),
+        )));
+    }
+    let ((source, kwargs), vm) = pending.into_parts();
+    if is_counter || kwargs.is_empty() {
+        counter_update(counter, source, kwargs, subtract, vm)?;
+        return Ok(Value::None);
+    }
+    // CPython processes keyword counts by calling self.update/self.subtract.
+    // A plain dict's update replaces values, and it has no subtract method.
+    let mut pending = DropGuard::new(kwargs, vm);
+    let (_, vm) = pending.as_parts_mut();
+    counter_update(counter, source, KwargsValues::Empty, subtract, vm)?;
+    let (kwargs, vm) = pending.into_parts();
+    if subtract {
+        kwargs.drop_with(vm);
+        Err(ExcType::attribute_error(counter.py_type_name(vm), "subtract"))
+    } else {
+        dict_update(counter, ArgValues::Kwargs(kwargs), vm)
+    }
 }
 
 /// `Counter.total()` — the sum of all counts.
@@ -356,7 +488,7 @@ pub(crate) fn counter_most_common<'h>(
 
     // CPython's `heapq.nlargest(0, ...)` returns before comparing anything.
     if limit == Some(0) {
-        return Ok(vm.heap.allocate_as(List::new(Vec::new())).into_value());
+        return Ok(List::empty(vm.heap));
     }
     // Snapshot the entries before ordering: comparing counts can run a user
     // `__eq__` that mutates the Counter, so the ordered indices must refer to
@@ -379,13 +511,10 @@ pub(crate) fn counter_most_common<'h>(
         .iter()
         .map(|&i| {
             let (key, count) = &pairs[i];
-            allocate_tuple(
-                smallvec![key.clone_with_heap(vm.heap), count.clone_with_heap(vm.heap)],
-                vm.heap,
-            )
+            Tuple::two([key.clone_with_heap(vm.heap), count.clone_with_heap(vm.heap)], vm.heap)
         })
         .collect();
-    Ok(vm.heap.allocate_as(List::new(items)).into_value())
+    Ok(List::allocate(items, vm.heap))
 }
 
 /// Indices of the `n` largest of `counts` (`n > 0`), largest first, picked as CPython's
@@ -400,7 +529,7 @@ fn nlargest(n: usize, counts: &[Value], vm: &mut VM<'_>) -> RunResult<Vec<usize>
         // CPython's shortcut: `max()`, which keeps the first of equal counts.
         let mut best = 0;
         for i in 1..counts.len() {
-            vm.heap.tracker.check_time_every(i)?;
+            vm.heap.tracker().check_time_every(i)?;
             if vm.cmp_values(CmpOperator::Gt, &counts[i], &counts[best])? {
                 best = i;
             }
@@ -422,7 +551,7 @@ fn nlargest_heap(n: usize, counts: &[Value], vm: &mut VM<'_>) -> RunResult<Vec<u
     heapify(&mut heap, counts, vm)?;
     let mut rank = n;
     for (i, count) in counts.iter().enumerate().skip(n) {
-        vm.heap.tracker.check_time_every(i)?;
+        vm.heap.tracker().check_time_every(i)?;
         if py_lt(&counts[heap[0].index], count, vm)? {
             heap[0] = HeapEntry { index: i, rank };
             sift_up(&mut heap, 0, counts, vm)?;
@@ -542,7 +671,7 @@ pub(crate) fn counter_elements<'h>(
     // large count (e.g. `c['a'] = 10**18`) would otherwise attempt to build a
     // multi-exabyte Rust-heap `Vec` before returning a graceful error.
     let total = lengths.iter().fold(0usize, |acc, len| acc.saturating_add(*len));
-    check_repeat_size(VALUE_SIZE, total, &vm.heap.tracker)?;
+    check_repeat_size(VALUE_SIZE, total, vm.heap.tracker())?;
 
     // `Vec::new()` (not `with_capacity(total)`): `total` is attacker-controlled,
     // and `check_repeat_size` above is the real guard (it fires before this loop
@@ -553,7 +682,7 @@ pub(crate) fn counter_elements<'h>(
             items.push(key.clone_with_heap(vm.heap));
         }
     }
-    Ok(vm.heap.allocate_as(List::new(items)).into_value())
+    Ok(List::allocate(items, vm.heap))
 }
 
 /// The four binary `Counter` algebra operators.
@@ -973,10 +1102,8 @@ fn counter_bump_all<'h>(
 /// CPython's `AttributeError: 'X' object has no attribute 'items'` — the failure
 /// `c += other` / `-=` / `|=` hit when `other.items()` has no `.items()`.
 fn counter_require_mapping<'h>(rhs: &Value, vm: &VM<'h>) -> RunResult<HeapObjectRead<'h, Dict>> {
-    match rhs.read_heap(vm) {
-        Some(HeapReadOutput::Dict(dict)) => Ok(dict),
-        _ => Err(ExcType::attribute_error(rhs.py_type_name(vm), "items")),
-    }
+    rhs.read_as::<Dict>(vm.heap)
+        .ok_or_else(|| ExcType::attribute_error(rhs.py_type_name(vm), "items"))
 }
 
 /// Removes every entry whose count is not strictly positive from `counter`.

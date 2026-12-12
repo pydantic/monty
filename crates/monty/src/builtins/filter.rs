@@ -1,31 +1,20 @@
-//! Lazy filter state on ordinary, suspendable iterator-method frames.
+//! Argument binding for the lazy filter iterator.
 
 use crate::{
     args::ArgValues,
-    builtins::{Builtins, BuiltinsFunctions},
     bytecode::{CallResult, VM},
     exception_private::RunResult,
-    frozen::FrozenFunction,
-    types::BuiltinType,
-    value::Value,
+    types::map_filter::MapFilter,
 };
 
-/// Acquire the source immediately; evaluate predicates only when advanced.
+/// Acquires the source iterator at construction, leaving predicate calls until advancement.
 pub fn builtin_filter(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+    let args = args.reject_kwargs("filter", vm.heap)?;
     let (function, iterable) = args.get_two_args("filter", vm.heap)?;
-    vm.call_frozen_exact(
-        FrozenFunction::Filter,
-        [
-            function,
-            iterable,
-            Value::Builtin(Builtins::Type(BuiltinType::Iterator)),
-            Value::Builtin(Builtins::Function(BuiltinsFunctions::Next)),
-        ],
-    )
+    MapFilter::new_filter(function, iterable, vm)
 }
 
-/// A failed predicate consumes its item without closing the filter iterator.
-/// The active method frame owns the current item across suspension.
+/// Legacy frozen source retained for sessions created before native iterators.
 pub(crate) const FILTER_SOURCE: &str = r"
 def __monty_filter(function, iterable, iter_, next_):
     class filter:

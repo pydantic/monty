@@ -7,7 +7,7 @@ use crate::{
     asyncio::{CallId, ExternalFuture, ExternalFutureState, GatherFuture, GatherState, TaskId},
     bytecode::vm::scheduler::Scheduler,
     defer_drop_mut,
-    heap::{Heap, HeapData},
+    heap::HeapData,
     intern::Interns,
     name_map::NameMap,
     object_bridge::{ExportError, GraphExporter},
@@ -18,7 +18,7 @@ use crate::{
 /// Measure private transaction/cache owners before VM or heap teardown.
 #[test]
 fn ownership_export_poison_depth_and_cached_error_cycles() {
-    let mut heap = Heap::new(
+    let mut heap = crate::heap::TrackedHeap::new(
         32,
         ResourceTracker::new(ResourceLimits::default().max_recursion_depth(4)),
     );
@@ -27,8 +27,9 @@ fn ownership_export_poison_depth_and_cached_error_cycles() {
         global_names: NameMap::new(),
     };
     let program = Program::for_tests();
-    HeapReader::with(&mut heap, &mut (program, tables), |heap, (program, tables)| {
-        let mut vm = VM::new(vec![], tables, program, heap, PrintWriter::Stdout);
+    let state = crate::bytecode::ExecutionState::new(vec![], "/".into());
+    heap.with(&mut (program, tables, state), |heap, (program, tables, state)| {
+        let mut vm = VM::new(state, tables, program, heap, PrintWriter::Stdout);
         let baseline = vm.heap.entry_count();
         let token_id = vm.heap.allocate(HeapData::List(List::new(vec![])));
         let token = Value::Ref(token_id);
@@ -125,6 +126,7 @@ fn ownership_export_poison_depth_and_cached_error_cycles() {
             cancel_scope: None,
             call_id: CallId::new(4),
             state: ExternalFutureState::Failed(error.clone_with_heap(vm.heap)),
+            is_sleep: false,
             sleep_result: None,
             child: None,
             queue: None,
@@ -180,7 +182,7 @@ fn ownership_export_poison_depth_and_cached_error_cycles() {
         for cached in [&external, &gather] {
             for _ in 0..3 {
                 vm.push(cached.clone_with_heap(vm.heap));
-                let Err(result) = vm.exec_get_awaitable() else {
+                let Err(result) = vm.exec_get_awaitable(true) else {
                     panic!("expected cached failure")
                 };
                 let RunError::Exc(raise) = &result else { unreachable!() };
@@ -194,6 +196,7 @@ fn ownership_export_poison_depth_and_cached_error_cycles() {
             protected_group_entry: false,
             cancel_scope: None,
             call_id: CallId::new(12),
+            is_sleep: false,
             sleep_result: None,
             child: None,
             queue: None,
@@ -211,7 +214,7 @@ fn ownership_export_poison_depth_and_cached_error_cycles() {
             let mut original = None;
             for _ in 0..3 {
                 vm.push(cached.clone_with_heap(vm.heap));
-                let Err(result) = vm.exec_get_awaitable() else {
+                let Err(result) = vm.exec_get_awaitable(true) else {
                     panic!("legacy cache failure")
                 };
                 let RunError::Exc(raise) = &result else { unreachable!() };
@@ -250,14 +253,15 @@ fn ownership_export_poison_depth_and_cached_error_cycles() {
 /// original error does. Cloning the latch preserves classification and location.
 #[test]
 fn ownership_terminal_export_metadata_releases_identity() {
-    let mut heap = Heap::new(32, ResourceTracker::default());
+    let mut heap = crate::heap::TrackedHeap::new(32, ResourceTracker::default());
     let tables = SessionTables {
         interns: Interns::new(""),
         global_names: NameMap::new(),
     };
     let program = Program::for_tests();
-    HeapReader::with(&mut heap, &mut (program, tables), |heap, (program, tables)| {
-        let mut vm = VM::new(vec![], tables, program, heap, PrintWriter::Stdout);
+    let state = crate::bytecode::ExecutionState::new(vec![], "/".into());
+    heap.with(&mut (program, tables, state), |heap, (program, tables, state)| {
+        let mut vm = VM::new(state, tables, program, heap, PrintWriter::Stdout);
         let baseline = vm.heap.entry_count();
         let token_id = vm.heap.allocate(HeapData::List(List::new(vec![])));
         let token = Value::Ref(token_id);

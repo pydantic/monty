@@ -11,11 +11,11 @@ use crate::{
         ModuleFunctions,
         asyncio::{self as asyncio_module, AsyncioFunctions},
     },
-    types::BoundMethod,
-    value::{EitherStr, Value},
+    types::{BoundMethod, str::PyStr},
+    value::Value,
 };
 
-impl VM<'_> {
+impl<'h> VM<'h> {
     /// Construct an opaque token, with no eager allocation proportional to capacity.
     pub(crate) fn new_guest_queue(&mut self, capacity: &Value) -> RunResult<Value> {
         let Value::Int(capacity) = capacity else {
@@ -154,7 +154,7 @@ impl VM<'_> {
             &state.getters
         };
         self.heap
-            .tracker
+            .tracker()
             .check_growth(waiters.len(), waiters.capacity(), size_of::<HeapId>())?;
         self.heap.inc_ref(id); // queue waiter root
         let state = q.get_mut(self.heap).queue.as_mut().expect("queue token");
@@ -215,7 +215,7 @@ impl VM<'_> {
                 }
                 if let Err(error) =
                     self.heap
-                        .tracker
+                        .tracker()
                         .check_growth(q.values.len(), q.values.capacity(), size_of::<Value>())
                 {
                     self.cancel_queue_operation(task);
@@ -339,7 +339,7 @@ pub(super) fn finish_queue_operation(id: HeapId, commit: bool, heap: &mut HeapRe
 }
 
 #[cfg(all(test, feature = "ref-count-return"))]
-impl VM<'_> {
+impl<'h> VM<'h> {
     /// Exercise FIFO cancellation at the internal delivery seam of real blocked tasks.
     pub(crate) fn ownership_probe_queue_waiter(&mut self, put: bool) {
         let task = self
@@ -405,10 +405,10 @@ impl VM<'_> {
     }
 }
 
-impl VM<'_> {
+impl<'h> VM<'h> {
     /// Queue inspection reads committed storage; a reservation has not transferred ownership.
-    pub(crate) fn public_queue_method(&mut self, id: HeapId, attr: &EitherStr) -> Option<CallResult> {
-        let function = match attr.as_str(self.interns) {
+    pub(crate) fn public_queue_method(&mut self, id: HeapId, attr: &PyStr<'h>) -> Option<CallResult> {
+        let function = match attr.as_str(self) {
             "maxsize" => {
                 let HeapData::ExternalFuture(future) = self.heap.get(id) else {
                     unreachable!()
@@ -434,10 +434,10 @@ impl VM<'_> {
     }
 }
 
-impl VM<'_> {
+impl<'h> VM<'h> {
     /// Direct calls and extracted bound methods share the same argument binder.
-    pub(crate) fn call_public_queue(&mut self, id: HeapId, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        let function = match attr.as_str(self.interns) {
+    pub(crate) fn call_public_queue(&mut self, id: HeapId, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
+        let function = match attr.as_str(self) {
             "put" => AsyncioFunctions::QueuePut,
             "get" => AsyncioFunctions::QueueGet,
             "qsize" => AsyncioFunctions::QueueSize,
@@ -446,8 +446,9 @@ impl VM<'_> {
             "task_done" => AsyncioFunctions::QueueTaskDone,
             "join" => AsyncioFunctions::QueueJoin,
             name => {
+                let error = ExcType::attribute_error("Queue", name);
                 args.drop_with(self);
-                return Err(ExcType::attribute_error("Queue", name));
+                return Err(error);
             }
         };
         self.heap.inc_ref(id);
