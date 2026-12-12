@@ -96,8 +96,8 @@ impl RePattern {
     ///
     /// Returns `re.PatternError` if the pattern is invalid, or `MemoryError` if compilation is over budget.
     pub fn compile(pattern: ReText, flags: u16, tracker: &ResourceTracker) -> RunResult<Self> {
-        let source = re_syntax::translate(pattern.as_input(), flags, tracker)?;
-        let compiled = regex_options(source.len(), flags, None, pattern.is_bytes(), tracker)?
+        let (source, mode) = re_syntax::translate(pattern.as_input(), flags, tracker)?;
+        let compiled = regex_options(source.len(), flags, None, mode, tracker)?
             .build(source)
             .map_err(ExcType::re_pattern_error)?;
         Ok(Self::from_compiled(pattern, flags, None, compiled))
@@ -111,9 +111,10 @@ impl RePattern {
         delegate_size_limit: usize,
         tracker: &ResourceTracker,
     ) -> Result<Self, BoundedCompileError> {
-        let source = re_syntax::translate(pattern.as_input(), flags, tracker).map_err(BoundedCompileError::Invalid)?;
+        let (source, mode) =
+            re_syntax::translate(pattern.as_input(), flags, tracker).map_err(BoundedCompileError::Invalid)?;
         let limit = Some(delegate_size_limit);
-        let options = regex_options(source.len(), flags, limit, pattern.is_bytes(), tracker)
+        let options = regex_options(source.len(), flags, limit, mode, tracker)
             .map_err(|err| BoundedCompileError::Invalid(err.into()))?;
         match options.build(source) {
             Ok(compiled) => Ok(Self::from_compiled(pattern, flags, limit, compiled)),
@@ -157,19 +158,13 @@ impl RePattern {
         if let Some(regex) = self.compiled_fullmatch.get() {
             return Ok(regex);
         }
-        let source = {
-            let translated = re_syntax::translate(self.pattern.as_input(), self.flags, tracker)?;
-            fullmatch_source(&translated, tracker)?
+        let (source, mode) = {
+            let (translated, mode) = re_syntax::translate(self.pattern.as_input(), self.flags, tracker)?;
+            (fullmatch_source(&translated, tracker)?, mode)
         };
-        let compiled = regex_options(
-            source.len(),
-            self.flags,
-            self.delegate_size_limit,
-            self.pattern.is_bytes(),
-            tracker,
-        )?
-        .build(source)
-        .map_err(ExcType::re_pattern_error)?;
+        let compiled = regex_options(source.len(), self.flags, self.delegate_size_limit, mode, tracker)?
+            .build(source)
+            .map_err(ExcType::re_pattern_error)?;
         let _ = self.compiled_fullmatch.set(compiled);
         Ok(self.compiled_fullmatch.get().expect("cell was just initialised"))
     }
@@ -530,8 +525,8 @@ impl RePattern {
 
     /// A pattern that can only match empty needs no retry engine.
     fn compile_nonempty(&self, tracker: &ResourceTracker) -> RunResult<Option<Regex>> {
-        let source = re_syntax::translate(self.pattern.as_input(), self.flags, tracker)?;
-        match regex_options(source.len(), self.flags, None, self.pattern.is_bytes(), tracker)?
+        let (source, mode) = re_syntax::translate(self.pattern.as_input(), self.flags, tracker)?;
+        match regex_options(source.len(), self.flags, None, mode, tracker)?
             .find_not_empty(true)
             .build(source)
         {
@@ -877,7 +872,7 @@ fn regex_options(
     source_len: usize,
     flags: u16,
     delegate_size_limit: Option<usize>,
-    is_bytes: bool,
+    mode: re_syntax::Mode,
     tracker: &ResourceTracker,
 ) -> Result<RegexOptionsBuilder, ResourceError> {
     // Dense patterns can create one expression per source byte before engine size limits apply.
@@ -891,9 +886,14 @@ fn regex_options(
         .multi_line(flags & MULTILINE != 0)
         .dot_matches_new_line(flags & DOTALL != 0)
         .max_prog_size(MAX_PROG_SIZE);
-    // Text patterns implement ASCII matching in the translator so matches stay on UTF-8 boundaries.
-    if is_bytes {
-        builder.bytes_mode(BytesMode::Ascii);
+    match mode {
+        re_syntax::Mode::Bytes => {
+            builder.bytes_mode(BytesMode::Ascii);
+        }
+        re_syntax::Mode::AsciiText => {
+            builder.unicode_mode(false);
+        }
+        re_syntax::Mode::Unicode => {}
     }
     if let Some(limit) = delegate_size_limit {
         builder.delegate_size_limit(limit);

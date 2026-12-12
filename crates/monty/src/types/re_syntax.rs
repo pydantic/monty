@@ -43,6 +43,14 @@ const MAXWIDTH: u128 = 1 << 64;
 /// Group nesting at which `fancy-regex` gives up; checked here first so the recursion stays bounded.
 const MAX_NESTING: usize = 64;
 
+/// The engine's alphabet is fixed for an entire compiled pattern.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    Bytes,
+    AsciiText,
+    Unicode,
+}
+
 /// Translates a CPython regex `pattern` into `fancy-regex` syntax, validating it as CPython does.
 ///
 /// The caller sets the engine's defaults from `flags`. Translation combines them with inline flags
@@ -52,10 +60,25 @@ const MAX_NESTING: usize = 64;
 ///
 /// `re.PatternError` with CPython's message for an invalid pattern, `OverflowError` for a repeat count
 /// that is too large and `ValueError` for incompatible flags.
-pub(crate) fn translate(pattern: ReInput<'_>, flags: u16, tracker: &ResourceTracker) -> RunResult<String> {
+pub(super) fn translate(pattern: ReInput<'_>, flags: u16, tracker: &ResourceTracker) -> RunResult<(String, Mode)> {
     let mut translator = Translator::new(pattern, flags, tracker)?;
     translator.parse_sub(flags & VERBOSE != 0, 0)?;
-    translator.finish()
+    let mode = if pattern.is_bytes() {
+        Mode::Bytes
+    } else if translator.native_boundary && !translator.needs_unicode {
+        Mode::AsciiText
+    } else {
+        // A later atom can require Unicode after we emitted a native ASCII boundary.
+        // Only this mixed case needs another pass to expand those earlier boundaries.
+        if translator.native_boundary {
+            drop(translator);
+            translator = Translator::new(pattern, flags, tracker)?;
+            translator.needs_unicode = true;
+            translator.parse_sub(flags & VERBOSE != 0, 0)?;
+        }
+        Mode::Unicode
+    };
+    Ok((translator.finish()?, mode))
 }
 
 /// A replacement's cooked literals and the capture references interleaved between them.
@@ -502,6 +525,8 @@ enum ClassItem {
 struct Translator<'t> {
     source: Tokenizer<'t>,
     out: StringBuilder<'t>,
+    native_boundary: bool,
+    needs_unicode: bool,
     /// Effective flags, restored on leaving a scoped flag group.
     flags: u16,
     /// Widths of closed groups by number; `None` while open. Index 0 stands for the whole pattern.
@@ -521,6 +546,8 @@ impl<'t> Translator<'t> {
         Ok(Self {
             source: Tokenizer::new(pattern, tracker)?,
             out: StringBuilder::with_capacity(pattern.len(), tracker)?,
+            native_boundary: false,
+            needs_unicode: false,
             flags,
             group_widths: vec![None],
             group_names: HashMap::default(),
@@ -608,6 +635,7 @@ impl<'t> Translator<'t> {
                 }
                 Token::Char(c @ ('*' | '+' | '?' | '{')) => self.repeat(c, &mut items)?,
                 Token::Char('.') => {
+                    self.needs_unicode = true;
                     self.out.push('.')?;
                     push_checked(&mut items, Item::UNIT, tracker)?;
                 }
@@ -633,8 +661,9 @@ impl<'t> Translator<'t> {
         !self.source.is_bytes && self.flags & ASCII != 0
     }
 
-    /// Keep the engine in Unicode mode so dot and negated classes still consume whole code points.
+    /// ASCII literals can use the native ASCII engine unless they need Unicode case folding.
     fn push_literal(&mut self, cp: u32) -> RunResult<()> {
+        self.needs_unicode |= cp > 127 || (!self.ascii_text() && self.flags & IGNORECASE != 0);
         let Some(c) = char::from_u32(cp) else {
             return Ok(self.out.push_str("[^\\s\\S]")?);
         };
@@ -657,7 +686,7 @@ impl<'t> Translator<'t> {
     fn escape(&mut self, c: char) -> RunResult<Item> {
         Ok(match c {
             'A' => self.push_at("\\A")?,
-            'b' | 'B' if self.ascii_text() => {
+            'b' | 'B' if self.ascii_text() && self.needs_unicode => {
                 // A boundary has a word character on exactly one side. Neither assertion consumes it.
                 let word = ascii_category('w');
                 if c == 'b' {
@@ -669,11 +698,15 @@ impl<'t> Translator<'t> {
                 }
                 Item::AT
             }
-            'b' => self.push_at("\\b")?,
-            'B' => self.push_at("\\B")?,
+            'b' | 'B' => {
+                self.native_boundary |= self.ascii_text();
+                self.needs_unicode |= !self.ascii_text();
+                self.push_at(if c == 'b' { "\\b" } else { "\\B" })?
+            }
             // CPython's `\Z` is the end of the string; `fancy-regex`'s also allows trailing newlines.
             'z' | 'Z' => self.push_at("\\z")?,
             'd' | 'D' | 's' | 'S' | 'w' | 'W' => {
+                self.needs_unicode |= !self.ascii_text() || c.is_ascii_uppercase();
                 if self.ascii_text() && self.flags & IGNORECASE != 0 && matches!(c, 'w' | 'W') {
                     self.out.push_fmt(format_args!("(?-i:{})", ascii_category(c)))?;
                 } else if self.ascii_text() {
@@ -929,6 +962,7 @@ impl<'t> Translator<'t> {
 
     /// Emits a reference to the closed group `group`; it matches what the group matched.
     fn push_backref(&mut self, group: usize) -> RunResult<Item> {
+        self.needs_unicode = true;
         self.out.push_fmt(format_args!("\\k<{group}>"))?;
         Ok(Item {
             kind: ItemKind::Other,
@@ -1403,9 +1437,14 @@ fn ascii_category(c: char) -> &'static str {
 fn push_class(parser: &mut Translator<'_>, negate: bool, members: &[ClassItem]) -> RunResult<()> {
     let is_bytes = parser.source.is_bytes;
     let ascii = parser.ascii_text();
+    parser.needs_unicode |= negate || (!ascii && parser.flags & IGNORECASE != 0);
     let fold = ascii && parser.flags & IGNORECASE != 0;
     let mut body = StringBuilder::new(parser.source.tracker);
     for &member in members {
+        parser.needs_unicode |= match member {
+            ClassItem::Literal(cp) | ClassItem::Range(_, cp) => cp > 127,
+            ClassItem::Category(c) => !ascii || c.is_ascii_uppercase(),
+        };
         match member {
             ClassItem::Literal(cp) => {
                 if let Some(c) = char::from_u32(cp) {

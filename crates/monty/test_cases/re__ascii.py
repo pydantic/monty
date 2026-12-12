@@ -15,6 +15,18 @@ assert re.findall(r'(?a)\s+', ' \t\u00a0\n') == [' \t', '\n']
 assert re.findall(r'(?a)\S+', 'é\u00a0 9') == ['é\u00a0', '9']
 assert re.findall(r'(?a)\b\w+\b', 'éabcé') == ['abc']
 assert re.findall(r'(?a)\B', '') == ['']
+assert re.search(r'[A-Za-z]+\b:', 'a' * 2500 + '.', re.A) is None
+assert re.search(r'(?a)(?:[A-Za-z.])+\b:', 'a' * 2500 + '.') is None
+assert re.search(r'(?a:\w+\b):', 'a' * 2500 + '.') is None
+assert re.search(r'(?a:\w+\b)[:;]', 'a' * 2500 + '.') is None
+assert re.findall(r'(?a:\b)(?i:k)', 'aK') == ['K']
+assert re.findall(r'(?a:\b)(?i:[k])', 'aK') == ['K']
+assert re.compile(r'\w+\B!', re.A).search('a' * 2500 + '.') is None
+assert [m.span() for m in re.finditer(r'\B', 'é😀', re.A)] == [(0, 0), (1, 1), (2, 2)]
+assert re.findall(r'.\b', 'éa', re.A) == ['é', 'a']
+assert re.findall(r'[^a]\b', 'éa', re.A) == ['é']
+assert re.findall(r'\W\b', 'éa', re.A) == ['é']
+assert re.findall(r'\b(?u:\w+)', 'éaé', re.A) == ['aé']
 assert re.findall(r'(?ai)\b\w+\b', 'ſKK') == ['K']
 assert re.findall(r'(?a:\w+)|\w+', 'aé') == ['a', 'é']
 assert re.findall(r'(?ai)[A-c]', 'aZſK_') == ['a', 'Z', '_']
