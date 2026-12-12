@@ -3,9 +3,9 @@ use std::mem;
 
 #[cfg(test)]
 use super::scheduler::GatherErrorDelivery;
-use super::{AwaitResult, VM, scheduler::NativeCancellation};
+use super::{AwaitResult, VM};
 use crate::{
-    asyncio::{Awaiter, CallId, ChildIdentity, CoroutineState, ExternalFuture, ExternalFutureState, TaskId},
+    asyncio::{Awaiter, CallId, ChildIdentity, ExternalFuture, ExternalFutureState, TaskId},
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{DropWithContext, HeapData, HeapId, HeapReadOutput},
     types::List,
@@ -40,13 +40,7 @@ impl VM<'_> {
         let Value::Ref(coroutine) = value else {
             return Err(ExcType::type_error("_spawn requires an ordinary coroutine binding"));
         };
-        if !matches!(self.heap.get(*coroutine), HeapData::Coroutine(c) if c.state == CoroutineState::New) {
-            return Err(ExcType::type_error("_spawn requires a new ordinary coroutine binding"));
-        }
-        let task = self
-            .scheduler
-            .spawn(self.heap, *coroutine, None)?
-            .ok_or_else(ExcType::cannot_reuse_already_awaited_coroutine)?;
+        let task = self.spawn_child_task(*coroutine, "_spawn requires a new ordinary coroutine binding")?;
         self.heap.inc_ref(scope);
         let mut future = ExternalFuture::new_pending(CallId::INTERNAL, Some(Value::Ref(scope)));
         future.child = Some(ChildIdentity {
@@ -66,31 +60,30 @@ impl VM<'_> {
         Ok(Value::Ref(id))
     }
 
-    fn owned_identity(&self, value: &Value) -> RunResult<(HeapId, Option<TaskId>)> {
-        let Value::Ref(id) = value else {
-            return Err(ExcType::value_error("unknown child handle"));
-        };
-        let HeapData::ExternalFuture(future) = self.heap.get(*id) else {
-            return Err(ExcType::value_error("unknown child handle"));
-        };
-        let Some(child) = &future.child else {
-            return Err(ExcType::value_error("unknown child handle"));
-        };
-        if Some(child.owner) != self.scheduler.current_task_id()
-            || self
-                .scheduler
-                .current_task()
-                .is_none_or(|task| !matches!(task.scope_token, Some(Value::Ref(id)) if id == child.scope))
+    /// Both join and cancellation require the original owner and the same scope generation.
+    fn check_child_owner(&self, child: &ChildIdentity) -> RunResult<()> {
+        if self.scheduler.current_task_id() == Some(child.owner)
+            && matches!(self.scheduler.current_task().and_then(|t| t.scope_token.as_ref()),
+                Some(Value::Ref(scope)) if *scope == child.scope)
         {
-            return Err(ExcType::value_error("foreign child handle"));
+            Ok(())
+        } else {
+            Err(ExcType::value_error("foreign child handle"))
         }
-        Ok((*id, child.task))
     }
 
-    /// Cancelling a completed owned handle is a no-op, without a completed-task history.
+    /// Cancelling a completed owned handle is a no-op.
     pub(crate) fn cancel_owned_child(&mut self, value: &Value, reason: &str) -> RunResult<()> {
-        let (_, task) = self.owned_identity(value)?;
-        if let Some(task) = task {
+        let child = match value {
+            Value::Ref(id) => match self.heap.get(*id) {
+                HeapData::ExternalFuture(future) => future.child.as_ref(),
+                _ => None,
+            },
+            _ => None,
+        }
+        .ok_or_else(|| ExcType::value_error("unknown child handle"))?;
+        self.check_child_owner(child)?;
+        if let Some(task) = child.task {
             self.cancel_owned_subtree(task, reason);
         }
         Ok(())
@@ -98,130 +91,9 @@ impl VM<'_> {
 
     /// Logical cancellation follows lifetime links even after gather first-error
     /// delivery. Detach parent routes before signalling descendants.
-    pub(super) fn cancel_owned_subtree(&mut self, root: TaskId, reason: &str) {
+    fn cancel_owned_subtree(&mut self, root: TaskId, reason: &str) {
         for id in self.scheduler.owned_subtree(root, self.heap) {
             self.cancel_child_task(id, reason);
-        }
-    }
-
-    /// Latch before delivery; a drain barrier always retains its legitimate reply.
-    pub(super) fn cancel_child_task(&mut self, id: TaskId, reason: &str) {
-        if self.scheduler.get_task_mut(id).native_cancel.is_none() {
-            self.scheduler.get_task_mut(id).native_cancel = Some(NativeCancellation {
-                reason: reason.to_owned(),
-                delivered: false,
-                revoked: None,
-                interrupted_error: None,
-            });
-        }
-        self.deliver_task_cancel(id);
-        let task = self.scheduler.get_task_mut(id);
-        if !task.native_protected && !task.gather_protected && task.drain.is_none() {
-            let calls: Vec<_> = self
-                .scheduler
-                .gather_externals
-                .iter()
-                .filter_map(|(call, owner)| (*owner == id).then_some(*call))
-                .collect();
-            for call in calls {
-                // Revocation is logical settlement, not task disposal. There is
-                // no authored continuation in a direct external gather item.
-                self.scheduler.gather_externals.remove(&call);
-                self.fail_future(call.raw(), ExcType::cancelled_error(reason));
-            }
-        }
-    }
-
-    /// Detach only this task's waiter. A cancelled join must not consume a child error
-    /// or leave a waiter that can later wake the owner's unrelated cleanup operation.
-    pub(super) fn deliver_task_cancel(&mut self, id: TaskId) {
-        let task = self.scheduler.get_task_mut(id);
-        if task.native_protected
-            || task.gather_protected
-            || task.drain.is_some()
-            || task.native_cancel.as_ref().is_none_or(|c| c.delivered)
-        {
-            return;
-        }
-        let Some(wait) = self.scheduler.blocked_on(id) else {
-            return;
-        };
-        // Public Task.cancel forwards through a pending Task join. Keep the
-        // join attached until that task finishes its cleanup; its outcome is
-        // delivered before this waiter's finally/body can resume.
-        if matches!(self.heap.get(wait), HeapData::ExternalFuture(future)
-            if future.public_task.as_ref().and_then(|public| public.task).is_some_and(|target|
-                self.scheduler.public_gather_waits.get(&id).is_some_and(|waits| waits.contains(&target))))
-        {
-            return;
-        }
-        self.cancel_queue_operation(id);
-        let (external, call_id) = if self.detach_observer(wait, id) {
-            (false, 0)
-        } else if let HeapReadOutput::ExternalFuture(future) = self.heap.read(wait) {
-            let external = future.get(self.heap).child.is_none()
-                && future.get(self.heap).queue_op.is_none()
-                && future.get(self.heap).public_task.is_none();
-            if let Some(public) = &mut future.get_mut(self.heap).public_task {
-                public
-                    .waiters
-                    .retain(|waiter| !matches!(waiter, Awaiter::Task(task) if *task == id));
-            }
-            let call_id = future.get(self.heap).call_id.raw();
-            if !external && let ExternalFutureState::Pending { awaiter } = &mut future.get_mut(self.heap).state {
-                awaiter.take().drop_with(self.heap);
-            }
-            (external, call_id)
-        } else {
-            // Failing the route retains first-error semantics and releases its
-            // partial results. Lifetime links live in Scheduler, not this state.
-            let HeapReadOutput::GatherFuture(gather) = self.heap.read(wait) else {
-                unreachable!()
-            };
-            let reason = &self
-                .scheduler
-                .get_task_mut(id)
-                .native_cancel
-                .as_ref()
-                .expect("cancel latch")
-                .reason;
-            let error = ExcType::cancelled_error(reason);
-            let awaiter = gather.fail(self.heap, &error);
-            drop(gather);
-            error.drop_with(self);
-            awaiter.drop_with(self);
-            (false, 0)
-        };
-        if !external {
-            self.scheduler
-                .get_task_mut(id)
-                .pending_join
-                .take()
-                .map(Value::Ref)
-                .drop_with(self.heap);
-        }
-        let diagnostic = self.task_cancel_diagnostic(id);
-        let cancel = self
-            .scheduler
-            .get_task_mut(id)
-            .native_cancel
-            .as_mut()
-            .expect("cancel latch");
-        cancel.delivered = true;
-        cancel.interrupted_error = diagnostic;
-        if external {
-            cancel.revoked = Some(call_id);
-        }
-        let mut signal = ExcType::cancelled_error(&cancel.reason);
-        signal.materialize_object(self.heap);
-        if let RunError::Exc(error) = &signal {
-            self.scheduler.get_task_mut(id).child_cancel_signal =
-                error.object.as_ref().map(|value| value.clone_with_heap(self.heap));
-        }
-        if external {
-            self.fail_future(call_id, signal);
-        } else {
-            self.deliver_awaiter_failure(Awaiter::Task(id), signal);
         }
     }
 
@@ -231,19 +103,12 @@ impl VM<'_> {
             unreachable!()
         };
         let Some(child) = &future.child else { return Ok(()) };
+        self.check_child_owner(child)?;
         let owner = child.owner;
-        let scope = child.scope;
-        if self
-            .scheduler
-            .current_task()
-            .is_none_or(|task| !matches!(task.scope_token, Some(Value::Ref(id)) if id == scope))
-            || !matches!(awaiter, Awaiter::Task(task) if *task == owner)
-            || self.scheduler.current_task_id() != Some(owner)
-        {
+        if !matches!(awaiter, Awaiter::Task(task) if *task == owner) {
             return Err(ExcType::value_error("foreign child handle"));
         }
-        let pending = matches!(future.state, ExternalFutureState::Pending { .. });
-        if pending {
+        if matches!(future.state, ExternalFutureState::Pending { .. }) {
             if self.scheduler.get_task_mut(owner).pending_join.is_some() {
                 return Err(ExcType::value_error("join already pending"));
             }
@@ -283,35 +148,23 @@ impl VM<'_> {
     /// The result contains unconsumed ordinary exception objects, in spawn order.
     pub(crate) fn drain_owned_children(&mut self) -> RunResult<Value> {
         let owner = self.scheduler.current_task_id().expect("current task");
-        if !self.scheduler.get_task_mut(owner).scope_open || self.scheduler.get_task_mut(owner).drain.is_some() {
+        let task = self.scheduler.get_task_mut(owner);
+        if !task.scope_open || task.drain.is_some() {
             return Err(ExcType::value_error("scope drain already pending"));
         }
         let id = self.new_task_barrier(None);
-        self.scheduler.get_task_mut(owner).drain = Some(id);
-        self.scheduler.get_task_mut(owner).scope_open = false;
-        let children = self.scheduler.get_task_mut(owner).children.clone();
+        let task = self.scheduler.get_task_mut(owner);
+        task.drain = Some(id);
+        task.scope_open = false;
+        let children: Vec<_> = task.live_children(self.heap).collect();
         for child in children {
-            let HeapData::ExternalFuture(future) = self.heap.get(child) else {
-                unreachable!()
-            };
-            if let Some(task) = future.child.as_ref().expect("child").task {
-                self.cancel_owned_subtree(task, "scope-exit");
-            }
+            self.cancel_owned_subtree(child, "scope-exit");
         }
         let gathered = self.scheduler.get_task_mut(owner).gather_children.clone();
         for task in gathered {
             self.cancel_owned_subtree(task, "scope-exit");
         }
-        let calls: Vec<_> = self
-            .scheduler
-            .gather_externals
-            .iter()
-            .filter_map(|(call, task)| (*task == owner).then_some(*call))
-            .collect();
-        for call in calls {
-            self.scheduler.gather_externals.remove(&call);
-            self.fail_future(call.raw(), ExcType::cancelled_error("scope-exit"));
-        }
+        self.cancel_gather_externals(owner, "scope-exit");
         self.heap.inc_ref(id);
         self.finish_child_drain(owner);
         Ok(Value::Ref(id))
@@ -373,24 +226,15 @@ impl VM<'_> {
         self.finish_ordinary_cleanup(owner);
         self.finish_task_groups(owner);
         self.scheduler.finish_gather_barrier(owner);
-        let external = self.scheduler.gather_externals.values().any(|task| *task == owner);
-        let public = self
-            .scheduler
-            .public_gather_waits
-            .get(&owner)
-            .is_some_and(|waits| !waits.is_empty());
-        let task = self.scheduler.get_task_mut(owner);
-        if task.drain.is_none() || !task.gather_children.is_empty() || external || public {
+        let task = self.scheduler.task(owner).expect("drain owner");
+        if task.drain.is_none()
+            || !task.gather_children.is_empty()
+            || self.scheduler.has_gather_waiters(owner)
+            || task.live_children(self.heap).next().is_some()
+        {
             return;
         }
-        for id in &task.children {
-            let HeapData::ExternalFuture(future) = self.heap.get(*id) else {
-                unreachable!()
-            };
-            if future.child.as_ref().expect("child").task.is_some() {
-                return;
-            }
-        }
+        let task = self.scheduler.get_task_mut(owner);
         let id = task.drain.take().expect("drain");
         let children = mem::take(&mut task.children);
         let mut errors = mem::take(&mut task.gather_errors);

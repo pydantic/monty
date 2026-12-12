@@ -31,13 +31,7 @@ impl VM<'_> {
         let Value::Ref(coroutine) = value else {
             return Err(ExcType::type_error("create_task requires a new coroutine"));
         };
-        if !matches!(self.heap.get(*coroutine), HeapData::Coroutine(c) if c.state == CoroutineState::New) {
-            return Err(ExcType::type_error("create_task requires a new coroutine"));
-        }
-        let task = self
-            .scheduler
-            .spawn(self.heap, *coroutine, None)?
-            .ok_or_else(ExcType::cannot_reuse_already_awaited_coroutine)?;
+        let task = self.spawn_child_task(*coroutine, "create_task requires a new coroutine")?;
         let mut future = ExternalFuture::new_pending(CallId::INTERNAL, None);
         self.heap.inc_ref(*coroutine);
         future.public_task = Some(PublicTask {

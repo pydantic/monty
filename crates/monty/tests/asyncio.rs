@@ -2329,6 +2329,116 @@ asyncio.run(main())
     }
 }
 
+/// Cancelling a restored private waiter must leave the next consumer and its queue intact.
+/// A handle from the drained scope cannot be reused after the same owner reopens it.
+#[test]
+fn restored_scope_cancellation_preserves_queue_order_and_scope_identity() {
+    let progress = start_external(
+        r"
+import asyncio
+
+async def consumer(q, name):
+    try:
+        return await asyncio._queue_get(q)
+    finally:
+        log.append(name)
+
+async def main():
+    asyncio._scope()
+    q = asyncio._queue(1)
+    a = asyncio._spawn(consumer(q, 'a'))
+    b = asyncio._spawn(consumer(q, 'b'))
+    await exchange('waiters')
+    asyncio._cancel(a)
+    try:
+        await a
+    except asyncio.CancelledError:
+        pass
+    else:
+        assert False
+    await asyncio._queue_put(q, 'one')
+    assert await b == 'one'
+    assert await asyncio._drain() == []
+    assert log == ['a', 'b']
+    asyncio._scope()
+    try:
+        await b
+    except ValueError as exc:
+        assert str(exc) == 'foreign child handle'
+    else:
+        assert False
+    assert await asyncio._drain() == []
+    return True
+
+log = []
+asyncio.run(main())
+",
+    );
+    check_scope_checkpoints(progress, 1);
+}
+
+/// The child's shielded host call must finish before the parent's scope suppresses cancellation.
+#[test]
+fn restored_scope_drain_waits_for_shielded_cleanup() {
+    let progress = start_external(
+        r"
+import asyncio
+import anyio
+
+events = []
+
+async def child(q, scope):
+    try:
+        await q.get()
+    finally:
+        with anyio.CancelScope(shield=True):
+            scope.cancel()
+            await exchange('cleanup')
+            events.append('released')
+
+async def main():
+    with anyio.CancelScope() as scope:
+        asyncio._scope()
+        asyncio._spawn(child(asyncio.Queue(), scope))
+        await exchange('ready')
+        await asyncio._drain()
+        assert False
+    assert scope.cancelled_caught
+    assert events == ['released']
+    return True
+
+asyncio.run(main())
+",
+    );
+    check_scope_checkpoints(progress, 2);
+}
+
+/// Follow the original and restored branches at each host checkpoint.
+fn check_scope_checkpoints(progress: RunProgress, remaining: usize) {
+    if remaining == 0 {
+        assert_eq!(progress.into_complete().unwrap(), MontyObject::bool(true));
+        return;
+    }
+    let call = progress.into_function_call().unwrap();
+    let id = call.call_id;
+    let progress = call.resume_pending(PrintWriter::Disabled).unwrap();
+    let bytes = dump("test.py", None, &[], SessionRef::Running(&progress)).unwrap();
+    let Session::Running(restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected a suspended scope");
+    };
+    for branch in [progress, *restored] {
+        let wait = branch.into_resolve_futures().unwrap();
+        assert_eq!(wait.pending_call_ids(), &[id]);
+        let result = wait
+            .resume(
+                vec![(id, ExtFunctionResult::Return(MontyObject::none()))],
+                PrintWriter::Disabled,
+            )
+            .unwrap();
+        check_scope_checkpoints(result, remaining - 1);
+    }
+}
+
 /// Sharing a heap representation must not expose another async object's methods.
 #[test]
 fn async_methods_are_specific_to_the_receiver() {

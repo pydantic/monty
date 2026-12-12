@@ -1474,6 +1474,16 @@ impl<'h> VM<'h> {
         }
     }
 
+    /// Private scopes and public tasks both claim a fresh coroutine exclusively.
+    pub(super) fn spawn_child_task(&mut self, coroutine: HeapId, invalid: &'static str) -> RunResult<TaskId> {
+        if !matches!(self.heap.get(coroutine), HeapData::Coroutine(c) if c.state == CoroutineState::New) {
+            return Err(ExcType::type_error(invalid));
+        }
+        self.scheduler
+            .spawn(self.heap, coroutine, None)?
+            .ok_or_else(ExcType::cannot_reuse_already_awaited_coroutine)
+    }
+
     /// Selects the task awakened by a child's exit, or the next queued task if none was awakened.
     /// The exiting task and its VM context must already be discarded. Returns false if all tasks block.
     pub(super) fn resume_after_task_exit(&mut self, waiter: Option<TaskId>) -> RunResult<bool> {
@@ -1590,25 +1600,13 @@ impl<'h> VM<'h> {
                 }
                 error.drop_with(self);
             }
-            self.scheduler
-                .get_task_mut(task_id)
-                .pending_join
-                .take()
-                .map(Value::Ref)
-                .drop_with(self.heap);
-            self.cancel_queue_operation(task_id);
+            self.revoke_task_delivery(task_id);
             return Err(self.native_delivery(None));
         }
         if result.is_ok()
             && let Some(error) = self.anyio_checkpoint()
         {
-            self.cancel_queue_operation(task_id);
-            self.scheduler
-                .get_task_mut(task_id)
-                .pending_join
-                .take()
-                .map(Value::Ref)
-                .drop_with(self.heap);
+            self.revoke_task_delivery(task_id);
             return Err(error);
         }
         self.consume_queue_delivery(task_id)?;
@@ -1996,16 +1994,11 @@ impl<'h> VM<'h> {
     /// withheld. Lifetime completion, including transferred descendants, releases
     /// the slot. Late gather settlements cannot overwrite this ready state.
     fn hold_protected_gather_error(&mut self, target: TaskId) -> bool {
-        let external = self.scheduler.gather_externals.values().any(|owner| *owner == target);
-        let public = self
-            .scheduler
-            .public_gather_waits
-            .get(&target)
-            .is_some_and(|waits| !waits.is_empty());
+        let waiting = self.scheduler.has_gather_waiters(target);
         let task = self.scheduler.get_task_mut(target);
         if (task.native_protected || task.gather_protected)
             && task.scope_token.is_none()
-            && (!task.gather_children.is_empty() || external || public)
+            && (!task.gather_children.is_empty() || waiting)
         {
             task.pending_gather_error = GatherErrorDelivery::Draining;
             self.scheduler.remove_from_ready_queue(target);
@@ -2385,25 +2378,6 @@ impl<'h> VM<'h> {
             return None;
         };
         Some(super::scheduler::InterruptedError::capture(&exc.simple))
-    }
-
-    /// Freeze before routing reentry, including a final null diagnostic.
-    pub(super) fn native_delivery(&mut self, diagnostic: Option<super::scheduler::InterruptedError>) -> RunError {
-        // Host cancellation can target the saved main task while the VM is parked.
-        let task_id = self.scheduler.current_task_id().unwrap_or_default();
-        let cancel = self.scheduler.get_task_mut(task_id).native_cancel.as_mut().unwrap();
-        debug_assert!(!cancel.delivered);
-        cancel.interrupted_error = diagnostic;
-        cancel.delivered = true;
-        let mut signal: RunError = MontyException::new(ExcType::CancelledError, Some(cancel.reason.clone())).into();
-        // Root groups also need the exact cancellation identity to exclude
-        // their own delivery from ordinary body failure aggregation.
-        signal.materialize_object(self.heap);
-        if let RunError::Exc(error) = &signal {
-            self.scheduler.get_task_mut(task_id).child_cancel_signal =
-                error.object.as_ref().map(|value| value.clone_with_heap(self.heap));
-        }
-        signal
     }
 
     pub(crate) fn native_interrupted_error(&self) -> Option<super::scheduler::InterruptedError> {

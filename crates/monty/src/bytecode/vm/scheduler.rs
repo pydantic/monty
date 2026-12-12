@@ -10,11 +10,11 @@ use std::{collections::VecDeque, mem};
 use ahash::AHashMap;
 use smallvec::{SmallVec, smallvec};
 
-use super::{FrameNamespace, exceptions::CaughtException, guest_queue::finish_queue_operation};
+use super::{FrameNamespace, exceptions::CaughtException};
 use crate::{
     asyncio::{Awaiter, CallId, TaskId},
     exception_private::{RunError, RunResult, SimpleException},
-    heap::{ContainsHeap, DropWithContext, Heap, HeapId, HeapReadOutput, HeapReader},
+    heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapId, HeapReadOutput, HeapReader},
     intern::{FunctionId, StringId},
     value::Value,
 };
@@ -280,6 +280,14 @@ pub(crate) struct SerializedTaskFrame {
 }
 
 impl Task {
+    /// A completed handle may still own an unobserved error, but has no live task.
+    pub(super) fn live_children(&self, heap: &HeapReader<'_>) -> impl Iterator<Item = TaskId> {
+        self.children.iter().filter_map(|id| match heap.get(*id) {
+            HeapData::ExternalFuture(future) => future.child.as_ref().and_then(|child| child.task),
+            _ => unreachable!("scope owns child futures"),
+        })
+    }
+
     /// Creates a runnable task, taking ownership of its coroutine and awaiter references.
     pub fn new(id: TaskId, coroutine_id: Option<HeapId>, awaiter: Option<Awaiter>) -> Self {
         Self {
@@ -430,16 +438,8 @@ impl Scheduler {
         let mut index = 0;
         while index < ids.len() {
             if let Some(task) = self.tasks.get(&ids[index]) {
-                for child in &task.gather_children {
-                    if !ids.contains(child) {
-                        ids.push(*child);
-                    }
-                }
-                for child in &task.children {
-                    if let HeapReadOutput::ExternalFuture(future) = heap.read(*child)
-                        && let Some(id) = future.get(heap).child.as_ref().and_then(|child| child.task)
-                        && !ids.contains(&id)
-                    {
+                for id in task.gather_children.iter().copied().chain(task.live_children(heap)) {
+                    if !ids.contains(&id) {
                         ids.push(id);
                     }
                 }
@@ -632,14 +632,18 @@ impl Scheduler {
         self.ready_queue.remove(task_id);
     }
 
-    /// Release a protected gather's first error only after all lifetime obligations settle.
-    pub fn finish_gather_barrier(&mut self, owner: TaskId) {
-        if self.gather_externals.values().any(|task| *task == owner)
+    /// Direct external slots and forwarded public joins live outside the owned task list.
+    pub(super) fn has_gather_waiters(&self, owner: TaskId) -> bool {
+        self.gather_externals.values().any(|task| *task == owner)
             || self
                 .public_gather_waits
                 .get(&owner)
                 .is_some_and(|waits| !waits.is_empty())
-        {
+    }
+
+    /// Release a protected gather's first error only after all lifetime obligations settle.
+    pub fn finish_gather_barrier(&mut self, owner: TaskId) {
+        if self.has_gather_waiters(owner) {
             return;
         }
         let drained = self.task(owner).is_some_and(|task| {
@@ -806,19 +810,9 @@ impl Scheduler {
 
         // Low-level abandonment is physical disposal, never guest cleanup.
         // Owned children cannot outlive a discarded owner and deliver to it later.
-        for child in &task.children {
-            if let HeapReadOutput::ExternalFuture(future) = heap.read(*child)
-                && let Some(id) = future.get(heap).child.as_ref().and_then(|child| child.task)
-            {
-                pending.push(id);
-            }
-        }
+        pending.extend(task.live_children(heap));
         if let Some(id) = task.pending_queue.take() {
-            let (value, queue) = finish_queue_operation(id, false, heap);
-            value.drop_with(heap);
-            self.pump_queue(queue, heap);
-            heap.dec_ref(queue);
-            heap.dec_ref(id);
+            self.finish_queue_operation(id, false, heap).drop_with(heap);
         }
         task.drop_with(heap);
     }

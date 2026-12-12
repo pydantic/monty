@@ -1,12 +1,10 @@
 //! Lexical guest cancellation over the existing scheduler, separate from host latches.
 use super::VM;
 use crate::{
-    asyncio::{
-        Awaiter, CallId, CancelScope, CancelScopeState, ExternalFuture, ExternalFutureState, TaskGroupState, TaskId,
-    },
+    asyncio::{CallId, CancelScope, CancelScopeState, ExternalFuture, TaskGroupState, TaskId},
     bytecode::CallResult,
     exception_private::{ExcType, ExcTypeExt, ExceptionRaise, RunError, RunResult, SimpleException},
-    heap::{DropWithContext, HeapData, HeapId, HeapReadOutput},
+    heap::{HeapData, HeapId, HeapReadOutput},
     value::Value,
 };
 
@@ -153,8 +151,11 @@ impl VM<'_> {
     /// Barriers drain admitted children even when the owning guest scope is cancelled.
     fn anyio_exit_barrier(&self, task: TaskId) -> bool {
         self.scheduler.blocked_on(task).is_some_and(|id| {
-            matches!(self.heap.get(id),
-            HeapData::ExternalFuture(f) if f.task_group.as_ref().is_some_and(|g| g.state != TaskGroupState::Active))
+            self.scheduler
+                .task(task)
+                .is_some_and(|t| t.drain == Some(id) || t.cleanup_shutdown == Some(id) || t.root_shutdown == Some(id))
+                || matches!(self.heap.get(id),
+                HeapData::ExternalFuture(f) if f.task_group.as_ref().is_some_and(|g| g.state != TaskGroupState::Active))
         })
     }
 
@@ -200,21 +201,18 @@ impl VM<'_> {
     /// owner itself still observes the ancestor at its next checkpoint.
     fn refresh_anyio_cancellation(&mut self) {
         for task in self.scheduler.anyio_task_ids() {
-            if self.effective_anyio_scope(task).is_some() && !self.anyio_exit_barrier(task) {
-                self.wake_anyio_cancel(task);
+            if let Some(scope) = self.effective_anyio_scope(task)
+                && !self.anyio_exit_barrier(task)
+                && let Some(wait) = self.scheduler.blocked_on(task)
+            {
+                self.wake_anyio_cancel(task, scope, wait);
             }
         }
     }
 
     /// Detach just this wait route; queue revocation and late host settlements
     /// use the same scheduler primitives as native cancellation, without a latch.
-    fn wake_anyio_cancel(&mut self, task: TaskId) {
-        let Some(wait) = self.scheduler.blocked_on(task) else {
-            return;
-        };
-        let Some(scope) = self.effective_anyio_scope(task) else {
-            return;
-        };
+    fn wake_anyio_cancel(&mut self, task: TaskId, scope: HeapId, wait: HeapId) {
         // Direct external gather slots have no Task to signal. Revoke only
         // this interrupted await graph, never unrelated earlier admissions.
         let mut pending = vec![wait];
@@ -233,50 +231,10 @@ impl VM<'_> {
             let signal = self.scope_signal(scope);
             self.fail_future(call.raw(), signal);
         }
-        // The final slot may already have woken the task with its own signal.
-        if self.scheduler.blocked_on(task).is_none() {
-            return;
-        }
-        self.cancel_queue_operation(task);
-        let signal = self.scope_signal(scope);
-        if self.detach_observer(wait, task) {
-            self.deliver_awaiter_failure(Awaiter::Task(task), signal);
-            return;
-        }
-        let HeapReadOutput::ExternalFuture(f) = self.heap.read(wait) else {
-            // Gather routes own their downstream. Fail the route, preserving
-            // inherited descendant lifetime roots for the normal drain policy.
-            let HeapReadOutput::GatherFuture(g) = self.heap.read(wait) else {
-                unreachable!()
-            };
-            let waiter = g.fail(self.heap, &signal);
-            drop(g);
-            waiter.drop_with(self.heap);
-            self.deliver_awaiter_failure(Awaiter::Task(task), signal);
-            return;
-        };
-        let external = f.get(self.heap).child.is_none()
-            && f.get(self.heap).queue_op.is_none()
-            && f.get(self.heap).public_task.is_none()
-            && f.get(self.heap).task_group.is_none();
-        let call = f.get(self.heap).call_id.raw();
-        if external {
-            drop(f);
-            self.fail_future(call, signal);
-        } else {
-            if let Some(p) = &mut f.get_mut(self.heap).public_task {
-                p.waiters.retain(|a| !matches!(a, Awaiter::Task(id) if *id == task));
-            } else if let ExternalFutureState::Pending { awaiter } = &mut f.get_mut(self.heap).state {
-                awaiter.take().drop_with(self.heap);
-            }
-            drop(f);
-            self.scheduler
-                .get_task_mut(task)
-                .pending_join
-                .take()
-                .map(Value::Ref)
-                .drop_with(self.heap);
-            self.deliver_awaiter_failure(Awaiter::Task(task), signal);
+        // Revoking the last slot can itself settle the interrupted gather.
+        if self.scheduler.blocked_on(task) == Some(wait) {
+            let signal = self.scope_signal(scope);
+            self.interrupt_wait(task, wait, signal);
         }
     }
 }

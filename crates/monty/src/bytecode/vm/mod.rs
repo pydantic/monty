@@ -29,6 +29,7 @@ mod recursion;
 mod run_cleanup;
 mod scheduler;
 mod snapshot_dump;
+mod task_cancel;
 mod task_groups;
 
 use std::{hint::cold_path, mem, sync::Arc};

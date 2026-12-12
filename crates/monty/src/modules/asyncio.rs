@@ -163,33 +163,47 @@ pub(crate) fn call(vm: &mut VM<'_>, functions: AsyncioFunctions, args: ArgValues
             defer_drop!(maxsize, vm);
             vm.new_public_queue(maxsize).map(CallResult::Value)
         }
-        AsyncioFunctions::QueuePut => {
-            let QueuePutArgs { queue, item } = QueuePutArgs::from_args(args, vm)?;
+        AsyncioFunctions::QueuePut
+        | AsyncioFunctions::QueueGet
+        | AsyncioFunctions::QueueJoin
+        | AsyncioFunctions::NativeQueueGet
+        | AsyncioFunctions::NativeQueuePut => {
+            let (queue, item) = match functions {
+                AsyncioFunctions::QueuePut => {
+                    let QueuePutArgs { queue, item } = QueuePutArgs::from_args(args, vm)?;
+                    (queue, Some(item))
+                }
+                AsyncioFunctions::NativeQueuePut => {
+                    let (queue, item) = args.get_two_args("_queue_put", vm.heap)?;
+                    (queue, Some(item))
+                }
+                AsyncioFunctions::QueueGet => (args.get_one_arg("get", vm.heap)?, None),
+                AsyncioFunctions::QueueJoin => (args.get_one_arg("join", vm.heap)?, None),
+                _ => (args.get_one_arg("_queue_get", vm.heap)?, None),
+            };
             defer_drop!(queue, vm);
             defer_drop!(item, vm);
-            let operation = vm.new_queue_operation(queue, Some(item))?;
-            vm.frozen_awaitable(FrozenFunction::QueueOperation, vec![operation], false)
-                .map(CallResult::Value)
-        }
-        AsyncioFunctions::QueueGet => {
-            let queue = args.get_one_arg("get", vm.heap)?;
-            defer_drop!(queue, vm);
-            let operation = vm.new_queue_operation(queue, None)?;
-            vm.frozen_awaitable(FrozenFunction::QueueOperation, vec![operation], false)
-                .map(CallResult::Value)
+            let operation = if functions == AsyncioFunctions::QueueJoin {
+                vm.new_queue_join(queue)?
+            } else {
+                vm.new_queue_operation(queue, item.as_ref())?
+            };
+            // Private operations are single-await handles. Public methods return ordinary coroutines.
+            if matches!(
+                functions,
+                AsyncioFunctions::NativeQueueGet | AsyncioFunctions::NativeQueuePut
+            ) {
+                Ok(CallResult::Value(operation))
+            } else {
+                vm.frozen_awaitable(FrozenFunction::QueueOperation, vec![operation], false)
+                    .map(CallResult::Value)
+            }
         }
         AsyncioFunctions::QueueTaskDone => {
             let queue = args.get_one_arg("task_done", vm.heap)?;
             defer_drop!(queue, vm);
             vm.queue_task_done(queue)?;
             Ok(CallResult::Value(Value::None))
-        }
-        AsyncioFunctions::QueueJoin => {
-            let queue = args.get_one_arg("join", vm.heap)?;
-            defer_drop!(queue, vm);
-            let operation = vm.new_queue_join(queue)?;
-            vm.frozen_awaitable(FrozenFunction::QueueOperation, vec![operation], false)
-                .map(CallResult::Value)
         }
         AsyncioFunctions::QueueSize | AsyncioFunctions::QueueEmpty | AsyncioFunctions::QueueFull => {
             let queue = args.get_one_arg("Queue inspection", vm.heap)?;
@@ -266,17 +280,6 @@ pub(crate) fn call(vm: &mut VM<'_>, functions: AsyncioFunctions, args: ArgValues
             let capacity = args.get_one_arg("_queue", vm.heap)?;
             defer_drop!(capacity, vm);
             vm.new_guest_queue(capacity).map(CallResult::Value)
-        }
-        AsyncioFunctions::NativeQueueGet => {
-            let queue = args.get_one_arg("_queue_get", vm.heap)?;
-            defer_drop!(queue, vm);
-            vm.new_queue_operation(queue, None).map(CallResult::Value)
-        }
-        AsyncioFunctions::NativeQueuePut => {
-            let (queue, value) = args.get_two_args("_queue_put", vm.heap)?;
-            defer_drop!(queue, vm);
-            defer_drop!(value, vm);
-            vm.new_queue_operation(queue, Some(value)).map(CallResult::Value)
         }
         AsyncioFunctions::NativeScope => {
             args.check_zero_args("_scope", vm.heap)?;

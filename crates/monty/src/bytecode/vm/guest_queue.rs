@@ -103,7 +103,7 @@ impl VM<'_> {
         }
         queue.unfinished -= 1;
         drop(future);
-        self.pump_queue(*id);
+        self.scheduler.pump_queue(*id, self.heap);
         Ok(())
     }
 
@@ -127,31 +127,16 @@ impl VM<'_> {
             ));
         };
         let queue = op.queue.expect("new operation owns queue");
-        let put = op.put.is_some();
-        let join = op.join;
         let HeapReadOutput::ExternalFuture(q) = self.heap.read(queue) else {
             unreachable!()
         };
-        let state = q.get(self.heap).queue.as_ref().expect("queue token");
-        let waiters = if join {
-            &state.joiners
-        } else if put {
-            &state.putters
-        } else {
-            &state.getters
-        };
-        self.heap
-            .tracker()
-            .check_growth(waiters.len(), waiters.capacity(), size_of::<HeapId>())?;
-        self.heap.inc_ref(id); // queue waiter root
+        let (join, put) = (op.join, op.put.is_some());
+        let tracker = self.heap.tracker();
         let state = q.get_mut(self.heap).queue.as_mut().expect("queue token");
-        if join {
-            state.joiners.push_back(id);
-        } else if put {
-            state.putters.push_back(id);
-        } else {
-            state.getters.push_back(id);
-        }
+        let waiters = state.waiters_mut(join, put);
+        tracker.check_growth(waiters.len(), waiters.capacity(), size_of::<HeapId>())?;
+        waiters.push_back(id);
+        self.heap.inc_ref(id); // queue waiter root
         let op = future.get_mut(self.heap).queue_op.as_mut().expect("operation");
         op.started = true;
         op.task = Some(*task);
@@ -167,20 +152,16 @@ impl VM<'_> {
             _ => None,
         };
         if let Some(queue) = queue {
-            self.pump_queue(queue);
+            self.scheduler.pump_queue(queue, self.heap);
         }
-    }
-
-    /// Share wake bookkeeping with physical scheduler disposal.
-    fn pump_queue(&mut self, queue: HeapId) {
-        self.scheduler.pump_queue(queue, self.heap);
     }
 
     /// Revoke a waiter or ready reservation before injecting cancellation.
     pub(super) fn cancel_queue_operation(&mut self, task: TaskId) {
         if let Some(id) = self.scheduler.get_task_mut(task).pending_queue.take() {
-            self.finish_queue_operation(id, false);
-            self.heap.dec_ref(id);
+            self.scheduler
+                .finish_queue_operation(id, false, self.heap)
+                .drop_with(self.heap);
         }
     }
 
@@ -210,19 +191,23 @@ impl VM<'_> {
                 }
             }
             self.scheduler.get_task_mut(task).pending_queue = None;
-            let value = self.finish_queue_operation(id, true);
-            self.stack.push(value);
-            self.heap.dec_ref(id);
+            self.stack
+                .push(self.scheduler.finish_queue_operation(id, true, self.heap));
         }
         Ok(())
     }
+}
 
-    /// Commit or revoke, then offer the next FIFO waiter its reservation.
-    fn finish_queue_operation(&mut self, id: HeapId, commit: bool) -> Value {
-        let (value, queue) = finish_queue_operation(id, commit, self.heap);
-        self.pump_queue(queue);
-        self.heap.dec_ref(queue);
-        value
+impl GuestQueue {
+    /// Admission and removal must select the same FIFO, even when cancellation wins.
+    fn waiters_mut(&mut self, join: bool, put: bool) -> &mut VecDeque<HeapId> {
+        if join {
+            &mut self.joiners
+        } else if put {
+            &mut self.putters
+        } else {
+            &mut self.getters
+        }
     }
 }
 
@@ -268,61 +253,57 @@ impl Scheduler {
             self.make_ready(task, Ok(()), heap);
         }
     }
-}
 
-/// Remove all waiter roots on either path; a cancelled put never enters storage.
-pub(super) fn finish_queue_operation(id: HeapId, commit: bool, heap: &mut HeapReader<'_>) -> (Value, HeapId) {
-    let HeapReadOutput::ExternalFuture(f) = heap.read(id) else {
-        unreachable!()
-    };
-    let op = f.get_mut(heap).queue_op.as_mut().expect("operation");
-    let queue = op.queue.take().expect("live operation owns queue");
-    let put = op.put.take();
-    let join = op.join;
-    let join_ready = op.join_ready;
-    op.task = None;
-    f.get_mut(heap).state = ExternalFutureState::Resolved(Value::None);
-    drop(f);
-    let HeapReadOutput::ExternalFuture(q) = heap.read(queue) else {
-        unreachable!()
-    };
-    let state = q.get_mut(heap).queue.as_mut().expect("queue");
-    if commit {
-        if join {
-            assert!(join_ready);
-        } else {
-            assert_eq!(state.reserved, Some(id));
+    /// Consume the task and waiter roots, commit or revoke the reservation, then wake the next waiter.
+    pub(super) fn finish_queue_operation(&mut self, id: HeapId, commit: bool, heap: &mut HeapReader<'_>) -> Value {
+        let HeapReadOutput::ExternalFuture(f) = heap.read(id) else {
+            unreachable!()
+        };
+        let op = f.get_mut(heap).queue_op.as_mut().expect("operation");
+        let queue = op.queue.take().expect("live operation owns queue");
+        let mut put = op.put.take();
+        let join = op.join;
+        let join_ready = op.join_ready;
+        op.task = None;
+        f.get_mut(heap).state = ExternalFutureState::Resolved(Value::None);
+        drop(f);
+        let HeapReadOutput::ExternalFuture(q) = heap.read(queue) else {
+            unreachable!()
+        };
+        let state = q.get_mut(heap).queue.as_mut().expect("queue");
+        if commit {
+            if join {
+                assert!(join_ready);
+            } else {
+                assert_eq!(state.reserved, Some(id));
+            }
         }
-    }
-    if state.reserved == Some(id) {
-        state.reserved = None;
-    }
-    let waiters = if join {
-        &mut state.joiners
-    } else if put.is_some() {
-        &mut state.putters
-    } else {
-        &mut state.getters
-    };
-    let index = waiters.iter().position(|v| *v == id).expect("registered waiter");
-    waiters.remove(index);
-    let (result, abandoned) = if commit {
-        if join {
-            (Value::None, None)
-        } else if let Some(value) = put {
+        if state.reserved == Some(id) {
+            state.reserved = None;
+        }
+        let waiters = state.waiters_mut(join, put.is_some());
+        let index = waiters.iter().position(|v| *v == id).expect("registered waiter");
+        waiters.remove(index);
+        let result = if !commit || join {
+            Value::None
+        } else if let Some(value) = put.take() {
             state.unfinished += 1;
             state.values.push_back(value);
-            (Value::None, None)
+            Value::None
         } else {
-            (state.values.pop_front().expect("reserved value"), None)
+            state.values.pop_front().expect("reserved value")
+        };
+        drop(q);
+        put.drop_with(heap); // abandoned put
+        heap.dec_ref(id); // queue waiter
+        // Removing a join cannot change capacity or the unfinished count.
+        if !join {
+            self.pump_queue(queue, heap);
         }
-    } else {
-        (Value::None, put)
-    };
-    drop(q);
-    abandoned.drop_with(heap);
-    heap.dec_ref(id);
-    (result, queue)
+        heap.dec_ref(queue);
+        heap.dec_ref(id); // task's pending operation
+        result
+    }
 }
 
 #[cfg(all(test, feature = "ref-count-return"))]
@@ -355,7 +336,7 @@ impl VM<'_> {
         };
         drop(q);
         removed.drop_with(self.heap);
-        self.pump_queue(queue);
+        self.scheduler.pump_queue(queue, self.heap);
         let HeapData::ExternalFuture(f) = self.heap.get(first) else {
             unreachable!()
         };
