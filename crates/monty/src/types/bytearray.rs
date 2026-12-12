@@ -105,32 +105,12 @@ impl ByteArray {
         }
 
         // Prefer `__index__` over iteration when the source implements both protocols.
-        let count = match source {
-            Some(value) => value.py_index_impl(vm)?,
-            None => None,
-        };
-        defer_drop!(count, vm);
-
-        let data = match (source, count) {
-            (_, Some(value)) => {
-                let count = value.as_int(vm)?;
-                if count < 0 {
-                    return Err(ExcType::value_error_negative_bytes_count());
-                }
-
-                // Preflight the full buffer so a large size fails before reaching the allocator's hard limit.
-                let count = usize::try_from(count).map_err(|_| ExcType::overflow_index_sized_int())?;
-                check_repeat_size(count, 1, &vm.heap.tracker)?;
-                let mut data = Vec::new();
-                data.try_reserve_exact(count)
-                    .map_err(|_| ExcType::allocation_too_large())?;
-
-                data.resize(count, 0);
-                data
-            }
-            (None, None) => Vec::new(),
-            // Buffers are copied; other inputs must yield integers in `0..=255`.
-            (Some(value), None) => collect_bytes(value, vm)?,
+        let data = match source {
+            None => Vec::new(),
+            Some(value) => match super::bytes::try_bytes_from_size(value, vm)? {
+                Some(bytes) => bytes,
+                None => collect_bytes(value, vm)?,
+            },
         };
 
         Ok(Self::allocate(data, vm))
@@ -322,7 +302,13 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ByteArray> {
             if slice.step == Some(0) {
                 return Err(ExcType::value_error_slice_step_zero());
             }
-            if matches!(value.py_value(vm), PyValue::Int(_) | PyValue::Bool(_) | PyValue::Str(_)) {
+            // Slice assignment rejects indexable objects without invoking either protocol.
+            let invalid = match value.py_value(vm) {
+                PyValue::Int(_) | PyValue::Bool(_) | PyValue::Str(_) => true,
+                PyValue::Instance(obj) => super::instance::class_defines(obj.get(vm.heap).class(), "__index__", vm),
+                _ => false,
+            };
+            if invalid {
                 return Err(ExcType::type_error(
                     "can assign only bytes, buffers, or iterables of ints in range(0, 256)",
                 ));
@@ -405,7 +391,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ByteArray> {
         Ok(())
     }
 
-    /// Extends from bytes/bytearray, preserving identity; other operands request binary fallback.
+    /// Extends from bytes/bytearray, preserving identity; reflected addition has already been tried.
     fn py_iadd_impl(&mut self, other: &Value, vm: &mut VM<'h>) -> RunResult<bool> {
         // CPython holds a buffer export during extension, so nonempty self-extension cannot resize.
         if matches!(other, Value::Ref(id) if *id == self.id()) && !self.get(vm.heap).bytes.is_empty() {
@@ -417,7 +403,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ByteArray> {
         }
 
         let Some(bytes) = other.as_buffer(vm) else {
-            return Ok(false);
+            // Binary fallback would run a declining __radd__ twice.
+            return Err(ExcType::type_error(format!("can't concat {} to bytearray", other.py_type_name(vm))));
         };
         self.get(vm.heap)
             .check_resize(self.get(vm.heap).bytes.len().saturating_add(bytes.len()))?;

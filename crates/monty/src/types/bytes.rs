@@ -304,12 +304,15 @@ fn bytes_from_count(count: i64, vm: &VM<'_>) -> RunResult<Vec<u8>> {
     // very large `n` would attempt the native allocation directly
     // and abort the host on failure rather than raising MemoryError.
     // Mirrors the guard already used by `bytes.ljust`/`zfill`/`*`.
-    check_repeat_size(size, 1, vm.heap.tracker())?;
-    Ok(vec![0u8; size])
+    check_repeat_size(size, 1, &vm.heap.tracker)?;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(size).map_err(|_| ExcType::allocation_too_large())?;
+    bytes.resize(size, 0);
+    Ok(bytes)
 }
 
 /// Attempts to interpret `source` as an integer count for `bytes(count)` via `__index__`.
-fn try_bytes_from_size(source: &Value, vm: &mut VM<'_>) -> RunResult<Option<Vec<u8>>> {
+pub(super) fn try_bytes_from_size(source: &Value, vm: &mut VM<'_>) -> RunResult<Option<Vec<u8>>> {
     let count = match source {
         Value::Int(n) => *n,
         Value::Bool(b) => i64::from(*b),
@@ -1917,13 +1920,17 @@ fn bytes_partition<'h>(
     let bytes = bytes.get(vm.heap);
     vm.heap.tracker.check_allocation(bytes.len())?;
     let (before, sep_found, after) = match find_subsequence(bytes, sep, vm.heap)? {
-        Some(pos) => (bytes[..pos].to_vec(), sep.to_vec(), bytes[pos + sep.len()..].to_vec()),
-        None => (bytes.to_vec(), Vec::new(), Vec::new()),
+        Some(pos) => (&bytes[..pos], sep, &bytes[pos + sep.len()..]),
+        None => (bytes, &[][..], &[][..]),
     };
 
-    let before_val = output.allocate(before, vm.heap);
-    let sep_val = output.allocate(sep_found, vm.heap);
-    let after_val = output.allocate(after, vm.heap);
+    let before_val = output.allocate(before.to_vec(), vm.heap);
+    let sep_val = if matches!(output, BytesOutput::Bytes) && !sep_found.is_empty() {
+        sep_value.clone_with_heap(vm.heap)
+    } else {
+        output.allocate(sep_found.to_vec(), vm.heap)
+    };
+    let after_val = output.allocate(after.to_vec(), vm.heap);
 
     Ok(Tuple::three([before_val, sep_val, after_val], vm.heap))
 }
@@ -1948,13 +1955,17 @@ fn bytes_rpartition<'h>(
     let bytes = bytes.get(vm.heap);
     vm.heap.tracker.check_allocation(bytes.len())?;
     let (before, sep_found, after) = match rfind_subsequence(bytes, sep, vm.heap)? {
-        Some(pos) => (bytes[..pos].to_vec(), sep.to_vec(), bytes[pos + sep.len()..].to_vec()),
-        None => (Vec::new(), Vec::new(), bytes.to_vec()),
+        Some(pos) => (&bytes[..pos], sep, &bytes[pos + sep.len()..]),
+        None => (&[][..], &[][..], bytes),
     };
 
-    let before_val = output.allocate(before, vm.heap);
-    let sep_val = output.allocate(sep_found, vm.heap);
-    let after_val = output.allocate(after, vm.heap);
+    let before_val = output.allocate(before.to_vec(), vm.heap);
+    let sep_val = if matches!(output, BytesOutput::Bytes) && !sep_found.is_empty() {
+        sep_value.clone_with_heap(vm.heap)
+    } else {
+        output.allocate(sep_found.to_vec(), vm.heap)
+    };
+    let after_val = output.allocate(after.to_vec(), vm.heap);
 
     Ok(Tuple::three([before_val, sep_val, after_val], vm.heap))
 }
