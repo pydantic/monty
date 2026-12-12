@@ -40,6 +40,20 @@ assert re.findall('\\<a\\>', '<a> a') == ['<a>']
 assert re.findall('\\-\\#\\ ', '-# ') == ['-# ']
 assert re.findall('\\é', 'é') == ['é']
 
+# $ also matches before one final newline, without consuming it.
+assert [m.span() for m in re.finditer('$', 'é\n\n')] == [(2, 2), (3, 3)]
+assert re.sub('$', '!', 'a\n') == 'a!\n!'
+assert re.findall(r'^(\w+)$', 'café\n') == ['café']
+assert re.findall(rb'x$', b'x\n') == [b'x']
+assert re.search('x$', 'x\n\n') is None
+assert re.search('x$', 'x\r\n') is None
+assert re.fullmatch('x$', 'x\n') is None
+assert re.fullmatch(r'x$\n', 'x\n') is not None
+assert re.compile('x$').search('x\ny', endpos=2).span() == (0, 1)
+assert re.findall('(?m:x$)', 'x\nx\n') == ['x', 'x']
+assert re.findall('(?-m:x$)', 'x\nx\n', re.M) == ['x']
+assert re.findall(r'[$]|\$', '$\n$') == ['$', '$']
+
 # === \Z is the very end, like \z ===
 assert re.search('a\\Z', 'a\n') is None
 assert re.search('a\\z', 'a') is not None

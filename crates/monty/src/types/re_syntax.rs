@@ -616,10 +616,10 @@ impl<'t> Translator<'t> {
                     GroupOutcome::Nothing => {}
                     GroupOutcome::GlobalFlags => verbose = self.flags & VERBOSE != 0,
                 },
-                Token::Char(c @ ('^' | '$')) => {
-                    self.out.push(c)?;
-                    push_checked(&mut items, Item::AT, tracker)?;
-                }
+                Token::Char('^') => push_checked(&mut items, self.push_at("^")?, tracker)?,
+                // Keep the engine's multiline handling. Python also matches before one final LF,
+                // whereas fancy-regex's \Z accepts any number of trailing newlines.
+                Token::Char('$') => push_checked(&mut items, self.push_at(r"(?=$|\n\z)")?, tracker)?,
                 Token::Char(c) => {
                     push_literal(&mut self.out, u32::from(c), self.source.is_bytes)?;
                     push_checked(&mut items, Item::UNIT, tracker)?;
