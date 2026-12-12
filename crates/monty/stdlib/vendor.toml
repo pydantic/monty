@@ -47,6 +47,7 @@ suites = [
     "test_binascii.py",
     "test_bisect.py",
     "test_bool.py",
+    "test_bytearray.py",
     "test_colorsys.py",
     "test_contains.py",
     "test_copy.py",

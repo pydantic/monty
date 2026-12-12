@@ -1,0 +1,217 @@
+Type the upstream test mixins, annotate intentional type errors and guard CPython allocation details.
+
+--- a/test/test_bytearray.py
++++ b/test/test_bytearray.py
+@@ -1,9 +1,17 @@
+ import re
+ import sys
+ import unittest
++from typing import TYPE_CHECKING
++
++if TYPE_CHECKING:
++    class _BytearrayMixin(unittest.TestCase):
++        type2test: type[bytearray]
++        contains_bytes: bool
++else:
++    _BytearrayMixin = object
+ 
+ if sys.maxsize < 2**32:
+-    import struct
++    import struct  # ty: ignore[import-not-found]
+ 
+ 
+ class Indexable:
+@@ -14,7 +22,7 @@
+         return self.value
+ 
+ 
+-class BaseBytesTest:
++class BaseBytesTest(_BytearrayMixin):
+     def assertTypedEqual(self, actual, expected):
+         self.assertIs(type(actual), type(expected))
+         self.assertEqual(actual, expected)
+@@ -249,8 +257,8 @@
+         self.assertEqual(b1 + b2, b"abcdef")
+         self.assertEqual(b1 + bytes(b"def"), b"abcdef")
+         self.assertEqual(bytes(b"def") + b1, b"defabc")
+-        self.assertRaises(TypeError, lambda: b1 + "def")
+-        self.assertRaises(TypeError, lambda: "abc" + b2)
++        self.assertRaises(TypeError, lambda: b1 + "def")  # ty: ignore[unsupported-operator]
++        self.assertRaises(TypeError, lambda: "abc" + b2)  # ty: ignore[unsupported-operator]
+ 
+     def test_repeat_1char(self):
+         self.assertEqual(self.type2test(b'x')*100, self.type2test([ord('x')]*100))
+@@ -263,9 +271,9 @@
+         self.assertRaises(ValueError, lambda: 300 in b)
+         self.assertRaises(ValueError, lambda: -1 in b)
+         self.assertRaises(ValueError, lambda: sys.maxsize+1 in b)
+-        self.assertRaises(TypeError, lambda: None in b)
+-        self.assertRaises(TypeError, lambda: float(ord('a')) in b)
+-        self.assertRaises(TypeError, lambda: "a" in b)
++        self.assertRaises(TypeError, lambda: None in b)  # ty: ignore[unsupported-operator]
++        self.assertRaises(TypeError, lambda: float(ord('a')) in b)  # ty: ignore[unsupported-operator]
++        self.assertRaises(TypeError, lambda: "a" in b)  # ty: ignore[unsupported-operator]
+         for f in bytes, bytearray:
+             self.assertIn(f(b""), b)
+             self.assertIn(f(b"a"), b)
+@@ -315,7 +323,7 @@
+         # Error handling and cleanup when some item in the middle of the
+         # sequence has the wrong type.
+         with self.assertRaises(TypeError):
+-            dot_join([bytearray(b"ab"), "cd", b"ef"])
++            dot_join([bytearray(b"ab"), "cd", b"ef"])  # ty: ignore[invalid-argument-type]
+         if sys.platform != 'monty':
+             with self.assertRaises(TypeError):
+                 dot_join([memoryview(b"ab"), "cd", b"ef"])
+@@ -329,7 +337,7 @@
+             three_bytes.hex('xx')
+         self.assertEqual(three_bytes.hex(':', 0), 'b901ef')
+         with self.assertRaises(TypeError):
+-            three_bytes.hex(None, 0)
++            three_bytes.hex(None, 0)  # ty: ignore[invalid-argument-type]
+         with self.assertRaises(ValueError):
+             three_bytes.hex('\xff')
+         with self.assertRaises(ValueError):
+@@ -420,7 +428,7 @@
+         self.assertFalse(b.startswith(b"hellow"))
+         self.assertFalse(b.startswith(b"ha"))
+         with self.assertRaises(TypeError) as cm:
+-            b.startswith([b'h'])
++            b.startswith([b'h'])  # ty: ignore[invalid-argument-type]
+         exc = str(cm.exception)
+         self.assertIn('bytes', exc)
+         self.assertIn('tuple', exc)
+@@ -434,7 +442,7 @@
+         self.assertFalse(b.endswith(b"whello"))
+         self.assertFalse(b.endswith(b"no"))
+         with self.assertRaises(TypeError) as cm:
+-            b.endswith([b'o'])
++            b.endswith([b'o'])  # ty: ignore[invalid-argument-type]
+         exc = str(cm.exception)
+         self.assertIn('bytes', exc)
+         self.assertIn('tuple', exc)
+@@ -541,8 +549,8 @@
+ 
+     def test_rmod(self):
+         with self.assertRaises(TypeError):
+-            object() % self.type2test(b'abc')
+-        self.assertIs(self.type2test(b'abc').__rmod__('%r'), NotImplemented)
++            object() % self.type2test(b'abc')  # ty: ignore[unsupported-operator]
++        self.assertIs(self.type2test(b'abc').__rmod__('%r'), NotImplemented)  # ty: ignore[missing-attribute]
+ 
+     def test_replace(self):
+         b = self.type2test(b'mississippi')
+@@ -747,13 +755,13 @@
+         b = bytearray(b'python')
+         msg = "bytearray indices must be integers or slices"
+         with self.assertRaisesRegex(TypeError, msg):
+-            b['a']
++            b['a']  # ty: ignore[invalid-argument-type]
+ 
+     def test_setitem_error(self):
+         b = bytearray(b'python')
+         msg = "bytearray indices must be integers or slices"
+         with self.assertRaisesRegex(TypeError, msg):
+-            b['a'] = "python"
++            b['a'] = "python"  # ty: ignore[invalid-assignment]
+ 
+     def test_nohash(self):
+         self.assertRaises(TypeError, hash, bytearray())
+@@ -787,12 +795,13 @@
+         # Cleared object should be empty.
+         b = bytearray(b'abc')
+         b.clear()
+-        self.assertEqual(b.__alloc__(), 0)
+-        base_size = sys.getsizeof(bytearray())
+-        self.assertEqual(sys.getsizeof(b), base_size)
+-        c = b.copy()
+-        self.assertEqual(c.__alloc__(), 0)
+-        self.assertEqual(sys.getsizeof(c), base_size)
++        if sys.platform != 'monty':  # CPython allocation details
++            self.assertEqual(b.__alloc__(), 0)
++            base_size = sys.getsizeof(bytearray())
++            self.assertEqual(sys.getsizeof(b), base_size)
++            c = b.copy()
++            self.assertEqual(c.__alloc__(), 0)
++            self.assertEqual(sys.getsizeof(c), base_size)
+ 
+     def test_copy(self):
+         b = bytearray(b'abc')
+@@ -911,7 +920,7 @@
+         for elem in [5, -5, 0, int(10e20), 'str', 2.3,
+                      ['a', 'b'], [b'a', b'b'], [[]]]:
+             with self.assertRaises(TypeError):
+-                b[3:4] = elem
++                b[3:4] = elem  # ty: ignore[invalid-assignment]
+ 
+         for elem in [[254, 255, 256], [-256, 9000]]:
+             with self.assertRaises(ValueError):
+@@ -968,7 +977,7 @@
+         b += b"xyz"
+         self.assertEqual(b, b"abcdefxyz")
+         try:
+-            b += ""
++            b += ""  # ty: ignore[unsupported-operator]
+         except TypeError:
+             pass
+         else:
+@@ -1033,12 +1042,12 @@
+         self.assertEqual(b, b'heo')
+         self.assertRaises(ValueError, lambda: b.remove(ord('l')))
+         self.assertRaises(ValueError, lambda: b.remove(400))
+-        self.assertRaises(TypeError, lambda: b.remove('e'))
++        self.assertRaises(TypeError, lambda: b.remove('e'))  # ty: ignore[invalid-argument-type]
+         # remove first and last
+         b.remove(ord('o'))
+         b.remove(ord('h'))
+         self.assertEqual(b, b'e')
+-        self.assertRaises(TypeError, lambda: b.remove(b'e'))
++        self.assertRaises(TypeError, lambda: b.remove(b'e'))  # ty: ignore[invalid-argument-type]
+         b.remove(Indexable(ord('e')))
+         self.assertEqual(b, b'')
+ 
+@@ -1060,7 +1069,7 @@
+         self.assertEqual(bytearray(b'\xff').pop(), 0xff)
+ 
+     def test_nosort(self):
+-        self.assertRaises(AttributeError, lambda: bytearray().sort())
++        self.assertRaises(AttributeError, lambda: bytearray().sort())  # ty: ignore[missing-attribute]
+ 
+     def test_append(self):
+         b = bytearray(b'hell')
+@@ -1070,7 +1079,7 @@
+         b = bytearray()
+         b.append(ord('A'))
+         self.assertEqual(len(b), 1)
+-        self.assertRaises(TypeError, lambda: b.append(b'o'))
++        self.assertRaises(TypeError, lambda: b.append(b'o'))  # ty: ignore[invalid-argument-type]
+         b = bytearray()
+         b.append(Indexable(ord('A')))
+         self.assertEqual(b, b'A')
+@@ -1082,7 +1091,7 @@
+         b.insert(-2, ord('i'))
+         b.insert(1000, ord('i'))
+         self.assertEqual(b, b'mississippi')
+-        self.assertRaises(TypeError, lambda: b.insert(0, b'1'))
++        self.assertRaises(TypeError, lambda: b.insert(0, b'1'))  # ty: ignore[invalid-argument-type]
+         b = bytearray()
+         b.insert(0, Indexable(ord('A')))
+         self.assertEqual(b, b'A')
+@@ -1242,7 +1251,7 @@
+     def __getitem__(self, i): return self.seq[i]
+ 
+ 
+-class BaseTest:
++class BaseTest(_BytearrayMixin):
+     def fixtype(self, obj):
+         if isinstance(obj, str):
+             return self.__class__.type2test(obj)
+@@ -1272,7 +1281,7 @@
+         # this doesn't happen with subclasses
+         if obj is realresult:
+             try:
+-                class subtype(self.__class__.type2test):
++                class subtype(self.__class__.type2test):  # ty: ignore[unsupported-base]
+                     pass
+             except TypeError:
+                 pass  # Skip this if we can't subclass

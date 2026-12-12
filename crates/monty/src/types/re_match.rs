@@ -1,6 +1,6 @@
 //! Regex match result type for the `re` module.
 //!
-//! Match objects keep capture spans into the original, immutable subject.
+//! Match objects keep capture spans into the original subject.
 
 use std::{cell::OnceCell, cmp::Ordering, fmt::Write};
 
@@ -117,7 +117,7 @@ impl ReMatch {
     }
 
     fn subject_input<'a>(&'a self, vm: &'a VM<'_>) -> ReInput<'a> {
-        ReInput::from_value(&self.subject, vm).expect("match subject is str or bytes")
+        ReInput::from_subject(&self.subject, vm).expect("match subject is str or bytes-like")
     }
 
     /// The `(start, end)` char offsets of the full match — what `.start()`,
@@ -152,6 +152,11 @@ impl ReMatch {
         position_i64(char_offset)
     }
 
+    /// A bytearray may have shrunk since matching. The recorded span stays unchanged.
+    fn capture_slice(subject: ReInput<'_>, start: usize, end: usize) -> ReInput<'_> {
+        subject.slice(start.min(subject.len()), end.min(subject.len()))
+    }
+
     /// A capture spanning the entire subject can return the original immutable value.
     fn capture_value(
         &self,
@@ -159,10 +164,10 @@ impl ReMatch {
         (start, end): (usize, usize),
         heap: &HeapReader<'_>,
     ) -> RunResult<Value> {
-        if start == 0 && end == subject.len() {
+        if start == 0 && end == subject.len() && self.subject.get_as::<super::ByteArray>(heap).is_none() {
             Ok(self.subject.clone_with_heap(heap))
         } else {
-            subject.slice(start, end).to_value(heap)
+            Self::capture_slice(subject, start, end).to_value(heap)
         }
     }
 
@@ -328,7 +333,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ReMatch> {
         let m = self.get(vm.heap);
         let (start, end) = m.char_span(vm);
         write!(f, "<re.Match object; span=({start}, {end}), match=")?;
-        m.subject_input(vm).slice(m.start, m.end).repr_fmt(f)?;
+        ReMatch::capture_slice(m.subject_input(vm), m.start, m.end).repr_fmt(f)?;
         Ok(f.write_char('>')?)
     }
 

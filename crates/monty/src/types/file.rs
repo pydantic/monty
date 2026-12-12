@@ -678,7 +678,7 @@ impl<'h> HeapObjectRead<'h, OpenFile> {
             self.check_writable(vm)?;
             let tracker = vm.heap.tracker();
             if binary {
-                let bytes = data.as_bytes(vm).expect("validated bytes");
+                let bytes = data.as_buffer(vm).expect("validated bytes");
                 check_estimated_size(bytes.len(), tracker)?;
                 WritePayload::Bytes(bytes.to_vec())
             } else {
@@ -1677,7 +1677,7 @@ fn empty_result(binary: bool, vm: &VM<'_>) -> Value {
 /// Validates that `write()` receives text for text files and bytes for binary files.
 fn validate_write_data(data: &Value, binary: bool, vm: &VM<'_>) -> RunResult<()> {
     if binary {
-        if is_bytes(data, vm.heap) {
+        if data.as_buffer(vm).is_some() {
             Ok(())
         } else {
             Err(ExcType::type_error(format!(
@@ -1700,15 +1700,6 @@ pub(crate) fn extract_str_payload(data: &Value, vm: &VM<'_>) -> Option<String> {
     match data.py_value(vm) {
         PyValue::Str(text) => Some(text.as_str(vm).to_owned()),
         _ => None,
-    }
-}
-
-/// Returns whether a value is a Python `bytes` object.
-fn is_bytes(data: &Value, heap: &Heap) -> bool {
-    match data {
-        Value::InternBytes(_) => true,
-        Value::Ref(id) => matches!(heap.get(*id), HeapData::Bytes(_)),
-        _ => false,
     }
 }
 

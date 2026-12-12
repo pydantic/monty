@@ -42,7 +42,7 @@ use crate::{
     },
     types::{
         Bytes, LazyHeapSet, PyTrait, Tuple, Type, TypeRef,
-        bytes::{PyBytes, collect_bytes_from_iterator},
+        bytes::collect_bytes_from_iterator,
         numeric::{round_bigint, round_digits, round_int},
         py_trait::PyObjectIdentity,
         str::PyStr,
@@ -776,10 +776,9 @@ fn int_from_bytes(args: ArgValues, as_bool: bool, vm: &mut VM<'_>) -> RunResult<
     // CPython validates `byteorder` BEFORE inspecting/converting `bytes`.
     let order = parse_byteorder(byteorder.as_ref(), vm)?;
 
-    let (borrowed_bytes, owned_bytes);
-    let slice: &[u8] = if let Some(py_bytes) = PyBytes::from_value(bytes, vm) {
-        borrowed_bytes = py_bytes;
-        borrowed_bytes.as_slice(vm)
+    let owned_bytes;
+    let slice: &[u8] = if let Some(buffer) = bytes.as_buffer(vm) {
+        buffer
     } else if matches!(bytes.py_value(vm), PyValue::Str(_)) {
         return Err(ExcType::type_error_bytes_init(&bytes.py_type_name(vm)));
     } else {

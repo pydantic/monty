@@ -1,0 +1,654 @@
+//! Mutable byte storage and scoped access to its contiguous buffer.
+
+use std::{fmt::Write, iter::successors};
+
+use crate::{
+    args::{ArgValues, FromArgs, StrArg},
+    bytecode::{CallResult, VM},
+    codecs::Codec,
+    defer_drop,
+    exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
+    heap::{
+        DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadMut, HeapReadOutput,
+        heap_read_ref_as_field,
+    },
+    percent_format::percent_format_bytes,
+    py_value::PyValue,
+    resource_checks::check_repeat_size,
+    types::{
+        BytesIterator, CmpOrder, LazyHeapSet, PyTrait, Type, TypeRef, bytes::BytesOutput,
+        iter::checked_preallocation_hint,
+    },
+    value::{Value, eq_bytes},
+};
+
+/// A bytearray owns its buffer; heap capabilities keep scoped borrows valid across aliases.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(from = "DumpedByteArray")]
+pub(crate) struct ByteArray {
+    #[serde(rename = "B", with = "serde_bytes")]
+    bytes: Vec<u8>,
+    // Exports last only for synchronous native calls and never survive a snapshot.
+    #[serde(skip)]
+    exports: usize,
+}
+
+/// Reads the original byte-string dumps as well as extensible named fields.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum DumpedByteArray {
+    Fields {
+        #[serde(rename = "B", with = "serde_bytes")]
+        bytes: Vec<u8>,
+    },
+    Legacy(#[serde(with = "serde_bytes")] Vec<u8>),
+}
+
+impl From<DumpedByteArray> for ByteArray {
+    fn from(value: DumpedByteArray) -> Self {
+        let (DumpedByteArray::Fields { bytes } | DumpedByteArray::Legacy(bytes)) = value;
+        Self::new(bytes)
+    }
+}
+
+impl ByteArray {
+    pub(crate) fn new(bytes: Vec<u8>) -> Self {
+        Self { bytes, exports: 0 }
+    }
+
+    pub(crate) fn as_slice(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// A mutable slice permits writes but cannot resize the buffer during a borrow.
+    pub(crate) fn as_mut_slice(&mut self) -> &mut [u8] {
+        &mut self.bytes
+    }
+
+    /// Transfers an already-budgeted buffer into the heap without copying its contents.
+    pub(crate) fn allocate(bytes: Vec<u8>, vm: &VM<'_>) -> Value {
+        Value::Ref(vm.heap.allocate(HeapData::ByteArray(Self::new(bytes))))
+    }
+
+    /// Constructs from encoded text, a zero-filled size, a buffer, or an iterable of byte values.
+    pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+        let InitArgs {
+            source,
+            encoding,
+            errors,
+        } = InitArgs::from_args(args, vm)?;
+        defer_drop!(source, vm);
+        defer_drop!(encoding, vm);
+        defer_drop!(errors, vm);
+
+        // Encoding requires text; validate this before trying the index or iterator protocols.
+        let source_str = source.as_ref().and_then(|value| value.as_str(vm));
+        if let Some(encoding) = encoding {
+            let Some(text) = source_str else {
+                return Err(ExcType::type_error_encoding_without_string());
+            };
+            let encoding = encoding.as_str(vm);
+            let codec = Codec::find(encoding).ok_or_else(|| ExcType::lookup_error_unknown_encoding(encoding))?;
+            let errors = errors.as_ref().map_or("strict", |value| value.as_str(vm));
+            return Ok(Self::allocate(codec.encode(text, errors, vm.heap.tracker())?, vm));
+        }
+
+        if source_str.is_some() {
+            return Err(ExcType::type_error_string_without_encoding());
+        }
+        if errors.is_some() {
+            return Err(ExcType::type_error_errors_without_string());
+        }
+
+        // Prefer `__index__` over iteration when the source implements both protocols.
+        let data = match source {
+            None => Vec::new(),
+            Some(value) => match super::bytes::try_bytes_from_size(value, vm)? {
+                Some(bytes) => bytes,
+                None => collect_bytes(value, vm)?,
+            },
+        };
+
+        Ok(Self::allocate(data, vm))
+    }
+
+    fn check_resize(&self, new_len: usize) -> RunResult<()> {
+        if new_len != self.bytes.len() {
+            self.check_no_exports()?;
+        }
+        Ok(())
+    }
+
+    fn check_no_exports(&self) -> RunResult<()> {
+        if self.exports != 0 {
+            return Err(SimpleException::new_msg(
+                ExcType::BufferError,
+                "Existing exports of data: object cannot be re-sized",
+            )
+            .into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(FromArgs)]
+#[from_args(name = "bytearray", at_most_total, bad_arg_named)]
+struct InitArgs {
+    #[from_args(default)]
+    source: Option<Value>,
+    #[from_args(default)]
+    encoding: Option<StrArg>,
+    #[from_args(default)]
+    errors: Option<StrArg>,
+}
+
+/// Copies bytes/bytearray buffers or collects a synchronous iterable of integer byte values.
+/// Finishes collection before the caller mutates its destination, including when both are aliases.
+fn collect_bytes(value: &Value, vm: &mut VM<'_>) -> RunResult<Vec<u8>> {
+    if let Some(bytes) = value.as_buffer(vm) {
+        check_repeat_size(bytes.len(), 1, vm.heap.tracker())?;
+        return Ok(bytes.to_vec());
+    }
+
+    // Iterable items can run Python through `__index__`; guard each yielded value on errors.
+    let iterator = value.py_iter(vm)?.require_synchronous(vm)?;
+    defer_drop!(iterator, vm);
+    let mut iterator = iterator.read(vm);
+    let hint = checked_preallocation_hint(iterator.iter_size_hint(vm), 1, vm.heap.tracker())?;
+    let mut bytes = Vec::with_capacity(hint);
+    while let Some(value) = iterator.py_next(vm)? {
+        defer_drop!(value, vm);
+        let byte = byte_value(value, vm)?;
+        vm.heap.tracker().check_growth(bytes.len(), bytes.capacity(), 1)?;
+        bytes.push(byte);
+        vm.heap.tracker().check_time_every(bytes.len())?;
+    }
+    Ok(bytes)
+}
+
+/// Applies `__index__` and rejects values outside `0..=255`, including oversized integers.
+fn byte_value(value: &Value, vm: &mut VM<'_>) -> RunResult<u8> {
+    let n = value.saturating_index(vm)?;
+    u8::try_from(n).map_err(|_| SimpleException::new_msg(ExcType::ValueError, "byte must be in range(0, 256)").into())
+}
+
+impl HeapItem for ByteArray {
+    fn py_dec_ref_ids(&mut self, _: &mut Vec<HeapId>) {}
+}
+
+/// Keeps nested native exports active until each call returns or raises.
+pub(crate) struct BufferExport<'h>(HeapObjectRead<'h, ByteArray>);
+
+impl<'h> DropWithContext<VM<'h>> for BufferExport<'h> {
+    fn drop_with(self, vm: &mut VM<'h>) {
+        self.0.get_mut(vm.heap).exports -= 1;
+    }
+}
+
+/// Pins mutable buffer storage across callbacks; immutable bytes need no export count.
+pub(crate) fn export_buffer<'h>(id: HeapId, vm: &mut VM<'h>) -> Option<BufferExport<'h>> {
+    let HeapReadOutput::ByteArray(buffer) = vm.heap.read(id) else {
+        return None;
+    };
+    buffer.get_mut(vm.heap).exports += 1;
+    Some(BufferExport(buffer))
+}
+
+impl<'h> HeapObjectRead<'h, ByteArray> {
+    /// Copies storage so mutations to the new bytearray cannot affect the source.
+    pub(crate) fn allocate_copy(&self, vm: &VM<'h>) -> RunResult<Value> {
+        check_repeat_size(self.get(vm.heap).bytes.len(), 1, vm.heap.tracker())?;
+        Ok(ByteArray::allocate(self.get(vm.heap).bytes.clone(), vm))
+    }
+}
+
+impl<'h> HeapReadMut<'h, ByteArray> {
+    /// Reserve only when growth exceeds capacity; in-place writes and shrinking allocate nothing.
+    fn prepare_resize(&self, new_len: usize, vm: &mut VM<'h>) -> RunResult<()> {
+        let data = self.get(vm.heap);
+        data.check_resize(new_len)?;
+        if new_len > data.bytes.capacity() {
+            vm.heap.tracker().check_allocation(new_len - data.bytes.capacity())?;
+            let additional = new_len - data.bytes.len();
+            self.get_mut(vm.heap)
+                .bytes
+                .try_reserve_exact(additional)
+                .map_err(|_| ExcType::allocation_too_large())?;
+        }
+        Ok(())
+    }
+}
+
+impl<'h> PyTrait<'h> for HeapObjectRead<'h, ByteArray> {
+    fn py_type(&self, _: &VM<'h>) -> TypeRef {
+        Type::ByteArray.into()
+    }
+
+    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
+        Ok(Some(self.get(vm.heap).bytes.len()))
+    }
+
+    fn py_is_iterable(&self, _: &VM<'h>) -> bool {
+        true
+    }
+
+    /// Iterates the live buffer; mutations can change which bytes remain to be visited.
+    fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        Ok(CallResult::Value(BytesIterator::from_heap(self.id(), vm)))
+    }
+
+    fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
+        Ok(eq_bytes(self.get(vm.heap).as_slice(), other, vm))
+    }
+
+    fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
+        Ok(CmpOrder::Ordered(
+            self.get(vm.heap).as_slice().cmp(other.get(vm.heap).as_slice()),
+        ))
+    }
+
+    /// Uses bytes formatting rules but returns a mutable bytearray result.
+    fn py_mod_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        let export = export_buffer(self.id(), vm);
+        defer_drop!(export, vm);
+        let field = heap_read_ref_as_field!(self, ByteArray, bytes);
+        percent_format_bytes(&field.as_slice(), other, BytesOutput::ByteArray, vm).map(Some)
+    }
+
+    fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _: &mut LazyHeapSet) -> RunResult<()> {
+        f.write_str("bytearray(")?;
+        super::bytes::bytes_repr_fmt(self.get(vm.heap).as_slice(), f)?;
+        Ok(f.write_char(')')?)
+    }
+
+    fn py_contains_impl(&self, item: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
+        let export = export_buffer(self.id(), vm);
+        defer_drop!(export, vm);
+        let field = heap_read_ref_as_field!(self, ByteArray, bytes);
+        super::bytes::bytes_contains(&field.as_slice(), item, vm).map(Some)
+    }
+
+    /// Integer indices return byte values; slices return independent bytearrays.
+    fn py_getitem(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
+        if matches!(key, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Slice(_))) {
+            let field = heap_read_ref_as_field!(self, ByteArray, bytes);
+            super::bytes::bytes_getitem(&field.as_slice(), key, BytesOutput::ByteArray, vm)
+        } else {
+            let index = key.as_index(vm, Type::ByteArray)?;
+            let byte = super::bytes::get_byte_at_index(self.get(vm.heap).as_slice(), index)
+                .ok_or_else(|| SimpleException::new_msg(ExcType::IndexError, "bytearray index out of range"))?;
+            Ok(Value::Int(i64::from(byte)))
+        }
+    }
+
+    /// Assigns one byte by index, or replaces a slice from a buffer or iterable of byte values.
+    fn py_setitem(&mut self, key: Value, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        defer_drop!(key, vm);
+        defer_drop!(value, vm);
+
+        let slice = match key {
+            Value::Ref(id) => match vm.heap.get(*id) {
+                HeapData::Slice(slice) => Some(slice.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+
+        if let Some(slice) = slice {
+            if slice.step == Some(0) {
+                return Err(ExcType::value_error_slice_step_zero());
+            }
+            // Slice assignment rejects indexable objects without invoking either protocol.
+            let invalid = match value.py_value(vm) {
+                PyValue::Int(_) | PyValue::Bool(_) | PyValue::Str(_) => true,
+                PyValue::Instance(obj) => super::instance::class_defines(obj.get(vm.heap).class(), "__index__", vm),
+                _ => false,
+            };
+            if invalid {
+                return Err(ExcType::type_error(
+                    "can assign only bytes, buffers, or iterables of ints in range(0, 256)",
+                ));
+            }
+
+            // Collect before writing replacement bytes, handling self-assignment and iterator errors.
+            let replacement = collect_bytes(value, vm)?;
+
+            // User iteration can mutate the destination, so normalize against its final length.
+            let (start, stop, step) = slice.indices(self.get(vm.heap).bytes.len())?;
+
+            if step == 1 {
+                // Contiguous slices may resize; a reversed start/stop denotes an insertion point.
+                let start = usize::try_from(start).expect("normalized slice start");
+                let stop = (usize::try_from(stop).expect("normalized slice stop")).max(start);
+                let new_len = self.get(vm.heap).bytes.len() - (stop - start) + replacement.len();
+                self.prepare_resize(new_len, vm)?;
+                self.get_mut(vm.heap).bytes.splice(start..stop, replacement);
+            } else {
+                // An empty replacement deletes an extended slice, unlike list assignment.
+                if replacement.is_empty() {
+                    // CPython checks exports even when the selected slice is empty.
+                    self.get(vm.heap).check_no_exports()?;
+                    let mut index = 0i64;
+                    self.get_mut(vm.heap).bytes.retain(|_| {
+                        let selected = if step > 0 {
+                            index >= start
+                                && index < stop
+                                && (index - start).unsigned_abs().is_multiple_of(step.unsigned_abs())
+                        } else {
+                            index <= start
+                                && index > stop
+                                && (start - index).unsigned_abs().is_multiple_of(step.unsigned_abs())
+                        };
+                        index += 1;
+                        !selected
+                    });
+                    return Ok(());
+                }
+
+                // Extended slices cannot resize: validate the replacement length before writing any bytes.
+                let indices = successors(Some(start), |i| i.checked_add(step))
+                    .take_while(|i| if step > 0 { *i < stop } else { *i > stop })
+                    .map(|i| usize::try_from(i).expect("normalized slice index"));
+                let count = indices.clone().count();
+                if count != replacement.len() {
+                    return Err(SimpleException::new_msg(
+                        ExcType::ValueError,
+                        format!(
+                            "attempt to assign bytes of size {} to extended slice of size {}",
+                            replacement.len(),
+                            count
+                        ),
+                    )
+                    .into());
+                }
+
+                let data = self.get_mut(vm.heap);
+                for (index, byte) in indices.zip(replacement) {
+                    data.as_mut_slice()[index] = byte;
+                }
+            }
+            return Ok(());
+        }
+
+        // Both conversions may call `__index__` and mutate this buffer; read its length afterward.
+        let index = key.as_index(vm, Type::ByteArray)?;
+        let byte = byte_value(value, vm)?;
+
+        let len = i64::try_from(self.get(vm.heap).bytes.len()).expect("buffer length fits i64");
+        let index = if index < 0 { index + len } else { index };
+        let Some(slot) = usize::try_from(index)
+            .ok()
+            .and_then(|i| self.get_mut(vm.heap).bytes.get_mut(i))
+        else {
+            return Err(SimpleException::new_msg(ExcType::IndexError, "bytearray index out of range").into());
+        };
+
+        *slot = byte;
+        Ok(())
+    }
+
+    /// Extends from bytes/bytearray, preserving identity; reflected addition has already been tried.
+    fn py_iadd_impl(&mut self, other: &Value, vm: &mut VM<'h>) -> RunResult<bool> {
+        // CPython holds a buffer export during extension, so nonempty self-extension cannot resize.
+        if matches!(other, Value::Ref(id) if *id == self.id()) && !self.get(vm.heap).bytes.is_empty() {
+            return Err(SimpleException::new_msg(
+                ExcType::BufferError,
+                "Existing exports of data: object cannot be re-sized",
+            )
+            .into());
+        }
+
+        let Some(bytes) = other.as_buffer(vm) else {
+            // Binary fallback would run a declining __radd__ twice.
+            return Err(ExcType::type_error(format!(
+                "can't concat {} to bytearray",
+                other.py_type_name(vm)
+            )));
+        };
+        self.get(vm.heap)
+            .check_resize(self.get(vm.heap).bytes.len().saturating_add(bytes.len()))?;
+        // Budget the temporary copy while the source is live; copying ends the borrow before mutation.
+        vm.heap.tracker().check_allocation(bytes.len())?;
+        let bytes = bytes.to_vec();
+        self.prepare_resize(self.get(vm.heap).bytes.len().saturating_add(bytes.len()), vm)?;
+        self.get_mut(vm.heap).bytes.extend(bytes);
+        Ok(true)
+    }
+
+    /// Repeats for integer or `__index__` counts without replacing the receiver.
+    fn py_imul_impl(&mut self, other: &Value, vm: &mut VM<'h>) -> RunResult<bool> {
+        let Some(count) = other.py_value(vm).repeat_count(vm)? else {
+            return Ok(false);
+        };
+        // `__index__` can resize the receiver; budget against its length after conversion.
+        self.prepare_resize(self.get(vm.heap).bytes.len().saturating_mul(count), vm)?;
+        repeat_in_place(&mut self.get_mut(vm.heap).bytes, count)?;
+        Ok(true)
+    }
+
+    /// Repeats into fresh mutable storage, leaving the source unchanged after count conversion.
+    fn py_mul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        let Some(count) = other.py_value(vm).repeat_count(vm)? else {
+            return Ok(None);
+        };
+        check_repeat_size(self.get(vm.heap).bytes.len(), count, vm.heap.tracker())?;
+        // A new result must not alias the source, but zero repetitions need no initial copy.
+        let mut data = if count == 0 {
+            Vec::new()
+        } else {
+            self.get(vm.heap).bytes.clone()
+        };
+        repeat_in_place(&mut data, count)?;
+        Ok(Some(ByteArray::allocate(data, vm)))
+    }
+
+    fn py_rmul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        self.py_mul_impl(other, vm)
+    }
+
+    /// Concatenates bytes/bytearray into a fresh bytearray; other operand types return `None`.
+    fn py_add_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        let Some(rhs) = other.as_buffer(vm) else {
+            return Ok(None);
+        };
+        let lhs = self.get(vm.heap).as_slice();
+        let len = lhs.len().saturating_add(rhs.len());
+        check_repeat_size(len, 1, vm.heap.tracker())?;
+        // Reserve the complete result so a small suffix cannot double the copied prefix's capacity.
+        let mut bytes = Vec::with_capacity(len);
+        bytes.extend_from_slice(lhs);
+        bytes.extend_from_slice(rhs);
+        Ok(Some(ByteArray::allocate(bytes, vm)))
+    }
+}
+
+impl<'h> HeapObjectRead<'h, ByteArray> {
+    pub(super) fn clear(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("bytearray.clear", vm.heap)?;
+        self.get(vm.heap).check_resize(0)?;
+        self.get_mut(vm.heap).bytes = Vec::new();
+        Ok(Value::None)
+    }
+
+    pub(super) fn reverse(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("bytearray.reverse", vm.heap)?;
+        self.get_mut(vm.heap).bytes.reverse();
+        Ok(Value::None)
+    }
+
+    pub(super) fn copy(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("bytearray.copy", vm.heap)?;
+        self.allocate_copy(vm)
+    }
+
+    pub(super) fn resize(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let value = args.get_one_arg("bytearray.resize", vm.heap)?;
+        defer_drop!(value, vm);
+        // `__index__` may mutate this bytearray; finish conversion before borrowing its storage.
+        let size = value.as_int(vm)?;
+        if size < 0 {
+            return Err(ExcType::value_error(format!(
+                "Can only resize to positive sizes, got {size}"
+            )));
+        }
+        let size = usize::try_from(size).map_err(|_| ExcType::overflow_index_sized_int())?;
+        self.prepare_resize(size, vm)?;
+        self.get_mut(vm.heap).bytes.resize(size, 0);
+        Ok(Value::None)
+    }
+
+    pub(super) fn extend(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let value = args.get_one_arg("bytearray.extend", vm.heap)?;
+        defer_drop!(value, vm);
+        if let PyValue::Str(text) = value.py_value(vm) {
+            if text.as_str(vm).is_empty() {
+                return Ok(Value::None);
+            }
+            return Err(ExcType::type_error("expected iterable of integers; got: 'str'"));
+        }
+        if !value.py_is_iterable(vm) {
+            return Err(ExcType::type_error(format!(
+                "can't extend bytearray with {}",
+                value.py_type_name(vm)
+            )));
+        }
+        // Collect first: an iterator failure must not leave a partially applied extension.
+        let bytes = collect_bytes(value, vm)?;
+        self.prepare_resize(self.get(vm.heap).bytes.len().saturating_add(bytes.len()), vm)?;
+        self.get_mut(vm.heap).bytes.extend(bytes);
+        Ok(Value::None)
+    }
+
+    pub(super) fn append(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let value = args.get_one_arg("bytearray.append", vm.heap)?;
+        defer_drop!(value, vm);
+        let byte = byte_value(value, vm)?;
+        let data = self.get(vm.heap);
+        data.check_no_exports()?;
+        vm.heap
+            .tracker()
+            .check_growth(data.bytes.len(), data.bytes.capacity(), 1)?;
+        self.get_mut(vm.heap).bytes.push(byte);
+        Ok(Value::None)
+    }
+
+    pub(super) fn remove(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let value = args.get_one_arg("bytearray.remove", vm.heap)?;
+        defer_drop!(value, vm);
+        let byte = byte_value(value, vm)?;
+        let Some(index) = self.get(vm.heap).bytes.iter().position(|b| *b == byte) else {
+            return Err(SimpleException::new_msg(ExcType::ValueError, "value not found in bytearray").into());
+        };
+        self.get(vm.heap).check_no_exports()?;
+        self.get_mut(vm.heap).bytes.remove(index);
+        Ok(Value::None)
+    }
+
+    pub(super) fn insert(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let values = args.into_pos_only("bytearray.insert", vm.heap)?;
+        defer_drop!(values, vm);
+        let [index, value] = values.as_slice() else {
+            return Err(ExcType::type_error(
+                "bytearray.insert received an invalid number of arguments",
+            ));
+        };
+        let index = index.as_int(vm)?;
+        let byte = byte_value(value, vm)?;
+        let (index, len) = self.normalize_index(index, vm);
+        // Insert clamps out-of-range indices; pop rejects them.
+        let data = self.get(vm.heap);
+        data.check_no_exports()?;
+        vm.heap
+            .tracker()
+            .check_growth(data.bytes.len(), data.bytes.capacity(), 1)?;
+        self.get_mut(vm.heap).bytes.insert(
+            usize::try_from(index.clamp(0, len)).expect("clamped buffer index"),
+            byte,
+        );
+        Ok(Value::None)
+    }
+
+    pub(super) fn pop(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let values = args.into_pos_only("bytearray.pop", vm.heap)?;
+        defer_drop!(values, vm);
+        let index = match values.as_slice() {
+            [] => -1,
+            [index] => index.as_int(vm)?,
+            _ => {
+                return Err(ExcType::type_error(
+                    "bytearray.pop received an invalid number of arguments",
+                ));
+            }
+        };
+        let (index, len) = self.normalize_index(index, vm);
+        if len == 0 {
+            return Err(SimpleException::new_msg(ExcType::IndexError, "pop from empty bytearray").into());
+        }
+        if index < 0 || index >= len {
+            return Err(SimpleException::new_msg(ExcType::IndexError, "pop index out of range").into());
+        }
+        self.get(vm.heap).check_no_exports()?;
+        Ok(Value::Int(i64::from(
+            self.get_mut(vm.heap)
+                .bytes
+                .remove(usize::try_from(index).expect("checked buffer index")),
+        )))
+    }
+
+    /// Normalize after argument conversion because __index__ can resize the receiver.
+    fn normalize_index(&self, index: i64, vm: &VM<'h>) -> (i64, i64) {
+        let len = i64::try_from(self.get(vm.heap).bytes.len()).expect("buffer length fits i64");
+        (if index < 0 { index.saturating_add(len) } else { index }, len)
+    }
+}
+
+/// Reuses owned storage for repetition; callers must preflight the final buffer size.
+fn repeat_in_place(data: &mut Vec<u8>, count: usize) -> RunResult<()> {
+    if count == 0 {
+        data.clear();
+        return Ok(());
+    }
+    if data.is_empty() || count == 1 {
+        return Ok(());
+    }
+    let target = data
+        .len()
+        .checked_mul(count)
+        .ok_or_else(ExcType::allocation_too_large)?;
+    data.try_reserve_exact(target - data.len())
+        .map_err(|_| ExcType::allocation_too_large())?;
+    // Copy the filled prefix each round, capping the final copy at the remaining length.
+    while data.len() < target {
+        let available = data.len().min(target - data.len());
+        data.extend_from_within(..available);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ByteArray;
+
+    #[test]
+    fn dumps_use_named_fields_and_omit_transient_exports() {
+        let value = ByteArray {
+            bytes: b"abc".to_vec(),
+            exports: 2,
+        };
+        let bytes = minicbor_serde::to_vec(&value).unwrap();
+        assert_eq!(bytes, b"\xa1\x61B\x43abc");
+
+        let restored: ByteArray = minicbor_serde::from_slice(&bytes).unwrap();
+        assert_eq!(restored.as_slice(), b"abc");
+        restored.check_resize(4).unwrap();
+    }
+
+    #[test]
+    fn loads_legacy_byte_strings_and_ignores_future_fields() {
+        for bytes in [b"\x43abc".as_slice(), b"\xa2\x61B\x43abc\x61E\x00".as_slice()] {
+            let restored: ByteArray = minicbor_serde::from_slice(bytes).unwrap();
+            assert_eq!(restored.as_slice(), b"abc");
+            restored.check_resize(4).unwrap();
+        }
+    }
+}

@@ -23,12 +23,14 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    heap::HeapObjectRead,
     intern::StaticStrings,
     modules::{ModuleFunctions, binascii::hex_decode},
     py_value::PyValue,
     resource_checks::check_estimated_size,
     types::{
-        Bytes, Module, PyTrait,
+        ByteArray, Bytes, Module, PyTrait,
+        bytearray::export_buffer,
         bytes::{PyBytes, bytes_repr},
         str::PyStr,
     },
@@ -226,6 +228,17 @@ fn call_b64decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
                 .map_err(|_| ExcType::value_error(format!("invalid altchars: {}", bytes_repr(bytes))))?,
         )
     };
+    let input = if alt.is_some() {
+        input.snapshot_mutable(vm)?
+    } else {
+        input
+    };
+    // binascii holds a buffer export while converting strict_mode.
+    let export = match &input {
+        DecoderInput::Mutable(bytes) => export_buffer(bytes.id(), vm),
+        _ => None,
+    };
+    defer_drop!(export, vm);
     let strict = validate.py_bool(vm)?;
     let decoded = b64_decode(input.as_slice(vm), strict, alt)?;
     Ok(Bytes::allocate(decoded, vm.heap))
@@ -300,6 +313,11 @@ fn call_b32decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
             return Err(ExcType::value_error("maketrans arguments must have same length"));
         };
         Some(*digit)
+    };
+    let input = if map01.is_some() {
+        input.snapshot_mutable(vm)?
+    } else {
+        input
     };
     let fold = casefold.py_bool(vm)?;
     let decoded = b32_decode(input.as_slice(vm), B32_ALPHABET, fold, map01)?;
@@ -447,16 +465,16 @@ fn call_a85encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(adobe, vm);
 
     // Coerce the input before testing flags. CPython only tests `pad` for a partial group.
-    let input = PyBytes::from_value(b, vm).ok_or_else(|| ExcType::type_error_bytes_like(b.py_type_name(vm)))?;
+    b.try_as_bytes(vm)?;
     let fold = foldspaces.py_bool(vm)?;
-    let keep_padding = input.as_slice(vm).len() % 4 != 0 && pad.py_bool(vm)?;
+    let keep_padding = b.try_as_bytes(vm)?.len() % 4 != 0 && pad.py_bool(vm)?;
     let adobe = adobe.py_bool(vm)?;
     let framing = if adobe {
         A85_ADOBE_START.len() + A85_ADOBE_END.len()
     } else {
         0
     };
-    let mut encoded = a85_encode(input.as_slice(vm), keep_padding, fold, framing, vm.heap.tracker())?;
+    let mut encoded = a85_encode(b.try_as_bytes(vm)?, keep_padding, fold, framing, vm.heap.tracker())?;
 
     if adobe {
         encoded.splice(0..0, *A85_ADOBE_START);
@@ -1195,9 +1213,11 @@ fn translate(data: &mut [u8], from: &[u8], to: &[u8]) {
     }
 }
 
-/// Holds immutable input across Python calls without borrowing the VM.
+/// Keeps the input available across conversions that can call Python.
 enum DecoderInput<'h> {
     Bytes(PyBytes<'h>),
+    Mutable(HeapObjectRead<'h, ByteArray>),
+    Copied(Vec<u8>),
     Ascii(PyStr<'h>),
 }
 
@@ -1205,6 +1225,7 @@ impl<'h> DecoderInput<'h> {
     fn new(value: &Value, vm: &VM<'h>) -> RunResult<Self> {
         match value.py_value(vm) {
             PyValue::Bytes(bytes) => Ok(Self::Bytes(bytes)),
+            PyValue::ByteArray(bytes) => Ok(Self::Mutable(bytes)),
             PyValue::Str(text) => {
                 ascii_bytes(text.as_str(vm))?;
                 Ok(Self::Ascii(text))
@@ -1213,9 +1234,22 @@ impl<'h> DecoderInput<'h> {
         }
     }
 
+    /// CPython's translation or slicing step takes a copy before later flag conversions.
+    fn snapshot_mutable(self, vm: &VM<'h>) -> RunResult<Self> {
+        if let Self::Mutable(bytes) = self {
+            let bytes = bytes.get(vm.heap).as_slice();
+            vm.heap.tracker().check_allocation(bytes.len())?;
+            Ok(Self::Copied(bytes.to_vec()))
+        } else {
+            Ok(self)
+        }
+    }
+
     fn as_slice<'a>(&'a self, vm: &'a VM<'h>) -> &'a [u8] {
         match self {
             Self::Bytes(bytes) => bytes.as_slice(vm),
+            Self::Mutable(bytes) => bytes.get(vm.heap).as_slice(),
+            Self::Copied(bytes) => bytes,
             Self::Ascii(text) => text.as_str(vm).as_bytes(),
         }
     }
@@ -1236,7 +1270,9 @@ pub(super) fn decode_input_described<'a>(value: &'a Value, vm: &'a VM<'_>, expec
     if let Some(text) = value.as_str(vm) {
         ascii_bytes(text)
     } else {
-        value.as_bytes(vm).ok_or_else(|| decode_type_error(value, vm, expected))
+        value
+            .as_buffer(vm)
+            .ok_or_else(|| decode_type_error(value, vm, expected))
     }
 }
 
@@ -1265,7 +1301,7 @@ fn decode_type_error(value: &Value, vm: &VM<'_>, expected: &str) -> RunError {
 /// both other paths.
 fn input_type_check<'a>(value: &Value, vm: &'a VM<'_>) -> RunResult<&'a [u8]> {
     value
-        .as_bytes(vm)
+        .as_buffer(vm)
         .ok_or_else(|| ExcType::type_error(format!("expected bytes-like object, not {}", value.py_type_name(vm))))
 }
 

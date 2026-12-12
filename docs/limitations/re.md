@@ -19,6 +19,11 @@ internal is not exposed.
     is raised by the call itself rather than by the iteration that reaches it.
 - `next(re.finditer(...))` raises `TypeError: 'list' object is not an iterator`.
 - The result can be iterated more than once, where CPython's iterator is empty the second time.
+- A `bytearray` subject can resize while the result is live. CPython holds a buffer export until its iterator finishes.
+
+`re.sub` collects matches before running replacement callbacks.
+If a callback resizes a `bytearray` subject, Monty allows the resize and keeps the original match offsets.
+CPython raises `BufferError`.
 
 The module-level functions accept the same positional-or-keyword arguments
 as CPython (including compiled `re.Pattern` objects as the first argument,
@@ -26,7 +31,7 @@ with `re.compile(p) is p` and the `cannot process flags argument with a compiled
 signature/type error messages
 match CPython's, with these divergences:
 
-- A `repl` for `re.sub` that is neither a `str`, `bytes` nor callable raises
+- A `repl` for `re.sub` that is neither a `str`, `bytes`, `bytearray` nor callable raises
     `decoding to str: need a bytes-like object, <type> found`, as CPython does for most types; CPython raises
     `unhashable type` for a list.
 - A callable `repl` is called after every match has been found, not as each one is found.
