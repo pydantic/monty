@@ -1,24 +1,17 @@
 # `csv` module
 
-Monty's `csv` module is a Rust port of CPython's `_csv` parser and writer plus the `DictReader` and
-`DictWriter` wrappers.
-Field splitting, quoting, escaping, the `QUOTE_*` modes and the error messages match CPython 3.14 apart
-from the notes below.
-
 ## Implemented
 
-`reader`, `writer`, `DictReader`, `DictWriter`, `Error`, the six `QUOTE_*` constants, `get_dialect`,
+`reader`, `writer`, `DictReader`, `DictWriter`, `Error`, `__version__`, the six `QUOTE_*` constants, `get_dialect`,
 `list_dialects`, `field_size_limit` (read-only, see below) and the three built-in dialects `excel`,
 `excel_tab` and `unix_dialect`.
 
 ## Not implemented
 
 - `register_dialect`, `unregister_dialect` and `Sniffer` are missing from the module namespace.
-    Module attributes cannot hold state between imports (see [modules.md](modules.md)), so there is no
-    dialect registry; pass format parameters or a dialect object instead.
+    Pass format parameters or a dialect object instead of registering one.
 - `csv.field_size_limit(new_limit)` raises `NotImplementedError: field_size_limit(): changing the limit is not supported`.
     The limit is fixed at CPython's default, 131072 characters, and `field_size_limit()` reports it.
-- `__version__` is missing.
 
 ## Behavioural divergences
 
@@ -31,8 +24,7 @@ from the notes below.
     The message is `argument for function given by name ('dialect') and position (2)`; CPython
     forwards the keyword to `Dialect()` and reports position 1.
 - **`reader.dialect` and `writer.dialect` are fresh objects.**
-    Each access builds a new `_csv.Dialect` holding the resolved parameters, so `r.dialect is r.dialect` is
-    `False`, where CPython returns the object stored at construction.
+    `r.dialect is r.dialect` is `False` in Monty and `True` in CPython.
 - **A file is loaded when the reader is built.**
     `csv.reader(f)` and `csv.DictReader(f)` over an `open()` file nobody has read yet read the whole file
     at construction so that any consumer (`list(reader)`, `next(reader)`, a `for` loop) works;
@@ -43,9 +35,11 @@ from the notes below.
     dialect, format parameter or keyword would be; CPython validates the arguments first and never reads
     there.
 - **`writer.writerows()` on a file issues one write.**
-    The rows are formatted and written to the file in a single host call, where CPython calls `write()`
-    once per row, so a row that fails to format leaves the file untouched instead of partly written.
+    The rows are formatted and written to an `open()` file in a single host `write()` call, where CPython
+    calls `write()` once per row, so a row that fails to format leaves the file untouched instead of partly
+    written.
     `DictWriter.writerows()` on a file flattens every dict before writing for the same reason.
+    An `io.StringIO` is written once per row, as in CPython.
     Any other target (an object with a `write()` method) is called once per row as the rows arrive, but
     synchronously: a `write()` that reaches an external function or host call raises `NotImplementedError`
     (see [classes.md](classes.md) for this restriction).

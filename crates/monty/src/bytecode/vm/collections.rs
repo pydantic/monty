@@ -4,11 +4,13 @@ use super::VM;
 use crate::{
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    heap::{DropGuard, DropWithContext, Heap, HeapData, HeapReadOutput},
-    intern::StringId,
+    function,
+    heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
+    intern::{FunctionId, StringId},
+    resource_checks::check_estimated_size,
     types::{
-        Dict, List, PyTrait, Set, Slice, allocate_tuple, collect_iterable, collect_iterable_bounded,
-        instance::instance_defines_iter, slice::value_to_option_i64,
+        Dict, List, PyTrait, Set, Slice, Tuple, TupleVec, collect_iterable, collect_iterable_bounded,
+        instance::instance_defines_iter, sequence::SequenceItems, slice::value_to_option_i64,
     },
     value::{VALUE_SIZE, Value},
 };
@@ -17,9 +19,7 @@ impl VM<'_> {
     /// Builds a list from the top n stack values.
     pub(super) fn build_list(&mut self, count: usize) {
         let items = self.pop_n(count);
-        let list = List::new(items);
-        let heap_id = self.heap.allocate(HeapData::List(list));
-        self.push(Value::Ref(heap_id));
+        self.push(List::allocate(items, self.heap));
     }
 
     /// Builds a tuple from the top n stack values.
@@ -27,9 +27,10 @@ impl VM<'_> {
     /// Uses the empty tuple singleton when count is 0, and SmallVec
     /// optimization for small tuples (≤2 elements).
     pub(super) fn build_tuple(&mut self, count: usize) {
-        let items = self.pop_n(count);
-        let value = allocate_tuple(items.into(), self.heap);
-        self.push(value);
+        let start = self.stack.len() - count;
+        let mut items = TupleVec::with_capacity(count);
+        items.extend(self.stack.drain(start..));
+        self.push(Tuple::allocate(items, self.heap));
     }
 
     /// Builds a dict from the top 2n stack values (key/value pairs).
@@ -41,7 +42,13 @@ impl VM<'_> {
         let this = self;
         let items = this.pop_n(count * 2).into_iter();
         defer_drop_mut!(items, this);
-        let mut dict_guard = DropGuard::new(Dict::new(), this);
+
+        // Estimate keys, values, hashes and index storage, including unused buckets.
+        let entry_bytes = 2 * VALUE_SIZE + size_of::<u64>() + 3 * size_of::<usize>();
+        check_estimated_size(count.saturating_mul(entry_bytes), this.heap.tracker())?;
+
+        // Exact sizing avoids spare slots; for example, five pairs would otherwise reserve eight.
+        let mut dict_guard = DropGuard::new(Dict::with_capacity(count), this);
         loop {
             let (dict, this) = dict_guard.as_parts_mut();
             let (Some(key), Some(value)) = (items.next(), items.next()) else {
@@ -54,8 +61,7 @@ impl VM<'_> {
             }
         }
         let (dict, this) = dict_guard.into_parts();
-        let heap_id = this.heap.allocate(HeapData::Dict(dict));
-        this.push(Value::Ref(heap_id));
+        this.push(Value::allocate(dict, this.heap));
         Ok(())
     }
 
@@ -77,8 +83,7 @@ impl VM<'_> {
             set.add(item, this)?;
         }
         let (set, this) = set_guard.into_parts();
-        let heap_id = this.heap.allocate(HeapData::Set(set));
-        this.push(Value::Ref(heap_id));
+        this.push(Value::allocate(set, this.heap));
         Ok(())
     }
 
@@ -101,8 +106,7 @@ impl VM<'_> {
         let step = value_to_option_i64(step_val, this)?;
 
         let slice = Slice::new(start, stop, step);
-        let heap_id = this.heap.allocate(HeapData::Slice(slice));
-        this.push(Value::Ref(heap_id));
+        this.push(Value::allocate(slice, this.heap));
         Ok(())
     }
 
@@ -135,24 +139,12 @@ impl VM<'_> {
         }
 
         {
-            let copied_items: Vec<Value> = collect_iterable(iterable, this)?;
-            defer_drop_mut!(copied_items, this);
-
-            // Check if any copied items are refs (for updating contains_refs)
-            let has_refs = copied_items.iter().any(|v| matches!(v, Value::Ref(_)));
-
-            // Extend the list
-            if let Value::Ref(id) = list_ref {
-                let HeapReadOutput::List(list) = this.heap.read(*id) else {
-                    panic!("list_extend: expected List on heap");
-                };
-                let list = list.get_mut(this.heap);
-                // Update contains_refs before extending
-                if has_refs {
-                    list.set_contains_refs();
-                }
-                list.as_vec_mut().append(copied_items);
-            }
+            let list = list_ref
+                .ref_id()
+                .and_then(|id| this.heap.read_as::<List>(id))
+                .ok_or_else(|| RunError::internal("ListExtend: expected list on stack"))?;
+            let items = collect_iterable(iterable, this)?;
+            list.get_mut(this.heap).extend_owned(items);
         }
 
         // Push list_ref back on the stack (don't drop it)
@@ -170,15 +162,11 @@ impl VM<'_> {
         let list_ref = this.pop();
         defer_drop!(list_ref, this);
 
-        let Value::Ref(id) = list_ref else {
-            return Err(RunError::internal("ListToTuple: expected list ref"));
-        };
-        let HeapData::List(list) = this.heap.get(*id) else {
+        let Some(list) = list_ref.get_as::<List>(this.heap) else {
             return Err(RunError::internal("ListToTuple: expected list"));
         };
-        let items = list.as_slice().iter().map(|v| v.clone_with_heap(this.heap)).collect();
-        let value = allocate_tuple(items, this.heap);
-        this.push(value);
+        let items = list.items().cloned(this.heap).collect();
+        this.push(Tuple::allocate(items, this.heap));
         Ok(())
     }
 
@@ -190,8 +178,33 @@ impl VM<'_> {
     /// Uses `defer_drop!` for `mapping` (always dropped) and `DropGuard` for
     /// `dict_ref` (pushed back on success, dropped on error).
     pub(super) fn dict_merge(&mut self, func_name_id: u16) -> Result<(), RunError> {
-        let func_name = func_name_for_dict_merge(func_name_id, self);
-        self.dict_merge_inner(&func_name)
+        // CPython names the function object being called, not the expression that called it:
+        // after `g = f`, `g(a=1, **{'a': 2})` reports `__main__.f()`, and a lambda `__main__.<lambda>()`.
+        // The callable sits 4 slots below TOS: `[callable, args_tuple, kwargs_dict, mapping]`.
+        // The name is only built for the error; the callable stays on the stack until then.
+        let callee = self
+            .stack
+            .len()
+            .checked_sub(4)
+            .and_then(|index| self.def_function(&self.stack[index]));
+        self.dict_merge_inner(|vm| match callee {
+            Some((func_id, globals)) => function::display_name(func_id, globals, vm),
+            None => func_name_for_dict_merge(func_name_id, vm),
+        })
+    }
+
+    /// The `def` or `lambda` behind a function value and its globals dict, for its
+    /// [`display_name`](function::display_name); `None` for any other callable.
+    fn def_function(&self, value: &Value) -> Option<(FunctionId, Option<HeapId>)> {
+        match value {
+            Value::DefFunction(func_id) => Some((*func_id, None)),
+            Value::Ref(id) => match self.heap.get(*id) {
+                HeapData::FunctionDefaults(function) => Some((function.func_id, function.globals)),
+                HeapData::Closure(closure) => Some((closure.func_id, closure.globals)),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     /// Method-call variant of [`Self::dict_merge`]. Qualifies the error wording
@@ -208,12 +221,12 @@ impl VM<'_> {
             let recv_type = self.stack[self.stack.len() - 4].py_type_name(self);
             format!("{recv_type}.{method}")
         };
-        self.dict_merge_inner(&func_name)
+        self.dict_merge_inner(|_| func_name)
     }
 
     /// Shared body of [`Self::dict_merge`] and [`Self::method_dict_merge`] —
     /// only the `func_name` used in error wording differs between them.
-    fn dict_merge_inner(&mut self, func_name: &str) -> Result<(), RunError> {
+    fn dict_merge_inner(&mut self, func_name: impl FnOnce(&Self) -> String) -> Result<(), RunError> {
         let this = self;
 
         let mapping = this.pop();
@@ -223,18 +236,13 @@ impl VM<'_> {
         let (dict_ref, this) = dict_ref_guard.as_parts();
 
         // Check that mapping is a dict (Ref pointing to Dict) and clone key-value pairs
-        let copied_items: Vec<(Value, Value)> = if let Value::Ref(id) = mapping {
-            if let HeapData::Dict(dict) = this.heap.get(*id) {
-                dict.iter()
-                    .map(|(k, v)| (k.clone_with_heap(this), v.clone_with_heap(this)))
-                    .collect()
-            } else {
-                let type_name = mapping.py_type_name(this).to_string();
-                return Err(ExcType::type_error_kwargs_not_mapping(func_name, &type_name));
-            }
+        let copied_items: Vec<(Value, Value)> = if let Some(dict) = mapping.get_as::<Dict>(this.heap) {
+            dict.iter()
+                .map(|(k, v)| (k.clone_with_heap(this), v.clone_with_heap(this)))
+                .collect()
         } else {
             let type_name = mapping.py_type_name(this).to_string();
-            return Err(ExcType::type_error_kwargs_not_mapping(func_name, &type_name));
+            return Err(ExcType::type_error_kwargs_not_mapping(&type_name));
         };
 
         // Merge into the dict, validating string keys
@@ -248,30 +256,15 @@ impl VM<'_> {
             let copied_items = copied_items.into_iter();
             defer_drop_mut!(copied_items, this);
             for (key, value) in copied_items {
-                // Validate key is a string (InternString or heap-allocated Str)
-                let is_string = match &key {
-                    Value::InternString(_) => true,
-                    Value::Ref(id) => matches!(this.heap.get(*id), HeapData::Str(_)),
-                    _ => false,
-                };
-                if !is_string {
-                    key.drop_with(this);
-                    value.drop_with(this);
-                    return Err(ExcType::type_error_kwargs_nonstring_key());
-                }
-
-                // Get the string key for error messages (needed before moving key into closure)
-                let key_str = match &key {
-                    Value::InternString(id) => this.interns.get_str(*id).to_string(),
-                    Value::Ref(id) => {
-                        if let HeapData::Str(s) = this.heap.get(*id) {
-                            s.as_str().to_string()
-                        } else {
-                            "<unknown>".to_string()
-                        }
-                    }
-                    _ => "<unknown>".to_string(),
-                };
+                let mut pair_guard = DropGuard::new((key, value), this);
+                let (pair, this) = pair_guard.as_parts();
+                // Borrow string keys uniformly across their storage forms.
+                let key_str = pair
+                    .0
+                    .as_str(this)
+                    .ok_or_else(ExcType::type_error_kwargs_nonstring_key)?
+                    .to_owned();
+                let ((key, value), this) = pair_guard.into_parts();
 
                 let HeapReadOutput::Dict(dict) = this.heap.read(dict_id) else {
                     unreachable!("DictMerge: entry is not a Dict")
@@ -279,7 +272,7 @@ impl VM<'_> {
 
                 if let Some(old_value) = dict.set(key, value, this)? {
                     old_value.drop_with(this);
-                    return Err(ExcType::type_error_multiple_values(func_name, &key_str));
+                    return Err(ExcType::type_error_multiple_values(&func_name(this), &key_str));
                 }
             }
         }
@@ -312,15 +305,10 @@ impl VM<'_> {
         defer_drop!(mapping, this);
 
         // Clone all key/value pairs out of the mapping before mutating the target dict
-        let copied_items: Vec<(Value, Value)> = if let Value::Ref(id) = mapping {
-            if let HeapData::Dict(dict) = this.heap.get(*id) {
-                dict.iter()
-                    .map(|(k, v)| (k.clone_with_heap(this), v.clone_with_heap(this)))
-                    .collect()
-            } else {
-                let type_ = mapping.py_type_name(this);
-                return Err(ExcType::type_error_not_mapping(&type_));
-            }
+        let copied_items: Vec<(Value, Value)> = if let Some(dict) = mapping.get_as::<Dict>(this.heap) {
+            dict.iter()
+                .map(|(k, v)| (k.clone_with_heap(this), v.clone_with_heap(this)))
+                .collect()
         } else {
             let type_ = mapping.py_type_name(this);
             return Err(ExcType::type_error_not_mapping(&type_));
@@ -375,22 +363,15 @@ impl VM<'_> {
         }
         let copied_items: Vec<Value> = collect_iterable(iterable, this)?;
 
-        // The target set sits at `depth` positions below TOS (which is now gone after pop)
-        let stack_len = this.stack.len();
-        let set_pos = stack_len - 1 - depth;
-        // SAFETY: the compiler always emits BuildSet before SetExtend, so the
-        // target is always a Value::Ref.  This is a VM invariant: reaching this else
-        // arm means a compiler bug.
-        let Value::Ref(set_id) = this.stack[set_pos] else {
-            unreachable!("SetExtend: target is always a Ref — compiler invariant")
-        };
-
         let copied_items = copied_items.into_iter();
         defer_drop_mut!(copied_items, this);
+
+        // BuildSet leaves the target `depth` slots below the new stack top.
+        let set_pos = this.stack.len() - 1 - depth;
+        let Some(set) = this.stack[set_pos].read_as::<Set>(this.heap) else {
+            unreachable!("SetExtend: expected a set target")
+        };
         for item in copied_items {
-            let HeapReadOutput::Set(set) = this.heap.read(set_id) else {
-                unreachable!("SetExtend: heap entry is always a Set — compiler invariant")
-            };
             set.add(item, this)?;
         }
 
@@ -412,12 +393,7 @@ impl VM<'_> {
         let list_pos = stack_len - 1 - depth;
 
         // Get the list reference
-        let Value::Ref(list_id) = self.stack[list_pos] else {
-            value.drop_with(self);
-            return Err(RunError::internal("ListAppend: expected list ref on stack"));
-        };
-
-        let HeapReadOutput::List(list) = self.heap.read(list_id) else {
+        let Some(list) = self.stack[list_pos].read_as::<List>(self.heap) else {
             value.drop_with(self);
             return Err(RunError::internal("ListAppend: expected list on heap"));
         };
@@ -435,12 +411,7 @@ impl VM<'_> {
         let set_pos = stack_len - 1 - depth;
 
         // Get the set reference
-        let Value::Ref(set_id) = self.stack[set_pos] else {
-            value.drop_with(self);
-            return Err(RunError::internal("SetAdd: expected set ref on stack"));
-        };
-
-        let HeapReadOutput::Set(set) = self.heap.read(set_id) else {
+        let Some(set) = self.stack[set_pos].read_as::<Set>(self.heap) else {
             value.drop_with(self);
             return Err(RunError::internal("SetAdd: expected set on heap"));
         };
@@ -461,13 +432,7 @@ impl VM<'_> {
         let dict_pos = stack_len - 1 - depth;
 
         // Get the dict reference
-        let Value::Ref(dict_id) = self.stack[dict_pos] else {
-            key.drop_with(self);
-            value.drop_with(self);
-            return Err(RunError::internal("DictSetItem: expected dict ref on stack"));
-        };
-
-        let HeapReadOutput::Dict(dict) = self.heap.read(dict_id) else {
+        let Some(dict) = self.stack[dict_pos].read_as::<Dict>(self.heap) else {
             key.drop_with(self);
             value.drop_with(self);
             return Err(RunError::internal("DictSetItem: expected dict on heap"));
@@ -496,20 +461,19 @@ impl VM<'_> {
         let value = this.pop();
         defer_drop!(value, this);
 
-        // Fast path: tuple, list, push onto stack without a temporary vector.
-        if let Some(items) = exact_sequence_items(value, this.heap) {
+        // Push built-in sequence items onto the stack without a temporary vector.
+        if let Some(items) = SequenceItems::from_value(value, this.heap) {
             if items.len() != count {
-                return Err(unpack_size_error(count, items.len()));
+                return Err(ExcType::unpack_size_error(count, items.len()));
             }
             if count > this.stack.capacity() - this.stack.len() {
                 let capacity = this.stack.len().saturating_add(count);
                 this.heap
-                    .tracker
+                    .tracker()
                     .check_allocation(capacity.saturating_mul(VALUE_SIZE))?;
                 this.stack.reserve_exact(count);
             }
-            this.stack
-                .extend(items.iter().rev().map(|item| item.clone_with_heap(this.heap)));
+            this.stack.extend(items.cloned(this.heap).rev());
             return Ok(());
         }
         let items = unpack_exact(value, count, this)?;
@@ -568,8 +532,7 @@ impl VM<'_> {
 
         // Middle items as a list (starred target)
         let middle_list: Vec<Value> = items.drain(before..).collect();
-        let list_id = this.heap.allocate(HeapData::List(List::new(middle_list)));
-        this.push(Value::Ref(list_id));
+        this.push(List::allocate(middle_list, this.heap));
 
         // Before items
         for item in items.drain(..).rev() {
@@ -594,31 +557,23 @@ fn unpack_ex_too_few_error(min_needed: usize, actual: usize) -> RunError {
     SimpleException::new_msg(ExcType::ValueError, message).into()
 }
 
-/// `a, b, c = value` as owned items: exactly `count` of them, with CPython's
-/// unpack errors. Shared by `UNPACK_SEQUENCE` and native code that mirrors a
+/// `a, b, c = value` as owned items, with `ValueError` if the length differs.
+/// Shared by `UNPACK_SEQUENCE` and native code that mirrors a
 /// Python unpack (`random.setstate`). Consumes at most `count + 1` items, so an
 /// endless iterable still fails.
 pub(crate) fn unpack_exact(value: &Value, count: usize, vm: &mut VM<'_>) -> RunResult<Vec<Value>> {
-    // Fast path: tuple, list; unpack without iterator.
-    if let Some(items) = exact_sequence_items(value, vm.heap) {
+    if let Some(items) = SequenceItems::from_value(value, vm.heap) {
         if items.len() != count {
-            return Err(unpack_size_error(count, items.len()));
+            return Err(ExcType::unpack_size_error(count, items.len()));
         }
-        vm.heap.tracker.check_allocation(count.saturating_mul(VALUE_SIZE))?;
-        return Ok(items.iter().map(|item| item.clone_with_heap(vm.heap)).collect());
+        return items.to_vec(vm.heap);
     }
     if !value.py_is_iterable(vm) {
         return Err(unpack_type_error(value, vm));
     }
     // Dicts also report their total size in the "too many" error; other
     // iterables stop at the first surplus item without reporting a total.
-    let total = match value {
-        Value::Ref(id) => match vm.heap.get(*id) {
-            HeapData::Dict(dict) => Some(dict.len()),
-            _ => None,
-        },
-        _ => None,
-    };
+    let total = value.get_as::<Dict>(vm.heap).map(Dict::len);
     // Pull one past `count` so a too-long iterable is detected without
     // draining it — CPython stops consuming there too, which is why every
     // other type has no total to report.
@@ -628,49 +583,23 @@ pub(crate) fn unpack_exact(value: &Value, count: usize, vm: &mut VM<'_>) -> RunR
     } else {
         let err = if items.len() > count {
             match total {
-                Some(total) => unpack_size_error(count, total),
+                Some(total) => ExcType::unpack_size_error(count, total),
                 None => unpack_too_many_unknown_error(count),
             }
         } else {
             // Short of `count`, so the iterable was drained and its true
             // length is known whether or not the type could report one.
-            unpack_size_error(count, items.len())
+            ExcType::unpack_size_error(count, items.len())
         };
         items.drop_with(vm);
         Err(err)
     }
 }
 
-/// Returns borrowed items for built-in tuples and lists so unpacking can bypass the iterator protocol.
-fn exact_sequence_items<'a>(value: &Value, heap: &'a Heap) -> Option<&'a [Value]> {
-    let Value::Ref(id) = value else {
-        return None;
-    };
-    match heap.get(*id) {
-        HeapData::Tuple(tuple) => Some(tuple.as_slice()),
-        HeapData::List(list) => Some(list.as_slice()),
-        _ => None,
-    }
-}
-
-/// Creates the appropriate ValueError for unpacking size mismatches.
-///
-/// Python uses different messages depending on whether there are too few or too many values:
-/// - Too few: "not enough values to unpack (expected X, got Y)"
-/// - Too many: "too many values to unpack (expected X, got Y)"
-fn unpack_size_error(expected: usize, actual: usize) -> RunError {
-    let message = if actual < expected {
-        format!("not enough values to unpack (expected {expected}, got {actual})")
-    } else {
-        format!("too many values to unpack (expected {expected}, got {actual})")
-    };
-    SimpleException::new_msg(ExcType::ValueError, message).into()
-}
-
 /// Creates the "too many values" ValueError when the total is unknown.
 ///
 /// Unpacking an iterator stops at the first surplus item, so unlike
-/// [`unpack_size_error`] there is no total to report — matching CPython.
+/// [`ExcTypeExt::unpack_size_error`] there is no total to report — matching CPython.
 fn unpack_too_many_unknown_error(expected: usize) -> RunError {
     SimpleException::new_msg(
         ExcType::ValueError,

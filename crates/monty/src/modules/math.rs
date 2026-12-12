@@ -29,22 +29,21 @@ use monty_types::ResourceTracker;
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{One, Signed, ToPrimitive, Zero};
-use smallvec::smallvec;
 
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::VM,
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    heap::{HeapData, HeapId},
     intern::StaticStrings,
     modules::ModuleFunctions,
     resource_checks::{check_mult_size, check_product_size},
-    types::{LongInt, Module, PyTrait, allocate_tuple, long_int::bigint_to_f64_checked},
+    types::{LongInt, Module, PyTrait, Tuple, decimal, long_int::bigint_to_f64_checked},
     value::Value,
 };
 
 mod aggregate;
+pub(crate) use aggregate::{fsum, sumprod};
 
 // ==========================
 // Shared constants and error helpers
@@ -110,85 +109,86 @@ fn check_gamma_pole(f: f64) -> RunResult<()> {
 }
 
 /// Math module functions — each variant corresponds to a Python-visible function.
+#[monty_macros::explicit_discriminants(checksum = 0x0fdd_acb7_255d_bb02)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::Display, serde::Serialize, serde::Deserialize)]
 #[strum(serialize_all = "lowercase")]
 pub(crate) enum MathFunctions {
     // Rounding
-    Floor,
-    Ceil,
-    Trunc,
+    Floor = 0,
+    Ceil = 1,
+    Trunc = 2,
     // Roots & powers
-    Sqrt,
-    Isqrt,
-    Cbrt,
-    Pow,
-    Exp,
-    Exp2,
-    Expm1,
+    Sqrt = 3,
+    Isqrt = 4,
+    Cbrt = 5,
+    Pow = 6,
+    Exp = 7,
+    Exp2 = 8,
+    Expm1 = 9,
     // Logarithms
-    Log,
-    Log1p,
-    Log2,
-    Log10,
+    Log = 10,
+    Log1p = 11,
+    Log2 = 12,
+    Log10 = 13,
     // Float properties
-    Fabs,
-    Isnan,
-    Isinf,
-    Isfinite,
-    Copysign,
-    Isclose,
-    Nextafter,
-    Ulp,
+    Fabs = 14,
+    Isnan = 15,
+    Isinf = 16,
+    Isfinite = 17,
+    Copysign = 18,
+    Isclose = 19,
+    Nextafter = 20,
+    Ulp = 21,
     // Trigonometric
-    Sin,
-    Cos,
-    Tan,
-    Asin,
-    Acos,
-    Atan,
-    Atan2,
+    Sin = 22,
+    Cos = 23,
+    Tan = 24,
+    Asin = 25,
+    Acos = 26,
+    Atan = 27,
+    Atan2 = 28,
     // Hyperbolic
-    Sinh,
-    Cosh,
-    Tanh,
-    Asinh,
-    Acosh,
-    Atanh,
+    Sinh = 29,
+    Cosh = 30,
+    Tanh = 31,
+    Asinh = 32,
+    Acosh = 33,
+    Atanh = 34,
     // Angular conversion
-    Degrees,
-    Radians,
+    Degrees = 35,
+    Radians = 36,
     // Integer math
-    Factorial,
-    Gcd,
-    Lcm,
-    Comb,
-    Perm,
+    Factorial = 37,
+    Gcd = 38,
+    Lcm = 39,
+    Comb = 40,
+    Perm = 41,
     // Modular / decomposition
-    Fmod,
-    Remainder,
-    Modf,
-    Frexp,
-    Ldexp,
+    Fmod = 42,
+    Remainder = 43,
+    Modf = 44,
+    Frexp = 45,
+    Ldexp = 46,
     // Special functions
-    Gamma,
-    Lgamma,
-    Erf,
-    Erfc,
-    // Summation and products (append to preserve serialized variant indices).
-    Hypot,
-    Dist,
-    Fsum,
-    Prod,
-    Sumprod,
-    Fma,
+    Gamma = 47,
+    Lgamma = 48,
+    Erf = 49,
+    Erfc = 50,
+    // Summation and products
+    Hypot = 51,
+    Dist = 52,
+    Fsum = 53,
+    Prod = 54,
+    Sumprod = 55,
+    Fma = 56,
 }
 
-/// Creates the `math` module and allocates it on the heap.
+/// Creates the `math` module.
 ///
 /// Registers all math functions and constants (`pi`, `e`, `tau`, `inf`, `nan`)
 /// matching CPython's `math` module. Functions are registered as
 /// `ModuleFunctions::Math` variants.
-pub fn create_module(vm: &mut VM<'_>) -> HeapId {
+pub fn create_module(vm: &mut VM<'_>) -> Module {
     let mut module = Module::new(StaticStrings::Math, vm.interns);
 
     // Register all math functions
@@ -203,7 +203,7 @@ pub fn create_module(vm: &mut VM<'_>) -> HeapId {
     module.set_attr(StaticStrings::MathInf, Value::Float(f64::INFINITY), vm);
     module.set_attr(StaticStrings::MathNan, Value::Float(f64::NAN), vm);
 
-    vm.heap.allocate(HeapData::Module(Box::new(module)))
+    module
 }
 
 /// Static mapping of attribute names to math functions for module creation.
@@ -438,7 +438,7 @@ fn math_isqrt(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
     let n = value_to_bigint(value, vm)?;
     if n.is_negative() {
-        Err(SimpleException::new_msg(ExcType::ValueError, "isqrt() argument must be nonnegative").into())
+        Err(ExcType::isqrt_negative_error())
     } else if let Some(n) = n.to_i64() {
         Ok(Value::Int(isqrt_i64(n)))
     } else {
@@ -789,16 +789,98 @@ struct IscloseArgs {
     abs_tol: Value,
 }
 
-/// `math.nextafter(x, y)` — returns the next float after x towards y.
+/// `math.nextafter(x, y, /, *, steps=None)` — returns the float `steps` floats
+/// after `x` towards `y` (one step when `steps` is `None`).
+///
+/// `steps` must be a non-negative integer (`ValueError` otherwise); a count
+/// larger than any float distance stops at `y`, as in CPython.
 fn math_nextafter(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let (x_val, y_val) = args.get_two_args("math.nextafter", vm.heap)?;
-    defer_drop!(x_val, vm);
-    defer_drop!(y_val, vm);
+    let NextafterArgs { x, y, steps } = NextafterArgs::from_args(args, vm)?;
+    defer_drop!(x, vm);
+    defer_drop!(y, vm);
+    defer_drop!(steps, vm);
 
-    let x = value_to_float(x_val, vm)?;
-    let y = value_to_float(y_val, vm)?;
+    let x = value_to_float(x, vm)?;
+    let y = value_to_float(y, vm)?;
+    if matches!(steps, Value::None) {
+        return Ok(Value::Float(libm::nextafter(x, y)));
+    }
 
-    Ok(Value::Float(libm::nextafter(x, y)))
+    let index = steps.py_index(vm)?;
+    defer_drop!(index, vm);
+    // Read a long int by reference rather than cloning it, and saturate:
+    // any count beyond `u64` already covers every float between `x` and `y`.
+    let steps = match index {
+        Value::Int(n) => u64::try_from(*n).ok(),
+        Value::Bool(b) => Some(u64::from(*b)),
+        _ => {
+            let n = index.as_long_int(vm).expect("py_index returned an integer");
+            (!n.is_negative()).then(|| n.to_u64().unwrap_or(u64::MAX))
+        }
+    };
+    let Some(steps) = steps else {
+        return Err(SimpleException::new_msg(ExcType::ValueError, "steps must be a non-negative integer").into());
+    };
+    Ok(Value::Float(nextafter_steps(x, y, steps)))
+}
+
+/// Argument shape for `math.nextafter(x, y, /, *, steps=None)`.
+///
+/// `steps` is held as a raw `Value` so the body converts it after `x` and `y`,
+/// matching CPython's error order.
+#[derive(FromArgs)]
+#[from_args(name = "nextafter", style = c_named, at_most_total)]
+struct NextafterArgs {
+    #[from_args(pos_only)]
+    x: Value,
+    #[from_args(pos_only)]
+    y: Value,
+    #[from_args(kw_only, default = Value::None)]
+    steps: Value,
+}
+
+/// Moves `x` by `steps` floats towards `y`, stopping at `y`.
+///
+/// A port of CPython's `math_nextafter_impl`: finite floats of one sign are
+/// ordered like their bit patterns, so a step is one unit of the magnitude's
+/// bits, and crossing zero continues from the other sign's zero.
+fn nextafter_steps(x: f64, y: f64, steps: u64) -> f64 {
+    const SIGN_BIT: u64 = 1 << 63;
+
+    if steps == 0 || x.is_nan() {
+        return x;
+    }
+    if y.is_nan() {
+        return y;
+    }
+    let (ux, uy) = (x.to_bits(), y.to_bits());
+    if ux == uy {
+        return x;
+    }
+    let ax = ux & !SIGN_BIT;
+    let ay = uy & !SIGN_BIT;
+
+    if (ux ^ uy) & SIGN_BIT != 0 {
+        // Opposite signs: `ax + ay` cannot overflow, neither has the sign bit.
+        if ax + ay <= steps {
+            y
+        } else if ax < steps {
+            // `<` rather than `<=`: landing exactly on zero keeps `x`'s sign.
+            f64::from_bits((uy & SIGN_BIT) | (steps - ax))
+        } else {
+            f64::from_bits(ux - steps)
+        }
+    } else if ax > ay {
+        if ax - ay >= steps {
+            f64::from_bits(ux - steps)
+        } else {
+            y
+        }
+    } else if ay - ax >= steps {
+        f64::from_bits(ux + steps)
+    } else {
+        y
+    }
 }
 
 /// `math.ulp(x)` — returns the value of the least significant bit of x.
@@ -984,7 +1066,8 @@ fn math_atanh(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         )
         .into());
     }
-    Ok(Value::Float(f.atanh()))
+    // `f64::atanh` is a Rust std formula that loses most digits near -1.
+    Ok(Value::Float(libm::atanh(f)))
 }
 
 // ==========================
@@ -1022,7 +1105,7 @@ fn math_factorial(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(value, vm);
 
     let n = value_to_bigint(value, vm)?;
-    Ok(LongInt::new(factorial(&n, &vm.heap.tracker)?).into_value(vm.heap))
+    Ok(LongInt::new(factorial(&n, vm.heap.tracker())?).into_value(vm.heap))
 }
 
 /// `n!` with CPython's argument errors, shared by `factorial` and one-argument `perm`.
@@ -1041,7 +1124,7 @@ fn factorial(n: &BigInt, tracker: &ResourceTracker) -> RunResult<BigInt> {
     };
     let n = n.unsigned_abs();
     // `n!` has fewer than `n * bits(n)` bits.
-    check_product_size(n.saturating_mul(u64::from(u64::BITS - n.leading_zeros())), tracker)?;
+    check_product_size(n.saturating_mul(u64::from(n.bit_width())), tracker)?;
     product_range(2, n, &mut 0, tracker)
 }
 
@@ -1101,7 +1184,7 @@ fn math_lcm(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         if !result.is_zero() && !n.is_zero() {
             // `lcm` divides out the gcd, holding a quotient up to `result`'s size, then
             // multiplies: preflight both like `*`.
-            check_mult_size(result.bits().saturating_mul(2), n.bits(), &vm.heap.tracker)?;
+            check_mult_size(result.bits().saturating_mul(2), n.bits(), vm.heap.tracker())?;
             result = result.lcm(&n);
         } else {
             result = BigInt::ZERO;
@@ -1141,7 +1224,7 @@ fn math_comb(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         )
         .into());
     };
-    let result = falling_product(&n, k.unsigned_abs(), true, &vm.heap.tracker)?;
+    let result = falling_product(&n, k.unsigned_abs(), true, vm.heap.tracker())?;
     Ok(LongInt::new(result).into_value(vm.heap))
 }
 
@@ -1178,7 +1261,7 @@ fn math_perm(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let n = value_to_bigint(n_val, vm)?;
     // `perm(n)` is `n!`, argument errors included.
     let Some(k_val) = k_val else {
-        return Ok(LongInt::new(factorial(&n, &vm.heap.tracker)?).into_value(vm.heap));
+        return Ok(LongInt::new(factorial(&n, vm.heap.tracker())?).into_value(vm.heap));
     };
     defer_drop!(k_val, vm);
     let k = value_to_bigint(k_val, vm)?;
@@ -1195,7 +1278,7 @@ fn math_perm(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let Some(k) = k.to_i64() else {
         return Err(SimpleException::new_msg(ExcType::OverflowError, "k must not exceed 9223372036854775807").into());
     };
-    let result = falling_product(&n, k.unsigned_abs(), false, &vm.heap.tracker)?;
+    let result = falling_product(&n, k.unsigned_abs(), false, vm.heap.tracker())?;
     Ok(LongInt::new(result).into_value(vm.heap))
 }
 
@@ -1262,8 +1345,7 @@ fn math_modf(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
     let f = value_to_float(value, vm)?;
     let (fractional, integer) = libm::modf(f);
-    let tuple = allocate_tuple(smallvec![Value::Float(fractional), Value::Float(integer)], vm.heap);
-    Ok(tuple)
+    Ok(Tuple::two([Value::Float(fractional), Value::Float(integer)], vm.heap))
 }
 
 /// `math.frexp(x)` — returns (mantissa, exponent) such that `x == mantissa * 2**exponent`.
@@ -1276,8 +1358,7 @@ fn math_frexp(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
     let f = value_to_float(value, vm)?;
     let (m, exp) = libm::frexp(f);
-    let tuple = allocate_tuple(smallvec![Value::Float(m), Value::Int(i64::from(exp))], vm.heap);
-    Ok(tuple)
+    Ok(Tuple::two([Value::Float(m), Value::Int(i64::from(exp))], vm.heap))
 }
 
 /// `math.ldexp(x, i)` — returns `x * 2**i`, the inverse of `frexp`.
@@ -1385,9 +1466,9 @@ fn math_erfc(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
 /// Converts a `Value` to `f64`, raising `TypeError` if the value is not numeric.
 ///
-/// Accepts `Float`, `Int`, `Bool` and long ints, which convert like `float()` and so
-/// raise `OverflowError` beyond the float range. Other types raise a `TypeError`
-/// with a message matching CPython's format: "must be real number, not <type>".
+/// Accepts `Float`, `Int`, `Bool`, long ints and `Decimal`, which convert like `float()`,
+/// so long ints raise `OverflowError` beyond the float range. Other types raise a
+/// `TypeError` with a message matching CPython's format: "must be real number, not <type>".
 #[expect(
     clippy::cast_precision_loss,
     reason = "i64-to-f64 can lose precision for large integers (beyond 2^53), but this matches CPython's conversion semantics"
@@ -1399,7 +1480,11 @@ fn value_to_float(value: &Value, vm: &VM<'_>) -> RunResult<f64> {
         Value::Bool(b) => Ok(if *b { 1.0 } else { 0.0 }),
         _ => match value.as_long_int(vm) {
             Some(n) => bigint_to_f64_checked(n),
-            None => Err(ExcType::type_error_not_real_number(&value.py_type_name(vm))),
+            // `Decimal.__float__`, as `PyFloat_AsDouble` calls it.
+            None => match value.get_as::<decimal::Decimal>(vm.heap) {
+                Some(d) => d.to_f64(),
+                None => Err(ExcType::type_error_not_real_number(&value.py_type_name(vm))),
+            },
         },
     }
 }

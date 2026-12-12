@@ -25,17 +25,20 @@ use crate::{
 };
 use crate::{
     bytecode::VM,
-    heap::{HeapData, HeapId},
     intern::StaticStrings,
-    types::{List, Module, NamedTuple, allocate_string, allocate_tuple, long_int::INT_MAX_STR_DIGITS},
+    modules::StandardLib,
+    types::{List, Module, NamedTuple, Tuple, long_int::INT_MAX_STR_DIGITS},
     value::{EitherStr, Marker, Value},
 };
 
-/// `sys.hexversion` for the version Monty reports: `3.14.0` final, encoded as
-/// CPython encodes it — `major << 24 | minor << 16 | micro << 8 | level << 4 | serial`.
-const MONTY_HEXVERSION: i64 = 0x030E_00F0;
+/// CPython release Monty targets.
+const MONTY_PYTHON_VERSION: [i64; 3] = [3, 15, 3];
 
-/// `sys.api_version` — the CPython 3.14 C API version.
+/// `sys.hexversion` packs the release components and `0xF0` for a final release.
+const MONTY_HEXVERSION: i64 =
+    (MONTY_PYTHON_VERSION[0] << 24) | (MONTY_PYTHON_VERSION[1] << 16) | (MONTY_PYTHON_VERSION[2] << 8) | 0xF0;
+
+/// `sys.api_version` — the CPython 3.15 C API version.
 ///
 /// Monty has no C API; the number is reported so version-gated code reads the
 /// value it expects from the Python version Monty targets.
@@ -50,49 +53,23 @@ const MAXSIZE: i64 = i64::MAX;
 /// `sys.maxunicode` — the largest code point, `U+10FFFF`.
 const MAXUNICODE: i64 = 0x0010_FFFF;
 
-/// The modules Monty can import, in the sorted order CPython uses for its own
-/// `sys.builtin_module_names`. Every Monty module is compiled into the
-/// interpreter, so this is the whole importable set rather than a C-extension
-/// subset — keep it in step with [`StandardLib`](super::StandardLib).
-const BUILTIN_MODULE_NAMES: &[StaticStrings] = &[
-    StaticStrings::Asyncio,
-    StaticStrings::Base64,
-    StaticStrings::Binascii,
-    StaticStrings::Bisect,
-    StaticStrings::Collections,
-    StaticStrings::Dataclasses,
-    StaticStrings::Datetime,
-    StaticStrings::Functools,
-    #[cfg(feature = "test-hooks")]
-    StaticStrings::Gc,
-    StaticStrings::Itertools,
-    StaticStrings::Json,
-    StaticStrings::Math,
-    StaticStrings::Os,
-    StaticStrings::Pathlib,
-    StaticStrings::Random,
-    StaticStrings::Re,
-    StaticStrings::Sys,
-    StaticStrings::Typing,
-    StaticStrings::Unicodedata,
-];
-
 /// Functions exposed by the `sys` module under the `test-hooks` feature.
 ///
 /// Production builds keep `sys` attribute-only; this enum exists so fixtures
 /// (and only fixtures) can call back into Monty internals that production
 /// sandbox code must never reach.
 #[cfg(feature = "test-hooks")]
+#[monty_macros::explicit_discriminants(checksum = 0x93cf_5b81_e7e9_9376)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::Display, serde::Serialize, serde::Deserialize)]
 #[strum(serialize_all = "lowercase")]
 pub(crate) enum SysFunctions {
     /// `sys.setrecursionlimit(n)` — tightens the live recursion ceiling to
     /// `n`. Only allows lowering; attempting to raise raises `ValueError`.
-    Setrecursionlimit,
+    Setrecursionlimit = 0,
 }
 
-/// Creates the `sys` module and allocates it on the heap.
-pub fn create_module(vm: &mut VM<'_>) -> HeapId {
+/// Creates the `sys` module.
+pub fn create_module(vm: &mut VM<'_>) -> Module {
     let mut module = Module::new(StaticStrings::Sys, vm.interns);
 
     // Interpreter identity. `platform` is "monty" rather than the host OS, which
@@ -176,6 +153,9 @@ pub fn create_module(vm: &mut VM<'_>) -> HeapId {
     module.set_attr(StaticStrings::PycachePrefix, Value::None, vm);
     module.set_attr(StaticStrings::Flags, flags(vm), vm);
 
+    module.set_attr(StaticStrings::Stdin, Value::None, vm);
+    module.set_attr(StaticStrings::DunderStdin, Value::None, vm);
+
     // sys.stdout / sys.stderr - markers for standard output/error
     module.set_attr(StaticStrings::Stdout, Value::Marker(Marker(StaticStrings::Stdout)), vm);
     module.set_attr(StaticStrings::Stderr, Value::Marker(Marker(StaticStrings::Stderr)), vm);
@@ -189,11 +169,12 @@ pub fn create_module(vm: &mut VM<'_>) -> HeapId {
         vm,
     );
 
-    vm.heap.allocate(HeapData::Module(Box::new(module)))
+    module
 }
 
-/// Builds `sys.version_info`: `(major=3, minor=14, micro=0, releaselevel='final', serial=0)`.
+/// Builds `sys.version_info` for the target CPython release.
 fn version_info(vm: &VM<'_>) -> Value {
+    let [major, minor, micro] = MONTY_PYTHON_VERSION;
     let named_tuple = NamedTuple::new(
         EitherStr::Interned(vm.interns.intern_static(StaticStrings::SysVersionInfo)),
         vec![
@@ -204,14 +185,14 @@ fn version_info(vm: &VM<'_>) -> Value {
             EitherStr::Interned(vm.interns.intern_static(StaticStrings::Serial)),
         ],
         vec![
-            Value::Int(3),
-            Value::Int(14),
-            Value::Int(0),
+            Value::Int(major),
+            Value::Int(minor),
+            Value::Int(micro),
             Value::InternString(vm.interns.intern_static(StaticStrings::Final)),
             Value::Int(0),
         ],
     );
-    Value::Ref(vm.heap.allocate(HeapData::NamedTuple(Box::new(named_tuple))))
+    Value::allocate(named_tuple, vm.heap)
 }
 
 /// Builds `sys.argv`, holding the script name and nothing else.
@@ -219,12 +200,10 @@ fn version_info(vm: &VM<'_>) -> Value {
 /// Monty runs no command line, so there are no arguments after `argv[0]`;
 /// host-supplied ones are not wired up yet. The name is the script's final
 /// path component, the same basis as `__file__`, so a host path never reaches
-/// the sandbox. Like CPython's, the list is mutable — but Monty builds a fresh
-/// module per `import`, so edits do not survive one (see
-/// `limitations/modules.md`).
+/// the sandbox.
 fn argv(vm: &VM<'_>) -> Value {
-    let script = allocate_string(vm.env.script_basename(), vm.heap);
-    Value::Ref(vm.heap.allocate(HeapData::List(List::new(vec![script]))))
+    let script = Value::from_str(vm.env.script_basename(), vm.heap);
+    List::allocate(vec![script], vm.heap)
 }
 
 /// Builds `sys.float_info` from Rust's `f64` constants.
@@ -263,17 +242,11 @@ fn float_info(vm: &VM<'_>) -> Value {
             Value::Int(1),
         ],
     );
-    Value::Ref(vm.heap.allocate(HeapData::NamedTuple(Box::new(named_tuple))))
+    Value::allocate(named_tuple, vm.heap)
 }
 
-/// Builds `sys.flags` — the switches the interpreter was started with.
-///
-/// Monty is started with none, so every switch reads `0`/`False`. Two fields
-/// are not merely "unset" but describe the sandbox: `dont_write_bytecode` is
-/// `1` to agree with `sys.dont_write_bytecode`, and `hash_randomization` is
-/// `0` because Monty seeds no hashes. `int_max_str_digits` reports the limit
-/// Monty actually enforces, though it has no `sys.set_int_max_str_digits` to
-/// change it.
+/// Builds `sys.flags` with fixed sandbox settings, not host switches.
+/// Monty writes no bytecode, uses UTF-8, and does not seed hashes.
 fn flags(vm: &VM<'_>) -> Value {
     let named_tuple = NamedTuple::new(
         EitherStr::Interned(vm.interns.intern_static(StaticStrings::SysFlags)),
@@ -312,13 +285,13 @@ fn flags(vm: &VM<'_>) -> Value {
             Value::Int(0),      // hash_randomization
             Value::Int(0),      // isolated
             Value::Bool(false), // dev_mode
-            Value::Int(0),      // utf8_mode
+            Value::Int(1),      // utf8_mode
             Value::Int(0),      // warn_default_encoding
             Value::Bool(false), // safe_path
             int_max_str_digits(),
         ],
     );
-    Value::Ref(vm.heap.allocate(HeapData::NamedTuple(Box::new(named_tuple))))
+    Value::allocate(named_tuple, vm.heap)
 }
 
 /// `sys.flags.int_max_str_digits`, widened from the limit the runtime enforces.
@@ -326,13 +299,13 @@ fn int_max_str_digits() -> Value {
     i64::try_from(INT_MAX_STR_DIGITS).map_or(Value::Int(i64::MAX), Value::Int)
 }
 
-/// Builds the `sys.builtin_module_names` tuple from [`BUILTIN_MODULE_NAMES`].
+/// Lists built-in imports from the same registry used by the import opcode.
 fn builtin_module_names(vm: &VM<'_>) -> Value {
-    let names: SmallVec<_> = BUILTIN_MODULE_NAMES
-        .iter()
-        .map(|name| Value::InternString(vm.interns.intern_static(*name)))
-        .collect();
-    allocate_tuple(names, vm.heap)
+    let mut names: SmallVec<[&str; 32]> = StandardLib::names().collect();
+    names.sort_unstable();
+
+    let values = names.into_iter().map(|name| Value::from_str(name, vm.heap)).collect();
+    Tuple::allocate(values, vm.heap)
 }
 
 /// Dispatches a `sys` module function call.
@@ -368,7 +341,7 @@ fn setrecursionlimit(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     if new_limit == 0 {
         return Err(ExcType::value_error("recursion limit must be greater or equal than 1"));
     }
-    match vm.heap.tracker.lower_recursion_limit(new_limit) {
+    match vm.heap.tracker().lower_recursion_limit(new_limit) {
         Ok(()) => Ok(Value::None),
         Err(current) => Err(ExcType::value_error(format!(
             "sys.setrecursionlimit: cannot raise above current limit {current} (sandbox only allows lowering)"

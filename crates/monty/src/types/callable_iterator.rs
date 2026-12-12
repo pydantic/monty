@@ -15,11 +15,11 @@ use crate::{
     defer_drop,
     exception_private::RunResult,
     heap::{DropGuard, HeapId, HeapItem, HeapObjectRead},
-    types::{PyTrait, Type},
+    types::{PyTrait, Type, TypeRef},
     value::Value,
 };
 
-/// Calls `callable()` for each item until a result compares `==` to `sentinel`.
+/// Calls `callable()` for each item until `sentinel == result`.
 ///
 /// `callable` and `sentinel` are OWNED refs held directly here — not in a
 /// referenced container — so `py_dec_ref_ids` and `for_each_child_id` must both
@@ -28,7 +28,7 @@ use crate::{
 pub(crate) struct CallableIterator {
     /// Invoked with no arguments to produce each item.
     callable: Value,
-    /// Iteration stops once a result compares `==` to this.
+    /// The left operand of the equality check that ends iteration.
     sentinel: Value,
     /// Latches on exhaustion so a spent iterator never calls `callable` again.
     done: bool,
@@ -71,12 +71,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, CallableIterator> {
         true
     }
 
-    fn py_type(&self, _: &VM<'h>) -> Type {
-        Type::CallableIterator
-    }
-
-    fn py_len(&self, _: &VM<'h>) -> Option<usize> {
-        None
+    fn py_type(&self, _: &VM<'h>) -> TypeRef {
+        Type::CallableIterator.into()
     }
 
     fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
@@ -87,13 +83,13 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, CallableIterator> {
         Ok(CallResult::Value(self.clone_value(vm.heap)))
     }
 
-    /// Calls `callable()` and yields the result unless it `==` `sentinel`.
+    /// Calls `callable()` and yields the result unless `sentinel == result`.
     ///
     /// The heap borrow is resolved to owned clones and released BEFORE the call:
     /// `callable` re-enters Python and may reach this same iterator through a
     /// nested `next()`, which would alias the `UnsafeCell` if a borrow were held
     /// across it (`iter__reentrant.py` covers exactly that).
-    fn py_next(&mut self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+    fn py_next(&mut self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let resolved = {
             let this = self.get(vm.heap);
             if this.done {
@@ -126,11 +122,11 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, CallableIterator> {
             callable.drop_with(vm);
             sentinel.drop_with(vm);
         }
-        Ok(next)
+        Ok(next.map(CallResult::Value))
     }
 }
 
-/// Calls `callable()` once, returning `None` when the result `==` `sentinel` or
+/// Calls `callable()` once, returning `None` when `sentinel == result` or
 /// the call raises `StopIteration`.
 ///
 /// Takes both values by ownership: the caller has already cloned them out of the
@@ -147,8 +143,9 @@ fn callable_next(callable: Value, sentinel: Value, vm: &mut VM<'_>) -> RunResult
     };
     let mut result = DropGuard::new(result, vm);
     let (result_ref, vm) = result.as_parts_mut();
-    if result_ref.py_eq(sentinel, vm)? {
-        // result == sentinel: iterator exhausted; `result` dropped by the guard.
+    // CPython compares the sentinel on the left, observable with asymmetric equality.
+    if sentinel.py_eq(result_ref, vm)? {
+        // Iterator exhausted; `result` is dropped by the guard.
         Ok(None)
     } else {
         Ok(Some(result.into_inner()))

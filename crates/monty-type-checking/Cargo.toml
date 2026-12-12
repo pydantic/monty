@@ -9,7 +9,6 @@ license = { workspace = true }
 description = { workspace = true }
 keywords = { workspace = true }
 categories = { workspace = true }
-homepage = { workspace = true }
 repository = { workspace = true }
 
 [lib]
@@ -28,12 +27,15 @@ ty_python_semantic = { workspace = true }
 ty_python_core = { workspace = true }
 ty_module_resolver = { workspace = true }
 salsa = { workspace = true }
+# Salsa uses caret requirements for these crates, so pin them for downstream builds too.
+salsa-macro-rules = "=0.28.5"
+salsa-macros = "=0.28.5"
 
 [dev-dependencies]
-pretty_assertions = { workspace = true }
 insta = { workspace = true }
 # Use codspeed-criterion-compat for CI benchmarks, real criterion for local flamegraphs
-codspeed-criterion-compat = "5.0.1"
+codspeed-criterion-compat = "6.0.0"
+# pprof 0.15's profiler integration requires Criterion 0.5.
 criterion = "0.5"
 
 [target.'cfg(unix)'.dev-dependencies]

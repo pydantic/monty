@@ -141,7 +141,9 @@ impl<'s> SourceMap<'s> {
         let line_idx = self.line_starts.partition_point(|&s| s <= byte).saturating_sub(1);
         let line_start = self.line_starts[line_idx];
         let slice_start = line_start as usize;
-        let slice_end = (byte as usize).min(self.source.len());
+        // Positions from an older dump can be misaligned with their source
+        // (see `dump_upgrade`), so an offset inside a character rounds down.
+        let slice_end = self.source.floor_char_boundary(byte as usize);
         let slice = &self.source[slice_start..slice_end];
         // Ruff caps source files at 4 GiB, so any byte-based column count fits
         // comfortably in `u32`; saturate defensively if that ever changes.
@@ -241,23 +243,6 @@ pub(crate) trait StackFrameExt {
             frame_name: None,
             preview_line,
             hide_caret: false,
-            hide_frame_name: false,
-        }
-    }
-
-    /// Builds a `StackFrame` with caret markers suppressed.
-    ///
-    /// Used for errors like `ImportError` and `ModuleNotFoundError`, where
-    /// CPython shows the source preview line but no `~~~` carets beneath it.
-    fn from_position_no_caret(position: CodeRange, filename: &str, source_map: &mut SourceMap<'_>) -> StackFrame {
-        let (start, end, preview_line) = source_map.resolve_range(position);
-        StackFrame {
-            filename: filename.to_string(),
-            start,
-            end,
-            frame_name: None,
-            preview_line,
-            hide_caret: true,
             hide_frame_name: false,
         }
     }

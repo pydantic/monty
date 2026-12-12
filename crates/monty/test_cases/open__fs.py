@@ -76,10 +76,9 @@ assert f != g
 f.close()
 g.close()
 
-# === '+' modes rejected on Monty (CPython accepts them; Monty's wrapper lacks
-# read-position tracking so they would silently destroy data on first write) ===
+# === Other update modes remain unsupported ===
 if is_monty:
-    for mode in ('r+', 'rb+', 'r+b', 'w+', 'wb+', 'a+', 'ab+'):
+    for mode in ('r+', 'rb+', 'r+b', 'w+', 'a+', 'ab+'):
         try:
             open(root / 'open_bytes.bin', mode)
             assert False, f'expected ValueError for + mode {mode!r}'
@@ -784,23 +783,43 @@ with open(root / 'iter_empty.txt') as f:
     for line in f:
         assert False, 'empty file yielded a line'
 
-# Consumers that cannot yield to the host see an unread file as not loaded yet.
+# Synchronous list collection needs the file buffer to be loaded first.
 if is_monty:
-    f = open(root / 'iter.txt')
-    try:
-        list(f)
-        assert False, 'expected NotImplementedError'
-    except NotImplementedError as exc:
-        assert (
-            str(exc)
-            == "iterating an unread _io.TextIOWrapper is only supported by 'for' loops and next(); call seek(0) first to load it"
-        )
-    f.seek(0)
-    assert list(f) == ['first\n', 'second\n', 'third']
-    f.close()
-# generator expressions compile to `for` loops, so they can load an unread file
+    with open(root / 'iter.txt') as f:
+        try:
+            list._sync(f)
+            assert False, 'synchronous list collection consumed an unread file'
+        except NotImplementedError as exc:
+            assert (
+                str(exc)
+                == 'iterating an unread _io.TextIOWrapper cannot suspend in this synchronous context; call seek(0) first to load it'
+            )
+        f.seek(0)
+        assert list._sync(f) == ['first\n', 'second\n', 'third']
+
+# list() loads an unread file on its first step.
 with open(root / 'iter.txt') as f:
-    assert list(line.strip() for line in f) == ['first', 'second', 'third']
+    assert list(f) == ['first\n', 'second\n', 'third']
+with open(root / 'lines.bin', 'rb') as f:
+    assert list(f) == [b'a\n', b'b\n', b'c']
+with open(root / 'iter.txt') as f:
+    assert tuple(f) == ('first\n', 'second\n', 'third')
+# Advancing a generator expression with `next()` can suspend to read the file.
+with open(root / 'iter.txt') as f:
+    lines = (line.strip() for line in f)
+    assert next(lines) == 'first'
+    assert list(lines) == ['second', 'third']
+
+# Lazy adaptors can load an unread source when consumed by a comprehension.
+with open(root / 'iter.txt') as f:
+    mapped = map(lambda line: line.strip(), f)
+    assert [line for line in mapped] == ['first', 'second', 'third']
+with open(root / 'iter.txt') as f:
+    filtered = filter(lambda line: line.startswith('s'), f)
+    assert next(filtered) == 'second\n'
+    assert next(filtered, None) is None
+with open(root / 'iter_empty.txt') as f:
+    assert [line for line in map(str, f)] == []
 
 # closed and write-only files
 f = open(root / 'iter.txt')

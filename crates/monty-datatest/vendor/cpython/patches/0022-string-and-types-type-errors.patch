@@ -1,0 +1,1108 @@
+Type-check excluded probes and deliberate runtime edge cases without changing upstream inputs or assertions.
+
+--- a/test/test_string/test_string.py
++++ b/test/test_string/test_string.py
+@@ -3,7 +3,7 @@
+ import types
+ 
+ try:
+-    from string import Template
++    from string import Template  # ty: ignore[missing-module-member]
+ except ImportError:
+     pass
+ 
+@@ -45,15 +45,15 @@
+         self.assertEqual(string.capwords('\taBc\tDeF\t', '\t'), '\tAbc\tDef\t')
+ 
+     def test_basic_formatter(self):
+-        fmt = string.Formatter()
++        fmt = string.Formatter()  # ty: ignore[missing-attribute]
+         self.assertEqual(fmt.format("foo"), "foo")
+         self.assertEqual(fmt.format("foo{0}", "bar"), "foobar")
+         self.assertEqual(fmt.format("foo{1}{0}-{1}", "bar", 6), "foo6bar-6")
+         self.assertRaises(TypeError, fmt.format)
+-        self.assertRaises(TypeError, string.Formatter.format)
++        self.assertRaises(TypeError, string.Formatter.format)  # ty: ignore[missing-attribute]
+ 
+     def test_format_keyword_arguments(self):
+-        fmt = string.Formatter()
++        fmt = string.Formatter()  # ty: ignore[missing-attribute]
+         self.assertEqual(fmt.format("-{arg}-", arg='test'), '-test-')
+         self.assertRaises(KeyError, fmt.format, "-{arg}-")
+         self.assertEqual(fmt.format("-{self}-", self='test'), '-test-')
+@@ -65,7 +65,7 @@
+             fmt.format(format_string="-{arg}-", arg='test')
+ 
+     def test_auto_numbering(self):
+-        fmt = string.Formatter()
++        fmt = string.Formatter()  # ty: ignore[missing-attribute]
+         self.assertEqual(fmt.format('foo{}{}', 'bar', 6),
+                          'foo{}{}'.format('bar', 6))
+         self.assertEqual(fmt.format('foo{1}{num}{1}', None, 'bar', num=6),
+@@ -84,7 +84,7 @@
+             fmt.format('foo{}{1}', 'bar', 6)
+ 
+     def test_conversion_specifiers(self):
+-        fmt = string.Formatter()
++        fmt = string.Formatter()  # ty: ignore[missing-attribute]
+         self.assertEqual(fmt.format("-{arg!r}-", arg='test'), "-'test'-")
+         self.assertEqual(fmt.format("{0!s}", 'test'), 'test')
+         self.assertRaises(ValueError, fmt.format, "{0!h}", 'test')
+@@ -96,7 +96,7 @@
+         self.assertEqual(fmt.format("{0!a}",  chr(256)), "'\\u0100'")
+ 
+     def test_name_lookup(self):
+-        fmt = string.Formatter()
++        fmt = string.Formatter()  # ty: ignore[missing-attribute]
+         class AnyAttr:
+             def __getattr__(self, attr):
+                 return attr
+@@ -106,7 +106,7 @@
+             fmt.format("{0.lumber}{0.jack}", '')
+ 
+     def test_index_lookup(self):
+-        fmt = string.Formatter()
++        fmt = string.Formatter()  # ty: ignore[missing-attribute]
+         lookup = ["eggs", "and", "spam"]
+         self.assertEqual(fmt.format("{0[2]}{0[0]}", lookup), 'spameggs')
+         with self.assertRaises(IndexError):
+@@ -115,14 +115,14 @@
+             fmt.format("{0[2]}{0[0]}", {})
+ 
+     def test_auto_numbering_lookup(self):
+-        fmt = string.Formatter()
++        fmt = string.Formatter()  # ty: ignore[missing-attribute]
+         namespace = types.SimpleNamespace(foo=types.SimpleNamespace(bar='baz'))
+         widths = [None, types.SimpleNamespace(qux=4)]
+         self.assertEqual(
+             fmt.format("{.foo.bar:{[1].qux}}", namespace, widths), 'baz ')
+ 
+     def test_auto_numbering_reenterability(self):
+-        class ReenteringFormatter(string.Formatter):
++        class ReenteringFormatter(string.Formatter):  # ty: ignore[missing-attribute]
+             def format_field(self, value, format_spec):
+                 if format_spec.isdigit() and int(format_spec) > 0:
+                     return self.format('{:{}}!', value, int(format_spec) - 1)
+@@ -133,9 +133,9 @@
+         self.assertEqual(fmt.format('{.a:{}}', x, 3), 'X!!!')
+ 
+     def test_override_get_value(self):
+-        class NamespaceFormatter(string.Formatter):
++        class NamespaceFormatter(string.Formatter):  # ty: ignore[missing-attribute]
+             def __init__(self, namespace={}):
+-                string.Formatter.__init__(self)
++                string.Formatter.__init__(self)  # ty: ignore[missing-attribute]
+                 self.namespace = namespace
+ 
+             def get_value(self, key, args, kwds):
+@@ -146,14 +146,14 @@
+                     except KeyError:
+                         return self.namespace[key]
+                 else:
+-                    string.Formatter.get_value(key, args, kwds)
++                    string.Formatter.get_value(key, args, kwds)  # ty: ignore[missing-attribute]
+ 
+         fmt = NamespaceFormatter({'greeting':'hello'})
+         self.assertEqual(fmt.format("{greeting}, world!"), 'hello, world!')
+ 
+ 
+     def test_override_format_field(self):
+-        class CallFormatter(string.Formatter):
++        class CallFormatter(string.Formatter):  # ty: ignore[missing-attribute]
+             def format_field(self, value, format_spec):
+                 return format(value(), format_spec)
+ 
+@@ -162,7 +162,7 @@
+ 
+ 
+     def test_override_convert_field(self):
+-        class XFormatter(string.Formatter):
++        class XFormatter(string.Formatter):  # ty: ignore[missing-attribute]
+             def convert_field(self, value, conversion):
+                 if conversion == 'x':
+                     return None
+@@ -173,7 +173,7 @@
+ 
+ 
+     def test_override_parse(self):
+-        class BarFormatter(string.Formatter):
++        class BarFormatter(string.Formatter):  # ty: ignore[missing-attribute]
+             # returns an iterable that contains tuples of the form:
+             # (literal_text, field_name, format_spec, conversion)
+             def parse(self, format_string):
+@@ -189,7 +189,7 @@
+         self.assertEqual(fmt.format('*|+0:^10s|*', 'foo'), '*   foo    *')
+ 
+     def test_check_unused_args(self):
+-        class CheckAllUsedFormatter(string.Formatter):
++        class CheckAllUsedFormatter(string.Formatter):  # ty: ignore[missing-attribute]
+             def check_unused_args(self, used_args, args, kwargs):
+                 # Track which arguments actually got used
+                 unused_args = set(kwargs.keys())
+@@ -211,7 +211,7 @@
+         self.assertRaises(ValueError, fmt.format, "{i}", 10, 20, i=100)
+ 
+     def test_vformat_recursion_limit(self):
+-        fmt = string.Formatter()
++        fmt = string.Formatter()  # ty: ignore[missing-attribute]
+         args = ()
+         kwargs = dict(i=100)
+         with self.assertRaises(ValueError) as err:
+@@ -336,10 +336,10 @@
+         class PathPattern(Template):
+             idpattern = r'[_a-z][._a-z0-9]*'
+         m = Mapping()
+-        m.bag = Bag()
+-        m.bag.foo = Bag()
+-        m.bag.foo.who = 'tim'
+-        m.bag.what = 'ham'
++        m.bag = Bag()  # ty: ignore[missing-attribute]
++        m.bag.foo = Bag()  # ty: ignore[missing-attribute]
++        m.bag.foo.who = 'tim'  # ty: ignore[missing-attribute]
++        m.bag.what = 'ham'  # ty: ignore[missing-attribute]
+         s = PathPattern('$bag.foo.who likes to eat a bag of $bag.what')
+         self.assertEqual(s.substitute(m), 'tim likes to eat a bag of ham')
+ 
+@@ -384,10 +384,10 @@
+             (?P<invalid>@)
+             """
+         m = Mapping()
+-        m.bag = Bag()
+-        m.bag.foo = Bag()
+-        m.bag.foo.who = 'tim'
+-        m.bag.what = 'ham'
++        m.bag = Bag()  # ty: ignore[missing-attribute]
++        m.bag.foo = Bag()  # ty: ignore[missing-attribute]
++        m.bag.foo.who = 'tim'  # ty: ignore[missing-attribute]
++        m.bag.what = 'ham'  # ty: ignore[missing-attribute]
+         s = MyPattern('@bag.foo.who likes to eat a bag of @bag.what')
+         self.assertEqual(s.substitute(m), 'tim likes to eat a bag of ham')
+ 
+--- a/test/test_types.py
++++ b/test/test_types.py
+@@ -33,7 +33,7 @@
+ class Forward: ...
+ 
+ def clear_typing_caches():
+-    for f in typing._cleanups:
++    for f in typing._cleanups:  # ty: ignore[missing-attribute]
+         f()
+ 
+ 
+@@ -72,17 +72,17 @@
+         if None: self.fail('None is true instead of false')
+         if 0: self.fail('0 is true instead of false')
+         if 0.0: self.fail('0.0 is true instead of false')
+-        if '': self.fail('\'\' is true instead of false')
++        if '': self.fail('\'\' is true instead of false')  # ty: ignore[redundant-condition]
+         if not 1: self.fail('1 is false instead of true')
+         if not 1.0: self.fail('1.0 is false instead of true')
+-        if not 'x': self.fail('\'x\' is false instead of true')
++        if not 'x': self.fail('\'x\' is false instead of true')  # ty: ignore[redundant-condition]
+         if not {'x': 1}: self.fail('{\'x\': 1} is false instead of true')
+         def f(): pass
+         class C: pass
+         x = C()
+-        if not f: self.fail('f is false instead of true')
++        if not f: self.fail('f is false instead of true')  # ty: ignore[redundant-condition]
+         if not C: self.fail('C is false instead of true')
+-        if not sys: self.fail('sys is false instead of true')
++        if not sys: self.fail('sys is false instead of true')  # ty: ignore[redundant-condition]
+         if not x: self.fail('x is false instead of true')
+ 
+     def test_boolean_ops(self):
+@@ -433,7 +433,7 @@
+ 
+     @_cpython_decorator(lambda: run_with_locale('LC_NUMERIC', 'en_US.UTF8', ''))
+     def test_float__format__locale(self):
+-        import locale
++        import locale  # ty: ignore[import-not-found]
+ 
+         # test locale support for __format__ code 'n'
+ 
+@@ -444,7 +444,7 @@
+ 
+     @_cpython_decorator(lambda: run_with_locale('LC_NUMERIC', 'en_US.UTF8', ''))
+     def test_int__format__locale(self):
+-        import locale
++        import locale  # ty: ignore[import-not-found]
+ 
+         # test locale support for __format__ code 'n' for integers
+ 
+@@ -637,13 +637,13 @@
+     def test_slot_wrapper_types(self):
+         self.assertIsInstance(object.__init__, types.WrapperDescriptorType)
+         self.assertIsInstance(object.__str__, types.WrapperDescriptorType)
+-        self.assertIsInstance(object.__lt__, types.WrapperDescriptorType)
++        self.assertIsInstance(object.__lt__, types.WrapperDescriptorType)  # ty: ignore[missing-attribute]
+         self.assertIsInstance(int.__lt__, types.WrapperDescriptorType)
+ 
+     @_cpython_decorator(lambda: unittest.skipIf(
+         MISSING_C_DOCSTRINGS, "Signature information for builtins requires docstrings"))
+     def test_dunder_get_signature(self):
+-        import inspect
++        import inspect  # ty: ignore[import-not-found]
+ 
+         sig = inspect.signature(object.__init__.__get__)
+         self.assertEqual(list(sig.parameters), ["instance", "owner"])
+@@ -653,7 +653,7 @@
+     def test_method_wrapper_types(self):
+         self.assertIsInstance(object().__init__, types.MethodWrapperType)
+         self.assertIsInstance(object().__str__, types.MethodWrapperType)
+-        self.assertIsInstance(object().__lt__, types.MethodWrapperType)
++        self.assertIsInstance(object().__lt__, types.MethodWrapperType)  # ty: ignore[missing-attribute]
+         self.assertIsInstance((42).__lt__, types.MethodWrapperType)
+ 
+     def test_method_descriptor_types(self):
+@@ -671,7 +671,7 @@
+         # to handle a second argument of None when called from Python
+         import _io
+         import io
+-        import _queue
++        import _queue  # ty: ignore[import-not-found]
+ 
+         to_check = [
+             # (method, instance)
+@@ -700,10 +700,10 @@
+         except OSError as e:
+             exc = e
+         self.assertIsInstance(exc.__traceback__, types.TracebackType)
+-        self.assertIsInstance(exc.__traceback__.tb_frame, types.FrameType)
++        self.assertIsInstance(exc.__traceback__.tb_frame, types.FrameType)  # ty: ignore[missing-union-attribute]
+ 
+     def test_capsule_type(self):
+-        import _datetime
++        import _datetime  # ty: ignore[import-not-found]
+ 
+         self.assertIsInstance(_datetime.datetime_CAPI, types.CapsuleType)
+ 
+@@ -728,7 +728,7 @@
+         assert_python_ok("-c", code)
+ 
+     def test_frame_locals_proxy_type(self):
+-        import inspect
++        import inspect  # ty: ignore[import-not-found]
+ 
+         self.assertIsInstance(types.FrameLocalsProxyType, type)
+         if MISSING_C_DOCSTRINGS:
+@@ -785,25 +785,25 @@
+                 set,
+             ])
+         with self.assertRaises(TypeError):
+-            int | 3
+-        with self.assertRaises(TypeError):
+-            3 | int
+-        with self.assertRaises(TypeError):
+-            Example() | int
++            int | 3  # ty: ignore[unsupported-operator]
++        with self.assertRaises(TypeError):
++            3 | int  # ty: ignore[unsupported-operator]
++        with self.assertRaises(TypeError):
++            Example() | int  # ty: ignore[unsupported-operator]
+         x = int | str
+         self.assertEqual(x, int | str)
+         self.assertEqual(x, str | int)
+         self.assertNotEqual(x, {})  # should not raise exception
+         with self.assertRaises(TypeError):
+-            x < x
+-        with self.assertRaises(TypeError):
+-            x <= x
++            x < x  # ty: ignore[unsupported-operator]
++        with self.assertRaises(TypeError):
++            x <= x  # ty: ignore[unsupported-operator]
+         y = typing.Union[str, int]
+         with self.assertRaises(TypeError):
+-            x < y
++            x < y  # ty: ignore[unsupported-operator]
+         y = int | bool
+         with self.assertRaises(TypeError):
+-            x < y
++            x < y  # ty: ignore[unsupported-operator]
+ 
+     def test_hash(self):
+         self.assertEqual(hash(int | str), hash(str | int))
+@@ -914,7 +914,7 @@
+         class BadMeta(type):
+             def __instancecheck__(cls, inst):
+                 1/0
+-        x = int | BadMeta('A', (), {})
++        x = int | BadMeta('A', (), {})  # ty: ignore[unsupported-operator]
+         self.assertTrue(isinstance(1, x))
+         self.assertRaises(ZeroDivisionError, isinstance, [], x)
+ 
+@@ -922,16 +922,16 @@
+         class BadMeta(type):
+             def __subclasscheck__(cls, sub):
+                 1/0
+-        x = int | BadMeta('A', (), {})
++        x = int | BadMeta('A', (), {})  # ty: ignore[unsupported-operator]
+         self.assertIsSubclass(int, x)
+         self.assertRaises(ZeroDivisionError, issubclass, list, x)
+ 
+     def test_or_type_operator_with_TypeVar(self):
+-        TV = typing.TypeVar('T')
++        TV = typing.TypeVar('T')  # ty: ignore[mismatched-type-name]
+         self.assertEqual(TV | str, typing.Union[TV, str])
+         self.assertEqual(str | TV, typing.Union[str, TV])
+-        self.assertIs((int | TV)[int], int)
+-        self.assertIs((TV | int)[int], int)
++        self.assertIs((int | TV)[int], int)  # ty: ignore[not-subscriptable]
++        self.assertIs((TV | int)[int], int)  # ty: ignore[not-subscriptable]
+ 
+     def test_union_args(self):
+         def check(arg, expected):
+@@ -957,7 +957,7 @@
+ 
+         args = (int, list[int], typing.List[int],
+                 typing.Tuple[int, int], typing.Callable[[int], int],
+-                typing.Hashable, typing.TypeVar('T'))
++                typing.Hashable, typing.TypeVar('T'))  # ty: ignore[invalid-legacy-type-variable]
+         for x in args:
+             with self.subTest(x):
+                 check(x | None, (x, type(None)))
+@@ -967,12 +967,12 @@
+         T = typing.TypeVar("T")
+         S = typing.TypeVar("S")
+ 
+-        self.assertEqual((float | list[T])[int], float | list[int])
+-        self.assertEqual(list[int | list[T]].__parameters__, (T,))
+-        self.assertEqual(list[int | list[T]][str], list[int | list[str]])
++        self.assertEqual((float | list[T])[int], float | list[int])  # ty: ignore[not-subscriptable]
++        self.assertEqual(list[int | list[T]].__parameters__, (T,))  # ty: ignore[missing-attribute]
++        self.assertEqual(list[int | list[T]][str], list[int | list[str]])  # ty: ignore[not-subscriptable]
+         self.assertEqual((list[T] | list[S]).__parameters__, (T, S))
+-        self.assertEqual((list[T] | list[S])[int, T], list[int] | list[T])
+-        self.assertEqual((list[T] | list[S])[int, int], list[int])
++        self.assertEqual((list[T] | list[S])[int, T], list[int] | list[T])  # ty: ignore[not-subscriptable]
++        self.assertEqual((list[T] | list[S])[int, int], list[int])  # ty: ignore[not-subscriptable]
+ 
+     def test_union_parameter_substitution(self):
+         def eq(actual, expected, typed=True):
+@@ -1006,7 +1006,7 @@
+         eq(x[S], int | S | bytes)
+ 
+     def test_union_pickle(self):
+-        import pickle
++        import pickle  # ty: ignore[import-not-found]
+ 
+         orig = list[T] | int
+         for proto in range(pickle.HIGHEST_PROTOCOL + 1):
+@@ -1027,7 +1027,7 @@
+         T = typing.TypeVar("T")
+         x = int | T
+         with self.assertRaises(TypeError):
+-            x[int, str]
++            x[int, str]  # ty: ignore[invalid-type-arguments]
+ 
+     def test_or_type_operator_with_forward(self):
+         T = typing.TypeVar('T')
+@@ -1051,7 +1051,7 @@
+         self.assertEqual(typing.List | str, typing.Union[typing.List, str])
+ 
+     def test_or_type_operator_with_NamedTuple(self):
+-        NT = namedtuple('A', ['B', 'C', 'D'])
++        NT = namedtuple('A', ['B', 'C', 'D'])  # ty: ignore[mismatched-type-name]
+         self.assertEqual(NT | str, typing.Union[NT, str])
+ 
+     def test_or_type_operator_with_TypedDict(self):
+@@ -1088,21 +1088,21 @@
+         self.assertEqual(Literal[1] | Literal[1], Literal[1])
+         self.assertEqual(Literal['a'] | Literal['a'], Literal['a'])
+ 
+-        import enum
++        import enum  # ty: ignore[import-not-found]
+         class Ints(enum.IntEnum):
+             A = 0
+             B = 1
+ 
+-        self.assertEqual(Literal[Ints.A] | Literal[Ints.A], Literal[Ints.A])
+-        self.assertEqual(Literal[Ints.B] | Literal[Ints.B], Literal[Ints.B])
+-
+-        self.assertEqual((Literal[Ints.B] | Literal[Ints.A]).__args__,
+-                         (Literal[Ints.B], Literal[Ints.A]))
+-
+-        self.assertEqual((Literal[0] | Literal[Ints.A]).__args__,
+-                         (Literal[0], Literal[Ints.A]))
+-        self.assertEqual((Literal[1] | Literal[Ints.B]).__args__,
+-                         (Literal[1], Literal[Ints.B]))
++        self.assertEqual(Literal[Ints.A] | Literal[Ints.A], Literal[Ints.A])  # ty: ignore[invalid-type-form]
++        self.assertEqual(Literal[Ints.B] | Literal[Ints.B], Literal[Ints.B])  # ty: ignore[invalid-type-form]
++
++        self.assertEqual((Literal[Ints.B] | Literal[Ints.A]).__args__,  # ty: ignore[invalid-type-form]
++                         (Literal[Ints.B], Literal[Ints.A]))  # ty: ignore[invalid-type-form]
++
++        self.assertEqual((Literal[0] | Literal[Ints.A]).__args__,  # ty: ignore[invalid-type-form]
++                         (Literal[0], Literal[Ints.A]))  # ty: ignore[invalid-type-form]
++        self.assertEqual((Literal[1] | Literal[Ints.B]).__args__,  # ty: ignore[invalid-type-form]
++                         (Literal[1], Literal[Ints.B]))  # ty: ignore[invalid-type-form]
+ 
+     def test_or_type_repr(self):
+         self.assertEqual(repr(int | str), "int | str")
+@@ -1110,7 +1110,7 @@
+         self.assertEqual(repr(int | (str | list)), "int | str | list")
+         self.assertEqual(repr(int | None), "int | None")
+         self.assertEqual(repr(int | type(None)), "int | None")
+-        self.assertEqual(repr(int | typing.GenericAlias(list, int)), "int | list[int]")
++        self.assertEqual(repr(int | typing.GenericAlias(list, int)), "int | list[int]")  # ty: ignore[missing-attribute]
+ 
+     def test_or_type_operator_with_genericalias(self):
+         a = list[int]
+@@ -1119,7 +1119,7 @@
+         class SubClass(types.GenericAlias): ...
+         d = SubClass(list, float)
+         # equivalence with typing.Union
+-        self.assertEqual(a | b | c | d, typing.Union[a, b, c, d])
++        self.assertEqual(a | b | c | d, typing.Union[a, b, c, d])  # ty: ignore[invalid-type-form]
+         # de-duplicate
+         self.assertEqual(a | c | b | b | a | c | d | d, a | b | c | d)
+         # order shouldn't matter
+@@ -1134,8 +1134,8 @@
+         bt = BadType('bt', (), {})
+         bt2 = BadType('bt2', (), {})
+         # Comparison should fail and errors should propagate out for bad types.
+-        union1 = int | bt
+-        union2 = int | bt2
++        union1 = int | bt  # ty: ignore[unsupported-operator]
++        union2 = int | bt2  # ty: ignore[unsupported-operator]
+         with self.assertRaises(ZeroDivisionError):
+             union1 == union2
+         with self.assertRaises(ZeroDivisionError):
+@@ -1147,15 +1147,15 @@
+         for type_ in union_ga:
+             with self.subTest(f"check isinstance/issubclass is invalid for {type_}"):
+                 with self.assertRaises(TypeError):
+-                    isinstance(1, type_)
++                    isinstance(1, type_)  # ty: ignore[invalid-argument-type]
+                 with self.assertRaises(TypeError):
+-                    issubclass(int, type_)
++                    issubclass(int, type_)  # ty: ignore[invalid-argument-type]
+ 
+     def test_or_type_operator_with_bad_module(self):
+         class BadMeta(type):
+             __qualname__ = 'TypeVar'
+             @property
+-            def __module__(self):
++            def __module__(self):  # ty: ignore[incompatible-property-override]
+                 1 / 0
+         TypeVar = BadMeta('TypeVar', (), {})
+         _SpecialForm = BadMeta('_SpecialForm', (), {})
+@@ -1167,30 +1167,30 @@
+ 
+     @_cpython_decorator(lambda: cpython_only)
+     def test_or_type_operator_reference_cycle(self):
+-        import gc
++        import gc  # ty: ignore[import-not-found]
+ 
+         if not hasattr(sys, 'gettotalrefcount'):
+             self.skipTest('Cannot get total reference count.')
+         gc.collect()
+-        before = sys.gettotalrefcount()
++        before = sys.gettotalrefcount()  # ty: ignore[missing-attribute]
+         for _ in range(30):
+             T = typing.TypeVar('T')
+             U = int | list[T]
+-            T.blah = U
++            T.blah = U  # ty: ignore[missing-attribute]
+             del T
+             del U
+         gc.collect()
+         leeway = 15
+-        self.assertLessEqual(sys.gettotalrefcount() - before, leeway,
++        self.assertLessEqual(sys.gettotalrefcount() - before, leeway,  # ty: ignore[missing-attribute]
+                              msg='Check for union reference leak.')
+ 
+     def test_instantiation(self):
+         from test.support import EqualToForwardRef, check_disallow_instantiation
+ 
+         check_disallow_instantiation(self, types.UnionType)
+-        self.assertIs(int, types.UnionType[int])
+-        self.assertIs(int, types.UnionType[int, int])
+-        self.assertEqual(int | str, types.UnionType[int, str])
++        self.assertIs(int, types.UnionType[int])  # ty: ignore[not-subscriptable]
++        self.assertIs(int, types.UnionType[int, int])  # ty: ignore[not-subscriptable]
++        self.assertEqual(int | str, types.UnionType[int, str])  # ty: ignore[not-subscriptable]
+ 
+         for obj in (
+             int | typing.ForwardRef("str"),
+@@ -1213,7 +1213,7 @@
+         self.assertEqual(self.mappingproxy(mapping), mapping)
+         mapping = userdict(x=1, y=2)
+         self.assertEqual(self.mappingproxy(mapping), mapping)
+-        mapping = collections.ChainMap({'x': 1}, {'y': 2})
++        mapping = collections.ChainMap({'x': 1}, {'y': 2})  # ty: ignore[missing-attribute]
+         self.assertEqual(self.mappingproxy(mapping), mapping)
+ 
+         self.assertRaises(TypeError, self.mappingproxy, 10)
+@@ -1221,7 +1221,7 @@
+         self.assertRaises(TypeError, self.mappingproxy, ["a", "list"])
+ 
+     def test_methods(self):
+-        attrs = set(dir(self.mappingproxy({}))) - set(dir(object()))
++        attrs = set(dir(self.mappingproxy({}))) - set(dir(object()))  # ty: ignore[unresolved-reference]
+         self.assertEqual(attrs, {
+              '__contains__',
+              '__getitem__',
+@@ -1313,7 +1313,7 @@
+     def test_chainmap(self):
+         d1 = {'x': 1}
+         d2 = {'y': 2}
+-        mapping = collections.ChainMap(d1, d2)
++        mapping = collections.ChainMap(d1, d2)  # ty: ignore[missing-attribute]
+         view = self.mappingproxy(mapping)
+         self.assertTrue('x' in view)
+         self.assertTrue('y' in view)
+@@ -1325,7 +1325,7 @@
+         self.assertEqual(len(view), 2)
+         copy = view.copy()
+         self.assertIsNot(copy, mapping)
+-        self.assertIsInstance(copy, collections.ChainMap)
++        self.assertIsInstance(copy, collections.ChainMap)  # ty: ignore[missing-attribute]
+         self.assertEqual(copy, mapping)
+         self.assertEqual(view.get('x'), 1)
+         self.assertEqual(view.get('y'), 2)
+@@ -1502,12 +1502,12 @@
+         self.assertNotEqual(CustomMapping2({'a': 1}), mp1)
+ 
+     def test_richcompare_odict(self):
+-        from collections import OrderedDict
++        from collections import OrderedDict  # ty: ignore[missing-module-member]
+ 
+         self.check_richcompare(OrderedDict)
+ 
+     def test_richcompare_frozendict(self):
+-        self.check_richcompare(frozendict)
++        self.check_richcompare(frozendict)  # ty: ignore[unresolved-reference]
+ 
+     def test_richcompare_evil(self):
+         # This test used to mutate the list dictionary,
+@@ -1528,7 +1528,7 @@
+         self.assertNotIn(key, dc)
+ 
+         # Exposes the internals of `MappingProxyType` via richcompare:
+-        leaked = vars(list) == Evil()
++        leaked = vars(list) == Evil()  # ty: ignore[unresolved-reference]
+         self.assertIs(type(leaked), dict)
+         self.assertIn(key, leaked)
+         name = "__mappingproxy_crash_probe__"
+@@ -1575,8 +1575,8 @@
+         for i in range(2):
+             C = types.new_class("C" + str(i), (), settings)
+             self.assertIsInstance(C, Meta)
+-            self.assertEqual(C.y, 1)
+-            self.assertEqual(C.z, 2)
++            self.assertEqual(C.y, 1)  # ty: ignore[missing-attribute]
++            self.assertEqual(C.z, 2)  # ty: ignore[missing-attribute]
+ 
+     def test_new_class_exec_body(self):
+         Meta = self._make_meta()
+@@ -1623,7 +1623,7 @@
+             def __mro_entries__(self, bases):
+                 return (A,)
+         c = C()
+-        D = types.new_class('D', (c,), {})
++        D = types.new_class('D', (c,), {})  # ty: ignore[invalid-base]
+         self.assertEqual(D.__bases__, (A,))
+         self.assertEqual(D.__orig_bases__, (c,))
+         self.assertEqual(D.__mro__, (D, A, object))
+@@ -1631,12 +1631,12 @@
+     def test_new_class_with_mro_entry_genericalias(self):
+         L1 = types.new_class('L1', (typing.List[int],), {})
+         self.assertEqual(L1.__bases__, (list, typing.Generic))
+-        self.assertEqual(L1.__orig_bases__, (typing.List[int],))
++        self.assertEqual(L1.__orig_bases__, (typing.List[int],))  # ty: ignore[missing-attribute]
+         self.assertEqual(L1.__mro__, (L1, list, typing.Generic, object))
+ 
+         L2 = types.new_class('L2', (list[int],), {})
+         self.assertEqual(L2.__bases__, (list,))
+-        self.assertEqual(L2.__orig_bases__, (list[int],))
++        self.assertEqual(L2.__orig_bases__, (list[int],))  # ty: ignore[missing-attribute]
+         self.assertEqual(L2.__mro__, (L2, list, object))
+ 
+     def test_new_class_with_mro_entry_none(self):
+@@ -1646,7 +1646,7 @@
+             def __mro_entries__(self, bases):
+                 return ()
+         c = C()
+-        D = types.new_class('D', (A, c, B), {})
++        D = types.new_class('D', (A, c, B), {})  # ty: ignore[invalid-base]
+         self.assertEqual(D.__bases__, (A, B))
+         self.assertEqual(D.__orig_bases__, (A, c, B))
+         self.assertEqual(D.__mro__, (D, A, B, object))
+@@ -1658,7 +1658,7 @@
+                 return A
+         c = C()
+         with self.assertRaises(TypeError):
+-            types.new_class('D', (c,), {})
++            types.new_class('D', (c,), {})  # ty: ignore[invalid-base]
+ 
+     def test_new_class_with_mro_entry_multiple(self):
+         class A1: pass
+@@ -1671,7 +1671,7 @@
+         class B:
+             def __mro_entries__(self, bases):
+                 return (B1, B2)
+-        D = types.new_class('D', (A(), B()), {})
++        D = types.new_class('D', (A(), B()), {})  # ty: ignore[invalid-base]
+         self.assertEqual(D.__bases__, (A1, A2, B1, B2))
+ 
+     def test_new_class_with_mro_entry_multiple_2(self):
+@@ -1687,7 +1687,7 @@
+             def __mro_entries__(self, bases):
+                 return (B1, B2)
+         class C: pass
+-        D = types.new_class('D', (A(), C, B()), {})
++        D = types.new_class('D', (A(), C, B()), {})  # ty: ignore[invalid-base]
+         self.assertEqual(D.__bases__, (A1, A2, A3, C, B1, B2))
+ 
+     def test_get_original_bases(self):
+@@ -1696,7 +1696,7 @@
+         self.assertEqual(types.get_original_bases(A), (object,))
+         self.assertEqual(types.get_original_bases(int), (object,))
+         with self.assertRaisesRegex(TypeError, "Expected an instance of type"):
+-            types.get_original_bases(object())
++            types.get_original_bases(object())  # ty: ignore[invalid-argument-type]
+ 
+     def test_get_original_bases_with_generics(self):
+         T = typing.TypeVar('T')
+@@ -1704,7 +1704,7 @@
+         class C(B[int]): pass
+         class D(B[str], float): pass
+ 
+-        self.assertEqual(types.get_original_bases(B), (typing.Generic[T],))
++        self.assertEqual(types.get_original_bases(B), (typing.Generic[T],))  # ty: ignore[invalid-argument-type]
+         self.assertEqual(types.get_original_bases(C), (B[int],))
+         self.assertEqual(types.get_original_bases(D), (B[str], float))
+ 
+@@ -1739,7 +1739,7 @@
+         )
+         self.assertEqual(
+             types.get_original_bases(GenericNamedTuple),
+-            (typing.NamedTuple, typing.Generic[T])
++            (typing.NamedTuple, typing.Generic[T])  # ty: ignore[invalid-argument-type]
+         )
+         self.assertIs(
+             types.get_original_bases(CallBasedNamedTuple)[0], typing.NamedTuple
+@@ -1759,7 +1759,7 @@
+         )
+         self.assertEqual(
+             types.get_original_bases(GenericTypedDict),
+-            (typing.TypedDict, typing.Generic[T])
++            (typing.TypedDict, typing.Generic[T])  # ty: ignore[invalid-argument-type]
+         )
+         self.assertIs(
+             types.get_original_bases(CallBasedTypedDict)[0],
+@@ -1774,7 +1774,7 @@
+             def __new__(*args, **kwargs):
+                 return type.__new__(*args, **kwargs)
+ 
+-            def __prepare__(*args):
++            def __prepare__(*args):  # ty: ignore[incompatible-method-override]
+                 return expected_ns
+ 
+         B = types.new_class("B", (object,))
+@@ -1790,7 +1790,7 @@
+         # __prepare__() must return a mapping.
+         class BadMeta(type):
+             @classmethod
+-            def __prepare__(*args):
++            def __prepare__(*args):  # ty: ignore[incompatible-method-override]
+                 return None
+         with self.assertRaisesRegex(TypeError,
+                                     r'^BadMeta\.__prepare__\(\) must '
+@@ -1841,7 +1841,7 @@
+                 new_calls.append('AMeta')
+                 return super().__new__(mcls, name, bases, ns)
+             @classmethod
+-            def __prepare__(mcls, name, bases):
++            def __prepare__(mcls, name, bases):  # ty: ignore[incompatible-method-override]
+                 return {}
+ 
+         class BMeta(AMeta):
+@@ -1966,14 +1966,14 @@
+         self.assertEqual(new_calls, ['BNotMeta', 'ANotMeta'])
+         new_calls.clear()
+ 
+-        F = types.new_class("F", (object(), C))
++        F = types.new_class("F", (object(), C))  # ty: ignore[invalid-base]
+         self.assertIs(BNotMeta, type(F))
+         self.assertEqual(prepare_calls, ['BNotMeta', 'ANotMeta'])
+         prepare_calls.clear()
+         self.assertEqual(new_calls, ['BNotMeta', 'ANotMeta'])
+         new_calls.clear()
+ 
+-        F2 = types.new_class("F2", (C, object()))
++        F2 = types.new_class("F2", (C, object()))  # ty: ignore[invalid-base]
+         self.assertIs(BNotMeta, type(F2))
+         self.assertEqual(prepare_calls, ['BNotMeta', 'ANotMeta'])
+         prepare_calls.clear()
+@@ -1983,9 +1983,9 @@
+         # TypeError: BNotMeta is neither a
+         # subclass, nor a superclass of int
+         with self.assertRaises(TypeError):
+-            X = types.new_class("X", (C, int()))
+-        with self.assertRaises(TypeError):
+-            X = types.new_class("X", (int(), C))
++            X = types.new_class("X", (C, int()))  # ty: ignore[invalid-base]
++        with self.assertRaises(TypeError):
++            X = types.new_class("X", (int(), C))  # ty: ignore[invalid-base]
+ 
+     def test_one_argument_type(self):
+         expected_message = 'type.__new__() takes exactly 3 arguments (1 given)'
+@@ -2013,12 +2013,12 @@
+                 super_new = super().__new__
+                 new_class = super_new(cls, name, bases, {})
+                 if name != "Model":
+-                    raise RuntimeWarning(f"{name=}")
++                    raise RuntimeWarning(f"{name=}")  # ty: ignore[unresolved-reference]
+                 return new_class
+ 
+         Model = types.new_class('Model', kwds={'metaclass': ModelBase})
+ 
+-        with self.assertRaises(RuntimeWarning):
++        with self.assertRaises(RuntimeWarning):  # ty: ignore[unresolved-reference]
+             type("SouthPonies", (Model,), {})
+ 
+     def test_subclass_inherited_slot_update(self):
+@@ -2051,13 +2051,13 @@
+ class SimpleNamespaceTests(unittest.TestCase):
+ 
+     def test_constructor(self):
+-        from collections import UserDict
++        from collections import UserDict  # ty: ignore[missing-module-member]
+ 
+         def check(ns, expected):
+             self.assertEqual(len(ns.__dict__), len(expected))
+-            self.assertEqual(vars(ns), expected)
++            self.assertEqual(vars(ns), expected)  # ty: ignore[unresolved-reference]
+             # check order
+-            self.assertEqual(list(vars(ns).items()), list(expected.items()))
++            self.assertEqual(list(vars(ns).items()), list(expected.items()))  # ty: ignore[unresolved-reference]
+             for name in expected:
+                 self.assertEqual(getattr(ns, name), expected[name])
+ 
+@@ -2066,41 +2066,41 @@
+         check(types.SimpleNamespace(**dict(x=1, y=2)), {'x': 1, 'y': 2})
+         check(types.SimpleNamespace({'x': 1, 'y': 2}, x=4, z=3),
+               {'x': 4, 'y': 2, 'z': 3})
+-        check(types.SimpleNamespace([['x', 1], ['y', 2]], x=4, z=3),
++        check(types.SimpleNamespace([['x', 1], ['y', 2]], x=4, z=3),  # ty: ignore[invalid-argument-type]
+               {'x': 4, 'y': 2, 'z': 3})
+         check(types.SimpleNamespace(UserDict({'x': 1, 'y': 2}), x=4, z=3),
+               {'x': 4, 'y': 2, 'z': 3})
+         check(types.SimpleNamespace({'x': 1, 'y': 2}), {'x': 1, 'y': 2})
+-        check(types.SimpleNamespace([['x', 1], ['y', 2]]), {'x': 1, 'y': 2})
++        check(types.SimpleNamespace([['x', 1], ['y', 2]]), {'x': 1, 'y': 2})  # ty: ignore[invalid-argument-type]
+         check(types.SimpleNamespace([], x=4, z=3), {'x': 4, 'z': 3})
+         check(types.SimpleNamespace({}, x=4, z=3), {'x': 4, 'z': 3})
+         check(types.SimpleNamespace([]), {})
+         check(types.SimpleNamespace({}), {})
+ 
+         with self.assertRaises(TypeError):
+-            types.SimpleNamespace([], [])  # too many positional arguments
+-        with self.assertRaises(TypeError):
+-            types.SimpleNamespace(1)  # not a mapping or iterable
+-        with self.assertRaises(TypeError):
+-            types.SimpleNamespace([1])  # non-iterable
++            types.SimpleNamespace([], [])  # too many positional arguments  # ty: ignore[too-many-positional-arguments]
++        with self.assertRaises(TypeError):
++            types.SimpleNamespace(1)  # not a mapping or iterable  # ty: ignore[invalid-argument-type]
++        with self.assertRaises(TypeError):
++            types.SimpleNamespace([1])  # non-iterable  # ty: ignore[invalid-argument-type]
+         with self.assertRaises(ValueError):
+-            types.SimpleNamespace([['x']])  # not a pair
++            types.SimpleNamespace([['x']])  # not a pair  # ty: ignore[invalid-argument-type]
+         with self.assertRaises(ValueError):
+-            types.SimpleNamespace([['x', 'y', 'z']])
+-        with self.assertRaises(TypeError):
+-            types.SimpleNamespace(**{1: 2})  # non-string key
+-        with self.assertRaises(TypeError):
+-            types.SimpleNamespace({1: 2})
+-        with self.assertRaises(TypeError):
+-            types.SimpleNamespace([[1, 2]])
++            types.SimpleNamespace([['x', 'y', 'z']])  # ty: ignore[invalid-argument-type]
++        with self.assertRaises(TypeError):
++            types.SimpleNamespace(**{1: 2})  # non-string key  # ty: ignore[invalid-argument-type]
++        with self.assertRaises(TypeError):
++            types.SimpleNamespace({1: 2})  # ty: ignore[invalid-argument-type]
++        with self.assertRaises(TypeError):
++            types.SimpleNamespace([[1, 2]])  # ty: ignore[invalid-argument-type]
+         with self.assertRaises(TypeError):
+             types.SimpleNamespace(UserDict({1: 2}))
+         with self.assertRaises(TypeError):
+-            types.SimpleNamespace([[[], 2]])  # non-hashable key
++            types.SimpleNamespace([[[], 2]])  # non-hashable key  # ty: ignore[invalid-argument-type]
+ 
+     def test_unbound(self):
+-        ns1 = vars(types.SimpleNamespace())
+-        ns2 = vars(types.SimpleNamespace(x=1, y=2))
++        ns1 = vars(types.SimpleNamespace())  # ty: ignore[unresolved-reference]
++        ns2 = vars(types.SimpleNamespace(x=1, y=2))  # ty: ignore[unresolved-reference]
+ 
+         self.assertEqual(ns1, {})
+         self.assertEqual(ns2, {'y': 2, 'x': 1})
+@@ -2146,16 +2146,16 @@
+             del ns2.spam
+ 
+         del ns2.y
+-        self.assertEqual(vars(ns2), dict(w=3, x=1))
++        self.assertEqual(vars(ns2), dict(w=3, x=1))  # ty: ignore[unresolved-reference]
+         ns2.y = 'spam'
+-        self.assertEqual(vars(ns2), dict(w=3, x=1, y='spam'))
++        self.assertEqual(vars(ns2), dict(w=3, x=1, y='spam'))  # ty: ignore[unresolved-reference]
+         del ns2.y
+-        self.assertEqual(vars(ns2), dict(w=3, x=1))
++        self.assertEqual(vars(ns2), dict(w=3, x=1))  # ty: ignore[unresolved-reference]
+ 
+         ns1.spam = 5
+-        self.assertEqual(vars(ns1), dict(spam=5))
++        self.assertEqual(vars(ns1), dict(spam=5))  # ty: ignore[unresolved-reference]
+         del ns1.spam
+-        self.assertEqual(vars(ns1), {})
++        self.assertEqual(vars(ns1), {})  # ty: ignore[unresolved-reference]
+ 
+     def test_repr(self):
+         ns1 = types.SimpleNamespace(x=1, y=2, w=3)
+@@ -2186,13 +2186,13 @@
+         )
+ 
+         with self.assertRaisesRegex(TypeError, msg):
+-            ns1 > ns2
++            ns1 > ns2  # ty: ignore[unsupported-operator]
+         with self.assertRaisesRegex(TypeError, msg):
+-            ns1 >= ns2
++            ns1 >= ns2  # ty: ignore[unsupported-operator]
+         with self.assertRaisesRegex(TypeError, msg):
+-            ns1 < ns2
++            ns1 < ns2  # ty: ignore[unsupported-operator]
+         with self.assertRaisesRegex(TypeError, msg):
+-            ns1 <= ns2
++            ns1 <= ns2  # ty: ignore[unsupported-operator]
+ 
+     def test_nested(self):
+         ns1 = types.SimpleNamespace(a=1, b=2)
+@@ -2202,10 +2202,10 @@
+         ns2.ham = '?'
+         ns2.spam = ns3
+ 
+-        self.assertEqual(vars(ns1), dict(a=1, b=2))
+-        self.assertEqual(vars(ns2), dict(spam=ns3, ham='?'))
++        self.assertEqual(vars(ns1), dict(a=1, b=2))  # ty: ignore[unresolved-reference]
++        self.assertEqual(vars(ns2), dict(spam=ns3, ham='?'))  # ty: ignore[unresolved-reference]
+         self.assertEqual(ns2.spam, ns3)
+-        self.assertEqual(vars(ns3), dict(x=ns1))
++        self.assertEqual(vars(ns3), dict(x=ns1))  # ty: ignore[unresolved-reference]
+         self.assertEqual(ns3.x.a, 1)
+ 
+     def test_recursive(self):
+@@ -2241,13 +2241,13 @@
+         ns = types.SimpleNamespace(spam='spamspamspam')
+ 
+         with self.assertRaises(TypeError):
+-            len(ns)
+-        with self.assertRaises(TypeError):
+-            iter(ns)
+-        with self.assertRaises(TypeError):
+-            'spam' in ns
+-        with self.assertRaises(TypeError):
+-            ns['spam']
++            len(ns)  # ty: ignore[invalid-argument-type]
++        with self.assertRaises(TypeError):
++            iter(ns)  # ty: ignore[no-matching-overload]
++        with self.assertRaises(TypeError):
++            'spam' in ns  # ty: ignore[unsupported-operator]
++        with self.assertRaises(TypeError):
++            ns['spam']  # ty: ignore[not-subscriptable]
+ 
+     def test_subclass(self):
+         class Spam(types.SimpleNamespace):
+@@ -2256,10 +2256,10 @@
+         spam = Spam(ham=8, eggs=9)
+ 
+         self.assertIs(type(spam), Spam)
+-        self.assertEqual(vars(spam), {'ham': 8, 'eggs': 9})
++        self.assertEqual(vars(spam), {'ham': 8, 'eggs': 9})  # ty: ignore[unresolved-reference]
+ 
+     def test_pickle(self):
+-        import pickle
++        import pickle  # ty: ignore[import-not-found]
+ 
+         ns = types.SimpleNamespace(breakfast="spam", lunch="spam")
+ 
+@@ -2276,29 +2276,29 @@
+     def test_replace(self):
+         ns = types.SimpleNamespace(x=11, y=22)
+ 
+-        ns2 = copy.replace(ns)
++        ns2 = copy.replace(ns)  # ty: ignore[missing-attribute]
+         self.assertEqual(ns2, ns)
+         self.assertIsNot(ns2, ns)
+         self.assertIs(type(ns2), types.SimpleNamespace)
+-        self.assertEqual(vars(ns2), {'x': 11, 'y': 22})
++        self.assertEqual(vars(ns2), {'x': 11, 'y': 22})  # ty: ignore[unresolved-reference]
+         ns2.x = 3
+         self.assertEqual(ns.x, 11)
+         ns.x = 4
+         self.assertEqual(ns2.x, 3)
+ 
+-        self.assertEqual(vars(copy.replace(ns, x=1)), {'x': 1, 'y': 22})
+-        self.assertEqual(vars(copy.replace(ns, y=2)), {'x': 4, 'y': 2})
+-        self.assertEqual(vars(copy.replace(ns, x=1, y=2)), {'x': 1, 'y': 2})
++        self.assertEqual(vars(copy.replace(ns, x=1)), {'x': 1, 'y': 22})  # ty: ignore[missing-attribute, unresolved-reference]
++        self.assertEqual(vars(copy.replace(ns, y=2)), {'x': 4, 'y': 2})  # ty: ignore[missing-attribute, unresolved-reference]
++        self.assertEqual(vars(copy.replace(ns, x=1, y=2)), {'x': 1, 'y': 2})  # ty: ignore[missing-attribute, unresolved-reference]
+ 
+     def test_replace_subclass(self):
+         class Spam(types.SimpleNamespace):
+             pass
+ 
+         spam = Spam(ham=8, eggs=9)
+-        spam2 = copy.replace(spam, ham=5)
++        spam2 = copy.replace(spam, ham=5)  # ty: ignore[missing-attribute]
+ 
+         self.assertIs(type(spam2), Spam)
+-        self.assertEqual(vars(spam2), {'ham': 5, 'eggs': 9})
++        self.assertEqual(vars(spam2), {'ham': 5, 'eggs': 9})  # ty: ignore[unresolved-reference]
+ 
+     def test_replace_invalid_subtype(self):
+         # See https://github.com/python/cpython/issues/143636.
+@@ -2313,7 +2313,7 @@
+         created = True
+         err = (r"^expect types\.SimpleNamespace type, "
+                r"but .+\.MyNS\(\) returned 'int' object")
+-        self.assertRaisesRegex(TypeError, err, copy.replace, ns)
++        self.assertRaisesRegex(TypeError, err, copy.replace, ns)  # ty: ignore[missing-attribute]
+ 
+     def test_fake_namespace_compare(self):
+         # Issue #24257: Incorrect use of PyObject_IsInstance() caused
+@@ -2323,13 +2323,13 @@
+         self.assertFalse(types.SimpleNamespace() == FakeSimpleNamespace())
+         self.assertTrue(types.SimpleNamespace() != FakeSimpleNamespace())
+         with self.assertRaises(TypeError):
+-            types.SimpleNamespace() < FakeSimpleNamespace()
+-        with self.assertRaises(TypeError):
+-            types.SimpleNamespace() <= FakeSimpleNamespace()
+-        with self.assertRaises(TypeError):
+-            types.SimpleNamespace() > FakeSimpleNamespace()
+-        with self.assertRaises(TypeError):
+-            types.SimpleNamespace() >= FakeSimpleNamespace()
++            types.SimpleNamespace() < FakeSimpleNamespace()  # ty: ignore[unsupported-operator]
++        with self.assertRaises(TypeError):
++            types.SimpleNamespace() <= FakeSimpleNamespace()  # ty: ignore[unsupported-operator]
++        with self.assertRaises(TypeError):
++            types.SimpleNamespace() > FakeSimpleNamespace()  # ty: ignore[unsupported-operator]
++        with self.assertRaises(TypeError):
++            types.SimpleNamespace() >= FakeSimpleNamespace()  # ty: ignore[unsupported-operator]
+ 
+ 
+ class CoroutineTests(unittest.TestCase):
+@@ -2338,7 +2338,7 @@
+         for sample in samples:
+             with self.assertRaisesRegex(TypeError,
+                                         'types.coroutine.*expects a callable'):
+-                types.coroutine(sample)
++                types.coroutine(sample)  # ty: ignore[no-matching-overload]
+ 
+     def test_non_gen_values(self):
+         @types.coroutine
+@@ -2411,8 +2411,8 @@
+         self.assertIs(foo().__await__(), coro)
+ 
+     def test_duck_gen(self):
+-        import unittest.mock
+-        import weakref
++        import unittest.mock  # ty: ignore[import-not-found]
++        import weakref  # ty: ignore[import-not-found]
+ 
+         class GenLike:
+             def send(self): pass
+@@ -2433,7 +2433,7 @@
+         def foo(): return gen
+ 
+         wrapper = foo()
+-        self.assertIsInstance(wrapper, types._GeneratorWrapper)
++        self.assertIsInstance(wrapper, types._GeneratorWrapper)  # ty: ignore[missing-attribute]
+         self.assertIs(wrapper.__await__(), wrapper)
+         # Wrapper proxies duck generators completely:
+         self.assertIs(iter(wrapper), wrapper)
+@@ -2549,16 +2549,16 @@
+                     self._i += 1
+             def throw(self, tp, *exc):
+                 self._i = 100
+-                if tp is not GeneratorExit:
++                if tp is not GeneratorExit:  # ty: ignore[unresolved-reference]
+                     raise tp
+             def close(self):
+-                self.throw(GeneratorExit)
++                self.throw(GeneratorExit)  # ty: ignore[unresolved-reference]
+ 
+         @types.coroutine
+         def foo(): return Generator('spam')
+ 
+         wrapper = foo()
+-        self.assertIsInstance(wrapper, types._GeneratorWrapper)
++        self.assertIsInstance(wrapper, types._GeneratorWrapper)  # ty: ignore[missing-attribute]
+ 
+         async def corofunc():
+             return await foo() + 100
+@@ -2580,7 +2580,7 @@
+         @types.coroutine
+         def foo(): return gen
+         wrapper = foo()
+-        self.assertIsInstance(wrapper, types._GeneratorWrapper)
++        self.assertIsInstance(wrapper, types._GeneratorWrapper)  # ty: ignore[missing-attribute]
+         self.assertIs(wrapper.__await__(), gen)
+ 
+         for name in ('__name__', '__qualname__', 'gi_code',
+@@ -2622,7 +2622,7 @@
+         self.assertIs(foo(), gencoro)
+ 
+     def test_genfunc(self):
+-        import inspect
++        import inspect  # ty: ignore[import-not-found]
+ 
+         def gen(): yield
+         self.assertIs(types.coroutine(gen), gen)
+@@ -2647,7 +2647,7 @@
+         wrapper = coro()
+         self.assertIn('GeneratorWrapper', repr(wrapper))
+         self.assertEqual(repr(wrapper), str(wrapper))
+-        self.assertTrue(set(dir(wrapper)).issuperset({
++        self.assertTrue(set(dir(wrapper)).issuperset({  # ty: ignore[unresolved-reference]
+             '__await__', '__iter__', '__next__', 'cr_code', 'cr_running',
+             'cr_frame', 'cr_suspended', 'gi_code', 'gi_frame', 'gi_running',
+             'gi_suspended', 'send', 'close', 'throw'}))
+@@ -2678,11 +2678,11 @@
+ 
+         with self.assertRaisesRegex(TypeError, 'arg 4'):
+             types.FunctionType(
+-                ex.__code__, {}, "func", 1, None, {'c': 3},
++                ex.__code__, {}, "func", 1, None, {'c': 3},  # ty: ignore[invalid-argument-type]
+             )
+         with self.assertRaisesRegex(TypeError, 'arg 6'):
+             types.FunctionType(
+-                ex.__code__, {}, "func", None, None, 3,
++                ex.__code__, {}, "func", None, None, 3,  # ty: ignore[invalid-argument-type]
+             )
+ 
+ 
+@@ -2720,9 +2720,9 @@
+ 
+     @classmethod
+     def setUpClass(cls):
+-        global interpreters
++        global interpreters  # ty: ignore[unresolved-global]
+         try:
+-            from concurrent import interpreters
++            from concurrent import interpreters  # ty: ignore[import-not-found]
+         except ModuleNotFoundError:
+             raise unittest.SkipTest('subinterpreters required')
+         from test.support import channels  # noqa: F401
+@@ -2772,7 +2772,7 @@
+             with self.subTest(cls=cls, slotattr=attr):
+                 actual = interp_results.pop(key)
+                 self.assertEqual(actual, expected)
+-        self.maxDiff = None
++        self.maxDiff = None  # ty: ignore[invalid-assignment]
+         self.assertEqual(interp_results, {})
+ 
+ 

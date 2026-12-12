@@ -1,26 +1,38 @@
 use std::{
+    collections::BTreeMap,
     fmt::{self, Write as _},
     io::ErrorKind,
     mem,
 };
 
-use monty_types::{ModuleStub, TypeCheckingConfig, TypeCheckingFormat};
+use monty_types::{ModuleFile, ModuleStub, TypeCheckingConfig, TypeCheckingFormat};
 use ruff_db::{
     Db as _,
     diagnostic::{
-        Annotation, Diagnostic, DiagnosticFormat, DiagnosticId, DisplayDiagnosticConfig, DisplayDiagnostics,
-        UnifiedFile,
+        Annotation, Diagnostic, DiagnosticId, DisplayDiagnosticConfig, UnifiedFile,
+        render::{
+            AzureRenderer, ConciseRenderer, FullRenderer, GithubRenderer, GitlabRenderer, JsonLinesRenderer,
+            JsonRenderer, PylintRenderer, RdjsonRenderer, Renderer,
+        },
     },
     file_revision::FileRevision,
     files::{File, system_path_to_file},
-    system::{DbWithTestSystem, DbWithWritableSystem as _, SystemPath, SystemPathBuf},
+    system::{DbWithTestSystem as _, DbWithWritableSystem as _, SystemPath, SystemPathBuf},
 };
 use ruff_python_stdlib::identifiers::is_identifier;
 use ruff_text_size::{TextRange, TextSize};
 use salsa::Setter as _;
 use ty_python_semantic::{Db as _, check_file_unwrap};
 
-use crate::db::{MemoryDb, SRC_ROOT};
+use crate::{
+    db::{MemoryDb, SRC_ROOT},
+    import_files::package_dir,
+};
+
+/// Snippet checked by [`TypeChecker::warm_up`].
+const WARM_UP_SOURCE: &str = include_str!("warm_up.py");
+/// The hyphen makes it an invalid module name, so checked code cannot import the warm-up snippet.
+const WARM_UP_PATH: &str = "monty-warm-up.py";
 
 /// Definition of a source file.
 #[derive(Debug, Clone, Copy)]
@@ -53,8 +65,9 @@ pub struct TypeCheckContext<'a> {
 #[derive(Debug, Default)]
 pub struct TypeChecker {
     db: MemoryDb,
-    touched_files: Vec<TouchedRootFile>,
     next_revision: u128,
+    /// Paths of file dependencies installed for the previous check.
+    import_paths: Vec<SystemPathBuf>,
 }
 
 impl TypeChecker {
@@ -83,6 +96,19 @@ impl TypeChecker {
         self.run_with(python_source, &context, config)
     }
 
+    /// Type checks a snippet touching every builtin, so the database already holds what any later check resolves.
+    ///
+    /// Use it to build a checker ahead of a session; it adds roughly 6 MiB to the checker.
+    /// The snippet is written under a path no import can name, so it stays invisible to checked code.
+    /// `Err` means the snippet no longer type-checks clean against the stubs; the checker is still usable.
+    pub fn warm_up(&mut self) -> Result<(), String> {
+        let source = SourceFile::new(WARM_UP_SOURCE, WARM_UP_PATH);
+        match self.run(&source, None, TypeCheckingConfig::default())? {
+            None => Ok(()),
+            Some(diagnostics) => Err(diagnostics.to_string()),
+        }
+    }
+
     /// [`run`](Self::run) with host module stubs and committed imports.
     /// The prelude precedes the stubs' star import so later bindings shadow imports as at runtime.
     /// Diagnostics use the snippet's original line numbers.
@@ -92,9 +118,22 @@ impl TypeChecker {
         context: &TypeCheckContext<'_>,
         config: TypeCheckingConfig,
     ) -> Result<Option<TypeCheckingDiagnostics<'a>>, String> {
+        self.run_with_imports(python_source, context, &BTreeMap::new(), config)
+    }
+
+    /// Checks the snippet with resolved file modules available for type inference.
+    /// `modules` is keyed by dotted module name; imported bodies are not checked separately.
+    pub fn run_with_imports<'a>(
+        &'a mut self,
+        python_source: &SourceFile<'_>,
+        context: &TypeCheckContext<'_>,
+        modules: &BTreeMap<String, ModuleFile>,
+        config: TypeCheckingConfig,
+    ) -> Result<Option<TypeCheckingDiagnostics<'a>>, String> {
         let src_root = SystemPathBuf::from(SRC_ROOT);
         let main_path = src_root.join(python_source.path);
         let main_source = python_source.source_code;
+        self.install_imports(&src_root, &main_path, modules)?;
 
         for (path, source) in stub_files(context.module_stubs)? {
             self.write_root_file(&src_root.join(path), source)?;
@@ -147,7 +186,7 @@ impl TypeChecker {
             // without all this errors would appear on the wrong line because we injected `from type_stubs import *`
 
             // if we injected the stubs import, we need to write the actual source back to the file in the database
-            self.rewrite_root_file(&main_path, main_source)?;
+            self.write_root_file(&main_path, main_source)?;
             // and then adjust each span in the error message to account for the injected stubs import
             if code_offset > 0 {
                 let offset = TextSize::new(code_offset);
@@ -176,40 +215,65 @@ impl TypeChecker {
         }
     }
 
-    /// Write one root file into the db and remember it for mandatory cleanup.
-    ///
-    /// A path already tracked from an earlier `run` is overwritten rather than
-    /// tracked twice: a session rewrites the same script path on every feed,
-    /// so the tracking list must not grow with the number of feeds.
+    /// Replaces the previous check's file imports rather than retaining unresolved modules.
+    fn install_imports(
+        &mut self,
+        root: &SystemPath,
+        main: &SystemPath,
+        modules: &BTreeMap<String, ModuleFile>,
+    ) -> Result<(), String> {
+        let paths = modules
+            .iter()
+            .map(|(name, file)| {
+                ModuleStub::validate_module(name).map_err(to_string)?;
+                let stem = name.replace('.', "/");
+                let extension = if file.is_stub() { "pyi" } else { "py" };
+                let path = if package_dir(&file.path).is_some() {
+                    root.join(format!("{stem}/__init__.{extension}"))
+                } else {
+                    root.join(format!("{stem}.{extension}"))
+                };
+                Ok((path, file.source.as_str()))
+            })
+            .collect::<Result<BTreeMap<_, _>, String>>()?;
+        if paths.contains_key(&SystemPath::absolute(main, root)) {
+            return Err(format!("script `{main}` collides with an imported module"));
+        }
+        for path in mem::take(&mut self.import_paths) {
+            if !paths.contains_key(&path) {
+                self.remove_import(root, &path)?;
+            }
+        }
+        for (path, source) in paths {
+            self.write_root_file(&path, source)?;
+            self.import_paths.push(path);
+        }
+        Ok(())
+    }
+
+    /// Removes empty ancestor directories so ty cannot resolve a stale namespace package.
+    fn remove_import(&mut self, root: &SystemPath, path: &SystemPath) -> Result<(), String> {
+        self.db.remove_file(path).map_err(to_string)?;
+        let fs = self.db.test_system().memory_file_system();
+        let mut ancestor = path.parent();
+        while let Some(dir) = ancestor.filter(|dir| *dir != root) {
+            match fs.remove_directory(dir) {
+                Ok(()) => ancestor = dir.parent(),
+                Err(err) if err.kind() == ErrorKind::DirectoryNotEmpty => break,
+                Err(err) => return Err(to_string(err)),
+            }
+        }
+        File::sync_path(&mut self.db, path);
+        self.bump_revisions(path);
+        Ok(())
+    }
+
+    /// Write a source file and invalidate cached queries for its path.
     fn write_root_file(&mut self, path: &SystemPathBuf, source: &str) -> Result<File, String> {
         self.db.write_file(path, source).map_err(to_string)?;
         self.bump_revisions(path);
 
-        // The write above succeeded, so interning the path must succeed — otherwise the
-        // file would live in the db but be untracked, poisoning cleanup, hence the panic.
-        let file = system_path_to_file(&self.db, path)
-            .unwrap_or_else(|e| panic!("interning a just-written root file must succeed, DB in an unsafe state: {e}"));
-
-        if !self.touched_files.iter().any(|t| &t.path == path) {
-            self.touched_files.push(TouchedRootFile::new(path.clone(), file));
-        }
-        Ok(file)
-    }
-
-    /// Overwrite the contents of a root file that was previously written via
-    /// [`Self::write_root_file`].
-    ///
-    /// Panics if `path` is not already tracked — the caller would otherwise be
-    /// leaving an untracked write behind that cleanup would miss, so a later
-    /// [`Self::reset`] would leave the file visible to the next session.
-    fn rewrite_root_file(&mut self, path: &SystemPathBuf, source: &str) -> Result<(), String> {
-        assert!(
-            self.touched_files.iter().any(|t| &t.path == path),
-            "rewrite_root_file called for untracked path '{path}' — must call write_root_file first",
-        );
-        self.db.write_file(path, source).map_err(to_string)?;
-        self.bump_revisions(path);
-        Ok(())
+        system_path_to_file(&self.db, path).map_err(to_string)
     }
 
     /// Force a fresh Salsa revision for `path` and its ancestor directories.
@@ -217,8 +281,7 @@ impl TypeChecker {
     /// `write_file` derives the revision from an mtime, and wasm's clock only
     /// ticks once a millisecond, so two writes to one path can share a revision
     /// and the second becomes invisible. Directories need it too — module
-    /// resolution keys off them, so stubs recreated after [`Self::reset`] would
-    /// stay unresolvable.
+    /// resolution keys off them when later feeds add module stubs.
     fn bump_revisions(&mut self, path: &SystemPath) {
         let mut files = Vec::new();
         let mut current = Some(path);
@@ -233,27 +296,6 @@ impl TypeChecker {
             file.set_revision(&mut self.db)
                 .to(FileRevision::new(self.next_revision));
         }
-    }
-
-    /// Remove every file written since the last reset and sync the filesystem
-    /// changes, so the checker can be reused for unrelated code.
-    ///
-    /// Security-critical: without this a recycled worker would let one
-    /// session's modules and stubs resolve while checking the next session's
-    /// code. Each `TouchedRootFile::cleanup` removes its own file and walks its
-    /// ancestor chain up to `SRC_ROOT`, removing any directory that has become
-    /// empty. Shared parent directories collapse naturally once the last file
-    /// inside them is gone. We sync `SRC_ROOT` once at the end so the next
-    /// session cannot observe the previous root directory listing.
-    pub fn reset(&mut self) -> Result<(), String> {
-        let touched_files = mem::take(&mut self.touched_files);
-
-        for touched in touched_files.iter().rev() {
-            touched.cleanup(&mut self.db)?;
-        }
-
-        File::sync_path(&mut self.db, &SystemPathBuf::from(SRC_ROOT));
-        Ok(())
     }
 }
 
@@ -298,29 +340,27 @@ pub struct TypeCheckingDiagnostics<'a> {
 
 impl fmt::Display for TypeCheckingDiagnostics<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let format = match self.config.format {
-            TypeCheckingFormat::Full => DiagnosticFormat::Full,
-            TypeCheckingFormat::Concise => DiagnosticFormat::Concise,
-            TypeCheckingFormat::Azure => DiagnosticFormat::Azure,
-            TypeCheckingFormat::Json => DiagnosticFormat::Json,
-            TypeCheckingFormat::JsonLines => DiagnosticFormat::JsonLines,
-            TypeCheckingFormat::Rdjson => DiagnosticFormat::Rdjson,
-            TypeCheckingFormat::Pylint => DiagnosticFormat::Pylint,
-            TypeCheckingFormat::Gitlab => DiagnosticFormat::Gitlab,
-            TypeCheckingFormat::Github => DiagnosticFormat::Github,
-        };
-
-        let config = DisplayDiagnosticConfig::new("monty")
-            .format(format)
-            .color(self.config.color);
-        DisplayDiagnostics::new(&self.type_checker.db, &config, &self.diagnostics).fmt(f)
+        let config = DisplayDiagnosticConfig::new("monty").color(self.config.color);
+        let db = &self.type_checker.db;
+        let diagnostics = &self.diagnostics;
+        match self.config.format {
+            TypeCheckingFormat::Full => FullRenderer::new(db, &config).render(f, diagnostics),
+            TypeCheckingFormat::Concise => ConciseRenderer::new(db, &config).render(f, diagnostics),
+            TypeCheckingFormat::Azure => AzureRenderer::new(db, &config).render(f, diagnostics),
+            TypeCheckingFormat::Json => JsonRenderer::new(db, &config).render(f, diagnostics),
+            TypeCheckingFormat::JsonLines => JsonLinesRenderer::new(db, &config).render(f, diagnostics),
+            TypeCheckingFormat::Rdjson => RdjsonRenderer::new(db, &config).render(f, diagnostics),
+            TypeCheckingFormat::Pylint => PylintRenderer::new(db, &config).render(f, diagnostics),
+            TypeCheckingFormat::Gitlab => GitlabRenderer::new(db, &config).render(f, diagnostics),
+            TypeCheckingFormat::Github => GithubRenderer::new(db, &config).render(f, diagnostics),
+        }
     }
 }
 
 /// Maps stubs to root-relative `.pyi` paths, creating empty ancestor packages as needed.
 /// For example, `a.b` produces `a/__init__.pyi` and `a/b.pyi`.
 /// Revalidates identifiers because deserialization bypasses `ModuleStub::new`; otherwise
-/// path components could write outside the root that `reset` clears.
+/// path components could otherwise write outside the virtual source root.
 fn stub_files(stubs: &[ModuleStub]) -> Result<Vec<(String, &str)>, String> {
     let mut files: Vec<(String, &str)> = Vec::new();
     let is_package = |module: &str| {
@@ -370,76 +410,6 @@ fn filter_diagnostics(d: &Diagnostic) -> bool {
             d.headline_message(),
             "`await` statement outside of a function" | "`await` outside of an asynchronous function"
         ))
-}
-
-/// File written into a pooled database during one type-check run.
-///
-/// The path is used to remove the file from the in-memory filesystem, and the
-/// interned `File` handle is then synced so Salsa observes the deletion before
-/// the db is returned to the pool.
-#[derive(Debug)]
-struct TouchedRootFile {
-    path: SystemPathBuf,
-    file: File,
-}
-
-impl TouchedRootFile {
-    /// Track a root file and its interned handle for mandatory cleanup.
-    fn new(path: SystemPathBuf, file: File) -> Self {
-        Self { path, file }
-    }
-
-    /// Remove the file from the in-memory filesystem, then walk its ancestor
-    /// chain and remove every directory under `SRC_ROOT` that has become empty.
-    ///
-    /// `remove_directory` requires the directory to be empty, so if two touched
-    /// files live in the same directory the first cleanup hits
-    /// `DirectoryNotEmpty` (silently swallowed) and the second succeeds once its
-    /// file is gone. This gives us correct cleanup without needing to sort paths
-    /// or coordinate across `TouchedRootFile`s.
-    fn cleanup(&self, db: &mut MemoryDb) -> Result<(), String> {
-        match db.memory_file_system().remove_file(&self.path) {
-            Ok(()) => {}
-            Err(err) if err.kind() == ErrorKind::NotFound => {}
-            Err(err) => {
-                return Err(format!(
-                    "Failed to remove pooled type-check file '{}': {err}",
-                    self.path
-                ));
-            }
-        }
-        self.file.sync(db);
-
-        // Walk parents up to but not including SRC_ROOT, removing each empty directory
-        // and syncing its path so Salsa invalidates any cached directory listing.
-        let src_root = SystemPathBuf::from(SRC_ROOT);
-        let mut ancestor = self.path.parent();
-        while let Some(dir) = ancestor
-            && dir != src_root.as_path()
-        {
-            match db.memory_file_system().remove_directory(dir) {
-                Ok(()) => {}
-                // Another touched file still lives in this directory; it will be
-                // removed by a later `cleanup` call. Every ancestor above this
-                // one is necessarily also non-empty (they contain this directory),
-                // so there is no point walking further up.
-                //
-                // `MemoryFileSystem::remove_directory` reports "directory not
-                // empty" as `io::Error::other(...)` (kind `Other`), so we match on
-                // the message rather than on `ErrorKind::DirectoryNotEmpty`.
-                Err(err) if err.to_string().contains("directory not empty") => break,
-                // `NotFound` at this point would mean the directory never existed
-                // or was already removed, both of which indicate a logic bug
-                // (e.g. the same path tracked twice) — fail loudly.
-                Err(err) => {
-                    return Err(format!("Failed to remove pooled type-check directory '{dir}': {err}"));
-                }
-            }
-            File::sync_path(db, dir);
-            ancestor = dir.parent();
-        }
-        Ok(())
-    }
 }
 
 /// Convert a displayable error into the string type used throughout type checking.

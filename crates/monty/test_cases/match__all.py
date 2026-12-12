@@ -622,7 +622,7 @@ try:
             pass
     assert False, 'expected TypeError'
 except TypeError as exc:
-    assert str(exc) == 'called match pattern must be a class'
+    assert str(exc) == 'class pattern must refer to a class'
 
 
 # a repeated attribute is only reported once extraction reaches it
@@ -680,6 +680,18 @@ match 1:
     case _:
         result = 'not an instance'
 assert result == 'not an instance'
+
+# a bad element after an owned name releases the partially collected names
+heap_name = ''.join(['heap_match', '_attribute_name'])
+BadElements.__match_args__ = (heap_name, 1)
+setattr(BadElements, heap_name, 0)
+try:
+    match BadElements():
+        case BadElements(q, r):
+            pass
+    assert False, 'expected TypeError'
+except TypeError as exc:
+    assert str(exc) == '__match_args__ elements must be strings (got int)'
 
 
 # === As patterns ===

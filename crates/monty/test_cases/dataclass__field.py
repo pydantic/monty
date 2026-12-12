@@ -1,3 +1,4 @@
+import sys
 from dataclasses import MISSING, dataclass, field
 
 # === default_factory builds a fresh value per instance ===
@@ -99,20 +100,39 @@ except ValueError as e:
 
 # === MISSING is a singleton compared by identity ===
 assert MISSING is MISSING
-# It is a plain object of its own private type, as CPython's `_MISSING_TYPE()` is.
-assert repr(type(MISSING)) == "<class 'dataclasses._MISSING_TYPE'>"
-assert type(MISSING).__name__ == '_MISSING_TYPE'
 assert isinstance(MISSING, type(MISSING))
 missing_repr = repr(MISSING)
-assert missing_repr.startswith('<dataclasses._MISSING_TYPE object at 0x')
+if sys.platform == 'monty':
+    assert repr(type(MISSING)) == "<class 'dataclasses._MISSING_TYPE'>"
+    assert type(MISSING).__name__ == '_MISSING_TYPE'
+    assert missing_repr.startswith('<dataclasses._MISSING_TYPE object at 0x')
+    metadata_repr = 'mappingproxy({})'
+    constructor_error = "cannot create 'dataclasses._MISSING_TYPE' instances"
+    try:
+        MISSING | int
+        assert False, 'expected TypeError for MISSING | int'
+    except TypeError as e:
+        assert str(e) == "unsupported operand type(s) for |: 'dataclasses._MISSING_TYPE' and 'type'"
+else:
+    assert repr(type(MISSING)) == "<class 'sentinel'>"
+    assert type(MISSING).__name__ == 'sentinel'
+    assert missing_repr == 'MISSING'
+    metadata_repr = 'frozendict()'
+    constructor_error = 'sentinel() takes exactly 1 positional argument (0 given)'
+    assert (MISSING | int).__args__ == (MISSING, int)
+try:
+    type(MISSING)()
+    assert False, 'expected TypeError for type(MISSING)()'
+except TypeError as e:
+    assert str(e) == constructor_error
 assert str(MISSING) == missing_repr
 assert bool(MISSING) is True
 assert MISSING != None
 assert hash(MISSING) == hash(MISSING)
-# An unadopted `field()` has no annotation, so its whole repr matches CPython.
+# An unadopted `field()` has no annotation.
 assert repr(field()) == (
     f'Field(name=None,type=None,default={missing_repr},default_factory={missing_repr},'
-    f'init=True,repr=True,hash=None,compare=True,metadata=mappingproxy({{}}),'
+    f'init=True,repr=True,hash=None,compare=True,metadata={metadata_repr},'
     f'kw_only={missing_repr},doc=None,_field_type=None)'
 )
 # It is what an unset default or factory reads as, on both kinds of field.
@@ -135,7 +155,7 @@ class Adopts:
 
 assert Adopts.__dataclass_fields__['x'] is spec
 assert spec.name == 'x'
-assert spec.type == 'int' or spec.type is int
+assert spec.type is int
 assert Adopts().x == 3
 
 
@@ -293,6 +313,47 @@ def never(self):
 
 Late.__post_init__ = never
 assert Late().a == 1
+
+
+# === An inherited descriptor can hide __post_init__ ===
+class MissingHook:
+    def __get__(self, obj, owner):
+        raise AttributeError('no hook')
+
+
+class HookBase:
+    __post_init__ = MissingHook()
+
+
+@dataclass
+class NoHook(HookBase):
+    x: int
+
+
+assert NoHook(2).x == 2
+
+# === An inherited __post_init__ runs ===
+post_init_log = []
+
+
+class PostInitMixin:
+    def __post_init__(self):
+        post_init_log.append(type(self).__name__)
+
+
+@dataclass
+class FromMixin(PostInitMixin):
+    a: int
+
+
+@dataclass
+class FromDataclassBase(FromMixin):
+    b: int = 2
+
+
+FromMixin(1)
+FromDataclassBase(1)
+assert post_init_log == ['FromMixin', 'FromDataclassBase']
 
 
 # === A field object adopted twice keeps each class's own parameter name ===
