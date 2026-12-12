@@ -71,7 +71,7 @@ async def get_weather_description(
 
 
 agent = Agent(
-    'gateway/anthropic:claude-sonnet-4-5',
+    'gateway/anthropic:claude-sonnet-5-5',
     toolsets=[CodeModeToolset(weather_toolset)],
     deps_type=AsyncClient,
 )
