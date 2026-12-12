@@ -732,6 +732,22 @@ Keep comments and field docstrings to three lines where possible, and function a
 Docstring examples belong on public items, should be at most eight lines, and must run in tests rather than be ignored.
 Python docstrings use Markdown, with single backticks rather than reStructuredText markup.
 
+## Lint checks
+
+Run `uvx prek run --all-files` for a full pass of the repository hooks before submitting a PR.
+The Rust lint hook runs `make lint-rs`, which runs Clippy with warnings as errors and checks imports.
+After Rust changes, run `make format-rs` and use `make lint-rs` for a focused check while iterating.
+Run `make lint-py` after Python changes and `make format-md` and `make lint-md` after Markdown changes.
+
+## Coverage
+
+Use `make testcov` before pushing when you need to see which lines the local Rust tests exercise.
+Open the HTML report at `${CARGO_TARGET_DIR:-target}/llvm-cov/html/index.html` to inspect a changed file.
+
+On a PR, wait for CI to upload coverage for the revision you're reviewing, then run `uv run scripts/codecov_diff.py <PR>`.
+The [coverage skill](.agents/skills/coverage/SKILL.md) explains how to read the patch coverage and uncovered lines.
+Add a focused test when an uncovered line reveals untested behaviour.
+
 ## Tests
 
 Include a regression test for behaviour changes.
@@ -745,8 +761,6 @@ Check CPython compatibility, including exact exception messages; do not merely a
 Do not mark tests as xfail: fix the behaviour or discuss the incompatibility with the maintainers.
 
 Run the relevant tests before submitting a PR.
-Run `make format-rs` and `make lint-rs` after Rust changes, `make lint-py` after Python changes, and
-`make format-md` and `make lint-md` after Markdown changes.
 The sections below cover commands, test formats and binding-specific workflows.
 
 Commands:
