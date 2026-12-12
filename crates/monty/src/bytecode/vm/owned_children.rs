@@ -45,7 +45,7 @@ impl VM<'_> {
         }
         let task = self
             .scheduler
-            .spawn(self.heap, *coroutine, None)
+            .spawn(self.heap, *coroutine, None)?
             .ok_or_else(ExcType::cannot_reuse_already_awaited_coroutine)?;
         self.heap.inc_ref(scope);
         let mut future = ExternalFuture::new_pending(CallId::new(u32::MAX), Some(Value::Ref(scope)));

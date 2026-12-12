@@ -377,7 +377,7 @@ impl<'h> VM<'h> {
                 if coro.get(self.heap).state != CoroutineState::New {
                     return Err(ExcType::cannot_reuse_already_awaited_coroutine());
                 }
-                let Some(child) = self.scheduler.spawn(self.heap, item_id, Some(gather_id)) else {
+                let Some(child) = self.scheduler.spawn(self.heap, item_id, Some(gather_id))? else {
                     return Err(ExcType::cannot_reuse_already_awaited_coroutine());
                 };
                 if let Some((owner, protected)) = lifetime {
@@ -2211,6 +2211,28 @@ impl<'h> VM<'h> {
         self.heap.tracker().check_memory_time().map_err(RunError::from)
     }
 
+    /// Host exceptions are materialized and cached on the future. A task
+    /// wrapping that future also caches the error and wakes every waiter.
+    fn reject_host_future(&mut self, call_id: u32, error: RunError) -> RunResult<()> {
+        let mut copies = 2usize;
+        if let Some(id) = self.scheduler.pending_external(CallId::new(call_id))
+            && let HeapData::ExternalFuture(future) = self.heap.get(id)
+            && let ExternalFutureState::Pending {
+                awaiter: Some(Awaiter::UserTask { task }),
+            } = &future.state
+            && let HeapData::Task(handle) = self.heap.get(*task)
+        {
+            copies = copies.saturating_add(1).saturating_add(handle.awaiters.len());
+        }
+        let required = error.clone_allocation_size().saturating_mul(copies);
+        if let Err(limit) = self.heap.tracker().check_allocation(required) {
+            error.drop_with(self);
+            return Err(limit.into());
+        }
+        self.fail_future(call_id, error);
+        Ok(())
+    }
+
     /// Applies a host result batch; `apply_future_results` owns clock accounting.
     fn apply_future_results_inner(&mut self, results: Vec<(u32, ExtFunctionResult)>) -> RunResult<()> {
         for (call_id, ext_result) in results {
@@ -2233,13 +2255,13 @@ impl<'h> VM<'h> {
                     };
                     self.resolve_future(call_id, value);
                 }
-                ExtFunctionResult::Error(exc) => self.fail_future(call_id, RunError::from(exc)),
+                ExtFunctionResult::Error(exc) => self.reject_host_future(call_id, RunError::from(exc))?,
                 ExtFunctionResult::Future(_) => {}
                 ExtFunctionResult::NotFound(function_name) => {
-                    self.fail_future(call_id, ExtFunctionResult::not_found_exc(&function_name));
+                    self.reject_host_future(call_id, ExtFunctionResult::not_found_exc(&function_name))?;
                 }
                 ExtFunctionResult::ModuleFile(_) => {
-                    self.fail_future(call_id, ExcType::module_file_for_non_import());
+                    self.reject_host_future(call_id, ExcType::module_file_for_non_import())?;
                 }
             }
         }

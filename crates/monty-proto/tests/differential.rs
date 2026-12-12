@@ -752,6 +752,7 @@ fn unknown_exception_names_fall_back_to_exception() {
     let bytes = oracle::Arena {
         node_count: 1,
         nodes: vec![oracle::MontyNode {
+            repr_python_type: None,
             kind: Some(Kind::Exception(oracle::Exception {
                 exc_type: "statistics.FutureError".to_owned(),
                 arg: Some("boom".to_owned()),
@@ -1038,6 +1039,7 @@ fn unknown_class_rules_decode_as_custom() {
         let bytes = oracle::Arena {
             node_count: 1,
             nodes: vec![oracle::MontyNode {
+                repr_python_type: None,
                 kind: Some(Kind::Type(ty)),
             }],
         }

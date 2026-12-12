@@ -235,6 +235,7 @@ impl ChildProc {
     ) -> (Vec<pb::Print>, pb::worker_event::Kind) {
         let (result, values) = ext_result_to_proto(result);
         self.send(pb::client_request::Kind::ResumeFutures(pb::ResumeFutures {
+            native_cancel: None,
             results: vec![pb::FutureResult {
                 call_id,
                 result: Some(result),
@@ -1426,15 +1427,15 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ("'%*d' % (2_000_000, 1)", 2_047_693),
         ("'%.*f' % (1_000_000, 1.0)", 1_176_732),
         // A `%` presentation copies its digits into a builder to add the suffix, refused there.
-        ("f'{0.5:.700000%}'", 1_444_525),
-        ("'%.*d' % (2_000_000, 1)", 2_044_537),
-        ("s = 'x' * 400_000\n'%s%s' % (s, s)", 1_244_894),
-        ("b'%*d' % (2_000_000, 1)", 2_052_755),
-        ("s = b'x' * 400_000\nb'%s%s' % (s, s)", 1_253_085),
-        ("b'x' * 10_000_000", 10_052_735),
-        ("[None] * 1_000_000", 16_044_535),
-        ("2 ** 10_000_000", 10_044_500),
-        ("1 << 10_000_000", 1_294_501),
+        ("f'{0.5:.700000%}'", 1_447_661),
+        ("'%.*d' % (2_000_000, 1)", 2_047_689),
+        ("s = 'x' * 400_000\n'%s%s' % (s, s)", 1_248_022),
+        ("b'%*d' % (2_000_000, 1)", 2_055_891),
+        ("s = b'x' * 400_000\nb'%s%s' % (s, s)", 1_256_229),
+        ("b'x' * 10_000_000", 10_055_879),
+        ("[None] * 1_000_000", 16_047_671),
+        ("2 ** 10_000_000", 10_047_636),
+        ("1 << 10_000_000", 1_297_637),
         // `int / int` scales one operand before dividing; both shift directions are
         // preflighted.
         ("x = 1 << 3_000_000\nx / (x - 1)", 1_548_038),
@@ -1445,14 +1446,14 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ("import math\nmath.comb(9_000_000, 4_500_000)", 2_302_924),
         ("import math\nmath.perm(4_000_000, 2_000_000)", 11_052_924),
         // `math.lcm` of two large coprime ints is a product, preflighted like `*`.
-        ("import math\nx = 1 << 2_000_000\nmath.lcm(x + 1, x - 1)", 1_300_095),
-        ("('a' * 1000).replace('a', 'b' * 2000)", 1_071_770),
+        ("import math\nx = 1 << 2_000_000\nmath.lcm(x + 1, x - 1)", 1_303_795),
+        ("('a' * 1000).replace('a', 'b' * 2000)", 1_074_898),
         // Every `%Z` copies the zone name into a `StringBuilder`, refused at a
         // capacity doubling like the formatter cases above: fixed-size pushes
         // make that step deterministic. Formatting borrows the receiver's zone name.
         (
             "from datetime import datetime, timezone, timedelta\ntz = timezone(timedelta(0), 'n' * 100_000)\ndatetime(2024, 1, 1, tzinfo=tz).strftime('%Z' * 5_000)",
-            1_157_497,
+            1_160_625,
         ),
         // Bulk container clones: `+=` preflights the temp clone plus the target
         // growth, `+` preflights each side's clone.
@@ -1465,27 +1466,27 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // The other container reprs poll the same way, each from its own loop.
         (
             "s = 'x' * 200\nd = dict.fromkeys(range(5_000), s)\nlen(repr(d))",
-            1_498_798,
+            1_289_894,
         ),
         // The mapping copy reserves 4,000 entries instead of retaining the
         // 4,096-entry buffer from incremental insertion, lowering repr's baseline.
         (
             "from collections import Counter\ns = 'x' * 200\nc = Counter({(i, s): 1 for i in range(4_000)})\nlen(repr(c))",
-            1_059_369,
+            1_062_497,
         ),
         (
             "import functools\ns = 'x' * 200\np = functools.partial(print, *([s] * 5_000))\nlen(repr(p))",
-            1_341_605,
+            1_137_734,
         ),
         (
             "import functools\ns = 'x' * 400\np = functools.partial(print, **{f'k{i}': s for i in range(2_500)})\nlen(repr(p))",
-            1_393_241,
+            1_101_288,
         ),
-        ("s = 'x' * 200\ng = list[(s,) * 5_000]\nlen(repr(g))", 1_177_212),
+        ("s = 'x' * 200\ng = list[(s,) * 5_000]\nlen(repr(g))", 1_816_198),
         // Includes the retained generator and frozen collection code compiled for tuple().
         (
             "import typing\ns = 'x' * 600\nu = typing.Union[tuple(list[i, s] for i in range(2_000))]\nlen(repr(u))",
-            1_537_491,
+            1_112_993,
         ),
         // `dict | dict` snapshots the left pairs and builds the merged dict
         // while that snapshot is live, so both are preflighted together.
@@ -1497,86 +1498,86 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // is preflighted like any other bulk container copy.
         (
             "import functools\ndef f(*a):\n    return 0\np = functools.partial(f, *range(20_000))\njunk = [None] * 40_000\np()",
-            1_329_354,
+            1_332_642,
         ),
         // Reading `p.args` / `p.keywords` rebuilds them in full, so both are
         // preflighted like any other bulk container copy.
         (
             "import functools\ndef f(*a):\n    return 0\np = functools.partial(f, *range(20_000))\njunk = [0] * 40_000\np.args",
-            1_329_498,
+            1_332_786,
         ),
         (
             "import functools\ndef f(**k):\n    return 0\np = functools.partial(f, **{str(i): i for i in range(6_000)})\njunk = [0] * 30_000\np.keywords",
-            1_105_672,
+            1_108_960,
         ),
         // A `typing` alias copies its subscript into its `__args__`, and a class's
         // `__annotations__` copies the namespace into the dict the annotations
         // evaluate under; both are preflighted like any container copy.
-        ("from typing import Tuple\nTuple[(None,) * 40_000]", 1_328_439),
+        ("from typing import Tuple\nTuple[(None,) * 40_000]", 1_331_567),
         (
             "class C:\n    x: int\nfor i in range(16_000):\n    setattr(C, str(i), i)\nC.__annotations__",
-            1_150_326,
+            1_183_188,
         ),
         // `Literal` copies its values to deduplicate them, `Callable` its
         // parameter list; both copies are preflighted.
-        ("from typing import Literal\nLiteral[(None,) * 40_000]", 1_328_451),
-        ("from typing import Callable\nCallable[[None] * 40_000, int]", 1_328_489),
+        ("from typing import Literal\nLiteral[(None,) * 40_000]", 1_331_579),
+        ("from typing import Callable\nCallable[[None] * 40_000, int]", 1_331_617),
         // `__metadata__` copies an `Annotated` alias's metadata, preflighted too.
         (
             "from typing import Annotated\nmeta = (None,) * 12_000\na = Annotated[(int,) + meta]\njunk = [None] * 30_000\na.__metadata__",
-            1_175_222,
+            1_178_350,
         ),
         // Flattening a nested `Annotated` copies both aliases' arguments into
         // one buffer, preflighted as a whole.
         (
             "from typing import Annotated\nmeta = (None,) * 12_000\ninner = Annotated[(int,) + meta]\nAnnotated[(inner,) + meta]",
-            1_411_475,
+            1_414_603,
         ),
         // Comparing or hashing a `Literal` copies its values again, so an alias
         // that fits is refused when the copy would not.
         (
             "from typing import Literal\nL = Literal[tuple(range(10_000))]\njunk = [None] * 40_000\nL == L",
-            1_111_133,
+            1_114_261,
         ),
         (
             "from typing import Literal\nL = Literal[tuple(range(10_000))]\njunk = [None] * 40_000\nhash(L)",
-            1_111_134,
+            1_114_262,
         ),
         // `deque.extend` preflights exact-hint iterators up front.
         (
             "from collections import deque\nd = deque()\nd.extend(range(1_000_000))",
-            16_046_344,
+            16_049_472,
         ),
         // `re.finditer` preflights the matches it builds from its scanned spans as a whole.
-        ("import re\nre.finditer('ab', 'ab ' * 10_000)", 3_220_679),
-        ("import re\nre.finditer('(a)(b)', 'ab ' * 10_000)", 4_599_525),
+        ("import re\nre.finditer('ab', 'ab ' * 10_000)", 2_721_959),
+        ("import re\nre.finditer('(a)(b)', 'ab ' * 10_000)", 3_601_093),
         // A callable `re.sub` preflights its match objects and its copy of the subject together.
         (
             "import re\ns = 'a' * 1_500 + 'b' * 400_000\nre.sub('a', lambda m: '', s)",
-            1_414_358,
+            1_418_000,
         ),
         // A split's piece buffer is grown under the same checks as `re.split`'s.
         ("('ab,' * 100_000).split(',')", 1_396_408),
         ("('ab,' * 100_000).rsplit(',')", 1_396_409),
-        ("(b'ab ' * 100_000).split()", 1_404_498),
-        ("(b'ab,' * 100_000).rsplit(b',')", 1_404_633),
+        ("(b'ab ' * 100_000).split()", 1_057_048),
+        ("(b'ab,' * 100_000).rsplit(b',')", 1_057_181),
         // Empty lines allocate no heap entry, so only the line buffer's growth check sees them.
         ("('\\n' * 200_000).splitlines()", 1_296_274),
         // `str.translate` grows its output through a builder on lookup misses too, not only for mapped values.
         (
             "s = 'a' + 'b' * 240_000\nlen(s.translate({97: 'x' * 240_000}))",
-            1_245_188,
+            1_248_550,
         ),
         // The JSON encoder preflights each doubling of its output buffer.
-        ("import json\njson.dumps(['x' * 1000] * 2000)", 1_106_404),
+        ("import json\njson.dumps(['x' * 1000] * 2000)", 1_109_532),
         // A validated JSON array is far larger than its text: the output list
         // preflights each doubling like `List.append`.
         (
             "from pydantic import TypeAdapter\nTypeAdapter(list[int]).validate_json('[' + '1,' * 150_000 + '1]')",
-            1_172_300,
+            1_174_909,
         ),
         // `randbytes` charges its word buffer and the byte buffer it fills.
-        ("import random\nrandom.seed(0)\nrandom.randbytes(600_000)", 1_250_629),
+        ("import random\nrandom.seed(0)\nrandom.randbytes(600_000)", 1_253_757),
         // A `range` population can be as long as `i64::MAX` while costing nothing,
         // so `sample` must saturate its size arithmetic and refuse the pick buffer.
         (
@@ -1587,58 +1588,58 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // that result past the limit while the counter and its pairs still fit.
         (
             "import statistics\njunk = [None] * 12_000\nstatistics.multimode(range(8_000))",
-            1_098_102,
+            1_101_230,
         ),
         // An io stream's buffer is preflighted at each doubling, including through `print(file=)`.
         (
             "import _io\ns = 'x' * 300_000\nb = _io.StringIO()\nfor _ in range(3):\n    b.write(s)",
-            1_246_590,
+            1_250_137,
         ),
         (
             "import _io\ns = 'x' * 300_000\nb = _io.StringIO()\nfor _ in range(3):\n    print(s, file=b)",
-            1_246_742,
+            1_250_231,
         ),
         (
             "import _io\ns = b'x' * 300_000\nb = _io.BytesIO()\nfor _ in range(3):\n    b.write(s)",
-            1_254_799,
+            1_258_346,
         ),
         // `readlines` grows its list under the same checks as `splitlines`.
-        ("import _io\n_io.StringIO('\\n' * 100_000).readlines()", 1_194_779),
-        ("import _io\n_io.BytesIO(b'\\n' * 100_000).readlines()", 1_065_226),
+        ("import _io\n_io.StringIO('\\n' * 100_000).readlines()", 1_198_335),
+        ("import _io\n_io.BytesIO(b'\\n' * 100_000).readlines()", 1_068_783),
         // A write past the end of an io stream pads the gap, which is preflighted.
         (
             "import _io\ns = _io.StringIO()\ns.seek(10_000_000)\ns.write('x')",
-            10_046_477,
+            10_050_035,
         ),
         (
             "import _io\nb = _io.BytesIO()\nb.seek(10_000_000)\nb.write(b'x')",
-            10_054_686,
+            10_058_244,
         ),
         // Copying a stream's buffer out is preflighted: the copy can match the whole budget.
         (
             "import _io\nb = _io.BytesIO()\nb.seek(600_000)\nb.write(b'x')\nb.getvalue()",
-            1_254_769,
+            1_258_262,
         ),
         (
             "import _io\nb = _io.BytesIO()\nb.seek(600_000)\nb.write(b'x')\nb.seek(0)\nb.read()",
-            1_254_783,
+            1_258_276,
         ),
         (
             "import _io, copy\nb = _io.BytesIO()\nb.seek(600_000)\nb.write(b'x')\ncopy.copy(b)",
-            1_255_491,
+            1_258_708,
         ),
         (
             "import _io\ns = _io.StringIO()\ns.seek(600_000)\ns.write('x')\ns.getvalue()",
-            1_246_560,
+            1_250_053,
         ),
         (
             "import _io\ns = _io.StringIO()\ns.seek(600_000)\ns.write('x')\ns.seek(0)\ns.readline()",
-            1_246_578,
+            1_250_079,
         ),
         // `newline='\r\n'` can double the text it translates, so the copy and its translation are preflighted.
         (
             "import _io\nt = '\\n' * 400_000\n_io.StringIO(newline='\\r\\n').write(t)",
-            1_646_558,
+            1_650_071,
         ),
         // `itertools.batched` preflights one batch, capped at `n`.
         (
@@ -1659,36 +1660,36 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // A SHAKE digest preflights its output; `hexdigest` also counts the raw
         // digest it keeps live while encoding, so a length whose hex alone
         // would fit is still refused.
-        ("import hashlib\nhashlib.shake_128().digest(2_000_000)", 2_049_380),
-        ("import hashlib\nhashlib.shake_128().hexdigest(400_000)", 1_249_381),
+        ("import hashlib\nhashlib.shake_128().digest(2_000_000)", 2_052_508),
+        ("import hashlib\nhashlib.shake_128().hexdigest(400_000)", 1_252_509),
         // A csv record copies its fields' text into the line, refused at a capacity
         // doubling like the formatter cases above.
         (
             "import csv\nclass S:\n    def write(self, t):\n        pass\ns = 'x' * 400_000\ncsv.writer(S()).writerow([s, s])",
-            1_252_826,
+            1_256_202,
         ),
         // A `DictReader` row's dict is sized from `fieldnames` up front, preflighted like a
         // dict copy.
         (
             "import csv\nnames = list(range(30_000))\nnext(csv.DictReader(['x'], fieldnames=names))",
-            1_969_315,
+            1_972_443,
         ),
         // A list `fieldnames` is copied per row, and the keys of a row dict are copied for
         // the `extrasaction='raise'` check: both bulk copies are preflighted.
         (
             "import csv\nclass S:\n    def write(self, t):\n        pass\nnames = [None] * 40_000\ncsv.DictWriter(S(), names).writerow({})",
-            1_332_863,
+            1_336_239,
         ),
         // Reserve the wide row up front so it fits and the key copy is what fails.
         (
             "import csv\nclass S:\n    def write(self, t):\n        pass\nrow = dict.fromkeys(range(13_000))\ncsv.DictWriter(S(), []).writerow(row)",
-            1_063_956,
+            1_067_332,
         ),
         // A key can return an existing repr; copying repeated reprs into the error
         // message must still respect the budget.
         (
             "import csv\nclass S:\n    def write(self, t):\n        pass\ntext = 'x' * 400_000\nclass Key:\n    def __repr__(self):\n        return text\nrow = {Key(): None, Key(): None}\ncsv.DictWriter(S(), []).writerow(row)",
-            1_258_255,
+            1_259_686,
         ),
         // `decimal` preflights results whose size scales with an exponent or the
         // precision: an integer conversion, `f` formatting, and division, `sqrt`,
@@ -1723,7 +1724,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         "from dataclasses import dataclass\ns = 'x' * 6_000\n@dataclass\nclass C:\n{fields}c = C(*([s] * 200))\nlen(repr(c))"
     );
     let cases = cases.map(|(code, expected)| (code.to_owned(), expected));
-    for (code, expected) in cases.into_iter().chain([(dataclass, 1_250_823)]) {
+    for (code, expected) in cases.into_iter().chain([(dataclass, 1_254_711)]) {
         let code = code.as_str();
         let mut child = ChildProc::spawn();
         child.create_repl_with(configure_with_max_memory(1024 * 1024));
@@ -1989,7 +1990,9 @@ async def main():
     except ValueError:
         pass
     junk = 'y' * (32 * 1024 * 1024)
-    task.exception()
+    # The fork preserves exception identity. Only re-raising copies the traceback.
+    assert task.exception() is task.exception()
+    task.result()
     return 1
 
 asyncio.run(main())",
@@ -2174,7 +2177,7 @@ fn dict_writer_rows_are_rejected_before_the_hard_limit() {
     let error = expect_error(event);
     assert_eq!(error.exc_type, "MemoryError", "{code}");
     let message = error.message.expect("MemoryError should have a message");
-    assert_reported_usage(&message, 1_209_676, code);
+    assert_reported_usage(&message, 1_212_388, code);
     assert_eq!(child.feed_complete("1 + 1"), MontyObject::int(2), "{code}");
     child.shutdown();
 }
@@ -2235,7 +2238,7 @@ fn expandvars_growth_is_rejected_before_the_hard_limit() {
     let error = expect_error(event);
     assert_eq!(error.exc_type, "MemoryError", "{code}");
     let message = error.message.expect("MemoryError should have a message");
-    assert_reported_usage(&message, 1_118_207, code);
+    assert_reported_usage(&message, 1_121_474, code);
     assert_eq!(child.feed_complete("1 + 1"), MontyObject::int(2), "{code}");
     child.shutdown();
 }

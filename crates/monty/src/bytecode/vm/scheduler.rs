@@ -675,9 +675,27 @@ impl Scheduler {
     /// **owning** references held by the new task; the matching `dec_ref`
     /// happens in [`Scheduler::cancel_task`]. It takes `gather_id` rather than
     /// a ready-made `Awaiter` so the `None` return above has nothing to unwind.
-    pub fn spawn(&mut self, heap: &Heap, coroutine_id: HeapId, gather_id: Option<HeapId>) -> Option<TaskId> {
+    pub fn spawn(
+        &mut self,
+        heap: &HeapReader<'_>,
+        coroutine_id: HeapId,
+        gather_id: Option<HeapId>,
+    ) -> RunResult<Option<TaskId>> {
         if self.coroutine_to_task.contains_key(&coroutine_id) {
-            return None;
+            return Ok(None);
+        }
+
+        // Rehashing keeps both tables live. A Task owns enough scheduler state
+        // that one resize can cross the hard limit before the next VM poll.
+        // Check before issuing an ID or taking any coroutine or gather owners.
+        if self.tasks.len() == self.tasks.capacity() {
+            // The table doubles its power-of-two bucket count and stores one
+            // control byte per bucket, plus a trailing group of control bytes.
+            let buckets = self.tasks.capacity().next_power_of_two().saturating_mul(2);
+            let bytes = buckets
+                .saturating_mul(size_of::<(TaskId, Task)>() + 1)
+                .saturating_add(16);
+            heap.tracker().check_allocation(bytes)?;
         }
 
         let task_id = TaskId::new(self.next_task_id);
@@ -711,7 +729,7 @@ impl Scheduler {
         self.coroutine_to_task.insert(coroutine_id, task_id);
         self.ready_queue.push_back(task_id);
 
-        Some(task_id)
+        Ok(Some(task_id))
     }
 
     /// Gets the next ready task from the queue.

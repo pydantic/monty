@@ -202,6 +202,15 @@ result"
             .resume(MontyObject::file_handle(file_handle("/x", "r")), PrintWriter::Disabled)
             .unwrap();
         let bytes = dump("test.py", None, &[], SessionRef::Running(&progress)).unwrap();
+        // Complete the original as well as the independently loaded copies.
+        let original = progress
+            .into_os_call()
+            .unwrap()
+            .resume(MontyObject::string("a\nb"), PrintWriter::Disabled)
+            .unwrap()
+            .into_complete()
+            .unwrap();
+        assert_eq!(original, nonempty);
         for (reply, expected) in [
             (MontyObject::string("a\nb").into(), nonempty),
             (MontyObject::string("").into(), empty),

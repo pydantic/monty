@@ -37,7 +37,7 @@ impl<'h> VM<'h> {
         }
         let task = self
             .scheduler
-            .spawn(self.heap, *coroutine, None)
+            .spawn(self.heap, *coroutine, None)?
             .ok_or_else(ExcType::cannot_reuse_already_awaited_coroutine)?;
         let mut future = ExternalFuture::new_pending(CallId::new(u32::MAX), None);
         self.heap.inc_ref(*coroutine);
@@ -179,6 +179,7 @@ impl<'h> VM<'h> {
                 }
                 ExternalFutureState::Failed(error) => {
                     if name == "result" || public.cancelled {
+                        self.heap.tracker().check_allocation(error.clone_allocation_size())?;
                         return Err(error.clone_with_heap(self.heap));
                     }
                     let RunError::Exc(error) = error else {
@@ -308,6 +309,20 @@ impl<'h> VM<'h> {
         // Task outcomes depend on the exception type, not cancellation origin.
         // Exact signal identity is only needed when a scope suppresses its own signal.
         let cancelled = matches!(&result, Err(error) if error.is_catchable(ExcType::CancelledError));
+        // The cache and all pending joins keep their traceback copies alive
+        // together. Refuse the batch before detaching any scheduler owners.
+        if let Err(error) = &result {
+            let id = self.scheduler.get_task_mut(task).child_result.expect("outcome root");
+            let HeapData::ExternalFuture(future) = self.heap.get(id) else {
+                unreachable!()
+            };
+            let joins = future.public_task.as_ref().expect("public task").waiters.len();
+            let required = error.clone_allocation_size().saturating_mul(joins.saturating_add(1));
+            if let Err(limit) = self.heap.tracker().check_allocation(required) {
+                result.unwrap_err().drop_with(self);
+                return Err(limit.into());
+            }
+        }
         let record = self.scheduler.get_task_mut(task);
         let group = record.group_parent;
         let id = record.child_result.take().expect("outcome root");
