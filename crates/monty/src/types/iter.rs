@@ -133,15 +133,13 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, SequenceIterator> {
         defer_drop!(source, vm);
         match source.py_getitem(&Value::Int(index), vm) {
             Ok(item) => {
-                // `__getitem__` can exhaust this iterator via a recursive `next()` and still
-                // return an item. Only advance from the original index if we're still active.
+                // Advance from the original index, even if a recursive `next()` advanced it too.
                 if let SequenceIterator::Active { index: next, .. } = self.get_mut(vm.heap) {
                     *next = index + 1;
                 }
                 Ok(Some(CallResult::Value(item)))
             }
             // Only `IndexError` and `StopIteration` signal exhaustion.
-            // Other exceptions propagate without advancing the index.
             Err(error) if error.is_catchable(ExcType::IndexError) || error.is_stop_iteration() => {
                 // Only the first call to observe exhaustion owns the reference to release.
                 let previous = mem::replace(self.get_mut(vm.heap), SequenceIterator::Exhausted);
@@ -150,6 +148,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, SequenceIterator> {
                 }
                 Ok(None)
             }
+            // Other exceptions propagate without advancing the index.
             Err(error) => Err(error),
         }
     }
