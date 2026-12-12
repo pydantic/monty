@@ -1572,19 +1572,16 @@ struct BytesReplaceArgs {
     count: Value,
 }
 
-/// Maximum bytes transformed between deadline checks in a fixed-size replacement.
-pub(super) const REPLACE_CHUNK: usize = 4096;
+/// Poll every 4 KiB during fixed-size replacement, or process the whole input without a deadline.
+pub(super) fn replacement_chunk_size(tracker: &ResourceTracker) -> usize {
+    if tracker.has_time_limit() { 4096 } else { usize::MAX }
+}
 
 /// Copies and substitutes in one pass so large inputs reach the first deadline check promptly.
 pub(super) fn replace_byte(bytes: &[u8], from: u8, to: u8, tracker: &ResourceTracker) -> RunResult<Vec<u8>> {
     tracker.check_pending_allocation(bytes.len())?;
     let mut result = try_vec_with_capacity(bytes.len())?;
-    let block = if tracker.has_time_limit() {
-        REPLACE_CHUNK
-    } else {
-        usize::MAX
-    };
-    for chunk in bytes.chunks(block) {
+    for chunk in bytes.chunks(replacement_chunk_size(tracker)) {
         result.extend(chunk.iter().map(|&byte| if byte == from { to } else { byte }));
         tracker.check_time()?;
     }
