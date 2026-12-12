@@ -826,6 +826,8 @@ class Sequence:
 seq_it = iter(Sequence())
 seq_keys = {seq_it: type(seq_it)}
 next(seq_it)
+spent = iter(Sequence())
+list(spent)
 ";
     repl.feed_run(setup, vec![], PrintWriter::Disabled).unwrap();
     let bytes = dump("sequence.py", None, &[], SessionRef::Idle(&repl)).unwrap();
@@ -836,6 +838,7 @@ next(seq_it)
 assert seq_keys[seq_it] is type(seq_it)
 assert type(seq_it) is not iter
 assert list(seq_it) == [20]
+assert next(spent, None) is None
 ";
     restored.feed_run(checks, vec![], PrintWriter::Disabled).unwrap();
 }

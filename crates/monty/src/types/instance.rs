@@ -2,7 +2,7 @@ use std::{borrow::Cow, fmt::Write, mem};
 
 use monty_types::MontyUuid;
 
-use super::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, descriptor};
+use super::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, descriptor, iter::SequenceIterator};
 use crate::{
     args::{ArgValues, KwargsValues},
     boundary_uuid::create_uuid,
@@ -104,7 +104,7 @@ impl<'h> HeapObjectRead<'h, Instance> {
                 call_member_bound(member, self.id(), ArgValues::Empty, vm)
             }
         } else if class_defines(class_id, "__getitem__", vm) {
-            let iterator = super::iter::SequenceIterator::new(self.id());
+            let iterator = SequenceIterator::new(self.id());
             vm.heap.inc_ref(self.id());
             Ok(CallResult::Value(Value::allocate(iterator, vm.heap)))
         } else {

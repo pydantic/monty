@@ -107,3 +107,18 @@ recursive = Recursive()
 assert next(recursive.items) == 0
 assert next(recursive.items) == 1
 assert recursive.calls == [0, 0, 1]
+
+
+# The outer call can return a value after the inner call exhausts the iterator.
+class ExhaustDuringLookup(Recursive):
+    def __getitem__(self, index):
+        self.calls.append(index)
+        if len(self.calls) == 1:
+            return next(self.items, 42)
+        raise IndexError
+
+
+nested = ExhaustDuringLookup()
+assert next(nested.items) == 42
+assert next(nested.items, None) is None
+assert nested.calls == [0, 0]
