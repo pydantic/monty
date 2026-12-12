@@ -1202,8 +1202,8 @@ impl<'h> VM<'h> {
     /// entering the loop): re-checks both resource limits so an
     /// overshoot that arose after the run loop's last amortized check — or
     /// was swallowed by a truncating caller (repr's `...[timeout]`) — cannot
-    /// escape as a successful result. Consumes a discarded success so its
-    /// heap refcounts are released rather than leaked.
+    /// escape as a successful result. Release either discarded outcome,
+    /// including the guest exception displaced by a resource error.
     pub(crate) fn finish_host_turn<T: DropWithContext<Self>>(
         &mut self,
         result: Result<T, RunError>,
@@ -1228,10 +1228,7 @@ impl<'h> VM<'h> {
         match self.heap.tracker().check_memory_time() {
             Ok(()) => result,
             Err(e) => {
-                match result {
-                    Ok(value) => value.drop_with(self),
-                    Err(error) => error.drop_with(self),
-                }
+                result.drop_with(self);
                 Err(e.into())
             }
         }

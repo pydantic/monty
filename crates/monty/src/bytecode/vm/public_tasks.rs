@@ -341,22 +341,12 @@ impl VM<'_> {
                     }
                 }
             }
-            match &result {
-                Ok(value) => {
-                    self.deliver_awaiter_success(waiter, value.clone_with_heap(self.heap));
-                }
-                Err(error) => {
-                    self.deliver_awaiter_failure(waiter, error.clone_with_heap(self.heap));
-                }
-            }
+            self.deliver_awaiter_result(Some(waiter), self.clone_outcome(&result));
         }
         if !failed_group && let Some(group) = group {
             self.task_group_child_completed(group, false);
         }
-        match result {
-            Ok(value) => value.drop_with(self),
-            Err(error) => error.drop_with(self),
-        }
+        result.drop_with(self);
         Value::Ref(id).drop_with(self);
         let mut owners: Vec<_> = self
             .scheduler

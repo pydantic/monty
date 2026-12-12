@@ -275,7 +275,7 @@ impl VM<'_> {
         self.heap.inc_ref(gather);
         let route = Awaiter::GatherSlot { gather, source: gather };
         assert_eq!(
-            self.deliver_awaiter_failure(route, ExcType::value_error("undelivered-gather")),
+            self.deliver_awaiter_result(Some(route), Err(ExcType::value_error("undelivered-gather"))),
             Some(task)
         );
         assert_eq!(
@@ -307,7 +307,7 @@ impl VM<'_> {
     pub(crate) fn ownership_probe_join_delivery(&mut self) {
         let owner = TaskId::default();
         let id = self.scheduler.get_task_mut(owner).pending_join.expect("pending join");
-        let delivered = self.deliver_awaiter_failure(Awaiter::Task(owner), ExcType::value_error("probe"));
+        let delivered = self.deliver_awaiter_result(Some(Awaiter::Task(owner)), Err(ExcType::value_error("probe")));
         assert_eq!(delivered, Some(owner));
         let HeapData::ExternalFuture(future) = self.heap.get(id) else {
             unreachable!()

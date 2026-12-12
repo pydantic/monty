@@ -70,6 +70,15 @@ impl<C, U: DropWithContext<C>> DropWithContext<C> for Option<U> {
     }
 }
 
+impl<C, T: DropWithContext<C>, E: DropWithContext<C>> DropWithContext<C> for Result<T, E> {
+    fn drop_with(self, ctx: &mut C) {
+        match self {
+            Ok(value) => value.drop_with(ctx),
+            Err(error) => error.drop_with(ctx),
+        }
+    }
+}
+
 impl<C, U: DropWithContext<C>> DropWithContext<C> for Vec<U> {
     fn drop_with(self, ctx: &mut C) {
         for value in self {

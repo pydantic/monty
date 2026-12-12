@@ -172,7 +172,7 @@ impl VM<'_> {
                 _ => unreachable!("blocked task must own a wait route"),
             }
         }
-        self.deliver_awaiter_failure(Awaiter::Task(task), signal);
+        self.deliver_awaiter_result(Some(Awaiter::Task(task)), Err(signal));
         None
     }
 }

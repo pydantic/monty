@@ -1708,6 +1708,51 @@ await asyncio.gather(g, sibling())
     assert_eq!(exc.exc_type(), ExcType::ValueError);
 }
 
+/// Each adopted wait completes the next without running Python. Restoring
+/// such a chain must not turn guest depth into native call depth on delivery.
+#[test]
+fn restored_wait_chain_delivers_success_and_failure_on_worker_stack() {
+    run_on_a_worker_stack(|| {
+        let call = start_external(
+            r"
+import asyncio
+leaf = task = asyncio.create_task(exchange('leaf'))
+for _ in range(2000):
+    task = asyncio.create_task(asyncio.wait([task]))
+outer, left, right = await asyncio.gather(task, leaf, leaf, return_exceptions=True)
+done, pending = outer
+assert len(done) == 1 and not pending
+assert left is right
+if leaf.exception() is None:
+    assert left is leaf.result()
+    assert left == [42]
+    status = 'success'
+else:
+    assert left is leaf.exception()
+    assert isinstance(left, ValueError)
+    assert str(left) == 'failure'
+    status = 'failure'
+status
+",
+        )
+        .into_function_call()
+        .unwrap();
+        let id = call.call_id;
+        let progress = call.resume_pending(PrintWriter::Disabled).unwrap();
+        let bytes = dump("test.py", None, &[], SessionRef::Running(&progress)).unwrap();
+        let Session::Running(restored) = Dump::load(&bytes).unwrap().state else {
+            panic!("expected a suspended wait chain")
+        };
+        let success = ExtFunctionResult::Return(MontyObject::list([MontyObject::int(42)]));
+        let failure = ExtFunctionResult::Error(MontyException::new(ExcType::ValueError, Some("failure".into())));
+        for (branch, reply, expected) in [(progress, success, "success"), (*restored, failure, "failure")] {
+            let wait = branch.into_resolve_futures().unwrap();
+            let outcome = wait.resume(vec![(id, reply)], PrintWriter::Disabled).unwrap();
+            assert_eq!(outcome.into_complete().unwrap(), MontyObject::string(expected));
+        }
+    });
+}
+
 /// Propagating a failure through deeply nested gather waiters must not recurse
 /// on the native Rust stack.
 #[test]

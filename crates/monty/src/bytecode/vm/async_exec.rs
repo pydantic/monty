@@ -951,29 +951,6 @@ impl<'h> VM<'h> {
         self.heap.dec_ref(timer);
     }
 
-    /// Resolves a child that completed successfully; the wait result ignores
-    /// the child's value because it only reports which children finished.
-    fn resolve_wait_child_success(
-        &mut self,
-        wait_id: HeapId,
-        source: HeapId,
-        value: Value,
-    ) -> Option<(Awaiter, RunResult<Value>)> {
-        value.drop_with(self);
-        self.complete_wait_after_child(wait_id, source, true)
-    }
-
-    /// Resolves a failed child: `wait` completes normally with the child in
-    /// its done set, and only `FIRST_EXCEPTION` looks at the failure flag.
-    fn resolve_wait_child_failure(
-        &mut self,
-        wait_id: HeapId,
-        source: HeapId,
-        _error: &RunError,
-    ) -> Option<(Awaiter, RunResult<Value>)> {
-        self.complete_wait_after_child(wait_id, source, false)
-    }
-
     /// Records a settled child and completes the wait if its condition is met.
     fn complete_wait_after_child(
         &mut self,
@@ -1057,7 +1034,7 @@ impl<'h> VM<'h> {
             // while detaching the original edge and its pending timer.
             let route = Awaiter::user_task(handle, self.heap);
             self.detach_observer(source, TaskId::default());
-            self.deliver_awaiter_failure(route, signal);
+            self.deliver_awaiter_result(Some(route), Err(signal));
         }
     }
 
@@ -1264,33 +1241,23 @@ impl<'h> VM<'h> {
         Value::Ref(wait_id)
     }
 
-    fn record_task_success(&mut self, handle: HeapId, value: &Value) -> Vec<Awaiter> {
+    /// Cache an adopted task's outcome once, taking its observers in registration order.
+    fn record_task_result(&mut self, handle: HeapId, result: &RunResult<Value>) -> Vec<Awaiter> {
         let HeapReadOutput::Task(task) = self.heap.read(handle) else {
-            panic!("record_task_success: handle is not a Task")
+            unreachable!("adopted task handle")
         };
-        if !matches!(task.get(self.heap).state, TaskFutureState::Pending) {
+        if task.get(self.heap).is_done() {
             return Vec::new();
         }
-        let value = value.clone_with_heap(self.heap);
+        let state = match self.clone_outcome(result) {
+            Ok(value) => TaskFutureState::Completed(value),
+            Err(error) => TaskFutureState::Failed(error),
+        };
         let task = task.get_mut(self.heap);
-        task.state = TaskFutureState::Completed(value);
+        task.state = state;
         mem::take(&mut task.awaiters)
     }
 
-    /// Stores `error` on the heap task `handle` and returns its waiters, or an
-    /// empty list when the task already settled.
-    fn record_task_failure(&mut self, handle: HeapId, error: &RunError) -> Vec<Awaiter> {
-        let HeapReadOutput::Task(task) = self.heap.read(handle) else {
-            panic!("record_task_failure: handle is not a Task")
-        };
-        if !matches!(task.get(self.heap).state, TaskFutureState::Pending) {
-            return Vec::new();
-        }
-        let error = error.clone_with_heap(self.heap);
-        let task = task.get_mut(self.heap);
-        task.state = TaskFutureState::Failed(error);
-        mem::take(&mut task.awaiters)
-    }
     /// Selects another task after blocking, or yields to the host with the current context intact.
     pub(super) fn switch_or_yield(&mut self) -> Result<AwaitResult, RunError> {
         if let Some(next_task_id) = self.scheduler.next_ready_task() {
@@ -1335,13 +1302,7 @@ impl<'h> VM<'h> {
             self.task_group_child_completed(group, false);
         }
 
-        let delivery = if let Some(awaiter) = awaiter {
-            self.deliver_awaiter_success(awaiter, result)
-        } else {
-            result.drop_with(self);
-            None
-        };
-
+        let delivery = self.deliver_awaiter_result(awaiter, Ok(result));
         self.cleanup_current_task();
 
         if let Some(parent) = parent {
@@ -1385,12 +1346,7 @@ impl<'h> VM<'h> {
         error.materialize_object(self.heap);
         let retained = self.unreceived_gather_error(task_id, &error);
         let awaiter = self.scheduler.get_task_mut(task_id).awaiter.take();
-        let delivery = if let Some(awaiter) = awaiter {
-            self.deliver_awaiter_failure(awaiter, error)
-        } else {
-            error.drop_with(self);
-            None
-        };
+        let delivery = self.deliver_awaiter_result(awaiter, Err(error));
         if delivery.is_none() {
             if let Some(group) = self.scheduler.get_task_mut(task_id).group_parent
                 && let Some(value) = &retained
@@ -1726,59 +1682,67 @@ impl<'h> VM<'h> {
         Ok(())
     }
 
-    /// Resolves an external future with a value.
-    ///
-    /// Called by the host when an async external call completes. Looks up
-    /// the `ExternalFuture` heap entry for `call_id`, transitions it to
-    /// `Resolved(value)`, and delivers `value` to the awaiter (if any).
     pub fn resolve_future(&mut self, call_id: u32, value: Value) {
-        let call_id = CallId::new(call_id);
+        self.complete_external(CallId::new(call_id), Ok(value));
+    }
 
-        let Some(future_id) = self.scheduler.take_pending_external(call_id) else {
-            value.drop_with(self);
+    pub fn fail_future(&mut self, call_id: u32, error: RunError) {
+        self.complete_external(CallId::new(call_id), Err(error));
+    }
+
+    /// Consume a host reply once. Eager replies need only the cache. A waiting
+    /// task gets its own reference, with the same exception identity on failure.
+    fn complete_external(&mut self, call: CallId, mut result: RunResult<Value>) {
+        let Some(id) = self.scheduler.take_pending_external(call) else {
+            result.drop_with(self);
             return;
         };
-
-        // Ensure future cleaned up on all paths
-        let fut_val = Value::Ref(future_id);
         let this = self;
-        defer_drop!(fut_val, this);
-
-        let HeapReadOutput::ExternalFuture(fut) = this.heap.read(future_id) else {
-            panic!("pending_externals entry doesn't point to an ExternalFuture")
+        let root = Value::Ref(id);
+        defer_drop!(root, this);
+        let HeapReadOutput::ExternalFuture(future) = this.heap.read(id) else {
+            unreachable!("pending host call")
         };
-
-        // `asyncio.sleep(delay, result)`: the host's value was only the
-        // wake-up signal, `result` is what the await produces.
-        let value = match fut.get_mut(this.heap).sleep_result.take() {
-            Some(result) => {
-                value.drop_with(this);
-                result
+        // A successful sleep wakes with the guest's saved value. Rejection
+        // discards that value and propagates the host error instead.
+        if let Some(saved) = future.get_mut(this.heap).sleep_result.take() {
+            match &mut result {
+                Ok(value) => mem::replace(value, saved).drop_with(this),
+                Err(_) => saved.drop_with(this),
             }
-            None => value,
-        };
-        let mut value_guard = DropGuard::new(value, this);
-        let (value, this) = value_guard.as_parts_mut();
-
-        let awaiter_and_value = match &mut fut.get_mut(this.heap).state {
-            ExternalFutureState::Pending { awaiter } => awaiter.take().map(|a| (a, value.clone_with_heap(this.heap))),
-            ExternalFutureState::Resolved(_) | ExternalFutureState::Failed(_) => {
-                panic!("resolve_future: future was already resolved")
-            }
-        };
-
-        let (value, this) = value_guard.into_parts();
-        fut.get_mut(this.heap).state = ExternalFutureState::Resolved(value);
-
-        if let Some((awaiter, value)) = awaiter_and_value {
-            this.deliver_awaiter_success(awaiter, value);
         }
-        drop(fut);
-        if let Some(owner) = this.scheduler.gather_externals.remove(&call_id) {
-            this.scheduler
-                .get_task_mut(owner)
-                .cleanup_externals
-                .retain(|(call, _)| *call != call_id);
+        let ExternalFutureState::Pending { awaiter } = &future.get(this.heap).state else {
+            unreachable!("host future settled twice")
+        };
+        let owner = this.scheduler.gather_externals.remove(&call);
+        let retained = if let Err(error) = &mut result {
+            error.materialize_object(this.heap);
+            match error {
+                RunError::Exc(exc) if owner.is_some() && !this.gather_chain_collects(awaiter.as_ref()) => {
+                    exc.object.as_ref().map(|v| v.clone_with_heap(this.heap))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let waiting = awaiter.is_some();
+        drop(future);
+        let delivery = if waiting {
+            let route = this.settle_task_future(id, &result);
+            this.deliver_awaiter_result(route, result)
+        } else {
+            this.cache_future_result(id, result);
+            None
+        };
+        if let Some(owner) = owner {
+            let task = this.scheduler.get_task_mut(owner);
+            task.cleanup_externals.retain(|(id, _)| *id != call);
+            if delivery.is_none() {
+                task.gather_errors.extend(retained);
+            } else {
+                retained.drop_with(this);
+            }
             this.finish_child_drain(owner);
         }
     }
@@ -1793,24 +1757,31 @@ impl<'h> VM<'h> {
         self.heap.allocate(HeapData::ExternalFuture(Box::new(future)))
     }
 
-    /// Caches one clone of a prepared outcome and transfers its single waiter.
-    /// Callers retain the original result for delivery and decide when to release their root.
-    pub(super) fn settle_task_future(&mut self, id: HeapId, result: &RunResult<Value>) -> Option<Awaiter> {
+    pub(super) fn clone_outcome(&self, result: &RunResult<Value>) -> RunResult<Value> {
+        match result {
+            Ok(value) => Ok(value.clone_with_heap(self.heap)),
+            Err(error) => Err(error.clone_with_heap(self.heap)),
+        }
+    }
+
+    /// Transfer the pending route before any downstream can observe the cache.
+    fn cache_future_result(&mut self, id: HeapId, result: RunResult<Value>) -> Option<Awaiter> {
         let HeapReadOutput::ExternalFuture(future) = self.heap.read(id) else {
-            unreachable!("task completion future")
+            unreachable!("completion future")
         };
-        assert!(matches!(
-            future.get(self.heap).state,
-            ExternalFutureState::Pending { .. }
-        ));
         let state = match result {
-            Ok(value) => ExternalFutureState::Resolved(value.clone_with_heap(self.heap)),
-            Err(error) => ExternalFutureState::Failed(error.clone_with_heap(self.heap)),
+            Ok(value) => ExternalFutureState::Resolved(value),
+            Err(error) => ExternalFutureState::Failed(error),
         };
         let ExternalFutureState::Pending { awaiter } = mem::replace(&mut future.get_mut(self.heap).state, state) else {
-            unreachable!("pending state checked before settlement")
+            unreachable!("future settled twice")
         };
         awaiter
+    }
+
+    /// The task owner keeps the original result for delivery.
+    pub(super) fn settle_task_future(&mut self, id: HeapId, result: &RunResult<Value>) -> Option<Awaiter> {
+        self.cache_future_result(id, self.clone_outcome(result))
     }
 
     /// Resolves a ready barrier once; repeated lifecycle notifications do nothing.
@@ -1824,156 +1795,123 @@ impl<'h> VM<'h> {
         self.settle_task_future(id, &Ok(Value::None))
     }
 
-    /// Consumes an outcome and waiter together, releasing undeliverable owners.
+    /// Deliver in registration order, depth first, even when a wait turns a
+    /// failure into a successful tuple. The first observer list fits inline.
+    /// A chain of single observers consumes no additional native stack.
     pub(super) fn deliver_awaiter_result(
         &mut self,
         awaiter: Option<Awaiter>,
         result: RunResult<Value>,
     ) -> Option<TaskId> {
-        match (awaiter, result) {
-            (Some(awaiter), Ok(value)) => self.deliver_awaiter_success(awaiter, value),
-            (Some(awaiter), Err(error)) => self.deliver_awaiter_failure(awaiter, error),
-            (None, Ok(value)) => {
-                value.drop_with(self);
-                None
-            }
-            (None, Err(error)) => {
-                error.drop_with(self);
-                None
-            }
-        }
-    }
-
-    /// Pushes `value` onto a blocked task's stack and queues it, returning the awakened task.
-    /// Drops the value if the task is gone or its awaitable has already settled.
-    fn deliver_value_to_task(&mut self, task_id: TaskId, value: Value) -> Option<TaskId> {
-        if !self.scheduler.is_blocked(task_id) {
-            value.drop_with(self);
+        let Some(awaiter) = awaiter else {
+            result.drop_with(self);
             return None;
-        }
-
-        let task_is_current = self.scheduler.current_task_id() == Some(task_id) && !self.current_frame.is_parked;
-        if task_is_current {
-            self.stack.push(value);
-        } else {
-            self.scheduler.get_task_mut(task_id).stack.push(value);
-        }
-        self.scheduler.make_ready(task_id, Ok(()), self.heap);
-        Some(task_id)
-    }
-
-    /// Delivers a value through nested gathers, queueing the terminal task if the chain completes.
-    /// Returns the awakened task, or `None` if a gather is pending, a gather already settled,
-    /// or the terminal task no longer awaits a result.
-    pub(super) fn deliver_awaiter_success(&mut self, mut awaiter: Awaiter, mut value: Value) -> Option<TaskId> {
-        let this = self;
-        loop {
-            match awaiter {
-                Awaiter::Task(t) => return this.deliver_value_to_task(t, value),
-                Awaiter::WaitSlot { wait, source } => {
-                    let guard = Value::Ref(wait);
-                    defer_drop!(guard, this);
-                    let (next, result) = this.resolve_wait_child_success(wait, source, value)?;
-                    awaiter = next;
-                    value = match result {
-                        Ok(v) => v,
-                        Err(e) => return this.deliver_awaiter_failure(awaiter, e),
-                    };
-                }
-                Awaiter::UserTask { task } => {
-                    let waiters = this.record_task_success(task, &value);
-                    this.heap.dec_ref(task);
-                    let mut first = None;
-                    for waiter in waiters {
-                        let v = value.clone_with_heap(this.heap);
-                        first = first.or(this.deliver_awaiter_success(waiter, v));
-                    }
-                    value.drop_with(this);
-                    return first;
-                }
-                Awaiter::GatherSlot { gather, source } => {
-                    let gather_val = Value::Ref(gather);
-                    defer_drop!(gather_val, this);
-                    let HeapReadOutput::GatherFuture(outer) = this.heap.read(gather) else {
-                        panic!("Awaiter::GatherSlot gather id is not a GatherFuture")
-                    };
-                    let success = outer.resolve_child(this, source, value)?;
-                    awaiter = success.awaiter;
-                    value = Value::Ref(success.list_id);
-                }
+        };
+        let mut first = None;
+        let mut siblings = SmallVec::<[_; 1]>::new();
+        let mut next = Some((awaiter, result));
+        let mut gathered = false;
+        while let Some((awaiter, mut result)) = next {
+            if let Err(error) = &mut result {
+                error.materialize_object(self.heap);
             }
-        }
-    }
-
-    /// Fails each gather in the awaiter chain and queues its terminal task to raise `error`.
-    /// Returns that task's ID, or `None` if the task is gone or a gather already settled.
-    /// The task raises the exception on activation; its own gather is notified only if it escapes.
-    pub(super) fn deliver_awaiter_failure(&mut self, awaiter: Awaiter, mut error: RunError) -> Option<TaskId> {
-        let gathered = matches!(awaiter, Awaiter::GatherSlot { .. });
-        let this = self;
-        defer_drop_mut!(awaiter, this);
-        error.materialize_object(this.heap);
-        let target = loop {
-            let next = match awaiter {
-                Awaiter::Task(t) => break *t,
+            next = match awaiter {
+                Awaiter::Task(task) => {
+                    first = first.or(self.deliver_to_task(task, result, gathered));
+                    None
+                }
                 Awaiter::WaitSlot { wait, source } => {
-                    let result = this.resolve_wait_child_failure(*wait, *source, &error);
-                    error.drop_with(this);
-                    return result.and_then(|(a, v)| match v {
-                        Ok(v) => this.deliver_awaiter_success(a, v),
-                        Err(e) => this.deliver_awaiter_failure(a, e),
-                    });
+                    // wait() reports the child in its done set even when it failed.
+                    let success = result.is_ok();
+                    result.drop_with(self);
+                    self.complete_wait_after_child(wait, source, success)
                 }
+                Awaiter::GatherSlot { gather, source } => self.deliver_to_gather(gather, source, result),
                 Awaiter::UserTask { task } => {
-                    let waiters = this.record_task_failure(*task, &error);
-                    let mut first = None;
-                    for waiter in waiters {
-                        let e = error.clone_with_heap(this.heap);
-                        first = first.or(this.deliver_awaiter_failure(waiter, e));
+                    let waiters = self.record_task_result(task, &result);
+                    if waiters.is_empty() {
+                        result.drop_with(self);
+                    } else {
+                        siblings.push((waiters.into_iter(), result));
                     }
-                    error.drop_with(this);
-                    return first;
-                }
-                Awaiter::GatherSlot { gather, .. } => {
-                    if this.gather_collects_error(*gather, &error) {
-                        let value = this.gather_error_value(&mut error);
-                        error.drop_with(this);
-                        let awaiter = mem::replace(awaiter, Awaiter::Task(TaskId::default()));
-                        return this.deliver_awaiter_success(awaiter, value);
-                    }
-                    let HeapReadOutput::GatherFuture(gather) = this.heap.read(*gather) else {
-                        panic!("Awaiter::GatherSlot gather id is not a GatherFuture")
-                    };
-                    // A gather that already settled has handed its waiter on;
-                    // this failure arrives after the fact and stops here.
-                    let Some(next) = gather.fail(this.heap, &error) else {
-                        drop(gather);
-                        error.drop_with(this);
-                        return None;
-                    };
-                    next
+                    None
                 }
             };
-            mem::replace(awaiter, next).drop_with(this);
+            gathered = matches!(awaiter, Awaiter::GatherSlot { .. });
+            awaiter.drop_with(self);
+            // Keep one outcome per branch, cloning only as each observer runs.
+            if next.is_none()
+                && let Some((mut rest, result)) = siblings.pop()
+            {
+                gathered = false;
+                let route = rest.next().expect("nonempty observer list");
+                if rest.len() == 0 {
+                    next = Some((route, result));
+                } else {
+                    next = Some((route, self.clone_outcome(&result)));
+                    siblings.push((rest, result));
+                }
+            }
+        }
+        first
+    }
+
+    fn deliver_to_gather(
+        &mut self,
+        id: HeapId,
+        source: HeapId,
+        result: RunResult<Value>,
+    ) -> Option<(Awaiter, RunResult<Value>)> {
+        let HeapReadOutput::GatherFuture(gather) = self.heap.read(id) else {
+            unreachable!("gather slot")
         };
-        if !this.scheduler.is_blocked(target) {
-            error.drop_with(this);
+        let value = match result {
+            Ok(value) => value,
+            Err(mut error) if self.gather_collects_error(id, &error) => {
+                let value = self.gather_error_value(&mut error);
+                error.drop_with(self);
+                value
+            }
+            Err(error) => {
+                if let Some(next) = gather.fail(self.heap, &error) {
+                    return Some((next, Err(error)));
+                }
+                error.drop_with(self);
+                return None;
+            }
+        };
+        let success = gather.resolve_child(self, source, value)?;
+        Some((success.awaiter, Ok(Value::Ref(success.list_id))))
+    }
+
+    /// A late result cannot replace a wakeup that already owns the task.
+    fn deliver_to_task(&mut self, task: TaskId, result: RunResult<Value>, gathered: bool) -> Option<TaskId> {
+        if !self.scheduler.is_blocked(task) {
+            result.drop_with(self);
             return None;
         }
-        this.scheduler.get_task_mut(target).pending_gather_error = if gathered {
-            GatherErrorDelivery::Pending
-        } else {
-            GatherErrorDelivery::None
-        };
-        this.scheduler.make_ready(target, Err(error), this.heap);
-        // Protected ordinary cleanup cannot continue to parent release while a
-        // failed gather still owns children. Keep the first error in Ready (so
-        // late settlements cannot overwrite it), but withhold its runnable slot.
-        // Explicit experimental scopes retain their separate drain/error policy.
-        if gathered && this.hold_protected_gather_error(target) {
-            return None;
+        match result {
+            Ok(value) => {
+                if self.scheduler.current_task_id() == Some(task) && !self.current_frame.is_parked {
+                    self.stack.push(value);
+                } else {
+                    self.scheduler.get_task_mut(task).stack.push(value);
+                }
+                self.scheduler.make_ready(task, Ok(()), self.heap);
+            }
+            Err(error) => {
+                self.scheduler.get_task_mut(task).pending_gather_error = if gathered {
+                    GatherErrorDelivery::Pending
+                } else {
+                    GatherErrorDelivery::None
+                };
+                self.scheduler.make_ready(task, Err(error), self.heap);
+                if gathered && self.hold_protected_gather_error(task) {
+                    return None;
+                }
+            }
         }
-        Some(target)
+        Some(task)
     }
 
     /// A Ready(error) owns the retained first error; only its runnable slot is
@@ -1990,69 +1928,6 @@ impl<'h> VM<'h> {
             true
         } else {
             false
-        }
-    }
-
-    /// Records a host rejection and queues the task that must raise it.
-    /// Task selection waits until the whole batch has been ingested.
-    pub fn fail_future(&mut self, call_id: u32, mut error: RunError) {
-        let Some(future_id) = self.scheduler.take_pending_external(CallId::new(call_id)) else {
-            error.drop_with(self);
-            return;
-        };
-        let fut_val = Value::Ref(future_id);
-        let this = self;
-        defer_drop!(fut_val, this);
-
-        let HeapReadOutput::ExternalFuture(fut) = this.heap.read(future_id) else {
-            panic!("pending_externals entry doesn't point to an ExternalFuture")
-        };
-        error.materialize_object(this.heap);
-        let owner = this.scheduler.gather_externals.remove(&CallId::new(call_id));
-        if let Some(owner) = owner {
-            this.scheduler
-                .get_task_mut(owner)
-                .cleanup_externals
-                .retain(|(call, _)| *call != CallId::new(call_id));
-        }
-        let mut retained = if owner.is_some() {
-            if let RunError::Exc(exc) = &error {
-                exc.object.as_ref().map(|v| v.clone_with_heap(this.heap))
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        let cached = error.clone_with_heap(this.heap);
-        let awaiter = match mem::replace(&mut fut.get_mut(this.heap).state, ExternalFutureState::Failed(cached)) {
-            ExternalFutureState::Pending { awaiter } => awaiter,
-            ExternalFutureState::Resolved(_) | ExternalFutureState::Failed(_) => {
-                panic!("fail_future: future was already resolved")
-            }
-        };
-        if this.gather_chain_collects(awaiter.as_ref()) {
-            retained.take().drop_with(this);
-        }
-        // A failed sleep never produces its result.
-        let sleep_result = fut.get_mut(this.heap).sleep_result.take();
-        drop(fut);
-        sleep_result.drop_with(this);
-        let delivery = if let Some(awaiter) = awaiter {
-            this.deliver_awaiter_failure(awaiter, error)
-        } else {
-            error.drop_with(this);
-            None
-        };
-        if let Some(owner) = owner {
-            if delivery.is_none() {
-                this.scheduler.get_task_mut(owner).gather_errors.extend(retained);
-            } else {
-                retained.drop_with(this);
-            }
-            this.finish_child_drain(owner);
-        } else {
-            retained.drop_with(this);
         }
     }
 

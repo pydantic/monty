@@ -110,13 +110,14 @@ impl VM<'_> {
             return;
         }
         if let Some(awaiter) = self.finish_task_barrier(id) {
-            if let Some(error) = self.scheduler.get_task_mut(owner).root_shutdown_error.take() {
+            let result = if let Some(error) = self.scheduler.get_task_mut(owner).root_shutdown_error.take() {
                 self.scheduler.get_task_mut(owner).root_shutdown.take();
                 Value::Ref(id).drop_with(self);
-                self.deliver_awaiter_failure(awaiter, error);
+                Err(error)
             } else {
-                self.deliver_awaiter_success(awaiter, Value::None);
-            }
+                Ok(Value::None)
+            };
+            self.deliver_awaiter_result(Some(awaiter), result);
         }
     }
 
