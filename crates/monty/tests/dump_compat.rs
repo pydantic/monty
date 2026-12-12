@@ -82,16 +82,6 @@ add5 = make_adder(5)
 it = iter([1, 2])
 next(it)
 
-
-class Sequence:
-    def __getitem__(self, index):
-        return (10, 20)[index]
-
-
-seq_it = iter(Sequence())
-seq_keys = {seq_it: type(seq_it)}
-next(seq_it)
-
 try:
     raise ValueError('boom')
 except ValueError as exc:
@@ -216,9 +206,6 @@ assert item == Item('widget', 3)
 assert c.value == 11 and c.bump() == 12 and Counter.total == 0
 assert add5(1) == 6 and part() == 6
 assert next(it) == 2
-assert seq_keys[seq_it] is type(seq_it)
-assert type(seq_it) is not iter
-assert list(seq_it) == [20]
 assert str(err) == 'boom' and isinstance(err, ValueError)
 assert dt.microsecond == 678901 and dlt.days == 1
 assert m.groups() == ('12', 'ab') and pat.sub('X', '1-a 2-b') == 'X X'
@@ -824,6 +811,33 @@ fn types_fixture_loads_and_resumes() {
     let mut repl = err.repl;
     let checked = repl.feed_run(TYPES_FIXTURE_CHECK, vec![], PrintWriter::Stdout).unwrap();
     assert_eq!(checked, MontyObject::string("done"));
+}
+
+/// A partially consumed sequence iterator keeps its index and identity as a dict key.
+#[test]
+fn sequence_iterator_round_trip() {
+    let mut repl = MontyRepl::new("sequence.py", ResourceTracker::default(), CompileOptions::default());
+    let setup = r"
+class Sequence:
+    def __getitem__(self, index):
+        return (10, 20)[index]
+
+
+seq_it = iter(Sequence())
+seq_keys = {seq_it: type(seq_it)}
+next(seq_it)
+";
+    repl.feed_run(setup, vec![], PrintWriter::Disabled).unwrap();
+    let bytes = dump("sequence.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("dump was idle");
+    };
+    let checks = r"
+assert seq_keys[seq_it] is type(seq_it)
+assert type(seq_it) is not iter
+assert list(seq_it) == [20]
+";
+    restored.feed_run(checks, vec![], PrintWriter::Disabled).unwrap();
 }
 
 /// Dict and set entries persist their hash, so the hash of every kind of key
