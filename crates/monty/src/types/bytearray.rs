@@ -2,10 +2,8 @@
 
 use std::{fmt::Write, iter::successors};
 
-use monty_macros::pyattrs;
-
 use crate::{
-    args::{ArgValues, FromArgs, KwargsValues, StrArg},
+    args::{ArgValues, FromArgs, StrArg},
     bytecode::{CallResult, VM},
     codecs::Codec,
     defer_drop,
@@ -14,9 +12,7 @@ use crate::{
         DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadMut, HeapReadOutput,
         heap_read_ref_as_field,
     },
-    intern::StaticStrings,
     percent_format::percent_format_bytes,
-    py_attrs::PyAttrs,
     py_value::PyValue,
     resource_checks::check_repeat_size,
     types::{
@@ -467,416 +463,143 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ByteArray> {
 }
 
 impl<'h> HeapObjectRead<'h, ByteArray> {
-    fn call_method(&mut self, method: StaticStrings, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        let name: &'static str = method.into();
+    pub(super) fn clear(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("bytearray.clear", vm.heap)?;
+        self.get(vm.heap).check_resize(0)?;
+        self.get_mut(vm.heap).bytes = Vec::new();
+        Ok(Value::None)
+    }
 
-        match method {
-            StaticStrings::Clear | StaticStrings::Reverse | StaticStrings::Copy => {
-                args.check_zero_args(&format!("bytearray.{name}"), vm.heap)?;
-                match method {
-                    StaticStrings::Clear => {
-                        self.get(vm.heap).check_resize(0)?;
-                        self.get_mut(vm.heap).bytes = Vec::new();
-                    }
-                    StaticStrings::Reverse => self.get_mut(vm.heap).bytes.reverse(),
-                    _ => return self.allocate_copy(vm).map(CallResult::Value),
-                }
-                return Ok(CallResult::Value(Value::None));
-            }
-            StaticStrings::Expandtabs => return expandtabs(self, args, vm).map(CallResult::Value),
-            StaticStrings::Translate => return translate(self, args, vm).map(CallResult::Value),
-            StaticStrings::Resize => {
-                let value = args.get_one_arg("bytearray.resize", vm.heap)?;
-                defer_drop!(value, vm);
-                // `__index__` may mutate this bytearray; finish conversion before borrowing its storage.
-                let size = value.as_int(vm)?;
-                if size < 0 {
-                    return Err(ExcType::value_error(format!(
-                        "Can only resize to positive sizes, got {size}"
-                    )));
-                }
-                let size = usize::try_from(size).map_err(|_| ExcType::overflow_index_sized_int())?;
-                self.prepare_resize(size, vm)?;
-                self.get_mut(vm.heap).bytes.resize(size, 0);
-                return Ok(CallResult::Value(Value::None));
-            }
-            StaticStrings::Append | StaticStrings::Extend | StaticStrings::Remove => {
-                let value = args.get_one_arg(&format!("bytearray.{name}"), vm.heap)?;
-                defer_drop!(value, vm);
-                if method == StaticStrings::Extend {
-                    if let PyValue::Str(text) = value.py_value(vm) {
-                        if text.as_str(vm).is_empty() {
-                            return Ok(CallResult::Value(Value::None));
-                        }
-                        return Err(ExcType::type_error("expected iterable of integers; got: 'str'"));
-                    }
-                    if !value.py_is_iterable(vm) {
-                        return Err(ExcType::type_error(format!(
-                            "can't extend bytearray with {}",
-                            value.py_type_name(vm)
-                        )));
-                    }
-                    // Collect first: an iterator failure must not leave a partially applied extension.
-                    let bytes = collect_bytes(value, vm)?;
-                    self.prepare_resize(self.get(vm.heap).bytes.len().saturating_add(bytes.len()), vm)?;
-                    self.get_mut(vm.heap).bytes.extend(bytes);
-                } else {
-                    // Byte conversion can call Python, so inspect or mutate the live buffer only afterward.
-                    let byte = byte_value(value, vm)?;
-                    if method == StaticStrings::Append {
-                        let data = self.get(vm.heap);
-                        data.check_no_exports()?;
-                        vm.heap
-                            .tracker()
-                            .check_growth(data.bytes.len(), data.bytes.capacity(), 1)?;
-                        self.get_mut(vm.heap).bytes.push(byte);
-                    } else {
-                        let Some(index) = self.get(vm.heap).bytes.iter().position(|b| *b == byte) else {
-                            return Err(
-                                SimpleException::new_msg(ExcType::ValueError, "value not found in bytearray").into(),
-                            );
-                        };
-                        self.get(vm.heap).check_no_exports()?;
-                        self.get_mut(vm.heap).bytes.remove(index);
-                    }
-                }
-                return Ok(CallResult::Value(Value::None));
-            }
-            StaticStrings::Pop | StaticStrings::Insert => {
-                let values = args.into_pos_only(&format!("bytearray.{name}"), vm.heap)?;
-                defer_drop!(values, vm);
-                let (index, byte) = match (method, values.as_slice()) {
-                    (StaticStrings::Pop, []) => (-1, None),
-                    (StaticStrings::Pop, [index]) => (index.as_int(vm)?, None),
-                    (StaticStrings::Insert, [index, value]) => (index.as_int(vm)?, Some(byte_value(value, vm)?)),
-                    _ => {
-                        return Err(ExcType::type_error(format!(
-                            "bytearray.{name} received an invalid number of arguments"
-                        )));
-                    }
-                };
-                // Either conversion can resize the receiver; normalize indices against its current length.
-                let len = i64::try_from(self.get(vm.heap).bytes.len()).expect("buffer length fits i64");
-                let index = if index < 0 { index.saturating_add(len) } else { index };
-                if let Some(byte) = byte {
-                    // Insert clamps out-of-range indices; pop instead rejects them below.
-                    let data = self.get(vm.heap);
-                    data.check_no_exports()?;
-                    vm.heap
-                        .tracker()
-                        .check_growth(data.bytes.len(), data.bytes.capacity(), 1)?;
-                    self.get_mut(vm.heap).bytes.insert(
-                        usize::try_from(index.clamp(0, len)).expect("clamped buffer index"),
-                        byte,
-                    );
-                    return Ok(CallResult::Value(Value::None));
-                }
-                if len == 0 {
-                    return Err(SimpleException::new_msg(ExcType::IndexError, "pop from empty bytearray").into());
-                }
-                if index < 0 || index >= len {
-                    return Err(SimpleException::new_msg(ExcType::IndexError, "pop index out of range").into());
-                }
-                self.get(vm.heap).check_no_exports()?;
-                return Ok(CallResult::Value(Value::Int(i64::from(
-                    self.get_mut(vm.heap)
-                        .bytes
-                        .remove(usize::try_from(index).expect("checked buffer index")),
-                ))));
-            }
-            _ => {}
+    pub(super) fn reverse(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("bytearray.reverse", vm.heap)?;
+        self.get_mut(vm.heap).bytes.reverse();
+        Ok(Value::None)
+    }
+
+    pub(super) fn copy(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("bytearray.copy", vm.heap)?;
+        self.allocate_copy(vm)
+    }
+
+    pub(super) fn resize(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let value = args.get_one_arg("bytearray.resize", vm.heap)?;
+        defer_drop!(value, vm);
+        // `__index__` may mutate this bytearray; finish conversion before borrowing its storage.
+        let size = value.as_int(vm)?;
+        if size < 0 {
+            return Err(ExcType::value_error(format!(
+                "Can only resize to positive sizes, got {size}"
+            )));
         }
-        let search = matches!(
-            method,
-            StaticStrings::Find
-                | StaticStrings::Rfind
-                | StaticStrings::Index
-                | StaticStrings::Rindex
-                | StaticStrings::Count
+        let size = usize::try_from(size).map_err(|_| ExcType::overflow_index_sized_int())?;
+        self.prepare_resize(size, vm)?;
+        self.get_mut(vm.heap).bytes.resize(size, 0);
+        Ok(Value::None)
+    }
+
+    pub(super) fn extend(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let value = args.get_one_arg("bytearray.extend", vm.heap)?;
+        defer_drop!(value, vm);
+        if let PyValue::Str(text) = value.py_value(vm) {
+            if text.as_str(vm).is_empty() {
+                return Ok(Value::None);
+            }
+            return Err(ExcType::type_error("expected iterable of integers; got: 'str'"));
+        }
+        if !value.py_is_iterable(vm) {
+            return Err(ExcType::type_error(format!(
+                "can't extend bytearray with {}",
+                value.py_type_name(vm)
+            )));
+        }
+        // Collect first: an iterator failure must not leave a partially applied extension.
+        let bytes = collect_bytes(value, vm)?;
+        self.prepare_resize(self.get(vm.heap).bytes.len().saturating_add(bytes.len()), vm)?;
+        self.get_mut(vm.heap).bytes.extend(bytes);
+        Ok(Value::None)
+    }
+
+    pub(super) fn append(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let value = args.get_one_arg("bytearray.append", vm.heap)?;
+        defer_drop!(value, vm);
+        let byte = byte_value(value, vm)?;
+        let data = self.get(vm.heap);
+        data.check_no_exports()?;
+        vm.heap
+            .tracker()
+            .check_growth(data.bytes.len(), data.bytes.capacity(), 1)?;
+        self.get_mut(vm.heap).bytes.push(byte);
+        Ok(Value::None)
+    }
+
+    pub(super) fn remove(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let value = args.get_one_arg("bytearray.remove", vm.heap)?;
+        defer_drop!(value, vm);
+        let byte = byte_value(value, vm)?;
+        let Some(index) = self.get(vm.heap).bytes.iter().position(|b| *b == byte) else {
+            return Err(SimpleException::new_msg(ExcType::ValueError, "value not found in bytearray").into());
+        };
+        self.get(vm.heap).check_no_exports()?;
+        self.get_mut(vm.heap).bytes.remove(index);
+        Ok(Value::None)
+    }
+
+    pub(super) fn insert(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let values = args.into_pos_only("bytearray.insert", vm.heap)?;
+        defer_drop!(values, vm);
+        let [index, value] = values.as_slice() else {
+            return Err(ExcType::type_error(
+                "bytearray.insert received an invalid number of arguments",
+            ));
+        };
+        let index = index.as_int(vm)?;
+        let byte = byte_value(value, vm)?;
+        let (index, len) = self.normalize_index(index, vm);
+        // Insert clamps out-of-range indices; pop rejects them.
+        let data = self.get(vm.heap);
+        data.check_no_exports()?;
+        vm.heap
+            .tracker()
+            .check_growth(data.bytes.len(), data.bytes.capacity(), 1)?;
+        self.get_mut(vm.heap).bytes.insert(
+            usize::try_from(index.clamp(0, len)).expect("clamped buffer index"),
+            byte,
         );
-        // Search bounds may resize the receiver; the needle's `__index__` runs under an export.
-        let args = if search {
-            prepare_search_bounds(name, args, vm)?
-        } else {
-            args
+        Ok(Value::None)
+    }
+
+    pub(super) fn pop(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let values = args.into_pos_only("bytearray.pop", vm.heap)?;
+        defer_drop!(values, vm);
+        let index = match values.as_slice() {
+            [] => -1,
+            [index] => index.as_int(vm)?,
+            _ => {
+                return Err(ExcType::type_error(
+                    "bytearray.pop received an invalid number of arguments",
+                ));
+            }
         };
-        let export = if search || method == StaticStrings::Join {
-            export_buffer(self.id(), vm)
-        } else {
-            None
-        };
-        defer_drop!(export, vm);
-
-        // Keep a scoped view, rather than a slice, because argument conversion can resize the buffer.
-        let field = heap_read_ref_as_field!(self, ByteArray, bytes);
-        super::bytes::call_bytes_method_impl(&field.as_slice(), method, args, BytesOutput::ByteArray, vm)
-            .map(CallResult::Value)
-    }
-}
-
-/// Converts search bounds before exporting the buffer, preserving CPython's callback order.
-fn prepare_search_bounds(method: &str, args: ArgValues, vm: &mut VM<'_>) -> RunResult<ArgValues> {
-    if matches!(args, ArgValues::One(_)) {
-        return Ok(args);
-    }
-
-    let method = format!("bytes.{method}");
-    let pos = args.into_pos_only(&method, vm.heap)?;
-    defer_drop!(pos, vm);
-
-    match pos.as_slice() {
-        [needle, bounds @ ..] if bounds.len() <= 2 => {
-            let start = bounds
-                .first()
-                .map(|value| super::slice::value_to_option_i64(value, vm))
-                .transpose()?
-                .flatten();
-            let end = bounds
-                .get(1)
-                .map(|value| super::slice::value_to_option_i64(value, vm))
-                .transpose()?
-                .flatten();
-            Ok(ArgValues::ArgsKargs {
-                args: vec![
-                    needle.clone_with_heap(vm),
-                    start.map_or(Value::None, Value::Int),
-                    end.map_or(Value::None, Value::Int),
-                ],
-                kwargs: KwargsValues::Empty,
-            })
+        let (index, len) = self.normalize_index(index, vm);
+        if len == 0 {
+            return Err(SimpleException::new_msg(ExcType::IndexError, "pop from empty bytearray").into());
         }
-        [] => Err(ExcType::type_error_at_least(&method, 1, 0)),
-        _ => Err(ExcType::type_error_at_most(&method, 3, pos.len())),
-    }
-}
-
-// Limit each uninterrupted scan or fill to 64 KiB, including a single expanded tab.
-const BYTE_WORK_CHUNK: usize = 64 * 1024;
-
-#[derive(FromArgs)]
-#[from_args(name = "expandtabs")]
-struct ExpandtabsArgs {
-    #[from_args(default = Value::Int(8))]
-    tabsize: Value,
-}
-
-/// Computes the expanded size before allocating; tabs advance to tab stops and newlines reset the column.
-fn expandtabs<'h>(value: &HeapObjectRead<'h, ByteArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-    let ExpandtabsArgs { tabsize } = ExpandtabsArgs::from_args(args, vm)?;
-    defer_drop!(tabsize, vm);
-    let tabsize = tabsize.as_int_with_overflow(vm, ExcType::overflow_c_int)?;
-    let tabsize = i32::try_from(tabsize).map_err(|_| ExcType::overflow_c_int())?;
-    let tabsize = usize::try_from(tabsize.max(0)).expect("nonnegative tab size");
-    let bytes = value.get(vm.heap).as_slice();
-    // Saturate during sizing so enormous tab widths are rejected rather than wrapping the estimate.
-    let mut size = 0usize;
-    let mut column = 0usize;
-    for (index, byte) in bytes.iter().enumerate() {
-        if index % BYTE_WORK_CHUNK == BYTE_WORK_CHUNK - 1 {
-            vm.heap.tracker().check_time()?;
+        if index < 0 || index >= len {
+            return Err(SimpleException::new_msg(ExcType::IndexError, "pop index out of range").into());
         }
-        if *byte == b'\t' {
-            let spaces = if tabsize == 0 { 0 } else { tabsize - column % tabsize };
-            size = size.saturating_add(spaces);
-            column = column.saturating_add(spaces);
-        } else {
-            size = size.saturating_add(1);
-            column = if matches!(*byte, b'\n' | b'\r') {
-                0
-            } else {
-                column.saturating_add(1)
-            };
-        }
-    }
-    check_repeat_size(size, 1, vm.heap.tracker())?;
-    let mut result = Vec::new();
-    result
-        .try_reserve_exact(size)
-        .map_err(|_| ExcType::allocation_too_large())?;
-    column = 0;
-    for (index, byte) in bytes.iter().enumerate() {
-        if index % BYTE_WORK_CHUNK == BYTE_WORK_CHUNK - 1 {
-            vm.heap.tracker().check_time()?;
-        }
-        if *byte == b'\t' {
-            let spaces = if tabsize == 0 { 0 } else { tabsize - column % tabsize };
-            let end = result.len() + spaces;
-            // One tab can produce a huge fill even when the input has only one byte.
-            while end - result.len() > BYTE_WORK_CHUNK {
-                result.resize(result.len() + BYTE_WORK_CHUNK, b' ');
-                vm.heap.tracker().check_time()?;
-            }
-            result.resize(end, b' ');
-            column += spaces;
-        } else {
-            result.push(*byte);
-            column = if matches!(*byte, b'\n' | b'\r') { 0 } else { column + 1 };
-        }
-    }
-    Ok(ByteArray::allocate(result, vm))
-}
-
-#[derive(FromArgs)]
-#[from_args(name = "translate")]
-struct TranslateArgs {
-    #[from_args(pos_only)]
-    table: Value,
-    #[from_args(default)]
-    delete: Option<Value>,
-}
-
-/// Requires a bytes/bytearray buffer without accepting arbitrary iterables or conversion hooks.
-fn buffer_argument<'a>(value: &Value, vm: &'a VM<'_>) -> RunResult<&'a [u8]> {
-    value.as_buffer(vm).ok_or_else(|| {
-        ExcType::type_error(format!(
-            "a bytes-like object is required, not '{}'",
-            value.py_type_name(vm)
-        ))
-    })
-}
-
-/// Deletes selected byte values and maps survivors through a 256-byte table; `None` keeps their values.
-fn translate<'h>(value: &HeapObjectRead<'h, ByteArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-    let TranslateArgs { table, delete } = TranslateArgs::from_args(args, vm)?;
-    defer_drop!(table, vm);
-    defer_drop!(delete, vm);
-
-    let table = if matches!(table, Value::None) {
-        None
-    } else {
-        Some(buffer_argument(table, vm)?)
-    };
-    if table.is_some_and(|table| table.len() != 256) {
-        return Err(ExcType::value_error("translation table must be 256 characters long"));
+        self.get(vm.heap).check_no_exports()?;
+        Ok(Value::Int(i64::from(
+            self.get_mut(vm.heap)
+                .bytes
+                .remove(usize::try_from(index).expect("checked buffer index")),
+        )))
     }
 
-    // A lookup table avoids rescanning the delete buffer for every source byte.
-    let mut deleted = [false; 256];
-    if let Some(delete) = delete {
-        for (index, byte) in buffer_argument(delete, vm)?.iter().enumerate() {
-            deleted[usize::from(*byte)] = true;
-            if index % BYTE_WORK_CHUNK == BYTE_WORK_CHUNK - 1 {
-                vm.heap.tracker().check_time()?;
-            }
-        }
+    /// Normalize after argument conversion because __index__ can resize the receiver.
+    fn normalize_index(&self, index: i64, vm: &VM<'h>) -> (i64, i64) {
+        let len = i64::try_from(self.get(vm.heap).bytes.len()).expect("buffer length fits i64");
+        (if index < 0 { index.saturating_add(len) } else { index }, len)
     }
-
-    let bytes = value.get(vm.heap).as_slice();
-    // The source remains live, and translation can retain every byte.
-    vm.heap.tracker().check_allocation(bytes.len())?;
-    let mut result = Vec::with_capacity(bytes.len());
-    for chunk in bytes.chunks(BYTE_WORK_CHUNK) {
-        result.extend(chunk.iter().filter_map(|byte| {
-            if deleted[usize::from(*byte)] {
-                None
-            } else {
-                Some(table.map_or(*byte, |table| table[usize::from(*byte)]))
-            }
-        }));
-        vm.heap.tracker().check_time()?;
-    }
-    Ok(ByteArray::allocate(result, vm))
-}
-
-// Each descriptor dispatches with its own name, including when saved as a bound method.
-macro_rules! bytearray_methods {
-    ($($key:ident),+ $(,)?) => {
-        #[pyattrs(pytrait_adapters(__iter__))]
-        impl<'h> PyAttrs<'h> for ByteArray {
-            type Receiver = HeapObjectRead<'h, ByteArray>;
-
-            $(
-                #[expect(non_snake_case, reason = "generated handlers take their names from StaticStrings")]
-                #[pymethod($key)]
-                fn $key<'h>(this: &mut HeapObjectRead<'h, ByteArray>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
-                    this.call_method(StaticStrings::$key, args, vm)
-                }
-            )*
-
-            #[pyclassmethod(Fromhex)]
-            fn fromhex(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-                super::bytes::bytes_fromhex(args, BytesOutput::ByteArray, vm).map(CallResult::Value)
-            }
-
-            #[pyclassmethod(Maketrans)]
-            fn class_maketrans(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-                maketrans(args, vm).map(CallResult::Value)
-            }
-        }
-    };
-}
-
-bytearray_methods!(
-    Append,
-    Capitalize,
-    Center,
-    Clear,
-    Copy,
-    Count,
-    Decode,
-    Endswith,
-    Expandtabs,
-    Extend,
-    Find,
-    Hex,
-    Index,
-    Insert,
-    Isalnum,
-    Isalpha,
-    Isascii,
-    Isdigit,
-    Islower,
-    Isspace,
-    Istitle,
-    Isupper,
-    Join,
-    Ljust,
-    Lower,
-    Lstrip,
-    Partition,
-    Pop,
-    Remove,
-    Removeprefix,
-    Removesuffix,
-    Replace,
-    Resize,
-    Reverse,
-    Rfind,
-    Rindex,
-    Rjust,
-    Rpartition,
-    Rsplit,
-    Rstrip,
-    Split,
-    Splitlines,
-    Startswith,
-    Strip,
-    Swapcase,
-    Title,
-    Translate,
-    Upper,
-    Zfill,
-);
-
-/// Builds an immutable 256-byte translation table, leaving unlisted byte values unchanged.
-fn maketrans(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
-    let (from, to) = args.get_two_args("maketrans", vm.heap)?;
-    defer_drop!(from, vm);
-    defer_drop!(to, vm);
-    let from = buffer_argument(from, vm)?;
-    let to = buffer_argument(to, vm)?;
-    if from.len() != to.len() {
-        return Err(ExcType::value_error("maketrans arguments must have same length"));
-    }
-    let mut table: Vec<u8> = (0..=255).collect();
-    // Later pairs overwrite earlier mappings for a repeated source byte, matching CPython.
-    for (index, (from, to)) in from.iter().zip(to).enumerate() {
-        table[usize::from(*from)] = *to;
-        if index % BYTE_WORK_CHUNK == BYTE_WORK_CHUNK - 1 {
-            vm.heap.tracker().check_time()?;
-        }
-    }
-    Ok(super::Bytes::allocate(table, vm.heap))
 }
 
 /// Reuses owned storage for repetition; callers must preflight the final buffer size.
