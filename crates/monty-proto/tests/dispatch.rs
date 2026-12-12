@@ -8,7 +8,10 @@
 use monty::{Dump, MIN_SUPPORTED_DUMP_VERSION, MontyRepl, ReplProgress, SessionRef, dump};
 use monty_proto::{
     FrameReader, MIN_SUPPORTED_PROTOCOL_VERSION, PROTOCOL_VERSION, WireArena, WireFunctionCall, named_values_to_proto,
-    pb,
+    pb::{
+        self,
+        worker_event::Kind::{DumpResult, ResolveFutures, StreamedCalls},
+    },
     worker::{HandleOutcome, Worker, dispatch_frame},
     write_frame,
 };
@@ -1557,8 +1560,6 @@ fn streamed_calls_stop_at_max_suspensions() {
 /// Streaming must not give a late host reply ownership of a cancelled task's cleanup.
 #[test]
 fn streamed_late_reply_during_restored_cleanup() {
-    use pb::worker_event::Kind::{DumpResult, ResolveFutures, StreamedCalls};
-
     let mut worker = Worker::default();
     create_repl(&mut worker);
     let events = feed_inputs(

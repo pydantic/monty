@@ -9,7 +9,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     frozen::FrozenFunction,
     heap::DropGuard,
-    types::{CmpOrder, PyTrait, Tuple},
+    types::{CmpOrder, PyTrait, Tuple, Type},
     value::Value,
 };
 
@@ -72,7 +72,7 @@ fn dispatch_min_max(
             default.unwrap_or(Value::None),
             supplied,
             Value::Bool(is_min),
-            Value::Builtin(Builtins::Type(crate::types::Type::ValueError)),
+            Value::Builtin(Builtins::Type(Type::ValueError)),
             message,
         ],
     )

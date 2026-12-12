@@ -6,7 +6,7 @@
 
 use crate::{
     args::{ArgValues, FromArgs},
-    asyncio::{Awaiter, ExternalFutureState, TaskFuture, TaskFutureState},
+    asyncio::{Awaiter, CoroutineState, ExternalFutureState, TaskFuture, TaskFutureState},
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
@@ -68,7 +68,7 @@ pub(crate) fn create_task(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> 
         .expect("validated create_task argument is heap-backed");
 
     if matches!(start, TaskStart::Coroutine)
-        && matches!(vm.heap.get(coro_id),HeapData::Coroutine(c) if c.state==crate::asyncio::CoroutineState::New)
+        && matches!(vm.heap.get(coro_id), HeapData::Coroutine(c) if c.state == CoroutineState::New)
         && !vm.task_claimed(coro_id)
     {
         let result = {
@@ -131,8 +131,7 @@ pub(crate) fn task_call_method<'h>(
             )
         }
         StaticStrings::Cancel => {
-            let message = args.get_zero_one_arg("Task.cancel", vm.heap)?;
-            let reason = cancel_reason(message, vm)?;
+            let reason = cancel_reason(args, vm)?;
             let pending = !task.get(vm.heap).is_done();
             if pending {
                 vm.cancel_adopted_task(task.id(), task.get(vm.heap).coroutine_id, &reason);
@@ -255,11 +254,17 @@ struct CreateTaskArgs {
     name: Option<Value>,
 }
 
+/// Both coroutine tasks and adopted futures accept `cancel(msg=None)`.
+#[derive(FromArgs)]
+#[from_args(name = "cancel", style = c_named, at_most_total)]
+struct CancelArgs {
+    #[from_args(default = Value::None)]
+    msg: Value,
+}
+
 /// The fork stores a text reason in the cancellation latch.
-pub(crate) fn cancel_reason(message: Option<Value>, vm: &mut VM<'_>) -> RunResult<String> {
-    let Some(message) = message else {
-        return Ok("guest".to_owned());
-    };
+pub(crate) fn cancel_reason(args: ArgValues, vm: &mut VM<'_>) -> RunResult<String> {
+    let CancelArgs { msg: message } = CancelArgs::from_args(args, vm)?;
     defer_drop!(message, vm);
     if matches!(message, Value::None) {
         Ok("guest".to_owned())

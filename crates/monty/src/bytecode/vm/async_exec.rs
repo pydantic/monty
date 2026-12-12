@@ -893,7 +893,7 @@ impl<'h> VM<'h> {
             match this.heap.read(*id) {
                 HeapReadOutput::Task(task) => task.get_mut(this.heap).awaiters.push(slot),
                 HeapReadOutput::ExternalFuture(f) if f.get(this.heap).public_task.is_some() => {
-                    f.get_mut(this.heap).public_task.as_mut().unwrap().waiters.push(slot)
+                    f.get_mut(this.heap).public_task.as_mut().unwrap().waiters.push(slot);
                 }
                 HeapReadOutput::ExternalFuture(future) => {
                     future.get_mut(this.heap).state = ExternalFutureState::Pending { awaiter: Some(slot) };

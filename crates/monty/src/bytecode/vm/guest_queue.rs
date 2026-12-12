@@ -15,7 +15,7 @@ use crate::{
     value::Value,
 };
 
-impl<'h> VM<'h> {
+impl VM<'_> {
     /// Construct an opaque token, with no eager allocation proportional to capacity.
     pub(crate) fn new_guest_queue(&mut self, capacity: &Value) -> RunResult<Value> {
         let Value::Int(capacity) = capacity else {
@@ -339,7 +339,7 @@ pub(super) fn finish_queue_operation(id: HeapId, commit: bool, heap: &mut HeapRe
 }
 
 #[cfg(all(test, feature = "ref-count-return"))]
-impl<'h> VM<'h> {
+impl VM<'_> {
     /// Exercise FIFO cancellation at the internal delivery seam of real blocked tasks.
     pub(crate) fn ownership_probe_queue_waiter(&mut self, put: bool) {
         let task = self

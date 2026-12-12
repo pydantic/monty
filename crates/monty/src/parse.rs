@@ -444,7 +444,6 @@ pub struct Parser<'a, 'i> {
     in_generator_expression: bool,
     /// Explicit compiler dialect, separate from asyncio.
     host_coroutines: bool,
-    host_async_body: bool,
     /// Whether the current lexical function is async, in either execution mode.
     async_body: bool,
     /// Ascending source offsets of every `class` keyword, taken from the lexer.
@@ -521,7 +520,6 @@ impl<'a, 'i> Parser<'a, 'i> {
             comprehension_kind: None,
             in_generator_expression: false,
             host_coroutines: false,
-            host_async_body: false,
             async_body: false,
             class_keyword_offsets,
             future_imports: FutureImports {
@@ -1244,18 +1242,15 @@ impl<'a, 'i> Parser<'a, 'i> {
         };
         // Parse function body recursively
         let outer_scope = self.generator_scope.replace(false);
-        let outer_host_body = self.host_async_body;
         let outer_async_body = self.async_body;
         self.async_body = function.is_async;
-        self.host_async_body = function.is_async && self.host_coroutines;
         if function.is_async {
-            self.generator_scope = Some(self.host_async_body);
+            self.generator_scope = Some(self.host_coroutines);
         }
         let body = self.in_qualname_scope(name.name_id, true, |parser| parser.parse_statements(function.body))?;
         let is_generator = self.generator_scope.unwrap_or(false);
         self.generator_scope = outer_scope;
-        let is_async = function.is_async && !self.host_async_body;
-        self.host_async_body = outer_host_body;
+        let is_async = function.is_async && !self.host_coroutines;
         self.async_body = outer_async_body;
 
         Ok((
@@ -1587,7 +1582,6 @@ impl<'a, 'i> Parser<'a, 'i> {
         self.interner.intern("__class__");
 
         let outer_scope = self.generator_scope.take();
-        let outer_host_body = mem::take(&mut self.host_async_body);
         let outer_async_body = mem::take(&mut self.async_body);
         let outer_qualname_scope = self.enter_qualname_scope(name.name_id, false);
         for (i, stmt) in class.body.into_iter().enumerate() {
@@ -1737,7 +1731,6 @@ impl<'a, 'i> Parser<'a, 'i> {
         }
 
         self.generator_scope = outer_scope;
-        self.host_async_body = outer_host_body;
         self.async_body = outer_async_body;
         self.exit_qualname_scope(outer_qualname_scope);
 
@@ -2104,13 +2097,11 @@ impl<'a, 'i> Parser<'a, 'i> {
 
                 let qualname_prefix = self.current_qualname_prefix(position)?;
                 let outer_scope = self.generator_scope.replace(false);
-                let outer_async = std::mem::take(&mut self.async_body);
-                let outer_host = std::mem::take(&mut self.host_async_body);
+                let outer_async = mem::take(&mut self.async_body);
                 let body = Box::new(self.in_qualname_scope(name_id, true, |parser| parser.parse_expression(*body))?);
                 let is_generator = self.generator_scope.unwrap_or_default();
                 self.generator_scope = outer_scope;
                 self.async_body = outer_async;
-                self.host_async_body = outer_host;
                 Ok(ExprLoc::new(
                     position,
                     Expr::LambdaRaw {
@@ -2248,7 +2239,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                         self.convert_range(a.range),
                     ));
                 }
-                if self.host_coroutines && (!self.host_async_body || self.generator_scope.is_none()) {
+                if self.host_coroutines && (!self.async_body || self.generator_scope.is_none()) {
                     return Err(ParseError::syntax(
                         "host await requires an async def body; comprehensions and lambdas are unsupported",
                         self.convert_range(a.range),
@@ -2257,7 +2248,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                 let value = self.parse_expression(*a.value)?;
                 Ok(ExprLoc::new(
                     self.convert_range(a.range),
-                    if self.host_async_body {
+                    if self.host_coroutines && self.async_body {
                         Expr::YieldFrom(Box::new(value))
                     } else {
                         Expr::Await(Box::new(value))
@@ -2266,7 +2257,7 @@ impl<'a, 'i> Parser<'a, 'i> {
             }
             AstExpr::Yield(y) => {
                 let position = self.convert_range(y.range);
-                if self.host_async_body {
+                if self.host_coroutines && self.async_body {
                     return Err(ParseError::syntax(
                         "async generators are unsupported in the host dialect",
                         position,

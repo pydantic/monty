@@ -12,7 +12,7 @@ use crate::{
     heap::{DropGuard, HeapReadOutput},
     modules::ModuleFunctions,
     py_value::PyValue,
-    types::{Complex, PyTrait, Type},
+    types::{Complex, PyTrait, Type, iter::is_materialized},
     value::Value,
 };
 
@@ -36,9 +36,10 @@ struct SumArgs {
 /// rejected, pointing at `''.join(seq)` / `b''.join(seq)` instead.
 pub fn builtin_sum(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let SumArgs { iterable, start } = SumArgs::from_args(args, vm)?;
-    // Exact containers and numeric ranges can use compensated native summation.
-    // All other inputs use the same suspendable implementation.
-    if crate::types::iter::is_materialized(&iterable, vm)
+    // Native cursors share their current position and cannot suspend on next().
+    // Generators and user iterators must keep the suspendable implementation.
+    if is_materialized(&iterable, vm)
+        || PyValue::native_iterator(&iterable, vm).is_some()
         || matches!(iterable.read_heap(vm), Some(HeapReadOutput::Range(_)))
             && matches!(start, Value::Int(_) | Value::Float(_))
     {
@@ -56,7 +57,7 @@ pub fn builtin_sum(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     )
 }
 
-/// Numeric range summation avoids per-item Python call overhead.
+/// Sum a synchronous source without per-item Python calls.
 fn sum_native(iterable: Value, start: Value, vm: &mut VM<'_>) -> RunResult<Value> {
     defer_drop_mut!(start, vm);
     let iterator = iterable.into_py_iter(vm)?.require_synchronous(vm)?;

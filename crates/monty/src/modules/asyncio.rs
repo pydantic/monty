@@ -85,11 +85,7 @@ pub(crate) enum AsyncioFunctions {
 /// `InvalidStateError` and the `wait` completion constants.
 pub fn create_module(vm: &mut VM<'_>) -> Module {
     let mut module = Module::new(StaticStrings::Asyncio, vm.interns);
-    module.set_attr(
-        StaticStrings::CancelledError,
-        Value::from(crate::types::Type::CancelledError),
-        vm,
-    );
+    module.set_attr(StaticStrings::CancelledError, Value::from(Type::CancelledError), vm);
 
     module.set_attr(
         StaticStrings::Gather,

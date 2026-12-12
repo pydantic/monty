@@ -6,7 +6,7 @@
 //! The internal [`Snapshot`] type is `pub(crate)` — callers interact exclusively with
 //! the per-variant structs.
 
-use std::mem;
+use std::{mem, sync::Arc};
 
 use monty_types::{
     CallArgs, ExcType, InvalidInputError, MontyException, MontyObject, MontyUuid, OsFunctionCall, PrintWriter,
@@ -1003,7 +1003,7 @@ pub(crate) fn resume_vm(
     state: &mut ExecutionState,
     heap: &mut TrackedHeap,
     print: PrintWriter<'_>,
-    sources: Option<&ahash::AHashMap<String, std::sync::Arc<str>>>,
+    sources: Option<&ahash::AHashMap<String, Arc<str>>>,
     execute: impl FnOnce(&mut VM<'_>) -> Result<FrameExit, RunError>,
 ) -> (ConvertedExit, Option<VMSnapshot>) {
     heap.with(&mut (executor, state, print), |reader, (executor, state, print)| {

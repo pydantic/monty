@@ -19,7 +19,7 @@ use crate::{
     intern::FunctionId,
     py_attrs::PyAttrs,
     py_value::PyValue,
-    types::{LazyHeapSet, PyTrait, Tuple, Type, py_trait::PyObjectIdentity, str::PyStr},
+    types::{LazyHeapSet, PyTrait, Tuple, Type, TypeRef, py_trait::PyObjectIdentity, str::PyStr},
     value::Value,
 };
 
@@ -171,7 +171,7 @@ struct ThrowArgs {
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, Generator> {
-    fn py_type(&self, _: &VM<'h>) -> crate::types::TypeRef {
+    fn py_type(&self, _: &VM<'h>) -> TypeRef {
         Type::WalkGenerator.into()
     }
     fn py_hash(&self, _: &mut VM<'h>) -> RunResult<Option<HashValue>> {
@@ -233,7 +233,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Generator> {
             if throwing {
                 match &value {
                     Value::Builtin(Builtins::Type(ty)) if let Some(exc) = ty.exc_type() => {
-                        value = exc.call(vm, ArgValues::Empty)?
+                        value = exc.call(vm, ArgValues::Empty)?;
                     }
                     Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Exception(_)) => {}
                     _ => {
@@ -539,10 +539,10 @@ impl VM<'_> {
                     Value::Builtin(Builtins::Type(Type::Iterator)),
                     Value::Builtin(Builtins::Function(BuiltinsFunctions::Next)),
                     Value::Builtin(Builtins::Function(BuiltinsFunctions::Getattr)),
-                    Value::Builtin(Builtins::Type(crate::types::Type::StopIteration)),
-                    Value::Builtin(Builtins::Type(crate::types::Type::GeneratorExit)),
-                    Value::Builtin(Builtins::Type(crate::types::Type::BaseException)),
-                    Value::Builtin(Builtins::Type(crate::types::Type::AttributeError)),
+                    Value::Builtin(Builtins::Type(Type::StopIteration)),
+                    Value::Builtin(Builtins::Type(Type::GeneratorExit)),
+                    Value::Builtin(Builtins::Type(Type::BaseException)),
+                    Value::Builtin(Builtins::Type(Type::AttributeError)),
                 ],
                 true,
             )?;

@@ -48,7 +48,9 @@ For cancelled Tasks, repeated `result()` / `exception()` calls re-raise the cach
 cancellation object; CPython may raise fresh `CancelledError` instances instead.
 
 Guest `Task.cancel()` raises catchable `asyncio.CancelledError('guest')` for coroutine tasks.
-It requests logical cancellation; cleanup can suspend on host calls.
+An explicit `None` also gives the default reason `'guest'`. Monty converts other messages to text,
+so `task.cancel(msg=42)` delivers `CancelledError('42')` where CPython preserves the integer.
+Cancellation is logical and cleanup can suspend on host calls.
 A pending Task join forwards the request and waits for that task's outcome before
 resuming the waiting task. A caught cancellation can return a successful result.
 Repeated cancellation does not inject additional signals or revoke protected cleanup replies.

@@ -8,7 +8,7 @@ use crate::{
     frozen::FrozenFunction,
     intern::StaticStrings,
     modules::ModuleFunctions,
-    types::Module,
+    types::{Module, Type},
     value::Value,
 };
 
@@ -47,9 +47,9 @@ pub(super) fn call(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         [
             func,
             Value::Builtin(Builtins::Function(BuiltinsFunctions::Next)),
-            Value::Builtin(Builtins::Type(crate::types::Type::StopIteration)),
-            Value::Builtin(Builtins::Type(crate::types::Type::RuntimeError)),
-            Value::Builtin(Builtins::Type(crate::types::Type::BaseException)),
+            Value::Builtin(Builtins::Type(Type::StopIteration)),
+            Value::Builtin(Builtins::Type(Type::RuntimeError)),
+            Value::Builtin(Builtins::Type(Type::BaseException)),
         ],
     )
 }
@@ -151,9 +151,9 @@ pub(super) fn asynccontextmanager(vm: &mut VM<'_>, args: ArgValues) -> RunResult
         [
             func,
             Value::Builtin(Builtins::Function(BuiltinsFunctions::Next)),
-            Value::Builtin(Builtins::Type(crate::types::Type::StopIteration)),
-            Value::Builtin(Builtins::Type(crate::types::Type::RuntimeError)),
-            Value::Builtin(Builtins::Type(crate::types::Type::BaseException)),
+            Value::Builtin(Builtins::Type(Type::StopIteration)),
+            Value::Builtin(Builtins::Type(Type::RuntimeError)),
+            Value::Builtin(Builtins::Type(Type::BaseException)),
         ],
     )
 }

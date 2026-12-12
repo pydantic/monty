@@ -1,17 +1,17 @@
 //! Queue delivery seam and live ownership checks, including cyclic queue edges.
 use super::*;
-use crate::asyncio::Awaiter;
+use crate::{asyncio::Awaiter, bytecode::ExecutionState, heap::TrackedHeap};
 
 /// Exercise real queue registration/wake/activation with no external race hook.
 #[test]
 fn ownership_queue_delivery_and_retention() {
-    let mut heap = crate::heap::TrackedHeap::new(32, ResourceTracker::default());
+    let mut heap = TrackedHeap::new(32, ResourceTracker::default());
     let tables = SessionTables {
         interns: Interns::new(""),
         global_names: NameMap::new(),
     };
     let program = Program::for_tests();
-    let state = crate::bytecode::ExecutionState::new(vec![], "/".into());
+    let state = ExecutionState::new(vec![], "/".into());
     heap.with(&mut (program, tables, state), |heap, (program, tables, state)| {
         let mut vm = VM::new(state, tables, program, heap, PrintWriter::Disabled);
         let baseline = vm.heap.entry_count();
@@ -134,13 +134,13 @@ fn queue_counts(vm: &VM<'_>, id: HeapId) -> (usize, usize, usize, bool) {
 /// item/slot is reserved. Dropping an unstarted operation does not mutate storage.
 #[test]
 fn ownership_queue_public_host_isolation() {
-    let mut heap = crate::heap::TrackedHeap::new(32, ResourceTracker::default());
+    let mut heap = TrackedHeap::new(32, ResourceTracker::default());
     let tables = SessionTables {
         interns: Interns::new(""),
         global_names: NameMap::new(),
     };
     let program = Program::for_tests();
-    let state = crate::bytecode::ExecutionState::new(vec![], "/".into());
+    let state = ExecutionState::new(vec![], "/".into());
     heap.with(&mut (program, tables, state), |heap, (program, tables, state)| {
         let mut vm = VM::new(state, tables, program, heap, PrintWriter::Disabled);
         let baseline = vm.heap.entry_count();

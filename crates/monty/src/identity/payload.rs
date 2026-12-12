@@ -4,6 +4,7 @@
 use super::bytes_payload;
 use crate::{
     builtins::{Builtins, BuiltinsFunctions},
+    frozen::{FrozenFunctions, FrozenFunctionsDiscriminants},
     modules::{ModuleFunctions, ModuleFunctionsDiscriminants, dataclasses::DataclassesFunctions},
     types::{Property, Type},
     value::Marker,
@@ -60,8 +61,8 @@ pub(super) fn module_function(value: ModuleFunctions) -> u128 {
         | ModuleFunctions::Closing
         | ModuleFunctions::Asynccontextmanager => return indices_payload(&[module]),
         ModuleFunctions::Frozen(function) => {
-            let code = crate::frozen::FrozenFunctionsDiscriminants::from(function) as u32;
-            if let crate::frozen::FrozenFunctions::FinishCollection(result) = function {
+            let code = FrozenFunctionsDiscriminants::from(function) as u32;
+            if let FrozenFunctions::FinishCollection(result) = function {
                 return indices_payload(&[module, code, result as u32]);
             }
             code

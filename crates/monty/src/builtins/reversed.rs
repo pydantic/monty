@@ -9,8 +9,10 @@ use crate::{
     frozen::FrozenFunction,
     heap::HeapData,
     types::{
+        Type,
         deque::DequeIterator,
         dict::{DictItemIterator, DictKeyIterator, DictValueIterator},
+        list::ListIterator,
         range::RangeIterator,
     },
     value::Value,
@@ -36,7 +38,7 @@ pub fn builtin_reversed(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResul
     }
     if let Value::Ref(id) = sequence {
         if let HeapData::List(list) = vm.heap.get(*id) {
-            let iterator = crate::types::list::ListIterator::reversed(*id, list.len());
+            let iterator = ListIterator::reversed(*id, list.len());
             vm.heap.inc_ref(*id);
             return Ok(CallResult::Value(Value::Ref(
                 vm.heap.allocate(HeapData::ListIterator(iterator)),
@@ -74,8 +76,8 @@ pub fn builtin_reversed(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResul
         [
             sequence.clone_with_heap(vm.heap),
             Value::Builtin(Builtins::Function(BuiltinsFunctions::Len)),
-            Value::Builtin(Builtins::Type(crate::types::Type::StopIteration)),
-            Value::Builtin(Builtins::Type(crate::types::Type::IndexError)),
+            Value::Builtin(Builtins::Type(Type::StopIteration)),
+            Value::Builtin(Builtins::Type(Type::IndexError)),
         ],
     )
 }

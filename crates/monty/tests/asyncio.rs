@@ -2294,6 +2294,41 @@ asyncio.run(main())
     );
 }
 
+/// The cancellation message survives a host checkpoint before the child runs.
+#[test]
+fn public_task_keyword_cancellation_snapshot() {
+    let progress = start_external(
+        r"
+import asyncio
+async def child():
+    assert False, 'cancelled before first activation'
+async def main():
+    task = asyncio.create_task(child())
+    assert task.cancel(msg='stop now')
+    checkpoint()
+    try:
+        await task
+    except asyncio.CancelledError as exc:
+        return exc.args
+    assert False, 'cancelled task returned normally'
+asyncio.run(main())
+",
+    );
+    let bytes = dump("test.py", None, &[], SessionRef::Running(&progress)).unwrap();
+    let Session::Running(restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected a running session");
+    };
+    for progress in [progress, *restored] {
+        let call = progress.into_function_call().unwrap();
+        assert_eq!(call.function_name, "checkpoint");
+        let result = call.resume(MontyObject::none(), PrintWriter::Disabled).unwrap();
+        assert_eq!(
+            result.into_complete().unwrap(),
+            MontyObject::tuple([MontyObject::string("stop now".to_owned())])
+        );
+    }
+}
+
 /// Groups wait on normal exit, return persistent Tasks, preserve every failure,
 /// and reject reuse/foreign admission independently of private child scopes.
 #[test]

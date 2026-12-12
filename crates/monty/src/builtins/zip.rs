@@ -29,8 +29,8 @@ pub fn builtin_zip(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
             Value::Builtin(Builtins::Type(Type::Iterator)),
             Value::Builtin(Builtins::Function(BuiltinsFunctions::Next)),
             Value::Builtin(Builtins::Type(Type::Tuple)),
-            Value::Builtin(Builtins::Type(crate::types::Type::StopIteration)),
-            Value::Builtin(Builtins::Type(crate::types::Type::ValueError)),
+            Value::Builtin(Builtins::Type(Type::StopIteration)),
+            Value::Builtin(Builtins::Type(Type::ValueError)),
             Value::Builtin(Builtins::Type(Type::Str)),
         ],
     )

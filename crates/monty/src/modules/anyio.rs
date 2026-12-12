@@ -11,7 +11,7 @@ use crate::{
     heap::HeapReadOutput,
     intern::StaticStrings,
     modules::{ModuleFunctions, asyncio::AsyncioFunctions},
-    types::{Module, PyTrait, Tuple},
+    types::{Module, PyTrait, Tuple, Type},
     value::Value,
 };
 
@@ -147,9 +147,7 @@ pub(crate) fn call(vm: &mut VM<'_>, function: AnyioFunctions, args: ArgValues) -
         }
         AnyioFunctions::GetCancelledExcClass => {
             args.check_zero_args("get_cancelled_exc_class", vm.heap)?;
-            Ok(CallResult::Value(Value::Builtin(Builtins::Type(
-                crate::types::Type::CancelledError,
-            ))))
+            Ok(CallResult::Value(Value::Builtin(Builtins::Type(Type::CancelledError))))
         }
     }
 }

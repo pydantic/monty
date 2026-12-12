@@ -571,6 +571,25 @@ try:
 except TypeError as e:
     assert str(e) == "print() got multiple values for keyword argument 'sep'", f'cross-dup-kw-only: {e}'
 
+
+# Task.cancel binds before checking whether the task is already done.
+async def check_cancel_args():
+    task = asyncio.create_task(asyncio.sleep(0))
+    await task
+    try:
+        task.cancel(reason='stop')
+        assert False, 'expected unknown keyword to fail'
+    except TypeError as e:
+        assert str(e) == "cancel() got an unexpected keyword argument 'reason'"
+    try:
+        task.cancel('first', msg='second')
+        assert False, 'expected excess arguments to fail'
+    except TypeError as e:
+        assert str(e) == 'cancel() takes at most 1 argument (2 given)'
+
+
+asyncio.run(check_cancel_args())
+
 if is_monty:
 
     async def foo():

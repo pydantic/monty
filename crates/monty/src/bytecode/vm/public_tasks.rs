@@ -8,7 +8,10 @@ use crate::{
     bytecode::CallResult,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     heap::{DropWithContext, HeapData, HeapId, HeapReadOutput},
-    modules::{ModuleFunctions, asyncio::AsyncioFunctions},
+    modules::{
+        ModuleFunctions,
+        asyncio::{AsyncioFunctions, cancel_reason, value_to_string},
+    },
     types::{BoundMethod, str::PyStr},
     value::Value,
 };
@@ -109,7 +112,7 @@ impl<'h> VM<'h> {
         }
         if name == "set_name" {
             let value = args.get_one_arg("Task.set_name", self.heap)?;
-            let text = crate::modules::asyncio::value_to_string(&value, self);
+            let text = value_to_string(&value, self);
             value.drop_with(self);
             let text = text?;
             let HeapReadOutput::ExternalFuture(future) = self.heap.read(id) else {
@@ -124,8 +127,7 @@ impl<'h> VM<'h> {
             return Ok(CallResult::Value(Value::None));
         }
         let reason = if name == "cancel" {
-            let msg = args.get_zero_one_arg("Task.cancel", self.heap)?;
-            Some(crate::modules::asyncio::cancel_reason(msg, self)?)
+            Some(cancel_reason(args, self)?)
         } else {
             args.check_zero_args(&name, self.heap)?;
             None

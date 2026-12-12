@@ -78,11 +78,21 @@ assert task.cancelled() is False
 # A finished task refuses cancellation.
 assert task.cancel() is False
 assert task.cancel('reason') is False
+assert task.cancel(msg=None) is False
 assert task.cancelled() is False
 
 
 async def not_started():
     return 'not-started'
+
+
+with_message = asyncio.create_task(not_started())
+assert with_message.cancel(msg='stop now')
+try:
+    await with_message  # pyright: ignore
+    assert False, 'cancelled task returned normally'
+except asyncio.CancelledError as exc:
+    assert exc.args == ('stop now',)
 
 
 pending_task = asyncio.create_task(not_started())
@@ -384,7 +394,7 @@ assert await quoted == 'quoted'  # pyright: ignore
 if is_monty:
     observed = asyncio.create_task(slow_child())
     observer = asyncio.create_task(asyncio.wait([observed]))
-    assert observer.cancel('stop observing')
+    assert observer.cancel(msg='stop observing')
     try:
         await observer  # pyright: ignore
         assert False, 'adopted wait returned normally'

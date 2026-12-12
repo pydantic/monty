@@ -7,7 +7,7 @@ use crate::{
     defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::FrozenFunction,
-    heap::DropGuard,
+    heap::{DropGuard, HeapReadOutput},
     py_value::PyValue,
     types::{PyTrait, Type},
     value::Value,
@@ -35,7 +35,7 @@ struct NextArgs {
 /// Advances an iterator, optionally replacing exhaustion with a default after resumption.
 pub fn builtin_next(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let NextArgs { iterator, default } = NextArgs::from_args(args, vm)?;
-    if matches!(iterator.read_heap(vm), Some(crate::heap::HeapReadOutput::Generator(_))) {
+    if matches!(iterator.read_heap(vm), Some(HeapReadOutput::Generator(_))) {
         return Ok(CallResult::ResumeGenerator {
             generator: iterator,
             input: Value::None,

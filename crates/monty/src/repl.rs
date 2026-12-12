@@ -1874,9 +1874,7 @@ async def entry():
                     );
                     vm.compatibility11_cancel_with_unrelated_parked_stack().unwrap();
                     let result = vm.resume_with_resolved_futures(vec![]);
-                    let converted =
-                        convert_frame_exit(result, &mut vm, |fname| repl.sources.get(fname).map(|source| &**source));
-                    converted
+                    convert_frame_exit(result, &mut vm, |fname| repl.sources.get(fname).map(|source| &**source))
                 });
             let progress = build_repl_progress(converted, None, executor, repl).unwrap();
             let (mut repl, outcome) = progress.into_complete().unwrap();
