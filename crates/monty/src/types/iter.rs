@@ -120,22 +120,28 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, SequenceIterator> {
         let SequenceIterator::Active { source: id, index } = *self.get(vm.heap) else {
             return Ok(None);
         };
+        // Match CPython's `PY_SSIZE_T_MAX` check on 64-bit platforms. This will never
+        // trigger in practice. Even at a billion items per second it would take 292 years.
         if index == i64::MAX {
             return Err(ExcType::overflow_error("iter index too large"));
         }
 
-        // A recursive next() can exhaust this iterator and release its source.
+        // Keep the source alive across `__getitem__`. A recursive `next()` can
+        // exhaust this iterator and release its reference before the call returns.
         vm.heap.inc_ref(id);
         let source = Value::Ref(id);
         defer_drop!(source, vm);
         match source.py_getitem(&Value::Int(index), vm) {
             Ok(item) => {
+                // Advance from the index this call requested, even if a recursive
+                // call advanced it too. If that call exhausted the iterator, leave it exhausted.
                 if let SequenceIterator::Active { index: next, .. } = self.get_mut(vm.heap) {
                     *next = index + 1;
                 }
                 Ok(Some(CallResult::Value(item)))
             }
             Err(error) if error.is_catchable(ExcType::IndexError) || error.is_stop_iteration() => {
+                // Only the first call to observe exhaustion owns the reference to release.
                 let previous = mem::replace(self.get_mut(vm.heap), SequenceIterator::Exhausted);
                 if let SequenceIterator::Active { source, .. } = previous {
                     Value::Ref(source).drop_with(vm);

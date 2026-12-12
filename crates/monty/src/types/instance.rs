@@ -477,6 +477,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
     }
 
     fn py_is_iterable(&self, vm: &VM<'h>) -> bool {
+        // Mirror `call_iter` without running user code. Only a missing `__iter__`
+        // allows the `__getitem__` fallback. An explicit `__iter__ = None` disables iteration.
         let class = self.get(vm.heap).class;
         match class_dunder(class, "__iter__", vm) {
             Some(member) => !matches!(member, Value::None),
