@@ -31,8 +31,8 @@ For compilation and runtime limits, see [resource limits](../resource-limits.md)
 - Simple classes: instance methods, `__init__`, `__repr__`/`__str__`, `__eq__`/`__hash__`, `__iter__`/`__next__`,
     `__contains__`, `__bool__`/`__len__`, `__index__`, `__int__`/`__float__`, `__abs__`, `__round__`,
     `__floor__`/`__ceil__`/`__trunc__`, `__call__`, `__getitem__`/`__setitem__`/`__delitem__`, unary `+`/`-`/`~`,
-    binary arithmetic and reflected operators, class variables, nested classes, multiple inheritance, and `super()`
-    including the zero-argument form (see [classes.md](classes.md#inheritance))
+    binary arithmetic, reflected and in-place operators, class variables, nested classes, multiple inheritance,
+    and `super()` including the zero-argument form (see [classes.md](classes.md#inheritance))
 - `@dataclass`, with the `eq=` and `frozen=` options only (every other option raises `NotImplementedError`),
     `field()` (with `default=...` / `default_factory=...`) and `__post_init__`, but no `fields()` or `asdict()`, plus host
     class instances passed in and out (and host classes the sandbox may instantiate when granted)
@@ -165,7 +165,7 @@ Each links to the page that owns it, which is where the full account lives:
 - **`re` is backed by Rust's `fancy-regex`**, not CPython's engine.
     The implemented functions accept `str` and `bytes`, but `finditer` returns a list ([re.md](re.md)).
 - **Only the class dunders listed above are dispatched.** Ordering operations ignore `__lt__` and related hooks,
-    raising `TypeError` as if undefined, while augmented assignment uses binary arithmetic instead of in-place dunders.
+    raising `TypeError` as if undefined.
     The `__getattr__` family is ignored silently ([classes.md](classes.md)).
 - **There is no event loop inside the sandbox.** `async` / `await` work, and `asyncio` exposes `run`, `gather`,
     `create_task`, `wait`, `sleep`, `Task`, `InvalidStateError` and the three `wait` constants; everything else
