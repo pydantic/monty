@@ -227,7 +227,7 @@ impl RePattern {
         self.find_in_span(PatternFind::Fullmatch, subject, text, 0..text.len(), heap)
     }
 
-    /// Runs `find` once over the byte range `span`, as CPython does for `pos` and `endpos`.
+    /// Runs `find` over the byte range `span`, as CPython does for `pos` and `endpos`.
     ///
     /// The text after the span is cut off, so `$` matches at its end, while the text before
     /// it stays visible: lookbehinds and `\b` see it, and `^` does not match at its start.
@@ -239,27 +239,29 @@ impl RePattern {
         span: Range<usize>,
         heap: &HeapReader<'_>,
     ) -> RunResult<Value> {
+        let haystack = text.slice(0, span.end);
         let (regex, anchored) = match find {
             PatternFind::Search => (&self.compiled, false),
             PatternFind::Match => (&self.compiled, true),
             PatternFind::Fullmatch => (self.fullmatch_regex(heap.tracker())?, true),
+            PatternFind::Findall => return self.findall(haystack, span.start, heap),
+            PatternFind::Finditer => return self.finditer(subject, haystack, span.start, heap),
         };
-        let haystack = text.slice(0, span.end);
         let input = RegexInput::new(&haystack).from_pos(span.start).anchored(anchored);
         self.find_match(regex, subject, input, heap)
     }
 
     /// Returns matches, one capture per match, or tuples of captures, depending on the group count.
-    pub fn findall(&self, text: ReInput<'_>, heap: &HeapReader<'_>) -> RunResult<Value> {
+    pub fn findall(&self, text: ReInput<'_>, start: usize, heap: &HeapReader<'_>) -> RunResult<Value> {
         let groups = self.compiled.captures_len() - 1;
         let mut spans = Vec::new();
         if groups == 0 {
-            for span in self.matches(&text, heap.tracker()) {
+            for span in self.matches(&text, start, heap.tracker()) {
                 check_slice_growth(&spans, heap)?;
                 spans.push(Some(span?));
             }
         } else {
-            for captures in self.captures(&text, heap.tracker()) {
+            for captures in self.captures(&text, start, heap.tracker()) {
                 for capture in captures?.iter().skip(1) {
                     check_slice_growth(&spans, heap)?;
                     spans.push(Some(capture.unwrap_or((0, 0))));
@@ -302,7 +304,7 @@ impl RePattern {
         let mut output = BytesBuilder::from_existing(Vec::new(), tracker);
         let mut last_end = 0;
         let mut mixed_at = None;
-        for (i, caps) in self.captures(&text, tracker).take(limit).enumerate() {
+        for (i, caps) in self.captures(&text, 0, tracker).take(limit).enumerate() {
             tracker.check_time_every(i)?;
             let caps = caps?;
             let (start, end) = full_span(&caps);
@@ -340,13 +342,13 @@ impl RePattern {
         };
         let mut last_end = 0;
         if self.compiled.captures_len() == 1 {
-            for span in self.matches(&text, heap.tracker()).take(limit) {
+            for span in self.matches(&text, 0, heap.tracker()).take(limit) {
                 let (start, end) = span?;
                 push_piece(Some((last_end, start)))?;
                 last_end = end;
             }
         } else {
-            for caps in self.captures(&text, heap.tracker()).take(limit) {
+            for caps in self.captures(&text, 0, heap.tracker()).take(limit) {
                 let caps = caps?;
                 let (start, end) = full_span(&caps);
                 push_piece(Some((last_end, start)))?;
@@ -360,13 +362,19 @@ impl RePattern {
         allocate_slices(text, &pieces, 0, heap)
     }
 
-    /// `pattern.finditer(string)` — return all matches as a list.
+    /// `pattern.finditer(string, pos, endpos)` — return all matches as a list.
     ///
     /// Unlike CPython's lazy `callable_iterator`, every match is found and built when
     /// `finditer` is called, so errors are raised by the call itself, `next()` on the
     /// result raises `TypeError`, and the list can be iterated again.
-    pub fn finditer(&self, subject: &Value, text: ReInput<'_>, heap: &HeapReader<'_>) -> RunResult<Value> {
-        let spans = self.scan_matches(text, usize::MAX, 0, 0, heap)?;
+    pub fn finditer(
+        &self,
+        subject: &Value,
+        text: ReInput<'_>,
+        start: usize,
+        heap: &HeapReader<'_>,
+    ) -> RunResult<Value> {
+        let spans = self.scan_matches(text, start, usize::MAX, 0, 0, heap)?;
         // Every match shares one refcounted subject reference, not a copy each.
         let byte_offsets = text.byte_offsets();
         let results = spans
@@ -390,7 +398,14 @@ impl RePattern {
         let limit = if count == 0 { usize::MAX } else { count };
         let per_segment = VALUE_SIZE + HEAP_ENTRY_SIZE;
         // The text between matches is copied once in total, plus the trailing segment.
-        let spans = self.scan_matches(text, limit, per_segment, text.len().saturating_add(per_segment), heap)?;
+        let spans = self.scan_matches(
+            text,
+            0,
+            limit,
+            per_segment,
+            text.len().saturating_add(per_segment),
+            heap,
+        )?;
         let byte_offsets = text.byte_offsets();
         let stride = self.compiled.captures_len();
         // `spans` holds `stride` entries per match; `parts` holds two values per match plus the tail.
@@ -415,6 +430,7 @@ impl RePattern {
     fn scan_matches(
         &self,
         text: ReInput<'_>,
+        start: usize,
         limit: usize,
         extra_per_match: usize,
         extra_total: usize,
@@ -422,7 +438,7 @@ impl RePattern {
     ) -> RunResult<Vec<Option<Span>>> {
         let stride = self.compiled.captures_len();
         let mut spans = Vec::new();
-        for (count, caps) in self.captures(&text, heap.tracker()).take(limit).enumerate() {
+        for (count, caps) in self.captures(&text, start, heap.tracker()).take(limit).enumerate() {
             let caps = caps?;
             heap.tracker().check_time_every(count)?;
             heap.tracker()
@@ -448,29 +464,37 @@ impl RePattern {
     fn matches<'a>(
         &'a self,
         text: &'a ReInput<'a>,
+        start: usize,
         tracker: &'a ResourceTracker,
     ) -> impl Iterator<Item = RunResult<Span>> + 'a {
-        self.scan(text, tracker, |regex, input| regex.find_input(input), |span| *span)
+        self.scan(
+            text,
+            start,
+            tracker,
+            |regex, input| regex.find_input(input),
+            |span| *span,
+        )
     }
 
     /// Visits captures with Python's empty-match progression.
     fn captures<'a>(
         &'a self,
         text: &'a ReInput<'a>,
+        start: usize,
         tracker: &'a ResourceTracker,
     ) -> impl Iterator<Item = RunResult<ReCaptures<'a>>> + 'a {
-        self.scan(text, tracker, Regex::captures_input, full_span)
+        self.scan(text, start, tracker, Regex::captures_input, full_span)
     }
 
     /// After an empty match, retry a non-empty match at the same position before advancing.
     fn scan<'a, T: 'a>(
         &'a self,
         text: &'a ReInput<'a>,
+        mut pos: usize,
         tracker: &'a ResourceTracker,
         search: impl Fn(&Regex, RegexInput<'a, ReInput<'a>>) -> Result<Option<T>, RegexError> + 'a,
         span: impl Fn(&T) -> Span + 'a,
     ) -> impl Iterator<Item = RunResult<T>> + 'a {
-        let mut pos = 0;
         let mut after_empty = false;
         let mut nonempty = None;
         iter::from_fn(move || {
@@ -721,7 +745,7 @@ struct PatternSubArgs {
     count: Option<Value>,
 }
 
-/// Declares the argument shapes of `Pattern.search`, `match` and `fullmatch`:
+/// Declares the argument shapes of the bounded pattern methods:
 /// `(string, pos=0, endpos=sys.maxsize)`. They differ only in the name `FromArgs`
 /// puts in error messages; `match` uses `prefixmatch`, which it aliases in CPython 3.15.
 ///
@@ -745,31 +769,21 @@ pattern_find_args!(
     PatternSearchArgs = "search",
     PatternMatchArgs = "prefixmatch",
     PatternFullmatchArgs = "fullmatch",
+    PatternFindallArgs = "findall",
+    PatternFinditerArgs = "finditer",
 );
 
-/// Declares `Pattern.findall(string)` and `finditer(string)`; Monty does not accept their `pos` and `endpos`.
-macro_rules! pattern_scan_args {
-    ($($args:ident = $name:tt),* $(,)?) => {$(
-        #[derive(FromArgs)]
-        #[from_args(name = $name, style = c_named)]
-        struct $args {
-            #[from_args(static_string = "StringAttr")]
-            string: Value,
-        }
-    )*};
-}
-
-pattern_scan_args!(PatternFindallArgs = "findall", PatternFinditerArgs = "finditer");
-
-/// Which single-match method [`RePattern::find_in_span`] runs.
+/// Which pattern method [`RePattern::find_in_span`] runs.
 #[derive(Clone, Copy)]
 enum PatternFind {
     Search,
     Match,
     Fullmatch,
+    Findall,
+    Finditer,
 }
 
-/// Shared body of `Pattern.search`, `match` and `fullmatch` once their arguments are bound.
+/// Shared body of the bounded pattern methods once their arguments are bound.
 ///
 /// CPython converts `pos` and `endpos` while parsing arguments, before it checks `string`.
 fn find_with_args<'h>(
@@ -795,6 +809,7 @@ fn find_with_args<'h>(
     };
     match span {
         Some(span) => pattern.find_in_span(find, string, text, span, vm.heap),
+        None if matches!(find, PatternFind::Findall | PatternFind::Finditer) => Ok(List::empty(vm.heap)),
         None => Ok(Value::None),
     }
 }
@@ -956,10 +971,8 @@ impl<'heap> PyAttrs<'heap> for PyRePatternImpl {
 
     #[pymethod(Findall)]
     fn findall<'h>(value: &HeapRead<'h, RePattern>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let PatternFindallArgs { string: arg } = PatternFindallArgs::from_args(args, vm)?;
-        defer_drop!(arg, vm);
-        let pattern = value.get(vm.heap);
-        pattern.findall(pattern.subject_input(arg, vm)?, vm.heap)
+        let PatternFindallArgs { string, pos, endpos } = PatternFindallArgs::from_args(args, vm)?;
+        find_with_args(value, PatternFind::Findall, string, pos, endpos, vm)
     }
 
     /// Handles `pattern.sub(repl, string, count=0)` argument extraction and dispatch.
@@ -999,10 +1012,8 @@ impl<'heap> PyAttrs<'heap> for PyRePatternImpl {
 
     #[pymethod(Finditer)]
     fn finditer<'h>(value: &HeapRead<'h, RePattern>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let PatternFinditerArgs { string: arg } = PatternFinditerArgs::from_args(args, vm)?;
-        defer_drop!(arg, vm);
-        let pattern = value.get(vm.heap);
-        pattern.finditer(arg, pattern.subject_input(arg, vm)?, vm.heap)
+        let PatternFinditerArgs { string, pos, endpos } = PatternFinditerArgs::from_args(args, vm)?;
+        find_with_args(value, PatternFind::Finditer, string, pos, endpos, vm)
     }
 }
 
