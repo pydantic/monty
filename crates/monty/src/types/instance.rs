@@ -103,6 +103,10 @@ impl<'h> HeapObjectRead<'h, Instance> {
             } else {
                 call_member_bound(member, self.id(), ArgValues::Empty, vm)
             }
+        } else if class_defines(class_id, "__getitem__", vm) {
+            let iterator = super::iter::SequenceIterator::new(self.id());
+            vm.heap.inc_ref(self.id());
+            Ok(CallResult::Value(Value::allocate(iterator, vm.heap)))
         } else {
             Err(ExcType::type_error_not_iterable(&self.py_type_name(vm)))
         }
@@ -473,9 +477,11 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
     }
 
     fn py_is_iterable(&self, vm: &VM<'h>) -> bool {
-        // CPython also accepts a `__getitem__`-only class here; Monty has no
-        // such fallback, so it reports not-iterable (see limitations/classes.md).
-        class_defines_not_none(self.get(vm.heap).class, "__iter__", vm)
+        let class = self.get(vm.heap).class;
+        match class_dunder(class, "__iter__", vm) {
+            Some(member) => !matches!(member, Value::None),
+            None => class_defines(class, "__getitem__", vm),
+        }
     }
 
     fn py_is_iterator(&self, vm: &VM<'h>) -> bool {

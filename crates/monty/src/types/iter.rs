@@ -10,11 +10,12 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    heap::{DropGuard, DropWithContext},
+    hash::{HashValue, identity_hash},
+    heap::{DropGuard, DropWithContext, HeapId, HeapItem, HeapObjectRead},
     py_attrs::PyAttrs,
     py_value::PyValue,
     resource_checks::check_estimated_size,
-    types::{Instance, PyTrait},
+    types::{Instance, PyTrait, Type, TypeRef},
     value::{VALUE_SIZE, Value, ValueRead},
 };
 
@@ -55,6 +56,90 @@ pub(crate) fn call_validate_iterator(args: ArgValues, vm: &mut VM<'_>) -> RunRes
         );
         iterator.drop_with(vm);
         Err(error)
+    }
+}
+
+/// Python's sequence fallback for instances without `__iter__`.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct SequenceIterator {
+    /// Owns the instance until the first IndexError or StopIteration.
+    source: Option<HeapId>,
+    index: i64,
+}
+
+impl SequenceIterator {
+    /// Takes ownership of one reference to the sequence.
+    pub(crate) fn new(source: HeapId) -> Self {
+        Self {
+            source: Some(source),
+            index: 0,
+        }
+    }
+
+    /// Returns the reference to trace while the iterator is live.
+    pub(crate) fn source_id(&self) -> Option<HeapId> {
+        self.source
+    }
+}
+
+impl HeapItem for SequenceIterator {
+    fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
+        stack.extend(self.source);
+    }
+}
+
+impl<'h> PyTrait<'h> for HeapObjectRead<'h, SequenceIterator> {
+    fn py_type(&self, _: &VM<'h>) -> TypeRef {
+        Type::SequenceIterator.into()
+    }
+
+    fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
+        Ok(None)
+    }
+
+    fn py_hash(&self, _: &mut VM<'h>) -> RunResult<Option<HashValue>> {
+        Ok(Some(identity_hash(self.id())))
+    }
+
+    fn py_is_iterator(&self, _: &VM<'h>) -> bool {
+        true
+    }
+
+    fn py_is_iterable(&self, _: &VM<'h>) -> bool {
+        true
+    }
+
+    fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        Ok(CallResult::Value(self.clone_value(vm.heap)))
+    }
+
+    fn py_next(&mut self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        let state = self.get(vm.heap);
+        let Some(id) = state.source else {
+            return Ok(None);
+        };
+        let index = state.index;
+        if index == i64::MAX {
+            return Err(ExcType::overflow_error("iter index too large"));
+        }
+
+        // A recursive next() can exhaust this iterator and release its source.
+        vm.heap.inc_ref(id);
+        let source = Value::Ref(id);
+        defer_drop!(source, vm);
+        match source.py_getitem(&Value::Int(index), vm) {
+            Ok(item) => {
+                self.get_mut(vm.heap).index = index + 1;
+                Ok(Some(CallResult::Value(item)))
+            }
+            Err(error) if error.is_catchable(ExcType::IndexError) || error.is_stop_iteration() => {
+                if let Some(id) = self.get_mut(vm.heap).source.take() {
+                    Value::Ref(id).drop_with(vm);
+                }
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 }
 

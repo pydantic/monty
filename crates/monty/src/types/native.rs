@@ -479,6 +479,7 @@ impl Type {
             Self::PydanticSerializationError => 176,
             Self::PydanticUserError => 177,
             Self::PydanticSchemaGenerationError => 178,
+            Self::SequenceIterator => 179,
         }
     }
 
@@ -774,9 +775,13 @@ native_types! {
     Function("function"),
     BuiltinFunction("builtin_function_or_method"),
     Cell("cell"),
+    // The builtin's name and identity are persisted in existing dumps.
     Iterator("iterator")
         .builtin_as("iter")
         .ctor(Constructor::Call(builtin_iter)),
+    SequenceIterator("iterator")
+        .iterator()
+        .attrs(IteratorMethods::TABLE),
     ListIterator("list_iterator")
         .iterator()
         .sync_iterable()

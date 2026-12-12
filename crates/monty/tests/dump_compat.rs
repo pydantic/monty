@@ -82,6 +82,16 @@ add5 = make_adder(5)
 it = iter([1, 2])
 next(it)
 
+
+class Sequence:
+    def __getitem__(self, index):
+        return (10, 20)[index]
+
+
+seq_it = iter(Sequence())
+seq_keys = {seq_it: type(seq_it)}
+next(seq_it)
+
 try:
     raise ValueError('boom')
 except ValueError as exc:
@@ -206,6 +216,9 @@ assert item == Item('widget', 3)
 assert c.value == 11 and c.bump() == 12 and Counter.total == 0
 assert add5(1) == 6 and part() == 6
 assert next(it) == 2
+assert seq_keys[seq_it] is type(seq_it)
+assert type(seq_it) is not iter
+assert list(seq_it) == [20]
 assert str(err) == 'boom' and isinstance(err, ValueError)
 assert dt.microsecond == 678901 and dlt.days == 1
 assert m.groups() == ('12', 'ab') and pat.sub('X', '1-a 2-b') == 'X X'
