@@ -694,7 +694,6 @@
 "test.test_operator.PyOperatorTestCase.test_dunder_is_original" = "Monty does not provide dir()."
 "test.test_operator.PyOperatorTestCase.test_index" = "Monty does not provide the fractions module."
 "test.test_operator.PyOperatorTestCase.test_indexOf" = "Monty's enumerate is eager, so indexOf consumes the whole iterator (see limitations/modules.md)."
-"test.test_operator.PyOperatorTestCase.test_inplace" = "User in-place dunders are not dispatched (see limitations/classes.md)."
 "test.test_operator.PyOperatorTestCase.test_itemgetter" = "Monty cannot subclass tuple (see limitations/classes.md)."
 "test.test_operator.PyOperatorTestCase.test_itemgetter_signature" = "Monty does not provide inspect."
 "test.test_operator.PyOperatorTestCase.test_length_hint" = "Native iterators do not expose __length_hint__ (see limitations/modules.md)."

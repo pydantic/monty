@@ -910,6 +910,29 @@ impl<C: ContainsHeap> DropWithContext<C> for Value {
     }
 }
 
+/// The ordinary operator and its augmented fallback share the same slots.
+/// Leave the final error to the caller so it can name the operator used.
+macro_rules! binary_slot {
+    ($op:ident, $result:ident, $direct:ident, $reflected:ident, $dunder:literal, $symbol:literal) => {
+        #[doc = concat!("Performs Python `", $symbol, "` with reflected fallback.")]
+        pub(crate) fn $op(&self, other: &Self, vm: &mut VM<'_>) -> RunResult<Self> {
+            self.$result(other, vm)?
+                .ok_or_else(|| self.unsupported_binary(other, vm, $symbol))
+        }
+
+        #[doc = concat!("Tries both `", $symbol, "` slots before reporting unsupported operands.")]
+        pub(crate) fn $result(&self, other: &Self, vm: &mut VM<'_>) -> RunResult<Option<Self>> {
+            self.binary_op_result(
+                other,
+                vm,
+                |vm| self.$direct(other, vm),
+                |vm| other.$reflected(self, vm),
+                $dunder,
+            )
+        }
+    };
+}
+
 impl Value {
     /// Allocates a heap payload and transfers its initial reference to the returned value.
     pub(crate) fn allocate<T: HeapPayload>(payload: T, heap: &Heap) -> Self {
@@ -1625,145 +1648,113 @@ impl Value {
         }
     }
 
-    /// Performs Python `+` with reflected-operation fallback.
-    pub(crate) fn py_add(&self, other: &Self, vm: &mut VM<'_>) -> RunResult<Self> {
-        if let Some(result) = self.py_add_result(other, vm)? {
-            Ok(result)
-        } else {
-            let lhs_type = self.py_type(vm);
-            Err(ExcType::binary_type_error(
-                "+",
-                lhs_type,
-                self.py_type_name(vm),
-                other.py_type_name(vm),
-            ))
-        }
-    }
-
-    /// Tries direct and reflected addition without producing the final type error.
-    pub(crate) fn py_add_result(&self, other: &Self, vm: &mut VM<'_>) -> RunResult<Option<Self>> {
-        self.binary_op_result(
-            other,
-            vm,
-            |vm| self.py_add_impl(other, vm),
-            |vm| other.py_radd_impl(self, vm),
-            "__radd__",
-        )
-    }
-
-    /// Performs Python `-` with reflected-operation fallback.
-    pub(crate) fn py_sub(&self, other: &Self, vm: &mut VM<'_>) -> RunResult<Self> {
-        self.binary_op(
-            other,
-            vm,
-            |vm| self.py_sub_impl(other, vm),
-            |vm| other.py_rsub_impl(self, vm),
-            "__rsub__",
-            "-",
-        )
-    }
+    binary_slot!(py_add, py_add_result, py_add_impl, py_radd_impl, "__radd__", "+");
+    binary_slot!(py_sub, py_sub_result, py_sub_impl, py_rsub_impl, "__rsub__", "-");
+    binary_slot!(
+        py_matmul,
+        py_matmul_result,
+        py_matmul_impl,
+        py_rmatmul_impl,
+        "__rmatmul__",
+        "@"
+    );
+    binary_slot!(
+        py_truediv,
+        py_truediv_result,
+        py_truediv_impl,
+        py_rtruediv_impl,
+        "__rtruediv__",
+        "/"
+    );
+    binary_slot!(
+        py_floordiv,
+        py_floordiv_result,
+        py_floordiv_impl,
+        py_rfloordiv_impl,
+        "__rfloordiv__",
+        "//"
+    );
+    binary_slot!(py_mod, py_mod_result, py_mod_impl, py_rmod_impl, "__rmod__", "%");
+    binary_slot!(py_and, py_and_result, py_and_impl, py_rand_impl, "__rand__", "&");
+    binary_slot!(py_or, py_or_result, py_or_impl, py_ror_impl, "__ror__", "|");
+    binary_slot!(py_xor, py_xor_result, py_xor_impl, py_rxor_impl, "__rxor__", "^");
+    binary_slot!(
+        py_lshift,
+        py_lshift_result,
+        py_lshift_impl,
+        py_rlshift_impl,
+        "__rlshift__",
+        "<<"
+    );
+    binary_slot!(
+        py_rshift,
+        py_rshift_result,
+        py_rshift_impl,
+        py_rrshift_impl,
+        "__rrshift__",
+        ">>"
+    );
 
     /// Performs Python `*`, trying the left implementation then the right reflected implementation.
     /// Same-class user instances skip the reflected retry. For a builtin sequence on the left
     /// and a user instance on the right, `__rmul__` precedes `__index__`-based repetition.
     /// Absent or declined methods allow fallback; exceptions propagate immediately.
     pub(crate) fn py_mul(&self, other: &Self, vm: &mut VM<'_>) -> RunResult<Self> {
+        self.py_mul_result(other, vm)?
+            .ok_or_else(|| self.unsupported_binary(other, vm, "*"))
+    }
+
+    /// Tries multiplication, including sequence repetition, before reporting unsupported operands.
+    pub(crate) fn py_mul_result(&self, other: &Self, vm: &mut VM<'_>) -> RunResult<Option<Self>> {
         if matches!(other, Self::Ref(_))
             && other.is_instance(vm.heap)
             && self.py_type_heap(vm.heap).has_sequence_repeat()
         {
             // Numeric reflected multiplication precedes the sequence's `__index__` conversion.
             if let Some(result) = other.py_rmul_impl(self, vm)? {
-                return Ok(result);
+                return Ok(Some(result));
             }
-            return self
-                .py_mul_impl(other, vm)?
-                .ok_or_else(|| ExcType::type_error_sequence_repeat(other.py_type_name(vm)));
+            return self.py_mul_impl(other, vm);
         }
 
-        self.binary_op(
+        self.binary_op_result(
             other,
             vm,
             |vm| self.py_mul_impl(other, vm),
             |vm| other.py_rmul_impl(self, vm),
             "__rmul__",
-            "*",
         )
     }
 
-    /// Performs Python `@` with reflected-operation fallback.
-    pub(crate) fn py_matmul(&self, other: &Self, vm: &mut VM<'_>) -> RunResult<Self> {
-        self.binary_op(
-            other,
-            vm,
-            |vm| self.py_matmul_impl(other, vm),
-            |vm| other.py_rmatmul_impl(self, vm),
-            "__rmatmul__",
-            "@",
-        )
-    }
+    binary_slot!(
+        py_divmod,
+        py_divmod_result,
+        py_divmod_impl,
+        py_rdivmod_impl,
+        "__rdivmod__",
+        "divmod()"
+    );
 
-    /// Performs Python `/` with reflected-operation fallback.
-    pub(crate) fn py_truediv(&self, other: &Self, vm: &mut VM<'_>) -> RunResult<Self> {
-        self.binary_op(
+    /// Tries both power slots. Augmented assignment always passes `None` for the modulus.
+    pub(crate) fn py_pow_result(
+        &self,
+        other: &Self,
+        modulus: Option<&Self>,
+        vm: &mut VM<'_>,
+    ) -> RunResult<Option<Self>> {
+        self.binary_op_result(
             other,
             vm,
-            |vm| self.py_truediv_impl(other, vm),
-            |vm| other.py_rtruediv_impl(self, vm),
-            "__rtruediv__",
-            "/",
-        )
-    }
-
-    /// Performs Python `//` with reflected-operation fallback.
-    pub(crate) fn py_floordiv(&self, other: &Self, vm: &mut VM<'_>) -> RunResult<Self> {
-        self.binary_op(
-            other,
-            vm,
-            |vm| self.py_floordiv_impl(other, vm),
-            |vm| other.py_rfloordiv_impl(self, vm),
-            "__rfloordiv__",
-            "//",
-        )
-    }
-
-    /// Performs Python `%` with reflected-operation fallback.
-    pub(crate) fn py_mod(&self, other: &Self, vm: &mut VM<'_>) -> RunResult<Self> {
-        self.binary_op(
-            other,
-            vm,
-            |vm| self.py_mod_impl(other, vm),
-            |vm| other.py_rmod_impl(self, vm),
-            "__rmod__",
-            "%",
-        )
-    }
-
-    /// Performs Python `divmod()` with reflected-operation fallback.
-    ///
-    /// CPython spells the operator as `divmod()` in the `TypeError` an
-    /// unsupported pair raises, so that is the name passed through.
-    pub(crate) fn py_divmod(&self, other: &Self, vm: &mut VM<'_>) -> RunResult<Self> {
-        self.binary_op(
-            other,
-            vm,
-            |vm| self.py_divmod_impl(other, vm),
-            |vm| other.py_rdivmod_impl(self, vm),
-            "__rdivmod__",
-            "divmod()",
+            |vm| self.py_pow_impl(other, modulus, vm),
+            |vm| other.py_rpow_impl(self, modulus, vm),
+            "__rpow__",
         )
     }
 
     /// Performs Python `** or pow()` with reflected-operation fallback.
     pub(crate) fn py_pow(&self, other: &Self, modulus: Option<&Self>, vm: &mut VM<'_>) -> RunResult<Self> {
         let modulus = modulus.filter(|value| !matches!(value, Self::None));
-        let result = self.binary_op_result(
-            other,
-            vm,
-            |vm| self.py_pow_impl(other, modulus, vm),
-            |vm| other.py_rpow_impl(self, modulus, vm),
-            "__rpow__",
-        )?;
+        let result = self.py_pow_result(other, modulus, vm)?;
         if let Some(result) = result {
             Ok(result)
         } else if let Some(modulus) = modulus {
@@ -1788,103 +1779,23 @@ impl Value {
                 ))
             }
         } else {
-            Err(ExcType::binary_type_error(
-                "** or pow()",
-                self.py_type(vm),
-                self.py_type_name(vm),
-                other.py_type_name(vm),
-            ))
+            Err(self.unsupported_binary(other, vm, "** or pow()"))
         }
     }
 
-    /// Performs Python `&` with reflected-operation fallback.
-    pub(crate) fn py_and(&self, other: &Self, vm: &mut VM<'_>) -> RunResult<Self> {
-        self.binary_op(
-            other,
-            vm,
-            |vm| self.py_and_impl(other, vm),
-            |vm| other.py_rand_impl(self, vm),
-            "__rand__",
-            "&",
-        )
-    }
-
-    /// Performs Python `|` with reflected-operation fallback.
-    pub(crate) fn py_or(&self, other: &Self, vm: &mut VM<'_>) -> RunResult<Self> {
-        self.binary_op(
-            other,
-            vm,
-            |vm| self.py_or_impl(other, vm),
-            |vm| other.py_ror_impl(self, vm),
-            "__ror__",
-            "|",
-        )
-    }
-
-    /// Performs Python `^` with reflected-operation fallback.
-    pub(crate) fn py_xor(&self, other: &Self, vm: &mut VM<'_>) -> RunResult<Self> {
-        self.binary_op(
-            other,
-            vm,
-            |vm| self.py_xor_impl(other, vm),
-            |vm| other.py_rxor_impl(self, vm),
-            "__rxor__",
-            "^",
-        )
-    }
-
-    /// Performs Python `<<` with reflected-operation fallback.
-    pub(crate) fn py_lshift(&self, other: &Self, vm: &mut VM<'_>) -> RunResult<Self> {
-        self.binary_op(
-            other,
-            vm,
-            |vm| self.py_lshift_impl(other, vm),
-            |vm| other.py_rlshift_impl(self, vm),
-            "__rlshift__",
-            "<<",
-        )
-    }
-
-    /// Performs Python `>>` with reflected-operation fallback.
-    pub(crate) fn py_rshift(&self, other: &Self, vm: &mut VM<'_>) -> RunResult<Self> {
-        self.binary_op(
-            other,
-            vm,
-            |vm| self.py_rshift_impl(other, vm),
-            |vm| other.py_rrshift_impl(self, vm),
-            "__rrshift__",
-            ">>",
-        )
-    }
-
-    /// Applies the shared direct, reflected, then unsupported binary protocol.
-    fn binary_op(
-        &self,
-        other: &Self,
-        vm: &mut VM<'_>,
-        direct: impl FnOnce(&mut VM<'_>) -> RunResult<Option<Self>>,
-        reflected: impl FnOnce(&mut VM<'_>) -> RunResult<Option<Self>>,
-        reflected_dunder: &'static str,
-        operator: &'static str,
-    ) -> RunResult<Self> {
-        if let Some(result) = self.binary_op_result(other, vm, direct, reflected, reflected_dunder)? {
-            Ok(result)
-        } else {
-            let lhs_type = self.py_type(vm);
-            let lhs_name = self.py_type_name(vm);
-            if operator == "*" && lhs_type.has_sequence_repeat() {
-                Err(ExcType::type_error_sequence_repeat(other.py_type_name(vm)))
-            } else if operator == "*" && other.py_type(vm).has_sequence_repeat() {
-                Err(ExcType::type_error_sequence_repeat(lhs_name))
-            } else {
-                Err(ExcType::binary_type_error(
-                    operator,
-                    lhs_type,
-                    lhs_name,
-                    other.py_type_name(vm),
-                ))
+    /// Only exhausted dispatch reaches this point. Sequence repetition has its own error.
+    pub(crate) fn unsupported_binary(&self, other: &Self, vm: &VM<'_>, operator: &str) -> RunError {
+        let lhs_type = self.py_type(vm);
+        let lhs_name = self.py_type_name(vm);
+        if matches!(operator, "*" | "*=") {
+            if lhs_type.has_sequence_repeat() {
+                return ExcType::type_error_sequence_repeat(other.py_type_name(vm));
+            }
+            if other.py_type(vm).has_sequence_repeat() {
+                return ExcType::type_error_sequence_repeat(lhs_name);
             }
         }
+        ExcType::binary_type_error(operator, lhs_type, lhs_name, other.py_type_name(vm))
     }
 
     /// Tries numeric slots, suppressing reflected dispatch between instances of

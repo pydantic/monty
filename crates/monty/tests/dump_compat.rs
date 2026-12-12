@@ -1322,3 +1322,33 @@ fn unicode_string_access_caches_rebuild_after_dump() {
         )
         .unwrap();
 }
+
+/// A restored function must still distinguish matrix assignment from ordinary multiplication.
+#[test]
+fn inplace_matmul_survives_dump() {
+    let mut repl = MontyRepl::new("matrix.py", ResourceTracker::default(), CompileOptions::default());
+    let setup = r"
+class Matrix:
+    def __imatmul__(self, other):
+        return self
+
+    def __matmul__(self, other):
+        return other
+
+def apply(left, right):
+    left @= right
+    return left
+";
+    repl.feed_run(setup, vec![], PrintWriter::Stdout).unwrap();
+    let bytes = dump("matrix.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected idle session");
+    };
+    restored
+        .feed_run(
+            "x = Matrix()\nassert apply(x, None) is x\nassert (x @ None) is None",
+            vec![],
+            PrintWriter::Stdout,
+        )
+        .unwrap();
+}

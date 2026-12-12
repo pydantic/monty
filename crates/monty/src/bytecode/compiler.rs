@@ -4361,9 +4361,6 @@ fn operator_to_opcode(op: &Operator) -> Opcode {
 
 /// Maps an `Operator` to its in-place (augmented assignment) `Opcode`.
 ///
-/// `@=` compiles to `BinaryMatMul`: no native type implements `@`, and user
-/// in-place dunders are not dispatched, so it is always the binary operator.
-///
 /// # Panics
 ///
 /// Panics if called with `And` or `Or` operators, which cannot be used in augmented
@@ -4382,7 +4379,7 @@ fn operator_to_inplace_opcode(op: &Operator) -> Opcode {
         Operator::BitXor => Opcode::InplaceXor,
         Operator::LShift => Opcode::InplaceLShift,
         Operator::RShift => Opcode::InplaceRShift,
-        Operator::MatMult => Opcode::BinaryMatMul,
+        Operator::MatMult => Opcode::InplaceMatMul,
         Operator::And | Operator::Or => {
             unreachable!("And/Or operators cannot be used in augmented assignment")
         }
