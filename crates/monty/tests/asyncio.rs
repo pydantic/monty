@@ -267,6 +267,119 @@ fn drive_to_resolve_futures(mut progress: RunProgress) -> (ResolveFutures, Vec<u
     }
 }
 
+/// Return the encoded size and two independent continuations, one live and one restored.
+fn checkpoint_branches(progress: RunProgress) -> (usize, [RunProgress; 2]) {
+    let bytes = dump("test.py", None, &[], SessionRef::Running(&progress)).unwrap();
+    let Session::Running(restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected a running session");
+    };
+    (bytes.len(), [progress, *restored])
+}
+
+/// Measure growth between two checkpoints so fixed program and session costs cancel out.
+#[test]
+fn compact_task_checkpoints_scale_with_live_state() {
+    let checkpoint_size = |count: u16| {
+        let code = format!(
+            r"
+import asyncio
+async def child():
+    return await exchange()
+tasks = [asyncio.create_task(child()) for _ in range({count})]
+assert await asyncio.gather(*tasks) == list(range({count}))
+"
+        );
+        let (wait, ids) = drive_to_resolve_futures(start_external(&code));
+        assert_eq!(ids.len(), usize::from(count));
+        let (size, branches) = checkpoint_branches(RunProgress::ResolveFutures(wait));
+        for branch in branches {
+            let replies = (0..count)
+                .zip(&ids)
+                .rev()
+                .map(|(index, &id)| (id, ExtFunctionResult::Return(MontyObject::int(index.into()))))
+                .collect();
+            let result = branch
+                .into_resolve_futures()
+                .unwrap()
+                .resume(replies, PrintWriter::Disabled)
+                .unwrap();
+            assert_eq!(result.into_complete().unwrap(), MontyObject::none());
+        }
+        size
+    };
+    // Each child used to add over 1,100 bytes. Allow room for wider IDs.
+    let growth = checkpoint_size(40) - checkpoint_size(8);
+    assert!(growth < 32 * 800, "32 additional tasks added {growth} bytes");
+}
+
+/// A settled sleep still yields to the ready queue after restoring the host checkpoint.
+#[test]
+fn restored_settled_sleep_yields_to_a_ready_task() {
+    let progress = start_external(
+        r"
+import asyncio
+events = []
+async def child():
+    events.append('child')
+async def main():
+    ready = asyncio.sleep(0, 42)
+    task = asyncio.create_task(child())
+    checkpoint()
+    assert await ready == 42
+    assert events == ['child']
+    await task
+    return True
+asyncio.run(main())
+",
+    );
+    let (_, branches) = checkpoint_branches(progress);
+    for branch in branches {
+        let call = branch.into_function_call().unwrap();
+        assert_eq!(call.function_name, "checkpoint");
+        let result = call.resume(MontyObject::none(), PrintWriter::Disabled).unwrap();
+        assert_eq!(result.into_complete().unwrap(), MontyObject::bool(true));
+    }
+}
+
+/// The sibling parks the pattern's descriptor frame in the scheduler during the dump.
+#[test]
+fn restored_task_keeps_descriptor_match_result() {
+    let (wait, ids) = drive_to_resolve_futures(start_external(
+        r"
+import asyncio
+async def read():
+    return await exchange()
+class Record:
+    @property
+    def value(self):
+        return asyncio.run(read())
+async def inspect():
+    match Record():
+        case Record(value=42):
+            return True
+        case _:
+            return False
+assert await asyncio.gather(inspect(), read()) == [True, 7]
+",
+    ));
+    let [first, second] = ids[..] else {
+        panic!("expected two pending calls")
+    };
+    let (_, branches) = checkpoint_branches(RunProgress::ResolveFutures(wait));
+    for branch in branches {
+        let replies = vec![
+            (second, ExtFunctionResult::Return(MontyObject::int(7))),
+            (first, ExtFunctionResult::Return(MontyObject::int(42))),
+        ];
+        let result = branch
+            .into_resolve_futures()
+            .unwrap()
+            .resume(replies, PrintWriter::Disabled)
+            .unwrap();
+        assert_eq!(result.into_complete().unwrap(), MontyObject::none());
+    }
+}
+
 // === Test: Suspended task stack stays alive across GC ===
 
 #[test]
@@ -2531,11 +2644,8 @@ fn resume_scope_checkpoint(progress: RunProgress) -> (usize, [RunProgress; 2]) {
     let call = progress.into_function_call().unwrap();
     let id = call.call_id;
     let progress = call.resume_pending(PrintWriter::Disabled).unwrap();
-    let bytes = dump("test.py", None, &[], SessionRef::Running(&progress)).unwrap();
-    let Session::Running(restored) = Dump::load(&bytes).unwrap().state else {
-        panic!("expected a suspended scope");
-    };
-    let branches = [progress, *restored].map(|branch| {
+    let (size, branches) = checkpoint_branches(progress);
+    let branches = branches.map(|branch| {
         let wait = branch.into_resolve_futures().unwrap();
         assert_eq!(wait.pending_call_ids(), &[id]);
         wait.resume(
@@ -2544,7 +2654,7 @@ fn resume_scope_checkpoint(progress: RunProgress) -> (usize, [RunProgress; 2]) {
         )
         .unwrap()
     });
-    (bytes.len(), branches)
+    (size, branches)
 }
 
 /// Sharing a heap representation must not expose another async object's methods.

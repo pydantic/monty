@@ -151,20 +151,20 @@ pub(crate) struct ExternalFuture {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub protected_group_entry: bool,
     /// Public task outcome and independent pending join routes.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public_task: Option<PublicTask>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_group: Option<TaskGroup>,
     /// Lexical AnyIO scope carrier; no host-settleable registration.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel_scope: Option<CancelScope>,
     /// Experimental internal queue token or single-delivery queue operation.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue: Option<GuestQueue>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_op: Option<QueueOperation>,
     /// Internal child identity, never registered as a host-settleable call.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child: Option<ChildIdentity>,
     /// Host-side identifier. Used by the scheduler's `CallId -> HeapId`
     /// index so host resolutions can find the heap entry.
@@ -180,7 +180,7 @@ pub(crate) struct ExternalFuture {
     /// Whether this is an `asyncio.sleep` awaitable. Awaiting one lets the
     /// other ready tasks run first even once it has settled, as a CPython
     /// sleep always gives up the event loop.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_sleep: bool,
 }
 

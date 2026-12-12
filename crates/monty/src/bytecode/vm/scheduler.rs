@@ -10,7 +10,7 @@ use std::{collections::VecDeque, mem};
 use ahash::{AHashMap, AHashSet};
 use smallvec::{SmallVec, smallvec};
 
-use super::{FrameNamespace, exceptions::CaughtException};
+use super::{FrameNamespace, FrameResult, exceptions::CaughtException};
 use crate::{
     asyncio::{Awaiter, CallId, TaskId},
     exception_private::{RunError, RunResult, SimpleException},
@@ -58,91 +58,91 @@ pub(crate) struct Task {
     /// discards the result. The main task has no awaiter.
     pub awaiter: Option<Awaiter>,
     /// Owned child outcome and scope roots. Removed on delivery or drain.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_result: Option<HeapId>,
     /// Owned identity of the one injected child cancellation exception.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_cancel_signal: Option<Value>,
     /// Owned roots for unfinished children and undelivered ordinary failures.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<HeapId>,
     /// Lifetime edges are independent of gather's first-result routing. The
     /// scheduler owns these tasks; IDs here do not own heap references.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gather_children: Vec<TaskId>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lifetime_parent: Option<TaskId>,
     /// A gather invoked by protected cleanup protects its spawned continuations.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gather_protected: bool,
     /// Ordinary gather failures which no waiter received, owned until scope drain.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gather_errors: Vec<Value>,
     /// The queued error came through gather and is not consumed until activation.
     #[serde(default)]
     pub pending_gather_error: GatherErrorDelivery,
     /// Owned opaque identity; handles keep their own clone after scope exit.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope_token: Option<Value>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub scope_open: bool,
     /// Owned join root until this task actually resumes.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_join: Option<HeapId>,
     /// Owned queue operation until activation commits or cancels its reservation.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_queue: Option<HeapId>,
     /// Owned drain future while scope exit waits for children.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drain: Option<HeapId>,
     /// Owning roots for nested public groups; membership borrows the owner's root.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<HeapId>,
     /// Owned lexical ancestry, including inherited read-only membership.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub anyio_scopes: Vec<HeapId>,
     #[serde(default)]
     pub anyio_run: u64,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_parent: Option<HeapId>,
     /// The interrupted body waits only for its current await graph, rather
     /// than unrelated children of an outer group owned by the same task.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_body_waits: Option<Vec<TaskId>>,
     /// Root normal-return shutdown barrier; separate from physical disposal.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_shutdown: Option<HeapId>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_shutdown_error: Option<RunError>,
     /// Exact frame installed by the public run call, independent of sync wrappers.
     /// Older producers did not record a run boundary.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_frame: Option<usize>,
     /// Enclosing explicit run inherited at task admission; a borrowed live task ID.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_owner: Option<TaskId>,
     /// Frame in the lifetime parent which admitted this gather continuation.
     /// Public Tasks have no implicit lexical cleanup obligation.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cleanup_parent_frame: Option<usize>,
     /// Transferred descendants retain the established normal-wait contract.
     #[serde(default)]
     pub cleanup_transferred: CleanupLifetime,
     /// Borrowed direct external gather slots and their admitting frames.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cleanup_externals: Vec<(CallId, usize)>,
     /// Protected wait before an admitting frame enters authored cleanup.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cleanup_shutdown: Option<HeapId>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cleanup_shutdown_frame: Option<usize>,
     /// Current execution state.
     state: TaskState,
     /// First cancellation cause, independent of guest exceptions and physical disposal.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_cancel: Option<NativeCancellation>,
     /// Lexical cleanup owns the suspended wait; persisted, never guessed from names.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub native_protected: bool,
 }
 
@@ -267,16 +267,25 @@ pub(crate) struct SerializedTaskFrame {
     pub call_offset: Option<u32>,
     /// Whether this frame is a class `__init__` or an imported module body (see `CallFrame.is_initializer`).
     pub is_initializer: bool,
-    #[serde(default)]
-    pub result: super::FrameResult,
+    #[serde(default, skip_serializing_if = "is_value_result")]
+    pub result: FrameResult,
     /// Frame namespace, owning its dict references (see `CallFrame.namespace`).
     pub namespace: Option<Box<FrameNamespace>>,
     /// Persisted synchronous generator activation, when this frame drives one.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generator_activation: Option<super::GeneratorActivation>,
     /// The `from ... import` in progress, if the frame parked inside one.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub import_from_module: Option<StringId>,
+}
+
+/// Only descriptor continuations need to record a nonstandard return action.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "Serde passes a shared reference to skip_serializing_if"
+)]
+fn is_value_result(result: &FrameResult) -> bool {
+    matches!(result, FrameResult::Value)
 }
 
 impl Task {
