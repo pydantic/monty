@@ -1531,20 +1531,16 @@ fn bytes_replace<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut 
     let new = new.as_slice(vm);
     let bytes = bytes.get(vm.heap);
     let tracker = vm.heap.tracker();
+    tracker.check_time()?;
     let result = if let ([from], [to]) = (old, new)
         && limit >= bytes.len()
     {
-        tracker.check_time()?;
-        tracker.check_allocation(bytes.len())?;
-        let mut result = bytes.to_vec();
-        replace_byte(&mut result, *from, *to, tracker)?;
-        result
+        replace_byte(bytes, *from, *to, tracker)?
     } else if old.is_empty() {
         insert_between_bytes(bytes, new, limit, tracker)?
     } else {
         let mut result = BytesBuilder::new(tracker);
         let mut tail = bytes;
-        tracker.check_time()?;
         if limit != 0
             && let Some(finder) = finder_for(old, tail)
         {
@@ -1579,52 +1575,51 @@ struct BytesReplaceArgs {
 /// Maximum bytes transformed between deadline checks in a fixed-size replacement.
 pub(super) const REPLACE_CHUNK: usize = 4096;
 
-/// Maps a byte in place, polling after each block, including the final partial block.
-pub(crate) fn replace_byte(bytes: &mut [u8], from: u8, to: u8, tracker: &ResourceTracker) -> RunResult<()> {
+/// Copies and substitutes in one pass so large inputs reach the first deadline check promptly.
+pub(super) fn replace_byte(bytes: &[u8], from: u8, to: u8, tracker: &ResourceTracker) -> RunResult<Vec<u8>> {
+    tracker.check_pending_allocation(bytes.len())?;
+    let mut result = try_vec_with_capacity(bytes.len())?;
     let block = if tracker.has_time_limit() {
         REPLACE_CHUNK
     } else {
         usize::MAX
     };
-    for chunk in bytes.chunks_mut(block) {
-        for byte in &mut *chunk {
-            *byte = if *byte == from { to } else { *byte };
-        }
+    for chunk in bytes.chunks(block) {
+        result.extend(chunk.iter().map(|&byte| if byte == from { to } else { byte }));
         tracker.check_time()?;
     }
-    Ok(())
+    Ok(result)
 }
 
 /// Replaces an empty pattern, including the boundary after the last byte.
 fn insert_between_bytes(bytes: &[u8], new: &[u8], limit: usize, tracker: &ResourceTracker) -> RunResult<Vec<u8>> {
-    tracker.check_time()?;
     let count = limit.min(bytes.len() + 1);
     let capacity = bytes.len().saturating_add(count.saturating_mul(new.len()));
-    tracker.check_allocation(capacity)?;
+    tracker.check_pending_allocation(capacity)?;
     let mut result = try_vec_with_capacity(capacity)?;
-    let (head, tail) = bytes.split_at(count.min(bytes.len()));
     if new.is_empty() {
         result.extend_from_slice(bytes);
-    } else {
+        return Ok(result);
+    }
+
+    let (head, tail) = bytes.split_at(count.min(bytes.len()));
+    for chunk in head.chunks(ResourceTracker::LOOP_CHECK_INTERVAL) {
         if let [insert] = new {
-            for chunk in head.chunks(ResourceTracker::LOOP_CHECK_INTERVAL) {
-                result.extend(chunk.iter().flat_map(|&byte| [*insert, byte]));
-                if chunk.len() == ResourceTracker::LOOP_CHECK_INTERVAL {
-                    tracker.check_time()?;
-                }
-            }
+            result.extend(chunk.iter().flat_map(|&byte| [*insert, byte]));
         } else {
-            for (index, &byte) in head.iter().enumerate() {
-                tracker.check_time_every(index)?;
+            for &byte in chunk {
                 result.extend_from_slice(new);
                 result.push(byte);
             }
         }
-        if count > bytes.len() {
-            result.extend_from_slice(new);
+        if chunk.len() == ResourceTracker::LOOP_CHECK_INTERVAL {
+            tracker.check_time()?;
         }
-        result.extend_from_slice(tail);
     }
+    if count > bytes.len() {
+        result.extend_from_slice(new);
+    }
+    result.extend_from_slice(tail);
     Ok(result)
 }
 
@@ -1880,6 +1875,7 @@ fn bytes_hex<'h>(bytes: &impl HeapView<'h, [u8]>, args: ArgValues, vm: &mut VM<'
     ))
 }
 
+/// Encodes both `bytes.hex` and `binascii.hexlify`. Only the latter accepts non-ASCII separator bytes.
 pub(crate) fn hex_encode(
     bytes: &[u8],
     sep: Option<u8>,
@@ -1894,7 +1890,7 @@ pub(crate) fn hex_encode(
     };
     let separators = bytes.len().div_ceil(group).saturating_sub(1);
     let capacity = bytes.len().saturating_mul(2).saturating_add(separators);
-    tracker.check_allocation(capacity)?;
+    tracker.check_pending_allocation(capacity)?;
     let mut result = try_vec_with_capacity(capacity)?;
     result.resize(capacity, 0);
     let mut output = result.as_mut_slice();
@@ -1928,32 +1924,19 @@ fn parse_bytes_hex_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Option<u
     defer_drop!(sep, vm);
     defer_drop!(bytes_per_sep, vm);
 
-    let Some(sep_value) = (match &sep {
-        Value::None => None,
-        v => Some(v),
-    }) else {
+    if matches!(sep, Value::None) {
         // CPython treats absent `sep` as "no separator", regardless of `bytes_per_sep`.
         return Ok((None, 1));
-    };
+    }
 
-    let sep_char = match sep_value.py_value(vm) {
-        PyValue::Str(sep) => match sep.as_str(vm).as_bytes() {
-            [b] if b.is_ascii() => *b,
-            _ => {
-                return Err(
-                    SimpleException::new_msg(ExcType::ValueError, "sep must be a single ASCII character").into(),
-                );
-            }
-        },
-        PyValue::Bytes(sep) => match sep.as_slice(vm) {
-            [b] if b.is_ascii() => *b,
-            _ => {
-                return Err(
-                    SimpleException::new_msg(ExcType::ValueError, "sep must be a single ASCII character").into(),
-                );
-            }
-        },
-        _ => return Err(ExcType::type_error("sep must be str or bytes")),
+    let separator = sep
+        .as_str(vm)
+        .map(str::as_bytes)
+        .or_else(|| sep.as_bytes(vm))
+        .ok_or_else(|| ExcType::type_error("sep must be str or bytes"))?;
+    let sep_char = match separator {
+        [b] if b.is_ascii() => *b,
+        _ => return Err(SimpleException::new_msg(ExcType::ValueError, "sep must be a single ASCII character").into()),
     };
 
     let bytes_per_sep = match bytes_per_sep {

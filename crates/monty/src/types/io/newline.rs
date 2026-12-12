@@ -11,7 +11,7 @@ use monty_types::ResourceTracker;
 use crate::{
     exception_private::RunResult,
     heap::Heap,
-    types::{Tuple, bytes::replace_byte},
+    types::{Tuple, bytes::REPLACE_CHUNK},
     value::Value,
 };
 
@@ -83,7 +83,12 @@ impl Newline {
                     return Ok((text, None));
                 }
                 let mut bytes = text.into_bytes();
-                replace_byte(&mut bytes, b'\n', b'\r', tracker)?;
+                for chunk in bytes.chunks_mut(REPLACE_CHUNK) {
+                    for byte in chunk {
+                        *byte = if *byte == b'\n' { b'\r' } else { *byte };
+                    }
+                    tracker.check_time()?;
+                }
                 let text = String::from_utf8(bytes).expect("ASCII replacement preserves UTF-8");
                 let chars = bytecount::num_chars(text.as_bytes());
                 return Ok((text, Some(chars)));

@@ -265,6 +265,7 @@ assert b''.replace(b'', b'-') == b'-'
 assert b'abc'.replace(b'', b'') == b'abc'
 assert b'abc'.replace(b'', b'<>', 2) == b'<>a<>bc'
 assert b'abc'.replace(b'', b'<>') == b'<>a<>b<>c<>'
+assert (b'x' * 66).replace(b'', b'<>', 65) == b'<>x' * 65 + b'x'
 assert (b'x' * 65).replace(b'', b'-') == b'-x' * 65 + b'-'
 
 # === bytes.center() ===
@@ -299,6 +300,7 @@ assert b'-'.join([b'hello']) == b'hello'
 # === bytes.hex() ===
 assert b'\xde\xad\xbe\xef'.hex() == 'deadbeef'
 assert b''.hex() == ''
+assert b'ABC'.hex(b':', -2) == '4142:43'
 assert b'AB'.hex() == '4142'
 assert b'\x00\xff'.hex() == '00ff'
 assert b'\xde\xad\xbe\xef'.hex(':') == 'de:ad:be:ef'

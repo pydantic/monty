@@ -17,6 +17,7 @@ pub use monty_types::{StringRepr, string_repr_fmt};
 use self::fast_offsets::Anchor;
 use super::{
     Bytes, CmpOrder, Dict, PyTrait,
+    bytes::replace_byte,
     unicode_type::{casefold, is_space, lowercase, map_case, type_record, uppercase},
     unicode_type_data::TypeRecord,
 };
@@ -1307,31 +1308,23 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         let tracker = vm.heap.tracker();
         // Replacing one ASCII byte with another preserves the byte length. At most s.len() matches can occur,
         // so a count that large lets us replace every match after one allocation check.
-        if let (&[from], &[to]) = (old.as_bytes(), new.as_bytes())
+        let result = if let (&[from], &[to]) = (old.as_bytes(), new.as_bytes())
             && limit >= s.len()
         {
-            tracker.check_allocation(s.len())?;
-            // Rust's single-byte replace can process the whole input at once. With a deadline,
-            // keep the single call bounded to 64 KiB and poll more often for larger inputs.
-            if !tracker.has_time_limit() || s.len() <= STRING_SCAN_CHUNK {
+            // Bound the native call when a deadline is active. Larger inputs share bytes.replace's polling.
+            if tracker.has_time_limit() && s.len() > STRING_SCAN_CHUNK {
+                let bytes = replace_byte(s.as_bytes(), from, to, tracker)?;
+                String::from_utf8(bytes).expect("ASCII replacement preserves UTF-8")
+            } else {
+                tracker.check_pending_allocation(s.len())?;
                 let result = s.replace(old, new);
                 if s.len() >= ResourceTracker::LOOP_CHECK_INTERVAL {
                     tracker.check_time()?;
                 }
-                return Ok(Value::from_str(result, vm.heap));
+                result
             }
-            let mut bytes = Vec::with_capacity(s.len());
-            for chunk in s.as_bytes().chunks(super::bytes::REPLACE_CHUNK) {
-                bytes.extend(chunk.iter().map(|&byte| if byte == from { to } else { byte }));
-                tracker.check_time()?;
-            }
-            return Ok(Value::from_str(
-                String::from_utf8(bytes).expect("ASCII replacement preserves UTF-8"),
-                vm.heap,
-            ));
-        }
-        // An ASCII byte cannot occur inside a multibyte UTF-8 character, so memchr returns valid slice boundaries.
-        let result = if let [from] = old.as_bytes() {
+        } else if let [from] = old.as_bytes() {
+            // An ASCII byte cannot occur inside a multibyte UTF-8 character.
             replace_matches(
                 s,
                 old.len(),

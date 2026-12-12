@@ -304,6 +304,24 @@ fn append_field_data(
         // Everything up to the next special character is copied as one run, scanning at
         // most a chunk at a time so a long ordinary field still reaches the poll above.
         let window = &rest[..rest.floor_char_boundary(FIELD_SCAN_CHUNK)];
+        // Inside quotes, a doublequote dialect without an escape character only needs to double quotes.
+        if *quoted
+            && dialect.doublequote
+            && dialect.quoting != Quoting::None
+            && dialect.escapechar.is_none()
+            && let Some(quote) = dialect.quotechar.filter(char::is_ascii)
+        {
+            let mut start = 0;
+            for pos in memchr::memchr_iter(quote as u8, window.as_bytes()) {
+                tracker.check_time_every(polls)?;
+                polls += 1;
+                buffer.push_str_parts([&window[start..=pos], &window[pos..=pos]])?;
+                start = pos + 1;
+            }
+            buffer.push_str(&window[start..])?;
+            rest = &rest[window.len()..];
+            continue;
+        }
         let Some(run) = window.find(is_special) else {
             buffer.push_str(window)?;
             rest = &rest[window.len()..];
@@ -337,30 +355,6 @@ fn append_field_data(
             buffer.push(escapechar)?;
         }
         buffer.push(c)?;
-        // Once the field is quoted, only quotes need escaping in a doublequote dialect
-        // without an escapechar. Delimiters and newlines can be copied with the text.
-        if *quoted
-            && dialect.doublequote
-            && dialect.quoting != Quoting::None
-            && dialect.escapechar.is_none()
-            && let Some(quote) = dialect.quotechar.filter(char::is_ascii)
-        {
-            while !rest.is_empty() {
-                tracker.check_time_every(polls)?;
-                polls += 1;
-                let window = &rest[..rest.floor_char_boundary(FIELD_SCAN_CHUNK)];
-                let mut start = 0;
-                for pos in memchr::memchr_iter(quote as u8, window.as_bytes()) {
-                    tracker.check_time_every(polls)?;
-                    polls += 1;
-                    buffer.push_str_parts([&window[start..=pos], &window[pos..=pos]])?;
-                    start = pos + 1;
-                }
-                buffer.push_str(&window[start..])?;
-                rest = &rest[window.len()..];
-            }
-            break;
-        }
     }
     Ok(())
 }
