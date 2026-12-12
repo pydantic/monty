@@ -487,11 +487,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DictValuesView> {
             .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
-    fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        // `dict_values` views use identity equality (handled before the heap read).
-        Ok(None)
-    }
-
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
         f.write_str("dict_values([")?;
         write_dict_values_contents(f, &self.dict(vm), vm, heap_ids)?;

@@ -338,10 +338,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Partial> {
         Type::Partial.into()
     }
 
-    fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(None)
-    }
-
     /// Partials hash by identity, as CPython's do — it defines neither
     /// `__eq__` nor `__hash__`, so two equivalent partials stay distinct keys.
     fn py_hash(&self, _: &mut VM<'h>) -> RunResult<Option<HashValue>> {

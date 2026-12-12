@@ -176,8 +176,8 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     /// Returns `Some(bool)` when this type handles `other`, or `None` for
     /// `NotImplemented`. User instances truth-test arbitrary `__eq__` results
     /// here, while [`Value::py_rich_eq`] uses a separate path to preserve them.
-    /// This mirrors the `NotImplemented` half of [`py_cmp`](Self::py_cmp)'s
-    /// [`CmpOrder::Incomparable`].
+    /// The default returns `None` so [`Value::py_rich_eq`] can try the other
+    /// operand and fall back to identity if both sides decline.
     ///
     /// Cross-type equality (e.g. `int`/`float`, `namedtuple`/`tuple`,
     /// `dict_keys`/`set`) is handled here in-situ: each type inspects `other`
@@ -187,7 +187,9 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     ///
     /// Recursion depth is tracked via `vm.recursion_guard()`; returns
     /// `Err(ResourceError::Recursion)` if maximum depth is exceeded.
-    fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>>;
+    fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
+        Ok(None)
+    }
 
     /// Python comparison (`<`, `>`, etc.).
     ///

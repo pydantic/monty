@@ -671,10 +671,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TypeAdapter> {
         Type::TypeAdapter.into()
     }
 
-    fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(None)
-    }
-
     /// Adapters hash by identity, as pydantic's do.
     fn py_hash(&self, _: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         Ok(Some(identity_hash(self.id())))

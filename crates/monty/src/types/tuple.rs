@@ -651,10 +651,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TupleIterator> {
         Type::TupleIterator.into()
     }
 
-    fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(None)
-    }
-
     fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
         Ok(CallResult::Value(self.clone_value(vm.heap)))
     }

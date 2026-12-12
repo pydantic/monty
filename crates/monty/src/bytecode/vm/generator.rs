@@ -165,10 +165,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Generator> {
         vm.resume_generator(self.id(), Value::None)
     }
 
-    fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(None)
-    }
-
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _: &mut LazyHeapSet) -> RunResult<()> {
         let name = self.get(vm.heap).name(vm.interns);
         let identity = self.py_identity().encoded();

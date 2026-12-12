@@ -262,11 +262,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DataclassMethod> {
         Type::Function.into()
     }
 
-    fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        // Functions compare by identity, which `Value::py_eq_impl` resolves first.
-        Ok(None)
-    }
-
     fn py_hash(&self, _vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         Ok(Some(identity_hash(self.id())))
     }

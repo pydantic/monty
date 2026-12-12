@@ -424,12 +424,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
         Ok(())
     }
 
-    /// Returns `NotImplemented`; comparisons dispatch at the `Value` level because
-    /// user and synthesized dataclass equality require the instance's `HeapId`.
-    fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(None)
-    }
-
     /// Hashes an instance, following CPython's precedence: the class's
     /// `__hash__` is used, `__hash__ = None` is the unhashable opt-out, and
     /// defining `__eq__` is the same opt-out implicitly. What is left hashes by
