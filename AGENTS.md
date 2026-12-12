@@ -309,7 +309,7 @@ This pre-release fork makes no cross-version snapshot compatibility promise.
 Prefer a format/minimum-version bump over migration machinery or redundant runtime representations.
 Current-format snapshots must still restore faithfully, including independently resumed and abandoned states.
 Historical rejection binaries and the frozen v40 compatibility baseline must remain unchanged.
-The current writer uses format 53 and reads v40 through v53, including older per-entry location maps; current round-trip tests generate state in memory.
+The current writer uses format 62 and reads v40 through v62, including older per-entry location maps; current round-trip tests generate state in memory.
 Retained binary fixtures and their purposes are listed in `crates/monty/tests/fixtures/README.md`.
 Never regenerate a historical rejection fixture with the current serializer.
 

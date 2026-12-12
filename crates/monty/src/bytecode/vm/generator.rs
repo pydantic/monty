@@ -8,18 +8,18 @@ use std::{collections::HashSet, fmt::Write, mem};
 
 use monty_macros::pyattrs;
 
-use super::{CallFrame, CallResult, CaughtException, SerializedFrame, VM, stack_index};
+use super::{CallFrame, CallResult, CaughtException, SerializedFrame, VM};
 use crate::{
-    args::{ArgValues, FromArgs},
+    args::ArgValues,
     builtins::{Builtins, BuiltinsFunctions},
-    exception_private::{ExcType, ExcTypeExt, ExceptionObject, RunError, RunResult, SimpleException},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     frozen::FrozenFunction,
     hash::{HashValue, identity_hash},
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
     intern::FunctionId,
     py_attrs::PyAttrs,
     py_value::PyValue,
-    types::{LazyHeapSet, PyTrait, Tuple, Type, TypeRef, py_trait::PyObjectIdentity, str::PyStr},
+    types::{LazyHeapSet, PyTrait, Type, TypeRef, py_trait::PyObjectIdentity, str::PyStr},
     value::Value,
 };
 
@@ -33,9 +33,17 @@ pub(crate) struct Generator {
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 enum GeneratorState {
     New { slots: Vec<Value>, globals: Option<HeapId> },
-    Running,
+    // A skipped newtype field preserves the unit variant in older dumps.
+    Running(#[serde(skip)] GeneratorBuffers),
     Suspended { segment: SavedGenerator },
     Closed,
+}
+
+/// Empty while the live frame owns its values. Reuse the allocations at the next yield.
+#[derive(Debug, Default)]
+struct GeneratorBuffers {
+    stack: Vec<Value>,
+    exceptions: Vec<CaughtException>,
 }
 
 /// One dormant generator frame. Ordinary calls have returned before Yield;
@@ -69,14 +77,18 @@ pub(crate) struct GeneratorActivation {
     generator: Value,
     #[serde(default)]
     pub(super) return_route: GeneratorReturn,
-    /// Opt-in native entry/delegate: Yield awaits on the existing Task/Scheduler.
-    #[serde(default)]
-    pub(super) native: bool,
     default: Option<Value>,
     #[serde(default)]
     pub(super) delegated: bool,
     #[serde(default)]
     pub(super) delegating: bool,
+}
+
+impl GeneratorActivation {
+    /// Native generators and their delegates await on the current scheduler.
+    pub(super) fn is_native(&self) -> bool {
+        self.return_route == GeneratorReturn::Native
+    }
 }
 
 impl<C: ContainsHeap> DropWithContext<C> for GeneratorActivation {
@@ -87,7 +99,7 @@ impl<C: ContainsHeap> DropWithContext<C> for GeneratorActivation {
                 let HeapReadOutput::Generator(generator) = heap.read(*id) else {
                     unreachable!("activation pin must name a generator")
                 };
-                assert!(matches!(generator.get(heap).state, GeneratorState::Running));
+                assert!(matches!(generator.get(heap).state, GeneratorState::Running(_)));
                 generator.get_mut(heap).state = GeneratorState::Closed;
             });
         }
@@ -110,7 +122,7 @@ impl Generator {
         let (slots, globals, saved) = match &self.state {
             GeneratorState::New { slots, globals } => (slots, *globals, None),
             GeneratorState::Suspended { segment } => (&segment.stack, None, Some(segment)),
-            GeneratorState::Running | GeneratorState::Closed => return,
+            GeneratorState::Running(_) | GeneratorState::Closed => return,
         };
         for value in slots {
             if let Value::Ref(id) = value {
@@ -150,57 +162,32 @@ impl HeapItem for Generator {
                     caught.forget_owned_value();
                 }
             }
-            GeneratorState::Running | GeneratorState::Closed => {}
+            GeneratorState::Running(_) | GeneratorState::Closed => {}
         }
     }
-}
-
-#[derive(FromArgs)]
-#[from_args(name = "send")]
-struct SendArgs {
-    #[from_args(pos_only)]
-    value: Value,
-}
-
-/// The one-argument throw form; normalization follows ordinary exception calls.
-#[derive(FromArgs)]
-#[from_args(name = "throw")]
-struct ThrowArgs {
-    #[from_args(pos_only)]
-    exception: Value,
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, Generator> {
     fn py_type(&self, _: &VM<'h>) -> TypeRef {
         Type::WalkGenerator.into()
     }
+
     fn py_hash(&self, _: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         Ok(Some(identity_hash(self.id())))
     }
-    fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _: &mut LazyHeapSet) -> RunResult<()> {
-        let name = vm
-            .interns
-            .get_function(self.get(vm.heap).function)
-            .qualname()
-            .render(vm.interns);
-        let identity = self.py_identity().encoded();
-        Ok(write!(f, "<generator object {name} at 0x{identity:x}>")?)
-    }
-    fn py_len(&self, _: &VM<'h>) -> RunResult<Option<usize>> {
-        Ok(None)
-    }
-    fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(None)
-    }
-    fn py_is_iterator(&self, _: &VM<'h>) -> bool {
-        true
-    }
+
     fn py_is_iterable(&self, _: &VM<'h>) -> bool {
         true
     }
+
+    fn py_is_iterator(&self, _: &VM<'h>) -> bool {
+        true
+    }
+
     fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
         Ok(CallResult::Value(self.clone_value(vm.heap)))
     }
+
     fn py_next(&mut self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let generator = self.clone_value(vm.heap);
         let call = vm.call_frozen_exact(
@@ -216,40 +203,25 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Generator> {
             Err(error) => Err(error),
         }
     }
+
+    fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
+        Ok(None)
+    }
+
+    fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _: &mut LazyHeapSet) -> RunResult<()> {
+        let name = vm
+            .interns
+            .get_function(self.get(vm.heap).function)
+            .qualname()
+            .render(vm.interns);
+        let identity = self.py_identity().encoded();
+        Ok(write!(f, "<generator object {name} at 0x{identity:x}>")?)
+    }
+
     fn py_call_attr(&mut self, vm: &mut VM<'h>, name: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
         if name.as_str(vm) == "_native1" {
             args.check_zero_args("_native1", vm.heap)?;
             Ok(CallResult::NativeGenerator(self.clone_value(vm.heap)))
-        } else if name.as_str(vm) == "close" {
-            args.check_zero_args("close", vm.heap)?;
-            Ok(CallResult::CloseGenerator(self.clone_value(vm.heap)))
-        } else if matches!(name.as_str(vm), "send" | "throw") {
-            let throwing = name.as_str(vm) == "throw";
-            let mut value = if throwing {
-                ThrowArgs::from_args(args, vm)?.exception
-            } else {
-                SendArgs::from_args(args, vm)?.value
-            };
-            if throwing {
-                match &value {
-                    Value::Builtin(Builtins::Type(ty)) if let Some(exc) = ty.exc_type() => {
-                        value = exc.call(vm, ArgValues::Empty)?;
-                    }
-                    Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Exception(_)) => {}
-                    _ => {
-                        value.drop_with(vm);
-                        return Err(ExcType::type_error(
-                            "exceptions must be classes or instances deriving from BaseException",
-                        ));
-                    }
-                }
-            }
-            Ok(CallResult::ResumeGenerator {
-                generator: self.clone_value(vm.heap),
-                input: value,
-                throwing,
-                default: None,
-            })
         } else {
             args.drop_with(vm);
             Err(ExcType::attribute_error("generator", name.as_str(vm)))
@@ -312,19 +284,14 @@ impl VM<'_> {
             let Value::Ref(id) = cursor else {
                 unreachable!("generator request")
             };
-            if !seen.insert(*id) {
-                // This ancestor will be Running once installed. Forwarding to
-                // it fails at the immediate parent's saved yield-from site.
-                break;
-            }
             let HeapData::Generator(object) = vm.heap.get(*id) else {
                 unreachable!("generator request")
             };
             match &object.state {
-                GeneratorState::Running if frames == 0 => {
+                GeneratorState::Running(_) if frames == 0 => {
                     return Err(ExcType::value_error("generator already executing"));
                 }
-                GeneratorState::Running => break,
+                GeneratorState::Running(_) => break,
                 GeneratorState::New { .. } if !throwing && !matches!(input, Value::None) => {
                     return Err(ExcType::type_error(
                         "can't send non-None value to a just-started generator",
@@ -333,6 +300,11 @@ impl VM<'_> {
                 GeneratorState::Closed => break,
                 GeneratorState::New { .. } if throwing => break,
                 GeneratorState::Suspended { segment } if segment.delegating => {
+                    // Only a delegating ancestor can recur. It will be running
+                    // when its immediate parent tries to resume it.
+                    if !seen.insert(*id) {
+                        break;
+                    }
                     frames += 1;
                     cursor = segment.stack.last().expect("owned delegate slot");
                 }
@@ -364,7 +336,6 @@ impl VM<'_> {
         mut delegated: bool,
         mut return_route: GeneratorReturn,
     ) -> RunResult<()> {
-        let native = return_route == GeneratorReturn::Native;
         loop {
             let Value::Ref(id) = &generator else {
                 unreachable!("generator request")
@@ -373,7 +344,7 @@ impl VM<'_> {
                 unreachable!("generator request")
             };
             let function = object.get(self.heap).function;
-            if matches!(object.get(self.heap).state, GeneratorState::Running) {
+            if matches!(object.get(self.heap).state, GeneratorState::Running(_)) {
                 // Only a descendant can reach this after admission. The live
                 // parent now owns its saved fault IP, handler state and pin.
                 drop(object);
@@ -396,15 +367,8 @@ impl VM<'_> {
                     globals.map(Value::Ref).drop_with(self);
                 }
                 generator.drop_with(self);
-                if return_route == GeneratorReturn::Close {
+                if return_route == GeneratorReturn::Close && !delegated {
                     default.drop_with(self);
-                    if delegated {
-                        let error = self.make_exception(&input, false);
-                        return match self.handle_exception_with_value(error, Some(input)) {
-                            Some(error) => Err(error),
-                            None => Ok(()),
-                        };
-                    }
                     input.drop_with(self);
                     self.push(Value::None);
                     return Ok(());
@@ -423,62 +387,44 @@ impl VM<'_> {
                         self.complete_delegation(value);
                         return Ok(());
                     }
-                    let error = self.make_exception(&input, false);
-                    return match self.handle_exception_with_value(error, Some(input)) {
-                        Some(error) => Err(error),
-                        None => Ok(()),
-                    };
+                    return self.inject_generator_exception(input);
                 }
                 input.drop_with(self);
-                return self.return_generator_value(Value::None, default, delegated, native, return_route);
+                return self.return_generator_value(Value::None, default, delegated, return_route);
             }
-            let locals_count = u16::try_from(self.interns.get_function(function).namespace_size)
-                .expect("function namespace size exceeds u16");
-            let caller_offset = self.current_offset().expect("generator caller offset");
-            let state = mem::replace(&mut object.get_mut(self.heap).state, GeneratorState::Running);
-            drop(object);
-            let stack_base = self.stack.len();
-            let exception_base = self.exception_stack.len();
+            // Every activation gets fresh stack bases and the current caller's offset.
             let func = self.interns.get_function(function);
-            let (mut frame, delegating, fault_ip) = match state {
+            let mut frame = CallFrame::new_function(
+                &func.code,
+                self.stack.len(),
+                u16::try_from(func.namespace_size).expect("function namespace size exceeds u16"),
+                self.exception_stack.len(),
+                function,
+                self.current_offset(),
+                None,
+            );
+            let state = &mut object.get_mut(self.heap).state;
+            let (mut buffers, delegating, fault_ip) = match mem::replace(state, GeneratorState::Closed) {
                 GeneratorState::New { slots, globals } => {
-                    self.stack.extend(slots);
-                    let namespace = globals.map(|globals| Box::new(super::FrameNamespace::Function { globals }));
+                    frame.namespace = globals.map(|globals| Box::new(super::FrameNamespace::Function { globals }));
                     (
-                        CallFrame::new_function(
-                            &func.code,
-                            stack_base,
-                            locals_count,
-                            exception_base,
-                            function,
-                            Some(caller_offset),
-                            namespace,
-                        ),
+                        GeneratorBuffers {
+                            stack: slots,
+                            exceptions: Vec::new(),
+                        },
                         false,
                         0,
                     )
                 }
                 GeneratorState::Suspended { segment } => {
-                    self.stack.extend(segment.stack);
-                    self.exception_stack.extend(segment.exceptions);
-                    let saved = segment.frame;
+                    frame.ip = segment.frame.ip;
+                    frame.namespace = segment.frame.namespace;
+                    frame.result = segment.frame.result;
+                    frame.import_from_module = segment.frame.import_from_module;
                     (
-                        CallFrame {
-                            code: &func.code,
-                            bytecode: func.code.bytecode(),
-                            ip: saved.ip,
-                            stack_base: stack_index(stack_base),
-                            locals_count: saved.locals_count,
-                            exception_stack_base: stack_index(exception_base),
-                            function_id: Some(function),
-                            call_offset: Some(caller_offset),
-                            should_return: false,
-                            is_parked: false,
-                            namespace: saved.namespace,
-                            is_initializer: false,
-                            result: saved.result,
-                            import_from_module: saved.import_from_module,
-                            generator_activation: None,
+                        GeneratorBuffers {
+                            stack: segment.stack,
+                            exceptions: segment.exceptions,
                         },
                         segment.delegating,
                         segment.fault_ip,
@@ -486,10 +432,13 @@ impl VM<'_> {
                 }
                 _ => unreachable!("validated before admission"),
             };
+            self.stack.append(&mut buffers.stack);
+            self.exception_stack.append(&mut buffers.exceptions);
+            *state = GeneratorState::Running(buffers);
+            drop(object);
             frame.generator_activation = Some(GeneratorActivation {
                 generator,
                 return_route,
-                native,
                 default,
                 delegated,
                 delegating,
@@ -500,21 +449,13 @@ impl VM<'_> {
                 generator = self.peek().clone_with_heap(self.heap);
                 default = None;
                 delegated = true;
-                if return_route != GeneratorReturn::Close {
-                    return_route = if native {
-                        GeneratorReturn::Native
-                    } else {
-                        GeneratorReturn::Next
-                    };
+                if matches!(return_route, GeneratorReturn::ForIter { .. }) {
+                    return_route = GeneratorReturn::Next;
                 }
                 continue;
             }
             if throwing {
-                let error = self.make_exception(&input, false);
-                return match self.handle_exception_with_value(error, Some(input)) {
-                    Some(error) => Err(error),
-                    None => Ok(()),
-                };
+                return self.inject_generator_exception(input);
             }
             // New frames have no yield expression waiting for a send value.
             if self.current_frame.ip == 0 {
@@ -524,6 +465,12 @@ impl VM<'_> {
             }
             return Ok(());
         }
+    }
+
+    /// Deliver the same exception object at the yield site or through an exhausted delegate.
+    fn inject_generator_exception(&mut self, input: Value) -> RunResult<()> {
+        let error = self.make_exception(&input, false);
+        self.handle_exception_with_value(error, Some(input)).map_or(Ok(()), Err)
     }
 
     /// The delegate occupies one owning operand slot in the parent. Child
@@ -549,29 +496,18 @@ impl VM<'_> {
             self.push(adapter);
         }
         let generator = self.peek().clone_with_heap(self.heap);
-        self.current_frame
-            .generator_activation
-            .as_mut()
-            .expect("generator parent")
-            .delegating = true;
-        let native = self
+        let parent = self
             .current_frame
             .generator_activation
-            .as_ref()
-            .expect("generator parent")
-            .native;
-        if let Err(error) = self.activate_generator_route(
-            generator,
-            Value::None,
-            None,
-            false,
-            true,
-            if native {
-                GeneratorReturn::Native
-            } else {
-                GeneratorReturn::Next
-            },
-        ) {
+            .as_mut()
+            .expect("generator parent");
+        parent.delegating = true;
+        let route = if parent.is_native() {
+            GeneratorReturn::Native
+        } else {
+            GeneratorReturn::Next
+        };
+        if let Err(error) = self.activate_generator_route(generator, Value::None, None, false, true, route) {
             self.current_frame
                 .generator_activation
                 .as_mut()
@@ -603,21 +539,9 @@ impl VM<'_> {
             let yielded = self.pop();
             let stack_base = self.current_frame.stack_base();
             let exception_base = self.current_frame.exception_stack_base();
-            let stack = self.stack.split_off(stack_base);
-            let exceptions = self.exception_stack.split_off(exception_base);
             let mut frame = self.current_frame.serialize();
             frame.stack_base = 0;
             frame.exception_stack_base = 0;
-            let segment = SavedGenerator {
-                stack,
-                frame,
-                exceptions,
-                fault_ip: self.instruction_ip,
-                delegating: activation.delegating,
-            };
-            let caller_ip = self.current_frame.call_offset.expect("generator caller") as usize;
-            self.pop_frame();
-            self.instruction_ip = caller_ip;
             let Value::Ref(id) = &activation.generator else {
                 unreachable!("activation pin")
             };
@@ -625,8 +549,23 @@ impl VM<'_> {
                 let HeapReadOutput::Generator(object) = self.heap.read(*id) else {
                     unreachable!("activation pin")
                 };
-                object.get_mut(self.heap).state = GeneratorState::Suspended { segment };
+                let state = &mut object.get_mut(self.heap).state;
+                let GeneratorState::Running(buffers) = mem::replace(state, GeneratorState::Closed) else {
+                    unreachable!("only running generators can yield")
+                };
+                *state = GeneratorState::Suspended {
+                    segment: SavedGenerator {
+                        stack: save_segment(&mut self.stack, stack_base, buffers.stack),
+                        frame,
+                        exceptions: save_segment(&mut self.exception_stack, exception_base, buffers.exceptions),
+                        fault_ip: self.instruction_ip,
+                        delegating: activation.delegating,
+                    },
+                };
             }
+            let caller_ip = self.current_frame.call_offset.expect("generator caller") as usize;
+            self.pop_frame();
+            self.instruction_ip = caller_ip;
             let closing = activation.return_route == GeneratorReturn::Close;
             if closing {
                 yielded.drop_with(self);
@@ -653,7 +592,6 @@ impl VM<'_> {
         let mut activation = this.current_frame.generator_activation.take().expect("generator frame");
         let default = activation.default.take();
         let delegated = activation.delegated;
-        let native = activation.native;
         let return_route = activation.return_route;
         let caller_ip = this.current_frame.call_offset.expect("generator caller") as usize;
         activation.drop_with(this);
@@ -669,7 +607,7 @@ impl VM<'_> {
             this.push(value);
             return Ok(());
         }
-        this.return_generator_value(value, default, delegated, native, return_route)
+        this.return_generator_value(value, default, delegated, return_route)
     }
 
     /// Consumes normal completion for both exhausted generators and returning frames.
@@ -679,7 +617,6 @@ impl VM<'_> {
         value: Value,
         default: Option<Value>,
         delegated: bool,
-        native: bool,
         return_route: GeneratorReturn,
     ) -> RunResult<()> {
         if let GeneratorReturn::ForIter { end } = return_route {
@@ -694,7 +631,7 @@ impl VM<'_> {
             default.drop_with(self);
             return Ok(());
         }
-        if native {
+        if return_route == GeneratorReturn::Native {
             default.drop_with(self);
             self.push(value);
             return Ok(());
@@ -704,35 +641,35 @@ impl VM<'_> {
             self.push(default);
             Ok(())
         } else {
-            Err(self.generator_completion_error(value))
+            // StopIteration owns the result. Account for the copy of a string message.
+            if let Some(text) = value.as_str(self)
+                && let Err(error) = self.heap.tracker().check_allocation(text.len())
+            {
+                value.drop_with(self);
+                return Err(error.into());
+            }
+            let args = if matches!(value, Value::None) {
+                ArgValues::Empty
+            } else {
+                ArgValues::One(value)
+            };
+            let object = ExcType::StopIteration.call(self, args)?;
+            let error = self.make_exception(&object, false);
+            object.drop_with(self);
+            Err(error)
         }
     }
+}
 
-    /// Build an owning completion without retaining any result on Closed.
-    fn generator_completion_error(&mut self, value: Value) -> RunError {
-        let message = if let Some(text) = value.as_str(self) {
-            if let Err(e) = self.heap.tracker().check_allocation(text.len()) {
-                value.drop_with(self);
-                return e.into();
-            }
-            Some(text.to_owned())
-        } else {
-            None
-        };
-        let values = if matches!(value, Value::None) {
-            smallvec::smallvec![]
-        } else {
-            smallvec::smallvec![value]
-        };
-        let args = Tuple::allocate(values, self.heap);
-        let object = Value::Ref(self.heap.allocate(HeapData::Exception(Box::new(ExceptionObject {
-            simple: SimpleException::new(ExcType::StopIteration, message),
-            args: Some(args),
-            chain: None,
-        }))));
-        let error = self.make_exception(&object, false);
-        object.drop_with(self);
-        error
+/// Reuse a similarly sized buffer, but don't pin a deep expression's operands
+/// for the lifetime of a generator that subsequently yields at shallow depth.
+fn save_segment<T>(stack: &mut Vec<T>, base: usize, mut buffer: Vec<T>) -> Vec<T> {
+    let len = stack.len() - base;
+    if buffer.capacity() < len || buffer.capacity() > len.saturating_mul(2) {
+        stack.split_off(base)
+    } else {
+        buffer.extend(stack.drain(base..));
+        buffer
     }
 }
 
@@ -745,6 +682,43 @@ pub(crate) struct PyGeneratorImpl;
 #[pyattrs(pytrait_adapters(__iter__))]
 impl<'heap> PyAttrs<'heap> for PyGeneratorImpl {
     type Receiver = PyValue<'heap>;
+    #[pymethod(Close)]
+    fn close<'h>(this: &mut PyValue<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let PyValue::Generator(this) = this else {
+            args.drop_with(vm);
+            return Err(ExcType::attribute_error("generator", "close"));
+        };
+        args.check_zero_args("close", vm.heap)?;
+        Ok(CallResult::CloseGenerator(this.clone_value(vm.heap)))
+    }
+
+    #[pymethod(Throw)]
+    fn throw<'h>(this: &mut PyValue<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let PyValue::Generator(this) = this else {
+            args.drop_with(vm);
+            return Err(ExcType::attribute_error("generator", "throw"));
+        };
+        let mut input = args.get_one_arg("throw", vm.heap)?;
+        match &input {
+            Value::Builtin(Builtins::Type(ty)) if let Some(exc) = ty.exc_type() => {
+                input = exc.call(vm, ArgValues::Empty)?;
+            }
+            Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Exception(_)) => {}
+            _ => {
+                input.drop_with(vm);
+                return Err(ExcType::type_error(
+                    "exceptions must be classes or instances deriving from BaseException",
+                ));
+            }
+        }
+        Ok(CallResult::ResumeGenerator {
+            generator: this.clone_value(vm.heap),
+            input,
+            throwing: true,
+            default: None,
+        })
+    }
+
     #[pymethod(Send)]
     fn send<'h>(this: &mut PyValue<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
         let input = args.get_one_arg("generator.send", vm.heap)?;

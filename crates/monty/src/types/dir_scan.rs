@@ -265,6 +265,15 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DirScan> {
     }
 
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        // Native directory walks share the generator type, but have no VM frame to unwind.
+        if matches!(self.get(vm.heap), DirScan::Walk(_))
+            && matches!(
+                attr.static_string(vm),
+                Some(StaticStrings::Close | StaticStrings::Throw)
+            )
+        {
+            return Err(ExcType::attribute_error("generator", attr.as_str(vm)));
+        }
         let value = match (self.get(vm.heap), attr.static_string(vm)) {
             (DirScan::Entry(entry), Some(StaticStrings::Name)) => Value::from_str(entry.name.as_str(), vm.heap),
             (DirScan::Entry(entry), Some(StaticStrings::Path)) => Value::from_str(entry.path.as_str(), vm.heap),

@@ -15,7 +15,7 @@ use smallvec::{SmallVec, smallvec};
 #[cfg(test)]
 use super::exceptions::CaughtException;
 use super::{
-    AwaitResult, CallFrame, FrameExit, Opcode, VM, frame_code, function_namespace,
+    AwaitResult, CallFrame, FrameExit, GeneratorActivation, Opcode, VM, frame_code, function_namespace,
     recursion::{frame_recursion_depth, frozen_frame_depth},
     stack_index,
 };
@@ -2287,26 +2287,20 @@ impl<'h> VM<'h> {
             return Ok(());
         }
 
-        let native_generator = self
+        let native = |function, activation: &Option<GeneratorActivation>| {
+            self.is_coroutine_frame(function) || activation.as_ref().is_some_and(GeneratorActivation::is_native)
+        };
+        let active = self
             .suspended_frames
             .iter()
             .chain([&self.current_frame])
-            .any(|f| f.generator_activation.as_ref().is_some_and(|a| a.native))
-            || self.scheduler.main_task().is_some_and(|task| {
-                task.frames
-                    .iter()
-                    .any(|f| f.generator_activation.as_ref().is_some_and(|a| a.native))
-            });
-        let coroutine = self
-            .suspended_frames
-            .iter()
-            .chain([&self.current_frame])
-            .any(|f| self.is_coroutine_frame(f.function_id))
-            || self
-                .scheduler
-                .main_task()
-                .is_some_and(|task| task.frames.iter().any(|f| self.is_coroutine_frame(f.function_id)));
-        if !native_generator && !coroutine {
+            .any(|f| native(f.function_id, &f.generator_activation));
+        let parked = self.scheduler.main_task().is_some_and(|task| {
+            task.frames
+                .iter()
+                .any(|f| native(f.function_id, &f.generator_activation))
+        });
+        if !active && !parked {
             return Err(MontyException::runtime_error("native cancellation requires a suspended native task").into());
         }
         self.scheduler.adopt_root_tasks();

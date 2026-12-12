@@ -1414,6 +1414,89 @@ None
 }
 
 /// A synchronous host cut can capture an active loop or explicit close, not just
+/// A bound method can be the only owner of a generator across host calls and cleanup.
+#[test]
+fn saved_generator_methods_own_delegates_across_restore() {
+    let mut repl = new_repl();
+    repl.feed_run(
+        r"
+def leaf():
+    try:
+        yield 'body'
+    except ValueError as caught:
+        assert caught is error
+        yield 'handled'
+    finally:
+        host()
+def parent():
+    yield from leaf()
+error = ValueError('cancel')
+g = parent()
+assert next(g) == 'body'
+throw = g.throw
+del g
+",
+        vec![("host".into(), MontyObject::function("host", None))],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+    let mut progress = repl
+        .feed_start(
+            r"
+host()
+assert throw(error) == 'handled'
+close = throw.__self__.close
+del throw
+host()
+close()
+close()
+",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    for _ in 0..3 {
+        let bytes = dump("callback.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
+        drop(progress.into_repl());
+        let Session::Suspended(copy) = Dump::load(&bytes).unwrap().state else {
+            panic!("expected a host call")
+        };
+        progress = copy
+            .into_function_call()
+            .unwrap()
+            .resume(MontyObject::none(), PrintWriter::Disabled)
+            .unwrap();
+    }
+    progress.into_complete().unwrap();
+}
+
+/// Native directory walkers share the generator type but have no resumable frame.
+#[test]
+fn generator_methods_validate_receivers_and_release_invalid_arguments() {
+    let output = checked_run(
+        r"
+import os
+walker = os.walk('')
+assert not hasattr(walker, 'close')
+assert not hasattr(walker, 'throw')
+token = []
+g = (x for x in range(2))
+assert next(g) == 0
+for method, args in [(g.throw, ()), (g.throw, (token,)), (g.throw, (token, token)), (g.close, (token,))]:
+    try:
+        method(*args)
+    except TypeError:
+        pass
+    else:
+        assert False
+method = args = None
+assert next(g) == 1
+None
+",
+    );
+    assert_eq!(output.counts["token"], 1);
+}
+
 /// a generator already parked at yield. Restore must retain that return route.
 #[test]
 fn active_loop_and_close_restore() {

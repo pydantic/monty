@@ -2081,7 +2081,7 @@ impl<'h> VM<'h> {
                         .current_frame
                         .generator_activation
                         .as_ref()
-                        .is_some_and(|a| a.native);
+                        .is_some_and(GeneratorActivation::is_native);
                     // Host-mode await lowers to delegation. Generator delegates
                     // retain their durable return route; native awaitables use
                     // the same Scheduler path as a direct native yield.

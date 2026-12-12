@@ -15,6 +15,24 @@ use crate::{
     types::List,
 };
 
+/// Stable yields reuse storage, while a shallow yield releases obsolete capacity.
+#[test]
+fn suspended_segment_reuses_only_suitable_buffers() {
+    let buffer = Vec::with_capacity(128);
+    let allocation = buffer.as_ptr();
+    let mut stack = vec![1; 129];
+    let mut saved = save_segment(&mut stack, 1, buffer);
+    assert_eq!(saved.as_ptr(), allocation);
+    assert_eq!(saved.len(), 128);
+    assert_eq!(stack, [1]);
+    stack.append(&mut saved);
+    stack.truncate(2);
+    let small = save_segment(&mut stack, 1, saved);
+    assert_eq!(small, [1]);
+    assert!(small.capacity() <= 2);
+    assert_eq!(stack, [1]);
+}
+
 /// Measure private transaction/cache owners before VM or heap teardown.
 #[test]
 fn ownership_export_poison_depth_and_cached_error_cycles() {

@@ -112,7 +112,8 @@ const MAGIC: &[u8; 6] = b"MONTY\0";
 // Version 59 adds metaclass selection and the re.sub continuation.
 // Version 60 adds suspendable container constructors and the bytes append helper.
 // Version 61 adds TypeAdapter and structured Pydantic errors.
-pub const DUMP_VERSION: u16 = 61;
+// Version 62 supports saved generator throw/close methods that older readers cannot invoke.
+pub const DUMP_VERSION: u16 = 62;
 
 /// Experimental snapshots have no cross-version compatibility guarantee.
 /// This build also accepts the frozen v40 baseline without conversion.
