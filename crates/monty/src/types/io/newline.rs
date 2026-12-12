@@ -11,7 +11,7 @@ use monty_types::ResourceTracker;
 use crate::{
     exception_private::RunResult,
     heap::Heap,
-    types::{Tuple, bytes::REPLACE_CHUNK},
+    types::{Tuple, bytes::replacement_chunk_size},
     value::Value,
 };
 
@@ -78,21 +78,7 @@ impl Newline {
     /// the length of the text it was given rather than what was stored.
     pub(crate) fn translate_write(self, text: String, tracker: &ResourceTracker) -> RunResult<(String, Option<usize>)> {
         match self {
-            Self::Cr => {
-                if !text.contains('\n') {
-                    return Ok((text, None));
-                }
-                let mut bytes = text.into_bytes();
-                for chunk in bytes.chunks_mut(REPLACE_CHUNK) {
-                    for byte in chunk {
-                        *byte = if *byte == b'\n' { b'\r' } else { *byte };
-                    }
-                    tracker.check_time()?;
-                }
-                let text = String::from_utf8(bytes).expect("ASCII replacement preserves UTF-8");
-                let chars = bytecount::num_chars(text.as_bytes());
-                return Ok((text, Some(chars)));
-            }
+            Self::Cr => return translate_cr(text, tracker),
             Self::CrLf => {}
             Self::Universal | Self::Passthrough | Self::Lf => return Ok((text, None)),
         }
@@ -112,6 +98,24 @@ impl Newline {
         translated.push_str(&text[start..]);
         Ok((translated, Some(bytecount::num_chars(text.as_bytes()))))
     }
+}
+
+/// LF and CR are both single-byte ASCII characters, so the input buffer can be reused.
+#[inline(never)] // Inlining this loop slows down the CRLF expansion loop on Apple silicon.
+fn translate_cr(text: String, tracker: &ResourceTracker) -> RunResult<(String, Option<usize>)> {
+    if !text.contains('\n') {
+        return Ok((text, None));
+    }
+    let mut bytes = text.into_bytes();
+    for chunk in bytes.chunks_mut(replacement_chunk_size(tracker)) {
+        for byte in chunk {
+            *byte = if *byte == b'\n' { b'\r' } else { *byte };
+        }
+        tracker.check_time()?;
+    }
+    let text = String::from_utf8(bytes).expect("ASCII replacement preserves UTF-8");
+    let chars = bytecount::num_chars(text.as_bytes());
+    Ok((text, Some(chars)))
 }
 
 /// Rewrites `\r\n` and lone `\r` to `\n` in one pass: universal newlines on
@@ -188,8 +192,24 @@ mod tests {
 
     use monty_types::{ExcType, ResourceLimits, ResourceTracker};
 
-    use super::Newline;
+    use super::{Newline, replacement_chunk_size};
     use crate::exception_private::RunError;
+
+    #[test]
+    fn cr_translation_chunks_only_with_a_deadline() {
+        let tracker = ResourceTracker::default();
+        assert_eq!(replacement_chunk_size(&tracker), usize::MAX);
+        let text = "é\n".repeat(2048);
+        let (translated, chars) = Newline::Cr.translate_write(text.clone(), &tracker).unwrap();
+        assert_eq!(translated, "é\r".repeat(2048));
+        assert_eq!(chars, Some(4096));
+
+        let tracker = ResourceTracker::new(ResourceLimits::default().max_turn_duration(Duration::ZERO));
+        assert_eq!(replacement_chunk_size(&tracker), 4096);
+        tracker.on_execution_start();
+        let result = Newline::Cr.translate_write(text, &tracker);
+        assert!(matches!(result, Err(RunError::UncatchableExc(e)) if e.exc.exc_type() == ExcType::TimeoutError));
+    }
 
     #[test]
     fn crlf_translation_polls_the_deadline() {
