@@ -64,6 +64,9 @@ assert wr([{'a': 1}]) == 'a\r\n'
 # === Quoting modes ===
 assert wr([['a', 1, None]], quoting=csv.QUOTE_ALL) == '"a","1",""\r\n'
 assert wr([['']], quoting=csv.QUOTE_ALL) == '""\r\n'
+# The multibyte character crosses the writer's 64 KiB scan boundary.
+prefix = 'a' * 65535 + 'é'
+assert wr([[prefix + '""\n,']], quoting=csv.QUOTE_ALL) == '"' + prefix + '""""\n,"\r\n'
 assert wr([['a', 1, 2.5, None, True, '']], quoting=csv.QUOTE_NONNUMERIC) == '"a",1,2.5,"",True,""\r\n'
 assert wr([[1j, 10**30]], quoting=csv.QUOTE_NONNUMERIC) == '1j,1000000000000000000000000000000\r\n'
 assert wr([[None]], quoting=csv.QUOTE_NONNUMERIC) == '""\r\n'
