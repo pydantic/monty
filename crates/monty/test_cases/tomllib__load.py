@@ -125,6 +125,7 @@ assert loaded['items'][2].is_nan()
 with open(float_path, 'rb') as f:
     assert f.readline() == b'first = 0.1\n'
     rest = tomllib.load(f, parse_float=Decimal)
+assert 'first' not in rest
 assert rest['second'] == Decimal('0.2')
 assert type(rest['second']) is Decimal
 
