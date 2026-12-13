@@ -132,14 +132,14 @@ order and error wording, but with these divergences:
     function raises rather than yielding to the host. An exception raised by
     `__eq__` terminates the run instead of being catchable by a `try` around the
     comparison.
-- **Arithmetic, conversion, rounding and subscript dunders cannot suspend.**
-    `__neg__`, `__pos__`, `__abs__`, `__invert__`, `__int__`, `__float__`, `__round__`, `__floor__`, `__ceil__`,
+- **Arithmetic, conversion, rounding, truth testing and subscript dunders cannot suspend.**
+    `__bool__`, `__neg__`, `__pos__`, `__abs__`, `__invert__`, `__int__`, `__float__`, `__round__`, `__floor__`, `__ceil__`,
     `__trunc__`, binary numeric dunders (including reflected forms), and `__getitem__`, `__setitem__` and `__delitem__`
     run synchronously.
     An external or OS call raises `NotImplementedError` rather than yielding to the host.
     `__call__` uses the ordinary suspendable call path.
 - **Ordering dunders are still not dispatched**; see the entry above.
-    Instances are always truthy (no `__bool__`/`__len__` dispatch).
+- Truth testing skips `__len__` when a class has no `__bool__`.
 - **Python-defined bound methods compare and hash by identity**: each `obj.method` access
     creates a fresh object, so `obj.method == obj.method` is `False` and two
     accesses hash differently. CPython compares/hashes bound methods by
@@ -429,7 +429,7 @@ every construction request. Divergences:
     Every decorator in a stack reports that same location; only the callee frame
     identifies which one raised.
 - Dunder protocols not dispatched for user-defined instances include `__new__`, `__ne__`, ordering comparisons,
-    `__bool__`, `__len__`, `__complex__`, `__format__`, and all in-place arithmetic dunders (`__iadd__`, etc.).
+    `__len__`, `__complex__`, `__format__`, and all in-place arithmetic dunders (`__iadd__`, etc.).
     Augmented assignment falls back to binary arithmetic rather than calling an in-place dunder,
     except `@=`, which is rejected at compile time.
     `__ne__` is always the negation of `__eq__`, so a custom `__ne__` is ignored.
@@ -467,10 +467,6 @@ every construction request. Divergences:
         class defining neither `__reversed__` nor `__len__` + `__getitem__`, and
         diverges for one that does.
 - `__next__` is looked up on the class only, never the instance `__dict__`.
-- **A `__contains__` returning a user instance is always `True`.** The result is
-    coerced by Monty's truthiness, which reports every instance as truthy (see
-    above), where CPython's `PyObject_IsTrue` consults the returned object's
-    `__bool__`/`__len__`. Every other return type coerces as CPython does.
 - Attribute-access hooks are **never** dispatched: `__getattr__`,
     `__getattribute__`, `__setattr__`, `__delattr__`, and `__del__`. A missing
     attribute always raises the default `AttributeError` even when the class
