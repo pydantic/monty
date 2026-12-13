@@ -2618,7 +2618,7 @@ pub enum StaticStrings {
     Paretovariate,
     /// Kwarg name `parse_constant` — `json.loads()` / `json.load()`.
     ParseConstant,
-    /// Kwarg name `parse_float` — `json.loads()` / `json.load()` / `tomllib`.
+    /// Kwarg name `parse_float` — `json.loads()` / `json.load()`.
     ParseFloat,
     /// Kwarg name `parse_int` — `json.loads()` / `json.load()`.
     ParseInt,
