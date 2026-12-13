@@ -153,14 +153,16 @@ pub(crate) struct ExternalFuture {
     /// Public task outcome and independent pending join routes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public_task: Option<PublicTask>,
+    // Only the group, scope and queue objects need these large payloads. Keep
+    // them off ordinary host futures, public tasks and individual queue operations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub task_group: Option<TaskGroup>,
+    pub task_group: Option<Box<TaskGroup>>,
     /// Lexical AnyIO scope carrier; no host-settleable registration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cancel_scope: Option<CancelScope>,
+    pub cancel_scope: Option<Box<CancelScope>>,
     /// Experimental internal queue token or single-delivery queue operation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub queue: Option<GuestQueue>,
+    pub queue: Option<Box<GuestQueue>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue_op: Option<QueueOperation>,
     /// Internal child identity, never registered as a host-settleable call.
@@ -183,6 +185,10 @@ pub(crate) struct ExternalFuture {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_sleep: bool,
 }
+
+// A child waiting on a host call typically owns two of these records. Keep
+// the shared cost bounded even as individual async objects gain more state.
+const _: () = assert!(size_of::<ExternalFuture>() <= 320);
 
 /// A public Task has scheduler-owned lifetime, independent of its creator's scope.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]

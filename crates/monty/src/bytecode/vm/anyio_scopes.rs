@@ -21,7 +21,7 @@ impl VM<'_> {
         let (owner, run) = (task.id, task.anyio_run);
         let id = self.scheduler.allocate_anyio_id();
         let mut future = ExternalFuture::new_pending(CallId::INTERNAL, None);
-        future.cancel_scope = Some(CancelScope {
+        future.cancel_scope = Some(Box::new(CancelScope {
             id,
             owner,
             run,
@@ -30,7 +30,7 @@ impl VM<'_> {
             cancel_called: false,
             cancelled_caught: false,
             signal: None,
-        });
+        }));
         Ok(Value::Ref(
             self.heap.allocate(HeapData::ExternalFuture(Box::new(future))),
         ))

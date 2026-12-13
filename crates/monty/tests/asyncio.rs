@@ -2535,6 +2535,33 @@ asyncio.run(main())
     check_scope_checkpoints(progress, 1);
 }
 
+/// A queued cycle keeps the same queue, group and scope identities across a checkpoint.
+#[test]
+fn restored_queue_preserves_active_group_and_scope_aliases() {
+    let progress = start_external(
+        r"
+import asyncio
+import anyio
+
+async def main():
+    queue = asyncio.Queue(1)
+    async with asyncio.TaskGroup() as group:
+        with anyio.CancelScope(shield=True) as scope:
+            await queue.put((queue, group, scope))
+            await exchange('queued')
+            q, g, s = await queue.get()
+            assert q is queue and g is group and s is scope
+            assert s.shield
+            q.task_done()
+            await queue.join()
+    return True
+
+asyncio.run(main())
+",
+    );
+    check_scope_checkpoints(progress, 1);
+}
+
 /// The child's shielded host call must finish before the parent's scope suppresses cancellation.
 #[test]
 fn restored_scope_drain_waits_for_shielded_cleanup() {

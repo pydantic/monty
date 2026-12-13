@@ -25,7 +25,7 @@ impl VM<'_> {
     /// Public and private queues use the same storage and reservation protocol.
     fn allocate_queue(&mut self, capacity: u32, public_maxsize: Option<i64>) -> Value {
         let mut future = ExternalFuture::new_pending(CallId::INTERNAL, None);
-        future.queue = Some(GuestQueue {
+        future.queue = Some(Box::new(GuestQueue {
             capacity: capacity as usize,
             public_maxsize,
             values: VecDeque::new(),
@@ -34,7 +34,7 @@ impl VM<'_> {
             joiners: VecDeque::new(),
             unfinished: 0,
             reserved: None,
-        });
+        }));
         Value::Ref(self.heap.allocate(HeapData::ExternalFuture(Box::new(future))))
     }
 

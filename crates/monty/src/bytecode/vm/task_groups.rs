@@ -123,7 +123,7 @@ impl VM<'_> {
 
     pub(crate) fn new_task_group(&mut self, anyio: bool) -> Value {
         let mut future = ExternalFuture::new_pending(CallId::INTERNAL, None);
-        future.task_group = Some(TaskGroup {
+        future.task_group = Some(Box::new(TaskGroup {
             anyio,
             cancel_scope: None,
             cancel_suppressed: false,
@@ -135,7 +135,7 @@ impl VM<'_> {
             failure_pending: false,
             externals: Vec::new(),
             errors: Vec::new(),
-        });
+        }));
         Value::Ref(self.heap.allocate(HeapData::ExternalFuture(Box::new(future))))
     }
 
