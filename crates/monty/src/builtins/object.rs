@@ -64,10 +64,13 @@ pub(crate) fn object_method(name: &str) -> Option<BuiltinsFunctions> {
     })
 }
 
-/// The receiver of an inherited object slot owns its Python identity.
+/// Receiver for the methods and slots defined by `object`.
+/// Both variants use the receiver's heap ID for identity, hashing and equality.
 pub(crate) enum PyObject<'h> {
-    Heap(HeapObjectRead<'h, Object>),
-    Subclass(HeapObjectRead<'h, Instance>),
+    /// An `object()` allocation with its own `Object` payload.
+    Exact(HeapObjectRead<'h, Object>),
+    /// A Python instance whose `PhantomObject` backing has no heap ID of its own.
+    Derived(HeapObjectRead<'h, Instance>),
 }
 
 impl PyObjectIdentity for PyObject<'_> {
@@ -79,11 +82,13 @@ impl PyObjectIdentity for PyObject<'_> {
 impl<'h> PyObject<'h> {
     fn id(&self) -> HeapId {
         match self {
-            Self::Heap(object) => object.id(),
-            Self::Subclass(instance) => instance.id(),
+            Self::Exact(object) => object.id(),
+            Self::Derived(instance) => instance.id(),
         }
     }
 
+    /// Binds inherited methods to the receiver and `__init_subclass__` to its class.
+    /// `__new__` stays unbound because the caller supplies the class explicitly.
     fn get_attr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<Value> {
         let class = self.py_type(vm);
         if attr.as_str(vm) == "__class__" {
@@ -91,7 +96,6 @@ impl<'h> PyObject<'h> {
         }
 
         let value = Type::Object.class_constant(attr, vm)?;
-        // The table exposes unbound values. `__new__` stays unbound on instances.
         Some(match value {
             Value::Builtin(Builtins::Function(BuiltinsFunctions::ObjectInitSubclass)) => {
                 bind_init_subclass(class.to_value(vm.heap), value, vm.heap)
@@ -108,8 +112,8 @@ impl<'h> PyObject<'h> {
 impl<'h> PyTrait<'h> for PyObject<'h> {
     fn py_type(&self, vm: &VM<'h>) -> TypeRef {
         match self {
-            Self::Heap(_) => Type::Object.into(),
-            Self::Subclass(instance) => TypeRef::Class(instance.get(vm.heap).class()),
+            Self::Exact(_) => Type::Object.into(),
+            Self::Derived(instance) => TypeRef::Class(instance.get(vm.heap).class()),
         }
     }
 
