@@ -22,7 +22,7 @@ use crate::{
         HeapReader, heap_read_ref_as_field_mut,
     },
     intern::{Interns, StaticStrings, StringId},
-    py_attrs::read_member,
+    py_attrs::{AttrDef, read_member},
     types::{Tuple, Union, str::PyStr, r#type::bind_init_subclass},
     value::{EitherStr, Value},
 };
@@ -164,8 +164,8 @@ impl Class {
         &self.bases
     }
 
-    /// Looks `name` up in this class's namespace, then in each ancestor class's
-    /// in MRO order. Native ancestors carry no namespace, so they are skipped.
+    /// Looks up a borrowed member in MRO order. Native methods stop the search
+    /// so the caller can resolve the descriptor through the native base.
     #[must_use]
     pub(crate) fn lookup<'h>(&'h self, name: &str, heap: &'h Heap, interns: &Interns) -> Option<&'h Value> {
         self.try_lookup(name, heap, interns, |_| Ok(()))
@@ -199,6 +199,13 @@ impl Class {
         }
         for (index, ancestor) in self.mro.iter().enumerate() {
             poll(index)?;
+            if let TypeRef::Native(ty) = ancestor
+                && let Some(attrs) = ty.def().attrs
+                && let Ok(key) = name.parse::<StaticStrings>()
+                && matches!((attrs.lookup)(key), Some(AttrDef::Method(_)))
+            {
+                break;
+            }
             if let TypeRef::Class(id) = ancestor
                 && let HeapData::Class(class) = heap.get(*id)
                 && let Some(value) = class.namespace.get_by_str(name, heap, interns)
