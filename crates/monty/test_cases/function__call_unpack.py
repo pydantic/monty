@@ -180,3 +180,28 @@ try:
 except TypeError as e:
     assert e.args == ("dict() got multiple values for keyword argument 'a'",)
 assert order == ['unpack', 'a']
+
+# A run of keywords after a ** unpack still raises on a key the unpack already gave.
+try:
+    f(**{'b': 1}, a=2, b=3)
+    assert False, 'repeating a **kwargs key in a later keyword should raise TypeError'
+except TypeError as e:
+    assert e.args[0].endswith("f() got multiple values for keyword argument 'b'")
+
+try:
+    f(a=1, b=2, **{'b': 3}, c=4)
+    assert False, 'a **kwargs key repeating an earlier keyword should raise TypeError'
+except TypeError as e:
+    assert e.args[0].endswith("f() got multiple values for keyword argument 'b'")
+
+try:
+    KwargsTarget().method(**{'b': 1}, a=2, b=3)
+    assert False, 'repeating a **kwargs key in a later method keyword should raise TypeError'
+except TypeError as e:
+    assert e.args[0].endswith("method() got multiple values for keyword argument 'b'")
+
+assert KwargsTarget().method(x=0, **{'a': 1}, b=2, c=3) == ['x', 'a', 'b', 'c']
+
+order.clear()
+f(x=record('x', 0), **record('unpack', {'a': 1}), b=record('b', 2), c=record('c', 3))
+assert order == ['x', 'unpack', 'b', 'c']
