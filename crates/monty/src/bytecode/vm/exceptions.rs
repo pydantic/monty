@@ -14,8 +14,9 @@ use crate::{
         SimpleException,
     },
     expressions::CmpOperator,
-    heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
+    heap::{ContainsHeap, DropGuard, DropWithContext, HeapId, HeapObjectRead},
     intern::{StaticStrings, StringId},
+    py_value::PyValue,
     types::{Instance, LazyHeapSet, PyTrait, Tuple, Type, TypeRef},
     value::Value,
 };
@@ -65,7 +66,7 @@ enum ExceptionHandlingResult {
     NextTask(RunError),
 }
 
-impl VM<'_> {
+impl<'h> VM<'h> {
     /// Returns the current function name, or `<module>` outside a function.
     fn current_frame_name(&self) -> StringId {
         match self.current_frame().function_id {
@@ -137,13 +138,16 @@ impl VM<'_> {
             (exc.exception.clone(), None)
         } else {
             let ty = exc_value.py_type(self);
-            let base = ty.exception_base(self.heap).expect("raised value is an exception");
+            let PyValue::Exception(exc) = exc_value.native_value(self) else {
+                unreachable!("raised value is an exception")
+            };
+            let base = exc.get(self.heap).exc_type();
             let name = ty.name(self.heap, self.interns).into_owned();
             let id = self
                 .heap
                 .boundary_uuid(exc_value.ref_id().expect("custom exception is a heap instance"));
             (
-                SimpleException::new_none(base.exc_type().expect("exception base")),
+                SimpleException::new_none(base),
                 Some(Box::new(CustomRaised { id, name })),
             )
         };
@@ -204,10 +208,7 @@ impl VM<'_> {
             }
             None => value,
         };
-        if instance
-            .py_type(self)
-            .is_subclass_of(Type::BaseException.into(), self.heap)
-        {
+        if matches!(instance.native_value(self), PyValue::Exception(_)) {
             Ok(instance)
         } else {
             instance.drop_with(self);
@@ -219,18 +220,18 @@ impl VM<'_> {
         }
     }
 
+    /// Chain links retain the Python object. Only the chain fields live on its native value.
+    fn exception_slots(&self, id: HeapId) -> HeapObjectRead<'h, ExceptionValue> {
+        let PyValue::Exception(exc) = PyValue::from_heap(id, self.heap).into_native(self) else {
+            unreachable!("exception chain contains an exception")
+        };
+        exc
+    }
+
     /// Stores `cause` (an owned reference) as `__cause__` of the exception `id`,
     /// releasing any previous cause, and sets `__suppress_context__`.
     fn set_exception_cause(&mut self, id: HeapId, cause: Option<HeapId>) {
-        let previous = match self.heap.read(id) {
-            HeapReadOutput::Exception(exc) => exc.get_mut(self.heap).set_cause(cause),
-            HeapReadOutput::Instance(instance) => instance
-                .read_exception(self.heap)
-                .expect("exception backing")
-                .get_mut(self.heap)
-                .set_cause(cause),
-            _ => unreachable!("set_exception_cause is only called on exceptions"),
-        };
+        let previous = self.exception_slots(id).get_mut(self.heap).set_cause(cause);
         previous.map(Value::Ref).drop_with(self);
     }
 
@@ -274,25 +275,13 @@ impl VM<'_> {
 
     /// The `__context__` of the exception `id`, borrowed.
     fn exception_context(&self, id: HeapId) -> Option<HeapId> {
-        match self.heap.get(id) {
-            HeapData::Exception(exc) => exc.context(),
-            HeapData::Instance(instance) => instance.exception(self.heap).and_then(|exception| exception.context()),
-            _ => None,
-        }
+        self.exception_slots(id).get(self.heap).context()
     }
 
     /// Stores `context` (an owned reference) as `__context__` of the exception
     /// `id`, releasing any previous context.
     fn set_exception_context(&mut self, id: HeapId, context: Option<HeapId>) {
-        let previous = match self.heap.read(id) {
-            HeapReadOutput::Exception(exc) => exc.get_mut(self.heap).set_context(context),
-            HeapReadOutput::Instance(instance) => instance
-                .read_exception(self.heap)
-                .expect("exception backing")
-                .get_mut(self.heap)
-                .set_context(context),
-            _ => unreachable!("set_exception_context is only called on exceptions"),
-        };
+        let previous = self.exception_slots(id).get_mut(self.heap).set_context(context);
         previous.map(Value::Ref).drop_with(self);
     }
 
