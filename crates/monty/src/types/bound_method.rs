@@ -70,9 +70,13 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BoundMethod> {
         let bound = self.get(vm.heap);
         if let Value::NativeMethod(method) = bound.func
             && let Some(class) = TypeRef::from_value(&bound.instance, vm.heap)
-            && let Some((_, AttrDef::ClassMethod(call))) = method.owner.lookup_attr(&PyStr::Interned(method.name), vm)
         {
-            return call(class, args, vm);
+            match method.owner.lookup_attr(&PyStr::Interned(method.name), vm) {
+                Some((_, AttrDef::ClassMethod(call))) => return call(class, args, vm),
+                // Older dumps stored str.maketrans and bytes.maketrans bound to their class.
+                Some((_, AttrDef::StaticMethod(call))) if !method.is_static => return call(args, vm),
+                _ => {}
+            }
         }
         let instance = bound.instance.clone_with_heap(vm);
         let func = bound.func.clone_with_heap(vm);

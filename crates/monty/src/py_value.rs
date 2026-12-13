@@ -377,6 +377,10 @@ impl<'h> PyValue<'h> {
             Self::Bool(false) => Ok(f.write_str("False")?),
             Self::Float(value) => Ok(write!(f, "{}", FormatFloat(*value))?),
             Self::Builtin(value) => Ok(value.py_repr_fmt(f)?),
+            Self::NativeMethod(method) if method.is_static => {
+                let owner_id = Identity::new(&Value::from(method.owner)).encoded();
+                Ok(write!(f, "<built-in method {} of type object at 0x{owner_id:x}>", vm.interns.get_str(method.name))?)
+            }
             Self::NativeMethod(method) => Ok(write!(f, "<method '{}' of '{}' objects>", vm.interns.get_str(method.name), method.owner.name())?),
             Self::ModuleFunction(function) => {
                 let py_id = self.py_identity().into_value(vm.heap);
@@ -600,7 +604,7 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
             Self::Bool(_) => Type::Bool.into(),
             Self::Float(_) => Type::Float.into(),
             Self::Builtin(value) => value.py_type().into(),
-            Self::NativeMethod(_) => Type::MethodDescriptor.into(),
+            Self::NativeMethod(method) => method.kind().into(),
             Self::ModuleFunction(_) => Type::BuiltinFunction.into(),
             Self::DefFunction(_) => Type::Function.into(),
             Self::Marker(value) => value.py_type().into(),
@@ -999,6 +1003,7 @@ mod tests {
         heap_data::CellValue,
         intern::{BytesId, CompileInterns, LongIntId, StringId},
         modules::math::MathFunctions,
+        py_attrs::native_method_value,
         run::Executor,
         types::{
             Bytes, List,
@@ -1099,6 +1104,18 @@ mod tests {
             assert_eq!(view.py_hash(vm).unwrap(), descriptor.py_hash(vm).unwrap());
             assert_eq!(view.py_eq_impl(descriptor, vm).unwrap(), Some(true));
             assert_eq!(view.py_eq_impl(&Value::None, vm).unwrap(), None);
+        });
+    }
+
+    #[test]
+    fn previously_class_bound_maketrans_accepts_only_explicit_arguments() {
+        with_vm(|vm, _| {
+            let saved = native_method_value(Type::Str, StaticStrings::Maketrans, Some(Value::from(Type::Str)), vm);
+            defer_drop!(saved, vm);
+            let args = ArgValues::Two(Value::from_str("a", vm.heap), Value::from_str("b", vm.heap));
+            let table = vm.evaluate_function(saved, args).unwrap();
+            defer_drop!(table, vm);
+            assert_eq!(table.py_type(vm), Type::Dict);
         });
     }
 

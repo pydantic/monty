@@ -169,6 +169,7 @@ impl<'h> HeapRead<'h, Super> {
                                     let value = get(vm);
                                     self.bind_value(value, attr.as_str(vm), receiver_type, vm)
                                 }
+                                AttrDef::StaticMethod(_) => Member::Value(py_attrs::static_method_value(ty, key, vm)),
                                 AttrDef::Method(call) => Member::Method(ty, key, call, receiver_type),
                                 AttrDef::ClassMethod(call) => Member::ClassMethod(ty, key, call, receiver_type),
                             });

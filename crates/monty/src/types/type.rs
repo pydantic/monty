@@ -137,6 +137,10 @@ impl Type {
         vm: &mut VM<'h>,
     ) -> RunResult<CallResult> {
         match self.lookup_attr(attr, vm) {
+            // Classes, super proxies and modules resolve their own namespaces before object members.
+            Some((_, AttrDef::StaticMethod(call))) if !matches!(self, Self::Type | Self::Super | Self::Module) => {
+                call(args, vm)
+            }
             Some((owner, AttrDef::Method(call))) => py_attrs::call_method(owner, obj, attr, call, args, vm),
             Some((_, AttrDef::ClassMethod(call))) => match obj.class_method_receiver(vm) {
                 Some(class) => call(class, args, vm),
@@ -153,6 +157,7 @@ impl Type {
     /// Generic classes also support a direct call to `__class_getitem__`.
     pub(crate) fn call_on_class<'h>(self, attr: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
         match self.lookup_attr(attr, vm) {
+            Some((_, AttrDef::StaticMethod(call))) => return call(args, vm),
             Some((_, AttrDef::ClassMethod(classmethod))) => {
                 return classmethod(TypeRef::Native(self), args, vm);
             }
@@ -198,14 +203,13 @@ impl Type {
         })
     }
 
-    /// The class-level members of the type or a native ancestor (`time.max`,
-    /// `timezone.utc`, `object.__init__`), which instances also see; `None`
-    /// when no such member exists.
-    ///
-    /// Every lookup allocates a fresh object, so `date.min is date.min` is
-    /// `False` where CPython caches (see limitations/datetime.md).
+    /// Looks up a class value or static method shared with instances.
+    /// Static methods keep their identity across reads. Value getters can allocate
+    /// fresh objects, as for `date.min` (see limitations/datetime.md).
     pub(crate) fn class_constant<'h>(self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<Value> {
-        match self.lookup_attr(attr, vm) {
+        let key = attr.static_string(vm)?;
+        match self.lookup_static_attr(key) {
+            Some((owner, AttrDef::StaticMethod(_))) => Some(py_attrs::static_method_value(owner, key, vm)),
             Some((_, AttrDef::Value(get))) => Some(get(vm)),
             _ => None,
         }
