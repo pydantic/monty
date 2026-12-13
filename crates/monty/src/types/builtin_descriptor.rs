@@ -129,7 +129,12 @@ pub(crate) fn property_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value
 /// Construct a descriptor that binds its callable to the owner class.
 pub(crate) fn classmethod_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let ClassMethodArgs { function } = ClassMethodArgs::from_args(args, vm)?;
-    Ok(allocate(BuiltinDescriptor::ClassMethod(function), vm))
+    Ok(classmethod(function, vm))
+}
+
+/// Wrap a callable in a classmethod, including implicit wrappers installed by type.__new__.
+pub(crate) fn classmethod(function: Value, vm: &mut VM<'_>) -> Value {
+    allocate(BuiltinDescriptor::ClassMethod(function), vm)
 }
 
 /// Construct a descriptor that returns its callable without binding.

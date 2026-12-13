@@ -4,7 +4,8 @@ use monty_types::MontyUuid;
 use smallvec::smallvec;
 
 use super::{
-    BoundMethod, Dict, LazyHeapSet, OwnedTypeRef, PyTrait, Type, TypeRef, descriptor, instance::is_method_value,
+    BoundMethod, Dict, LazyHeapSet, OwnedTypeRef, PyTrait, Type, TypeRef, descriptor,
+    instance::{class_dunder, class_member, is_method_value},
 };
 use crate::{
     annotations,
@@ -318,12 +319,32 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
         Union::heap_ror(self, other, vm)
     }
 
-    /// `Foo[int]`: a class's `__class_getitem__` is never looked up, so the
-    /// wording is CPython's for a type without one.
-    fn py_getitem(&self, _key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
-        Err(ExcType::type_error_type_not_subscriptable(
-            self.get(vm.heap).name.as_str(vm.heap, vm.interns),
-        ))
+    /// A metaclass subscription slot takes precedence over the class hook.
+    fn py_getitem(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
+        let callable = if let Some(meta) = self.get(vm.heap).metaclass
+            && let Some(slot) = class_member(meta, "__getitem__", vm)
+        {
+            defer_drop!(slot, vm);
+            descriptor::get(slot, Some(self.id()), meta, vm)?.require_synchronous(vm)?
+        } else {
+            // An absent hook or an explicit None disables subscription. Only
+            // AttributeError during lookup counts as absence, never one from the call.
+            let attr = PyStr::Interned(vm.interns.intern_static(StaticStrings::ClassGetitem));
+            let lookup = class_getattr(self.id(), &attr, vm)
+                .and_then(|result| result.map(|call| call.require_synchronous(vm)).transpose());
+            match lookup {
+                Ok(Some(hook)) if !matches!(hook, Value::None) => hook,
+                Err(err) if !err.is_catchable(ExcType::AttributeError) => return Err(err),
+                _ => {
+                    return Err(ExcType::type_error_type_not_subscriptable(
+                        self.get(vm.heap).name.as_str(vm.heap, vm.interns),
+                    ));
+                }
+            }
+        };
+        defer_drop!(callable, vm);
+        let args = ArgValues::One(key.clone_with_heap(vm.heap));
+        vm.call_function(callable, args)?.require_synchronous(vm)
     }
 
     fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
@@ -419,6 +440,18 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
         unreachable!("class_getattr takes a class")
     };
     let attr_str = attr.as_str(vm);
+    // A metaclass can also supply the class hook. Only a data descriptor
+    // with a getter takes priority over a hook on the class itself.
+    if attr_str == "__class_getitem__"
+        && let Some(meta) = class.metaclass
+        && let Some(member) = class_dunder(meta, attr_str, vm)
+        && ((descriptor::has_get(member, vm) && descriptor::is_data(member, vm))
+            || class.lookup(attr_str, vm.heap, vm.interns).is_none())
+    {
+        let member = member.clone_with_heap(vm.heap);
+        defer_drop!(member, vm);
+        return descriptor::get(member, Some(class_id), meta, vm).map(Some);
+    }
     let is_init_subclass = attr_str == "__init_subclass__";
     Ok(Some(CallResult::Value(match attr_str {
         "__class__" => class.metaclass().to_value(vm.heap),

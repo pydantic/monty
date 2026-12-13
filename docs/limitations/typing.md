@@ -99,15 +99,13 @@ Divergences:
 Subscripting a builtin type builds a `types.GenericAlias`, but only for
 `list`, `tuple`, `dict`, `set`, `frozenset`, `slice`, `type`, `collections.deque`,
 `collections.defaultdict`, `collections.Counter`, `functools.partial`,
-`re.Pattern` and `re.Match`. Every other type raises
+`re.Pattern` and `re.Match`. Every other builtin type raises
 `TypeError: type 'int' is not subscriptable`, including ones CPython
 parameterizes:
 
 - `enumerate` (a builtin function in Monty, not a type).
 - `collections.namedtuple` classes, which in CPython inherit
     `tuple.__class_getitem__`; `Point[int]` raises.
-- User classes: `__class_getitem__` is not looked up, so `Foo[int]` raises
-    whether or not the class defines it.
 
 Divergences in the aliases themselves:
 

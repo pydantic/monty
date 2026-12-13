@@ -10,7 +10,10 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     intern::StaticStrings,
-    types::{Class, Dict, List, PyTrait, Tuple, Type, TypeRef, bind_method, descriptor, type_ref::c3_merge},
+    types::{
+        Class, Dict, List, PyTrait, Tuple, Type, TypeRef, bind_method, builtin_descriptor, descriptor,
+        type_ref::c3_merge,
+    },
     value::Value,
 };
 
@@ -187,6 +190,17 @@ fn create_class(
             Value::InternString(vm.interns.intern_static(StaticStrings::DunderHash)),
             Value::None,
         ));
+    }
+    // Only functions in the original namespace become implicit classmethods.
+    // Later assignments keep their ordinary descriptor behavior.
+    if source
+        .get_by_str("__class_getitem__", vm.heap, vm.interns)
+        .is_some_and(|v| v.py_type(vm) == Type::Function)
+        && let Some((_, function)) = pairs
+            .iter_mut()
+            .find(|(k, _)| k.as_str(vm) == Some("__class_getitem__"))
+    {
+        *function = builtin_descriptor::classmethod(mem::replace(function, Value::None), vm);
     }
     let namespace_dict = Dict::from_pairs(pairs, vm)?;
 

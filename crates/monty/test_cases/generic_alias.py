@@ -223,7 +223,7 @@ for ty, name in [
         assert str(exc) == f"type '{name}' is not subscriptable"
 
 
-# === User classes are not subscriptable ===
+# === User classes without a subscription hook ===
 class Foo:
     pass
 

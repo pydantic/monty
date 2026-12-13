@@ -69,7 +69,8 @@ subclass-first rule for reflected operators and `==` all follow CPython.
     A custom `__prepare__` raises before the class body runs.
     Class allocation rejects metaclasses that override `__new__`, `__init__` or `mro`.
     Calling a class rejects an override of `__call__` on its metaclass.
-    Other metaclass attributes and operator overrides are unavailable on the resulting class.
+    Class subscription looks up `__getitem__` on the metaclass before `__class_getitem__`.
+    Other metaclass attributes and operator overrides remain unavailable on the resulting class.
     When an ordinary class's `__new__` returns a class object, Monty returns it directly.
     CPython may run its metaclass's `__init__` when the result is an instance of the class being called.
 - **Callable factories used as metaclasses raise `NotImplementedError`** before the class body runs.
