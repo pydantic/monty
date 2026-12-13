@@ -1886,7 +1886,7 @@ fn coerce_split_args(sep: Value, maxsplit: Value, vm: &mut VM<'_>) -> RunResult<
 
 /// Argument shape for `str.split(sep=None, maxsplit=-1)`.
 #[derive(FromArgs)]
-#[from_args(name = "split")]
+#[from_args(name = "split", at_most_total)]
 struct SplitArgs {
     #[from_args(default = Value::None)]
     sep: Value,
@@ -1896,7 +1896,7 @@ struct SplitArgs {
 
 /// Argument shape for `str.rsplit(sep=None, maxsplit=-1)`.
 #[derive(FromArgs)]
-#[from_args(name = "rsplit")]
+#[from_args(name = "rsplit", at_most_total)]
 struct RsplitArgs {
     #[from_args(default = Value::None)]
     sep: Value,
@@ -2034,7 +2034,7 @@ impl FromValue for ReplaceCount {
 /// Python 3.13 promoted `count` from positional-only to
 /// positional-or-keyword, hence the un-annotated default.
 #[derive(FromArgs)]
-#[from_args(name = "replace", bad_arg)]
+#[from_args(name = "replace", at_most_total, bad_arg)]
 struct ReplaceArgs {
     #[from_args(pos_only)]
     old: StrArg,

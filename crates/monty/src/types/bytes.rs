@@ -1252,7 +1252,7 @@ fn coerce_bytes_split_args(sep: Value, maxsplit: Value, vm: &mut VM<'_>) -> RunR
 
 /// Argument shape for `bytes.split(sep=None, maxsplit=-1)`.
 #[derive(FromArgs)]
-#[from_args(name = "split")]
+#[from_args(name = "split", at_most_total)]
 struct BytesSplitArgs {
     #[from_args(default = Value::None)]
     sep: Value,
@@ -1262,7 +1262,7 @@ struct BytesSplitArgs {
 
 /// Argument shape for `bytes.rsplit(sep=None, maxsplit=-1)`.
 #[derive(FromArgs)]
-#[from_args(name = "rsplit")]
+#[from_args(name = "rsplit", at_most_total)]
 struct BytesRsplitArgs {
     #[from_args(default = Value::None)]
     sep: Value,
@@ -1456,7 +1456,7 @@ fn parse_bytes_splitlines_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<bo
 /// `keepends` for truthiness rather than strict-typing, so the field stays as
 /// a raw `Value` for `py_bool` to inspect.
 #[derive(FromArgs)]
-#[from_args(name = "splitlines")]
+#[from_args(name = "splitlines", at_most_total)]
 struct BytesSplitlinesArgs {
     #[from_args(default)]
     keepends: Option<Value>,
