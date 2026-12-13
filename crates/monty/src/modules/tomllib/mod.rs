@@ -108,7 +108,6 @@ fn call_loads(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         .as_str(vm)
         .ok_or_else(|| ExcType::toml_loads_type_error(&s.py_type_name(vm)))?;
     if is_custom_parse_float(parse_float.as_ref()) {
-        vm.heap.tracker().check_allocation(source.len())?;
         let owned = source.to_owned();
         let parse_float = parse_float.as_ref().expect("checked custom parse_float");
         parse_with_custom_float(&owned, parse_float, vm)

@@ -219,7 +219,6 @@ impl ParseCtx<'_, '_> {
         else {
             unreachable!("eval_custom_float called with default float parser");
         };
-        vm.heap.tracker().check_allocation(text.len())?;
         let arg = Value::from_str(text, vm.heap);
         let value = vm
             .evaluate_function(parse_float, ArgValues::One(arg))
