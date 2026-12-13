@@ -16,15 +16,15 @@ mod value;
 use std::borrow::Cow;
 
 use memchr::{memchr_iter, memrchr};
-use monty_types::ResourceTracker;
-use parser::{TomlError, TomlTable};
+use parser::{ParseCtx, TomlError, TomlTable};
 
 use super::ModuleFunctions;
 use crate::{
-    args::{ArgValues, FromArgs},
+    args::{ArgValues, FromArgs, KwargsValues},
+    builtins::Builtins,
     bytecode::{CallResult, VM},
     codecs::Codec,
-    defer_drop,
+    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     intern::StaticStrings,
     os_dispatch::PostConversionEffect,
@@ -80,47 +80,64 @@ pub(super) fn call(vm: &mut VM<'_>, function: TomllibFunctions, args: ArgValues)
 /// Argument shape for `tomllib.loads(s, /, *, parse_float=float)`.
 ///
 /// CPython's `loads` is a pure-Python `def`, so signature errors use
-/// `style = def` wording. `parse_float` is not implemented: leaving it off the
-/// struct makes the macro reject it as an unexpected keyword.
+/// `style = def` wording.
 #[derive(FromArgs)]
 #[from_args(name = "loads", style = def)]
 struct TomlLoadsArgs {
     #[from_args(pos_only)]
     s: Value,
+    #[from_args(kw_only, default)]
+    parse_float: Option<Value>,
 }
 
-/// Implements `tomllib.loads(s)`.
+/// Returns whether `parse_float` requires invoking a Python callback instead of
+/// using the native `f64` fast path.
+fn is_custom_parse_float(parse_float: Option<&Value>) -> bool {
+    !matches!(parse_float, None | Some(Value::Builtin(Builtins::Type(Type::Float))))
+}
+
+/// Implements `tomllib.loads(s, /, *, parse_float=float)`.
 ///
 /// Only `str` input is accepted; anything else raises CPython's
 /// `Expected str object, not '{type}'` `TypeError`.
 fn call_loads(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let TomlLoadsArgs { s } = TomlLoadsArgs::from_args(args, vm)?;
+    let TomlLoadsArgs { s, parse_float } = TomlLoadsArgs::from_args(args, vm)?;
     defer_drop!(s, vm);
+    defer_drop!(parse_float, vm);
     let source = s
         .as_str(vm)
         .ok_or_else(|| ExcType::toml_loads_type_error(&s.py_type_name(vm)))?;
-    let table = parse_document(source, vm.heap.tracker())?;
-    value::table_into_value(table, vm)
+    if is_custom_parse_float(parse_float.as_ref()) {
+        vm.heap.tracker().check_allocation(source.len())?;
+        let owned = source.to_owned();
+        let parse_float = parse_float.as_ref().expect("checked custom parse_float");
+        parse_with_custom_float(&owned, parse_float, vm)
+    } else {
+        let table = parse_document(source, &mut ParseCtx::Default(vm.heap.tracker()))?;
+        value::table_into_value(table, &mut [], vm)
+    }
 }
 
-/// Argument shape for `tomllib.load(fp, /, *, parse_float=float)`; see
-/// [`TomlLoadsArgs`] for why `parse_float` is absent.
+/// Argument shape for `tomllib.load(fp, /, *, parse_float=float)`.
 #[derive(FromArgs)]
 #[from_args(name = "load", style = def)]
 struct TomlLoadArgs {
     #[from_args(pos_only)]
     fp: Value,
+    #[from_args(kw_only, default)]
+    parse_float: Option<Value>,
 }
 
-/// Implements `tomllib.load(fp)` for file objects returned by `open()`.
+/// Implements `tomllib.load(fp, /, *, parse_float=float)` for file objects returned by `open()`.
 ///
 /// CPython calls `fp.read()` and decodes the bytes. An unread file is loaded
 /// with a [`PostConversionEffect::LoadThenCall`] that replays this call, which
 /// then finds the buffer in place. Anything that is not a file object raises
 /// the `AttributeError` CPython's `fp.read()` would.
 fn call_load(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let TomlLoadArgs { fp } = TomlLoadArgs::from_args(args, vm)?;
+    let TomlLoadArgs { fp, parse_float } = TomlLoadArgs::from_args(args, vm)?;
     defer_drop!(fp, vm);
+    defer_drop!(parse_float, vm);
     let Some(mut file) = fp.read_as::<OpenFile>(vm.heap) else {
         return Err(ExcType::attribute_error(fp.py_type_name(vm), "read"));
     };
@@ -129,21 +146,31 @@ fn call_load(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         return Err(ExcType::toml_load_text_mode_error());
     }
     if file.needs_buffer_load(vm) {
+        let replay_args = match parse_float {
+            Some(parse_float) => ArgValues::ArgsKargs {
+                args: vec![fp.clone_with_heap(vm.heap)],
+                kwargs: KwargsValues::Inline(vec![(
+                    vm.interns.intern_static(StaticStrings::ParseFloat),
+                    parse_float.clone_with_heap(vm.heap),
+                )]),
+            },
+            None => ArgValues::One(fp.clone_with_heap(vm.heap)),
+        };
         let effect = PostConversionEffect::LoadThenCall {
             file_id: file.id(),
             callable: Value::ModuleFunction(ModuleFunctions::Tomllib(TomllibFunctions::Load)),
-            args: ArgValues::One(fp.clone_with_heap(vm.heap)),
+            args: replay_args,
         };
         Ok(file.buffer_load_call(vm, effect))
     } else {
         let content = file.read_all(vm)?;
-        parse_file_content(content, vm).map(CallResult::Value)
+        parse_file_content(content, parse_float.as_ref(), vm).map(CallResult::Value)
     }
 }
 
 /// Decodes the `bytes` a binary `read()` produced as UTF-8 (CPython's
 /// `b.decode()`) and parses the text.
-fn parse_file_content(content: Value, vm: &mut VM<'_>) -> RunResult<Value> {
+fn parse_file_content(content: Value, parse_float: Option<&Value>, vm: &mut VM<'_>) -> RunResult<Value> {
     defer_drop!(content, vm);
     let bytes = content.as_bytes(vm).ok_or_else(|| {
         RunError::internal(format!(
@@ -152,8 +179,29 @@ fn parse_file_content(content: Value, vm: &mut VM<'_>) -> RunResult<Value> {
         ))
     })?;
     let source = Codec::Utf8.decode(bytes, "strict", vm.heap.tracker())?;
-    let table = parse_document(&source, vm.heap.tracker())?;
-    value::table_into_value(table, vm)
+    if is_custom_parse_float(parse_float) {
+        let parse_float = parse_float.expect("checked custom parse_float");
+        parse_with_custom_float(&source, parse_float, vm)
+    } else {
+        let table = parse_document(&source, &mut ParseCtx::Default(vm.heap.tracker()))?;
+        value::table_into_value(table, &mut [], vm)
+    }
+}
+
+/// Parses TOML text with a custom `parse_float` callback, guarding callback results
+/// across parsing and value conversion.
+fn parse_with_custom_float(source: &str, parse_float: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
+    let custom_floats: Vec<Option<Value>> = Vec::new();
+    defer_drop_mut!(custom_floats, vm);
+    let table = parse_document(
+        source,
+        &mut ParseCtx::Custom {
+            vm,
+            parse_float,
+            floats: custom_floats,
+        },
+    )?;
+    value::table_into_value(table, custom_floats, vm)
 }
 
 /// Parses TOML text into its table tree, raising CPython's exception on failure.
@@ -161,13 +209,13 @@ fn parse_file_content(content: Value, vm: &mut VM<'_>) -> RunResult<Value> {
 /// `\r\n` is normalised to `\n` first, as CPython does, so string values and
 /// error positions are computed against the normalised document (which is also
 /// the `doc` the exception reports).
-fn parse_document(source: &str, tracker: &ResourceTracker) -> RunResult<TomlTable> {
+fn parse_document(source: &str, ctx: &mut ParseCtx<'_, '_>) -> RunResult<TomlTable> {
     let src: Cow<'_, str> = if source.contains("\r\n") {
         Cow::Owned(source.replace("\r\n", "\n"))
     } else {
         Cow::Borrowed(source)
     };
-    parser::parse(&src, tracker).map_err(|error| toml_error_to_run_error(error, &src))
+    parser::parse(&src, ctx).map_err(|error| toml_error_to_run_error(error, &src))
 }
 
 /// Converts a parser failure into the Python exception CPython raises for it.

@@ -808,7 +808,6 @@ isolated = true
 
 [suites."test_tomllib/test_error.py".exclude]
 "test.test_tomllib.test_error.TestError.test_deprecated_tomldecodeerror" = "Monty does not implement warnings."
-"test.test_tomllib.test_error.TestError.test_invalid_parse_float" = "Monty does not accept parse_float."
 "test.test_tomllib.test_error.TestError.test_module_name" = "Monty does not accept the CPython TOMLDecodeError constructor arguments."
 "test.test_tomllib.test_error.TestError.test_tomldecodeerror" = "Monty does not expose structured TOMLDecodeError attributes or accept the CPython constructor arguments."
 

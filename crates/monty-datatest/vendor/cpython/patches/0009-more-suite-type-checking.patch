@@ -139,15 +139,6 @@ Allow deliberate type errors and CPython-only APIs used by the added suites.
          self.assertEqual(str(exc_info.exception), "Expected str object, not 'bool'")
  
      def test_module_name(self):
-@@ -62,7 +62,7 @@
- 
-         for invalid_parse_float in (dict_returner, list_returner):
-             with self.assertRaises(ValueError) as exc_info:
--                tomllib.loads("f=0.1", parse_float=invalid_parse_float)
-+                tomllib.loads("f=0.1", parse_float=invalid_parse_float)  # ty: ignore[unknown-argument]
-             self.assertEqual(
-                 str(exc_info.exception), "parse_float must not return dicts or lists"
-             )
 @@ -79,7 +79,7 @@
              ("one", "two", "three", "four"),
              ("one", "two", 3, "four", "five"),
