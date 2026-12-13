@@ -1,5 +1,5 @@
-import sys
 import tomllib
+from collections import Counter, defaultdict
 
 # === TOMLDecodeError messages and positions ===
 # Each case is (source, str(exc)); the suffix locates the error the way
@@ -154,13 +154,67 @@ try:
     assert False, 'expected TypeError'
 except TypeError as exc:
     assert str(exc) == 'loads() takes 1 positional argument but 2 were given'
-# `parse_float` is not implemented; CPython accepts it
-if sys.platform == 'monty':
+try:
+    tomllib.loads('a = 1', 'extra', parse_float=float)
+    assert False, 'expected TypeError'
+except TypeError as exc:
+    assert (
+        str(exc)
+        == 'loads() takes 1 positional argument but 2 positional arguments (and 1 keyword-only argument) were given'
+    )
+try:
+    tomllib.loads('a = 1', bogus=1)
+    assert False, 'expected TypeError'
+except TypeError as exc:
+    assert str(exc) == "loads() got an unexpected keyword argument 'bogus'"
+
+# === parse_float errors ===
+for bad_parse_float in [
+    lambda s: {},
+    lambda s: [],
+    lambda s: defaultdict(int),
+    lambda s: Counter(),
+]:
     try:
-        tomllib.loads('a = 1', parse_float=float)
-        assert False, 'expected TypeError'
-    except TypeError as exc:
-        assert str(exc) == "loads() got an unexpected keyword argument 'parse_float'"
+        tomllib.loads('f = 0.1', parse_float=bad_parse_float)
+        assert False, 'expected ValueError'
+    except ValueError as exc:
+        assert str(exc) == 'parse_float must not return dicts or lists'
+
+# non-callable parse_float is only invoked when the document contains a float
+assert tomllib.loads('a = 1', parse_float=None) == {'a': 1}
+try:
+    tomllib.loads('a = 1.0', parse_float=None)
+    assert False, 'expected TypeError'
+except TypeError as exc:
+    assert str(exc) == "'NoneType' object is not callable"
+
+
+# parse_float runs during parsing (before later syntax errors) and releases
+# prior custom float objects if a later error occurs
+def _boom(s):
+    if s == '2.0':
+        raise RuntimeError(f'bad float: {s}')
+    return ('custom', s)
+
+
+try:
+    tomllib.loads('a = 1.0\nb = 2.0\nc = 3.0', parse_float=_boom)
+    assert False, 'expected RuntimeError'
+except RuntimeError as exc:
+    assert str(exc) == 'bad float: 2.0'
+
+try:
+    tomllib.loads('a = 1.0\nbad =', parse_float=lambda s: {})
+    assert False, 'expected ValueError before later syntax error'
+except ValueError as exc:
+    assert str(exc) == 'parse_float must not return dicts or lists'
+
+try:
+    tomllib.loads('a = 1.0\nbad =', parse_float=lambda s: ('heap', s))
+    assert False, 'expected TOMLDecodeError'
+except tomllib.TOMLDecodeError as exc:
+    assert str(exc) == 'Invalid value (at end of document)'
 
 # === integer digit limit (ValueError from int(), not TOMLDecodeError) ===
 try:

@@ -680,8 +680,10 @@ assert_type(json.dumps(None), str)
 
 # === tomllib ===
 assert_type(tomllib.loads('a = 1'), dict[str, Any])
+assert_type(tomllib.loads('a = 1.5', parse_float=decimal.Decimal), dict[str, Any])
 with Path('pyproject.toml').open('rb') as toml_file:
     assert_type(tomllib.load(toml_file), dict[str, Any])
+    assert_type(tomllib.load(toml_file, parse_float=decimal.Decimal), dict[str, Any])
 try:
     tomllib.loads('?')
 except tomllib.TOMLDecodeError as toml_exc:

@@ -1,14 +1,13 @@
-Exclude the unsupported parse_float callback and require a binary file for load().
+Require a binary file for load() and keep TOMLDecodeError message-only.
 
 --- a/tomllib.pyi
 +++ b/tomllib.pyi
-@@ -1,27 +1,12 @@
+@@ -1,27 +1,11 @@
 -import sys
 -from _typeshed import SupportsRead
--from collections.abc import Callable
+ from collections.abc import Callable
 -from typing import Any, overload
 -from typing_extensions import deprecated
-+# Modified from python/typeshed's stdlib/tomllib.pyi to exclude parse_float.
 +from typing import Any, BinaryIO
  
 -__all__ = ("loads", "load", "TOMLDecodeError")
@@ -35,7 +34,5 @@ Exclude the unsupported parse_float callback and require a binary file for load(
 -    class TOMLDecodeError(ValueError): ...
 -
 -def load(fp: SupportsRead[bytes], /, *, parse_float: Callable[[str], Any] = ...) -> dict[str, Any]: ...
--def loads(s: str, /, *, parse_float: Callable[[str], Any] = ...) -> dict[str, Any]: ...
-+# `parse_float` is not implemented, see limitations/tomllib.md.
-+def load(fp: BinaryIO, /) -> dict[str, Any]: ...
-+def loads(s: str, /) -> dict[str, Any]: ...
++def load(fp: BinaryIO, /, *, parse_float: Callable[[str], Any] = ...) -> dict[str, Any]: ...
+ def loads(s: str, /, *, parse_float: Callable[[str], Any] = ...) -> dict[str, Any]: ...

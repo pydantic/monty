@@ -3,6 +3,7 @@
 # ///
 import sys
 import tomllib
+from decimal import Decimal
 
 is_monty = sys.platform == 'monty'
 
@@ -106,11 +107,39 @@ try:
 except TypeError as exc:
     assert str(exc) == "load() missing 1 required positional argument: 'fp'"
 
-# `parse_float` is not implemented; CPython accepts it
-if is_monty:
-    with open(toml_path, 'rb') as f:
-        try:
-            tomllib.load(f, parse_float=float)
-            assert False, 'expected TypeError'
-        except TypeError as exc:
-            assert str(exc) == "load() got an unexpected keyword argument 'parse_float'"
+# `parse_float` on fresh unread file (suspends to load buffer, then replays)
+float_path = root / 'floats.toml'
+with open(float_path, 'wb') as f:
+    f.write(b'first = 0.1\nsecond = 0.2\nitems = [1.5, inf, -nan]\n')
+
+with open(float_path, 'rb') as f:
+    loaded = tomllib.load(f, parse_float=Decimal)
+assert loaded['first'] == Decimal('0.1')
+assert loaded['second'] == Decimal('0.2')
+assert type(loaded['first']) is Decimal
+assert loaded['items'][0] == Decimal('1.5')
+assert loaded['items'][1] == Decimal('inf')
+assert loaded['items'][2].is_nan()
+
+# `parse_float` on an already-buffered file
+with open(float_path, 'rb') as f:
+    assert f.readline() == b'first = 0.1\n'
+    rest = tomllib.load(f, parse_float=Decimal)
+assert rest['second'] == Decimal('0.2')
+assert type(rest['second']) is Decimal
+
+# `parse_float` returning dict/list is rejected for load() too
+with open(float_path, 'rb') as f:
+    try:
+        tomllib.load(f, parse_float=lambda s: [])
+        assert False, 'expected ValueError'
+    except ValueError as exc:
+        assert str(exc) == 'parse_float must not return dicts or lists'
+
+# `parse_float` is keyword-only
+with open(float_path, 'rb') as f:
+    try:
+        tomllib.load(f, Decimal)
+        assert False, 'expected TypeError'
+    except TypeError as exc:
+        assert str(exc) == 'load() takes 1 positional argument but 2 were given'
