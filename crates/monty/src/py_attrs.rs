@@ -60,7 +60,16 @@ pub(crate) struct NativeMethod {
 }
 
 impl NativeMethod {
-    /// Static methods are builtin callables without a descriptor getter.
+    /// Whether this value implements `__get__`.
+    ///
+    /// Looking up a static method such as `str.maketrans` already returns the underlying
+    /// builtin function. If a Python class stores it as `make`, reading `instance.make`
+    /// must return that same function without binding the instance.
+    pub(crate) fn is_descriptor(self) -> bool {
+        !self.is_static
+    }
+
+    /// The Python type of the callable returned by attribute lookup.
     pub(crate) fn kind(self) -> Type {
         if self.is_static {
             Type::BuiltinFunction
@@ -110,7 +119,7 @@ impl NativeMethod {
         Some(match name {
             "__name__" => Value::InternString(self.name),
             "__qualname__" => self.qualname(self.owner.dunder_name(), vm),
-            "__objclass__" if !self.is_static => Value::from(self.owner),
+            "__objclass__" if self.is_descriptor() => Value::from(self.owner),
             "__self__" | "__doc__" if self.is_static => Value::None,
             "__module__" if self.is_static => Value::from_str("builtins", vm.heap),
             _ => return None,
