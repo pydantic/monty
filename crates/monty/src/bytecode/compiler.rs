@@ -2682,7 +2682,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
 
                 // 2. Build kwargs dict (if any)
                 if has_kwargs {
-                    self.compile_generalized_kwargs(kwargs, Opcode::MethodDictMerge, func_name_id)?;
+                    self.compile_generalized_kwargs(kwargs, Opcode::MethodDictMerge, func_name_id, call_pos)?;
                 }
 
                 // 3. Emit CallAttrExtended
@@ -2803,7 +2803,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         // 2. Build kwargs dict (if any)
         let has_kwargs = !kwargs.is_empty();
         if has_kwargs {
-            self.compile_generalized_kwargs(kwargs, Opcode::DictMerge, func_name_id)?;
+            self.compile_generalized_kwargs(kwargs, Opcode::DictMerge, func_name_id, call_pos)?;
         }
 
         // 3. Emit the extended call
@@ -2825,6 +2825,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         kwargs: &[CallKwarg],
         merge_op: Opcode,
         func_name_id: u16,
+        call_pos: CodeRange,
     ) -> Result<(), CompileError> {
         let mut first = true;
         let mut rest = kwargs;
@@ -2839,10 +2840,8 @@ impl<'a, 'i> Compiler<'a, 'i> {
                             self.compile_expr(&kw.value)?;
                         }
                     }
-                    self.code.emit_u16(
-                        Opcode::BuildDict,
-                        u16::try_from(run).expect("keyword count exceeds u16"),
-                    )?;
+                    let run_size = check_collection_size_u16(run, call_pos)?;
+                    self.code.emit_u16(Opcode::BuildDict, run_size)?;
                     if !first {
                         self.code.emit_u16(merge_op, func_name_id)?;
                     }
