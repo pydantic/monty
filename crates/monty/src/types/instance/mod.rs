@@ -81,9 +81,9 @@ impl Instance {
     /// An inherited object slot uses the enclosing instance as its receiver.
     fn native_view<'h>(&self, receiver: HeapId, vm: &VM<'h>) -> PyValue<'h> {
         match &self.native {
-            Value::PhantomObject => PyValue::Object(PyObject::Subclass(
-                vm.heap.read_as(receiver).expect("instance receiver"),
-            )),
+            Value::PhantomObject => {
+                PyValue::Object(PyObject::Derived(vm.heap.read_as(receiver).expect("instance receiver")))
+            }
             native => native.py_value(vm),
         }
     }
@@ -97,6 +97,7 @@ impl Instance {
         self.native().get_as(heap)
     }
 
+    /// Returns the stored layout used to check whether a `__class__` assignment is compatible.
     pub(crate) fn native_type(&self, heap: &Heap) -> TypeRef {
         self.native.py_type_heap(heap)
     }
@@ -135,6 +136,8 @@ impl Instance {
 }
 
 impl<'h> HeapObjectRead<'h, Instance> {
+    /// Opens the receiver for an inherited native implementation after resolving Python overrides.
+    /// Keep the original instance for calls to Python code.
     pub(crate) fn native_view(&self, vm: &VM<'h>) -> PyValue<'h> {
         self.get(vm.heap).native_view(self.id(), vm)
     }
