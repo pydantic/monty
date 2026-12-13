@@ -2204,7 +2204,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 }
             }
             ArgExprs::GeneralizedCall { args, kwargs } => {
-                // PEP 448: generalized unpacking — multiple *args or **kwargs.
+                // PEP 448: generalized unpacking — multiple *args, or keywords after **kwargs.
                 // Callable was already pushed above this match; delegate to the helper.
                 let func_name_id = self.get_callable_name_id(callable)?;
                 self.compile_generalized_call_body(args, kwargs, func_name_id, call_pos)?;
@@ -2778,7 +2778,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         Ok(())
     }
 
-    /// Shared body for PEP 448 generalized calls with multiple `*args` and/or `**kwargs`.
+    /// Shared body for PEP 448 generalized calls (see `ArgExprs::GeneralizedCall`).
     ///
     /// Assumes the callable is already on the stack (pushed by the caller).
     /// Emits:
