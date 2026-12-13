@@ -12,8 +12,6 @@ use ahash::{AHashMap, AHashSet};
 use monty_types::{InvalidInputError, MontyException, ResourceError, ResourceTracker};
 use smallvec::{SmallVec, smallvec};
 
-#[cfg(test)]
-use super::exceptions::CaughtException;
 use super::{
     AwaitResult, CallFrame, FrameExit, GeneratorActivation, Opcode, VM, frame_code, function_namespace,
     recursion::{frame_recursion_depth, frozen_frame_depth},
@@ -2528,47 +2526,6 @@ impl<'h> HeapReadMut<'h, GatherFuture> {
     }
 }
 
-#[cfg(test)]
-impl VM<'_> {
-    /// Use the scheduler's real save path, without introducing another task.
-    pub(crate) fn compatibility11_save_main_task(&mut self) {
-        self.save_task_context(TaskId::default());
-        self.current_frame.park(self.module_code);
-        self.scheduler.set_current_task(None);
-    }
-
-    /// A host-only unit-test seam: put the task's handled outer exception in
-    /// the unrelated parked VM stack during the real cancellation call. Retire
-    /// those temporary owners before normal task activation replaces that stack.
-    pub(crate) fn compatibility11_cancel_with_unrelated_parked_stack(&mut self) -> RunResult<()> {
-        assert!(self.current_frame.is_parked);
-        assert!(self.exception_stack.is_empty());
-        let task = self.scheduler.main_task().unwrap();
-        assert!(task.frames.len() > 1);
-        assert!(task.exception_stack.len() >= 2);
-        let count = task.exception_stack.len();
-        for _ in 0..count {
-            self.exception_stack.push(CaughtException::Value(
-                task.exception_stack[0].value().clone_with_heap(self.heap),
-            ));
-        }
-        let parked = self.native_caught_diagnostic(&self.exception_stack[0]).unwrap();
-        assert_eq!(parked.message.as_deref(), Some("PARKED"));
-        eprintln!(
-            "compatibility11 saved frames={:?}, instruction_ip={}, exception_count={count}",
-            task.frames
-                .iter()
-                .map(|f| (f.function_id, f.ip, f.exception_stack_base))
-                .collect::<Vec<_>>(),
-            task.instruction_ip
-        );
-        let result = self.cancel_native("FIRST");
-        while let Some(value) = self.exception_stack.pop() {
-            value.drop_with(self);
-        }
-        result
-    }
-}
 struct WaitCommitArgs {
     fs: Option<Value>,
     return_when: Option<Value>,
@@ -2705,3 +2662,7 @@ fn wait_child_status(heap: &HeapReader<'_>, id: HeapId) -> (bool, bool) {
 }
 
 const WAIT_TURNS: u8 = 2;
+
+#[cfg(test)]
+#[path = "../../../tests/unit/parked_task.rs"]
+mod parked_task;

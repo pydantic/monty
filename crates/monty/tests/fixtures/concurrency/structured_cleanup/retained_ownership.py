@@ -14,9 +14,9 @@ async def parent_body(state, task, mode):
             assert str(error) == 'FIRST'
         async with Timebox(state, task, 10) as fresh:
             fresh.defer('fresh-last', token)
-            if cut13 == 'new-scope':
-                global checkpoint13
-                checkpoint13 = state['events'][:]
+            if stage == 'new-scope':
+                global saved_events
+                saved_events = state['events'][:]
                 host()
             try:
                 await fresh.spawn(token, token)
@@ -27,25 +27,25 @@ async def parent_body(state, task, mode):
         return 'returned'
 
 
-def prepare13():
+def enter_fresh_scope():
     """Accepted inner reply must survive deferred and repeated cancellation."""
-    step11()
-    settle11(value=token)
-    step11()
-    step11()
-    settle11(value=token)
-    cancel11('FIRST')
-    cancel11('REPEAT-INNER')
+    step()
+    settle(value=token)
+    step()
+    step()
+    settle(value=token)
+    cancel('FIRST')
+    cancel('REPEAT-INNER')
     assert state['tasks']['T0']['resume'][1] is token
-    step11()
+    step()
     assert state['tasks']['T0']['resume'] == ['error', 'FIRST']
-    step11()
+    step()
 
 
-def reject13():
+def reject_spawn():
     """Neither a host rejection nor a repeat may overwrite the pending error."""
     command(state, {'run': 'R11', 'kind': 'spawn', 'task': 'T0', 'scope': 'S2', 'input': token})
-    cancel11('REPEAT-REJECTED')
+    cancel('REPEAT-REJECTED')
     assert state['tasks']['T0']['resume'] == ['error', 'scope-closed:S2']
     assert state['next_task'] == 1
     assert state['next_boundary'] == 2

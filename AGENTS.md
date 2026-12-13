@@ -308,12 +308,11 @@ Snapshots store function IDs and offsets, rebuilding code borrows on restore.
 This pre-release fork makes no cross-version snapshot compatibility promise.
 Prefer a format/minimum-version bump over migration machinery or redundant runtime representations.
 Current-format snapshots must still restore faithfully, including independently resumed and abandoned states.
-Historical rejection binaries and the frozen v40 compatibility baseline must remain unchanged.
-The current writer uses format 62 and reads v40 through v62, including older per-entry location maps; current round-trip tests generate state in memory.
-Retained binary fixtures and their purposes are listed in `crates/monty/tests/fixtures/README.md`.
-Never regenerate a historical rejection fixture with the current serializer.
+Generate round trips in memory.
+Never regenerate the [historical rejection fixtures or frozen v40 baseline](crates/monty/tests/fixtures/README.md).
+See `crates/monty/src/dump_format.rs` for the current writer and reader versions.
 
-Published upstream releases with the same dump version MUST read and resume each other's dumps.
+Published releases with the same dump version MUST read and resume each other's dumps.
 This guarantee does not extend to unreleased Git revisions.
 Bump `DUMP_VERSION` on the first incompatible change since the last published release, even for a patch release.
 Further bumps before the next release are allowed but not required.

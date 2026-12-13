@@ -87,5 +87,6 @@ workspace = true
 [[example]]
 name = "concurrency_transport"
 path = "tests/support/concurrency_transport.rs"
+
 [target.'cfg(any(unix, windows))'.dev-dependencies]
 cpu-time = { workspace = true }

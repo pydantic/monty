@@ -8,44 +8,44 @@ use super::support::{checked_run, new_repl};
 /// Count the actual scope-library task/frame graph before teardown, including a
 /// host cut inside an executing child (activation pin) and dormant phase cuts.
 #[test]
-fn scope9_aggregate_original_and_restored_release_before_teardown() {
+fn scope_releases_active_and_parked_children_on_abandonment() {
     let library = include_str!("../fixtures/concurrency/generator_scopes/library.py");
     let helpers = include_str!("../fixtures/concurrency/generator_scopes/ownership.py");
     let stages = [
-        ("body-wait", "start9()\nhost()"),
+        ("body-wait", "park_children()\nhost()"),
         (
             "queued-acquire",
-            "step9()\nstep9()\nstep9()\nstep9('T1')\nsettle9('T1', token)\nhost()",
+            "step()\nstep()\nstep()\nstep('T1')\nsettle('T1', token)\nhost()",
         ),
-        ("queued-value", "start9()\nsettle9('T1', token)\nhost()"),
-        ("queued-error", "start9()\nsettle9('T1', token, 'error')\nhost()"),
+        ("queued-value", "park_children()\nsettle('T1', token)\nhost()"),
+        ("queued-error", "park_children()\nsettle('T1', token, 'error')\nhost()"),
         (
             "queued-join",
-            "start9()\nsettle9('T1', 'failed', 'error')\nfinish9('T1')\nassert state['tasks']['T0']['resume'][1] is state['tasks']['T1']['result']\nhost()",
+            "park_children()\nsettle('T1', 'failed', 'error')\nfinish_child('T1')\nassert state['tasks']['T0']['resume'][1] is state['tasks']['T1']['result']\nhost()",
         ),
-        ("drain", "start9()\ncancel9()\nstep9()\nhost()"),
+        ("drain", "park_children()\ncancel()\nstep()\nhost()"),
         (
             "child-cleanup",
-            "start9()\ncancel9()\nstep9()\nstep9('T1')\nstep9('T1')\nassert state['tasks']['T1']['deferred'][0][1] is token\nhost()",
+            "park_children()\ncancel()\nstep()\nstep('T1')\nstep('T1')\nassert state['tasks']['T1']['deferred'][0][1] is token\nhost()",
         ),
         (
             "parent-cleanup",
-            "start9()\ncancel9()\nstep9()\nfinish9('T1')\nfinish9('T2')\nstep9()\nhost()",
+            "park_children()\ncancel()\nstep()\nfinish_child('T1')\nfinish_child('T2')\nstep()\nhost()",
         ),
-        ("active-child", "step9()\nstep9()\nstep9()\nstep9('T1')"),
+        ("active-child", "step()\nstep()\nstep()\nstep('T1')"),
     ];
     for (stage, cut) in stages {
         let mut repl = new_repl();
         let library = if stage == "active-child" {
             library.replace(
                 "    hold = yield",
-                "    global checkpoint9\n    checkpoint9 = state['events'][:]\n    scope_probe()\n    hold = yield",
+                "    global saved_events\n    saved_events = state['events'][:]\n    scope_probe()\n    hold = yield",
             )
         } else {
             library.to_owned()
         };
         repl.feed_run(
-            &format!("{library}\n{helpers}\ntoken = []\ncheckpoint9 = None\nstate = None"),
+            &format!("{library}\n{helpers}\ntoken = []\nsaved_events = None\nstate = None"),
             vec![
                 ("host".to_owned(), MontyObject::function("host", None)),
                 ("scope_probe".to_owned(), MontyObject::function("scope_probe", None)),
@@ -58,7 +58,7 @@ fn scope9_aggregate_original_and_restored_release_before_teardown() {
             .feed_start(
                 &format!(
                     "state = new_driver('normal')\n{}",
-                    cut.replace("host()", "checkpoint9 = state['events'][:]\nhost()")
+                    cut.replace("host()", "saved_events = state['events'][:]\nhost()")
                 ),
                 vec![],
                 PrintWriter::Stdout,
@@ -76,7 +76,7 @@ fn scope9_aggregate_original_and_restored_release_before_teardown() {
             let mut abandoned = progress.into_function_call().unwrap().into_repl();
             abandoned
                 .feed_run(
-                    "assert state['events'] == checkpoint9\ncheckpoint9 = None\nstate = None\nassert checkpoint9 is None and state is None",
+                    "assert state['events'] == saved_events\nsaved_events = None\nstate = None\nassert saved_events is None and state is None",
                     vec![],
                     PrintWriter::Stdout,
                 )
@@ -85,7 +85,7 @@ fn scope9_aggregate_original_and_restored_release_before_teardown() {
             // Collection is allocation-triggered, not forced by an allocation-
             // free feed. Tick the existing collector after releasing all roots.
             abandoned
-                .feed_run("pulse9 = []\npulse9 = None", vec![], PrintWriter::Stdout)
+                .feed_run("pulse = []\npulse = None", vec![], PrintWriter::Stdout)
                 .unwrap();
             measurements.push((kind, first, abandoned.heap_entry_count()));
         }
@@ -99,7 +99,7 @@ fn scope9_aggregate_original_and_restored_release_before_teardown() {
 /// values/errors must retire on cancellation; rejected duplicate replies cannot
 /// replace them. Event history is deliberately cleared for lifetime measurement.
 #[test]
-fn scope9_queued_owners_deferred_handles_and_retained_results() {
+fn scope_releases_queued_values_and_retains_delivered_results() {
     let library = include_str!("../fixtures/concurrency/generator_scopes/library.py");
     let helpers = include_str!("../fixtures/concurrency/generator_scopes/ownership.py");
     let output = checked_run(&format!(
@@ -107,25 +107,25 @@ fn scope9_queued_owners_deferred_handles_and_retained_results() {
         r"
 token = []
 state = new_driver('normal')
-start9()
+park_children()
 assert state['tasks']['T1']['deferred'][0][1] is token
-settle9('T1', token)
+settle('T1', token)
 command(state, {'run':'R7', 'kind':'settle', 'task':'T1', 'boundary':'wrong', 'outcome':'error', 'value':token})
 assert state['tasks']['T1']['resume'][1] is token
-cancel9()
-step9()
-step9('T1')
-step9('T1')
+cancel()
+step()
+step('T1')
+step('T1')
 assert state['tasks']['T1']['deferred'][0][1] is token
 wait = state['tasks']['T1']['wait']
-cancel9()
+cancel()
 assert state['tasks']['T1']['wait'] is wait
-settle9('T1')
-step9('T1')
-finish9('T2')
-step9()
-settle9('T0')
-step9()
+settle('T1')
+step('T1')
+finish_child('T2')
+step()
+settle('T0')
+step()
 assert state['tasks']['T0']['result']['kind'] == 'cancelled'
 state = wait = None
 None
@@ -139,17 +139,17 @@ None
         r"
 token = []
 state = new_driver('normal')
-start9()
-settle9('T1', token)
-finish9('T1')
+park_children()
+settle('T1', token)
+finish_child('T1')
 assert state['tasks']['T0']['resume'][1] is state['tasks']['T1']['result']
-step9()
-settle9('T2', token)
-finish9('T2')
-step9()
-step9()
-settle9('T0')
-step9()
+step()
+settle('T2', token)
+finish_child('T2')
+step()
+step()
+settle('T0')
+step()
 retained = state['tasks']['T0']['result']['value'][0]
 assert retained['value'] is token
 state = None
@@ -168,9 +168,9 @@ None
         r"
 token = []
 state = new_driver('normal')
-start9()
-settle9('T1', token, 'error')
-cancel9()
+park_children()
+settle('T1', token, 'error')
+cancel()
 state = None
 None
 "
@@ -381,69 +381,69 @@ None
 
 /// Combined scopes own pending completions, deferred handles and cyclic task frames.
 #[test]
-fn combined11_original_restored_abandon_before_teardown() {
+fn abandoned_scope_releases_pending_exits_and_deferred_handles() {
     let library = include_str!("../fixtures/concurrency/structured_cleanup/library.py");
     let driver = include_str!("../fixtures/concurrency/structured_cleanup/driver.py");
     let helpers = include_str!("../fixtures/concurrency/structured_cleanup/ownership.py");
     for (stage, cut) in [
         ("new", "host()"),
-        ("body", "start11()\nhost()"),
+        ("body", "park_children()\nhost()"),
         (
             "queued-acquire",
-            "step11()\nstep11()\nstep11()\nstep11('T1')\nsettle11('T1', token)\nhost()",
+            "step()\nstep()\nstep()\nstep('T1')\nsettle('T1', token)\nhost()",
         ),
-        ("queued-value", "start11()\nsettle11('T1', token)\nhost()"),
-        ("queued-error", "start11()\nsettle11('T1', token, 'error')\nhost()"),
+        ("queued-value", "park_children()\nsettle('T1', token)\nhost()"),
+        ("queued-error", "park_children()\nsettle('T1', token, 'error')\nhost()"),
         (
             "cancel-overwrite",
-            "start11()\nsettle11('T1', token)\ncancel11()\nhost()",
+            "park_children()\nsettle('T1', token)\ncancel()\nhost()",
         ),
-        ("child-drain", "start11()\ncancel11()\nstep11()\nstep11('T1')\nhost()"),
+        ("child-drain", "park_children()\ncancel()\nstep()\nstep('T1')\nhost()"),
         (
             "child-cleanup",
-            "start11()\ncancel11()\nstep11()\nstep11('T1')\nstep11('T1')\nhost()",
+            "park_children()\ncancel()\nstep()\nstep('T1')\nstep('T1')\nhost()",
         ),
         (
             "queued-cleanup",
-            "start11()\ncancel11()\nstep11()\nstep11('T1')\nstep11('T1')\nsettle11('T1', token)\ncancel11('repeat')\nhost()",
+            "park_children()\ncancel()\nstep()\nstep('T1')\nstep('T1')\nsettle('T1', token)\ncancel('repeat')\nhost()",
         ),
         (
             "parent-cleanup",
-            "start11()\ncancel11()\nstep11()\nretire11('T1')\nretire11('T2')\nstep11()\nhost()",
+            "park_children()\ncancel()\nstep()\nfinish_child('T1')\nfinish_child('T2')\nstep()\nhost()",
         ),
         (
             "pending-return",
-            "state = new_driver('early')\nstep11()\nstep11()\nstep11()\nhost()",
+            "state = new_driver('early')\nstep()\nstep()\nstep()\nhost()",
         ),
         (
             "pending-error",
-            "state = new_driver('error')\nstart11()\nsettle11(value=token, outcome='error')\nstep11()\nhost()",
+            "state = new_driver('error')\npark_children()\nsettle(value=token, outcome='error')\nstep()\nhost()",
         ),
         (
             "queued-join",
-            "start11()\nsettle11('T1', token)\nretire11('T1')\nhost()",
+            "park_children()\nsettle('T1', token)\nfinish_child('T1')\nhost()",
         ),
         (
             "pending-result-alias",
-            "start11()\nsettle11('T1', token)\nretire11('T1')\nsettle11('T2', token)\nretire11('T2')\nstep11()\nstep11()\nhost()",
+            "park_children()\nsettle('T1', token)\nfinish_child('T1')\nsettle('T2', token)\nfinish_child('T2')\nstep()\nstep()\nhost()",
         ),
         (
             "nested-exit",
-            "state = new_driver('nested')\nstep11()\nsettle11(value=token)\nstep11()\nstep11()\nhost()",
+            "state = new_driver('nested')\nstep()\nsettle(value=token)\nstep()\nstep()\nhost()",
         ),
-        ("active-child", "step11()\nstep11()\nstep11()\nstep11('T1')"),
+        ("active-child", "step()\nstep()\nstep()\nstep('T1')"),
     ] {
         let mut repl = new_repl();
         let library = if stage == "active-child" {
             library.replace(
                 "        hold = await tg.operation",
-                "        global checkpoint11\n        checkpoint11 = state['events'][:]\n        host()\n        hold = await tg.operation",
+                "        global saved_events\n        saved_events = state['events'][:]\n        host()\n        hold = await tg.operation",
             )
         } else {
             library.to_owned()
         };
         let setup = format!(
-            "{library}\n{driver}\n{helpers}\ndef adapt(body):\n    return body\nstate = token = checkpoint11 = None"
+            "{library}\n{driver}\n{helpers}\ndef adapt(body):\n    return body\nstate = token = saved_events = None"
         );
         repl.feed_run(
             &setup,
@@ -455,7 +455,7 @@ fn combined11_original_restored_abandon_before_teardown() {
         let checkpoint = if stage == "active-child" {
             ""
         } else {
-            "\ncheckpoint11 = state['events'][:]"
+            "\nsaved_events = state['events'][:]"
         };
         let source = format!(
             "token = []\ntoken.append(token)\nstate = new_driver('normal')\n{}",
@@ -470,7 +470,7 @@ fn combined11_original_restored_abandon_before_teardown() {
         for (kind, progress) in [("original", progress), ("restored", *restored)] {
             let mut repl = progress.into_function_call().unwrap().into_repl();
             repl.feed_run(
-                "assert state['events'] == checkpoint11\nstate = token = checkpoint11 = None\npulse = []\npulse = None",
+                "assert state['events'] == saved_events\nstate = token = saved_events = None\npulse = []\npulse = None",
                 vec![],
                 PrintWriter::Stdout,
             )
@@ -482,7 +482,7 @@ fn combined11_original_restored_abandon_before_teardown() {
 
 /// Cancellation drops a queued acquisition owner while keeping live deferred handles.
 #[test]
-fn combined11_counted_cancel_and_cleanup_owners() {
+fn cancellation_releases_queued_acquisition_before_cleanup() {
     let library = include_str!("../fixtures/concurrency/structured_cleanup/library.py");
     let driver = include_str!("../fixtures/concurrency/structured_cleanup/driver.py");
     let helpers = include_str!("../fixtures/concurrency/structured_cleanup/ownership.py");
@@ -493,25 +493,25 @@ def adapt(body):
     return body
 token = []
 state = new_driver('normal')
-start11()
-settle11('T1', token)
-cancel11()
-step11()
-step11('T1')
-step11('T1')
+park_children()
+settle('T1', token)
+cancel()
+step()
+step('T1')
+step('T1')
 wait = state['tasks']['T1']['wait']
 assert wait['phase'] == 'resource-cleanup'
 assert wait['payload'][1] is token
-settle11('T1', token)
-cancel11('repeat')
+settle('T1', token)
+cancel('repeat')
 assert state['tasks']['T1']['resume'][1] is token
-step11('T1')
-settle11('T1')
-step11('T1')
-retire11('T2')
-step11()
-settle11()
-step11()
+step('T1')
+settle('T1')
+step('T1')
+finish_child('T2')
+step()
+settle()
+step()
 assert state['tasks']['T0']['result']['kind'] == 'cancelled'
 state = wait = None
 None
@@ -520,9 +520,9 @@ None
     assert_eq!(output.counts["token"], 1, "only the global token remains");
 }
 
-/// R11-1: release protected nested-exit graphs while globals and heap remain live.
+/// Release protected nested-exit graphs while globals and heap remain live.
 #[test]
-fn combined12_nested_cancel_abandon_before_teardown() {
+fn abandoned_nested_exits_release_pending_cancellation() {
     let library = include_str!("../fixtures/concurrency/structured_cleanup/library.py").replace(
         "inner.defer('inner-arbitrary', 'I')",
         "inner.defer('inner-arbitrary', token)",
@@ -530,37 +530,37 @@ fn combined12_nested_cancel_abandon_before_teardown() {
     let driver = include_str!("../fixtures/concurrency/structured_cleanup/driver.py");
     let helpers = include_str!("../fixtures/concurrency/structured_cleanup/ownership.py");
     for (stage, cut) in [
-        ("inner-drain", "cancel11('LATE-INNER')"),
-        ("inner-cleanup", "cancel11('LATE-INNER')\nstep11()"),
+        ("inner-drain", "cancel('LATE-INNER')"),
+        ("inner-cleanup", "cancel('LATE-INNER')\nstep()"),
         (
             "queued-inner-value",
-            "step11()\nsettle11(value=token)\ncancel11('LATE-INNER')\nassert state['tasks']['T0']['cancel_pending']\nassert state['tasks']['T0']['resume'][1] is token",
+            "step()\nsettle(value=token)\ncancel('LATE-INNER')\nassert state['tasks']['T0']['cancel_pending']\nassert state['tasks']['T0']['resume'][1] is token",
         ),
         (
             "queued-inner-error",
-            "step11()\nsettle11(value=token, outcome='error')\ncancel11('LATE-INNER')\nassert state['tasks']['T0']['resume'][1] is token",
+            "step()\nsettle(value=token, outcome='error')\ncancel('LATE-INNER')\nassert state['tasks']['T0']['resume'][1] is token",
         ),
         (
             "queued-body-cancel",
-            "step11()\nsettle11(value=token)\ncancel11('LATE-INNER')\nstep11()\nassert state['tasks']['T0']['resume'] == ['error', 'LATE-INNER']\nassert not state['tasks']['T0']['cancel_pending']\nassert state['scopes']['S1']['phase'] == 'exited'",
+            "step()\nsettle(value=token)\ncancel('LATE-INNER')\nstep()\nassert state['tasks']['T0']['resume'] == ['error', 'LATE-INNER']\nassert not state['tasks']['T0']['cancel_pending']\nassert state['scopes']['S1']['phase'] == 'exited'",
         ),
         (
             "outer-drain",
-            "step11()\nsettle11(value=token)\ncancel11('LATE-INNER')\nstep11()\nstep11()",
+            "step()\nsettle(value=token)\ncancel('LATE-INNER')\nstep()\nstep()",
         ),
         (
             "outer-cleanup",
-            "step11()\nsettle11(value=token)\ncancel11('LATE-INNER')\nstep11()\nstep11()\nstep11()",
+            "step()\nsettle(value=token)\ncancel('LATE-INNER')\nstep()\nstep()\nstep()",
         ),
         (
             "queued-outer-reply",
-            "step11()\nsettle11(value=token)\ncancel11('LATE-INNER')\nstep11()\nstep11()\nstep11()\nsettle11(value=token)\ncancel11('repeat')",
+            "step()\nsettle(value=token)\ncancel('LATE-INNER')\nstep()\nstep()\nstep()\nsettle(value=token)\ncancel('repeat')",
         ),
     ] {
         let mut repl = new_repl();
         repl.feed_run(
             &format!(
-                "{library}\n{driver}\n{helpers}\ndef adapt(body):\n    return body\nstate = token = checkpoint12 = None"
+                "{library}\n{driver}\n{helpers}\ndef adapt(body):\n    return body\nstate = token = saved_events = None"
             ),
             vec![("host".to_owned(), MontyObject::function("host", None))],
             PrintWriter::Stdout,
@@ -568,7 +568,7 @@ fn combined12_nested_cancel_abandon_before_teardown() {
         .unwrap();
         let baseline = repl.heap_entry_count();
         let source = format!(
-            "token = []\ntoken.append(token)\nstate = new_driver('nested')\nstep11()\nsettle11(value=token)\nstep11()\nassert state['scopes']['S1']['deferred'][0][1] is token\n{cut}\ncheckpoint12 = state['events'][:]\nhost()"
+            "token = []\ntoken.append(token)\nstate = new_driver('nested')\nstep()\nsettle(value=token)\nstep()\nassert state['scopes']['S1']['deferred'][0][1] is token\n{cut}\nsaved_events = state['events'][:]\nhost()"
         );
         let progress = repl.feed_start(&source, vec![], PrintWriter::Stdout).unwrap();
         let bytes = dump("host.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
@@ -578,7 +578,7 @@ fn combined12_nested_cancel_abandon_before_teardown() {
         for (kind, progress) in [("original", progress), ("restored", *restored)] {
             let mut repl = progress.into_function_call().unwrap().into_repl();
             repl.feed_run(
-                "assert state['events'] == checkpoint12\nif state['scopes']['S1']['phase'] != 'exited':\n    assert state['scopes']['S1']['deferred'][0][1] is token\n    if state['tasks']['T0']['wait'] is None and state['tasks']['T0']['phase'] == 'resource-cleanup':\n        assert state['tasks']['T0']['resume'][1] is token\n        assert state['tasks']['T0']['cancel_pending']\nstate = token = checkpoint12 = None\npulse = []\npulse = None",
+                "assert state['events'] == saved_events\nif state['scopes']['S1']['phase'] != 'exited':\n    assert state['scopes']['S1']['deferred'][0][1] is token\n    if state['tasks']['T0']['wait'] is None and state['tasks']['T0']['phase'] == 'resource-cleanup':\n        assert state['tasks']['T0']['resume'][1] is token\n        assert state['tasks']['T0']['cancel_pending']\nstate = token = saved_events = None\npulse = []\npulse = None",
                 vec![],
                 PrintWriter::Stdout,
             )
@@ -590,7 +590,7 @@ fn combined12_nested_cancel_abandon_before_teardown() {
 
 /// Accepted cleanup aliases survive deferred cancellation and return to one owner.
 #[test]
-fn combined12_nested_cancel_alias_owners() {
+fn nested_cleanup_keeps_aliases_until_cancellation_dispatch() {
     let library = include_str!("../fixtures/concurrency/structured_cleanup/library.py").replace(
         "inner.defer('inner-arbitrary', 'I')",
         "inner.defer('inner-arbitrary', token)",
@@ -604,26 +604,26 @@ def adapt(body):
     return body
 token = []
 state = new_driver('nested')
-step11()
-settle11(value=token)
-step11()
-step11()
+step()
+settle(value=token)
+step()
+step()
 assert state['tasks']['T0']['wait']['payload'][1] is token
-settle11(value=token)
-cancel11('LATE-INNER')
+settle(value=token)
+cancel('LATE-INNER')
 assert state['tasks']['T0']['cancel_pending']
 assert state['tasks']['T0']['resume'][1] is token
-cancel11('repeat')
+cancel('repeat')
 assert state['tasks']['T0']['resume'][1] is token
-step11()
+step()
 assert state['scopes']['S1']['cursor'] == 0
 assert state['scopes']['S1']['failures'] == []
 assert state['tasks']['T0']['resume'] == ['error', 'LATE-INNER']
-step11()
-step11()
+step()
+step()
 assert state['tasks']['T0']['wait']['payload'] == ['parent-arbitrary', 'P']
-settle11()
-step11()
+settle()
+step()
 assert state['tasks']['T0']['result'] == {'kind': 'cancelled', 'value': None, 'cause': 'LATE-INNER', 'cancel': 'LATE-INNER', 'failures': [], 'children': []}
 state = None
 None
@@ -632,42 +632,42 @@ None
     assert_eq!(output.counts["token"], 1, "only the global token remains");
 }
 
-/// R12-1: new contexts and rejected input owners release on original/restored abandonment.
+/// New contexts and rejected input owners release on original/restored abandonment.
 #[test]
-fn combined13_fresh_scope_abandon_before_teardown() {
+fn abandoned_scope_releases_context_and_rejected_inputs() {
     let library = include_str!("../fixtures/concurrency/structured_cleanup/library.py");
     let driver = include_str!("../fixtures/concurrency/structured_cleanup/driver.py");
     let helpers = include_str!("../fixtures/concurrency/structured_cleanup/ownership.py");
     let fixture = include_str!("../fixtures/concurrency/structured_cleanup/retained_ownership.py");
     for (stage, cut) in [
-        ("new-scope", "prepare13()"),
-        ("queued-rejection", "prepare13()\nhost()"),
-        ("host-rejected-repeat", "prepare13()\nreject13()\nhost()"),
-        ("fresh-body", "prepare13()\nreject13()\nstep11()\nhost()"),
-        ("fresh-drain", "prepare13()\nstep11()\nsettle11()\nstep11()\nhost()"),
+        ("new-scope", "enter_fresh_scope()"),
+        ("queued-rejection", "enter_fresh_scope()\nhost()"),
+        ("host-rejected-repeat", "enter_fresh_scope()\nreject_spawn()\nhost()"),
+        ("fresh-body", "enter_fresh_scope()\nreject_spawn()\nstep()\nhost()"),
+        ("fresh-drain", "enter_fresh_scope()\nstep()\nsettle()\nstep()\nhost()"),
         (
             "fresh-cleanup",
-            "prepare13()\nstep11()\nsettle11()\nstep11()\nstep11()\nhost()",
+            "enter_fresh_scope()\nstep()\nsettle()\nstep()\nstep()\nhost()",
         ),
         (
             "fresh-queued-reply",
-            "prepare13()\nstep11()\nsettle11()\nstep11()\nstep11()\nsettle11(value=token)\ncancel11('REPEAT-CLEANUP')\nhost()",
+            "enter_fresh_scope()\nstep()\nsettle()\nstep()\nstep()\nsettle(value=token)\ncancel('REPEAT-CLEANUP')\nhost()",
         ),
         (
             "outer-cleanup",
-            "prepare13()\nstep11()\nsettle11()\nstep11()\nstep11()\nsettle11(value=token)\nstep11()\nstep11()\nhost()",
+            "enter_fresh_scope()\nstep()\nsettle()\nstep()\nstep()\nsettle(value=token)\nstep()\nstep()\nhost()",
         ),
     ] {
         let mut repl = new_repl();
         repl.feed_run(
-            &format!("{library}\n{driver}\n{helpers}\n{fixture}\ndef adapt(body):\n    return body\nstate = token = checkpoint13 = cut13 = None"),
+            &format!("{library}\n{driver}\n{helpers}\n{fixture}\ndef adapt(body):\n    return body\nstate = token = saved_events = stage = None"),
             vec![("host".to_owned(), MontyObject::function("host", None))],
             PrintWriter::Stdout,
         ).unwrap();
         let baseline = repl.heap_entry_count();
         let source = format!(
-            "token = []\ntoken.append(token)\nstate = new_driver('normal')\ncut13 = '{stage}'\n{}",
-            cut.replace("host()", "checkpoint13 = state['events'][:]\nhost()")
+            "token = []\ntoken.append(token)\nstate = new_driver('normal')\nstage = '{stage}'\n{}",
+            cut.replace("host()", "saved_events = state['events'][:]\nhost()")
         );
         let progress = repl.feed_start(&source, vec![], PrintWriter::Stdout).unwrap();
         let bytes = dump("host.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
@@ -677,7 +677,7 @@ fn combined13_fresh_scope_abandon_before_teardown() {
         for (kind, progress) in [("original", progress), ("restored", *restored)] {
             let mut repl = progress.into_function_call().unwrap().into_repl();
             repl.feed_run(
-                "assert state['events'] == checkpoint13\nassert state['next_task'] == 1\nassert len(state['tasks']) == 1\nif state['scopes']['S2']['phase'] != 'exited':\n    assert state['scopes']['S2']['deferred'][0][1] is token\nassert state['scopes']['S0']['deferred'][0][1] is token\nstate = token = checkpoint13 = cut13 = None\npulse = []\npulse = None",
+                "assert state['events'] == saved_events\nassert state['next_task'] == 1\nassert len(state['tasks']) == 1\nif state['scopes']['S2']['phase'] != 'exited':\n    assert state['scopes']['S2']['deferred'][0][1] is token\nassert state['scopes']['S0']['deferred'][0][1] is token\nstate = token = saved_events = stage = None\npulse = []\npulse = None",
                 vec![], PrintWriter::Stdout,
             ).unwrap();
             assert_eq!(repl.heap_entry_count(), baseline, "{stage}/{kind}: before teardown");
@@ -687,7 +687,7 @@ fn combined13_fresh_scope_abandon_before_teardown() {
 
 /// Rejection releases label/mode inputs while deferred handles survive real cleanup.
 #[test]
-fn combined13_rejected_spawn_and_deferred_alias_owners() {
+fn rejected_spawn_releases_inputs_and_keeps_deferred_handles() {
     let library = include_str!("../fixtures/concurrency/structured_cleanup/library.py");
     let driver = include_str!("../fixtures/concurrency/structured_cleanup/driver.py");
     let helpers = include_str!("../fixtures/concurrency/structured_cleanup/ownership.py");
@@ -697,24 +697,24 @@ fn combined13_rejected_spawn_and_deferred_alias_owners() {
         r"
 def adapt(body):
     return body
-cut13 = None
+stage = None
 token = []
 state = new_driver('normal')
-prepare13()
-reject13()
-step11()
-settle11()
-step11()
-step11()
+enter_fresh_scope()
+reject_spawn()
+step()
+settle()
+step()
+step()
 assert state['tasks']['T0']['wait']['payload'][1] is token
-settle11(value=token)
-cancel11('REPEAT-CLEANUP')
+settle(value=token)
+cancel('REPEAT-CLEANUP')
 assert state['tasks']['T0']['resume'][1] is token
-step11()
-step11()
+step()
+step()
 assert state['tasks']['T0']['wait']['payload'][1] is token
-settle11(value=token)
-step11()
+settle(value=token)
+step()
 assert state['tasks']['T0']['result'] == {'kind':'cancelled','value':'returned','cause':'FIRST','cancel':'FIRST','failures':[],'children':[]}
 assert state['scopes']['S2']['deferred'] == []
 state = None
@@ -726,7 +726,7 @@ None
 
 /// Coordinator census while the heap and globals remain live, including independent restores.
 #[test]
-fn coordinator1_live_heap_and_abandonment() {
+fn coordinator_heap_stays_bounded_across_restore_and_abandonment() {
     let source = [
         include_str!("../fixtures/concurrency/coordinator_stress/bindings.py"),
         include_str!("../fixtures/concurrency/coordinator_stress/kernel.py"),
@@ -769,18 +769,13 @@ fn coordinator1_live_heap_and_abandonment() {
                 }
                 let low = *counts.iter().min().unwrap();
                 let high = *counts.iter().max().unwrap();
-                eprintln!("coordinator1/{kind}: live entries at cycles 100..1450: {counts:?}");
                 assert!(
                     high - low <= 8 && high <= baseline + 160,
-                    "coordinator live ownership grew: {low}..{high}"
+                    "{kind} coordinator heap grew from {baseline} entries: {counts:?}"
                 );
             }
             repl.feed_run("state = None\npulse = []\npulse = None", vec![], PrintWriter::Stdout)
                 .unwrap();
-            eprintln!(
-                "coordinator1/{stage}/{kind}: baseline={baseline}, abandoned={}",
-                repl.heap_entry_count()
-            );
             assert_eq!(repl.heap_entry_count(), baseline, "{stage}/{kind}: before teardown");
         }
     }

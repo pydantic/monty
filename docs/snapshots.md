@@ -361,6 +361,10 @@ Calling a loader after a feed or a previous load is rejected before restoration,
     had already started keeps its state.
     A `checkout()` without `os_policy` restores under the default policy (system clock, UTC, OS entropy), so pass the
     dumped session's policy again to keep a fixed clock or seed.
+- **Generators keep their place.** A paused generator keeps its local variables, any partly evaluated expression and
+    the exceptions it is handling, and objects it shares with the rest of the session stay shared.
+    A dump taken while a host call inside a generator, or inside a `yield from` delegate, is suspended resumes that
+    generator with the host's answer.
 - **Host modules restore as module objects.** Their attributes, including functions named `tools.<attr>`, survive
     restoration, and a function call resolves through the restoring `checkout()`'s `external_modules`.
     An `import` after restoration asks the host again.
@@ -382,22 +386,13 @@ Calling a loader after a feed or a previous load is rejected before restoration,
     the snapshot and session available for manual resolution.
     Resolve them by hand with `resume({call_id: ...})` in Python or `resume([{callId, value}])` in JavaScript.
     The same applies to a JavaScript future created with `resumeFuture()` when no host promises were registered.
-- **A dump is your own session state, not untrusted input.** Loading checks the magic, the version, the size cap and the
-    structural invariants the interpreter relies on (function metadata, for one), but it is not a security boundary:
-    load only dumps this host produced.
-- **Dumps carry a format version.** The bytes are Monty's own dump format, a `MONTY\0` magic followed by a dump-format
-    version, then the state encoded as CBOR with every field and variant named.
-    This pre-release fork makes no cross-version snapshot compatibility guarantee.
+- **Load only dumps this host produced.**
+    Monty checks the header, size and some structural invariants, but these checks cannot make an untrusted dump safe.
+- **Dumps carry a format version.** The bytes start with `MONTY\0` and a dump version, followed by the state as CBOR.
     This build writes format 62 and accepts fork formats 40 through 62.
-    Version 62 supports saved generator `throw` and `close` methods.
-    Earlier builds reject these dumps before the host can resume a pending call.
-    Version 61 adds TypeAdapter and structured Pydantic errors.
-    Version 49 stores compact source locations and still reads older location maps.
-    The frozen v40 baseline loads without conversion; older readers reject the new loop-adapter format.
-    Incompatible representation or captured-code changes raise the format and minimum version;
-    older snapshots are rejected before their payload is decoded.
-    Preserve the producing build if you need to resume its experimental snapshots.
-    Current-format snapshots retain the same resume semantics across supported execution backends.
+    Monty rejects versions outside that range before decoding the state.
+    Unreleased builds make no cross-version compatibility guarantee.
+    Keep the producing build if you need to resume an experimental snapshot.
     The same bytes load in-process, in a subprocess and over gRPC.
 - **Restoring a dump does not pin builtin behavior.**
 

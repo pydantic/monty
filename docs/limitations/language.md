@@ -19,26 +19,9 @@ before any code runs. Other restrictions are described in their feature sections
 
 ## Generator functions
 
-Synchronous generator functions and generator expressions support direct `next(g[, default])`, `g.send(value)`,
-`g.throw(exception)`, explicit `g.close()`, `for` loops, collection constructors and iterable delegation.
-Generator expressions acquire their outermost iterator immediately; their elements, filters and inner iterables run when advanced.
-`all`, `any`, `sum`, `min`, `max`, `sorted`, string `join`, `list`, `tuple`, `dict`, `set`, `frozenset`, `bytes`, and unpacking
-can suspend while consuming generators and custom iterables.
+See [generators.md](generators.md) for cleanup and async generators, and [iter.md](iter.md#suspension) for host calls.
 
-- `throw` accepts one exception instance or built-in exception class. The legacy
-    multiple-argument throw form is unavailable.
-- Generator inspection attributes such as `gi_frame` and `gi_yieldfrom` are unavailable.
-- Native-only consumers, including `list.extend` and `math.fsum`, advance generators synchronously.
-    A host call inside such a generator raises `NotImplementedError` at the call site; the Rust consumer cannot be checkpointed mid-call.
-    Materialize with `list` first when these consumers need items produced by host calls.
-- `sorted` and `list.sort` still evaluate `key` callbacks synchronously; a host call from the key raises
-    `NotImplementedError`. `min` and `max` key callbacks can suspend.
-- Async generator bodies are supported for [`contextlib.asynccontextmanager`](contextlib.md),
-    but general async iteration and the async generator method API are unavailable.
-- Releasing a generator, including one suspended in `try/finally`, does not run
-    guest cleanup.
-
-## Starred unpacking
+## Unpacking
 
 Anything Monty can iterate may follow a `*`, matching CPython: `[*xs]`,
 `(*xs,)`, `{*xs}`, `f(*xs)`, `a, b = xs` and `a, *b = xs` all accept whatever
@@ -238,7 +221,7 @@ Monty does not recognize a new enclosing local introduced only by a lambda defau
 
 For example, Monty raises `SyntaxError: no binding for nonlocal 'name' found` for this code:
 
-```python test="skip"
+```python {test="skip"}
 def outer():
     assert (lambda value=(name := 0): value)() == 0
 
@@ -306,8 +289,9 @@ The in-place functions of `operator` (`operator.isub()`, `operator.imatmul()`, .
 ## What *does* work
 
 - Functions (`def`, `async def`), nested functions, closures, and decorators on functions and methods.
-- List / dict / set comprehensions; generator comprehensions degrade to
-    lists (see above).
+- List, dict and set comprehensions and generator expressions.
+- Generator functions with `yield`, `yield from` and `send()`; see
+    [generators.md](generators.md).
 - `try` / `except` / `else` / `finally`, `raise ... from ...`.
 - `for` / `while` / `if` / `elif` / `else`, `break`, `continue`, `pass`,
     `assert`, `global`, `nonlocal`, `return`.

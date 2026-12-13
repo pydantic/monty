@@ -1,11 +1,10 @@
 # Standard library modules
 
-Monty provides a fixed set of stdlib modules, plus its own `pydantic` (see [pydantic.md](pydantic.md)),
-the one bundled module that is not part of CPython's standard library.
+Monty provides a fixed set of stdlib modules, subsets of [AnyIO](anyio.md) and [Pydantic](pydantic.md),
+and the [`sandbox` module](../host-functions.md#sandbox-platform-capabilities).
 Other imports ask the host, which answers with a [host module](#host-modules) or the module's
 [`.py` file](#modules-from-files) from the working directory, and raise `ModuleNotFoundError` if it has neither.
 There is no `sys.path` or site-packages.
-The supplied [AnyIO subset](anyio.md) is also importable.
 
 `os.path` (also importable as `posixpath`) is the only submodule.
 
@@ -19,6 +18,7 @@ Assigning a native module's attributes raises `AttributeError`, as in `sys.x = 1
 | --------------- | ------------------------------------- |
 | `_io`           | [io.md](io.md)                        |
 | `annotationlib` | [annotationlib.md](annotationlib.md)  |
+| `anyio`         | [anyio.md](anyio.md)                  |
 | `asyncio`       | [asyncio.md](asyncio.md)              |
 | `base64`        | [base64.md](base64.md)                |
 | `binascii`      | [base64.md](base64.md)                |
@@ -26,7 +26,7 @@ Assigning a native module's attributes raises `AttributeError`, as in `sys.x = 1
 | `builtins`      | [builtins.md](builtins.md)            |
 | `collections`   | [collections.md](collections.md)      |
 | `colorsys`      | [vendored](#vendored-cpython-modules) |
-| `contextlib`    | [contextlib.md](contextlib.md)       |
+| `contextlib`    | [contextlib.md](contextlib.md)        |
 | `copy`          | [copy.md](copy.md)                    |
 | `csv`           | [csv.md](csv.md)                      |
 | `dataclasses`   | [dataclasses.md](dataclasses.md)      |

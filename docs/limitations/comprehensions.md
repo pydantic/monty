@@ -21,7 +21,7 @@ enclosing scope.
     Monty does not implement `locals()` introspection.
 - **Generator expressions.** `(x for x in iterable)` is lazy.
     Each `for` and `if` clause also counts toward the parser nesting limit because lowering creates nested statements.
-    See [generator functions](language.md#generator-functions) for host-suspension limits in native consumers.
+    See [iter.md](iter.md#suspension) for which consumers can suspend on host calls.
 - **Maximum number of `for` clauses.** Monty caps a single comprehension at
     255 `for` clauses; exceeding this raises
     `SyntaxError: comprehension has too many nested clauses (N); maximum is 255`. Per-clause operand-stack

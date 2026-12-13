@@ -789,6 +789,7 @@ fn historical_snapshots_are_rejected() {
         (include_bytes!("fixtures/iteration_v16_default.bin").as_slice(), 16),
         (include_bytes!("fixtures/dump_v17.bin").as_slice(), 17),
         (include_bytes!("fixtures/fnmatch_v17.bin").as_slice(), 17),
+        (include_bytes!("fixtures/dump_v18.bin").as_slice(), 18),
         (include_bytes!("fixtures/anyio_scope_v35.bin").as_slice(), 35),
         (include_bytes!("fixtures/dump_v36.bin").as_slice(), 36),
         (include_bytes!("fixtures/dump_v37.bin").as_slice(), 37),

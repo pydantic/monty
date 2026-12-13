@@ -26,7 +26,7 @@ python3 tools/concurrency/run.py run --output playground/concurrency-check-1
 ```
 
 Use a new output directory each time. `run` builds the native example and actual
-Wasm component, then replays 33 programs on each backend. Every real suspension
+Wasm component, then replays the regression suite on each backend. Every real suspension
 cut is independently restored twice and disposed; the original bytes are checked
 and the full trace must equal uninterrupted execution. Results, raw commands,
 snapshots, input/artifact hashes and build receipts are saved under the output.
@@ -42,28 +42,16 @@ python3 tools/concurrency/run.py verify \
   --output playground/concurrency-replay-1
 ```
 
-The public-async oracle retains the original frozen expectations; its source
-hashes pin the fixtures after their one-time Ruff formatting.
-Additional cases cover cancellation exception identity, host terminal
-cancellation, authored cancellation, gather result collection, generator loops and
-closure, queue work completion, iterable delegation and synchronous context-manager cleanup, including `contextlib.closing`. The strict comparator rejects duplicate
-JSON keys, nonfinite values, type-coerced equality and mismatched restore traces.
-The runner tests also exercise lock contention, evidence overwrite, budget limits
-and source/artifact/receipt drift.
+The [source fixtures](../../crates/monty/tests/fixtures/concurrency/README.md) include a frozen public async contract.
+The comparator rejects duplicate JSON keys, nonfinite values, type-coerced equality and mismatched restore traces.
+Runner tests exercise lock contention, evidence overwrite, budget limits and changes to sources or build receipts.
 
 ## Ownership and compatibility tests
 
-Transport replay complements the crate's generator, async, dump and live-heap
-ownership tests; it does not replace them or claim an instrumented Wasm heap
-census. Python fixture bodies are test data, not importable modules. Their
-`.py` files were formatted once and are excluded from routine Ruff checks in
-`pyproject.toml` to keep host-injected names and source fragments stable.
+The [generator runtime tests](../../crates/monty/tests/generator_runtime/) check live heap ownership and disposal.
+Wasm replay checks observable behavior without measuring heap ownership.
 
-The `generator_runtime` target groups its tests under
-`crates/monty/tests/generator_runtime/`: generators, composition, structured cleanup, native
-cancellation, asyncio and AnyIO. Shared helpers construct a REPL, check live ownership and exercise snapshot disposal. Test bodies and fixture inputs stay with their owning behavior.
-
-Run the native ownership and compatibility suites without historical exclusions:
+Run the native ownership and compatibility suites together.
 
 ```sh
 cargo test --locked -p monty --features memory-model-checks,ref-count-return,cancellation-test-hooks \
@@ -76,10 +64,6 @@ injection, including restored execution. The fault hooks are not enabled in work
 
 On shared build machines, run this command under the same guard and budgets
 as the replay build.
-
-The fixture README describes the retained test families. Original research
-sources, superseded drivers and provenance remain available at research commit
-`34519dd69d7f50f825cbe20a83b388169ea29f1f` in PR #1; this runner does not load them.
 
 ## Build safeguards
 
@@ -113,11 +97,11 @@ This builds under the same guard as `run`.
 The output `baseline.json` is a candidate manifest, not a compatibility promise or a frozen fixture set.
 It records the producer source/artifact association, build receipts, tool versions, Git status, snapshot hashes, state census and continuation oracle.
 Only the six files under `snapshots/` are candidates for retention; the other cuts are review evidence.
-The current writer uses format 45 and accepts formats 40 through 45.
-The retained baseline remains v40; capture produces candidates in the current format.
+The [frozen baseline](../../crates/monty/tests/fixtures/README.md#frozen-v40-baseline) stays at v40.
+Candidate snapshots use the producer's dump format.
 
 The selected states are idle common state, a user handler, generator unwinding, an internal annotation fallback handler, a draining group with queue cancellation and a shield, and sticky host cancellation.
-A serialization-based census checks the shared v40/v41 exception stacks and scheduler/queue/scope state.
+The runner inspects serialized exception stacks, tasks, queues and cancellation scopes.
 It distinguishes active from parked handlers without adding production VM hooks.
 The census is version-specific test tooling, not a snapshot validation API.
 The queue scenario retains the supplied AnyIO subset's cancellation-flag expectation; it is not a parity claim for the upstream AnyIO distribution.

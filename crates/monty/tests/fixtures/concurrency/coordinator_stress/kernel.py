@@ -1,4 +1,4 @@
-"""Scope policy adapted from combined11; supplied coordinator owns all advancement."""
+"""The coordinator drives each task through the scope protocol."""
 # ruff: noqa: F821
 
 

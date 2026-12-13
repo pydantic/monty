@@ -1,9 +1,9 @@
 //! AnyIO groups, cancellation scopes and shielding across live and restored execution.
 
-use monty::{Dump, ReplProgress, Session, SessionRef, dump};
+use monty::ReplProgress;
 use monty_types::{ExtFunctionResult, MontyObject, PrintWriter};
 
-use super::support::{checked_run, new_repl};
+use super::support::{COLLECT, checked_run, new_repl, restore_after_disposal};
 
 /// Supplied start_soon retains arguments only through existing coroutine/group
 /// roots; rejected closed/foreign calls do not invoke an authored callable.
@@ -87,26 +87,8 @@ async def main():
     while !matches!(progress, ReplProgress::Complete { .. }) {
         cuts += 1;
         assert!(cuts < 8, "bounded AnyIO trace");
-        let bytes = dump("anyio.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
-        for _ in 0..2 {
-            let Session::Suspended(copy) = Dump::load(&bytes).unwrap().state else {
-                panic!("suspended")
-            };
-            let mut abandoned = copy.into_repl();
-            abandoned
-                .feed_run("pulse = []\npulse = None", vec![], PrintWriter::Disabled)
-                .unwrap();
-            assert_eq!(abandoned.heap_entry_count(), baseline, "restored cut {cuts}");
-        }
-        let mut abandoned = progress.into_repl();
-        abandoned
-            .feed_run("pulse = []\npulse = None", vec![], PrintWriter::Disabled)
-            .unwrap();
-        assert_eq!(abandoned.heap_entry_count(), baseline, "original cut {cuts}");
-        let Session::Suspended(copy) = Dump::load(&bytes).unwrap().state else {
-            panic!("suspended")
-        };
-        progress = if matches!(*copy, ReplProgress::FunctionCall(_)) {
+        let copy = restore_after_disposal(progress, "anyio.py", baseline, COLLECT, cuts);
+        progress = if matches!(copy, ReplProgress::FunctionCall(_)) {
             copy.into_function_call()
                 .unwrap()
                 .resume_pending(PrintWriter::Disabled)
@@ -125,8 +107,7 @@ async def main():
         };
     }
     let (mut repl, _) = progress.into_complete().unwrap();
-    repl.feed_run("pulse = []\npulse = None", vec![], PrintWriter::Disabled)
-        .unwrap();
+    repl.feed_run(COLLECT, vec![], PrintWriter::Disabled).unwrap();
     assert_eq!(repl.heap_entry_count(), baseline, "completed before teardown");
 }
 
@@ -207,28 +188,8 @@ async def main():
     while !matches!(progress, ReplProgress::Complete { .. }) {
         cuts += 1;
         assert!(cuts <= 8);
-        let bytes = dump("scope.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
-        assert_eq!(&bytes[..6], b"MONTY\0");
-        assert_eq!(&bytes[6..8], &monty::DUMP_VERSION.to_le_bytes());
-        for _ in 0..2 {
-            let Session::Suspended(copy) = Dump::load(&bytes).unwrap().state else {
-                panic!("suspended")
-            };
-            let mut abandoned = copy.into_repl();
-            abandoned
-                .feed_run("pulse = []\npulse = None", vec![], PrintWriter::Disabled)
-                .unwrap();
-            assert_eq!(abandoned.heap_entry_count(), baseline, "restored scope cut {cuts}");
-        }
-        let mut abandoned = progress.into_repl();
-        abandoned
-            .feed_run("pulse = []\npulse = None", vec![], PrintWriter::Disabled)
-            .unwrap();
-        assert_eq!(abandoned.heap_entry_count(), baseline, "original scope cut {cuts}");
-        let Session::Suspended(copy) = Dump::load(&bytes).unwrap().state else {
-            panic!("suspended")
-        };
-        progress = if matches!(*copy, ReplProgress::FunctionCall(_)) {
+        let copy = restore_after_disposal(progress, "scope.py", baseline, COLLECT, cuts);
+        progress = if matches!(copy, ReplProgress::FunctionCall(_)) {
             let call = copy.into_function_call().unwrap();
             assert_ne!(call.args.arg(0).unwrap().as_str(), Some("forbidden"));
             call.resume_pending(PrintWriter::Disabled).unwrap()
@@ -247,8 +208,7 @@ async def main():
     }
     assert_eq!(cuts, 8);
     let (mut repl, _) = progress.into_complete().unwrap();
-    repl.feed_run("pulse = []\npulse = None", vec![], PrintWriter::Disabled)
-        .unwrap();
+    repl.feed_run(COLLECT, vec![], PrintWriter::Disabled).unwrap();
     assert_eq!(repl.heap_entry_count(), baseline, "completed scope history is bounded");
 }
 
@@ -283,7 +243,7 @@ fn native_async_anyio_group_scope_snapshot_ownership() {
         let collect = if retained_roots {
             "assert error.args[0] is cycle\nassert error.__context__ is None or isinstance(error.__context__, asyncio.CancelledError)\nerror = cycle = None\npulse = []\npulse = None"
         } else {
-            "pulse = []\npulse = None"
+            COLLECT
         };
         let mut progress = repl
             .feed_start("asyncio.run(main())", vec![], PrintWriter::Disabled)
@@ -292,30 +252,14 @@ fn native_async_anyio_group_scope_snapshot_ownership() {
         while !matches!(progress, ReplProgress::Complete { .. }) {
             cuts += 1;
             assert!(cuts < 16);
-            let bytes = dump("group-scope.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
-            for _ in 0..2 {
-                let Session::Suspended(copy) = Dump::load(&bytes).unwrap().state else {
-                    panic!("suspended")
-                };
-                let mut abandoned = copy.into_repl();
-                abandoned.feed_run(collect, vec![], PrintWriter::Disabled).unwrap();
-                assert_eq!(
-                    abandoned.heap_entry_count(),
-                    baseline,
-                    "restored group cut {cuts}: {source}"
-                );
-            }
-            let mut abandoned = progress.into_repl();
-            abandoned.feed_run(collect, vec![], PrintWriter::Disabled).unwrap();
-            assert_eq!(
-                abandoned.heap_entry_count(),
+            let copy = restore_after_disposal(
+                progress,
+                "group-scope.py",
                 baseline,
-                "original group cut {cuts}: {source}"
+                collect,
+                format_args!("cut {cuts}: {source}"),
             );
-            let Session::Suspended(copy) = Dump::load(&bytes).unwrap().state else {
-                panic!("suspended")
-            };
-            progress = if matches!(*copy, ReplProgress::FunctionCall(_)) {
+            progress = if matches!(copy, ReplProgress::FunctionCall(_)) {
                 copy.into_function_call()
                     .unwrap()
                     .resume_pending(PrintWriter::Disabled)
@@ -401,34 +345,14 @@ fn native_async_anyio_group_entry_role_snapshot_ownership() {
         while !matches!(progress, ReplProgress::Complete { .. }) {
             cuts += 1;
             assert!(cuts < 16);
-            let bytes = dump("group-scope.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
-            for _ in 0..2 {
-                let Session::Suspended(copy) = Dump::load(&bytes).unwrap().state else {
-                    panic!("suspended")
-                };
-                let mut abandoned = copy.into_repl();
-                abandoned
-                    .feed_run("pulse = []\npulse = None", vec![], PrintWriter::Disabled)
-                    .unwrap();
-                assert_eq!(
-                    abandoned.heap_entry_count(),
-                    baseline,
-                    "restored group cut {cuts}: {source}"
-                );
-            }
-            let mut abandoned = progress.into_repl();
-            abandoned
-                .feed_run("pulse = []\npulse = None", vec![], PrintWriter::Disabled)
-                .unwrap();
-            assert_eq!(
-                abandoned.heap_entry_count(),
+            let copy = restore_after_disposal(
+                progress,
+                "group-scope.py",
                 baseline,
-                "original group cut {cuts}: {source}"
+                COLLECT,
+                format_args!("cut {cuts}: {source}"),
             );
-            let Session::Suspended(copy) = Dump::load(&bytes).unwrap().state else {
-                panic!("suspended")
-            };
-            progress = if matches!(*copy, ReplProgress::FunctionCall(_)) {
+            progress = if matches!(copy, ReplProgress::FunctionCall(_)) {
                 copy.into_function_call()
                     .unwrap()
                     .resume_pending(PrintWriter::Disabled)
@@ -449,8 +373,7 @@ fn native_async_anyio_group_entry_role_snapshot_ownership() {
         }
         let (mut repl, output) = progress.into_complete().unwrap();
         assert_eq!(output, MontyObject::string("\"ok\""));
-        repl.feed_run("pulse = []\npulse = None", vec![], PrintWriter::Disabled)
-            .unwrap();
+        repl.feed_run(COLLECT, vec![], PrintWriter::Disabled).unwrap();
         assert_eq!(
             repl.heap_entry_count(),
             baseline,

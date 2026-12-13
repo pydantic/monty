@@ -44,6 +44,10 @@ class RunnerTests(unittest.TestCase):
             manifest = root / 'baseline.json'
             manifest.write_text(json.dumps({'schema': 1, 'format': 40, 'snapshots': items}))
             baseline.load_manifest(manifest)
+            manifest.write_text(json.dumps({'schema': 1, 'format': 62, 'snapshots': items}))
+            with self.assertRaisesRegex(ValueError, 'wrong producer snapshot version'):
+                baseline.load_manifest(manifest)
+            manifest.write_text(json.dumps({'schema': 1, 'format': 40, 'snapshots': items}))
             (root / 'snapshots/0.bin').write_bytes(b'changed')
             with self.assertRaisesRegex(ValueError, 'baseline snapshot changed'):
                 baseline.load_manifest(manifest)

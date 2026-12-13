@@ -9,12 +9,12 @@ import guard
 import replay
 
 ROOT = Path(__file__).resolve().parent
-FORMAT = 41
-SUPPORTED_FORMATS = (40, 41)
+# Only accept formats checked against the baseline scenarios.
+SUPPORTED_FORMATS = (40, 41, 62)
 
 
 def census(state):
-    """Inspect the shared v40/v41 state layout without adding VM hooks."""
+    """Inspect the restored state reported by the native transport."""
     counts = {f'{place}_{role}': 0 for place in ('active', 'parked') for role in ('handled', 'unwinding', 'internal')}
     counts.update(idle='Idle' in state, draining_groups=0, empty_queues=0, active_shields=0, cancelled_scopes=0)
     counts['host_cancellations'] = []
@@ -126,6 +126,9 @@ def capture(output, association, native, fixtures):
             'requires': case['requires'],
         }
         (directory / 'inspection.json').write_text(json.dumps(evidence, indent=2) + '\n')
+    # Record the producer's header. load_manifest checks every snapshot against it.
+    with (snapshots / 'idle.bin').open('rb') as f:
+        version = int.from_bytes(f.read(8)[6:], 'little')
     producer = replay.strict_json(association.read_text())
     producer['receipts'] = {
         name: {'sha256': digest, 'receipt': replay.strict_json((association.parent / name).read_text())}
@@ -147,7 +150,7 @@ def capture(output, association, native, fixtures):
             {
                 'schema': 1,
                 'status': 'candidate',
-                'format': FORMAT,
+                'format': version,
                 'producer_backend': 'native',
                 'producer': producer,
                 'snapshots': items,

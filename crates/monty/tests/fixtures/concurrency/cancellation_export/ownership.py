@@ -9,7 +9,7 @@ def operation(name):
     return (yield exchange(name))
 
 
-async def repair10(mode):
+async def cancel_during_cleanup(mode):
     token = []
     token.append(token)
     original = TypeError(token)

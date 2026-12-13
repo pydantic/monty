@@ -5,9 +5,7 @@ external calls. The sandbox schedules its own tasks; host event loops execute ex
 
 ## Module surface
 
-Monty supports a public subset of `asyncio`: `run`, `gather`, `sleep`, `wait`, `create_task`, `TaskGroup` and `Queue`.
-Ordinary async code uses these APIs without a dialect directive or private entry method.
-The restrictions below describe that subset; private experimental extensions are documented separately at the end.
+The `asyncio` module exposes the following functions, types and constants.
 
 - `asyncio.run(coro)` — runs a coroutine to completion. Returns the value
     the coroutine `return`s, or re-raises an exception from it.
@@ -25,6 +23,9 @@ The restrictions below describe that subset; private experimental extensions are
     [below](#asynciosleep-waits-at-the-call-not-at-the-await).
 - `asyncio.Task` — the type returned by `create_task`; constructing one
     directly is not supported.
+- [`asyncio.TaskGroup`](#public-taskgroup-subset) — waits for a group of tasks on context exit.
+- [`asyncio.Queue`](#public-queue-subset) — a FIFO queue with optional capacity.
+- [`asyncio.CancelledError`](#task-cancellation) — a direct subclass of `BaseException`.
 - `asyncio.InvalidStateError` — raised by `Task.result()` and `Task.exception()`
     while the task is pending.
 - `asyncio.FIRST_COMPLETED`, `asyncio.FIRST_EXCEPTION` and
@@ -33,97 +34,12 @@ The restrictions below describe that subset; private experimental extensions are
 Not implemented (raise `AttributeError`):
 
 `wait_for`, `shield`, `to_thread`,
-`new_event_loop`, `get_event_loop`, `get_running_loop`, `Lock`,
+`new_event_loop`, `get_event_loop`, `get_running_loop`, `current_task`,
+`all_tasks`, `Lock`,
 `Semaphore`, `Event`, `Future`, `timeout`,
 `timeout_at`, `Timeout`, `as_completed`, `iscoroutine`, `ensure_future`,
 the whole `asyncio.subprocess` / `asyncio.streams` / `asyncio.protocols`
 surface.
-
-## Public Task subset
-
-Scheduling is also available at the VM root. Monty does not check for a running event loop.
-Unobserved failures are retained while handles exist but do not produce asyncio's
-"Task exception was never retrieved" warning when the last handle is dropped.
-For cancelled Tasks, repeated `result()` / `exception()` calls re-raise the cached
-cancellation object; CPython may raise fresh `CancelledError` instances instead.
-
-Guest `Task.cancel()` raises catchable `asyncio.CancelledError('guest')` for coroutine tasks.
-An explicit `None` also gives the default reason `'guest'`. Monty converts other messages to text,
-so `task.cancel(msg=42)` delivers `CancelledError('42')` where CPython preserves the integer.
-Cancellation is logical and cleanup can suspend on host calls.
-A pending Task join forwards the request and waits for that task's outcome before
-resuming the waiting task. A caught cancellation can return a successful result.
-Repeated cancellation does not inject additional signals or revoke protected cleanup replies.
-Creating more tasks after a cancellation request is rejected, even if the signal was caught.
-If cancellation first becomes pending during protected cleanup, an unresolved body exception or a new cleanup exception remains the public Task's actual outcome.
-`exception()` retains that object and `cancelled()` is false.
-Catching or suppressing a body error before cleanup finishes does not reserve an error outcome: pending cancellation still takes precedence over subsequent body work or a successful return.
-These protections differ from CPython's unshielded task cancellation.
-Host cancellation is terminal even when guest code catches its signal. It reaches
-live concurrent tasks and retains protected cleanup replies; it coalesces repeated
-requests rather than implementing CPython cancellation counters.
-
-Physical snapshot disposal remains abandonment and runs no authored cleanup.
-Ordinary coroutine gathers retain outstanding lifetime obligations after caught first errors
-and helper completion.
-Recovery code can run before cleanup.
-On entry to the admitting frame's `finally` or context exit, unfinished ordinary gather
-continuations are cancelled and drained before authored cleanup starts.
-This differs from CPython's ordinary gather policy, which leaves siblings running.
-Transferred descendants retain the established normal-wait policy; logical cancellation
-can interrupt their body waits while preserving cleanup replies.
-It avoids waiting for a child that needs more ordinary parent body code.
-Normal gathers and normal TaskGroup exits wait for completion; protected cleanup gathers
-retain their existing wait barrier instead of receiving this cleanup-entry cancellation.
-Public Tasks are run-owned, not implicit lexical TaskGroups.
-A shared Task handle in an ordinary gather is a wait dependency, not ownership of that Task;
-protected waits and explicit TaskGroups retain their stronger barriers.
-Logical shutdown and cleanup still require host advancement and cleanup replies.
-
-## Public TaskGroup subset
-
-`async with asyncio.TaskGroup() as group` and `group.create_task(coro)` use persistent
-Task handles. Only the task that entered a group may admit children or exit it;
-CPython also allows admission from other tasks while a group is active.
-Only one positional coroutine is supported; `name`, `context`, `eager_start` and
-other keyword options are rejected. Explicit `__aenter__` / `__aexit__` calls and
-TaskGroup introspection are unsupported. Directly awaiting a finished group currently
-replays its cached exit result/error, whereas CPython raises TypeError; author groups
-with `async with`. Invalid admission raises RuntimeError
-with subset-specific wording and does not close a retained new coroutine.
-
-Normal exit waits for group children. A non-cancellation child failure interrupts
-the body, cancels siblings and waits for cleanup before group exit. Protected cleanup
-waits retain their replies before the interruption can continue. Nested groups have
-separate membership even when one task owns both. These cleanup protections are
-stronger than CPython's unshielded cancellation behavior.
-
-ExceptionGroup, BaseExceptionGroup and `except*` are unavailable. Group failure
-instead raises `RuntimeError` whose `args[0]` is a tuple retaining exception objects,
-including body errors and sibling cleanup failures. Public child failures are in
-admission order; undelivered gathered errors precede them. Nested group failures
-retain nested RuntimeError tuples. The host exception metadata includes every
-retained failure's type/message summary; it cannot export the guest tuple or
-exception identity through the terminal exception API. KeyboardInterrupt/SystemExit special handling,
-exception-group splitting/subgroup/derive and cancellation counters are unsupported.
-The internal wake-up interruption is excluded from aggregation; guest cancellation
-uses the cancellation policy described above.
-
-## Host cancellation and protected cleanup
-
-Host cancellation supports suspended ordinary `async def` call chains.
-Within ordinary protected cleanup, a failed `gather` waits for its remaining children and their cleanup,
-including nested gathered descendants and direct external calls, before raising its first error to the parent.
-Those protected operations retain their host replies across repeated cancellation; failure does not cancel them.
-This differs from CPython's immediate first-error delivery. Public TaskGroup uses
-its separate failure aggregation policy above.
-Cancellation delivers `asyncio.CancelledError`, a direct `BaseException` subclass.
-`except Exception` and `except ValueError` do not catch it.
-Catching it does not clear the native terminal cancelled outcome, and the first host reason wins even when empty.
-Compiler-marked plain `finally` bodies and async context exit delegation protect their external waits from host cancellation; ordinary operation errors remain catchable and are not masked.
-A first cancellation during cleanup preserves its reply and is delivered when outermost protection ends, before ordinary body work or another request.
-Pending returns yield to the catchable signal after required outer cleanup.
-Snapshot format support is documented in [snapshots](../snapshots.md#what-restoring-does-and-does-not-carry).
 
 ## `async def` / `await`
 
@@ -156,9 +72,9 @@ task returns its cached result (or re-raises its cached exception).
 `name` is converted with `str()`. `get_name()` and `set_name()` work, and
 `repr()` follows CPython's `<Task pending name='...'>` /
 `<Task finished name='...'>` shape. `done()`, `result()`, `exception()` and
-`cancelled()` report the task outcome. Coroutine tasks support cancellation and retain
-the exception object for repeated inspection. Cancelling an adopted host call revokes its pending reply. Cancelling a wait detaches
-its observers and leaves its inputs running. Cancellation messages are converted to text.
+`cancelled()` report the task outcome.
+Monty allows `create_task` at the top level without checking for a running event loop.
+Dropping the last handle to a failed task produces no "Task exception was never retrieved" warning.
 
 `context=` and `eager_start=` are rejected as unexpected keyword arguments;
 `create_task` accepts only `name`.
@@ -194,6 +110,57 @@ already-ready tasks step.
 Constructing `asyncio.Task(...)` directly is unsupported, and `asyncio.Task[int]`
 raises `TypeError: type '_asyncio.Task' is not subscriptable` where CPython
 returns a generic alias.
+
+### Task cancellation
+
+`task.cancel()` and `task.cancel(None)` both deliver `asyncio.CancelledError('guest')` to a coroutine.
+Monty converts other messages to text, so `task.cancel(msg=42)` delivers `CancelledError('42')`.
+Repeated calls send no further signals.
+A task that catches the exception can return a result, but it can no longer create tasks.
+On a cancelled task, `result()` and `exception()` repeatedly raise the same exception object.
+
+Cancelling a task that awaits another task forwards the request and waits for the other task's outcome.
+Cancelling a task created from a host future revokes its pending reply.
+Cancelling a task created from `wait()` leaves the inputs running.
+
+If cancellation first arrives during [protected cleanup](#host-cancellation-and-protected-cleanup), an unhandled
+body or cleanup exception remains the task's outcome.
+In that case `exception()` returns the error and `cancelled()` is false.
+If the body error was caught or suppressed, cancellation takes precedence over a successful return or further body work.
+
+## Public TaskGroup subset
+
+Only the task that entered `async with asyncio.TaskGroup() as group` can add children or exit the group.
+`group.create_task(coro)` accepts one positional coroutine and no keywords.
+Invalid calls to add a child raise `RuntimeError` and leave a retained coroutine open.
+Explicit `__aenter__` and `__aexit__` calls and group introspection are unsupported.
+Awaiting a finished group directly replays its exit result or error, where CPython raises `TypeError`.
+
+A child failure other than cancellation interrupts the body and cancels siblings.
+The group waits for [protected cleanup](#host-cancellation-and-protected-cleanup) before raising.
+Each nested group tracks its own children.
+
+Monty raises `RuntimeError` with a tuple of exception objects in `args[0]`.
+The tuple includes body and cleanup errors, with undelivered `gather` errors before child errors in creation order.
+Nested groups retain their nested `RuntimeError` tuples.
+The interruption used to wake the parent is excluded.
+The host receives type and message summaries for all retained errors, without the guest objects.
+Exception groups, `except*`, cancellation counters and special handling for `KeyboardInterrupt` and `SystemExit`
+are unavailable.
+
+## Host cancellation and protected cleanup
+
+Host cancellation reaches all live tasks and ends the run even if a task catches `asyncio.CancelledError`.
+The first reason wins, including an empty string.
+A host call in a `finally` block or an async context exit still receives its reply, including any catchable error.
+Cancellation requested during cleanup is delivered after the outermost protected block, before the next statement,
+host request or pending return.
+
+A `gather` started during protected cleanup waits for all its children, nested calls and cleanup before raising its
+first error.
+Repeated cancellation leaves those waits intact.
+The host must keep driving the run and answering cleanup requests.
+Discarding a [snapshot](../snapshots.md#what-restoring-does-and-does-not-carry) runs no Python cleanup.
 
 ## `asyncio.wait`
 
@@ -304,7 +271,7 @@ those suspension points and has no idle loop that would otherwise turn.
 Code that catches the error and then returns begins root cancel-and-drain shutdown;
 siblings may be cancelled before their ordinary body resumes:
 
-```python test="skip"
+```python {test="skip"}
 import asyncio
 
 
@@ -335,6 +302,14 @@ CPython prints `sibling finished` here, Monty prints nothing.
 An external call a sibling already passed to the host is still resolved by the host.
 Its result reaches the sibling; a result arriving for a `gather` that has already failed is discarded.
 
+After catching the error, the caller can run recovery code.
+When the frame that started the `gather` enters a `finally` block or exits a context, Monty cancels and drains its
+unfinished coroutine children before running that cleanup.
+This also applies when a helper has already returned.
+Descendants passed back to the caller normally finish first, but cancellation can interrupt their ordinary waits.
+Passing an existing `Task` to `gather` leaves its lifetime with the run or its explicit task group.
+[Protected cleanup](#host-cancellation-and-protected-cleanup) waits for its own children.
+
 Which task runs next also differs.
 A task resumed by a host result runs to its next suspension before any other ready task gets a turn, where CPython's
 loop takes them in the order they were woken.
@@ -359,7 +334,7 @@ ever awaited.
 Monty holds the awaitables and spawns nothing until the `await`, so a `gather(...)` whose result is discarded runs no
 code at all:
 
-```python test="skip"
+```python {test="skip"}
 import asyncio
 
 
@@ -392,35 +367,25 @@ no bound to hit.
 
 ## Public Queue subset
 
-`asyncio.Queue(maxsize=0)` supplies `await put(item)`, `await get()`, `task_done()`, `await join()`, `qsize()`,
-`empty()`, `full()` and read-only `maxsize`. Construction accepts signed-64-bit integers
-and booleans; positive sizes are limited to 4294967295 on native and Wasm.
-Nonpositive sizes are unbounded, subject to session memory limits. Boolean
-maxsize values are reported as the equivalent integer. Other numeric
-objects, including floats and arbitrary `__index__` objects, are rejected.
-The constructor is a native callable rather than a subclassable Python class;
-Queue type identity, generic subscripting and introspection parity are unsupported.
+`asyncio.Queue(maxsize=0)` supports `put`, `get`, `task_done`, `join`, `qsize`, `empty`, `full` and read-only `maxsize`.
+The constructor accepts signed 64-bit integers and booleans, with a maximum capacity of 4294967295.
+Nonpositive sizes are unbounded within session memory limits.
+Booleans are reported as integers.
+Floats and objects implementing `__index__` are rejected.
+The constructor cannot be subclassed or subscripted, and queue type names and error messages can differ from CPython.
+`put_nowait`, `get_nowait`, `shutdown`, `QueueEmpty` and `QueueFull` are unavailable.
 
-Public put/get return lazy single-use coroutines and compose with gather,
-create_task and TaskGroup without an experimental scope. Unlike CPython, even
-an immediately eligible put/get or zero-work `join()` cooperates with the scheduler. Values and
-waiters are FIFO within each side; eligible getters take precedence over putters.
-Waking reserves permission; inspection still reports committed contents until
-activation commits delivery. Cancellation before delivery revokes the reservation:
-a get leaves its item stored and a put keeps its item outside storage. Cancellation
-after delivery does not undo the transfer. Cancellation uses the platform's
-cancellation contract described above, including protected cleanup and sticky host
-cancellation.
+Even an immediately ready `put`, `get` or `join` lets other tasks run.
+Getters and putters each wait in FIFO order, with eligible getters taking priority.
+A wake-up reserves a turn, so `qsize()` changes only when the operation resumes and transfers the item.
+Cancellation before that point leaves the item with its original owner.
+Cancellation after delivery does not undo the transfer.
 
-`put_nowait`, `get_nowait`, `shutdown`, QueueEmpty and QueueFull
-are not supplied. Method signatures/error wording and the object's reported type
-are not complete stdlib parity. Queues may be reused across sequential runs after
-run-owned Tasks drain. A stored, unawaited operation belongs to its eventual
-awaiting task; it neither starts work nor acquires a run at creation.
-Authored dependencies must permit progress; there is no deadlock detection or
-implicit producer. Internal queue operations are never host I/O or host-settleable
-requests. Snapshots occur at supported external boundaries, including a ready
-reservation saved at a host call, rather than every queue await.
+A queue can be reused after the tasks in a run finish.
+A stored `put` or `get` starts in the task that awaits it.
+Queue operations never ask the host for a reply, and Monty does not detect deadlocks.
+A snapshot taken at a host call can preserve a reservation, but queue operations alone do not suspend the run for
+the host.
 
 ## Private experimental extensions
 

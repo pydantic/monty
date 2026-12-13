@@ -22,7 +22,8 @@ For compilation and runtime limits, see [resource limits](../resource-limits.md)
 **Supported:**
 
 - `def`, `async def`, nested functions, closures, `lambda`
-- Generator functions and expressions, `yield`, `yield from` and `send()`; see [generators.md](generators.md)
+- Generator functions and expressions, `yield`, `yield from`, `send()`, `throw()` and `close()`
+    (see [generators.md](generators.md))
 - `object()` and `object.__new__(object)` for creating sentinels
 - Python-defined metaclasses with default construction.
     Custom `__prepare__`, `__new__`, `__init__`, `mro`, and `__call__` hooks and callable factory metaclasses raise
@@ -42,15 +43,15 @@ For compilation and runtime limits, see [resource limits](../resource-limits.md)
 - `del` on names, attributes, subscripts, and groups of targets
 - `for`, `while`, `if` / `elif` / `else`, `break`, `continue`, `pass`, `assert`, `global`, `nonlocal`, `return`
 - Descriptors, `property`, `classmethod`, `staticmethod`, and decorators on methods
-- `with` statements, for files and for classes implementing `__enter__` / `__exit__`;
-    `contextlib.contextmanager`, `contextlib.asynccontextmanager` and `contextlib.closing`
+- `with` statements, for files and for classes implementing `__enter__` / `__exit__`
+- `async with`, `contextlib.contextmanager`, `contextlib.asynccontextmanager` and `contextlib.closing`
 - Binary write/update files (`open(path, 'w+b')`); other update modes remain unsupported.
     See [open.md](open.md) for file buffering and method limitations.
 - `match` statements with every PEP 634 pattern kind and guards, see [match.md](match.md)
 - f-strings (including the `=` debug form), `str.format()`, `str.format_map()` and `format()`, with `!r` / `!s` / `!a` conversions,
     format specs and nested replacement fields
-- `async` / `await`, and `asyncio.run` / `asyncio.gather` / `asyncio.sleep` / `asyncio.wait` / `asyncio.create_task`,
-    `asyncio.TaskGroup` and `asyncio.Queue`
+- `async` / `await`, and `asyncio.run` / `asyncio.gather` / `asyncio.create_task` / `asyncio.wait` /
+    `asyncio.sleep`, `asyncio.TaskGroup` and `asyncio.Queue`
 - `import x`, `import x.y`, `from x import y, z as w`, `from x import *` (see
     [modules.md](modules.md#star-imports)); a module the sandbox does not have is requested from the host,
     see [modules.md](modules.md#host-modules), which may answer with the module's `.py` file from the working
@@ -69,10 +70,6 @@ For compilation and runtime limits, see [resource limits](../resource-limits.md)
 
 **Missing in other ways:**
 
-- Generator functions support `next`, `send`, `throw`, explicit `close`, `for` loops and delegation to
-    iterables, including lazy generator expressions. Some native consumers cannot suspend for host calls;
-    see [language.md](language.md#generator-functions).
-
 - User-defined exception classes, and subclasses of other native types.
     Classes inherit only from classes defined in Python and `object`, so the built-in exception types are a fixed set.
 - `compile`, `globals` and `__import__` — all raise `NameError`.
@@ -80,17 +77,18 @@ For compilation and runtime limits, see [resource limits](../resource-limits.md)
 - The Python 3.15 builtins `frozendict` and `sentinel` are not defined.
 - Third-party packages.
     There is no `sys.path` and no site-packages.
-    A supplied [AnyIO subset](anyio.md) provides task groups, lexical cancellation scopes and shielding with explicit platform restrictions.
 
 ## Standard library
 
 The following modules are present.
-`pydantic` is not part of CPython's standard library: Monty implements a subset of it natively.
+Monty also supplies subsets of [AnyIO](anyio.md) and [Pydantic](pydantic.md).
+The [`sandbox` module](../host-functions.md#sandbox-platform-capabilities) provides access to host capabilities.
 
 | Module          | Divergences                                       |
 | --------------- | ------------------------------------------------- |
 | `_io`           | [io.md](io.md)                                    |
 | `annotationlib` | [annotationlib.md](annotationlib.md)              |
+| `anyio`         | [anyio.md](anyio.md)                              |
 | `asyncio`       | [asyncio.md](asyncio.md)                          |
 | `base64`        | [base64.md](base64.md)                            |
 | `binascii`      | [base64.md](base64.md)                            |
@@ -98,7 +96,7 @@ The following modules are present.
 | `builtins`      | [builtins.md](builtins.md)                        |
 | `collections`   | [collections.md](collections.md)                  |
 | `colorsys`      | [modules.md](modules.md#vendored-cpython-modules) |
-| `contextlib`    | [contextlib.md](contextlib.md)       |
+| `contextlib`    | [contextlib.md](contextlib.md)                    |
 | `copy`          | [copy.md](copy.md)                                |
 | `csv`           | [csv.md](csv.md)                                  |
 | `dataclasses`   | [dataclasses.md](dataclasses.md)                  |
@@ -163,21 +161,18 @@ Each links to the page that owns it, which is where the full account lives:
     empty `AssertionError`.
     Turn it off with `assert_message_annotations=False` on `checkout()`
     ([assert.md](assert.md)).
-- **`re` is backed by Rust's `fancy-regex`**, not CPython's engine: no `bytes` patterns, no `re.VERBOSE` constant, and some
-    error messages differ ([re.md](re.md)).
+- **`re` is backed by Rust's `fancy-regex`**, not CPython's engine.
+    The implemented functions accept `str` and `bytes`, but `finditer` returns a list ([re.md](re.md)).
 - **Only the class dunders listed above are dispatched.** `__lt__` and `__len__` raise
     `TypeError` as if undefined, while in-place arithmetic dunders are skipped in favor of binary arithmetic
     (`@=` uses the binary `@` protocol).
     `__bool__` and the `__getattr__` family are ignored silently, so an instance is always truthy
     ([classes.md](classes.md)).
-- **There is no event loop inside the sandbox.** `async` / `await` work, and `asyncio` exposes
-    `run`, `gather`, `sleep`, `wait`, `create_task` with awaitable Task handles, and TaskGroup.
-    Queue, TaskGroup, Task cancellation and inspection have bounded
-    [supported subsets](asyncio.md#public-queue-subset).
-    Host cancellation supports concurrent coroutine cleanup with protected host replies
-    ([asyncio.md](asyncio.md#host-cancellation-and-protected-cleanup)).
-- **Only UTF-8, ASCII, UTF-16 and UTF-32 codecs exist.** `latin-1` and friends raise `LookupError`
-    ([encoding.md](encoding.md)).
+- **There is no event loop inside the sandbox.**
+    [Task scheduling](asyncio.md#asynciotask-and-create_task) is cooperative.
+    The host must continue answering [cleanup requests](asyncio.md#host-cancellation-and-protected-cleanup)
+    after cancellation.
+- **Only UTF-8, ASCII, Latin-1, UTF-16 and UTF-32 codecs are supported** ([encoding.md](encoding.md)).
 
 ## How to go deeper
 
@@ -186,6 +181,3 @@ The pages are the `limitations/` directory of the [repository](https://github.co
 verbatim.
 If you hit something that is neither in the subset nor on these pages, [open an
 issue](https://github.com/pydantic/monty/issues).
-
-The supplied `sandbox` module exposes host-mediated platform capabilities; see
-[host functions](../host-functions.md#sandbox-platform-capabilities).

@@ -1,4 +1,4 @@
-//! Host-only, one-shot instrumentation for the repair10 acceptance tests.
+//! Host-only fault injection for cancellation export tests.
 //!
 //! Absent unless `cancellation-test-hooks` is explicitly enabled. No guest builtin,
 //! snapshot field, protocol request, or production configuration selects a fault.

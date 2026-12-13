@@ -51,7 +51,7 @@ pub(super) fn probe_pending(mut progress: ReplProgress, probe: impl FnOnce(&mut 
 }
 
 #[test]
-fn ownership_concurrent2_bounded_records() {
+fn completed_children_release_scheduler_records() {
     let source = "from __monty_host__ import host_coroutines\ndef request(label):\n    return (yield exchange(label))\nasync def operation():\n    cycle = []\n    cycle.append(cycle)\n    return await request('child')\nasync def parent():\n    for index in range(24):\n        async with Scope():\n            handle = asyncio._spawn(child(operation()))\n            await handle\n            await request('pulse')\nparent()._native1()";
     let mut progress = start_scoped("records.py", source);
     for turn in 0..48 {
@@ -77,7 +77,7 @@ fn ownership_concurrent2_bounded_records() {
 
 /// Host cancellation removes child/result records before the surviving owner finishes.
 #[test]
-fn ownership_concurrent2_host_cancel_records() {
+fn child_host_cancel_records() {
     for _ in 0..24 {
         let source = include_str!("../fixtures/concurrency/concurrent_io/host_cancel.py").replace(
             "    return json.dumps(",
@@ -120,7 +120,7 @@ fn ownership_concurrent2_host_cancel_records() {
 
 /// Gather first-error and cancellation release lifetime links before parent cleanup.
 #[test]
-fn ownership_concurrent2_gather_records() {
+fn child_gather_records() {
     for (fixture, cancel) in [
         (
             include_str!("../fixtures/concurrency/concurrent_io/gather_host.py"),
@@ -175,7 +175,7 @@ fn ownership_concurrent2_gather_records() {
 }
 
 #[test]
-fn ownership_concurrent2_gather_delivery() {
+fn child_gather_delivery() {
     for cancel in [false, true] {
         let fixture = include_str!("../fixtures/concurrency/concurrent_io/gather_host.py");
         probe_pending(start_scoped("join.py", fixture), |vm| {
@@ -185,7 +185,7 @@ fn ownership_concurrent2_gather_delivery() {
 }
 
 #[test]
-fn ownership_concurrent2_join_delivery() {
+fn child_join_delivery() {
     let fixture = include_str!("../fixtures/concurrency/concurrent_io/children_errors.py");
     probe_pending(start_scoped("join.py", fixture), |vm| {
         vm.ownership_probe_join_delivery();
@@ -193,7 +193,7 @@ fn ownership_concurrent2_join_delivery() {
 }
 
 #[test]
-fn ownership_compatibility11_saved_task_discrimination() {
+fn cancellation_uses_saved_task_exception_instead_of_parked_stack() {
     // Literal diagnostic is ORIGINAL, never the different handled PARKED.
     let source = r"from __monty_host__ import host_coroutines
 from asyncio import CancelledError
@@ -218,11 +218,7 @@ async def entry():
         return 'caught'
 ";
     for restored in [false, true] {
-        let mut repl = MontyRepl::new(
-            "compatibility11.py",
-            ResourceTracker::default(),
-            CompileOptions::default(),
-        );
+        let mut repl = MontyRepl::new("parked_task.py", ResourceTracker::default(), CompileOptions::default());
         repl.feed_run(
             source,
             vec![("exchange".into(), MontyObject::function("exchange", None))],
@@ -255,7 +251,7 @@ async def entry():
                     reader,
                     PrintWriter::Disabled,
                 );
-                vm.compatibility11_save_main_task();
+                vm.park_main_task();
                 vm.snapshot()
             });
         pending.snapshot = ReplSnapshot {
@@ -265,7 +261,7 @@ async def entry():
         };
         let progress = ReplProgress::ResolveFutures(pending);
         let progress = if restored {
-            let bytes = dump("compatibility11.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
+            let bytes = dump("parked_task.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
             drop(progress.into_repl());
             let Session::Suspended(progress) = Dump::load(&bytes).unwrap().state else {
                 panic!("suspended")
@@ -279,7 +275,7 @@ async def entry():
             .unwrap()
             .snapshot
             .resume_turn(Turn::New, PrintWriter::Disabled, |vm| {
-                vm.compatibility11_cancel_with_unrelated_parked_stack()?;
+                vm.cancel_with_unrelated_parked_stack()?;
                 vm.resume_with_resolved_futures(vec![])
             })
             .unwrap();
@@ -306,12 +302,6 @@ async def entry():
         // exception owners gone; functions here are interned, not heap roots.
         repl.feed_run("[]", vec![], PrintWriter::Disabled).unwrap();
         #[cfg(feature = "ref-count-return")]
-        {
-            eprintln!(
-                "compatibility11 saved restored={restored}: live={}",
-                repl.heap_entry_count()
-            );
-            assert_eq!(repl.heap_entry_count(), baseline);
-        }
+        assert_eq!(repl.heap_entry_count(), baseline, "restored={restored}");
     }
 }

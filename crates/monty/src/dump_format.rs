@@ -61,62 +61,11 @@ const MAGIC: &[u8; 6] = b"MONTY\0";
 /// Frozen code is persisted too: incompatible changes to its Rust entry arguments or
 /// private native helper contracts need compatibility handling or a bump. Compatible
 /// source-body changes do not require one; restored sessions retain their captured code.
-/// Older builds then reject the new dumps instead of misexecuting them, and this
-/// build rejects dumps below [`MIN_SUPPORTED_DUMP_VERSION`].
-///
-/// Unreleased bumps may be coalesced only when no captured supported state needs
-/// the intervening distinction. Preserve a new version when an older reader would
-/// accept the header but misinterpret the stored semantics.
-// Version 20 persists cleanup-exit cancellation continuation points.
-// Older readers must not silently ignore prompt delivery at these boundaries.
-// Version 21 distinguishes prospective except dispatch for native cancellation.
-// Version 22 adds active matching ownership; 23 persists policy7 code/latch markers and diagnostics.
-// Version 24 adds Rust-owned child outcomes and delivery/drain roots.
-// Version 25 reserves the monotonic ID space for host calls, allowing bounded late-reply recognition.
-// Version 26 separates owned gather lifetimes from result delivery.
-// Version 27 adds traced guest queues and activation-time queue reservations.
-// Version 28 persists a protected gather's first error while its children drain.
-// Version 29 adds public Task lifetimes and multiple pending join routes.
-// Version 30 adds durable public TaskGroup ownership and exit barriers.
-// Version 31 records unresolved exceptional-cleanup roles on saved exceptions.
-// Version 32 records explicit run ownership and admitting-frame cleanup barriers.
-// Version 33 adds public Queue metadata and zero-capacity unbounded storage.
-// Version 34 distinguishes AnyIO TaskGroup surfaces and named helper identities.
-// A v33 reader ignores the defaulted flag and would expose create_task instead.
-// Version 35 persists task/run-owned lexical cancellation origins and ancestry.
-// Version 36 changes cancellation from ValueError to asyncio.CancelledError.
-// Older captured handlers cannot be silently reinterpreted under this contract.
-// Version 37 adds gather collection, generator return routes and queue work accounting.
-// Older queues cannot reconstruct the number of unacknowledged, already consumed items.
-// Version 38 retains PEP 479 cause identity and nested frozen implementations.
-// Version 39 adds RaiseFrom, inline strings, module namespaces and annotation state.
-// Version 40 removes experimental migration and private cancellation/contextmanager compatibility.
-// Version 41 adds the frozen custom-iterator loop adapter; v40 state loads unchanged.
-// Version 42 adds the frozen closing factory; v40 and v41 state load unchanged.
-// Version 43 adds async generator bodies and the frozen asynccontextmanager adapter.
-// Version 44 changes enumerate from an eager list to a lazy frozen iterator.
-// Version 45 changes zip from an eager list to a lazy frozen iterator.
-// Version 46 changes filter from an eager list to a lazy frozen iterator.
-// Version 47 adds lazy map/reversed and defaulted reverse iterator cursors.
-// Version 48 adds lazy generator expressions and suspendable collection continuations.
-// Version 49 writes compact location tables. Earlier readers expect entry maps.
-// Version 50 adds ImportStar after the fork's generator and exception opcodes.
-// Version 51 writes native type-table classes and inherited class metadata.
-// Version 52 adds reverse list cursors. Earlier readers would advance them forward.
-// Version 53 stores native map and filter state and deferred iteration frames.
-// Version 54 adds wait futures and named task handles.
-// Version 55 persists descriptor continuation results.
-// Version 56 adds deletion bytecode and native method descriptors.
-// Version 57 retains heap-backed class and namedtuple names by reference.
-// Version 58 adds bytes regex state.
-// Version 59 adds metaclass selection and the re.sub continuation.
-// Version 60 adds suspendable container constructors and the bytes append helper.
-// Version 61 adds TypeAdapter and structured Pydantic errors.
-// Version 62 supports saved generator throw/close methods that older readers cannot invoke.
+/// Older releases reject dumps with newer versions, and this build rejects dumps
+/// below [`MIN_SUPPORTED_DUMP_VERSION`].
 pub const DUMP_VERSION: u16 = 62;
 
-/// Experimental snapshots have no cross-version compatibility guarantee.
-/// This build also accepts the frozen v40 baseline without conversion.
+/// Oldest supported fork dump, covered by the frozen v40 fixtures.
 pub const MIN_SUPPORTED_DUMP_VERSION: u16 = 40;
 
 // The supported range must be non-empty, and must exclude zero

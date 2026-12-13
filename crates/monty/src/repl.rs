@@ -1471,7 +1471,7 @@ fn is_callable(value: &Value, heap: &Heap) -> bool {
 
 #[cfg(test)]
 #[path = "../tests/unit/concurrent_repl.rs"]
-mod compatibility11_tests;
+mod concurrent_tests;
 
 #[cfg(all(test, feature = "ref-count-return"))]
 #[path = "../tests/unit/queue_repl.rs"]

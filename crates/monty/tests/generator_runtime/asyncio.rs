@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use monty::{Dump, ReplProgress, Session, SessionRef, dump};
 use monty_types::{ExcType, ExtFunctionResult, MontyException, MontyObject, PrintWriter};
 
-use super::support::{check_public_fixture_snapshots, checked_run, new_repl};
+use super::support::{COLLECT, check_public_fixture_snapshots, checked_run, new_repl, restore_after_disposal};
 
 /// Public authoring acceptance: real imports, variadic starred gathering and
 /// snapshot-owned host requests, with no authored bridge calls.
@@ -220,16 +220,12 @@ async def work():
                     panic!("pending")
                 };
                 let mut abandoned = copy.into_resolve_futures().unwrap().into_repl();
-                abandoned
-                    .feed_run("pulse = []\npulse = None", vec![], PrintWriter::Stdout)
-                    .unwrap();
+                abandoned.feed_run(COLLECT, vec![], PrintWriter::Stdout).unwrap();
                 assert_eq!(abandoned.heap_entry_count(), baseline, "{first_cut}/{phase}/{kind}");
             }
             // Dispose the original independently, then advance a fresh restoration.
             let mut abandoned = progress.into_resolve_futures().unwrap().into_repl();
-            abandoned
-                .feed_run("pulse = []\npulse = None", vec![], PrintWriter::Stdout)
-                .unwrap();
+            abandoned.feed_run(COLLECT, vec![], PrintWriter::Stdout).unwrap();
             assert_eq!(abandoned.heap_entry_count(), baseline, "original/{phase}");
             let Session::Suspended(copy) = Dump::load(&bytes).unwrap().state else {
                 panic!("pending")
@@ -441,21 +437,7 @@ public = None
                 labels, expected_calls,
                 "cancelled={cancelled}, mode={mode}, reply={reply}"
             );
-            let bytes = dump("barrier.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
-            // Original and two independent restored abandonments release all
-            // continuation, cached gather error and Ready(error) owners.
-            for copy in 0..3 {
-                let abandoned = progress;
-                let mut disposed = abandoned.into_resolve_futures().unwrap().into_repl();
-                disposed
-                    .feed_run("pulse = []\npulse = None", vec![], PrintWriter::Stdout)
-                    .unwrap();
-                assert_eq!(disposed.heap_entry_count(), baseline, "abandon {reply}/{copy}");
-                let Session::Suspended(restored) = Dump::load(&bytes).unwrap().state else {
-                    panic!("pending")
-                };
-                progress = *restored;
-            }
+            progress = restore_after_disposal(progress, "barrier.py", baseline, COLLECT, reply);
             let pending = progress.into_resolve_futures().unwrap();
             let id = calls.iter().find(|(label, _)| label == reply).unwrap().1;
             let results = if cancelled && reply == "body" {
@@ -487,9 +469,7 @@ public = None
                     })
                 );
                 let mut finished = error.repl;
-                finished
-                    .feed_run("pulse = []\npulse = None", vec![], PrintWriter::Stdout)
-                    .unwrap();
+                finished.feed_run(COLLECT, vec![], PrintWriter::Stdout).unwrap();
                 assert_eq!(finished.heap_entry_count(), baseline, "normal error completion");
                 // Keep a harmless completed progress for the loop's move analysis.
                 progress = finished.feed_start("None", vec![], PrintWriter::Stdout).unwrap();
@@ -510,8 +490,7 @@ public = None
                     PrintWriter::Stdout,
                 ).unwrap();
         }
-        repl.feed_run("pulse = []\npulse = None", vec![], PrintWriter::Stdout)
-            .unwrap();
+        repl.feed_run(COLLECT, vec![], PrintWriter::Stdout).unwrap();
         assert_eq!(repl.heap_entry_count(), baseline, "terminal completion");
     }
 }
@@ -593,26 +572,8 @@ async def main():
     while !matches!(progress, ReplProgress::Complete { .. }) {
         cuts += 1;
         assert!(cuts < 12, "bounded task trace");
-        let bytes = dump("tasks.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
-        for _ in 0..2 {
-            let Session::Suspended(copy) = Dump::load(&bytes).unwrap().state else {
-                panic!("suspended")
-            };
-            let mut abandoned = copy.into_repl();
-            abandoned
-                .feed_run("pulse = []\npulse = None", vec![], PrintWriter::Stdout)
-                .unwrap();
-            assert_eq!(abandoned.heap_entry_count(), baseline, "restored cut {cuts}");
-        }
-        let mut abandoned = progress.into_repl();
-        abandoned
-            .feed_run("pulse = []\npulse = None", vec![], PrintWriter::Stdout)
-            .unwrap();
-        assert_eq!(abandoned.heap_entry_count(), baseline, "original cut {cuts}");
-        let Session::Suspended(copy) = Dump::load(&bytes).unwrap().state else {
-            panic!("suspended")
-        };
-        progress = if matches!(*copy, ReplProgress::FunctionCall(_)) {
+        let copy = restore_after_disposal(progress, "tasks.py", baseline, COLLECT, cuts);
+        progress = if matches!(copy, ReplProgress::FunctionCall(_)) {
             copy.into_function_call()
                 .unwrap()
                 .resume_pending(PrintWriter::Stdout)
@@ -631,8 +592,7 @@ async def main():
         };
     }
     let (mut repl, _) = progress.into_complete().unwrap();
-    repl.feed_run("pulse = []\npulse = None", vec![], PrintWriter::Stdout)
-        .unwrap();
+    repl.feed_run(COLLECT, vec![], PrintWriter::Stdout).unwrap();
     assert_eq!(repl.heap_entry_count(), baseline, "completed before teardown");
 }
 
@@ -672,26 +632,8 @@ fn native_async_public_task_cancel_snapshot_ownership() {
         while !matches!(progress, ReplProgress::Complete { .. }) {
             cuts += 1;
             assert!(cuts < 20);
-            let bytes = dump("cancel-task.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
-            for _ in 0..2 {
-                let Session::Suspended(copy) = Dump::load(&bytes).unwrap().state else {
-                    panic!("suspended")
-                };
-                let mut abandoned = copy.into_repl();
-                abandoned
-                    .feed_run("pulse = []\npulse = None", vec![], PrintWriter::Stdout)
-                    .unwrap();
-                assert_eq!(abandoned.heap_entry_count(), baseline, "restored cut {cuts}");
-            }
-            let mut abandoned = progress.into_repl();
-            abandoned
-                .feed_run("pulse = []\npulse = None", vec![], PrintWriter::Stdout)
-                .unwrap();
-            assert_eq!(abandoned.heap_entry_count(), baseline, "original cut {cuts}");
-            let Session::Suspended(copy) = Dump::load(&bytes).unwrap().state else {
-                panic!("suspended")
-            };
-            progress = if matches!(*copy, ReplProgress::FunctionCall(_)) {
+            let copy = restore_after_disposal(progress, "cancel-task.py", baseline, COLLECT, cuts);
+            progress = if matches!(copy, ReplProgress::FunctionCall(_)) {
                 let call = copy.into_function_call().unwrap();
                 let label = call.args.arg(0).unwrap().as_str().unwrap().to_owned();
                 if label == *replies.last().unwrap() {
@@ -716,8 +658,7 @@ fn native_async_public_task_cancel_snapshot_ownership() {
         }
         assert_eq!(phase, replies.len());
         let (mut repl, _) = progress.into_complete().unwrap();
-        repl.feed_run("pulse = []\npulse = None", vec![], PrintWriter::Stdout)
-            .unwrap();
+        repl.feed_run(COLLECT, vec![], PrintWriter::Stdout).unwrap();
         assert_eq!(repl.heap_entry_count(), baseline, "completion before teardown");
     }
 }
@@ -726,149 +667,90 @@ fn native_async_public_task_cancel_snapshot_ownership() {
 /// release before heap teardown, including original and two restored disposals.
 #[test]
 fn native_async_public_groups_snapshot_ownership() {
+    // A child can finish cleanup first even if it was created last.
+    for (name, source) in [
+        (
+            "failure-async-helper",
+            include_str!("../fixtures/concurrency/task_groups/failure-async-helper.py"),
+        ),
+        (
+            "failure-body",
+            include_str!("../fixtures/concurrency/task_groups/failure-body.py"),
+        ),
+        (
+            "failure-cyclic",
+            include_str!("../fixtures/concurrency/task_groups/failure-cyclic.py"),
+        ),
+        (
+            "failure-exit-false",
+            include_str!("../fixtures/concurrency/task_groups/failure-exit-false.py"),
+        ),
+        (
+            "failure-exit-raise",
+            include_str!("../fixtures/concurrency/task_groups/failure-exit-raise.py"),
+        ),
+        (
+            "failure-nested",
+            include_str!("../fixtures/concurrency/task_groups/failure-nested.py"),
+        ),
+        (
+            "failure-replace",
+            include_str!("../fixtures/concurrency/task_groups/failure-replace.py"),
+        ),
+        (
+            "failure-sync-helper",
+            include_str!("../fixtures/concurrency/task_groups/failure-sync-helper.py"),
+        ),
+        (
+            "retained",
+            include_str!("../fixtures/concurrency/task_groups/retained.py"),
+        ),
+    ] {
+        for (first, second) in [("A-release", "B-release"), ("B-release", "A-release")] {
+            check_group_snapshots(
+                &format!("{name}/{first}"),
+                source,
+                &["A", "B", first, second, "parent-release"],
+                false,
+            );
+        }
+    }
+
     for (name, source, replies, host_cancelled) in [
         (
-            "repair7-final-return",
-            include_str!("../fixtures/concurrency/task_groups/repair7-final-return.py"),
+            "cancel-finally-return",
+            include_str!("../fixtures/concurrency/task_groups/cancel-finally-return.py"),
             vec!["control", "repeat", "release", "parent-release"],
             false,
         ),
         (
-            "repair7-host",
-            include_str!("../fixtures/concurrency/task_groups/repair7-host.py"),
+            "host-cancel-during-failure",
+            include_str!("../fixtures/concurrency/task_groups/host-cancel-during-failure.py"),
             vec!["$cancel", "$cancel", "A-release", "B-release", "parent-release"],
             true,
         ),
         (
-            "repair7-return",
-            include_str!("../fixtures/concurrency/task_groups/repair7-return.py"),
+            "cancel-pending-return",
+            include_str!("../fixtures/concurrency/task_groups/cancel-pending-return.py"),
             vec!["control", "repeat", "release", "parent-release"],
             false,
         ),
         (
-            "repair7-caught",
-            include_str!("../fixtures/concurrency/task_groups/repair7-caught.py"),
+            "cancel-after-catch",
+            include_str!("../fixtures/concurrency/task_groups/cancel-after-catch.py"),
             vec!["control", "repeat", "release", "parent-release"],
             false,
         ),
         (
-            "repair7-body-AB",
-            include_str!("../fixtures/concurrency/task_groups/repair7-body-AB.py"),
-            vec!["A", "B", "A-release", "B-release", "parent-release"],
-            false,
-        ),
-        (
-            "repair7-nested-AB",
-            include_str!("../fixtures/concurrency/task_groups/repair7-nested-AB.py"),
-            vec!["A", "B", "A-release", "B-release", "parent-release"],
-            false,
-        ),
-        (
-            "repair7-replace-AB",
-            include_str!("../fixtures/concurrency/task_groups/repair7-replace-AB.py"),
-            vec!["A", "B", "A-release", "B-release", "parent-release"],
-            false,
-        ),
-        (
-            "repair7-sync-helper-AB",
-            include_str!("../fixtures/concurrency/task_groups/repair7-sync-helper-AB.py"),
-            vec!["A", "B", "A-release", "B-release", "parent-release"],
-            false,
-        ),
-        (
-            "repair7-async-helper-AB",
-            include_str!("../fixtures/concurrency/task_groups/repair7-async-helper-AB.py"),
-            vec!["A", "B", "A-release", "B-release", "parent-release"],
-            false,
-        ),
-        (
-            "repair7-exit-false-AB",
-            include_str!("../fixtures/concurrency/task_groups/repair7-exit-false-AB.py"),
-            vec!["A", "B", "A-release", "B-release", "parent-release"],
-            false,
-        ),
-        (
-            "repair7-exit-raise-AB",
-            include_str!("../fixtures/concurrency/task_groups/repair7-exit-raise-AB.py"),
-            vec!["A", "B", "A-release", "B-release", "parent-release"],
-            false,
-        ),
-        (
-            "repair7-cyclic-AB",
-            include_str!("../fixtures/concurrency/task_groups/repair7-cyclic-AB.py"),
-            vec!["A", "B", "A-release", "B-release", "parent-release"],
-            false,
-        ),
-        (
-            "repair7-body-BA",
-            include_str!("../fixtures/concurrency/task_groups/repair7-body-BA.py"),
-            vec!["A", "B", "B-release", "A-release", "parent-release"],
-            false,
-        ),
-        (
-            "repair7-nested-BA",
-            include_str!("../fixtures/concurrency/task_groups/repair7-nested-BA.py"),
-            vec!["A", "B", "B-release", "A-release", "parent-release"],
-            false,
-        ),
-        (
-            "repair7-replace-BA",
-            include_str!("../fixtures/concurrency/task_groups/repair7-replace-BA.py"),
-            vec!["A", "B", "B-release", "A-release", "parent-release"],
-            false,
-        ),
-        (
-            "repair7-sync-helper-BA",
-            include_str!("../fixtures/concurrency/task_groups/repair7-sync-helper-BA.py"),
-            vec!["A", "B", "B-release", "A-release", "parent-release"],
-            false,
-        ),
-        (
-            "repair7-async-helper-BA",
-            include_str!("../fixtures/concurrency/task_groups/repair7-async-helper-BA.py"),
-            vec!["A", "B", "B-release", "A-release", "parent-release"],
-            false,
-        ),
-        (
-            "repair7-exit-false-BA",
-            include_str!("../fixtures/concurrency/task_groups/repair7-exit-false-BA.py"),
-            vec!["A", "B", "B-release", "A-release", "parent-release"],
-            false,
-        ),
-        (
-            "repair7-exit-raise-BA",
-            include_str!("../fixtures/concurrency/task_groups/repair7-exit-raise-BA.py"),
-            vec!["A", "B", "B-release", "A-release", "parent-release"],
-            false,
-        ),
-        (
-            "repair7-cyclic-BA",
-            include_str!("../fixtures/concurrency/task_groups/repair7-cyclic-BA.py"),
-            vec!["A", "B", "B-release", "A-release", "parent-release"],
-            false,
-        ),
-        (
-            "repair7-guest",
-            include_str!("../fixtures/concurrency/task_groups/repair7-guest.py"),
+            "guest-cancel-during-failure",
+            include_str!("../fixtures/concurrency/task_groups/guest-cancel-during-failure.py"),
             vec!["A", "control", "repeat", "A-release", "parent-release"],
             false,
         ),
         (
-            "repair7-suppress",
-            include_str!("../fixtures/concurrency/task_groups/repair7-suppress.py"),
+            "cancel-after-suppression",
+            include_str!("../fixtures/concurrency/task_groups/cancel-after-suppression.py"),
             vec!["control", "repeat", "release", "parent-release"],
-            false,
-        ),
-        (
-            "retained-AB",
-            include_str!("../fixtures/concurrency/task_groups/retained-AB.py"),
-            vec!["A", "B", "A-release", "B-release", "parent-release"],
-            false,
-        ),
-        (
-            "retained-BA",
-            include_str!("../fixtures/concurrency/task_groups/retained-BA.py"),
-            vec!["A", "B", "B-release", "A-release", "parent-release"],
             false,
         ),
         (
@@ -986,82 +868,74 @@ fn native_async_public_groups_snapshot_ownership() {
             false,
         ),
     ] {
-        let mut repl = new_repl();
-        let (definitions, entry) = if name == "root-error" {
-            let (definitions, entry) = source.split_once("\ntry:\n    asyncio.run(main())").unwrap();
-            (definitions, format!("try:\n    asyncio.run(main()){entry}"))
-        } else {
-            (
-                source.strip_suffix("asyncio.run(main())\n").unwrap(),
-                "asyncio.run(main())".to_owned(),
-            )
-        };
-        repl.feed_run(
-            definitions,
-            vec![("exchange".into(), MontyObject::function("exchange", None))],
-            PrintWriter::Stdout,
+        check_group_snapshots(name, source, &replies, host_cancelled);
+    }
+}
+
+fn check_group_snapshots(name: &str, source: &str, replies: &[&str], host_cancelled: bool) {
+    let mut repl = new_repl();
+    let (definitions, entry) = if name == "root-error" {
+        let (definitions, entry) = source.split_once("\ntry:\n    asyncio.run(main())").unwrap();
+        (definitions, format!("try:\n    asyncio.run(main()){entry}"))
+    } else {
+        (
+            source.strip_suffix("asyncio.run(main())\n").unwrap(),
+            "asyncio.run(main())".to_owned(),
         )
-        .unwrap();
-        let baseline = repl.heap_entry_count();
-        let mut progress = repl.feed_start(&entry, vec![], PrintWriter::Stdout).unwrap();
-        let mut calls = Vec::new();
-        for (cut, reply) in replies.into_iter().enumerate() {
-            while let ReplProgress::FunctionCall(call) = progress {
-                calls.push((call.args.arg(0).unwrap().as_str().unwrap().to_owned(), call.call_id));
-                progress = call.resume_pending(PrintWriter::Stdout).unwrap();
-            }
-            let bytes = dump("groups.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
-            for copy in 0..3 {
-                let mut disposed = progress.into_resolve_futures().unwrap().into_repl();
-                disposed
-                    .feed_run("pulse = []\npulse = None", vec![], PrintWriter::Stdout)
-                    .unwrap();
-                assert_eq!(disposed.heap_entry_count(), baseline, "{name}/{cut}/{copy} disposal");
-                let Session::Suspended(restored) = Dump::load(&bytes).unwrap().state else {
-                    panic!("pending");
-                };
-                progress = *restored;
-            }
-            let results = if reply == "$cancel" {
-                vec![]
-            } else {
-                let id = calls.iter().find(|(label, _)| label == reply).unwrap().1;
-                vec![(
-                    id,
-                    ExtFunctionResult::Return(MontyObject::string(match reply {
-                        "A" => "a",
-                        "B" => "b",
-                        "C" => "c",
-                        "D" => "d",
-                        _ => "reply",
-                    })),
-                )]
-            };
-            progress = progress
-                .into_resolve_futures()
-                .unwrap()
-                .resume_native(
-                    results,
-                    host_cancelled.then(|| if cut == 0 { "FIRST" } else { "REPEAT" }.into()),
-                    PrintWriter::Stdout,
-                )
-                .unwrap();
+    };
+    repl.feed_run(
+        definitions,
+        vec![("exchange".into(), MontyObject::function("exchange", None))],
+        PrintWriter::Stdout,
+    )
+    .unwrap();
+    let baseline = repl.heap_entry_count();
+    let mut progress = repl.feed_start(&entry, vec![], PrintWriter::Stdout).unwrap();
+    let mut calls = Vec::new();
+    for (cut, reply) in replies.iter().copied().enumerate() {
+        while let ReplProgress::FunctionCall(call) = progress {
+            calls.push((call.args.arg(0).unwrap().as_str().unwrap().to_owned(), call.call_id));
+            progress = call.resume_pending(PrintWriter::Stdout).unwrap();
         }
-        let (mut repl, value) = progress.into_complete().unwrap();
-        if host_cancelled {
-            repl.feed_run(
-                "assert outcome['status'] == 'cancelled'\nassert outcome['reason'] == 'FIRST'\noutcome = None",
-                vec![("outcome".into(), value)],
+        progress = restore_after_disposal(progress, "groups.py", baseline, COLLECT, format_args!("{name}/{cut}"));
+        let results = if reply == "$cancel" {
+            vec![]
+        } else {
+            let id = calls.iter().find(|(label, _)| label == reply).unwrap().1;
+            vec![(
+                id,
+                ExtFunctionResult::Return(MontyObject::string(match reply {
+                    "A" => "a",
+                    "B" => "b",
+                    "C" => "c",
+                    "D" => "d",
+                    _ => "reply",
+                })),
+            )]
+        };
+        progress = progress
+            .into_resolve_futures()
+            .unwrap()
+            .resume_native(
+                results,
+                host_cancelled.then(|| if cut == 0 { "FIRST" } else { "REPEAT" }.into()),
                 PrintWriter::Stdout,
             )
             .unwrap();
-        } else {
-            assert_eq!(value, MontyObject::string("\"ok\""));
-        }
-        repl.feed_run("pulse = []\npulse = None", vec![], PrintWriter::Stdout)
-            .unwrap();
-        assert_eq!(repl.heap_entry_count(), baseline, "{name} terminal before teardown");
     }
+    let (mut repl, value) = progress.into_complete().unwrap();
+    if host_cancelled {
+        repl.feed_run(
+            "assert outcome['status'] == 'cancelled'\nassert outcome['reason'] == 'FIRST'\noutcome = None",
+            vec![("outcome".into(), value)],
+            PrintWriter::Stdout,
+        )
+        .unwrap();
+    } else {
+        assert_eq!(value, MontyObject::string("\"ok\""));
+    }
+    repl.feed_run(COLLECT, vec![], PrintWriter::Stdout).unwrap();
+    assert_eq!(repl.heap_entry_count(), baseline, "{name} terminal before teardown");
 }
 
 /// Group aggregation retains cyclic exception arguments and cached child identity
@@ -1147,7 +1021,7 @@ fn native_async_run_and_ordinary_cleanup_snapshot_ownership() {
         ),
         (
             "host-cleanup",
-            include_str!("../fixtures/concurrency/cleanup_boundaries/body-host.py"),
+            include_str!("../fixtures/concurrency/cleanup_boundaries/body-direct-finally.py"),
             vec!["A", "$cancel", "child-release", "parent-release"],
         ),
     ] {
@@ -1174,18 +1048,13 @@ fn native_async_run_and_ordinary_cleanup_snapshot_ownership() {
                 calls.insert(call.args.arg(0).unwrap().as_str().unwrap().to_owned(), call.call_id);
                 progress = call.resume_pending(PrintWriter::Stdout).unwrap();
             }
-            let bytes = dump("boundaries.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
-            for copy in 0..3 {
-                let mut abandoned = progress.into_resolve_futures().unwrap().into_repl();
-                abandoned
-                    .feed_run("pulse = []\npulse = None", vec![], PrintWriter::Stdout)
-                    .unwrap();
-                assert_eq!(abandoned.heap_entry_count(), baseline, "{name}/{cut}/{copy} disposal");
-                let Session::Suspended(restored) = Dump::load(&bytes).unwrap().state else {
-                    panic!("suspended")
-                };
-                progress = *restored;
-            }
+            progress = restore_after_disposal(
+                progress,
+                "boundaries.py",
+                baseline,
+                COLLECT,
+                format_args!("{name}/{cut}"),
+            );
             let results = if reply == "$cancel" {
                 Vec::new()
             } else {
@@ -1212,8 +1081,7 @@ fn native_async_run_and_ordinary_cleanup_snapshot_ownership() {
         } else {
             assert_eq!(value, MontyObject::string("\"ok\""));
         }
-        repl.feed_run("pulse = []\npulse = None", vec![], PrintWriter::Stdout)
-            .unwrap();
+        repl.feed_run(COLLECT, vec![], PrintWriter::Stdout).unwrap();
         assert_eq!(repl.heap_entry_count(), baseline, "{name} terminal before teardown");
     }
 }
@@ -1298,7 +1166,7 @@ fn native_async_public_queue_snapshot_ownership() {
         ),
         (
             "host-cleanup",
-            include_str!("../fixtures/concurrency/public_queues/host-cleanup.py"),
+            include_str!("../fixtures/concurrency/public_queues/protected-cleanup.py"),
             vec!["$cancel", "$cancel", "release", "parent-release"],
         ),
         (
@@ -1340,22 +1208,13 @@ fn native_async_public_queue_snapshot_ownership() {
             for (cut, reply) in replies.iter().enumerate() {
                 loop {
                     // FunctionCall cuts include ready but unconsumed reservations.
-                    let bytes = dump("queues.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
-                    for copy in 0..3 {
-                        let mut abandoned = progress.into_repl();
-                        abandoned
-                            .feed_run("pulse = []\npulse = None", vec![], PrintWriter::Disabled)
-                            .unwrap();
-                        assert_eq!(
-                            abandoned.heap_entry_count(),
-                            baseline,
-                            "{name}/{repetition}/{cut}/{copy} abandonment"
-                        );
-                        let Session::Suspended(restored) = Dump::load(&bytes).unwrap().state else {
-                            panic!("suspended")
-                        };
-                        progress = *restored;
-                    }
+                    progress = restore_after_disposal(
+                        progress,
+                        "queues.py",
+                        baseline,
+                        COLLECT,
+                        format_args!("{name}/{repetition}/{cut}"),
+                    );
                     if let ReplProgress::FunctionCall(call) = progress {
                         calls.insert(call.args.arg(0).unwrap().as_str().unwrap().to_owned(), call.call_id);
                         progress = call.resume_pending(PrintWriter::Disabled).unwrap();
@@ -1394,9 +1253,7 @@ fn native_async_public_queue_snapshot_ownership() {
             } else {
                 assert_eq!(value, MontyObject::string("\"ok\""));
             }
-            completed
-                .feed_run("pulse = []\npulse = None", vec![], PrintWriter::Disabled)
-                .unwrap();
+            completed.feed_run(COLLECT, vec![], PrintWriter::Disabled).unwrap();
             assert_eq!(
                 completed.heap_entry_count(),
                 baseline,
@@ -1449,9 +1306,7 @@ fn public_sandbox_coroutines_restore_without_dialect() {
                 assert_eq!(value.as_ref().as_str(), Some("reply"));
             }
             let mut abandoned = progress.into_resolve_futures().unwrap().into_repl();
-            abandoned
-                .feed_run("pulse = []\npulse = None", vec![], PrintWriter::Disabled)
-                .unwrap();
+            abandoned.feed_run(COLLECT, vec![], PrintWriter::Disabled).unwrap();
         }
     }
 }

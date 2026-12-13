@@ -1,15 +1,13 @@
-"""Native counted-test helpers over the actual child-scope library (not JSON reconstruction)."""
-
-# Assembled after scope7_guest.py by the native counted tests.
+"""Drive the child-scope library one command at a time for live heap checks."""
 # ruff: noqa: F821
 
 
-def step9(task='T0'):
+def step(task='T0'):
     """Choose one task; never auto-drain runnable work."""
     command(state, {'run': 'R7', 'kind': 'advance', 'task': task})
 
 
-def settle9(task, value=None, outcome='value'):
+def settle(task, value=None, outcome='value'):
     """Queue an owning value or error at the selected operation."""
     wait = state['tasks'][task]['wait']
     command(
@@ -18,7 +16,7 @@ def settle9(task, value=None, outcome='value'):
     )
 
 
-def cancel9(task='T0'):
+def cancel(task='T0'):
     """Latch scope intent independently of an operation reply."""
     command(
         state,
@@ -32,22 +30,22 @@ def cancel9(task='T0'):
     )
 
 
-def start9():
+def park_children():
     """Park both child frames with shared handle aliases."""
-    step9()
-    step9()
-    step9()
-    step9('T1')
-    settle9('T1', token)
-    step9('T1')
-    step9('T2')
-    settle9('T2', token)
-    step9('T2')
+    step()
+    step()
+    step()
+    step('T1')
+    settle('T1', token)
+    step('T1')
+    step('T2')
+    settle('T2', token)
+    step('T2')
 
 
-def finish9(task):
+def finish_child(task):
     """Close a body, yield and settle its deferred release, then exit."""
-    step9(task)
-    step9(task)
-    settle9(task)
-    step9(task)
+    step(task)
+    step(task)
+    settle(task)
+    step(task)

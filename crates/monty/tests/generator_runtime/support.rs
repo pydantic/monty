@@ -1,5 +1,7 @@
 //! Shared execution and live-heap census helpers for the runtime suites.
 
+use std::{fmt::Display, mem};
+
 use monty::{Dump, MontyRepl, MontyRun, ReplProgress, Session, SessionRef, dump};
 use monty_types::{CompileOptions, ExtFunctionResult, MontyObject, PrintWriter, ResourceLimits, ResourceTracker};
 
@@ -24,6 +26,34 @@ pub(super) fn new_repl() -> MontyRepl {
     )
 }
 
+/// Trigger a collection after abandoning a continuation, before destroying the REPL.
+pub(super) const COLLECT: &str = "pulse = []\npulse = None";
+
+/// Discard the original and two independent restores. Resume a fresh copy of the same bytes.
+pub(super) fn restore_after_disposal(
+    mut progress: ReplProgress,
+    filename: &str,
+    baseline: usize,
+    cleanup: &str,
+    cut: impl Display,
+) -> ReplProgress {
+    let bytes = dump(filename, None, &[], SessionRef::Suspended(&progress)).unwrap();
+    assert_eq!(&bytes[..6], b"MONTY\0");
+    assert_eq!(&bytes[6..8], &monty::DUMP_VERSION.to_le_bytes());
+    let kind = mem::discriminant(&progress);
+    for branch in ["original", "first restore", "second restore"] {
+        let mut repl = progress.into_repl();
+        repl.feed_run(cleanup, vec![], PrintWriter::Disabled).unwrap();
+        assert_eq!(repl.heap_entry_count(), baseline, "{filename}/{cut}/{branch}");
+        let Session::Suspended(restored) = Dump::load(&bytes).unwrap().state else {
+            panic!("expected a suspended REPL at {filename}/{cut}");
+        };
+        progress = *restored;
+        assert_eq!(mem::discriminant(&progress), kind, "{filename}/{cut}/{branch}");
+    }
+    progress
+}
+
 /// Repeatedly restore and abandon every cut, checking owners before heap teardown.
 pub(super) fn check_public_fixture_snapshots(source: &str) {
     let definitions = source.strip_suffix("asyncio.run(main())\n").expect("entry");
@@ -43,26 +73,8 @@ pub(super) fn check_public_fixture_snapshots(source: &str) {
         while !matches!(progress, ReplProgress::Complete { .. }) {
             cuts += 1;
             assert!(cuts <= 30);
-            let bytes = dump("extensions.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
-            for _ in 0..2 {
-                let Session::Suspended(copy) = Dump::load(&bytes).unwrap().state else {
-                    panic!("suspended")
-                };
-                let mut abandoned = copy.into_repl();
-                abandoned
-                    .feed_run("pulse = []\npulse = None", vec![], PrintWriter::Disabled)
-                    .unwrap();
-                assert_eq!(abandoned.heap_entry_count(), baseline, "restored cut {cuts}");
-            }
-            let mut abandoned = progress.into_repl();
-            abandoned
-                .feed_run("pulse = []\npulse = None", vec![], PrintWriter::Disabled)
-                .unwrap();
-            assert_eq!(abandoned.heap_entry_count(), baseline, "original cut {cuts}");
-            let Session::Suspended(copy) = Dump::load(&bytes).unwrap().state else {
-                panic!("suspended")
-            };
-            progress = if matches!(*copy, ReplProgress::FunctionCall(_)) {
+            let copy = restore_after_disposal(progress, "extensions.py", baseline, COLLECT, cuts);
+            progress = if matches!(copy, ReplProgress::FunctionCall(_)) {
                 copy.into_function_call()
                     .unwrap()
                     .resume_pending(PrintWriter::Disabled)
@@ -83,8 +95,7 @@ pub(super) fn check_public_fixture_snapshots(source: &str) {
         let (completed, output) = progress.into_complete().unwrap();
         assert_eq!(output, MontyObject::string("\"ok\""));
         repl = completed;
-        repl.feed_run("pulse = []\npulse = None", vec![], PrintWriter::Disabled)
-            .unwrap();
+        repl.feed_run(COLLECT, vec![], PrintWriter::Disabled).unwrap();
         assert_eq!(repl.heap_entry_count(), baseline, "completed history: {source}");
     }
 }

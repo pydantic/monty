@@ -7,10 +7,10 @@ use monty_types::{ExcType, ExtFunctionResult, MontyException, MontyObject, Print
 
 use super::support::{checked_run, new_repl};
 
-/// Native1 keeps host-dialect generators on existing Scheduler task frames.
+/// The scheduler runs host-dialect generators on task frames.
 /// Both original and loaded graphs reclaim aliases/cycles before heap teardown.
 #[test]
-fn native1_scheduler_cleanup_ownership() {
+fn host_coroutine_cleanup_releases_aliases_and_cycles() {
     let definitions = include_str!("../fixtures/concurrency/native_cleanup/semantics.py");
     let mut repl = new_repl();
     repl.feed_run(
@@ -29,7 +29,7 @@ fn native1_scheduler_cleanup_ownership() {
         assert_eq!(observation["phase"], phase);
         progress = call.resume_pending(PrintWriter::Stdout).unwrap();
         assert!(matches!(progress, ReplProgress::ResolveFutures(_)));
-        let bytes = dump("native1.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
+        let bytes = dump("host-coroutine.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
         let Session::Suspended(restored) = Dump::load(&bytes).unwrap().state else {
             panic!("native pending future")
         };
@@ -47,14 +47,10 @@ fn native1_scheduler_cleanup_ownership() {
                 PrintWriter::Stdout,
             )
             .unwrap();
-            eprintln!(
-                "native1/{phase}/{kind}: baseline={baseline}, abandoned={}",
-                repl.heap_entry_count()
-            );
             assert_eq!(
                 repl.heap_entry_count(),
                 baseline,
-                "native frames/aliases/cycle reclaimed before teardown"
+                "{phase}/{kind}: abandoned host coroutine"
             );
         }
         let Session::Suspended(restored) = Dump::load(&bytes).unwrap().state else {
@@ -80,7 +76,7 @@ fn native1_scheduler_cleanup_ownership() {
 
 /// Opt-in yields must not change ordinary send, delegation or asyncio await.
 #[test]
-fn native1_entry_is_explicit() {
+fn host_coroutines_require_explicit_native_entry() {
     checked_run(
         r#"
 import asyncio
@@ -116,7 +112,7 @@ None
 /// Distinct upstream tasks own native generator chains; reversed host results
 /// wake the right chain without a Python ready queue or trampoline.
 #[test]
-fn native1_composes_with_existing_gather_tasks() {
+fn gather_routes_reversed_replies_to_host_coroutines() {
     let mut repl = new_repl();
     repl.feed_run(
         "from __monty_host__ import host_coroutines\ndef request(label):\n    return (yield exchange(label))\nasync def body(label):\n    return await request(label)",
@@ -145,7 +141,7 @@ fn native1_composes_with_existing_gather_tasks() {
         progress = call.resume_pending(PrintWriter::Stdout).unwrap();
     }
     assert_eq!(ids.len(), 2);
-    let bytes = dump("native1.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
+    let bytes = dump("host-coroutine.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
     let Session::Suspended(restored) = Dump::load(&bytes).unwrap().state else {
         panic!("tasks")
     };
@@ -182,7 +178,7 @@ fn native1_composes_with_existing_gather_tasks() {
 
 /// A host-cancel request cannot opt an ordinary asyncio task into native policy.
 #[test]
-fn native2_rejects_default_await_and_preserves_guest_errors() {
+fn host_cancellation_preserves_guest_errors_during_await() {
     let repl = new_repl();
     let progress = repl
         .feed_start(
@@ -222,9 +218,9 @@ fn native2_rejects_default_await_and_preserves_guest_errors() {
     assert_eq!(value, MontyObject::string("task-cancel:guest"));
 }
 
-/// Policy7 metadata must not retain cyclic args, pending returns, or caught errors.
+/// Cancellation diagnostics must not retain cyclic args, pending returns, or caught errors.
 #[test]
-fn native7_catchable_diagnostic_live_census() {
+fn caught_cancellation_releases_diagnostic_owners() {
     for mode in ["return", "unsupported", "partial"] {
         for restoring in [false, true] {
             let mut repl = new_repl();
@@ -234,7 +230,7 @@ import asyncio
 TRACE = []
 def operation(name):
     return (yield exchange(name))
-async def policy7(mode):
+async def catch_cancellation(mode):
     token = []
     token.append(token)
     original = TypeError(token)
@@ -261,13 +257,23 @@ async def policy7(mode):
             .unwrap();
             let baseline = repl.heap_entry_count();
             let mut progress = repl
-                .feed_start(&format!("policy7('{mode}')._native1()"), vec![], PrintWriter::Stdout)
+                .feed_start(
+                    &format!("catch_cancellation('{mode}')._native1()"),
+                    vec![],
+                    PrintWriter::Stdout,
+                )
                 .unwrap();
             for phase in ["cleanup", "recovery"] {
                 let call = progress.into_function_call().unwrap();
                 assert_eq!(call.args.arg(0).unwrap().as_str(), Some(phase));
                 progress = call.resume_pending(PrintWriter::Stdout).unwrap();
-                let bytes = dump("native7.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
+                let bytes = dump(
+                    "cancellation-diagnostics.py",
+                    None,
+                    &[],
+                    SessionRef::Suspended(&progress),
+                )
+                .unwrap();
                 let Session::Suspended(copy) = Dump::load(&bytes).unwrap().state else {
                     panic!("suspended")
                 };
@@ -317,16 +323,11 @@ async def policy7(mode):
             drop(value);
             repl.feed_run("pulse = []\npulse = None", vec![], PrintWriter::Stdout)
                 .unwrap();
-            eprintln!(
-                "native7/{mode}/{restoring}: baseline={baseline}, completed={}",
-                repl.heap_entry_count()
-            );
             assert_eq!(repl.heap_entry_count(), baseline, "{mode}: terminal before teardown");
         }
     }
 }
 
-/// Cancellation ownership under the supported native policy.
 #[test]
 fn cancelled_cleanup_live_ownership() {
     let mut repl = new_repl();
@@ -349,7 +350,7 @@ fn cancelled_cleanup_live_ownership() {
         let observation: serde_json::Value = serde_json::from_str(call.args.arg(0).unwrap().as_str().unwrap()).unwrap();
         assert_eq!(observation["phase"], phase);
         progress = call.resume_pending(PrintWriter::Stdout).unwrap();
-        let bytes = dump("policy7-native2.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
+        let bytes = dump("cancelled-cleanup.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
         let Session::Suspended(copy) = Dump::load(&bytes).unwrap().state else {
             panic!("pending")
         };
@@ -361,11 +362,7 @@ fn cancelled_cleanup_live_ownership() {
                 PrintWriter::Stdout,
             )
             .unwrap();
-            eprintln!(
-                "policy7-native2/{phase}/{kind}: baseline={baseline}, abandoned={}",
-                repl.heap_entry_count()
-            );
-            assert_eq!(repl.heap_entry_count(), baseline, "live census before teardown");
+            assert_eq!(repl.heap_entry_count(), baseline, "{phase}/{kind}: abandoned cleanup");
         }
         let Session::Suspended(copy) = Dump::load(&bytes).unwrap().state else {
             panic!("pending")
@@ -410,7 +407,6 @@ fn cancelled_cleanup_live_ownership() {
     );
 }
 
-/// Cancellation ownership under the supported native policy.
 #[test]
 fn cleanup_exit_pending_owner_census() {
     for mode in ["return", "error", "cleanup_error"] {
@@ -435,7 +431,7 @@ fn cleanup_exit_pending_owner_census() {
                 serde_json::from_str(call.args.arg(0).unwrap().as_str().unwrap()).unwrap();
             assert_eq!(observation["phase"], phase);
             progress = call.resume_pending(PrintWriter::Stdout).unwrap();
-            let bytes = dump("policy7-native4.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
+            let bytes = dump("cleanup-exit.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
             let Session::Suspended(copy) = Dump::load(&bytes).unwrap().state else {
                 panic!("pending")
             };
@@ -497,15 +493,10 @@ fn cleanup_exit_pending_owner_census() {
             PrintWriter::Stdout,
         )
         .unwrap();
-        eprintln!(
-            "policy7-native4/{mode}: baseline={baseline}, completed={}",
-            repl.heap_entry_count()
-        );
         assert_eq!(repl.heap_entry_count(), baseline, "{mode}: terminal before teardown");
     }
 }
 
-/// Cancellation ownership under the supported native policy.
 #[test]
 fn cancellation_dispatch_owner_census() {
     for mode in ["error", "cleanup_error"] {
@@ -563,7 +554,7 @@ async def cleanup_exit_entry(mode):
                 serde_json::from_str(call.args.arg(0).unwrap().as_str().unwrap()).unwrap();
             assert_eq!(observation["phase"], phase);
             progress = call.resume_pending(PrintWriter::Stdout).unwrap();
-            let bytes = dump("policy7-native5.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
+            let bytes = dump("cancellation-dispatch.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
             let Session::Suspended(copy) = Dump::load(&bytes).unwrap().state else {
                 panic!("pending")
             };
@@ -608,15 +599,10 @@ async def cleanup_exit_entry(mode):
             PrintWriter::Stdout,
         )
         .unwrap();
-        eprintln!(
-            "policy7-native5/{mode}: baseline={baseline}, completed={}",
-            repl.heap_entry_count()
-        );
         assert_eq!(repl.heap_entry_count(), baseline, "{mode}: terminal before teardown");
     }
 }
 
-/// Cancellation ownership under the supported native policy.
 #[test]
 fn cancellation_active_selector_owner_census() {
     for (mode, restoring) in [
@@ -683,7 +669,7 @@ async def cleanup_exit_entry(mode):
                 serde_json::from_str(call.args.arg(0).unwrap().as_str().unwrap()).unwrap();
             assert_eq!(observation["phase"], phase);
             progress = call.resume_pending(PrintWriter::Stdout).unwrap();
-            let bytes = dump("policy7-native6.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
+            let bytes = dump("exception-selector.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
             let Session::Suspended(copy) = Dump::load(&bytes).unwrap().state else {
                 panic!("pending")
             };
@@ -733,25 +719,21 @@ async def cleanup_exit_entry(mode):
             PrintWriter::Stdout,
         )
         .unwrap();
-        eprintln!(
-            "policy7-native6/{mode}/restoring={restoring}: baseline={baseline}, completed={}",
-            repl.heap_entry_count()
-        );
         assert_eq!(repl.heap_entry_count(), baseline, "{mode}: terminal before teardown");
     }
 }
 
-/// New policy7 lifecycle coverage, using literal expectations frozen before execution.
+/// A later exception must not replace the original cancellation reason.
 #[test]
-fn native7_repair10_uncaught_and_later_census() {
+fn cancellation_export_releases_uncaught_and_later_errors() {
     for mode in ["uncaught", "later"] {
-        repair10_census(mode);
+        check_cancellation_export(mode);
     }
 }
 
 #[cfg(feature = "cancellation-test-hooks")]
 #[test]
-fn native7_repair10_fatal_and_depth_census() {
+fn cancellation_export_releases_pins_on_faults_and_depth_limits() {
     for mode in [
         "depth",
         "terminal",
@@ -760,11 +742,11 @@ fn native7_repair10_fatal_and_depth_census() {
         "projection-internal",
         "projection-uncatchable",
     ] {
-        repair10_census(mode);
+        check_cancellation_export(mode);
     }
 }
 
-fn repair10_census(mode: &str) {
+fn check_cancellation_export(mode: &str) {
     for restoring in [false, true] {
         let mut repl = new_repl();
         repl.feed_run(
@@ -775,8 +757,12 @@ fn repair10_census(mode: &str) {
         .unwrap();
         let baseline = repl.heap_entry_count();
         let mut progress = Some(
-            repl.feed_start(&format!("repair10('{mode}')._native1()"), vec![], PrintWriter::Stdout)
-                .unwrap(),
+            repl.feed_start(
+                &format!("cancel_during_cleanup('{mode}')._native1()"),
+                vec![],
+                PrintWriter::Stdout,
+            )
+            .unwrap(),
         );
         let phases: &[&str] = if mode == "uncaught" || mode.starts_with("delivery-") {
             &["cleanup"]
@@ -788,7 +774,7 @@ fn repair10_census(mode: &str) {
             let call = progress.take().unwrap().into_function_call().unwrap();
             assert_eq!(call.args.arg(0).unwrap().as_str(), Some(*phase));
             let suspended = call.resume_pending(PrintWriter::Stdout).unwrap();
-            let bytes = dump("repair10.py", None, &[], SessionRef::Suspended(&suspended)).unwrap();
+            let bytes = dump("cancellation-export.py", None, &[], SessionRef::Suspended(&suspended)).unwrap();
             let Session::Suspended(copy) = Dump::load(&bytes).unwrap().state else {
                 panic!("suspended")
             };
@@ -896,10 +882,6 @@ fn repair10_census(mode: &str) {
             PrintWriter::Stdout,
         )
         .unwrap();
-        eprintln!(
-            "repair10/{mode}/{restoring}: baseline={baseline}, completed={}",
-            repl.heap_entry_count()
-        );
         assert_eq!(repl.heap_entry_count(), baseline, "{mode}: terminal before teardown");
     }
 }

@@ -1,6 +1,6 @@
 //! Live queue/task records and restored abandonment, measured before REPL teardown.
 use super::{
-    compatibility11_tests::{probe_pending, scoped_repl, start_exchange, start_scoped},
+    concurrent_tests::{probe_pending, scoped_repl, start_exchange, start_scoped},
     *,
 };
 use crate::{Dump, Session, SessionRef, dump};

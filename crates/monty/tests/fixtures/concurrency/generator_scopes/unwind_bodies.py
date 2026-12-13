@@ -1,4 +1,4 @@
-"""Async spellings of accepted scope7 bodies; driver ownership policy is unchanged."""
+"""Async bodies for testing child-scope unwinding."""
 
 
 def request(descriptor):
