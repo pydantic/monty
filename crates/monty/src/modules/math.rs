@@ -1259,9 +1259,12 @@ fn math_perm(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(n_val, vm);
 
     let n = value_to_bigint(n_val, vm)?;
-    // `perm(n)` is `n!`, argument errors included.
-    let Some(k_val) = k_val else {
-        return Ok(LongInt::new(factorial(&n, vm.heap.tracker())?).into_value(vm.heap));
+    // `perm(n)` and `perm(n, None)` are `n!`, argument errors included.
+    let k_val = match k_val {
+        None | Some(Value::None) => {
+            return Ok(LongInt::new(factorial(&n, vm.heap.tracker())?).into_value(vm.heap));
+        }
+        Some(k_val) => k_val,
     };
     defer_drop!(k_val, vm);
     let k = value_to_bigint(k_val, vm)?;
