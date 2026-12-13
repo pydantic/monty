@@ -190,6 +190,19 @@ if q:
 else:
     assert False, 'instance should be truthy in a condition'
 
+
+class FalseObject(object):
+    def __bool__(self):
+        return False
+
+
+class InheritsFalse(FalseObject):
+    pass
+
+
+assert not FalseObject()
+assert not InheritsFalse()
+
 # === Bound methods ===
 m = p.total
 assert m() == 105
