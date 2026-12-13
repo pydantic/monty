@@ -166,11 +166,16 @@ fn create_class(
     // Copy the namespace (CPython semantics: the class owns an independent
     // dict). `clone_with_heap` takes `&Heap`, so the pairs can be cloned
     // while `source` still borrows the heap immutably.
-    let mut pairs: Vec<(Value, Value)> = source
-        .iter()
-        .filter(|(k, _)| k.as_str(vm).is_none_or(|k| k != "__classcell__"))
-        .map(|(k, v)| (k.clone_with_heap(vm.heap), v.clone_with_heap(vm.heap)))
-        .collect();
+    let mut pairs = Vec::with_capacity(source.len() + 3); // Room for __doc__, __module__ and __hash__.
+    let mut class_getitem = None;
+    for (key, value) in source {
+        match key.as_str(vm) {
+            Some("__classcell__") => continue,
+            Some("__class_getitem__") if value.py_type(vm) == Type::Function => class_getitem = Some(pairs.len()),
+            _ => {}
+        }
+        pairs.push((key.clone_with_heap(vm.heap), value.clone_with_heap(vm.heap)));
+    }
     if source.get_by_str("__doc__", vm.heap, vm.interns).is_none() {
         pairs.push((
             Value::InternString(vm.interns.intern_static(StaticStrings::DunderDoc)),
@@ -191,16 +196,10 @@ fn create_class(
             Value::None,
         ));
     }
-    // Only functions in the original namespace become implicit classmethods.
-    // Later assignments keep their ordinary descriptor behavior.
-    if source
-        .get_by_str("__class_getitem__", vm.heap, vm.interns)
-        .is_some_and(|v| v.py_type(vm) == Type::Function)
-        && let Some((_, function)) = pairs
-            .iter_mut()
-            .find(|(k, _)| k.as_str(vm) == Some("__class_getitem__"))
-    {
-        *function = builtin_descriptor::classmethod(mem::replace(function, Value::None), vm);
+    // Allocate the implicit classmethod once the source namespace borrow ends.
+    if let Some(index) = class_getitem {
+        let function = mem::replace(&mut pairs[index].1, Value::None);
+        pairs[index].1 = builtin_descriptor::classmethod(function, vm);
     }
     let namespace_dict = Dict::from_pairs(pairs, vm)?;
 

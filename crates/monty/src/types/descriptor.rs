@@ -219,15 +219,6 @@ pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> At
     }
 }
 
-/// Class reads bind descriptors with no instance; ordinary functions stay unbound.
-pub(crate) fn resolve_class<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> AttributeResolution<'a> {
-    match class_dunder(id, name, vm) {
-        Some(member) if has_get(member, vm) => AttributeResolution::Getter(member),
-        Some(member) => AttributeResolution::Value(member),
-        None => AttributeResolution::Missing,
-    }
-}
-
 /// Select a mutation descriptor for every write entry point, without executing its hook.
 pub(crate) fn data_member(class: HeapId, name: &str, vm: &VM<'_>) -> Option<Value> {
     if class_descriptor_free(class, vm) {

@@ -1,3 +1,6 @@
+from dataclasses import FrozenInstanceError
+
+
 class Base:
     def __class_getitem__(cls, key):
         return cls, key
@@ -15,6 +18,14 @@ assert Child[str, int] == (Child, (str, int))
 assert Child.__class_getitem__('direct') == (Child, 'direct')
 assert Child().__class_getitem__('bound') == (Child, 'bound')
 assert Child()[1] == ('instance', 1)
+
+
+class Delegating(Child):
+    def __class_getitem__(cls, key):
+        return super().__class_getitem__(key)
+
+
+assert Delegating[int] == (Delegating, int)
 
 
 class Explicit:
@@ -109,16 +120,20 @@ except ValueError as exc:
 
 
 class Missing:
+    def __init__(self, error):
+        self.error = error
+
     def __get__(self, obj, owner):
-        raise AttributeError('missing')
+        raise self.error('missing')
 
 
-class Hidden:
-    __class_getitem__ = Missing()
+for error in (AttributeError, FrozenInstanceError):
 
+    class Hidden:
+        __class_getitem__ = Missing(error)
 
-try:
-    Hidden[int]
-    assert False, 'expected TypeError'
-except TypeError as exc:
-    assert str(exc) == "type 'Hidden' is not subscriptable"
+    try:
+        Hidden[int]
+        assert False, 'expected TypeError'
+    except TypeError as exc:
+        assert str(exc) == "type 'Hidden' is not subscriptable"
