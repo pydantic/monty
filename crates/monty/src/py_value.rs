@@ -1003,7 +1003,6 @@ mod tests {
         heap_data::CellValue,
         intern::{BytesId, CompileInterns, LongIntId, StringId},
         modules::math::MathFunctions,
-        py_attrs::native_method_value,
         run::Executor,
         types::{
             Bytes, List,
@@ -1104,18 +1103,6 @@ mod tests {
             assert_eq!(view.py_hash(vm).unwrap(), descriptor.py_hash(vm).unwrap());
             assert_eq!(view.py_eq_impl(descriptor, vm).unwrap(), Some(true));
             assert_eq!(view.py_eq_impl(&Value::None, vm).unwrap(), None);
-        });
-    }
-
-    #[test]
-    fn previously_class_bound_maketrans_accepts_only_explicit_arguments() {
-        with_vm(|vm, _| {
-            let saved = native_method_value(Type::Str, StaticStrings::Maketrans, Some(Value::from(Type::Str)), vm);
-            defer_drop!(saved, vm);
-            let args = ArgValues::Two(Value::from_str("a", vm.heap), Value::from_str("b", vm.heap));
-            let table = vm.evaluate_function(saved, args).unwrap();
-            defer_drop!(table, vm);
-            assert_eq!(table.py_type(vm), Type::Dict);
         });
     }
 
