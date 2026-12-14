@@ -12,6 +12,7 @@ use crate::{
     bytecode::{CallResult, RunReentryGuard, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    expressions::CmpOperator,
     frozen::{FrozenFunction, FrozenFunctions},
     hash::HashValue,
     heap::{
@@ -24,6 +25,7 @@ use crate::{
         copy::{Memo, PyDeepCopy, deep_copy_attrs},
         dataclasses,
     },
+    py_attrs::{self, AttrDef},
     py_value::PyValue,
     types::str::PyStr,
     value::Value,
@@ -91,6 +93,18 @@ impl Instance {
     /// Borrows the stored value for typed heap access without method lookup.
     pub(crate) fn native(&self) -> &Value {
         &self.native
+    }
+
+    /// The backing list has its own heap identity for native mutations and iteration.
+    pub(crate) fn native_list(&self, heap: &Heap) -> Option<HeapId> {
+        self.native
+            .ref_id()
+            .filter(|id| matches!(heap.get(*id), HeapData::List(_)))
+    }
+
+    /// Borrows the exact string regardless of how its text is stored.
+    pub(crate) fn native_str(&self, heap: &Heap) -> Option<&Value> {
+        (self.native_type(heap) == Type::Str).then_some(&self.native)
     }
 
     /// Returns the stored layout used to check whether a `__class__` assignment is compatible.
@@ -177,6 +191,8 @@ impl<'h> HeapObjectRead<'h, Instance> {
             } else {
                 call_member_bound(member, self.id(), ArgValues::Empty, vm)
             }
+        } else if !self.get(vm.heap).native.is_phantom_object() {
+            self.native_view(vm).py_iter(vm)
         } else {
             Err(ExcType::type_error_not_iterable(&self.py_type_name(vm)))
         }
@@ -201,7 +217,12 @@ impl<'h> HeapRead<'h, Instance> {
         let original = self.get(vm.heap);
         let class_id = original.class();
         vm.heap.inc_ref(class_id);
-        let copy = Instance::with_native_value(class_id, original.native.clone_with_heap(vm.heap));
+        let native = if original.native_list(vm.heap).is_some() {
+            Value::allocate(super::List::default(), vm.heap)
+        } else {
+            original.native.clone_with_heap(vm.heap)
+        };
+        let copy = Instance::with_native_value(class_id, native);
         vm.heap.allocate(HeapData::Instance(Box::new(copy)))
     }
 }
@@ -416,6 +437,32 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
         })
     }
 
+    fn py_cmp_op(&self, other: &Value, op: CmpOperator, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
+        if self.get(vm.heap).native.is_phantom_object() {
+            return Ok(None);
+        }
+        let name = match op {
+            CmpOperator::Lt => "__lt__",
+            CmpOperator::LtE => "__le__",
+            CmpOperator::Gt => "__gt__",
+            CmpOperator::GtE => "__ge__",
+            _ => unreachable!("comparison slot requires an ordering operator"),
+        };
+        let result = call_dunder_args_sync(self.id(), name, ArgValues::One(other.clone_with_heap(vm.heap)), vm)?;
+        if let Some(result) = result
+            && !matches!(result, Value::NotImplemented)
+        {
+            defer_drop!(result, vm);
+            Ok(Some(result.py_bool(vm)?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
+        self.native_view(vm).py_len(vm)
+    }
+
     fn py_getitem(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
         let key = key.clone_with_heap(vm.heap);
         instance_call_dunder_sync(self.id(), "__getitem__", Some(key), vm)?
@@ -433,6 +480,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
     }
 
     fn py_delitem(&self, key: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        let instance = self.get(vm.heap);
+        if instance.native_list(vm.heap).is_some() && !class_defines(instance.class, "__delitem__", vm) {
+            return self.native_view(vm).py_delitem(key, vm);
+        }
         if let Some(result) = instance_call_dunder_sync(self.id(), "__delitem__", Some(key), vm)? {
             result.drop_with(vm);
             Ok(())
@@ -516,6 +567,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
                 ))),
             };
         }
+        if !self.get(vm.heap).native.is_phantom_object() && class_defines(self.get(vm.heap).class, "__len__", vm) {
+            return Ok(native_subclass_len(self.id(), vm)? != 0);
+        }
         self.native_view(vm).py_bool(vm)
     }
 
@@ -592,7 +646,11 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
     fn py_is_iterable(&self, vm: &VM<'h>) -> bool {
         // CPython also accepts a `__getitem__`-only class here; Monty has no
         // such fallback, so it reports not-iterable (see limitations/classes.md).
-        class_defines_not_none(self.get(vm.heap).class, "__iter__", vm)
+        let instance = self.get(vm.heap);
+        match class_dunder(instance.class, "__iter__", vm) {
+            Some(member) => !matches!(member, Value::None),
+            None => instance.native.py_is_iterable(vm),
+        }
     }
 
     fn py_is_iterator(&self, vm: &VM<'h>) -> bool {
@@ -793,7 +851,12 @@ pub(crate) fn instance_repr(self_id: HeapId, vm: &mut VM<'_>) -> RunResult<Value
 pub(crate) fn instance_str(self_id: HeapId, vm: &mut VM<'_>) -> RunResult<Value> {
     match instance_call_str_dunder(self_id, "__str__", vm)? {
         Some(s) => Ok(s),
-        None => instance_repr(self_id, vm),
+        None => match vm.heap.get(self_id) {
+            HeapData::Instance(instance) if let Some(text) = instance.native_str(vm.heap) => {
+                Ok(text.clone_with_heap(vm.heap))
+            }
+            _ => instance_repr(self_id, vm),
+        },
     }
 }
 
@@ -808,9 +871,11 @@ pub(crate) fn instance_str(self_id: HeapId, vm: &mut VM<'_>) -> RunResult<Value>
 /// bounds it with a catchable `RecursionError` — lower than CPython's depth for
 /// deep-but-finite chains, a documented divergence (`limitations/classes.md`).
 fn instance_call_str_dunder(self_id: HeapId, dunder: &'static str, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
-    let Some(result) = instance_call_dunder_sync(self_id, dunder, None, vm)? else {
+    // Only Python overrides start a new call. Native repr must share the caller's cycle guard.
+    let Some(func) = class_member(instance_class(self_id, vm), dunder, vm) else {
         return Ok(None);
     };
+    let result = call_dunder_member(self_id, func, ArgValues::Empty, vm)?;
     // CPython requires `__repr__`/`__str__` to return a `str`; reject any other
     // type with the same TypeError, dropping the offending return value.
     if result.is_str(vm.heap) {
@@ -838,6 +903,19 @@ pub(crate) fn instance_call_dunder_sync(
 ) -> RunResult<Option<Value>> {
     let args = arg.map_or(ArgValues::Empty, ArgValues::One);
     call_dunder_args_sync(self_id, dunder, args, vm)
+}
+
+/// Runs the Python length override or the inherited native descriptor and rejects negative lengths.
+pub(crate) fn native_subclass_len(id: HeapId, vm: &mut VM<'_>) -> RunResult<i64> {
+    let result = instance_call_dunder_sync(id, "__len__", None, vm)?
+        .ok_or_else(|| ExcType::type_error_no_len(&class_name(instance_class(id, vm), vm.heap, vm.interns)))?;
+    defer_drop!(result, vm);
+    let len = result.as_int(vm)?;
+    if len < 0 {
+        Err(ExcType::value_error("__len__() should return >= 0"))
+    } else {
+        Ok(len)
+    }
 }
 
 /// Validates integer conversion results, returning an exact int for bool and integer subclasses.
@@ -869,6 +947,15 @@ fn call_dunder_args_sync(
     let class_id = instance_class(self_id, vm);
     if let Some(func) = class_member(class_id, dunder, vm) {
         call_dunder_member(self_id, func, args, vm).map(Some)
+    } else if let HeapData::Instance(instance) = vm.heap.get(self_id)
+        && let TypeRef::Native(base @ (Type::List | Type::Str)) = instance.native_type(vm.heap)
+        && let Ok(key) = dunder.parse()
+        && let Some((_, AttrDef::Method(call))) = base.lookup_static_attr(key)
+    {
+        let attr = PyStr::Interned(vm.interns.intern_static(key));
+        py_attrs::call_method(base, PyValue::from_heap(self_id, vm.heap), &attr, call, args, vm)?
+            .require_synchronous(vm)
+            .map(Some)
     } else {
         args.drop_with(vm);
         Ok(None)

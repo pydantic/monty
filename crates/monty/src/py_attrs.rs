@@ -240,6 +240,20 @@ pub(crate) fn call_method<'h>(
     args: ArgValues,
     vm: &mut VM<'h>,
 ) -> RunResult<CallResult> {
+    // A list operation that returns its backing list in place must preserve the
+    // original Python receiver. Immutable results keep their native type.
+    if owner == Type::List
+        && let PyValue::Instance(instance) = &receiver
+    {
+        let result = call(&mut instance.native_view(vm), args, vm)?;
+        if let CallResult::Value(value) = &result
+            && value.is(instance.get(vm.heap).native())
+        {
+            result.drop_with(vm);
+            return Ok(CallResult::Value(instance.clone_value(vm.heap)));
+        }
+        return Ok(result);
+    }
     call_native_method(owner, &mut receiver.into_native(vm), attr, call, args, vm)
 }
 

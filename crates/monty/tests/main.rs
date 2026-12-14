@@ -664,13 +664,12 @@ fn external_function_as_itertools_callable_raises_not_implemented() {
     "#);
 }
 
-/// Most native bases are unsupported, so a native base
-/// CPython accepts is a `TypeError` (see `limitations/classes.md`). Kept as a
-/// Rust-side test because the comparative test-case suite cannot cover it.
+/// CPython accepts these bases, so the comparative test suite cannot test Monty's rejection.
 #[test]
 fn class_with_native_base_raises_type_error() {
     for (code, base) in [
-        ("type('A', (list,), {})", "list"),
+        ("type('A', (int,), {})", "int"),
+        ("type('A', (dict,), {})", "dict"),
         ("class E(ValueError):\n    pass", "ValueError"),
     ] {
         let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();

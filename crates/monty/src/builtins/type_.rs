@@ -195,6 +195,8 @@ fn class_bases(bases: &Value, vm: &VM<'_>) -> RunResult<Vec<TypeRef>> {
         return Err(ExcType::type_error_bad_arg_pos("type.__new__", 2, "tuple", got));
     };
     let mut out: Vec<TypeRef> = Vec::with_capacity(tuple.as_slice().len());
+    let mut layout = None;
+    let mut unsupported = None;
     for (index, base) in tuple.as_slice().iter().enumerate() {
         vm.heap.tracker().check_time_every(index)?;
         let Some(base) = TypeRef::from_value(base, vm.heap) else {
@@ -204,25 +206,33 @@ fn class_bases(bases: &Value, vm: &VM<'_>) -> RunResult<Vec<TypeRef>> {
             ));
         };
         let name = base.dunder_name(vm.heap, vm.interns);
-        match base {
+        let native = match base {
             TypeRef::Native(ty) if !ty.def().basetype => {
                 return Err(ExcType::type_error(format!(
                     "type '{}' is not an acceptable base type",
                     ty.name()
                 )));
             }
-            TypeRef::Native(ty) if ty.has_subclass_allocator() => {}
-            TypeRef::Class(id) if matches!(vm.heap.get(id), HeapData::Class(_)) => {}
+            TypeRef::Native(ty) if ty.has_subclass_allocator() => ty,
+            TypeRef::Class(id) if matches!(vm.heap.get(id), HeapData::Class(_)) => base.native_base(vm.heap),
             _ => {
-                return Err(ExcType::type_error(format!(
-                    "Monty does not support subclassing '{name}'"
-                )));
+                // A conflicting layout takes precedence over an unsupported base in either order.
+                unsupported.get_or_insert_with(|| name.clone());
+                base.native().unwrap_or(Type::Object)
             }
+        };
+        if native != Type::Object && layout.replace(native).is_some_and(|previous| previous != native) {
+            return Err(ExcType::type_error("multiple bases have instance lay-out conflict"));
         }
         if out.contains(&base) {
             return Err(ExcType::type_error(format!("duplicate base class {name}")));
         }
         out.push(base);
+    }
+    if let Some(name) = unsupported {
+        return Err(ExcType::type_error(format!(
+            "Monty does not support subclassing '{name}'"
+        )));
     }
     Ok(out)
 }

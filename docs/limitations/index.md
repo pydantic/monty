@@ -66,8 +66,8 @@ For compilation and runtime limits, see [resource limits](resource_limits.md).
 
 **Missing in other ways:**
 
-- User-defined exception classes, and subclasses of other native types.
-    Classes inherit only from classes defined in Python and `object`, so the built-in exception types are a fixed set.
+- User-defined exceptions and subclasses of native types other than `object`, `list`, and `str`.
+    See [class inheritance](classes.md#inheritance).
 - `compile`, `globals` and `__import__` — all raise `NameError`.
     `eval` and `exec` exist (source text only), and so does `locals()`; see [eval_exec.md](eval_exec.md).
 - The Python 3.15 builtins `frozendict` and `sentinel` are not defined.

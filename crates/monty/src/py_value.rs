@@ -694,6 +694,7 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
             if heap_ids.contains(&id) {
                 Ok(f.write_str(match self {
                     Self::List(_) | Self::Deque(_) => "[...]",
+                    Self::Instance(instance) if instance.get(vm.heap).native_list(vm.heap).is_some() => "[...]",
                     Self::Tuple(_) => "(...)",
                     Self::Dict(_) => "{...}",
                     _ => "...",

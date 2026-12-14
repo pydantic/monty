@@ -29,11 +29,15 @@ use crate::{
     py_attrs::{self, NativeMethod},
     py_value::PyValue,
     types::{
-        Bytes, BytesIterator, CmpOrder, Complex, HeapStr, Instance, LazyHeapSet, LongInt, Property, PyTrait, Type,
-        TypeRef,
+        Bytes, BytesIterator, CmpOrder, Complex, HeapStr, Instance, LazyHeapSet, List, LongInt, Property, PyTrait,
+        Type, TypeRef,
         bytes::PyBytes,
         decimal,
-        instance::{class_defines, instance_getattr, instance_str, instance_user_eq, subclass_overrides},
+        instance::{
+            class_defines, instance_call_dunder_sync, instance_getattr, instance_str, instance_user_eq,
+            subclass_overrides,
+        },
+        list::list_storage_id,
         long_int::{
             PyInt, bigint_cmp_f64, bigint_cmp_i64, bigint_divmod_tuple, bigint_eq_f64, bigint_eq_i64, i64_cmp_f64,
         },
@@ -392,7 +396,7 @@ impl<'h> PyTrait<'h> for Value {
             (Self::Ref(id1), Self::Ref(id2)) => {
                 let order = cmp_heap_pair(*id1, *id2, vm)?;
                 if order == CmpOrder::Incomparable {
-                    decimal_cmp_or_incomparable(self, other, vm)
+                    cmp_string_or_decimal(self, other, vm)
                 } else {
                     Ok(order)
                 }
@@ -434,7 +438,7 @@ impl<'h> PyTrait<'h> for Value {
             (Self::Ref(id1), Self::InternBytes(b2)) if let HeapData::Bytes(b1) = vm.heap.get(*id1) => {
                 Ok(CmpOrder::Ordered(b1.as_slice().cmp(interns.get_bytes(*b2))))
             }
-            _ => decimal_cmp_or_incomparable(self, other, vm),
+            _ => cmp_string_or_decimal(self, other, vm),
         }
     }
 
@@ -499,6 +503,9 @@ impl<'h> PyTrait<'h> for Value {
     /// For lists/deques, tries user `__radd__` before native extension from an iterable.
     /// A reflected result replaces the value; native extension preserves the container's identity.
     fn py_iadd_impl(&mut self, other: &Self, vm: &mut VM<'_>) -> RunResult<bool> {
+        if let Some(id) = self.list_subclass_id(vm.heap) {
+            return self.inplace_list_op(id, "__iadd__", other, vm);
+        }
         // CPython tries numeric addition, including the RHS's `__radd__`, before
         // sequence in-place concatenation. A user operand can therefore replace
         // the assigned value even if it is iterable; aliases keep the original container.
@@ -523,6 +530,9 @@ impl<'h> PyTrait<'h> for Value {
     /// For lists/deques, tries user `__rmul__` before native repetition through `__index__`.
     /// A reflected result replaces the value; native repetition preserves the container's identity.
     fn py_imul_impl(&mut self, other: &Self, vm: &mut VM<'_>) -> RunResult<bool> {
+        if let Some(id) = self.list_subclass_id(vm.heap) {
+            return self.inplace_list_op(id, "__imul__", other, vm);
+        }
         // CPython tries numeric multiplication, including the RHS's `__rmul__`, before
         // sequence in-place repetition. A user operand can therefore replace
         // the assigned value even if it implements `__index__`; aliases keep the original container.
@@ -878,6 +888,14 @@ fn cmp_heap_pair(id1: HeapId, id2: HeapId, vm: &mut VM<'_>) -> RunResult<CmpOrde
             cmp_item_seqs(a_items.into_inner(), b_items, vm)
         }
         (HeapReadOutput::List(a), HeapReadOutput::List(b)) => a.py_cmp(&b, vm),
+        (HeapReadOutput::Instance(_), _) | (_, HeapReadOutput::Instance(_)) => {
+            let a = list_storage_id(id1, vm.heap).and_then(|id| vm.heap.read_as::<List>(id));
+            let b = list_storage_id(id2, vm.heap).and_then(|id| vm.heap.read_as::<List>(id));
+            match (a, b) {
+                (Some(a), Some(b)) => a.py_cmp(&b, vm),
+                _ => Ok(CmpOrder::Incomparable),
+            }
+        }
         (HeapReadOutput::Deque(a), HeapReadOutput::Deque(b)) => a.py_cmp(&b, vm),
         (HeapReadOutput::Date(a), HeapReadOutput::Date(b)) => {
             Ok(CmpOrder::from_total(a.get(vm.heap).partial_cmp(b.get(vm.heap))))
@@ -892,11 +910,13 @@ fn cmp_heap_pair(id1: HeapId, id2: HeapId, vm: &mut VM<'_>) -> RunResult<CmpOrde
     }
 }
 
-/// The ordering of a pair with a `Decimal` operand, `Incomparable` for any other pair.
-///
-/// Tried only once the common types have missed, keeping them off this check.
-fn decimal_cmp_or_incomparable(lhs: &Value, rhs: &Value, vm: &mut VM<'_>) -> RunResult<CmpOrder> {
-    Ok(decimal::py::cmp_order(lhs, rhs, vm)?.unwrap_or(CmpOrder::Incomparable))
+/// Handles string subclasses and Decimal after the ordinary representations have missed.
+fn cmp_string_or_decimal(lhs: &Value, rhs: &Value, vm: &mut VM<'_>) -> RunResult<CmpOrder> {
+    if let (Some(lhs), Some(rhs)) = (lhs.as_str(vm), rhs.as_str(vm)) {
+        Ok(CmpOrder::Ordered(lhs.cmp(rhs)))
+    } else {
+        Ok(decimal::py::cmp_order(lhs, rhs, vm)?.unwrap_or(CmpOrder::Incomparable))
+    }
 }
 
 /// `Value` releases its (possible) heap reference through any [`ContainsHeap`]
@@ -991,6 +1011,34 @@ impl Value {
                 TypeRef::Class(class_id)
             }
             _ => self.py_type(vm),
+        }
+    }
+
+    pub(crate) fn str_subclass_storage<'a>(&self, heap: &'a Heap) -> Option<&'a Self> {
+        self.get_as::<Instance>(heap)?.native_str(heap)
+    }
+
+    pub(crate) fn native_subclass_id(&self, heap: &Heap) -> Option<HeapId> {
+        let instance = self.get_as::<Instance>(heap)?;
+        if !matches!(instance.native_type(heap), TypeRef::Native(Type::List | Type::Str)) {
+            return None;
+        }
+        self.ref_id()
+    }
+
+    pub(crate) fn list_subclass_id(&self, heap: &Heap) -> Option<HeapId> {
+        let id = self.ref_id()?;
+        matches!(heap.get(id), HeapData::Instance(instance) if instance.native_list(heap).is_some()).then_some(id)
+    }
+
+    fn inplace_list_op(&mut self, id: HeapId, name: &'static str, other: &Self, vm: &mut VM<'_>) -> RunResult<bool> {
+        let result = instance_call_dunder_sync(id, name, Some(other.clone_with_heap(vm.heap)), vm)?;
+        match result {
+            None | Some(Self::NotImplemented) => Ok(false),
+            Some(result) => {
+                mem::replace(self, result).drop_with(vm);
+                Ok(true)
+            }
         }
     }
 
@@ -2069,6 +2117,7 @@ impl Value {
                     heap.inc_ref(*heap_id);
                     Some(EitherStr::Heap(*heap_id))
                 }
+                HeapData::Instance(instance) => instance.native_str(heap)?.clone_either_str(heap),
                 _ => None,
             },
             _ => None,
@@ -2104,7 +2153,10 @@ impl Value {
         match self {
             Self::InternString(string_id) => Some(interns.get_str(*string_id)),
             Self::InlineString(text) => Some(text.as_str()),
-            _ => self.get_as::<HeapStr>(heap).map(HeapStr::as_str),
+            _ => self
+                .get_as::<HeapStr>(heap)
+                .map(HeapStr::as_str)
+                .or_else(|| self.str_subclass_storage(heap)?.as_str_heap(heap, interns)),
         }
     }
 
@@ -2130,7 +2182,11 @@ impl Value {
     pub fn is_str(&self, heap: &Heap) -> bool {
         match self {
             Self::InternString(_) | Self::InlineString(_) => true,
-            Self::Ref(heap_id) => matches!(heap.get(*heap_id), HeapData::Str(_)),
+            Self::Ref(heap_id) => match heap.get(*heap_id) {
+                HeapData::Str(_) => true,
+                HeapData::Instance(instance) => instance.native_str(heap).is_some(),
+                _ => false,
+            },
             _ => false,
         }
     }
@@ -2201,8 +2257,7 @@ pub(crate) fn eq_str(s: &str, other: &Value, vm: &VM<'_>) -> Option<bool> {
     match other {
         Value::InternString(id) => Some(s == vm.interns.get_str(*id)),
         Value::InlineString(text) => Some(s.as_bytes() == text.as_bytes()),
-        Value::Ref(id) if let HeapData::Str(o) = vm.heap.get(*id) => Some(s == o.as_str()),
-        _ => None,
+        _ => other.as_str(vm).map(|text| s == text),
     }
 }
 
