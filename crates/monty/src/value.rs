@@ -132,6 +132,7 @@ pub(crate) struct PreparedMethod {
 
 impl serde::Serialize for PreparedMethod {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // Static string IDs can change between builds that read the same dump version.
         let name: &'static str = self.name.into();
         (self.owner, name).serialize(serializer)
     }
@@ -141,6 +142,7 @@ impl<'de> serde::Deserialize<'de> for PreparedMethod {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let (owner, name) = <(Type, String)>::deserialize(deserializer)?;
         let name = name.parse().map_err(D::Error::custom)?;
+        // Rebuild each suspended call's handler here so invocation needs no second lookup.
         match owner.lookup_static_attr(name) {
             Some((_, py_attrs::AttrDef::Method(call))) => Ok(Self { owner, name, call }),
             _ => Err(D::Error::custom("unknown prepared native method")),
@@ -333,7 +335,7 @@ impl<'h> PyTrait<'h> for Value {
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'_>) -> RunResult<Option<bool>> {
         match self {
-            // `Undefined` is a sentinel and is never equal to anything.
+            // Neither internal stack value participates in Python equality.
             Self::Undefined | Self::PreparedMethod(..) => Ok(Some(false)),
 
             Self::None => Ok(matches!(other, Self::None).then_some(true)),

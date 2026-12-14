@@ -1644,6 +1644,8 @@ impl<'h> VM<'h> {
                 }
                 Opcode::PrepareCallAttr => {
                     let name = StringId::from_index(self.current_frame.fetch_u16());
+                    // The fast path saves the target directly. Dynamic lookup can start a getter
+                    // frame or suspend for the host, so finish lookup before running argument code.
                     if !self.try_prepare_call_attr(name) {
                         handle_call_result!(self, self.prepare_dynamic_call_attr(name));
                     }

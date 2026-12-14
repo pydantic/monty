@@ -298,11 +298,14 @@ impl<'h> VM<'h> {
         this.call_function(callable, args)
     }
 
-    /// Save a module function or an immutable native binding without constructing a bound method.
+    /// Save the target without running a getter or constructing a bound method.
+    /// On a miss, leave the receiver on the stack for `prepare_dynamic_call_attr`.
     pub(super) fn try_prepare_call_attr(&mut self, name: StringId) -> bool {
         if let Value::Ref(id) = self.peek() {
             match self.heap.get(*id) {
+                // Module attributes don't bind `self`. Save the value now in case an argument reassigns it.
                 HeapData::Module(module) => {
+                    // Ordinary lookup supplies the module-specific error on a miss and runs property getters.
                     let Some(target) = module.attr_value(self.interns.get_str(name), self) else {
                         return false;
                     };
@@ -314,6 +317,7 @@ impl<'h> VM<'h> {
                     self.push(target);
                     return true;
                 }
+                // Instance attributes can shadow methods, even when the name matches a native method.
                 HeapData::Instance(_) => return false,
                 _ => {}
             }
@@ -330,6 +334,7 @@ impl<'h> VM<'h> {
     pub(super) fn prepare_dynamic_call_attr(&mut self, name: StringId) -> RunResult<CallResult> {
         let attr = PyStr::Interned(name);
         let receiver = self.peek();
+        // These markers report TextIOWrapper but have no file methods. Fail before evaluating arguments.
         if matches!(
             receiver,
             Value::Marker(Marker(StaticStrings::Stdout | StaticStrings::Stderr))
@@ -342,7 +347,8 @@ impl<'h> VM<'h> {
             && matches!(self.heap.get(id), HeapData::Instance(_))
         {
             let (implicit, result) = resolve_attribute(id, &attr, true, self)?;
-            // An ordinary method already has its implicit argument in the right slot.
+            // An ordinary method keeps `self` in place. A class method needs the class instead,
+            // and instance attributes and getter results take no implicit argument.
             if implicit != Some(id) {
                 let value = implicit.map_or(Value::Undefined, |id| {
                     self.heap.inc_ref(id);
@@ -356,7 +362,8 @@ impl<'h> VM<'h> {
         let mut guard = DropGuard::new(receiver, self);
         let (receiver, vm) = guard.as_parts();
         match receiver.py_getattr(&attr, vm)? {
-            // A lazy host method is one MethodCall carrying all its arguments.
+            // An effect-free host lookup in call position becomes one MethodCall with all the arguments.
+            // Lookups with a pending effect must suspend here, before argument evaluation.
             CallResult::AttrLookup { effect: None, .. } => {
                 let (receiver, vm) = guard.into_parts();
                 vm.stack[slot] = receiver;
@@ -371,25 +378,32 @@ impl<'h> VM<'h> {
         }
     }
 
-    /// An exact method can reuse its handler. Other immutable bindings dispatch by name.
+    /// Return `None` when lookup must run now, or `Some(Undefined)` when the binding is fixed
+    /// but invocation still needs the receiver's by-name dispatch. Exact methods save the handler.
     fn direct_method(&self, name_id: StringId) -> Option<Value> {
         let name = self.interns.static_string(name_id)?;
         let receiver = self.peek();
         let ty = match receiver {
             Value::Builtin(Builtins::Type(ty)) => return class_method_target(*ty, name),
             Value::Ref(id) => match self.heap.get(*id) {
+                // These lookups depend on the class, instance or host, not just the native type.
+                // In particular, a named tuple field can shadow a tuple method.
                 HeapData::Class(_)
                 | HeapData::Instance(_)
                 | HeapData::HostClass(_)
                 | HeapData::HostClassType(_)
                 | HeapData::Super(_)
                 | HeapData::NamedTuple(_) => return None,
+                // `list[int].append` calls the unbound descriptor on `list`. A typing form's
+                // origin can instead be a host class whose lookup suspends.
                 HeapData::GenericAlias(alias) => match alias.origin() {
                     AliasOrigin::Builtin(origin) => return class_method_target(origin, name),
                     AliasOrigin::Special(_) => return None,
                 },
+                // `dict`, `defaultdict` and `Counter` share storage but have different method tables.
                 HeapData::Dict(dict) => dict.kind_type(),
                 data => {
+                    // Native context managers can implement these hooks without a method table entry.
                     if matches!(name, StaticStrings::Enter | StaticStrings::Exit)
                         && receiver.py_value(self).py_is_context_manager(self)
                     {
@@ -398,6 +412,7 @@ impl<'h> VM<'h> {
                     data.py_type().native()?
                 }
             },
+            // Don't select a TextIOWrapper handler for a stream marker.
             Value::Marker(Marker(StaticStrings::Stdout | StaticStrings::Stderr)) => return None,
             other => other.py_type(self).native()?,
         };
@@ -405,7 +420,9 @@ impl<'h> VM<'h> {
             (owner, AttrDef::Method(call)) if ty == owner => {
                 Some(Value::PreparedMethod(PreparedMethod { owner, name, call }))
             }
+            // Inherited methods may need a subtype adapter. Class methods bind the receiver's class.
             (_, AttrDef::Method(_) | AttrDef::ClassMethod(_) | AttrDef::StaticMethod(_)) => Some(Value::Undefined),
+            // A value may be callable, but only after its getter has run.
             (_, AttrDef::Value(_) | AttrDef::Accessor(_)) => None,
         }
     }
@@ -433,6 +450,7 @@ impl<'h> VM<'h> {
                 call(&mut receiver.py_value(vm), args, vm)
             }
             Some(Value::Undefined) => {
+                // Repeating host lookup here could select an attribute set by an argument.
                 if let Some(object_id) = host_method_id(&receiver, self) {
                     receiver.drop_with(self);
                     Ok(CallResult::MethodCall {
@@ -445,6 +463,7 @@ impl<'h> VM<'h> {
                 }
             }
             Some(target) => {
+                // Only an unbound method needs an implicit argument. A getter may already have bound it.
                 let args = match receiver {
                     Value::Undefined => args,
                     implicit => args.prepend(implicit),
@@ -466,12 +485,8 @@ impl<'h> VM<'h> {
         self.call_attr(obj, name_id, args)
     }
 
-    /// Executes `CallAttrKw` opcode.
-    ///
-    /// Reads `kw_count` keyword name operands from the instruction stream,
-    /// pops the keyword values, positional args, and object from the stack,
-    /// builds the appropriate `ArgValues`, and calls the attribute.
-    /// Returns a `CallResult` which may indicate an OS or external call.
+    /// `CallPreparedAttr` shares the inline keyword encoding of `CallAttrKw` from older dumps.
+    /// Only the prepared form has a target between the receiver and the arguments.
     pub(super) fn exec_call_attr_kw(
         &mut self,
         name_id: StringId,
@@ -479,6 +494,7 @@ impl<'h> VM<'h> {
         kw_count: usize,
         prepared: bool,
     ) -> Result<CallResult, RunError> {
+        // Prepared positional calls use this opcode too. Keep one or two arguments inline.
         if kw_count == 0 {
             let args = self.pop_n_args(pos_count);
             return self.invoke_stack_attr(name_id, args, prepared);
@@ -526,9 +542,8 @@ impl<'h> VM<'h> {
         self.call_function_extended(callable, args_tuple, kwargs)
     }
 
-    /// Executes `CallAttrExtended` opcode.
-    ///
-    /// Handles method calls with `*args` and/or `**kwargs` unpacking.
+    /// Unpack `*args` and `**kwargs` for `CallPreparedAttrExtended` or the older `CallAttrExtended`.
+    /// Older dumps have only the receiver below the arguments.
     pub(super) fn exec_call_attr_extended(
         &mut self,
         name_id: StringId,
@@ -1575,6 +1590,7 @@ fn dispatch_dunder(
 
 /// A type or generic alias calls instance descriptors unbound, not on the class itself.
 fn class_method_target(ty: Type, name: StaticStrings) -> Option<Value> {
+    // `call_on_class` implements `__class_getitem__` for subscriptable types outside the method table.
     (name == StaticStrings::ClassGetitem && ty.has_class_getitem()
         || matches!(
             ty.lookup_static_attr(name),

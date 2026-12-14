@@ -2639,6 +2639,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         // happens once per method call rather than at every emit-site below.
         let name_idx = check_name_index_u16(attr, call_pos)?;
 
+        // Lookup can raise before any argument runs. Attribute the error to the call, not the receiver.
         self.code.set_location(call_pos, None);
         let unpacking = matches!(
             args,
@@ -2657,6 +2658,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
             self.code.emit_u16(Opcode::PrepareCallAttr, name_idx)?;
         }
         if unpacking {
+            // Keep the receiver directly below the unpacked arguments, where MethodDictMerge expects it.
             // [original, implicit, target] -> [implicit, target, original]
             self.code.emit(Opcode::Rot3)?;
             self.code.emit(Opcode::Rot3)?;
