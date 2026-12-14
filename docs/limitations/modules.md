@@ -18,6 +18,7 @@ Assigning a native module's attributes raises `AttributeError`, as in `sys.x = 1
 | --------------- | ------------------------------------- |
 | `_io`           | [io.md](io.md)                        |
 | `annotationlib` | [annotationlib.md](annotationlib.md)  |
+| `ast`           | [ast.md](ast.md)                      |
 | `asyncio`       | [asyncio.md](asyncio.md)              |
 | `base64`        | [base64.md](base64.md)                |
 | `binascii`      | [base64.md](base64.md)                |
