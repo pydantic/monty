@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
-    builtins::{Builtins, object::object_method, type_::run_init_subclass},
+    builtins::{object::object_method, type_::run_init_subclass},
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
@@ -20,6 +20,7 @@ use crate::{
     heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId},
     intern::StaticStrings,
     modules::{ModuleFunctions, dataclasses},
+    py_attrs::{AttrDef, NativeMethod},
     types::Tuple,
     value::Value,
 };
@@ -200,14 +201,32 @@ pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> At
             None if name == "__module__" => {
                 AttributeResolution::Resolved(Value::InternString(vm.interns.intern_static(StaticStrings::DunderMain)))
             }
+            None if let Some(method) = inherited_method(instance.native_type(vm.heap), id, name, vm) => {
+                AttributeResolution::Resolved(method)
+            }
             None => object_method(name).map_or(AttributeResolution::Missing, |f| {
-                let function = Value::Builtin(Builtins::Function(f));
+                let function = Value::from(f);
                 AttributeResolution::Resolved(match implicit_receiver(name, id, class_id) {
                     Some(receiver) => bind_method(&function, receiver, vm),
                     None => function,
                 })
             }),
         }
+    }
+}
+
+/// Resolve a native method on the backing type after Python attributes have had
+/// their turn. Only instance methods bind the original Python receiver.
+fn inherited_method(base: TypeRef, id: HeapId, name: &str, vm: &VM<'_>) -> Option<Value> {
+    let key = name.parse().ok()?;
+    let (owner, attr) = base.native()?.lookup_static_attr(key)?;
+    match attr {
+        AttrDef::StaticMethod(_) => Some(NativeMethod::static_method(owner, key, vm)),
+        AttrDef::Method(_) => {
+            vm.heap.inc_ref(id);
+            Some(NativeMethod::descriptor(owner, key, Some(Value::Ref(id)), vm))
+        }
+        _ => None,
     }
 }
 

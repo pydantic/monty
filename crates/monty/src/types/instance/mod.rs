@@ -8,7 +8,7 @@ use super::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, descriptor};
 use crate::{
     args::{ArgValues, KwargsValues},
     boundary_uuid::create_uuid,
-    builtins::{Builtins, object::PyObject},
+    builtins::object::PyObject,
     bytecode::{CallResult, RunReentryGuard, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
@@ -844,7 +844,9 @@ fn call_int_dunder(self_id: HeapId, dunder: &'static str, vm: &mut VM<'_>) -> Ru
 
 /// Validates integer protocol results without invoking another conversion hook.
 pub(crate) fn validate_int_result(result: Value, dunder: &str, owner: &str, vm: &mut VM<'_>) -> RunResult<Value> {
-    if result.is_instance(vm.heap) && let Some(integer) = result.as_py_int(vm) {
+    if result.is_instance(vm.heap)
+        && let Some(integer) = result.as_py_int(vm)
+    {
         let value = integer.to_value(vm.heap);
         drop(integer);
         result.drop_with(vm);
