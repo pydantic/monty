@@ -35,7 +35,7 @@ use crate::{
         CmpOrder, Complex, LazyHeapSet, LongInt, NamedTuple, PyTrait, Tuple, Type, TypeRef, long_int::PyInt,
         sequence::SequenceItems, str::PyStr,
     },
-    value::{EitherStr, Value},
+    value::{EitherStr, Owned, Value},
 };
 
 /// Allocates `decimal` on the heap.
@@ -622,7 +622,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Decimal> {
         self.round(ndigits, vm).map(Some)
     }
 
-    fn py_int_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<PyInt>> {
+    fn py_int_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Owned<PyInt<'h>>>> {
         self.to_py_int(Rounding::Down, vm).map(Some)
     }
 
@@ -743,12 +743,15 @@ impl<'h> HeapObjectRead<'h, Decimal> {
 
     /// `int(d)`, `math.floor(d)` and friends: an exact integer rounded with `rounding`.
     fn to_int_value(&self, rounding: Rounding, vm: &mut VM<'h>) -> RunResult<Value> {
-        self.to_py_int(rounding, vm).map(PyInt::into_value)
+        self.to_py_int(rounding, vm).map(Owned::into_value)
     }
 
-    fn to_py_int(&self, rounding: Rounding, vm: &mut VM<'h>) -> RunResult<PyInt> {
+    fn to_py_int(&self, rounding: Rounding, vm: &mut VM<'h>) -> RunResult<Owned<PyInt<'h>>> {
         let int = self.get(vm.heap).to_integer(rounding, vm.heap.tracker())?;
-        Ok(PyInt::from_bigint(int, vm.heap))
+        Ok(LongInt::new(int)
+            .into_value(vm.heap)
+            .try_into_view(vm)
+            .expect("decimal converted to int"))
     }
 
     /// Calls a `Decimal` method.

@@ -35,7 +35,7 @@ use crate::{
         long_int::{PyInt, check_bits_str_digits_limit},
         str::StringRepr,
     },
-    value::{VALUE_SIZE, Value},
+    value::{Owned, VALUE_SIZE, Value},
 };
 
 /// Renders `template % args` for a `str` template.
@@ -852,19 +852,19 @@ fn format_integer<T: Target>(
     vm: &mut VM<'_>,
 ) -> RunResult<T::Output> {
     if let Some(integer) = value.as_py_int(vm) {
-        return render_integer::<T>(integer, base, conversion, spec, vm);
+        return render_integer::<T>(&integer, base, conversion, spec, vm);
     }
     let operand = integer_operand(value, conversion, argument, vm)?;
     defer_drop!(operand, vm);
-    render_integer::<T>(operand.as_borrowed(), base, conversion, spec, vm)
+    render_integer::<T>(operand, base, conversion, spec, vm)
 }
 
-fn render_integer<T: Target>(
-    operand: PyInt<&Value>,
+fn render_integer<'h, T: Target>(
+    operand: &PyInt<'h>,
     base: u32,
     conversion: u8,
     spec: &Directive,
-    vm: &VM<'_>,
+    vm: &VM<'h>,
 ) -> RunResult<T::Output> {
     // CPython checks this once the operand is an int, before rendering digits.
     if spec
@@ -899,7 +899,12 @@ fn render_integer<T: Target>(
 }
 
 /// Decimal directives try `__int__` before falling back to `__index__`.
-fn integer_operand(value: &Value, conversion: u8, argument: &FormatArgument, vm: &mut VM<'_>) -> RunResult<PyInt> {
+fn integer_operand<'h>(
+    value: &Value,
+    conversion: u8,
+    argument: &FormatArgument,
+    vm: &mut VM<'h>,
+) -> RunResult<Owned<PyInt<'h>>> {
     let decimal = matches!(conversion, b'd' | b'i' | b'u');
     if decimal && let Some(integer) = value.py_int_impl(vm)? {
         return Ok(integer);

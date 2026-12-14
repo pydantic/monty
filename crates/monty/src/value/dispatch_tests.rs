@@ -226,3 +226,62 @@ fn unsupported_protocols_report_errors_and_release_owned_arguments() {
         assert!(vm.heap.read_ptr(payload_id).try_entry(vm.heap).is_none());
     });
 }
+
+#[test]
+fn owned_views_preserve_storage_and_release_readers() {
+    fn round_trip<'h, T: owned::ValueView<'h>>(value: Value, vm: &mut VM<'h>, inspect: impl FnOnce(&T, &VM<'h>)) {
+        assert_eq!(mem::size_of::<Owned<T>>(), mem::size_of::<T>());
+        let identity = value.id();
+        let id = value.ref_id();
+        let view = value.try_into_view::<T>(vm).unwrap();
+        inspect(&view, vm);
+        let value = view.into_value();
+        assert!(value.id() == identity);
+        value.drop_with(vm);
+        if let Some(id) = id {
+            assert!(vm.heap.read_ptr(id).try_entry(vm.heap).is_none());
+        }
+    }
+
+    with_vm(|vm, ids| {
+        for value in [
+            Value::Int(-7),
+            Value::InternLongInt(ids.integer),
+            LongInt::new(BigInt::from(1_u128 << 100)).into_value(vm.heap),
+        ] {
+            let expected = value.as_long_int(vm).cloned().unwrap_or_else(|| BigInt::from(-7));
+            round_trip::<PyInt>(value, vm, |int, vm| assert_eq!(*int.as_bigint(vm), expected));
+        }
+        for value in [
+            Value::InlineString(InlineStr::new("aé🐍b").unwrap()),
+            Value::InternString(ids.string),
+            allocate_string_on_heap("aé🐍b", vm.heap),
+        ] {
+            round_trip::<PyStr>(value, vm, |text, vm| assert_eq!(text.as_str(vm), "aé🐍b"));
+        }
+        for value in [
+            Value::InternBytes(ids.bytes),
+            Bytes::allocate(b"a\0\xff".to_vec(), vm.heap),
+        ] {
+            round_trip::<PyBytes>(value, vm, |bytes, vm| assert_eq!(bytes.as_slice(vm), b"a\0\xff"));
+        }
+    });
+}
+
+#[test]
+fn failed_projections_return_the_owner_and_cleanup_releases_the_last_reference() {
+    with_vm(|vm, _| {
+        let value = Bytes::allocate(vec![1, 2, 3], vm.heap);
+        let id = value.ref_id().unwrap();
+        let Err(value) = value.try_into_view::<PyInt>(vm) else {
+            panic!("bytes accepted as int")
+        };
+        let Err(value) = value.try_into_view::<PyStr>(vm) else {
+            panic!("bytes accepted as str")
+        };
+        let bytes = value.try_into_view::<PyBytes>(vm).unwrap();
+        assert_eq!(bytes.as_slice(vm), &[1, 2, 3]);
+        bytes.drop_with(vm);
+        assert!(vm.heap.read_ptr(id).try_entry(vm.heap).is_none());
+    });
+}

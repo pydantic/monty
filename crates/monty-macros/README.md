@@ -155,11 +155,11 @@ The attribute annotations are:
 
 `Receiver` declares the native receiver projected from `&Value`:
 `HeapRead<'heap, T>`, `HeapReadMut<'heap, T>`, `HeapObjectRead<'heap, T>`,
-`PyStr<'heap>`, `PyBytes<'heap>`, `PyIntRead<'heap>`, `f64`, or `bool`.
+`PyStr<'heap>`, `PyBytes<'heap>`, `PyInt<'heap>`, `f64`, or `bool`.
 Heap methods can take `&HeapRead`, `&HeapReadMut`, or `&HeapObjectRead`; existing handlers may also take
 `&mut HeapObjectRead` when they need the guard itself mutably.
 String, bytes, and integer handlers take shared references to their logical views.
-In particular, integer handlers use `PyIntRead` to cover both small and heap integers; an `i64` receiver is unsupported.
+In particular, integer handlers use `PyInt` to cover both small and heap integers; an `i64` receiver is unsupported.
 Immediate float and bool receivers are passed by value.
 Tables shared by native types with different payloads can use `Value` as the receiver.
 An incompatible native view raises `TypeError` and releases the arguments.

@@ -20,7 +20,7 @@ use crate::{
         LazyHeapSet, LongInt, PyTrait, Type, TypeRef,
         bytes::PyBytes,
         file::unloaded_iteration_error,
-        long_int::PyIntRead,
+        long_int::PyInt,
         py_trait::PyObjectIdentity,
         str::{PyStr, string_repr_fmt},
     },

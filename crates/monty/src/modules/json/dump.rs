@@ -17,7 +17,7 @@ use crate::{
     heap::{ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapRead, HeapReadOutput, HeapReader},
     sorting::{apply_permutation, sort_indices},
     string_builder::StringBuilder,
-    types::{Dict, PyTrait, TypeRef, long_int::PyIntRead, sequence::SequenceItems},
+    types::{Dict, PyTrait, TypeRef, long_int::PyInt, sequence::SequenceItems},
     value::Value,
 };
 
@@ -489,8 +489,8 @@ impl<'h> Encoder<'_, 'h> {
             Value::None => Ok(self.out.push_str("null")?),
             Value::Bool(true) => Ok(self.out.push_str("true")?),
             Value::Bool(false) => Ok(self.out.push_str("false")?),
-            Value::Int(n) => PyIntRead::Small(n).write_decimal(&mut self.out, self.vm),
-            Value::InternLongInt(id) => PyIntRead::Interned(id).write_decimal(&mut self.out, self.vm),
+            Value::Int(n) => PyInt::Small(n).write_decimal(&mut self.out, self.vm),
+            Value::InternLongInt(id) => PyInt::Interned(id).write_decimal(&mut self.out, self.vm),
             Value::Float(value) => serialize_float(value, &mut self.out, self.config),
             Value::InlineString(ref text) => {
                 write_json_string(text.as_str(), &mut self.out, self.config.ensure_ascii())
@@ -499,7 +499,7 @@ impl<'h> Encoder<'_, 'h> {
                 write_json_string(self.vm.interns.get_str(id), &mut self.out, self.config.ensure_ascii())
             }
             _ => match value.read_heap(self.vm) {
-                Some(HeapReadOutput::LongInt(int)) => PyIntRead::Heap(int).write_decimal(&mut self.out, self.vm),
+                Some(HeapReadOutput::LongInt(int)) => PyInt::Heap(int).write_decimal(&mut self.out, self.vm),
                 Some(HeapReadOutput::Str(text)) => write_json_string(
                     text.get(self.vm.heap).as_str(),
                     &mut self.out,
@@ -755,7 +755,7 @@ fn write_json_key(key: &Value, out: &mut StringBuilder<'_>, config: &JsonDumpsCo
         Value::None => out.push_str("null")?,
         Value::Bool(true) => out.push_str("true")?,
         Value::Bool(false) => out.push_str("false")?,
-        _ if let Some(integer) = PyIntRead::from_value(key, vm) => integer.write_decimal(out, vm)?,
+        _ if let Some(integer) = PyInt::from_value(key, vm) => integer.write_decimal(out, vm)?,
         Value::Float(value) => serialize_float(value, out, config)?,
         _ => return Err(ExcType::json_invalid_key_error(&key.py_type_name(vm))),
     }

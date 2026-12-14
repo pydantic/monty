@@ -21,7 +21,7 @@ use crate::{
         dataclasses,
     },
     types::{long_int::PyInt, str::PyStr},
-    value::Value,
+    value::{Owned, Value},
 };
 
 /// An instance of a user-defined class.
@@ -226,7 +226,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
         instance_call_dunder_sync(self.id(), "__round__", arg, vm)
     }
 
-    fn py_int_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<PyInt>> {
+    fn py_int_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Owned<PyInt<'h>>>> {
         call_int_dunder(self.id(), "__int__", vm)
     }
 
@@ -386,7 +386,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
     ///
     /// Runs synchronously like the other dunders here, so an `__index__` that
     /// calls an external/OS function raises rather than suspending.
-    fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<PyInt>> {
+    fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Owned<PyInt<'h>>>> {
         call_int_dunder(self.id(), "__index__", vm)
     }
 
@@ -708,11 +708,11 @@ pub(crate) fn instance_call_dunder_sync(
 }
 
 /// Validates integer conversion results, normalizing the permitted bool subclass.
-fn call_int_dunder(self_id: HeapId, dunder: &'static str, vm: &mut VM<'_>) -> RunResult<Option<PyInt>> {
+fn call_int_dunder<'h>(self_id: HeapId, dunder: &'static str, vm: &mut VM<'h>) -> RunResult<Option<Owned<PyInt<'h>>>> {
     match instance_call_dunder_sync(self_id, dunder, None, vm)? {
         None => Ok(None),
-        Some(Value::Bool(b)) => Ok(Some(PyInt::small(i64::from(b)))),
-        Some(result) => match PyInt::try_from_value(result, vm) {
+        Some(Value::Bool(b)) => Ok(Some(Owned::small(i64::from(b)))),
+        Some(result) => match result.try_into_view::<PyInt>(vm) {
             Ok(integer) => Ok(Some(integer)),
             Err(result) => {
                 defer_drop!(result, vm);

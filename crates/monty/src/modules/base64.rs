@@ -439,14 +439,17 @@ fn call_a85encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         pad,
         adobe,
     } = A85EncodeArgs::from_args(args, vm)?;
-    defer_drop!(b, vm);
     defer_drop!(foldspaces, vm);
     defer_drop!(wrapcol, vm);
     defer_drop!(pad, vm);
     defer_drop!(adobe, vm);
 
     // Coerce the input before testing flags. CPython only tests `pad` for a partial group.
-    let input = PyBytes::from_value(b, vm).ok_or_else(|| ExcType::type_error_bytes_like(b.py_type_name(vm)))?;
+    let input = b.try_into_view::<PyBytes>(vm).map_err(|value| {
+        defer_drop!(value, vm);
+        ExcType::type_error_bytes_like(value.py_type_name(vm))
+    })?;
+    defer_drop!(input, vm);
     let fold = foldspaces.py_bool(vm)?;
     let keep_padding = input.as_slice(vm).len() % 4 != 0 && pad.py_bool(vm)?;
     let adobe = adobe.py_bool(vm)?;

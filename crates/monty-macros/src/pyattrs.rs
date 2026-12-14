@@ -254,7 +254,7 @@ fn project_receiver(ty: &Type) -> syn::Result<TokenStream> {
     let segment = path.path.segments.last().expect("type paths are nonempty");
     let (variant, value) = match segment.ident.to_string().as_str() {
         "Value" => return Ok(quote!(Some(this))),
-        "PyStr" | "PyBytes" | "PyIntRead" => {
+        "PyStr" | "PyBytes" | "PyInt" => {
             let name = &segment.ident;
             return Ok(quote!(#name::from_value(this, vm).as_mut()));
         }
@@ -375,7 +375,7 @@ mod tests {
             ),
         ] {
             let input = syn::parse_str(&format!(
-                "impl PyAttrs for Methods {{ type Receiver = PyIntRead<'h>; {members} }}"
+                "impl PyAttrs for Methods {{ type Receiver = PyInt<'h>; {members} }}"
             ))
             .unwrap();
             let error = expand(options.parse().unwrap(), input).unwrap_err();

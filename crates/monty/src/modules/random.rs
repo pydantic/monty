@@ -40,7 +40,7 @@ use crate::{
         random::{Mt19937, RandomTarget, SEED_BYTES, seed_key_from_value},
         tuple::TupleVec,
     },
-    value::{VALUE_SIZE, Value, float_pow},
+    value::{Owned, VALUE_SIZE, Value, float_pow},
 };
 
 /// `random` module functions, each also a method of `random.Random`.
@@ -576,7 +576,7 @@ fn randrange(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResul
             return Err(ExcType::type_error("Missing a non-None stop argument"));
         }
         (Some(_), Some(step)) => step.py_index(vm)?,
-        _ => PyInt::small(1),
+        _ => Owned::small(1),
     };
     defer_drop!(istep, vm);
     let step_size = istep.to_i64(vm);
@@ -584,8 +584,8 @@ fn randrange(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResul
         return Err(ExcType::value_error("zero step for randrange()"));
     }
 
-    let zero = PyInt::small(0);
-    let (first, limit) = match istop {
+    let zero = PyInt::Small(0);
+    let (first, limit): (&PyInt<'_>, &PyInt<'_>) = match istop {
         Some(istop) => (istart, istop),
         None => (&zero, istart),
     };
@@ -622,12 +622,12 @@ fn randrange(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResul
 }
 
 /// Draws from a range whose already-coerced arguments do not all fit in `i64`.
-fn randrange_big(
+fn randrange_big<'h>(
     target: RandomTarget,
-    start: &PyInt,
-    stop: &PyInt,
-    step: &PyInt,
-    vm: &mut VM<'_>,
+    start: &PyInt<'h>,
+    stop: &PyInt<'h>,
+    step: &PyInt<'h>,
+    vm: &mut VM<'h>,
 ) -> RunResult<Option<Value>> {
     target.with_generator(vm, |random, vm| {
         let start = start.as_bigint(vm);

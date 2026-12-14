@@ -25,7 +25,7 @@ use crate::{
     string_builder::StringBuilder,
     types::{
         Complex, PyTrait, Type,
-        long_int::{PyIntRead, check_bits_str_digits_limit},
+        long_int::{PyInt, check_bits_str_digits_limit},
     },
     value::Value,
 };
@@ -850,7 +850,7 @@ pub fn format_with_spec(value: &Value, spec: &ParsedFormatSpec, vm: &mut VM<'_>)
     }
 
     match (value, spec.type_char) {
-        _ if let Some(integer) = PyIntRead::from_value(value, vm) => integer.format_spec(spec, vm),
+        _ if let Some(integer) = PyInt::from_value(value, vm) => integer.format_spec(spec, vm),
         _ if let Some(value) = value.get_as::<Complex>(vm.heap) => format_complex(*value, spec, vm.heap.tracker()),
 
         // Float formatting. A type-less spec with no precision uses the repr
@@ -888,7 +888,7 @@ pub fn format_with_spec(value: &Value, spec: &ParsedFormatSpec, vm: &mut VM<'_>)
     }
 }
 
-impl<'h> PyIntRead<'h> {
+impl<'h> PyInt<'h> {
     /// Formats an integer after the caller has validated its numeric presentation.
     fn format_spec(&self, spec: &ParsedFormatSpec, vm: &VM<'h>) -> RunResult<String> {
         let tracker = vm.heap.tracker();

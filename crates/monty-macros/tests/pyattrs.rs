@@ -75,11 +75,11 @@ mod py_attrs {
 type Arguments = ArgValues;
 type AttributeResult = RunResult<Value>;
 
-enum PyIntRead<'h> {
+enum PyInt<'h> {
     Small(i64),
     Big(&'h str),
 }
-impl PyIntRead<'_> {
+impl PyInt<'_> {
     fn from_value(value: &Value, _: &VM<'_>) -> Option<Self> {
         match value {
             Value::Int(n) => Some(Self::Small(*n)),
@@ -91,17 +91,17 @@ impl PyIntRead<'_> {
 struct IntegerMethods;
 #[pyattrs]
 impl<'h> NativeAttrs<'h> for IntegerMethods {
-    type Receiver = PyIntRead<'h>;
+    type Receiver = PyInt<'h>;
 
     #[pymethod(Count)]
     #[expect(
         clippy::unnecessary_wraps,
         reason = "callable adapters require a fallible handler signature"
     )]
-    fn representation(integer: &PyIntRead<'_>, _: Arguments, _: &mut VM<'_>) -> AttributeResult {
+    fn representation(integer: &PyInt<'_>, _: Arguments, _: &mut VM<'_>) -> AttributeResult {
         Ok(Value::Int(match integer {
-            PyIntRead::Small(value) => *value,
-            PyIntRead::Big(digits) => i64::try_from(digits.len()).unwrap(),
+            PyInt::Small(value) => *value,
+            PyInt::Big(digits) => i64::try_from(digits.len()).unwrap(),
         }))
     }
 }

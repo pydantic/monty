@@ -37,8 +37,8 @@ use crate::{
         decimal,
         instance::{class_defines, instance_getattr, instance_str, instance_user_eq, subclass_overrides},
         long_int::{
-            PyInt, PyIntRead, arithmetic::float_binary, bigint_cmp_f64, bigint_cmp_i64, bigint_divmod_tuple,
-            bigint_eq_f64, bigint_eq_i64, i64_cmp_f64,
+            PyInt, arithmetic::float_binary, bigint_cmp_f64, bigint_cmp_i64, bigint_divmod_tuple, bigint_eq_f64,
+            bigint_eq_i64, i64_cmp_f64,
         },
         namedtuple::cmp_item_seqs,
         numeric::{round_digits, round_float},
@@ -305,7 +305,7 @@ macro_rules! dispatch_heap {
         }, {
             HeapReadOutput::Str(item) => { let $value = &mut PyStr::Heap(item); $body }
             HeapReadOutput::Bytes(item) => { let $value = &mut PyBytes::Heap(item); $body }
-            HeapReadOutput::LongInt(item) => { let $value = &mut PyIntRead::Heap(item); $body }
+            HeapReadOutput::LongInt(item) => { let $value = &mut PyInt::Heap(item); $body }
             $($custom)*
         })
     };
@@ -319,8 +319,8 @@ macro_rules! dispatch_optional {
     };
     ($owner:expr, $vm:expr, |$value:ident| $body:expr, {$($custom:tt)*}) => {
         match $owner {
-            Value::Int(n) => { let $value = PyIntRead::Small(*n); $body }
-            Value::InternLongInt(id) => { let $value = PyIntRead::Interned(*id); $body }
+            Value::Int(n) => { let $value = PyInt::Small(*n); $body }
+            Value::InternLongInt(id) => { let $value = PyInt::Interned(*id); $body }
             Value::InlineString(text) => { let $value = PyStr::Inline(*text); $body }
             Value::InternString(id) => { let $value = PyStr::Interned(*id); $body }
             Value::InternBytes(id) => { let $value = PyBytes::Interned(*id); $body }
@@ -332,12 +332,32 @@ macro_rules! dispatch_optional {
     };
 }
 
+/// Integer conversions own their result. Move an already resolved long-int
+/// reader into that result instead of opening the same heap entry again.
+macro_rules! dispatch_int_conversion {
+    ($owner:expr, $vm:ident, $method:ident, {$($custom:tt)*}) => {
+        match $owner {
+            Value::Int(n) => Ok(Some(Owned::small(*n))),
+            Value::Bool(b) => Ok(Some(Owned::small(i64::from(*b)))),
+            Value::InternLongInt(id) => Ok(Some(PyInt::Interned(*id).into_owned($vm.heap))),
+            Value::Ref(id) => heap_objects!($vm.heap.read(*id), |obj| obj.$method($vm), {
+                HeapReadOutput::LongInt(reader) => Ok(Some(PyInt::Heap(reader).into_owned($vm.heap))),
+                _ => Ok(None),
+            }),
+            #[cfg(feature = "memory-model-checks")]
+            Value::Dereferenced => panic!("Cannot access Dereferenced object"),
+            $($custom)*
+            _ => Ok(None),
+        }
+    };
+}
+
 /// Forwards numeric protocols while keeping bool promotion separate from its identity.
 macro_rules! numeric_binary {
     ($method:ident, $reflected:literal, |$lhs:ident, $rhs:ident, $vm:ident| $body:expr) => {
         fn $method(&self, other: &Value, $vm: &mut VM<'h>) -> RunResult<Option<Value>> {
             dispatch_optional!(self, $vm, |value| value.$method(other, $vm), {
-                Self::Bool(value) => PyIntRead::Small(i64::from(*value)).$method(other, $vm),
+                Self::Bool(value) => PyInt::Small(i64::from(*value)).$method(other, $vm),
                 Self::Float(value) => float_binary(*value, other, $vm, $reflected, |$lhs, $rhs| $body),
                 _ => Ok(None),
             })
@@ -346,13 +366,15 @@ macro_rules! numeric_binary {
     ($method:ident) => {
         fn $method(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
             dispatch_optional!(self, vm, |value| value.$method(other, vm), {
-                Self::Bool(value) => PyIntRead::Small(i64::from(*value)).$method(other, vm),
+                Self::Bool(value) => PyInt::Small(i64::from(*value)).$method(other, vm),
                 _ => Ok(None),
             })
         }
     };
 }
 
+mod owned;
+pub(crate) use owned::Owned;
 mod dispatch;
 #[cfg(test)]
 mod dispatch_tests;
@@ -573,8 +595,8 @@ impl<'h> PyTrait<'h> for Value {
     fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
         match self {
             Self::Ref(id) => vm.heap.read(*id).py_bool(vm),
-            Self::Int(x) => PyIntRead::Small(*x).py_bool(vm),
-            Self::InternLongInt(x) => PyIntRead::Interned(*x).py_bool(vm),
+            Self::Int(x) => PyInt::Small(*x).py_bool(vm),
+            Self::InternLongInt(x) => PyInt::Interned(*x).py_bool(vm),
             Self::InternString(x) => PyStr::Interned(*x).py_bool(vm),
             Self::InlineString(x) => PyStr::Inline(*x).py_bool(vm),
             Self::InternBytes(x) => PyBytes::Interned(*x).py_bool(vm),
@@ -593,8 +615,8 @@ impl<'h> PyTrait<'h> for Value {
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
         match self {
             Self::Ref(id) => vm.heap.read(*id).py_repr_fmt(f, vm, heap_ids),
-            Self::Int(x) => PyIntRead::Small(*x).py_repr_fmt(f, vm, heap_ids),
-            Self::InternLongInt(x) => PyIntRead::Interned(*x).py_repr_fmt(f, vm, heap_ids),
+            Self::Int(x) => PyInt::Small(*x).py_repr_fmt(f, vm, heap_ids),
+            Self::InternLongInt(x) => PyInt::Interned(*x).py_repr_fmt(f, vm, heap_ids),
             Self::InternString(x) => PyStr::Interned(*x).py_repr_fmt(f, vm, heap_ids),
             Self::InlineString(x) => PyStr::Inline(*x).py_repr_fmt(f, vm, heap_ids),
             Self::InternBytes(x) => PyBytes::Interned(*x).py_repr_fmt(f, vm, heap_ids),
@@ -768,7 +790,7 @@ impl<'h> PyTrait<'h> for Value {
 
     fn py_add_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         dispatch_optional!(self, vm, |value| value.py_add_impl(other, vm), {
-            Self::Bool(value) => PyIntRead::Small(i64::from(*value)).py_add_impl(other, vm),
+            Self::Bool(value) => PyInt::Small(i64::from(*value)).py_add_impl(other, vm),
             Self::Float(lhs) => Ok(match other {
                 Self::Int(rhs) => Some(Self::Float(lhs + *rhs as f64)),
                 Self::Bool(rhs) => Some(Self::Float(lhs + f64::from(*rhs))),
@@ -781,7 +803,7 @@ impl<'h> PyTrait<'h> for Value {
 
     fn py_mul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         dispatch_optional!(self, vm, |value| value.py_mul_impl(other, vm), {
-            Self::Bool(value) => PyIntRead::Small(i64::from(*value)).py_mul_impl(other, vm),
+            Self::Bool(value) => PyInt::Small(i64::from(*value)).py_mul_impl(other, vm),
             Self::Float(lhs) => Ok(match other {
                 Self::Int(rhs) => Some(Self::Float(lhs * *rhs as f64)),
                 Self::Bool(rhs) => Some(Self::Float(lhs * f64::from(*rhs))),
@@ -857,16 +879,13 @@ impl<'h> PyTrait<'h> for Value {
     numeric_binary!(py_rshift_impl);
     numeric_binary!(py_rrshift_impl);
 
-    fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<PyInt>> {
-        dispatch_optional!(self, vm, |value| value.py_index_impl(vm), {
-            Self::Bool(value) => Ok(Some(PyInt::small(i64::from(*value)))),
-            _ => Ok(None),
-        })
+    fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Owned<PyInt<'h>>>> {
+        dispatch_int_conversion!(self, vm, py_index_impl, {})
     }
 
     fn py_neg_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         dispatch_optional!(self, vm, |value| value.py_neg_impl(vm), {
-            Self::Bool(value) => PyIntRead::Small(i64::from(*value)).py_neg_impl(vm),
+            Self::Bool(value) => PyInt::Small(i64::from(*value)).py_neg_impl(vm),
             Self::Float(value) => Ok(Some(Self::Float(-value))),
             _ => Ok(None),
         })
@@ -889,7 +908,7 @@ impl<'h> PyTrait<'h> for Value {
 
     fn py_round_impl(&self, ndigits: Option<&Value>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         dispatch_optional!(self, vm, |value| value.py_round_impl(ndigits, vm), {
-            Self::Bool(value) => PyIntRead::Small(i64::from(*value)).py_round_impl(ndigits, vm),
+            Self::Bool(value) => PyInt::Small(i64::from(*value)).py_round_impl(ndigits, vm),
             Self::Float(value) => {
                 let digits = round_digits(ndigits, vm)?;
                 round_float(*value, digits, vm.heap).map(Some)
@@ -898,11 +917,12 @@ impl<'h> PyTrait<'h> for Value {
         })
     }
 
-    fn py_int_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<PyInt>> {
-        dispatch_optional!(self, vm, |value| value.py_int_impl(vm), {
-            Self::Bool(value) => Ok(Some(PyInt::small(i64::from(*value)))),
-            Self::Float(value) => PyInt::from_f64(*value, vm.heap).map(Some),
-            _ => Ok(None),
+    fn py_int_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Owned<PyInt<'h>>>> {
+        dispatch_int_conversion!(self, vm, py_int_impl, {
+            Self::Float(value) => {
+                let int = LongInt::value_from_f64(*value, vm.heap)?;
+                Ok(Some(int.try_into_view(vm).expect("float converted to int")))
+            }
         })
     }
 
@@ -948,7 +968,7 @@ impl<'h> PyTrait<'h> for Value {
 
     fn py_pow_impl(&self, other: &Value, modulus: Option<&Value>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         dispatch_optional!(self, vm, |value| value.py_pow_impl(other, modulus, vm), {
-            Self::Bool(value) => PyIntRead::Small(i64::from(*value)).py_pow_impl(other, modulus, vm),
+            Self::Bool(value) => PyInt::Small(i64::from(*value)).py_pow_impl(other, modulus, vm),
             Self::Float(_) if modulus.is_some() => Err(ExcType::type_error_pow_modulo()),
             Self::Float(value) => float_binary(*value, other, vm, false, |base, exp| float_pow_value(base, exp, vm.heap)),
             _ => Ok(None),
@@ -965,7 +985,7 @@ impl<'h> PyTrait<'h> for Value {
     fn py_and_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         dispatch_optional!(self, vm, |value| value.py_and_impl(other, vm), {
             Self::Bool(lhs) if let Self::Bool(rhs) = other => Ok(Some(Self::Bool(*lhs && *rhs))),
-            Self::Bool(value) => PyIntRead::Small(i64::from(*value)).py_and_impl(other, vm),
+            Self::Bool(value) => PyInt::Small(i64::from(*value)).py_and_impl(other, vm),
             _ => Ok(None),
         })
     }
@@ -973,7 +993,7 @@ impl<'h> PyTrait<'h> for Value {
     fn py_or_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         dispatch_optional!(self, vm, |value| value.py_or_impl(other, vm), {
             Self::Bool(lhs) if let Self::Bool(rhs) = other => Ok(Some(Self::Bool(*lhs || *rhs))),
-            Self::Bool(value) => PyIntRead::Small(i64::from(*value)).py_or_impl(other, vm),
+            Self::Bool(value) => PyInt::Small(i64::from(*value)).py_or_impl(other, vm),
             Self::Builtin(value) => Union::try_or(&Self::Builtin(*value), other, vm),
             Self::None => Union::try_or(&Self::None, other, vm),
             Self::Marker(value) => Union::try_or(&Self::Marker(*value), other, vm),
@@ -993,7 +1013,7 @@ impl<'h> PyTrait<'h> for Value {
     fn py_xor_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         dispatch_optional!(self, vm, |value| value.py_xor_impl(other, vm), {
             Self::Bool(lhs) if let Self::Bool(rhs) = other => Ok(Some(Self::Bool(*lhs ^ *rhs))),
-            Self::Bool(value) => PyIntRead::Small(i64::from(*value)).py_xor_impl(other, vm),
+            Self::Bool(value) => PyInt::Small(i64::from(*value)).py_xor_impl(other, vm),
             _ => Ok(None),
         })
     }
@@ -1022,8 +1042,8 @@ impl<'h> PyTrait<'h> for Value {
     fn py_getitem(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
         match self {
             Self::Ref(id) => vm.heap.read(*id).subscript(key, vm),
-            Self::Int(x) => PyIntRead::Small(*x).py_getitem(key, vm),
-            Self::InternLongInt(x) => PyIntRead::Interned(*x).py_getitem(key, vm),
+            Self::Int(x) => PyInt::Small(*x).py_getitem(key, vm),
+            Self::InternLongInt(x) => PyInt::Interned(*x).py_getitem(key, vm),
             Self::InternString(x) => PyStr::Interned(*x).py_getitem(key, vm),
             Self::InlineString(x) => PyStr::Inline(*x).py_getitem(key, vm),
             Self::InternBytes(x) => PyBytes::Interned(*x).py_getitem(key, vm),
@@ -1803,12 +1823,12 @@ impl Value {
     }
 
     /// Borrows an exact integer without coercing booleans or calling Python.
-    pub(crate) fn as_py_int(&self, vm: &VM<'_>) -> Option<PyInt<&Self>> {
-        PyInt::try_from_value(self, vm).ok()
+    pub(crate) fn as_py_int<'h>(&self, vm: &VM<'h>) -> Option<PyInt<'h>> {
+        PyInt::from_value(self, vm)
     }
 
     /// Returns an owned integer through `__index__` without narrowing its magnitude.
-    pub(crate) fn py_index(&self, vm: &mut VM<'_>) -> RunResult<PyInt> {
+    pub(crate) fn py_index<'h>(&self, vm: &mut VM<'h>) -> RunResult<Owned<PyInt<'h>>> {
         self.py_index_impl(vm)?
             .ok_or_else(|| ExcType::type_error_not_integer(&self.py_type_name(vm)))
     }
@@ -2792,7 +2812,6 @@ pub(crate) fn py_float_mod(a: f64, b: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use std::ptr;
 
     use monty_types::ResourceTracker;
     use num_bigint::BigInt;
@@ -2812,19 +2831,19 @@ mod tests {
 
     #[test]
     fn typed_integer_ownership_and_storage() {
-        assert_eq!(mem::size_of::<PyInt>(), VALUE_SIZE);
-        assert_eq!(mem::size_of::<PyInt<&Value>>(), mem::size_of::<&Value>());
+        assert_eq!(mem::size_of::<Owned<PyInt<'_>>>(), mem::size_of::<PyInt<'_>>());
         let (mut heap, id) = create_heap_with_longint(BigInt::from(1_u128 << 100));
         let mut tables = SessionTables::default();
         let big = CompileInterns::direct(&mut tables.interns).intern_long_int(BigInt::from(1_u128 << 100));
         Program::for_tests().with_test_vm(&mut heap, &mut tables, |vm| {
             for value in [Value::Int(-7), Value::InternLongInt(big), Value::Ref(id)] {
                 let borrowed = value.as_py_int(vm).unwrap();
-                assert!(ptr::eq(borrowed.as_value(), ptr::from_ref(&value)));
+                assert!(borrowed.py_identity() == value.id());
                 let owned = value.py_index(vm).unwrap();
                 assert_eq!(borrowed.to_i64(vm), owned.to_i64(vm));
-                value.drop_with(vm);
+                drop(borrowed);
                 let result = owned.into_value();
+                value.drop_with(vm);
                 assert!(match result {
                     Value::Int(n) => n == -7,
                     Value::InternLongInt(index) => index == big,
@@ -2843,7 +2862,7 @@ mod tests {
         Program::for_tests().with_test_vm(&mut heap, &mut tables, |vm| {
             let text = allocate_string_on_heap("a heap string", vm.heap);
             assert!(text.as_py_int(vm).is_none());
-            let text = PyInt::try_from_value(text, vm).unwrap_err();
+            let text = text.try_into_view::<PyInt>(vm).err().expect("string is not an integer");
             assert_eq!(text.as_str(vm), Some("a heap string"));
             text.drop_with(vm);
             assert!(Value::Bool(true).as_py_int(vm).is_none());

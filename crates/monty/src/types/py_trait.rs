@@ -13,7 +13,7 @@ use crate::{
     identity::Identity,
     string_builder::StringBuilder,
     types::{long_int::PyInt, str::PyStr},
-    value::Value,
+    value::{Owned, Value},
 };
 
 /// Outcome of an ordering comparison ([`PyTrait::py_cmp`] / [`Value::py_cmp`]).
@@ -272,7 +272,7 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     /// with `bool` normalized to `Int`, so a caller may narrow it without
     /// re-entering the protocol. Out-of-range policy stays with the caller,
     /// since `as_int` and `as_index` disagree on it.
-    fn py_index_impl(&self, _vm: &mut VM<'h>) -> RunResult<Option<PyInt>> {
+    fn py_index_impl(&self, _vm: &mut VM<'h>) -> RunResult<Option<Owned<PyInt<'h>>>> {
         Ok(None)
     }
 
@@ -294,7 +294,7 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
 
     /// Integer conversion (`__int__`), returning a real integer or no hook.
     /// The caller supplies the `__index__` fallback and string parsing.
-    fn py_int_impl(&self, _vm: &mut VM<'h>) -> RunResult<Option<PyInt>> {
+    fn py_int_impl(&self, _vm: &mut VM<'h>) -> RunResult<Option<Owned<PyInt<'h>>>> {
         Ok(None)
     }
 
