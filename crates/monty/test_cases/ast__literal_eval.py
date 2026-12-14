@@ -59,6 +59,21 @@ for source in (
     except ValueError:
         pass
 
+# CPython appends the AST repr to the error; Monty reports just the line.
+for source, line in (
+    ('(1 +\n name)', 1),
+    ('(-\n name)', 1),
+    ('[\n (1 +\n -2j)]', 2),
+    ('((\n foo) + 2j)', 1),
+    ('((\n -foo) + name)', 1),
+    ('((\n -foo) + 2j)', 2),
+):
+    try:
+        literal_eval(source)
+        assert False, 'expected ValueError'
+    except ValueError as exc:
+        assert str(exc).partition(':')[0] == f'malformed node or string on line {line}'
+
 for source in ('\0', "'a\0b'", '1 # \0'):
     try:
         literal_eval(source)
@@ -89,6 +104,23 @@ for source in (over_limit, 'f(' + over_limit + ')'):
         assert False, 'expected SyntaxError'
     except SyntaxError:
         pass
+
+# Report the first oversized integer, but only after checking syntax.
+try:
+    literal_eval('[\n' + over_limit + ',\n' + over_limit + '0]')
+    assert False, 'expected SyntaxError'
+except SyntaxError as exc:
+    assert (
+        str(exc).split(';', 1)[0]
+        == 'Exceeds the limit (4300 digits) for integer string conversion: value has 4301 digits'
+    )
+    assert str(exc).endswith('(<unknown>, line 2)')
+
+try:
+    literal_eval('1 +\n' + over_limit)
+    assert False, 'expected SyntaxError'
+except SyntaxError as exc:
+    assert str(exc).endswith('(<unknown>, line 1)')
 
 for source, message in (
     ('{1, []}', "cannot use 'list' as a set element (unhashable type: 'list')"),

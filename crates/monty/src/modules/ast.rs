@@ -5,10 +5,7 @@
 
 use memchr::{memchr, memchr_iter};
 use monty_types::ResourceTracker;
-use ruff_python_ast::{
-    DictItem, Expr, ExprNumberLiteral, Mod, Number, Operator, UnaryOp,
-    token::{Token, TokenKind},
-};
+use ruff_python_ast::{DictItem, Expr, ExprNumberLiteral, Mod, Number, Operator, UnaryOp};
 use ruff_python_parser::Mode;
 use ruff_source_file::UniversalNewlines;
 use ruff_text_size::{Ranged, TextSize};
@@ -109,7 +106,20 @@ fn parse_literal_source(source: &str, tracker: &ResourceTracker) -> RunResult<(B
     let normalized = normalize_newlines(source, tracker)?;
     let source = normalized.as_deref().unwrap_or(source);
 
-    if let Some(range) = scan_literal_expression(source, MAX_NESTING_DEPTH, tracker)? {
+    // Check integers even in unsupported expressions, but report parser errors first.
+    let mut decimal_error = None;
+    let nesting = scan_literal_expression(source, MAX_NESTING_DEPTH, tracker, |range| {
+        if decimal_error.is_none() && range.len().to_usize() > INT_MAX_STR_DIGITS {
+            let digits = source[range].as_bytes();
+            // Valid integers starting with zero are base-prefixed or all zero.
+            if !digits.starts_with(b"0")
+                && let Err(msg) = check_decimal_literal_digits(decimal_digit_count_ascii(digits))
+            {
+                decimal_error = Some((range.start(), msg));
+            }
+        }
+    })?;
+    if let Some(range) = nesting {
         return Err(syntax_error(
             "Source is too deeply nested",
             line_at(source, range.start()),
@@ -125,40 +135,14 @@ fn parse_literal_source(source: &str, tracker: &ResourceTracker) -> RunResult<(B
         return Err(syntax_error("unexpected indent", line_at(source, range.start())));
     }
 
-    check_decimal_tokens(source, parsed.tokens(), tracker)?;
+    if let Some((offset, msg)) = decimal_error {
+        return Err(syntax_error(&msg, line_at(source, offset)));
+    }
 
     let Mod::Expression(expr) = parsed.into_syntax() else {
         unreachable!("expression mode produces an expression");
     };
     Ok((expr.body, normalized))
-}
-
-/// CPython checks decimal length while building the AST, even for numbers
-/// inside calls or other expressions that `literal_eval` rejects.
-fn check_decimal_tokens(source: &str, tokens: &[Token], tracker: &ResourceTracker) -> RunResult<()> {
-    if source.len() <= INT_MAX_STR_DIGITS {
-        return Ok(());
-    }
-
-    for (i, token) in tokens.iter().enumerate() {
-        tracker.check_time_every(i)?;
-
-        let range = token.range();
-        if token.kind() != TokenKind::Int || range.len().to_usize() <= INT_MAX_STR_DIGITS {
-            continue;
-        }
-
-        let digits = source[range].as_bytes();
-        // A valid integer token starting with zero is base-prefixed or zero.
-        if digits.starts_with(b"0") {
-            continue;
-        }
-
-        let digit_count = decimal_digit_count_ascii(digits);
-        check_decimal_literal_digits(digit_count).map_err(|msg| syntax_error(&msg, line_at(source, token.start())))?;
-    }
-
-    Ok(())
 }
 
 fn normalize_newlines(source: &str, tracker: &ResourceTracker) -> RunResult<Option<String>> {
@@ -229,13 +213,16 @@ impl LiteralSource<'_> {
                 let (number, negative) = self.signed_number(expr, vm)?;
                 self.number(number, negative, vm)
             }
-            Expr::BinOp(op) if matches!(op.op, Operator::Add | Operator::Sub) => {
-                // CPython accepts complex forms such as `-1 + 2j` and `3 - 4j`.
-                // The real term may have a unary sign. The imaginary term is a
-                // bare literal, so `1 + -2j` is rejected.
+            // CPython checks the shape of the whole expression before converting
+            // a signed left operand. Only then can the unary node own the error.
+            Expr::BinOp(op)
+                if matches!(op.op, Operator::Add | Operator::Sub)
+                    && matches!(op.left.as_ref(), Expr::UnaryOp(_) | Expr::NumberLiteral(_))
+                    && op.right.is_literal_expr() =>
+            {
                 let (left, negative) = self.signed_number(&op.left, vm)?;
                 let Expr::NumberLiteral(right) = op.right.as_ref() else {
-                    return Err(self.malformed(&op.right, vm));
+                    return Err(self.malformed(expr, vm));
                 };
 
                 if matches!(left.value, Number::Complex { .. }) || !matches!(right.value, Number::Complex { .. }) {
@@ -336,7 +323,7 @@ impl LiteralSource<'_> {
         };
         match operand {
             Expr::NumberLiteral(number) => Ok((number, negative)),
-            _ => Err(self.malformed(operand, vm)),
+            _ => Err(self.malformed(expr, vm)),
         }
     }
 

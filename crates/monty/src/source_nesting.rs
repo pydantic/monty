@@ -230,11 +230,12 @@ pub(crate) fn nesting_bound_exceeded(source: &str, mode: Mode, limit: u16) -> Op
     nesting_bound_exceeded_within(source, mode, u32::from(limit), 0)
 }
 
-/// Checks parser nesting and estimates temporary memory for a runtime literal.
+/// Checks nesting and parser memory, visiting integer tokens for the decimal digit limit.
 pub(crate) fn scan_literal_expression(
     source: &str,
     limit: u16,
     tracker: &ResourceTracker,
+    mut visit_integer: impl FnMut(TextRange),
 ) -> Result<Option<TextRange>, ResourceError> {
     // Allow room for AST nodes, tokens, diagnostics, and buffer growth.
     const BYTES_PER_TOKEN: usize = 4 * (size_of::<Expr>() + size_of::<Token>());
@@ -275,6 +276,9 @@ pub(crate) fn scan_literal_expression(
 
         if scanner.observe(kind) {
             return Ok(Some(range));
+        }
+        if kind == TokenKind::Int {
+            visit_integer(range);
         }
     }
 }
