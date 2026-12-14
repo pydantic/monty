@@ -197,48 +197,6 @@ impl<'h> HeapObjectRead<'h, TypeAdapter> {
         };
         Ok(Value::Ref(vm.heap.allocate(HeapData::TypeAdapter(Box::new(adapter)))))
     }
-
-    /// `validate_python(object, /, *, strict=None)`.
-    fn validate_python(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let ValidatePythonArgs {
-            object,
-            strict,
-            extra,
-            from_attributes,
-            context,
-            experimental_allow_partial,
-            by_alias,
-            by_name,
-        } = ValidatePythonArgs::from_args(args, vm)?;
-        // The input owns `object` from here; every argument error below releases it.
-        let input = PyInput::new(object);
-        defer_drop_mut!(input, vm);
-        defer_drop!(strict, vm);
-        defer_drop!(extra, vm);
-        defer_drop!(from_attributes, vm);
-        defer_drop!(context, vm);
-        defer_drop!(experimental_allow_partial, vm);
-        defer_drop!(by_alias, vm);
-        defer_drop!(by_name, vm);
-        let unsupported = [
-            ("extra", extra),
-            ("from_attributes", from_attributes),
-            ("context", context),
-            ("by_alias", by_alias),
-            ("by_name", by_name),
-        ];
-        for (name, value) in unsupported {
-            if !matches!(value, Value::None) {
-                return Err(unsupported_argument("TypeAdapter.validate_python", name));
-            }
-        }
-        allow_partial("TypeAdapter.validate_python", experimental_allow_partial, vm)?;
-        let strict = strict_flag(strict, vm)?;
-        let (arena, root, title) = self.arena_handle(vm);
-        let mut state = State::new(strict);
-        validate(&arena, root, input, &mut state, vm)
-            .map_err(|err| into_run_error(err, &title, ValidationInputType::Python, vm))
-    }
 }
 
 /// Arguments of `validate_json(data, /, *, strict=None, ...)`.
@@ -259,62 +217,6 @@ struct ValidateJsonArgs {
     by_alias: Value,
     #[from_args(kw_only, default = Value::None)]
     by_name: Value,
-}
-
-impl<'h> HeapObjectRead<'h, TypeAdapter> {
-    /// `validate_json(data, /, *, strict=None)`: `data` is `str` or `bytes`,
-    /// streamed through the validators; any other type is a `json_type` error
-    /// and a document that is not JSON a `json_invalid` one.
-    fn validate_json(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let ValidateJsonArgs {
-            data,
-            strict,
-            extra,
-            context,
-            experimental_allow_partial,
-            by_alias,
-            by_name,
-        } = ValidateJsonArgs::from_args(args, vm)?;
-        defer_drop!(data, vm);
-        defer_drop!(strict, vm);
-        defer_drop!(extra, vm);
-        defer_drop!(context, vm);
-        defer_drop!(experimental_allow_partial, vm);
-        defer_drop!(by_alias, vm);
-        defer_drop!(by_name, vm);
-        for (name, value) in [
-            ("extra", extra),
-            ("context", context),
-            ("by_alias", by_alias),
-            ("by_name", by_name),
-        ] {
-            if !matches!(value, Value::None) {
-                return Err(unsupported_argument("TypeAdapter.validate_json", name));
-            }
-        }
-        allow_partial("TypeAdapter.validate_json", experimental_allow_partial, vm)?;
-        let strict = strict_flag(strict, vm)?;
-        let (arena, root, title) = self.arena_handle(vm);
-        // The document is copied out so the parser does not borrow the heap
-        // while validators allocate on it.
-        let Some(document) = json_document(data, vm) else {
-            let line = ValError::owned(ErrorType::JsonType {}, data.clone_with_heap(vm.heap));
-            return Err(into_run_error(line, &title, ValidationInputType::Json, vm));
-        };
-        let parser = RefCell::new(Jiter::new(&document).with_allow_inf_nan());
-        let mut state = State::new(strict);
-        let result = JsonInput::root(&parser).map_err(ValError::Json).and_then(|mut input| {
-            let result = validate(&arena, root, &mut input, &mut state, vm);
-            finish_document(result, &mut input, vm)
-        });
-        result.map_err(|err| match err {
-            ValError::Json(err) => {
-                let description = err.description(&parser.borrow());
-                json_invalid_error(&title, description, data.clone_with_heap(vm.heap), vm)
-            }
-            other => into_run_error(other, &title, ValidationInputType::Json, vm),
-        })
-    }
 }
 
 /// The bytes of a `str` or `bytes` document, or `None` for any other value.
@@ -511,9 +413,123 @@ impl DumpCommon {
     }
 }
 
-impl<'h> HeapObjectRead<'h, TypeAdapter> {
-    /// `dump_python(instance, /, *, mode='python', exclude_none=False, ...)`.
-    fn dump_python(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+/// Native descriptors for `pydantic.TypeAdapter`.
+pub(crate) struct PyTypeAdapterImpl;
+
+#[monty_macros::pyattrs]
+impl<'heap> PyAttrs<'heap> for PyTypeAdapterImpl {
+    type Receiver = HeapObjectRead<'heap, TypeAdapter>;
+
+    #[pymethod(ValidatePython)]
+    fn validate_python<'h>(
+        adapter: &HeapObjectRead<'h, TypeAdapter>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<Value> {
+        let ValidatePythonArgs {
+            object,
+            strict,
+            extra,
+            from_attributes,
+            context,
+            experimental_allow_partial,
+            by_alias,
+            by_name,
+        } = ValidatePythonArgs::from_args(args, vm)?;
+        // The input owns `object` from here; every argument error below releases it.
+        let input = PyInput::new(object);
+        defer_drop_mut!(input, vm);
+        defer_drop!(strict, vm);
+        defer_drop!(extra, vm);
+        defer_drop!(from_attributes, vm);
+        defer_drop!(context, vm);
+        defer_drop!(experimental_allow_partial, vm);
+        defer_drop!(by_alias, vm);
+        defer_drop!(by_name, vm);
+        let unsupported = [
+            ("extra", extra),
+            ("from_attributes", from_attributes),
+            ("context", context),
+            ("by_alias", by_alias),
+            ("by_name", by_name),
+        ];
+        for (name, value) in unsupported {
+            if !matches!(value, Value::None) {
+                return Err(unsupported_argument("TypeAdapter.validate_python", name));
+            }
+        }
+        allow_partial("TypeAdapter.validate_python", experimental_allow_partial, vm)?;
+        let strict = strict_flag(strict, vm)?;
+        let (arena, root, title) = adapter.arena_handle(vm);
+        let mut state = State::new(strict);
+        validate(&arena, root, input, &mut state, vm)
+            .map_err(|err| into_run_error(err, &title, ValidationInputType::Python, vm))
+    }
+
+    /// Stream `str` or `bytes` through the validators. Other inputs raise `json_type`,
+    /// while malformed documents raise `json_invalid`.
+    #[pymethod(ValidateJson)]
+    fn validate_json<'h>(
+        adapter: &HeapObjectRead<'h, TypeAdapter>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<Value> {
+        let ValidateJsonArgs {
+            data,
+            strict,
+            extra,
+            context,
+            experimental_allow_partial,
+            by_alias,
+            by_name,
+        } = ValidateJsonArgs::from_args(args, vm)?;
+        defer_drop!(data, vm);
+        defer_drop!(strict, vm);
+        defer_drop!(extra, vm);
+        defer_drop!(context, vm);
+        defer_drop!(experimental_allow_partial, vm);
+        defer_drop!(by_alias, vm);
+        defer_drop!(by_name, vm);
+        for (name, value) in [
+            ("extra", extra),
+            ("context", context),
+            ("by_alias", by_alias),
+            ("by_name", by_name),
+        ] {
+            if !matches!(value, Value::None) {
+                return Err(unsupported_argument("TypeAdapter.validate_json", name));
+            }
+        }
+        allow_partial("TypeAdapter.validate_json", experimental_allow_partial, vm)?;
+        let strict = strict_flag(strict, vm)?;
+        let (arena, root, title) = adapter.arena_handle(vm);
+        // The document is copied out so the parser does not borrow the heap
+        // while validators allocate on it.
+        let Some(document) = json_document(data, vm) else {
+            let line = ValError::owned(ErrorType::JsonType {}, data.clone_with_heap(vm.heap));
+            return Err(into_run_error(line, &title, ValidationInputType::Json, vm));
+        };
+        let parser = RefCell::new(Jiter::new(&document).with_allow_inf_nan());
+        let mut state = State::new(strict);
+        let result = JsonInput::root(&parser).map_err(ValError::Json).and_then(|mut input| {
+            let result = validate(&arena, root, &mut input, &mut state, vm);
+            finish_document(result, &mut input, vm)
+        });
+        result.map_err(|err| match err {
+            ValError::Json(err) => {
+                let description = err.description(&parser.borrow());
+                json_invalid_error(&title, description, data.clone_with_heap(vm.heap), vm)
+            }
+            other => into_run_error(other, &title, ValidationInputType::Json, vm),
+        })
+    }
+
+    #[pymethod(DumpPython)]
+    fn dump_python<'h>(
+        adapter: &HeapObjectRead<'h, TypeAdapter>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<Value> {
         let DumpPythonArgs {
             instance,
             mode,
@@ -550,12 +566,12 @@ impl<'h> HeapObjectRead<'h, TypeAdapter> {
         };
         let mode = dump_mode(mode, vm)?;
         let options = common.check("TypeAdapter.dump_python", mode, vm)?;
-        let (arena, root, _) = self.arena_handle(vm);
+        let (arena, root, _) = adapter.arena_handle(vm);
         serialize::dump_python(&arena, root, instance, options, vm)
     }
 
-    /// `dump_json(instance, /, *, indent=None, ensure_ascii=False, exclude_none=False, ...)`.
-    fn dump_json(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+    #[pymethod(DumpJson)]
+    fn dump_json<'h>(adapter: &HeapObjectRead<'h, TypeAdapter>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let DumpJsonArgs {
             instance,
             indent,
@@ -595,8 +611,20 @@ impl<'h> HeapObjectRead<'h, TypeAdapter> {
         let indent = json_indent(indent, vm)?;
         let ensure_ascii = bool_arg(ensure_ascii, vm)?;
         let options = common.check("TypeAdapter.dump_json", Mode::Json, vm)?;
-        let (arena, root, _) = self.arena_handle(vm);
+        let (arena, root, _) = adapter.arena_handle(vm);
         serialize::dump_json(&arena, root, instance, options, indent, ensure_ascii, vm)
+    }
+
+    #[pymethod(ValidateStrings)]
+    fn validate_strings(_: &HeapObjectRead<'_, TypeAdapter>, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+        args.drop_with(vm);
+        Err(ExcType::not_implemented("TypeAdapter.validate_strings() is not supported").into())
+    }
+
+    #[pymethod(JsonSchema)]
+    fn json_schema(_: &HeapObjectRead<'_, TypeAdapter>, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+        args.drop_with(vm);
+        Err(ExcType::not_implemented("TypeAdapter.json_schema() is not supported").into())
     }
 }
 
@@ -667,58 +695,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TypeAdapter> {
 
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         Ok(class_attr(attr, vm).map(CallResult::Value))
-    }
-}
-
-/// Native descriptors for `pydantic.TypeAdapter`.
-pub(crate) struct AdapterMethods;
-
-#[monty_macros::pyattrs]
-impl<'heap> PyAttrs<'heap> for AdapterMethods {
-    type Receiver = HeapObjectRead<'heap, TypeAdapter>;
-
-    #[pymethod(ValidatePython)]
-    fn validate_python<'h>(
-        adapter: &HeapObjectRead<'h, TypeAdapter>,
-        args: ArgValues,
-        vm: &mut VM<'h>,
-    ) -> RunResult<Value> {
-        adapter.validate_python(args, vm)
-    }
-
-    #[pymethod(ValidateJson)]
-    fn validate_json<'h>(
-        adapter: &HeapObjectRead<'h, TypeAdapter>,
-        args: ArgValues,
-        vm: &mut VM<'h>,
-    ) -> RunResult<Value> {
-        adapter.validate_json(args, vm)
-    }
-
-    #[pymethod(DumpPython)]
-    fn dump_python<'h>(
-        adapter: &HeapObjectRead<'h, TypeAdapter>,
-        args: ArgValues,
-        vm: &mut VM<'h>,
-    ) -> RunResult<Value> {
-        adapter.dump_python(args, vm)
-    }
-
-    #[pymethod(DumpJson)]
-    fn dump_json<'h>(adapter: &HeapObjectRead<'h, TypeAdapter>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        adapter.dump_json(args, vm)
-    }
-
-    #[pymethod(ValidateStrings)]
-    fn validate_strings(_: &HeapObjectRead<'_, TypeAdapter>, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
-        args.drop_with(vm);
-        Err(ExcType::not_implemented("TypeAdapter.validate_strings() is not supported").into())
-    }
-
-    #[pymethod(JsonSchema)]
-    fn json_schema(_: &HeapObjectRead<'_, TypeAdapter>, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
-        args.drop_with(vm);
-        Err(ExcType::not_implemented("TypeAdapter.json_schema() is not supported").into())
     }
 }
 

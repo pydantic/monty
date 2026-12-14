@@ -3483,13 +3483,19 @@ impl<'h> HeapRead<'h, ExceptionValue> {
     }
 
     /// Share the payload so validation methods can allocate while reading it.
-    /// A host exception can carry the type without the structured data.
-    pub(crate) fn validation_data(&self, method: &str, vm: &VM<'h>) -> RunResult<Arc<ValidationErrorData>> {
+    /// Host exceptions without structured data must fail before argument binding.
+    pub(crate) fn validation_data(
+        &self,
+        method: &str,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<(Arc<ValidationErrorData>, ArgValues)> {
         let exc = self.get(vm.heap);
         if let ExcData::Validation(data) = &exc.data {
-            Ok(Arc::clone(data))
+            Ok((Arc::clone(data), args))
         } else {
             let type_name: &'static str = exc.exc_type.into();
+            args.drop_with(vm);
             Err(ExcType::attribute_error(type_name, method))
         }
     }

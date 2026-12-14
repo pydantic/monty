@@ -33,6 +33,28 @@ values
 }
 
 #[test]
+fn host_validation_error_without_data_rejects_methods_before_binding_arguments() {
+    let code = "\
+for method in (exc.errors, exc.error_count, exc.json):
+    try:
+        method([])
+    except AttributeError as error:
+        assert str(error) == f\"'pydantic_core._pydantic_core.ValidationError' object has no attribute '{method.__name__}'\"
+    else:
+        assert False, 'expected AttributeError'
+";
+    MontyRun::new(
+        code.to_owned(),
+        "test.py",
+        vec!["exc".to_owned()],
+        CompileOptions::default(),
+    )
+    .unwrap()
+    .run_no_limits(vec![MontyObject::exception(ExcType::ValidationError, None)])
+    .unwrap();
+}
+
+#[test]
 fn json_integer_width_limit() {
     let code = "from pydantic import TypeAdapter\nTypeAdapter(int).dump_json(1 << (128 * 1024))";
     let error = run(code).unwrap_err();

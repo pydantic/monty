@@ -14,7 +14,7 @@ mod wait;
 
 use monty_types::{OsFunctionCall, sleep_duration_saturating};
 use num_traits::ToPrimitive;
-pub(crate) use task::{TaskMethods, create_task};
+pub(crate) use task::{PyTaskImpl, create_task};
 pub(crate) use wait::wait;
 
 use crate::{

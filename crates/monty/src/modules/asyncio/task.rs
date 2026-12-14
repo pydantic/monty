@@ -1,7 +1,7 @@
 //! Python-visible `asyncio.Task` construction and methods.
 //!
 //! [`create_task`] wraps a coroutine in a scheduler task or adopts a host
-//! `ExternalFuture`; [`TaskMethods`] serves the non-suspending `Task`
+//! `ExternalFuture`; [`PyTaskImpl`] serves the non-suspending `Task`
 //! attributes. The rest of the `asyncio` surface lives in the parent module.
 
 use crate::{
@@ -86,10 +86,10 @@ enum TaskStart {
 }
 
 /// Task methods read the current state even when bound before the task finishes.
-pub(crate) struct TaskMethods;
+pub(crate) struct PyTaskImpl;
 
 #[monty_macros::pyattrs]
-impl<'heap> PyAttrs<'heap> for TaskMethods {
+impl<'heap> PyAttrs<'heap> for PyTaskImpl {
     type Receiver = HeapObjectRead<'heap, TaskFuture>;
 
     #[pymethod(Done)]

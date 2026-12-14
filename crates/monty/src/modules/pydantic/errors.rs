@@ -449,10 +449,10 @@ struct Includes {
 }
 
 /// Instance methods and the `from_exception_data` constructor on `ValidationError`.
-pub(crate) struct ValidationMethods;
+pub(crate) struct PyValidationErrorImpl;
 
 #[monty_macros::pyattrs]
-impl<'heap> PyAttrs<'heap> for ValidationMethods {
+impl<'heap> PyAttrs<'heap> for PyValidationErrorImpl {
     type Receiver = HeapObjectRead<'heap, ExceptionValue>;
 
     #[pyclassmethod(FromExceptionData)]
@@ -462,26 +462,27 @@ impl<'heap> PyAttrs<'heap> for ValidationMethods {
 
     #[pymethod(Errors)]
     fn errors<'h>(exc: &HeapObjectRead<'h, ExceptionValue>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let (data, args) = exc.validation_data("errors", args, vm)?;
         let ErrorsArgs {
             include_url,
             include_context,
             include_input,
         } = ErrorsArgs::from_args(args, vm)?;
         let includes = includes(include_url, include_context, include_input, vm)?;
-        let data = exc.validation_data("errors", vm)?;
         errors_list(&data, &includes, vm)
     }
 
     #[pymethod(ErrorCount)]
     fn error_count<'h>(exc: &HeapObjectRead<'h, ExceptionValue>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let (data, args) = exc.validation_data("error_count", args, vm)?;
         args.check_zero_args("ValidationError.error_count", vm.heap)?;
-        let data = exc.validation_data("error_count", vm)?;
         let count = i64::try_from(data.line_errors.len()).unwrap_or(i64::MAX);
         Ok(Value::Int(count))
     }
 
     #[pymethod(Json)]
     fn json<'h>(exc: &HeapObjectRead<'h, ExceptionValue>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let (data, args) = exc.validation_data("json", args, vm)?;
         let JsonArgs {
             indent,
             include_url,
@@ -493,7 +494,6 @@ impl<'heap> PyAttrs<'heap> for ValidationMethods {
             json_indent(indent, vm)
         };
         let includes = includes(include_url, include_context, include_input, vm);
-        let data = exc.validation_data("json", vm)?;
         errors_json(&data, indent?, &includes?, vm)
     }
 }
