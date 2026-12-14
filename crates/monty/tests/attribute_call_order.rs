@@ -66,9 +66,9 @@ fn prepared_call_survives_suspension_in_getter_or_argument() {
 
 #[test]
 #[cfg(feature = "ref-count-return")]
-fn builtin_call_preparation_does_not_allocate_per_call() {
-    let allocations = |iterations| {
-        let source = format!("xs = []\nfor _ in range({iterations}):\n xs.append(1)\n xs.pop()");
+fn method_preparation_does_not_allocate_per_call() {
+    let allocations = |setup: &str, body: &str, iterations: usize| {
+        let source = format!("{setup}\nfor _ in range({iterations}):\n {body}");
         let output = MontyRun::new(source, "test.py", vec![], CompileOptions::default())
             .unwrap()
             .run_ref_counts(vec![])
@@ -76,5 +76,10 @@ fn builtin_call_preparation_does_not_allocate_per_call() {
         assert!(output.unreachable.is_empty(), "{:?}", output.unreachable);
         output.allocations_since_gc
     };
-    assert_eq!(allocations(1), allocations(50));
+    for (setup, body) in [
+        ("xs = []", "xs.append(1)\n xs.pop()"),
+        ("class C:\n def method(self, x): return x\nc = C()", "c.method(1)"),
+    ] {
+        assert_eq!(allocations(setup, body, 1), allocations(setup, body, 50), "{body}");
+    }
 }

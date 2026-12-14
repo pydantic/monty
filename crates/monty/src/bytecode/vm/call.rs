@@ -32,7 +32,7 @@ use crate::{
     types::{
         Dict, GenericAlias, Instance, PyTrait, Tuple, Type, TypeRef, descriptor,
         generic_alias::AliasOrigin,
-        instance::{class_defines, class_lookup},
+        instance::{class_defines, class_lookup, resolve_attribute},
         str::PyStr,
     },
     value::{Marker, VALUE_SIZE, Value},
@@ -298,7 +298,7 @@ impl<'h> VM<'h> {
         this.call_function(callable, args)
     }
 
-    /// Leaves the receiver below the result so a getter can suspend before argument evaluation.
+    /// Save the implicit first argument below the target, even when a getter suspends.
     pub(super) fn prepare_dynamic_call_attr(&mut self, name: StringId) -> RunResult<CallResult> {
         let attr = PyStr::Interned(name);
         let receiver = self.peek();
@@ -308,17 +308,27 @@ impl<'h> VM<'h> {
         ) {
             return Err(ExcType::attribute_error(receiver.py_type_name(self), attr.as_str(self)));
         }
-        let receiver = receiver.clone_with_heap(self.heap);
-        let vm = self;
-        defer_drop!(receiver, vm);
+        // A getter can push a frame above the implicit argument slot during lookup.
+        let slot = self.stack.len() - 1;
+        let receiver = mem::replace(&mut self.stack[slot], Value::Undefined);
+        let mut guard = DropGuard::new(receiver, self);
+        let (receiver, vm) = guard.as_parts();
+        if let Value::Ref(id) = receiver
+            && matches!(vm.heap.get(*id), HeapData::Instance(_))
+        {
+            let (implicit, result) = resolve_attribute(*id, &attr, true, vm)?;
+            vm.stack[slot] = implicit;
+            return Ok(result);
+        }
         match receiver.py_getattr(&attr, vm)? {
             // A lazy host method is one MethodCall carrying all its arguments.
             CallResult::AttrLookup { effect: None, .. } => {
+                let (receiver, vm) = guard.into_parts();
+                vm.stack[slot] = receiver;
                 // A generic alias forwards a public method lookup to its origin.
-                while let Some(alias) = vm.peek().get_as::<GenericAlias>(vm.heap) {
+                while let Some(alias) = vm.stack[slot].get_as::<GenericAlias>(vm.heap) {
                     let origin = alias.origin_value(vm.heap);
-                    vm.pop().drop_with(vm);
-                    vm.push(origin);
+                    mem::replace(&mut vm.stack[slot], origin).drop_with(vm);
                 }
                 Ok(CallResult::Value(Value::Undefined))
             }
@@ -351,37 +361,6 @@ impl<'h> VM<'h> {
                     AliasOrigin::Builtin(origin) => origin,
                     AliasOrigin::Special(_) => return false,
                 },
-                // These types still implement methods only in their call handlers.
-                HeapData::Task(_) => {
-                    return matches!(
-                        name,
-                        StaticStrings::Done
-                            | StaticStrings::Cancelled
-                            | StaticStrings::Cancel
-                            | StaticStrings::GetName
-                            | StaticStrings::SetName
-                            | StaticStrings::GetCoro
-                            | StaticStrings::Result
-                            | StaticStrings::Exception
-                    );
-                }
-                HeapData::TypeAdapter(_) => {
-                    return matches!(
-                        name,
-                        StaticStrings::ValidatePython
-                            | StaticStrings::ValidateJson
-                            | StaticStrings::DumpPython
-                            | StaticStrings::DumpJson
-                            | StaticStrings::ValidateStrings
-                            | StaticStrings::JsonSchema
-                    );
-                }
-                HeapData::Exception(exc) if exc.exc_type() == ExcType::ValidationError => {
-                    return matches!(
-                        name,
-                        StaticStrings::Errors | StaticStrings::ErrorCount | StaticStrings::Json
-                    );
-                }
                 HeapData::Dict(dict) => dict.kind_type(),
                 data => {
                     if matches!(name, StaticStrings::Enter | StaticStrings::Exit)
@@ -434,7 +413,10 @@ impl<'h> VM<'h> {
                 }
             }
             Some(target) => {
-                receiver.drop_with(self);
+                let args = match receiver {
+                    Value::Undefined => args,
+                    implicit => args.prepend(implicit),
+                };
                 let vm = self;
                 defer_drop!(target, vm);
                 vm.call_function(target, args)
@@ -527,11 +509,12 @@ impl<'h> VM<'h> {
         // Pop args tuple
         let args_tuple = self.pop();
 
-        // Pop the receiver object
+        let target = prepared.then(|| {
+            // Discard the original receiver used only for MethodDictMerge diagnostics.
+            self.pop().drop_with(self);
+            self.pop()
+        });
         let obj = self.pop();
-
-        // Unpack and call
-        let target = prepared.then(|| self.pop());
         self.call_attr_extended(obj, name_id, args_tuple, kwargs, target)
     }
 

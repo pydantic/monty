@@ -641,11 +641,12 @@ pub enum Opcode {
     SelectMetaclass = 135,
     /// Replace TOS with its validated truth value, suspending in user hooks if needed.
     ToBool = 136,
-    /// Selects the call target before its arguments run. Stack: receiver -> receiver, target.
+    /// Stack: receiver -> implicit argument, target. Undefined means no implicit argument,
+    /// or, in the target slot, dispatch by name on the saved receiver.
     PrepareCallAttr = 137,
     /// Calls the selected target with positional and inline keyword arguments.
     CallPreparedAttr = 138,
-    /// Calls with an args tuple and optional kwargs. The receiver sits above the target for MethodDictMerge.
+    /// Calls with an args tuple and optional kwargs. MethodDictMerge uses the original receiver above the target.
     CallPreparedAttrExtended = 139,
 }
 
@@ -966,7 +967,7 @@ impl Opcode {
             // `MatchShape` pushes the test result above the subject it inspects.
             (MatchShape, Operand::U16U8(..)) => 1,
             (PrepareCallAttr, Operand::U16(_)) => 1,
-            (CallPreparedAttrExtended, Operand::U16U8(_, flags)) => -(2 + i32::from(flags & 1)),
+            (CallPreparedAttrExtended, Operand::U16U8(_, flags)) => -(3 + i32::from(flags & 1)),
             (CallAttr, Operand::U16U8(_, arg_count)) => -i32::from(arg_count),
             (CallAttrExtended, Operand::U16U8(_, flags)) => -(1 + i32::from(flags & 0x01)),
 

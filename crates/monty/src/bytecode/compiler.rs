@@ -2640,8 +2640,26 @@ impl<'a, 'i> Compiler<'a, 'i> {
         let name_idx = check_name_index_u16(attr, call_pos)?;
 
         self.code.set_location(call_pos, None);
+        let unpacking = matches!(
+            args,
+            ArgExprs::GeneralizedCall { .. }
+                | ArgExprs::ArgsKargs { var_args: Some(_), .. }
+                | ArgExprs::ArgsKargs {
+                    var_kwargs: Some(_),
+                    ..
+                }
+        );
+        if unpacking {
+            // MethodDictMerge needs the original receiver even when the target takes no implicit argument.
+            self.code.emit(Opcode::Dup)?;
+        }
         if !matches!(args, ArgExprs::Empty) {
             self.code.emit_u16(Opcode::PrepareCallAttr, name_idx)?;
+        }
+        if unpacking {
+            // [original, implicit, target] -> [implicit, target, original]
+            self.code.emit(Opcode::Rot3)?;
+            self.code.emit(Opcode::Rot3)?;
         }
         match args {
             // An empty call has no intervening argument code.
@@ -2751,8 +2769,6 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 // PEP 448: generalized unpacking on a method call.
                 // Receiver is already on the stack; build args tuple and kwargs dict,
                 // then emit CallPreparedAttrExtended.
-                // MethodDictMerge reads the receiver immediately below the args tuple.
-                self.code.emit(Opcode::Rot2)?;
                 let func_name_id = name_idx;
                 let has_kwargs = !kwargs.is_empty();
 
@@ -2819,7 +2835,6 @@ impl<'a, 'i> Compiler<'a, 'i> {
         // once and both `DictMerge` (for error messages) and `CallPreparedAttrExtended`
         // can reuse the converted value.
         let name_idx = check_name_index_u16(name_id, call_pos)?;
-        self.code.emit(Opcode::Rot2)?;
         // 1. Build args tuple
         // Push regular positional args and build list
         let pos_count = args.map_or(0, Vec::len);
