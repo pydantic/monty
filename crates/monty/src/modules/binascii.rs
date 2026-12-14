@@ -24,7 +24,6 @@ use crate::{
         ModuleFunctions,
         base64::{b64_decode, b64_encode_reserving, binascii_error, decode_input_described},
     },
-    py_value::PyValue,
     resource_checks::check_estimated_size,
     types::{Bytes, Module, PyTrait, Type},
     value::Value,
@@ -423,11 +422,7 @@ struct A2bQpArgs {
 fn wrapping_u32(value: &Value, vm: &mut VM<'_>) -> RunResult<u32> {
     let index = value.py_index(vm)?;
     defer_drop!(index, vm);
-    Ok(match index.py_value(vm) {
-        PyValue::Int(integer) => integer.wrapping_u32(vm),
-        PyValue::Bool(value) => u32::from(value),
-        _ => unreachable!("py_index returned a non-integer"),
-    })
+    Ok(index.wrapping_u32(vm))
 }
 
 /// Encodes bytes as lowercase hex, inserting `sep` every `bytes_per_sep` bytes.

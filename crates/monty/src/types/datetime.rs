@@ -28,7 +28,6 @@ use crate::{
     intern::{Interns, StaticStrings},
     modules::time as time_module,
     py_attrs::PyAttrs,
-    py_value::PyValue,
     types::{
         CmpOrder, LazyHeapSet, PyTrait, TimeDelta, TimeZone, Type, TypeRef,
         date::{self, StrftimeArgs},
@@ -438,18 +437,18 @@ pub(crate) fn timestamp_parts(
     rounding: TimestampRounding,
     vm: &mut VM<'_>,
 ) -> RunResult<Option<(i64, u32)>> {
-    match value.py_value(vm) {
-        PyValue::Bool(b) => Ok(Some((i64::from(b), 0))),
-        PyValue::Int(integer) => Ok(Some((
+    match *value {
+        Value::Bool(b) => Ok(Some((i64::from(b), 0))),
+        _ if let Some(integer) = value.as_py_int(vm) => Ok(Some((
             integer.to_i64(vm).ok_or_else(ExcType::timestamp_out_of_range)?,
             0,
         ))),
-        PyValue::Float(f) => split_float_timestamp(f, rounding).map(Some),
+        Value::Float(f) => split_float_timestamp(f, rounding).map(Some),
         _ => match value.py_index_impl(vm)? {
-            Some(index) => {
-                defer_drop!(index, vm);
-                timestamp_parts(index, rounding, vm)
-            }
+            Some(index) => Ok(Some((
+                index.into_i64(vm).ok_or_else(ExcType::timestamp_out_of_range)?,
+                0,
+            ))),
             None => value
                 .py_float_impl(vm)?
                 .map(|value| split_float_timestamp(value, rounding))

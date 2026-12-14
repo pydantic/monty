@@ -25,7 +25,6 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     intern::StaticStrings,
     modules::{ModuleFunctions, binascii::hex_decode},
-    py_value::PyValue,
     resource_checks::check_estimated_size,
     types::{
         Bytes, Module, PyTrait,
@@ -1067,18 +1066,11 @@ fn a85_wrap(result: &[u8], width: usize, adobe: bool, tracker: &ResourceTracker)
 fn a85_width(wrapcol: &Value, vm: &mut VM<'_>) -> RunResult<usize> {
     let width = wrapcol.py_index(vm)?;
     defer_drop!(width, vm);
-    match width {
-        Value::Bool(width) => Ok(usize::from(*width)),
-        Value::Int(width) if *width < 0 => Err(ExcType::value_error_negative_int()),
-        Value::Int(width) => usize::try_from(*width).map_err(|_| ExcType::overflow_c_size_t()),
-        _ => {
-            let width = width.as_long_int(vm).expect("py_index returned an integer");
-            if width.is_negative() {
-                Err(ExcType::value_error_negative_int())
-            } else {
-                width.to_usize().ok_or_else(ExcType::overflow_c_size_t)
-            }
-        }
+    let (negative, width) = width.with_value(vm, |n| (n < 0, n.to_usize()), |n| (n.is_negative(), n.to_usize()));
+    if negative {
+        Err(ExcType::value_error_negative_int())
+    } else {
+        width.ok_or_else(ExcType::overflow_c_size_t)
     }
 }
 
@@ -1203,13 +1195,13 @@ enum DecoderInput<'h> {
 
 impl<'h> DecoderInput<'h> {
     fn new(value: &Value, vm: &VM<'h>) -> RunResult<Self> {
-        match value.py_value(vm) {
-            PyValue::Bytes(bytes) => Ok(Self::Bytes(bytes)),
-            PyValue::Str(text) => {
-                ascii_bytes(text.as_str(vm))?;
-                Ok(Self::Ascii(text))
-            }
-            _ => Err(decode_type_error(value, vm, DECODE_INPUT_TYPES)),
+        if let Some(bytes) = PyBytes::from_value(value, vm) {
+            Ok(Self::Bytes(bytes))
+        } else if let Some(text) = PyStr::from_value(value, vm) {
+            ascii_bytes(text.as_str(vm))?;
+            Ok(Self::Ascii(text))
+        } else {
+            Err(decode_type_error(value, vm, DECODE_INPUT_TYPES))
         }
     }
 

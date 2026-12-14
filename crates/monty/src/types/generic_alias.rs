@@ -449,7 +449,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, GenericAlias> {
             AliasOrigin::Special(_)
                 if !own_attribute && !is_dunder(attr.as_str(vm)) && !matches!(origin, Value::Marker(_)) =>
             {
-                origin.py_value(vm).py_call_attr(vm, attr, args)
+                origin.call_attr(vm, attr, args)
             }
             _ => {
                 // The guard releases `args` when the attribute lookup fails.

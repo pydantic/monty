@@ -8,7 +8,6 @@ use crate::{
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     heap::DropGuard,
-    py_value::PyValue,
     types::{Complex, PyTrait, Type},
     value::Value,
 };
@@ -101,11 +100,8 @@ impl Phase {
     }
 
     fn complex_onwards(total: &Value, vm: &VM<'_>) -> Self {
-        match total.py_value(vm) {
-            PyValue::Complex(z) => {
-                let z = z.get(vm.heap);
-                Self::Complex(CompensatedSum::new(z.real), CompensatedSum::new(z.imag))
-            }
+        match total.get_as::<Complex>(vm.heap) {
+            Some(z) => Self::Complex(CompensatedSum::new(z.real), CompensatedSum::new(z.imag)),
             _ => Self::Generic,
         }
     }
@@ -115,12 +111,13 @@ impl Phase {
         if matches!(self, Self::Int | Self::Generic) {
             return Ok(false);
         }
-        match (self, item.py_value(vm)) {
-            (Self::Float(real) | Self::Complex(real, _), PyValue::Float(x)) => real.add(x),
-            (Self::Float(real) | Self::Complex(real, _), PyValue::Int(i)) => real.add(i.to_f64_checked(vm)?),
-            (Self::Float(real) | Self::Complex(real, _), PyValue::Bool(b)) => real.add(f64::from(b)),
-            (Self::Complex(real, imag), PyValue::Complex(z)) => {
-                let z = z.get(vm.heap);
+        match (self, item) {
+            (Self::Float(real) | Self::Complex(real, _), Value::Float(x)) => real.add(*x),
+            (Self::Float(real) | Self::Complex(real, _), _) if let Some(i) = item.as_py_int(vm) => {
+                real.add(i.to_f64_checked(vm)?);
+            }
+            (Self::Float(real) | Self::Complex(real, _), Value::Bool(b)) => real.add(f64::from(*b)),
+            (Self::Complex(real, imag), _) if let Some(z) = item.get_as::<Complex>(vm.heap) => {
                 real.add(z.real);
                 imag.add(z.imag);
             }

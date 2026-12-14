@@ -12,7 +12,7 @@ use crate::{
     heap::{DropWithContext, HeapId, HeapObjectRead, HeapReadOutput},
     identity::Identity,
     string_builder::StringBuilder,
-    types::str::PyStr,
+    types::{long_int::PyInt, str::PyStr},
     value::Value,
 };
 
@@ -111,8 +111,7 @@ impl PyObjectIdentity for Value {
 
 /// Common Python operations, with `'h` tying heap handles to their VM.
 ///
-/// [`PyValue`](crate::py_value::PyValue) normalizes representations for generic dispatch.
-/// [`Value`] retains fast paths, pairwise comparisons, and operation coordination.
+/// [`Value`] dispatches directly to native implementations, opening heap readers as needed.
 pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     /// Returns the Python type name for this value (e.g., "list", "str").
     ///
@@ -273,7 +272,7 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     /// with `bool` normalized to `Int`, so a caller may narrow it without
     /// re-entering the protocol. Out-of-range policy stays with the caller,
     /// since `as_int` and `as_index` disagree on it.
-    fn py_index_impl(&self, _vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+    fn py_index_impl(&self, _vm: &mut VM<'h>) -> RunResult<Option<PyInt>> {
         Ok(None)
     }
 
@@ -295,7 +294,7 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
 
     /// Integer conversion (`__int__`), returning a real integer or no hook.
     /// The caller supplies the `__index__` fallback and string parsing.
-    fn py_int_impl(&self, _vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+    fn py_int_impl(&self, _vm: &mut VM<'h>) -> RunResult<Option<PyInt>> {
         Ok(None)
     }
 
@@ -756,7 +755,7 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
 
     /// Advances once. Native exhaustion returns `None`; a call may instead raise `StopIteration`.
     /// VM callers dispatch the returned call. Synchronous consumers use [`ValueRead::py_next`](crate::value::ValueRead::py_next)
-    /// or [`PyValue::next_sync`](crate::py_value::PyValue::next_sync) to finish it and translate exhaustion to `None`.
+    /// or [`HeapReadOutput::next_sync`](crate::heap::HeapReadOutput::next_sync) to finish it and translate exhaustion to `None`.
     fn py_next(&mut self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         Err(ExcType::type_error_not_iterator(&self.py_type_name(vm)))
     }

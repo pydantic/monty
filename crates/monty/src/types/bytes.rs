@@ -4,7 +4,6 @@ use memchr::memmem::{Finder, FinderRev};
 use monty_macros::pyattrs;
 use monty_types::{ResourceError, ResourceTracker};
 pub use monty_types::{bytes_repr, bytes_repr_fmt};
-use num_traits::ToPrimitive;
 
 use super::{CmpOrder, LazyHeapSet, PyTrait, Type, TypeRef};
 /// Python bytes type, wrapping a `Vec<u8>`.
@@ -87,7 +86,6 @@ use crate::{
     modules::ModuleFunctions,
     percent_format::{copy_bytes_template, percent_format_bytes},
     py_attrs::PyAttrs,
-    py_value::PyValue,
     resource_checks::{check_ascii, check_estimated_size, check_repeat_size, repeated_len, try_vec_with_capacity},
     string_builder::{BytesBuilder, StringBuilder},
     types::{
@@ -251,16 +249,18 @@ impl Bytes {
         encoding: Option<&StrArg>,
         errors: Option<&StrArg>,
     ) -> RunResult<Option<Value>> {
-        match (source.py_value(vm), encoding, errors) {
-            (PyValue::Str(s), Some(encoding), errors) => {
+        match (source.as_str(vm), encoding, errors) {
+            (Some(s), Some(encoding), errors) => {
                 let errors = errors.map_or("strict", |e| e.as_str(vm));
                 let encoding = encoding.as_str(vm);
                 let codec = Codec::find(encoding).ok_or_else(|| ExcType::lookup_error_unknown_encoding(encoding))?;
-                let data = codec.encode(s.as_str(vm), errors, vm.heap.tracker())?;
+                let data = codec.encode(s, errors, vm.heap.tracker())?;
                 return Ok(Some(Self::allocate(data, vm.heap)));
             }
-            (PyValue::Bytes(_), None, None) => return Ok(Some(mem::replace(source, Value::Undefined))),
-            (PyValue::Str(_), None, _) => return Err(ExcType::type_error_string_without_encoding()),
+            (None, None, None) if source.as_bytes(vm).is_some() => {
+                return Ok(Some(mem::replace(source, Value::Undefined)));
+            }
+            (Some(_), None, _) => return Err(ExcType::type_error_string_without_encoding()),
             (_, Some(_), _) => return Err(ExcType::type_error_encoding_without_string()),
             (_, None, Some(_)) => return Err(ExcType::type_error_errors_without_string()),
             (_, None, None) => {}
@@ -315,15 +315,7 @@ fn try_bytes_from_size(source: &Value, vm: &mut VM<'_>) -> RunResult<Option<Vec<
                 Err(e) if e.is_catchable(ExcType::TypeError) => return Ok(None),
                 Err(e) => return Err(e),
             };
-            defer_drop!(index, vm);
-            match index {
-                Value::Int(n) => *n,
-                Value::Bool(b) => i64::from(*b),
-                _ => index
-                    .as_long_int(vm)
-                    .and_then(ToPrimitive::to_i64)
-                    .ok_or_else(ExcType::overflow_index_sized_int)?,
-            }
+            index.into_i64(vm).ok_or_else(ExcType::overflow_index_sized_int)?
         }
     };
     bytes_from_count(count, vm).map(Some)
@@ -352,15 +344,10 @@ pub(crate) fn collect_bytes_from_iterator(iterator: Value, vm: &mut VM<'_>) -> R
 /// Converts one item from an iterable passed to `bytes()`.
 pub(crate) fn index_byte(item: &Value, vm: &mut VM<'_>) -> RunResult<u8> {
     let index = item.py_index(vm)?;
-    defer_drop!(index, vm);
-    match index {
-        Value::Int(n) => u8::try_from(*n).map_err(|_| ExcType::value_error_bytes_range()),
-        Value::Bool(b) => Ok(u8::from(*b)),
-        _ => index
-            .as_long_int(vm)
-            .and_then(ToPrimitive::to_u8)
-            .ok_or_else(ExcType::value_error_bytes_range),
-    }
+    index
+        .into_i64(vm)
+        .and_then(|n| u8::try_from(n).ok())
+        .ok_or_else(ExcType::value_error_bytes_range)
 }
 
 /// Argument shape for `bytes(source=..., encoding=..., errors=...)`, all
@@ -487,7 +474,7 @@ impl<'h> PyTrait<'h> for PyBytes<'h> {
     }
 
     fn py_mul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let Some(count) = other.py_value(vm).repeat_count(vm)? else {
+        let Some(count) = other.repeat_count(vm)? else {
             return Ok(None);
         };
         repeat_bytes(self.as_slice(vm), count, vm)
@@ -943,42 +930,28 @@ fn extract_bytes_for_prefix_suffix(value: &Value, method: &str, vm: &VM<'_>) -> 
     // Extract the method name (e.g., "startswith" from "bytes.startswith")
     let method_name = method.strip_prefix("bytes.").unwrap_or(method);
 
-    match value.py_value(vm) {
-        PyValue::Bytes(bytes) => Ok(PrefixSuffixArg::Single(bytes.as_slice(vm).to_vec())),
-        PyValue::Str(_) => Err(ExcType::type_error(format!(
-            "{method_name} first arg must be bytes or a tuple of bytes, not str"
-        ))),
-        PyValue::Tuple(tuple) => {
-            // Extract each element as bytes
-            let items = tuple.get(vm.heap).as_slice();
-            let mut prefixes = Vec::with_capacity(items.len());
-            for (i, item) in items.iter().enumerate() {
-                if let Ok(b) = extract_single_bytes_for_prefix_suffix(item, vm) {
-                    prefixes.push(b);
-                } else {
-                    let item_type = item.py_type_name(vm);
-                    return Err(ExcType::type_error(format!(
-                        "{method_name} first arg must be bytes or a tuple of bytes, \
-                         not tuple containing {item_type} at index {i}"
-                    )));
-                }
-            }
-            Ok(PrefixSuffixArg::Multiple(prefixes))
-        }
-        _ => Err(ExcType::type_error(format!(
+    if let Some(bytes) = value.as_bytes(vm) {
+        return Ok(PrefixSuffixArg::Single(bytes.to_vec()));
+    }
+    let tuple = value.get_as::<Tuple>(vm.heap).ok_or_else(|| {
+        ExcType::type_error(format!(
             "{method_name} first arg must be bytes or a tuple of bytes, not {}",
             value.py_type_name(vm)
-        ))),
+        ))
+    })?;
+    let items = tuple.as_slice();
+    let mut prefixes = Vec::with_capacity(items.len());
+    for (i, item) in items.iter().enumerate() {
+        let bytes = item.as_bytes(vm).ok_or_else(|| {
+            let item_type = item.py_type_name(vm);
+            ExcType::type_error(format!(
+                "{method_name} first arg must be bytes or a tuple of bytes, \
+                 not tuple containing {item_type} at index {i}"
+            ))
+        })?;
+        prefixes.push(bytes.to_vec());
     }
-}
-
-/// Extracts a single bytes value for tuple element in startswith/endswith.
-fn extract_single_bytes_for_prefix_suffix(value: &Value, vm: &VM<'_>) -> RunResult<Vec<u8>> {
-    match value.py_value(vm) {
-        PyValue::Bytes(bytes) => Ok(bytes.as_slice(vm).to_vec()),
-        PyValue::Str(_) => Err(ExcType::type_error("expected bytes, not str")),
-        _ => Err(ExcType::type_error("expected bytes")),
-    }
+    Ok(PrefixSuffixArg::Multiple(prefixes))
 }
 
 /// Extracts bytes from a Value (bytes only, NOT str - matches CPython behavior).
@@ -1888,32 +1861,18 @@ fn parse_bytes_hex_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Option<c
     defer_drop!(sep, vm);
     defer_drop!(bytes_per_sep, vm);
 
-    let Some(sep_value) = (match &sep {
-        Value::None => None,
-        v => Some(v),
-    }) else {
-        // CPython treats absent `sep` as "no separator", regardless of `bytes_per_sep`.
+    if matches!(sep, Value::None) {
+        // CPython ignores bytes_per_sep when the separator is absent.
         return Ok((None, 1));
-    };
-
-    let sep_char = match sep_value.py_value(vm) {
-        PyValue::Str(sep) => match sep.as_str(vm).as_bytes() {
-            [b] if b.is_ascii() => *b as char,
-            _ => {
-                return Err(
-                    SimpleException::new_msg(ExcType::ValueError, "sep must be a single ASCII character").into(),
-                );
-            }
-        },
-        PyValue::Bytes(sep) => match sep.as_slice(vm) {
-            [b] if b.is_ascii() => *b as char,
-            _ => {
-                return Err(
-                    SimpleException::new_msg(ExcType::ValueError, "sep must be a single ASCII character").into(),
-                );
-            }
-        },
-        _ => return Err(ExcType::type_error("sep must be str or bytes")),
+    }
+    let bytes = sep
+        .as_str(vm)
+        .map(str::as_bytes)
+        .or_else(|| sep.as_bytes(vm))
+        .ok_or_else(|| ExcType::type_error("sep must be str or bytes"))?;
+    let sep_char = match bytes {
+        [b] if b.is_ascii() => char::from(*b),
+        _ => return Err(SimpleException::new_msg(ExcType::ValueError, "sep must be a single ASCII character").into()),
     };
 
     let bytes_per_sep = match bytes_per_sep {
@@ -1957,17 +1916,10 @@ pub fn bytes_fromhex(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     let hex_value = args.get_one_arg("bytes.fromhex", vm.heap)?;
     defer_drop!(hex_value, vm);
 
-    let hex_value_py = hex_value.py_value(vm);
-    let hex_str = match &hex_value_py {
-        PyValue::Str(value) => value.as_str(vm),
-        PyValue::Bytes(_) => {
-            return Err(ExcType::type_error("fromhex() argument must be str, not bytes"));
-        }
-        _ => {
-            let t = hex_value.py_type_name(vm);
-            return Err(ExcType::type_error(format!("fromhex() argument must be str, not {t}")));
-        }
-    };
+    let hex_str = hex_value.as_str(vm).ok_or_else(|| {
+        let t = hex_value.py_type_name(vm);
+        ExcType::type_error(format!("fromhex() argument must be str, not {t}"))
+    })?;
 
     // CPython allows whitespace BETWEEN byte pairs, but NOT within a pair.
     // - "de ad" is valid (whitespace between pairs)

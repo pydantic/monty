@@ -31,7 +31,6 @@ use crate::{
     intern::{Interns, StaticStrings},
     modules::time,
     py_attrs::{MethodCall, PyAttrs},
-    py_value::PyValue,
     string_builder::StringBuilder,
     types::{
         CmpOrder, LazyHeapSet, NamedTuple, PyTrait, TimeDelta, Type, TypeRef, datetime,
@@ -574,14 +573,14 @@ struct DateReplaceArgs {
 
 /// Adapts date descriptors to the datetime payload while preserving method-specific results.
 pub(crate) fn call_subtype_descriptor<'h>(
-    receiver: &mut PyValue<'h>,
+    receiver: &Value,
     attr: &PyStr<'h>,
     call: MethodCall,
     args: ArgValues,
     vm: &mut VM<'h>,
 ) -> RunResult<CallResult> {
-    match receiver {
-        PyValue::DateTime(datetime) => call_datetime_descriptor(datetime, attr, call, args, vm),
+    match receiver.read_as::<datetime::DateTime>(vm.heap) {
+        Some(mut datetime) => call_datetime_descriptor(&mut datetime, attr, call, args, vm),
         _ => call(receiver, args, vm),
     }
 }
@@ -607,7 +606,7 @@ fn call_datetime_descriptor<'h>(
     }
     let receiver = Value::allocate(date, vm.heap);
     defer_drop!(receiver, vm);
-    let result = call(&mut receiver.py_value(vm), args, vm)?;
+    let result = call(receiver, args, vm)?;
     if name != Some(StaticStrings::Replace) {
         return Ok(result);
     }

@@ -28,7 +28,7 @@
 //! Suspendable advancement loads an unread file through [`buffer_load_call`]
 //! with a `FileNext` effect, then returns the first line. This applies to
 //! `next()`, loops and lazy `map`/`filter` consumers. For synchronous consumers,
-//! [`PyValue::next_sync`](crate::py_value::PyValue::next_sync) rejects an unread file with `NotImplementedError`.
+//! [`HeapReadOutput::next_sync`](crate::heap::HeapReadOutput::next_sync) rejects an unread file with `NotImplementedError`.
 //!
 //! [`buffer_load_call`]: HeapObjectRead::buffer_load_call
 //!
@@ -97,7 +97,6 @@ use crate::{
     intern::StaticStrings,
     os_dispatch::{PostConversionEffect, stat_result_field},
     py_attrs::PyAttrs,
-    py_value::PyValue,
     resource_checks::check_estimated_size,
     types::str::{PyStr, StringRepr},
     value::Value,
@@ -1697,10 +1696,7 @@ fn validate_write_data(data: &Value, binary: bool, vm: &VM<'_>) -> RunResult<()>
 
 /// An owned copy of a Python `str`, or `None` for any other type.
 pub(crate) fn extract_str_payload(data: &Value, vm: &VM<'_>) -> Option<String> {
-    match data.py_value(vm) {
-        PyValue::Str(text) => Some(text.as_str(vm).to_owned()),
-        _ => None,
-    }
+    data.as_str(vm).map(str::to_owned)
 }
 
 /// Returns whether a value is a Python `bytes` object.

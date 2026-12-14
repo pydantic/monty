@@ -12,7 +12,6 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{DropGuard, DropWithContext},
     py_attrs::PyAttrs,
-    py_value::PyValue,
     resource_checks::check_estimated_size,
     types::{Instance, PyTrait},
     value::{VALUE_SIZE, Value, ValueRead},
@@ -22,7 +21,7 @@ pub(crate) struct IteratorMethods;
 
 #[pyattrs(pytrait_adapters(__iter__, __next__))]
 impl<'h> PyAttrs<'h> for IteratorMethods {
-    type Receiver = PyValue<'h>;
+    type Receiver = Value;
 }
 
 /// Validates a user `__iter__` result after any suspension in the method.

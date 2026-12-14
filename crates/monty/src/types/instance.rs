@@ -20,7 +20,7 @@ use crate::{
         copy::{Memo, PyDeepCopy, deep_copy_attrs},
         dataclasses,
     },
-    types::str::PyStr,
+    types::{long_int::PyInt, str::PyStr},
     value::Value,
 };
 
@@ -226,7 +226,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
         instance_call_dunder_sync(self.id(), "__round__", arg, vm)
     }
 
-    fn py_int_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+    fn py_int_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<PyInt>> {
         call_int_dunder(self.id(), "__int__", vm)
     }
 
@@ -386,7 +386,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
     ///
     /// Runs synchronously like the other dunders here, so an `__index__` that
     /// calls an external/OS function raises rather than suspending.
-    fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+    fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<PyInt>> {
         call_int_dunder(self.id(), "__index__", vm)
     }
 
@@ -708,16 +708,13 @@ pub(crate) fn instance_call_dunder_sync(
 }
 
 /// Validates integer conversion results, normalizing the permitted bool subclass.
-fn call_int_dunder(self_id: HeapId, dunder: &'static str, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
+fn call_int_dunder(self_id: HeapId, dunder: &'static str, vm: &mut VM<'_>) -> RunResult<Option<PyInt>> {
     match instance_call_dunder_sync(self_id, dunder, None, vm)? {
         None => Ok(None),
-        Some(Value::Bool(b)) => Ok(Some(Value::Int(i64::from(b)))),
-        Some(result) => {
-            if matches!(result, Value::Int(_) | Value::InternLongInt(_))
-                || matches!(&result, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::LongInt(_)))
-            {
-                Ok(Some(result))
-            } else {
+        Some(Value::Bool(b)) => Ok(Some(PyInt::small(i64::from(b)))),
+        Some(result) => match PyInt::try_from_value(result, vm) {
+            Ok(integer) => Ok(Some(integer)),
+            Err(result) => {
                 defer_drop!(result, vm);
                 Err(ExcType::type_error_bad_dunder_return(
                     class_name(instance_class(self_id, vm), vm.heap, vm.interns),
@@ -726,7 +723,7 @@ fn call_int_dunder(self_id: HeapId, dunder: &'static str, vm: &mut VM<'_>) -> Ru
                     result.py_type_name(vm),
                 ))
             }
-        }
+        },
     }
 }
 

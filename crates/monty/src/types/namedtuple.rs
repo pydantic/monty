@@ -44,7 +44,6 @@ use crate::{
     intern::{Interns, StaticStrings, StringId},
     modules::copy::{Memo, PyDeepCopy, deep_copy_slots},
     py_attrs::{MethodCall, PyAttrs, native_method_value},
-    py_value::PyValue,
     resource_checks::{check_repeat_size, repeated_len},
     types::{
         BoundMethod, Dict, Slice, Tuple, Type, TypeRef, Union,
@@ -471,7 +470,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
     /// `namedtuple * int` — repetition into a plain tuple, matching CPython's
     /// inherited `tuple.__mul__`.
     fn py_mul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let Some(count) = other.py_value(vm).repeat_count(vm)? else {
+        let Some(count) = other.repeat_count(vm)? else {
             return Ok(None);
         };
         let len = self.get(vm.heap).len();
@@ -1418,13 +1417,13 @@ impl<'heap> PyAttrs<'heap> for PyNamedTupleImpl {
 
 /// Tuple descriptors use the namedtuple's existing item storage.
 pub(crate) fn call_tuple_descriptor<'h>(
-    receiver: &mut PyValue<'h>,
+    receiver: &Value,
     attr: &PyStr<'h>,
     call: MethodCall,
     args: ArgValues,
     vm: &mut VM<'h>,
 ) -> RunResult<CallResult> {
-    if let PyValue::NamedTuple(tuple) = receiver {
+    if let Some(tuple) = receiver.read_as::<NamedTuple>(vm.heap) {
         match attr.static_string(vm) {
             Some(StaticStrings::Count) => tuple.method_count(vm, args).map(CallResult::Value),
             Some(StaticStrings::Index) => tuple.method_index(vm, args).map(CallResult::Value),

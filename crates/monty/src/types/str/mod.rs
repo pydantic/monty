@@ -34,7 +34,6 @@ use crate::{
     intern::{StaticStrings, StringId},
     percent_format::percent_format,
     py_attrs::PyAttrs,
-    py_value::PyValue,
     resource_checks::{check_estimated_size, repeated_len},
     str_format::{str_format, str_format_map},
     string_builder::StringBuilder,
@@ -433,7 +432,7 @@ impl<'h> PyTrait<'h> for PyStr<'h> {
     }
 
     fn py_mul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let Some(count) = other.py_value(vm).repeat_count(vm)? else {
+        let Some(count) = other.repeat_count(vm)? else {
             return Ok(None);
         };
         repeat_str(self, count, vm).map(Some)
@@ -683,11 +682,11 @@ pub(crate) fn copy_format_template(template: &str, tracker: &ResourceTracker) ->
 
 /// Appends the translation of one character: nothing for `None`, a code point for an int, the text for a str.
 fn push_mapped(builder: &mut StringBuilder<'_>, mapped: &Value, vm: &VM<'_>) -> RunResult<()> {
-    match mapped.py_value(vm) {
-        PyValue::None => {}
-        PyValue::Str(text) => builder.push_str(text.as_str(vm))?,
-        PyValue::Bool(flag) => builder.push(char::from(u8::from(flag)))?,
-        PyValue::Int(int) => {
+    match *mapped {
+        Value::None => {}
+        _ if let Some(text) = mapped.as_str(vm) => builder.push_str(text)?,
+        Value::Bool(flag) => builder.push(char::from(u8::from(flag)))?,
+        _ if let Some(int) = mapped.as_py_int(vm) => {
             // Surrogates are not `char`s, so they are rejected like out-of-range values.
             let code = int
                 .to_i64(vm)
@@ -746,7 +745,7 @@ fn dict_pairs(x: &Value, vm: &mut VM<'_>) -> RunResult<Vec<(Value, Value)>> {
                     _ => return Err(ExcType::value_error_maketrans_key_length()),
                 }
             }
-            None if matches!(key.py_value(vm), PyValue::Int(_) | PyValue::Bool(_)) => None,
+            None if matches!(key, Value::Bool(_)) || key.as_py_int(vm).is_some() => None,
             None => return Err(ExcType::type_error_maketrans_key_type()),
         };
         if let Some(code) = code {
@@ -2176,21 +2175,19 @@ mod tests {
                     assert!(string.py_is_iterable(vm));
                     if let PyStr::Heap(heap_string) = &string {
                         assert_eq!(heap_string.get(vm.heap).cached_hash.get(), expected_hash);
-                        let mut read = crate::py_value::PyValue::from(vm.heap.read(heap_string.id()));
+                        let mut read = PyStr::from_value(value, vm).unwrap();
                         assert_eq!(read.py_len(vm).unwrap(), Some(text.chars().count()));
                         assert_eq!(read.py_hash(vm).unwrap(), expected_hash);
                         assert_eq!(read.py_eq_impl(value, vm).unwrap(), Some(true));
                         assert!(!read.py_iadd_impl(&Value::Int(1), vm).unwrap());
                         assert!(read.py_next(vm).is_err());
-                        let converted = value.py_value(vm).py_str(vm).unwrap();
+                        let converted = value.py_str(vm).unwrap();
                         defer_drop!(converted, vm);
                         assert!(Identity::new(converted) == Identity::new(value));
                     }
 
                     let iterator = match &string {
-                        PyStr::Heap(heap_string) => {
-                            crate::py_value::PyValue::from(vm.heap.read(heap_string.id())).py_iter(vm)
-                        }
+                        PyStr::Heap(heap_string) => vm.heap.read(heap_string.id()).py_iter(vm),
                         _ => string.py_iter(vm),
                     }
                     .unwrap()
@@ -2307,7 +2304,7 @@ mod tests {
                 let Some(AttrDef::Method(call)) = (PyStr::TABLE.lookup)(method) else {
                     panic!("missing str descriptor {method:?}");
                 };
-                let result = call(&mut value.py_value(vm), args, vm);
+                let result = call(value, args, vm);
                 assert!(
                     matches!(result, Err(RunError::UncatchableExc(e)) if e.exc.exc_type() == ExcType::TimeoutError)
                 );

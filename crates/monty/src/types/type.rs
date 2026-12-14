@@ -21,7 +21,6 @@ use crate::{
     intern::StaticStrings,
     modules::collections,
     py_attrs::{self, AttrDef},
-    py_value::PyValue,
     types::{
         BoundMethod, GenericAlias, LongInt, PyTrait, Tuple, TypeRef,
         bytes::bytes_repr,
@@ -128,10 +127,10 @@ impl Type {
             .find_map(|owner| (owner.def().attrs?.lookup)(name).map(|definition| (owner, definition)))
     }
 
-    /// Calls registered methods on existing views, binding class methods to the receiver's class.
+    /// Calls registered methods on borrowed values, binding class methods to the receiver's class.
     pub(crate) fn call_attr<'h>(
         self,
-        obj: &mut PyValue<'h>,
+        obj: &Value,
         attr: &PyStr<'h>,
         args: ArgValues,
         vm: &mut VM<'h>,
@@ -271,12 +270,12 @@ pub(crate) fn float_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(v, vm);
     if let Some(value) = v.py_float(vm)? {
         Ok(Value::Float(value))
+    } else if let Some(value) = v.as_str(vm) {
+        Ok(Value::Float(parse_f64_from_str(value)?))
+    } else if let Some(value) = v.as_bytes(vm) {
+        Ok(Value::Float(parse_f64_from_bytes(value)?))
     } else {
-        match v.py_value(vm) {
-            PyValue::Str(value) => Ok(Value::Float(parse_f64_from_str(value.as_str(vm))?)),
-            PyValue::Bytes(value) => Ok(Value::Float(parse_f64_from_bytes(value.as_slice(vm))?)),
-            _ => Err(ExcType::type_error_float_conversion(&v.py_type_name(vm))),
-        }
+        Err(ExcType::type_error_float_conversion(&v.py_type_name(vm)))
     }
 }
 
@@ -402,10 +401,12 @@ pub(crate) fn int_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         None => int_convert(x, vm),
         Some(base) => {
             let base = int_base(base, vm)?;
-            match x.py_value(vm) {
-                PyValue::Str(value) => parse_int_from_str(value.as_str(vm), base, vm.heap),
-                PyValue::Bytes(value) => parse_int_from_bytes(value.as_slice(vm), base, vm.heap),
-                _ => Err(ExcType::type_error_int_non_string_with_base()),
+            if let Some(value) = x.as_str(vm) {
+                parse_int_from_str(value, base, vm.heap)
+            } else if let Some(value) = x.as_bytes(vm) {
+                parse_int_from_bytes(value, base, vm.heap)
+            } else {
+                Err(ExcType::type_error_int_non_string_with_base())
             }
         }
     }
@@ -414,15 +415,15 @@ pub(crate) fn int_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `int(x)` with no base: numeric coercion plus base-10 str/bytes parsing.
 fn int_convert(x: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
     if let Some(value) = x.py_int_impl(vm)? {
-        Ok(value)
+        Ok(value.into_value())
     } else if let Some(value) = x.py_index_impl(vm)? {
-        Ok(value)
+        Ok(value.into_value())
+    } else if let Some(value) = x.as_str(vm) {
+        parse_int_from_str(value, 10, vm.heap)
+    } else if let Some(value) = x.as_bytes(vm) {
+        parse_int_from_bytes(value, 10, vm.heap)
     } else {
-        match x.py_value(vm) {
-            PyValue::Str(value) => parse_int_from_str(value.as_str(vm), 10, vm.heap),
-            PyValue::Bytes(value) => parse_int_from_bytes(value.as_slice(vm), 10, vm.heap),
-            _ => Err(ExcType::type_error_int_conversion(&x.py_type_name(vm))),
-        }
+        Err(ExcType::type_error_int_conversion(&x.py_type_name(vm)))
     }
 }
 

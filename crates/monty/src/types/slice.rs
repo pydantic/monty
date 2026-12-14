@@ -235,15 +235,11 @@ fn saturating_slice_index(value: &Value, vm: &mut VM<'_>) -> RunResult<Option<i6
     match value {
         Value::Int(i) => Ok(Some(*i)),
         Value::Bool(b) => Ok(Some(i64::from(*b))),
-        // Also catches an `__index__` that returns a `LongInt`, which the
-        // recursion below funnels back through here.
         _ if let Some(index) = value.long_int_to_i64_saturating(vm) => Ok(Some(index)),
         _ => match value.py_index_impl(vm)? {
-            // Recurses exactly once: `py_index_impl` validates an int result, so
-            // the arms above take it on the way back in.
             Some(index) => {
                 defer_drop!(index, vm);
-                saturating_slice_index(index, vm)
+                Ok(Some(index.saturating_i64(vm)))
             }
             None => Ok(None),
         },

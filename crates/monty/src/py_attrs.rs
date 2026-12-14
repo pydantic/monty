@@ -11,7 +11,6 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult},
     heap::{DropGuard, DropWithContext},
     intern::{StaticStrings, StringId},
-    py_value::PyValue,
     types::{BoundMethod, PyTrait, Type, TypeRef, str::PyStr},
     value::Value,
 };
@@ -19,7 +18,7 @@ use crate::{
 /// The receiver is the bound class object, including when called through an instance.
 pub(crate) type ClassMethodCall = for<'h> fn(TypeRef, ArgValues, &mut VM<'h>) -> RunResult<CallResult>;
 /// A generated handler that borrows the concrete payload from a receiver view.
-pub(crate) type MethodCall = for<'h> fn(&mut PyValue<'h>, ArgValues, &mut VM<'h>) -> RunResult<CallResult>;
+pub(crate) type MethodCall = for<'h> fn(&Value, ArgValues, &mut VM<'h>) -> RunResult<CallResult>;
 
 /// Python attribute definitions and the native view passed to their methods.
 pub(crate) trait PyAttrs<'h> {
@@ -169,17 +168,14 @@ pub(crate) fn call_unbound<'h>(
     };
     let mut pending = DropGuard::new((receiver, args), vm);
     let ((receiver, args), vm) = pending.as_parts_mut();
-    // The guard owns the receiver until after the view drops.
-    let mut view = receiver.py_value(vm);
-    let receiver_type = view.py_type(vm);
-    check_receiver(owner, attr, receiver_type, &view, vm)?;
+    let receiver_type = receiver.py_type(vm);
+    check_receiver(owner, attr, receiver_type, receiver, vm)?;
     let args = mem::replace(args, ArgValues::Empty);
     if receiver_type == owner {
-        // The handler can use the native view already opened for the type check.
-        call(&mut view, args, vm)
+        call(receiver, args, vm)
     } else {
         // Inherited native methods may need an adapter for the receiver layout.
-        call_method(owner, &mut view, attr, call, args, vm)
+        call_method(owner, receiver, attr, call, args, vm)
     }
 }
 
@@ -207,7 +203,7 @@ fn check_receiver<'h>(
 /// A registered adapter can translate a different native layout, such as `bool` for `int` methods.
 pub(crate) fn call_method<'h>(
     owner: Type,
-    receiver: &mut PyValue<'h>,
+    receiver: &Value,
     attr: &PyStr<'h>,
     call: MethodCall,
     args: ArgValues,
@@ -224,7 +220,7 @@ pub(crate) fn call_method<'h>(
 
 /// Adapts a base descriptor to a native subtype with a different payload.
 pub(crate) type SubtypeCall =
-    for<'h> fn(&mut PyValue<'h>, &PyStr<'h>, MethodCall, ArgValues, &mut VM<'h>) -> RunResult<CallResult>;
+    for<'h> fn(&Value, &PyStr<'h>, MethodCall, ArgValues, &mut VM<'h>) -> RunResult<CallResult>;
 
 /// Reports a receiver whose concrete payload could not be projected for this handler.
 /// Releases the arguments because the handler never took ownership of them.

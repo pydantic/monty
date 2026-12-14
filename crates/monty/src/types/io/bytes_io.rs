@@ -21,7 +21,6 @@ use crate::{
     heap::{DropGuard, HeapData, HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
     py_attrs::PyAttrs,
-    py_value::PyValue,
     types::{Bytes, LazyHeapSet, PyTrait, Type, TypeRef, bytes::index_byte, list::ListBuilder, str::PyStr},
     value::Value,
 };
@@ -400,11 +399,11 @@ impl<'h> HeapObjectRead<'h, BytesIo> {
 
     /// Writes one `bytes` value, returning its length; the type is checked first.
     fn write_value(&self, data: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
-        let PyValue::Bytes(bytes) = data.py_value(vm) else {
+        let Some(bytes) = data.as_bytes(vm) else {
             return Err(ExcType::type_error_bytes_like_required(&data.py_type_name(vm)));
         };
         ensure_open(self.get(vm.heap))?;
-        let data = copy_payload(bytes.as_slice(vm), vm)?;
+        let data = copy_payload(bytes, vm)?;
         let stream = self.get(vm.heap);
         vm.heap
             .tracker()
@@ -486,8 +485,8 @@ fn initial_payload(initial_bytes: &Value, vm: &VM<'_>) -> RunResult<Vec<u8>> {
 
 /// A copy of a `bytes` value's data, or CPython's bytes-like `TypeError`.
 fn bytes_payload(value: &Value, vm: &VM<'_>) -> RunResult<Vec<u8>> {
-    match value.py_value(vm) {
-        PyValue::Bytes(bytes) => copy_payload(bytes.as_slice(vm), vm),
+    match value.as_bytes(vm) {
+        Some(bytes) => copy_payload(bytes, vm),
         _ => Err(ExcType::type_error_bytes_like_required(&value.py_type_name(vm))),
     }
 }

@@ -345,18 +345,6 @@ pub(crate) fn host_sleep(vm: &VM<'_>, delay: Duration) -> Option<HostSleep> {
     }
 }
 
-/// The float seconds an already-`__index__`ed value denotes; an integer too
-/// large for `f64` becomes infinity for the caller's range check to reject.
-fn index_seconds(index: &Value, vm: &VM<'_>) -> f64 {
-    match index {
-        Value::Int(n) => *n as f64,
-        Value::Bool(b) => f64::from(*b),
-        other => other
-            .as_long_int(vm)
-            .map_or(0.0, |n| n.to_f64().unwrap_or(f64::INFINITY)),
-    }
-}
-
 /// Converts a sleep length to float seconds, preferring `__index__` to `__float__`.
 ///
 /// An integer too large for `f64` becomes infinity, which the caller's range
@@ -366,7 +354,7 @@ fn sleep_seconds(value: &Value, vm: &mut VM<'_>) -> RunResult<f64> {
         Value::Float(f) => Ok(*f),
         _ => match value.py_index_impl(vm)? {
             Some(index) => {
-                let seconds = index_seconds(&index, vm);
+                let seconds = index.with_value(vm, |n| n as f64, |n| n.to_f64().unwrap_or(f64::INFINITY));
                 index.drop_with(vm);
                 Ok(seconds)
             }

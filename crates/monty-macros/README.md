@@ -153,15 +153,15 @@ The attribute annotations are:
   The adapter supplies the registered key and bound class, including calls through instances.
 - `#[pyvalue(Min)]` registers `(&mut VM) -> Value`.
 
-`Receiver` declares the view borrowed from `PyValue`:
+`Receiver` declares the native receiver projected from `&Value`:
 `HeapRead<'heap, T>`, `HeapReadMut<'heap, T>`, `HeapObjectRead<'heap, T>`,
-`PyStr<'heap>`, `PyBytes<'heap>`, `PyInt<'heap>`, `f64`, or `bool`.
+`PyStr<'heap>`, `PyBytes<'heap>`, `PyIntRead<'heap>`, `f64`, or `bool`.
 Heap methods can take `&HeapRead`, `&HeapReadMut`, or `&HeapObjectRead`; existing handlers may also take
 `&mut HeapObjectRead` when they need the guard itself mutably.
 String, bytes, and integer handlers take shared references to their logical views.
-In particular, integer handlers use `PyInt` to cover both small and heap integers; an `i64` receiver is unsupported.
+In particular, integer handlers use `PyIntRead` to cover both small and heap integers; an `i64` receiver is unsupported.
 Immediate float and bool receivers are passed by value.
-Tables shared by native types with different payloads can use `PyValue<'heap>` as the receiver.
+Tables shared by native types with different payloads can use `Value` as the receiver.
 An incompatible native view raises `TypeError` and releases the arguments.
 
 Rust resolves the trait path, including aliases, and checks handler signatures and receiver type arguments.

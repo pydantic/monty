@@ -11,8 +11,7 @@ use crate::{
     bytecode::VM,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, unhashable_type_message},
     hash::HashValue,
-    py_value::PyValue,
-    types::PyTrait,
+    heap::HeapReadOutput,
     value::Value,
 };
 
@@ -72,9 +71,9 @@ fn wrapped_hash(value: &Value, wrap: fn(&str, &str) -> RunError, vm: &mut VM<'_>
 /// which item refused, so tuple-likes are walked here in the same hashing pass.
 pub(crate) fn hash_or_culprit(value: &Value, vm: &mut VM<'_>) -> RunResult<Result<HashValue, String>> {
     let hash = match value {
-        Value::Ref(id) => match PyValue::from_heap(*id, vm.heap) {
-            PyValue::Tuple(tuple) => return tuple.hash_or_culprit(vm),
-            PyValue::NamedTuple(namedtuple) => return namedtuple.hash_or_culprit(vm),
+        Value::Ref(id) => match vm.heap.read(*id) {
+            HeapReadOutput::Tuple(tuple) => return tuple.hash_or_culprit(vm),
+            HeapReadOutput::NamedTuple(namedtuple) => return namedtuple.hash_or_culprit(vm),
             other => other.py_hash(vm)?,
         },
         _ => value.py_hash(vm)?,

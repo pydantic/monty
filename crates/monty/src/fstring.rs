@@ -21,12 +21,11 @@ use crate::{
     expressions::ExprLoc,
     heap::HeapData,
     intern::StringId,
-    py_value::PyValue,
     resource_checks::check_repeat_size,
     string_builder::StringBuilder,
     types::{
         Complex, PyTrait, Type,
-        long_int::{PyInt, check_bits_str_digits_limit},
+        long_int::{PyIntRead, check_bits_str_digits_limit},
     },
     value::Value,
 };
@@ -829,11 +828,10 @@ pub fn format_with_spec(value: &Value, spec: &ParsedFormatSpec, vm: &mut VM<'_>)
     {
         // The number of finite components the precision expands, so the whole
         // output is charged before any of it is built.
-        let finite_parts = match value.py_value(vm) {
-            PyValue::Int(_) => 1,
-            PyValue::Float(value) => usize::from(value.is_finite()),
-            PyValue::Complex(value) => {
-                let value = value.get(vm.heap);
+        let finite_parts = match *value {
+            _ if value.as_py_int(vm).is_some() => 1,
+            Value::Float(value) => usize::from(value.is_finite()),
+            _ if let Some(value) = value.get_as::<Complex>(vm.heap) => {
                 usize::from(value.real.is_finite()) + usize::from(value.imag.is_finite())
             }
             _ => 0,
@@ -851,23 +849,23 @@ pub fn format_with_spec(value: &Value, spec: &ParsedFormatSpec, vm: &mut VM<'_>)
         }
     }
 
-    match (value.py_value(vm), spec.type_char) {
-        (PyValue::Int(integer), _) => integer.format_spec(spec, vm),
-        (PyValue::Complex(value), _) => format_complex(*value.get(vm.heap), spec, vm.heap.tracker()),
+    match (value, spec.type_char) {
+        _ if let Some(integer) = PyIntRead::from_value(value, vm) => integer.format_spec(spec, vm),
+        _ if let Some(value) = value.get_as::<Complex>(vm.heap) => format_complex(*value, spec, vm.heap.tracker()),
 
         // Float formatting. A type-less spec with no precision uses the repr
         // (shortest) digits, *not* `g` — only an explicit `g`/`G` or a type-less
         // spec that carries a precision selects the `g` algorithm.
-        (PyValue::Float(f), None) if spec.precision.is_none() => format_float_default(f, spec, vm.heap.tracker()),
+        (&Value::Float(f), None) if spec.precision.is_none() => format_float_default(f, spec, vm.heap.tracker()),
         // `n` on a float behaves like `g` (locale-aware in CPython; C-locale
         // here, so plain `g`).
-        (PyValue::Float(f), None | Some(TypeChar::G | TypeChar::GUpper | TypeChar::N)) => {
+        (&Value::Float(f), None | Some(TypeChar::G | TypeChar::GUpper | TypeChar::N)) => {
             format_float_g(f, spec, vm.heap.tracker())
         }
-        (PyValue::Float(f), Some(TypeChar::F | TypeChar::FUpper)) => format_float_f(f, spec, vm.heap.tracker()),
-        (PyValue::Float(f), Some(TypeChar::E)) => format_float_e(f, spec, false, vm.heap.tracker()),
-        (PyValue::Float(f), Some(TypeChar::EUpper)) => format_float_e(f, spec, true, vm.heap.tracker()),
-        (PyValue::Float(f), Some(TypeChar::Percent)) => format_float_percent(f, spec, vm.heap.tracker()),
+        (&Value::Float(f), Some(TypeChar::F | TypeChar::FUpper)) => format_float_f(f, spec, vm.heap.tracker()),
+        (&Value::Float(f), Some(TypeChar::E)) => format_float_e(f, spec, false, vm.heap.tracker()),
+        (&Value::Float(f), Some(TypeChar::EUpper)) => format_float_e(f, spec, true, vm.heap.tracker()),
+        (&Value::Float(f), Some(TypeChar::Percent)) => format_float_percent(f, spec, vm.heap.tracker()),
 
         // No type specifier on a non-string value: convert to string and
         // format. (`str` values are handled by the short-circuit above.)
@@ -890,7 +888,7 @@ pub fn format_with_spec(value: &Value, spec: &ParsedFormatSpec, vm: &mut VM<'_>)
     }
 }
 
-impl<'h> PyInt<'h> {
+impl<'h> PyIntRead<'h> {
     /// Formats an integer after the caller has validated its numeric presentation.
     fn format_spec(&self, spec: &ParsedFormatSpec, vm: &VM<'h>) -> RunResult<String> {
         let tracker = vm.heap.tracker();

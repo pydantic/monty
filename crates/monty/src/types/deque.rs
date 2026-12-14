@@ -17,7 +17,6 @@ use crate::{
     intern::StaticStrings,
     modules::copy::{Memo, PyDeepCopy, deep_copy},
     py_attrs::PyAttrs,
-    py_value::PyValue,
     resource_checks::{
         check_estimated_size, check_repeat_size, check_value_buffer_growth, repeated_len, try_vec_with_capacity,
     },
@@ -289,9 +288,9 @@ fn check_maxlen(n: i64) -> RunResult<usize> {
 /// exception kind the caller supplies (`OverflowError` for maxlen/rotate/insert,
 /// `IndexError` for subscript).
 fn read_ssize(value: &Value, vm: &VM<'_>, overflow: fn() -> RunError) -> Option<RunResult<i64>> {
-    match value.py_value(vm) {
-        PyValue::Int(integer) => Some(integer.to_i64(vm).ok_or_else(overflow)),
-        PyValue::Bool(value) => Some(Ok(i64::from(value))),
+    match *value {
+        _ if let Some(integer) = value.as_py_int(vm) => Some(integer.to_i64(vm).ok_or_else(overflow)),
+        Value::Bool(value) => Some(Ok(i64::from(value))),
         _ => None,
     }
 }
@@ -625,7 +624,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Deque> {
     /// `deque * int` — repetition that keeps the deque's `maxlen`, so a bounded
     /// deque builds only its surviving suffix rather than the full product.
     fn py_mul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let Some(count) = other.py_value(vm).repeat_count(vm)? else {
+        let Some(count) = other.repeat_count(vm)? else {
             return Ok(None);
         };
         let maxlen = self.get(vm.heap).maxlen();
@@ -644,7 +643,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Deque> {
 
     /// Repeats for integer or `__index__` counts, retaining identity and respecting `maxlen`.
     fn py_imul_impl(&mut self, other: &Value, vm: &mut VM<'h>) -> RunResult<bool> {
-        let Some(count) = other.py_value(vm).repeat_count(vm)? else {
+        let Some(count) = other.repeat_count(vm)? else {
             return Ok(false);
         };
 

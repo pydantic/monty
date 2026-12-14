@@ -31,10 +31,9 @@ use crate::{
     heap::{DropWithContext, HeapData, HeapId, HeapObjectRead},
     intern::StaticStrings,
     py_attrs::PyAttrs,
-    py_value::PyValue,
     types::{
-        CmpOrder, Complex, LazyHeapSet, LongInt, NamedTuple, PyTrait, Tuple, Type, TypeRef, sequence::SequenceItems,
-        str::PyStr,
+        CmpOrder, Complex, LazyHeapSet, LongInt, NamedTuple, PyTrait, Tuple, Type, TypeRef, long_int::PyInt,
+        sequence::SequenceItems, str::PyStr,
     },
     value::{EitherStr, Value},
 };
@@ -50,9 +49,9 @@ fn implicit<'a>(value: &Value, vm: &'a VM<'_>) -> RunResult<Option<Cow<'a, Decim
     if let Some(decimal) = value.get_as::<Decimal>(vm.heap) {
         return Ok(Some(Cow::Borrowed(decimal)));
     }
-    Ok(match value.py_value(vm) {
-        PyValue::Bool(b) => Some(Cow::Owned(Decimal::from_i64(i64::from(b)))),
-        PyValue::Int(int) => Some(Cow::Owned(int.with_value(
+    Ok(match *value {
+        Value::Bool(b) => Some(Cow::Owned(Decimal::from_i64(i64::from(b)))),
+        _ if let Some(int) = value.as_py_int(vm) => Some(Cow::Owned(int.with_value(
             vm,
             |small| Ok(Decimal::from_i64(small)),
             parse::from_int,
@@ -208,14 +207,16 @@ fn construct(value: &Value, ctx_id: HeapId, vm: &mut VM<'_>) -> RunResult<Decima
             Err(condition) => with_ctx(vm, ctx_id, |ctx, _| Ok(ctx.invalid(condition))),
         };
     }
-    match value.py_value(vm) {
-        PyValue::Bool(b) => Ok(Decimal::from_i64(i64::from(b))),
-        PyValue::Int(int) => int.with_value(vm, |small| Ok(Decimal::from_i64(small)), parse::from_int),
-        PyValue::Float(f) => with_ctx(vm, ctx_id, |ctx, _| {
+    match *value {
+        Value::Bool(b) => Ok(Decimal::from_i64(i64::from(b))),
+        _ if let Some(int) = value.as_py_int(vm) => {
+            int.with_value(vm, |small| Ok(Decimal::from_i64(small)), parse::from_int)
+        }
+        Value::Float(f) => with_ctx(vm, ctx_id, |ctx, _| {
             ctx.raise(Condition::FloatOperation);
             Ok(parse::from_float(f))
         }),
-        PyValue::Tuple(_) | PyValue::List(_) | PyValue::NamedTuple(_) => from_tuple(value, ctx_id, vm),
+        _ if SequenceItems::from_value(value, vm.heap).is_some() => from_tuple(value, ctx_id, vm),
         _ => Err(ExcType::decimal_conversion(&value.py_type_name(vm))),
     }
 }
@@ -267,11 +268,11 @@ fn from_tuple(value: &Value, ctx_id: HeapId, vm: &mut VM<'_>) -> RunResult<Decim
             )),
         };
     }
-    let exp = match exponent.py_value(vm) {
-        PyValue::Int(int) => int
+    let exp = match *exponent {
+        _ if let Some(int) = exponent.as_py_int(vm) => int
             .to_i64(vm)
             .ok_or_else(|| ExcType::overflow_error("Python int too large to convert to C ssize_t"))?,
-        PyValue::Bool(b) => i64::from(b),
+        Value::Bool(b) => i64::from(b),
         _ => return Err(ExcType::value_error("exponent must be an integer")),
     };
     if coeff.is_empty() {
@@ -285,10 +286,12 @@ fn from_tuple(value: &Value, ctx_id: HeapId, vm: &mut VM<'_>) -> RunResult<Decim
 
 /// The conversion behind `from_float` and `create_decimal_from_float`.
 fn from_float_arg(value: &Value, vm: &VM<'_>) -> RunResult<Decimal> {
-    match value.py_value(vm) {
-        PyValue::Float(f) => Ok(parse::from_float(f)),
-        PyValue::Bool(b) => Ok(Decimal::from_i64(i64::from(b))),
-        PyValue::Int(int) => int.with_value(vm, |small| Ok(Decimal::from_i64(small)), parse::from_int),
+    match *value {
+        Value::Float(f) => Ok(parse::from_float(f)),
+        Value::Bool(b) => Ok(Decimal::from_i64(i64::from(b))),
+        _ if let Some(int) = value.as_py_int(vm) => {
+            int.with_value(vm, |small| Ok(Decimal::from_i64(small)), parse::from_int)
+        }
         _ => Err(ExcType::type_error("argument must be int or float")),
     }
 }
@@ -307,10 +310,9 @@ fn comparison_operand<'a>(
     if let Some(decimal) = implicit(value, vm)? {
         return Ok(Some((decimal, false)));
     }
-    Ok(match value.py_value(vm) {
-        PyValue::Float(f) => Some((Cow::Owned(parse::from_float(f)), true)),
-        PyValue::Complex(c) if equality => {
-            let c = *c.get(vm.heap);
+    Ok(match *value {
+        Value::Float(f) => Some((Cow::Owned(parse::from_float(f)), true)),
+        _ if equality && let Some(c) = value.get_as::<Complex>(vm.heap) => {
             (c.imag == 0.0).then(|| (Cow::Owned(parse::from_float(c.real)), true))
         }
         _ => None,
@@ -620,8 +622,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Decimal> {
         self.round(ndigits, vm).map(Some)
     }
 
-    fn py_int_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        self.to_int_value(Rounding::Down, vm).map(Some)
+    fn py_int_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<PyInt>> {
+        self.to_py_int(Rounding::Down, vm).map(Some)
     }
 
     fn py_trunc_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -727,9 +729,9 @@ impl<'h> HeapObjectRead<'h, Decimal> {
         let Some(ndigits) = ndigits.filter(|n| !matches!(n, Value::None)) else {
             return self.to_int_value(Rounding::HalfEven, vm);
         };
-        let n = match ndigits.py_value(vm) {
-            PyValue::Int(int) => int.to_i64(vm),
-            PyValue::Bool(b) => Some(i64::from(b)),
+        let n = match *ndigits {
+            _ if let Some(int) = ndigits.as_py_int(vm) => int.to_i64(vm),
+            Value::Bool(b) => Some(i64::from(b)),
             _ => return Err(ExcType::type_error("optional arg must be an integer")),
         }
         .ok_or_else(|| ExcType::overflow_error("Python int too large to convert to C ssize_t"))?;
@@ -741,8 +743,12 @@ impl<'h> HeapObjectRead<'h, Decimal> {
 
     /// `int(d)`, `math.floor(d)` and friends: an exact integer rounded with `rounding`.
     fn to_int_value(&self, rounding: Rounding, vm: &mut VM<'h>) -> RunResult<Value> {
+        self.to_py_int(rounding, vm).map(PyInt::into_value)
+    }
+
+    fn to_py_int(&self, rounding: Rounding, vm: &mut VM<'h>) -> RunResult<PyInt> {
         let int = self.get(vm.heap).to_integer(rounding, vm.heap.tracker())?;
-        Ok(LongInt::new(int).into_value(vm.heap))
+        Ok(PyInt::from_bigint(int, vm.heap))
     }
 
     /// Calls a `Decimal` method.
@@ -1429,7 +1435,7 @@ pub(crate) fn call_context_method(
             let exact = match num {
                 Some(num) => {
                     // A float converts silently-unless-trapped; everything else as `Decimal()`.
-                    if let PyValue::Float(f) = num.py_value(vm) {
+                    if let Value::Float(f) = *num {
                         with_ctx(vm, ctx_id, |ctx, _| {
                             ctx.raise(Condition::FloatOperation);
                             Ok(parse::from_float(f))
@@ -1854,8 +1860,9 @@ impl<'heap> PyAttrs<'heap> for PyDecimalImpl {
             return Ok(CallResult::Value(value));
         }
         defer_drop!(value, vm);
-        let decimal = match value.py_value(vm) {
-            PyValue::Float(_) | PyValue::Int(_) | PyValue::Bool(_) => from_float_arg(value, vm)?,
+        let decimal = match *value {
+            Value::Float(_) | Value::Bool(_) => from_float_arg(value, vm)?,
+            _ if value.as_py_int(vm).is_some() => from_float_arg(value, vm)?,
             _ => return Err(ExcType::decimal_conversion(&value.py_type_name(vm))),
         };
         Ok(CallResult::Value(decimal_value(decimal, vm)))

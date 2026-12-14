@@ -46,10 +46,10 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
     let method_entry = |name: &syn::Ident, call: TokenStream, projection: &TokenStream| {
         quote! {
             crate::py_attrs::AttrDef::Method(|this, args, vm| {
-                let Some(receiver) = (#projection) else {
-                    return crate::py_attrs::invalid_receiver(crate::intern::StaticStrings::#name, args, vm);
-                };
-                (#call).map(Into::into)
+                match #projection {
+                    Some(receiver) => (#call).map(Into::into),
+                    None => crate::py_attrs::invalid_receiver(crate::intern::StaticStrings::#name, args, vm),
+                }
             })
         }
     };
@@ -253,10 +253,11 @@ fn project_receiver(ty: &Type) -> syn::Result<TokenStream> {
     };
     let segment = path.path.segments.last().expect("type paths are nonempty");
     let (variant, value) = match segment.ident.to_string().as_str() {
-        "PyValue" => return Ok(quote!(Some(this))),
-        "PyStr" => (quote!(Str), quote!(value)),
-        "PyBytes" => (quote!(Bytes), quote!(value)),
-        "PyInt" => (quote!(Int), quote!(value)),
+        "Value" => return Ok(quote!(Some(this))),
+        "PyStr" | "PyBytes" | "PyIntRead" => {
+            let name = &segment.ident;
+            return Ok(quote!(#name::from_value(this, vm).as_mut()));
+        }
         "f64" => (quote!(Float), quote!(*value)),
         "NativeMethod" => (quote!(NativeMethod), quote!(*value)),
         "bool" => (quote!(Bool), quote!(*value)),
@@ -272,13 +273,13 @@ fn project_receiver(ty: &Type) -> syn::Result<TokenStream> {
                     _ => None,
                 })
                 .ok_or_else(|| syn::Error::new_spanned(ty, "expected a heap payload type"))?;
-            return Ok(quote!(<#native as crate::py_value::PyValuePayload>::from_py_value(this)));
+            return Ok(quote!(this.read_as::<#native>(vm.heap).as_mut()));
         }
         _ => return Err(syn::Error::new_spanned(ty, "unsupported native receiver type")),
     };
     Ok(quote! {
         match this {
-            crate::py_value::PyValue::#variant(value) => Some(#value),
+            crate::value::Value::#variant(value) => Some(#value),
             _ => None,
         }
     })
@@ -374,7 +375,7 @@ mod tests {
             ),
         ] {
             let input = syn::parse_str(&format!(
-                "impl PyAttrs for Methods {{ type Receiver = PyInt<'h>; {members} }}"
+                "impl PyAttrs for Methods {{ type Receiver = PyIntRead<'h>; {members} }}"
             ))
             .unwrap();
             let error = expand(options.parse().unwrap(), input).unwrap_err();

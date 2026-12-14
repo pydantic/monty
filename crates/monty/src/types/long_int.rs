@@ -11,8 +11,9 @@
 pub(crate) mod arithmetic;
 
 use std::{
-    borrow::Cow,
+    borrow::{Borrow, Cow},
     cmp::Ordering,
+    convert::identity,
     fmt::{self, Display, Write},
     ops::{Add, Mul, Neg, Sub},
     sync::OnceLock,
@@ -31,12 +32,10 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::{HashValue, hash_python_long_int},
-    heap::{Heap, HeapObjectRead, HeapReader},
-    heap_data::HeapData,
+    heap::{ContainsHeap, DropWithContext, Heap, HeapObjectRead, HeapReader},
     identity::Identity,
     intern::{LongIntId, StaticStrings},
     py_attrs::{MethodCall, PyAttrs},
-    py_value::PyValue,
     resource_checks::{
         check_div_size, check_lshift_size, check_mult_size, check_pow_size, check_repeat_size, try_vec_with_capacity,
     },
@@ -47,7 +46,7 @@ use crate::{
         py_trait::PyObjectIdentity,
         str::PyStr,
     },
-    value::{Value, eq_bigint, float_pow_value},
+    value::{Value, eq_bigint, float_pow_value, saturating_i64},
 };
 
 /// Maximum number of decimal digits allowed for integer-string conversion.
@@ -78,18 +77,95 @@ static INT_MAX_STR_DIGITS_THRESHOLD: OnceLock<BigInt> = OnceLock::new();
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct LongInt(pub BigInt);
 
-/// A Python integer view preserving small, interned-big and heap-big storage.
-/// Small-integer operations stay allocation-free unless their result overflows.
-pub(crate) enum PyInt<'h> {
-    Small(i64),
-    Interned(LongIntId),
-    Heap(HeapObjectRead<'h, LongInt>),
+/// An exact Python integer, owning its value or borrowing it as `PyInt<&Value>`.
+/// Unlike `PyIntRead`, this keeps no heap reader open between operations.
+// Only the borrowed form is Copy. Value deliberately implements neither Copy nor Clone.
+#[derive(Debug, Clone, Copy)]
+#[repr(transparent)]
+pub(crate) struct PyInt<V = Value>(V);
+
+impl PyInt {
+    pub(crate) fn small(n: i64) -> Self {
+        Self(Value::Int(n))
+    }
+
+    pub(crate) fn from_f64(value: f64, heap: &Heap) -> RunResult<Self> {
+        LongInt::value_from_f64(value, heap).map(Self)
+    }
+
+    pub(crate) fn from_bigint(value: BigInt, heap: &Heap) -> Self {
+        Self(LongInt::new(value).into_value(heap))
+    }
+
+    pub(crate) fn as_borrowed(&self) -> PyInt<&Value> {
+        PyInt(&self.0)
+    }
+
+    /// Consumes the result of an integer conversion, releasing any heap reference.
+    pub(crate) fn into_i64(self, vm: &mut VM<'_>) -> Option<i64> {
+        let integer = self;
+        defer_drop!(integer, vm);
+        integer.to_i64(vm)
+    }
+
+    pub(crate) fn into_value(self) -> Value {
+        self.0
+    }
 }
 
-impl<'h> PyInt<'h> {
+impl<C: ContainsHeap> DropWithContext<C> for PyInt {
+    fn drop_with(self, ctx: &mut C) {
+        self.0.drop_with(ctx);
+    }
+}
+
+impl<V: Borrow<Value>> PyInt<V> {
+    /// Checks the storage type without calling Python. A mismatch preserves ownership.
+    pub(crate) fn try_from_value(value: V, vm: &VM<'_>) -> Result<Self, V> {
+        if matches!(value.borrow(), Value::Int(_) | Value::InternLongInt(_))
+            || value.borrow().get_as::<LongInt>(vm.heap).is_some()
+        {
+            Ok(Self(value))
+        } else {
+            Err(value)
+        }
+    }
+
+    pub(crate) fn as_value(&self) -> &Value {
+        self.0.borrow()
+    }
+
+    pub(crate) fn with_value<'a, R>(
+        &self,
+        vm: &'a VM<'_>,
+        small: impl FnOnce(i64) -> R,
+        big: impl FnOnce(&'a BigInt) -> R,
+    ) -> R {
+        match self.as_value() {
+            Value::Int(n) => small(*n),
+            value => big(value.as_long_int(vm).expect("PyInt holds an integer")),
+        }
+    }
+
+    pub(crate) fn to_i64(&self, vm: &VM<'_>) -> Option<i64> {
+        self.with_value(vm, Some, ToPrimitive::to_i64)
+    }
+
+    pub(crate) fn to_f64_checked(&self, vm: &VM<'_>) -> RunResult<f64> {
+        self.with_value(vm, |n| Ok(n as f64), bigint_to_f64_checked)
+    }
+
+    pub(crate) fn saturating_i64(&self, vm: &VM<'_>) -> i64 {
+        self.with_value(vm, identity, saturating_i64)
+    }
+
+    pub(crate) fn as_bigint<'a>(&self, vm: &'a VM<'_>) -> Cow<'a, BigInt> {
+        self.with_value(vm, |n| Cow::Owned(BigInt::from(n)), Cow::Borrowed)
+    }
+
     /// Formats the signed, prefixed representation used by `bin`, `oct` and `hex`.
     /// Panics for radices other than 2, 8 and 16.
-    pub(crate) fn radix_repr(&self, radix: u32, vm: &VM<'h>) -> String {
+    pub(crate) fn radix_repr(&self, radix: u32, vm: &VM<'_>) -> String {
         let prefix = match radix {
             2 => "0b",
             8 => "0o",
@@ -111,6 +187,34 @@ impl<'h> PyInt<'h> {
         );
         let sign = if negative { "-" } else { "" };
         format!("{sign}{prefix}{digits}")
+    }
+
+    /// Truncates to the low 32 bits for wrapping consumers such as CRC seeds.
+    pub(crate) fn wrapping_u32(&self, vm: &VM<'_>) -> u32 {
+        self.with_value(
+            vm,
+            |value| u32::try_from(value.rem_euclid(1_i64 << 32)).expect("reduced below 2**32"),
+            |value| (value & BigInt::from(u32::MAX)).to_u32().expect("masked below 2**32"),
+        )
+    }
+}
+
+/// A Python integer view preserving small, interned-big and heap-big storage.
+/// Small-integer operations stay allocation-free unless their result overflows.
+pub(crate) enum PyIntRead<'h> {
+    Small(i64),
+    Interned(LongIntId),
+    Heap(HeapObjectRead<'h, LongInt>),
+}
+
+impl<'h> PyIntRead<'h> {
+    pub(crate) fn from_value(value: &Value, vm: &VM<'h>) -> Option<Self> {
+        match value {
+            Value::Int(n) => Some(Self::Small(*n)),
+            Value::InternLongInt(id) => Some(Self::Interned(*id)),
+            Value::Ref(id) => vm.heap.read_as(*id).map(Self::Heap),
+            _ => None,
+        }
     }
 
     /// Writes decimal digits without an intermediate string, enforcing the integer digit limit.
@@ -143,11 +247,6 @@ impl<'h> PyInt<'h> {
         )
     }
 
-    /// Narrows an integer for consumers which choose their own overflow error.
-    pub(crate) fn to_i64(&self, vm: &VM<'h>) -> Option<i64> {
-        self.with_value(vm, Some, ToPrimitive::to_i64)
-    }
-
     /// Converts to float, leaving non-finite results for the consumer to reject.
     pub(crate) fn to_f64(&self, vm: &VM<'h>) -> Option<f64> {
         self.with_value(vm, |value| Some(value as f64), ToPrimitive::to_f64)
@@ -158,15 +257,6 @@ impl<'h> PyInt<'h> {
         self.to_f64(vm)
             .filter(|value| value.is_finite())
             .ok_or_else(ExcType::overflow_int_to_float)
-    }
-
-    /// Truncates to the low 32 bits for wrapping consumers such as CRC seeds.
-    pub(crate) fn wrapping_u32(&self, vm: &VM<'h>) -> u32 {
-        self.with_value(
-            vm,
-            |value| u32::try_from(value.rem_euclid(1_i64 << 32)).expect("reduced below 2**32"),
-            |value| (value & BigInt::from(u32::MAX)).to_u32().expect("masked below 2**32"),
-        )
     }
 
     /// Clamps a collection limit to `0..=usize::MAX` instead of raising on overflow.
@@ -352,7 +442,7 @@ macro_rules! int_binary {
     };
 }
 
-impl PyObjectIdentity for PyInt<'_> {
+impl PyObjectIdentity for PyIntRead<'_> {
     fn py_identity(&self) -> Identity {
         match self {
             Self::Small(value) => Identity::Int(*value),
@@ -366,7 +456,7 @@ impl PyObjectIdentity for PyInt<'_> {
     clippy::inline_always,
     reason = "small-int fast paths must fold into `Value`'s operator dispatch to avoid a call per operation"
 )]
-impl<'h> PyTrait<'h> for PyInt<'h> {
+impl<'h> PyTrait<'h> for PyIntRead<'h> {
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         match self {
             Self::Small(value) => Value::Int(*value).py_hash(vm),
@@ -410,8 +500,8 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
     }
 
     #[inline(always)]
-    fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        self.py_pos_impl(vm)
+    fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<PyInt>> {
+        Ok(Some(PyInt(self.to_value(vm.heap))))
     }
 
     fn py_abs_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -437,8 +527,8 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
         }
     }
 
-    fn py_int_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        self.py_pos_impl(vm)
+    fn py_int_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<PyInt>> {
+        self.py_index_impl(vm)
     }
 
     fn py_float_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<f64>> {
@@ -446,24 +536,20 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
     }
 
     fn py_floor_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        self.py_int_impl(vm)
+        self.py_pos_impl(vm)
     }
 
     fn py_ceil_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        self.py_int_impl(vm)
+        self.py_pos_impl(vm)
     }
 
     fn py_trunc_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        self.py_int_impl(vm)
+        self.py_pos_impl(vm)
     }
 
     #[inline(always)]
     fn py_pos_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        Ok(Some(match self {
-            Self::Small(value) => Value::Int(*value),
-            Self::Interned(id) => Value::InternLongInt(*id),
-            Self::Heap(value) => value.clone_value(vm.heap),
-        }))
+        Ok(Some(self.to_value(vm.heap)))
     }
 
     #[inline(always)]
@@ -713,19 +799,11 @@ impl FromValue for SsizeArg {
                 return Err(FromValueFail::Raise(err));
             }
         };
-        let res = match index {
-            Value::Bool(b) => Ok(Self(isize::from(b))),
-            Value::Int(i) => isize::try_from(i)
-                .map(Self)
-                .map_err(|_| FromValueFail::Raise(ExcType::overflow_c_ssize_t())),
-            Value::Ref(id) if matches!(vm.heap.get(id), HeapData::LongInt(_)) => {
-                Err(FromValueFail::Raise(ExcType::overflow_c_ssize_t()))
-            }
-            Value::InternLongInt(_) => Err(FromValueFail::Raise(ExcType::overflow_c_ssize_t())),
-            _ => unreachable!("__index__ returned non-int"),
-        };
-        index.drop_with(vm);
-        res
+        index
+            .into_i64(vm)
+            .and_then(|i| isize::try_from(i).ok())
+            .map(Self)
+            .ok_or_else(|| FromValueFail::Raise(ExcType::overflow_c_ssize_t()))
     }
 }
 
@@ -780,7 +858,7 @@ fn int_from_bytes(args: ArgValues, as_bool: bool, vm: &mut VM<'_>) -> RunResult<
     let slice: &[u8] = if let Some(py_bytes) = PyBytes::from_value(bytes, vm) {
         borrowed_bytes = py_bytes;
         borrowed_bytes.as_slice(vm)
-    } else if matches!(bytes.py_value(vm), PyValue::Str(_)) {
+    } else if bytes.as_str(vm).is_some() {
         return Err(ExcType::type_error_bytes_init(&bytes.py_type_name(vm)));
     } else {
         let iterator = match bytes.py_iter(vm).and_then(|call| call.require_synchronous(vm)) {
@@ -850,40 +928,40 @@ pub(crate) struct PyIntImpl;
 
 #[pyattrs]
 impl<'h> PyAttrs<'h> for PyIntImpl {
-    type Receiver = PyInt<'h>;
+    type Receiver = PyIntRead<'h>;
 
     #[pymethod(BitLength)]
-    fn bit_length<'a>(integer: &PyInt<'a>, args: ArgValues, vm: &mut VM<'a>) -> RunResult<Value> {
+    fn bit_length<'a>(integer: &PyIntRead<'a>, args: ArgValues, vm: &mut VM<'a>) -> RunResult<Value> {
         args.check_zero_args("int.bit_length", vm.heap)?;
         Ok(integer.bit_length(vm))
     }
 
     #[pymethod(BitCount)]
-    fn bit_count<'a>(integer: &PyInt<'a>, args: ArgValues, vm: &mut VM<'a>) -> RunResult<Value> {
+    fn bit_count<'a>(integer: &PyIntRead<'a>, args: ArgValues, vm: &mut VM<'a>) -> RunResult<Value> {
         args.check_zero_args("int.bit_count", vm.heap)?;
         Ok(integer.bit_count(vm))
     }
 
     #[pymethod(AsIntegerRatio)]
-    fn as_integer_ratio<'a>(integer: &PyInt<'a>, args: ArgValues, vm: &mut VM<'a>) -> RunResult<Value> {
+    fn as_integer_ratio<'a>(integer: &PyIntRead<'a>, args: ArgValues, vm: &mut VM<'a>) -> RunResult<Value> {
         args.check_zero_args("int.as_integer_ratio", vm.heap)?;
         Ok(integer.as_integer_ratio(vm))
     }
 
     #[pymethod(IsInteger)]
-    fn is_integer(_: &PyInt<'_>, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+    fn is_integer(_: &PyIntRead<'_>, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
         args.check_zero_args("int.is_integer", vm.heap)?;
         Ok(Value::Bool(true))
     }
 
     #[pymethod(Conjugate)]
-    fn conjugate<'a>(integer: &PyInt<'a>, args: ArgValues, vm: &mut VM<'a>) -> RunResult<Value> {
+    fn conjugate<'a>(integer: &PyIntRead<'a>, args: ArgValues, vm: &mut VM<'a>) -> RunResult<Value> {
         args.check_zero_args("int.conjugate", vm.heap)?;
         Ok(integer.to_value(vm.heap))
     }
 
     #[pymethod(ToBytes)]
-    fn to_bytes<'a>(integer: &PyInt<'a>, args: ArgValues, vm: &mut VM<'a>) -> RunResult<Value> {
+    fn to_bytes<'a>(integer: &PyIntRead<'a>, args: ArgValues, vm: &mut VM<'a>) -> RunResult<Value> {
         integer.to_bytes(args, vm)
     }
 
@@ -895,17 +973,14 @@ impl<'h> PyAttrs<'h> for PyIntImpl {
 }
 
 pub(crate) fn call_subtype_descriptor<'h>(
-    receiver: &mut PyValue<'h>,
+    receiver: &Value,
     _attr: &PyStr<'h>,
     call: MethodCall,
     args: ArgValues,
     vm: &mut VM<'h>,
 ) -> RunResult<CallResult> {
     match receiver {
-        PyValue::Bool(b) => {
-            let mut int_val = PyValue::Int(PyInt::Small(i64::from(*b)));
-            call(&mut int_val, args, vm)
-        }
+        Value::Bool(b) => call(&Value::Int(i64::from(*b)), args, vm),
         _ => call(receiver, args, vm),
     }
 }
@@ -1229,8 +1304,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, LongInt> {
 
     /// A `LongInt` *is* an int, so it indexes as itself — the caller narrows it
     /// (or reports the overflow its own way).
-    fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        Ok(Some(self.clone_value(vm.heap)))
+    fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<PyInt>> {
+        Ok(Some(PyInt(self.clone_value(vm.heap))))
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
@@ -1276,8 +1351,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, LongInt> {
         }))
     }
 
-    fn py_int_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        Ok(Some(self.clone_value(vm.heap)))
+    fn py_int_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<PyInt>> {
+        self.py_index_impl(vm)
     }
 
     fn py_float_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<f64>> {
@@ -1285,15 +1360,15 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, LongInt> {
     }
 
     fn py_floor_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        self.py_int_impl(vm)
+        self.py_pos_impl(vm)
     }
 
     fn py_ceil_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        self.py_int_impl(vm)
+        self.py_pos_impl(vm)
     }
 
     fn py_trunc_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        self.py_int_impl(vm)
+        self.py_pos_impl(vm)
     }
 
     fn py_neg_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {

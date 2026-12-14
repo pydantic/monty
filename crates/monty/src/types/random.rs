@@ -28,7 +28,6 @@ use crate::{
         random::{RandomFunctions, random_dispatch},
     },
     py_attrs::PyAttrs,
-    py_value::PyValue,
     types::{LazyHeapSet, PyTrait, Type, TypeRef, py_trait::PyObjectIdentity, str::PyStr},
     value::Value,
 };
@@ -243,12 +242,14 @@ impl RandomTarget {
 /// SHA-512 extended (version 2) or folded by the version 1 loop. Any other type
 /// is rejected with `random.py`'s message.
 pub(crate) fn seed_key_from_value(value: &Value, version: i64, vm: &VM<'_>) -> RunResult<Vec<u32>> {
-    let key = match value.py_value(vm) {
-        PyValue::Bool(value) => vec![u32::from(value)],
-        PyValue::Int(value) => value.with_value(vm, |value| key_from_u64(value.unsigned_abs()), key_from_bigint),
-        PyValue::Float(value) => key_from_u64(cpython_float_hash(value)),
-        PyValue::Str(value) => key_from_text(&SeedText::Str(value.as_str(vm)), version),
-        PyValue::Bytes(value) => key_from_text(&SeedText::Bytes(value.as_slice(vm)), version),
+    let key = match *value {
+        Value::Bool(value) => vec![u32::from(value)],
+        _ if let Some(value) = value.as_py_int(vm) => {
+            value.with_value(vm, |value| key_from_u64(value.unsigned_abs()), key_from_bigint)
+        }
+        Value::Float(value) => key_from_u64(cpython_float_hash(value)),
+        _ if let Some(value) = value.as_str(vm) => key_from_text(&SeedText::Str(value), version),
+        _ if let Some(value) = value.as_bytes(vm) => key_from_text(&SeedText::Bytes(value), version),
         _ => return Err(ExcType::random_seed_type()),
     };
     Ok(key)
