@@ -13,7 +13,7 @@ use smallvec::smallvec;
 
 use crate::{
     annotations,
-    builtins::Builtins,
+    builtins::{Builtins, BuiltinsFunctions},
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
@@ -273,7 +273,7 @@ impl<'h> PyTrait<'h> for Value {
             Self::InlineString(_) => Type::Str.into(),
             Self::InternBytes(_) => Type::Bytes.into(),
             Self::Builtin(c) => c.py_type().into(),
-            Self::NativeMethod(_) => Type::MethodDescriptor.into(),
+            Self::NativeMethod(method) => method.kind().into(),
             Self::ModuleFunction(_) => Type::BuiltinFunction.into(),
             Self::DefFunction(_) => Type::Function.into(),
             Self::Marker(m) => m.py_type().into(),
@@ -1079,7 +1079,7 @@ impl Value {
             Self::InlineString(_) => Type::Str,
             Self::InternBytes(_) => Type::Bytes,
             Self::Builtin(_) => Type::BuiltinFunction,
-            Self::NativeMethod(_) => Type::MethodDescriptor,
+            Self::NativeMethod(method) => method.kind(),
             Self::ModuleFunction(_) | Self::DefFunction(_) => Type::Function,
             Self::Marker(m) => m.py_type(),
             Self::Property(_) => Type::Property,
@@ -1410,6 +1410,13 @@ impl Value {
                     .map(CallResult::Value)
                     .ok_or_else(|| t.attribute_error(attr, vm));
             }
+            Self::Builtin(Builtins::Function(func)) => match attr.as_str(vm) {
+                "__self__" if *func == BuiltinsFunctions::ObjectNew => {
+                    return Ok(CallResult::Value(Self::Builtin(Builtins::Type(Type::Object))));
+                }
+                "__module__" if *func == BuiltinsFunctions::ObjectNew => return Ok(CallResult::Value(Self::None)),
+                _ => {}
+            },
             Self::NativeMethod(method) => {
                 if let Some(value) = method.attr(attr.as_str(vm), vm) {
                     return Ok(CallResult::Value(value));

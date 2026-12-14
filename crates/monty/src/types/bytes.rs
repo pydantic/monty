@@ -2832,8 +2832,8 @@ impl<'h> PyAttrs<'h> for PyBytes<'h> {
         Ok(allocate_bytes(result, vm.heap))
     }
 
-    #[pyclassmethod(Maketrans)]
-    fn maketrans(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+    #[pystaticmethod(Maketrans)]
+    fn maketrans(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
         let args = args.reject_kwargs("bytes.maketrans", vm.heap)?;
         let (frm_val, to_val) = args.get_two_args("maketrans", vm.heap)?;
         defer_drop!(frm_val, vm);

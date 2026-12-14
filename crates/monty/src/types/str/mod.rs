@@ -710,8 +710,8 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         builder.finish(vm.heap)
     }
 
-    #[pyclassmethod(Maketrans)]
-    fn maketrans(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+    #[pystaticmethod(Maketrans)]
+    fn maketrans(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
         let MaketransArgs { x, y, z } = MaketransArgs::from_args(args, vm)?;
         defer_drop!(x, vm);
         defer_drop!(y, vm);

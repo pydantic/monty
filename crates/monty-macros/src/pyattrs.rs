@@ -92,6 +92,9 @@ pub(crate) fn expand(mut input: ItemImpl) -> syn::Result<TokenStream> {
                     Kind::ClassMethod => quote! {
                         crate::py_attrs::AttrDef::ClassMethod(|this, args, vm| <#owner>::#handler(#key, this, args, vm))
                     },
+                    Kind::StaticMethod => quote! {
+                        crate::py_attrs::AttrDef::StaticMethod(|args, vm| <#owner>::#handler(args, vm).map(Into::into))
+                    },
                     Kind::Value => quote!(crate::py_attrs::AttrDef::Value(<#owner>::#handler)),
                 };
                 let index = entries.len();
@@ -123,6 +126,7 @@ pub(crate) fn expand(mut input: ItemImpl) -> syn::Result<TokenStream> {
 enum Kind {
     Method,
     ClassMethod,
+    StaticMethod,
     Value,
 }
 
@@ -132,6 +136,8 @@ impl Kind {
             Some(Self::Method)
         } else if attr.path().is_ident("pyclassmethod") {
             Some(Self::ClassMethod)
+        } else if attr.path().is_ident("pystaticmethod") {
+            Some(Self::StaticMethod)
         } else if attr.path().is_ident("pyvalue") {
             Some(Self::Value)
         } else {

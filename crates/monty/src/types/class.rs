@@ -163,7 +163,7 @@ impl Class {
                 TypeRef::Native(ty)
                     if let Some(attrs) = ty.def().attrs
                         && let Ok(key) = name.parse::<StaticStrings>()
-                        && matches!((attrs.lookup)(key), Some(AttrDef::Method(_))) =>
+                        && matches!((attrs.lookup)(key), Some(AttrDef::Method(_) | AttrDef::StaticMethod(_))) =>
                 {
                     break;
                 }

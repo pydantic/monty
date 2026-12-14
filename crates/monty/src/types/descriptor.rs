@@ -21,6 +21,7 @@ use crate::{
     heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId},
     intern::StaticStrings,
     modules::{ModuleFunctions, dataclasses},
+    py_attrs::{AttrDef, native_method_value, static_method_value},
     value::Value,
 };
 
@@ -111,7 +112,7 @@ pub(crate) fn attribute_helper() -> Value {
 
 /// Instances remain candidates even before their class defines descriptor hooks.
 pub(crate) fn may_be_descriptor(value: &Value, heap: &Heap) -> bool {
-    matches!(value, Value::NativeMethod(_))
+    matches!(value, Value::NativeMethod(method) if method.is_descriptor())
         || matches!(value, Value::Ref(id) if matches!(heap.get(*id), HeapData::Instance(_) | HeapData::BuiltinDescriptor(_)))
 }
 
@@ -200,6 +201,9 @@ pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> At
             None if name == "__module__" => {
                 AttributeResolution::Resolved(Value::InternString(vm.interns.intern_static(StaticStrings::DunderMain)))
             }
+            None if let Some(method) = inherited_method(instance.native_type(vm.heap), id, name, vm) => {
+                AttributeResolution::Resolved(method)
+            }
             None => object_method(name).map_or(AttributeResolution::Missing, |f| {
                 let function = Value::Builtin(Builtins::Function(f));
                 AttributeResolution::Resolved(match implicit_receiver(name, id, class_id) {
@@ -208,6 +212,21 @@ pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> At
                 })
             }),
         }
+    }
+}
+
+/// Resolve a native method on the backing type after Python attributes have had
+/// their turn. Only instance methods bind the original Python receiver.
+fn inherited_method(base: TypeRef, id: HeapId, name: &str, vm: &VM<'_>) -> Option<Value> {
+    let key = name.parse().ok()?;
+    let (owner, attr) = base.native()?.lookup_static_attr(key)?;
+    match attr {
+        AttrDef::StaticMethod(_) => Some(static_method_value(owner, key, vm)),
+        AttrDef::Method(_) => {
+            vm.heap.inc_ref(id);
+            Some(native_method_value(owner, key, Some(Value::Ref(id)), vm))
+        }
+        _ => None,
     }
 }
 
@@ -257,7 +276,7 @@ pub(crate) fn is_data(value: &Value, vm: &VM<'_>) -> bool {
 
 /// Builtin wrappers always have a getter; user hooks are looked up on their type.
 pub(crate) fn has_get(value: &Value, vm: &VM<'_>) -> bool {
-    matches!(value, Value::NativeMethod(_))
+    matches!(value, Value::NativeMethod(method) if method.is_descriptor())
         || matches!(value, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::BuiltinDescriptor(_)))
         || descriptor_class(value, vm).is_some_and(|class| class_defines(class, "__get__", vm))
 }
@@ -266,7 +285,9 @@ pub(crate) fn has_get(value: &Value, vm: &VM<'_>) -> bool {
 pub(crate) fn get(value: &Value, instance: Option<HeapId>, owner: HeapId, vm: &mut VM<'_>) -> RunResult<CallResult> {
     // For a class attribute such as `member = list.append`, a class read keeps the
     // descriptor unbound. An instance read validates the receiver before binding.
-    if let Value::NativeMethod(method) = value {
+    if let Value::NativeMethod(method) = value
+        && method.is_descriptor()
+    {
         let Some(id) = instance else {
             return Ok(CallResult::Value(Value::NativeMethod(*method)));
         };

@@ -20,7 +20,6 @@ use strum::VariantNames;
 use crate::{
     args::ArgValues,
     builtins::{
-        BuiltinsFunctions,
         filter::builtin_filter,
         iter::builtin_iter,
         map::builtin_map,
@@ -63,8 +62,6 @@ pub(crate) struct TypeDef {
     pub mro: Option<&'static [Type]>,
     /// Whether CPython allows subclassing (`Py_TPFLAGS_BASETYPE`).
     pub basetype: bool,
-    /// The native `__new__` that can allocate a Python subclass of this type.
-    pub subclass_new: Option<BuiltinsFunctions>,
     /// Whether subscripting the type builds a `types.GenericAlias` (`list[int]`).
     pub class_getitem: bool,
     /// Whether multiplication can fall back to sequence repetition.
@@ -103,7 +100,6 @@ impl TypeDef {
             bases,
             mro: None,
             basetype: false,
-            subclass_new: None,
             class_getitem: false,
             sequence_repeat: false,
             iterator: false,
@@ -135,13 +131,6 @@ impl TypeDef {
     /// Subclassable, as CPython's `Py_TPFLAGS_BASETYPE` marks it.
     const fn basetype(mut self) -> Self {
         self.basetype = true;
-        self
-    }
-
-    /// Enables this native base in class declarations and registers its allocator.
-    const fn subclass_new(mut self, new: BuiltinsFunctions) -> Self {
-        assert!(self.basetype, "subclass_new requires basetype");
-        self.subclass_new = Some(new);
         self
     }
 
@@ -875,7 +864,6 @@ native_types! {
         .root()
         .builtin()
         .basetype()
-        .subclass_new(BuiltinsFunctions::ObjectNew)
         .ctor(Constructor::Value(builtin_object)),
     Time("datetime.time")
         .attrs(<super::time::PyTimeImpl as PyAttrs<'static>>::TABLE)

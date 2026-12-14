@@ -1016,3 +1016,27 @@ assert p.__get__([1, 2]) == 2
     )
     .unwrap();
 }
+
+#[test]
+fn native_static_methods_survive_restore() {
+    let mut session = repl();
+    session
+        .feed_run(
+            "make = ''.maketrans\nallocate = object.__new__\nkeys = {make: 1, allocate: 2}",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    restore_idle(session)
+        .feed_run(
+            r"
+assert make is str.maketrans and keys[str.maketrans] == 1
+assert make('a', 'b') == {97: 98}
+assert allocate is object.__new__ and keys[object.__new__] == 2
+assert type(allocate(object)) is object
+",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+}
