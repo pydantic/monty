@@ -50,6 +50,7 @@ It differs from CPython's:
 
 ## Behavioural divergences
 
+- **`bytes.fromhex()`** accepts `str` and `bytes`, but not other buffer objects.
 - **Sequence repetition counts outside the index range** raise `OverflowError: cannot fit 'int' into an index-sized integer`.
     CPython 3.15's specialized `str` and `bytes` repetition sometimes reports `Python int too large to convert to C ssize_t` instead.
 - **`__class__` on builtin instances** — some builtin instances, such as lists, raise `AttributeError`
