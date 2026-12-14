@@ -26,7 +26,7 @@ use crate::{
     identity::Identity,
     intern::{BytesId, FunctionId, Interns, LongIntId, StaticStrings, StringId},
     modules::ModuleFunctions,
-    py_attrs::{self, NativeMethod},
+    py_attrs::{self, MethodCall, NativeMethod},
     py_value::PyValue,
     string_builder::StringBuilder,
     types::{
@@ -93,6 +93,9 @@ pub(crate) enum Value {
     /// A method descriptor read from a native class.
     #[serde(rename = "W")]
     NativeMethod(NativeMethod),
+    /// Stack-only call target. Dumps record the owner and name, never the handler address.
+    #[serde(rename = "H")]
+    PreparedMethod(PreparedMethod),
     /// A function defined in the module (not a closure, doesn't capture any variables)
     #[serde(rename = "D")]
     DefFunction(FunctionId),
@@ -116,6 +119,33 @@ pub(crate) enum Value {
     #[cfg(feature = "memory-model-checks")]
     #[serde(rename = "G")]
     Dereferenced,
+}
+
+/// Keep the descriptor and handler in 12 bytes so `Value` stays 16 bytes. Read the handler by value.
+#[repr(C, packed(4))]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PreparedMethod {
+    pub owner: Type,
+    pub name: StaticStrings,
+    pub call: MethodCall,
+}
+
+impl serde::Serialize for PreparedMethod {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let name: &'static str = self.name.into();
+        (self.owner, name).serialize(serializer)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PreparedMethod {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let (owner, name) = <(Type, String)>::deserialize(deserializer)?;
+        let name = name.parse().map_err(D::Error::custom)?;
+        match owner.lookup_static_attr(name) {
+            Some((_, py_attrs::AttrDef::Method(call))) => Ok(Self { owner, name, call }),
+            _ => Err(D::Error::custom("unknown prepared native method")),
+        }
+    }
 }
 
 /// Scoped view of a value that keeps a referenced heap entry open for repeated operations.
@@ -275,7 +305,7 @@ impl<'h> PyTrait<'h> for Value {
 
     fn py_type(&self, vm: &VM<'_>) -> TypeRef {
         match self {
-            Self::Undefined => panic!("Cannot get type of undefined value"),
+            Self::Undefined | Self::PreparedMethod(..) => panic!("Cannot get type of internal stack value"),
             Self::Ellipsis => Type::Ellipsis.into(),
             Self::NotImplemented => Type::NotImplementedType.into(),
             Self::None => Type::NoneType.into(),
@@ -304,7 +334,7 @@ impl<'h> PyTrait<'h> for Value {
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'_>) -> RunResult<Option<bool>> {
         match self {
             // `Undefined` is a sentinel and is never equal to anything.
-            Self::Undefined => Ok(Some(false)),
+            Self::Undefined | Self::PreparedMethod(..) => Ok(Some(false)),
 
             Self::None => Ok(matches!(other, Self::None).then_some(true)),
             Self::Ellipsis => Ok(matches!(other, Self::Ellipsis).then_some(true)),
@@ -926,7 +956,7 @@ impl Value {
             Self::Int(value) => PyValue::Int(PyInt::Small(*value)),
             Self::InternLongInt(id) => PyValue::Int(PyInt::Interned(*id)),
             Self::Ref(id) => PyValue::from_heap(*id, vm.heap),
-            Self::Undefined => PyValue::Undefined,
+            Self::Undefined | Self::PreparedMethod(..) => PyValue::Undefined,
             Self::Ellipsis => PyValue::Ellipsis,
             Self::NotImplemented => PyValue::NotImplemented,
             Self::None => PyValue::None,
@@ -1055,7 +1085,7 @@ impl Value {
     #[must_use]
     pub(crate) fn py_type_shallow(&self) -> Type {
         match self {
-            Self::Undefined | Self::None => Type::NoneType,
+            Self::Undefined | Self::PreparedMethod(..) | Self::None => Type::NoneType,
             Self::Ellipsis => Type::Ellipsis,
             Self::NotImplemented => Type::NotImplementedType,
             Self::Bool(_) => Type::Bool,
@@ -1268,7 +1298,7 @@ impl Value {
             // Values with no heap identity hash by name, never by discriminant:
             // dict and set entries persist their hash, so a hash tied to an
             // enum's declaration order would break lookups in older dumps.
-            Self::Undefined => Ok(Some(hash_named("singleton", "Undefined"))),
+            Self::Undefined | Self::PreparedMethod(..) => Ok(Some(hash_named("singleton", "Undefined"))),
             Self::Ellipsis => Ok(Some(hash_named("singleton", "Ellipsis"))),
             Self::NotImplemented => Ok(Some(hash_named("singleton", "NotImplemented"))),
             Self::None => Ok(Some(hash_named("singleton", "None"))),
@@ -1982,6 +2012,7 @@ impl Value {
     #[inline]
     fn copy_with_ref(&self, copy_ref: impl FnOnce(HeapId) -> Self) -> Self {
         match self {
+            Self::PreparedMethod(method) => Self::PreparedMethod(*method),
             Self::Undefined => Self::Undefined,
             Self::Ellipsis => Self::Ellipsis,
             Self::NotImplemented => Self::NotImplemented,

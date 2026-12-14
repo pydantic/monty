@@ -86,6 +86,18 @@ else:
     assert False, 'expected duplicate keyword error'
 
 
+# Nested calls can select a different method or the same name on a different type.
+assert xs.count((1, 2).count(2)) == 1
+xs.append(xs.index(1))
+assert xs == [3, 2, 1, 2]
+
+# A descriptor stored on the instance is an ordinary value, even after a call to that method.
+xs.append(4)
+x.method = list.append
+x.method(xs, 5)
+assert xs == [3, 2, 1, 2, 4, 5]
+
+
 # A property selects the callable before its argument runs.
 class PropertyCall:
     @property

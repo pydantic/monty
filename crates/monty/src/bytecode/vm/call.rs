@@ -35,7 +35,7 @@ use crate::{
         instance::{class_defines, class_lookup, resolve_attribute},
         str::PyStr,
     },
-    value::{Marker, VALUE_SIZE, Value},
+    value::{Marker, PreparedMethod, VALUE_SIZE, Value},
 };
 
 /// Result of executing a call or attribute method.
@@ -298,6 +298,34 @@ impl<'h> VM<'h> {
         this.call_function(callable, args)
     }
 
+    /// Save a module function or an immutable native binding without constructing a bound method.
+    pub(super) fn try_prepare_call_attr(&mut self, name: StringId) -> bool {
+        if let Value::Ref(id) = self.peek() {
+            match self.heap.get(*id) {
+                HeapData::Module(module) => {
+                    let Some(target) = module.attr_value(self.interns.get_str(name), self) else {
+                        return false;
+                    };
+                    if matches!(target, Value::Property(_)) {
+                        return false;
+                    }
+                    self.pop().drop_with(self);
+                    self.push(Value::Undefined);
+                    self.push(target);
+                    return true;
+                }
+                HeapData::Instance(_) => return false,
+                _ => {}
+            }
+        }
+        if let Some(target) = self.direct_method(name) {
+            self.push(target);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Save the implicit first argument below the target, even when a getter suspends.
     pub(super) fn prepare_dynamic_call_attr(&mut self, name: StringId) -> RunResult<CallResult> {
         let attr = PyStr::Interned(name);
@@ -310,16 +338,23 @@ impl<'h> VM<'h> {
         }
         // A getter can push a frame above the implicit argument slot during lookup.
         let slot = self.stack.len() - 1;
+        if let Value::Ref(id) = self.stack[slot]
+            && matches!(self.heap.get(id), HeapData::Instance(_))
+        {
+            let (implicit, result) = resolve_attribute(id, &attr, true, self)?;
+            // An ordinary method already has its implicit argument in the right slot.
+            if implicit != Some(id) {
+                let value = implicit.map_or(Value::Undefined, |id| {
+                    self.heap.inc_ref(id);
+                    Value::Ref(id)
+                });
+                mem::replace(&mut self.stack[slot], value).drop_with(self);
+            }
+            return Ok(result);
+        }
         let receiver = mem::replace(&mut self.stack[slot], Value::Undefined);
         let mut guard = DropGuard::new(receiver, self);
         let (receiver, vm) = guard.as_parts();
-        if let Value::Ref(id) = receiver
-            && matches!(vm.heap.get(*id), HeapData::Instance(_))
-        {
-            let (implicit, result) = resolve_attribute(*id, &attr, true, vm)?;
-            vm.stack[slot] = implicit;
-            return Ok(result);
-        }
         match receiver.py_getattr(&attr, vm)? {
             // A lazy host method is one MethodCall carrying all its arguments.
             CallResult::AttrLookup { effect: None, .. } => {
@@ -336,51 +371,43 @@ impl<'h> VM<'h> {
         }
     }
 
-    /// Native method tables are immutable. Keep the receiver for direct dispatch without allocating a bound method.
-    pub(super) fn has_direct_method(&self, name_id: StringId) -> bool {
-        let Some(name) = self.interns.static_string(name_id) else {
-            return false;
-        };
+    /// An exact method can reuse its handler. Other immutable bindings dispatch by name.
+    fn direct_method(&self, name_id: StringId) -> Option<Value> {
+        let name = self.interns.static_string(name_id)?;
         let receiver = self.peek();
         let ty = match receiver {
-            Value::Builtin(Builtins::Type(ty)) => {
-                if name == StaticStrings::ClassGetitem && ty.has_class_getitem() {
-                    return true;
-                }
-                *ty
-            }
+            Value::Builtin(Builtins::Type(ty)) => return class_method_target(*ty, name),
             Value::Ref(id) => match self.heap.get(*id) {
                 HeapData::Class(_)
                 | HeapData::Instance(_)
                 | HeapData::HostClass(_)
                 | HeapData::HostClassType(_)
                 | HeapData::Super(_)
-                | HeapData::NamedTuple(_) => return false,
+                | HeapData::NamedTuple(_) => return None,
                 HeapData::GenericAlias(alias) => match alias.origin() {
-                    AliasOrigin::Builtin(_) if name == StaticStrings::ClassGetitem => return true,
-                    AliasOrigin::Builtin(origin) => origin,
-                    AliasOrigin::Special(_) => return false,
+                    AliasOrigin::Builtin(origin) => return class_method_target(origin, name),
+                    AliasOrigin::Special(_) => return None,
                 },
                 HeapData::Dict(dict) => dict.kind_type(),
                 data => {
                     if matches!(name, StaticStrings::Enter | StaticStrings::Exit)
                         && receiver.py_value(self).py_is_context_manager(self)
                     {
-                        return true;
+                        return Some(Value::Undefined);
                     }
-                    let Some(ty) = data.py_type().native() else {
-                        return false;
-                    };
-                    ty
+                    data.py_type().native()?
                 }
             },
-            Value::Marker(Marker(StaticStrings::Stdout | StaticStrings::Stderr)) => return false,
-            other => other.py_type_shallow(),
+            Value::Marker(Marker(StaticStrings::Stdout | StaticStrings::Stderr)) => return None,
+            other => other.py_type(self).native()?,
         };
-        matches!(
-            ty.lookup_static_attr(name),
-            Some((_, AttrDef::Method(_) | AttrDef::ClassMethod(_)))
-        )
+        match ty.lookup_static_attr(name)? {
+            (owner, AttrDef::Method(call)) if ty == owner => {
+                Some(Value::PreparedMethod(PreparedMethod { owner, name, call }))
+            }
+            (_, AttrDef::Method(_) | AttrDef::ClassMethod(_) | AttrDef::StaticMethod(_)) => Some(Value::Undefined),
+            (_, AttrDef::Value(_) | AttrDef::Accessor(_)) => None,
+        }
     }
 
     /// Older bytecode leaves only the receiver below the arguments.
@@ -400,6 +427,11 @@ impl<'h> VM<'h> {
     ) -> RunResult<CallResult> {
         match target {
             None => self.call_attr(receiver, name, args),
+            Some(Value::PreparedMethod(PreparedMethod { call, .. })) => {
+                let vm = self;
+                defer_drop!(receiver, vm);
+                call(&mut receiver.py_value(vm), args, vm)
+            }
             Some(Value::Undefined) => {
                 if let Some(object_id) = host_method_id(&receiver, self) {
                     receiver.drop_with(self);
@@ -1539,6 +1571,19 @@ fn dispatch_dunder(
         }
         _ => return None,
     })
+}
+
+/// A type or generic alias calls instance descriptors unbound, not on the class itself.
+fn class_method_target(ty: Type, name: StaticStrings) -> Option<Value> {
+    (name == StaticStrings::ClassGetitem && ty.has_class_getitem()
+        || matches!(
+            ty.lookup_static_attr(name),
+            Some((
+                _,
+                AttrDef::Method(_) | AttrDef::ClassMethod(_) | AttrDef::StaticMethod(_)
+            ))
+        ))
+    .then_some(Value::Undefined)
 }
 
 /// Lazy calls use the saved receiver's ID even if an argument has since set the attribute.

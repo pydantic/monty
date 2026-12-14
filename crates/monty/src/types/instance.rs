@@ -604,18 +604,22 @@ pub(crate) fn instance_getattr<'h>(id: HeapId, attr: &PyStr<'h>, vm: &mut VM<'h>
     resolve_attribute(id, attr, false, vm).map(|(_, result)| result)
 }
 
-/// In call position, return the implicit first argument separately instead of allocating a bound method.
-/// Plain reads, instance attributes and descriptor results have no implicit argument.
+/// In call position, borrow the implicit argument from the instance instead of allocating a bound method.
+/// Only a method returns an ID, and selecting it never runs Python.
+#[expect(
+    clippy::inline_always,
+    reason = "specializing ordinary reads and calls separately speeds up Barnes-Hut"
+)]
+#[inline(always)]
 pub(crate) fn resolve_attribute<'h>(
     id: HeapId,
     attr: &PyStr<'h>,
     for_call: bool,
     vm: &mut VM<'h>,
-) -> RunResult<(Value, CallResult)> {
+) -> RunResult<(Option<HeapId>, CallResult)> {
     let result = match descriptor::resolve_instance(id, attr.as_str(vm), vm) {
         descriptor::AttributeResolution::Method(member, receiver) if for_call => {
-            vm.heap.inc_ref(receiver);
-            return Ok((Value::Ref(receiver), CallResult::Value(member.clone_with_heap(vm.heap))));
+            return Ok((Some(receiver), CallResult::Value(member.clone_with_heap(vm.heap))));
         }
         descriptor::AttributeResolution::Getter(member) => {
             let member = member.clone_with_heap(vm.heap);
@@ -626,7 +630,7 @@ pub(crate) fn resolve_attribute<'h>(
             ExcType::attribute_error(class_name(instance_class(id, vm), vm.heap, vm.interns), attr.as_str(vm))
         })?,
     };
-    Ok((Value::Undefined, result))
+    Ok((None, result))
 }
 
 /// Result of a read that runs no Python; getters and other object types require general dispatch.

@@ -39,6 +39,12 @@ fn prepared_call_survives_suspension_in_getter_or_argument() {
             MontyObject::none(),
             "assert xs == [4]",
         ),
+        (
+            "xs = [4, 4]",
+            "xs.append(xs.count(host_call()))",
+            MontyObject::none(),
+            "assert xs == [4, 4, 2]",
+        ),
     ] {
         let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
         repl.feed_run(setup, vec![], PrintWriter::Disabled).unwrap();
