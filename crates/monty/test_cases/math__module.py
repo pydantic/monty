@@ -1394,12 +1394,11 @@ assert math.perm(0) == 1
 # an explicit `k=None` is the same as leaving `k` out
 assert math.perm(5, None) == 120
 assert math.perm(0, None) == 1
-threw = False
 try:
     math.perm(-1, None)
+    assert False, 'expected ValueError'
 except ValueError as e:
-    threw = str(e) == 'factorial() not defined for negative values'
-assert threw, 'expected ValueError'
+    assert str(e) == 'factorial() not defined for negative values'
 
 # === isclose with rel_tol/abs_tol kwargs ===
 assert math.isclose(1.0, 1.1, rel_tol=0.2) == True
