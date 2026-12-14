@@ -19,8 +19,8 @@ use crate::{
     parse::parse_with_interner,
     prepare::prepare_with_existing_names,
     types::{
-        bytes, deque, descriptor, dict, forward_ref, generic_alias, io::bytes_io, iter, list, lru_cache, map_filter,
-        set, tuple,
+        bytes, deque, descriptor, dict, forward_ref, generic_alias, instance, io::bytes_io, iter, list, lru_cache,
+        map_filter, set, tuple,
     },
 };
 
@@ -121,6 +121,12 @@ pub(crate) enum FrozenFunction {
     /// Call a `re.sub` replacement function on each match.
     #[serde(rename = "re.sub")]
     ReSub,
+    /// `==` and `!=` when an operand has a class `__eq__`.
+    #[serde(rename = "builtins.eq")]
+    Eq,
+    /// `hash()` on an instance with a class `__hash__`.
+    #[serde(rename = "builtins.hash")]
+    Hash,
 }
 
 impl FrozenFunction {
@@ -176,6 +182,8 @@ impl FrozenFunction {
             Self::FilterInit => map_filter::FILTER_INIT_SOURCE,
             Self::FilterNext => map_filter::FILTER_NEXT_SOURCE,
             Self::ReSub => re::SUB_SOURCE,
+            Self::Eq => instance::EQ_SOURCE,
+            Self::Hash => instance::HASH_SOURCE,
         };
         let mut globals = NameMap::new();
         let parsed =
@@ -202,7 +210,7 @@ impl FrozenFunction {
 
 /// Native primitives passed directly to internal Python functions.
 /// These identities and their signatures are part of the captured bytecode's ABI.
-#[monty_macros::explicit_discriminants(checksum = 0xe23b_9507_d751_9b03)]
+#[monty_macros::explicit_discriminants(checksum = 0xd3af_568b_bc5f_3d8a)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, strum::Display)]
 #[strum(serialize_all = "snake_case")]
 pub(crate) enum FrozenFunctions {
@@ -242,6 +250,14 @@ pub(crate) enum FrozenFunctions {
     InitSubclass = 16,
     /// Append an integer to the buffer used by the bytes constructor.
     AppendByte = 17,
+    /// Run one operand's side of `==`, calling a class `__eq__` without a synchronous boundary.
+    EqSide = 18,
+    /// Call an instance's class `__hash__` without validating its result yet.
+    CallHash = 19,
+    /// Check a `__hash__` result and convert it to what `hash()` returns.
+    HashResult = 20,
+    /// Raise a fused `assert lhs == rhs` failure from the frozen comparison.
+    AssertEqFailed = 21,
 }
 
 /// Dispatches private helpers using the same argument ownership rules as public natives.
@@ -267,5 +283,9 @@ pub(crate) fn call_helper(function: FrozenFunctions, args: ArgValues, vm: &mut V
         FrozenFunctions::BuildFilter => map_filter::build_filter(args, vm).map(CallResult::Value),
         FrozenFunctions::EndForIter => vm.end_for_iter(args),
         FrozenFunctions::MapLengthError => map_filter::map_length_error(args, vm).map(CallResult::Value),
+        FrozenFunctions::EqSide => instance::call_eq_side(args, vm),
+        FrozenFunctions::CallHash => instance::call_hash(args, vm),
+        FrozenFunctions::HashResult => instance::hash_result(args, vm).map(CallResult::Value),
+        FrozenFunctions::AssertEqFailed => vm.assert_eq_failed(args),
     }
 }

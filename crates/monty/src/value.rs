@@ -34,7 +34,7 @@ use crate::{
         TypeRef,
         bytes::PyBytes,
         decimal,
-        instance::{class_defines, instance_getattr, instance_str, instance_user_eq, subclass_overrides},
+        instance::{UserEq, class_defines, instance_getattr, instance_str, instance_user_eq, subclass_overrides},
         long_int::{
             PyInt, bigint_cmp_f64, bigint_cmp_i64, bigint_divmod_tuple, bigint_eq_f64, bigint_eq_i64, i64_cmp_f64,
         },
@@ -1143,53 +1143,70 @@ impl Value {
     /// `NotImplemented`, or the right operand first when its class is a strict
     /// subclass of the left's; identity is the final fallback after both decline.
     pub(crate) fn py_rich_eq(&self, other: &Self, vm: &mut VM<'_>) -> RunResult<Self> {
-        if let (Self::Int(a), Self::Int(b)) = (self, other) {
-            return Ok(Self::Bool(a == b));
-        }
-        if let (Self::Bool(a), Self::Bool(b)) = (self, other) {
-            return Ok(Self::Bool(a == b));
-        }
-        if subclass_overrides(self, other, None, vm) {
-            let rhs_result = other.py_rich_eq_impl(self, vm)?;
-            if !rhs_result.is_not_implemented() {
-                return Ok(rhs_result);
-            }
-            let lhs_result = self.py_rich_eq_impl(other, vm)?;
-            return Ok(if lhs_result.is_not_implemented() {
-                Self::Bool(self.is(other))
-            } else {
-                lhs_result
-            });
-        }
-        let lhs_result = self.py_rich_eq_impl(other, vm)?;
-        if !lhs_result.is_not_implemented() {
-            return Ok(lhs_result);
-        }
+        Ok(self
+            .rich_eq::<false>(other, vm)?
+            .expect("synchronous equality never defers"))
+    }
 
-        let rhs_result = other.py_rich_eq_impl(self, vm)?;
-        if !rhs_result.is_not_implemented() {
-            return Ok(rhs_result);
-        }
-
-        Ok(Self::Bool(self.is(other)))
+    /// [`Self::py_rich_eq`] as the `==` operator runs it: `None`, before any Python code has run,
+    /// when an operand's class `__eq__` must run in a frame so it can suspend.
+    pub(crate) fn py_rich_eq_or_defer(&self, other: &Self, vm: &mut VM<'_>) -> RunResult<Option<Self>> {
+        self.rich_eq::<true>(other, vm)
     }
 
     /// Runs one side of rich equality, using `NotImplemented` to request reflected dispatch.
-    fn py_rich_eq_impl(&self, other: &Self, vm: &mut VM<'_>) -> RunResult<Self> {
+    pub(crate) fn py_rich_eq_impl(&self, other: &Self, vm: &mut VM<'_>) -> RunResult<Self> {
+        Ok(self
+            .rich_eq_side::<false>(other, vm)?
+            .expect("synchronous equality never defers"))
+    }
+
+    /// Shared body of [`Self::py_rich_eq`] and [`Self::py_rich_eq_or_defer`].
+    /// A side defers before calling anything. An earlier side that declined was native (a generated dataclass
+    /// `__eq__` declines on a class mismatch before comparing fields), so the frame can safely run it again.
+    fn rich_eq<const DEFER: bool>(&self, other: &Self, vm: &mut VM<'_>) -> RunResult<Option<Self>> {
+        if let (Self::Int(a), Self::Int(b)) = (self, other) {
+            return Ok(Some(Self::Bool(a == b)));
+        }
+        if let (Self::Bool(a), Self::Bool(b)) = (self, other) {
+            return Ok(Some(Self::Bool(a == b)));
+        }
+        let (first, second) = if subclass_overrides(self, other, None, vm) {
+            (other, self)
+        } else {
+            (self, other)
+        };
+        let Some(first_result) = first.rich_eq_side::<DEFER>(second, vm)? else {
+            return Ok(None);
+        };
+        if !first_result.is_not_implemented() {
+            return Ok(Some(first_result));
+        }
+        let Some(second_result) = second.rich_eq_side::<DEFER>(first, vm)? else {
+            return Ok(None);
+        };
+        Ok(Some(if second_result.is_not_implemented() {
+            Self::Bool(self.is(other))
+        } else {
+            second_result
+        }))
+    }
+
+    /// One side of rich equality; `None` when `DEFER` and the side is a class `__eq__`.
+    fn rich_eq_side<const DEFER: bool>(&self, other: &Self, vm: &mut VM<'_>) -> RunResult<Option<Self>> {
         if let Self::Ref(id) = self
             && matches!(vm.heap.get(*id), HeapData::Instance(_))
         {
-            if let Some(result) = instance_user_eq(*id, other, vm)? {
-                Ok(result)
-            } else if self.is(other) {
-                Ok(Self::Bool(true))
-            } else {
-                Ok(Self::NotImplemented)
-            }
+            Ok(match instance_user_eq(*id, other, DEFER, vm)? {
+                UserEq::Deferred => None,
+                UserEq::Result(result) => Some(result),
+                UserEq::Absent if self.is(other) => Some(Self::Bool(true)),
+                UserEq::Absent => Some(Self::NotImplemented),
+            })
         } else if let Some(result) = self.py_eq_impl(other, vm)? {
-            Ok(Self::Bool(result))
+            Ok(Some(Self::Bool(result)))
         } else {
-            Ok(Self::NotImplemented)
+            Ok(Some(Self::NotImplemented))
         }
     }
 

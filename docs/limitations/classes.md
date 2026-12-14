@@ -133,11 +133,14 @@ order and error wording, but with these divergences:
     runs to completion synchronously, so it cannot yield to the host, and an
     external-function `__init__` raises `NotImplementedError` rather than
     suspending.
-- **`__eq__`/`__hash__`/`__index__` cannot suspend**: like `__repr__`/`__str__`
-    they run to completion synchronously, so one that calls an external/OS
-    function raises rather than yielding to the host. An exception raised by
-    `__eq__` terminates the run instead of being catchable by a `try` around the
-    comparison.
+- **`__eq__` and `__hash__` suspend only when the operator or `hash()` calls them.**
+    `==`, `!=`, a bare `assert a == b` and `hash()` run a class `__eq__`/`__hash__` in an ordinary frame, so it can
+    suspend on external/OS calls.
+    Comparisons and hashing the interpreter does itself (dict and set keys, `in`, `list.index`, container equality,
+    sorting, generated dataclass methods) run them synchronously, and an external/OS call there raises
+    `NotImplementedError`.
+- **`__index__` cannot suspend**: like `__repr__`/`__str__` it runs to completion synchronously, so one that calls
+    an external/OS function raises rather than yielding to the host.
 - **Arithmetic, conversion, rounding and subscript dunders cannot suspend.**
     `__neg__`, `__pos__`, `__abs__`, `__invert__`, `__int__`, `__float__`, `__round__`, `__floor__`, `__ceil__`,
     `__trunc__`, binary numeric dunders (including reflected forms), and `__getitem__`, `__setitem__` and `__delitem__`

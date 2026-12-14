@@ -428,3 +428,36 @@ fn repl_opt_out_applies_to_every_snippet() {
     assert_eq!(err.exc_type(), ExcType::AssertionError);
     assert_eq!(err.message(), None);
 }
+
+#[test]
+fn class_eq_assert_message_and_traceback() {
+    // A class `__eq__` runs the fused assert in a hidden frame; the failure still points at the assert.
+    let code = "
+class P:
+    def __init__(self, v):
+        self.v = v
+    def __eq__(self, other):
+        return self.v == other.v
+    def __repr__(self):
+        return f'P({self.v})'
+
+def check(a, b):
+    assert a == b
+
+assert P(1) != P(2)
+check(P(1), P(2))
+";
+    let code_prefix = &code[..code.find("def check").unwrap()];
+    let err = get_err(code);
+    assert_snapshot!(err.to_string(), @r#"
+    Traceback (most recent call last):
+      File "test.py", line 14, in <module>
+        check(P(1), P(2))
+        ~~~~~~~~~~~~~~~~~
+      File "test.py", line 11, in check
+        assert a == b
+               ~~~~~~
+    AssertionError: assert P(1) == P(2)
+    "#);
+    assert_snapshot!(assert_msg(&format!("{code_prefix}assert P(1) != P(1)")), @"assert P(1) != P(1)");
+}
