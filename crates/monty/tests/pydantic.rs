@@ -55,6 +55,28 @@ for method in (exc.errors, exc.error_count, exc.json):
 }
 
 #[test]
+fn bound_adapter_methods_reject_unsupported_options_and_operations() {
+    let mut messages = Vec::new();
+    for (method, args) in [
+        ("validate_python", "1, context={}"),
+        ("validate_json", "'1', context={}"),
+        ("validate_strings", "'1'"),
+        ("json_schema", ""),
+    ] {
+        let code = format!("from pydantic import TypeAdapter\nf = TypeAdapter(int).{method}\nf({args})");
+        let error = run(&code).unwrap_err();
+        assert_eq!(error.exc_type(), ExcType::NotImplementedError);
+        messages.push(error.message().unwrap().to_owned());
+    }
+    assert_snapshot!(messages.join("\n"), @"
+    TypeAdapter.validate_python() argument 'context' is not supported
+    TypeAdapter.validate_json() argument 'context' is not supported
+    TypeAdapter.validate_strings() is not supported
+    TypeAdapter.json_schema() is not supported
+    ");
+}
+
+#[test]
 fn json_integer_width_limit() {
     let code = "from pydantic import TypeAdapter\nTypeAdapter(int).dump_json(1 << (128 * 1024))";
     let error = run(code).unwrap_err();
