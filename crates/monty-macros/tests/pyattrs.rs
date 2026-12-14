@@ -36,6 +36,7 @@ mod intern {
     pub enum StaticStrings {
         Count,
         FromNumber,
+        Parse,
         Min,
     }
 }
@@ -71,6 +72,7 @@ mod py_attrs {
     pub enum AttrDef {
         Method(for<'h> fn(&mut PyValue<'h>, ArgValues, &mut VM<'h>) -> RunResult<bytecode::CallResult>),
         ClassMethod(for<'h> fn(TypeRef, ArgValues, &mut VM<'h>) -> RunResult<bytecode::CallResult>),
+        StaticMethod(fn(ArgValues, &mut VM<'_>) -> RunResult<bytecode::CallResult>),
         Value(fn(&mut VM<'_>) -> Value),
     }
     pub fn invalid_receiver(_: StaticStrings, _: ArgValues, _: &mut VM<'_>) -> RunResult<bytecode::CallResult> {
@@ -123,6 +125,10 @@ impl PyAttrs<'_> for FloatMethods {
     fn make(_: StaticStrings, class: TypeRef, _: ArgValues, _: &mut VM<'_>) -> RunResult<bytecode::CallResult> {
         Ok(bytecode::CallResult(Value(i64::try_from(class.0.len()).unwrap())))
     }
+    #[pystaticmethod(Parse)]
+    fn parse(_: ArgValues, _: &mut VM<'_>) -> RunResult<Value> {
+        Err("invalid number")
+    }
     #[pyvalue(Min)]
     fn minimum(_: &mut VM<'_>) -> Value {
         Value(-1)
@@ -166,6 +172,10 @@ fn call_results_class_receivers_and_values() {
         panic!("classmethod missing")
     };
     assert_eq!(call(TypeRef("float"), ArgValues, &mut vm).unwrap().0, Value(5));
+    let Some(py_attrs::AttrDef::StaticMethod(call)) = (FloatMethods::TABLE.lookup)(StaticStrings::Parse) else {
+        panic!("staticmethod missing")
+    };
+    assert_eq!(call(ArgValues, &mut vm), Err("invalid number"));
     let Some(py_attrs::AttrDef::Value(get)) = (FloatMethods::TABLE.lookup)(StaticStrings::Min) else {
         panic!("value missing")
     };

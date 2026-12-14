@@ -7,7 +7,6 @@ use monty_macros::pyattrs;
 use super::{ExcType, ExcTypeExt, ExceptionChain, ExceptionValue, SimpleException, chained_value};
 use crate::{
     args::{ArgPosIter, ArgValues},
-    builtins::{Builtins, BuiltinsFunctions},
     bytecode::VM,
     defer_drop,
     exception_private::RunResult,
@@ -21,9 +20,24 @@ use crate::{
 impl<'h> PyAttrs<'h> for ExceptionValue {
     type Receiver = HeapRead<'h, ExceptionValue>;
 
-    #[pyvalue(DunderNew)]
-    fn __new__(_vm: &mut VM<'_>) -> Value {
-        Type::BaseException.subclass_new_value()
+    #[pystaticmethod(DunderNew)]
+    fn __new__(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+        let (cls, args) = take_receiver(args).map_err(|args| {
+            args.drop_with(vm);
+            ExcType::type_error("BaseException.__new__ requires an exception class")
+        })?;
+        defer_drop!(cls, vm);
+        if let Some(ty) = TypeRef::from_value(cls, vm.heap)
+            && let Some(base) = ty.exception_base(vm.heap)
+        {
+            match ty {
+                TypeRef::Class(id) => new_instance(id, base, args, vm),
+                TypeRef::Native(native) => super::exc_new(native, vm, args),
+            }
+        } else {
+            args.drop_with(vm);
+            Err(ExcType::type_error("BaseException.__new__ requires an exception class"))
+        }
     }
 
     #[pymethod(DunderInit)]
@@ -142,25 +156,6 @@ fn new_instance(class: HeapId, base: Type, args: ArgValues, vm: &mut VM<'_>) -> 
     Ok(Value::allocate(instance, vm.heap))
 }
 
-pub(crate) fn exception_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let (cls, args) = take_receiver(args).map_err(|args| {
-        args.drop_with(vm);
-        ExcType::type_error("BaseException.__new__ requires an exception class")
-    })?;
-    defer_drop!(cls, vm);
-    if let Some(ty) = TypeRef::from_value(cls, vm.heap)
-        && let Some(base) = ty.exception_base(vm.heap)
-    {
-        match ty {
-            TypeRef::Class(id) => new_instance(id, base, args, vm),
-            TypeRef::Native(native) => super::exc_new(native, vm, args),
-        }
-    } else {
-        args.drop_with(vm);
-        Err(ExcType::type_error("BaseException.__new__ requires an exception class"))
-    }
-}
-
 fn args(id: HeapId, vm: &VM<'_>) -> Value {
     let HeapData::Instance(instance) = vm.heap.get(id) else {
         unreachable!()
@@ -214,9 +209,4 @@ pub(crate) fn repr_fmt(id: HeapId, f: &mut impl Write, vm: &mut VM<'_>, seen: &m
         vm,
         seen,
     )
-}
-
-pub(crate) fn class_member(name: &str) -> Option<&'static Value> {
-    static NEW: Value = Value::Builtin(Builtins::Function(BuiltinsFunctions::ExceptionNew));
-    (name == "__new__").then_some(&NEW)
 }

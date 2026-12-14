@@ -23,6 +23,10 @@ assert explicit.args == ('updated',)
 
 problem = new(Problem, 'first', 'second', 'third')
 assert type(problem) is Problem
+assert Problem.__new__ is ValueError.__new__
+assert problem.__new__ is ValueError.__new__
+assert super(Problem, problem).__new__ is ValueError.__new__
+assert type(problem.__new__(Problem, 'another')) is Problem
 assert problem.args == ('first', 'second', 'third')
 init(problem, 1, 2, 3)
 assert problem.args == (1, 2, 3)

@@ -15,7 +15,7 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop,
     dump_upgrade::names::StoredNames,
-    exception_private::{ExcType, ExcTypeExt, RunResult, custom},
+    exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::{HashValue, identity_hash},
     heap::{
         BorrowedHeapReadMut, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadMut,
@@ -163,14 +163,9 @@ impl Class {
                 TypeRef::Native(ty)
                     if let Some(attrs) = ty.def().attrs
                         && let Ok(key) = name.parse::<StaticStrings>()
-                        && matches!((attrs.lookup)(key), Some(AttrDef::Method(_))) =>
+                        && matches!((attrs.lookup)(key), Some(AttrDef::Method(_) | AttrDef::StaticMethod(_))) =>
                 {
                     break;
-                }
-                TypeRef::Native(Type::BaseException) => {
-                    if let Some(member) = custom::class_member(name) {
-                        return Some(member);
-                    }
                 }
                 _ => {}
             }
