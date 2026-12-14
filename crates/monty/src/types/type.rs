@@ -33,11 +33,13 @@ use crate::{
 };
 
 impl Type {
-    /// The constructor exposed as `__new__` by a subclassable native type.
-    pub(crate) fn subclass_new_value(self) -> Value {
-        Value::Builtin(Builtins::Function(
-            self.def().subclass_new.expect("registered subclass allocator"),
-        ))
+    /// A native base needs an allocator that understands its layout. Inheriting
+    /// `object.__new__` alone does not make a native type safe to subclass.
+    pub(crate) fn has_subclass_allocator(self) -> bool {
+        matches!(
+            self.lookup_static_attr(StaticStrings::DunderNew),
+            Some((owner, AttrDef::StaticMethod(_))) if self == Self::Object || owner != Self::Object
+        )
     }
 
     /// The name CPython's `__name__` reports: [`name`](Self::name) with any

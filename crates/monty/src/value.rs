@@ -30,8 +30,8 @@ use crate::{
     py_value::PyValue,
     string_builder::StringBuilder,
     types::{
-        Bytes, BytesIterator, CmpOrder, Complex, HeapStr, Instance, LazyHeapSet, LongInt, Property, PyTrait, Tuple, Type,
-        TypeRef,
+        Bytes, BytesIterator, CmpOrder, Complex, HeapStr, Instance, LazyHeapSet, LongInt, Property, PyTrait, Tuple,
+        Type, TypeRef,
         bytes::PyBytes,
         decimal,
         instance::{class_defines, instance_getattr, instance_str, instance_user_eq, subclass_overrides},

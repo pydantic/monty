@@ -36,9 +36,9 @@ impl<'h> PyAttrs<'h> for Object {
         Value::from(BuiltinsFunctions::ObjectSetattr)
     }
 
-    #[pyvalue(DunderNew)]
-    fn __new__(_vm: &mut VM<'_>) -> Value {
-        Type::Object.subclass_new_value()
+    #[pystaticmethod(DunderNew)]
+    fn __new__(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+        builtin_object_new(vm, args)
     }
 
     #[pyvalue(DunderInit)]
@@ -57,7 +57,6 @@ pub(crate) fn object_method(name: &str) -> Option<BuiltinsFunctions> {
         // Exists so a class that hooks attribute writes has a way to perform
         // one (see `limitations/classes.md`).
         "__setattr__" => BuiltinsFunctions::ObjectSetattr,
-        "__new__" => Type::Object.def().subclass_new?,
         "__init__" => BuiltinsFunctions::ObjectInit,
         "__init_subclass__" => BuiltinsFunctions::ObjectInitSubclass,
         _ => return None,
@@ -191,11 +190,13 @@ pub(crate) fn builtin_object_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<
         ))
     })?;
     let owner = match class {
-        // The host supplies no allocator or base classes for opaque types.
-        TypeRef::Class(id) if class.is_metaclass(vm.heap) || matches!(vm.heap.get(id), HeapData::HostClassType(_)) => class,
+        // Metaclasses and opaque host classes name their own constructor.
+        TypeRef::Class(id) if class.is_metaclass(vm.heap) || matches!(vm.heap.get(id), HeapData::HostClassType(_)) => {
+            class
+        }
         _ => class.native_base(vm.heap).into(),
     };
-    if owner.native().and_then(|ty| ty.def().subclass_new) != Some(BuiltinsFunctions::ObjectNew) {
+    if owner != TypeRef::Native(Type::Object) {
         return Err(ExcType::type_error_unsafe_object_new(
             &class.dunder_name(vm.heap, vm.interns),
             &owner.dunder_name(vm.heap, vm.interns),
@@ -257,9 +258,7 @@ pub(crate) fn builtin_object_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult
     let base = ty.native_base(vm.heap);
     if native_overrides_init(base) || class_id.is_some_and(|id| class_defines(id, "__init__", vm)) {
         Err(init_takes_one_argument("object"))
-    } else if base.def().subclass_new != Some(BuiltinsFunctions::ObjectNew)
-        || class_id.is_some_and(|id| class_defines(id, "__new__", vm))
-    {
+    } else if base != Type::Object || class_id.is_some_and(|id| class_defines(id, "__new__", vm)) {
         Ok(Value::None)
     } else {
         Err(init_takes_one_argument(&ty.name(vm.heap, vm.interns)))
