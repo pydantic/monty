@@ -20,7 +20,7 @@ use crate::{
     heap::{DropWithContext, Heap},
     intern::StaticStrings,
     modules::collections,
-    py_attrs::{self, AttrDef},
+    py_attrs::{self, AttrDef, NativeMethod},
     py_value::PyValue,
     types::{
         BoundMethod, GenericAlias, LongInt, PyTrait, Tuple, TypeRef,
@@ -137,7 +137,8 @@ impl Type {
         vm: &mut VM<'h>,
     ) -> RunResult<CallResult> {
         match self.lookup_attr(attr, vm) {
-            // Classes, super proxies and modules resolve their own namespaces before object members.
+            // Calling `object.__new__` directly would bypass a class, super proxy or
+            // module's own lookup for `__new__`.
             Some((_, AttrDef::StaticMethod(call))) if !matches!(self, Self::Type | Self::Super | Self::Module) => {
                 call(args, vm)
             }
@@ -153,7 +154,8 @@ impl Type {
     /// Calls an attribute through the class object, as in `list.append(items, x)`.
     ///
     /// Instance methods take the receiver from the first positional argument.
-    /// Class methods receive this class. Other attributes are read and then called.
+    /// Class methods receive this class. Static methods take only the caller's arguments.
+    /// Other attributes are read and then called.
     /// Generic classes also support a direct call to `__class_getitem__`.
     pub(crate) fn call_on_class<'h>(self, attr: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
         match self.lookup_attr(attr, vm) {
@@ -209,7 +211,7 @@ impl Type {
     pub(crate) fn class_constant<'h>(self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<Value> {
         let key = attr.static_string(vm)?;
         match self.lookup_static_attr(key) {
-            Some((owner, AttrDef::StaticMethod(_))) => Some(py_attrs::static_method_value(owner, key, vm)),
+            Some((owner, AttrDef::StaticMethod(_))) => Some(NativeMethod::static_method(owner, key, vm)),
             Some((_, AttrDef::Value(get))) => Some(get(vm)),
             _ => None,
         }

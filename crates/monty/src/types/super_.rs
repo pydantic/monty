@@ -12,7 +12,7 @@ use crate::{
     heap::{DropWithContext, HeapId, HeapItem, HeapObjectRead, HeapRead},
     intern::StaticStrings,
     modules::copy::{Memo, PyDeepCopy, deep_copy},
-    py_attrs::{self, AttrDef, ClassMethodCall, MethodCall},
+    py_attrs::{self, AttrDef, ClassMethodCall, MethodCall, NativeMethod},
     types::{
         BoundMethod, LazyHeapSet, OwnedTypeRef, PyTrait, Type, TypeRef, descriptor,
         instance::{is_method_value, namespace_member},
@@ -169,7 +169,8 @@ impl<'h> HeapRead<'h, Super> {
                                     let value = get(vm);
                                     self.bind_value(value, attr.as_str(vm), receiver_type, vm)
                                 }
-                                AttrDef::StaticMethod(_) => Member::Value(py_attrs::static_method_value(ty, key, vm)),
+                                // `super().__new__(cls)` gets `cls` from the caller, never from the proxy.
+                                AttrDef::StaticMethod(_) => Member::Value(NativeMethod::static_method(ty, key, vm)),
                                 AttrDef::Method(call) => Member::Method(ty, key, call, receiver_type),
                                 AttrDef::ClassMethod(call) => Member::ClassMethod(ty, key, call, receiver_type),
                             });
@@ -233,13 +234,11 @@ impl<'h> HeapRead<'h, Super> {
                 let receiver = &self.get(vm.heap).receiver;
                 let bound = (TypeRef::from_value(receiver, vm.heap) != Some(receiver_type))
                     .then(|| receiver.clone_with_heap(vm.heap));
-                Ok(Some(CallResult::Value(py_attrs::native_method_value(
-                    owner, key, bound, vm,
-                ))))
+                Ok(Some(CallResult::Value(NativeMethod::descriptor(owner, key, bound, vm))))
             }
             Some(Member::ClassMethod(owner, key, _, receiver_type)) => {
                 let class = receiver_type.to_value(vm.heap);
-                Ok(Some(CallResult::Value(py_attrs::native_method_value(
+                Ok(Some(CallResult::Value(NativeMethod::descriptor(
                     owner,
                     key,
                     Some(class),

@@ -274,6 +274,7 @@ pub(crate) fn has_get(value: &Value, vm: &VM<'_>) -> bool {
 pub(crate) fn get(value: &Value, instance: Option<HeapId>, owner: HeapId, vm: &mut VM<'_>) -> RunResult<CallResult> {
     // For a class attribute such as `member = list.append`, a class read keeps the
     // descriptor unbound. An instance read validates the receiver before binding.
+    // `member = str.maketrans` stores a builtin function with no `__get__`.
     if let Value::NativeMethod(method) = value
         && method.is_descriptor()
     {

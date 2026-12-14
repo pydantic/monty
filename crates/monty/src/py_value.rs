@@ -377,7 +377,9 @@ impl<'h> PyValue<'h> {
             Self::Bool(false) => Ok(f.write_str("False")?),
             Self::Float(value) => Ok(write!(f, "{}", FormatFloat(*value))?),
             Self::Builtin(value) => Ok(value.py_repr_fmt(f)?),
-            Self::NativeMethod(method) if method.is_static => {
+            Self::NativeMethod(method) if method.is_static() => {
+                // CPython shows the defining type's address in `repr(str.maketrans)`
+                // even though `__self__` is None. Use Monty's `id(str)` in its place.
                 let owner_id = Identity::new(&Value::from(method.owner)).encoded();
                 Ok(write!(f, "<built-in method {} of type object at 0x{owner_id:x}>", vm.interns.get_str(method.name))?)
             }

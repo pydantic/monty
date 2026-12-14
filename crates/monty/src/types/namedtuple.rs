@@ -43,7 +43,7 @@ use crate::{
     },
     intern::{Interns, StaticStrings, StringId},
     modules::copy::{Memo, PyDeepCopy, deep_copy_slots},
-    py_attrs::{MethodCall, PyAttrs, native_method_value},
+    py_attrs::{MethodCall, NativeMethod, PyAttrs},
     py_value::PyValue,
     resource_checks::{check_repeat_size, repeated_len},
     types::{
@@ -603,7 +603,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
             Ok(Some(CallResult::Value(value.clone_with_heap(vm.heap))))
         } else if attr.static_string(vm) == Some(StaticStrings::DunderIter) {
             let receiver = self.clone_value(vm.heap);
-            Ok(Some(CallResult::Value(native_method_value(
+            Ok(Some(CallResult::Value(NativeMethod::descriptor(
                 Type::Tuple,
                 StaticStrings::DunderIter,
                 Some(receiver),
@@ -927,7 +927,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTupleClass> {
                 fields_tuple_from(&self.get(vm.heap).field_names, vm)
             }
             Some(StaticStrings::UnderFieldDefaults) => self.field_defaults_dict(vm)?,
-            Some(StaticStrings::UnderMake) => native_method_value(
+            Some(StaticStrings::UnderMake) => NativeMethod::descriptor(
                 Type::NamedTuple,
                 StaticStrings::UnderMake,
                 Some(self.clone_value(vm.heap)),

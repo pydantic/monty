@@ -1394,6 +1394,9 @@ impl Value {
                     .ok_or_else(|| t.attribute_error(attr, vm));
             }
             Self::Builtin(Builtins::Function(func)) => match attr.as_str(vm) {
+                // `object.__new__` keeps its builtin identity for dump compatibility.
+                // CPython reports `object` as `__self__` and no module, even though
+                // the caller still passes the class explicitly.
                 "__self__" if *func == BuiltinsFunctions::ObjectNew => {
                     return Ok(CallResult::Value(Self::from(Type::Object)));
                 }

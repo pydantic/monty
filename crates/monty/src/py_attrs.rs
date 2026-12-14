@@ -55,11 +55,45 @@ pub(crate) struct NativeMethod {
     pub owner: Type,
     pub name: StringId,
     /// Type queries and descriptor checks can run without access to the intern table.
+    /// Older dumps omit this flag and only contain descriptors in this representation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub is_static: bool,
+    is_static: bool,
 }
 
 impl NativeMethod {
+    /// Returns the underlying builtin function without binding a receiver.
+    pub(crate) fn static_method(owner: Type, key: StaticStrings, vm: &VM<'_>) -> Value {
+        // Preserve the published identity and dump encoding of `object.__new__`.
+        if owner == Type::Object && key == StaticStrings::DunderNew {
+            Value::from(BuiltinsFunctions::ObjectNew)
+        } else {
+            Value::NativeMethod(Self {
+                owner,
+                name: vm.interns.intern_static(key),
+                is_static: true,
+            })
+        }
+    }
+
+    /// Builds a descriptor from its defining type and resolved name.
+    /// If lookup supplied an owned receiver, the bound method takes that reference for future calls.
+    pub(crate) fn descriptor(owner: Type, key: StaticStrings, receiver: Option<Value>, vm: &VM<'_>) -> Value {
+        let method = Value::NativeMethod(Self {
+            owner,
+            name: vm.interns.intern_static(key),
+            is_static: false,
+        });
+        match receiver {
+            Some(receiver) => BoundMethod::allocate(receiver, method, vm.heap),
+            None => method,
+        }
+    }
+
+    /// Whether lookup returned a static method's underlying builtin function.
+    pub(crate) fn is_static(self) -> bool {
+        self.is_static
+    }
+
     /// Whether this value implements `__get__`.
     ///
     /// Looking up a static method such as `str.maketrans` already returns the underlying
@@ -114,12 +148,15 @@ impl NativeMethod {
         Value::from_str(format!("{owner}.{}", vm.interns.get_str(self.name)), vm.heap)
     }
 
-    /// Both forms report the defining class in `__qualname__`. Only descriptors expose `__objclass__`.
+    /// Both forms include the defining class in `__qualname__`, but only descriptors
+    /// such as `list.append` expose it separately as `__objclass__`.
     pub(crate) fn attr(self, name: &str, vm: &VM<'_>) -> Option<Value> {
         Some(match name {
             "__name__" => Value::InternString(self.name),
             "__qualname__" => self.qualname(self.owner.dunder_name(), vm),
             "__objclass__" if self.is_descriptor() => Value::from(self.owner),
+            // CPython exposes `str.maketrans` and `bytes.maketrans` as functions in
+            // `builtins` with no bound receiver. Monty omits their native docstrings.
             "__self__" | "__doc__" if self.is_static => Value::None,
             "__module__" if self.is_static => Value::from_str("builtins", vm.heap),
             _ => return None,
@@ -146,43 +183,17 @@ impl PyAttrs<'_> for NativeMethod {
 /// Resolves an attribute read through the native MRO.
 /// A class read leaves instance methods unbound. An instance read binds the original receiver.
 /// Class methods bind the accessing class even when lookup found the method on a base.
+/// Static methods return the same function through the class and its instances.
 pub(crate) fn read_member<'h>(ty: Type, attr: &PyStr<'h>, instance: Option<&Value>, vm: &mut VM<'h>) -> Option<Value> {
     let key = attr.static_string(vm)?;
     let (owner, definition) = ty.lookup_static_attr(key)?;
     let receiver = match definition {
-        AttrDef::StaticMethod(_) => return Some(static_method_value(owner, key, vm)),
+        AttrDef::StaticMethod(_) => return Some(NativeMethod::static_method(owner, key, vm)),
         AttrDef::Value(get) => return instance.is_none().then(|| get(vm)),
         AttrDef::ClassMethod(_) => Some(instance.map_or(Value::from(ty), |value| value.py_class(vm).to_value(vm.heap))),
         AttrDef::Method(_) => instance.map(|value| value.clone_with_heap(vm)),
     };
-    Some(native_method_value(owner, key, receiver, vm))
-}
-
-/// Preserve the published identity and dump encoding of `object.__new__`.
-/// Other static methods share the owner and name representation used by native descriptors.
-pub(crate) fn static_method_value(owner: Type, key: StaticStrings, vm: &VM<'_>) -> Value {
-    if owner == Type::Object && key == StaticStrings::DunderNew {
-        return Value::from(BuiltinsFunctions::ObjectNew);
-    }
-    Value::NativeMethod(NativeMethod {
-        owner,
-        name: vm.interns.intern_static(key),
-        is_static: true,
-    })
-}
-
-/// Builds a descriptor from its defining type and resolved name.
-/// If lookup supplied an owned receiver, the bound method takes that reference for future calls.
-pub(crate) fn native_method_value(owner: Type, key: StaticStrings, receiver: Option<Value>, vm: &VM<'_>) -> Value {
-    let method = Value::NativeMethod(NativeMethod {
-        owner,
-        name: vm.interns.intern_static(key),
-        is_static: false,
-    });
-    match receiver {
-        Some(receiver) => BoundMethod::allocate(receiver, method, vm.heap),
-        None => method,
-    }
+    Some(NativeMethod::descriptor(owner, key, receiver, vm))
 }
 
 /// Invokes a native instance descriptor with its first positional argument as the receiver.
