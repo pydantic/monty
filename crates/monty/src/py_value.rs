@@ -24,7 +24,7 @@ use crate::{
     heap_data::heap_payloads,
     identity::Identity,
     intern::{FunctionId, StaticStrings},
-    modules::{ModuleFunctions, asyncio::task_call_method, collections::defaultdict::defaultdict_missing},
+    modules::{ModuleFunctions, collections::defaultdict::defaultdict_missing},
     py_attrs::NativeMethod,
     types::{
         GenericAlias, LazyHeapSet, LongInt, Property, PyTrait, Type, TypeRef, Union,
@@ -339,8 +339,6 @@ impl<'h> PyValue<'h> {
     ) -> RunResult<CallResult> {
         forward_py_value!(self, |value| value.py_call_attr(vm, attr, args), {
             Self::Module(value) => value.py_call_attr(vm, attr, args),
-            Self::Exception(value) => value.py_call_attr(vm, attr, args),
-            Self::Task(value) => task_call_method(value, attr, args, vm),
             Self::Builtin(Builtins::Type(ty)) => ty.call_on_class(attr, args, vm),
             Self::DefFunction(func_id) => {
                 match annotations::function_call_attr(*func_id, None, &[], attr, args, vm) {

@@ -32,6 +32,7 @@ use crate::{
         serialize::{self, Mode, Options},
         validate::validate,
     },
+    py_attrs::PyAttrs,
     types::{
         LazyHeapSet, PyTrait, Type, TypeRef,
         decimal::py_context::{current_context, settings_of},
@@ -667,24 +668,57 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TypeAdapter> {
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         Ok(class_attr(attr, vm).map(CallResult::Value))
     }
+}
 
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
-        match attr.static_string(vm) {
-            Some(StaticStrings::ValidatePython) => self.validate_python(args, vm).map(CallResult::Value),
-            Some(StaticStrings::ValidateJson) => self.validate_json(args, vm).map(CallResult::Value),
-            Some(StaticStrings::DumpPython) => self.dump_python(args, vm).map(CallResult::Value),
-            Some(StaticStrings::DumpJson) => self.dump_json(args, vm).map(CallResult::Value),
-            Some(StaticStrings::ValidateStrings | StaticStrings::JsonSchema) => {
-                let name = attr.as_str(vm).to_owned();
-                args.drop_with(vm);
-                Err(SimpleException::new_msg(
-                    ExcType::NotImplementedError,
-                    format!("TypeAdapter.{name}() is not supported"),
-                )
-                .into())
-            }
-            _ => Err(ExcType::attribute_error_method("TypeAdapter", attr, args, vm)),
-        }
+/// Native descriptors for `pydantic.TypeAdapter`.
+pub(crate) struct AdapterMethods;
+
+#[monty_macros::pyattrs]
+impl<'heap> PyAttrs<'heap> for AdapterMethods {
+    type Receiver = HeapObjectRead<'heap, TypeAdapter>;
+
+    #[pymethod(ValidatePython)]
+    fn validate_python<'h>(
+        adapter: &HeapObjectRead<'h, TypeAdapter>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<Value> {
+        adapter.validate_python(args, vm)
+    }
+
+    #[pymethod(ValidateJson)]
+    fn validate_json<'h>(
+        adapter: &HeapObjectRead<'h, TypeAdapter>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<Value> {
+        adapter.validate_json(args, vm)
+    }
+
+    #[pymethod(DumpPython)]
+    fn dump_python<'h>(
+        adapter: &HeapObjectRead<'h, TypeAdapter>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<Value> {
+        adapter.dump_python(args, vm)
+    }
+
+    #[pymethod(DumpJson)]
+    fn dump_json<'h>(adapter: &HeapObjectRead<'h, TypeAdapter>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        adapter.dump_json(args, vm)
+    }
+
+    #[pymethod(ValidateStrings)]
+    fn validate_strings(_: &HeapObjectRead<'_, TypeAdapter>, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+        args.drop_with(vm);
+        Err(ExcType::not_implemented("TypeAdapter.validate_strings() is not supported").into())
+    }
+
+    #[pymethod(JsonSchema)]
+    fn json_schema(_: &HeapObjectRead<'_, TypeAdapter>, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+        args.drop_with(vm);
+        Err(ExcType::not_implemented("TypeAdapter.json_schema() is not supported").into())
     }
 }
 
