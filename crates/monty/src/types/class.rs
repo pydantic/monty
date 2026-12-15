@@ -20,6 +20,7 @@ use crate::{
         BorrowedHeapReadMut, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadMut,
         HeapReader, heap_read_ref_as_field_mut,
     },
+    heap_data::HeapKind,
     intern::{Interns, StaticStrings, StringId},
     types::{Tuple, Union, str::PyStr, r#type::bind_init_subclass},
     value::{EitherStr, Value},
@@ -231,7 +232,7 @@ impl<'h> HeapReadMut<'h, Class> {
                 [name, value].drop_with(vm);
                 Err(ExcType::attribute_error_not_writable("__mro__", "type"))
             }
-            Some("__qualname__") if !value.is_str(vm.heap) => {
+            Some("__qualname__") if !value.is_str() => {
                 let class_name = self.get(vm.heap).name.as_str(vm.heap, vm.interns).to_owned();
                 let value_type = value.py_type_name(vm).into_owned();
                 [name, value].drop_with(vm);
@@ -395,7 +396,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
         ) {
             let (args, vm) = guard.into_parts();
             vm.heap.inc_ref(self.id());
-            descriptor::call_attr(Value::Ref(self.id()), attr, args, vm)
+            descriptor::call_attr(Value::Ref(HeapKind::Class, self.id()), attr, args, vm)
         } else {
             let result = self
                 .py_getattr(attr, vm)?
@@ -456,9 +457,9 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
                     defer_drop!(member, vm);
                     return descriptor::get(member, None, class_id, vm).map(Some);
                 }
-                if attr_str == "__init_subclass__" && is_method_value(&member, vm) {
+                if attr_str == "__init_subclass__" && is_method_value(&member) {
                     vm.heap.inc_ref(class_id);
-                    bind_init_subclass(Value::Ref(class_id), member, vm.heap)
+                    bind_init_subclass(Value::Ref(HeapKind::Class, class_id), member, vm.heap)
                 } else {
                     member
                 }
@@ -467,13 +468,17 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
             {
                 if is_init_subclass {
                     vm.heap.inc_ref(class_id);
-                    bind_init_subclass(Value::Ref(class_id), member, vm.heap)
+                    bind_init_subclass(Value::Ref(HeapKind::Class, class_id), member, vm.heap)
                 } else {
                     member
                 }
             } else if attr.as_str(vm) == "mro" {
                 vm.heap.inc_ref(class_id);
-                BoundMethod::allocate(Value::Ref(class_id), Value::from(BuiltinsFunctions::TypeMro), vm.heap)
+                BoundMethod::allocate(
+                    Value::Ref(HeapKind::Class, class_id),
+                    Value::from(BuiltinsFunctions::TypeMro),
+                    vm.heap,
+                )
             } else {
                 return Ok(None);
             }

@@ -96,7 +96,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Object> {
 
     /// Returns `NotImplemented` for a different object so its `__eq__` can run.
     fn py_eq_impl(&self, other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(matches!(other, Value::Ref(id) if *id == self.id()).then_some(true))
+        Ok(matches!(other, Value::Ref(_, id) if *id == self.id()).then_some(true))
     }
 
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
@@ -156,7 +156,7 @@ pub(crate) fn builtin_object_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<
     };
     defer_drop!(cls, vm);
 
-    let class_id = match TypeRef::from_value(cls, vm.heap) {
+    let class_id = match TypeRef::from_value(cls) {
         Some(TypeRef::Native(Type::Object)) => return new_object(excess, vm),
         Some(TypeRef::Native(ty)) => {
             let name = ty.dunder_name();
@@ -294,7 +294,7 @@ pub(crate) fn builtin_object_init_subclass(vm: &mut VM<'_>, args: ArgValues) -> 
     let name = match cls {
         Some(cls) => {
             defer_drop!(cls, vm);
-            match TypeRef::from_value(cls, vm.heap) {
+            match TypeRef::from_value(cls) {
                 Some(ty) => ty.dunder_name(vm.heap, vm.interns).into_owned(),
                 None => "object".to_owned(),
             }

@@ -72,6 +72,7 @@ use super::{CmpOrder, LazyHeapSet, PyTrait, Type, TypeRef};
 /// - `join(iterable)` - Join bytes sequences
 /// - `maketrans(frm, to)` - Create translation table (staticmethod)
 /// - `translate(table[, delete])` - Character translation
+use crate::heap_data::HeapKind;
 use crate::{
     args::{ArgValues, FromArgs, StrArg},
     builtins::{Builtins, BuiltinsFunctions},
@@ -417,7 +418,7 @@ impl<'h> PyBytes<'h> {
     pub(crate) fn from_value(value: &Value, vm: &VM<'h>) -> Option<Self> {
         match value {
             Value::InternBytes(id) => Some(Self::Interned(*id)),
-            Value::Ref(id) => vm.heap.read_as(*id).map(Self::Heap),
+            Value::Ref(_, id) => vm.heap.read_as(*id).map(Self::Heap),
             _ => None,
         }
     }
@@ -990,8 +991,8 @@ fn extract_bytes_only<'a>(value: &Value, vm: &'a VM<'_>) -> RunResult<&'a [u8]> 
 }
 
 /// The bytes-only argument error used by the native bytes methods.
-fn bytes_only_error(value: &Value, vm: &VM<'_>) -> RunError {
-    if value.is_str(vm.heap) {
+fn bytes_only_error(value: &Value, _vm: &VM<'_>) -> RunError {
+    if value.is_str() {
         ExcType::type_error("a bytes-like object is required, not 'str'")
     } else {
         ExcType::type_error("a bytes-like object is required")
@@ -2149,9 +2150,9 @@ pub(crate) fn bytes_contains(container: &[u8], item: &Value, vm: &VM<'_>) -> Run
         Value::Int(i) => Some(*i),
         Value::Bool(b) => Some(i64::from(*b)),
         Value::InternLongInt(_) => None,
-        Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::LongInt(_)) => None,
+        Value::Ref(HeapKind::LongInt, _) => None,
         // A bytes-like probe is a substring test.
-        Value::InternBytes(_) | Value::Ref(_) => {
+        Value::InternBytes(_) | Value::Ref(..) => {
             let needle = extract_bytes_only(item, vm)?;
             return Ok(contains_subsequence(container, needle, vm.heap.tracker())?);
         }

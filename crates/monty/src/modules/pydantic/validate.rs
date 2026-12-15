@@ -18,6 +18,7 @@ use crate::{
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, RunError, RunResult},
     heap::{DropGuard, DropWithContext, HeapData, HeapId},
+    heap_data::HeapKind,
     modules::{
         dataclasses::run_post_init,
         pydantic::{
@@ -248,7 +249,7 @@ fn fallback_errors(
 
 /// The `date` of a `datetime` value.
 fn date_of(datetime: &Value, vm: &mut VM<'_>) -> Value {
-    let Value::Ref(id) = datetime else {
+    let Value::Ref(_, id) = datetime else {
         unreachable!("validate_datetime yields a datetime")
     };
     let HeapData::DateTime(dt) = vm.heap.get(*id) else {
@@ -292,7 +293,7 @@ fn validate_list<I: Input>(
         let seq = input.validate_sequence(SeqKind::List, state.strict, vm)?.unpack(state);
         defer_drop_mut!(seq, vm);
         let items = validate_items::<I, _>(arena, item, seq, Vec::new(), push_item, state, vm)?;
-        Ok(Value::Ref(vm.heap.allocate(HeapData::List(List::new(items)))))
+        Ok(Value::allocate(List::new(items), vm.heap))
     })
 }
 
@@ -317,7 +318,7 @@ fn validate_set<I: Input>(
         } else {
             HeapData::Set(set)
         };
-        Ok(Value::Ref(vm.heap.allocate(data)))
+        Ok(Value::Ref(data.kind(), vm.heap.allocate(data)))
     })
 }
 
@@ -544,7 +545,7 @@ fn validate_dict<I: Input>(
         }
         let ((output, errors), vm) = collected.into_parts();
         if errors.is_empty() {
-            Ok(Value::Ref(vm.heap.allocate(HeapData::Dict(output))))
+            Ok(Value::allocate(output, vm.heap))
         } else {
             output.drop_with(vm);
             Err(ValError::Lines(errors))
@@ -793,7 +794,7 @@ fn validate_dataclass<I: Input>(
     state: &mut State,
     vm: &mut VM<'_>,
 ) -> ValResult<Value> {
-    let Value::Ref(class_id) = dataclass.class else {
+    let Value::Ref(_, class_id) = dataclass.class else {
         unreachable!("a dataclass validator holds its class")
     };
     if let Some(instance) = input.instance_of(class_id, vm) {
@@ -1021,7 +1022,7 @@ fn build_instance(
     let id = vm
         .heap
         .allocate(HeapData::Instance(Box::new(Instance::new(class_id, attrs))));
-    let instance = Value::Ref(id);
+    let instance = Value::Ref(HeapKind::Instance, id);
     if dataclass.post_init {
         let mut guard = DropGuard::new(instance, vm);
         let (_, vm) = guard.as_parts();
@@ -1066,7 +1067,7 @@ fn validate_named_tuple<I: Input>(
             .into_iter()
             .map(|slot| slot.expect("every field is set"))
             .collect();
-        let Value::Ref(class_id) = named_tuple.class else {
+        let Value::Ref(_, class_id) = named_tuple.class else {
             unreachable!("a namedtuple validator holds its class")
         };
         let HeapData::NamedTupleClass(class) = vm.heap.get(class_id) else {
@@ -1080,7 +1081,7 @@ fn validate_named_tuple<I: Input>(
             .collect();
         vm.heap.inc_ref(class_id);
         let tuple = NamedTuple::with_class(name, field_names, items, Some(class_id));
-        Ok(Value::Ref(vm.heap.allocate(HeapData::NamedTuple(Box::new(tuple)))))
+        Ok(Value::allocate(tuple, vm.heap))
     } else {
         slots.drop_with(vm);
         Err(ValError::Lines(errors))
@@ -1162,7 +1163,7 @@ fn fill_missing_arguments<I: Input>(
     errors: &mut Vec<LineError>,
     vm: &mut VM<'_>,
 ) -> ValResult<()> {
-    let Value::Ref(class_id) = named_tuple.class else {
+    let Value::Ref(_, class_id) = named_tuple.class else {
         unreachable!("a namedtuple validator holds its class")
     };
     let unexpected = errors.len();

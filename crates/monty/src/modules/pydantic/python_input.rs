@@ -71,7 +71,7 @@ impl PyInput {
     fn bytes_slice<'a>(&'a self, vm: &'a VM<'_>) -> Option<&'a [u8]> {
         match &self.value {
             Value::InternBytes(id) => Some(vm.interns.get_bytes(*id)),
-            Value::Ref(id) => match vm.heap.get(*id) {
+            Value::Ref(_, id) => match vm.heap.get(*id) {
                 HeapData::Bytes(bytes) => Some(bytes.as_slice()),
                 _ => None,
             },
@@ -82,7 +82,7 @@ impl PyInput {
     /// The heap entry this input names, if it is a heap value.
     fn heap_data<'a>(&self, vm: &'a VM<'_>) -> Option<&'a HeapData> {
         match &self.value {
-            Value::Ref(id) => Some(vm.heap.get(*id)),
+            Value::Ref(_, id) => Some(vm.heap.get(*id)),
             _ => None,
         }
     }
@@ -98,7 +98,7 @@ impl PyInput {
             Value::Int(i) => Some(*i),
             Value::Bool(b) => Some(i64::from(*b)),
             Value::InternLongInt(id) => vm.interns.get_long_int(*id).try_into().ok(),
-            Value::Ref(id) => match vm.heap.get(*id) {
+            Value::Ref(_, id) => match vm.heap.get(*id) {
                 HeapData::LongInt(li) => li.inner().try_into().ok(),
                 _ => None,
             },
@@ -115,7 +115,7 @@ impl PyInput {
             Value::Bool(b) => return Some(if *b { 1.0 } else { 0.0 }),
             Value::Float(f) => return Some(*f),
             Value::InternLongInt(id) => vm.interns.get_long_int(*id).to_f64(),
-            Value::Ref(id) => match vm.heap.get(*id) {
+            Value::Ref(_, id) => match vm.heap.get(*id) {
                 HeapData::LongInt(li) => li.inner().to_f64(),
                 _ => return py_decimal::as_decimal(&self.value, vm)?.to_f64().ok(),
             },
@@ -193,7 +193,7 @@ impl Input for PyInput {
                     Ok(Match::lax(Value::Int(i64::from(*b))))
                 };
             }
-            Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::LongInt(_)) => {
+            Value::Ref(_, id) if matches!(vm.heap.get(*id), HeapData::LongInt(_)) => {
                 return Ok(Match::exact(self.clone_value(vm)));
             }
             _ => {}
@@ -374,7 +374,7 @@ impl Input for PyInput {
                 // Through the float's repr, as pydantic's `Decimal(str(value))` does.
                 Value::Float(f) => Some(decimal_type::parse::parse_str(&FormatFloat(*f).to_string()).map(Result::ok)),
                 Value::InternLongInt(id) => Some(decimal_type::parse::from_int(vm.interns.get_long_int(*id)).map(Some)),
-                Value::Ref(id) => match vm.heap.get(*id) {
+                Value::Ref(_, id) => match vm.heap.get(*id) {
                     HeapData::LongInt(li) => Some(decimal_type::parse::from_int(li.inner()).map(Some)),
                     // `Decimal((sign, digits, exponent))`, through the constructor's own checks:
                     // as in pydantic, a `TypeError` or `ValueError` is `decimal_type`.
@@ -502,7 +502,7 @@ impl Input for PyInput {
 
     fn heap_id(&self) -> Option<HeapId> {
         match &self.value {
-            Value::Ref(id) => Some(*id),
+            Value::Ref(_, id) => Some(*id),
             _ => None,
         }
     }
@@ -572,7 +572,7 @@ impl Sequence<PyInput> for PySequence {
     fn next(&mut self, vm: &mut VM<'_>) -> ValResult<Option<PyInput>> {
         let item = match self {
             Self::Indexed { container, len, index } => {
-                let Value::Ref(id) = container else {
+                let Value::Ref(_, id) = container else {
                     unreachable!("an indexed sequence is a heap container")
                 };
                 // Also bounded by the current length: a validator may have run Python that shrank it.
@@ -644,7 +644,7 @@ impl<C: ContainsHeap> DropWithContext<C> for PyMapping {
 
 impl Mapping<PyInput> for PyMapping {
     fn next(&mut self, vm: &mut VM<'_>) -> ValResult<Option<(PyInput, PyInput)>> {
-        let Value::Ref(id) = self.dict else {
+        let Value::Ref(_, id) = self.dict else {
             unreachable!("a mapping input is a dict")
         };
         let HeapData::Dict(dict) = vm.heap.get(id) else {

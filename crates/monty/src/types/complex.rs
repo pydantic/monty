@@ -19,6 +19,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::{HashValue, hash_f64},
     heap::{Heap, HeapData, HeapId, HeapItem, HeapObjectRead},
+    heap_data::HeapKind,
     intern::StaticStrings,
     py_attrs::PyAttrs,
     py_value::PyValue,
@@ -375,9 +376,7 @@ pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
 /// `complex(x)`: the one form that also accepts a string.
 fn init_single(value: Value, vm: &mut VM<'_>) -> RunResult<Value> {
-    if let Value::Ref(id) = &value
-        && matches!(vm.heap.get(*id), HeapData::Complex(_))
-    {
+    if let Value::Ref(HeapKind::Complex, _) = &value {
         return Ok(value);
     }
     defer_drop!(value, vm);
@@ -768,7 +767,7 @@ impl<'heap> PyAttrs<'heap> for PyComplexImpl {
     #[pyclassmethod(FromNumber)]
     fn from_number(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
         let value = args.get_one_arg("complex.from_number", vm.heap)?;
-        if let Value::Ref(id) = &value
+        if let Value::Ref(_, id) = &value
             && matches!(vm.heap.get(*id), HeapData::Complex(_))
         {
             return Ok(CallResult::Value(value));

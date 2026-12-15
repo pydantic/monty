@@ -77,7 +77,7 @@ impl NativeMethod {
         match name {
             "__name__" => Some(Value::InternString(self.name)),
             "__qualname__" => {
-                let ty = TypeRef::from_value(receiver, vm.heap).unwrap_or_else(|| receiver.py_type(vm));
+                let ty = TypeRef::from_value(receiver).unwrap_or_else(|| receiver.py_type(vm));
                 let name = ty.name(vm.heap, vm.interns);
                 Some(self.qualname(name.rsplit_once('.').map_or(&*name, |(_, bare)| bare), vm))
             }

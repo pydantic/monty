@@ -260,7 +260,7 @@ pub(crate) fn display_name(func_id: FunctionId, globals: Option<HeapId>, vm: &VM
         Some(HeapData::Dict(dict)) => match dict.get_by_str("__name__", vm.heap, vm.interns) {
             Some(Value::InternString(id)) => Some(vm.interns.get_str(*id)),
             Some(Value::InlineString(text)) => Some(text.as_str()),
-            Some(Value::Ref(id)) => match vm.heap.get(*id) {
+            Some(Value::Ref(_, id)) => match vm.heap.get(*id) {
                 HeapData::Str(text) => Some(text.as_str()),
                 _ => None,
             },

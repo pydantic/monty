@@ -140,7 +140,7 @@ fn load_then_call(
         return Err(args);
     };
     let effect = PostConversionEffect::LoadThenCall {
-        file_id: file.id(),
+        file_id: file.clone_id(vm.heap),
         callable,
         args,
     };

@@ -10,6 +10,7 @@
 //! (dotted keys, `[table]` redefinition, frozen inline containers) free of heap
 //! borrows; the conversion then allocates each value exactly once.
 
+use crate::types::OpenFile;
 mod parser;
 mod value;
 
@@ -28,7 +29,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     intern::StaticStrings,
     os_dispatch::PostConversionEffect,
-    types::{Module, OpenFile, Type},
+    types::{Module, Type},
     value::Value,
 };
 
@@ -130,7 +131,7 @@ fn call_load(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     }
     if file.needs_buffer_load(vm) {
         let effect = PostConversionEffect::LoadThenCall {
-            file_id: file.id(),
+            file_id: file.clone_id(vm.heap),
             callable: Value::ModuleFunction(ModuleFunctions::Tomllib(TomllibFunctions::Load)),
             args: ArgValues::One(fp.clone_with_heap(vm.heap)),
         };

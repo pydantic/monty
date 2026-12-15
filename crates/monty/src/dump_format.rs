@@ -38,6 +38,8 @@ use minicbor_serde::{
 use monty_types::{ModuleStub, TypeCheckState};
 use serde::{Deserialize, Serialize, de::Error as _};
 
+pub(crate) mod legacy_refs;
+
 use crate::{
     dump_upgrade,
     heap::Heap,
@@ -66,7 +68,7 @@ const MAGIC: &[u8; 6] = b"MONTY\0";
 /// source-body changes do not require one; restored sessions retain their captured code.
 /// Older releases reject dumps with newer versions, and this build rejects dumps
 /// below [`MIN_SUPPORTED_DUMP_VERSION`].
-pub const DUMP_VERSION: u16 = 18;
+pub const DUMP_VERSION: u16 = 19;
 
 /// The oldest dump version this build loads. `Dump::load` runs `dump_upgrade`
 /// over an older dump, rebuilding what the newer versions changed.
@@ -128,7 +130,7 @@ pub fn dump(
 /// The metadata travels with the state because a restored session is otherwise
 /// silently downgraded — losing `script_name` corrupts tracebacks, and losing
 /// `type_check` disables enforcement the client asked for.
-#[derive(Debug, Deserialize)]
+#[derive(Debug)]
 pub struct Dump {
     /// Script name used for tracebacks and type-check diagnostics.
     pub script_name: String,
@@ -136,10 +138,29 @@ pub struct Dump {
     pub type_check: Option<TypeCheckState>,
     /// The stubs of the session's host-provided modules, whether or not it
     /// type-checks, so a restored session checks against the same ones.
-    #[serde(default)]
     pub module_stubs: Vec<ModuleStub>,
     /// The interpreter state, and where it was paused.
     pub state: Session,
+}
+
+#[derive(Deserialize)]
+#[serde(remote = "Dump")]
+struct DumpFields {
+    script_name: String,
+    type_check: Option<TypeCheckState>,
+    #[serde(default)]
+    module_stubs: Vec<ModuleStub>,
+    state: Session,
+}
+
+// Direct serde has neither the version header nor a rewindable input. Buffer that
+// entry point so legacy references can resolve their kinds from the same heap.
+impl<'de> Deserialize<'de> for Dump {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        let mut bytes = Vec::new();
+        serde_transcode::transcode(de, &mut Serializer::new(&mut bytes)).map_err(D::Error::custom)?;
+        legacy_refs::load(&bytes, || DumpFields::deserialize(&mut Deserializer::new(&bytes))).map_err(D::Error::custom)
+    }
 }
 
 impl Dump {
@@ -180,8 +201,12 @@ impl Dump {
         } else {
             let payload = &bytes[HEADER_LEN..];
             let mut deserializer = Deserializer::new(payload);
-            let mut value =
-                Self::deserialize(&mut deserializer).map_err(|err| DumpError::Payload(DumpDecodeError(err)))?;
+            let mut value = if version < 19 {
+                legacy_refs::load(payload, || DumpFields::deserialize(&mut deserializer))
+            } else {
+                DumpFields::deserialize(&mut deserializer)
+            }
+            .map_err(|err| DumpError::Payload(DumpDecodeError(err)))?;
             // trailing bytes are rejected rather than ignored, so a padded dump
             // cannot decode as the shorter valid one it starts with
             if deserializer.into_decoder().position() == payload.len() {

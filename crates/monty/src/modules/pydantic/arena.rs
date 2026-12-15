@@ -245,7 +245,7 @@ impl Arena {
     pub(crate) fn for_each_child_id(&self, mut on_child: impl FnMut(HeapId)) {
         for validator in &self.validators {
             validator.for_each_value(&mut |value| {
-                if let Value::Ref(id) = value {
+                if let Value::Ref(_, id) = value {
                     on_child(*id);
                 }
             });

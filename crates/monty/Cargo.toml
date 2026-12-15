@@ -29,6 +29,7 @@ indexmap = { workspace = true }
 itoa = { workspace = true }
 serde = { workspace = true }
 minicbor-serde = { workspace = true }
+serde-transcode = "1"
 serde_bytes = { workspace = true }
 strum = { workspace = true }
 hashbrown = "0.17"
