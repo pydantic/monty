@@ -43,6 +43,11 @@ impl ClassId {
         Self(class.id())
     }
 
+    /// An ordinary instance already holds a reference to a Python class.
+    pub(crate) fn of_instance(value: &Value, heap: &Heap) -> Option<Self> {
+        Some(Self(value.get_as::<Instance>(heap)?.class()))
+    }
+
     /// Allocate an empty instance that owns a reference to its class.
     /// The caller has ruled out metaclasses, whose instances need class storage.
     pub(crate) fn allocate_instance(self, heap: &Heap) -> HeapId {
