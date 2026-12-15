@@ -256,9 +256,11 @@ impl Type {
 
         args.drop_with(vm);
         let name = class.name(vm.heap, vm.interns);
-        if class.is_subclass_of(self.into(), vm.heap) {
+        if self == Self::Int && class == Self::Bool {
+            Err(ExcType::type_error("int.__new__(bool) is not safe, use bool.__new__()"))
+        } else if class.is_subclass_of(self.into(), vm.heap) {
             Err(ExcType::type_error(format_args!(
-                "{owner}.__new__({name}) is not safe, use {name}.__new__()"
+                "{owner}.__new__({name}) is not supported"
             )))
         } else {
             Err(ExcType::type_error(format_args!(

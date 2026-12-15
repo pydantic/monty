@@ -15,6 +15,8 @@ assert text.__name__ == 'maketrans'
 assert text.__qualname__ == 'str.maketrans'
 assert binary.__qualname__ == 'bytes.maketrans'
 assert not hasattr(text, '__get__')
+assert not hasattr(binary, '__get__')
+assert hasattr(list.append, '__get__')
 assert not hasattr(text, '__objclass__')
 assert text('a', 'b') == {97: 98}
 assert b'abc'.translate(binary(b'a', b'b')) == b'bbc'

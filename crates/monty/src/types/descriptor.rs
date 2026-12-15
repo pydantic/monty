@@ -263,7 +263,8 @@ pub(crate) fn is_data(value: &Value, vm: &VM<'_>) -> bool {
     }
 }
 
-/// Builtin wrappers always have a getter; user hooks are looked up on their type.
+/// Builtin descriptors and native methods that bind a receiver provide `__get__`.
+/// Native static functions have no getter. User hooks are looked up on the type.
 pub(crate) fn has_get(value: &Value, vm: &VM<'_>) -> bool {
     matches!(value, Value::NativeMethod(method) if method.is_descriptor())
         || matches!(value, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::BuiltinDescriptor(_)))

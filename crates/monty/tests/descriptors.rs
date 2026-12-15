@@ -1050,6 +1050,27 @@ assert integer(int, 'ff', 16) == 255
 }
 
 #[test]
+fn tuple_new_does_not_suggest_a_missing_namedtuple_allocator() {
+    repl()
+        .feed_run(
+            r"
+from collections import namedtuple
+Point = namedtuple('Point', 'x y')
+try:
+    tuple.__new__(Point, (1, 2))
+except TypeError as exc:
+    assert str(exc) == 'tuple.__new__(Point) is not supported'
+else:
+    raise AssertionError
+assert Point._make((1, 2)) == Point(1, 2)
+",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+}
+
+#[test]
 fn class_new_is_fixed_at_creation() {
     let mut session = repl();
     session
