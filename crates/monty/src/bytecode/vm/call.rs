@@ -30,10 +30,8 @@ use crate::{
     py_value::PyValue,
     resource_checks::check_estimated_size,
     types::{
-        ClassId, Dict, GenericAlias, PyTrait, Tuple, Type, TypeRef, descriptor,
-        generic_alias::AliasOrigin,
-        instance::resolve_attribute,
-        str::PyStr,
+        Dict, GenericAlias, PyClassId, PyTrait, Tuple, Type, TypeRef, descriptor, generic_alias::AliasOrigin,
+        instance::resolve_attribute, str::PyStr,
     },
     value::{Marker, PreparedMethod, VALUE_SIZE, Value},
 };
@@ -1358,7 +1356,7 @@ impl<'h> VM<'h> {
     /// Because a plain-function `__init__` runs as a normal frame, it may suspend
     /// on external/OS calls; the `is_initializer` flag is threaded through frame
     /// serialization so a suspended initializer resumes correctly.
-    pub(crate) fn instantiate_class(&mut self, class_id: ClassId, args: ArgValues) -> Result<CallResult, RunError> {
+    pub(crate) fn instantiate_class(&mut self, class_id: PyClassId, args: ArgValues) -> Result<CallResult, RunError> {
         if let Some(new_func) = class_id.lookup("__new__", self) {
             let new_func = new_func.clone_with_heap(self.heap);
             return self.instantiate_with_new(class_id, new_func, args);
@@ -1371,14 +1369,14 @@ impl<'h> VM<'h> {
     /// If the result has ordinary instance storage and its class is `cls` or a
     /// subclass, `initialize_instance` runs `__init__` on it. The VM returns all
     /// other results directly.
-    fn instantiate_with_new(&mut self, class_id: ClassId, new_func: Value, args: ArgValues) -> RunResult<CallResult> {
+    fn instantiate_with_new(&mut self, class_id: PyClassId, new_func: Value, args: ArgValues) -> RunResult<CallResult> {
         let this = self;
         defer_drop!(new_func, this);
         let mut init_args = DropGuard::new(args.clone_with_heap(this.heap), this);
         let this = init_args.ctx();
         let cls = TypeRef::from(class_id);
         let instance = this.evaluate_function(new_func, args.prepend(cls.to_value(this.heap)))?;
-        if let Some(actual) = ClassId::of_instance(&instance, this.heap)
+        if let Some(actual) = PyClassId::of_instance(&instance, this.heap)
             && TypeRef::from(actual).is_subclass_of(cls, this.heap)
         {
             let (args, this) = init_args.into_parts();
@@ -1390,7 +1388,7 @@ impl<'h> VM<'h> {
 
     /// Runs `__init__` on a freshly built instance of `class_id`, taking its
     /// reference: the instance is the result, or is released on error.
-    fn initialize_instance(&mut self, class_id: ClassId, instance: Value, args: ArgValues) -> RunResult<CallResult> {
+    fn initialize_instance(&mut self, class_id: PyClassId, instance: Value, args: ArgValues) -> RunResult<CallResult> {
         // Look up `__init__` through the MRO (cloned out to release the borrow).
         let init = class_id.lookup("__init__", self).map(|v| v.clone_with_heap(self));
 

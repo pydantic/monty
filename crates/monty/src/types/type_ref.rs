@@ -14,7 +14,7 @@ use crate::{
     exception_private::RunResult,
     heap::{Heap, HeapData, HeapId, HeapObjectRead},
     intern::Interns,
-    types::{Class, Dict, Instance, Type, native::NativeMro},
+    types::{Dict, Instance, PyClass, Type, native::NativeMro},
     value::{EitherStr, Value},
 };
 
@@ -28,18 +28,18 @@ use crate::{
 pub(crate) enum TypeRef {
     /// A Rust-defined type.
     Native(Type),
-    /// A class object on the heap: a `Class`, `NamedTupleClass` or `HostClassType`.
+    /// A class object on the heap: a `PyClass`, `NamedTupleClass` or `HostClassType`.
     Class(HeapId),
 }
 
 /// A borrowed ID for a Python-defined class, including a Python-defined metaclass.
 /// As with [`TypeRef`], the caller must keep the class alive while using this ID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ClassId(HeapId);
+pub(crate) struct PyClassId(HeapId);
 
-impl ClassId {
+impl PyClassId {
     /// The class object is already known to have Python class storage.
-    pub(crate) fn from_class(class: &HeapObjectRead<'_, Class>) -> Self {
+    pub(crate) fn from_class(class: &HeapObjectRead<'_, PyClass>) -> Self {
         Self(class.id())
     }
 
@@ -55,9 +55,9 @@ impl ClassId {
         Value::allocate(Instance::new(self.0, Dict::new()), heap)
     }
 
-    pub(crate) fn get(self, heap: &Heap) -> &Class {
+    pub(crate) fn get(self, heap: &Heap) -> &PyClass {
         let HeapData::Class(class) = heap.get(self.0) else {
-            unreachable!("ClassId refers to a Python class")
+            unreachable!("PyClassId refers to a Python class")
         };
         class
     }
@@ -71,14 +71,16 @@ impl ClassId {
         self.get(vm.heap).lookup(name, vm.heap, vm.interns)
     }
 
-    /// An explicit `None` also counts as a definition.
+    /// Checks this class and its Python-defined bases in MRO order. Even `None` counts as a definition.
+    /// Unlike `hasattr`, this skips native bases and never invokes descriptors or `__getattr__`.
+    /// For example, inheriting `object.__init__` alone leaves `defines("__init__", vm)` false.
     pub(crate) fn defines(self, name: &str, vm: &VM<'_>) -> bool {
         self.lookup(name, vm).is_some()
     }
 }
 
-impl From<ClassId> for TypeRef {
-    fn from(class: ClassId) -> Self {
+impl From<PyClassId> for TypeRef {
+    fn from(class: PyClassId) -> Self {
         Self::Class(class.0)
     }
 }
@@ -111,9 +113,9 @@ impl TypeRef {
 
     /// Narrow a type to a Python class. Named tuple and host classes have different layouts.
     #[must_use]
-    pub(crate) fn as_py_class(self, heap: &Heap) -> Option<ClassId> {
+    pub(crate) fn as_py_class(self, heap: &Heap) -> Option<PyClassId> {
         match self {
-            Self::Class(id) if matches!(heap.get(id), HeapData::Class(_)) => Some(ClassId(id)),
+            Self::Class(id) if matches!(heap.get(id), HeapData::Class(_)) => Some(PyClassId(id)),
             _ => None,
         }
     }

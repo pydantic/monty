@@ -15,7 +15,7 @@ use crate::{
     hash::{HashValue, identity_hash},
     heap::{DropWithContext, HeapObjectRead, HeapRead},
     py_attrs::PyAttrs,
-    types::{BoundMethod, ClassId, NamedTupleClass, PyTrait, Type, TypeRef, str::PyStr, r#type::bind_init_subclass},
+    types::{BoundMethod, NamedTupleClass, PyClassId, PyTrait, Type, TypeRef, str::PyStr, r#type::bind_init_subclass},
     value::Value,
 };
 
@@ -306,7 +306,7 @@ fn init_takes_one_argument(type_name: &str) -> RunError {
 }
 
 /// `Foo() takes no arguments`, for a class with neither `__init__` nor `__new__`.
-pub(crate) fn takes_no_arguments(class: ClassId, vm: &VM<'_>) -> RunError {
+pub(crate) fn takes_no_arguments(class: PyClassId, vm: &VM<'_>) -> RunError {
     let name = class.name(vm);
     ExcType::type_error(format!("{name}() takes no arguments"))
 }

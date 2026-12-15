@@ -11,7 +11,7 @@ use crate::{
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     intern::StaticStrings,
     types::{
-        Class, ClassId, Dict, List, PyTrait, Tuple, Type, TypeRef, bind_method, builtin_descriptor, descriptor,
+        Dict, List, PyClass, PyClassId, PyTrait, Tuple, Type, TypeRef, bind_method, builtin_descriptor, descriptor,
         type_ref::c3_merge,
     },
     value::Value,
@@ -216,7 +216,7 @@ fn create_class(
         // Native `type` is the default and needs no heap reference.
         TypeRef::Native(_) => None,
     };
-    let class = Class::with_bases(
+    let class = PyClass::with_bases(
         class_name,
         namespace_dict,
         metaclass_id,
@@ -293,7 +293,7 @@ pub(crate) fn prepare_metaclass(initial_metaclass: &Value, bases: &Value, vm: &V
 }
 
 /// Rejects unsupported overrides in the given metaclass's Python MRO.
-pub(crate) fn reject_metaclass_hooks(metaclass_id: ClassId, names: &[&str], vm: &VM<'_>) -> RunResult<()> {
+pub(crate) fn reject_metaclass_hooks(metaclass_id: PyClassId, names: &[&str], vm: &VM<'_>) -> RunResult<()> {
     let class = metaclass_id.get(vm.heap);
     let tracker = vm.heap.tracker();
     for name in names {
