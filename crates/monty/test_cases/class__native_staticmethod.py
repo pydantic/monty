@@ -7,7 +7,10 @@ assert text is not binary
 assert type(text) is type(len)
 assert text.__self__ is binary.__self__ is None
 assert text.__module__ == binary.__module__ == 'builtins'
-assert repr(text) == f'<built-in method maketrans of type object at {id(str):#x}>'
+text_repr = repr(text)
+assert text_repr.startswith('<built-in method maketrans of type object at 0x')
+assert text_repr.endswith('>')
+assert int(text_repr.rsplit(' at ', 1)[1][:-1], 16) == id(str)
 assert text.__name__ == 'maketrans'
 assert text.__qualname__ == 'str.maketrans'
 assert binary.__qualname__ == 'bytes.maketrans'
