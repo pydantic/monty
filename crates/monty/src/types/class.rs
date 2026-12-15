@@ -1,4 +1,9 @@
-use std::{cell::OnceCell, convert::Infallible, fmt::Write, iter::once};
+use std::{
+    cell::{Cell, OnceCell},
+    convert::Infallible,
+    fmt::Write,
+    iter::once,
+};
 
 use monty_types::MontyUuid;
 use smallvec::smallvec;
@@ -55,6 +60,10 @@ pub(crate) struct Class {
     /// Recomputed on first use after restoring a dump.
     #[serde(skip)]
     is_metaclass: OnceCell<bool>,
+    /// A bare native `__new__` inherits the primary base's allocation slot.
+    /// Both the bases and `__new__` are fixed at creation. Older dumps lack this decision.
+    #[serde(default)]
+    python_new: Cell<Option<bool>>,
     /// Boundary identity, generated lazily the first time the class (or one of
     /// its instances) crosses to the host; dumped with the heap so it stays
     /// stable across restores.
@@ -114,6 +123,7 @@ impl Class {
             bases,
             is_metaclass: OnceCell::from(mro.contains(&TypeRef::Native(Type::Type))),
             mro,
+            python_new: Cell::new(None),
             uuid: None,
             descriptor_free,
             data_descriptor_free,
@@ -166,6 +176,39 @@ impl Class {
             .get_or_init(|| self.mro.contains(&TypeRef::Native(Type::Type)))
     }
 
+    /// Decide once at class creation. Only older dumps can have uncached parents.
+    /// Walk those iteratively so deep inheritance never recurses on the Rust stack.
+    pub(crate) fn uses_python_new(&self, vm: &VM<'_>) -> RunResult<bool> {
+        if let Some(cached) = self.python_new.get() {
+            return Ok(cached);
+        }
+        let mut class = self;
+        let tracker = vm.heap.tracker();
+        let mut visited = 0;
+        let mut poll = || {
+            let index = visited;
+            visited += 1;
+            tracker.check_time_every(index)
+        };
+        let dispatch = loop {
+            poll()?;
+            let member = class.try_lookup("__new__", vm.heap, vm.interns, |_| poll())?;
+            let Some(member) = member else { break false };
+            if !native_new(member, vm) {
+                break true;
+            }
+            let Some(base) = class.bases.first().and_then(|base| base.class_id()) else {
+                break false;
+            };
+            class = Self::from_heap_data(vm.heap.get(base)).expect("Python base class");
+            if let Some(cached) = class.python_new.get() {
+                break cached;
+            }
+        };
+        self.python_new.set(Some(dispatch));
+        Ok(dispatch)
+    }
+
     /// The direct bases (`__bases__`); empty means `(object,)`.
     #[must_use]
     pub(crate) fn bases(&self) -> &[OwnedTypeRef] {
@@ -212,30 +255,18 @@ impl Class {
     }
 }
 
-/// A bare native `__new__` leaves the primary base's allocator in place.
-/// If a base uses Python dispatch, it calls the most derived class's member.
-pub(crate) fn new_override<'v>(class_id: HeapId, vm: &'v VM<'_>) -> Option<&'v Value> {
-    let class = Class::from_heap_data(vm.heap.get(class_id))?;
-    let member = class.lookup("__new__", vm.heap, vm.interns)?;
-    if !native_new(member, vm) {
-        return Some(member);
-    }
+/// Whether construction calls the most derived class's `__new__` member.
+pub(crate) fn uses_python_new(class_id: HeapId, vm: &VM<'_>) -> RunResult<bool> {
+    Class::from_heap_data(vm.heap.get(class_id))
+        .expect("Python class")
+        .uses_python_new(vm)
+}
 
-    let mut bases = class.bases();
-    while let Some(base) = bases.first().and_then(|base| base.class_id()) {
-        let parent = Class::from_heap_data(vm.heap.get(base))?;
-        bases = parent.bases();
-        // Only multiple inheritance needs an MRO lookup at each step.
-        let inherited = if bases.len() > 1 {
-            parent.lookup("__new__", vm.heap, vm.interns)
-        } else {
-            parent.namespace().get_by_str("__new__", vm.heap, vm.interns)
-        };
-        if inherited.is_some_and(|value| !native_new(value, vm)) {
-            return Some(member);
-        }
-    }
-    None
+/// Explicitly assigning `object.__init__` restores the default initializer.
+/// Unlike `__new__`, this member can change after the class is created.
+pub(crate) fn init_override<'v>(class_id: HeapId, vm: &'v VM<'_>) -> Option<&'v Value> {
+    super::instance::class_lookup(class_id, "__init__", vm.heap, vm.interns)
+        .filter(|value| !matches!(value, Value::Builtin(Builtins::Function(BuiltinsFunctions::ObjectInit))))
 }
 
 /// Class construction fills the namespace directly. Later writes and deletions

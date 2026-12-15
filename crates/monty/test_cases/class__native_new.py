@@ -125,6 +125,62 @@ for call, message in [
     else:
         assert False
 
+
+# Explicit object slots behave like the defaults, including through inheritance.
+class Defaults:
+    __new__ = object.__new__
+    __init__ = object.__init__
+
+
+class Inherited(Defaults):
+    pass
+
+
+class NativeAlias:
+    __new__ = int.__new__
+    __init__ = object.__init__
+
+
+for cls in (Defaults, Inherited, NativeAlias):
+    assert type(cls()) is cls
+    for allocate in (cls, lambda value: object.__new__(cls, value)):
+        try:
+            allocate(1)
+        except TypeError as exc:
+            assert str(exc) == f'{cls.__name__}() takes no arguments'
+        else:
+            assert False
+    try:
+        object.__init__(cls(), 1)
+    except TypeError as exc:
+        assert str(exc) == f'{cls.__name__}.__init__() takes exactly one argument (the instance to initialize)'
+    else:
+        assert False
+
+
+def initialize(self, value):
+    self.value = value
+
+
+setattr(Defaults, '__init__', initialize)
+assert getattr(Inherited(42), 'value') == 42
+setattr(Defaults, '__init__', object.__init__)
+assert type(Inherited()) is Inherited
+
+# Explicit __new__ uses different arity wording from a direct type call.
+for ctor, limit in ((int, 2), (str, 3)):
+    args = [1] * (limit + 1)
+    for call, message in (
+        (lambda: ctor.__new__(ctor, *args), f'{ctor.__name__}() takes at most {limit} arguments ({len(args)} given)'),
+        (lambda: ctor(*args), f'{ctor.__name__} expected at most {limit} arguments, got {len(args)}'),
+    ):
+        try:
+            call()
+        except TypeError as exc:
+            assert str(exc) == message, str(exc)
+        else:
+            assert False
+
 # === Positional-only constructors reject keywords before checking arity ===
 for ctor in (float, tuple, frozenset):
     for args in ((), (1, 2)):

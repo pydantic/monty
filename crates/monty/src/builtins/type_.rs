@@ -208,7 +208,13 @@ fn create_class(
         mro.into(),
         vm.heap,
     );
-    let class_value = Value::allocate(class, vm.heap);
+    let mut pending = DropGuard::new(Value::allocate(class, vm.heap), vm);
+    let (class, vm) = pending.as_parts_mut();
+    class
+        .get_as::<Class>(vm.heap)
+        .expect("just allocated")
+        .uses_python_new(vm)?;
+    let (class_value, vm) = pending.into_parts();
 
     if let Some(cell_id) = class_cell {
         let HeapReadOutput::Cell(cell) = vm.heap.read(cell_id) else {

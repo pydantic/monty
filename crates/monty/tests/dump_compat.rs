@@ -1280,7 +1280,8 @@ fn table_forward_ref_evaluation_can_suspend_and_restore() {
     }
 }
 
-/// Classes written before descriptor hints existed still apply data-getter precedence.
+/// Classes written before dispatch caches existed still apply descriptor precedence
+/// and supply the allocation slot for new subclasses.
 #[test]
 fn legacy_classes_default_to_descriptor_lookup() {
     let loaded = Dump::load(&fs::read(fixture_path_for(14)).unwrap()).unwrap();
@@ -1294,10 +1295,21 @@ fn legacy_classes_default_to_descriptor_lookup() {
         .unwrap();
     let (mut repl, _) = progress.into_complete().unwrap();
     repl.feed_run(
-        "assert c.value == 11\nCounter.value = property(lambda self: 42)\nassert c.value == 42\nassert getattr(c, 'value') == 42",
+        r"
+class Child(Counter):
+    __new__ = int.__new__
+
+assert Child(12).value == 12
+assert Counter(13).value == 13
+assert c.value == 11
+Counter.value = property(lambda self: 42)
+assert c.value == 42
+assert getattr(c, 'value') == 42
+",
         vec![],
         PrintWriter::Disabled,
-    ).unwrap();
+    )
+    .unwrap();
 }
 
 #[test]

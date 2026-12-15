@@ -1087,6 +1087,20 @@ class Empty:
     pass
 
 Dynamic = type('Dynamic', (), {'__new__': int.__new__})
+Deep = Dynamic
+for i in range(32):
+    Deep = type('Layer', (Deep, Empty), {})
+
+class PythonBase:
+    def __new__(cls):
+        return 42
+
+class Mixed(Empty, PythonBase):
+    pass
+
+class NativeChild(Mixed):
+    __new__ = int.__new__
+
 original = Base.__new__
 name = ''.join(['__', 'new__'])
 
@@ -1115,6 +1129,14 @@ def check():
     assert type(Child()) is Child
     assert Dynamic.__new__ is int.__new__
     assert type(Dynamic()) is Dynamic
+    assert type(Deep()) is Deep
+    assert Mixed() == 42
+    try:
+        NativeChild()
+    except TypeError as exc:
+        assert str(exc) == 'int.__new__(NativeChild): NativeChild is not a subtype of int'
+    else:
+        assert False
 
 check()
 ",

@@ -16,7 +16,9 @@ use crate::{
     heap::{DropWithContext, HeapData, HeapId, HeapObjectRead, HeapRead},
     py_attrs::PyAttrs,
     types::{
-        BoundMethod, Dict, Instance, PyTrait, Type, TypeRef, class::new_override, instance::class_defines, str::PyStr,
+        BoundMethod, Dict, Instance, PyTrait, Type, TypeRef,
+        class::{init_override, uses_python_new},
+        str::PyStr,
         r#type::bind_init_subclass,
     },
     value::Value,
@@ -187,12 +189,12 @@ pub(crate) fn builtin_object_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<
         }
     };
     if excess {
-        if new_override(class_id, vm).is_some() {
+        if uses_python_new(class_id, vm)? {
             return Err(ExcType::type_error(
                 "object.__new__() takes exactly one argument (the type to instantiate)",
             ));
         }
-        if !class_defines(class_id, "__init__", vm) {
+        if init_override(class_id, vm).is_none() {
             return Err(takes_no_arguments(class_id, vm));
         }
     }
@@ -232,9 +234,9 @@ pub(crate) fn builtin_object_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult
     }
     match instance.py_type(vm) {
         TypeRef::Class(class_id) if matches!(vm.heap.get(class_id), HeapData::Class(_)) => {
-            if class_defines(class_id, "__init__", vm) {
+            if init_override(class_id, vm).is_some() {
                 Err(init_takes_one_argument("object"))
-            } else if new_override(class_id, vm).is_some() {
+            } else if uses_python_new(class_id, vm)? {
                 Ok(Value::None)
             } else {
                 let name = TypeRef::Class(class_id).name(vm.heap, vm.interns);

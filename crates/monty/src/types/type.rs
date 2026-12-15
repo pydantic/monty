@@ -251,6 +251,18 @@ impl Type {
                 args.drop_with(vm);
                 return ty.call(vm, ArgValues::Empty);
             }
+            // Direct int() and str() calls use vectorcall's positional arity
+            // errors. Explicit __new__ goes through the clinic parser instead.
+            let max = match self {
+                Self::Int => 2,
+                Self::Str => 3,
+                _ => return self.call(vm, args),
+            };
+            let count = args.count();
+            if count > max && !args.has_kwargs() {
+                args.drop_with(vm);
+                return Err(ExcType::type_error_method_at_most(owner, max, count, false));
+            }
             return self.call(vm, args);
         }
 
