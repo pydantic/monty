@@ -1172,23 +1172,20 @@ impl<'h> VM<'h> {
     fn instantiate_with_new(&mut self, class_id: ClassId, new_func: Value, args: ArgValues) -> RunResult<CallResult> {
         let this = self;
         defer_drop!(new_func, this);
-        let init_args = args.clone_with_heap(this.heap);
-        let mut init_args = DropGuard::new(init_args, this);
+        let mut init_args = DropGuard::new(args.clone_with_heap(this.heap), this);
         let this = init_args.ctx();
         let cls = TypeRef::from(class_id);
         let instance = this.evaluate_function(new_func, args.prepend(cls.to_value(this.heap)))?;
-        let (init_args, this) = init_args.into_parts();
-        let actual = instance.py_type(this);
-        let Some(instance_class) = actual
-            .as_py_class(this.heap)
-            .filter(|_| instance.is_instance(this.heap) && actual.is_subclass_of(cls, this.heap))
-        else {
-            init_args.drop_with(this);
-            return Ok(CallResult::Value(instance));
-        };
-        // `initialize_instance` takes over the reference `__new__` returned.
-        let instance_id = instance.into_ref_id().expect("class instances are heap values");
-        this.initialize_instance(instance_class, instance_id, init_args)
+        if let Some(actual) = ClassId::of_instance(&instance, this.heap)
+            && TypeRef::from(actual).is_subclass_of(cls, this.heap)
+        {
+            // `initialize_instance` takes over the reference `__new__` returned.
+            let id = instance.into_ref_id().expect("class instances are heap values");
+            let (args, this) = init_args.into_parts();
+            this.initialize_instance(actual, id, args)
+        } else {
+            Ok(CallResult::Value(instance))
+        }
     }
 
     /// Runs `__init__` on a freshly built instance of `class_id`, taking its

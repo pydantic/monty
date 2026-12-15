@@ -13,9 +13,9 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     hash::{HashValue, identity_hash},
-    heap::{DropWithContext, HeapData, HeapObjectRead, HeapRead},
+    heap::{DropWithContext, HeapObjectRead, HeapRead},
     py_attrs::PyAttrs,
-    types::{BoundMethod, ClassId, PyTrait, Type, TypeRef, str::PyStr, r#type::bind_init_subclass},
+    types::{BoundMethod, ClassId, NamedTupleClass, PyTrait, Type, TypeRef, str::PyStr, r#type::bind_init_subclass},
     value::Value,
 };
 
@@ -167,13 +167,10 @@ pub(crate) fn builtin_object_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<
         .filter(|class| !class.get(vm.heap).is_metaclass())
     else {
         let name = ty.dunder_name_ref(vm.heap, vm.interns);
-        // Named tuples use the allocator of their native base. Other types name their own.
-        let base = match ty {
-            TypeRef::Class(id) if matches!(vm.heap.get(id), HeapData::NamedTupleClass(_)) => ty
-                .mro(vm.heap)
-                .find_map(TypeRef::native)
-                .map_or("object", Type::dunder_name),
-            _ => name,
+        let base = if cls.get_as::<NamedTupleClass>(vm.heap).is_some() {
+            Type::Tuple.dunder_name()
+        } else {
+            name
         };
         return Err(ExcType::type_error_unsafe_object_new(name, base));
     };
@@ -222,17 +219,17 @@ pub(crate) fn builtin_object_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult
     let ty = instance.py_type(vm);
     if let Some(class) = ty.as_py_class(vm.heap) {
         if class.defines("__init__", vm) {
-            Err(init_takes_one_argument("object"))
-        } else if class.defines("__new__", vm) {
-            Ok(Value::None)
-        } else {
-            Err(init_takes_one_argument(class.name(vm)))
+            return Err(init_takes_one_argument("object"));
         }
-    } else if matches!(ty, TypeRef::Native(base) if base != Type::Object && !native_overrides_init(base)) {
-        // Immutable native types construct in __new__ and inherit object.__init__.
-        Ok(Value::None)
-    } else {
-        Err(init_takes_one_argument("object"))
+        if class.defines("__new__", vm) {
+            return Ok(Value::None);
+        }
+        return Err(init_takes_one_argument(class.name(vm)));
+    }
+    match ty {
+        // Immutable native types construct in `__new__` and inherit `object.__init__`.
+        TypeRef::Native(base) if base != Type::Object && !native_overrides_init(base) => Ok(Value::None),
+        _ => Err(init_takes_one_argument("object")),
     }
 }
 
