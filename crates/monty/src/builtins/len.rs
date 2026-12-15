@@ -5,7 +5,7 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    types::PyTrait,
+    types::{PyTrait, Range},
     value::Value,
 };
 
@@ -15,6 +15,9 @@ use crate::{
 pub fn builtin_len(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("len", vm.heap)?;
     defer_drop!(value, vm);
+    if let Some(range) = value.read_as::<Range>(vm.heap) {
+        return Ok(Value::Int(range.get(vm.heap).len_i64_checked()?));
+    }
     if let Some(len) = value.py_len(vm)? {
         Ok(Value::Int(
             i64::try_from(len).map_err(|_| ExcType::overflow_c_ssize_t())?,

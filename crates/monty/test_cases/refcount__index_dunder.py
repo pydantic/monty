@@ -48,9 +48,11 @@ try:
 except IndexError:
     pass
 
-# A slice bound takes the same coercion but saturates instead of raising, so the
-# release happens on the success path too.
+# A slice bound takes the same coercion and stores exact integers, so the
+# temporary return value is released on the success path too.
 assert [1, 2, 3][wide:] == []
+assert range(wide).stop == half * half
+assert range(wide)[wide:].start == half * half
 
 # The raising path leaves the coercion through an early return, where a missed
 # release is easiest to introduce. The temporary receiver must be released too,

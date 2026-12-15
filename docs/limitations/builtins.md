@@ -118,7 +118,8 @@ It differs from CPython's:
     `d.keys() - s`. Changes to the operand that is not the view are ignored.
     With a `frozenset` on the left and a keys or items view on the right, `-`, `|`, and `^` return a `frozenset`
     rather than a `set`.
-- **`enumerate`, `zip` and `reversed` are eager, not lazy** — each returns a `list`, so
+- **`enumerate`, `zip` and `reversed` are eager, not lazy** — each returns a `list`
+    (except `reversed(range(...))`, which returns a lazy `range_iterator` like CPython), so
     `type(enumerate(x)).__name__` is `'list'` rather than `'enumerate'`.
     The whole result is held in memory, and `enumerate(itertools.count())` never returns until a resource limit trips.
     Results can be indexed and re-iterated, unlike CPython's iterators.
@@ -137,7 +138,6 @@ It differs from CPython's:
     (`encode`, `decode`,
     `expandtabs`, `splitlines`, `replace`, …) already match; the remainder
     need a per-function `at_most_total` audit.
-- **`slice`** — slice bounds and the `length` argument to `slice.indices(length)` are saturated to `i64::MIN`/`i64::MAX` when outside the `i64` range; sequence lengths are represented as `usize`.
 - **User-defined equality in range membership** — Monty does not iterate over the range to compare an arbitrary
     probe with its elements. CPython can fall back to that comparison for objects outside its integer fast path.
 - **`isinstance(obj, T)`** — `T` must be a built-in type (`int`, `str`,
