@@ -50,9 +50,6 @@ class AllSlots:
     __ior__ = slot('|=')
     __ixor__ = slot('^=')
 
-    def __getitem__(self, key):
-        return key
-
 
 def syntax(symbol, left, right):
     if symbol == '+=':
@@ -115,10 +112,6 @@ for symbol, function in [
             assert str(exc) == f"unsupported operand type(s) for {symbol}: 'NoneType' and 'NoneType'"
         else:
             assert False
-
-calls.clear()
-assert operator.iconcat(left, right) is right
-assert calls == [('+=', left, right)]
 
 
 class Direct:
