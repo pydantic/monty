@@ -275,7 +275,7 @@ fn is_container(value: &Value, vm: &VM<'_>) -> bool {
     match value {
         Value::Ref(heap_id) => matches!(
             vm.heap.get(*heap_id),
-            HeapData::List(_) | HeapData::Tuple(_) | HeapData::Dict(_)
+            HeapData::List(_) | HeapData::Tuple(_) | HeapData::Dict(_) | HeapData::FrozenDict(_)
         ),
         _ => false,
     }
@@ -520,18 +520,8 @@ impl<'h> Encoder<'_, 'h> {
                     }
                 })
             }),
-            PyValue::Dict(dict) => {
-                // Dict pre-materializes entries because `sort_keys` and
-                // `skipkeys` need to mutate the entries vector before output.
-                let entries = self.collect_dict_entries(&dict);
-                let this = self;
-                defer_drop_mut!(entries, this);
-                // Need to explicitly acquire a recursion token for the dict as we don't go
-                // via the default dict iterator.
-                let token = this.vm.recursion_token()?;
-                defer_drop!(token, this);
-                this.with_entered_container(dict.id(), |enc| enc.serialize_dict(entries, depth))
-            }
+            PyValue::Dict(dict) => self.serialize_mapping(&dict, dict.id(), depth),
+            PyValue::FrozenDict(frozen) => self.serialize_mapping(&frozen.entries(), frozen.id(), depth),
             _ => self.serialize_fallback(value, depth),
         }
     }
@@ -620,6 +610,20 @@ impl<'h> Encoder<'_, 'h> {
     /// (`skipkeys`, `sort_keys`) can mutate the buffer in place. The
     /// `DictIter`'s recursion token is acquired and released during the
     /// copy, bounding the depth of the *enclosing* `serialize_value` call.
+    /// Serializes the `dict` or `frozendict` heap entry `id`, whose entries are `dict`.
+    fn serialize_mapping(&mut self, dict: &HeapRead<'h, Dict>, id: HeapId, depth: usize) -> RunResult<()> {
+        // Dict pre-materializes entries because `sort_keys` and
+        // `skipkeys` need to mutate the entries vector before output.
+        let entries = self.collect_dict_entries(dict);
+        let this = self;
+        defer_drop_mut!(entries, this);
+        // Need to explicitly acquire a recursion token for the dict as we don't go
+        // via the default dict iterator.
+        let token = this.vm.recursion_token()?;
+        defer_drop!(token, this);
+        this.with_entered_container(id, |enc| enc.serialize_dict(entries, depth))
+    }
+
     fn collect_dict_entries(&mut self, dict: &HeapRead<'h, Dict>) -> Vec<(Value, Value)> {
         dict.get(self.vm.heap)
             .iter()

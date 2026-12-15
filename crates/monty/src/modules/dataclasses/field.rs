@@ -13,7 +13,7 @@ use crate::{
     hash::{HashValue, identity_hash},
     heap::{ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead},
     intern::{StaticStrings, StringId},
-    types::{LazyHeapSet, PyTrait, Type, TypeRef, str::PyStr},
+    types::{Dict, FrozenDict, LazyHeapSet, PyTrait, Type, TypeRef, str::PyStr},
     value::{Marker, Value},
 };
 
@@ -249,10 +249,7 @@ pub(super) fn adoptable_field(bound: Option<&Value>, vm: &VM<'_>) -> Option<Heap
 
 /// `Field` attributes CPython has but Monty has no object for, paired with what
 /// is missing. Refused rather than faked.
-const UNMODELLED_ATTRS: [(&str, &str); 2] = [
-    ("metadata", "types.MappingProxyType"),
-    ("_field_type", "dataclasses._FIELD"),
-];
+const UNMODELLED_ATTRS: [(&str, &str); 1] = [("_field_type", "dataclasses._FIELD")];
 
 /// `dataclasses.MISSING`, the sentinel CPython reports for an unset `default` or
 /// `default_factory`.
@@ -309,7 +306,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DataclassField> {
         factory.as_ref().unwrap_or(&missing()).py_repr_fmt(f, vm, heap_ids)?;
         // Constants, because `field()` refuses every argument that would vary
         // them — as `py_getattr` below notes.
-        f.write_str(",init=True,repr=True,hash=None,compare=True,metadata=mappingproxy({}),kw_only=")?;
+        f.write_str(",init=True,repr=True,hash=None,compare=True,metadata=frozendict(),kw_only=")?;
         // A field CPython has not adopted still reports `kw_only` as MISSING and
         // `_field_type` as None; adoption is what fills them in.
         if adopted {
@@ -345,6 +342,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DataclassField> {
             "init" | "repr" | "compare" => Value::Bool(true),
             "kw_only" => Value::Bool(false),
             "hash" | "doc" => Value::None,
+            // CPython's `_EMPTY_METADATA`; a fresh one per read, so not shared.
+            "metadata" => Value::allocate(FrozenDict::new(Dict::new()), vm.heap),
             _ => match UNMODELLED_ATTRS.iter().find(|&&(name, _)| name == attr_str) {
                 Some((name, missing)) => return Err(unmodelled_attr_error(name, missing)),
                 None => return Err(ExcType::attribute_error("Field", attr_str)),

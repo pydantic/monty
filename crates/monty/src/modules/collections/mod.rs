@@ -37,6 +37,7 @@ use crate::{
     types::{
         Dict, Module, NamedTupleClass, PyTrait, Type,
         dict::DictInitArgs,
+        frozendict::any_dict,
         iter::collect_owned_iterable,
         str::{StringRepr, str_isidentifier},
     },
@@ -139,7 +140,7 @@ pub(crate) fn counter_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallRe
 /// - A dict of counts.
 /// - An iterable that needs no Python execution or suspension.
 fn try_counter_init_sync(vm: &mut VM<'_>, source: &mut Value, kwargs: &mut KwargsValues) -> RunResult<Option<Value>> {
-    if source.py_type(vm).is_sync_iterable() || source.get_as::<Dict>(vm.heap).is_some() {
+    if source.py_type(vm).is_sync_iterable() || any_dict(source, vm.heap).is_some() {
         let source = mem::replace(source, Value::Undefined);
         let kwargs = mem::replace(kwargs, KwargsValues::Empty);
         return counter_init_sync(vm, Some(source), kwargs).map(Some);
@@ -227,7 +228,7 @@ fn try_defaultdict_init_sync(
     factory: &mut Option<Value>,
     extras: &mut KwargsValues,
 ) -> RunResult<Option<Value>> {
-    if source.get_as::<Dict>(vm.heap).is_some() {
+    if any_dict(source, vm.heap).is_some() {
         let source = mem::replace(source, Value::Undefined);
         let extras = mem::replace(extras, KwargsValues::Empty);
         return defaultdict_init_sync(vm, factory.take(), Some(source), extras).map(Some);

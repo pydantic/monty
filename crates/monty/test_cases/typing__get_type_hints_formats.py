@@ -344,3 +344,16 @@ try:
     assert False, 'expected TypeError'
 except TypeError as exc:
     assert str(exc) == '__annotate__() must return a dict, not list'
+
+
+# a frozendict is not a dict here, since `__annotations__` must stay mutable
+def frozen_annotations(format):
+    return frozendict(a=int)
+
+
+Frozen = type('Frozen', (), {'__annotate__': frozen_annotations})
+try:
+    Frozen.__annotations__
+    assert False, 'expected TypeError'
+except TypeError as exc:
+    assert str(exc) == '__annotate__() must return a dict, not frozendict'

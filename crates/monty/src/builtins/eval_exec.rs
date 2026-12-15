@@ -108,6 +108,16 @@ enum Builtin {
     Exec,
 }
 
+impl Builtin {
+    /// The builtin's Python name, for error messages.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Eval => "eval",
+            Self::Exec => "exec",
+        }
+    }
+}
+
 /// Compiles `source` in the namespace `globals` / `locals` describe (borrowed
 /// dict ids, validated by the caller) and pushes its frame.
 fn run_snippet(
@@ -402,9 +412,16 @@ fn source_type_error(name: &str) -> RunError {
 }
 
 /// Validates the `globals` argument: `None`, or a dict whose id is returned (borrowed).
+///
+/// CPython also accepts a frozendict holding `__builtins__`; Monty rejects one,
+/// since the namespace code writes to the dict it is given.
 fn globals_dict(globals: &Value, builtin: Builtin, vm: &mut VM<'_>) -> RunResult<Option<HeapId>> {
     match globals {
         Value::None => Ok(None),
+        Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::FrozenDict(_)) => Err(ExcType::type_error(format!(
+            "{}() does not support frozendict globals",
+            builtin.name()
+        ))),
         Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Dict(_)) => Ok(Some(*id)),
         other => {
             let ty = other.py_type(vm);
@@ -429,9 +446,15 @@ fn globals_dict(globals: &Value, builtin: Builtin, vm: &mut VM<'_>) -> RunResult
 }
 
 /// Validates the `locals` argument: `None`, or a dict whose id is returned (borrowed).
+///
+/// A frozendict is rejected for the same reason as in [`globals_dict`].
 fn locals_dict(locals: &Value, builtin: Builtin, vm: &mut VM<'_>) -> RunResult<Option<HeapId>> {
     match locals {
         Value::None => Ok(None),
+        Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::FrozenDict(_)) => Err(ExcType::type_error(format!(
+            "{}() does not support frozendict locals",
+            builtin.name()
+        ))),
         Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Dict(_)) => Ok(Some(*id)),
         other => Err(match builtin {
             Builtin::Eval => ExcType::type_error("locals must be a mapping"),

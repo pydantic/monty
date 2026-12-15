@@ -27,8 +27,8 @@ too, rather than something that type-checks and then fails at runtime.
     `deque([1, 2], maxlen=2)` in Monty but `OverflowError`
     in CPython. `2**64` or more raises `OverflowError` in both.
 - **Returned to the host as a plain `list`**, so the `maxlen` bound and the
-    deque-ness are lost; sending it back yields a `list`. (Same as
-    defaultdict/Counter, which arrive as plain dicts.)
+    deque-ness are lost; sending it back yields a `list`. `defaultdict` and `Counter` likewise
+    arrive as plain dicts (see [host-values.md](host-values.md)).
 - **Mutation during iteration is not detected through `enumerate`/`zip`/`reversed`**:
     those are eager (see [builtins.md](builtins.md)), so
     the deque is fully read before the loop body runs. `for x in d` and explicit
@@ -63,7 +63,9 @@ divergences. `repr(Point)` is `<class 'Point'>` where CPython gives
 - **Unbound Python-defined methods use native receiver representations.**
     `Counter.most_common(mapping)`, `Counter.total(mapping)`, `Counter.elements(mapping)`,
     `Counter.update(mapping, ...)` and `Counter.subtract(mapping, ...)` accept native dictionaries,
-    including defaultdicts, but do not invoke a custom receiver's `items`, `values`, or `get` methods.
+    including defaultdicts and frozendicts, but do not invoke a custom receiver's `items`, `values`, or `get` methods.
+    On a `frozendict` receiver, `update` and `subtract` drain an iterable source before raising
+    `TypeError: 'frozendict' object does not support item assignment`; CPython stops at its first item.
     Their argument parsing also follows Monty's native method conventions: `self` must be positional,
     and keyword acceptance and argument-count messages can differ from CPython's Python-defined methods.
     `Counter.copy(value)` supports native constructors; custom receiver classes are not supported.

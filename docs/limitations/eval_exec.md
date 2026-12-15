@@ -14,9 +14,11 @@ The snippet can call host functions and raise into the caller; top-level `await`
     There are no code objects and no `compile()`, so a code object cannot be passed.
     `closure` must be `None` (the default); non-`None` values raise `TypeError`.
 - `globals` defaults to `None`, using the caller's globals; non-`None` values must be a `dict`.
-    CPython 3.15 also accepts a `frozendict` with a `__builtins__` entry; Monty does not implement `frozendict`.
+    CPython 3.15 also accepts a `frozendict` with a `__builtins__` entry; Monty raises
+    `TypeError: eval() does not support frozendict globals` (or `exec()`) for any `frozendict`.
 - `locals` defaults to `None`, using `globals` when an explicit globals dict is passed, or the caller's locals otherwise.
     Non-`None` values must be a `dict`; CPython accepts any mapping.
+    A `frozendict` raises `TypeError: eval() does not support frozendict locals` (or `exec()`).
 
 ## Namespace divergences
 

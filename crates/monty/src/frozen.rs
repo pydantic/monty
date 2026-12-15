@@ -19,8 +19,8 @@ use crate::{
     parse::parse_with_interner,
     prepare::prepare_with_existing_names,
     types::{
-        bytes, deque, descriptor, dict, forward_ref, generic_alias, io::bytes_io, iter, list, lru_cache, map_filter,
-        set, tuple,
+        bytes, deque, descriptor, dict, forward_ref, frozendict, generic_alias, io::bytes_io, iter, list, lru_cache,
+        map_filter, set, tuple,
     },
 };
 
@@ -49,6 +49,9 @@ pub(crate) enum FrozenFunction {
     /// Build a dict from a suspendable sequence of pairs.
     #[serde(rename = "builtins.dict")]
     Dict,
+    /// Build a frozendict from a suspendable sequence of pairs.
+    #[serde(rename = "builtins.frozendict")]
+    FrozenDict,
     /// Build bytes from a suspendable iterator.
     #[serde(rename = "builtins.bytes")]
     Bytes,
@@ -153,6 +156,7 @@ impl FrozenFunction {
             Self::Set => set::SET_SOURCE,
             Self::Deque => deque::DEQUE_SOURCE,
             Self::Dict => dict::DICT_SOURCE,
+            Self::FrozenDict => frozendict::FROZENDICT_SOURCE,
             Self::Bytes => bytes::BYTES_SOURCE,
             Self::Counter => collections::COUNTER_SOURCE,
             Self::DefaultDict => collections::DEFAULTDICT_SOURCE,
@@ -202,7 +206,7 @@ impl FrozenFunction {
 
 /// Native primitives passed directly to internal Python functions.
 /// These identities and their signatures are part of the captured bytecode's ABI.
-#[monty_macros::explicit_discriminants(checksum = 0xe23b_9507_d751_9b03)]
+#[monty_macros::explicit_discriminants(checksum = 0x4250_cf0f_1772_c39d)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, strum::Display)]
 #[strum(serialize_all = "snake_case")]
 pub(crate) enum FrozenFunctions {
@@ -242,12 +246,15 @@ pub(crate) enum FrozenFunctions {
     InitSubclass = 16,
     /// Append an integer to the buffer used by the bytes constructor.
     AppendByte = 17,
+    /// Store a pair in the dict a frozendict fallback is building.
+    FrozenDictSetItem = 18,
 }
 
 /// Dispatches private helpers using the same argument ownership rules as public natives.
 pub(crate) fn call_helper(function: FrozenFunctions, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
     match function {
         FrozenFunctions::AppendByte => bytes_io::append_byte(args, vm).map(CallResult::Value),
+        FrozenFunctions::FrozenDictSetItem => frozendict::call_set_item(args, vm).map(CallResult::Value),
         FrozenFunctions::AliasWith => generic_alias::call_alias_with(args, vm).map(CallResult::Value),
         FrozenFunctions::CacheClassAnnotations => {
             annotations::cache_class_annotations_helper(args, vm).map(CallResult::Value)

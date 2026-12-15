@@ -35,7 +35,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
 -    _TypeNamespace: TypeAlias = dict[str, Any] | frozendict[str, Any]
 -else:
 -    _TypeNamespace: TypeAlias = dict[str, Any]
-+_TypeNamespace: TypeAlias = dict[str, Any]
++_TypeNamespace: TypeAlias = dict[str, Any] | frozendict[str, Any]
  
  @disjoint_base
  class object:
@@ -102,7 +102,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
      # Note: the documentation doesn't specify what the return type is, the standard
      # implementation seems to be returning a list.
      def mro(self) -> list[type]: ...
-@@ -683,24 +670,9 @@
+@@ -683,24 +670,19 @@
      @overload
      def zfill(self, width: SupportsIndex, /) -> str: ...  # type: ignore[misc]
  
@@ -126,11 +126,21 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
 -        def maketrans(x: dict[int, _T] | dict[str, _T] | dict[str | int, _T], /) -> dict[int, _T]: ...
 +    @staticmethod
 +    @overload
-+    def maketrans(x: dict[int, _T] | dict[str, _T] | dict[str | int, _T], /) -> dict[int, _T]: ...
++    def maketrans(
++        x: (
++            dict[int, _T]
++            | dict[str, _T]
++            | dict[str | int, _T]
++            | frozendict[int, _T]
++            | frozendict[str, _T]
++            | frozendict[str | int, _T]
++        ),
++        /,
++    ) -> dict[int, _T]: ...
  
      @staticmethod
      @overload
-@@ -873,223 +845,9 @@
+@@ -873,223 +855,9 @@
  
      def __buffer__(self, flags: int, /) -> memoryview: ...
  
@@ -354,7 +364,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  
  @final
  class bool(int):
-@@ -1205,57 +963,6 @@
+@@ -1205,57 +973,6 @@
      def count(self, value: Any, /) -> int: ...
      def index(self, value: Any, start: SupportsIndex = 0, stop: SupportsIndex = sys.maxsize, /) -> int: ...
      def __class_getitem__(cls, item: Any, /) -> GenericAlias: ...
@@ -412,7 +422,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  
  @disjoint_base
  class list(MutableSequence[_T]):
-@@ -1394,77 +1101,14 @@
+@@ -1394,17 +1111,12 @@
      def __reversed__(self) -> Iterator[_KT]: ...
      __hash__: ClassVar[None]  # type: ignore[assignment]
      def __class_getitem__(cls, item: Any, /) -> GenericAlias: ...
@@ -427,15 +437,19 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
 -    else:
 -        def __or__(self, value: dict[_T1, _T2], /) -> dict[_KT | _T1, _VT | _T2]: ...
 -        def __ror__(self, value: dict[_T1, _T2], /) -> dict[_KT | _T1, _VT | _T2]: ...
-+    def __or__(self, value: dict[_T1, _T2], /) -> dict[_KT | _T1, _VT | _T2]: ...
++    def __or__(self, value: dict[_T1, _T2] | frozendict[_T1, _T2], /) -> dict[_KT | _T1, _VT | _T2]: ...
++
++    @overload
 +    def __ror__(self, value: dict[_T1, _T2], /) -> dict[_KT | _T1, _VT | _T2]: ...
++    @overload
++    def __ror__(self, value: frozendict[_T1, _T2], /) -> frozendict[_KT | _T1, _VT | _T2]: ...
  
      # dict.__ior__ should be kept roughly in line with MutableMapping.update()
      @overload  # type: ignore[misc]
-     def __ior__(self, value: SupportsKeysAndGetItem[_KT, _VT], /) -> Self: ...
+@@ -1412,59 +1124,58 @@
      @overload
      def __ior__(self, value: Iterable[tuple[_KT, _VT]], /) -> Self: ...
--
+ 
 -if sys.version_info >= (3, 15):
 -    @disjoint_base
 -    class frozendict(Mapping[_KT, _VT_co]):
@@ -489,10 +503,62 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
 -        def __ror__(self, value: dict[_T1, _T2], /) -> dict[_KT | _T1, _VT_co | _T2]: ...
 -        @overload
 -        def __ror__(self, value: frozendict[_T1, _T2], /) -> frozendict[_KT | _T1, _VT_co | _T2]: ...
++@disjoint_base
++class frozendict(Mapping[_KT, _VT_co]):
++    @overload
++    def __new__(cls, /) -> frozendict[Any, Any]: ...
++    @overload
++    def __new__(cls: type[frozendict[str, _VT]], /, **kwargs: _VT) -> frozendict[str, _VT]: ...
++    @overload
++    def __new__(cls, map: SupportsKeysAndGetItem[_KT, _VT], /) -> frozendict[_KT, _VT]: ...
++    @overload
++    def __new__(
++        cls: type[frozendict[str, _VT]], map: SupportsKeysAndGetItem[str, _VT], /, **kwargs: _VT
++    ) -> frozendict[str, _VT]: ...
++    @overload
++    def __new__(cls, iterable: Iterable[tuple[_KT, _VT]], /) -> frozendict[_KT, _VT]: ...
++    @overload
++    def __new__(
++        cls: type[frozendict[str, _VT]], iterable: Iterable[tuple[str, _VT]], /, **kwargs: _VT
++    ) -> frozendict[str, _VT]: ...
++
++    def copy(self) -> frozendict[_KT, _VT_co]: ...
++
++    @overload
++    @classmethod
++    def fromkeys(cls, iterable: Iterable[_T], value: None = None, /) -> frozendict[_T, Any | None]: ...
++    @overload
++    @classmethod
++    def fromkeys(cls, iterable: Iterable[_T], value: _S, /) -> frozendict[_T, _S]: ...
++
++    @overload  # type: ignore[override]
++    def get(self, key: _KT, default: None = None, /) -> _VT_co | None: ...
++    @overload
++    def get(self, key: _KT, default: _VT_co, /) -> _VT_co: ...  # type: ignore[misc] # pyright: ignore[reportGeneralTypeIssues] # Covariant type as parameter  # pyrefly: ignore [invalid-variance]
++    @overload
++    def get(self, key: _KT, default: _T, /) -> _VT_co | _T: ...
++
++    def keys(self) -> dict_keys[_KT, _VT_co]: ...
++    def values(self) -> dict_values[_KT, _VT_co]: ...
++    def items(self) -> dict_items[_KT, _VT_co]: ...
++    def __len__(self) -> int: ...
++    def __getitem__(self, key: _KT, /) -> _VT_co: ...
++    def __reversed__(self) -> Iterator[_KT]: ...
++    def __iter__(self) -> Iterator[_KT]: ...
++    def __eq__(self, value: object, /) -> bool: ...
++    def __ne__(self, value: object, /) -> bool: ...
++    def __hash__(self) -> int: ...
++    def __class_getitem__(cls, item: Any, /) -> GenericAlias: ...
++    def __or__(self, value: dict[_T1, _T2] | frozendict[_T1, _T2], /) -> frozendict[_KT | _T1, _VT_co | _T2]: ...
++
++    @overload
++    def __ror__(self, value: dict[_T1, _T2], /) -> dict[_KT | _T1, _VT_co | _T2]: ...
++    @overload
++    def __ror__(self, value: frozendict[_T1, _T2], /) -> frozendict[_KT | _T1, _VT_co | _T2]: ...
  
  @disjoint_base
  class set(MutableSet[_T]):
-@@ -1672,131 +1316,18 @@
+@@ -1672,131 +1383,18 @@
  def all(iterable: Iterable[object], /) -> bool: ...
  def any(iterable: Iterable[object], /) -> bool: ...
  def ascii(obj: object, /) -> str: ...
@@ -630,7 +696,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  
  @overload
  def divmod(x: SupportsDivMod[_T_contra, _T_co], y: _T_contra, /) -> _T_co: ...
-@@ -1805,15 +1336,7 @@
+@@ -1805,15 +1403,7 @@
  
  # The `globals` argument to `eval` has to be `dict[str, Any]` rather than `dict[str, object]` due to invariance.
  # (The `globals` argument has to be a "real dict", rather than any old mapping, unlike the `locals` argument.)
@@ -647,7 +713,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
      def eval(
          source: str | ReadableBuffer | CodeType,
          /,
-@@ -1830,17 +1353,7 @@
+@@ -1830,17 +1420,7 @@
      ) -> Any: ...
  
  # Comment above regarding `eval` applies to `exec` as well
@@ -666,7 +732,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
      def exec(
          source: str | ReadableBuffer | CodeType,
          /,
-@@ -1902,8 +1415,6 @@
+@@ -1902,8 +1482,6 @@
  def getattr(o: object, name: str, default: dict[Any, Any], /) -> Any | dict[Any, Any]: ...
  @overload
  def getattr(o: object, name: str, default: _T, /) -> Any | _T: ...
@@ -675,7 +741,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  def hasattr(obj: object, name: str, /) -> bool: ...
  def hash(obj: object, /) -> int: ...
  
-@@ -1916,8 +1427,6 @@
+@@ -1916,8 +1494,6 @@
      def hex(number: SupportsIndex, /) -> str: ...
  
  def id(obj: object, /) -> int: ...
@@ -684,7 +750,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  @type_check_only
  class _GetItemIterable(Protocol[_T_co]):
      def __getitem__(self, i: int, /) -> _T_co: ...
-@@ -2291,22 +1800,7 @@
+@@ -2291,22 +1867,7 @@
  @overload
  def round(number: _SupportsRound2[_T], ndigits: SupportsIndex) -> _T: ...
  
@@ -707,7 +773,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  
  @overload
  def sorted(
-@@ -2333,13 +1827,6 @@
+@@ -2333,13 +1894,6 @@
  def sum(iterable: Iterable[_SupportsSumNoDefaultT], /) -> _SupportsSumNoDefaultT | Literal[0]: ...
  @overload
  def sum(iterable: Iterable[_AddableT1], /, start: _AddableT2) -> _AddableT1 | _AddableT2: ...
@@ -721,7 +787,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  
  @disjoint_base
  class zip(Generic[_T_co]):
-@@ -2386,29 +1873,18 @@
+@@ -2386,29 +1940,18 @@
      def __iter__(self) -> Self: ...
      def __next__(self) -> _T_co: ...
  
@@ -763,7 +829,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  
  @disjoint_base
  class BaseException:
-@@ -2430,7 +1906,6 @@
+@@ -2430,7 +1973,6 @@
          __notes__: list[str]
          def add_note(self, note: str, /) -> None: ...
  
@@ -771,7 +837,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  class KeyboardInterrupt(BaseException): ...
  
  @disjoint_base
-@@ -2467,20 +1942,9 @@
+@@ -2467,20 +2009,9 @@
      name: str | None
      obj: object
  
@@ -793,7 +859,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  
  class LookupError(Exception): ...
  class MemoryError(Exception): ...
-@@ -2490,9 +1954,7 @@
+@@ -2490,9 +2021,7 @@
      def __init__(self, *args: object, name: str | None = None) -> None: ...
      name: str | None
  
@@ -803,7 +869,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  
  @disjoint_base
  class SyntaxError(Exception):
-@@ -2522,10 +1984,8 @@
+@@ -2522,10 +2051,8 @@
      # If you provide more than two arguments, it still creates the SyntaxError, but
      # the arguments from the info tuple are not parsed. This form is omitted.
  
@@ -814,7 +880,7 @@ Remove unsupported top-level builtins and model the sandbox exception constructo
  class OverflowError(ArithmeticError): ...
  class ZeroDivisionError(ArithmeticError): ...
  class ModuleNotFoundError(ImportError): ...
-@@ -2536,140 +1996,25 @@
+@@ -2536,140 +2063,25 @@
  class BlockingIOError(OSError):
      characters_written: int
  

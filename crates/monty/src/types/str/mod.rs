@@ -40,6 +40,7 @@ use crate::{
     string_builder::StringBuilder,
     types::{
         LazyHeapSet, Slice, Tuple, Type, TypeRef,
+        frozendict::AnyDict,
         list::ListBuilder,
         py_trait::PyObjectIdentity,
         slice::{SearchRange, search_range, slice_collect_iterator},
@@ -731,10 +732,10 @@ fn code_point_pairs(from: &str, to: &str, deleted: &str) -> RunResult<Vec<(Value
 
 /// Copies the pairs of a one-argument `maketrans` dict, turning single-character str keys into code points.
 fn dict_pairs(x: &Value, vm: &mut VM<'_>) -> RunResult<Vec<(Value, Value)>> {
-    let Some(dict) = x.read_as::<Dict>(vm.heap) else {
+    let Some(dict) = AnyDict::read(x, vm.heap) else {
         return Err(ExcType::type_error_maketrans_dict());
     };
-    let pairs = dict.clone_all_pairs(vm)?;
+    let pairs = dict.dict().clone_all_pairs(vm)?;
     let mut guard = DropGuard::new(pairs, vm);
     let (pairs, vm) = guard.as_parts_mut();
     for (key, _) in pairs.iter_mut() {

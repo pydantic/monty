@@ -570,8 +570,7 @@ Type-check excluded probes and deliberate runtime edge cases without changing up
          self.check_richcompare(OrderedDict)
  
      def test_richcompare_frozendict(self):
--        self.check_richcompare(frozendict)
-+        self.check_richcompare(frozendict)  # ty: ignore[unresolved-reference]
+         self.check_richcompare(frozendict)
  
      def test_richcompare_evil(self):
          # This test used to mutate the list dictionary,

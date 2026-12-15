@@ -18,8 +18,8 @@ use crate::{
     expressions::CmpOperator,
     frozen::FrozenFunction,
     heap::{
-        ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead,
-        HeapReadMut, HeapReadOutput, HeapReader,
+        ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapPayload,
+        HeapRead, HeapReadMut, HeapReadOutput, HeapReader,
     },
     intern::{Interns, StaticStrings, StringId},
     modules::{
@@ -35,11 +35,12 @@ use crate::{
     py_attrs::PyAttrs,
     types::{
         Tuple, Type, TypeRef,
+        frozendict::{AnyDict, any_dict, any_dict_id},
         hash_table::{
             CloneTableEntry, Live, PyHashTable, Slot, TableCursor, TableEntry, TableProbe, TableScan, TableSource,
             TableWalk,
         },
-        key_hash::dict_key_hash,
+        key_hash::{HashRole, dict_key_hash, hash_as},
         str::PyStr,
     },
     value::{VALUE_SIZE, Value, eq_bigint, eq_bytes, eq_f64, eq_i64, eq_str},
@@ -560,7 +561,12 @@ impl<'h> HeapRead<'h, Dict> {
     /// Returns Err if key is unhashable.
     #[inline]
     pub(crate) fn dict_get<'a>(&'a self, key: &Value, vm: &'a mut VM<'h>) -> RunResult<Option<Value>> {
-        let hash = dict_key_hash(key, vm)?;
+        self.dict_get_as(key, HashRole::DictKey, vm)
+    }
+
+    /// [`dict_get`](Self::dict_get) reporting an unhashable key as `role` names it.
+    pub(crate) fn dict_get_as(&self, key: &Value, role: HashRole, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        let hash = hash_as(key, role, vm)?;
         self.get_known_hash(key, hash, vm)
     }
 
@@ -605,6 +611,23 @@ impl Dict {
     /// either way `key` and `value` are released, so the caller must not drop them.
     pub fn set(&mut self, key: Value, value: Value, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
         vm.heap.protect_mut(self).set(key, value, vm)
+    }
+
+    /// [`Dict::set`] reporting an unhashable key as `role` names it.
+    pub(crate) fn set_as(
+        &mut self,
+        key: Value,
+        value: Value,
+        role: HashRole,
+        vm: &mut VM<'_>,
+    ) -> RunResult<Option<Value>> {
+        match hash_as(&key, role, vm) {
+            Ok(hash) => vm.heap.protect_mut(self).set_known_hash(key, value, hash, vm),
+            Err(err) => {
+                [key, value].drop_with(vm);
+                Err(err)
+            }
+        }
     }
 
     /// [`Dict::set`] without the memory preflight — see [`GrowthCheck::Skip`]
@@ -893,10 +916,10 @@ impl Dict {
         )
     }
 
-    /// Runs synchronously for a dict source, reusing cached hashes.
+    /// Runs synchronously for a dict or frozendict source, reusing cached hashes.
     /// `Ok(None)` leaves the arguments for the fallback.
     fn try_init_sync(vm: &mut VM<'_>, source: &mut Value, extras: &mut KwargsValues) -> RunResult<Option<Value>> {
-        if source.get_as::<Self>(vm.heap).is_some() {
+        if any_dict(source, vm.heap).is_some() {
             let source = mem::replace(source, Value::Undefined);
             let extras = mem::replace(extras, KwargsValues::Empty);
             return Self::init_sync(vm, Some(source), extras).map(Some);
@@ -911,6 +934,17 @@ impl Dict {
     }
 
     pub(crate) fn build_sync(vm: &mut VM<'_>, source: Option<Value>, extras: KwargsValues) -> RunResult<Self> {
+        Self::build_sync_as(vm, source, extras, HashRole::DictKey)
+    }
+
+    /// [`build_sync`](Self::build_sync) reporting an unhashable key as `role`
+    /// names it; `frozendict()` builds its entries here too.
+    pub(crate) fn build_sync_as(
+        vm: &mut VM<'_>,
+        source: Option<Value>,
+        extras: KwargsValues,
+        role: HashRole,
+    ) -> RunResult<Self> {
         let dict = Self::new();
         let mut dict_guard = DropGuard::new(dict, vm);
 
@@ -921,13 +955,13 @@ impl Dict {
             if let Some(other_value) = source {
                 let mut source_guard = DropGuard::new(other_value, kwargs_guard.ctx());
                 let (source, vm) = source_guard.as_parts();
-                if let Some(source) = source.read_as::<Self>(vm.heap) {
+                if let Some(source) = AnyDict::read(source, vm.heap) {
                     // Reuse cached hashes without key callbacks; dict() discards Counter/defaultdict metadata.
-                    let copy = source.copy_as(DictKind::plain(), vm)?;
+                    let copy = source.dict().copy_as(DictKind::plain(), vm)?;
                     mem::replace(dict, copy).drop_with(vm);
                 } else {
                     let (source, vm) = source_guard.into_parts();
-                    dict_merge_from_value(dict, source, vm)?;
+                    dict_merge_from_value(dict, source, role, vm)?;
                 }
             }
 
@@ -1026,8 +1060,13 @@ impl<'h> HeapRead<'h, Dict> {
 
     /// Checks whether the dict contains a given key.
     pub(crate) fn contains_key(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<bool> {
-        let (found, _hash) = self.find_index_hash(key, vm)?;
-        Ok(found.is_some())
+        self.contains_key_as(key, HashRole::DictKey, vm)
+    }
+
+    /// [`contains_key`](Self::contains_key) reporting an unhashable key as `role` names it.
+    pub(crate) fn contains_key_as(&self, key: &Value, role: HashRole, vm: &mut VM<'h>) -> RunResult<bool> {
+        let hash = hash_as(key, role, vm)?;
+        Ok(self.find_index(key, hash, vm)?.is_some())
     }
 
     /// Returns a stack-borrowed lending iterator over the dict's
@@ -1053,7 +1092,8 @@ impl<'h> HeapReadMut<'h, Dict> {
         let (other_value, vm) = guard.as_parts_mut();
         if let Value::Ref(id) = other_value {
             let src_id = *id;
-            if let HeapReadOutput::Dict(src) = vm.heap.read(src_id) {
+            if let Some(src) = AnyDict::read_id(src_id, vm.heap) {
+                let src = src.dict();
                 // Self-merges preserve all entries; only later keyword overrides can change them.
                 if ptr::eq(self.get(vm.heap), src.get(vm.heap)) {
                     return Ok(());
@@ -1272,6 +1312,18 @@ impl<'a, 'h> DictIter<'a, 'h> {
         Ok(Some(&self.current_value))
     }
 
+    /// Advances the iterator and returns the next key's stored hash with a
+    /// borrow of its value, for hashing a frozendict without rehashing keys.
+    pub(crate) fn next_key_hash_and_value<'i>(&'i mut self, vm: &mut VM<'h>) -> RunResult<Option<(u64, &'i Value)>> {
+        self.release(vm);
+        let Some(entry) = self.walk.next(vm)? else {
+            return Ok(None);
+        };
+        let hash = entry.hash;
+        self.current_value = entry.value.clone_with_heap(vm.heap);
+        Ok(Some((hash, &self.current_value)))
+    }
+
     /// Advances the iterator and returns the next `(key, value)` pair as
     /// owned values, transferring ownership to the caller.
     ///
@@ -1313,7 +1365,12 @@ impl<'h, C: ContainsVM<'h>> DropWithContext<C> for DictIter<'_, 'h> {
 impl<'h> HeapRead<'h, Dict> {
     /// Writes the plain `{k: v, ...}` mapping repr — the body shared by `dict`
     /// and the `defaultdict(<factory>, <body>)` wrapper.
-    fn write_map_repr(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
+    pub(crate) fn write_map_repr(
+        &self,
+        f: &mut impl Write,
+        vm: &mut VM<'h>,
+        heap_ids: &mut LazyHeapSet,
+    ) -> RunResult<()> {
         if self.get(vm.heap).is_empty() {
             return Ok(f.write_str("{}")?);
         }
@@ -1473,11 +1530,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Dict> {
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        let Some(other) = other.read_as::<Dict>(vm.heap) else {
+        let Some(other) = AnyDict::read(other, vm.heap) else {
             return Ok(None);
         };
         // Two Counters compare as multisets (zero counts ignored); any
-        // other pairing is plain dict equality.
+        // other pairing, a frozendict included, is plain dict equality.
+        let other = other.dict();
         if self.get(vm.heap).is_counter() && other.get(vm.heap).is_counter() {
             Ok(Some(self.eq_counter(&other, vm)?))
         } else {
@@ -1757,28 +1815,37 @@ fn dict_copy<'h>(dict: &HeapRead<'h, Dict>, kind: DictKind, vm: &mut VM<'h>) -> 
 /// first); otherwise the result is a plain dict, as `PyDict_Copy` of a
 /// Counter is, so `Counter | dict` and `dict | Counter` are plain dicts.
 fn dict_or<'h>(left: &HeapRead<'h, Dict>, right: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-    let Some(right_dict) = right.read_as::<Dict>(vm.heap) else {
+    let Some(right_dict) = AnyDict::read(right, vm.heap) else {
         return Ok(None);
     };
-    let left_len = left.get(vm.heap).len();
-    check_pairs_into_fresh_dict(left_len, vm)?;
-    let pairs = left.clone_all_pairs(vm)?;
-    let merged = Dict::from_pairs(pairs, vm)?;
-    let mut merged_guard = DropGuard::new(merged, vm);
-    let (merged, vm) = merged_guard.as_parts_mut();
-    dict_merge_from_value(merged, right.clone_with_heap(vm), vm)?;
-    let (mut merged, vm) = merged_guard.into_parts();
+    let mut merged = left.merged_with(right, vm)?;
     // Cloned after the merge, the only step that can fail, so the factory
     // reference a defaultdict kind holds needs no guard of its own.
     let kind = if left.get(vm.heap).is_defaultdict() {
         left.get(vm.heap).cloned_kind(vm.heap)
-    } else if right_dict.get(vm.heap).is_defaultdict() {
+    } else if let AnyDict::Dict(right_dict) = &right_dict
+        && right_dict.get(vm.heap).is_defaultdict()
+    {
         right_dict.get(vm.heap).cloned_kind(vm.heap)
     } else {
         DictKind::plain()
     };
     merged.set_kind(kind);
     Ok(Some(Value::allocate(merged, vm.heap)))
+}
+
+impl<'h> HeapRead<'h, Dict> {
+    /// A plain dict of these pairs updated with `right`'s, which must be a
+    /// `dict` or `frozendict`: the body of `left | right`.
+    pub(crate) fn merged_with(&self, right: &Value, vm: &mut VM<'h>) -> RunResult<Dict> {
+        check_pairs_into_fresh_dict(self.get(vm.heap).len(), vm)?;
+        let pairs = self.clone_all_pairs(vm)?;
+        let merged = Dict::from_pairs(pairs, vm)?;
+        let mut merged_guard = DropGuard::new(merged, vm);
+        let (merged, vm) = merged_guard.as_parts_mut();
+        dict_merge_from_value(merged, right.clone_with_heap(vm), HashRole::DictKey, vm)?;
+        Ok(merged_guard.into_inner())
+    }
 }
 
 /// Implements Python's `dict.update([other], **kwargs)` method.
@@ -1819,11 +1886,11 @@ struct DictUpdateArgs {
 ///
 /// This is shared between `dict()` construction and `dict.update()` so both
 /// entry points follow identical positional-source semantics.
-fn dict_merge_from_value(dict: &mut Dict, other_value: Value, vm: &mut VM<'_>) -> RunResult<()> {
+fn dict_merge_from_value(dict: &mut Dict, other_value: Value, role: HashRole, vm: &mut VM<'_>) -> RunResult<()> {
     let mut other_value_guard = DropGuard::new(other_value, vm);
     {
         let (other_value, vm) = other_value_guard.as_parts();
-        if let Some(src_dict) = other_value.get_as::<Dict>(vm.heap) {
+        if let Some(src_dict) = any_dict(other_value, vm.heap) {
             // The snapshot stays live while the pairs are applied, so charge it
             // up front. Only the snapshot: how much the target grows depends on
             // how many of these keys it already holds, and charging for all of
@@ -1849,7 +1916,7 @@ fn dict_merge_from_value(dict: &mut Dict, other_value: Value, vm: &mut VM<'_>) -
 
     // Non-dict values are interpreted as iterable-of-pairs.
     let other_value = other_value_guard.into_inner();
-    dict_merge_from_iterable_pairs(dict, other_value, vm)
+    dict_merge_from_iterable_pairs(dict, other_value, role, vm)
 }
 
 /// Preflights the `(key, value)` snapshot a dict-to-dict merge copies out.
@@ -1877,7 +1944,7 @@ pub(crate) fn check_pairs_into_fresh_dict(len: usize, vm: &VM<'_>) -> RunResult<
 ///
 /// Each item from `iterable` is treated as `(key, value)`; see
 /// [`unpack_update_pair`] for the errors a malformed item raises.
-fn dict_merge_from_iterable_pairs(dict: &mut Dict, iterable: Value, vm: &mut VM<'_>) -> RunResult<()> {
+fn dict_merge_from_iterable_pairs(dict: &mut Dict, iterable: Value, role: HashRole, vm: &mut VM<'_>) -> RunResult<()> {
     let iter = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
     defer_drop!(iter, vm);
     let mut iter = iter.read(vm);
@@ -1885,7 +1952,7 @@ fn dict_merge_from_iterable_pairs(dict: &mut Dict, iterable: Value, vm: &mut VM<
     let mut index = 0;
     while let Some(item) = iter.py_next(vm)? {
         let (key, value) = unpack_update_pair(item, index, vm)?;
-        if let Some(old_value) = dict.set(key, value, vm)? {
+        if let Some(old_value) = dict.set_as(key, value, role, vm)? {
             old_value.drop_with(vm);
         }
         index += 1;
@@ -2075,9 +2142,8 @@ impl_dict_iterator!(
     HeapData::DictKeyIterator,
     |this: &HeapReadMut<'h, DictKeyIterator>, vm: &mut VM<'h>| {
         let (cursor, item) = {
-            let HeapData::Dict(dict) = vm.heap.get(this.get(vm.heap).source_id()) else {
-                unreachable!("dict iterator must retain a dict")
-            };
+            let dict = any_dict_id(this.get(vm.heap).source_id(), vm.heap)
+                .expect("dict iterator must retain a dict or frozendict");
             let (cursor, entry) = this.get(vm.heap).0.step(dict);
             (
                 cursor,
@@ -2095,9 +2161,8 @@ impl_dict_iterator!(
     HeapData::DictItemIterator,
     |this: &HeapReadMut<'h, DictItemIterator>, vm: &mut VM<'h>| {
         let (cursor, item) = {
-            let HeapData::Dict(dict) = vm.heap.get(this.get(vm.heap).source_id()) else {
-                unreachable!("dict iterator must retain a dict")
-            };
+            let dict = any_dict_id(this.get(vm.heap).source_id(), vm.heap)
+                .expect("dict iterator must retain a dict or frozendict");
             let (cursor, entry) = this.get(vm.heap).0.step(dict);
             (
                 cursor,
@@ -2122,9 +2187,8 @@ impl_dict_iterator!(
     HeapData::DictValueIterator,
     |this: &HeapReadMut<'h, DictValueIterator>, vm: &mut VM<'h>| {
         let (cursor, item) = {
-            let HeapData::Dict(dict) = vm.heap.get(this.get(vm.heap).source_id()) else {
-                unreachable!("dict iterator must retain a dict")
-            };
+            let dict = any_dict_id(this.get(vm.heap).source_id(), vm.heap)
+                .expect("dict iterator must retain a dict or frozendict");
             let (cursor, entry) = this.get(vm.heap).0.step(dict);
             (
                 cursor,
@@ -2144,8 +2208,30 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Dict> {
         let mut guard = DropGuard::new(Value::Ref(copy_id), vm);
         let (copy, vm) = guard.as_parts_mut();
         memo.insert(source, copy, vm)?;
+        self.deep_copy_pairs(memo, vm, |key, value, vm| {
+            let HeapReadOutput::Dict(dest) = vm.heap.read(copy_id) else {
+                unreachable!("copy was allocated as a dict")
+            };
+            // `set` takes ownership of the pair and releases it on failure.
+            let replaced = dest.set(key, value, vm)?;
+            replaced.drop_with(vm);
+            Ok(())
+        })?;
+        Ok(guard.into_inner())
+    }
+}
+
+impl<'h> HeapRead<'h, Dict> {
+    /// Deep-copies each pair in order, handing the copies to `store`; shared
+    /// by the `dict` and `frozendict` deep copies, which differ in the target.
+    pub(crate) fn deep_copy_pairs(
+        &self,
+        memo: &mut Memo,
+        vm: &mut VM<'h>,
+        mut store: impl FnMut(Value, Value, &mut VM<'h>) -> RunResult<()>,
+    ) -> RunResult<()> {
         let expected_len = self.get(vm.heap).len();
-        // The copy ends up the same width as the source — the guard below
+        // The copy ends up the same width as the source — the cursor below
         // rejects a mid-walk resize rather than following it — so the whole
         // destination table is preflighted here, as `py_iadd` preflights the
         // growth it is about to cause.
@@ -2156,22 +2242,14 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Dict> {
         // raises as CPython's `for key, value in x.items()` does.
         let mut cursor = TableCursor::new(expected_len);
         for index in 0.. {
-            let (_, vm) = guard.as_parts_mut();
             vm.heap.tracker().check_time_every(index)?;
             let Some((key, value)) = self.get(vm.heap).clone_next_pair(&mut cursor, vm.heap)? else {
                 break;
             };
             let (key_copy, value_copy) = deep_copy_pair(key, value, memo, vm)?;
-            let HeapReadOutput::Dict(dest) = vm.heap.read(copy_id) else {
-                unreachable!("copy was allocated as a dict")
-            };
-            // `set` takes ownership of the pair and releases it on failure.
-            if let Some(replaced) = dest.set(key_copy, value_copy, vm)? {
-                replaced.drop_with(vm);
-            }
+            store(key_copy, value_copy, vm)?;
         }
-        let (copy, _) = guard.into_parts();
-        Ok(copy)
+        Ok(())
     }
 }
 
@@ -2219,41 +2297,25 @@ impl<'heap> PyAttrs<'heap> for PyDictImpl {
 
     #[pymethod(Get)]
     fn get<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let (key, default) = args.get_one_two_args("get", vm.heap)?;
-        // Release both arguments if hashing or equality raises.
-        let mut pending = DropGuard::new((key, default), vm);
-        let ((key, _), vm) = pending.as_parts();
-        if let Some(value) = this.dict_get(key, vm)? {
-            Ok(value)
-        } else {
-            let ((key, default), vm) = pending.into_parts();
-            key.drop_with(vm);
-            Ok(default.unwrap_or(Value::None))
-        }
+        dict_get_method(this, HashRole::DictKey, args, vm)
     }
 
     #[pymethod(Keys)]
     fn keys<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("dict.keys", vm.heap)?;
-        let view = Value::allocate(DictKeysView::new(this.id()), vm.heap);
-        vm.heap.inc_ref(this.id());
-        Ok(view)
+        Ok(allocate_view(this.id(), DictKeysView::new(this.id()), vm))
     }
 
     #[pymethod(Values)]
     fn values<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("dict.values", vm.heap)?;
-        let view = Value::allocate(DictValuesView::new(this.id()), vm.heap);
-        vm.heap.inc_ref(this.id());
-        Ok(view)
+        Ok(allocate_view(this.id(), DictValuesView::new(this.id()), vm))
     }
 
     #[pymethod(Items)]
     fn items<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("dict.items", vm.heap)?;
-        let view = Value::allocate(DictItemsView::new(this.id()), vm.heap);
-        vm.heap.inc_ref(this.id());
-        Ok(view)
+        Ok(allocate_view(this.id(), DictItemsView::new(this.id()), vm))
     }
 
     #[pymethod(Pop)]
@@ -2352,32 +2414,60 @@ impl<'heap> PyAttrs<'heap> for PyDictImpl {
         } else {
             DictKind::plain()
         };
-        // CPython names the bare method (`fromkeys expected …`), not `dict.fromkeys`,
-        // for both `dict` and the inherited `defaultdict.fromkeys`.
-        let (iterable, default) = args.get_one_two_args("fromkeys", vm.heap)?;
-        let default = default.unwrap_or(Value::None);
-        defer_drop!(default, vm);
-
-        let iter = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
-        defer_drop!(iter, vm);
-        let mut iter = iter.read(vm);
-
-        let dict = Dict::new();
-        let mut dict_guard = DropGuard::new(dict, vm);
-
-        {
-            let (dict, vm) = dict_guard.as_parts_mut();
-
-            while let Some(key) = iter.py_next(vm)? {
-                let old_value = dict.set(key, default.clone_with_heap(vm), vm)?;
-                old_value.drop_with(vm);
-            }
-        }
-
-        let mut dict = dict_guard.into_inner();
+        let mut dict = build_fromkeys(args, HashRole::DictKey, vm)?;
         dict.set_kind(kind);
         Ok(CallResult::Value(Value::allocate(dict, vm.heap)))
     }
+}
+
+/// `get(key[, default])`, shared by `dict` and `frozendict`.
+pub(crate) fn dict_get_method<'h>(
+    this: &HeapRead<'h, Dict>,
+    role: HashRole,
+    args: ArgValues,
+    vm: &mut VM<'h>,
+) -> RunResult<Value> {
+    let (key, default) = args.get_one_two_args("get", vm.heap)?;
+    // Release both arguments if hashing or equality raises.
+    let mut pending = DropGuard::new((key, default), vm);
+    let ((key, _), vm) = pending.as_parts();
+    if let Some(value) = this.dict_get_as(key, role, vm)? {
+        Ok(value)
+    } else {
+        let ((key, default), vm) = pending.into_parts();
+        key.drop_with(vm);
+        Ok(default.unwrap_or(Value::None))
+    }
+}
+
+/// Allocates `view`, a keys, values or items view over the mapping `id`,
+/// taking the reference to the mapping that the view owns.
+pub(crate) fn allocate_view(id: HeapId, view: impl HeapPayload, vm: &mut VM<'_>) -> Value {
+    let view = Value::allocate(view, vm.heap);
+    vm.heap.inc_ref(id);
+    view
+}
+
+/// The entries of `fromkeys(iterable[, value])`, shared by `dict`,
+/// `defaultdict` and `frozendict`; `role` names the type for an unhashable key.
+pub(crate) fn build_fromkeys(args: ArgValues, role: HashRole, vm: &mut VM<'_>) -> RunResult<Dict> {
+    // CPython names the bare method (`fromkeys expected …`), not `dict.fromkeys`,
+    // for every receiver type.
+    let (iterable, default) = args.get_one_two_args("fromkeys", vm.heap)?;
+    let default = default.unwrap_or(Value::None);
+    defer_drop!(default, vm);
+
+    let iter = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
+    defer_drop!(iter, vm);
+    let mut iter = iter.read(vm);
+
+    let mut dict_guard = DropGuard::new(Dict::new(), vm);
+    let (dict, vm) = dict_guard.as_parts_mut();
+    while let Some(key) = iter.py_next(vm)? {
+        let old_value = dict.set_as(key, default.clone_with_heap(vm), role, vm)?;
+        old_value.drop_with(vm);
+    }
+    Ok(dict_guard.into_inner())
 }
 
 pub(crate) struct PyDefaultDictImpl;

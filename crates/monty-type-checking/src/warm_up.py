@@ -15,6 +15,7 @@ slice
 tuple
 list
 dict
+frozendict
 set
 frozenset
 enumerate
@@ -249,6 +250,12 @@ dict.clear
 dict.popitem
 dict.setdefault
 dict.update
+frozendict.copy
+frozendict.fromkeys
+frozendict.get
+frozendict.keys
+frozendict.values
+frozendict.items
 set.add
 set.copy
 set.difference
@@ -292,4 +299,5 @@ b'a' + b'b'
 (1,) + (2,)
 {1} | {2}
 {'a': 1} | {'b': 2}
+frozendict(a=1) | frozendict(b=2)
 f'{1:>3}'

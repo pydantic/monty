@@ -20,6 +20,7 @@ use crate::{
     heap::{DropGuard, DropWithContext, HeapData, HeapReadOutput},
     types::{
         Dict, PyTrait, Tuple, TupleVec, Type, TypeRef, descriptor,
+        frozendict::AnyDict,
         instance::{FastAttributeLookupResult, class_dunder, lookup_attribute_fast},
         key_hash::set_element_hash,
         str::PyStr,
@@ -31,13 +32,14 @@ use crate::{
 /// Builtin types whose class pattern with one positional sub-pattern matches
 /// the subject itself (`case int(x)`), CPython's `_Py_TPFLAGS_MATCH_SELF`.
 /// Subclasses inherit the flag, hence `defaultdict` and `Counter`.
-const SELF_MATCHING_TYPES: [Type; 12] = [
+const SELF_MATCHING_TYPES: [Type; 13] = [
     Type::Bool,
     Type::Bytes,
     Type::Counter,
     Type::DefaultDict,
     Type::Dict,
     Type::Float,
+    Type::FrozenDict,
     Type::FrozenSet,
     Type::Int,
     Type::List,
@@ -60,12 +62,15 @@ impl VM<'_> {
     /// sequence or mapping (per `flags`) of an acceptable length.
     ///
     /// Sequences are `list`, `tuple`, namedtuples, `range` and `deque`, never
-    /// `str` or `bytes`; mappings are `dict` and its `collections` subclasses.
+    /// `str` or `bytes`; mappings are `dict`, its `collections` subclasses and `frozendict`.
     pub(super) fn match_shape(&mut self, length: u16, flags: u8) -> RunResult<()> {
         let subject = self.peek();
         let ty = subject.py_type(self).native();
         let shape_ok = if flags & MATCH_SHAPE_MAPPING != 0 {
-            matches!(ty, Some(Type::Dict | Type::DefaultDict | Type::Counter))
+            matches!(
+                ty,
+                Some(Type::Dict | Type::DefaultDict | Type::Counter | Type::FrozenDict)
+            )
         } else {
             matches!(
                 ty,
@@ -310,9 +315,10 @@ impl VM<'_> {
 /// earlier key was already found missing. Only keys with equal hashes are
 /// compared, so large distinct keys never cost a full `==` each.
 fn lookup_pattern_keys(subject: &Value, keys: &Value, vm: &mut VM<'_>) -> RunResult<Option<TupleVec>> {
-    let (Some(dict), Some(keys)) = (subject.read_as::<Dict>(vm.heap), keys.read_as::<Tuple>(vm.heap)) else {
+    let (Some(dict), Some(keys)) = (AnyDict::read(subject, vm.heap), keys.read_as::<Tuple>(vm.heap)) else {
         return Ok(None);
     };
+    let dict = dict.dict();
     let len = keys.get(vm.heap).as_slice().len();
     let mut guard = DropGuard::new(TupleVec::with_capacity(len), vm);
     let (values, vm) = guard.as_parts_mut();
@@ -340,10 +346,10 @@ fn lookup_pattern_keys(subject: &Value, keys: &Value, vm: &mut VM<'_>) -> RunRes
 /// Builds the `**rest` dict: a plain `dict` copy of `subject` with every key
 /// in the `keys` tuple removed.
 fn build_rest_dict(subject: &Value, keys: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
-    let (Some(dict), Some(keys)) = (subject.read_as::<Dict>(vm.heap), keys.read_as::<Tuple>(vm.heap)) else {
+    let (Some(dict), Some(keys)) = (AnyDict::read(subject, vm.heap), keys.read_as::<Tuple>(vm.heap)) else {
         unreachable!("MatchKeys rest mode runs after a successful mapping MatchShape")
     };
-    let pairs = dict.clone_all_pairs(vm)?;
+    let pairs = dict.dict().clone_all_pairs(vm)?;
     let rest = Dict::from_pairs(pairs, vm)?;
     let rest_id = vm.heap.allocate(HeapData::Dict(rest));
     let mut guard = DropGuard::new(Value::Ref(rest_id), vm);

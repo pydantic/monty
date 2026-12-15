@@ -864,8 +864,7 @@ requiring unsupported APIs or CPython-only fixtures.
      def test_copy_list(self):
 --- a/test/test_defaultdict.py
 +++ b/test/test_defaultdict.py
-@@ -1,7 +1,7 @@
-+import sys
+@@ -1,7 +1,6 @@
  """Unit tests for collections.defaultdict."""
  
  import copy
@@ -873,7 +872,7 @@ requiring unsupported APIs or CPython-only fixtures.
  import unittest
  
  from collections import defaultdict
-@@ -144,6 +144,8 @@
+@@ -144,6 +143,8 @@
          self.assertRaises(TypeError, defaultdict, {})
  
      def test_pickling(self):
@@ -882,36 +881,6 @@ requiring unsupported APIs or CPython-only fixtures.
          d = defaultdict(int)
          d[1]
          for proto in range(pickle.HIGHEST_PROTOCOL + 1):
-@@ -189,17 +191,18 @@
-         with self.assertRaises(TypeError):
-             i |= None
- 
--        # frozendict
--        i_fd = i | frozendict(s)
--        self.assertIs(type(i_fd), defaultdict)
--        self.assertIs(i_fd.default_factory, int)
--        self.assertDictEqual(i_fd, {1: "one", 2: 2, 0: "zero"})
--        self.assertEqual(list(i_fd), [1, 2, 0])
--
--        fd_i = frozendict(s) | i
--        self.assertIs(type(fd_i), frozendict)
--        self.assertEqual(fd_i, {1: "one", 2: 2, 0: "zero"})
--        self.assertEqual(list(fd_i), [0, 1, 2])
-+        if sys.platform != 'monty':
-+            # frozendict
-+            i_fd = i | frozendict(s)
-+            self.assertIs(type(i_fd), defaultdict)
-+            self.assertIs(i_fd.default_factory, int)
-+            self.assertDictEqual(i_fd, {1: "one", 2: 2, 0: "zero"})
-+            self.assertEqual(list(i_fd), [1, 2, 0])
-+
-+            fd_i = frozendict(s) | i
-+            self.assertIs(type(fd_i), frozendict)
-+            self.assertEqual(fd_i, {1: "one", 2: 2, 0: "zero"})
-+            self.assertEqual(list(fd_i), [0, 1, 2])
- 
-     def test_factory_conflict_with_set_value(self):
-         key = "conflict_test"
 --- a/test/test_json/test_decode.py
 +++ b/test/test_json/test_decode.py
 @@ -1,12 +1,17 @@
@@ -955,8 +924,7 @@ requiring unsupported APIs or CPython-only fixtures.
  
 --- a/test/test_json/test_dump.py
 +++ b/test/test_json/test_dump.py
-@@ -1,9 +1,17 @@
-+import sys
+@@ -1,9 +1,16 @@
  from io import StringIO
 +from typing import TYPE_CHECKING
  from test.test_json import PyTest, CTest
@@ -974,30 +942,6 @@ requiring unsupported APIs or CPython-only fixtures.
      def test_dump(self):
          sio = StringIO()
          self.json.dump({}, sio)
-@@ -15,14 +23,15 @@
-     def test_dumps_dict(self):
-         self.assertEqual(self.dumps({'x': 1, 'y': 2}),
-                          '{"x": 1, "y": 2}')
--        self.assertEqual(self.dumps(frozendict({'x': 1, 'y': 2})),
--                         '{"x": 1, "y": 2}')
--        lst = [{'x': 1}, frozendict(y=2)]
--        self.assertEqual(self.dumps(lst),
--                         '[{"x": 1}, {"y": 2}]')
--        data = {'x': dict(a=1), 'y': frozendict(b=2)}
--        self.assertEqual(self.dumps(data),
--                         '{"x": {"a": 1}, "y": {"b": 2}}')
-+        if sys.platform != 'monty':
-+            self.assertEqual(self.dumps(frozendict({'x': 1, 'y': 2})),
-+                             '{"x": 1, "y": 2}')
-+            lst = [{'x': 1}, frozendict(y=2)]
-+            self.assertEqual(self.dumps(lst),
-+                             '[{"x": 1}, {"y": 2}]')
-+            data = {'x': dict(a=1), 'y': frozendict(b=2)}
-+            self.assertEqual(self.dumps(data),
-+                             '{"x": {"a": 1}, "y": {"b": 2}}')
- 
-     def test_dump_skipkeys(self):
-         v = {b'invalid_key': False, 'valid_key': True}
 --- a/test/test_json/test_unicode.py
 +++ b/test/test_json/test_unicode.py
 @@ -1,9 +1,14 @@

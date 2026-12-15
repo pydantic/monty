@@ -191,6 +191,7 @@ macro_rules! forward_py_value {
             Self::NamedTuple($value) => $body,
             Self::NamedTupleClass($value) => $body,
             Self::Dict($value) => $body,
+            Self::FrozenDict($value) => $body,
             Self::DictKeysView($value) => $body,
             Self::DictItemsView($value) => $body,
             Self::DictValuesView($value) => $body,
@@ -640,7 +641,9 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
                 Ok(f.write_str(match self {
                     Self::List(_) | Self::Deque(_) => "[...]",
                     Self::Tuple(_) => "(...)",
+                    // CPython detects the cycle inside the dict body, after the type prefix.
                     Self::Dict(_) => "{...}",
+                    Self::FrozenDict(_) => "frozendict({...})",
                     _ => "...",
                 })?)
             } else if matches!(self, Self::Instance(_)) {
