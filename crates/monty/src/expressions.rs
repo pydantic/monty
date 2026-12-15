@@ -1,6 +1,5 @@
 use crate::{
     args::{ArgExprs, Kwarg, Signature},
-    builtins::Builtins,
     fstring::FStringPart,
     intern::{BytesId, LongIntId, StringId},
     namespace::NamespaceId,
@@ -131,21 +130,6 @@ pub struct ImportName {
     pub binding: Identifier,
 }
 
-/// Target of a function call expression.
-///
-/// Represents a callable that can be either:
-/// - A builtin function or exception resolved at parse time (`print`, `len`, `ValueError`, etc.)
-/// - A name that will be looked up in the namespace at runtime (for callable variables)
-///
-/// Separate from Value to allow deriving Clone without Value's Clone restrictions.
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
-pub enum Callable {
-    /// A builtin function like `print`, `len`, `str`, etc.
-    Builtin(Builtins),
-    /// A name to be looked up in the namespace at runtime (e.g., `x` in `x = len; x('abc')`).
-    Name(Identifier),
-}
-
 /// An item in a list, tuple, or set literal.
 ///
 /// PEP 448 allows any number of `*expr` unpack items to appear alongside
@@ -188,14 +172,10 @@ pub(crate) enum DictItem {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum Expr {
     Literal(Literal),
-    Builtin(Builtins),
     Name(Identifier),
     /// Function call expression.
-    ///
-    /// The `callable` can be a Builtin, ExcType (resolved at parse time), or a Name
-    /// that will be looked up in the namespace at runtime.
     Call {
-        callable: Callable,
+        callable: Identifier,
         /// ArgExprs is relatively large and would require Box anyway since it uses ExprLoc, so keep Expr small
         /// by using a box here
         args: Box<ArgExprs>,

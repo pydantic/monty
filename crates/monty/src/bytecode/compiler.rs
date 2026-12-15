@@ -24,11 +24,11 @@ use super::{
 };
 use crate::{
     args::{ArgExprs, CallArg, CallKwarg, Kwarg},
-    builtins::{Builtins, BuiltinsFunctions},
+    builtins::BuiltinsFunctions,
     exception_private::{ExcType, ExceptionRaise, RunError, SimpleException},
     expressions::{
-        AssignTarget, Callable, CaptureSource, CmpOperator, Comprehension, DictItem, Expr, ExprLoc, Identifier,
-        ImportName, Literal, NameScope, Node, Operator, PreparedFunctionDef, PreparedGeneratorExpression, PreparedNode,
+        AssignTarget, CaptureSource, CmpOperator, Comprehension, DictItem, Expr, ExprLoc, Identifier, ImportName,
+        Literal, NameScope, Node, Operator, PreparedFunctionDef, PreparedGeneratorExpression, PreparedNode,
         SequenceItem, Submodule, UnpackTarget,
     },
     fstring::{ConversionFlag, FStringPart, FormatSpec},
@@ -1104,9 +1104,11 @@ impl<'a, 'i> Compiler<'a, 'i> {
             self.compile_expr(decorator)?;
         }
 
-        let name_const = self.code.add_const(Value::InternString(name.name_id))?;
         let default_header = bases.is_empty() && keywords.is_empty();
-        self.code.emit_u16(Opcode::LoadConst, name_const)?;
+        if default_header {
+            self.load_constant(Value::from(Type::Type))?;
+        }
+        self.load_constant(Value::InternString(name.name_id))?;
         // Evaluate bases and class keywords in source order in the enclosing scope.
         self.compile_tuple_sequence(bases, position)?;
 
@@ -1137,8 +1139,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 }
             } else {
                 // Start with `type`. A base can supply a more derived metaclass.
-                let type_const = self.code.add_const(Value::from(Type::Type))?;
-                self.code.emit_u16(Opcode::LoadConst, type_const)?;
+                self.load_constant(Value::from(Type::Type))?;
             }
             // A metaclass conflict must raise before the class body runs.
             // Selection also puts the callable below its arguments, leaving
@@ -1153,11 +1154,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         self.code.set_location(position, None);
         self.code.emit_u8(Opcode::CallFunction, 0)?;
         self.code.set_location(position, None);
-        if default_header {
-            // A header without bases or keywords always uses the built-in `type`.
-            // The opcode encodes the callable and consumes just the three arguments.
-            self.code.emit_call_builtin_function(BuiltinsFunctions::Type as u8, 3)?;
-        } else if kw_names.is_empty() {
+        if kw_names.is_empty() {
             self.code.emit_u8(Opcode::CallFunction, 3)?;
         } else {
             // The body returned the namespace above the keyword values. Move it into
@@ -1396,11 +1393,6 @@ impl<'a, 'i> Compiler<'a, 'i> {
             Expr::Literal(lit) => self.compile_literal(lit)?,
 
             Expr::Name(ident) => self.compile_name(ident)?,
-
-            Expr::Builtin(builtin) => {
-                let idx = self.code.add_const(Value::Builtin(*builtin))?;
-                self.code.emit_u16(Opcode::LoadConst, idx)?;
-            }
 
             Expr::Op { left, op, right } => {
                 self.compile_binary_op(left, op, right, expr_loc.position)?;
@@ -1713,14 +1705,10 @@ impl<'a, 'i> Compiler<'a, 'i> {
             // `Xj` is `complex(0.0, X)`: a complex value lives on the heap, so it
             // is built by a constructor call rather than loaded from the pool.
             Literal::Complex(imag) => {
-                for part in [0.0, *imag] {
-                    let idx = self.code.add_const(Value::Float(part))?;
-                    self.code.emit_u16(Opcode::LoadConst, idx)?;
-                }
-                let type_id = Type::Complex
-                    .callable_to_u8()
-                    .expect("complex is a callable builtin type");
-                return self.code.emit_call_builtin_type(type_id, 2);
+                self.load_constant(Value::from(Type::Complex))?;
+                self.load_constant(Value::Float(0.0))?;
+                self.load_constant(Value::Float(*imag))?;
+                return self.code.emit_u8(Opcode::CallFunction, 2);
             }
             Literal::Ellipsis => Value::Ellipsis,
             Literal::Int(n) => Value::Int(*n),
@@ -1730,6 +1718,11 @@ impl<'a, 'i> Compiler<'a, 'i> {
             Literal::LongInt(long_int_id) => Value::InternLongInt(*long_int_id),
             Literal::Marker(marker) => Value::Marker(*marker),
         };
+        self.load_constant(value)
+    }
+
+    /// Add a constant to the current code object and push it onto the stack.
+    fn load_constant(&mut self, value: Value) -> Result<(), CompileError> {
         let idx = self.code.add_const(value)?;
         self.code.emit_u16(Opcode::LoadConst, idx)
     }
@@ -2132,56 +2125,14 @@ impl<'a, 'i> Compiler<'a, 'i> {
     }
 
     /// Compiles a function call expression.
-    ///
-    /// For builtin calls with positional-only arguments, emits the optimized `CallBuiltin`
-    /// opcode which avoids pushing/popping the callable on the stack.
-    ///
-    /// For other calls, pushes the callable onto the stack, then all arguments, then emits
-    /// `CallFunction` or `CallFunctionKw`.
-    ///
-    /// The `call_pos` is the position of the full call expression for proper traceback caret.
-    fn compile_call(&mut self, callable: &Callable, args: &ArgExprs, call_pos: CodeRange) -> Result<(), CompileError> {
-        // Check if we can use the optimized CallBuiltinFunction path:
-        // - Callable must be a builtin function (known at compile time)
-        // - Arguments must be positional-only (Empty, One, Two, or Args)
-        if let Callable::Builtin(Builtins::Function(builtin_func)) = callable
-            && let Some(arg_count) = self.compile_builtin_call(args, call_pos)?
-        {
-            // Optimization applied - CallBuiltinFunction emitted
-            self.code.set_location(call_pos, None);
-            self.code.emit_call_builtin_function(*builtin_func as u8, arg_count)?;
-            return Ok(());
-        }
-        // Fall through to standard path for kwargs/unpacking
-
-        // Check if we can use the optimized CallBuiltinType path:
-        // - Callable must be a builtin type constructor (known at compile time)
-        // - Arguments must be positional-only (Empty, One, Two, or Args)
-        if let Callable::Builtin(Builtins::Type(t)) = callable
-            && let Some(type_id) = t.callable_to_u8()
-            && let Some(arg_count) = self.compile_builtin_call(args, call_pos)?
-        {
-            // Optimization applied - CallBuiltinType emitted
-            self.code.set_location(call_pos, None);
-            self.code.emit_call_builtin_type(type_id, arg_count)?;
-            return Ok(());
-        }
-        // Fall through to standard path for kwargs/unpacking or non-callable types
-
-        // Standard path: push callable, compile args, emit CallFunction/CallFunctionKw
-        // Push the callable (use name position for NameError caret range)
-        match callable {
-            Callable::Builtin(builtin) => {
-                let idx = self.code.add_const(Value::Builtin(*builtin))?;
-                self.code.emit_u16(Opcode::LoadConst, idx)?;
-            }
-            Callable::Name(ident) => {
-                // Use callable-aware load opcodes so undefined names produce ExtFunction
-                // instead of yielding NameLookup, allowing CallFunction to yield FunctionCall
-                self.code.set_location(ident.position, None);
-                self.compile_name_callable(ident)?;
-            }
-        }
+    fn compile_call(
+        &mut self,
+        callable: &Identifier,
+        args: &ArgExprs,
+        call_pos: CodeRange,
+    ) -> Result<(), CompileError> {
+        self.code.set_location(callable.position, None);
+        self.compile_name_callable(callable)?;
 
         // Compile arguments and emit the call
         // Restore full call position before CallFunction for call-related errors
@@ -2296,7 +2247,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
             ArgExprs::GeneralizedCall { args, kwargs } => {
                 // PEP 448: generalized unpacking — multiple *args or **kwargs.
                 // Callable was already pushed above this match; delegate to the helper.
-                let func_name_id = self.get_callable_name_id(callable)?;
+                let func_name_id = check_name_index_u16(callable.name_id, callable.position)?;
                 self.compile_generalized_call_body(args, kwargs, func_name_id, call_pos)?;
             }
         }
@@ -2486,41 +2437,6 @@ impl<'a, 'i> Compiler<'a, 'i> {
         Ok(())
     }
 
-    /// Compiles arguments for a builtin call and returns the arg count if optimization can be used.
-    ///
-    /// Returns `Some(arg_count)` if the call uses positional-only arguments (CallBuiltinFunction applicable).
-    /// Returns `None` if the call uses kwargs or unpacking (must use standard CallFunction path).
-    ///
-    /// When `Some` is returned, arguments have been compiled onto the stack.
-    fn compile_builtin_call(&mut self, args: &ArgExprs, call_pos: CodeRange) -> Result<Option<u8>, CompileError> {
-        match args {
-            ArgExprs::Empty => Ok(Some(0)),
-            ArgExprs::One(arg) => {
-                self.compile_expr(arg)?;
-                Ok(Some(1))
-            }
-            ArgExprs::Two(arg1, arg2) => {
-                self.compile_expr(arg1)?;
-                self.compile_expr(arg2)?;
-                Ok(Some(2))
-            }
-            ArgExprs::Args(args) => {
-                if args.len() > MAX_CALL_ARGS {
-                    return Err(CompileError::new(
-                        format!("more than {MAX_CALL_ARGS} positional arguments in function call"),
-                        call_pos,
-                    ));
-                }
-                for arg in args {
-                    self.compile_expr(arg)?;
-                }
-                Ok(Some(u8::try_from(args.len()).expect("argument count exceeds u8")))
-            }
-            // Kwargs or unpacking - fall back to standard path
-            ArgExprs::Kwargs(_) | ArgExprs::ArgsKargs { .. } | ArgExprs::GeneralizedCall { .. } => Ok(None),
-        }
-    }
-
     /// Compiles a function call with `*args` and/or `**kwargs` unpacking.
     ///
     /// This generates bytecode to build an args tuple and kwargs dict dynamically,
@@ -2532,16 +2448,14 @@ impl<'a, 'i> Compiler<'a, 'i> {
     /// - kwargs dict (if present)
     fn compile_call_with_unpacking(
         &mut self,
-        callable: &Callable,
+        callable: &Identifier,
         args: Option<&Vec<ExprLoc>>,
         var_args: Option<&ExprLoc>,
         kwargs: Option<&Vec<Kwarg>>,
         var_kwargs: Option<&ExprLoc>,
         call_pos: CodeRange,
     ) -> Result<(), CompileError> {
-        // Get function name for error messages. Builtins use their real interned name
-        // so duplicate-kwargs errors from **unpacking match CPython.
-        let func_name_id = self.get_callable_name_id(callable)?;
+        let func_name_id = check_name_index_u16(callable.name_id, callable.position)?;
 
         // 1. Build args tuple
         // Push regular positional args and build list
@@ -2592,37 +2506,6 @@ impl<'a, 'i> Compiler<'a, 'i> {
         let flags = u8::from(has_kwargs);
         self.code.emit_u8(Opcode::CallFunctionExtended, flags)?;
         Ok(())
-    }
-
-    /// Returns the best available function name id for call-site error messages.
-    ///
-    /// This is primarily used by `DictMerge` during `**kwargs` unpacking so
-    /// duplicate-key and non-mapping errors can mention the actual callee name.
-    /// When the callable is not a named local/global, we still try to resolve
-    /// builtin functions, builtin exception constructors, and builtin types to
-    /// their interned public names.
-    fn get_callable_name_id(&self, callable: &Callable) -> Result<u16, CompileError> {
-        match callable {
-            Callable::Name(ident) => check_name_index_u16(ident.name_id, ident.position),
-            Callable::Builtin(builtin) => Ok(self.get_builtin_name_id(*builtin).unwrap_or(0xFFFF)),
-        }
-    }
-
-    /// Resolves a builtin callable to its interned public name, if available.
-    ///
-    /// Returning `None` falls back to `<unknown>` in the VM, which is still
-    /// correct but less helpful. In practice these names should already be
-    /// interned during preparation because builtin names are resolved from source.
-    fn get_builtin_name_id(&self, builtin: Builtins) -> Option<u16> {
-        let name_id = match builtin {
-            Builtins::Function(function) => {
-                let name: &'static str = function.into();
-                self.interns.get_string_id_by_name(name)?
-            }
-            Builtins::Type(type_) => self.interns.get_string_id_by_name(type_.builtin_name()?)?,
-        };
-
-        u16::try_from(name_id.index()).ok()
     }
 
     /// Compiles an attribute call on an object.
@@ -4284,12 +4167,11 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 self.code.emit(Opcode::DeleteSubscr)?;
             }
             UnpackTarget::Attr { object, attr, position } => {
+                self.load_constant(Value::from(BuiltinsFunctions::Delattr))?;
                 self.compile_expr(object)?;
                 self.code.set_location(*position, None);
-                let name_const = self.code.add_const(Value::InternString(*attr))?;
-                self.code.emit_u16(Opcode::LoadConst, name_const)?;
-                self.code
-                    .emit_call_builtin_function(BuiltinsFunctions::Delattr as u8, 2)?;
+                self.load_constant(Value::InternString(*attr))?;
+                self.code.emit_u8(Opcode::CallFunction, 2)?;
                 self.code.emit(Opcode::Pop)?;
             }
             UnpackTarget::Tuple { targets, .. } => {

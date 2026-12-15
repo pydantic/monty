@@ -138,7 +138,7 @@ impl FromStr for Builtins {
 
     /// Resolves a name in the builtins namespace. Types win over functions so
     /// `type` is the type object; `BuiltinsFunctions::Type` survives only as the
-    /// bytecode operand class bodies call.
+    /// bytecode operand used by class bodies in older dumps.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         if let Some(t) = Type::from_builtin_name(s) {
             Ok(Self::Type(t))

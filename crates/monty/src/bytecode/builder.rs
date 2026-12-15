@@ -119,26 +119,6 @@ impl CodeBuilder {
         self.emit_with_operand(op, Operand::U16U8U8(operand1, operand2, operand3))
     }
 
-    /// Emits `CallBuiltinFunction` instruction.
-    ///
-    /// Operands: builtin_id (u8) + arg_count (u8)
-    ///
-    /// The builtin_id is the `#[repr(u8)]` discriminant of `BuiltinsFunctions`.
-    /// This is an optimization that avoids constant pool lookup and stack manipulation.
-    pub fn emit_call_builtin_function(&mut self, builtin_id: u8, arg_count: u8) -> Result<(), CompileError> {
-        self.emit_with_operand(Opcode::CallBuiltinFunction, Operand::U8U8(builtin_id, arg_count))
-    }
-
-    /// Emits `CallBuiltinType` instruction.
-    ///
-    /// Operands: type_id (u8) + arg_count (u8)
-    ///
-    /// The type_id is the `#[repr(u8)]` discriminant of `BuiltinsTypes`.
-    /// This is an optimization for type constructors like `list()`, `int()`, `str()`.
-    pub fn emit_call_builtin_type(&mut self, type_id: u8, arg_count: u8) -> Result<(), CompileError> {
-        self.emit_with_operand(Opcode::CallBuiltinType, Operand::U8U8(type_id, arg_count))
-    }
-
     /// Emits CallFunctionKw with inline keyword names.
     ///
     /// Operands: pos_count (u8) + kw_count (u8) + kw_count * name_id (u16 each)

@@ -342,18 +342,9 @@ pub enum Opcode {
     // === Function Calls ===
     /// Call TOS with n positional args. Operand: u8 arg_count.
     CallFunction = 80,
-    /// Call a builtin function directly. Operands: u8 builtin_id, u8 arg_count.
-    ///
-    /// The builtin_id is the discriminant of `BuiltinsFunctions` (via `FromRepr`).
-    /// This is an optimization over `LoadConst + CallFunction` that avoids:
-    /// - Constant pool lookup
-    /// - Pushing/popping the callable on the stack
-    /// - Runtime type dispatch in call_function
+    /// Legacy dumps: `BuiltinsFunctions` discriminant and positional argument count.
     CallBuiltinFunction = 81,
-    /// Call a builtin type constructor directly. Operands: u8 type_id, u8 arg_count.
-    ///
-    /// The type_id is the discriminant of `BuiltinsTypes` (via `FromRepr`).
-    /// This is an optimization for type constructors like `list()`, `int()`, `str()`.
+    /// Legacy dumps: index into `CALLABLE_TYPES` and positional argument count.
     CallBuiltinType = 82,
     /// Call with positional and keyword args.
     ///

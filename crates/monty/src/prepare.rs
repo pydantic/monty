@@ -5,11 +5,10 @@ use indexmap::IndexMap;
 
 use crate::{
     args::{ArgExprs, CallArg, CallKwarg, Kwarg, Signature},
-    builtins::Builtins,
     expressions::{
-        AssignTarget, Callable, CaptureSource, Comprehension, DictItem, Expr, ExprLoc, Identifier, ImportName,
-        MatchCase, NameScope, Node, Pattern, PreparedFunctionDef, PreparedGeneratorExpression, PreparedNode,
-        SequenceItem, UnpackTarget,
+        AssignTarget, CaptureSource, Comprehension, DictItem, Expr, ExprLoc, Identifier, ImportName, MatchCase,
+        NameScope, Node, Pattern, PreparedFunctionDef, PreparedGeneratorExpression, PreparedNode, SequenceItem,
+        UnpackTarget,
     },
     fstring::{FStringPart, FormatSpec},
     intern::{CompileInterns, StringId},
@@ -56,7 +55,6 @@ pub(crate) fn prepare_with_existing_names(
     globals: &mut NameMap,
 ) -> Result<Vec<PreparedNode>, ParseError> {
     let mut prepare = Prepare::new_module(globals, interner);
-    prepare.has_star_import = has_star_import(&nodes);
     let mut prepared_nodes = prepare.prepare_nodes(nodes)?;
 
     // In the root frame, the last expression is implicitly returned if it
@@ -101,7 +99,6 @@ pub(crate) fn prepare_snippet(
     names: SnippetNames,
 ) -> Result<Vec<PreparedNode>, ParseError> {
     let mut prepare = Prepare::new_module(globals, interner);
-    prepare.has_star_import = has_star_import(&nodes);
     if names != SnippetNames::Slots {
         prepare.top_level_by_name = true;
         // `global x` at the top level binds in the globals (CPython emits
@@ -118,32 +115,6 @@ pub(crate) fn prepare_snippet(
         }
     }
     prepare.prepare_nodes(nodes)
-}
-
-/// Whether any module-level statement, however nested in control flow, is a
-/// `from m import *`. Function and class bodies are skipped: preparation
-/// rejects a star import there.
-fn has_star_import(nodes: &[ParseNode]) -> bool {
-    nodes.iter().any(|node| match node {
-        Node::ImportStar { .. } => true,
-        Node::For { body, or_else, .. } | Node::While { body, or_else, .. } | Node::If { body, or_else, .. } => {
-            has_star_import(body) || has_star_import(or_else)
-        }
-        Node::With { body, .. } => has_star_import(body),
-        Node::Try(Try {
-            body,
-            handlers,
-            or_else,
-            finally,
-        }) => {
-            has_star_import(body)
-                || handlers.iter().any(|handler| has_star_import(&handler.body))
-                || has_star_import(or_else)
-                || has_star_import(finally)
-        }
-        Node::Match { cases, .. } => cases.iter().any(|case| has_star_import(&case.body)),
-        _ => false,
-    })
 }
 
 /// State machine for the preparation phase that transforms parsed AST nodes into a prepared form.
@@ -222,15 +193,11 @@ struct Prepare<'i, 'g> {
     is_class_scope: bool,
     /// True when preparing the top level of an `eval()` / `exec()` snippet
     /// whose names resolve at runtime (see [`SnippetNames`]): module-level
-    /// names become [`NameScope::Name`] and builtins are never substituted at
-    /// compile time, since a namespace dict may shadow them.
+    /// names become [`NameScope::Name`].
     top_level_by_name: bool,
     /// Names declared `global` at a by-name snippet's top level; they keep
     /// slot resolution. Empty otherwise.
     module_global_names: AHashSet<StringId>,
-    /// Whether the module runs a `from m import *`, which may rebind any
-    /// builtin name, so module-scope reads never substitute builtins.
-    has_star_import: bool,
     /// True while preparing the nested portion of a comprehension in a class
     /// body. The first iterable is evaluated in the class body itself; filters,
     /// later iterables, and result expressions skip the class namespace.
@@ -579,7 +546,6 @@ impl<'i, 'g> Prepare<'i, 'g> {
             comp_name_scopes: Vec::new(),
             top_level_by_name: false,
             module_global_names: AHashSet::new(),
-            has_star_import: false,
             is_class_scope: false,
             skip_class_scope: false,
             bound_class_members: AHashMap::new(),
@@ -698,7 +664,6 @@ impl<'i, 'g> Prepare<'i, 'g> {
             comp_name_scopes: Vec::new(),
             top_level_by_name: false,
             module_global_names: AHashSet::new(),
-            has_star_import: false,
             is_class_scope: false,
             skip_class_scope: false,
             bound_class_members: AHashMap::new(),
@@ -712,7 +677,6 @@ impl<'i, 'g> Prepare<'i, 'g> {
     ///
     /// This method processes each node type differently:
     /// - Resolves variable names to namespace indices
-    /// - Transforms function calls from identifier-based to builtin type-based
     /// - Handles special cases like implicit returns in root frames
     /// - Validates that names used in attribute calls are already defined
     ///
@@ -1170,7 +1134,6 @@ impl<'i, 'g> Prepare<'i, 'g> {
     ///
     /// Key transformations performed:
     /// - Name lookups are resolved to namespace indices via `get_id`
-    /// - Function calls are resolved from identifiers to builtin types
     /// - Attribute calls validate that the object is already defined (not a new name)
     /// - Lists and tuples are recursively prepared
     ///
@@ -1180,8 +1143,7 @@ impl<'i, 'g> Prepare<'i, 'g> {
         let ExprLoc { position, expr } = loc_expr;
         let expr = match expr {
             Expr::Literal(object) => Expr::Literal(object),
-            Expr::Builtin(callable) => Expr::Builtin(callable),
-            Expr::Name(name) => self.resolve_name_or_builtin(name)?,
+            Expr::Name(name) => Expr::Name(self.get_id_read(name)?),
             Expr::Op { left, op, right } => Expr::Op {
                 left: Box::new(self.prepare_expression(*left)?),
                 op,
@@ -1200,18 +1162,8 @@ impl<'i, 'g> Prepare<'i, 'g> {
                     .collect::<Result<Vec<_>, _>>()?,
             },
             Expr::Call { callable, mut args } => {
-                // Prepare the arguments
                 args.prepare_args(|expr| self.prepare_expression(expr))?;
-                // For Name callables, resolve the identifier in the namespace
-                // Don't error here if undefined - let runtime raise NameError with proper traceback
-                let callable = match callable {
-                    Callable::Name(ident) => match self.resolve_name_or_builtin(ident)? {
-                        Expr::Builtin(b) => Callable::Builtin(b),
-                        Expr::Name(resolved) => Callable::Name(resolved),
-                        _ => unreachable!("resolve_name_or_builtin returns Name or Builtin"),
-                    },
-                    other @ Callable::Builtin(_) => other,
-                };
+                let callable = self.get_id_read(callable)?;
                 Expr::Call { callable, args }
             }
             Expr::AttrCall { object, attr, mut args } => {
@@ -1366,66 +1318,7 @@ impl<'i, 'g> Prepare<'i, 'g> {
         Ok(ExprLoc { position, expr })
     }
 
-    /// Resolves a name to either `Expr::Builtin` or `Expr::Name` with scope-aware builtin detection.
-    ///
-    /// Python's name resolution follows LEGB order (Local, Enclosing, Global, Builtin).
-    /// Builtins are only used when the name is not found in any other scope. This method
-    /// ensures that local assignments (e.g., `int = 42`) properly shadow builtin names.
-    ///
-    /// We check before calling `get_id` to avoid allocating unnecessary namespace slots.
-    /// At module level, a slot allocated for an unassigned builtin would leak into
-    /// `global_name_map` for nested functions, causing incorrect resolution.
-    fn resolve_name_or_builtin(&mut self, name: Identifier) -> Result<Expr, ParseError> {
-        // This is the canonical name-READ path: every `Expr::Name` (and
-        // every `Callable::Name`) flows through here. Recording the read in
-        // `names_used` is what makes the `global X` / `nonlocal X` "used
-        // prior to declaration" diagnostic fire for source-level reads while
-        // *not* tripping on import bindings or pure write-target resolutions
-        // (which take a different path through `get_id`). See issue #423.
-        self.names_used.insert(name.name_id);
-
-        // Parse-time builtin substitution is a module-scope-only optimization: turning
-        // `len(x)` into `CallBuiltinFunction(Len)` skips a `LoadGlobal` round-trip,
-        // but it's only safe when we are CERTAIN nothing will rebind the name later.
-        //
-        // At MODULE scope we have that certainty as long as no prior statement (this
-        // snippet) and no prior REPL snippet (the seeded globals) has bound the name.
-        // Once either has, we have to defer to runtime so a later read sees the user
-        // value.
-        //
-        // At FUNCTION scope we never have that certainty: the module can rebind a name
-        // after the function is compiled (e.g. `def call_sum(): return sum(...)`
-        // followed later by `def sum(...)`), and in REPL the rebinding can happen in a
-        // future snippet that the current compile can't see. So at function scope we
-        // always go through `get_id` and defer the builtin check to runtime.
-        //
-        // A by-name snippet top level never has it either: its namespace dict
-        // may shadow the builtin, so the read is deferred to runtime too.
-        // A star import can bind any name. A later REPL snippet sees the slots it
-        // bound, but within this snippet nothing tells which names it binds.
-        if self.is_module_scope() && !self.top_level_by_name && !self.has_star_import {
-            let name_str = self.interner.get_str(name.name_id);
-            let already_bound =
-                self.names_assigned_in_order.contains(&name.name_id) || self.globals.globals.contains(name.name_id);
-            // Comprehension targets are tracked separately from module bindings.
-            if !already_bound
-                && let Ok(builtin) = name_str.parse::<Builtins>()
-                && !self
-                    .comp_name_scopes
-                    .iter()
-                    .any(|scope| scope.contains_key(&name.name_id))
-            {
-                return Ok(Expr::Builtin(builtin));
-            }
-        }
-
-        Ok(Expr::Name(self.get_id_read(name)?))
-    }
-
     /// Prepares a `SequenceItem` by recursively preparing its inner expression.
-    ///
-    /// Both `Value` and `Unpack` variants need their expressions prepared
-    /// (name resolution, scope analysis, builtin detection, etc.).
     fn prepare_sequence_item(&mut self, item: SequenceItem) -> Result<SequenceItem, ParseError> {
         match item {
             SequenceItem::Value(e) => Ok(SequenceItem::Value(self.prepare_expression(e)?)),
@@ -2609,21 +2502,15 @@ impl<'i, 'g> Prepare<'i, 'g> {
     /// slot. Store targets must keep using `get_id` so they always bind the
     /// member's local slot.
     fn get_id_read(&mut self, ident: Identifier) -> Result<Identifier, ParseError> {
+        // Only reads count as uses before a `global` or `nonlocal` declaration.
+        // Import bindings resolve a slot without counting as reads (#423).
+        self.names_used.insert(ident.name_id);
         self.get_id_impl(ident, true)
     }
 
     fn get_id_impl(&mut self, ident: Identifier, is_read: bool) -> Result<Identifier, ParseError> {
         let name_id = ident.name_id;
         let position = ident.position;
-        // Note: `names_used` is intentionally NOT updated here. The "name 'X'
-        // is used prior to global declaration" diagnostic must fire only for
-        // genuine READS (an `Expr::Name` referenced as a value), not for
-        // assignment-target resolutions that share this entry point. Write
-        // sites populate `names_assigned_in_order` themselves; read sites
-        // populate `names_used` from `resolve_name_or_builtin` (which is the
-        // canonical name-read path). Import bindings call `get_id` to
-        // resolve the slot but skip both tracking sets, matching CPython's
-        // quirk where `import X; global X` is accepted (see issue #423).
 
         // Read path: check the comp-name scope stack first, top-down. A name
         // bound by a generator target shadows any same-named outer binding
@@ -3295,7 +3182,7 @@ fn collect_assigned_names_from_expr(
         // Lambda bodies have their own scope - walrus inside them doesn't affect us
         Expr::LambdaRaw { .. } | Expr::Lambda { .. } => {}
         // Leaf expressions don't contain walrus operators
-        Expr::Literal(_) | Expr::Builtin(_) | Expr::Name(_) => {}
+        Expr::Literal(_) | Expr::Name(_) => {}
     }
 }
 
@@ -3894,7 +3781,7 @@ fn collect_cell_vars_from_expr(
             collect_cell_vars_from_expr(value, our_locals, cell_vars, interner);
         }
         // Leaf expressions
-        Expr::Literal(_) | Expr::Builtin(_) | Expr::Name(_) | Expr::Lambda { .. } | Expr::Slice { .. } => {}
+        Expr::Literal(_) | Expr::Name(_) | Expr::Lambda { .. } | Expr::Slice { .. } => {}
     }
 }
 
@@ -4243,7 +4130,6 @@ fn collect_referenced_names_from_expr(
     match &expr.expr {
         Expr::Name(ident) => collect_name_reference(ident.name_id, referenced, interner),
         Expr::Literal(_) => {}
-        Expr::Builtin(_) => {}
         Expr::List(items) | Expr::Tuple(items) | Expr::Set(items) => {
             for item in items {
                 let expr = match item {
@@ -4284,9 +4170,7 @@ fn collect_referenced_names_from_expr(
             collect_referenced_names_from_expr(index, referenced, interner);
         }
         Expr::Call { callable, args } => {
-            if let Callable::Name(ident) = callable {
-                collect_name_reference(ident.name_id, referenced, interner);
-            }
+            collect_name_reference(callable.name_id, referenced, interner);
             collect_referenced_names_from_args(args, referenced, interner);
         }
         Expr::AttrCall { object, args, .. } => {

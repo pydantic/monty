@@ -2828,24 +2828,8 @@ impl<'h> VM<'h> {
         ExcType::unbound_local_error(&name_str).into()
     }
 
-    /// Returns the builtin value for a name, if the name happens to match a builtin.
-    ///
-    /// Function-level global reads fall back to builtins at runtime when the module
-    /// slot is `Undefined`, mirroring CPython's `globals → builtins` lookup order.
-    /// Function-scope name resolution never substitutes `Expr::Builtin` at parse time
-    /// (see `prepare::resolve_name_or_builtin`), so this fallback is also what makes
-    /// late-binding patterns work:
-    ///
-    /// ```python
-    /// def f(): return sum(...)   # uses builtin sum
-    /// f()
-    /// def sum(*args): return 42  # later module-level shadow
-    /// f()                        # picks up the user-defined sum
-    /// ```
-    ///
-    /// The first call hits `globals[sum_slot] = Undefined` and falls back here to
-    /// the builtin; once `def sum` runs, the slot holds the user function and the
-    /// fallback isn't taken anymore.
+    /// An undefined global falls back to the builtin namespace on each read,
+    /// so a later assignment can shadow the builtin and `del` can expose it again.
     fn builtin_for_name(&self, name_id: StringId) -> Option<Value> {
         Builtins::value_from_name(self.interns.get_str(name_id))
     }

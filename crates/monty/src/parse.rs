@@ -19,8 +19,8 @@ use crate::{
     args::{ArgExprs, CallArg, CallKwarg, Kwarg},
     exception_private::{ExcType, ExcTypeExt, ExceptionRaise, RunError, SimpleException},
     expressions::{
-        AssignTarget, Callable, CmpOperator, Comprehension, DictItem, Expr, ExprLoc, Identifier, ImportName, Literal,
-        MatchCase, Node, Operator, Pattern, SequenceItem, Submodule, UnpackTarget,
+        AssignTarget, CmpOperator, Comprehension, DictItem, Expr, ExprLoc, Identifier, ImportName, Literal, MatchCase,
+        Node, Operator, Pattern, SequenceItem, Submodule, UnpackTarget,
     },
     fstring::{ConversionFlag, FStringPart, FormatSpec, ParsedFormatSpec, encode_format_spec},
     intern::{CompileInterns, StringId},
@@ -2294,11 +2294,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                 };
                 match *func {
                     AstExpr::Name(ast::ExprName { id, range, .. }) => {
-                        // Always create Callable::Name — builtin resolution happens in
-                        // the prepare phase with scope awareness, so local assignments
-                        // can shadow builtins.
-                        let ident = self.identifier(&id, range);
-                        let callable = Callable::Name(ident);
+                        let callable = self.identifier(&id, range);
                         Ok(ExprLoc::new(
                             position,
                             Expr::Call {

@@ -1503,14 +1503,12 @@ mod tests {
         }
     }
 
-    /// The `CallBuiltinType` operand table round-trips.
+    /// Older dumps use fixed `CallBuiltinType` operands, independent of the native type table.
     #[test]
-    fn callable_operands_round_trip() {
-        for ty in Type::ALL {
-            if let Some(operand) = ty.callable_to_u8() {
-                assert_eq!(Type::callable_from_u8(operand), Some(ty));
-            }
-        }
+    fn legacy_callable_operands() {
+        assert_eq!(Type::callable_from_u8(0), Some(Type::Bool));
+        assert_eq!(Type::callable_from_u8(14), Some(Type::Complex));
+        assert_eq!(Type::callable_from_u8(16), Some(Type::Filter));
         assert_eq!(Type::callable_from_u8(17), None);
     }
 }
