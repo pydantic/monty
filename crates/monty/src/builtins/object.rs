@@ -40,6 +40,16 @@ impl<'h> PyAttrs<'h> for Object {
         builtin_object_new(vm, args)
     }
 
+    /// `object.__init__(self, /, *args, **kwargs)` leaves the instance unchanged and returns `None`.
+    ///
+    /// Python passes the same constructor arguments to `__new__` and `__init__`. If the receiver's
+    /// type overrides `__new__` but inherits `object.__init__` (as `int` does), `__new__` handles
+    /// those arguments and `object.__init__` ignores them.
+    ///
+    /// Otherwise, extra positional or keyword arguments raise `TypeError`. If the type overrides
+    /// `__init__`, even a call through `super()` must pass no extra arguments, and CPython names
+    /// `object.__init__` in the error. If it inherits both methods from `object`, the error names
+    /// the receiver's type instead.
     #[pymethod(DunderInit)]
     fn __init__<'h>(instance: &PyValue<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let excess = args.count() != 0 || args.has_kwargs();
@@ -113,6 +123,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Object> {
         Ok(matches!(other, Value::Ref(id) if *id == self.id()).then_some(true))
     }
 
+    /// Only exact `object()` instances reach this hook. They have no instance dictionary,
+    /// so `__class__` is the only attribute we need to supply here.
+    ///
+    /// `Ok(None)` lets `Value::py_getattr` continue with `py_attrs::read_instance_member`,
+    /// which binds registered methods according to their kind. If that lookup also misses,
+    /// `Value::py_getattr` raises `AttributeError`.
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         Ok((attr.as_str(vm) == "__class__").then(|| CallResult::Value(Value::from(Type::Object))))
     }
