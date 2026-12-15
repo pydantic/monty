@@ -38,7 +38,7 @@ use crate::{
         typing::{self, HintFormat, HintsRequest, HintsTask},
     },
     types::{
-        Class, Dict, ForwardRef, GenericAlias, Module, PyTrait, Tuple, TupleVec, Type, TypeRef,
+        Dict, ForwardRef, GenericAlias, Module, PyClass, PyTrait, Tuple, TupleVec, Type, TypeRef,
         class::class_getattr,
         generic_alias::AliasOrigin,
         host_class::host_class_type,
@@ -294,7 +294,7 @@ fn decorate_class(cls: &Value, class_id: HeapId, options: DataclassOptions, vm: 
 }
 
 /// CPython's rule that a dataclass matches the frozenness of every dataclass it inherits from.
-fn check_frozen_inheritance(class: &Class, options: DataclassOptions, vm: &VM<'_>) -> RunResult<()> {
+fn check_frozen_inheritance(class: &PyClass, options: DataclassOptions, vm: &VM<'_>) -> RunResult<()> {
     let base_params = class.ancestors().iter().filter_map(|ancestor| match ancestor {
         TypeRef::Class(id) => match vm.heap.get(*id) {
             HeapData::Class(base) => base
@@ -354,7 +354,7 @@ fn dataclass_annotations(cls: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
 /// unimplemented feature raises rather than producing a subtly wrong class
 /// (see `limitations/dataclasses.md`). The fields are guarded throughout, so a
 /// rejection releases the defaults already captured.
-fn build_dataclass_fields<'h>(class: &HeapRead<'h, Class>, annotations: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
+fn build_dataclass_fields<'h>(class: &HeapRead<'h, PyClass>, annotations: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
     let fields = collect_annotated_fields(class, annotations, vm);
     let mut guard = DropGuard::new(fields, vm);
     let (fields, vm) = guard.as_parts();
@@ -396,7 +396,7 @@ fn allocate_fields_dict(vm: &mut VM<'_>, fields: Vec<Value>) -> RunResult<Value>
 /// Writes `__dataclass_fields__` into the class namespace, taking ownership of
 /// `fields`. Re-decorating replaces the previous mapping, which nothing else
 /// owns once it is out of the namespace.
-fn store_dataclass_fields<'h>(class: &HeapReadMut<'h, Class>, fields: Value, vm: &mut VM<'h>) -> RunResult<()> {
+fn store_dataclass_fields<'h>(class: &HeapReadMut<'h, PyClass>, fields: Value, vm: &mut VM<'h>) -> RunResult<()> {
     let name = Value::InternString(vm.interns.intern_static(StaticStrings::DataclassFields));
     let replaced = class.set_attr(name, fields, vm)?;
     replaced.drop_with(vm);
@@ -409,7 +409,7 @@ fn store_dataclass_fields<'h>(class: &HeapReadMut<'h, Class>, fields: Value, vm:
 /// A record only: the generated methods carry their own copy of what they
 /// need, so rebinding this entry changes nothing, as in CPython.
 fn store_dataclass_params<'h>(
-    class: &HeapReadMut<'h, Class>,
+    class: &HeapReadMut<'h, PyClass>,
     options: DataclassOptions,
     vm: &mut VM<'h>,
 ) -> RunResult<()> {
@@ -423,7 +423,7 @@ fn store_dataclass_params<'h>(
 /// Writes `__match_args__` into the class namespace: the field names in
 /// definition order, so `case Point(x, y):` binds positionally. A class that
 /// defines its own `__match_args__` keeps it, as in CPython.
-fn store_match_args<'h>(class: &HeapReadMut<'h, Class>, fields_id: HeapId, vm: &mut VM<'h>) -> RunResult<()> {
+fn store_match_args<'h>(class: &HeapReadMut<'h, PyClass>, fields_id: HeapId, vm: &mut VM<'h>) -> RunResult<()> {
     let name_id = vm.interns.intern_static(StaticStrings::MatchArgsDunder);
     let namespace = class.get(vm.heap).namespace();
     if namespace.get_by_str("__match_args__", vm.heap, vm.interns).is_some() {
@@ -448,7 +448,7 @@ fn store_match_args<'h>(class: &HeapReadMut<'h, Class>, fields_id: HeapId, vm: &
 /// [`Installer::Upgrade`] changes three of those choices; see its docs.
 fn install_generated_methods<'h>(
     class_id: HeapId,
-    class: &HeapReadMut<'h, Class>,
+    class: &HeapReadMut<'h, PyClass>,
     fields_id: HeapId,
     options: DataclassOptions,
     installer: &mut Installer<'_, 'h>,
@@ -592,7 +592,7 @@ impl<'h> Installer<'_, 'h> {
     }
 
     /// Allocates `method` and stores it in the class namespace under its dunder.
-    fn set_method(&mut self, class: &HeapReadMut<'h, Class>, method: DataclassMethod) -> RunResult<()> {
+    fn set_method(&mut self, class: &HeapReadMut<'h, PyClass>, method: DataclassMethod) -> RunResult<()> {
         let dunder = method.dunder();
         let method = Value::allocate(method, self.heap());
         self.set_member(class, dunder, method)
@@ -601,7 +601,7 @@ impl<'h> Installer<'_, 'h> {
     /// Stores `value` in the class namespace under `name`, releasing what it
     /// replaces. Only the decorator's write can fail, on its memory preflight;
     /// an upgrade adds at most six entries to a class and skips it.
-    fn set_member(&mut self, class: &HeapReadMut<'h, Class>, name: StaticStrings, value: Value) -> RunResult<()> {
+    fn set_member(&mut self, class: &HeapReadMut<'h, PyClass>, name: StaticStrings, value: Value) -> RunResult<()> {
         match self {
             Self::Decorate(vm) => {
                 let name = Value::InternString(vm.interns.intern_static(name));
@@ -622,7 +622,7 @@ impl<'h> Installer<'_, 'h> {
 /// which has no single value to expose — loses it.
 ///
 /// Runs once the fields are stored, so the mapping is the list of names to fix.
-fn rewrite_field_attributes<'h>(class: &HeapReadMut<'h, Class>, fields_id: HeapId, vm: &mut VM<'h>) -> RunResult<()> {
+fn rewrite_field_attributes<'h>(class: &HeapReadMut<'h, PyClass>, fields_id: HeapId, vm: &mut VM<'h>) -> RunResult<()> {
     for (name, field_id) in adopted_field_ids(fields_id, vm.heap) {
         // Only an attribute that *is* the field object needs rewriting; a plain
         // `x: int = 5` already binds the value CPython would leave behind.
@@ -674,7 +674,7 @@ fn adopted_field_ids(fields_id: HeapId, heap: &Heap) -> Vec<(StringId, HeapId)> 
 ///
 /// The returned references are owned, so a caller that discards them must
 /// release them (`drop_with`).
-fn collect_annotated_fields<'h>(class: &HeapRead<'h, Class>, annotations: &Value, vm: &mut VM<'h>) -> Vec<Value> {
+fn collect_annotated_fields<'h>(class: &HeapRead<'h, PyClass>, annotations: &Value, vm: &mut VM<'h>) -> Vec<Value> {
     let names = annotated_field_names(annotations, vm);
     let mut guard = DropGuard::new(Vec::with_capacity(names.len()), vm);
     let (fields, vm) = guard.as_parts_mut();

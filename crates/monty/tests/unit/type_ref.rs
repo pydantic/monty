@@ -4,7 +4,7 @@ use super::TypeRef;
 use crate::{
     heap::{DropWithContext, HeapData, TrackedHeap},
     intern::StringId,
-    types::{Class, Dict, HostClassType, NamedTupleClass, Type},
+    types::{Dict, HostClassType, NamedTupleClass, PyClass, Type},
     value::{EitherStr, Value},
 };
 
@@ -12,7 +12,7 @@ use crate::{
 fn only_python_classes_narrow_to_class_ids() {
     let mut heap = TrackedHeap::new(16, ResourceTracker::default());
     let name = || EitherStr::Interned(StringId::EMPTY);
-    let class = Class::new(name(), Dict::new(), &heap);
+    let class = PyClass::new(name(), Dict::new(), &heap);
     let id = heap.allocate(HeapData::Class(Box::new(class)));
     let tuple = NamedTupleClass::new(name(), vec![], vec![], Value::None);
     let tuple_id = heap.allocate(HeapData::NamedTupleClass(Box::new(tuple)));
@@ -31,7 +31,7 @@ fn only_python_classes_narrow_to_class_ids() {
 #[test]
 fn subclass_mro_scan_propagates_poll_error() {
     let mut heap = TrackedHeap::new(16, ResourceTracker::default());
-    let class = Class::new(EitherStr::Interned(StringId::EMPTY), Dict::new(), &heap);
+    let class = PyClass::new(EitherStr::Interned(StringId::EMPTY), Dict::new(), &heap);
     let id = heap.allocate(HeapData::Class(Box::new(class)));
     let ty = TypeRef::Class(id);
     let other = TypeRef::Native(Type::Type);

@@ -87,7 +87,7 @@ macro_rules! heap_payloads {
             HostClassType(boxed $crate::types::HostClassType),
             /// A user-defined class object created by a `class` statement.
             #[serde(rename = "A")]
-            Class(boxed $crate::types::Class),
+            Class(boxed $crate::types::PyClass),
             /// An instance of a user-defined class.
             #[serde(rename = "I")]
             Instance(boxed $crate::types::Instance),

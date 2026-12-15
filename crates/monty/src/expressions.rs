@@ -854,7 +854,7 @@ pub enum Node<F> {
         /// The synthetic class-body function: its body is the class statements
         /// in source order. Prepared and compiled exactly like a function; its
         /// emitted code ends by building the namespace `Dict` and returning the
-        /// `Class` object.
+        /// `PyClass` object.
         body: F,
         /// Surviving class-body members in insertion order, filled by prepare.
         /// The compiler uses their local slots to assemble the namespace dict.

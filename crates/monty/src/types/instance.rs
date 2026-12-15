@@ -26,7 +26,7 @@ use crate::{
 
 /// An instance of a user-defined class.
 ///
-/// Holds a reference to its [`Class`](super::Class) (whose `HeapId` is the type
+/// Holds a reference to its [`PyClass`](super::PyClass) (whose `HeapId` is the type
 /// identity used by `type()`/`isinstance`) and an `attrs` [`Dict`] — the instance
 /// `__dict__`. Attribute reads fall through to the class namespace for methods and
 /// class variables; attribute writes only ever touch `attrs`.
