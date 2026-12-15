@@ -138,6 +138,7 @@ Class methods receive the accessing class as a borrowed `TypeRef`; the caller ke
 Bases with different native payloads register a `TypeDef::subtype_call` adapter for their instance methods.
 
 Use `#[pyattrs(pytrait_adapters(__len__, __getitem__, __iter__))]` to expose selected `PyTrait` operations.
+Iterator types select both `__iter__` and `__next__`.
 The macro binds positional arguments and borrows single operands. Item assignment takes ownership of its key and value.
 The sequence adapters handle length, ordering, concatenation and repetition for `list` and `str`.
 In-place operations return the mutated receiver.
@@ -160,6 +161,7 @@ Heap methods can take `&HeapRead`, `&HeapReadMut`, or `&HeapObjectRead`; existin
 String, bytes, and integer handlers take shared references to their logical views.
 In particular, integer handlers use `PyInt` to cover both small and heap integers; an `i64` receiver is unsupported.
 Immediate float and bool receivers are passed by value.
+Tables shared by native types with different payloads can use `PyValue<'heap>` as the receiver.
 An incompatible native view raises `TypeError` and releases the arguments.
 
 Rust resolves the trait path, including aliases, and checks handler signatures and receiver type arguments.

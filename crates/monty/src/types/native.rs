@@ -28,12 +28,13 @@ use crate::{
     },
     bytecode::{CallResult, PyGeneratorImpl, VM},
     exception_private::{ExcType, RunResult, exc_new},
-    modules::{collections, csv, hashlib, itertools},
+    modules::{collections, csv, hashlib, itertools, pydantic},
     py_attrs::{AttrTable, NativeMethod, PyAttrs, SubtypeCall},
     types::{
         Bytes, Deque, Dict, ForwardRef, FrozenSet, List, Partial, Path, Random, Range, Set, Slice, TimeZone, Tuple,
-        builtin_descriptor, complex, date, datetime, decimal,
+        TypeAdapter, builtin_descriptor, complex, date, datetime, decimal,
         io::{BytesIo, PyBytesIoImpl, PyStringIoImpl, StringIo},
+        iter::IteratorMethods,
         long_int, numeric,
         str::PyStr,
         super_::super_new,
@@ -53,6 +54,9 @@ pub(crate) struct TypeDef {
     /// is what reprs and error messages print; `__name__` strips the module.
     /// Types hash by this string, so it is part of the dump contract.
     pub name: &'static str,
+    /// The defining module of a Python-level class, whose `tp_name` is bare
+    /// (`TypeAdapter`) while its repr is qualified (`pydantic.type_adapter.TypeAdapter`).
+    pub module: Option<&'static str>,
     /// The name bound in the builtins namespace, if the type is one (`iter` for `Iterator`).
     pub builtin: Option<&'static str>,
     /// Direct bases in declaration order; empty only for `object`.
@@ -98,6 +102,7 @@ impl TypeDef {
     const fn new(name: &'static str, bases: &'static [Type]) -> Self {
         Self {
             name,
+            module: None,
             builtin: None,
             bases,
             mro: None,
@@ -116,6 +121,12 @@ impl TypeDef {
     /// The root of the hierarchy: no bases at all.
     const fn root(mut self) -> Self {
         self.bases = &[];
+        self
+    }
+
+    /// A Python-level class defined in `module`: errors print the bare name, reprs qualify it.
+    const fn module(mut self, module: &'static str) -> Self {
+        self.module = Some(module);
         self
     }
 
@@ -247,6 +258,12 @@ impl Type {
     #[inline]
     pub(crate) fn name(self) -> &'static str {
         self.def().name
+    }
+
+    /// The defining module of a Python-level class, which reprs prefix to [`name`](Self::name).
+    #[inline]
+    pub(crate) fn module(self) -> Option<&'static str> {
+        self.def().module
     }
 
     /// The boundary exception type, if this is an exception class.
@@ -457,6 +474,11 @@ impl Type {
             Self::StaticMethod => 171,
             Self::MethodDescriptor => 172,
             Self::Super => 173,
+            Self::TypeAdapter => 174,
+            Self::ValidationError => 175,
+            Self::PydanticSerializationError => 176,
+            Self::PydanticUserError => 177,
+            Self::PydanticSchemaGenerationError => 178,
         }
     }
 
@@ -645,6 +667,7 @@ native_types! {
         .sync_iterable()
         .ctor(Constructor::Value(Range::init)),
     Slice("slice")
+        .attrs(super::slice::PySliceImpl::TABLE)
         .builtin()
         .class_getitem()
         .ctor(Constructor::Value(Slice::init)),
@@ -732,6 +755,7 @@ native_types! {
         .attrs(<super::dict_view::PyDictItemsViewImpl as PyAttrs<'static>>::TABLE)
         .sync_iterable(),
     DictValues("dict_values")
+        .attrs(<super::dict_view::DictValuesView as PyAttrs<'static>>::TABLE)
         .sync_iterable(),
     Set("set")
         .attrs(<super::set::PySetImpl as PyAttrs<'static>>::TABLE)
@@ -755,37 +779,43 @@ native_types! {
         .ctor(Constructor::Call(builtin_iter)),
     ListIterator("list_iterator")
         .iterator()
-        .sync_iterable(),
+        .sync_iterable()
+        .attrs(IteratorMethods::TABLE),
     CallableIterator("callable_iterator")
-        .iterator(),
+        .iterator()
+        .attrs(IteratorMethods::TABLE),
     /// Coroutine type for async functions and external futures.
     Coroutine("coroutine"),
     Module("module"),
     /// Marker types like stdout/stderr - displays as "_io.TextIOWrapper"
     TextIOWrapper("_io.TextIOWrapper")
+        .iterator()
         .attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE),
     /// Binary file object returned by `open(..., "rb")`.
     BufferedReader("_io.BufferedReader")
+        .iterator()
         .attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE),
     /// Binary file object returned by write-only binary modes.
     BufferedWriter("_io.BufferedWriter")
+        .iterator()
         .attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE),
     /// Binary file object returned by read/write binary modes.
     BufferedRandom("_io.BufferedRandom")
+        .iterator()
         .attrs(<super::file::PyFileImpl as PyAttrs<'static>>::TABLE),
     /// `io.StringIO`, an in-memory text stream.
     StringIo("_io.StringIO")
         .basetype()
-        .iterator()
         .sync_iterable()
         .ctor(Constructor::Value(StringIo::init))
+        .iterator()
         .attrs(<PyStringIoImpl as PyAttrs<'static>>::TABLE),
     /// `io.BytesIO`, an in-memory binary stream.
     BytesIo("_io.BytesIO")
         .basetype()
-        .iterator()
         .sync_iterable()
         .ctor(Constructor::Value(BytesIo::init))
+        .iterator()
         .attrs(<PyBytesIoImpl as PyAttrs<'static>>::TABLE),
     /// typing module special forms (Any, Optional, Union, etc.) - displays as "typing._SpecialForm"
     SpecialForm("typing._SpecialForm"),
@@ -812,48 +842,59 @@ native_types! {
         .attrs(<super::dir_scan::PyDirEntryImpl as PyAttrs<'static>>::TABLE),
     /// The iterator `os.scandir()` returns.
     ScandirIterator("posix.ScandirIterator")
-        .attrs(<super::dir_scan::PyScandirImpl as PyAttrs<'static>>::TABLE)
+        .sync_iterable()
         .iterator()
-        .sync_iterable(),
+        .attrs(<super::dir_scan::PyScandirImpl as PyAttrs<'static>>::TABLE),
     /// CPython's `generator`: a generator object, and the iterator `os.walk()` and
     /// `Path.walk()` return. The variant name predates generator functions; dumps store it.
     WalkGenerator("generator")
-        .attrs(<PyGeneratorImpl as PyAttrs<'static>>::TABLE)
-        .iterator(),
+        .iterator()
+        .attrs(<PyGeneratorImpl as PyAttrs<'static>>::TABLE),
     TupleIterator("tuple_iterator")
         .iterator()
-        .sync_iterable(),
+        .sync_iterable()
+        .attrs(IteratorMethods::TABLE),
     StrAsciiIterator("str_ascii_iterator")
         .iterator()
-        .sync_iterable(),
+        .sync_iterable()
+        .attrs(IteratorMethods::TABLE),
     StrIterator("str_iterator")
         .iterator()
-        .sync_iterable(),
+        .sync_iterable()
+        .attrs(IteratorMethods::TABLE),
     BytesIterator("bytes_iterator")
         .iterator()
-        .sync_iterable(),
+        .sync_iterable()
+        .attrs(IteratorMethods::TABLE),
     RangeIterator("range_iterator")
         .iterator()
-        .sync_iterable(),
+        .sync_iterable()
+        .attrs(IteratorMethods::TABLE),
     DictKeyIterator("dict_keyiterator")
         .iterator()
-        .sync_iterable(),
+        .sync_iterable()
+        .attrs(IteratorMethods::TABLE),
     DictItemIterator("dict_itemiterator")
         .iterator()
-        .sync_iterable(),
+        .sync_iterable()
+        .attrs(IteratorMethods::TABLE),
     DictValueIterator("dict_valueiterator")
         .iterator()
-        .sync_iterable(),
+        .sync_iterable()
+        .attrs(IteratorMethods::TABLE),
     SetIterator("set_iterator")
         .iterator()
-        .sync_iterable(),
+        .sync_iterable()
+        .attrs(IteratorMethods::TABLE),
     ItertoolsCount("itertools.count")
         .iterator()
         .sync_iterable()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     ItertoolsRepeat("itertools.repeat")
         .iterator()
         .sync_iterable()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     /// A `dataclasses.Field` from a class's `__dataclass_fields__` — displays
     /// as "Field", the name CPython's `Field.__name__` reports.
@@ -871,23 +912,28 @@ native_types! {
     /// `iter(deque(...))` — CPython's `_collections._deque_iterator`.
     DequeIterator("_collections._deque_iterator")
         .iterator()
-        .sync_iterable(),
+        .sync_iterable()
+        .attrs(IteratorMethods::TABLE),
     ItertoolsPairwise("itertools.pairwise")
         .iterator()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     ItertoolsCompress("itertools.compress")
         .iterator()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     ItertoolsIslice("itertools.islice")
         .iterator()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     ItertoolsChain("itertools.chain")
+        .iterator()
         .attrs(<itertools::PyChainImpl as PyAttrs<'static>>::TABLE)
         .class_getitem()
-        .iterator()
         .ctor(Constructor::Typed(itertools::construct)),
     ItertoolsCycle("itertools.cycle")
         .iterator()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     /// The `__dataclass_params__` of a `@dataclass`, named as CPython's
     /// private `dataclasses._DataclassParams` reports itself.
@@ -896,15 +942,19 @@ native_types! {
     MissingType("dataclasses._MISSING_TYPE"),
     ItertoolsTakeWhile("itertools.takewhile")
         .iterator()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     ItertoolsDropWhile("itertools.dropwhile")
         .iterator()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     ItertoolsFilterFalse("itertools.filterfalse")
         .iterator()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     ItertoolsStarMap("itertools.starmap")
         .iterator()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     /// `object`, the root of every class.
     Object("object")
@@ -925,12 +975,15 @@ native_types! {
         .ctor(Constructor::Value(Partial::init)),
     ItertoolsAccumulate("itertools.accumulate")
         .iterator()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     ItertoolsBatched("itertools.batched")
         .iterator()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     ItertoolsZipLongest("itertools.zip_longest")
         .iterator()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     /// `types.GenericAlias`, the type of `list[int]`; qualified like
     /// `functools.partial`, so `type(list[int])` reads `<class 'types.GenericAlias'>`.
@@ -943,31 +996,38 @@ native_types! {
     ItertoolsCombinations("itertools.combinations")
         .iterator()
         .sync_iterable()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     ItertoolsCombinationsWithReplacement("itertools.combinations_with_replacement")
         .iterator()
         .sync_iterable()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     ItertoolsPermutations("itertools.permutations")
         .iterator()
         .sync_iterable()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     ItertoolsProduct("itertools.product")
         .iterator()
         .sync_iterable()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     ItertoolsGroupBy("itertools.groupby")
         .iterator()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     /// The sub-iterator `groupby` yields for each group — CPython's private
     /// `itertools._grouper`, named as such so `type()` matches.
     ItertoolsGrouper("itertools._grouper")
         .iterator()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     /// The iterator `tee()` hands out — CPython's private `itertools._tee`,
     /// which it nonetheless exposes on the module.
     ItertoolsTee("itertools._tee")
         .iterator()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Typed(itertools::construct)),
     /// The read-ahead buffer those iterators share, CPython's
     /// `itertools._tee_dataobject`. Never reachable from Python except as
@@ -1000,13 +1060,15 @@ native_types! {
         .ctor(Constructor::Value(hashlib::blake2s_init)),
     /// The iterator `csv.reader()` returns, CPython's `_csv.reader`.
     CsvReader("_csv.reader")
-        .iterator(),
+        .iterator()
+        .attrs(IteratorMethods::TABLE),
     /// The object `csv.writer()` returns, CPython's `_csv.writer`.
     CsvWriter("_csv.writer")
         .attrs(<super::csv::PyCsvWriterImpl as PyAttrs<'static>>::TABLE),
     /// `csv.DictReader`, a class in CPython and so callable here.
     CsvDictReader("csv.DictReader")
         .iterator()
+        .attrs(IteratorMethods::TABLE)
         .ctor(Constructor::Call(csv::dict_reader_call)),
     /// `csv.DictWriter`, a class in CPython and so callable here.
     CsvDictWriter("csv.DictWriter")
@@ -1034,6 +1096,11 @@ native_types! {
     ForwardRef("annotationlib.ForwardRef")
         .attrs(<super::forward_ref::PyForwardRefImpl as PyAttrs<'static>>::TABLE)
         .ctor(Constructor::Value(ForwardRef::init)),
+    /// `pydantic.TypeAdapter`, a Python class in pydantic: errors name it
+    /// `TypeAdapter`, its repr `pydantic.type_adapter.TypeAdapter`.
+    TypeAdapter("TypeAdapter")
+        .module("pydantic.type_adapter")
+        .ctor(Constructor::Value(TypeAdapter::init)),
     /// The base of every ordinary exception.
     Exception("Exception", BaseException)
         .builtin()
@@ -1269,18 +1336,49 @@ native_types! {
     /// `statistics.StatisticsError`, raised for empty or too-small data sets.
     StatisticsError("statistics.StatisticsError", ValueError)
         .exc(ExcType::StatisticsError),
-    Map("map").builtin().iterator().ctor(Constructor::Call(builtin_map)),
-    Filter("filter").builtin().iterator().ctor(Constructor::Call(builtin_filter)),
+    Map("map")
+        .builtin()
+        .iterator()
+        .attrs(IteratorMethods::TABLE)
+        .ctor(Constructor::Call(builtin_map)),
+    Filter("filter")
+        .builtin()
+        .iterator()
+        .attrs(IteratorMethods::TABLE)
+        .ctor(Constructor::Call(builtin_filter)),
     /// `asyncio.Task`, whose `tp_name` is `_asyncio.Task`. Monty builds tasks only
     /// through `create_task`; calling the class directly is unsupported.
     Task("_asyncio.Task"),
     /// `asyncio.InvalidStateError`, raised by `Task.result()` / `Task.exception()` on a pending task.
     InvalidStateError("asyncio.exceptions.InvalidStateError", Exception)
         .exc(ExcType::InvalidStateError),
-    ClassMethod("classmethod").builtin().basetype().ctor(Constructor::Value(builtin_descriptor::classmethod_init)),
-    StaticMethod("staticmethod").builtin().basetype().ctor(Constructor::Value(builtin_descriptor::staticmethod_init)),
-    MethodDescriptor("method_descriptor").attrs(<NativeMethod as PyAttrs<'static>>::TABLE),
-    Super("super").builtin().basetype().ctor(Constructor::Value(super_new)),
+    ClassMethod("classmethod")
+        .builtin()
+        .basetype()
+        .ctor(Constructor::Value(builtin_descriptor::classmethod_init)),
+    StaticMethod("staticmethod")
+        .builtin()
+        .basetype()
+        .ctor(Constructor::Value(builtin_descriptor::staticmethod_init)),
+    MethodDescriptor("method_descriptor")
+        .attrs(<NativeMethod as PyAttrs<'static>>::TABLE),
+    Super("super")
+        .builtin()
+        .basetype()
+        .ctor(Constructor::Value(super_new)),
+    /// `pydantic_core.ValidationError`, carrying its line errors as plain data.
+    ValidationError("pydantic_core._pydantic_core.ValidationError", ValueError)
+        .exc(ExcType::ValidationError)
+        .attrs(<pydantic::errors::ValidationMethods as PyAttrs<'static>>::TABLE),
+    /// `pydantic_core.PydanticSerializationError`, for a value with no JSON form.
+    PydanticSerializationError("pydantic_core._pydantic_core.PydanticSerializationError", ValueError)
+        .exc(ExcType::PydanticSerializationError),
+    /// `pydantic.errors.PydanticUserError`, the base of pydantic's API-misuse errors.
+    PydanticUserError("pydantic.errors.PydanticUserError", RuntimeError)
+        .exc(ExcType::PydanticUserError),
+    /// `pydantic.errors.PydanticSchemaGenerationError`, for a type with no schema.
+    PydanticSchemaGenerationError("pydantic.errors.PydanticSchemaGenerationError", PydanticUserError)
+        .exc(ExcType::PydanticSchemaGenerationError),
 }
 
 #[cfg(test)]

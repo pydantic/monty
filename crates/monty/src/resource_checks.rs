@@ -110,40 +110,6 @@ pub fn check_div_size(dividend_bits: u64, tracker: &ResourceTracker) -> Result<(
     check_estimated_size(estimate_bits_to_bytes(dividend_bits), tracker)
 }
 
-/// Pre-checks that a string/bytes replace won't exceed resource limits before allocating.
-///
-/// Expanding replacements use the maximum possible match count. Shrinking
-/// replacements use `input_len`, since zero matches still copies the full input.
-pub fn check_replace_size(
-    input_len: usize,
-    old_len: usize,
-    new_len: usize,
-    count: i64,
-    tracker: &ResourceTracker,
-) -> Result<(), ResourceError> {
-    let estimated = if new_len < old_len {
-        input_len
-    } else {
-        // Empty pattern (old_len == 0): inserts before each element + after the last = input_len + 1
-        let max_replacements = input_len
-            .checked_div(old_len)
-            .unwrap_or_else(|| input_len.saturating_add(1));
-
-        let replacements = if count < 0 {
-            max_replacements
-        } else {
-            max_replacements.min(usize::try_from(count).unwrap_or(usize::MAX))
-        };
-
-        // Result = input_len - (replacements * old_len) + (replacements * new_len)
-        let removed = replacements.saturating_mul(old_len);
-        let added = replacements.saturating_mul(new_len);
-        input_len.saturating_sub(removed).saturating_add(added)
-    };
-
-    check_estimated_size(estimated, tracker)
-}
-
 /// Pre-checks the reallocation a push into a full `Value` buffer causes,
 /// dropping `item` if the container cannot grow.
 ///

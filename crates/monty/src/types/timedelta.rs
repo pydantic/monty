@@ -13,6 +13,7 @@ use std::{
 
 use jiff::SignedDuration;
 use monty_macros::pyattrs;
+use monty_types::MontyTimeDelta;
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{Signed, ToPrimitive, Zero};
@@ -116,6 +117,17 @@ pub(crate) fn components(delta: &TimeDelta) -> (i32, i32, i32) {
         i32::try_from(seconds).expect("seconds are bounded by one day"),
         i32::try_from(micros).expect("microseconds are bounded by one second"),
     )
+}
+
+/// The host-value form of a timedelta: CPython's normalised `days`, `seconds` and `microseconds`.
+#[must_use]
+pub(crate) fn to_monty_timedelta(delta: &TimeDelta) -> MontyTimeDelta {
+    let (days, seconds, microseconds) = components(delta);
+    MontyTimeDelta {
+        days,
+        seconds,
+        microseconds,
+    }
 }
 
 /// Returns the duration as total microseconds.

@@ -238,6 +238,32 @@ try:
 except IndexError as e:
     assert str(e) == 'no such group'
 
+# === start(), end() and span() take group names too ===
+assert m.start('first') == 0
+assert m.end('first') == 5
+assert m.span('second') == (6, 11)
+m = re.search(r'(?P<first>\w+)?@(?P<second>\w+)', '@host')
+assert m is not None
+assert m.start('first') == -1
+assert m.end('first') == -1
+assert m.span('first') == (-1, -1)
+assert m.span('second') == (1, 5)
+for method in (m.start, m.end, m.span):
+    try:
+        method('nonexistent')
+        assert False, 'non-existent named group should raise IndexError'
+    except IndexError as e:
+        assert str(e) == 'no such group'
+# Names built at runtime past the inline string capacity are heap strings
+m = re.search(r'(?P<a_long_group_name>\w+)', 'word')
+assert m is not None
+assert m.span('a_long_' + 'group_name') == (0, 4)
+try:
+    m.start('a_long_' + 'missing_name')
+    assert False, 'non-existent named group should raise IndexError'
+except IndexError as e:
+    assert str(e) == 'no such group'
+
 # === m.group() with multiple arguments ===
 m = re.search(r'(\w+)\s+(\w+)\s+(\w+)', 'a b c')
 assert m is not None

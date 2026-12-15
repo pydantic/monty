@@ -175,6 +175,8 @@ fn shallow_copy(value: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
                 let settings = *context.get(vm.heap);
                 Ok(Value::allocate(settings, vm.heap))
             }
+            // A new adapter over the same validators, as pydantic's copy is.
+            HeapReadOutput::TypeAdapter(adapter) => adapter.allocate_like(vm),
             _ => unreachable!("`classify` said this type is rebuilt, so `shallow_copy` must rebuild it"),
         },
     }
@@ -251,6 +253,9 @@ pub(crate) fn deep_copy(source: &Value, memo: &mut Memo, vm: &mut VM<'_>) -> Run
                 let settings = *context.get(vm.heap);
                 Ok(Value::allocate(settings, vm.heap))
             }
+            // A new adapter over the same validators: pydantic copies the
+            // adapter's attributes, and Monty's validators hold nothing mutable.
+            HeapReadOutput::TypeAdapter(adapter) => adapter.allocate_like(vm),
             _ => unreachable!("`classify` said this type is rebuilt, so `deep_copy` must rebuild it"),
         },
     }?;
@@ -313,6 +318,7 @@ fn classify<'h>(output: &HeapReadOutput<'h>, vm: &VM<'h>) -> Copyability {
         | HeapReadOutput::Random(_)
         | HeapReadOutput::StringIo(_)
         | HeapReadOutput::BytesIo(_)
+        | HeapReadOutput::TypeAdapter(_)
         | HeapReadOutput::DecimalContext(_) => Copyability::Rebuilt,
         HeapReadOutput::Tuple(_) | HeapReadOutput::FrozenSet(_) | HeapReadOutput::Super(_) => Copyability::ShallowShared,
         // CPython's cache wrappers share their state through both copy operations.

@@ -1,0 +1,41 @@
+operator: accept native ints in `index` and native sequences in `concat` and `iconcat`.
+Monty's native types do not expose dunder methods as attributes, so `(1).__index__` and `hasattr([], '__getitem__')`
+fail. `index` returns `int(a)` for an `int` or `bool`, as C's `_operator.index` does, and checks that `__index__`
+returned an `int` with C's message, converting a `bool` result to `int` as C does. The concatenation check also
+accepts `str`, `bytes`, `list` and `tuple`.
+TODO: drop once native types expose `__index__` and `__getitem__`.
+
+--- a/operator.py
++++ b/operator.py
+@@ -94,7 +94,12 @@
+ 
+ def index(a):
+     "Same as a.__index__()."
+-    return a.__index__()
++    if isinstance(a, int):
++        return int(a)
++    res = a.__index__()
++    if not isinstance(res, int):
++        raise TypeError('%s.__index__() must return an int, not %s' % (type(a).__name__, type(res).__name__))
++    return int(res)
+ 
+ def inv(a):
+     "Same as ~a."
+@@ -153,7 +158,7 @@
+ 
+ def concat(a, b):
+     "Same as a + b, for a and b sequences."
+-    if not hasattr(a, '__getitem__'):
++    if not (isinstance(a, (str, bytes, list, tuple)) or hasattr(a, '__getitem__')):
+         msg = "'%s' object can't be concatenated" % type(a).__name__
+         raise TypeError(msg)
+     return a + b
+@@ -356,7 +361,7 @@
+ 
+ def iconcat(a, b):
+     "Same as a += b, for a and b sequences."
+-    if not hasattr(a, '__getitem__'):
++    if not (isinstance(a, (str, bytes, list, tuple)) or hasattr(a, '__getitem__')):
+         msg = "'%s' object can't be concatenated" % type(a).__name__
+         raise TypeError(msg)
+     a += b

@@ -184,13 +184,13 @@ impl MontyRepl {
     /// Whether this session has cached any file modules, including bundled Python modules.
     #[must_use]
     pub fn has_cached_file_modules(&self) -> bool {
-        !self.state.modules.is_empty()
+        self.state.modules.has_file_modules(&self.heap)
     }
 
     /// Whether this session has cached a file module of this name, including vendored Python modules.
     #[must_use]
     pub fn is_file_module_cached(&self, module: &str) -> bool {
-        self.state.modules.get_id(module).is_some()
+        self.state.modules.is_file_module_cached(module, &self.heap)
     }
 
     /// Returns the virtual path and source of a cached file module, if recorded.

@@ -1520,6 +1520,17 @@ fn time_conversions_reshape_the_hosts_answer() {
     }
 }
 
+#[test]
+fn utcnow_converts_the_host_clock_to_a_naive_utc_datetime() {
+    let (func, args, result) = run_oscall_with_result(
+        "from datetime import datetime\ndatetime.utcnow() == datetime(1970, 1, 1, microsecond=123456)",
+        MontyObject::float(0.123_456_789),
+    );
+    assert_eq!(func, "time.time");
+    assert_eq!(args, vec![MontyObject::string("time.time")]);
+    assert_eq!(result, MontyObject::bool(true));
+}
+
 /// The process clocks follow their own policy, so they never reach the host.
 #[test]
 fn process_time_does_not_reach_the_host() {

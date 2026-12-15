@@ -23,7 +23,7 @@ use crate::{
     },
     types::{
         LazyHeapSet, Type, TypeRef,
-        list::repr_items_fmt,
+        repr::repr_items_fmt,
         slice::{normalize_sequence_index, value_to_i64_bound},
         str::PyStr,
     },
@@ -988,7 +988,7 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Deque> {
 
 pub(crate) struct PyDequeImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__iter__))]
 impl<'heap> PyAttrs<'heap> for PyDequeImpl {
     type Receiver = HeapObjectRead<'heap, Deque>;
 

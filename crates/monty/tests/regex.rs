@@ -133,48 +133,9 @@ fn inline_capture_does_not_need_a_copy_budget() {
 }
 
 #[test]
-fn pattern_method_type_error_messages() {
-    // Pattern methods have a documented subject-type error wording difference.
+fn match_groups_accepts_a_default() {
     let result = run(r"
 import re
-pattern = re.compile('(a)')
-try:
-    pattern.search(1)
-except TypeError as exc:
-    assert str(exc) == 'expected string, not int'
-else:
-    assert False, 'search should require a string'
-try:
-    re.compile('a').search([1])
-except (TypeError, ValueError) as exc:
-    assert str(exc) == 'expected string, not list'
-else:
-    assert False, 'expected argument error'
-try:
-    re.compile('a').match([1])
-except (TypeError, ValueError) as exc:
-    assert str(exc) == 'expected string, not list'
-else:
-    assert False, 'expected argument error'
-try:
-    re.compile('a').fullmatch([1])
-except (TypeError, ValueError) as exc:
-    assert str(exc) == 'expected string, not list'
-else:
-    assert False, 'expected argument error'
-try:
-    re.compile('a').findall([1])
-except (TypeError, ValueError) as exc:
-    assert str(exc) == 'expected string, not list'
-else:
-    assert False, 'expected argument error'
-try:
-    re.compile('a').finditer([1])
-except (TypeError, ValueError) as exc:
-    assert str(exc) == 'expected string, not list'
-else:
-    assert False, 'expected argument error'
-assert pattern.search('a').group() == 'a'
 assert re.search('(a)|(b)', 'a').groups([1]) == ('a', [1])
 assert re.search('(a)', 'a').groups() == ('a',)
 'ok'

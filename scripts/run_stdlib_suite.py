@@ -17,6 +17,11 @@ import sys as _monty_sys
 
 
 def _monty_run_unittest(cls, method):
+    test = getattr(cls, method)
+    if getattr(cls, '__unittest_skip__', False) or getattr(test, '__unittest_skip__', False):
+        why = getattr(cls, '__unittest_skip_why__', '') or getattr(test, '__unittest_skip_why__', '')
+        print(f'Monty skipped test {cls.__name__}.{method}: {why}')
+        return
     case = cls(method)
     errors = []
     primary_failed = True

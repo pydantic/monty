@@ -16,7 +16,7 @@ because the interpreter implements no such operation.
 
 !!! note
 
-    If you want Monty combined with OS-level isolation, see [Commercial Support](server.md), the commercial version of Monty.
+    If you want sandboxed code to run off your machines, see [Agent Sandboxes](server.md), Monty hosted in Pydantic Logfire.
 
 In practice that means:
 

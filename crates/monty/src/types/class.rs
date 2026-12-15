@@ -122,7 +122,7 @@ impl Class {
 
     /// Boundary identity of the class, generated and stored on first use so
     /// repeated crossings (and dump/restore) observe the same id. Only
-    /// `Heap::boundary_uuid` may call this: it also indexes the new id.
+    /// `HeapReader::boundary_uuid` may call this: it also indexes the new id.
     pub(crate) fn boundary_uuid(&mut self) -> MontyUuid {
         *self.uuid.get_or_insert_with(create_uuid)
     }

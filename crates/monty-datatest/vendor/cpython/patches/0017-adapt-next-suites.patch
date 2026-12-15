@@ -5,21 +5,7 @@ requiring unsupported APIs or CPython-only fixtures.
 
 --- a/test/support/__init__.py
 +++ b/test/support/__init__.py
-@@ -628,9 +628,13 @@
- is_wasm32 = is_emscripten or is_wasi
- 
- def skip_emscripten_stack_overflow():
-+    if sys.platform == 'monty':
-+        return _id
-     return unittest.skipIf(is_emscripten, "Exhausts stack on Emscripten")
- 
- def skip_wasi_stack_overflow():
-+    if sys.platform == 'monty':
-+        return _id
-     return unittest.skipIf(is_wasi, "Exhausts stack on WASI")
- 
- is_apple_mobile = sys.platform in {"ios", "tvos", "watchos"}
-@@ -1294,6 +1298,9 @@
+@@ -1305,6 +1305,9 @@
      -M) runs in a subprocess, so that the memory it uses and the address space
      it fragments are released when it ends.  A dummy run stays in the process.
      """
@@ -29,16 +15,7 @@ requiring unsupported APIs or CPython-only fixtures.
      def decorator(f):
          from test.support import isolation
  
-@@ -1378,6 +1385,8 @@
-     """
-     Decorator for tests only applicable on CPython.
-     """
-+    if sys.platform == 'monty':
-+        return test  # The Monty runner excludes implementation-specific methods.
-     return impl_detail(cpython=True)(test)
- 
- def impl_detail(msg=None, **guards):
-@@ -2890,6 +2899,8 @@
+@@ -2953,6 +2956,8 @@
  
      Prefer run_with_limited_c_stack() for tests recursing to a fixed depth.
      """

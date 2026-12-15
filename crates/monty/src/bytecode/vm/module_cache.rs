@@ -1,21 +1,16 @@
-//! The session's modules imported from `.py` files: CPython's `sys.modules`,
-//! restricted to file modules.
+//! The session's native, vendored and file modules. Host modules are not cached.
 
 use std::collections::BTreeMap;
 
 use crate::{
-    heap::{ContainsHeap, DropWithContext, HeapId},
+    heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapId},
     intern::StringId,
     value::Value,
 };
 
-/// Modules imported from files this session, by fully-qualified dotted name.
-///
-/// Each file runs once: a later import of the name binds the cached module. A
-/// module is cached before its body runs, so a circular import binds it partly
-/// initialised, and dropped again if the body raises, so the next import retries.
-/// Native and host modules are never cached; vendored CPython modules are cached like
-/// file modules. Every `HeapId` is OWNED.
+/// Modules imported in this session, by canonical dotted name. Every `HeapId` is owned.
+/// File modules are cached before their body runs, so circular imports see the partial
+/// module. A failed import removes the entry so the next import retries.
 // TODO: back a live `sys.modules` dict with this, and add `importlib.reload`.
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ModuleCache(BTreeMap<String, CachedModule>);
@@ -33,10 +28,19 @@ struct CachedModule {
 }
 
 impl ModuleCache {
-    /// Whether no file module is cached: a session that never imported one
-    /// skips the module checks on every `__init__` return.
+    /// Whether no module is cached.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// Whether any cached module came from a file, including vendored source.
+    pub fn has_file_modules(&self, heap: &Heap) -> bool {
+        self.0.values().any(|cached| is_file_module(heap, cached.module))
+    }
+
+    /// Whether `name` identifies a cached file module.
+    pub fn is_file_module_cached(&self, name: &str, heap: &Heap) -> bool {
+        self.get_id(name).is_some_and(|id| is_file_module(heap, id))
     }
 
     /// An owned reference to the module cached as `name`.
@@ -52,12 +56,21 @@ impl ModuleCache {
         self.0.get(name).map(|cached| cached.module)
     }
 
-    /// Caches the borrowed `module` as `name` before its body runs, taking a reference to it.
-    pub fn insert(&mut self, name: String, module: HeapId, heap: &mut impl ContainsHeap) {
+    /// Caches a fully initialized native module, taking a reference to it.
+    pub fn insert_native(&mut self, name: &str, module: HeapId, heap: &mut impl ContainsHeap) {
+        self.insert(name.to_owned(), module, false, heap);
+    }
+
+    /// Caches a file module before its body runs, taking a reference to it.
+    pub fn insert_file(&mut self, name: String, module: HeapId, heap: &mut impl ContainsHeap) {
+        self.insert(name, module, true, heap);
+    }
+
+    fn insert(&mut self, name: String, module: HeapId, initializing: bool, heap: &mut impl ContainsHeap) {
         heap.heap().inc_ref(module);
         let cached = CachedModule {
             module,
-            initializing: true,
+            initializing,
             source: None,
         };
         if let Some(old) = self.0.insert(name, cached) {
@@ -109,6 +122,11 @@ impl ModuleCache {
             !cached.initializing
         });
     }
+}
+
+/// A file module has its own globals dict, even in dumps that omit the source ID.
+fn is_file_module(heap: &Heap, id: HeapId) -> bool {
+    matches!(heap.get(id), HeapData::Module(module) if module.namespace().is_some())
 }
 
 impl<C: ContainsHeap> DropWithContext<C> for ModuleCache {

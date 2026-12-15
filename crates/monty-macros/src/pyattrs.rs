@@ -43,7 +43,7 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
         arms.push(quote!(#cfg #key => Some(Self::TABLE.entries[AttrIndex::#name as usize].1)));
         Ok(())
     };
-    let method_entry = |name: &syn::Ident, call: TokenStream| {
+    let method_entry = |name: &syn::Ident, call: TokenStream, projection: &TokenStream| {
         quote! {
             crate::py_attrs::AttrDef::Method(|this, args, vm| {
                 let Some(receiver) = (#projection) else {
@@ -60,7 +60,13 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
         }
         for adapter in options.parse_args_with(Punctuated::<syn::Ident, syn::Token![,]>::parse_terminated)? {
             let (name, call) = trait_adapter(&adapter)?;
-            register(&name, method_entry(&name, call), TokenStream::new())?;
+            // Tuple subclasses and directory walks use a different payload from the table's receiver.
+            let receiver = if name == "DunderIter" || name == "DunderNext" {
+                quote!(Some(this))
+            } else {
+                projection.clone()
+            };
+            register(&name, method_entry(&name, call, &receiver), TokenStream::new())?;
         }
     }
 
@@ -104,7 +110,7 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
                 let handler = &method.sig.ident;
                 let key = quote!(crate::intern::StaticStrings::#name);
                 let definition = match kind {
-                    Kind::Method => method_entry(&name, quote!(<#owner>::#handler(receiver, args, vm))),
+                    Kind::Method => method_entry(&name, quote!(<#owner>::#handler(receiver, args, vm)), &projection),
                     Kind::ClassMethod => quote! {
                         crate::py_attrs::AttrDef::ClassMethod(|this, args, vm| <#owner>::#handler(#key, this, args, vm))
                     },
@@ -147,6 +153,7 @@ fn trait_adapter(adapter: &syn::Ident) -> syn::Result<(syn::Ident, TokenStream)>
     let (key, arity, call): (_, usize, _) = match adapter.to_string().as_str() {
         "__len__" => ("DunderLen", 0, quote!(#ops::length(receiver, vm))),
         "__iter__" => ("DunderIter", 0, quote!(#py_trait::py_iter(receiver, vm))),
+        "__next__" => ("DunderNext", 0, quote!(#ops::next(receiver, vm))),
         "__repr__" => ("DunderRepr", 0, quote!(#ops::repr(this, vm))),
         "__str__" => ("DunderStr", 0, quote!(#py_trait::py_str(receiver, vm))),
         "__hash__" => ("DunderHash", 0, quote!(#ops::hash(receiver, vm))),
@@ -246,6 +253,7 @@ fn project_receiver(ty: &Type) -> syn::Result<TokenStream> {
     };
     let segment = path.path.segments.last().expect("type paths are nonempty");
     let (variant, value) = match segment.ident.to_string().as_str() {
+        "PyValue" => return Ok(quote!(Some(this))),
         "PyStr" => (quote!(Str), quote!(value)),
         "PyBytes" => (quote!(Bytes), quote!(value)),
         "PyInt" => (quote!(Int), quote!(value)),
@@ -352,6 +360,11 @@ mod tests {
             (
                 "pytrait_adapters(__iter__, __iter__)",
                 "",
+                "duplicate Python attribute name",
+            ),
+            (
+                "pytrait_adapters(__next__)",
+                "#[pymethod(DunderNext)] fn next() {}",
                 "duplicate Python attribute name",
             ),
             (

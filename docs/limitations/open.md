@@ -107,8 +107,8 @@ Everything else raises `AttributeError`, including: `truncate()`,
     They raise `NotImplementedError: iterating an unread _io.TextIOWrapper cannot suspend in this synchronous context; call seek(0) first to load it`
     (`_io.BufferedReader` in binary mode).
     This also applies when they consume the file through `map` or `filter`.
-    Use `next()`, a `for` loop, a comprehension, or a [collection constructor that accepts lines](iter.md), such as
-    `list(f)`, `tuple(f)`, `set(f)`, `frozenset(f)`, `collections.deque(f)`, or `collections.Counter(f)`.
+    Use `next(f)`, `f.__next__()`, a `for` loop, a comprehension, or a [collection constructor that accepts lines](iter.md),
+    such as `list(f)`, `tuple(f)`, `set(f)`, `frozenset(f)`, `collections.deque(f)`, or `collections.Counter(f)`.
     To use a synchronous consumer, load the buffer first with a read or `seek()`.
 - `close()` releases the cached buffer (matching CPython), returning its memory
     when no other value, such as `data = f.read()`, retains it.

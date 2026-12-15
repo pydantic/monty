@@ -611,6 +611,8 @@ make test-memory-model-checks Run rust tests with memory-model-checks enabled - 
 make test-ref-count-return Run rust tests with ref-count-return enabled
 make test-cases           Run Monty's test cases on both interpreters
 make test-cpython         Type-check and run the enabled upstream CPython suites
+make test-pydantic        Run the pinned upstream Pydantic cases on Monty and stock CPython pytest
+make prepare-pydantic-tests  Recreate the pristine reference and patched sandbox trees for test-pydantic
 make test-type-checking   Run rust tests on monty-type-checking
 make pytest               Run Python tests with pytest
 make test-py              Build the python package (debug profile) and run tests

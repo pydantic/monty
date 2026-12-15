@@ -160,7 +160,7 @@ impl VM<'_> {
         };
         defer_drop!(parent_module, this);
         this.import_file_submodule(parent_module, base)
-            .expect("the module cache holds only file modules")
+            .unwrap_or_else(|| Err(ExcType::module_not_found_error(base, Some(parent))))
     }
 
     /// The absolute name of the package `level` dots name from the current frame's package.
@@ -371,7 +371,7 @@ impl VM<'_> {
         let namespace = self.module_namespace(name, path);
         let module = Module::file(name.to_owned(), namespace, path.to_owned());
         let module_id = self.heap.allocate(HeapData::Module(Box::new(module)));
-        self.modules.insert(name.to_owned(), module_id, self.heap);
+        self.modules.insert_file(name.to_owned(), module_id, self.heap);
         self.may_have_unfinished_imports = true;
         self.push(Value::Ref(module_id));
 
@@ -469,10 +469,9 @@ impl VM<'_> {
     }
 
     /// The file module on top of the operand stack, where an import pushes it
-    /// before running its body, with its dotted name. Checked on every
-    /// `__init__` return too, so an empty cache answers before touching the heap.
+    /// before running its body, with its dotted name. Also checked on `__init__` returns.
     fn file_module_on_stack(&self) -> Option<(HeapId, String)> {
-        if self.modules.is_empty() {
+        if !self.may_have_unfinished_imports || self.modules.is_empty() {
             return None;
         }
         let id = self.stack.last()?.ref_id()?;

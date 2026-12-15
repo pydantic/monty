@@ -878,6 +878,8 @@ pub struct VM<'h> {
     /// maintain it. Not serialized: it is reconstructed from the active frame
     /// count, excluding root and frozen frames, on `restore` and async switches.
     recursion_depth: usize,
+    /// Active native walk levels charged by `recursion_guard_capped`; cannot suspend.
+    capped_recursion_depth: usize,
     /// Steps taken by native list walks, shared across recursive comparisons.
     list_iteration_steps: usize,
     /// Active implementation frames, independently bounded and reconstructed on restore/task switches.
@@ -945,6 +947,7 @@ impl<'h> VM<'h> {
             pending_effect: None,
             pending_lookup_effect: None,
             recursion_depth: 0,
+            capped_recursion_depth: 0,
             list_iteration_steps: 0,
             frozen_frame_depth: 0,
             namespace_scratch: Vec::new(),
@@ -1024,6 +1027,7 @@ impl<'h> VM<'h> {
             pending_effect: snapshot.pending_effect,
             pending_lookup_effect: snapshot.pending_lookup_effect,
             recursion_depth: current_frame_depth,
+            capped_recursion_depth: 0,
             list_iteration_steps: 0,
             frozen_frame_depth: current_frozen_depth,
             namespace_scratch: Vec::new(),
@@ -2146,11 +2150,30 @@ impl<'h> VM<'h> {
         }
     }
 
-    /// Loads a native module before consulting the file cache, vendored sources or host.
+    /// Resolves native names before looking for vendored, file or host modules.
     pub(super) fn import_absolute(&mut self, name: &str, static_name: Option<StaticStrings>) -> RunResult<CallResult> {
-        match static_name.and_then(StandardLib::from_static) {
-            Some(module) => Ok(CallResult::Value(Value::Ref(module.create(self)))),
+        match static_name.and_then(|name| self.import_native(name)) {
+            Some(id) => Ok(CallResult::Value(Value::Ref(id))),
             None => self.import_top_level(name),
+        }
+    }
+
+    /// Returns an owned reference if `name` is native. `os.path` and `posixpath` share one entry.
+    pub(crate) fn import_native(&mut self, name: StaticStrings) -> Option<HeapId> {
+        let module = StandardLib::from_static(name)?;
+        let key = if module == StandardLib::OsPath {
+            StaticStrings::Posixpath
+        } else {
+            name
+        }
+        .into();
+        if let Some(id) = self.modules.get_id(key) {
+            self.heap.inc_ref(id);
+            Some(id)
+        } else {
+            let id = module.create(self);
+            self.modules.insert_native(key, id, self.heap);
+            Some(id)
         }
     }
 

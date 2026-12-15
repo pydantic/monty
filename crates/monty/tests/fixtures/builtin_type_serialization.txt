@@ -107,3 +107,4 @@ ClassMethod 170
 StaticMethod 171
 MethodDescriptor 172
 Super 173
+TypeAdapter 174

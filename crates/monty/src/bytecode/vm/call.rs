@@ -1001,7 +1001,7 @@ impl<'h> VM<'h> {
         let (namespace, this) = namespace_guard.as_parts_mut();
 
         // 2. Bind arguments to parameters
-        func.signature.bind(args, defaults, this, func.name, namespace)?;
+        func.signature.bind(args, defaults, this, func.qualname(), namespace)?;
 
         // 3. Install owned cells and captured free-var cells at their slots.
         this.install_closure_cells(func, cells, namespace);
@@ -1031,7 +1031,7 @@ impl<'h> VM<'h> {
     ) -> Result<CallResult, RunError> {
         let mut locals_guard = DropGuard::new(Vec::with_capacity(func.namespace_size), self);
         let (locals, this) = locals_guard.as_parts_mut();
-        func.signature.bind(args, defaults, this, func.name, locals)?;
+        func.signature.bind(args, defaults, this, func.qualname(), locals)?;
         this.install_closure_cells(func, cells, locals);
         let (locals, this) = locals_guard.into_parts();
         Ok(CallResult::Value(this.create_generator(func_id, locals, globals)))
@@ -1108,7 +1108,7 @@ impl<'h> VM<'h> {
         let (namespace, this) = namespace_guard.as_parts_mut();
 
         // 2. Bind arguments to parameters
-        func.signature.bind(args, defaults, this, func.name, namespace)?;
+        func.signature.bind(args, defaults, this, func.qualname(), namespace)?;
 
         // 3. Install owned cells and captured free-var cells at their slots.
         this.install_closure_cells(func, cells, namespace);
