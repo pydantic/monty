@@ -3,8 +3,10 @@
 # skip-cpython-windows = true
 # ///
 # CPython on Windows defaults text I/O to cp1252, which can't encode é.
+import io
 import json
 import sys
+from decimal import Decimal
 
 is_monty = sys.platform == 'monty'
 
@@ -291,3 +293,49 @@ with open(path, 'w') as f:
     assert json.dump(obj=[1], fp=f) is None
 with open(path) as f:
     assert json.load(fp=f) == [1]
+
+# === load with decode hooks ===
+hooks_path = root / 'hooks.json'
+hooks_path.write_text('{"nums": [1, 1.5, Infinity], "nested": {"k": 2}}')
+
+# Unread text file (suspends for buffer load, replays with hooks)
+with open(hooks_path) as f:
+    loaded = json.load(
+        f,
+        object_hook=lambda d: ('obj', d),
+        array_hook=tuple,
+        parse_int=lambda s: int(s) * 10,
+        parse_float=Decimal,
+        parse_constant=str.lower,
+    )
+assert loaded == ('obj', {'nums': (10, Decimal('1.5'), 'infinity'), 'nested': ('obj', {'k': 20})})
+
+# Unread binary file with hooks
+with open(hooks_path, 'rb') as f:
+    loaded_bin = json.load(f, object_hook=lambda d: ('bin', d), array_hook=tuple)
+assert loaded_bin == ('bin', {'nums': (1, 1.5, float('inf')), 'nested': ('bin', {'k': 2})})
+
+# Already-buffered file with hooks
+with open(hooks_path) as f:
+    assert f.read(1) == '{'
+    f.seek(0)
+    assert json.load(f, array_hook=tuple) == {'nums': (1, 1.5, float('inf')), 'nested': {'k': 2}}
+
+# StringIO / BytesIO and duck-typed reader with hooks
+assert json.load(io.StringIO('[10, 20, 30]'), array_hook=tuple) == (10, 20, 30)
+assert json.load(io.BytesIO(b'{"a": [1.5]}'), object_hook=lambda d: ('io', d), parse_float=Decimal) == (
+    'io',
+    {'a': [Decimal('1.5')]},
+)
+assert json.load(Reader('{"x": [1, 2]}'), object_hook=lambda d: list(d.items()), array_hook=tuple) == [
+    ('x', (1, 2)),
+]
+
+# File errors still surface before hooks run
+closed_f = open(hooks_path)
+closed_f.close()
+try:
+    json.load(closed_f, object_hook=lambda d: d)
+    assert False, 'expected ValueError on closed file'
+except ValueError as exc:
+    assert str(exc) == 'I/O operation on closed file.'

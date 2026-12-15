@@ -442,18 +442,16 @@
 
 # The C cases cover Monty's sole JSON implementation.
 [suites."test_json/test_decode.py".exclude]
-"test.test_json.test_decode.TestCDecode.test_array_hook" = "Monty does not support the array_hook option."
-"test.test_json.test_decode.TestCDecode.test_load_array_hook" = "Monty does not support the array_hook option."
+"test.test_json.test_decode.TestCDecode.test_array_hook" = "Monty does not implement frozendict."
 "test.test_json.test_decode.TestCDecode.test_explicit_cls_skips_json_decoder_default" = "Monty does not provide unittest.mock or accept a custom decoder class."
 "test.test_json.test_decode.TestCDecode.test_keys_reuse" = "Monty does not expose json.decoder."
 "test.test_json.test_decode.TestCDecode.test_limit_int" = "The CPython fixture changes the process-wide integer digit limit, which is fixed in Monty."
 "test.test_json.test_decode.TestCDecode.test_negative_index" = "Monty does not expose JSONDecoder."
-"test.test_json.test_decode.TestCDecode.test_object_hook" = "Monty does not accept object_hook."
 "test.test_json.test_decode.TestCDecode.test_object_pairs_hook" = "Monty does not accept object_pairs_hook or provide OrderedDict."
 "test.test_json.test_decode.TestCDecode.test_string_with_utf8_bom" = "Monty does not expose the utf-8-sig codec used to build the fixture."
 "test.test_json.test_decode.TestCDecode.test_unterminated_string" = "Monty does not expose JSONDecoder."
-"test.test_json.test_decode.TestPyDecode.test_array_hook" = "Monty does not support the array_hook option."
-"test.test_json.test_decode.TestPyDecode.test_load_array_hook" = "Monty does not support the array_hook option."
+"test.test_json.test_decode.TestPyDecode.test_array_hook" = "Duplicates the C case on Monty."
+"test.test_json.test_decode.TestPyDecode.test_load_array_hook" = "Duplicates the C case on Monty."
 "test.test_json.test_decode.TestPyDecode.test_bytes" = "Duplicates the C case on Monty."
 "test.test_json.test_decode.TestPyDecode.test_constant_invalid_case" = "Duplicates the C case on Monty."
 "test.test_json.test_decode.TestPyDecode.test_decimal" = "Duplicates the C case on Monty."

@@ -624,6 +624,8 @@ pub enum StaticStrings {
     Args,
     /// `sys.argv` attribute.
     Argv,
+    /// Kwarg name `array_hook` — `json.loads()` / `json.load()`.
+    ArrayHook,
     /// `as_integer_ratio()` method on `int`, `float`, and `Decimal`.
     AsIntegerRatio,
     /// `Path.as_posix()` method, answered without host I/O.
@@ -2554,6 +2556,8 @@ pub enum StaticStrings {
     Obj,
     /// Kwarg name `object` — `str(object=...)`, `itertools.repeat(object=...)`.
     Object,
+    /// Kwarg name `object_hook` — `json.loads()` / `json.load()`.
+    ObjectHook,
     /// `timezone(offset=...)` constructor kwarg.
     Offset,
     /// Kwarg name `old` — `str.replace(old=...)`, `bytes.replace(old=...)`.
@@ -2618,11 +2622,11 @@ pub enum StaticStrings {
     Parents,
     /// `random.paretovariate()` function.
     Paretovariate,
-    /// Kwarg name `parse_constant` — `json.loads()`.
+    /// Kwarg name `parse_constant` — `json.loads()` / `json.load()`.
     ParseConstant,
-    /// Kwarg name `parse_float` — `json.loads()`.
+    /// Kwarg name `parse_float` — `json.loads()` / `json.load()`.
     ParseFloat,
-    /// Kwarg name `parse_int` — `json.loads()`.
+    /// Kwarg name `parse_int` — `json.loads()` / `json.load()`.
     ParseInt,
     /// `functools.partial` type.
     Partial,
