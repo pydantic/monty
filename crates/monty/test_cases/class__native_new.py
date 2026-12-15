@@ -72,7 +72,8 @@ class Plain:
 
 
 class Child(Plain):
-    def __init__(self, value):
+    # CPython keeps object allocation despite the inherited int.__new__ signature.
+    def __init__(self, value):  # pyright: ignore[reportInconsistentConstructor]
         self.value = value
 
 

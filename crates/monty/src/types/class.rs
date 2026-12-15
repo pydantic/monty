@@ -17,8 +17,8 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::{HashValue, identity_hash},
     heap::{
-        BorrowedHeapReadMut, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadMut,
-        HeapReader, heap_read_ref_as_field_mut,
+        BorrowedHeapReadMut, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapPayload,
+        HeapReadMut, HeapReader, heap_read_ref_as_field_mut,
     },
     intern::{Interns, StaticStrings, StringId},
     types::{Tuple, Union, str::PyStr, r#type::bind_init_subclass},
@@ -215,19 +215,15 @@ impl Class {
 /// A bare native `__new__` leaves the primary base's allocator in place.
 /// If a base uses Python dispatch, it calls the most derived class's member.
 pub(crate) fn new_override<'v>(class_id: HeapId, vm: &'v VM<'_>) -> Option<&'v Value> {
-    let HeapData::Class(class) = vm.heap.get(class_id) else {
-        return None;
-    };
+    let class = Class::from_heap_data(vm.heap.get(class_id))?;
     let member = class.lookup("__new__", vm.heap, vm.interns)?;
     if !native_new(member, vm) {
         return Some(member);
     }
 
     let mut bases = class.bases();
-    while let TypeRef::Class(base) = bases.first()?.borrow() {
-        let HeapData::Class(parent) = vm.heap.get(base) else {
-            break;
-        };
+    while let Some(base) = bases.first().and_then(|base| base.class_id()) {
+        let parent = Class::from_heap_data(vm.heap.get(base))?;
         bases = parent.bases();
         // Only multiple inheritance needs an MRO lookup at each step.
         let inherited = if bases.len() > 1 {

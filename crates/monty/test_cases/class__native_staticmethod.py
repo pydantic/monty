@@ -6,6 +6,8 @@ assert binary is b'abc'.maketrans
 assert text is not binary
 assert type(text) is type(len)
 assert text.__self__ is binary.__self__ is None
+assert text.__module__ == binary.__module__ == 'builtins'
+assert repr(text) == f'<built-in method maketrans of type object at {id(str):#x}>'
 assert text.__name__ == 'maketrans'
 assert text.__qualname__ == 'str.maketrans'
 assert binary.__qualname__ == 'bytes.maketrans'
