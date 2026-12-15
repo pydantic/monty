@@ -2,12 +2,18 @@
 
 use std::cmp::Ordering;
 
-use super::VM;
+use super::{FrameResult, VM};
 use crate::{
+    bytecode::CallResult,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     expressions::CmpOperator,
-    types::{PyTrait, long_int::i64_cmp_f64},
+    frozen::{FrozenFunction, FrozenFunctions},
+    types::{
+        PyTrait,
+        instance::{plain_function_dunder, subclass_overrides},
+        long_int::i64_cmp_f64,
+    },
     value::Value,
 };
 
@@ -47,9 +53,13 @@ impl VM<'_> {
         let lhs = this.pop();
         defer_drop!(lhs, this);
 
-        let result = lhs.py_rich_eq(rhs, this)?;
-        this.push(result);
-        Ok(())
+        match lhs.py_rich_eq_or_defer(rhs, this)? {
+            Some(result) => {
+                this.push(result);
+                Ok(())
+            }
+            None => this.compare_eq_frame(lhs, rhs, false, false),
+        }
     }
 
     /// Executes direct `!=`; user `__ne__` dispatch is not yet supported.
@@ -64,10 +74,64 @@ impl VM<'_> {
         let lhs = this.pop();
         defer_drop!(lhs, this);
 
-        let result = lhs.py_rich_eq(rhs, this)?;
+        match this.eq_bool_or_defer(lhs, rhs)? {
+            Some(equal) => {
+                this.push(Value::Bool(!equal));
+                Ok(())
+            }
+            None => this.compare_eq_frame(lhs, rhs, true, false),
+        }
+    }
+
+    /// `lhs == rhs` as a bool, or `None` when a class `__eq__` must run in [`Self::compare_eq_frame`].
+    pub(super) fn eq_bool_or_defer(&mut self, lhs: &Value, rhs: &Value) -> RunResult<Option<bool>> {
+        let this = self;
+        let Some(result) = lhs.py_rich_eq_or_defer(rhs, this)? else {
+            return Ok(None);
+        };
         defer_drop!(result, this);
-        let is_not_equal = !result.py_bool(this)?;
-        this.push(Value::Bool(is_not_equal));
+        result.py_bool(this).map(Some)
+    }
+
+    /// Runs `==`, or `!=` when `negate`, in a frozen frame so a class `__eq__` can suspend.
+    /// A fused `assert` discards the frame's result and raises from it instead when the comparison is false.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn compare_eq_frame(
+        &mut self,
+        lhs: &Value,
+        rhs: &Value,
+        negate: bool,
+        is_assert: bool,
+    ) -> RunResult<()> {
+        let reflected_first = subclass_overrides(lhs, rhs, None, self);
+        let first = if reflected_first { rhs } else { lhs };
+        let first_eq =
+            plain_function_dunder(first, "__eq__", self).unwrap_or_else(|| Value::from(FrozenFunctions::EqSide));
+        let assert_failed = if is_assert {
+            Value::from(FrozenFunctions::AssertEqFailed)
+        } else {
+            Value::None
+        };
+        let CallResult::FramePushed = self.call_frozen_exact(
+            FrozenFunction::Eq,
+            [
+                lhs.clone_with_heap(self.heap),
+                rhs.clone_with_heap(self.heap),
+                Value::Bool(reflected_first),
+                first_eq,
+                Value::Bool(negate),
+                Value::from(FrozenFunctions::EqSide),
+                Value::NotImplemented,
+                assert_failed,
+            ],
+        )?
+        else {
+            unreachable!("frozen equality installs a frame")
+        };
+        if is_assert {
+            self.current_frame_mut().result = FrameResult::Discard;
+        }
         Ok(())
     }
 

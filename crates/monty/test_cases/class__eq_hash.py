@@ -160,3 +160,45 @@ class Holder:
 holder = Holder(never)
 assert holder == holder
 assert not (Holder(never) == Holder(never)), 'fields compare with the == operator'
+
+
+# === A recursive __eq__ costs one frame per level, as in CPython ===
+class Link:
+    def __init__(self, nxt):
+        self.nxt = nxt
+
+    def __eq__(self, other):
+        return self.nxt == other.nxt
+
+
+def chain(n, tail):
+    node = tail
+    for _ in range(n):
+        node = Link(node)
+    return node
+
+
+assert chain(30, 0) == chain(30, 0)
+assert chain(30, 0) != chain(30, 1)
+
+
+# === A wrong-arity __eq__ or __hash__ reports the method's own signature ===
+class WrongArity:
+    def __eq__(self):
+        return True
+
+    def __hash__(self, extra):
+        return 1
+
+
+try:
+    WrongArity() == 1
+    assert False, 'expected TypeError'
+except TypeError as exc:
+    assert str(exc) == 'WrongArity.__eq__() takes 1 positional argument but 2 were given'
+
+try:
+    hash(WrongArity())
+    assert False, 'expected TypeError'
+except TypeError as exc:
+    assert str(exc) == "WrongArity.__hash__() missing 1 required positional argument: 'extra'"

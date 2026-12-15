@@ -175,7 +175,8 @@ impl BuiltinsFunctionsExt for BuiltinsFunctions {
             // `getattr()` / `hasattr()` may suspend a lazy host attribute lookup.
             Self::Getattr => return getattr::builtin_getattr(vm, args),
             Self::Hasattr => return hasattr::builtin_hasattr(vm, args),
-            Self::Hash => hash::builtin_hash(vm, args),
+            // A class `__hash__` may suspend.
+            Self::Hash => return hash::builtin_hash(vm, args),
             Self::Hex => hex::builtin_hex(vm, args),
             Self::Id => id::builtin_id(vm, args),
             Self::Isinstance => isinstance::builtin_isinstance(vm, args),

@@ -6,8 +6,9 @@ use monty_types::ResourceError;
 
 use super::VM;
 use crate::{
+    args::ArgValues,
     builtins::Builtins,
-    bytecode::code::HandlerKind,
+    bytecode::{CallResult, code::HandlerKind},
     defer_drop,
     exception_private::{
         ExcType, ExcTypeExt, ExceptionRaise, ExceptionValue, RawStackFrame, RunError, RunResult, SimpleException,
@@ -330,15 +331,38 @@ impl VM<'_> {
         defer_drop!(rhs, this);
         let lhs = this.pop();
         defer_drop!(lhs, this);
-        if this.cmp_values(op, lhs, rhs)? {
-            Ok(())
+        let passed = if matches!(op, CmpOperator::Eq | CmpOperator::NotEq) {
+            this.eq_bool_or_defer(lhs, rhs)?
+                .map(|equal| equal == (op == CmpOperator::Eq))
         } else {
-            let detail = assert_operand_repr(lhs, this).and_then(|lhs_repr| {
-                let rhs_repr = assert_operand_repr(rhs, this)?;
-                Ok(Some(format!("{lhs_repr} {op} {rhs_repr}")))
-            });
-            Err(this.assert_failure(detail))
+            Some(this.cmp_values(op, lhs, rhs)?)
+        };
+        match passed {
+            Some(true) => Ok(()),
+            Some(false) => Err(this.assert_cmp_failure(op, lhs, rhs)),
+            None => this.compare_eq_frame(lhs, rhs, op == CmpOperator::NotEq, true),
         }
+    }
+
+    /// Raises for a fused `assert lhs == rhs` (`!=` when `negate`) whose frozen comparison was false.
+    pub(crate) fn assert_eq_failed(&mut self, args: ArgValues) -> RunResult<CallResult> {
+        let this = self;
+        let args = args.into_pos_only("assert_eq_failed", this.heap)?;
+        defer_drop!(args, this);
+        let [lhs, rhs, Value::Bool(negate)] = args.as_slice() else {
+            unreachable!("frozen equality passes both operands and its operator")
+        };
+        let op = if *negate { CmpOperator::NotEq } else { CmpOperator::Eq };
+        Err(this.assert_cmp_failure(op, lhs, rhs))
+    }
+
+    /// Builds the `AssertionError` for a false fused comparison, showing both operand reprs.
+    fn assert_cmp_failure(&mut self, op: CmpOperator, lhs: &Value, rhs: &Value) -> RunError {
+        let detail = assert_operand_repr(lhs, self).and_then(|lhs_repr| {
+            let rhs_repr = assert_operand_repr(rhs, self)?;
+            Ok(Some(format!("{lhs_repr} {op} {rhs_repr}")))
+        });
+        self.assert_failure(detail)
     }
 
     /// Converts best-effort detail into an `AssertionError` message.

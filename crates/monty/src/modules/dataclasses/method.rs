@@ -354,7 +354,7 @@ fn method_at<'a>(method_id: HeapId, vm: &'a VM<'_>) -> &'a DataclassMethod {
 
 /// A repr/eq/hash method's field names, cloned out so the heap is free while
 /// the fields are read (which can run user `__eq__`/`__repr__`).
-fn field_names(method_id: HeapId, vm: &VM<'_>) -> Vec<StringId> {
+pub(crate) fn field_names(method_id: HeapId, vm: &VM<'_>) -> Vec<StringId> {
     match &method_at(method_id, vm).kind {
         MethodKind::Repr(names) | MethodKind::Eq(names) | MethodKind::Hash(names) => names.clone(),
         _ => Vec::new(),
@@ -376,8 +376,13 @@ fn require_instance(this: &Value, qualname: &str, vm: &VM<'_>) -> RunResult<Heap
 /// of the matching kind — the test the VM's dunder paths make before taking
 /// the direct route.
 pub(crate) fn generated_method(class_id: HeapId, dunder: &str, vm: &VM<'_>) -> Option<HeapId> {
-    match class_dunder(class_id, dunder, vm) {
-        Some(Value::Ref(id)) => match vm.heap.get(*id) {
+    class_dunder(class_id, dunder, vm).and_then(|member| generated_member(member, dunder, vm))
+}
+
+/// [`generated_method`] for a class member already looked up under `dunder`.
+pub(crate) fn generated_member(member: &Value, dunder: &str, vm: &VM<'_>) -> Option<HeapId> {
+    match member {
+        Value::Ref(id) => match vm.heap.get(*id) {
             HeapData::DataclassMethod(method) if <&'static str>::from(method.kind.dunder()) == dunder => Some(*id),
             _ => None,
         },

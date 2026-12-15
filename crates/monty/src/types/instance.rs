@@ -423,21 +423,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
     /// defining `__eq__` is the same opt-out implicitly. What is left hashes by
     /// identity. A `@dataclass`-generated `__hash__` runs natively.
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
-        let class_id = self.get(vm.heap).class();
-        if let Some(field_names) = dataclasses::generated_fields(class_id, "__hash__", vm) {
-            dataclasses::dataclass_hash(self.id(), &field_names, vm).map(Some)
-        } else if class_defines(class_id, "__hash__", vm) {
-            if class_defines_not_none(class_id, "__hash__", vm) {
-                instance_user_hash(self.id(), vm)
-            } else {
-                Ok(None)
-            }
-        } else if class_defines(class_id, "__eq__", vm) {
-            // CPython's `type` sets `__hash__ = None` whenever `__eq__` is defined.
-            Ok(None)
-        } else {
-            Ok(Some(identity_hash(self.id())))
-        }
+        let kind = class_hash(self.get(vm.heap).class(), vm);
+        instance_hash(self.id(), kind, vm)
     }
 
     /// Dispatches to the class's `__repr__`, falling back to the
@@ -918,24 +905,90 @@ fn instance_class(self_id: HeapId, vm: &VM<'_>) -> HeapId {
     }
 }
 
-/// Dispatches the class's `__eq__`, or `Ok(None)` when it is absent.
+/// What an instance's class gave for its side of `==`.
+pub(crate) enum UserEq {
+    /// The class has no `__eq__`.
+    Absent,
+    /// The value `__eq__` returned, kept as is so direct equality can return it.
+    Result(Value),
+    /// The class `__eq__` was not called, so the operator can run it in a frame.
+    Deferred,
+}
+
+/// Dispatches the class's `__eq__`, or defers a class-defined one when `defer`.
 ///
-/// The user's value is preserved so direct equality can return it unchanged;
-/// callers interpret `NotImplemented` according to their comparison mode. A
-/// `@dataclass`-generated `__eq__` runs natively rather than through a call.
-pub(crate) fn instance_user_eq(self_id: HeapId, other: &Value, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
-    if !matches!(vm.heap.get(self_id), HeapData::Instance(_)) {
-        return Ok(None);
+/// Callers interpret `NotImplemented` according to their comparison mode.
+/// A `@dataclass`-generated `__eq__` runs natively rather than through a call.
+pub(crate) fn instance_user_eq(self_id: HeapId, other: &Value, defer: bool, vm: &mut VM<'_>) -> RunResult<UserEq> {
+    match class_eq(instance_class(self_id, vm), vm) {
+        ClassEq::Absent => Ok(UserEq::Absent),
+        ClassEq::Generated(method) => {
+            let field_names = dataclasses::field_names(method, vm);
+            let equal = dataclasses::dataclass_eq(self_id, &field_names, other, vm)?;
+            Ok(UserEq::Result(equal.map_or(Value::NotImplemented, Value::Bool)))
+        }
+        ClassEq::Member(_) if defer => Ok(UserEq::Deferred),
+        ClassEq::Member(_) => {
+            let other = other.clone_with_heap(vm.heap);
+            Ok(instance_call_dunder_sync(self_id, "__eq__", Some(other), vm)?.map_or(UserEq::Absent, UserEq::Result))
+        }
     }
-    let class_id = instance_class(self_id, vm);
-    if let Some(field_names) = dataclasses::generated_fields(class_id, "__eq__", vm) {
-        let equal = dataclasses::dataclass_eq(self_id, &field_names, other, vm)?;
-        Ok(Some(equal.map_or(Value::NotImplemented, Value::Bool)))
-    } else if class_defines(class_id, "__eq__", vm) {
-        let other = other.clone_with_heap(vm.heap);
-        instance_call_dunder_sync(self_id, "__eq__", Some(other), vm)
-    } else {
-        Ok(None)
+}
+
+/// How an instance's class answers `==`, found with one MRO lookup.
+enum ClassEq<'v> {
+    /// No `__eq__`: identity decides.
+    Absent,
+    /// A `@dataclass`-generated `__eq__`, which runs natively.
+    Generated(HeapId),
+    /// A class `__eq__`, or `None`, which raises when called as in CPython.
+    Member(&'v Value),
+}
+
+fn class_eq<'v>(class_id: HeapId, vm: &'v VM<'_>) -> ClassEq<'v> {
+    match class_dunder(class_id, "__eq__", vm) {
+        None => ClassEq::Absent,
+        Some(member) => {
+            dataclasses::generated_member(member, "__eq__", vm).map_or(ClassEq::Member(member), ClassEq::Generated)
+        }
+    }
+}
+
+/// How `hash()` treats an instance of a class, following CPython's precedence.
+#[derive(Clone, Copy)]
+pub(crate) enum ClassHash {
+    /// A `@dataclass`-generated `__hash__`, which runs natively.
+    Generated(HeapId),
+    /// A class `__hash__`, which runs as Python code.
+    Member,
+    /// `__hash__ = None`, or `__eq__` without `__hash__`: CPython's `type` sets `__hash__ = None` then.
+    Unhashable,
+    /// Neither: the instance hashes by identity.
+    Identity,
+}
+
+/// Classifies `class_id`'s `__hash__`, with one MRO lookup unless it has none.
+pub(crate) fn class_hash(class_id: HeapId, vm: &VM<'_>) -> ClassHash {
+    match class_dunder(class_id, "__hash__", vm) {
+        Some(Value::None) => ClassHash::Unhashable,
+        Some(member) => {
+            dataclasses::generated_member(member, "__hash__", vm).map_or(ClassHash::Member, ClassHash::Generated)
+        }
+        None if class_defines(class_id, "__eq__", vm) => ClassHash::Unhashable,
+        None => ClassHash::Identity,
+    }
+}
+
+/// Hashes an instance whose class [`class_hash`] gave `kind`, or `None` when it is unhashable.
+pub(crate) fn instance_hash(self_id: HeapId, kind: ClassHash, vm: &mut VM<'_>) -> RunResult<Option<HashValue>> {
+    match kind {
+        ClassHash::Generated(method) => {
+            let field_names = dataclasses::field_names(method, vm);
+            dataclasses::dataclass_hash(self_id, &field_names, vm).map(Some)
+        }
+        ClassHash::Member => instance_user_hash(self_id, vm),
+        ClassHash::Unhashable => Ok(None),
+        ClassHash::Identity => Ok(Some(identity_hash(self_id))),
     }
 }
 
@@ -949,16 +1002,110 @@ fn instance_user_hash(self_id: HeapId, vm: &mut VM<'_>) -> RunResult<Option<Hash
         ));
     };
     defer_drop!(result, vm);
-    // CPython accepts any int (bool included, as an int subclass) and rejects
-    // everything else before the value is ever used as a hash.
+    check_hash_result(result, vm).map(Some)
+}
+
+/// Hashes the value a `__hash__` returned.
+/// CPython accepts any int (bool included, as an int subclass) and rejects everything else.
+fn check_hash_result(result: &Value, vm: &mut VM<'_>) -> RunResult<HashValue> {
     if matches!(result.py_type(vm).native(), Some(Type::Int | Type::Bool)) {
-        result.py_hash(vm)
+        Ok(result.py_hash(vm)?.expect("ints are hashable"))
     } else {
-        Err(ExcType::type_error(format!(
-            "__hash__ method should return an integer, not {}",
-            result.py_type_name(vm)
-        )))
+        Err(ExcType::type_error("__hash__ method should return an integer"))
     }
+}
+
+/// Runs `==` or `!=` (`negate`) when either operand has a class `__eq__`, so it can suspend.
+/// `first_eq` runs the side [`Value::py_rich_eq`] tries first: the operand's plain-function `__eq__`, called
+/// unbound, or `eq_side`, which binds any other member or compares natively and serves the reflected side.
+/// A fused `assert` passes `assert_failed`, which raises when the comparison is false.
+pub(crate) const EQ_SOURCE: &str = r"
+def __monty_eq(lhs, rhs, reflected_first, first_eq, negate, eq_side, not_implemented, assert_failed):
+    if reflected_first:
+        result = first_eq(rhs, lhs)
+        if result is not_implemented:
+            result = eq_side(lhs, rhs)
+    else:
+        result = first_eq(lhs, rhs)
+        if result is not_implemented:
+            result = eq_side(rhs, lhs)
+    if result is not_implemented:
+        result = lhs is rhs
+    if negate:
+        result = not result
+    if assert_failed is not None and not result:
+        assert_failed(lhs, rhs, negate)
+    return result
+";
+
+/// Runs `hash()` on an instance with a class `__hash__`, validating the result after any suspension.
+/// `hash_method` is the plain-function `__hash__`, called unbound, or the `call_hash` helper that binds it.
+pub(crate) const HASH_SOURCE: &str = r"
+def __monty_hash(object, hash_method, hash_result):
+    return hash_result(hash_method(object))
+";
+
+/// `value`'s class `dunder` when it is a plain Python function, or `None` for any other member.
+/// Calling the function as `f(self, ...)` is what binding it does, so a frozen frame can skip the binding helper.
+pub(crate) fn plain_function_dunder(value: &Value, dunder: &str, vm: &VM<'_>) -> Option<Value> {
+    let member = class_dunder(value_instance_class(value, vm)?, dunder, vm)?;
+    let plain = match member {
+        Value::DefFunction(_) => true,
+        Value::Ref(id) => matches!(vm.heap.get(*id), HeapData::Closure(_) | HeapData::FunctionDefaults(_)),
+        _ => false,
+    };
+    plain.then(|| member.clone_with_heap(vm.heap))
+}
+
+/// The class of `value` when it is an instance.
+pub(crate) fn value_instance_class(value: &Value, vm: &VM<'_>) -> Option<HeapId> {
+    match value {
+        Value::Ref(id) => match vm.heap.get(*id) {
+            HeapData::Instance(instance) => Some(instance.class),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// One side of the frozen `==`: a class `__eq__` runs as an ordinary call, anything else natively.
+pub(crate) fn call_eq_side(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+    let (lhs, rhs) = args.get_two_args("eq_side", vm.heap)?;
+    defer_drop!(lhs, vm);
+    let member = value_instance_class(lhs, vm).and_then(|class_id| match class_eq(class_id, vm) {
+        ClassEq::Member(member) => Some(member.clone_with_heap(vm.heap)),
+        ClassEq::Absent | ClassEq::Generated(_) => None,
+    });
+    match (lhs, member) {
+        (Value::Ref(id), Some(member)) => {
+            defer_drop!(member, vm);
+            call_member_bound(member, *id, ArgValues::One(rhs), vm)
+        }
+        (_, member) => {
+            debug_assert!(member.is_none(), "only instances have a class `__eq__`");
+            defer_drop!(rhs, vm);
+            lhs.py_rich_eq_impl(rhs, vm).map(CallResult::Value)
+        }
+    }
+}
+
+/// Calls an instance's class `__hash__` for the frozen `hash()`, leaving validation to [`hash_result`].
+pub(crate) fn call_hash(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+    let object = args.get_one_arg("call_hash", vm.heap)?;
+    defer_drop!(object, vm);
+    let Value::Ref(id) = object else {
+        unreachable!("only instances need a frozen hash")
+    };
+    let member = class_member(instance_class(*id, vm), "__hash__", vm).expect("checked by class_hash");
+    defer_drop!(member, vm);
+    call_member_bound(member, *id, ArgValues::Empty, vm)
+}
+
+/// Converts a `__hash__` result into the value `hash()` returns.
+pub(crate) fn hash_result(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+    let result = args.get_one_arg("hash_result", vm.heap)?;
+    defer_drop!(result, vm);
+    Ok(Value::Int(check_hash_result(result, vm)?.raw().cast_signed()))
 }
 
 /// Looks up a member through the class's MRO and clones it out, or `None` if absent.
