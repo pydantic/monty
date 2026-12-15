@@ -1506,9 +1506,28 @@ mod tests {
     /// Older dumps use fixed `CallBuiltinType` operands, independent of the native type table.
     #[test]
     fn legacy_callable_operands() {
-        assert_eq!(Type::callable_from_u8(0), Some(Type::Bool));
-        assert_eq!(Type::callable_from_u8(14), Some(Type::Complex));
-        assert_eq!(Type::callable_from_u8(16), Some(Type::Filter));
+        let legacy = [
+            Type::Bool,
+            Type::Int,
+            Type::Float,
+            Type::Str,
+            Type::Bytes,
+            Type::List,
+            Type::Tuple,
+            Type::Dict,
+            Type::Set,
+            Type::FrozenSet,
+            Type::Range,
+            Type::Slice,
+            Type::Iterator,
+            Type::Path,
+            Type::Complex,
+            Type::Map,
+            Type::Filter,
+        ];
+        for (operand, ty) in (0..).zip(legacy) {
+            assert_eq!(Type::callable_from_u8(operand), Some(ty), "operand {operand}");
+        }
         assert_eq!(Type::callable_from_u8(17), None);
     }
 }
