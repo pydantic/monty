@@ -479,7 +479,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BuiltinDescriptor> {
 
 /// The `def` or `lambda` behind `function` and the globals dict it was made under, read
 /// without executing an arbitrary callable's attribute hooks.
-fn def_function(function: &Value, vm: &VM<'_>) -> Option<(FunctionId, Option<HeapId>)> {
+pub(crate) fn def_function(function: &Value, vm: &VM<'_>) -> Option<(FunctionId, Option<HeapId>)> {
     match function {
         Value::DefFunction(id) => Some((*id, None)),
         Value::Ref(id) => match vm.heap.get(*id) {

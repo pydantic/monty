@@ -43,6 +43,22 @@ class Static:
 assert Explicit[1] == (Explicit, 1)
 assert Static[2] == 2
 
+
+class Receiver:
+    def hook(self, key):
+        return self, key
+
+
+receiver = Receiver()
+
+
+class Bound:
+    __class_getitem__ = receiver.hook
+
+
+assert Bound.__class_getitem__(1) == (receiver, 1)
+assert Bound[2] == (receiver, 2)
+
 # type() wraps a function in the copied namespace, leaving the original intact.
 namespace = {'__class_getitem__': lambda cls, key: (cls, key)}
 Dynamic = type('Dynamic', (), namespace)
@@ -117,6 +133,18 @@ try:
     assert False, 'expected ValueError'
 except ValueError as exc:
     assert str(exc) == 'bad key'
+
+
+class BrokenHook:
+    def __class_getitem__(cls, key):
+        raise AttributeError('from hook')
+
+
+try:
+    BrokenHook[int]
+    assert False, 'expected AttributeError'
+except AttributeError as exc:
+    assert str(exc) == 'from hook'
 
 
 class Missing:

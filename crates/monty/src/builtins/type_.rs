@@ -171,7 +171,9 @@ fn create_class(
     for (key, value) in source {
         match key.as_str(vm) {
             Some("__classcell__") => continue,
-            Some("__class_getitem__") if value.py_type(vm) == Type::Function => class_getitem = Some(pairs.len()),
+            Some("__class_getitem__") if builtin_descriptor::def_function(value, vm).is_some() => {
+                class_getitem = Some(pairs.len());
+            }
             _ => {}
         }
         pairs.push((key.clone_with_heap(vm.heap), value.clone_with_heap(vm.heap)));

@@ -199,8 +199,9 @@ and `b` and drops `</ſtyle>`, where CPython reports `a</ſtyle>b`.
 
 `difflib` is patched because Monty has no `_colorize` module and no lazy imports.
 
-- `SequenceMatcher[str]` raises `TypeError: type 'SequenceMatcher' is not subscriptable`, since Monty does not look up
-    `__class_getitem__` on a class (see [typing.md](typing.md)); the type checker still accepts it.
+- The type checker accepts `SequenceMatcher[str]`, but it raises `TypeError` at runtime.
+    Its `__class_getitem__` calls [`types.GenericAlias`](typing.md#runtime-generic-aliases) directly, which Monty does not
+    support.
 - `unified_diff(..., color=True)` never adds colour codes, even where CPython would (for example with `FORCE_COLOR`
     set).
 - `diff_bytes` raises `NotImplementedError` when an argument holds a non-ASCII byte, because it decodes with the
