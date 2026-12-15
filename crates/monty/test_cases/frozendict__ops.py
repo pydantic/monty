@@ -17,6 +17,16 @@ assert frozendict(fd, c=3) == {'a': 1, 'b': 2, 'c': 3}
 assert frozendict({'a': 1}, a=2) == {'a': 2}
 assert repr(frozendict({1: frozendict(x=2)})) == "frozendict({1: frozendict({'x': 2})})"
 
+# a generator source runs the suspendable path
+assert frozendict((k, v) for k, v in [('a', 1), ('a', 2), ('b', 3)]) == {'a': 2, 'b': 3}
+assert frozendict((p for p in [('a', 1)]), a=2, c=3) == {'a': 2, 'c': 3}
+assert type(frozendict(p for p in [])) is frozendict
+try:
+    frozendict(p for p in [('a', 1), 'abc'])
+    assert False, 'expected ValueError'
+except ValueError as e:
+    assert str(e) == 'dictionary update sequence element #1 has length 3; 2 is required'
+
 # an exact frozendict passed alone is returned unchanged
 assert frozendict(fd) is fd
 assert frozendict(**fd) is not fd
@@ -101,6 +111,7 @@ for make in [
     lambda: fd.get([1]),
     lambda: frozendict.fromkeys([[1]]),
     lambda: frozendict([([1], 2)]),
+    lambda: frozendict(pair for pair in [([1], 2)]),
 ]:
     try:
         make()
@@ -385,6 +396,26 @@ for method, source in [(Counter.update, 'a'), (Counter.update, {'a': 1}), (Count
         assert False, 'expected TypeError'
     except TypeError as e:
         assert str(e) == "'frozendict' object does not support item assignment"
+
+
+def first_then_fail():
+    yield 'a'
+    raise ValueError('not reached')
+
+
+# the first element ends the call, before the rest of the iterable is read
+for method in (Counter.update, Counter.subtract):
+    for source in (first_then_fail(), iter(int, 1)):
+        try:
+            method(counts, source)
+            assert False, 'expected TypeError'
+        except TypeError as e:
+            assert str(e) == "'frozendict' object does not support item assignment"
+    try:
+        method(counts, iter([[1], 'a']))
+        assert False, 'expected TypeError'
+    except TypeError as e:
+        assert str(e) == "cannot use 'list' as a frozendict key (unhashable type: 'list')"
 try:
     Counter.update(counts, a=1)
     assert False, 'expected AttributeError'

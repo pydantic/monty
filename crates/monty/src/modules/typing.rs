@@ -819,7 +819,7 @@ fn not_a_dict_error(class_id: HeapId, vm: &mut VM<'_>) -> RunError {
     }
 }
 
-/// Validates a namespace argument of `function`: `None`, or a dict whose id is returned (borrowed).
+/// Validates a namespace argument of `function`: `None`, or a dict or frozendict whose id is returned (borrowed).
 pub(crate) fn namespace_dict(value: &Value, function: &str, param: &str, vm: &VM<'_>) -> RunResult<Option<HeapId>> {
     match value {
         Value::None => Ok(None),

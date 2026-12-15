@@ -20,33 +20,81 @@ use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
     builtins::Builtins,
     bytecode::{CallResult, VM},
-    defer_drop_mut,
+    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    frozen::FrozenFunction,
+    frozen::{FrozenFunction, FrozenFunctions},
     hash::HashValue,
     heap::{
         BorrowedHeapRead, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead,
         HeapReadOutput, HeapReader, heap_read_ref_as_field,
     },
     intern::StaticStrings,
-    modules::copy::{Memo, PyDeepCopy},
+    modules::{
+        ModuleFunctions,
+        copy::{Memo, PyDeepCopy},
+    },
     py_attrs::PyAttrs,
     types::{
         Dict, DictItemsView, DictKeyIterator, DictKeysView, DictValuesView, LazyHeapSet, PyTrait, Tuple, Type, TypeRef,
         dict::{DictKind, allocate_view, build_fromkeys, dict_get_method},
-        key_hash::{HashRole, hash_or_culprit},
+        key_hash::{HashRole, hash_as, hash_or_culprit},
     },
     value::Value,
 };
 
-/// Suspendable fallback for `frozendict(source, **extras)`: `dict()` builds the
-/// pairs, which are then frozen.
+/// Suspendable fallback for `frozendict(source, **extras)`: `dict()`'s pair loop,
+/// storing through `set_item` so an unhashable key is named a frozendict key.
 pub(crate) const FROZENDICT_SOURCE: &str = r"
-def __monty_frozendict(object, extras, dict_type, frozen_type):
-    result = dict_type(object)
+def __monty_frozendict(object, extras, dict_type, frozen_type, value_error, set_item):
+    result = dict_type()
+    index = 0
+    for item in object:
+        length = 0
+        key = None
+        value = None
+        for part in item:
+            if length == 0:
+                key = part
+            elif length == 1:
+                value = part
+            length += 1
+        if length != 2:
+            raise value_error(f'dictionary update sequence element #{index} has length {length}; 2 is required')
+        set_item(result, key, value)
+        index += 1
     result.update(extras)
     return frozen_type(result)
 ";
+
+/// Private native behind [`FROZENDICT_SOURCE`]: `dict[key] = value`, naming an
+/// unhashable key as a frozendict key.
+pub(crate) fn call_set_item(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+    let SetItemArgs { dict, key, value } = SetItemArgs::from_args(args, vm)?;
+    defer_drop!(dict, vm);
+    let mut pair = DropGuard::new((key, value), vm);
+    let ((key, _), vm) = pair.as_parts_mut();
+    let target = dict
+        .read_as::<Dict>(vm.heap)
+        .ok_or_else(|| ExcType::type_error("set_item() requires a dict"))?;
+    let hash = hash_as(key, HashRole::FrozenDictKey, vm)?;
+    let ((key, value), vm) = pair.into_parts();
+    if let Some(old) = target.set_known_hash(key, value, hash, vm)? {
+        old.drop_with(vm);
+    }
+    Ok(Value::None)
+}
+
+/// Arguments to the private frozendict store primitive.
+#[derive(FromArgs)]
+#[from_args(name = "set_item")]
+struct SetItemArgs {
+    #[from_args(pos_only)]
+    dict: Value,
+    #[from_args(pos_only)]
+    key: Value,
+    #[from_args(pos_only)]
+    value: Value,
+}
 
 /// A `frozendict`: a plain [`Dict`] frozen at construction, plus its cached hash.
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -95,7 +143,7 @@ pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
             Ok(CallResult::Value(Value::allocate(FrozenDict::new(dict), vm.heap)))
         }
         source => {
-            // A source that needs Python to iterate goes through `dict()` and is frozen after.
+            // A source that needs Python to iterate is built as a dict by Python, then frozen.
             let mut inputs = DropGuard::new((source, extras), vm);
             let ((_, extras), vm) = inputs.as_parts_mut();
             let extra = Dict::init_sync(vm, None, mem::replace(extras, KwargsValues::Empty))?;
@@ -107,6 +155,8 @@ pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
                     extra,
                     Value::Builtin(Builtins::Type(Type::Dict)),
                     Value::Builtin(Builtins::Type(Type::FrozenDict)),
+                    Value::Builtin(Builtins::Type(Type::ValueError)),
+                    Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::FrozenDictSetItem)),
                 ],
             )
         }

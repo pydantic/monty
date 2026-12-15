@@ -31,7 +31,8 @@ Passing a [`MontyClassTypeProxy`][pydantic_monty.MontyClassTypeProxy] back after
 [`MontyRuntimeError`][pydantic_monty.MontyRuntimeError].
 JavaScript receives a `Type` marker for the class and rejects it as an input.
 
-Builtin functions and type objects outside the data-type allowlist never resolve to the host's own objects.
+Builtin functions and type objects outside the data-type allowlist never resolve to the host's own objects,
+except the three `dict` types above, which cross as `dict`.
 Python receives a read-only [`MontyStdTypeProxy`][pydantic_monty.MontyStdTypeProxy] with `kind` and `name`,
 JavaScript a `{ __monty_type__, value }` marker.
 The Python proxy and both JavaScript markers re-enter the sandbox as the builtin they name.

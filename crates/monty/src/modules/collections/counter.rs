@@ -27,7 +27,7 @@ use crate::{
         dict::{DictKind, dict_update},
         frozendict::{AnyDict, any_dict},
         iter::collect_owned_iterable,
-        key_hash::plain_hash,
+        key_hash::{HashRole, hash_as, plain_hash},
         py_trait::CmpOrder,
         str::PyStr,
     },
@@ -142,10 +142,18 @@ fn frozen_counter_update<'h>(
         } else if matches!(source, Value::None) {
             false
         } else {
-            let items: Vec<Value> = collect_owned_iterable(source.clone_with_heap(vm), vm)?;
-            let adds_counts = !items.is_empty();
-            items.drop_with(vm);
-            adds_counts
+            // CPython's `self.get(elem, 0)` then `self[elem] = ...` fails on the first element.
+            let iter = source.py_iter(vm)?.require_synchronous(vm)?;
+            defer_drop!(iter, vm);
+            let mut iter = iter.read(vm);
+            match iter.py_next(vm)? {
+                Some(item) => {
+                    defer_drop!(item, vm);
+                    hash_as(item, HashRole::FrozenDictKey, vm)?;
+                    true
+                }
+                None => false,
+            }
         };
         if adds_counts {
             return Err(ExcType::type_error_not_sub_assignment("frozendict"));
