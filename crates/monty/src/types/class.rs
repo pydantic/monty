@@ -10,7 +10,7 @@ use crate::{
     annotations,
     args::ArgValues,
     boundary_uuid::create_uuid,
-    builtins::{BuiltinsFunctions, type_},
+    builtins::{Builtins, BuiltinsFunctions, type_},
     bytecode::{CallResult, VM},
     defer_drop,
     dump_upgrade::names::StoredNames,
@@ -67,6 +67,16 @@ pub(crate) struct Class {
     /// User-defined members remain candidates because their types can acquire setter/deleter hooks.
     #[serde(default)]
     data_descriptor_free: bool,
+}
+
+/// Only bare native constructor wrappers preserve the existing slot.
+/// A staticmethod wrapping one still installs Python dispatch.
+fn native_new(value: &Value, vm: &VM<'_>) -> bool {
+    match value {
+        Value::Builtin(Builtins::Function(BuiltinsFunctions::ObjectNew)) => true,
+        Value::NativeMethod(method) => method.is_new(vm),
+        _ => false,
+    }
 }
 
 impl Class {
@@ -202,6 +212,45 @@ impl Class {
     }
 }
 
+/// A bare native `__new__` leaves the primary base's allocator in place.
+/// If a base uses Python dispatch, it calls the most derived class's member.
+pub(crate) fn new_override<'v>(class_id: HeapId, vm: &'v VM<'_>) -> Option<&'v Value> {
+    let HeapData::Class(class) = vm.heap.get(class_id) else {
+        return None;
+    };
+    let member = class.lookup("__new__", vm.heap, vm.interns)?;
+    if !native_new(member, vm) {
+        return Some(member);
+    }
+
+    let mut bases = class.bases();
+    while let TypeRef::Class(base) = bases.first()?.borrow() {
+        let HeapData::Class(parent) = vm.heap.get(base) else {
+            break;
+        };
+        bases = parent.bases();
+        // Only multiple inheritance needs an MRO lookup at each step.
+        let inherited = if bases.len() > 1 {
+            parent.lookup("__new__", vm.heap, vm.interns)
+        } else {
+            parent.namespace().get_by_str("__new__", vm.heap, vm.interns)
+        };
+        if inherited.is_some_and(|value| !native_new(value, vm)) {
+            return Some(member);
+        }
+    }
+    None
+}
+
+/// Class construction fills the namespace directly. Later writes and deletions
+/// must leave the allocation behavior of this class and its subclasses intact.
+fn check_class_mutation(name: &Value, vm: &VM<'_>) -> RunResult<()> {
+    if name.as_str(vm) == Some("__new__") {
+        return Err(ExcType::type_error("cannot change __new__ after class creation"));
+    }
+    Ok(())
+}
+
 impl<'h> HeapReadMut<'h, Class> {
     /// Borrows the inline namespace for reader-gated attribute mutation.
     fn namespace_mut(&self) -> BorrowedHeapReadMut<'_, 'h, Dict> {
@@ -214,6 +263,10 @@ impl<'h> HeapReadMut<'h, Class> {
     /// Existing instances observe the change immediately: instance attribute reads
     /// fall through to this namespace.
     pub fn set_attr(&self, name: Value, value: Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        if let Err(err) = check_class_mutation(&name, vm) {
+            [name, value].drop_with(vm);
+            return Err(err);
+        }
         // Clear hints before publishing a candidate, including instances whose types have no hooks yet.
         // Re-enabling after replacement/deletion would require rescanning all remaining candidates.
         if descriptor::may_be_descriptor(&value, vm.heap) {
@@ -264,9 +317,9 @@ impl<'h> HeapReadMut<'h, Class> {
 
     /// Removes a class attribute, returning it for the caller to drop.
     ///
-    /// Only `@dataclass` needs this, to clear the `field()` object a class body
-    /// bound for a factory-only field — CPython's decorator `delattr`s it.
+    /// Used by `delattr` and by the dataclass decorator for factory-only fields.
     pub fn pop_attr(&self, name: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        check_class_mutation(name, vm)?;
         Ok(self.namespace_mut().pop(name, vm)?.map(|(key, value)| {
             key.drop_with(vm);
             value

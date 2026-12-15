@@ -94,6 +94,11 @@ impl NativeMethod {
         self.is_static
     }
 
+    /// Native allocators take an explicit class and report their owner as `__self__`.
+    pub(crate) fn is_new(self, vm: &VM<'_>) -> bool {
+        self.is_static && vm.interns.static_string(self.name) == Some(StaticStrings::DunderNew)
+    }
+
     /// Whether this value implements `__get__`.
     ///
     /// Looking up a static method such as `str.maketrans` already returns the underlying
@@ -155,6 +160,9 @@ impl NativeMethod {
             "__name__" => Value::InternString(self.name),
             "__qualname__" => self.qualname(self.owner.dunder_name(), vm),
             "__objclass__" if self.is_descriptor() => Value::from(self.owner),
+            // __new__ reports its defining class even though callers pass cls explicitly.
+            "__self__" if self.is_new(vm) => Value::from(self.owner),
+            "__module__" if self.is_new(vm) => Value::None,
             // CPython exposes `str.maketrans` and `bytes.maketrans` as functions in
             // `builtins` with no bound receiver. Monty omits their native docstrings.
             "__self__" | "__doc__" if self.is_static => Value::None,

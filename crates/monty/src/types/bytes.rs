@@ -2193,6 +2193,11 @@ impl<'h> PyBytes<'h> {
 impl<'h> PyAttrs<'h> for PyBytes<'h> {
     type Receiver = PyBytes<'h>;
 
+    #[pystaticmethod(DunderNew)]
+    fn __new__(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        Type::Bytes.native_new(args, vm)
+    }
+
     /// Resolves the error handler only if the codec encounters an invalid byte sequence.
     #[pymethod(Decode)]
     fn decode(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {

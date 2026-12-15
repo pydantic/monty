@@ -777,6 +777,11 @@ fn dict_pairs(x: &Value, vm: &mut VM<'_>) -> RunResult<Vec<(Value, Value)>> {
 impl<'h> PyAttrs<'h> for PyStr<'h> {
     type Receiver = PyStr<'h>;
 
+    #[pystaticmethod(DunderNew)]
+    fn __new__(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        Type::Str.native_new(args, vm)
+    }
+
     #[pymethod(DunderFormat)]
     fn __format__(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let spec = args

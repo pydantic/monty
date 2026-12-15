@@ -13,7 +13,7 @@ use crate::{
     heap::{Heap, HeapReader},
     intern::StaticStrings,
     py_attrs::PyAttrs,
-    types::{LongInt, Tuple, TypeRef, long_int::bigint_true_divide},
+    types::{LongInt, Tuple, Type, TypeRef, long_int::bigint_true_divide},
     value::Value,
 };
 
@@ -243,11 +243,28 @@ pub(crate) fn float_as_integer_ratio(value: f64, heap: &Heap) -> RunResult<Value
     Ok(Tuple::two([num_val, den_val], heap))
 }
 
+pub(crate) struct PyBoolImpl;
+
+#[pyattrs]
+impl<'heap> PyAttrs<'heap> for PyBoolImpl {
+    type Receiver = bool;
+
+    #[pystaticmethod(DunderNew)]
+    fn __new__(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        Type::Bool.native_new(args, vm)
+    }
+}
+
 pub(crate) struct PyFloatImpl;
 
 #[pyattrs]
 impl<'heap> PyAttrs<'heap> for PyFloatImpl {
     type Receiver = f64;
+
+    #[pystaticmethod(DunderNew)]
+    fn __new__(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        Type::Float.native_new(args, vm)
+    }
 
     #[pymethod(AsIntegerRatio)]
     fn as_integer_ratio(value: f64, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {

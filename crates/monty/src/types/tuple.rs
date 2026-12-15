@@ -156,7 +156,10 @@ impl Tuple {
     /// Returns the empty tuple singleton when called without an argument.
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         // Just tuple()
-        let Some(source) = args.get_zero_one_arg("tuple", vm.heap)? else {
+        let Some(source) = args
+            .reject_kwargs("tuple", vm.heap)?
+            .get_zero_one_arg("tuple", vm.heap)?
+        else {
             return Ok(CallResult::Value(Self::empty(vm.heap)));
         };
 
@@ -721,6 +724,11 @@ pub(crate) struct PyTupleImpl;
 #[pyattrs(pytrait_adapters(__iter__))]
 impl<'heap> PyAttrs<'heap> for PyTupleImpl {
     type Receiver = HeapRead<'heap, Tuple>;
+
+    #[pystaticmethod(DunderNew)]
+    fn __new__(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        Type::Tuple.native_new(args, vm)
+    }
 
     /// Implements Python's `tuple.index(value[, start[, end]])` method.
     ///

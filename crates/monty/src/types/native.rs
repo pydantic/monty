@@ -643,6 +643,7 @@ native_types! {
         .ctor(Constructor::Call(builtin_type)),
     NoneType("NoneType"),
     Bool("bool", Int)
+        .attrs(numeric::PyBoolImpl::TABLE)
         .builtin()
         .ctor(Constructor::Value(bool_init)),
     Int("int")

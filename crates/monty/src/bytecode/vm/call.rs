@@ -29,8 +29,7 @@ use crate::{
     py_value::PyValue,
     resource_checks::check_estimated_size,
     types::{
-        Dict, Instance, PyTrait, Tuple, Type, TypeRef, descriptor,
-        instance::{class_defines, class_lookup},
+        Dict, Instance, PyTrait, Tuple, Type, TypeRef, class::new_override, descriptor, instance::class_lookup,
         str::PyStr,
     },
     value::{VALUE_SIZE, Value},
@@ -1161,7 +1160,7 @@ impl<'h> VM<'h> {
     /// on external/OS calls; the `is_initializer` flag is threaded through frame
     /// serialization so a suspended initializer resumes correctly.
     pub(crate) fn instantiate_class(&mut self, class_id: HeapId, args: ArgValues) -> Result<CallResult, RunError> {
-        if let Some(new_func) = class_lookup(class_id, "__new__", self.heap, self.interns) {
+        if let Some(new_func) = new_override(class_id, self) {
             let new_func = new_func.clone_with_heap(self.heap);
             return self.instantiate_with_new(class_id, new_func, args);
         }
@@ -1212,7 +1211,7 @@ impl<'h> VM<'h> {
         match init {
             None if matches!(args, ArgValues::Empty) => Ok(CallResult::Value(Value::Ref(instance_id))),
             // `object.__init__` ignores extra arguments when `__new__` is overridden.
-            None if class_defines(class_id, "__new__", self) => {
+            None if new_override(class_id, self).is_some() => {
                 args.drop_with(self);
                 Ok(CallResult::Value(Value::Ref(instance_id)))
             }

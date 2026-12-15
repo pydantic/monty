@@ -1039,6 +1039,11 @@ pub(crate) struct PyListImpl;
 impl<'heap> PyAttrs<'heap> for PyListImpl {
     type Receiver = HeapObjectRead<'heap, List>;
 
+    #[pystaticmethod(DunderNew)]
+    fn __new__(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        Type::List.native_new(args, vm)
+    }
+
     #[pymethod(DunderInit)]
     fn __init__<'h>(list: &mut HeapObjectRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let iterable = args.get_zero_one_arg("list", vm.heap)?;

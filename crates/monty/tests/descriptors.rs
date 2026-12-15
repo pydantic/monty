@@ -1022,7 +1022,12 @@ fn native_static_methods_survive_restore() {
     let mut session = repl();
     session
         .feed_run(
-            "make = ''.maketrans\nallocate = object.__new__\nkeys = {make: 1, allocate: 2}",
+            r"
+make = ''.maketrans
+allocate = object.__new__
+integer = int.__new__
+keys = {make: 1, allocate: 2, integer: 3, bool.__new__: 4}
+",
             vec![],
             PrintWriter::Disabled,
         )
@@ -1034,6 +1039,88 @@ assert make is str.maketrans and keys[str.maketrans] == 1
 assert make('a', 'b') == {97: 98}
 assert allocate is object.__new__ and keys[object.__new__] == 2
 assert type(allocate(object)) is object
+assert integer is int.__new__ and integer.__self__ is int
+assert keys[int.__new__] == 3 and keys[bool.__new__] == 4
+assert integer(int, 'ff', 16) == 255
+",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+}
+
+#[test]
+fn class_new_is_fixed_at_creation() {
+    let mut session = repl();
+    session
+        .feed_run(
+            r"
+class Base:
+    def __new__(cls):
+        return object.__new__(cls)
+
+class Child(Base):
+    pass
+
+class Empty:
+    pass
+
+Dynamic = type('Dynamic', (), {'__new__': int.__new__})
+original = Base.__new__
+name = ''.join(['__', 'new__'])
+
+def assign():
+    Base.__new__ = int.__new__
+
+def delete():
+    del Base.__new__
+
+def check():
+    for change in (
+        assign,
+        delete,
+        lambda: setattr(Child, name, original),
+        lambda: setattr(Empty, name, original),
+        lambda: delattr(Base, name),
+        lambda: delattr(Dynamic, name),
+    ):
+        try:
+            change()
+        except TypeError as exc:
+            assert str(exc) == 'cannot change __new__ after class creation'
+        else:
+            assert False
+    assert Base.__new__ is Child.__new__ is original
+    assert type(Child()) is Child
+    assert Dynamic.__new__ is int.__new__
+    assert type(Dynamic()) is Dynamic
+
+check()
+",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    restore_idle(session)
+        .feed_run(
+            r"
+check()
+instance = Child()
+instance.__new__ = 7
+assert instance.__new__ == 7
+del instance.__new__
+Child.x = 1
+assert Child.x == 1
+delattr(Child, 'x')
+assert not hasattr(Child, 'x')
+
+def init(self):
+    self.value = 42
+
+setattr(Child, '__init__', init)
+assert Child().value == 42
+delattr(Child, '__init__')
+assert not hasattr(Child(), 'value')
 ",
             vec![],
             PrintWriter::Disabled,

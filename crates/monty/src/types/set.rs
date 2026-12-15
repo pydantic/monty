@@ -1508,7 +1508,10 @@ impl FrozenSet {
     /// - `frozenset(iterable)` creates a frozenset from any iterable (list, tuple, set, dict, range, str, bytes)
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         // Just frozenset()
-        let Some(source) = args.get_zero_one_arg("frozenset", vm.heap)? else {
+        let Some(source) = args
+            .reject_kwargs("frozenset", vm.heap)?
+            .get_zero_one_arg("frozenset", vm.heap)?
+        else {
             return Ok(CallResult::Value(Value::allocate(Self::new(), vm.heap)));
         };
 
@@ -1879,6 +1882,11 @@ pub(crate) struct PyFrozenSetImpl;
 impl<'heap> PyAttrs<'heap> for PyFrozenSetImpl {
     type Receiver = HeapObjectRead<'heap, FrozenSet>;
 
+    #[pystaticmethod(DunderNew)]
+    fn __new__(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        Type::FrozenSet.native_new(args, vm)
+    }
+
     #[pymethod(DunderContains)]
     fn __contains__<'h>(
         this: &mut HeapObjectRead<'h, FrozenSet>,
@@ -1967,6 +1975,11 @@ pub(crate) struct PySetImpl;
 #[pyattrs(pytrait_adapters(__iter__))]
 impl<'heap> PyAttrs<'heap> for PySetImpl {
     type Receiver = HeapObjectRead<'heap, Set>;
+
+    #[pystaticmethod(DunderNew)]
+    fn __new__(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        Type::Set.native_new(args, vm)
+    }
 
     #[pymethod(DunderContains)]
     fn __contains__<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
