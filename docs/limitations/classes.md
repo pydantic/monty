@@ -59,7 +59,7 @@ subclass-first rule for reflected operators and `==` all follow CPython.
 - **Native bases are limited to `object` and `type`.** Subclassing a native type CPython
     allows (`int`, `list`, `dict`, `Exception`, `ValueError`, `datetime.date`, a
     `namedtuple` class, a host class, ...) raises
-    `TypeError: Monty does not support subclassing 'int': classes can only inherit from classes defined in Python, object and type`.
+    `TypeError: Monty does not support subclassing 'int'`.
     Types CPython refuses (`bool`, `range`, ...) raise CPython's
     `type 'bool' is not an acceptable base type`. In particular there are no
     user-defined exception classes yet (see [exceptions.md](exceptions.md)).
