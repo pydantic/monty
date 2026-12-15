@@ -645,7 +645,7 @@ native_types! {
     Bool("bool", Int)
         .attrs(numeric::PyBoolImpl::TABLE)
         .builtin()
-        .ctor(Constructor::Value(bool_init)),
+        .ctor(Constructor::Call(bool_init)),
     Int("int")
         .builtin()
         .basetype()

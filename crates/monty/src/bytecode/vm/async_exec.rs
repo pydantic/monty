@@ -615,7 +615,7 @@ impl<'h> VM<'h> {
         if let Some(label) = single_waitable_label(fs, this.heap) {
             return Err(ExcType::type_error(format!("expect a list of futures, not {label}")));
         }
-        if !fs.py_bool(this)? {
+        if !fs.py_bool_sync(this)? {
             return Err(ExcType::wait_empty_input());
         }
         let condition = parse_wait_condition(args.return_when.as_ref(), this)?;

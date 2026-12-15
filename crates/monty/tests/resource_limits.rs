@@ -2361,6 +2361,9 @@ re.compile('(a\\g<1>?\\g<1>?\\g<1>?)')
 #[test]
 fn recursive_instance_protocols_are_bounded() {
     for (slot, body, invocation) in [
+        ("__len__", "return len(self)", "len(obj)"),
+        ("__len__", "return len(self)", "bool(obj)"),
+        ("__bool__", "return bool(self)", "bool(obj)"),
         ("__neg__", "return -self", "-obj"),
         ("__add__", "return self + args[0]", "obj + ['argument']"),
         ("__radd__", "return args[0] + self", "['argument'] + obj"),
@@ -2704,6 +2707,21 @@ fn native_repr_descriptor_checks_buffer_growth() {
             .unwrap(),
         MontyObject::string("[1, 2, 3]"),
     );
+}
+
+#[test]
+fn literal_eval_budgets_the_decoded_length_of_adjacent_literals() {
+    let padding = " ".repeat(64_000);
+    for prefix in ["", "b"] {
+        let code =
+            format!("from ast import literal_eval\nliteral_eval(\"{prefix}'a'{padding}{prefix}'b'\") == {prefix}'ab'");
+        let mut run = MontyRun::new(code, "test.py", vec![], CompileOptions::default()).unwrap();
+        let limits = ResourceLimits::default().max_memory(32_000);
+        let result = run
+            .run(vec![], ResourceTracker::new(limits), PrintWriter::Disabled)
+            .unwrap();
+        assert_eq!(result, MontyObject::bool(true));
+    }
 }
 
 /// `typing.assert_never` quotes at most 100 characters of the value's `repr`, and never builds the rest.
