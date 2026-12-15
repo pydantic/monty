@@ -368,7 +368,7 @@ fn apply_bool_flag(flags: u8, bit: u8, value: &Value, vm: &mut VM<'_>) -> RunRes
 /// any other value becomes CPython's `' ' * indent`: integers give that many
 /// spaces (none when zero or negative) and other types raise its `TypeError`.
 fn parse_indent_value(value: &Value, vm: &mut VM<'_>) -> RunResult<Option<String>> {
-    match value.py_value(vm) {
+    match value.native_value(vm) {
         PyValue::None => Ok(None),
         PyValue::Bool(value) => spaces_from_indent_count(i64::from(value), vm),
         PyValue::Int(integer) => {
@@ -501,7 +501,7 @@ impl<'h> Encoder<'_, 'h> {
     /// Handles immediate primitives directly and delegates to type-specific
     /// helpers for strings, long integers, lists, tuples, and dicts.
     fn serialize_value(&mut self, value: &Value, depth: usize) -> RunResult<()> {
-        let view = value.py_value(self.vm);
+        let view = value.native_value(self.vm);
         match view {
             PyValue::None => Ok(self.out.push_str("null")?),
             PyValue::Bool(true) => Ok(self.out.push_str("true")?),
@@ -688,7 +688,7 @@ impl<'h> Encoder<'_, 'h> {
 
     /// Serializes a dict key by applying CPython's JSON key coercions.
     fn write_json_key(&mut self, key: &Value) -> RunResult<()> {
-        let value = key.py_value(self.vm);
+        let value = key.native_value(self.vm);
         if let PyValue::Str(value) = value {
             return write_json_string(value.as_str(self.vm), &mut self.out, self.config.ensure_ascii());
         }
@@ -800,7 +800,7 @@ fn skip_disallowed_dict_keys(entries: &mut Vec<(Value, Value)>, vm: &mut VM<'_>)
 /// coerces the non-string cases to JSON strings during output.
 fn is_json_key_allowed(value: &Value, vm: &VM<'_>) -> bool {
     matches!(
-        value.py_value(vm),
+        value.native_value(vm),
         PyValue::None | PyValue::Bool(_) | PyValue::Int(_) | PyValue::Float(_) | PyValue::Str(_)
     )
 }

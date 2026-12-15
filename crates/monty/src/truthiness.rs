@@ -11,7 +11,7 @@ use crate::{
     frozen::{FrozenFunction, FrozenFunctions},
     heap::{HeapObjectRead, HeapReadOutput},
     types::{
-        Type, descriptor,
+        PyTrait, Type, descriptor,
         instance::{Instance, class_defines, class_member, validate_int_result},
     },
     value::Value,
@@ -96,13 +96,16 @@ impl<'h> HeapObjectRead<'h, Instance> {
                     Value::from(Type::AttributeError),
                 ],
             )
+        } else if self.get(vm.heap).native_type(vm.heap) == Type::Int {
+            // Inherited int.__bool__ takes precedence over a subclass's __len__.
+            self.native_view(vm).py_bool(vm)
         } else if class_defines(class, "__len__", vm) {
             vm.call_frozen_exact(
                 FrozenFunction::LenTruth,
                 [self.clone_value(vm.heap), Value::from(BuiltinsFunctions::Len)],
             )
         } else {
-            Ok(CallResult::Value(Value::Bool(true)))
+            self.native_view(vm).py_bool(vm)
         }
     }
 }

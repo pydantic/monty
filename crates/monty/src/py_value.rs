@@ -13,7 +13,7 @@ use crate::{
     annotations,
     args::ArgValues,
     asyncio::TaskFutureState,
-    builtins::Builtins,
+    builtins::{Builtins, object::PyObject},
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
@@ -43,13 +43,15 @@ pub(crate) trait PyValuePayload<'h>: Sized {
     fn from_py_value<'a>(value: &'a mut PyValue<'h>) -> Option<&'a mut HeapObjectRead<'h, Self>>;
 }
 
-/// Normalizes the three multi-representation types and keeps every other heap type flat.
+/// Normalizes multi-representation types and keeps every other heap type flat.
+/// Each `@view` rule names the variant that holds the requested heap payload.
+/// Only `PyObject::Exact` can yield an `Object` reader. `PyObject::Derived` holds an `Instance` reader.
 macro_rules! define_py_value {
-    (@view $variant:ident, $view:ident, $payload:ty) => {
+    (@view $variant:ident, $view:ident::$kind:ident, $payload:ty) => {
         impl<'h> PyValuePayload<'h> for $payload {
             fn from_py_value<'a>(value: &'a mut PyValue<'h>) -> Option<&'a mut HeapObjectRead<'h, Self>> {
                 match value {
-                    PyValue::$variant($view::Heap(value)) => Some(value),
+                    PyValue::$variant($view::$kind(value)) => Some(value),
                     _ => None,
                 }
             }
@@ -62,6 +64,7 @@ macro_rules! define_py_value {
             Str(PyStr<'h>),
             Bytes(PyBytes<'h>),
             Int(PyInt<'h>),
+            Object(PyObject<'h>),
             Undefined,
             Ellipsis,
             NotImplemented,
@@ -89,6 +92,7 @@ macro_rules! define_py_value {
         impl<'h> From<HeapReadOutput<'h>> for PyValue<'h> {
             fn from(value: HeapReadOutput<'h>) -> Self {
                 match value {
+                    HeapReadOutput::Object(value) => Self::Object(PyObject::Exact(value)),
                     HeapReadOutput::Str(heap_string) => Self::Str(PyStr::Heap(heap_string)),
                     HeapReadOutput::Bytes(value) => Self::Bytes(PyBytes::Heap(value)),
                     HeapReadOutput::LongInt(value) => Self::Int(PyInt::Heap(value)),
@@ -100,6 +104,7 @@ macro_rules! define_py_value {
         impl PyObjectIdentity for PyValue<'_> {
             fn py_identity(&self) -> Identity {
                 match self {
+                    Self::Object(value) => value.py_identity(),
                     Self::Str(value) => value.py_identity(),
                     Self::Bytes(value) => value.py_identity(),
                     Self::Int(value) => value.py_identity(),
@@ -124,7 +129,7 @@ macro_rules! define_py_value {
             /// Identifies heap reprs needing cycle tracking; scalar views cannot contain cycles.
             fn repr_heap_id(&self) -> Option<HeapId> {
                 match self {
-                    Self::Str(_) | Self::Bytes(_) | Self::Int(_)
+                    Self::Str(_) | Self::Bytes(_) | Self::Int(_) | Self::Object(_)
                     | Self::Undefined | Self::Ellipsis | Self::NotImplemented | Self::None
                     | Self::Bool(_) | Self::Float(_) | Self::Builtin(_) | Self::ModuleFunction(_) | Self::NativeMethod(_)
                     | Self::DefFunction(_) | Self::Marker(_) | Self::Property(_) => None,
@@ -133,16 +138,20 @@ macro_rules! define_py_value {
             }
         }
     };
+    (@collect [$($out:tt)*] $(#[$meta:meta])* Object($storage:ident $payload:ty), $($rest:tt)*) => {
+        define_py_value!(@view Object, PyObject::Exact, $payload);
+        define_py_value!(@collect [$($out)*] $($rest)*);
+    };
     (@collect [$($out:tt)*] $(#[$meta:meta])* Str($storage:ident $payload:ty), $($rest:tt)*) => {
-        define_py_value!(@view Str, PyStr, $payload);
+        define_py_value!(@view Str, PyStr::Heap, $payload);
         define_py_value!(@collect [$($out)*] $($rest)*);
     };
     (@collect [$($out:tt)*] $(#[$meta:meta])* Bytes($storage:ident $payload:ty), $($rest:tt)*) => {
-        define_py_value!(@view Bytes, PyBytes, $payload);
+        define_py_value!(@view Bytes, PyBytes::Heap, $payload);
         define_py_value!(@collect [$($out)*] $($rest)*);
     };
     (@collect [$($out:tt)*] $(#[$meta:meta])* LongInt($storage:ident $payload:ty), $($rest:tt)*) => {
-        define_py_value!(@view Int, PyInt, $payload);
+        define_py_value!(@view Int, PyInt::Heap, $payload);
         define_py_value!(@collect [$($out)*] $($rest)*);
     };
     (@collect [$($out:tt)*] $(#[$meta:meta])* $variant:ident($storage:ident $payload:ty), $($rest:tt)*) => {
@@ -299,6 +308,15 @@ impl<'h> PyValue<'h> {
     #[inline]
     pub(crate) fn from_heap(id: HeapId, heap: &HeapReader<'h>) -> Self {
         heap.read(id).into()
+    }
+
+    /// Opens a Python subclass's backing value or reuses the native view.
+    #[inline]
+    pub(crate) fn into_native(self, vm: &VM<'h>) -> Self {
+        match self {
+            Self::Instance(instance) => instance.native_view(vm),
+            native => native,
+        }
     }
 
     /// Converts an integer or an object implementing `__index__` into a repetition count.

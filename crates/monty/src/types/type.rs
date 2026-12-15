@@ -33,6 +33,15 @@ use crate::{
 };
 
 impl Type {
+    /// A native base needs an allocator that understands its layout. Inheriting
+    /// `object.__new__` alone does not make a native type safe to subclass.
+    pub(crate) fn has_subclass_allocator(self) -> bool {
+        matches!(
+            self.lookup_static_attr(StaticStrings::DunderNew),
+            Some((owner, AttrDef::StaticMethod(_))) if self == Self::Object || owner != Self::Object
+        )
+    }
+
     /// The name CPython's `__name__` reports: [`name`](Self::name) with any
     /// module qualifier stripped (`datetime.date` → `date`). CPython keeps one
     /// dotted `tp_name` per C type and derives the bare `__name__` from it, so
@@ -142,7 +151,8 @@ impl Type {
             Some((_, AttrDef::StaticMethod(call))) if !matches!(self, Self::Type | Self::Super | Self::Module) => {
                 call(args, vm)
             }
-            Some((owner, AttrDef::Method(call))) => py_attrs::call_method(owner, obj, attr, call, args, vm),
+            Some((owner, AttrDef::Method(call))) if owner == self => call(obj, args, vm),
+            Some((owner, AttrDef::Method(call))) => py_attrs::call_native_method(owner, obj, attr, call, args, vm),
             Some((_, AttrDef::ClassMethod(call))) => match obj.class_method_receiver(vm) {
                 Some(class) => call(class, args, vm),
                 None => obj.call_dynamic_attr(vm, attr, args),
@@ -386,6 +396,37 @@ struct IntArgs {
     x: Option<Value>,
     #[from_args(default)]
     base: Option<Value>,
+}
+
+/// Allocates the immutable integer before a Python subclass runs its initializer.
+pub(super) fn int_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+    let (cls, args) = py_attrs::take_receiver(args).map_err(|args| {
+        args.drop_with(vm);
+        ExcType::type_error("int.__new__(): not enough arguments")
+    })?;
+    defer_drop!(cls, vm);
+    match TypeRef::from_value(cls, vm.heap) {
+        Some(TypeRef::Native(Type::Int)) => int_init(vm, args),
+        Some(class @ TypeRef::Class(id)) if class.is_subclass_of(Type::Int.into(), vm.heap) => {
+            let integer = int_init(vm, args)?;
+            vm.heap.inc_ref(id);
+            Ok(Value::allocate(
+                super::Instance::with_native_value(id, integer),
+                vm.heap,
+            ))
+        }
+        ty => {
+            args.drop_with(vm);
+            Err(ExcType::type_error(match ty {
+                Some(TypeRef::Native(Type::Bool)) => "int.__new__(bool) is not safe, use bool.__new__()".to_owned(),
+                Some(ty) => {
+                    let name = ty.name(vm.heap, vm.interns);
+                    format!("int.__new__({name}): {name} is not a subtype of int")
+                }
+                None => format!("int.__new__(X): X is not a type object ({})", cls.py_type_name(vm)),
+            }))
+        }
+    }
 }
 
 /// Implements the `int()` constructor: numeric coercion, and str/bytes
