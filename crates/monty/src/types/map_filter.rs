@@ -251,7 +251,7 @@ fn filter_truthy<'h>(iterator: &mut PyValue<'h>, vm: &mut VM<'h>) -> RunResult<O
         let (value, vm) = item.as_parts_mut();
         seen += 1;
         vm.heap.tracker().check_memory_time_every(seen)?;
-        if value.py_bool(vm)? {
+        if value.py_bool_sync(vm)? {
             return Ok(Some(item.into_inner()));
         }
     }

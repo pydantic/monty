@@ -6,7 +6,7 @@ use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
-    exception_private::{RunError, RunResult},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{DropGuard, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput, HeapReader},
     py_attrs::PyAttrs,
     types::{
@@ -154,8 +154,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DictKeysView> {
         )))
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
-        Ok(Some(self.get(vm.heap).dict(vm.heap).len()))
+    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        i64::try_from(self.get(vm.heap).dict(vm.heap).len())
+            .map(|length| Some(CallResult::Value(Value::Int(length))))
+            .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
@@ -334,8 +336,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DictItemsView> {
         )))
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
-        Ok(Some(self.get(vm.heap).dict(vm.heap).len()))
+    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        i64::try_from(self.get(vm.heap).dict(vm.heap).len())
+            .map(|length| Some(CallResult::Value(Value::Int(length))))
+            .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
@@ -477,8 +481,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DictValuesView> {
         )))
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
-        Ok(Some(self.get(vm.heap).dict(vm.heap).len()))
+    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        i64::try_from(self.get(vm.heap).dict(vm.heap).len())
+            .map(|length| Some(CallResult::Value(Value::Int(length))))
+            .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
     fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
