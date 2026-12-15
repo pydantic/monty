@@ -4,7 +4,7 @@ use monty_types::MontyUuid;
 use smallvec::smallvec;
 
 use super::{
-    BoundMethod, Dict, LazyHeapSet, OwnedTypeRef, PyTrait, Type, TypeRef, descriptor,
+    BoundMethod, ClassId, Dict, LazyHeapSet, OwnedTypeRef, PyTrait, Type, TypeRef, descriptor,
     instance::{class_dunder, class_member, is_method_value},
 };
 use crate::{
@@ -298,7 +298,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
         // `C(...)` looks up `__call__` on `type(C)`. When `type(C) is M`, this
         // checks `M` for an override. Monty implements the inherited
         // `type.__call__` here and raises `NotImplementedError` for overrides.
-        if let TypeRef::Class(metaclass_id) = class.metaclass()
+        if let Some(metaclass_id) = class.metaclass().as_py_class(vm.heap)
             && let Err(error) = type_::reject_metaclass_hooks(metaclass_id, &["__call__"], vm)
         {
             args.drop_with(vm);
@@ -318,7 +318,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
         // Ordinary classes support a custom `__new__`. The VM runs `__init__`
         // on a result with ordinary instance storage whose class is `C` or a
         // subclass of `C`.
-        vm.instantiate_class(self.id(), args)
+        vm.instantiate_class(ClassId::from_class(self), args)
     }
 
     fn py_type(&self, vm: &VM<'h>) -> TypeRef {

@@ -102,5 +102,5 @@ pub(crate) use timezone::TimeZone;
 pub(crate) use tuple::{Tuple, TupleIterator, TupleVec};
 pub(crate) use r#type::Type;
 pub(crate) use type_adapter::TypeAdapter;
-pub(crate) use type_ref::{OwnedTypeRef, TypeRef};
+pub(crate) use type_ref::{ClassId, OwnedTypeRef, TypeRef};
 pub(crate) use union::Union;
