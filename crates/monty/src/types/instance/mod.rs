@@ -4,7 +4,7 @@ use std::{borrow::Cow, fmt::Write, mem};
 
 use monty_types::MontyUuid;
 
-use super::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, descriptor};
+use super::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, descriptor, long_int};
 use crate::{
     args::{ArgValues, KwargsValues},
     boundary_uuid::create_uuid,
@@ -97,6 +97,19 @@ impl Instance {
         self.native.py_type_heap(heap)
     }
 
+    pub(super) fn inherits_native_property(&self, name: &str, vm: &VM<'_>) -> bool {
+        self.native_type(vm.heap) == Type::Int
+            && name.parse().is_ok_and(long_int::is_property)
+            && !class_defines(self.class, name, vm)
+    }
+
+    pub(super) fn inherited_native_property(&self, receiver: HeapId, name: &str, vm: &VM<'_>) -> Option<Value> {
+        match self.native_view(receiver, vm) {
+            PyValue::Int(integer) => integer.property_value(name.parse().ok()?, vm.heap),
+            _ => None,
+        }
+    }
+
     /// Visits native payload references. The heap traces the class and attributes separately.
     pub(crate) fn visit_native_children(&self, mut visit: impl FnMut(HeapId)) {
         if let Some(id) = self.native.ref_id() {
@@ -146,6 +159,35 @@ impl<'h> HeapObjectRead<'h, Instance> {
     /// Keep the original instance for calls to Python code.
     pub(crate) fn native_view(&self, vm: &VM<'h>) -> PyValue<'h> {
         self.get(vm.heap).native_view(self.id(), vm)
+    }
+
+    /// Python power methods see the original operands, including an explicit modulus.
+    fn power_slot(
+        &self,
+        name: &'static str,
+        other: &Value,
+        modulus: Option<&Value>,
+        vm: &mut VM<'h>,
+        native_slot: impl FnOnce(PyValue<'h>, &Value, Option<&Value>, &mut VM<'h>) -> RunResult<Option<Value>>,
+    ) -> RunResult<Option<Value>> {
+        if let Some(func) = class_member(self.get(vm.heap).class, name, vm) {
+            let other = other.clone_with_heap(vm.heap);
+            let args = match modulus {
+                Some(m) => ArgValues::Two(other, m.clone_with_heap(vm.heap)),
+                None => ArgValues::One(other),
+            };
+            return call_binary_dunder(self.id(), func, args, vm);
+        }
+        let rhs = other.numeric_backing(vm.heap);
+        defer_drop!(rhs, vm);
+        let m = modulus.and_then(|m| m.numeric_backing(vm.heap));
+        defer_drop!(m, vm);
+        native_slot(
+            self.native_view(vm),
+            rhs.as_ref().unwrap_or(other),
+            m.as_ref().or(modulus),
+            vm,
+        )
     }
 
     /// Dispatches class-only `__iter__` for the frozen wrapper to validate after any suspension.
@@ -220,12 +262,21 @@ impl<'h> HeapReadMut<'h, Instance> {
     /// Whatever `set_attr` grows must stay above this line (see
     /// `limitations/classes.md`).
     pub fn set_attr_unchecked(&self, name: Value, value: Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        if name.as_str(vm) == Some("__class__") {
-            name.drop_with(vm);
-            self.assign_class(value, vm).map(|()| None)
-        } else {
-            self.attrs_mut().set(name, value, vm)
+        if let Some(attr) = name.as_str(vm) {
+            if self.get(vm.heap).inherits_native_property(attr, vm) {
+                let error = ExcType::attribute_error_not_writable(
+                    attr,
+                    &class_name(self.get(vm.heap).class, vm.heap, vm.interns),
+                );
+                [name, value].drop_with(vm);
+                return Err(error);
+            }
+            if attr == "__class__" {
+                name.drop_with(vm);
+                return self.assign_class(value, vm).map(|()| None);
+            }
         }
+        self.attrs_mut().set(name, value, vm)
     }
 
     /// Reassigns `__class__` when the new class uses the instance’s existing native layout.
@@ -280,6 +331,20 @@ fn call_binary_dunder(self_id: HeapId, func: Value, args: ArgValues, vm: &mut VM
     })
 }
 
+macro_rules! instance_unary_slots {
+    ($($method:ident => $dunder:literal,)*) => {
+        $(
+            fn $method(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+                if let Some(result) = instance_call_dunder_sync(self.id(), $dunder, None, vm)? {
+                    Ok(Some(result))
+                } else {
+                    self.native_view(vm).$method(vm)
+                }
+            }
+        )*
+    };
+}
+
 /// Defines the one-argument numeric slots, sharing binding and `NotImplemented` handling.
 macro_rules! instance_binary_slots {
     ($($method:ident => $dunder:literal,)*) => {
@@ -289,28 +354,39 @@ macro_rules! instance_binary_slots {
                     let args = ArgValues::One(other.clone_with_heap(vm.heap));
                     return call_binary_dunder(self.id(), func, args, vm);
                 }
-                self.native_view(vm).$method(other, vm)
+                let rhs = other.numeric_backing(vm.heap);
+                defer_drop!(rhs, vm);
+                self.native_view(vm).$method(rhs.as_ref().unwrap_or(other), vm)
             }
         )*
     };
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
-    fn py_abs_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        instance_call_dunder_sync(self.id(), "__abs__", None, vm)
-    }
-
-    fn py_invert_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        instance_call_dunder_sync(self.id(), "__invert__", None, vm)
+    instance_unary_slots! {
+        py_abs_impl => "__abs__",
+        py_invert_impl => "__invert__",
+        py_floor_impl => "__floor__",
+        py_ceil_impl => "__ceil__",
+        py_trunc_impl => "__trunc__",
+        py_neg_impl => "__neg__",
+        py_pos_impl => "__pos__",
     }
 
     fn py_round_impl(&self, ndigits: Option<&Value>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let arg = ndigits.map(|value| value.clone_with_heap(vm.heap));
-        instance_call_dunder_sync(self.id(), "__round__", arg, vm)
+        if let Some(func) = class_member(self.get(vm.heap).class, "__round__", vm) {
+            let args = ndigits.map_or(ArgValues::Empty, |n| ArgValues::One(n.clone_with_heap(vm.heap)));
+            call_dunder_member(self.id(), func, args, vm).map(Some)
+        } else {
+            self.native_view(vm).py_round_impl(ndigits, vm)
+        }
     }
 
     fn py_int_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        call_int_dunder(self.id(), "__int__", vm)
+        match call_int_dunder(self.id(), "__int__", vm)? {
+            Some(value) => Ok(Some(value)),
+            None => self.native_view(vm).py_int_impl(vm),
+        }
     }
 
     fn py_float_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<f64>> {
@@ -327,28 +403,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
                 ))
             }
         } else {
-            Ok(None)
+            self.native_view(vm).py_float_impl(vm)
         }
-    }
-
-    fn py_floor_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        instance_call_dunder_sync(self.id(), "__floor__", None, vm)
-    }
-
-    fn py_ceil_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        instance_call_dunder_sync(self.id(), "__ceil__", None, vm)
-    }
-
-    fn py_trunc_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        instance_call_dunder_sync(self.id(), "__trunc__", None, vm)
-    }
-
-    fn py_neg_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        instance_call_dunder_sync(self.id(), "__neg__", None, vm)
-    }
-
-    fn py_pos_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        instance_call_dunder_sync(self.id(), "__pos__", None, vm)
     }
 
     instance_binary_slots! {
@@ -381,11 +437,15 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
     }
 
     fn py_pow_impl(&self, other: &Value, modulus: Option<&Value>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        call_power_dunder(self.id(), "__pow__", other, modulus, vm)
+        self.power_slot("__pow__", other, modulus, vm, |native, other, modulus, vm| {
+            native.py_pow_impl(other, modulus, vm)
+        })
     }
 
     fn py_rpow_impl(&self, other: &Value, modulus: Option<&Value>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        call_power_dunder(self.id(), "__rpow__", other, modulus, vm)
+        self.power_slot("__rpow__", other, modulus, vm, |native, other, modulus, vm| {
+            native.py_rpow_impl(other, modulus, vm)
+        })
     }
 
     fn py_getitem(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
@@ -448,14 +508,16 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
         }
     }
 
-    /// Coerces the instance to an integer through the class's `__index__`.
+    /// An integer subclass already has an index. Other instances can supply `__index__`.
     ///
     /// Validating the result here is both CPython's `__index__ returned non-int`
     /// check and what stops a class whose `__index__` returns another such
     /// instance from recursing — the caller converts a real int without
     /// re-entering the protocol.
     fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        if class_defines(self.get(vm.heap).class(), "__index__", vm) {
+        if let Some(n) = self.native_view(vm).py_index_impl(vm)? {
+            Ok(Some(n))
+        } else if class_defines(self.get(vm.heap).class(), "__index__", vm) {
             self.call_index(vm).map(Some)
         } else {
             Ok(None)
@@ -792,7 +854,7 @@ pub(crate) fn instance_call_dunder_sync(
     call_dunder_args_sync(self_id, dunder, args, vm)
 }
 
-/// Validates integer conversion results, normalizing the permitted bool subclass.
+/// Validates integer conversion results, returning an exact int for bool and integer subclasses.
 fn call_int_dunder(self_id: HeapId, dunder: &'static str, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
     instance_call_dunder_sync(self_id, dunder, None, vm)?
         .map(|result| {
@@ -804,7 +866,14 @@ fn call_int_dunder(self_id: HeapId, dunder: &'static str, vm: &mut VM<'_>) -> Ru
 
 /// Validates integer protocol results without invoking another conversion hook.
 pub(crate) fn validate_int_result(result: Value, dunder: &str, owner: &str, vm: &mut VM<'_>) -> RunResult<Value> {
-    if let Value::Bool(b) = result {
+    if result.is_instance(vm.heap)
+        && let Some(integer) = result.as_py_int(vm)
+    {
+        let value = integer.to_value(vm.heap);
+        drop(integer);
+        result.drop_with(vm);
+        Ok(value)
+    } else if let Value::Bool(b) = result {
         Ok(Value::Int(i64::from(b)))
     } else if matches!(result, Value::Int(_) | Value::InternLongInt(_))
         || matches!(&result, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::LongInt(_)))
@@ -831,25 +900,6 @@ fn call_dunder_args_sync(
         args.drop_with(vm);
         Ok(None)
     }
-}
-
-/// Passes a power slot its original operands, omitting a `None` modulus.
-fn call_power_dunder(
-    self_id: HeapId,
-    dunder: &'static str,
-    other: &Value,
-    modulus: Option<&Value>,
-    vm: &mut VM<'_>,
-) -> RunResult<Option<Value>> {
-    let Some(func) = class_member(instance_class(self_id, vm), dunder, vm) else {
-        return Ok(None);
-    };
-    let other = other.clone_with_heap(vm.heap);
-    let args = match modulus {
-        Some(modulus) => ArgValues::Two(other, modulus.clone_with_heap(vm.heap)),
-        None => ArgValues::One(other),
-    };
-    call_binary_dunder(self_id, func, args, vm)
 }
 
 /// As [`instance_call_dunder_sync`], but a `None` member counts as absent.
@@ -1019,7 +1069,9 @@ pub(crate) fn instance_user_eq(self_id: HeapId, other: &Value, vm: &mut VM<'_>) 
         call_dunder_member(self_id, func, args, vm).map(Some)
     } else {
         let native = instance.native_view(self_id, vm);
-        Ok(native.py_eq_impl(other, vm)?.map(Value::Bool))
+        let rhs = other.numeric_backing(vm.heap);
+        defer_drop!(rhs, vm);
+        Ok(native.py_eq_impl(rhs.as_ref().unwrap_or(other), vm)?.map(Value::Bool))
     }
 }
 
@@ -1035,8 +1087,8 @@ fn instance_user_hash(self_id: HeapId, vm: &mut VM<'_>) -> RunResult<Option<Hash
     defer_drop!(result, vm);
     // CPython accepts any int (bool included, as an int subclass) and rejects
     // everything else before the value is ever used as a hash.
-    if matches!(result.py_type(vm).native(), Some(Type::Int | Type::Bool)) {
-        result.py_hash(vm)
+    if let Some(integer) = result.as_py_int(vm) {
+        integer.py_hash(vm)
     } else {
         Err(ExcType::type_error(format!(
             "__hash__ method should return an integer, not {}",

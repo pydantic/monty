@@ -184,6 +184,9 @@ impl Class {
         }
         for (index, ancestor) in self.mro.iter().enumerate() {
             poll(index)?;
+            if matches!(ancestor, TypeRef::Native(Type::Int)) && super::long_int::defines_member(name) {
+                break;
+            }
             if let TypeRef::Native(ty) = ancestor
                 && let Some(attrs) = ty.def().attrs
                 && let Ok(key) = name.parse::<StaticStrings>()

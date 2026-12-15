@@ -96,6 +96,9 @@ impl<'h> HeapObjectRead<'h, Instance> {
                     Value::from(Type::AttributeError),
                 ],
             )
+        } else if self.get(vm.heap).native_type(vm.heap) == Type::Int {
+            // Inherited int.__bool__ takes precedence over a subclass's __len__.
+            self.native_view(vm).py_bool(vm)
         } else if class_defines(class, "__len__", vm) {
             vm.call_frozen_exact(
                 FrozenFunction::LenTruth,

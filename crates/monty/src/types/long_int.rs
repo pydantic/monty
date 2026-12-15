@@ -87,6 +87,18 @@ pub(crate) enum PyInt<'h> {
 }
 
 impl<'h> PyInt<'h> {
+    /// Borrows large digits from the VM for operations that promote small integers.
+    pub(crate) fn into_bigint<'a>(self, vm: &'a VM<'h>) -> Cow<'a, BigInt> {
+        match self {
+            Self::Small(n) => Cow::Owned(n.into()),
+            Self::Interned(id) => Cow::Borrowed(vm.interns.get_long_int(id)),
+            Self::Heap(n) => match vm.heap.get(n.id()) {
+                HeapData::LongInt(value) => Cow::Borrowed(value.inner()),
+                _ => unreachable!("integer payload"),
+            },
+        }
+    }
+
     /// Formats the signed, prefixed representation used by `bin`, `oct` and `hex`.
     /// Panics for radices other than 2, 8 and 16.
     pub(crate) fn radix_repr(&self, radix: u32, vm: &VM<'h>) -> String {
@@ -235,6 +247,15 @@ impl<'h> PyInt<'h> {
         }
     }
 
+    pub(super) fn property_value(&self, key: StaticStrings, heap: &HeapReader<'h>) -> Option<Value> {
+        Some(match key {
+            StaticStrings::Real | StaticStrings::Numerator => self.to_value(heap),
+            StaticStrings::Imag => Value::Int(0),
+            StaticStrings::Denominator => Value::Int(1),
+            _ => return None,
+        })
+    }
+
     /// Computes `int.as_integer_ratio()`, returning `(self, 1)`.
     fn as_integer_ratio(&self, vm: &VM<'h>) -> Value {
         Tuple::two([self.to_value(vm.heap), Value::Int(1)], vm.heap)
@@ -326,6 +347,71 @@ impl<'h> PyInt<'h> {
 
         Ok(Bytes::allocate(buf, vm.heap))
     }
+}
+
+pub(super) fn is_property(key: StaticStrings) -> bool {
+    matches!(
+        key,
+        StaticStrings::Real | StaticStrings::Imag | StaticStrings::Numerator | StaticStrings::Denominator
+    )
+}
+
+/// Native members that stop Python class lookup from selecting a later mixin.
+pub(super) fn defines_member(name: &str) -> bool {
+    if name.starts_with("__") {
+        return matches!(
+            name,
+            "__new__"
+                | "__abs__"
+                | "__add__"
+                | "__radd__"
+                | "__sub__"
+                | "__rsub__"
+                | "__mul__"
+                | "__rmul__"
+                | "__truediv__"
+                | "__rtruediv__"
+                | "__floordiv__"
+                | "__rfloordiv__"
+                | "__mod__"
+                | "__rmod__"
+                | "__divmod__"
+                | "__rdivmod__"
+                | "__pow__"
+                | "__rpow__"
+                | "__and__"
+                | "__rand__"
+                | "__or__"
+                | "__ror__"
+                | "__xor__"
+                | "__rxor__"
+                | "__lshift__"
+                | "__rlshift__"
+                | "__rshift__"
+                | "__rrshift__"
+                | "__pos__"
+                | "__neg__"
+                | "__invert__"
+                | "__round__"
+                | "__trunc__"
+                | "__floor__"
+                | "__ceil__"
+                | "__int__"
+                | "__float__"
+                | "__index__"
+                | "__hash__"
+                | "__repr__"
+                | "__bool__"
+                | "__eq__"
+                | "__ne__"
+                | "__gt__"
+                | "__lt__"
+                | "__ge__"
+                | "__le__"
+                | "__format__"
+        );
+    }
+    name.parse::<StaticStrings>().is_ok_and(is_property)
 }
 
 /// Keeps storage selection here; a heap integer forwards to its concrete protocol.
@@ -537,6 +623,7 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
                     Value::Int(rhs) => *rhs,
                     Value::Bool(rhs) => i64::from(*rhs),
                     Value::Float(rhs) => return Ok(Some(Value::Float(*lhs as f64 * rhs))),
+                    rhs if let Some(big) = rhs.as_long_int(vm) => return multiply_bigint(big, &Value::Int(*lhs), vm),
                     _ => return Ok(None),
                 };
                 Ok(Some(match lhs.checked_mul(rhs) {
@@ -565,6 +652,7 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
                     Value::Int(rhs) => *rhs,
                     Value::Bool(rhs) => i64::from(*rhs),
                     Value::Float(rhs) => return Ok(Some(Value::Float(*lhs as f64 + rhs))),
+                    rhs if let Some(big) = rhs.as_long_int(vm) => return add_bigint(big, &Value::Int(*lhs), vm),
                     _ => return Ok(None),
                 };
                 Ok(Some(match lhs.checked_add(rhs) {
@@ -589,9 +677,7 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
     fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         value.drop_with(vm);
         Err(match name.static_string(vm) {
-            Some(StaticStrings::Real | StaticStrings::Imag | StaticStrings::Numerator | StaticStrings::Denominator) => {
-                ExcType::attribute_error_not_writable(name.as_str(vm), "int")
-            }
+            Some(key) if is_property(key) => ExcType::attribute_error_not_writable(name.as_str(vm), "int"),
             _ => ExcType::attribute_error_no_setattr("int", name.as_str(vm)),
         })
     }
@@ -892,6 +978,11 @@ impl<'h> PyAttrs<'h> for PyIntImpl {
     fn from_bytes(_: StaticStrings, class: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
         let is_bool = class == TypeRef::Native(Type::Bool);
         int_from_bytes(args, is_bool, vm).map(CallResult::Value)
+    }
+
+    #[pystaticmethod(DunderNew)]
+    fn __new__(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+        super::r#type::int_new(vm, args)
     }
 }
 
@@ -1535,11 +1626,7 @@ fn long_int_pow_value(base: &BigInt, exponent: &BigInt, heap: &HeapReader<'_>) -
 
 /// Borrows or promotes an integer value into its arbitrary-precision representation.
 pub(crate) fn integer_value<'a>(value: &Value, vm: &'a VM<'_>) -> Option<Cow<'a, BigInt>> {
-    match value {
-        Value::Int(value) => Some(Cow::Owned(BigInt::from(*value))),
-        Value::Bool(value) => Some(Cow::Owned(BigInt::from(*value))),
-        _ => value.as_long_int(vm).map(Cow::Borrowed),
-    }
+    Some(value.as_py_int(vm)?.into_bigint(vm))
 }
 
 /// Converts an arbitrary-precision integer to float, raising `OverflowError` when out of range.
