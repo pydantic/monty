@@ -50,9 +50,9 @@ impl ClassId {
 
     /// Allocate an empty instance that owns a reference to its class.
     /// The caller has ruled out metaclasses, whose instances need class storage.
-    pub(crate) fn allocate_instance(self, heap: &Heap) -> HeapId {
+    pub(crate) fn allocate(self, heap: &Heap) -> Value {
         heap.inc_ref(self.0);
-        heap.allocate(HeapData::Instance(Box::new(Instance::new(self.0, Dict::new()))))
+        Value::allocate(Instance::new(self.0, Dict::new()), heap)
     }
 
     pub(crate) fn get(self, heap: &Heap) -> &Class {

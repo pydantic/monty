@@ -184,7 +184,7 @@ pub(crate) fn builtin_object_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<
             return Err(takes_no_arguments(class, vm));
         }
     }
-    Ok(Value::Ref(class.allocate_instance(vm.heap)))
+    Ok(class.allocate(vm.heap))
 }
 
 /// Arguments of `object.__init__(self, /, *args, **kwargs)`.

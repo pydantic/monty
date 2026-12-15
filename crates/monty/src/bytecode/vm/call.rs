@@ -1161,8 +1161,8 @@ impl<'h> VM<'h> {
             let new_func = new_func.clone_with_heap(self.heap);
             return self.instantiate_with_new(class_id, new_func, args);
         }
-        let instance_id = class_id.allocate_instance(self.heap);
-        self.initialize_instance(class_id, instance_id, args)
+        let instance = class_id.allocate(self.heap);
+        self.initialize_instance(class_id, instance, args)
     }
 
     /// Runs `__new__` to completion with `cls` as its first argument.
@@ -1179,10 +1179,8 @@ impl<'h> VM<'h> {
         if let Some(actual) = ClassId::of_instance(&instance, this.heap)
             && TypeRef::from(actual).is_subclass_of(cls, this.heap)
         {
-            // `initialize_instance` takes over the reference `__new__` returned.
-            let id = instance.into_ref_id().expect("class instances are heap values");
             let (args, this) = init_args.into_parts();
-            this.initialize_instance(actual, id, args)
+            this.initialize_instance(actual, instance, args)
         } else {
             Ok(CallResult::Value(instance))
         }
@@ -1190,26 +1188,21 @@ impl<'h> VM<'h> {
 
     /// Runs `__init__` on a freshly built instance of `class_id`, taking its
     /// reference: the instance is the result, or is released on error.
-    fn initialize_instance(
-        &mut self,
-        class_id: ClassId,
-        instance_id: HeapId,
-        args: ArgValues,
-    ) -> RunResult<CallResult> {
+    fn initialize_instance(&mut self, class_id: ClassId, instance: Value, args: ArgValues) -> RunResult<CallResult> {
         // Look up `__init__` through the MRO (cloned out to release the borrow).
         let init = class_id.lookup("__init__", self).map(|v| v.clone_with_heap(self));
 
         match init {
-            None if matches!(args, ArgValues::Empty) => Ok(CallResult::Value(Value::Ref(instance_id))),
+            None if matches!(args, ArgValues::Empty) => Ok(CallResult::Value(instance)),
             // `object.__init__` ignores extra arguments when `__new__` is overridden.
             None if class_id.defines("__new__", self) => {
                 args.drop_with(self);
-                Ok(CallResult::Value(Value::Ref(instance_id)))
+                Ok(CallResult::Value(instance))
             }
             None => {
                 args.drop_with(self);
                 let err = takes_no_arguments(class_id, self);
-                Value::Ref(instance_id).drop_with(self);
+                instance.drop_with(self);
                 Err(err)
             }
             // A `@dataclass`-generated `__init__` binds its fields natively,
@@ -1218,13 +1211,14 @@ impl<'h> VM<'h> {
             Some(init_func) if dataclasses::is_generated_init(&init_func, self) => {
                 let this = self;
                 defer_drop!(init_func, this);
-                dataclasses::run_init(this, init_func, Value::Ref(instance_id), args).map(CallResult::Value)
+                dataclasses::run_init(this, init_func, instance, args).map(CallResult::Value)
             }
             Some(init_func) => {
                 let this = self;
                 defer_drop!(init_func, this);
                 if descriptor::has_get(init_func, this) {
-                    this.push(Value::Ref(instance_id));
+                    let instance_id = instance.ref_id().expect("class instances are heap values");
+                    this.push(instance);
                     match descriptor::call_member(init_func, instance_id, args, this)? {
                         CallResult::FramePushed => {
                             this.current_frame_mut().is_initializer = true;
@@ -1239,8 +1233,7 @@ impl<'h> VM<'h> {
                 // classes and other values are called with the constructor
                 // arguments unchanged.
                 let init_args = if this.is_function_value(init_func) {
-                    this.heap.inc_ref(instance_id);
-                    args.prepend(Value::Ref(instance_id))
+                    args.prepend(instance.clone_with_heap(this))
                 } else {
                     args
                 };
@@ -1248,7 +1241,7 @@ impl<'h> VM<'h> {
                     // Push the instance as the pending result (transferring the
                     // allocation's reference), then run __init__ as a real
                     // (suspendable) frame.
-                    this.push(Value::Ref(instance_id));
+                    this.push(instance);
                     match this.call_function(init_func, init_args)? {
                         CallResult::FramePushed => {
                             // Mark the just-pushed frame so its return value is
@@ -1268,19 +1261,15 @@ impl<'h> VM<'h> {
                     // Exotic `__init__` (builtin, class, `async def`, non-callable,
                     // ...): run to completion synchronously — no pending instance is
                     // pushed — and enforce CPython's `None`-return contract.
-                    match this.evaluate_function(init_func, init_args) {
-                        Ok(Value::None) => Ok(CallResult::Value(Value::Ref(instance_id))),
-                        Ok(result) => {
-                            let type_name = result.py_type_name(this);
-                            result.drop_with(this);
-                            Value::Ref(instance_id).drop_with(this);
-                            Err(ExcType::type_error_init_return(type_name))
-                        }
-                        Err(e) => {
-                            Value::Ref(instance_id).drop_with(this);
-                            Err(e)
-                        }
+                    let mut instance = DropGuard::new(instance, this);
+                    let this = instance.ctx();
+                    let result = this.evaluate_function(init_func, init_args)?;
+                    if !matches!(result, Value::None) {
+                        let type_name = result.py_type_name(this);
+                        result.drop_with(this);
+                        return Err(ExcType::type_error_init_return(type_name));
                     }
+                    Ok(CallResult::Value(instance.into_inner()))
                 }
             }
         }
