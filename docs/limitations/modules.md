@@ -18,6 +18,7 @@ Assigning a native module's attributes raises `AttributeError`, as in `sys.x = 1
 | --------------- | ------------------------------------- |
 | `_io`           | [io.md](io.md)                        |
 | `annotationlib` | [annotationlib.md](annotationlib.md)  |
+| `ast`           | [ast.md](ast.md)                      |
 | `asyncio`       | [asyncio.md](asyncio.md)              |
 | `base64`        | [base64.md](base64.md)                |
 | `binascii`      | [base64.md](base64.md)                |
@@ -174,8 +175,7 @@ raises `ModuleNotFoundError` without consulting the host.
     `ValueError: __length_hint__() should return >= 0` (CPython: `Hint.__length_hint__() must return a non-negative int`).
 - `operator.indexOf()` uses `enumerate`, which is eager (see [builtins.md](builtins.md)), so it consumes the whole
     iterator before returning and runs until a resource limit on an infinite one.
-- Functions that apply an operator dispatch user dunders as the operator does (see [classes.md](classes.md)):
-    `operator.iadd()` never calls `__iadd__`, and `operator.truth()` and `operator.not_()` ignore `__bool__`.
+- `operator.iadd()` does not call a user-defined `__iadd__`, just like `+=` (see [classes.md](classes.md)).
 
 Monty patches `operator` because its native types do not expose dunder methods such as `__index__` and `__getitem__`
 as attributes:

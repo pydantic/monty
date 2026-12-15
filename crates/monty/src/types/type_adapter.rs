@@ -642,10 +642,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TypeAdapter> {
         Type::TypeAdapter.into()
     }
 
-    fn py_len(&self, _: &VM<'h>) -> RunResult<Option<usize>> {
-        Ok(None)
-    }
-
     fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
         Ok(None)
     }

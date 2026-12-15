@@ -554,7 +554,7 @@ fn path_glob(
     };
     let case_sensitive = match case_sensitive {
         Value::None => None,
-        value => Some(value.py_bool(vm)?),
+        value => Some(value.py_bool_sync(vm)?),
     };
     let pattern_text = if recursive && !pattern_text.starts_with('/') {
         format!("**/{pattern_text}")
@@ -723,11 +723,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Path> {
         Ok(Some(hash))
     }
 
-    fn py_bool(&self, _vm: &mut VM<'h>) -> RunResult<bool> {
-        // Paths are always truthy (even empty paths)
-        Ok(true)
-    }
-
     fn py_truediv_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         Ok(path_div(self.get(vm.heap), other, vm.heap, vm.interns))
     }
@@ -816,7 +811,7 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
         defer_drop!(case_sensitive, vm);
         let case_sensitive = match case_sensitive {
             Value::None => true,
-            value => value.py_bool(vm)?,
+            value => value.py_bool_sync(vm)?,
         };
         let pattern_text = extract_pure_path_str(path_pattern, vm)?;
         let matched = this.get(vm.heap).match_pattern(pattern_text, case_sensitive)?;
@@ -840,7 +835,7 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
         let relative = if let Some(subpath) = this.get(vm.heap).subpath_of(&other_path) {
             subpath.to_owned()
         } else {
-            let allow_walk_up = walk_up.py_bool(vm)?;
+            let allow_walk_up = walk_up.py_bool_sync(vm)?;
             this.get(vm.heap)
                 .relative_to_walk(&other_path, allow_walk_up, vm.heap.tracker())?
         };

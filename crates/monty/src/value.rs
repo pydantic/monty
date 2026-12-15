@@ -286,7 +286,7 @@ impl<'h> PyTrait<'h> for Value {
             Self::InlineString(_) => Type::Str.into(),
             Self::InternBytes(_) => Type::Bytes.into(),
             Self::Builtin(c) => c.py_type().into(),
-            Self::NativeMethod(_) => Type::MethodDescriptor.into(),
+            Self::NativeMethod(method) => method.kind().into(),
             Self::ModuleFunction(_) => Type::BuiltinFunction.into(),
             Self::DefFunction(_) => Type::Function.into(),
             Self::Marker(m) => m.py_type().into(),
@@ -297,8 +297,8 @@ impl<'h> PyTrait<'h> for Value {
         }
     }
 
-    fn py_len(&self, vm: &VM<'_>) -> RunResult<Option<usize>> {
-        self.py_value(vm).py_len(vm)
+    fn py_len_impl(&self, vm: &mut VM<'_>) -> RunResult<Option<CallResult>> {
+        dispatch_py_value!(self, vm, |view| view.py_len_impl(vm))
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'_>) -> RunResult<Option<bool>> {
@@ -442,10 +442,10 @@ impl<'h> PyTrait<'h> for Value {
         }
     }
 
-    fn py_bool(&self, vm: &mut VM<'_>) -> RunResult<bool> {
+    fn py_bool(&self, vm: &mut VM<'_>) -> RunResult<CallResult> {
         // Comparison results feed every conditional jump; answer them before opening a view.
         if let Self::Bool(value) = self {
-            return Ok(*value);
+            return Ok(CallResult::Value(Self::Bool(*value)));
         }
         dispatch_py_value!(self, vm, |view| view.py_bool(vm))
     }
@@ -588,7 +588,7 @@ impl<'h> PyTrait<'h> for Value {
         }
     }
 
-    fn py_index_impl(&self, vm: &mut VM<'_>) -> RunResult<Option<Self>> {
+    fn py_index_impl(&self, vm: &mut VM<'_>) -> RunResult<Option<CallResult>> {
         dispatch_py_value!(self, vm, |view| view.py_index_impl(vm))
     }
 
@@ -1065,7 +1065,7 @@ impl Value {
             Self::InlineString(_) => Type::Str,
             Self::InternBytes(_) => Type::Bytes,
             Self::Builtin(_) => Type::BuiltinFunction,
-            Self::NativeMethod(_) => Type::MethodDescriptor,
+            Self::NativeMethod(method) => method.kind(),
             Self::ModuleFunction(_) | Self::DefFunction(_) => Type::Function,
             Self::Marker(m) => m.py_type(),
             Self::Property(_) => Type::Property,
@@ -1134,7 +1134,7 @@ impl Value {
     pub fn py_eq_operator(&self, other: &Self, vm: &mut VM<'_>) -> RunResult<bool> {
         let result = self.py_rich_eq(other, vm)?;
         defer_drop!(result, vm);
-        result.py_bool(vm)
+        result.py_bool_sync(vm)
     }
 
     /// Direct Python `==`, preserving any arbitrary value returned by `__eq__`.
@@ -1394,6 +1394,13 @@ impl Value {
                     .ok_or_else(|| t.attribute_error(attr, vm));
             }
             Self::Builtin(Builtins::Function(func)) => match attr.as_str(vm) {
+                // `object.__new__` keeps its builtin identity for dump compatibility.
+                // CPython reports `object` as `__self__` and no module, even though
+                // the caller still passes the class explicitly.
+                "__self__" if *func == BuiltinsFunctions::ObjectNew => {
+                    return Ok(CallResult::Value(Self::from(Type::Object)));
+                }
+                "__module__" if *func == BuiltinsFunctions::ObjectNew => return Ok(CallResult::Value(Self::None)),
                 "__name__" => {
                     let full_name: &'static str = (*func).into();
                     let name = full_name.rsplit_once('.').map_or(full_name, |(_, n)| n);
@@ -1490,15 +1497,32 @@ impl Value {
         self.as_int_with_overflow(vm, ExcType::overflow_c_ssize_t)
     }
 
-    /// Returns an owned integer through `__index__` without narrowing its magnitude.
-    pub(crate) fn py_index(&self, vm: &mut VM<'_>) -> RunResult<Self> {
+    /// Python length, allowing suspension and raising for unsized objects.
+    pub(crate) fn py_len(&self, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        self.py_len_impl(vm)?
+            .ok_or_else(|| ExcType::type_error_no_len(&self.py_type_name(vm)))
+    }
+
+    /// Synchronous length for native consumers, raising for unsized objects.
+    pub(crate) fn py_len_sync(&self, vm: &mut VM<'_>) -> RunResult<i64> {
+        self.py_len_impl_sync(vm)?
+            .ok_or_else(|| ExcType::type_error_no_len(&self.py_type_name(vm)))
+    }
+
+    /// Resolves `__index__` without narrowing its magnitude, allowing suspension.
+    pub(crate) fn py_index(&self, vm: &mut VM<'_>) -> RunResult<CallResult> {
         self.py_index_impl(vm)?
             .ok_or_else(|| ExcType::type_error_not_integer(&self.py_type_name(vm)))
     }
 
+    /// Synchronous index conversion for native consumers, without narrowing its magnitude.
+    pub(crate) fn py_index_sync(&self, vm: &mut VM<'_>) -> RunResult<Self> {
+        self.py_index(vm)?.require_synchronous(vm)
+    }
+
     /// Converts through `__index__` to a platform-sized integer.
     pub(crate) fn as_ssize_index(&self, vm: &mut VM<'_>) -> RunResult<isize> {
-        let index = self.py_index(vm)?;
+        let index = self.py_index_sync(vm)?;
         if let Some(size) = Self::narrow_index_to_i64(index, vm).and_then(|size| isize::try_from(size).ok()) {
             return Ok(size);
         }
@@ -1510,7 +1534,7 @@ impl Value {
 
     /// Converts an index to `i64`, saturating rather than raising on overflow.
     pub(crate) fn saturating_index(&self, vm: &mut VM<'_>) -> RunResult<i64> {
-        let index = self.py_index(vm)?;
+        let index = self.py_index_sync(vm)?;
         defer_drop!(index, vm);
         Ok(match index {
             Self::Int(n) => *n,
@@ -1528,7 +1552,7 @@ impl Value {
     pub(crate) fn py_float(&self, vm: &mut VM<'_>) -> RunResult<Option<f64>> {
         if let Some(value) = self.py_float_impl(vm)? {
             Ok(Some(value))
-        } else if let Some(index) = self.py_index_impl(vm)? {
+        } else if let Some(index) = self.py_index_impl_sync(vm)? {
             defer_drop!(index, vm);
             index.py_float_impl(vm)
         } else {
@@ -1553,7 +1577,7 @@ impl Value {
             // included, since both are ints — or a type error, and the protocol
             // answers which without this arm inspecting the heap.
             _ => {
-                if let Some(index) = self.py_index_impl(vm)? {
+                if let Some(index) = self.py_index_impl_sync(vm)? {
                     Self::narrow_index_to_i64(index, vm).ok_or_else(on_overflow)
                 } else {
                     let msg = format!("'{}' object cannot be interpreted as an integer", self.py_type_name(vm));
@@ -1580,7 +1604,7 @@ impl Value {
         match self {
             Self::Int(i) => Ok(*i),
             // Shaped like [`Self::as_int`]'s fallback, differing only in messages.
-            _ => match self.py_index_impl(vm)? {
+            _ => match self.py_index_impl_sync(vm)? {
                 Some(index) => Self::narrow_index_to_i64(index, vm)
                     .ok_or_else(|| ExcType::index_error_cannot_fit(&self.py_type_name(vm))),
                 None => Err(ExcType::type_error_indices(container_type, &self.py_type_name(vm))),

@@ -151,6 +151,9 @@ The attribute annotations are:
   Inherited methods are registered only on their defining base; MRO lookup supplies the owner for receiver validation.
 - `#[pyclassmethod(Fromkeys)]` registers `(StaticStrings, TypeRef, ArgValues, &mut VM) -> RunResult<CallResult>`.
   The adapter supplies the registered key and bound class, including calls through instances.
+- `#[pystaticmethod(Maketrans)]` receives only `ArgValues` and `&mut VM`, whether called on a class or an instance.
+  It can return `RunResult<Value>` or `RunResult<CallResult>`.
+  For `__new__`, the caller supplies the class as the first positional argument.
 - `#[pyvalue(Min)]` registers `(&mut VM) -> Value`.
 
 `Receiver` declares the view borrowed from `PyValue`:

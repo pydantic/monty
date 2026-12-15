@@ -94,7 +94,7 @@ pub(crate) trait FromValue: Sized {
     ///
     /// Takes `&mut VM` so impls can both inspect the heap (for type coercion)
     /// and call `drop_with` on the input; this also lets `LaxBool` route
-    /// through `PyTrait::py_bool`.
+    /// through `PyTrait::py_bool_sync`.
     fn from_value(value: Value, vm: &mut VM<'_>) -> Result<Self, FromValueFail>;
 
     /// The error for a [`FromValueFail::WrongType`] failure at a site with no
@@ -303,7 +303,7 @@ fn resolve_index_dunder(value: Value, vm: &mut VM<'_>) -> Result<Value, FromValu
     if matches!(value, Value::Int(_) | Value::Bool(_)) {
         return Ok(value);
     }
-    match value.py_index_impl(vm) {
+    match value.py_index_impl_sync(vm) {
         Ok(Some(index)) => {
             value.drop_with(vm);
             Ok(index)
@@ -465,7 +465,7 @@ pub(crate) struct LaxBool(bool);
 
 impl FromValue for LaxBool {
     fn from_value(value: Value, vm: &mut VM<'_>) -> Result<Self, FromValueFail> {
-        let result = value.py_bool(vm);
+        let result = value.py_bool_sync(vm);
         value.drop_with(vm);
         result.map(Self).map_err(FromValueFail::Raise)
     }

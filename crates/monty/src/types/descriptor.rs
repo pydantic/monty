@@ -111,7 +111,7 @@ pub(crate) fn attribute_helper() -> Value {
 
 /// Instances remain candidates even before their class defines descriptor hooks.
 pub(crate) fn may_be_descriptor(value: &Value, heap: &Heap) -> bool {
-    matches!(value, Value::NativeMethod(_))
+    matches!(value, Value::NativeMethod(method) if method.is_descriptor())
         || matches!(value, Value::Ref(id) if matches!(heap.get(*id), HeapData::Instance(_) | HeapData::BuiltinDescriptor(_)))
 }
 
@@ -256,7 +256,7 @@ pub(crate) fn is_data(value: &Value, vm: &VM<'_>) -> bool {
 
 /// Builtin wrappers always have a getter; user hooks are looked up on their type.
 pub(crate) fn has_get(value: &Value, vm: &VM<'_>) -> bool {
-    matches!(value, Value::NativeMethod(_))
+    matches!(value, Value::NativeMethod(method) if method.is_descriptor())
         || matches!(value, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::BuiltinDescriptor(_)))
         || descriptor_class(value, vm).is_some_and(|class| class_defines(class, "__get__", vm))
 }
@@ -265,7 +265,10 @@ pub(crate) fn has_get(value: &Value, vm: &VM<'_>) -> bool {
 pub(crate) fn get(value: &Value, instance: Option<HeapId>, owner: HeapId, vm: &mut VM<'_>) -> RunResult<CallResult> {
     // For a class attribute such as `member = list.append`, a class read keeps the
     // descriptor unbound. An instance read validates the receiver before binding.
-    if let Value::NativeMethod(method) = value {
+    // `member = str.maketrans` stores a builtin function with no `__get__`.
+    if let Value::NativeMethod(method) = value
+        && method.is_descriptor()
+    {
         let Some(id) = instance else {
             return Ok(CallResult::Value(Value::NativeMethod(*method)));
         };
