@@ -1488,9 +1488,9 @@ impl<'h> VM<'h> {
                 Opcode::BinaryAdd => try_catch!(self, self.binary_add()),
                 Opcode::BinarySub => try_catch!(self, self.binary_sub()),
                 Opcode::BinaryMul => try_catch!(self, self.binary_mult()),
-                Opcode::BinaryDiv => try_catch!(self, self.binary_div(false)),
-                Opcode::BinaryFloorDiv => try_catch!(self, self.binary_floordiv(false)),
-                Opcode::BinaryMod => try_catch!(self, self.binary_mod(false)),
+                Opcode::BinaryDiv => try_catch!(self, self.binary_div()),
+                Opcode::BinaryFloorDiv => try_catch!(self, self.binary_floordiv()),
+                Opcode::BinaryMod => try_catch!(self, self.binary_mod()),
                 Opcode::BinaryPow => try_catch!(self, self.binary_pow()),
                 // Bitwise operations - only work on integers
                 Opcode::BinaryAnd => try_catch!(self, self.binary_and()),
@@ -1542,9 +1542,9 @@ impl<'h> VM<'h> {
                 Opcode::InplaceAdd => try_catch!(self, self.inplace_add()),
                 Opcode::InplaceSub => try_catch!(self, self.inplace_sub()),
                 Opcode::InplaceMul => try_catch!(self, self.inplace_mult()),
-                Opcode::InplaceDiv => try_catch!(self, self.binary_div(true)),
-                Opcode::InplaceFloorDiv => try_catch!(self, self.binary_floordiv(true)),
-                Opcode::InplaceMod => try_catch!(self, self.binary_mod(true)),
+                Opcode::InplaceDiv => try_catch!(self, self.inplace_div()),
+                Opcode::InplaceFloorDiv => try_catch!(self, self.inplace_floordiv()),
+                Opcode::InplaceMod => try_catch!(self, self.inplace_mod()),
                 Opcode::InplacePow => try_catch!(
                     self,
                     self.inplace_binary("__ipow__", "**=", |lhs, rhs, vm| lhs.py_pow_result(rhs, None, vm))

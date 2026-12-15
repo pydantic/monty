@@ -27,88 +27,110 @@ impl VM<'_> {
     }
 
     /// Binary addition.
-    pub(super) fn binary_add(&mut self) -> Result<(), RunError> {
-        if self.binary_numeric(i64::checked_add, |lhs, rhs| lhs + rhs, |lhs, rhs| lhs + rhs) {
-            return Ok(());
-        }
+    pub(super) fn binary_add(&mut self) -> RunResult<()> {
+        self.numeric_add(|vm| vm.binary_op(Value::py_add))
+    }
 
-        self.binary_op(|lhs, rhs, vm| lhs.py_add(rhs, vm))
+    /// In-place addition, including mutable sequence extension.
+    pub(super) fn inplace_add(&mut self) -> RunResult<()> {
+        self.numeric_add(|vm| vm.inplace_op("__iadd__", "+=", PyTrait::py_iadd_impl, Value::py_add_result))
+    }
+
+    /// Shared fast path for `+` and `+=`.
+    fn numeric_add(&mut self, fallback: impl FnOnce(&mut Self) -> RunResult<()>) -> RunResult<()> {
+        self.binary_numeric(i64::checked_add, |lhs, rhs| lhs + rhs, |lhs, rhs| lhs + rhs, fallback)
     }
 
     /// Binary subtraction.
-    pub(super) fn binary_sub(&mut self) -> Result<(), RunError> {
-        if self.binary_numeric(i64::checked_sub, |lhs, rhs| lhs - rhs, |lhs, rhs| lhs - rhs) {
-            return Ok(());
-        }
+    pub(super) fn binary_sub(&mut self) -> RunResult<()> {
+        self.numeric_sub(|vm| vm.binary_op(Value::py_sub))
+    }
 
-        self.binary_op(|lhs, rhs, vm| lhs.py_sub(rhs, vm))
+    /// In-place subtraction.
+    pub(super) fn inplace_sub(&mut self) -> RunResult<()> {
+        self.numeric_sub(|vm| vm.inplace_op("__isub__", "-=", PyTrait::py_isub_impl, Value::py_sub_result))
+    }
+
+    /// Shared fast path for `-` and `-=`.
+    fn numeric_sub(&mut self, fallback: impl FnOnce(&mut Self) -> RunResult<()>) -> RunResult<()> {
+        self.binary_numeric(i64::checked_sub, |lhs, rhs| lhs - rhs, |lhs, rhs| lhs - rhs, fallback)
     }
 
     /// Binary multiplication.
-    pub(super) fn binary_mult(&mut self) -> Result<(), RunError> {
-        if self.binary_numeric(i64::checked_mul, |lhs, rhs| lhs * rhs, |lhs, rhs| lhs * rhs) {
-            return Ok(());
-        }
-
-        self.binary_op(|lhs, rhs, vm| lhs.py_mul(rhs, vm))
+    pub(super) fn binary_mult(&mut self) -> RunResult<()> {
+        self.numeric_mult(|vm| vm.binary_op(Value::py_mul))
     }
 
-    /// Tries in-place multiplication, then binary fallback; reflected results may replace the operand.
-    pub(super) fn inplace_mult(&mut self) -> Result<(), RunError> {
-        self.inplace_op("__imul__", "*=", PyTrait::py_imul_impl, Value::py_mul_result)
+    /// In-place multiplication, including mutable sequence repetition.
+    pub(super) fn inplace_mult(&mut self) -> RunResult<()> {
+        self.numeric_mult(|vm| vm.inplace_op("__imul__", "*=", PyTrait::py_imul_impl, Value::py_mul_result))
+    }
+
+    /// Shared fast path for `*` and `*=`.
+    fn numeric_mult(&mut self, fallback: impl FnOnce(&mut Self) -> RunResult<()>) -> RunResult<()> {
+        self.binary_numeric(i64::checked_mul, |lhs, rhs| lhs * rhs, |lhs, rhs| lhs * rhs, fallback)
     }
 
     /// Binary division.
-    pub(super) fn binary_div(&mut self, inplace: bool) -> Result<(), RunError> {
-        if self.binary_numeric_division(
+    pub(super) fn binary_div(&mut self) -> RunResult<()> {
+        self.numeric_div(|vm| vm.binary_op(Value::py_truediv))
+    }
+
+    /// In-place division.
+    pub(super) fn inplace_div(&mut self) -> RunResult<()> {
+        self.numeric_div(|vm| vm.inplace_binary("__itruediv__", "/=", Value::py_truediv_result))
+    }
+
+    /// Shared fast path for `/` and `/=`.
+    fn numeric_div(&mut self, fallback: impl FnOnce(&mut Self) -> RunResult<()>) -> RunResult<()> {
+        self.binary_numeric_division(
             |lhs, rhs| {
                 // Larger integers need exact division before rounding to a float.
                 (lhs.unsigned_abs() <= 1 << f64::MANTISSA_DIGITS && rhs.unsigned_abs() <= 1 << f64::MANTISSA_DIGITS)
                     .then(|| Value::Float(lhs as f64 / rhs as f64))
             },
             |lhs, rhs| lhs / rhs,
-        ) {
-            return Ok(());
-        }
-
-        if inplace {
-            self.inplace_binary("__itruediv__", "/=", Value::py_truediv_result)
-        } else {
-            self.binary_op(|lhs, rhs, vm| lhs.py_truediv(rhs, vm))
-        }
+            fallback,
+        )
     }
 
     /// Binary floor division.
-    pub(super) fn binary_floordiv(&mut self, inplace: bool) -> Result<(), RunError> {
-        if self.binary_numeric_division(
+    pub(super) fn binary_floordiv(&mut self) -> RunResult<()> {
+        self.numeric_floordiv(|vm| vm.binary_op(Value::py_floordiv))
+    }
+
+    /// In-place floor division.
+    pub(super) fn inplace_floordiv(&mut self) -> RunResult<()> {
+        self.numeric_floordiv(|vm| vm.inplace_binary("__ifloordiv__", "//=", Value::py_floordiv_result))
+    }
+
+    /// Shared fast path for `//` and `//=`.
+    fn numeric_floordiv(&mut self, fallback: impl FnOnce(&mut Self) -> RunResult<()>) -> RunResult<()> {
+        self.binary_numeric_division(
             |lhs, rhs| floor_divmod(lhs, rhs).map(|(quotient, _)| Value::Int(quotient)),
             |lhs, rhs| py_float_divmod(lhs, rhs).0,
-        ) {
-            return Ok(());
-        }
-
-        if inplace {
-            self.inplace_binary("__ifloordiv__", "//=", Value::py_floordiv_result)
-        } else {
-            self.binary_op(|lhs, rhs, vm| lhs.py_floordiv(rhs, vm))
-        }
+            fallback,
+        )
     }
 
     /// Binary modulo.
-    pub(super) fn binary_mod(&mut self, inplace: bool) -> Result<(), RunError> {
-        if self.binary_numeric_division(
+    pub(super) fn binary_mod(&mut self) -> RunResult<()> {
+        self.numeric_mod(|vm| vm.binary_op(Value::py_mod))
+    }
+
+    /// In-place modulo.
+    pub(super) fn inplace_mod(&mut self) -> RunResult<()> {
+        self.numeric_mod(|vm| vm.inplace_binary("__imod__", "%=", Value::py_mod_result))
+    }
+
+    /// Shared fast path for `%` and `%=`.
+    fn numeric_mod(&mut self, fallback: impl FnOnce(&mut Self) -> RunResult<()>) -> RunResult<()> {
+        self.binary_numeric_division(
             // MIN % -1 is zero even though the quotient overflows i64.
             |lhs, rhs| Some(Value::Int(floor_divmod(lhs, rhs).map_or(0, |(_, remainder)| remainder))),
             py_float_mod,
-        ) {
-            return Ok(());
-        }
-
-        if inplace {
-            self.inplace_binary("__imod__", "%=", Value::py_mod_result)
-        } else {
-            self.binary_op(|lhs, rhs, vm| lhs.py_mod(rhs, vm))
-        }
+            fallback,
+        )
     }
 
     /// Binary power.
@@ -145,29 +167,6 @@ impl VM<'_> {
     /// Binary right shift.
     pub(super) fn binary_rshift(&mut self) -> Result<(), RunError> {
         self.binary_op(|lhs, rhs, vm| lhs.py_rshift(rhs, vm))
-    }
-
-    /// In-place addition.
-    ///
-    /// Mutable types (a list, a `Counter`, a `deque` whose `+=` is `extend`)
-    /// mutate through `py_iadd_impl` and keep their identity, so an alias sees
-    /// the update; immutable ones fall back to ordinary addition. Uses lazy type
-    /// capture: only calls `py_type()` in error paths.
-    pub(super) fn inplace_add(&mut self) -> Result<(), RunError> {
-        if self.binary_numeric(i64::checked_add, |lhs, rhs| lhs + rhs, |lhs, rhs| lhs + rhs) {
-            return Ok(());
-        }
-
-        self.inplace_op("__iadd__", "+=", PyTrait::py_iadd_impl, Value::py_add_result)
-    }
-
-    /// `-=` — an in-place mutation (a `Counter` subtracts counts), or binary `-`.
-    pub(super) fn inplace_sub(&mut self) -> Result<(), RunError> {
-        if self.binary_numeric(i64::checked_sub, |lhs, rhs| lhs - rhs, |lhs, rhs| lhs - rhs) {
-            return Ok(());
-        }
-
-        self.inplace_op("__isub__", "-=", PyTrait::py_isub_impl, Value::py_sub_result)
     }
 
     /// `&=` — an in-place mutation (a `Counter` intersects counts), or binary `&`.
@@ -212,7 +211,8 @@ impl VM<'_> {
         int_op: impl FnOnce(i64, i64) -> Option<i64>,
         wide_op: impl FnOnce(i128, i128) -> i128,
         float_op: impl FnOnce(f64, f64) -> f64,
-    ) -> bool {
+        fallback: impl FnOnce(&mut Self) -> RunResult<()>,
+    ) -> RunResult<()> {
         let len = self.stack.len();
         let result = match (&self.stack[len - 2], &self.stack[len - 1]) {
             (Value::Int(lhs), Value::Int(rhs)) => Some(match int_op(*lhs, *rhs) {
@@ -226,14 +226,7 @@ impl VM<'_> {
             _ => None,
         };
 
-        if let Some(result) = result {
-            // Both operands are immediate values, so neither needs heap cleanup.
-            self.stack[len - 2] = result;
-            self.stack.truncate(len - 1);
-            true
-        } else {
-            false
-        }
+        self.finish_numeric(result, fallback)
     }
 
     /// Handles immediate numeric division; zero divisors retain the ordinary error path.
@@ -242,7 +235,8 @@ impl VM<'_> {
         &mut self,
         int_op: impl FnOnce(i64, i64) -> Option<Value>,
         float_op: impl FnOnce(f64, f64) -> f64,
-    ) -> bool {
+        fallback: impl FnOnce(&mut Self) -> RunResult<()>,
+    ) -> RunResult<()> {
         let len = self.stack.len();
         let result = match (&self.stack[len - 2], &self.stack[len - 1]) {
             (Value::Int(lhs), Value::Int(rhs)) if *rhs != 0 => int_op(*lhs, *rhs),
@@ -252,13 +246,23 @@ impl VM<'_> {
             _ => None,
         };
 
+        self.finish_numeric(result, fallback)
+    }
+
+    /// Replace two immediate operands without heap cleanup, or let the fallback consume the untouched stack.
+    #[inline]
+    fn finish_numeric(
+        &mut self,
+        result: Option<Value>,
+        fallback: impl FnOnce(&mut Self) -> RunResult<()>,
+    ) -> RunResult<()> {
         if let Some(result) = result {
-            // Both operands are immediate values, so neither needs heap cleanup.
+            let len = self.stack.len();
             self.stack[len - 2] = result;
             self.stack.truncate(len - 1);
-            true
+            Ok(())
         } else {
-            false
+            fallback(self)
         }
     }
 
