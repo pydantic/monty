@@ -5,7 +5,7 @@
 //! writing to the owning class. Class hints must therefore account for possible future hooks.
 
 use super::{
-    Dict, TupleVec, Type, bind_method,
+    Dict, TupleVec, Type, TypeRef, bind_method,
     builtin_descriptor::{self, DescriptorMethod},
     instance::{class_defines, class_dunder, class_member, implicit_receiver, is_method_value},
     str::PyStr,
@@ -109,20 +109,18 @@ pub(crate) fn attribute_helper() -> Value {
     Value::from(FrozenFunctions::GetAttribute)
 }
 
-/// Instances remain candidates even before their class defines descriptor hooks.
+/// Python classes and metaclasses can acquire descriptor hooks after the namespace is built.
 pub(crate) fn may_be_descriptor(value: &Value, heap: &Heap) -> bool {
     matches!(value, Value::NativeMethod(method) if method.is_descriptor())
-        || matches!(value, Value::Ref(id) if matches!(heap.get(*id), HeapData::Instance(_) | HeapData::BuiltinDescriptor(_)))
+        || descriptor_class(value, heap).is_some()
+        || matches!(value, Value::Ref(id) if matches!(heap.get(*id), HeapData::BuiltinDescriptor(_)))
 }
 
 /// User-defined members may gain setter/deleter hooks through mutations of their type.
 /// Builtin staticmethod/classmethod objects cannot gain those hooks; property is always data.
 pub(crate) fn may_be_data_descriptor(value: &Value, heap: &Heap) -> bool {
-    matches!(value, Value::Ref(id) if match heap.get(*id) {
-        HeapData::Instance(_) => true,
-        HeapData::BuiltinDescriptor(d) => d.kind() == Type::Property,
-        _ => false,
-    })
+    descriptor_class(value, heap).is_some()
+        || matches!(value, Value::Ref(id) if matches!(heap.get(*id), HeapData::BuiltinDescriptor(d) if d.kind() == Type::Property))
 }
 
 /// Whether namespace values can be read without checking descriptor hooks.
@@ -239,13 +237,11 @@ pub(crate) fn data_member(class: HeapId, name: &str, vm: &VM<'_>) -> Option<Valu
     }
 }
 
-/// The sandbox class whose namespace supplies an instance's descriptor hooks.
-pub(crate) fn descriptor_class(value: &Value, vm: &VM<'_>) -> Option<HeapId> {
-    match value {
-        Value::Ref(id) => match vm.heap.get(*id) {
-            HeapData::Instance(instance) => Some(instance.class()),
-            _ => None,
-        },
+/// The Python class or metaclass that supplies descriptor hooks.
+pub(crate) fn descriptor_class(value: &Value, heap: &Heap) -> Option<HeapId> {
+    match heap.get(value.ref_id()?) {
+        HeapData::Instance(instance) => Some(instance.class()),
+        HeapData::Class(class) if let TypeRef::Class(meta) = class.metaclass() => Some(meta),
         _ => None,
     }
 }
@@ -258,7 +254,7 @@ pub(crate) fn is_data(value: &Value, vm: &VM<'_>) -> bool {
         d.kind() == Type::Property
     } else {
         // Presence, not callability, determines precedence: a broken setter is still a data descriptor.
-        descriptor_class(value, vm)
+        descriptor_class(value, vm.heap)
             .is_some_and(|class| class_defines(class, "__set__", vm) || class_defines(class, "__delete__", vm))
     }
 }
@@ -267,7 +263,7 @@ pub(crate) fn is_data(value: &Value, vm: &VM<'_>) -> bool {
 pub(crate) fn has_get(value: &Value, vm: &VM<'_>) -> bool {
     matches!(value, Value::NativeMethod(method) if method.is_descriptor())
         || matches!(value, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::BuiltinDescriptor(_)))
-        || descriptor_class(value, vm).is_some_and(|class| class_defines(class, "__get__", vm))
+        || descriptor_class(value, vm.heap).is_some_and(|class| class_defines(class, "__get__", vm))
 }
 
 /// A plain function binds an instance; arbitrary descriptors may install a Python frame.
@@ -290,7 +286,7 @@ pub(crate) fn get(value: &Value, instance: Option<HeapId>, owner: HeapId, vm: &m
         && matches!(vm.heap.get(*id), HeapData::BuiltinDescriptor(_))
     {
         builtin_descriptor::get(*id, instance, owner, vm)
-    } else if let Some(class) = descriptor_class(value, vm)
+    } else if let Some(class) = descriptor_class(value, vm.heap)
         && let Some(getter) = class_member(class, "__get__", vm)
     {
         defer_drop!(getter, vm);
@@ -380,7 +376,7 @@ pub(crate) fn bind_descriptor(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Cal
     defer_drop!(owner, vm);
     let instance = match instance {
         Value::None => None,
-        Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Instance(_)) => Some(*id),
+        Value::Ref(id) if descriptor_class(instance, vm.heap).is_some() => Some(*id),
         _ => return Err(ExcType::type_error("descriptor binding requires an instance or None")),
     };
     if let Value::Ref(owner) = owner
@@ -457,16 +453,15 @@ pub(crate) fn discard_call(function: Value, args: TupleVec, vm: &mut VM<'_>) -> 
 /// Descriptor writes use a continuation because Python ignores a setter's return value.
 pub(crate) fn set_attr<'h>(object: &Value, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<CallResult> {
     defer_drop!(value, vm);
-    if let Some(class) = descriptor_class(object, vm) {
+    let class = descriptor_class(object, vm.heap);
+    if let Some(class) = class {
         let key = name.clone_value(vm.heap);
         defer_drop!(key, vm);
         if let Some(error) = dataclasses::frozen_assignment_error(class, key, vm) {
             return Err(error);
         }
     }
-    if let Some(class) = descriptor_class(object, vm)
-        && let Some(member) = data_member(class, name.as_str(vm), vm)
-    {
+    if let Some(member) = class.and_then(|id| data_member(id, name.as_str(vm), vm)) {
         defer_drop!(member, vm);
         return mutate(member, object, Some(value.clone_with_heap(vm.heap)), vm);
     }
@@ -491,7 +486,7 @@ pub(crate) fn mutate(
         builtin_descriptor::mutate(*id, object, value, vm)
     } else {
         let name = if setting { "__set__" } else { "__delete__" };
-        let (Value::Ref(instance), Some(class)) = (descriptor, descriptor_class(descriptor, vm)) else {
+        let (Value::Ref(instance), Some(class)) = (descriptor, descriptor_class(descriptor, vm.heap)) else {
             return Err(ExcType::type_error("mutation requires a data descriptor"));
         };
         let Some(function) = class_member(class, name, vm) else {
@@ -581,7 +576,7 @@ pub(crate) fn lookup_set_name(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Cal
         let function = Value::ModuleFunction(ModuleFunctions::Descriptor(DescriptorMethod::SetName));
         Ok(CallResult::Value(bind_method(&function, *id, vm)))
     } else if let Value::Ref(instance) = descriptor
-        && let Some(owner) = descriptor_class(descriptor, vm)
+        && let Some(owner) = descriptor_class(descriptor, vm.heap)
         && let Some(function) = class_member(owner, "__set_name__", vm)
     {
         defer_drop!(function, vm);
@@ -603,6 +598,6 @@ struct NameHookArgs {
 
 /// Include user instances whose type may gain a hook during an earlier notification.
 fn may_have_name_hook(value: &Value, vm: &VM<'_>) -> bool {
-    descriptor_class(value, vm).is_some()
+    descriptor_class(value, vm.heap).is_some()
         || matches!(value, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::BuiltinDescriptor(d) if d.kind() == Type::Property))
 }

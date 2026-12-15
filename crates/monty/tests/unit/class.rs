@@ -40,3 +40,17 @@ fn class_lookup_propagates_ancestor_poll_error() {
         Err("stop")
     ));
 }
+
+#[test]
+fn legacy_descriptor_hints_cannot_skip_metaclass_hooks() {
+    let heap = Heap::new(16);
+    let mut dump = serde_json::to_value(metaclass(&heap)).unwrap();
+    let fields = dump.as_object_mut().unwrap();
+    fields.remove("hints").unwrap();
+    fields.insert("descriptor_free".into(), true.into());
+    fields.insert("data_descriptor_free".into(), true.into());
+
+    let class: Class = serde_json::from_value(dump).unwrap();
+    assert!(!class.descriptor_free());
+    assert!(!class.data_descriptor_free());
+}

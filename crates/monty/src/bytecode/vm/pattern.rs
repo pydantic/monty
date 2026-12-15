@@ -20,7 +20,7 @@ use crate::{
     heap::{DropGuard, DropWithContext, HeapData, HeapReadOutput},
     types::{
         Dict, PyTrait, Tuple, TupleVec, Type, TypeRef, descriptor,
-        instance::{FastAttributeLookupResult, class_dunder, lookup_attribute_fast},
+        instance::{FastAttributeLookupResult, lookup_attribute_fast},
         key_hash::set_element_hash,
         str::PyStr,
         type_ref::is_class_like,
@@ -148,10 +148,13 @@ impl VM<'_> {
             return Ok(());
         }
         if nargs > 0
-            && matches!(cls, Value::Ref(id)
-            if !descriptor::class_descriptor_free(*id, this)
-                && class_dunder(*id, "__match_args__", this)
-                .is_some_and(|member| descriptor::has_get(member, this)))
+            && let Value::Ref(id) = cls
+            && let HeapData::Class(class) = this.heap.get(*id)
+            && (class.metaclass_getter("__match_args__", this).is_some()
+                || (!class.descriptor_free()
+                    && class
+                        .lookup("__match_args__", this.heap, this.interns)
+                        .is_some_and(|member| descriptor::has_get(member, this))))
         {
             return this.match_descriptor_class(cls, kwd_names, nargs);
         }
