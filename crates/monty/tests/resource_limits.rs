@@ -2364,6 +2364,7 @@ fn recursive_instance_protocols_are_bounded() {
         ("__len__", "return len(self)", "len(obj)"),
         ("__len__", "return len(self)", "bool(obj)"),
         ("__bool__", "return bool(self)", "bool(obj)"),
+        ("__iadd__", "self += args[0]", "obj += ['argument']"),
         ("__neg__", "return -self", "-obj"),
         ("__add__", "return self + args[0]", "obj + ['argument']"),
         ("__radd__", "return args[0] + self", "['argument'] + obj"),

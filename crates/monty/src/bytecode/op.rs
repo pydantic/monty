@@ -104,7 +104,7 @@ pub fn decode_assert_flags(flags: u8) -> Option<Option<CmpOperator>> {
 /// Opcode bytes are part of Monty's serialized `Code` format. Explicit
 /// discriminants prevent source reordering or removal from changing that format
 /// accidentally; intentional renumbering requires a dump-format version bump.
-#[monty_macros::explicit_discriminants(checksum = 0x5678_4e47_a0f1_2ea5)]
+#[monty_macros::explicit_discriminants(checksum = 0xe31e_4af1_4206_86fc)]
 #[repr(u8)]
 #[cfg_attr(test, derive(strum::EnumIter))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
@@ -641,6 +641,8 @@ pub enum Opcode {
     SelectMetaclass = 135,
     /// Replace TOS with its validated truth value, suspending in user hooks if needed.
     ToBool = 136,
+    /// In-place matrix multiplication (`a @= b`).
+    InplaceMatMul = 137,
 }
 
 /// `LoadName` flag: the load is in call position, so an unresolved name under
@@ -734,6 +736,7 @@ impl Opcode {
             | Self::InplaceXor
             | Self::InplaceLShift
             | Self::InplaceRShift
+            | Self::InplaceMatMul
             | Self::BuildSlice
             | Self::ListExtend
             | Self::ListToTuple
@@ -999,7 +1002,7 @@ impl Opcode {
             (ToBool | UnaryNot | UnaryNeg | UnaryPos | UnaryInvert, Operand::None) => 0,
             (
                 InplaceAdd | InplaceSub | InplaceMul | InplaceDiv | InplaceFloorDiv | InplaceMod | InplacePow
-                | InplaceAnd | InplaceOr | InplaceXor | InplaceLShift | InplaceRShift,
+                | InplaceAnd | InplaceOr | InplaceXor | InplaceLShift | InplaceRShift | InplaceMatMul,
                 Operand::None,
             ) => -1,
             (BuildSlice, Operand::None) => -2,
