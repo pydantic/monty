@@ -10,10 +10,11 @@ use monty_types::ResourceTracker;
 
 use crate::{
     builtins::Builtins,
+    bytecode::VM,
     exception_private::RunResult,
-    heap::{Heap, HeapData, HeapId},
+    heap::{Heap, HeapData, HeapId, HeapObjectRead},
     intern::Interns,
-    types::{Type, native::NativeMro},
+    types::{Class, Dict, Instance, Type, native::NativeMro},
     value::{EitherStr, Value},
 };
 
@@ -29,6 +30,52 @@ pub(crate) enum TypeRef {
     Native(Type),
     /// A class object on the heap: a `Class`, `NamedTupleClass` or `HostClassType`.
     Class(HeapId),
+}
+
+/// A borrowed ID for a Python-defined class, including a Python-defined metaclass.
+/// As with [`TypeRef`], the caller must keep the class alive while using this ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ClassId(HeapId);
+
+impl ClassId {
+    /// The class object is already known to have Python class storage.
+    pub(crate) fn from_class(class: &HeapObjectRead<'_, Class>) -> Self {
+        Self(class.id())
+    }
+
+    /// Allocate an empty instance that owns a reference to its class.
+    /// The caller has ruled out metaclasses, whose instances need class storage.
+    pub(crate) fn allocate_instance(self, heap: &Heap) -> HeapId {
+        heap.inc_ref(self.0);
+        heap.allocate(HeapData::Instance(Box::new(Instance::new(self.0, Dict::new()))))
+    }
+
+    pub(crate) fn get(self, heap: &Heap) -> &Class {
+        let HeapData::Class(class) = heap.get(self.0) else {
+            unreachable!("ClassId refers to a Python class")
+        };
+        class
+    }
+
+    pub(crate) fn name<'a>(self, vm: &'a VM<'_>) -> &'a str {
+        self.get(vm.heap).name().as_str(vm.heap, vm.interns)
+    }
+
+    /// Borrow a member from the class or its Python ancestors in MRO order.
+    pub(crate) fn lookup<'a>(self, name: &str, vm: &'a VM<'_>) -> Option<&'a Value> {
+        self.get(vm.heap).lookup(name, vm.heap, vm.interns)
+    }
+
+    /// An explicit `None` also counts as a definition.
+    pub(crate) fn defines(self, name: &str, vm: &VM<'_>) -> bool {
+        self.lookup(name, vm).is_some()
+    }
+}
+
+impl From<ClassId> for TypeRef {
+    fn from(class: ClassId) -> Self {
+        Self::Class(class.0)
+    }
 }
 
 impl From<Type> for TypeRef {
@@ -54,6 +101,15 @@ impl TypeRef {
         match self {
             Self::Native(ty) => Some(ty),
             Self::Class(_) => None,
+        }
+    }
+
+    /// Narrow a type to a Python class. Named tuple and host classes have different layouts.
+    #[must_use]
+    pub(crate) fn as_py_class(self, heap: &Heap) -> Option<ClassId> {
+        match self {
+            Self::Class(id) if matches!(heap.get(id), HeapData::Class(_)) => Some(ClassId(id)),
+            _ => None,
         }
     }
 

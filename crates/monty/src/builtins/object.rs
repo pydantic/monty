@@ -13,12 +13,9 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     hash::{HashValue, identity_hash},
-    heap::{DropWithContext, HeapData, HeapId, HeapObjectRead, HeapRead},
+    heap::{DropWithContext, HeapData, HeapObjectRead, HeapRead},
     py_attrs::PyAttrs,
-    types::{
-        BoundMethod, Dict, Instance, PyTrait, Type, TypeRef, instance::class_defines, str::PyStr,
-        r#type::bind_init_subclass,
-    },
+    types::{BoundMethod, ClassId, PyTrait, Type, TypeRef, str::PyStr, r#type::bind_init_subclass},
     value::Value,
 };
 
@@ -157,49 +154,41 @@ pub(crate) fn builtin_object_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<
     };
     defer_drop!(cls, vm);
 
-    let class_id = match TypeRef::from_value(cls, vm.heap) {
-        Some(TypeRef::Native(Type::Object)) => return new_object(excess, vm),
-        Some(TypeRef::Native(ty)) => {
-            let name = ty.dunder_name();
-            return Err(ExcType::type_error_unsafe_object_new(name, name));
-        }
-        Some(ty @ TypeRef::Class(id)) if matches!(vm.heap.get(id), HeapData::Class(_)) && !ty.is_metaclass(vm.heap) => {
-            id
-        }
-        Some(ty @ TypeRef::Class(id)) => {
-            // Metaclasses, named tuple classes and host classes require their own allocators.
-            let name = ty.dunder_name(vm.heap, vm.interns);
-            let base = match vm.heap.get(id) {
-                // Metaclasses and opaque host classes name their own constructor.
-                HeapData::Class(_) | HeapData::HostClassType(_) => name.as_ref(),
-                // For named tuples, the native base owns the instance layout.
-                _ => ty
-                    .mro(vm.heap)
-                    .find_map(TypeRef::native)
-                    .map_or("object", Type::dunder_name),
-            };
-            return Err(ExcType::type_error_unsafe_object_new(&name, base));
-        }
-        None => {
-            return Err(ExcType::type_error(format!(
-                "object.__new__(X): X is not a type object ({})",
-                cls.py_type_name(vm)
-            )));
-        }
+    let ty = TypeRef::from_value(cls, vm.heap).ok_or_else(|| {
+        ExcType::type_error(format!(
+            "object.__new__(X): X is not a type object ({})",
+            cls.py_type_name(vm)
+        ))
+    })?;
+    if ty == Type::Object {
+        return new_object(excess, vm);
+    }
+    let Some(class) = ty
+        .as_py_class(vm.heap)
+        .filter(|class| !class.get(vm.heap).is_metaclass())
+    else {
+        let name = ty.dunder_name_ref(vm.heap, vm.interns);
+        // Named tuples use the allocator of their native base. Other types name their own.
+        let base = match ty {
+            TypeRef::Class(id) if matches!(vm.heap.get(id), HeapData::NamedTupleClass(_)) => ty
+                .mro(vm.heap)
+                .find_map(TypeRef::native)
+                .map_or("object", Type::dunder_name),
+            _ => name,
+        };
+        return Err(ExcType::type_error_unsafe_object_new(name, base));
     };
     if excess {
-        if class_defines(class_id, "__new__", vm) {
+        if class.defines("__new__", vm) {
             return Err(ExcType::type_error(
                 "object.__new__() takes exactly one argument (the type to instantiate)",
             ));
         }
-        if !class_defines(class_id, "__init__", vm) {
-            return Err(takes_no_arguments(class_id, vm));
+        if !class.defines("__init__", vm) {
+            return Err(takes_no_arguments(class, vm));
         }
     }
-    vm.heap.inc_ref(class_id);
-    let instance = Instance::new(class_id, Dict::new());
-    Ok(Value::allocate(instance, vm.heap))
+    Ok(Value::Ref(class.allocate_instance(vm.heap)))
 }
 
 /// Arguments of `object.__init__(self, /, *args, **kwargs)`.
@@ -231,21 +220,20 @@ pub(crate) fn builtin_object_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult
     if !excess {
         return Ok(Value::None);
     }
-    match instance.py_type(vm) {
-        TypeRef::Class(class_id) if matches!(vm.heap.get(class_id), HeapData::Class(_)) => {
-            if class_defines(class_id, "__init__", vm) {
-                Err(init_takes_one_argument("object"))
-            } else if class_defines(class_id, "__new__", vm) {
-                Ok(Value::None)
-            } else {
-                let name = TypeRef::Class(class_id).name(vm.heap, vm.interns);
-                Err(init_takes_one_argument(&name))
-            }
+    let ty = instance.py_type(vm);
+    if let Some(class) = ty.as_py_class(vm.heap) {
+        if class.defines("__init__", vm) {
+            Err(init_takes_one_argument("object"))
+        } else if class.defines("__new__", vm) {
+            Ok(Value::None)
+        } else {
+            Err(init_takes_one_argument(class.name(vm)))
         }
-        // Immutable native types construct in `__new__` and leave `object.__init__`
-        // in place, so CPython lets it ignore their arguments.
-        TypeRef::Native(ty) if ty != Type::Object && !native_overrides_init(ty) => Ok(Value::None),
-        _ => Err(init_takes_one_argument("object")),
+    } else if matches!(ty, TypeRef::Native(base) if base != Type::Object && !native_overrides_init(base)) {
+        // Immutable native types construct in __new__ and inherit object.__init__.
+        Ok(Value::None)
+    } else {
+        Err(init_takes_one_argument("object"))
     }
 }
 
@@ -321,7 +309,7 @@ fn init_takes_one_argument(type_name: &str) -> RunError {
 }
 
 /// `Foo() takes no arguments`, for a class with neither `__init__` nor `__new__`.
-pub(crate) fn takes_no_arguments(class_id: HeapId, vm: &VM<'_>) -> RunError {
-    let name = TypeRef::Class(class_id).name(vm.heap, vm.interns);
+pub(crate) fn takes_no_arguments(class: ClassId, vm: &VM<'_>) -> RunError {
+    let name = class.name(vm);
     ExcType::type_error(format!("{name}() takes no arguments"))
 }

@@ -30,9 +30,9 @@ use crate::{
     py_value::PyValue,
     resource_checks::check_estimated_size,
     types::{
-        Dict, GenericAlias, Instance, PyTrait, Tuple, Type, TypeRef, descriptor,
+        ClassId, Dict, GenericAlias, PyTrait, Tuple, Type, TypeRef, descriptor,
         generic_alias::AliasOrigin,
-        instance::{class_defines, class_lookup, resolve_attribute},
+        instance::resolve_attribute,
         str::PyStr,
     },
     value::{Marker, PreparedMethod, VALUE_SIZE, Value},
@@ -1358,16 +1358,12 @@ impl<'h> VM<'h> {
     /// Because a plain-function `__init__` runs as a normal frame, it may suspend
     /// on external/OS calls; the `is_initializer` flag is threaded through frame
     /// serialization so a suspended initializer resumes correctly.
-    pub(crate) fn instantiate_class(&mut self, class_id: HeapId, args: ArgValues) -> Result<CallResult, RunError> {
-        if let Some(new_func) = class_lookup(class_id, "__new__", self.heap, self.interns) {
+    pub(crate) fn instantiate_class(&mut self, class_id: ClassId, args: ArgValues) -> Result<CallResult, RunError> {
+        if let Some(new_func) = class_id.lookup("__new__", self) {
             let new_func = new_func.clone_with_heap(self.heap);
             return self.instantiate_with_new(class_id, new_func, args);
         }
-        let instance_id = self
-            .heap
-            .allocate(HeapData::Instance(Box::new(Instance::new(class_id, Dict::new()))));
-        // The instance now owns a reference to its class object.
-        self.heap.inc_ref(class_id);
+        let instance_id = class_id.allocate_instance(self.heap);
         self.initialize_instance(class_id, instance_id, args)
     }
 
@@ -1375,26 +1371,22 @@ impl<'h> VM<'h> {
     /// If the result has ordinary instance storage and its class is `cls` or a
     /// subclass, `initialize_instance` runs `__init__` on it. The VM returns all
     /// other results directly.
-    fn instantiate_with_new(&mut self, class_id: HeapId, new_func: Value, args: ArgValues) -> RunResult<CallResult> {
+    fn instantiate_with_new(&mut self, class_id: ClassId, new_func: Value, args: ArgValues) -> RunResult<CallResult> {
         let this = self;
         defer_drop!(new_func, this);
         let init_args = args.clone_with_heap(this.heap);
         let mut init_args = DropGuard::new(init_args, this);
         let this = init_args.ctx();
-        this.heap.inc_ref(class_id);
-        let instance = this.evaluate_function(new_func, args.prepend(Value::Ref(class_id)))?;
+        let cls = TypeRef::from(class_id);
+        let instance = this.evaluate_function(new_func, args.prepend(cls.to_value(this.heap)))?;
         let (init_args, this) = init_args.into_parts();
-        let instance_class = match instance.py_type(this) {
-            TypeRef::Class(actual)
-                if instance.is_instance(this.heap)
-                    && TypeRef::Class(actual).is_subclass_of(TypeRef::Class(class_id), this.heap) =>
-            {
-                actual
-            }
-            _ => {
-                init_args.drop_with(this);
-                return Ok(CallResult::Value(instance));
-            }
+        let actual = instance.py_type(this);
+        let Some(instance_class) = actual
+            .as_py_class(this.heap)
+            .filter(|_| instance.is_instance(this.heap) && actual.is_subclass_of(cls, this.heap))
+        else {
+            init_args.drop_with(this);
+            return Ok(CallResult::Value(instance));
         };
         // `initialize_instance` takes over the reference `__new__` returned.
         let instance_id = instance.into_ref_id().expect("class instances are heap values");
@@ -1403,14 +1395,19 @@ impl<'h> VM<'h> {
 
     /// Runs `__init__` on a freshly built instance of `class_id`, taking its
     /// reference: the instance is the result, or is released on error.
-    fn initialize_instance(&mut self, class_id: HeapId, instance_id: HeapId, args: ArgValues) -> RunResult<CallResult> {
+    fn initialize_instance(
+        &mut self,
+        class_id: ClassId,
+        instance_id: HeapId,
+        args: ArgValues,
+    ) -> RunResult<CallResult> {
         // Look up `__init__` through the MRO (cloned out to release the borrow).
-        let init = class_lookup(class_id, "__init__", self.heap, self.interns).map(|v| v.clone_with_heap(self));
+        let init = class_id.lookup("__init__", self).map(|v| v.clone_with_heap(self));
 
         match init {
             None if matches!(args, ArgValues::Empty) => Ok(CallResult::Value(Value::Ref(instance_id))),
             // `object.__init__` ignores extra arguments when `__new__` is overridden.
-            None if class_defines(class_id, "__new__", self) => {
+            None if class_id.defines("__new__", self) => {
                 args.drop_with(self);
                 Ok(CallResult::Value(Value::Ref(instance_id)))
             }
