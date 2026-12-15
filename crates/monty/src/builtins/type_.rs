@@ -2,7 +2,7 @@
 
 use std::mem;
 
-use super::object::builtin_object_init_subclass;
+use super::object::init_subclass;
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
     bytecode::{CallResult, VM},
@@ -377,9 +377,7 @@ pub(crate) fn run_init_subclass(class_id: HeapId, kwargs: KwargsValues, vm: &mut
         TypeRef::Native(_) => None,
     });
     let Some(hook) = hook.map(|v| v.clone_with_heap(vm.heap)) else {
-        vm.heap.inc_ref(class_id);
-        let args = ArgValues::from_parts(vec![Value::Ref(class_id)], kwargs);
-        return builtin_object_init_subclass(vm, args).map(|_| ());
+        return init_subclass(TypeRef::Class(class_id), ArgValues::from_parts(Vec::new(), kwargs), vm);
     };
     defer_drop!(hook, vm);
     let mut guard = DropGuard::new(kwargs, vm);

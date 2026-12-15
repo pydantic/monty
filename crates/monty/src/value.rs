@@ -1440,7 +1440,9 @@ impl Value {
             _ => {}
         }
         if let TypeRef::Native(ty) = self.py_type(vm)
-            && let Some(method) = py_attrs::read_member(ty, attr, Some(self), vm)
+            && let Some(key) = attr.static_string(vm)
+            && let Some(method) =
+                py_attrs::read_instance_member(ty, key, || self.clone_with_heap(vm), || self.py_class(vm), vm)
         {
             return Ok(CallResult::Value(method));
         }

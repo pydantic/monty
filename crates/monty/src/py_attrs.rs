@@ -78,11 +78,18 @@ impl NativeMethod {
     /// Builds a descriptor from its defining type and resolved name.
     /// If lookup supplied an owned receiver, the bound method takes that reference for future calls.
     pub(crate) fn descriptor(owner: Type, key: StaticStrings, receiver: Option<Value>, vm: &VM<'_>) -> Value {
-        let method = Value::NativeMethod(Self {
-            owner,
-            name: vm.interns.intern_static(key),
-            is_static: false,
-        });
+        // Keep the callable identities stored by older dumps. Binding still
+        // comes from the registered method kind, just as for other owners.
+        let method = match (owner, key) {
+            (Type::Object, StaticStrings::DunderInit) => Value::from(BuiltinsFunctions::ObjectInit),
+            (Type::Object, StaticStrings::DunderSetattr) => Value::from(BuiltinsFunctions::ObjectSetattr),
+            (Type::Object, StaticStrings::DunderInitSubclass) => Value::from(BuiltinsFunctions::ObjectInitSubclass),
+            _ => Value::NativeMethod(Self {
+                owner,
+                name: vm.interns.intern_static(key),
+                is_static: false,
+            }),
+        };
         match receiver {
             Some(receiver) => BoundMethod::allocate(receiver, method, vm.heap),
             None => method,
@@ -180,20 +187,35 @@ impl PyAttrs<'_> for NativeMethod {
     }
 }
 
-/// Resolves an attribute read through the native MRO.
-/// A class read leaves instance methods unbound. An instance read binds the original receiver.
-/// Class methods bind the accessing class even when lookup found the method on a base.
-/// Static methods return the same function through the class and its instances.
-pub(crate) fn read_member<'h>(ty: Type, attr: &PyStr<'h>, instance: Option<&Value>, vm: &mut VM<'h>) -> Option<Value> {
+/// Class methods bind the accessing class, even when a native base owns the definition.
+pub(crate) fn read_class_member<'h>(ty: Type, class: TypeRef, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<Value> {
     let key = attr.static_string(vm)?;
     let (owner, definition) = ty.lookup_static_attr(key)?;
     let receiver = match definition {
         AttrDef::StaticMethod(_) => return Some(NativeMethod::static_method(owner, key, vm)),
-        AttrDef::Value(get) => return instance.is_none().then(|| get(vm)),
-        AttrDef::ClassMethod(_) => Some(instance.map_or(Value::from(ty), |value| value.py_class(vm).to_value(vm.heap))),
-        AttrDef::Method(_) => instance.map(|value| value.clone_with_heap(vm)),
+        AttrDef::Value(get) => return Some(get(vm)),
+        AttrDef::ClassMethod(_) => Some(class.to_value(vm.heap)),
+        AttrDef::Method(_) => None,
     };
     Some(NativeMethod::descriptor(owner, key, receiver, vm))
+}
+
+/// Instance reads only retain the receiver when binding an instance method.
+pub(crate) fn read_instance_member(
+    ty: Type,
+    key: StaticStrings,
+    instance: impl FnOnce() -> Value,
+    class: impl FnOnce() -> TypeRef,
+    vm: &VM<'_>,
+) -> Option<Value> {
+    let (owner, definition) = ty.lookup_static_attr(key)?;
+    let receiver = match definition {
+        AttrDef::StaticMethod(_) => return Some(NativeMethod::static_method(owner, key, vm)),
+        AttrDef::Value(_) => return None,
+        AttrDef::ClassMethod(_) => class().to_value(vm.heap),
+        AttrDef::Method(_) => instance(),
+    };
+    Some(NativeMethod::descriptor(owner, key, Some(receiver), vm))
 }
 
 /// Invokes a native instance descriptor with its first positional argument as the receiver.
@@ -212,6 +234,12 @@ pub(crate) fn call_unbound<'h>(
         Ok(parts) => parts,
         Err(args) => {
             args.drop_with(vm);
+            if owner == Type::Object {
+                return Err(ExcType::type_error(format!(
+                    "descriptor '{}' of 'object' object needs an argument",
+                    attr.as_str(vm)
+                )));
+            }
             return Err(ExcType::type_error(format!(
                 "unbound method {}.{}() needs an argument",
                 owner.dunder_name(),

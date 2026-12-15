@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::{Builtins, BuiltinsFunctions},
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
@@ -200,15 +199,7 @@ impl<'h> HeapRead<'h, Super> {
             let instance = if class_bound { None } else { proxy.receiver.ref_id() };
             return Member::Descriptor(member, instance, owner);
         }
-        let object_method = matches!(
-            member,
-            Value::Builtin(Builtins::Function(
-                BuiltinsFunctions::ObjectInit
-                    | BuiltinsFunctions::ObjectSetattr
-                    | BuiltinsFunctions::ObjectInitSubclass
-            ))
-        );
-        let bind = object_method || is_method_value(&member, vm);
+        let bind = is_method_value(&member, vm);
         let receiver = match name {
             "__new__" => None,
             "__init_subclass__" if bind => Some(receiver_type.to_value(vm.heap)),

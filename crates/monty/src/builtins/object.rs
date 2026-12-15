@@ -8,14 +8,16 @@ use monty_macros::pyattrs;
 
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
-    builtins::{Builtins, BuiltinsFunctions},
+    builtins::object_setattr,
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     hash::{HashValue, identity_hash},
-    heap::{DropWithContext, HeapObjectRead, HeapRead},
-    py_attrs::PyAttrs,
-    types::{BoundMethod, PyClassId, PyTrait, Type, TypeRef, str::PyStr, r#type::bind_init_subclass},
+    heap::{DropWithContext, HeapObjectRead},
+    intern::StaticStrings,
+    py_attrs::{self, PyAttrs},
+    py_value::PyValue,
+    types::{PyClassId, PyTrait, Type, TypeRef, str::PyStr},
     value::Value,
 };
 
@@ -25,11 +27,12 @@ pub(crate) struct Object;
 
 #[pyattrs]
 impl<'h> PyAttrs<'h> for Object {
-    type Receiver = HeapRead<'h, Object>;
+    // Every Python value inherits these methods, regardless of its storage.
+    type Receiver = PyValue<'h>;
 
-    #[pyvalue(DunderSetattr)]
-    fn __setattr__(_vm: &mut VM<'_>) -> Value {
-        Value::from(BuiltinsFunctions::ObjectSetattr)
+    #[pymethod(DunderSetattr)]
+    fn __setattr__<'h>(obj: &PyValue<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        object_setattr::setattr(obj, args, vm)
     }
 
     #[pystaticmethod(DunderNew)]
@@ -37,48 +40,62 @@ impl<'h> PyAttrs<'h> for Object {
         builtin_object_new(vm, args)
     }
 
-    #[pyvalue(DunderInit)]
-    fn __init__(_vm: &mut VM<'_>) -> Value {
-        Value::from(BuiltinsFunctions::ObjectInit)
-    }
-
-    #[pyvalue(DunderInitSubclass)]
-    fn __init_subclass__(_vm: &mut VM<'_>) -> Value {
-        Value::from(BuiltinsFunctions::ObjectInitSubclass)
-    }
-}
-
-pub(crate) fn object_method(name: &str) -> Option<BuiltinsFunctions> {
-    Some(match name {
-        // Exists so a class that hooks attribute writes has a way to perform
-        // one (see `limitations/classes.md`).
-        "__setattr__" => BuiltinsFunctions::ObjectSetattr,
-        "__new__" => BuiltinsFunctions::ObjectNew,
-        "__init__" => BuiltinsFunctions::ObjectInit,
-        "__init_subclass__" => BuiltinsFunctions::ObjectInitSubclass,
-        _ => return None,
-    })
-}
-
-impl<'h> HeapObjectRead<'h, Object> {
-    fn get_attr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<Value> {
-        let class = Value::from(Type::Object);
-        if attr.as_str(vm) == "__class__" {
-            return Some(class);
+    #[pymethod(DunderInit)]
+    fn __init__<'h>(instance: &PyValue<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let excess = args.count() != 0 || args.has_kwargs();
+        args.drop_with(vm);
+        if !excess {
+            return Ok(Value::None);
         }
-
-        let value = Type::Object.class_constant(attr, vm)?;
-        // The table exposes unbound values. `__new__` stays unbound on instances.
-        Some(match value {
-            Value::Builtin(Builtins::Function(BuiltinsFunctions::ObjectInitSubclass)) => {
-                bind_init_subclass(class, value, vm.heap)
+        let ty = instance.py_type(vm);
+        if let Some(class) = ty.as_py_class(vm.heap) {
+            // Check __init__ first. Even if the class also overrides __new__, its
+            // initializer must consume the arguments before calling super().__init__().
+            if class.defines("__init__", vm) {
+                return Err(init_takes_one_argument("object"));
             }
-            Value::Builtin(Builtins::Function(BuiltinsFunctions::ObjectInit | BuiltinsFunctions::ObjectSetattr)) => {
-                BoundMethod::allocate(self.clone_value(vm.heap), value, vm.heap)
+            if class.defines("__new__", vm) {
+                // During construction, this inherited initializer sees the same arguments
+                // that Python already passed to the custom __new__.
+                return Ok(Value::None);
             }
-            value => value,
-        })
+            // With neither override, CPython reports C.__init__ for an instance
+            // of C, even when the caller wrote object.__init__(instance, extra).
+            return Err(init_takes_one_argument(class.name(vm)));
+        }
+        // Only native types that handle arguments in `__new__` and inherit
+        // `object.__init__` may accept extra arguments here.
+        if ty
+            .native()
+            .is_none_or(|ty| ty == Type::Object || native_overrides_init(ty))
+        {
+            return Err(init_takes_one_argument("object"));
+        }
+        Ok(Value::None)
     }
+
+    #[pyclassmethod(DunderInitSubclass)]
+    fn __init_subclass__(_: StaticStrings, cls: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        init_subclass(cls, args, vm).map(|()| CallResult::Value(Value::None))
+    }
+}
+
+/// Saved builtin descriptors (including those in older dumps) use the same
+/// receiver checks and handlers as a direct call through the class.
+pub(super) fn call_unbound(key: StaticStrings, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+    Type::Object.call_on_class(&PyStr::Interned(vm.interns.intern_static(key)), args, vm)
+}
+
+/// A saved class method carries its accessing class in the bound method.
+pub(super) fn builtin_object_init_subclass(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+    let (cls, args) = match py_attrs::take_receiver(args) {
+        Ok(parts) => parts,
+        Err(args) => (Value::from(Type::Object), args),
+    };
+    defer_drop!(cls, vm);
+    let class = TypeRef::from_value(cls, vm.heap).unwrap_or(TypeRef::Native(Type::Object));
+    init_subclass(class, args, vm)?;
+    Ok(Value::None)
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, Object> {
@@ -97,17 +114,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Object> {
     }
 
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        Ok(self.get_attr(attr, vm).map(CallResult::Value))
-    }
-
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
-        if let Some(value) = self.get_attr(attr, vm) {
-            defer_drop!(value, vm);
-            vm.call_function(value, args)
-        } else {
-            args.drop_with(vm);
-            Err(ExcType::attribute_error("object", attr.as_str(vm)))
-        }
+        Ok((attr.as_str(vm) == "__class__").then(|| CallResult::Value(Value::from(Type::Object))))
     }
 }
 
@@ -194,69 +201,6 @@ pub(crate) fn builtin_object_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<
     Ok(class.allocate(vm.heap))
 }
 
-/// Arguments of `object.__init__(self, /, *args, **kwargs)`.
-#[derive(FromArgs)]
-#[from_args(name = "object.__init__")]
-struct ObjectInitArgs {
-    #[from_args(pos_only, default)]
-    instance: Option<Value>,
-    #[from_args(varargs)]
-    args: Vec<Value>,
-    #[from_args(varkwargs)]
-    kwargs: KwargsValues,
-}
-
-/// `object.__init__(self, /, *args, **kwargs)` leaves the instance unchanged and returns `None`.
-///
-/// Python passes the same constructor arguments to `__new__` and `__init__`. If the receiver's
-/// type overrides `__new__` but inherits `object.__init__` (as `int` does), `__new__` handles
-/// those arguments and `object.__init__` ignores them.
-///
-/// Otherwise, extra positional or keyword arguments raise `TypeError`. If the type overrides
-/// `__init__`, even a call through `super()` must pass no extra arguments, and CPython names
-/// `object.__init__` in the error. If it inherits both methods from `object`, the error names
-/// the receiver's type instead.
-pub(crate) fn builtin_object_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let ObjectInitArgs { instance, args, kwargs } = ObjectInitArgs::from_args(args, vm)?;
-    let excess = !args.is_empty() || !kwargs.is_empty();
-    args.drop_with(vm);
-    kwargs.drop_with(vm);
-    let Some(instance) = instance else {
-        return Err(ExcType::type_error(
-            "descriptor '__init__' of 'object' object needs an argument",
-        ));
-    };
-    defer_drop!(instance, vm);
-    if !excess {
-        return Ok(Value::None);
-    }
-    let ty = instance.py_type(vm);
-    if let Some(class) = ty.as_py_class(vm.heap) {
-        // Check __init__ first. Even if the class also overrides __new__, its
-        // initializer must consume the arguments before calling super().__init__().
-        if class.defines("__init__", vm) {
-            return Err(init_takes_one_argument("object"));
-        }
-        if class.defines("__new__", vm) {
-            // During construction, this inherited initializer sees the same arguments
-            // that Python already passed to the custom __new__.
-            return Ok(Value::None);
-        }
-        // With neither override, CPython reports C.__init__ for an instance
-        // of C, even when the caller wrote object.__init__(instance, extra).
-        return Err(init_takes_one_argument(class.name(vm)));
-    }
-    // Only native types that handle arguments in `__new__` and inherit
-    // `object.__init__` may accept extra arguments here.
-    if ty
-        .native()
-        .is_none_or(|ty| ty == Type::Object || native_overrides_init(ty))
-    {
-        return Err(init_takes_one_argument("object"));
-    }
-    Ok(Value::None)
-}
-
 /// Whether a native type defines its own `__init__` (CPython's `tp_init`), as
 /// mutable containers and exceptions do; the rest build in `__new__`.
 fn native_overrides_init(ty: Type) -> bool {
@@ -280,45 +224,13 @@ fn native_overrides_init(ty: Type) -> bool {
         )
 }
 
-/// Arguments of `object.__init_subclass__(cls, /)`, which accepts no keywords.
-#[derive(FromArgs)]
-#[from_args(name = "object.__init_subclass__")]
-struct ObjectInitSubclassArgs {
-    #[from_args(pos_only, default)]
-    cls: Option<Value>,
-    #[from_args(varargs)]
-    args: Vec<Value>,
-    #[from_args(varkwargs)]
-    kwargs: KwargsValues,
-}
-
-/// `object.__init_subclass__(cls)`: the hook run after a class statement,
-/// which does nothing but reject arguments the statement passed.
-pub(crate) fn builtin_object_init_subclass(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let ObjectInitSubclassArgs { cls, args, kwargs } = ObjectInitSubclassArgs::from_args(args, vm)?;
-    let given = args.len();
-    let has_kwargs = !kwargs.is_empty();
-    args.drop_with(vm);
-    kwargs.drop_with(vm);
-    let name = match cls {
-        Some(cls) => {
-            defer_drop!(cls, vm);
-            match TypeRef::from_value(cls, vm.heap) {
-                Some(ty) => ty.dunder_name(vm.heap, vm.interns).into_owned(),
-                None => "object".to_owned(),
-            }
-        }
-        None => "object".to_owned(),
-    };
-    if given > 0 {
-        Err(ExcType::type_error(format!(
-            "{name}.__init_subclass__() takes no arguments ({given} given)"
-        )))
-    } else if has_kwargs {
-        Err(ExcType::type_error_no_kwargs(&format!("{name}.__init_subclass__")))
-    } else {
-        Ok(Value::None)
+/// The default class creation hook rejects all positional and keyword arguments.
+pub(super) fn init_subclass(cls: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<()> {
+    if matches!(args, ArgValues::Empty) {
+        return Ok(());
     }
+    let name = cls.dunder_name(vm.heap, vm.interns);
+    args.check_zero_args(&format!("{name}.__init_subclass__"), vm.heap)
 }
 
 /// CPython's `object.__init__` wording for an initializer given extra arguments.

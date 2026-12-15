@@ -22,7 +22,8 @@ use crate::{
         HeapReader, heap_read_ref_as_field_mut,
     },
     intern::{Interns, StaticStrings, StringId},
-    types::{Tuple, Union, str::PyStr, r#type::bind_init_subclass},
+    py_attrs,
+    types::{Tuple, Union, str::PyStr},
     value::{EitherStr, Value},
 };
 
@@ -453,7 +454,6 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
         unreachable!("class_getattr takes a class")
     };
     let attr_str = attr.as_str(vm);
-    let is_init_subclass = attr_str == "__init_subclass__";
     Ok(Some(CallResult::Value(match attr_str {
         "__class__" => class.metaclass().to_value(vm.heap),
         "__name__" => class.name.clone_with_heap(vm.heap).into_value(),
@@ -493,19 +493,14 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
                 }
                 if attr_str == "__init_subclass__" && is_method_value(&member, vm) {
                     vm.heap.inc_ref(class_id);
-                    bind_init_subclass(Value::Ref(class_id), member, vm.heap)
+                    BoundMethod::allocate(Value::Ref(class_id), member, vm.heap)
                 } else {
                     member
                 }
             } else if let Some(native) = class.ancestors().iter().find_map(|ancestor| ancestor.native())
-                && let Some(member) = native.class_constant(attr, vm)
+                && let Some(member) = py_attrs::read_class_member(native, TypeRef::Class(class_id), attr, vm)
             {
-                if is_init_subclass {
-                    vm.heap.inc_ref(class_id);
-                    bind_init_subclass(Value::Ref(class_id), member, vm.heap)
-                } else {
-                    member
-                }
+                member
             } else if attr.as_str(vm) == "mro" {
                 vm.heap.inc_ref(class_id);
                 BoundMethod::allocate(Value::Ref(class_id), Value::from(BuiltinsFunctions::TypeMro), vm.heap)

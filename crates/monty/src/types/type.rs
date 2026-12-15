@@ -20,7 +20,7 @@ use crate::{
     heap::{DropWithContext, Heap},
     intern::StaticStrings,
     modules::collections,
-    py_attrs::{self, AttrDef, NativeMethod},
+    py_attrs::{self, AttrDef},
     py_value::PyValue,
     types::{
         BoundMethod, GenericAlias, LongInt, PyTrait, Tuple, TypeRef,
@@ -137,11 +137,11 @@ impl Type {
         vm: &mut VM<'h>,
     ) -> RunResult<CallResult> {
         match self.lookup_attr(attr, vm) {
-            // Calling `object.__new__` directly would bypass a class, super proxy or
-            // module's own lookup for `__new__`.
-            Some((_, AttrDef::StaticMethod(call))) if !matches!(self, Self::Type | Self::Super | Self::Module) => {
-                call(args, vm)
+            // Class objects, super proxies and modules have their own lookup order.
+            Some((Self::Object, _)) if matches!(self, Self::Type | Self::Super | Self::Module) => {
+                obj.call_dynamic_attr(vm, attr, args)
             }
+            Some((_, AttrDef::StaticMethod(call))) => call(args, vm),
             Some((owner, AttrDef::Method(call))) => py_attrs::call_method(owner, obj, attr, call, args, vm),
             Some((_, AttrDef::ClassMethod(call))) => match obj.class_method_receiver(vm) {
                 Some(class) => call(class, args, vm),
@@ -200,21 +200,8 @@ impl Type {
             "__class__" => Value::from(Self::Type),
             "mro" if self == Self::Type => Value::from(BuiltinsFunctions::TypeMro),
             "mro" => BoundMethod::allocate(Value::from(self), Value::from(BuiltinsFunctions::TypeMro), vm.heap),
-            "__init_subclass__" => bind_init_subclass(Value::from(self), self.class_constant(attr, vm)?, vm.heap),
-            _ => py_attrs::read_member(self, attr, None, vm)?,
+            _ => py_attrs::read_class_member(self, self.into(), attr, vm)?,
         })
-    }
-
-    /// Looks up a class value or static method shared with instances.
-    /// Static methods keep their identity across reads. Value getters can allocate
-    /// fresh objects, as for `date.min` (see limitations/datetime.md).
-    pub(crate) fn class_constant<'h>(self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<Value> {
-        let key = attr.static_string(vm)?;
-        match self.lookup_static_attr(key) {
-            Some((owner, AttrDef::StaticMethod(_))) => Some(NativeMethod::static_method(owner, key, vm)),
-            Some((_, AttrDef::Value(get))) => Some(get(vm)),
-            _ => None,
-        }
     }
 
     /// The `AttributeError` for a name missing from this type object.
@@ -239,11 +226,6 @@ impl Type {
             }
         }
     }
-}
-
-/// `cls.__init_subclass__` is an implicit classmethod, so reading it binds the class.
-pub(crate) fn bind_init_subclass(class: Value, hook: Value, heap: &Heap) -> Value {
-    BoundMethod::allocate(class, hook, heap)
 }
 
 /// The types the `CallBuiltinType` opcode can name, indexed by operand.

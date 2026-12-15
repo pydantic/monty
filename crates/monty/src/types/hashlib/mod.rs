@@ -39,7 +39,7 @@ use crate::{
     hash::{HashValue, identity_hash},
     heap::{DropWithContext, Heap, HeapId, HeapItem, HeapObjectRead, HeapRead},
     intern::StaticStrings,
-    py_attrs::PyAttrs,
+    py_attrs::{AttrDef, PyAttrs},
     py_value::PyValue,
     types::{Bytes, LazyHeapSet, PyTrait, Type, TypeRef, py_trait::PyObjectIdentity, str::PyStr},
     value::Value,
@@ -474,9 +474,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HashObject> {
             StaticStrings::Name => Value::from_str(hash.algorithm.name(), vm.heap),
             StaticStrings::DigestSize => size_value(hash.digest_size()),
             StaticStrings::BlockSize => size_value(hash.algorithm.block_size()),
-            _ => match hash.algorithm.py_type().class_constant(attr, vm) {
-                Some(constant) => constant,
-                None => return Ok(None),
+            _ => match hash.algorithm.py_type().lookup_static_attr(name) {
+                Some((_, AttrDef::Value(get))) => get(vm),
+                _ => return Ok(None),
             },
         };
         Ok(Some(CallResult::Value(value)))
