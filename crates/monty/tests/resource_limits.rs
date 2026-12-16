@@ -2965,6 +2965,46 @@ fn bytes_iterable_respects_max_memory() {
     assert_eq!(err.exc_type(), ExcType::MemoryError);
 }
 
+#[test]
+fn bytes_fromhex_respects_max_memory() {
+    // This test binary has no allocator probe. Force a single growth larger than the budget.
+    for prefix in ["b", ""] {
+        let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+        repl.feed_run(&format!("encoded = {prefix}'aa' * 16384"), vec![], PrintWriter::Stdout)
+            .unwrap();
+        *repl.tracker_mut() = ResourceTracker::new(ResourceLimits::default().max_memory(4096));
+        let error = repl
+            .feed_run("bytes.fromhex(encoded)", vec![], PrintWriter::Stdout)
+            .expect_err("hex decoding must check output growth against the memory budget");
+        assert_eq!(error.exc_type(), ExcType::MemoryError);
+    }
+}
+
+#[test]
+fn bytes_fromhex_checks_actual_output_size() {
+    for prefix in ["b", ""] {
+        for (character, expected) in [(" ", None), ("g", Some(ExcType::ValueError))] {
+            let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+            repl.feed_run(
+                &format!("encoded = {prefix}'{character}' * 16384"),
+                vec![],
+                PrintWriter::Stdout,
+            )
+            .unwrap();
+            *repl.tracker_mut() = ResourceTracker::new(ResourceLimits::default().max_memory(4096));
+            let result = repl.feed_run("bytes.fromhex(encoded)", vec![], PrintWriter::Stdout);
+            if let Some(expected) = expected {
+                assert_eq!(
+                    result.expect_err("invalid hex must keep its error type").exc_type(),
+                    expected
+                );
+            } else {
+                assert_eq!(result.unwrap(), MontyObject::bytes(vec![]));
+            }
+        }
+    }
+}
+
 /// Amplifying tabs with a large `tabsize` checks buffer growth and halts with MemoryError.
 #[test]
 fn bytes_expandtabs_respects_max_memory() {

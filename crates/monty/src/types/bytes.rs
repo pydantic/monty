@@ -1953,18 +1953,22 @@ pub fn bytes_fromhex(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     let hex_value = args.get_one_arg("bytes.fromhex", vm.heap)?;
     defer_drop!(hex_value, vm);
 
-    let hex_value_py = hex_value.py_value(vm);
-    let hex_str = match &hex_value_py {
-        PyValue::Str(value) => value.as_str(vm),
-        PyValue::Bytes(_) => {
-            return Err(ExcType::type_error("fromhex() argument must be str, not bytes"));
-        }
+    let tracker = vm.heap.tracker();
+    let result = match hex_value.py_value(vm) {
+        PyValue::Str(value) => parse_hex_chars(value.as_str(vm).chars(), tracker)?,
+        PyValue::Bytes(value) => parse_hex_chars(value.as_slice(vm).iter().copied().map(char::from), tracker)?,
         _ => {
             let t = hex_value.py_type_name(vm);
-            return Err(ExcType::type_error(format!("fromhex() argument must be str, not {t}")));
+            return Err(ExcType::type_error(format!(
+                "fromhex() argument must be str or bytes-like, not {t}"
+            )));
         }
     };
+    Ok(Bytes::allocate(result, vm.heap))
+}
 
+/// Parses text or bytes without decoding bytes as UTF-8.
+fn parse_hex_chars(chars: impl Iterator<Item = char>, tracker: &ResourceTracker) -> RunResult<Vec<u8>> {
     // CPython allows whitespace BETWEEN byte pairs, but NOT within a pair.
     // - "de ad" is valid (whitespace between pairs)
     // - "d e" or "0 1" are NOT valid (whitespace within a pair)
@@ -1974,12 +1978,12 @@ pub fn bytes_fromhex(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     // - Invalid char (including whitespace in wrong place): "non-hexadecimal number found ... at position X"
     // - Odd number of valid hex digits: "must contain an even number of hexadecimal digits"
 
-    let mut result = Vec::new();
-    let mut chars = hex_str.chars().enumerate().peekable();
+    let mut result = BytesBuilder::new(tracker);
+    let mut chars = chars.enumerate().peekable();
 
     loop {
         // Skip whitespace BETWEEN byte pairs (before the high nibble)
-        while chars.peek().is_some_and(|(_, c)| c.is_whitespace()) {
+        while chars.peek().is_some_and(|(_, c)| c.is_ascii() && c.is_whitespace()) {
             chars.next();
         }
 
@@ -2015,10 +2019,10 @@ pub fn bytes_fromhex(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
             .into());
         };
 
-        result.push((hi_val << 4) | lo_val);
+        result.push_slice(&[(hi_val << 4) | lo_val])?;
     }
 
-    Ok(Bytes::allocate(result, vm.heap))
+    Ok(result.finish())
 }
 
 /// Converts a hex character to its numeric value.

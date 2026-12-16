@@ -321,6 +321,24 @@ assert bytes.fromhex('') == b''
 assert bytes.fromhex('de ad be ef') == b'\xde\xad\xbe\xef'
 assert bytes.fromhex('4142') == b'AB'
 
+# === bytes.fromhex() with bytes input (Python 3.14+) ===
+assert bytes.fromhex(b'48 65 6c 6c 6f') == b'Hello'
+assert bytes.fromhex(b'') == b''
+assert bytes.fromhex(b' \tDE\nAD\rBE\vEF\f ') == b'\xde\xad\xbe\xef'
+assert b''.fromhex(b'4142') == b'AB'
+for value, position in [(b'0g', 1), (b'0 1', 1), (b'gg\xff', 0), (b'00\xff', 2), (b'00\xa0', 2), ('00\u00a0', 2)]:
+    try:
+        bytes.fromhex(value)
+        assert False, 'expected ValueError'
+    except ValueError as e:
+        assert str(e) == f'non-hexadecimal number found in fromhex() arg at position {position}'
+
+try:
+    bytes.fromhex(123)
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == 'fromhex() argument must be str or bytes-like, not int'
+
 # === bytes.fromhex() with whitespace ===
 # Whitespace is only allowed BETWEEN byte pairs, not within a pair
 assert bytes.fromhex(' 01 ') == b'\x01'
