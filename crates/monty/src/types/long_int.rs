@@ -42,7 +42,7 @@ use crate::{
     },
     types::{
         Bytes, LazyHeapSet, PyTrait, Tuple, Type, TypeRef,
-        byte_sequence::collect_iterator,
+        bytes::collect_iterator,
         numeric::{round_bigint, round_digits, round_int},
         py_trait::PyObjectIdentity,
         str::PyStr,

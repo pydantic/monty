@@ -1,20 +1,26 @@
-//! Immutable bytes storage, construction, hashing and Python identity.
+//! Immutable bytes storage, construction, hashing and Python methods.
 
-use std::{cell::Cell, fmt::Write, mem, ops};
+mod iterator;
+mod search;
+mod sequence;
 
+use std::{array, cell::Cell, fmt::Write, mem, ops, str};
+
+pub(crate) use iterator::BytesIterator;
 use monty_macros::pyattrs;
 pub use monty_types::{bytes_repr, bytes_repr_fmt};
+use num_traits::ToPrimitive;
+pub(super) use search::contains_subsequence;
+use sequence::ByteSequence;
 
-use super::{
-    BytesIterator, LazyHeapSet, PyTrait, Type, TypeRef,
-    byte_sequence::{ByteSequence, bytes_fromhex, bytes_maketrans, collect_iterator, encode_text, try_bytes_from_size},
-};
+use super::{LazyHeapSet, PyTrait, Type, TypeRef};
 use crate::{
     args::{ArgValues, FromArgs, StrArg},
     builtins::{Builtins, BuiltinsFunctions},
     bytecode::{CallResult, VM},
+    codecs::Codec,
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunResult},
+    exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     frozen::{FrozenFunction, FrozenFunctions},
     hash::{HashValue, hash_python_bytes},
     heap::{DropGuard, Heap, HeapId, HeapItem, HeapObjectRead, heap_read_ref_as_field},
@@ -24,9 +30,14 @@ use crate::{
     percent_format::percent_format_bytes,
     py_attrs::PyAttrs,
     py_value::PyValue,
-    types::py_trait::PyObjectIdentity,
+    resource_checks::{check_repeat_size, try_vec_with_capacity},
+    string_builder::BytesBuilder,
+    types::{iter::checked_preallocation_hint, py_trait::PyObjectIdentity},
     value::{Value, eq_bytes},
 };
+
+/// Bytes scanned between `check_time()` polls.
+const SCAN_CHUNK: usize = 64 * 1024;
 
 /// Heap bytes cache their hash only for the lifetime of the running interpreter.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -188,6 +199,83 @@ impl Bytes {
 /// The bytes constructor uses the plural "bytes" in its range error.
 pub(super) fn index_byte(item: &Value, vm: &mut VM<'_>) -> RunResult<u8> {
     u8::try_from(item.saturating_index(vm)?).map_err(|_| ExcType::value_error_bytes_range())
+}
+
+/// Validate and collect each item before advancing the iterator.
+pub(super) fn collect_iterator(iterator: Value, vm: &mut VM<'_>) -> RunResult<Vec<u8>> {
+    defer_drop!(iterator, vm);
+    let mut iterator = iterator.read(vm);
+    let tracker = vm.heap.tracker();
+    let hint = checked_preallocation_hint(iterator.iter_size_hint(vm), 1, tracker)?;
+    let mut bytes = BytesBuilder::with_capacity(hint, tracker)?;
+
+    while let Some(item) = iterator.py_next(vm)? {
+        let byte = {
+            defer_drop!(item, vm);
+            index_byte(item, vm)?
+        };
+        bytes.push_slice(&[byte])?;
+        tracker.check_memory_time_every(bytes.len())?;
+    }
+
+    Ok(bytes.finish())
+}
+
+/// Encoding defaults to strict error handling.
+fn encode_text(text: &str, encoding: &StrArg, errors: Option<&StrArg>, vm: &VM<'_>) -> RunResult<Vec<u8>> {
+    let encoding = encoding.as_str(vm);
+    let codec = Codec::find(encoding).ok_or_else(|| ExcType::lookup_error_unknown_encoding(encoding))?;
+    let errors = errors.map_or("strict", |value| value.as_str(vm));
+    codec.encode(text, errors, vm.heap.tracker())
+}
+
+/// Allocates the zero-filled buffer for `bytes(count)`.
+fn bytes_from_count(count: i64, vm: &VM<'_>) -> RunResult<Vec<u8>> {
+    if count < 0 {
+        return Err(ExcType::value_error_negative_bytes_count());
+    }
+    // A count that fits i64 can still exceed usize on wasm32.
+    let size = usize::try_from(count).map_err(|_| ExcType::overflow_index_sized_int())?;
+    check_repeat_size(size, 1, vm.heap.tracker())?;
+    let mut bytes = try_vec_with_capacity(size)?;
+    bytes.resize(size, 0);
+    Ok(bytes)
+}
+
+/// Attempts to interpret `source` as an integer count for `bytes(count)` via `__index__`.
+fn try_bytes_from_size(source: &Value, vm: &mut VM<'_>) -> RunResult<Option<Vec<u8>>> {
+    let count = match source {
+        Value::Int(n) => *n,
+        Value::Bool(b) => i64::from(*b),
+        _ => {
+            let index = match source.py_index_impl_sync(vm) {
+                Ok(Some(index)) => index,
+                Ok(None) => return Ok(None),
+                Err(e) if e.is_catchable(ExcType::TypeError) => return Ok(None),
+                Err(e) => return Err(e),
+            };
+            defer_drop!(index, vm);
+            match index {
+                Value::Int(n) => *n,
+                Value::Bool(b) => i64::from(*b),
+                _ => index
+                    .as_long_int(vm)
+                    .and_then(ToPrimitive::to_i64)
+                    .ok_or_else(ExcType::overflow_index_sized_int)?,
+            }
+        }
+    };
+    bytes_from_count(count, vm).map(Some)
+}
+
+/// Returns true if the byte is Python ASCII whitespace.
+///
+/// Python considers these bytes as whitespace: space, tab, newline, carriage return,
+/// vertical tab (0x0b), and form feed (0x0c). Note: Rust's `is_ascii_whitespace()`
+/// does not include vertical tab (0x0b).
+#[inline]
+fn is_py_whitespace(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
 }
 
 /// Argument shape for `bytes(source=..., encoding=..., errors=...)`, all
@@ -580,4 +668,82 @@ impl<'h> PyAttrs<'h> for PyBytes<'h> {
     fn fromhex(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
         bytes_fromhex(args, vm).map(CallResult::Value)
     }
+}
+
+/// Implements Python's `bytes.fromhex(string)` classmethod.
+///
+/// Creates bytes from a hexadecimal string. Whitespace is allowed between byte pairs,
+/// but not between the two digits of a byte.
+fn bytes_fromhex(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+    let hex_value = args.get_one_arg("bytes.fromhex", vm.heap)?;
+    defer_drop!(hex_value, vm);
+
+    let input = hex_value
+        .as_str(vm)
+        .map(str::as_bytes)
+        .or_else(|| hex_value.as_bytes(vm))
+        .ok_or_else(|| {
+            ExcType::type_error(format!(
+                "fromhex() argument must be str or bytes-like, not {}",
+                hex_value.py_type_name(vm)
+            ))
+        })?;
+    let mut result = BytesBuilder::with_capacity(0, vm.heap.tracker())?;
+    let mut high = None;
+    for (index, &byte) in input.iter().enumerate() {
+        vm.heap.tracker().check_time_every(index)?;
+        if high.is_none() && is_py_whitespace(byte) {
+            continue;
+        }
+        let digit = hex_digit_value(byte).ok_or_else(|| {
+            SimpleException::new_msg(
+                ExcType::ValueError,
+                format!("non-hexadecimal number found in fromhex() arg at position {index}"),
+            )
+        })?;
+        if let Some(hi) = high.take() {
+            result.push_slice(&[(hi << 4) | digit])?;
+        } else {
+            high = Some(digit);
+        }
+    }
+    if high.is_some() {
+        return Err(ExcType::value_error(
+            "fromhex() arg must contain an even number of hexadecimal digits",
+        ));
+    }
+    Ok(Bytes::allocate(result.finish(), vm.heap))
+}
+
+/// Converts a hex character to its numeric value.
+fn hex_digit_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Build an immutable translation table.
+fn bytes_maketrans(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+    let args = args.reject_kwargs("bytes.maketrans", vm.heap)?;
+    let (frm_val, to_val) = args.get_two_args("maketrans", vm.heap)?;
+    defer_drop!(frm_val, vm);
+    defer_drop!(to_val, vm);
+
+    let frm = frm_val.try_as_bytes(vm)?;
+    let to = to_val.try_as_bytes(vm)?;
+
+    if frm.len() != to.len() {
+        return Err(ExcType::value_error("maketrans arguments must have same length"));
+    }
+
+    let mut table: [u8; 256] = array::from_fn(|i| u8::try_from(i).unwrap_or(0));
+    for (i, (&f, &t)) in frm.iter().zip(to.iter()).enumerate() {
+        vm.heap.tracker().check_time_every(i)?;
+        table[usize::from(f)] = t;
+    }
+
+    Ok(CallResult::Value(Bytes::allocate(table.to_vec(), vm.heap)))
 }

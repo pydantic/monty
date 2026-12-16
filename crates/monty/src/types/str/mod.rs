@@ -19,7 +19,7 @@ pub use monty_types::{StringRepr, string_repr_fmt};
 use self::fast_offsets::Anchor;
 use super::{
     Bytes, CmpOrder, Dict, PyTrait,
-    byte_sequence::contains_subsequence,
+    bytes::contains_subsequence,
     unicode_type::{casefold, is_space, lowercase, map_case, type_record, uppercase},
     unicode_type_data::TypeRecord,
 };

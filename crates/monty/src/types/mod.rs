@@ -2,7 +2,6 @@
 
 mod bound_method;
 pub(crate) mod builtin_descriptor;
-pub(crate) mod byte_sequence;
 pub mod bytes;
 pub mod callable_iterator;
 pub mod class;
@@ -65,8 +64,7 @@ pub mod union;
 
 pub(crate) use bound_method::{BoundMethod, bind_method};
 pub(crate) use builtin_descriptor::BuiltinDescriptor;
-pub(crate) use byte_sequence::BytesIterator;
-pub(crate) use bytes::Bytes;
+pub(crate) use bytes::{Bytes, BytesIterator};
 pub(crate) use class::Class;
 pub(crate) use complex::Complex;
 pub(crate) use csv::CsvObject;
