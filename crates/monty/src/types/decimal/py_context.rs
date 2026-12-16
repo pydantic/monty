@@ -23,7 +23,7 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::{HashValue, identity_hash},
-    heap::{DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead},
+    heap::{DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadMut},
     py_attrs::PyAttrs,
     types::{Dict, LazyHeapSet, List, PyTrait, Tuple, Type, TypeRef, iter::collect_iterable, str::PyStr},
     value::Value,
@@ -506,37 +506,36 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DecContext> {
     }
 }
 
-/// Signal mappings retain the context so later mutations remain visible.
-fn get_context_field<'h>(this: &HeapObjectRead<'h, DecContext>, field: ContextField, vm: &VM<'h>) -> Value {
-    match field {
-        ContextField::Flags | ContextField::Traps => {
-            vm.heap.inc_ref(this.id());
-            let dict = SignalDict {
-                context: this.id(),
-                traps: field == ContextField::Traps,
-            };
-            Value::allocate(dict, vm.heap)
+impl<'h> HeapObjectRead<'h, DecContext> {
+    /// Signal mappings retain the context so later mutations remain visible.
+    fn get_field(&self, field: ContextField, vm: &VM<'h>) -> Value {
+        match field {
+            ContextField::Flags | ContextField::Traps => {
+                vm.heap.inc_ref(self.id());
+                let dict = SignalDict {
+                    context: self.id(),
+                    traps: field == ContextField::Traps,
+                };
+                Value::allocate(dict, vm.heap)
+            }
+            _ => field.get(self.get(vm.heap), vm),
         }
-        _ => field.get(this.get(vm.heap), vm),
     }
 }
 
-/// Validate the new settings before changing the live context.
-fn set_context_field<'h>(
-    this: &HeapObjectRead<'h, DecContext>,
-    field: ContextField,
-    value: Value,
-    vm: &mut VM<'h>,
-) -> RunResult<()> {
-    defer_drop!(value, vm);
-    let mut settings = *this.get(vm.heap);
-    match field {
-        ContextField::Flags => settings.flags = signal_dict_arg(value, vm)?,
-        ContextField::Traps => settings.traps = signal_dict_arg(value, vm)?,
-        _ => field.set(&mut settings, value, vm)?,
+impl<'h> HeapReadMut<'h, DecContext> {
+    /// Validate the new settings before changing the live context.
+    fn set_field(&self, field: ContextField, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        defer_drop!(value, vm);
+        let mut settings = *self.get(vm.heap);
+        match field {
+            ContextField::Flags => settings.flags = signal_dict_arg(value, vm)?,
+            ContextField::Traps => settings.traps = signal_dict_arg(value, vm)?,
+            _ => field.set(&mut settings, value, vm)?,
+        }
+        *self.get_mut(vm.heap) = settings;
+        Ok(())
     }
-    *this.get_mut(vm.heap) = settings;
-    Ok(())
 }
 
 /// A context's `flags` or `traps`, a live mutable mapping from signal classes to bools.
@@ -815,74 +814,74 @@ impl<'heap> PyAttrs<'heap> for PyContextImpl {
 
     #[pyget(Prec, set = set_prec)]
     fn prec<'h>(this: &HeapObjectRead<'h, DecContext>, vm: &mut VM<'h>) -> Value {
-        get_context_field(this, ContextField::Prec, vm)
+        this.get_field(ContextField::Prec, vm)
     }
 
     fn set_prec<'h>(this: &HeapObjectRead<'h, DecContext>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
-        set_context_field(this, ContextField::Prec, value, vm)
+        this.set_field(ContextField::Prec, value, vm)
     }
 
     #[pyget(Rounding, set = set_rounding)]
     fn rounding<'h>(this: &HeapObjectRead<'h, DecContext>, vm: &mut VM<'h>) -> Value {
-        get_context_field(this, ContextField::Rounding, vm)
+        this.get_field(ContextField::Rounding, vm)
     }
 
     fn set_rounding<'h>(this: &HeapObjectRead<'h, DecContext>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
-        set_context_field(this, ContextField::Rounding, value, vm)
+        this.set_field(ContextField::Rounding, value, vm)
     }
 
     #[pyget(Emin, set = set_emin)]
     fn emin<'h>(this: &HeapObjectRead<'h, DecContext>, vm: &mut VM<'h>) -> Value {
-        get_context_field(this, ContextField::Emin, vm)
+        this.get_field(ContextField::Emin, vm)
     }
 
     fn set_emin<'h>(this: &HeapObjectRead<'h, DecContext>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
-        set_context_field(this, ContextField::Emin, value, vm)
+        this.set_field(ContextField::Emin, value, vm)
     }
 
     #[pyget(Emax, set = set_emax)]
     fn emax<'h>(this: &HeapObjectRead<'h, DecContext>, vm: &mut VM<'h>) -> Value {
-        get_context_field(this, ContextField::Emax, vm)
+        this.get_field(ContextField::Emax, vm)
     }
 
     fn set_emax<'h>(this: &HeapObjectRead<'h, DecContext>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
-        set_context_field(this, ContextField::Emax, value, vm)
+        this.set_field(ContextField::Emax, value, vm)
     }
 
     #[pyget(Capitals, set = set_capitals)]
     fn capitals<'h>(this: &HeapObjectRead<'h, DecContext>, vm: &mut VM<'h>) -> Value {
-        get_context_field(this, ContextField::Capitals, vm)
+        this.get_field(ContextField::Capitals, vm)
     }
 
     fn set_capitals<'h>(this: &HeapObjectRead<'h, DecContext>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
-        set_context_field(this, ContextField::Capitals, value, vm)
+        this.set_field(ContextField::Capitals, value, vm)
     }
 
     #[pyget(Clamp, set = set_clamp)]
     fn clamp<'h>(this: &HeapObjectRead<'h, DecContext>, vm: &mut VM<'h>) -> Value {
-        get_context_field(this, ContextField::Clamp, vm)
+        this.get_field(ContextField::Clamp, vm)
     }
 
     fn set_clamp<'h>(this: &HeapObjectRead<'h, DecContext>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
-        set_context_field(this, ContextField::Clamp, value, vm)
+        this.set_field(ContextField::Clamp, value, vm)
     }
 
     #[pyget(Flags, instance_only, set = set_flags)]
     fn flags<'h>(this: &HeapObjectRead<'h, DecContext>, vm: &mut VM<'h>) -> Value {
-        get_context_field(this, ContextField::Flags, vm)
+        this.get_field(ContextField::Flags, vm)
     }
 
     fn set_flags<'h>(this: &HeapObjectRead<'h, DecContext>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
-        set_context_field(this, ContextField::Flags, value, vm)
+        this.set_field(ContextField::Flags, value, vm)
     }
 
     #[pyget(Traps, instance_only, set = set_traps)]
     fn traps<'h>(this: &HeapObjectRead<'h, DecContext>, vm: &mut VM<'h>) -> Value {
-        get_context_field(this, ContextField::Traps, vm)
+        this.get_field(ContextField::Traps, vm)
     }
 
     fn set_traps<'h>(this: &HeapObjectRead<'h, DecContext>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
-        set_context_field(this, ContextField::Traps, value, vm)
+        this.set_field(ContextField::Traps, value, vm)
     }
 
     #[pymethod(ClearFlags)]

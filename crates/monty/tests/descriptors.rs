@@ -101,7 +101,11 @@ result
 fn native_accessors_survive_restore() {
     let mut repl = repl();
     repl.feed_run(
-        "from decimal import Context\nctx = Context()\nprec = Context.prec\nreal = complex.real",
+        "from decimal import Context
+ctx = Context()
+prec = Context.prec
+real = complex.real
+saved_types = {type(prec): id(type(prec)), type(real): id(type(real))}",
         vec![],
         PrintWriter::Disabled,
     )
@@ -110,6 +114,8 @@ fn native_accessors_survive_restore() {
         .feed_run(
             "assert type(prec).__name__ == 'getset_descriptor'
 assert type(real).__name__ == 'member_descriptor'
+assert saved_types[type(prec)] == id(type(prec))
+assert saved_types[type(real)] == id(type(real))
 prec.__set__(ctx, 7)
 assert ctx.prec == 7
 assert prec.__get__(ctx) == 7
@@ -118,6 +124,25 @@ assert real.__get__(2+3j) == 2",
             PrintWriter::Disabled,
         )
         .unwrap();
+}
+
+/// Monty rejects deletion even for writable fields, unlike CPython's `SystemError` for `prec`.
+#[test]
+fn native_getset_rejects_deletion_without_changing_the_field() {
+    let mut repl = repl();
+    let error = repl
+        .feed_run(
+            "from decimal import Context\nctx = Context(prec=7)\nContext.prec.__delete__(ctx)",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap_err();
+    assert_eq!(error.exc_type(), ExcType::AttributeError);
+    assert_snapshot!(error.message().unwrap(), @"attribute 'prec' of 'decimal.Context' objects is not writable");
+    assert_eq!(
+        repl.feed_run("ctx.prec", vec![], PrintWriter::Disabled).unwrap(),
+        MontyObject::int(7)
+    );
 }
 
 #[test]

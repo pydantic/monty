@@ -1,5 +1,6 @@
 # /// monty
 # cpython-requires-decimal = true
+# gc-interval = 1
 # ///
 from decimal import ROUND_DOWN, Context, Inexact
 
@@ -9,6 +10,7 @@ real = complex.real
 assert type(real).__name__ == 'member_descriptor'
 assert real.__objclass__ is complex
 assert real.__name__ == 'real'
+assert not hasattr(real, 'fget'), 'native members do not expose Python property getters'
 assert real.__qualname__ == 'complex.real'
 assert real.__doc__ == 'the real part of a complex number'
 assert complex.imag.__doc__ == 'the imaginary part of a complex number'
@@ -21,6 +23,12 @@ try:
     assert False, 'expected a read-only member'
 except AttributeError as exc:
     assert str(exc) == 'readonly attribute'
+try:
+    real.__delete__(z)
+    assert False, 'expected a read-only member'
+except AttributeError as exc:
+    assert str(exc) == 'readonly attribute'
+assert z.real == 2.0
 try:
     real.__get__(1)
     assert False, 'expected a receiver error'
