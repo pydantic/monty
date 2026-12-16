@@ -50,8 +50,15 @@ assert getattr(p, shared_name) is shared_name
 setattr(p, shared_name, 23)
 shared_name = None
 assert getattr(p, ''.join(['shared', '_attribute'])) == 23
+assert p.shared_attribute == 23
 assert hasattr(p, ''.join(['shared', '_attribute']))
 assert not hasattr(q, ''.join(['shared', '_attribute'])), 'computed name is instance-local'
+
+# A callable stored under a computed name also works with dot syntax.
+method_name = ''.join(['computed', '_call'])
+setattr(p, method_name, lambda: 17)
+method_name = None
+assert p.computed_call() == 17
 
 # === unbound method access with explicit self ===
 assert Point.double(p) == 20
