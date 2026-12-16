@@ -1234,6 +1234,20 @@ pub(crate) trait ExcTypeExt: Sized {
         Self::value_error(format_args!("second must be in 0..59, not {second}"))
     }
 
+    /// A bytearray cannot change size while a caller holds its buffer.
+    fn buffer_error_resize() -> RunError {
+        SimpleException::new_msg(
+            ExcType::BufferError,
+            "Existing exports of data: object cannot be re-sized",
+        )
+        .into()
+    }
+
+    /// Reading or assigning a byte outside the buffer.
+    fn index_error_bytearray_out_of_range() -> RunError {
+        Self::index_error("bytearray index out of range")
+    }
+
     /// Creates a generic `IndexError` with a custom message.
     fn index_error(msg: impl fmt::Display) -> RunError {
         SimpleException::new_msg(ExcType::IndexError, msg).into()

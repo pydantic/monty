@@ -185,6 +185,21 @@ The reverse mappings follow CPython on Linux, including `EDEADLOCK` for 35 and `
 - [`monty-typeshed`](https://crates.io/crates/monty-typeshed) — the trimmed typeshed stubs describing the stdlib subset Monty implements.
 - [`monty-macros`](https://crates.io/crates/monty-macros) — the proc macros behind `monty`'s argument parsing.
 
+### Mutable byte buffers
+
+`bytearray` owns a native contiguous byte buffer and uses heap capabilities for scoped reads and writes.
+A mutable slice permits content changes while Rust's borrow prevents resizing or releasing its storage.
+Byte algorithms are shared with `bytes`; mutation methods retain the bytearray's identity.
+Shared algorithms allocate their result directly as bytes or bytearray, including split and partition pieces.
+`join` holds a scoped export of its separator during user iteration: aliases may change its contents but cannot resize it.
+Nested calls release their own exports on success or error; export counts are omitted from snapshots.
+Bytearray snapshots use named fields and still accept the original byte-string representation.
+Search methods convert bounds before exporting the receiver for a needle's `__index__` callback.
+`replace` exports mutable `old` and `new` arguments during count conversion; its receiver can still resize unless aliased
+by one of those arguments.
+See [the builtin limitations](../../docs/limitations/builtins.md#bytearray) and
+[host conversion rules](../../docs/limitations/host-values.md#mutable-byte-buffers).
+
 ## License
 
 MIT
