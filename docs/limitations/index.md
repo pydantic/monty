@@ -25,8 +25,8 @@ For compilation and runtime limits, see [resource limits](../resource-limits.md)
 - Generator functions and expressions, `yield`, `yield from` and `send()`; see [generators.md](generators.md)
 - `object()` and `object.__new__(object)` for creating sentinels
 - Python-defined metaclasses with default class creation and custom `__prepare__`, `__new__` and `__call__`.
-    Custom `__init__` and `mro` hooks and callable factory metaclasses raise
-    `NotImplementedError`. See [class limitations](classes.md#inheritance).
+    Monty does not support custom metaclass `__init__` or `mro` hooks or callable factory metaclasses.
+    See [class limitations](classes.md#inheritance).
 - Decorators on functions and classes
 - Simple classes: instance methods, `__init__`, `__repr__`/`__str__`, `__eq__`/`__hash__`, `__iter__`/`__next__`,
     `__contains__`, `__bool__`/`__len__`, `__index__`, `__int__`/`__float__`, `__abs__`, `__round__`,

@@ -69,7 +69,8 @@ A plain function defined as `__class_getitem__` in the class body becomes a clas
     user-defined exception classes yet (see [exceptions.md](exceptions.md)).
 - **`super` uses the actual type of its receiver.** Unlike CPython, it does not fall back to a receiver's overridden `__class__` attribute.
     Unbound `super` objects do not act as descriptors when stored on a class, and `super.__get__` is not exposed.
-- **Class allocation raises `NotImplementedError` for metaclasses that override `__init__` or `mro`.**
+- **Default class creation raises `NotImplementedError` for metaclasses that override `__init__` or `mro`.**
+    A custom `__new__` can avoid both checks by returning an unrelated object without calling `type.__new__`.
     Apart from class subscription and calls, Monty ignores metaclass operator overrides.
     Ordinary class attribute lookup does not expose arbitrary metaclass attributes.
     When an ordinary class's `__new__` returns a class object, Monty returns it directly.
@@ -505,7 +506,7 @@ every construction request. Divergences:
     inner scope and works. A walrus in a comprehension in the class body is also
     rejected (CPython rejects that too, but as a `SyntaxError` with different
     wording).
-- A prepared namespace does not receive CPython's implicit `__static_attributes__` or `__classdictcell__` entries.
+- Monty does not add `__static_attributes__` or `__classdictcell__` to any class namespace.
 
 ## `object`
 

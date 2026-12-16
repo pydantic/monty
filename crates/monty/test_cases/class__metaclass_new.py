@@ -51,6 +51,12 @@ class Replaces(type):
     def __new__(mcls, *args, **kw):
         return args, kw
 
+    def __init__(cls, *args, **kw):
+        raise AssertionError('unrelated result does not need initialization')
+
+    def mro(cls):
+        raise AssertionError('no class was allocated')
+
 
 assert Replaces(42, option=1) == ((42,), {'option': 1})
 

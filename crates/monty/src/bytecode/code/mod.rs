@@ -86,6 +86,8 @@ impl Code {
         }
     }
 
+    /// Marks a class body whose first local holds the namespace supplied by the metaclass.
+    #[must_use]
     pub(crate) fn with_class_namespace(mut self) -> Self {
         self.class_namespace = true;
         self

@@ -1147,9 +1147,6 @@ pub enum StaticStrings {
     /// The call operator on a callable object.
     #[strum(serialize = "__call__")]
     DunderCall,
-    /// Class namespace preparation.
-    #[strum(serialize = "__prepare__")]
-    DunderPrepare,
     /// `__cause__` of an exception, set by `raise ... from`.
     #[strum(serialize = "__cause__")]
     DunderCause,
@@ -1284,6 +1281,9 @@ pub enum StaticStrings {
     /// `__parameters__` of a `types.GenericAlias`.
     #[strum(serialize = "__parameters__")]
     DunderParameters,
+    /// Class namespace preparation.
+    #[strum(serialize = "__prepare__")]
+    DunderPrepare,
     /// `__qualname__` — the qualified class name, exposed on namedtuple classes.
     #[strum(serialize = "__qualname__")]
     DunderQualname,
