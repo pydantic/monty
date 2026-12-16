@@ -21,6 +21,9 @@ mathematical_index = '{𝟘}'
 assert mathematical_index.format('zero') == 'zero'
 literal_only = 'unchanged'
 assert literal_only.format(1, ignored=2) == 'unchanged'
+prefix = 'x' * (65536 - 1)
+template = prefix + '猫{}'
+assert template.format('!') == prefix + '猫!'
 
 
 class Record:

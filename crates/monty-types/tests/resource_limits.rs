@@ -76,3 +76,18 @@ fn unset_gc_interval_is_the_default_not_unlimited() {
     tracker.tighten_limits(&ResourceLimits::default());
     assert_eq!(tracker.gc_interval(), None);
 }
+
+#[test]
+fn string_reservations_charge_only_new_capacity() {
+    let tracker = ResourceTracker::new(ResourceLimits::default().max_memory(16));
+    let mut text = tracker.string_with_capacity(16).unwrap();
+    text.push_str("abc");
+    let capacity = text.capacity();
+    assert!(tracker.string_with_capacity(17).is_err());
+    assert!(tracker.reserve_string_to(&mut text, capacity + 17).is_err());
+    assert_eq!(text.capacity(), capacity);
+    tracker.reserve_string_to(&mut text, capacity + 16).unwrap();
+    assert!(text.capacity() >= capacity + 16);
+    assert_eq!(text, "abc");
+    assert!(ResourceTracker::default().string_with_capacity(usize::MAX).is_err());
+}
