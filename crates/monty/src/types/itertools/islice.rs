@@ -6,7 +6,7 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::RunResult,
-    heap::{DropWithContext, HeapId, HeapReadMut},
+    heap::{DropWithContext, Heap, HeapId, HeapReadMut},
     types::itertools::{ItertoolsIter, step::next_source},
     value::Value,
 };
@@ -20,6 +20,8 @@ pub(crate) struct Islice {
     /// The iterator being sliced; `None` once the source or `stop` is reached,
     /// which both latches the adaptor as spent and releases the source.
     source: Option<Value>,
+    #[serde(default)]
+    pub(super) source_is_sync: bool,
     /// How many items have been pulled from `source` so far.
     consumed: usize,
     /// Position, in source order, of the item to yield next.
@@ -33,8 +35,9 @@ pub(crate) struct Islice {
 impl Islice {
     /// `start` seeds `next_index` so leading items are skipped on the first
     /// step: CPython does not touch the iterator until the first `next()`.
-    pub(crate) fn new(source: Value, start: usize, stop: Option<usize>, step: usize) -> Self {
+    pub(crate) fn new(source: Value, start: usize, stop: Option<usize>, step: usize, heap: &Heap) -> Self {
         Self {
+            source_is_sync: source.is_sync_iterable(heap),
             source: Some(source),
             consumed: 0,
             next_index: start,

@@ -269,7 +269,7 @@ fn call_pairwise(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // Resolve to an iterator up front, as CPython does: a non-iterable raises
     // here rather than on the first `next()`.
     let source = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
-    let iter = ItertoolsIter::Pairwise(Pairwise::new(source));
+    let iter = ItertoolsIter::Pairwise(Pairwise::new(source, vm.heap));
     Ok(Value::allocate(iter, vm.heap))
 }
 
@@ -339,7 +339,7 @@ fn call_islice(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let (iterable, vm) = guard.into_parts();
 
     let source = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
-    let iter = ItertoolsIter::Islice(Islice::new(source, start, stop, step));
+    let iter = ItertoolsIter::Islice(Islice::new(source, start, stop, step, vm.heap));
     Ok(Value::allocate(iter, vm.heap))
 }
 
@@ -421,7 +421,7 @@ fn call_chain(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let iterables: Vec<Value> = args.into_pos_only("chain", vm.heap)?.collect();
     // Arguments are NOT resolved here: CPython calls `iter()` on each only as it
     // reaches it, so `chain([1], 5)` constructs and raises mid-consumption.
-    let iter = ItertoolsIter::Chain(Chain::new(iterables));
+    let iter = ItertoolsIter::Chain(Chain::new(iterables, vm.heap));
     Ok(Value::allocate(iter, vm.heap))
 }
 
@@ -441,7 +441,7 @@ fn call_cycle(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let CycleArgs { iterable } = CycleArgs::from_args(args, vm)?;
     // Unlike `chain`, CPython resolves eagerly here, so `cycle(5)` raises now.
     let source = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
-    let iter = ItertoolsIter::Cycle(Cycle::new(source));
+    let iter = ItertoolsIter::Cycle(Cycle::new(source, vm.heap));
     Ok(Value::allocate(iter, vm.heap))
 }
 
@@ -583,7 +583,7 @@ fn call_batched(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     };
 
     let source = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
-    let iter = ItertoolsIter::Batched(Batched::new(source, size, strict));
+    let iter = ItertoolsIter::Batched(Batched::new(source, size, strict, vm.heap));
     Ok(Value::allocate(iter, vm.heap))
 }
 
@@ -649,7 +649,7 @@ fn call_zip_longest(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         }
     }
     let (sources, vm) = guard.into_parts();
-    let iter = ItertoolsIter::ZipLongest(ZipLongest::new(sources, fillvalue));
+    let iter = ItertoolsIter::ZipLongest(ZipLongest::new(sources, fillvalue, vm.heap));
     Ok(Value::allocate(iter, vm.heap))
 }
 

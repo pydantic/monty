@@ -269,7 +269,7 @@ impl Bytes {
         if let Some(data) = try_bytes_from_size(source, vm)? {
             return Ok(Some(Self::allocate(data, vm.heap)));
         }
-        if source.py_type(vm).is_sync_iterable() {
+        if source.is_sync_iterable(vm.heap) {
             return Self::init_sync(vm, source).map(Some);
         }
         if !source.py_is_iterable(vm) {

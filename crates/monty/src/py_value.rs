@@ -257,23 +257,12 @@ macro_rules! numeric_binary {
 
 impl<'h> PyValue<'h> {
     /// Borrows an iterator whose advancement never calls Python or suspends.
-    /// Select this path before consuming anything; other sources must use a continuation.
-    pub(crate) fn native_iterator(value: &Value, vm: &VM<'h>) -> Option<Self> {
-        value.read_heap(vm).map(PyValue::from).filter(|source| {
-            matches!(
-                source,
-                PyValue::ListIterator(_)
-                    | PyValue::DequeIterator(_)
-                    | PyValue::TupleIterator(_)
-                    | PyValue::StringIterator(_)
-                    | PyValue::BytesIterator(_)
-                    | PyValue::RangeIterator(_)
-                    | PyValue::DictKeyIterator(_)
-                    | PyValue::DictItemIterator(_)
-                    | PyValue::DictValueIterator(_)
-                    | PyValue::SetIterator(_)
-            )
-        })
+    pub(crate) fn sync_iterator(value: &Value, vm: &VM<'h>) -> Option<Self> {
+        if value.sync_iterable_type(vm.heap).is_some_and(Type::is_iterator) {
+            value.read_heap(vm).map(Self::from)
+        } else {
+            None
+        }
     }
 
     /// Completes advancement for a native consumer that cannot retain a continuation.

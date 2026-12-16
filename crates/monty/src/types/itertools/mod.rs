@@ -151,6 +151,20 @@ pub(crate) enum Kind {
 }
 
 impl ItertoolsIter {
+    /// These adaptors can inherit the guarantee because their own steps cannot call Python.
+    pub(crate) fn has_sync_sources(&self) -> bool {
+        match self {
+            Self::Pairwise(iter) => iter.source_is_sync,
+            Self::Islice(iter) => iter.source_is_sync,
+            Self::Batched(iter) => iter.source_is_sync,
+            Self::Cycle(iter) => iter.source_is_sync,
+            Self::Chain(iter) => iter.sources_are_sync,
+            Self::ZipLongest(iter) => iter.sources_are_sync,
+            Self::Tee(iter) => iter.source_is_sync,
+            _ => false,
+        }
+    }
+
     /// The adaptor tag, for dispatch without holding a borrow.
     pub(crate) fn kind(&self) -> Kind {
         match self {

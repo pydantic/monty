@@ -170,7 +170,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, MapFilter> {
                 };
                 let sources = sources.get(vm.heap).items();
                 if sources.len() == 1
-                    && let Some(mut iterator) = sources.map_item(0, |source| PyValue::native_iterator(source, vm))
+                    && let Some(mut iterator) = sources.map_item(0, |source| PyValue::sync_iterator(source, vm))
                 {
                     let function = function.clone_with_heap(vm);
                     defer_drop!(function, vm);
@@ -198,7 +198,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, MapFilter> {
             }
             MapFilter::Filter { function, iterator } => {
                 if matches!(function, Value::None)
-                    && let Some(mut source) = PyValue::native_iterator(iterator, vm)
+                    && let Some(mut source) = PyValue::sync_iterator(iterator, vm)
                 {
                     return filter_truthy(&mut source, vm).map(|item| item.map(CallResult::Value));
                 }
@@ -223,26 +223,11 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, MapFilter> {
 
 /// Builtin containers and iterator identities acquire without calling user protocols.
 fn has_native_iter(value: &Value, vm: &VM<'_>) -> bool {
-    let Some(ty) = value.py_type(vm).native() else {
-        return false;
-    };
-    ty.is_iterator()
-        || matches!(
-            ty,
-            Type::List
-                | Type::Tuple
-                | Type::NamedTuple
-                | Type::Range
-                | Type::Str
-                | Type::Bytes
-                | Type::Dict
-                | Type::Set
-                | Type::FrozenSet
-                | Type::Deque
-        )
+    let ty = value.py_type_heap(vm.heap);
+    ty.is_iterator() || ty.is_sync_iterable()
 }
 
-/// Advances a non-recursive native source until it yields a truthy item.
+/// Advances a synchronous source until it yields a truthy item.
 /// Poll limits even when an endlessly rejecting native source executes no bytecode.
 fn filter_truthy<'h>(iterator: &mut PyValue<'h>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
     let mut seen = 0;

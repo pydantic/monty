@@ -9,7 +9,7 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::RunResult,
-    heap::{ContainsHeap, DropWithContext, HeapId, HeapReadMut},
+    heap::{ContainsHeap, DropWithContext, Heap, HeapId, HeapReadMut},
     types::itertools::{ItertoolsIter, step::next_source},
     value::Value,
 };
@@ -27,6 +27,8 @@ pub(crate) struct Chain {
     /// The resolved iterator currently being drained.
     current: Option<Value>,
     done: bool,
+    #[serde(default)]
+    pub(super) sources_are_sync: bool,
 }
 
 /// The two ways a chain is given its sources.
@@ -112,20 +114,23 @@ impl<C: ContainsHeap> DropWithContext<C> for ChainSources {
 
 impl Chain {
     /// Takes the arguments unresolved — see the type docs for why.
-    pub(crate) fn new(iterables: Vec<Value>) -> Self {
-        Self::with_sources(ChainSources::Args { iterables, next: 0 })
+    pub(crate) fn new(iterables: Vec<Value>, heap: &Heap) -> Self {
+        let sources_are_sync = iterables.iter().all(|iterable| iterable.is_sync_iterable(heap));
+        Self::with_sources(ChainSources::Args { iterables, next: 0 }, sources_are_sync)
     }
 
     /// Takes the outer iterator of `chain.from_iterable`, already resolved:
     /// CPython resolves that one up front, so `chain.from_iterable(5)` raises
     /// at construction while its items are still resolved lazily.
     pub(crate) fn from_iterable(outer: Value) -> Self {
-        Self::with_sources(ChainSources::Outer(outer))
+        // The outer iterator can yield arbitrary iterables, even if it advances synchronously.
+        Self::with_sources(ChainSources::Outer(outer), false)
     }
 
-    fn with_sources(sources: ChainSources) -> Self {
+    fn with_sources(sources: ChainSources, sources_are_sync: bool) -> Self {
         Self {
             sources,
+            sources_are_sync,
             current: None,
             done: false,
         }

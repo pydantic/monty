@@ -6,7 +6,7 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::RunResult,
-    heap::{DropGuard, DropWithContext, HeapId, HeapReadMut},
+    heap::{DropGuard, DropWithContext, Heap, HeapId, HeapReadMut},
     types::{
         Tuple,
         itertools::{ItertoolsIter, step::next_source},
@@ -24,6 +24,8 @@ pub(crate) struct Pairwise {
     /// once exhausted, which both latches the adaptor as spent and releases
     /// the source there and then, as CPython's `pairwise` does.
     source: Option<Value>,
+    #[serde(default)]
+    pub(super) source_is_sync: bool,
     /// The left half of the next pair, or `None` before the first step.
     previous: Option<Value>,
 }
@@ -31,8 +33,9 @@ pub(crate) struct Pairwise {
 impl Pairwise {
     /// Takes ownership of `source`, which the caller has already resolved with
     /// `py_iter` — `next` drives it directly and never re-resolves it.
-    pub(crate) fn new(source: Value) -> Self {
+    pub(crate) fn new(source: Value, heap: &Heap) -> Self {
         Self {
+            source_is_sync: source.is_sync_iterable(heap),
             source: Some(source),
             previous: None,
         }

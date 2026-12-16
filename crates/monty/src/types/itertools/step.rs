@@ -6,7 +6,13 @@
 //! they do with the item differs, so the guards that keep a raising test from
 //! leaking it live here rather than in three copies.
 
-use crate::{bytecode::VM, defer_drop, exception_private::RunResult, heap::DropGuard, value::Value};
+use crate::{
+    bytecode::VM,
+    defer_drop,
+    exception_private::RunResult,
+    heap::DropGuard,
+    value::{Value, ValueRead},
+};
 
 /// Pulls one item from a wrapped `source`, charging one recursion level.
 ///
@@ -18,8 +24,12 @@ use crate::{bytecode::VM, defer_drop, exception_private::RunResult, heap::DropGu
 pub(super) fn next_source(source: &Value, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
     let mut guard = vm.recursion_guard()?;
     let vm = &mut *guard;
-    let mut read = source.read(vm);
-    read.py_next(vm)
+    // A one-item pull starts the view's amortized check at zero every time.
+    // The enclosing loop tracks progress across pulls.
+    match source.read(vm) {
+        ValueRead::Heap { mut value, .. } => value.next_sync(vm),
+        mut immediate => immediate.py_next(vm),
+    }
 }
 
 /// Pulls one item from `source`, releasing the caller's clone before returning.

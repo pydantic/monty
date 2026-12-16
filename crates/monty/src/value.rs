@@ -138,9 +138,7 @@ impl<'h> ValueRead<'h, '_> {
     /// (amortized on the view's step count). Bytecode iteration dispatches
     /// directly after the VM's per-opcode check.
     ///
-    /// The step count lives on the view, so a loop must hold one across its
-    /// iterations; rebuilding one per call (as `itertools.chain` does) never
-    /// polls, and is only safe under a caller whose own view counts.
+    /// A loop must retain the view across iterations for the step count to reach the polling interval.
     pub(crate) fn py_next(&mut self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         match self {
             Self::Immediate(value) => Err(ExcType::type_error_not_iterator(&value.py_type_name(vm))),
@@ -986,6 +984,29 @@ impl Value {
             Self::Ref(id) => heap.get(*id).py_type(),
             _ => self.py_type_shallow().into(),
         }
+    }
+
+    /// Whether acquiring and advancing an iterator over this value can run entirely in Rust.
+    #[must_use]
+    pub(crate) fn is_sync_iterable(&self, heap: &Heap) -> bool {
+        self.sync_iterable_type(heap).is_some()
+    }
+
+    /// Returns the native type if its iterator can be driven synchronously.
+    #[must_use]
+    pub(crate) fn sync_iterable_type(&self, heap: &Heap) -> Option<Type> {
+        let ty = if let Self::Ref(id) = self {
+            let data = heap.get(*id);
+            if let HeapData::Itertools(iter) = data
+                && iter.has_sync_sources()
+            {
+                return Some(iter.py_type());
+            }
+            data.py_type().native()?
+        } else {
+            self.py_type_shallow()
+        };
+        ty.is_sync_iterable().then_some(ty)
     }
 
     /// Resolved display name of this value's type for error messages and
