@@ -448,46 +448,53 @@ struct Includes {
     input: bool,
 }
 
-/// Dispatches a method call on a `ValidationError` instance.
-pub(crate) fn call_method<'h>(
-    data: &ValidationErrorData,
-    attr: &PyStr<'h>,
-    args: ArgValues,
-    vm: &mut VM<'h>,
-) -> RunResult<CallResult> {
-    match attr.static_string(vm) {
-        Some(StaticStrings::Errors) => {
-            let ErrorsArgs {
-                include_url,
-                include_context,
-                include_input,
-            } = ErrorsArgs::from_args(args, vm)?;
-            let includes = includes(include_url, include_context, include_input, vm)?;
-            errors_list(data, &includes, vm).map(CallResult::Value)
-        }
-        Some(StaticStrings::ErrorCount) => {
-            args.check_zero_args("ValidationError.error_count", vm.heap)?;
-            let count = i64::try_from(data.line_errors.len()).unwrap_or(i64::MAX);
-            Ok(CallResult::Value(Value::Int(count)))
-        }
-        Some(StaticStrings::Json) => {
-            let JsonArgs {
-                indent,
-                include_url,
-                include_context,
-                include_input,
-            } = JsonArgs::from_args(args, vm)?;
-            let indent = {
-                defer_drop!(indent, vm);
-                json_indent(indent, vm)
-            };
-            let includes = includes(include_url, include_context, include_input, vm);
-            errors_json(data, indent?, &includes?, vm).map(CallResult::Value)
-        }
-        _ => {
-            let type_name: &'static str = ExcType::ValidationError.into();
-            Err(ExcType::attribute_error_method(type_name, attr, args, vm))
-        }
+/// Instance methods and the `from_exception_data` constructor on `ValidationError`.
+pub(crate) struct PyValidationErrorImpl;
+
+#[monty_macros::pyattrs]
+impl<'heap> PyAttrs<'heap> for PyValidationErrorImpl {
+    type Receiver = HeapObjectRead<'heap, ExceptionValue>;
+
+    #[pyclassmethod(FromExceptionData)]
+    fn from_data(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        from_exception_data(args, vm)
+    }
+
+    #[pymethod(Errors)]
+    fn errors<'h>(exc: &HeapObjectRead<'h, ExceptionValue>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let (data, args) = exc.validation_data("errors", args, vm)?;
+        let ErrorsArgs {
+            include_url,
+            include_context,
+            include_input,
+        } = ErrorsArgs::from_args(args, vm)?;
+        let includes = includes(include_url, include_context, include_input, vm)?;
+        errors_list(&data, &includes, vm)
+    }
+
+    #[pymethod(ErrorCount)]
+    fn error_count<'h>(exc: &HeapObjectRead<'h, ExceptionValue>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let (data, args) = exc.validation_data("error_count", args, vm)?;
+        args.check_zero_args("ValidationError.error_count", vm.heap)?;
+        let count = i64::try_from(data.line_errors.len()).unwrap_or(i64::MAX);
+        Ok(Value::Int(count))
+    }
+
+    #[pymethod(Json)]
+    fn json<'h>(exc: &HeapObjectRead<'h, ExceptionValue>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let (data, args) = exc.validation_data("json", args, vm)?;
+        let JsonArgs {
+            indent,
+            include_url,
+            include_context,
+            include_input,
+        } = JsonArgs::from_args(args, vm)?;
+        let indent = {
+            defer_drop!(indent, vm);
+            json_indent(indent, vm)
+        };
+        let includes = includes(include_url, include_context, include_input, vm);
+        errors_json(&data, indent?, &includes?, vm)
     }
 }
 
@@ -661,19 +668,6 @@ struct FromExceptionDataArgs {
     input_type: Option<Value>,
     #[from_args(default)]
     hide_input: Option<Value>,
-}
-
-/// The class method table for `ValidationError.from_exception_data`.
-pub(crate) struct ValidationMethods;
-
-#[monty_macros::pyattrs]
-impl<'h> PyAttrs<'h> for ValidationMethods {
-    type Receiver = HeapObjectRead<'h, ExceptionValue>;
-
-    #[pyclassmethod(FromExceptionData)]
-    fn from_data(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        from_exception_data(args, vm)
-    }
 }
 
 /// `ValidationError.from_exception_data()`: builds an instance from `errors()`-style dicts.

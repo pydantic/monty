@@ -28,7 +28,7 @@ use crate::{
     },
     bytecode::{CallResult, PyGeneratorImpl, VM},
     exception_private::{ExcType, RunResult, exc_new},
-    modules::{collections, csv, hashlib, itertools, pydantic},
+    modules::{asyncio, collections, csv, hashlib, itertools, pydantic},
     py_attrs::{AttrTable, NativeMethod, PyAttrs, SubtypeCall},
     types::{
         Bytes, Deque, Dict, ForwardRef, FrozenSet, List, Partial, Path, Random, Range, Set, Slice, TimeZone, Tuple,
@@ -1100,6 +1100,7 @@ native_types! {
     /// `TypeAdapter`, its repr `pydantic.type_adapter.TypeAdapter`.
     TypeAdapter("TypeAdapter")
         .module("pydantic.type_adapter")
+        .attrs(<super::type_adapter::PyTypeAdapterImpl as PyAttrs<'static>>::TABLE)
         .ctor(Constructor::Value(TypeAdapter::init)),
     /// The base of every ordinary exception.
     Exception("Exception", BaseException)
@@ -1348,7 +1349,7 @@ native_types! {
         .ctor(Constructor::Call(builtin_filter)),
     /// `asyncio.Task`, whose `tp_name` is `_asyncio.Task`. Monty builds tasks only
     /// through `create_task`; calling the class directly is unsupported.
-    Task("_asyncio.Task"),
+    Task("_asyncio.Task").attrs(<asyncio::PyTaskImpl as PyAttrs<'static>>::TABLE),
     /// `asyncio.InvalidStateError`, raised by `Task.result()` / `Task.exception()` on a pending task.
     InvalidStateError("asyncio.exceptions.InvalidStateError", Exception)
         .exc(ExcType::InvalidStateError),
@@ -1369,7 +1370,7 @@ native_types! {
     /// `pydantic_core.ValidationError`, carrying its line errors as plain data.
     ValidationError("pydantic_core._pydantic_core.ValidationError", ValueError)
         .exc(ExcType::ValidationError)
-        .attrs(<pydantic::errors::ValidationMethods as PyAttrs<'static>>::TABLE),
+        .attrs(<pydantic::errors::PyValidationErrorImpl as PyAttrs<'static>>::TABLE),
     /// `pydantic_core.PydanticSerializationError`, for a value with no JSON form.
     PydanticSerializationError("pydantic_core._pydantic_core.PydanticSerializationError", ValueError)
         .exc(ExcType::PydanticSerializationError),

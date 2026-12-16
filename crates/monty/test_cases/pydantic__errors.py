@@ -34,6 +34,11 @@ assert isinstance(exc, ValidationError)
 assert isinstance(exc, ValueError)
 assert exc.title == 'Foo'
 assert exc.error_count() == 4
+get_errors = exc.errors
+get_json = exc.json
+assert get_errors(include_url=False) == ValidationError.errors(exc, include_url=False)
+assert get_json() == exc.json()
+assert getattr(exc, 'error_count')() == 4
 assert str(exc) == (
     '4 validation errors for Foo\n'
     'a.1\n'

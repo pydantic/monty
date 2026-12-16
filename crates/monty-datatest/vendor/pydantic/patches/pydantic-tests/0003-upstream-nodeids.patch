@@ -23,7 +23,7 @@ Retain the IDs collected by stock pytest on the pristine module. Dropped rows wo
      ],
  )
  def test_types(tp: Any, val: Any, expected: Any):
-@@ -27,7 +27,11 @@
+@@ -28,7 +28,11 @@
      x: int
  
  

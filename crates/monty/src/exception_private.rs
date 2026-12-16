@@ -6,7 +6,9 @@ use std::{
     sync::Arc,
 };
 
-use monty_types::{ExcData, JsonErrorData, MontyException, StackFrame, UnicodeErrorData, UnicodeErrorObject};
+use monty_types::{
+    ExcData, JsonErrorData, MontyException, StackFrame, UnicodeErrorData, UnicodeErrorObject, ValidationErrorData,
+};
 
 use crate::{
     args::ArgValues,
@@ -3490,17 +3492,21 @@ impl<'h> HeapRead<'h, ExceptionValue> {
         Some(CallResult::Value(value))
     }
 
-    /// Calls a method on this exception: only a `ValidationError` has any
-    /// (`errors()`, `error_count()`, `json()`); every other name is an
-    /// `AttributeError`.
-    pub fn py_call_attr(&self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
-        if let ExcData::Validation(data) = &self.get(vm.heap).data {
-            // The methods allocate while reading the payload, so they share their own handle.
-            let data = Arc::clone(data);
-            pydantic::errors::call_method(&data, attr, args, vm)
+    /// Share the payload so validation methods can allocate while reading it.
+    /// Host exceptions without structured data must fail before argument binding.
+    pub(crate) fn validation_data(
+        &self,
+        method: &str,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<(Arc<ValidationErrorData>, ArgValues)> {
+        let exc = self.get(vm.heap);
+        if let ExcData::Validation(data) = &exc.data {
+            Ok((Arc::clone(data), args))
         } else {
-            let type_name: &'static str = self.get(vm.heap).exc_type.into();
-            Err(ExcType::attribute_error_method(type_name, attr, args, vm))
+            let type_name: &'static str = exc.exc_type.into();
+            args.drop_with(vm);
+            Err(ExcType::attribute_error(type_name, method))
         }
     }
 
