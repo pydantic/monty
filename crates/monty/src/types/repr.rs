@@ -3,18 +3,30 @@
 //! List, tuple, deque, set, dict, `functools.partial`, generic-alias, union and dataclass reprs
 //! use these, so they write items and poll the resource limits between them the same way.
 
-use std::fmt::Write;
+use std::fmt::{self, Write};
 
-use monty_types::ResourceError;
+use monty_types::{ResourceError, ResourceTracker};
 
 use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::RunResult,
     heap::HeapReader,
+    string_builder::StringBuilder,
     types::{LazyHeapSet, PyTrait},
     value::Value,
 };
+
+/// Formats a repr with shared time checks and tracked buffer growth.
+pub(crate) fn repr_string<'h>(value: &(impl PyTrait<'h> + ?Sized), vm: &mut VM<'h>) -> RunResult<String> {
+    let mut output = ReprWriter::new(vm.heap.tracker());
+    let result = value.py_repr_fmt(&mut output, vm, &mut LazyHeapSet::default());
+    if let Some(error) = output.error {
+        return Err(error.into());
+    }
+    result?;
+    output.buffer.finish_raw()
+}
 
 /// Writes a formatted sequence of values to a formatter.
 ///
@@ -107,5 +119,72 @@ pub(crate) fn repr_should_truncate(i: usize, vm: &VM<'_>) -> RunResult<bool> {
         Ok(()) => Ok(false),
         Err(ResourceError::Time { .. }) => Ok(true),
         Err(err) => Err(err.into()),
+    }
+}
+
+// One writer spans all nested repr calls, so small containers share the same deadline cadence.
+struct ReprWriter<'t> {
+    buffer: StringBuilder<'t>,
+    tracker: &'t ResourceTracker,
+    writes: usize,
+    error: Option<ResourceError>,
+}
+
+impl<'t> ReprWriter<'t> {
+    fn new(tracker: &'t ResourceTracker) -> Self {
+        Self {
+            buffer: StringBuilder::new(tracker),
+            tracker,
+            writes: 0,
+            error: None,
+        }
+    }
+}
+
+impl fmt::Write for ReprWriter<'_> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        if self.error.is_some() {
+            return Err(fmt::Error);
+        }
+        let index = self.writes;
+        self.writes = self.writes.wrapping_add(1);
+        self.tracker
+            .check_time_every(index)
+            .and_then(|()| self.buffer.push_str(text))
+            .map_err(|error| {
+                self.error = Some(error);
+                fmt::Error
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fmt::Write, hint::spin_loop, time::Duration};
+
+    use monty_types::{ResourceError, ResourceLimits, ResourceTracker};
+
+    use super::ReprWriter;
+
+    #[test]
+    fn repr_writer_polls_after_a_block_of_writes() {
+        let tracker = ResourceTracker::new(ResourceLimits::default().max_feed_duration(Duration::ZERO));
+        tracker.on_execution_start();
+        while tracker.check_time().is_ok() {
+            spin_loop();
+        }
+        tracker.on_execution_stop();
+
+        let mut writer = ReprWriter::new(&tracker);
+        for _ in 1..ResourceTracker::LOOP_CHECK_INTERVAL {
+            writer.write_char('x').unwrap();
+        }
+        assert!(writer.write_char('y').is_err());
+        assert!(matches!(writer.error, Some(ResourceError::Time { .. })));
+        assert!(writer.write_str("z").is_err());
+        assert_eq!(
+            writer.buffer.finish_raw().unwrap(),
+            "x".repeat(ResourceTracker::LOOP_CHECK_INTERVAL - 1)
+        );
     }
 }
