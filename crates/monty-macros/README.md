@@ -155,24 +155,14 @@ The attribute annotations are:
   It can return `RunResult<Value>` or `RunResult<CallResult>`.
   For `__new__`, the caller supplies the class as the first positional argument.
 - `#[pyvalue(Min)]` registers `(&mut VM) -> Value`.
-- `#[pyget(Prec)]` registers `(Receiver, &mut VM)` returning `Value` or `RunResult<Value>` for an instance attribute.
-  A class read returns a `getset_descriptor` without running the getter.
-  Use `#[pyget(Real, member)]` when CPython exposes a `member_descriptor`, as for `complex.real`.
-  Use `#[pyget(Flags, instance_only)]` when the name exists only on instances, as for `ctx.flags`.
-- `#[pyget(Prec, set = set_prec)]` names an associated function as the setter.
+- `#[pyget(Prec)]` registers a getter taking `(Receiver, &mut VM)` and returning `Value` or `RunResult<Value>`.
+  Class access returns a `getset_descriptor` by default.
+  Use `member` for a `member_descriptor` or `instance_only` to omit the class descriptor.
+- `#[pyget(Prec, set = set_prec)]` registers a writable attribute.
   The setter takes `(Receiver, Value, &mut VM)` and returns `()` or `RunResult<()>`.
-  The setter owns the incoming value and must release or store it on every path.
-  A getter without a setter is read-only.
+  It must store or release the incoming value on every path.
 
-Only the getter needs an annotation. Rust checks the setter's name and signature.
-The generated `Accessor` stores the optional setter separately from `descriptor: Option<DescriptorKind>`.
-`member` selects `Some(DescriptorKind::Member)` instead of the default `Some(DescriptorKind::GetSet)`.
-`instance_only` selects `None`: `#[pyget(Flags, instance_only, set = set_flags)]` lets code read and assign
-`ctx.flags` without exposing `Context.flags`.
-A class lookup creates a `BuiltinDescriptor::Accessor` only when a descriptor kind is present.
-Both handlers run synchronously: they cannot return a suspended `CallResult`.
-For example, `ctx.prec = 8` and `Context.prec.__set__(ctx, 8)` use the same setter.
-The explicit call first checks that `ctx` is an instance of the type that declared the descriptor or a subclass.
+Getters and setters run synchronously.
 
 `Receiver` declares the view borrowed from `PyValue`:
 `HeapRead<'heap, T>`, `HeapReadMut<'heap, T>`, `HeapObjectRead<'heap, T>`,

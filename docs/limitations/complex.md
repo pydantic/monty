@@ -14,9 +14,7 @@ marker in JavaScript.
 
 ## Members
 
-- **`complex.real` and `complex.imag`** return a fresh member descriptor on each class lookup.
-    `complex.real.__get__(z)` reads `z.real`, but `complex.real is complex.real` is `False`.
-    See [descriptor limitations](classes.md#descriptor-limitations) for calls on the descriptor type.
+- `complex.real` and `complex.imag` return fresh descriptors, so `complex.real is complex.real` is `False`.
 - **Dunder methods** such as `z.__abs__()` or `z.__complex__()` raise `AttributeError`; use `abs(z)` and `complex(z)`.
 
 ## Operators

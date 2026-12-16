@@ -18,10 +18,8 @@ operation raises and its `[<class 'decimal.DivisionByZero'>]` message all follow
     `keys()`, `values()` and `items()` return lists rather than views.
     A mapping keeps its context alive, so it stays usable after the context is gone, where CPython 3.14.9+ raises
     `ValueError: invalid signal dict` (as in `copy.deepcopy(ctx).flags[Inexact]`).
-- Class reads of `prec`, `rounding`, `Emin`, `Emax`, `capitals` and `clamp` return fresh getset descriptors.
-    See [descriptor limitations](classes.md#descriptor-limitations) for calls on the descriptor type.
-    `Context.prec.__set__(ctx, 8)` validates the value just like `ctx.prec = 8`, but `Context.prec.__delete__(ctx)`
-    raises `AttributeError` rather than CPython's `SystemError`.
+- Each class lookup returns a fresh descriptor, so `Context.prec is Context.prec` is `False`.
+- `Context.prec.__delete__(ctx)` raises `AttributeError` rather than CPython's `SystemError`.
 - `Context` objects cannot be pickled (`__reduce__` is absent); `copy.copy()` and `copy.deepcopy()` work.
 
 ## `Decimal`
