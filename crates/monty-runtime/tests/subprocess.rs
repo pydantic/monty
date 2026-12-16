@@ -1556,6 +1556,14 @@ fn bytearray_results_allocate_one_buffer() {
 }
 
 #[test]
+fn bytearray_path_write_preflights_the_copy() {
+    assert_memory_error(
+        "from pathlib import Path\na = bytearray(16 * 1024 * 1024)\nPath('/out').write_bytes(a)",
+        BYTEARRAY_LIMIT,
+    );
+}
+
+#[test]
 fn bytearray_percent_operands_respect_memory_limits() {
     for constructor in ["bytearray", "bytes"] {
         for template in ["b'%b'", "b'%s'", "bytearray(b'%b')", "bytearray(b'%s')"] {
@@ -1691,6 +1699,7 @@ fn bytearray_growth_and_copies_preserve_the_session() {
     }
 
     for code in [
+        "import json\na = bytearray(b' ') * (16 * 1024 * 1024)\na[0] = 49\njson.loads(a)",
         "bytearray(b'x').ljust(16 * 1024 * 1024)",
         "padding = bytearray(8 * 1024 * 1024)\na = bytearray(9 * 1024 * 1024)\na[:2] = b'x!'\na.split(b'!')",
         "padding = bytearray(8 * 1024 * 1024)\na = bytearray(9 * 1024 * 1024)\na[:2] = b'x!'\na.partition(b'!')",
