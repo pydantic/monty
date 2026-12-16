@@ -1167,9 +1167,10 @@ impl<'h> VM<'h> {
         let custom = uses_python_new(class_id, pending.ctx())?;
         let (args, _) = pending.into_parts();
         if custom {
-            let new_func = class_lookup(class_id, "__new__", self.heap, self.interns)
-                .expect("Python allocation requires __new__")
-                .clone_with_heap(self.heap);
+            let new_func = class_lookup(class_id, "__new__", self.heap, self.interns).map_or_else(
+                || Value::from(BuiltinsFunctions::ObjectNew),
+                |value| value.clone_with_heap(self.heap),
+            );
             return self.instantiate_with_new(class_id, new_func, args);
         }
         let instance_id = self

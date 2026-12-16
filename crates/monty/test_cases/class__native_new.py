@@ -30,6 +30,54 @@ mapping = defaultdict.__new__(defaultdict, list)
 assert type(mapping) is defaultdict and mapping.default_factory is None
 
 
+# === Explicit initialization mutates the allocated object ===
+entries = dict.__new__(dict)
+dict.__init__(entries, [('a', 1)], b=2)
+entries.__init__({'b': 3})
+assert entries == {'a': 1, 'b': 3}
+
+members = set.__new__(set)
+set.__init__(members, [1, 2])
+assert members == {1, 2}
+members.__init__([3])
+assert members == {3}
+members.__init__(members)
+assert members == set()
+try:
+    members.__init__([1, []])
+except TypeError as exc:
+    assert str(exc) == "cannot use 'list' as a set element (unhashable type: 'list')"
+else:
+    assert False, 'expected TypeError'
+assert members == {1}
+
+counts = Counter.__new__(Counter)
+Counter.__init__(counts, 'aba')
+counts.__init__({'a': 3}, b=1)
+assert counts == {'a': 5, 'b': 2}
+
+defaultdict.__init__(mapping, list, a=[1])
+assert mapping['missing'] == []
+mapping.__init__(None, {'b': [2]})
+assert mapping.default_factory is None
+assert mapping == {'missing': [], 'a': [1], 'b': [2]}
+
+for target, args, kwargs, message in [
+    (entries, (1, 2), {'a': 3}, 'dict expected at most 1 argument, got 2'),
+    (members, (1, 2), {'a': 3}, 'set() takes no keyword arguments'),
+    (counts, (1, 2), {}, 'Counter.__init__() takes from 1 to 2 positional arguments but 3 were given'),
+    (mapping, (1, 2), {}, 'first argument must be callable or None'),
+    (mapping, (list, 1, 2), {}, 'dict expected at most 1 argument, got 2'),
+]:
+    try:
+        target.__init__(*args, **kwargs)
+    except TypeError as exc:
+        assert str(exc) == message
+    else:
+        assert False, 'expected TypeError'
+assert mapping.default_factory is list
+
+
 # === Saved constructors never bind a receiver ===
 class Factory:
     create = int.__new__
@@ -166,6 +214,52 @@ setattr(Defaults, '__init__', initialize)
 assert getattr(Inherited(42), 'value') == 42
 setattr(Defaults, '__init__', object.__init__)
 assert type(Inherited()) is Inherited
+
+
+# === Replacing a construction hook with a lookup hook, as Enum does ===
+class Member:
+    pass
+
+
+class Branch(Member):
+    pass
+
+
+class Shadow(Member):
+    __new__ = object.__new__
+
+
+def allocate(cls, value):
+    return object.__new__(cls)
+
+
+def lookup(cls, value):
+    return registry[value]
+
+
+name = ''.join(['__', 'new__'])
+setattr(Member, name, allocate)
+registry = {1: Member(1), 2: Branch(2)}
+setattr(Member, name, lookup)
+assert Member(1) is registry[1]
+assert Branch(2) is registry[2]
+assert type(Shadow()) is Shadow
+
+# A native wrapper preserves each class's previous allocation slot.
+setattr(Member, name, int.__new__)
+for cls in (Member, Branch):
+    try:
+        cls()
+    except TypeError as exc:
+        assert str(exc) == f'int.__new__({cls.__name__}): {cls.__name__} is not a subtype of int'
+    else:
+        assert False, 'expected TypeError'
+
+delattr(Member, name)
+assert type(Branch()) is Branch
+setattr(Member, name, lookup)
+delattr(Shadow, name)
+assert Shadow(1) is registry[1]
 
 # Explicit __new__ uses different arity wording from a direct type call.
 for ctor, limit in ((int, 2), (str, 3)):

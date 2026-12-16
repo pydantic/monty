@@ -1966,6 +1966,26 @@ impl<'heap> PyAttrs<'heap> for PySetImpl {
         Type::Set.native_new(args, vm)
     }
 
+    #[pymethod(DunderInit)]
+    fn __init__<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let source = args.reject_kwargs("set", vm.heap)?.get_zero_one_arg("set", vm.heap)?;
+        this.clear(vm);
+        if let Some(source) = source {
+            if borrow_set_storage(&source, vm.heap).is_some() {
+                this.hr_update(source, vm)?;
+            } else {
+                // A failed initialization leaves the successfully inserted prefix visible.
+                let iterator = source.into_py_iter(vm)?.require_synchronous(vm)?;
+                defer_drop!(iterator, vm);
+                let mut iterator = iterator.read(vm);
+                while let Some(item) = iterator.py_next(vm)? {
+                    this.add(item, vm)?;
+                }
+            }
+        }
+        Ok(Value::None)
+    }
+
     #[pymethod(DunderContains)]
     fn __contains__<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let value = args.get_one_arg("set.__contains__", vm.heap)?;

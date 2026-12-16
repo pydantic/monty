@@ -74,9 +74,6 @@ subclass-first rule for reflected operators and `==` all follow CPython.
     CPython may run its metaclass's `__init__` when the result is an instance of the class being called.
 - **Callable factories used as metaclasses raise `NotImplementedError`** before the class body runs.
 - **`**kwargs` unpacking in a class header raises `NotImplementedError`** at parse time.
-- **Define `__new__` in the class body or in the namespace passed to `type()`.**
-    Adding, replacing or deleting it after class creation raises `TypeError: cannot change __new__ after class creation`.
-    CPython allows these changes.
 - **`__bases__` cannot be reassigned**: `Foo.__bases__ = (...)` and
     `Foo.__class__ = ...` raise `TypeError: type controls __class__ and __bases__`.
     CPython allows a compatible `__bases__` assignment.

@@ -26,7 +26,8 @@ use crate::{
         collections::{
             counter::{
                 CounterCmp, CounterOp, counter_binary_op, counter_compare, counter_elements, counter_inplace_op,
-                counter_most_common, counter_order, counter_total, counter_unary_op, counter_update_method,
+                counter_most_common, counter_order, counter_total, counter_unary_op, counter_update,
+                counter_update_method,
             },
             defaultdict::defaultdict_missing,
         },
@@ -1787,16 +1788,27 @@ fn dict_or<'h>(left: &HeapRead<'h, Dict>, right: &Value, vm: &mut VM<'h>) -> Run
 /// Keyword arguments are also added to the dict.
 pub(crate) fn dict_update<'h>(dict: &HeapReadMut<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
     let DictUpdateArgs { source, extras } = DictUpdateArgs::from_args(args, vm)?;
-    let mut kwargs_guard = DropGuard::new(extras, vm);
+    merge_entries(dict, DictInitArgs { source, extras }, vm)
+}
 
-    if let Some(other_value) = source {
-        let other_value_guard = DropGuard::new(other_value, kwargs_guard.ctx());
-        let other_value = other_value_guard.into_inner();
-        dict.merge_from_value(other_value, kwargs_guard.ctx())?;
+/// `dict.__init__` counts only positional arguments, even with keyword entries.
+fn init_entries<'h>(dict: &HeapReadMut<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+    let count = args.count();
+    if count > 1 {
+        args.drop_with(vm);
+        Err(ExcType::type_error_at_most("dict", 1, count))
+    } else {
+        merge_entries(dict, DictInitArgs::from_args(args, vm)?, vm)
     }
+}
 
-    let kwargs = kwargs_guard.into_inner();
-    dict.merge_from_kwargs(kwargs, vm)?;
+/// Both `dict.__init__` and `dict.update` keep existing entries and apply keywords last.
+fn merge_entries<'h>(dict: &HeapReadMut<'h, Dict>, args: DictInitArgs, vm: &mut VM<'h>) -> RunResult<Value> {
+    let mut extras = DropGuard::new(args.extras, vm);
+    if let Some(source) = args.source {
+        dict.merge_from_value(source, extras.ctx())?;
+    }
+    dict.merge_from_kwargs(extras.into_inner(), vm)?;
     Ok(Value::None)
 }
 
@@ -2213,6 +2225,11 @@ impl<'heap> PyAttrs<'heap> for PyDictImpl {
         Type::Dict.native_new(args, vm)
     }
 
+    #[pymethod(DunderInit)]
+    fn __init__<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        init_entries(this, args, vm)
+    }
+
     #[pymethod(DunderContains)]
     fn __contains__<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let key = args.get_one_arg("dict.__contains__", vm.heap)?;
@@ -2383,11 +2400,38 @@ impl<'heap> PyAttrs<'heap> for PyDictImpl {
     }
 }
 
+/// `defaultdict` installs its factory before `dict` validates the remaining arguments.
+#[derive(FromArgs)]
+#[from_args(name = "defaultdict")]
+struct DefaultDictInitArgs {
+    #[from_args(pos_only, default = Value::None)]
+    factory: Value,
+    #[from_args(varargs)]
+    rest: Vec<Value>,
+    #[from_args(varkwargs)]
+    extras: KwargsValues,
+}
+
 pub(crate) struct PyDefaultDictImpl;
 
 #[pyattrs]
 impl<'heap> PyAttrs<'heap> for PyDefaultDictImpl {
     type Receiver = HeapObjectRead<'heap, Dict>;
+
+    #[pymethod(DunderInit)]
+    fn __init__<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let DefaultDictInitArgs { factory, rest, extras } = DefaultDictInitArgs::from_args(args, vm)?;
+        let factory = match factory {
+            Value::None => None,
+            value if value.is_callable(vm) => Some(value),
+            value => {
+                (value, (rest, extras)).drop_with(vm);
+                return Err(ExcType::defaultdict_factory_not_callable());
+            }
+        };
+        this.get_mut(vm.heap).replace_default_factory(factory).drop_with(vm);
+        init_entries(this, ArgValues::from_parts(rest, extras), vm)
+    }
 
     #[pymethod(Copy)]
     fn copy<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
@@ -2409,6 +2453,25 @@ pub(crate) struct PyCounterImpl;
 #[pyattrs]
 impl<'heap> PyAttrs<'heap> for PyCounterImpl {
     type Receiver = HeapObjectRead<'heap, Dict>;
+
+    #[pymethod(DunderInit)]
+    fn __init__<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        // Counter is a Python method, so the error counts self.
+        let count = args.count();
+        if count > 1 {
+            args.drop_with(vm);
+            return Err(ExcType::type_error_too_many_positional_range(
+                "Counter.__init__",
+                1,
+                2,
+                count + 1,
+                0,
+            ));
+        }
+        let DictInitArgs { source, extras } = DictInitArgs::from_args(args, vm)?;
+        counter_update(this, source, extras, false, vm)?;
+        Ok(Value::None)
+    }
 
     #[pymethod(Copy)]
     fn copy<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {

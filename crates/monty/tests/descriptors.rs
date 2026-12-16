@@ -1071,72 +1071,35 @@ assert Point._make((1, 2)) == Point(1, 2)
 }
 
 #[test]
-fn class_new_is_fixed_at_creation() {
+fn allocation_slot_history_survives_restore() {
     let mut session = repl();
     session
         .feed_run(
             r"
 class Base:
-    def __new__(cls):
-        return object.__new__(cls)
+    pass
 
 class Child(Base):
     pass
 
-class Empty:
+Plain = type('Plain', (), {'__new__': int.__new__})
+class PlainChild(Plain):
     pass
 
-Dynamic = type('Dynamic', (), {'__new__': int.__new__})
-Deep = Dynamic
-for i in range(32):
-    Deep = type('Layer', (Deep, Empty), {})
-
-class PythonBase:
-    def __new__(cls):
-        return 42
-
-class Mixed(Empty, PythonBase):
-    pass
-
-class NativeChild(Mixed):
-    __new__ = int.__new__
-
-original = Base.__new__
-name = ''.join(['__', 'new__'])
-
-def assign():
-    Base.__new__ = int.__new__
-
-def delete():
-    del Base.__new__
+Base.__new__ = lambda cls: 42
+Base.__new__ = int.__new__
 
 def check():
-    for change in (
-        assign,
-        delete,
-        lambda: setattr(Child, name, original),
-        lambda: setattr(Empty, name, original),
-        lambda: delattr(Base, name),
-        lambda: delattr(Dynamic, name),
-    ):
+    assert Base.__new__ is Child.__new__ is Plain.__new__
+    assert type(Plain()) is Plain
+    for cls in (Base, Child):
         try:
-            change()
+            cls()
         except TypeError as exc:
-            assert str(exc) == 'cannot change __new__ after class creation'
+            name = cls.__name__
+            assert str(exc) == f'int.__new__({name}): {name} is not a subtype of int'
         else:
-            assert False
-    assert Base.__new__ is Child.__new__ is original
-    assert type(Child()) is Child
-    assert Dynamic.__new__ is int.__new__
-    assert type(Dynamic()) is Dynamic
-    assert type(Deep()) is Deep
-    assert Mixed() == 42
-    try:
-        NativeChild()
-    except TypeError as exc:
-        assert str(exc) == 'int.__new__(NativeChild): NativeChild is not a subtype of int'
-    else:
-        assert False
+            raise AssertionError
 
 check()
 ",
@@ -1148,6 +1111,9 @@ check()
         .feed_run(
             r"
 check()
+Plain.__new__ = lambda cls: 43
+assert PlainChild() == 43
+del Base.__new__
 instance = Child()
 instance.__new__ = 7
 assert instance.__new__ == 7
