@@ -3,6 +3,8 @@
 //! `CodeBuilder` provides methods for emitting opcodes and operands, handling
 //! forward jumps with patching, and tracking source locations for tracebacks.
 
+use indexmap::IndexSet;
+
 use super::{
     code::{Code, ExceptionEntry, HandlerKind, LocationEntry},
     compiler::CompileError,
@@ -24,6 +26,9 @@ pub struct CodeBuilder {
 
     /// Constants collected during compilation.
     constants: Vec<Value>,
+
+    /// Insertion order gives each distinct literal its `LoadString` operand.
+    string_literals: IndexSet<Box<str>>,
 
     /// Source location entries for traceback generation.
     location_table: Vec<LocationEntry>,
@@ -417,6 +422,17 @@ impl CodeBuilder {
         Ok(idx_u16)
     }
 
+    /// Reuses the first index for repeated literals, even when the pool is full.
+    pub fn add_string_literal(&mut self, text: &str) -> Result<u16, CompileError> {
+        if let Some(index) = self.string_literals.get_index_of(text) {
+            Ok(u16::try_from(index).expect("string literal index checked on insertion"))
+        } else {
+            let index = u16::try_from(self.string_literals.len()).map_err(|_| self.constant_pool_full())?;
+            self.string_literals.insert(text.into());
+            Ok(index)
+        }
+    }
+
     /// Adds an exception handler entry built from the given region bounds.
     ///
     /// Entries should be added in innermost-first order for nested try blocks.
@@ -463,6 +479,7 @@ impl CodeBuilder {
         Code::new(
             self.bytecode,
             self.constants,
+            self.string_literals.into_iter().collect(),
             self.location_table,
             self.exception_table,
             local_names,

@@ -205,7 +205,7 @@ impl<'a> HeapReader<'a> {
                     self.heap.purple_count -= 1;
                 }
                 // Remove weak-index entries before the slot becomes available for reuse.
-                let weak_key = self.heap.weak_index_key(ptr.data(self), heap_entry.interned_string.get());
+                let weak_key = self.heap.weak_index_key(ptr.data(self));
                 self.heap.remove_weak_index_entry(weak_key, current_id);
 
                 // It is not possible to free from `HeapPtr` because it is created through
@@ -1113,14 +1113,6 @@ pub struct HeapEntry {
     /// any cycle that became unreachable just before the snapshot.
     #[serde(rename = "C")]
     color: Cell<CcColor>,
-    /// Whether the runtime interner indexes this string.
-    #[serde(rename = "I", default, skip_serializing_if = "is_uninterned")]
-    interned_string: Cell<bool>,
-}
-
-/// Omits the intern flag for ordinary heap objects.
-fn is_uninterned(interned: &Cell<bool>) -> bool {
-    !interned.get()
 }
 
 /// What one heap entry costs, payload and bookkeeping together.
@@ -1361,9 +1353,8 @@ fn restore_entries(entries: &mut StableHeap<HeapEntry>) -> Result<WeakIndexes, &
         if matches!(entry.color.get(), CcColor::Gray | CcColor::White) {
             return Err("snapshot contains a transient GC color");
         }
-        let interned_string = entry.interned_string.get();
         match entry.get_mut().data.0.get_mut() {
-            HeapData::Str(value) if interned_string => indexes.interned_strings.insert(value.as_str(), id),
+            HeapData::Str(value) if value.is_interned() => indexes.interned_strings.insert(value.as_str(), id),
             HeapData::ExtFunction(function) => {
                 *indexes
                     .ext_function_cache
@@ -1505,7 +1496,6 @@ impl Heap {
             readers: Cell::new(0),
             data: UnsafeHeapData(UnsafeCell::new(empty_tuple)),
             color: Cell::new(CcColor::Black),
-            interned_string: Cell::new(false),
         };
 
         let empty_tuple = this.entries.allocate(new_entry);
@@ -1565,7 +1555,6 @@ impl Heap {
             readers: Cell::new(0),
             data: UnsafeHeapData(UnsafeCell::new(data)),
             color: Cell::new(CcColor::Black),
-            interned_string: Cell::new(false),
         }
     }
 
@@ -1597,11 +1586,6 @@ impl Heap {
         }
     }
 
-    /// Checks whether this live heap string is canonical without reading its text.
-    pub(crate) fn is_interned_string(&self, id: HeapId) -> bool {
-        self.entries.get(id).interned_string.get()
-    }
-
     /// Returns an owned reference to the live canonical runtime string with this text.
     pub(crate) fn interned_string(&self, text: &str) -> Option<HeapId> {
         let id = self.interned_strings.find(text, self)?;
@@ -1615,14 +1599,14 @@ impl Heap {
             unreachable!("only heap strings can be runtime interns");
         };
         self.interned_strings.insert(value.as_str(), id);
-        self.entries.get(id).interned_string.set(true);
+        value.mark_interned();
     }
 
     /// The key `data` holds in a weak index, read before its slot is freed so
     /// the index entry can be cleared (see [`Heap::remove_weak_index_entry`]).
-    fn weak_index_key(&self, data: &HeapData, interned_string: bool) -> Option<WeakIndexKey> {
+    fn weak_index_key(&self, data: &HeapData) -> Option<WeakIndexKey> {
         match data {
-            HeapData::Str(value) if interned_string => Some(WeakIndexKey::InternedString(
+            HeapData::Str(value) if value.is_interned() => Some(WeakIndexKey::InternedString(
                 self.interned_strings.hasher.hash_one(value.as_str()),
             )),
             HeapData::ExtFunction(function) => Some(WeakIndexKey::ExtFunction {
@@ -1772,7 +1756,7 @@ impl Heap {
             );
             let mut value = entry.free();
             // Clear weak entries before another allocation can reuse the slot.
-            let weak_key = self.weak_index_key(value.data.0.get_mut(), value.interned_string.get());
+            let weak_key = self.weak_index_key(value.data.0.get_mut());
             self.remove_weak_index_entry(weak_key, id);
             freed += 1;
             // Walk children, marking child `Value::Ref`s as `Dereferenced`

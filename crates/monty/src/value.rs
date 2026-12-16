@@ -68,8 +68,8 @@ pub(crate) enum Value {
     Int(i64),
     #[serde(rename = "F")]
     Float(f64),
-    /// An interned string literal. The StringId references the string in the Interns table.
-    /// To get the actual string content, use `interns.get(string_id)`.
+    /// A compiler name, reserved string or literal from older bytecode.
+    /// Resolve the ID with `interns.get_str(string_id)`.
     #[serde(rename = "T")]
     InternString(StringId),
     /// A short UTF-8 string stored directly in the value slot.

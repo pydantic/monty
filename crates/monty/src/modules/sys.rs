@@ -17,11 +17,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult},
     intern::StaticStrings,
     modules::{ModuleFunctions, StandardLib},
-    types::{
-        List, Module, NamedTuple, Tuple, allocate_string,
-        long_int::INT_MAX_STR_DIGITS,
-        str::{InlineStr, PyStr},
-    },
+    types::{List, Module, NamedTuple, Tuple, long_int::INT_MAX_STR_DIGITS, str::PyStr},
     value::{EitherStr, Marker, Value},
 };
 
@@ -319,33 +315,6 @@ pub(super) fn call(vm: &mut VM<'_>, function: SysFunctions, args: ArgValues) -> 
 
 /// Returns one canonical result for equal strings passed to `sys.intern()`
 /// while a caller holds a reference to that result.
-///
-/// # Canonical identity
-///
-/// Empty strings and single ASCII characters use reserved IDs. Other strings
-/// up to `InlineStr::CAPACITY` UTF-8 bytes are canonicalized to an inline value
-/// whose identity comes from its bytes. This needs no heap allocation or
-/// index entry, even when the input is a literal with a separate identity.
-///
-/// Longer strings can reuse an existing ID in the session's permanent string
-/// table. A new runtime intern stays in its original heap slot. If a later feed
-/// compiles an equal literal, it gets its own permanent ID. The live runtime
-/// intern still takes precedence so repeated calls keep returning the same
-/// object. Python leaves literal identity implementation-dependent, so callers
-/// use the value returned by `sys.intern()` for identity comparisons.
-///
-/// # Heap ownership
-///
-/// The weak index stores the hash and slot of each canonical heap string.
-/// A private per-heap seed makes it harder for sandboxed code to force many
-/// strings into the same hash range. Lookup checks the full text of candidates.
-/// Strings are immutable, so the heap can recompute the key at deletion.
-/// It removes the index entry before reusing the slot. Dumps persist the
-/// marker on the heap entry, and restore rebuilds the index from marked entries.
-///
-/// The index owns no reference. The argument stays alive through registration,
-/// and the returned heap value owns a separate reference. The VM performs
-/// the lookups and registration without re-entering Python.
 fn intern(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let args = args.reject_kwargs("sys.intern", vm.heap)?;
     let value = args.get_one_arg("sys.intern", vm.heap)?;
@@ -354,40 +323,12 @@ fn intern(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
     let string = PyStr::from_value(value, vm)
         .ok_or_else(|| ExcType::type_error(format!("intern() argument must be str, not {}", value.py_type_name(vm))))?;
-    let text = string.as_str(vm);
-    // Normalize short strings regardless of how the argument is stored.
-    if text.len() <= InlineStr::CAPACITY {
-        return Ok(allocate_string(text, vm.heap));
-    }
-    // A marked slot already holds the canonical string. The fast path only
-    // increments the refcount, skipping hashing and text comparison.
-    if let PyStr::Heap(string) = &string
-        && vm.heap.is_interned_string(string.id())
-    {
-        return Ok(value.clone_with_heap(vm.heap));
-    }
-    // Honor an earlier runtime intern before accepting a permanent ID. A hit
-    // already carries an owned reference for the returned Value.
-    if let Some(id) = vm.heap.interned_string(text) {
-        return Ok(Value::Ref(id));
-    }
-
-    match &string {
-        PyStr::Interned(id) => Ok(Value::InternString(*id)),
-        PyStr::Heap(string) => {
-            // Only reuse existing permanent entries. Appending here would
-            // retain user strings for the rest of the session.
-            if let Some(id) = vm.interns.get_string_id_by_name(text) {
-                Ok(Value::InternString(id))
-            } else {
-                // Register the input in place and acquire the result's
-                // reference before the argument's reference is released.
-                vm.heap.remember_interned_string(string.id());
-                Ok(value.clone_with_heap(vm.heap))
-            }
-        }
-        PyStr::Inline(_) => unreachable!("inline strings are handled above"),
-    }
+    let candidate = match &string {
+        PyStr::Heap(s) if s.get(vm.heap).is_interned() => return Ok(s.clone_value(vm.heap)),
+        PyStr::Heap(s) => Some(s),
+        _ => None,
+    };
+    Value::intern_string(string.as_str(vm), candidate, vm.heap)
 }
 
 /// `sys.setrecursionlimit(n)` — tightens the live recursion ceiling.

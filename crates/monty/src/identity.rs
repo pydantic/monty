@@ -137,6 +137,7 @@ impl Identity {
             Self::Int(_) => 5,
             Self::Float(_) => 6,
             Self::InternString(_) => 7,
+            Self::InlineString(text) if text.is_interned() => 19,
             Self::InlineString(_) => 17,
             Self::InternBytes(_) => 8,
             Self::InternLongInt(_) => 9,

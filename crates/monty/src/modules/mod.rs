@@ -394,7 +394,6 @@ impl ModuleFunctions {
             Self::Ast(_) => "ast",
             #[cfg(feature = "test-hooks")]
             Self::Gc(_) => "gc",
-            #[cfg(feature = "test-hooks")]
             Self::Sys(_) => "sys",
         }
     }

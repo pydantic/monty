@@ -1474,7 +1474,7 @@ impl<'a, 'i> Parser<'a, 'i> {
     ) -> Result<Vec<DictItem>, ParseError> {
         let mut items = Vec::with_capacity(annotations.len());
         for (name, annotation) in annotations {
-            let key = ExprLoc::new(position, Expr::Literal(Literal::Str(name)));
+            let key = ExprLoc::new(position, Expr::Literal(Literal::Symbol(name)));
             items.push(DictItem::Pair(key, self.parse_annotation(*annotation)?));
         }
         Ok(items)
@@ -1485,8 +1485,8 @@ impl<'a, 'i> Parser<'a, 'i> {
         self.check_annotation(&annotation)?;
         if self.future_annotations {
             let range = self.convert_range(annotation.range());
-            let text_id = self.interner.intern(&stringize_annotation(&mut annotation));
-            Ok(ExprLoc::new(range, Expr::Literal(Literal::Str(text_id))))
+            let text = stringize_annotation(&mut annotation);
+            Ok(ExprLoc::new(range, Expr::Literal(Literal::Str(text.into()))))
         } else {
             self.parse_expression(annotation)
         }
@@ -1658,7 +1658,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                                 let value = self.parse_annotation(*annotation)?;
                                 body.push(Node::SubscriptAssign {
                                     target: ExprLoc::new(target_position, Expr::Name(target)),
-                                    index: ExprLoc::new(ident.position, Expr::Literal(Literal::Str(ident.name_id))),
+                                    index: ExprLoc::new(ident.position, Expr::Literal(Literal::Symbol(ident.name_id))),
                                     value,
                                     target_position,
                                 });
@@ -1698,7 +1698,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                     if i == 0
                         && let AstExpr::StringLiteral(literal) = *value
                     {
-                        let doc = self.interner.intern(&clean_doc(literal.value.to_str()));
+                        let doc = clean_doc(literal.value.to_str()).into_boxed_str();
                         doc_value = ExprLoc::new(self.convert_range(literal.range), Expr::Literal(Literal::Str(doc)));
                     }
                 }
@@ -2336,13 +2336,10 @@ impl<'a, 'i> Parser<'a, 'i> {
                 "template strings (t-strings)",
                 self.convert_range(t.range),
             )),
-            AstExpr::StringLiteral(ast::ExprStringLiteral { value, range, .. }) => {
-                let string_id = self.interner.intern(&value.to_string());
-                Ok(ExprLoc::new(
-                    self.convert_range(range),
-                    Expr::Literal(Literal::Str(string_id)),
-                ))
-            }
+            AstExpr::StringLiteral(ast::ExprStringLiteral { value, range, .. }) => Ok(ExprLoc::new(
+                self.convert_range(range),
+                Expr::Literal(Literal::Str(value.to_str().into())),
+            )),
             AstExpr::BytesLiteral(ast::ExprBytesLiteral { value, range, .. }) => {
                 let bytes: Cow<'_, [u8]> = Cow::from(&value);
                 let bytes_id = self.interner.intern_bytes(&bytes);
@@ -2844,11 +2841,8 @@ impl<'a, 'i> Parser<'a, 'i> {
         for fstring_part in value {
             match fstring_part {
                 ast::FStringPartRef::Literal(lit) => {
-                    // Literal string segment - intern for use at runtime
-                    let processed = lit.value.to_string();
-                    if !processed.is_empty() {
-                        let string_id = self.interner.intern(&processed);
-                        parts.push(FStringPart::Literal(string_id));
+                    if !lit.value.is_empty() {
+                        parts.push(FStringPart::Literal(lit.value.clone()));
                     }
                 }
                 ast::FStringPartRef::FString(fstring) => {
@@ -2862,27 +2856,18 @@ impl<'a, 'i> Parser<'a, 'i> {
         }
 
         // Optimization: if only one literal part, return as simple string literal
-        if parts.len() == 1
-            && let FStringPart::Literal(string_id) = parts[0]
-        {
-            return Ok(ExprLoc::new(
-                self.convert_range(range),
-                Expr::Literal(Literal::Str(string_id)),
-            ));
-        }
-
-        Ok(ExprLoc::new(self.convert_range(range), Expr::FString(parts)))
+        let expr = if let [FStringPart::Literal(text)] = parts.as_mut_slice() {
+            Expr::Literal(Literal::Str(mem::take(text)))
+        } else {
+            Expr::FString(parts)
+        };
+        Ok(ExprLoc::new(self.convert_range(range), expr))
     }
 
     /// Parses a single f-string element (literal or interpolation).
     fn parse_fstring_element(&mut self, element: &InterpolatedStringElement) -> Result<FStringPart, ParseError> {
         match element {
-            InterpolatedStringElement::Literal(lit) => {
-                // Intern the literal string for use at runtime
-                let processed = lit.value.to_string();
-                let string_id = self.interner.intern(&processed);
-                Ok(FStringPart::Literal(string_id))
-            }
+            InterpolatedStringElement::Literal(lit) => Ok(FStringPart::Literal(lit.value.clone())),
             InterpolatedStringElement::Interpolation(interp) => {
                 let expr = Box::new(self.parse_expression((*interp.expression).clone())?);
                 let format_spec = match &interp.format_spec {
@@ -2907,8 +2892,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                 // Extract debug prefix for `=` specifier (e.g., f'{a=}' -> "a=")
                 let debug_prefix = interp.debug_text.as_ref().map(|dt| {
                     let expr_text = &self.code[interp.expression.range()];
-                    self.interner
-                        .intern(&format!("{}{}{}", dt.leading(), expr_text, dt.trailing()))
+                    format!("{}{}{}", dt.leading(), expr_text, dt.trailing()).into_boxed_str()
                 });
                 Ok(FStringPart::Interpolation {
                     expr,
@@ -2922,19 +2906,8 @@ impl<'a, 'i> Parser<'a, 'i> {
 
     /// Parses a format specification, which may contain nested interpolations.
     ///
-    /// Specs with no interpolations take the fast path: their literal text is
-    /// concatenated, parsed, and bit-packed into a single `u64` carried inside
-    /// `FormatSpec::Static`. The compiler then drops this straight into the
-    /// constant pool with no further work, and no per-segment interning is
-    /// performed (the parsed spec is the only thing the bytecode needs).
-    ///
-    /// Two cases force a `FormatSpec::Dynamic`:
-    /// 1. Any nested interpolation (e.g. `f"{x:{width}}"`) — the spec must be
-    ///    materialized at runtime.
-    /// 2. Valid but extreme specs whose width or precision exceed the compact
-    ///    encoding (e.g. `f"{x:>1048576}"`). The concatenated literal text is
-    ///    interned and emitted as a single-literal dynamic spec so the VM
-    ///    re-parses it at runtime.
+    /// `FormatSpec::Static` packs a literal spec into a `u64` if it round-trips.
+    /// Dynamic specs retain the text for the VM to parse at runtime.
     fn parse_format_spec(
         &mut self,
         spec: &ast::InterpolatedStringFormatSpec,
@@ -2949,8 +2922,7 @@ impl<'a, 'i> Parser<'a, 'i> {
             for element in &spec.elements {
                 match element {
                     InterpolatedStringElement::Literal(lit) => {
-                        let string_id = self.interner.intern(&lit.value);
-                        parts.push(FStringPart::Literal(string_id));
+                        parts.push(FStringPart::Literal(lit.value.clone()));
                     }
                     InterpolatedStringElement::Interpolation(interp) => {
                         let expr = Box::new(self.parse_expression((*interp.expression).clone())?);
@@ -2992,12 +2964,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                     if let Some(encoded) = encode_format_spec(&parsed)
                         && parsed.to_spec_string() == static_spec
                     {
-                        Ok(Some(FormatSpec::Static(encoded)))
-                    } else {
-                        // Valid but too large for the compact encoding, or not in
-                        // canonical form — re-parse the literal at runtime.
-                        let string_id = self.interner.intern(&static_spec);
-                        Ok(Some(FormatSpec::Dynamic(vec![FStringPart::Literal(string_id)])))
+                        return Ok(Some(FormatSpec::Static(encoded)));
                     }
                 }
                 // Two kinds of failing spec are deferred to the dynamic
@@ -3011,12 +2978,11 @@ impl<'a, 'i> Parser<'a, 'i> {
                 //    the literal and raises the matching error.
                 // Genuinely-malformed specs and `usize` overflow still fail at
                 // compile time.
-                Err(err) if static_spec.contains('%') || err.defer_to_runtime() => {
-                    let string_id = self.interner.intern(&static_spec);
-                    Ok(Some(FormatSpec::Dynamic(vec![FStringPart::Literal(string_id)])))
-                }
-                Err(err) => Err(ParseError::syntax(err.to_string(), self.convert_range(spec.range))),
+                Err(err) if static_spec.contains('%') || err.defer_to_runtime() => {}
+                Err(err) => return Err(ParseError::syntax(err.to_string(), self.convert_range(spec.range))),
             }
+            let literal = FStringPart::Literal(static_spec.into());
+            Ok(Some(FormatSpec::Dynamic(vec![literal])))
         }
     }
 
@@ -3730,7 +3696,8 @@ impl<'a> ConstantKey<'a> {
             Literal::Bool(false) => "False".to_owned(),
             Literal::Int(i) => format!("{sign}{i}"),
             Literal::Float(f) => format!("{sign}{}", FormatFloat(*f)),
-            Literal::Str(id) => StringRepr(interner.get_str(*id)).to_string(),
+            Literal::Str(text) => StringRepr(text).to_string(),
+            Literal::Symbol(id) => StringRepr(interner.get_str(*id)).to_string(),
             Literal::Bytes(id) => bytes_repr(interner.get_bytes(*id)),
             Literal::LongInt(id) => {
                 let value = interner.get_long_int(*id);

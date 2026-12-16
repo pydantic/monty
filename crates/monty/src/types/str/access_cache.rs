@@ -468,7 +468,7 @@ mod tests {
     #[test]
     fn compact_cursors_keep_arena_slots_unchanged() {
         assert_eq!(size_of::<AccessCache>(), 16);
-        assert_eq!(size_of::<HeapStr>(), 48);
+        assert_eq!(size_of::<HeapStr>(), 56);
         assert_eq!(size_of::<HeapData>(), 72);
         assert_eq!(size_of::<HeapEntry>(), 96);
         assert_eq!(size_of::<Option<HeapEntry>>(), 104);

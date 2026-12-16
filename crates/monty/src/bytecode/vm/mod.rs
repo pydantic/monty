@@ -1360,6 +1360,14 @@ impl<'h> VM<'h> {
                     self.stack[len - 3..].rotate_right(1);
                 }
                 // Constants & Literals
+                Opcode::LoadString => {
+                    let idx = self.current_frame.fetch_u16();
+                    let text = self.current_frame.code.string_literal(idx);
+                    match Value::intern_string(text, None, self.heap) {
+                        Ok(value) => self.push(value),
+                        Err(error) => catch!(self, error),
+                    }
+                }
                 Opcode::LoadConst => {
                     let idx = self.current_frame.fetch_u16();
                     let value = self.current_frame.code.constant(idx);

@@ -2,6 +2,8 @@
 
 use std::{cell::Cell, ops};
 
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
 use super::AccessCache;
 use crate::{
     hash::{HashValue, hash_python_str},
@@ -10,23 +12,56 @@ use crate::{
 };
 
 /// Heap string with lazy character-count, ASCII and Python hash metadata.
-#[derive(Debug, Clone, Default, serde::Serialize)]
-#[serde(transparent)]
+#[derive(Debug, Default)]
 pub(crate) struct HeapStr {
     text: Box<str>,
-    #[serde(skip)]
     pub(super) cached_hash: Cell<Option<HashValue>>,
-    #[serde(skip)]
     // 0: unknown; 1: non-ASCII with unknown count; >= 2: character count.
     char_len: Cell<usize>,
-    #[serde(skip)]
     pub(super) access_cache: AccessCache,
+    /// Only the canonical object belongs to the heap's weak index, never a copy.
+    interned: Cell<bool>,
 }
 
-// Loading leaves metadata lazy, just like constructing a string from owned text.
-impl<'de> serde::Deserialize<'de> for HeapStr {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        <Box<str> as serde::Deserialize>::deserialize(deserializer).map(Self::new)
+impl Clone for HeapStr {
+    fn clone(&self) -> Self {
+        Self {
+            text: self.text.clone(),
+            cached_hash: self.cached_hash.clone(),
+            char_len: self.char_len.clone(),
+            ..Self::default()
+        }
+    }
+}
+
+impl Serialize for HeapStr {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // A one-element array marks interned text. Ordinary strings keep their original encoding.
+        if self.is_interned() {
+            [self.as_str()].serialize(serializer)
+        } else {
+            serializer.serialize_str(self.as_str())
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for HeapStr {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum StoredString {
+            Plain(Box<str>),
+            Interned([Box<str>; 1]),
+        }
+
+        Ok(match StoredString::deserialize(deserializer)? {
+            StoredString::Plain(text) => Self::new(text),
+            StoredString::Interned([text]) => {
+                let value = Self::new(text);
+                value.mark_interned();
+                value
+            }
+        })
     }
 }
 
@@ -60,7 +95,18 @@ impl HeapStr {
             cached_hash: Cell::new(None),
             char_len: Cell::new(0),
             access_cache: AccessCache::default(),
+            interned: Cell::new(false),
         }
+    }
+
+    /// Whether this object is the canonical string for its text.
+    pub(crate) fn is_interned(&self) -> bool {
+        self.interned.get()
+    }
+
+    /// Marks the string when registering it or restoring its slot from a dump.
+    pub(crate) fn mark_interned(&self) {
+        self.interned.set(true);
     }
 
     /// Uses exact ASCII status supplied by the producing operation.

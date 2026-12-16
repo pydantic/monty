@@ -43,7 +43,8 @@ access raises `AttributeError`.
 - `sys.pycache_prefix` — always `None`.
 - `sys.flags` — the same 18 fields CPython 3.15 reports, in the same order.
     `utf8_mode` and `dont_write_bytecode` are always `1`; Monty has no other encoding and never writes bytecode.
-    `hash_randomization` is `0` because Monty seeds no hashes; CPython reports `1` by default.
+    `hash_randomization` is `0` because Python string and bytes hashes use fixed seeds.
+    CPython reports `1` by default.
     `int_max_str_digits` is `4300`, the limit Monty enforces, but there is no `sys.set_int_max_str_digits` to change it.
     The remaining switches read `0` / `False`, including `safe_path` even though the sandbox has no `sys.path`.
     CPython 3.15 carries three
@@ -61,16 +62,12 @@ access raises `AttributeError`.
 
 ## `sys.intern(string, /)`
 
-Use the return values of `sys.intern()` for identity comparisons.
-Python allows equal literals to have distinct identities and tells callers to keep the value returned by `sys.intern()`.
-[Python literal identity](https://docs.python.org/3.14/reference/expressions.html#literals-and-object-identity) ·
-[Python `sys.intern()`](https://docs.python.org/3.14/library/sys.html#sys.intern)
-
-For text from 2 to 15 UTF-8 bytes, Monty returns an inline string that can have a different identity from a literal.
-When Monty interns a new long string, the weak index records its hash and heap slot.
-The object can be reclaimed once it is unreachable.
-A later feed stores an equal literal in the compiler's string table with its own identity.
-Calling `sys.intern()` on that literal returns the runtime object while it remains alive.
+Monty interns string literals even across separate feeds, so an equal literal can be identical to a live result of
+`sys.intern()` where CPython would create a distinct object.
+For strings of 2–15 UTF-8 bytes, equal [computed strings can share an identity](builtins.md#behavioural-divergences)
+but remain distinct from the interned result.
+Longer interned strings can be reclaimed once no references remain.
+For portable identity comparisons, keep and compare the [return values of `sys.intern()`](https://docs.python.org/3.15/library/sys.html#sys.intern).
 
 ## Not implemented
 

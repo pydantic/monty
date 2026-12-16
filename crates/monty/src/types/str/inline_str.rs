@@ -33,6 +33,16 @@ impl InlineStr {
         Some(Self { tag, bytes })
     }
 
+    /// Keep a literal or `sys.intern` result distinct from equal text built at runtime.
+    pub(crate) fn interned(mut self) -> Self {
+        self.tag = InlineTag::from_repr(self.tag as u8 | 32).expect("inline tag has an interned counterpart");
+        self
+    }
+
+    pub(crate) fn is_interned(&self) -> bool {
+        self.tag as u8 & 32 != 0
+    }
+
     #[inline]
     pub(crate) fn is_ascii(&self) -> bool {
         self.tag.is_ascii()
@@ -49,7 +59,7 @@ impl InlineStr {
     /// Compares without validating UTF-8; non-string operands return `None`.
     pub(crate) fn eq_value(&self, other: &Value, vm: &VM<'_>) -> Option<bool> {
         match other {
-            Value::InlineString(other) => Some(self == other),
+            Value::InlineString(other) => Some(self.as_bytes() == other.as_bytes()),
             _ => other.as_str(vm).map(|s| self.as_bytes() == s.as_bytes()),
         }
     }
@@ -67,20 +77,24 @@ impl InlineStr {
 
 impl Serialize for InlineStr {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.as_str())
+        if self.is_interned() {
+            [self.as_str()].serialize(serializer)
+        } else {
+            serializer.serialize_str(self.as_str())
+        }
     }
 }
 
 impl<'de> Deserialize<'de> for InlineStr {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_str(InlineStrVisitor)
+        deserializer.deserialize_any(InlineStrVisitor)
     }
 }
 
 /// Copies decoded text directly into inline storage.
 struct InlineStrVisitor;
 
-impl de::Visitor<'_> for InlineStrVisitor {
+impl<'de> de::Visitor<'de> for InlineStrVisitor {
     type Value = InlineStr;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -91,15 +105,20 @@ impl de::Visitor<'_> for InlineStrVisitor {
         InlineStr::new(text).ok_or_else(|| E::custom("inline string exceeds capacity"))
     }
 
+    fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let text: InlineStr = seq.next_element()?.ok_or_else(|| de::Error::invalid_length(0, &self))?;
+        Ok(text.interned())
+    }
+
     fn visit_bytes<E: de::Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
         let text = str::from_utf8(bytes).map_err(|_| E::invalid_value(de::Unexpected::Bytes(bytes), &self))?;
         self.visit_str(text)
     }
 }
 
-/// Low four bits store byte length; bit four marks non-ASCII text.
-/// Tags 32 and above provide niches for `Value`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// Bits 0–3 store byte length, bit 4 marks non-ASCII text and bit 5 marks interned text.
+/// Tags 64 and above provide niches for `Value`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::FromRepr)]
 #[repr(u8)]
 enum InlineTag {
     A0,
@@ -134,43 +153,43 @@ enum InlineTag {
     U13,
     U14,
     U15,
+
+    IA0 = 32,
+    IA1,
+    IA2,
+    IA3,
+    IA4,
+    IA5,
+    IA6,
+    IA7,
+    IA8,
+    IA9,
+    IA10,
+    IA11,
+    IA12,
+    IA13,
+    IA14,
+    IA15,
+    IU2 = 32 + 16 + 2,
+    IU3,
+    IU4,
+    IU5,
+    IU6,
+    IU7,
+    IU8,
+    IU9,
+    IU10,
+    IU11,
+    IU12,
+    IU13,
+    IU14,
+    IU15,
 }
 
 impl InlineTag {
     fn from_len(len: usize, ascii: bool) -> Option<Self> {
-        Some(match (len, ascii) {
-            (0, true) => Self::A0,
-            (1, true) => Self::A1,
-            (2, true) => Self::A2,
-            (3, true) => Self::A3,
-            (4, true) => Self::A4,
-            (5, true) => Self::A5,
-            (6, true) => Self::A6,
-            (7, true) => Self::A7,
-            (8, true) => Self::A8,
-            (9, true) => Self::A9,
-            (10, true) => Self::A10,
-            (11, true) => Self::A11,
-            (12, true) => Self::A12,
-            (13, true) => Self::A13,
-            (14, true) => Self::A14,
-            (15, true) => Self::A15,
-            (2, false) => Self::U2,
-            (3, false) => Self::U3,
-            (4, false) => Self::U4,
-            (5, false) => Self::U5,
-            (6, false) => Self::U6,
-            (7, false) => Self::U7,
-            (8, false) => Self::U8,
-            (9, false) => Self::U9,
-            (10, false) => Self::U10,
-            (11, false) => Self::U11,
-            (12, false) => Self::U12,
-            (13, false) => Self::U13,
-            (14, false) => Self::U14,
-            (15, false) => Self::U15,
-            _ => return None,
-        })
+        debug_assert!(len <= InlineStr::CAPACITY);
+        Self::from_repr(u8::try_from(len).ok()? | if ascii { 0 } else { 16 })
     }
 
     #[inline]
@@ -180,7 +199,7 @@ impl InlineTag {
 
     #[inline]
     fn is_ascii(self) -> bool {
-        (self as u8) < 16
+        (self as u8) & 16 == 0
     }
 }
 

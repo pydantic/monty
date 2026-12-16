@@ -34,6 +34,7 @@ use std::{
 
 use ahash::AHashMap;
 pub(crate) use compile::CompileInterns;
+use monty_types::ResourceTracker;
 use num_bigint::BigInt;
 use storage::Entries;
 use string_access_cache::AccessCacheStore;

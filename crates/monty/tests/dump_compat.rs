@@ -444,10 +444,17 @@ fn runtime_interns_survive_dump_only_while_referenced() {
         r"
 from sys import intern
 kept = intern(''.join(['canonical-', 'string-from-pieces']))
-short = intern('é' * 7 + 'x')
+computed = 'é' * 7 + 'x'
+short = intern(computed)
+short_id = id(short)
 boundary_heap = intern('🐍' * 4)
 discarded = intern(''.join(['discarded-', 'string-from-pieces']))
 discarded = None
+
+def load_literal():
+    return 'saved-long-literal'
+
+saved = load_literal()
 ",
         vec![],
         PrintWriter::Stdout,
@@ -467,9 +474,19 @@ discarded = None
         .feed_run(
             r"
 literal = 'canonical-string-from-pieces'
+assert literal is kept
+assert load_literal() is saved
+assert 'saved-long-literal' is saved
 assert intern(literal) is kept
 kept = None
 assert intern(literal) is literal
+assert short == computed
+assert short is not computed
+assert id(short) == short_id
+assert id(short) != id(computed)
+assert {short: 1}[computed] == 1
+assert 'éééééééx' is short
+assert '🐍🐍🐍🐍' is boundary_heap
 assert intern('éééééééx') is short
 assert intern(boundary_heap) is boundary_heap
 assert intern('🐍' * 4) is boundary_heap

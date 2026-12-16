@@ -6,9 +6,12 @@
 
 mod location_table;
 
-use std::ops::Not;
+use std::{ops::Not, sync::Arc};
 
 use crate::{intern::StringId, parse::CodeRange, value::Value};
+
+/// Literal text in `LoadString` operand order, shared by clones of a code object.
+type StringLiterals = [Box<str>];
 
 /// Compiled bytecode for a function or module.
 ///
@@ -21,9 +24,13 @@ pub struct Code {
     #[serde(rename = "B")]
     bytecode: Vec<u8>,
 
-    /// Immediate constants indexed by `LoadConst`; heap literals live in `Interns`.
+    /// Immediate constants indexed by `LoadConst`.
     #[serde(rename = "C")]
     constants: Vec<Value>,
+
+    /// The VM interns these strings at load time in the current heap.
+    #[serde(rename = "S", default, skip_serializing_if = "StringLiterals::is_empty")]
+    string_literals: Arc<StringLiterals>,
 
     /// Source location table for tracebacks, sorted by bytecode offset.
     ///
@@ -58,7 +65,14 @@ impl Code {
     /// Creates an empty code object for tests that only need VM context.
     #[cfg(test)]
     pub(crate) fn empty() -> Self {
-        Self::new(Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new())
+        Self::new(
+            Vec::new(),
+            Vec::new(),
+            Arc::default(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
     }
 
     /// Creates a new Code object with all components.
@@ -68,6 +82,7 @@ impl Code {
     pub fn new(
         bytecode: Vec<u8>,
         constants: Vec<Value>,
+        string_literals: Arc<StringLiterals>,
         location_table: Vec<LocationEntry>,
         exception_table: Vec<ExceptionEntry>,
         local_names: Vec<StringId>,
@@ -75,6 +90,7 @@ impl Code {
         Self {
             bytecode,
             constants,
+            string_literals,
             location_table,
             exception_table,
             local_names,
@@ -106,6 +122,12 @@ impl Code {
     #[must_use]
     pub fn constant(&self, index: u16) -> &Value {
         &self.constants[usize::from(index)]
+    }
+
+    /// Returns the text referenced by a `LoadString` operand.
+    #[must_use]
+    pub fn string_literal(&self, index: u16) -> &str {
+        &self.string_literals[usize::from(index)]
     }
 
     /// Returns the local variable name for a given slot index.
@@ -160,6 +182,7 @@ impl Clone for Code {
         Self {
             bytecode: self.bytecode.clone(),
             constants: self.constants.iter().map(Value::copy_immediate).collect(),
+            string_literals: Arc::clone(&self.string_literals),
             location_table: self.location_table.clone(),
             exception_table: self.exception_table.clone(),
             local_names: self.local_names.clone(),
