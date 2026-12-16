@@ -66,7 +66,12 @@ Monty interns string literals even across separate feeds, so an equal literal ca
 `sys.intern()` where CPython would create a distinct object.
 For strings of 2–15 UTF-8 bytes, equal [computed strings can share an identity](builtins.md#behavioural-divergences)
 but remain distinct from the interned result.
-Longer interned strings can be reclaimed once no references remain.
+
+Monty keeps a function's string literals and name alive once loaded, even across feeds and dump/restore.
+Deleting or redefining the function does not release those strings before the session ends.
+A top-level literal is kept alive only until its feed ends, unless another reference remains.
+An `id()` saved without the string can therefore be reused in a later feed.
+Calling `sys.intern()` alone does not keep a runtime string alive.
 For portable identity comparisons, keep and compare the [return values of `sys.intern()`](https://docs.python.org/3.15/library/sys.html#sys.intern).
 
 ## Not implemented

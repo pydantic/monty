@@ -37,8 +37,9 @@ impl<'a> SnapshotDumpRef<'a> {
 
 impl Serialize for SnapshotDumpRef<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_struct("VMSnapshot", 12)?;
-        map.serialize_field("string_constants", &self.snapshot.string_constants)?;
+        let mut map = serializer.serialize_struct("VMSnapshot", 13)?;
+        map.serialize_field("string_constants", &self.snapshot.module_strings)?;
+        map.serialize_field("function_strings", &self.state.function_strings)?;
         map.serialize_field("stack", &self.snapshot.stack)?;
         map.serialize_field("globals", &self.state.globals)?;
         map.serialize_field("frames", &self.snapshot.frames)?;
@@ -60,6 +61,8 @@ impl Serialize for SnapshotDumpRef<'_> {
 struct DumpedExecution {
     #[serde(default)]
     string_constants: StringConstants,
+    #[serde(default)]
+    function_strings: StringConstants,
     stack: Vec<Value>,
     globals: Vec<Value>,
     frames: Vec<SerializedFrame>,
@@ -79,13 +82,14 @@ impl From<DumpedExecution> for SuspendedExecution {
         Self {
             state: ExecutionState {
                 globals: dump.globals,
+                function_strings: dump.function_strings,
                 cwd: dump.cwd,
                 random: dump.random,
                 modules: dump.modules,
             },
             snapshot: VMSnapshot {
                 stack: dump.stack,
-                string_constants: dump.string_constants,
+                module_strings: dump.string_constants,
                 frames: dump.frames,
                 exception_stack: dump.exception_stack,
                 instruction_ip: dump.instruction_ip,

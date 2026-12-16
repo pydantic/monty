@@ -30,7 +30,7 @@ pub(crate) use op::{
 pub(crate) use vm::{
     CallResult, ContainsVM, ExecutionState, FrameGlobals, FrameNamespace, Generator, MissingNames, ModuleCache,
     PendingImport, PendingLookupEffect, PyGeneratorImpl, RecursionToken, RunReentryGuard, SnapshotDumpRef,
-    SuspendedExecution, compile_iteration_catcher, unpack_exact,
+    StringConstants, SuspendedExecution, compile_iteration_catcher, unpack_exact,
 };
 pub use vm::{FrameExit, VM, VMSnapshot};
 

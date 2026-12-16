@@ -437,6 +437,51 @@ assert host_type.__name__ is saved[3]",
     }
 }
 
+/// Saving only integer IDs must not let a later feed recycle a compiled function's strings.
+#[test]
+fn function_strings_survive_separate_feeds_and_idle_dumps() {
+    let mut repl = MontyRepl::new("constants.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        "def first_literal_name():\n    return 'first_long_string_value'\ndef second_literal_name():\n    return 'second_long_string_value'",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+    for code in [
+        "first = id(first_literal_name())",
+        "second = id(second_literal_name())",
+        "name = id(first_literal_name.__name__)",
+        "other = id(second_literal_name.__name__)",
+        "assert len({first, second, name, other}) == 4",
+    ] {
+        repl.feed_run(code, vec![], PrintWriter::Disabled).unwrap();
+    }
+    let bytes = dump("constants.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected an idle session");
+    };
+    restored
+        .feed_run(
+            r"
+assert id(second_literal_name()) == second
+assert id(first_literal_name()) == first
+assert id(second_literal_name.__name__) == other
+assert id(first_literal_name.__name__) == name
+del first_literal_name
+",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    restored
+        .feed_run(
+            "assert id('first_long_string_value') == first",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+}
+
 /// Literal IDs remain distinct even when no Python variable holds the strings during a host call.
 #[test]
 fn string_constants_survive_suspension() {
@@ -492,10 +537,10 @@ answer
     let (completed, value) = result.into_complete().unwrap();
     assert_eq!(value, MontyObject::int(42));
 
-    // Neither completion nor abandonment should leave the literal in the weak index.
+    // Completion and abandonment both release module literals but retain the function's strings.
     for mut repl in [completed, progress.into_repl()] {
         repl.feed_run(
-            "fresh = ''.join(['first_long_', 'string_value'])\nassert intern(fresh) is fresh",
+            "fresh = ''.join(['first_long_', 'string_value'])\nassert intern(fresh) is fresh\nassert id(example_function_name()) == name",
             vec![],
             PrintWriter::Disabled,
         )

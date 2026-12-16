@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize, Serializer, ser::SerializeStruct};
 
 use super::{CompileOptions, Executor, Interns, MontyRepl, NameMap, OsPolicy, ReplResolveFutures, ReplSnapshot};
 use crate::{
-    bytecode::{ExecutionState, ModuleCache, SnapshotDumpRef, SuspendedExecution},
+    bytecode::{ExecutionState, ModuleCache, SnapshotDumpRef, StringConstants, SuspendedExecution},
     heap::TrackedHeap,
     types::SessionRandom,
     value::Value,
@@ -32,6 +32,8 @@ pub(super) struct DumpedRepl {
     random: SessionRandom,
     #[serde(default)]
     modules: ModuleCache,
+    #[serde(default)]
+    function_strings: StringConstants,
     #[serde(default)]
     future_annotations: bool,
     #[serde(deserialize_with = "crate::dump_upgrade::names::deserialize_heap")]
@@ -57,6 +59,7 @@ impl From<DumpedRepl> for MontyRepl {
                 globals: dump.globals,
                 random: dump.random,
                 modules: dump.modules,
+                function_strings: dump.function_strings,
             },
         }
     }
@@ -89,7 +92,7 @@ impl Serialize for ReplDumpRef<'_> {
         } else {
             &repl.state
         };
-        let mut map = serializer.serialize_struct("MontyRepl", 14)?;
+        let mut map = serializer.serialize_struct("MontyRepl", 15)?;
         map.serialize_field("script_name", &repl.script_name)?;
         map.serialize_field("next_input_id", &repl.next_input_id)?;
         map.serialize_field("global_names", &repl.global_names)?;
@@ -101,6 +104,7 @@ impl Serialize for ReplDumpRef<'_> {
         map.serialize_field("cwd", &state.cwd)?;
         map.serialize_field("random", &state.random)?;
         map.serialize_field("modules", &state.modules)?;
+        map.serialize_field("function_strings", &state.function_strings)?;
         map.serialize_field("future_annotations", &repl.future_annotations)?;
         map.serialize_field("heap", &repl.heap)?;
         map.serialize_field("globals", &state.globals)?;

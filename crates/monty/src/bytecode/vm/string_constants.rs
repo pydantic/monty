@@ -1,4 +1,4 @@
-//! Strong references for string constants loaded during one execution.
+//! Heap-local string identities for compiled code shared across executions.
 
 use std::{
     cell::{Cell, RefCell},
@@ -13,11 +13,11 @@ use crate::{
     value::Value,
 };
 
-/// The weak interner preserves identity only while a string is live. Keep loaded constants
-/// alive until the run ends, including across host calls, without putting heap IDs in shared code.
+/// Each cache owns the strings loaded by its code. The module cache lasts one feed;
+/// the function cache lasts as long as the session's append-only function table.
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(transparent)]
-pub(super) struct StringConstants {
+pub(crate) struct StringConstants {
     entries: RefCell<BTreeMap<u64, Value>>,
     /// A loop often reloads one literal. Its ID is borrowed from `entries`, which never evicts.
     #[serde(skip)]
@@ -25,13 +25,14 @@ pub(super) struct StringConstants {
 }
 
 impl VM<'_> {
-    /// A module uses code number zero; every function has a stable, session-local ID.
+    /// Function IDs are stable across feeds. Each new module starts numbering literals at zero.
     pub(super) fn load_string(&self, index: u16) -> RunResult<Value> {
         let frame = &self.current_frame;
-        let code = frame.function_id.map_or(0, |id| id.index() as u64 + 1);
-        let key = (code << 16) | u64::from(index);
-        self.string_constants
-            .get(key, self.heap, || frame.code.string_literal(index))
+        let (cache, key) = match frame.function_id {
+            Some(id) => (self.function_strings, ((id.index() as u64) << 16) | u64::from(index)),
+            None => (&self.module_strings, u64::from(index)),
+        };
+        cache.get(key, self.heap, || frame.code.string_literal(index))
     }
 
     /// Expose a compiler name as the same Python string an equal literal would load.
@@ -40,9 +41,9 @@ impl VM<'_> {
         if let Some(value) = Value::compact_interned_str(text) {
             Ok(value)
         } else {
-            // Literal keys use at most 49 bits (a u32 function ID plus one, then a u16 index).
+            // The high bit separates names from (u32 function ID, u16 literal index) pairs.
             let key = (1 << 63) | u64::from(id.raw());
-            self.string_constants.get(key, self.heap, || text)
+            self.function_strings.get(key, self.heap, || text)
         }
     }
 }

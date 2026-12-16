@@ -72,6 +72,11 @@ The host-side backstops still apply when a native operation cannot be interrupte
 `max_memory` counts live bytes requested through the worker's allocator for the session, including compiled code, temporary values and type checking.
 Prewarmed type-checker state is outside the session budget.
 The limit does not cover memory outside the allocator, such as thread stacks, or memory in the host process.
+
+Loading a function's string literal longer than 15 UTF-8 bytes can store a second copy alongside the compiled code.
+Monty retains [these strings](limitations/sys.md#sysinternstring) for the session, even after the function is deleted.
+Repeatedly compiling and running new code with `exec()` or `eval()` can increase both memory use and dump size.
+
 When the host and local workers share a container, use `max_processes` (`maxProcesses` in JavaScript) to cap the number of workers.
 Size the container for the host and all workers together, including each worker's baseline, headroom above `max_memory`, and memory outside the allocator.
 
