@@ -130,8 +130,7 @@ ahash = { version = "0.8.0", features = ["serde"] }
 indexmap = "2"
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
-# Pinned to jiter's `main` until the release after 0.19.0; the version is what `cargo publish` resolves.
-jiter = { version = "0.19.0", git = "https://github.com/pydantic/jiter", rev = "9a316f3a8e6708304848d65160f2bf6d52791b6a" }
+jiter = { version = "0.20.1" }
 # the `# /// monty` fixture headers (monty-fixture)
 toml = "1"
 # CBOR codec for session dumps; see crates/monty/src/dump_format.rs for versioning rules.
