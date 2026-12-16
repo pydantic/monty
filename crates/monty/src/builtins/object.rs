@@ -144,8 +144,8 @@ struct ObjectNewArgs {
 ///
 /// Python passes the same constructor arguments to `__new__` and `__init__`.
 /// If a class overrides only `__init__`, `object.__new__` ignores the extra
-/// arguments so the initializer can handle them. Otherwise, even a simple
-/// `__init__(self, x)` would need a matching `__new__` just to discard `x`.
+/// arguments so the initializer can handle them. Otherwise, every class
+/// whose `__init__` accepts arguments would also need to define `__new__`.
 ///
 /// If neither method is overridden, no one consumes the arguments, so CPython
 /// rejects them. A custom `__new__` must handle them itself and pass only
@@ -181,13 +181,13 @@ pub(crate) fn builtin_object_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<
         .filter(|class| !class.get(vm.heap).is_metaclass())
         .ok_or_else(|| ExcType::type_error_unsafe_object_new(ty, vm))?;
     if excess {
-        // Even if `__init__` accepts `x`, a custom `__new__` must call `super().__new__(cls)` without it.
+        // A custom `__new__` must pass only `cls` to `object.__new__`.
         if class.defines("__new__", vm) {
             return Err(ExcType::type_error(
                 "object.__new__() takes exactly one argument (the type to instantiate)",
             ));
         }
-        // With `object.__new__` inherited, only a custom `__init__` can consume the extra arguments.
+        // Extra arguments require a custom `__init__`.
         if !class.defines("__init__", vm) {
             return Err(takes_no_arguments(class, vm));
         }
@@ -210,8 +210,8 @@ struct ObjectInitArgs {
 /// `object.__init__(self, /, *args, **kwargs)` leaves the instance unchanged and returns `None`.
 ///
 /// Python passes the same constructor arguments to `__new__` and `__init__`. If the receiver's
-/// type overrides `__new__` but inherits `object.__init__` (as `int` does), the allocator handles
-/// those arguments and this initializer ignores them.
+/// type overrides `__new__` but inherits `object.__init__` (as `int` does), `__new__` handles
+/// those arguments and `object.__init__` ignores them.
 ///
 /// Otherwise, extra positional or keyword arguments raise `TypeError`. If the type overrides
 /// `__init__`, even a call through `super()` must pass no extra arguments, and CPython names
@@ -247,11 +247,15 @@ pub(crate) fn builtin_object_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult
         // of C, even when the caller wrote object.__init__(instance, extra).
         return Err(init_takes_one_argument(class.name(vm)));
     }
-    match ty {
-        // Immutable native types construct in `__new__` and inherit `object.__init__`.
-        TypeRef::Native(base) if base != Type::Object && !native_overrides_init(base) => Ok(Value::None),
-        _ => Err(init_takes_one_argument("object")),
+    // Only native types that handle arguments in `__new__` and inherit
+    // `object.__init__` may accept extra arguments here.
+    if ty
+        .native()
+        .is_none_or(|ty| ty == Type::Object || native_overrides_init(ty))
+    {
+        return Err(init_takes_one_argument("object"));
     }
+    Ok(Value::None)
 }
 
 /// Whether a native type defines its own `__init__` (CPython's `tp_init`), as
