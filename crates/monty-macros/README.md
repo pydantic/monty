@@ -155,6 +155,14 @@ The attribute annotations are:
   It can return `RunResult<Value>` or `RunResult<CallResult>`.
   For `__new__`, the caller supplies the class as the first positional argument.
 - `#[pyvalue(Min)]` registers `(&mut VM) -> Value`.
+- `#[pyget(Prec)]` registers `(Receiver, &mut VM)` returning `Value` or `RunResult<Value>` for an instance attribute.
+  Reading the name through the class returns a descriptor.
+  Use `#[pyget(Real, member)]` for a native member descriptor.
+  Use `#[pyget(Flags, instance_only)]` for an attribute accessible only through instances.
+- `#[pyset(Prec)]` adds a setter for the getter with the same key.
+  It takes `(Receiver, Value, &mut VM)` and returns `()` or `RunResult<()>`.
+  The setter owns the incoming value and must release or store it on every path.
+  A getter without a setter is read-only.
 
 `Receiver` declares the view borrowed from `PyValue`:
 `HeapRead<'heap, T>`, `HeapReadMut<'heap, T>`, `HeapObjectRead<'heap, T>`,

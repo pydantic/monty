@@ -14,8 +14,9 @@ use crate::{
     function,
     hash::{HashValue, identity_hash},
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
-    intern::FunctionId,
+    intern::{FunctionId, StringId},
     modules::ModuleFunctions,
+    py_attrs::{self, AttrDef},
     value::Value,
 };
 
@@ -32,9 +33,18 @@ pub(crate) enum BuiltinDescriptor {
     },
     ClassMethod(Value),
     StaticMethod(Value),
+    Native {
+        owner: Type,
+        name: StringId,
+        member: bool,
+    },
 }
 
 impl BuiltinDescriptor {
+    pub(crate) fn is_data(&self) -> bool {
+        matches!(self, Self::Property { .. } | Self::Native { .. })
+    }
+
     /// Include every owned edge, including names installed by __set_name__, in cycle collection.
     pub(crate) fn visit_children(&self, on_child: &mut impl FnMut(HeapId)) {
         let mut visit = |value: &Value| {
@@ -58,6 +68,7 @@ impl BuiltinDescriptor {
                 }
             }
             Self::ClassMethod(function) | Self::StaticMethod(function) => visit(function),
+            Self::Native { .. } => {}
         }
     }
 
@@ -67,6 +78,8 @@ impl BuiltinDescriptor {
             Self::Property { .. } => Type::Property,
             Self::ClassMethod(_) => Type::ClassMethod,
             Self::StaticMethod(_) => Type::StaticMethod,
+            Self::Native { member: true, .. } => Type::MemberDescriptor,
+            Self::Native { member: false, .. } => Type::GetSetDescriptor,
         }
     }
 }
@@ -144,8 +157,24 @@ pub(crate) fn staticmethod_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<V
 }
 
 /// Transfer the wrapper's owned values into the heap.
-fn allocate(descriptor: BuiltinDescriptor, vm: &mut VM<'_>) -> Value {
+fn allocate(descriptor: BuiltinDescriptor, vm: &VM<'_>) -> Value {
     Value::Ref(vm.heap.allocate(HeapData::BuiltinDescriptor(Box::new(descriptor))))
+}
+
+/// A class read exposes the descriptor without evaluating the getter.
+pub(crate) fn native_attribute(owner: Type, name: StringId, member: bool, vm: &VM<'_>) -> Value {
+    allocate(BuiltinDescriptor::Native { owner, name, member }, vm)
+}
+
+/// Resolve the saved name against its declaring type, not an override on the receiver.
+fn native_access<'h>(owner: Type, name: StringId, instance: &Value, vm: &VM<'h>) -> RunResult<(PyStr<'h>, AttrDef)> {
+    let attr = PyStr::Interned(name);
+    py_attrs::check_receiver(owner, &attr, instance.py_type(vm), instance, vm)?;
+    let definition = owner
+        .lookup_attr(&attr, vm)
+        .and_then(|(declaring_type, definition)| (declaring_type == owner).then_some(definition))
+        .ok_or_else(|| owner.attribute_error(&attr, vm))?;
+    Ok((attr, definition))
 }
 
 /// Bind an implicit attribute read using its instance and owning sandbox class.
@@ -179,9 +208,15 @@ fn protocol_get(id: HeapId, instance: &Value, owner: Option<&Value>, vm: &mut VM
             };
             Ok(CallResult::Value(BoundMethod::allocate(instance, func, vm.heap)))
         }
-        BuiltinDescriptor::Property { .. } if matches!(instance, Value::None) => {
+        BuiltinDescriptor::Property { .. } | BuiltinDescriptor::Native { .. } if matches!(instance, Value::None) => {
             vm.heap.inc_ref(id);
             Ok(CallResult::Value(Value::Ref(id)))
+        }
+        BuiltinDescriptor::Native { owner, name, .. } => {
+            let (_, AttrDef::GetSet { get, .. }) = native_access(*owner, *name, instance, vm)? else {
+                return Err(ExcType::type_error("invalid native descriptor"));
+            };
+            get(&mut instance.py_value(vm), vm).map(CallResult::Value)
         }
         BuiltinDescriptor::Property { fget, .. } => {
             let function = fget.clone_with_heap(vm);
@@ -199,12 +234,27 @@ fn protocol_get(id: HeapId, instance: &Value, owner: Option<&Value>, vm: &mut VM
     }
 }
 
-/// Run a property's setter or deleter, discarding its return value even across suspension.
+/// Run a native setter or a property's mutation hook, discarding any return value.
 pub(crate) fn mutate(id: HeapId, object: &Value, value: Option<Value>, vm: &mut VM<'_>) -> RunResult<CallResult> {
     defer_drop!(value, vm);
     let HeapData::BuiltinDescriptor(descriptor) = vm.heap.get(id) else {
         return Err(ExcType::type_error("invalid descriptor receiver"));
     };
+    if let BuiltinDescriptor::Native { owner, name, .. } = **descriptor {
+        let (attr, AttrDef::GetSet { set, kind, .. }) = native_access(owner, name, object, vm)? else {
+            return Err(ExcType::type_error("invalid native descriptor"));
+        };
+        py_attrs::set_attribute(
+            owner,
+            &attr,
+            kind,
+            set,
+            &mut object.py_value(vm),
+            value.as_ref().map(|value| value.clone_with_heap(vm.heap)),
+            vm,
+        )?;
+        return Ok(CallResult::Value(Value::None));
+    }
     let BuiltinDescriptor::Property { fset, fdel, .. } = &**descriptor else {
         return Err(ExcType::type_error("descriptor does not support mutation"));
     };
@@ -372,6 +422,7 @@ impl HeapItem for BuiltinDescriptor {
                 }
             }
             Self::ClassMethod(function) | Self::StaticMethod(function) => function.py_dec_ref_ids(stack),
+            Self::Native { .. } => {}
         }
     }
 }
@@ -390,7 +441,18 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BuiltinDescriptor> {
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _: &mut LazyHeapSet) -> RunResult<()> {
-        Ok(write!(f, "<{} object>", self.get(vm.heap).kind())?)
+        match self.get(vm.heap) {
+            BuiltinDescriptor::Native { owner, name, member } => {
+                let kind = if *member { "member" } else { "attribute" };
+                Ok(write!(
+                    f,
+                    "<{kind} '{}' of '{}' objects>",
+                    vm.interns.get_str(*name),
+                    owner.name()
+                )?)
+            }
+            descriptor => Ok(write!(f, "<{} object>", descriptor.kind())?),
+        }
     }
 
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
@@ -429,6 +491,18 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BuiltinDescriptor> {
                     _ => return Ok(None),
                 }
             }
+            BuiltinDescriptor::Native { owner, name: key, .. } => match name {
+                "__name__" => return Ok(Some(CallResult::Value(Value::InternString(*key)))),
+                "__objclass__" => {
+                    return Ok(Some(CallResult::Value(
+                        super::TypeRef::Native(*owner).to_value(vm.heap),
+                    )));
+                }
+                "__get__" => DescriptorMethod::Get,
+                "__set__" => DescriptorMethod::Set,
+                "__delete__" => DescriptorMethod::Delete,
+                _ => return Ok(None),
+            },
             BuiltinDescriptor::ClassMethod(function) | BuiltinDescriptor::StaticMethod(function) => match name {
                 "__get__" => DescriptorMethod::Get,
                 "__func__" | "__wrapped__" => return Ok(Some(CallResult::Value(function.clone_with_heap(vm.heap)))),

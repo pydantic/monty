@@ -98,6 +98,24 @@ result
 }
 
 #[test]
+fn native_accessors_survive_restore() {
+    let mut repl = repl();
+    repl.feed_run(
+        "from decimal import Context\nctx = Context()\nprec = Context.prec\nreal = complex.real",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+    restore_idle(repl)
+        .feed_run(
+            "prec.__set__(ctx, 7)\nassert ctx.prec == 7\nassert prec.__get__(ctx) == 7\nassert real.__get__(2+3j) == 2",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+}
+
+#[test]
 fn saved_native_methods_survive_restore() {
     let mut repl = repl();
     repl.feed_run(

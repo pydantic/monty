@@ -1440,9 +1440,9 @@ impl Value {
             _ => {}
         }
         if let TypeRef::Native(ty) = self.py_type(vm)
-            && let Some(method) = py_attrs::read_member(ty, attr, Some(self), vm)
+            && let Some(member) = py_attrs::read_member(ty, attr, self, vm)
         {
-            return Ok(CallResult::Value(method));
+            return member.map(CallResult::Value);
         }
         let type_name = self.py_type_name(vm);
         Err(ExcType::attribute_error(type_name, attr.as_str(vm)))
@@ -1450,7 +1450,11 @@ impl Value {
 
     /// Sets an attribute, consuming `value` on both success and error.
     pub fn py_set_attr<'h>(&self, name: &PyStr<'h>, value: Self, vm: &mut VM<'h>) -> RunResult<()> {
-        if let Self::Ref(heap_id) = self {
+        if let TypeRef::Native(ty) = self.py_type(vm)
+            && let Some((owner, py_attrs::AttrDef::GetSet { kind, set, .. })) = ty.lookup_attr(name, vm)
+        {
+            py_attrs::set_attribute(owner, name, kind, set, &mut self.py_value(vm), Some(value), vm)
+        } else if let Self::Ref(heap_id) = self {
             PyValue::from_heap(*heap_id, vm.heap).py_set_attr(name, value, vm)
         } else {
             value.drop_with(vm);
