@@ -40,8 +40,6 @@ use crate::{
             CloneTableEntry, Live, PyHashTable, Slot, TableCursor, TableEntry, TableProbe, TableScan, TableSource,
             TableWalk,
         },
-        instance::{FastAttributeLookupResult, lookup_attribute_fast},
-        iter::collect_python_iterator,
         key_hash::dict_key_hash,
         str::PyStr,
     },
@@ -863,7 +861,7 @@ impl Dict {
     /// Keyword arguments are applied after the optional positional source, matching
     /// CPython precedence (`dict([('a', 1)], a=2)` yields `{'a': 2}`).
     ///
-    /// A mapping's `keys()` takes precedence over iteration.
+    /// Only native dictionaries use mapping-copy semantics; other values are iterables of pairs.
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         let DictInitArgs { source, extras } = DictInitArgs::from_args(args, vm)?;
 
@@ -895,22 +893,13 @@ impl Dict {
         )
     }
 
-    /// Copy native dictionaries using cached hashes or read a custom mapping by key.
+    /// Runs synchronously for a dict source, reusing cached hashes.
     /// `Ok(None)` leaves the arguments for the fallback.
     fn try_init_sync(vm: &mut VM<'_>, source: &mut Value, extras: &mut KwargsValues) -> RunResult<Option<Value>> {
         if source.get_as::<Self>(vm.heap).is_some() {
             let source = mem::replace(source, Value::Undefined);
             let extras = mem::replace(extras, KwargsValues::Empty);
             return Self::init_sync(vm, Some(source), extras).map(Some);
-        }
-        if let Some(keys) = mapping_keys(source, vm)? {
-            let mut result = DropGuard::new(Self::new(), vm);
-            let (dict, vm) = result.as_parts_mut();
-            let target = vm.heap.protect_mut(dict);
-            target.merge_mapping(source, keys, vm)?;
-            target.merge_from_kwargs(mem::replace(extras, KwargsValues::Empty), vm)?;
-            let (dict, vm) = result.into_parts();
-            return Ok(Some(Value::allocate(dict, vm.heap)));
         }
         Ok(None)
     }
@@ -1054,50 +1043,8 @@ impl<'h> HeapRead<'h, Dict> {
     }
 }
 
-/// Snapshot a custom mapping's keys before fetching any values. Only a missing
-/// `keys` attribute permits falling back to iteration over pairs.
-fn mapping_keys(source: &Value, vm: &mut VM<'_>) -> RunResult<Option<Vec<Value>>> {
-    if !source.is_instance(vm.heap) {
-        return Ok(None);
-    }
-    let attr = PyStr::Interned(vm.interns.intern_static(StaticStrings::Keys));
-    let method = match lookup_attribute_fast(source, &attr, vm) {
-        FastAttributeLookupResult::Found(method) => method,
-        FastAttributeLookupResult::Missing | FastAttributeLookupResult::HostLookup => return Ok(None),
-        FastAttributeLookupResult::Inconclusive => {
-            // CPython probes for `keys` before looking it up again to call it.
-            // Only a descriptor can observe both reads.
-            match source
-                .py_getattr(&attr, vm)
-                .and_then(|result| result.require_synchronous(vm))
-            {
-                Ok(probe) => probe.drop_with(vm),
-                Err(err) if err.is_catchable(ExcType::AttributeError) => return Ok(None),
-                Err(err) => return Err(err),
-            }
-            source.py_getattr(&attr, vm)?.require_synchronous(vm)?
-        }
-    };
-    defer_drop!(method, vm);
-    let keys = vm.evaluate_function(method, ArgValues::Empty)?;
-    defer_drop!(keys, vm);
-    let iterator = keys
-        .clone_with_heap(vm)
-        .into_py_iter(vm)
-        .and_then(|result| result.require_synchronous(vm));
-    match iterator {
-        Ok(iterator) => collect_python_iterator(iterator, vm).map(Some),
-        Err(err) if err.is_catchable(ExcType::TypeError) => Err(ExcType::type_error(format_args!(
-            "{}.keys() must return an iterable, not {}",
-            source.py_type_name(vm),
-            keys.py_type_name(vm)
-        ))),
-        Err(err) => Err(err),
-    }
-}
-
 impl<'h> HeapReadMut<'h, Dict> {
-    /// Merges key-value pairs from a dict, custom mapping or iterable of pairs.
+    /// Merges key-value pairs from a dict or iterable-of-pairs into this dictionary.
     ///
     /// For dict sources, uses HeapReader::read() to access the source dict through
     /// the heap, enabling self-referential updates like `d.update(d)`.
@@ -1126,25 +1073,8 @@ impl<'h> HeapReadMut<'h, Dict> {
             }
         }
 
-        if let Some(keys) = mapping_keys(other_value, vm)? {
-            return self.merge_mapping(other_value, keys, vm);
-        }
         let (other_value, vm) = guard.into_parts();
         self.merge_from_iterable_pairs(other_value, vm)
-    }
-
-    /// Fetch each value just before inserting it, preserving partial updates on error.
-    fn merge_mapping(&self, source: &Value, keys: Vec<Value>, vm: &mut VM<'h>) -> RunResult<()> {
-        let keys = keys.into_iter();
-        defer_drop_mut!(keys, vm);
-        for key in keys {
-            let mut pending = DropGuard::new(key, vm);
-            let (key, vm) = pending.as_parts();
-            let value = source.py_getitem(key, vm)?;
-            let (key, vm) = pending.into_parts();
-            self.set(key, value, vm)?.drop_with(vm);
-        }
-        Ok(())
     }
 
     /// Merges key-value pairs from an iterable of 2-item pairs.
