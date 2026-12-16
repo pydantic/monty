@@ -5,9 +5,9 @@
 //! writing to the owning class. Class hints must therefore account for possible future hooks.
 
 use super::{
-    Dict, TupleVec, Type, TypeRef, bind_method,
+    Dict, PyClassId, TupleVec, Type, TypeRef, bind_method,
     builtin_descriptor::{self, DescriptorMethod},
-    instance::{class_defines, class_dunder, class_member, implicit_receiver, is_method_value},
+    instance::{class_dunder, implicit_receiver, is_method_value},
     str::PyStr,
 };
 use crate::{
@@ -245,17 +245,6 @@ pub(crate) fn data_member(class: HeapId, name: &str, vm: &VM<'_>) -> Option<Valu
     }
 }
 
-/// The sandbox class whose namespace supplies an instance's descriptor hooks.
-pub(crate) fn descriptor_class(value: &Value, vm: &VM<'_>) -> Option<HeapId> {
-    match value {
-        Value::Ref(id) => match vm.heap.get(*id) {
-            HeapData::Instance(instance) => Some(instance.class()),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 /// The setter/deleter is looked up on the descriptor's type, never its instance.
 pub(crate) fn is_data(value: &Value, vm: &VM<'_>) -> bool {
     if let Value::Ref(id) = value
@@ -264,8 +253,8 @@ pub(crate) fn is_data(value: &Value, vm: &VM<'_>) -> bool {
         d.kind() == Type::Property
     } else {
         // Presence, not callability, determines precedence: a broken setter is still a data descriptor.
-        descriptor_class(value, vm)
-            .is_some_and(|class| class_defines(class, "__set__", vm) || class_defines(class, "__delete__", vm))
+        PyClassId::of_instance(value, vm.heap)
+            .is_some_and(|class| class.defines("__set__", vm) || class.defines("__delete__", vm))
     }
 }
 
@@ -273,7 +262,7 @@ pub(crate) fn is_data(value: &Value, vm: &VM<'_>) -> bool {
 pub(crate) fn has_get(value: &Value, vm: &VM<'_>) -> bool {
     is_native_descriptor(value)
         || matches!(value, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::BuiltinDescriptor(_)))
-        || descriptor_class(value, vm).is_some_and(|class| class_defines(class, "__get__", vm))
+        || PyClassId::of_instance(value, vm.heap).is_some_and(|class| class.defines("__get__", vm))
 }
 
 /// A plain function binds an instance; arbitrary descriptors may install a Python frame.
@@ -296,9 +285,10 @@ pub(crate) fn get(value: &Value, instance: Option<HeapId>, owner: HeapId, vm: &m
         && matches!(vm.heap.get(*id), HeapData::BuiltinDescriptor(_))
     {
         builtin_descriptor::get(*id, instance, owner, vm)
-    } else if let Some(class) = descriptor_class(value, vm)
-        && let Some(getter) = class_member(class, "__get__", vm)
+    } else if let Some(class) = PyClassId::of_instance(value, vm.heap)
+        && let Some(getter) = class.lookup("__get__", vm)
     {
+        let getter = getter.clone_with_heap(vm.heap);
         defer_drop!(getter, vm);
         let receiver = instance.map_or(Value::None, |id| {
             vm.heap.inc_ref(id);
@@ -465,18 +455,16 @@ pub(crate) fn discard_call(function: Value, args: TupleVec, vm: &mut VM<'_>) -> 
 /// Descriptor writes use a continuation because Python ignores a setter's return value.
 pub(crate) fn set_attr<'h>(object: &Value, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<CallResult> {
     defer_drop!(value, vm);
-    if let Some(class) = descriptor_class(object, vm) {
+    if let Some(class) = PyClassId::of_instance(object, vm.heap) {
         let key = name.clone_value(vm.heap);
         defer_drop!(key, vm);
-        if let Some(error) = dataclasses::frozen_assignment_error(class, key, vm) {
+        if let Some(error) = dataclasses::frozen_assignment_error(class.heap_id(), key, vm) {
             return Err(error);
         }
-    }
-    if let Some(class) = descriptor_class(object, vm)
-        && let Some(member) = data_member(class, name.as_str(vm), vm)
-    {
-        defer_drop!(member, vm);
-        return mutate(member, object, Some(value.clone_with_heap(vm.heap)), vm);
+        if let Some(member) = data_member(class.heap_id(), name.as_str(vm), vm) {
+            defer_drop!(member, vm);
+            return mutate(member, object, Some(value.clone_with_heap(vm.heap)), vm);
+        }
     }
     object.py_set_attr(name, value.clone_with_heap(vm.heap), vm)?;
     Ok(CallResult::Value(Value::None))
@@ -499,22 +487,21 @@ pub(crate) fn mutate(
         builtin_descriptor::mutate(*id, object, value, vm)
     } else {
         let name = if setting { "__set__" } else { "__delete__" };
-        let (Value::Ref(instance), Some(class)) = (descriptor, descriptor_class(descriptor, vm)) else {
+        let Some(class) = PyClassId::of_instance(descriptor, vm.heap) else {
             return Err(ExcType::type_error("mutation requires a data descriptor"));
         };
-        let Some(function) = class_member(class, name, vm) else {
+        let Some(function) = class.lookup(name, vm) else {
             return Err(ExcType::attribute_error_descriptor_hook(name));
         };
+        let function = function.clone_with_heap(vm.heap);
         let (value, vm) = guard.into_parts();
-        vm.heap.inc_ref(*instance);
-        vm.heap.inc_ref(class);
         vm.call_frozen_exact(
             FrozenFunction::DescriptorMutation,
             [
                 Value::from(FrozenFunctions::BindDescriptor),
                 function,
-                Value::Ref(*instance),
-                Value::Ref(class),
+                descriptor.clone_with_heap(vm.heap),
+                TypeRef::from(class).to_value(vm.heap),
                 object.clone_with_heap(vm.heap),
                 value.unwrap_or(Value::None),
                 Value::Bool(setting),
@@ -527,10 +514,11 @@ pub(crate) fn mutate(
 pub(crate) fn finish_class(class: Value, kwargs: KwargsValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
     defer_drop!(class, vm);
     let Value::Ref(id) = class else { unreachable!() };
-    let HeapData::Class(cls) = vm.heap.get(*id) else {
-        unreachable!()
-    };
+    let cls = TypeRef::Class(*id)
+        .as_py_class(vm.heap)
+        .expect("finish_class takes a Python class");
     let members = cls
+        .get(vm.heap)
         .namespace()
         .iter()
         .filter(|(_, member)| may_have_name_hook(member, vm))
@@ -542,7 +530,7 @@ pub(crate) fn finish_class(class: Value, kwargs: KwargsValues, vm: &mut VM<'_>) 
         })
         .collect::<TupleVec>();
     if members.is_empty() {
-        run_init_subclass(*id, kwargs, vm)?;
+        run_init_subclass(cls, kwargs, vm)?;
         return Ok(CallResult::Value(class.clone_with_heap(vm.heap)));
     }
     let mut members = DropGuard::new(members, vm);
@@ -565,15 +553,15 @@ pub(crate) fn finish_class(class: Value, kwargs: KwargsValues, vm: &mut VM<'_>) 
 pub(crate) fn init_subclass(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
     let (args, kwargs) = args.into_parts();
     defer_drop!(args, vm);
-    let [Value::Ref(id)] = args.as_slice() else {
+    let cls = match args.as_slice() {
+        [Value::Ref(id)] => TypeRef::Class(*id).as_py_class(vm.heap),
+        _ => None,
+    };
+    let Some(cls) = cls else {
         kwargs.drop_with(vm);
         return Err(ExcType::type_error("expected a class"));
     };
-    if !matches!(vm.heap.get(*id), HeapData::Class(_)) {
-        kwargs.drop_with(vm);
-        return Err(ExcType::type_error("expected a class"));
-    }
-    run_init_subclass(*id, kwargs, vm)?;
+    run_init_subclass(cls, kwargs, vm)?;
     Ok(CallResult::Value(Value::None))
 }
 
@@ -589,11 +577,12 @@ pub(crate) fn lookup_set_name(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Cal
         let function = Value::ModuleFunction(ModuleFunctions::Descriptor(DescriptorMethod::SetName));
         Ok(CallResult::Value(bind_method(&function, *id, vm)))
     } else if let Value::Ref(instance) = descriptor
-        && let Some(owner) = descriptor_class(descriptor, vm)
-        && let Some(function) = class_member(owner, "__set_name__", vm)
+        && let Some(owner) = PyClassId::of_instance(descriptor, vm.heap)
+        && let Some(function) = owner.lookup("__set_name__", vm)
     {
+        let function = function.clone_with_heap(vm.heap);
         defer_drop!(function, vm);
-        get(function, Some(*instance), owner, vm)
+        get(function, Some(*instance), owner.heap_id(), vm)
     } else {
         Ok(CallResult::Value(missing.clone_with_heap(vm.heap)))
     }
@@ -611,6 +600,6 @@ struct NameHookArgs {
 
 /// Include user instances whose type may gain a hook during an earlier notification.
 fn may_have_name_hook(value: &Value, vm: &VM<'_>) -> bool {
-    descriptor_class(value, vm).is_some()
+    PyClassId::of_instance(value, vm.heap).is_some()
         || matches!(value, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::BuiltinDescriptor(d) if d.kind() == Type::Property))
 }

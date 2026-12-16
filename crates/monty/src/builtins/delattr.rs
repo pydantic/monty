@@ -7,7 +7,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{HeapData, HeapReadOutput},
     modules::dataclasses,
-    types::{descriptor, instance::class_name, str::PyStr},
+    types::{PyClassId, descriptor, instance::class_name, str::PyStr},
     value::Value,
 };
 
@@ -24,16 +24,14 @@ pub(crate) fn builtin_delattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Cal
             name.py_type_name(vm)
         )));
     };
-    if let Some(class) = descriptor::descriptor_class(object, vm)
-        && let Some(error) = dataclasses::frozen_deletion_error(class, name, vm)
-    {
-        return Err(error);
-    }
-    if let Some(class) = descriptor::descriptor_class(object, vm)
-        && let Some(member) = descriptor::data_member(class, attr.as_str(vm), vm)
-    {
-        defer_drop!(member, vm);
-        return descriptor::mutate(member, object, None, vm);
+    if let Some(class) = PyClassId::of_instance(object, vm.heap) {
+        if let Some(error) = dataclasses::frozen_deletion_error(class.heap_id(), name, vm) {
+            return Err(error);
+        }
+        if let Some(member) = descriptor::data_member(class.heap_id(), attr.as_str(vm), vm) {
+            defer_drop!(member, vm);
+            return descriptor::mutate(member, object, None, vm);
+        }
     }
     let key = attr.clone_value(vm.heap);
     defer_drop!(key, vm);

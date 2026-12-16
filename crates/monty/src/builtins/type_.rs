@@ -8,11 +8,11 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
+    heap::{DropGuard, DropWithContext, HeapData, HeapReadOutput},
     intern::StaticStrings,
     types::{
         Dict, List, PyClass, PyClassId, PyTrait, Tuple, Type, TypeRef, bind_method, builtin_descriptor, descriptor,
-        type_ref::c3_merge,
+        instance::namespace_member, type_ref::c3_merge,
     },
     value::Value,
 };
@@ -365,27 +365,25 @@ fn linearize(bases: &[TypeRef], vm: &VM<'_>) -> RunResult<Vec<TypeRef>> {
 /// Runs the first `__init_subclass__` among the new class's ancestors, as
 /// CPython's `super(cls, cls).__init_subclass__(**kwargs)`: a user hook
 /// receives the class first, `object`'s rejects any keyword argument.
-pub(crate) fn run_init_subclass(class_id: HeapId, kwargs: KwargsValues, vm: &mut VM<'_>) -> RunResult<()> {
-    let HeapData::Class(class) = vm.heap.get(class_id) else {
-        unreachable!("run_init_subclass takes a class")
-    };
-    let hook = class.ancestors().iter().find_map(|ancestor| match ancestor {
-        TypeRef::Class(id) => match vm.heap.get(*id) {
-            HeapData::Class(base) => base.namespace().get_by_str("__init_subclass__", vm.heap, vm.interns),
-            _ => None,
-        },
-        TypeRef::Native(_) => None,
-    });
+pub(crate) fn run_init_subclass(class: PyClassId, kwargs: KwargsValues, vm: &mut VM<'_>) -> RunResult<()> {
+    let hook = class
+        .get(vm.heap)
+        .ancestors()
+        .iter()
+        .find_map(|ancestor| match ancestor {
+            TypeRef::Class(id) => namespace_member(*id, "__init_subclass__", vm.heap, vm.interns),
+            TypeRef::Native(_) => None,
+        });
     let Some(hook) = hook.map(|v| v.clone_with_heap(vm.heap)) else {
-        return init_subclass(TypeRef::Class(class_id), ArgValues::from_parts(Vec::new(), kwargs), vm);
+        return init_subclass(class.into(), ArgValues::from_parts(Vec::new(), kwargs), vm);
     };
     defer_drop!(hook, vm);
     let mut guard = DropGuard::new(kwargs, vm);
     let (_, vm) = guard.as_parts_mut();
     let callable = if descriptor::has_get(hook, vm) {
-        descriptor::get(hook, None, class_id, vm)?.require_synchronous(vm)?
+        descriptor::get(hook, None, class.heap_id(), vm)?.require_synchronous(vm)?
     } else {
-        bind_method(hook, class_id, vm)
+        bind_method(hook, class.heap_id(), vm)
     };
     let (kwargs, vm) = guard.into_parts();
     defer_drop!(callable, vm);

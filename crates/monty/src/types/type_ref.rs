@@ -48,6 +48,11 @@ impl PyClassId {
         Some(Self(value.get_as::<Instance>(heap)?.class()))
     }
 
+    /// Borrow the class identity for APIs that accept any heap object.
+    pub(crate) fn heap_id(self) -> HeapId {
+        self.0
+    }
+
     /// Allocate an empty instance that owns a reference to its class.
     /// The caller has ruled out metaclasses, whose instances need class storage.
     pub(crate) fn allocate(self, heap: &Heap) -> Value {
