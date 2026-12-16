@@ -2429,6 +2429,22 @@ fn argument_cannot_replace_selected_host_method() {
     );
 }
 
+#[test]
+fn annotated_host_method_uses_origin_class_id() {
+    let repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    let progress = repl
+        .feed_start(
+            "from typing import Annotated\nAnnotated[Point, 'metadata'].method(5)",
+            vec![("Point".to_owned(), host_point_type(vec![]))],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    let call = progress.into_function_call().expect("selected the lazy class method");
+    assert_eq!(call.function_name, "method");
+    assert_eq!(call.object_id, Some(MontyUuid::from_u128(7)));
+    assert_eq!(call.args.args().collect::<Vec<_>>(), vec![MontyObject::int(5)]);
+}
+
 /// A host-defined `Point` instance with lazy attributes, for lookup tests.
 fn host_point() -> MontyObject {
     host_point_instance(42)

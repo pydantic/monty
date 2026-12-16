@@ -923,6 +923,12 @@ os.environ
 }
 
 #[test]
+fn module_property_lookup_suspends_before_call_arguments() {
+    let (func, _) = run_to_oscall("import os\nos.environ(os.getenv('HOME'))");
+    assert_eq!(func, "os.environ");
+}
+
+#[test]
 fn os_environ_result_is_dict() {
     let code = r"
 import os

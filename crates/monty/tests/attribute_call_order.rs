@@ -1,7 +1,8 @@
+use insta::assert_snapshot;
 use monty::MontyRun;
 #[cfg(not(feature = "memory-model-checks"))]
 use monty::{Dump, MontyRepl, ReplProgress, Session, SessionRef, dump};
-use monty_types::CompileOptions;
+use monty_types::{CompileOptions, ExcType};
 #[cfg(not(feature = "memory-model-checks"))]
 use monty_types::{ExtFunctionResult, MontyObject, PrintWriter, ResourceTracker};
 
@@ -15,6 +16,21 @@ fn attribute_lookup_precedes_arguments() {
     )
     .unwrap();
     run.run_no_limits(vec![]).unwrap();
+}
+
+/// Monty exposes chain.from_iterable on the class only. Its table entry must not bypass instance lookup.
+#[test]
+fn class_only_attribute_fails_before_arguments() {
+    let mut run = MontyRun::new(
+        "from itertools import chain\nchain().from_iterable(1 / 0)".to_owned(),
+        "test.py",
+        vec![],
+        CompileOptions::default(),
+    )
+    .unwrap();
+    let error = run.run_no_limits(vec![]).unwrap_err();
+    assert_eq!(error.exc_type(), ExcType::AttributeError);
+    assert_snapshot!(error.message().unwrap(), @"'itertools.chain' object has no attribute 'from_iterable'");
 }
 
 #[test]
