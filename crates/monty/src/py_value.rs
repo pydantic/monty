@@ -1003,7 +1003,6 @@ mod tests {
         heap_data::CellValue,
         intern::{BytesId, CompileInterns, LongIntId, StringId},
         modules::math::MathFunctions,
-        py_attrs::AttrDef,
         run::Executor,
         types::{
             Bytes, List,
@@ -1112,12 +1111,18 @@ mod tests {
     fn int_subtype_adapter_preserves_an_integer_receiver() {
         with_vm(|vm, _| {
             let name = PyStr::Interned(vm.interns.intern_static(StaticStrings::BitLength));
-            let Some((Type::Int, AttrDef::Method(call))) = Type::Int.lookup_attr(&name, vm) else {
-                panic!("expected int.bit_length method");
-            };
             let mut receiver = PyValue::Int(PyInt::Small(8));
-            let result = call_subtype_descriptor(&mut receiver, &name, call, ArgValues::Empty, vm).unwrap();
-            assert!(matches!(result, CallResult::Value(Value::Int(4))));
+            call_subtype_descriptor(
+                &mut receiver,
+                &name,
+                |receiver, _, _| {
+                    assert!(matches!(receiver, PyValue::Int(PyInt::Small(8))));
+                    Ok(CallResult::Value(Value::None))
+                },
+                ArgValues::Empty,
+                vm,
+            )
+            .unwrap();
         });
     }
 

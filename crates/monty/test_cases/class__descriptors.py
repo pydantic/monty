@@ -274,7 +274,7 @@ assert isinstance(static, staticmethod)
 for wrapper in (cm, static):
     assert wrapper.__wrapped__ is wrapper.__func__
     assert wrapper.__name__ == '<lambda>'
-    assert getattr(wrapper, 'missing', None) is None
+    assert hasattr(wrapper, 'missing') is False
 
 
 # Native and user __set_name__ hooks run together in namespace order.
