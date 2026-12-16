@@ -8,6 +8,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use jiter::serde::to_string as json_to_string;
 use monty_pool::telemetry::{
     configure_telemetry_adapter_with_host_metrics, Measurement, MetricKind, MetricValue, TelemetryAdapter,
     TelemetryAdapterHandle,
@@ -147,7 +148,7 @@ pub async fn flush_telemetry() -> napi::Result<()> {
     if let Some(installed) = BRIDGE.get() {
         let bridge = Arc::clone(&installed.bridge);
         spawn_blocking(move || {
-            let event = json!({ "kind": "flush" }).to_string();
+            let event = event_json(&json!({ "kind": "flush" }));
             let _ = (bridge.send_and_wait)(event.clone());
             let _ = (bridge.flush_metrics)(event);
         })
@@ -269,7 +270,7 @@ impl TelemetryAdapter for JsBridge {
             MetricValue::I64(value) => json!(value),
             MetricValue::F64(value) => json!(value),
         };
-        let event = json!({
+        let event = event_json(&json!({
             "kind": "metric",
             "instrumentKind": kind,
             "name": measurement.name,
@@ -277,8 +278,7 @@ impl TelemetryAdapter for JsBridge {
             "description": measurement.description,
             "value": value,
             "attributes": attributes(measurement.attributes),
-        })
-        .to_string();
+        }));
         if (self.send_metrics)(event, ThreadsafeFunctionCallMode::NonBlocking) != Status::Ok {
             self.metrics_disabled.store(true, Ordering::Relaxed);
         }
@@ -291,13 +291,12 @@ impl TelemetryAdapter for JsBridge {
             return;
         }
         delivery.cleanup_requested |= all;
-        let event = json!({
+        let event = event_json(&json!({
             "kind": "close",
             "traceId": trace_id.to_string(),
             "spanId": root_span_id.to_string(),
             "all": all,
-        })
-        .to_string();
+        }));
         let cleanup_send = Arc::clone(&self.send);
         // A single async retry task neither blocks a pool worker nor grows
         // native cleanup state while the JS event queue drains.
@@ -316,7 +315,7 @@ impl JsBridge {
         if self.tracing_disabled.load(Ordering::Relaxed) {
             return false;
         }
-        if let Some(enabled) = (self.send_and_wait)(event.to_string()) {
+        if let Some(enabled) = (self.send_and_wait)(event_json(&event)) {
             enabled
         } else {
             self.tracing_disabled.store(true, Ordering::Relaxed);
@@ -330,13 +329,18 @@ impl JsBridge {
         if self.tracing_disabled.load(Ordering::Relaxed) {
             false
         } else {
-            let sent = (self.send)(event.to_string(), ThreadsafeFunctionCallMode::NonBlocking) == Status::Ok;
+            let sent = (self.send)(event_json(&event), ThreadsafeFunctionCallMode::NonBlocking) == Status::Ok;
             if !sent {
                 self.tracing_disabled.store(true, Ordering::Relaxed);
             }
             sent
         }
     }
+}
+
+/// The text of one bridge event, as `serde_json` writes it.
+fn event_json(event: &JsonValue) -> String {
+    json_to_string(event).expect("a JSON value's keys are strings")
 }
 
 /// Reads delivery state while recovering from an unrelated panic.

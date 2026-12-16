@@ -1966,6 +1966,7 @@ dependencies = [
  "num-bigint",
  "num-traits",
  "pyo3",
+ "serde",
  "smallvec",
  "zmij",
 ]
@@ -2494,6 +2495,7 @@ dependencies = [
 name = "monty-js"
 version = "1.8.0-beta.2"
 dependencies = [
+ "jiter",
  "monty-pool",
  "monty-types",
  "napi",

@@ -30,6 +30,8 @@ napi-derive = "3.7.1"
 num-bigint = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+# Writes the telemetry events, which are built as `serde_json` values.
+jiter = { workspace = true, features = ["serde"] }
 
 [build-dependencies]
 napi-build = "2"
