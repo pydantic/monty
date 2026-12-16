@@ -55,6 +55,8 @@ For compilation and runtime limits, see [resource limits](../resource-limits.md)
     see [modules.md](modules.md#host-modules), which may answer with the module's `.py` file from the working
     directory instead, see [modules from files](modules.md#modules-from-files).
     Modules in a file package can use [relative imports](language.md#imports), such as `from . import sibling`.
+- `json.loads(s)` and other listed `module.attr` uses of a sandbox module work without the `import`, see
+    [implicit imports](modules.md#implicit-imports)
 - Starred unpacking in displays, assignments and calls
 - Runtime generic aliases (`list[int]`) and `|` unions (`int | None`), see [typing.md](typing.md)
 

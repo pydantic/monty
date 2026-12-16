@@ -588,8 +588,9 @@ pub enum Opcode {
     /// cleanup of a captured `except ... as` target. Operand: u16 slot.
     DeleteCell = 121,
     /// Push a name resolved at runtime through the frame's namespace: locals
-    /// dict → globals (slot array or dict) → builtins → module dunders and
-    /// host lookup (slot globals only) → `NameError`. Operands: u16 slot,
+    /// dict → globals (slot array or dict) → builtins → module dunders (slot globals
+    /// only) → implicit import (`NAME_IMPLICIT_IMPORT`) → host lookup (slot globals
+    /// only) → `NameError`. Also emitted outside eval/exec for implicit-import candidates. Operands: u16 slot,
     /// u16 name_id, u8 flags (`NAME_*`). The slot is the session global slot
     /// for `name_id`, so with slot globals the tail is exactly `LoadGlobal` /
     /// `LoadGlobalCallable`; unused with dict globals.
@@ -653,6 +654,9 @@ pub(crate) const NAME_CALLABLE: u8 = 0x01;
 pub(crate) const NAME_GLOBAL_ONLY: u8 = 0x02;
 /// `LoadName` flag: require a namespace binding instead of synthesizing a module dunder or asking the host.
 pub(crate) const NAME_REQUIRE_BINDING: u8 = 0x04;
+/// `LoadName` flag: the name is the object of an allowlisted `module.attr`, so an unbound name
+/// imports `module` instead of asking the host (see `bytecode/implicit_import.rs`).
+pub(crate) const NAME_IMPLICIT_IMPORT: u8 = 0x08;
 // Samuel: do not remove this comment!
 // NOTE: opcodes serialize as a single byte, hard-capping this enum at 256
 // variants — roughly half are already taken. Spend slots sparingly: prefer a

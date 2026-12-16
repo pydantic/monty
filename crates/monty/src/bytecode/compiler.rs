@@ -16,10 +16,11 @@ use super::{
     RESERVED_MODULE_DUNDERS,
     builder::{CodeBuilder, JumpLabel, JumpTarget, Offset},
     code::{Code, HandlerKind},
+    implicit_import::is_implicit_import,
     op::{
         ASSERT_CHECKED, FORMAT_VALUE_HAS_SPEC, FORMAT_VALUE_STATIC_SPEC, IMPORT_STAR_BIND, IMPORT_STAR_LOAD,
-        IMPORT_STAR_NAMES, NAME_CALLABLE, NAME_GLOBAL_ONLY, NAME_REQUIRE_BINDING, Opcode, YIELD_FROM, YIELD_VALUE,
-        assert_flags,
+        IMPORT_STAR_NAMES, NAME_CALLABLE, NAME_GLOBAL_ONLY, NAME_IMPLICIT_IMPORT, NAME_REQUIRE_BINDING, Opcode,
+        YIELD_FROM, YIELD_VALUE, assert_flags,
     },
 };
 use crate::{
@@ -1558,7 +1559,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
             }
 
             Expr::AttrGet { object, attr } => {
-                self.compile_expr(object)?;
+                self.compile_attr_object(object, *attr)?;
                 // Restore the full expression's position for traceback caret range
                 self.code.set_location(expr_loc.position, None);
                 let name_id = *attr;
@@ -1572,7 +1573,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
 
             Expr::AttrCall { object, attr, args } => {
                 // Compile the object (will be on the stack)
-                self.compile_expr(object)?;
+                self.compile_attr_object(object, *attr)?;
 
                 // Compile the attribute call arguments and emit CallAttr
                 self.compile_method_call(*attr, args, expr_loc.position)?;
@@ -1787,6 +1788,42 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 Some(CompSlot::UnboundCell(_)) | None => self.code.emit_raise_unbound_local(ident.name_id),
             },
         }
+    }
+
+    /// Compiles the object of `object.attr`, marking a global name for an implicit import.
+    ///
+    /// When `object` is a global name and `name.attr` is listed in `implicit_import`, the load becomes a
+    /// `LoadName` with `NAME_IMPLICIT_IMPORT`, which imports the module if the name is unbound.
+    fn compile_attr_object(&mut self, object: &ExprLoc, attr: StringId) -> Result<(), CompileError> {
+        match &object.expr {
+            Expr::Name(ident) if self.implicit_import_candidate(ident, attr) => {
+                let flags = if ident.scope == NameScope::Name {
+                    NAME_IMPLICIT_IMPORT
+                } else {
+                    NAME_GLOBAL_ONLY | NAME_IMPLICIT_IMPORT
+                };
+                let slot = ident.namespace_id().as_u16();
+                if self.is_module_scope || ident.scope == NameScope::Name {
+                    self.code.register_local_name(slot, ident.name_id);
+                }
+                self.code.set_location(object.position, None);
+                self.code.emit_name_op(Opcode::LoadName, slot, ident.name_id, flags)
+            }
+            _ => self.compile_expr(object),
+        }
+    }
+
+    /// Whether `ident.attr` names an implicit import (see `bytecode/implicit_import.rs`).
+    /// Only global names qualify: module-level, `global`-declared or resolved at runtime by eval/exec.
+    fn implicit_import_candidate(&self, ident: &Identifier, attr: StringId) -> bool {
+        let global = match ident.scope {
+            NameScope::Global | NameScope::Name => true,
+            NameScope::Local => self.is_module_scope,
+            NameScope::Cell | NameScope::CompVar => false,
+        };
+        global
+            && !self.class_annotations_global(ident)
+            && is_implicit_import(self.interns.get_str(ident.name_id), self.interns.get_str(attr))
     }
 
     /// Compiles loading a variable in call context (e.g., `foo()` loads `foo`).
