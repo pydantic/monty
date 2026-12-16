@@ -119,8 +119,20 @@ fn clones_preserve_metadata_and_snapshots_restart_lazily() {
     assert_eq!(char_len(&restored), 4096);
     assert_eq!(
         size_of::<HeapStr>(),
-        size_of::<(Box<str>, Cell<Option<HashValue>>, usize, AccessCache)>()
+        size_of::<(Box<str>, Cell<Option<HashValue>>, usize, AccessCache, Cell<bool>)>()
     );
+}
+
+#[test]
+fn dumps_preserve_interning_but_copies_do_not() {
+    let value = HeapStr::new("canonical heap string".into());
+    value.mark_interned();
+    let encoded = minicbor_serde::to_vec(&value).unwrap();
+    let restored: HeapStr = minicbor_serde::from_slice(&encoded).unwrap();
+    assert_eq!(restored, value);
+    let copy = restored.clone();
+    assert!(restored.is_interned());
+    assert!(!copy.is_interned());
 }
 
 #[test]

@@ -732,9 +732,9 @@ fn repl_rejected_compilation_keeps_no_products() {
     assert_eq!(feed_run_print(&mut repl, "accepted()").unwrap(), MontyObject::int(42));
 }
 
-/// Static tags, owned strings and reserved IDs stay canonical across feeds and snapshots.
+/// Repeated feeds and exec deduplicate names without registering string literals as names.
 #[test]
-fn repl_interns_deduplicate_static_and_owned_strings() {
+fn repl_interns_deduplicate_names_but_exclude_literals() {
     let source = "def keepends(custom_parameter='owned-name'):\n    return (custom_parameter.splitlines(keepends=False)[0], 'keepends', 'κ', 'x', '')\nkeepends(custom_parameter='owned-name')";
     let runtime_source = format!("exec({source:?})\nkeepends()");
     let (mut repl, _) = init_repl("");
@@ -745,10 +745,10 @@ fn repl_interns_deduplicate_static_and_owned_strings() {
         assert_eq!(feed_run_print(&mut repl, code).unwrap(), expected);
         let state = to_value(&repl).unwrap();
         let strings = state["interns"]["strings"].as_array().unwrap();
-        for text in ["keepends", "custom_parameter", "owned-name", "κ"] {
+        for text in ["keepends", "custom_parameter"] {
             assert_eq!(strings.iter().filter(|value| value.as_str() == Some(text)).count(), 1);
         }
-        for text in ["", "x"] {
+        for text in ["owned-name", "κ", "", "x"] {
             assert_eq!(strings.iter().filter(|value| value.as_str() == Some(text)).count(), 0);
         }
         repl = round_trip_repl(&repl);

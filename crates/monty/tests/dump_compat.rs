@@ -437,6 +437,208 @@ assert host_type.__name__ is saved[3]",
     }
 }
 
+/// Saving only integer IDs must not let a later feed recycle a compiled function's strings.
+#[test]
+fn function_strings_survive_separate_feeds_and_idle_dumps() {
+    let mut repl = MontyRepl::new("constants.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        "def first_literal_name():\n    return 'first_long_string_value'\ndef second_literal_name():\n    return 'second_long_string_value'",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+    for code in [
+        "first = id(first_literal_name())",
+        "second = id(second_literal_name())",
+        "name = id(first_literal_name.__name__)",
+        "other = id(second_literal_name.__name__)",
+        "assert len({first, second, name, other}) == 4",
+    ] {
+        repl.feed_run(code, vec![], PrintWriter::Disabled).unwrap();
+    }
+    let bytes = dump("constants.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected an idle session");
+    };
+    restored
+        .feed_run(
+            r"
+assert id(second_literal_name()) == second
+assert id(first_literal_name()) == first
+assert id(second_literal_name.__name__) == other
+assert id(first_literal_name.__name__) == name
+del first_literal_name
+",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    restored
+        .feed_run(
+            "assert id('first_long_string_value') == first",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+}
+
+/// Literal IDs remain distinct even when no Python variable holds the strings during a host call.
+#[test]
+fn string_constants_survive_suspension() {
+    let repl = MontyRepl::new("constants.py", ResourceTracker::default(), CompileOptions::default());
+    let progress = repl
+        .feed_start(
+            r"
+from sys import intern
+
+def example_function_name():
+    return 'example_function_name'
+
+def short():
+    return 'short'
+
+class ExampleClassNameLong:
+    @property
+    def example_property_name(self):
+        return 1
+
+class_name = 'ExampleClassNameLong'
+property_name = 'example_property_name'
+assert ExampleClassNameLong.__name__ is class_name
+assert ExampleClassNameLong.__qualname__ is class_name
+assert ExampleClassNameLong.example_property_name.__name__ is property_name
+assert example_function_name.__module__ is __name__
+first = id('first_long_string_value')
+second = id('second_long_string_value')
+assert first != second
+name = id(example_function_name.__name__)
+assert name == id(example_function_name())
+assert short.__name__ is short()
+answer = host_value
+assert first == id('first_long_string_value')
+assert second == id('second_long_string_value')
+assert name == id(example_function_name.__qualname__)
+assert example_function_name.__name__ is intern(example_function_name())
+answer
+",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    let bytes = dump("constants.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
+    let Session::Suspended(restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected a suspended execution");
+    };
+    let result = restored
+        .into_name_lookup()
+        .unwrap()
+        .resume(NameLookupResult::Value(MontyObject::int(42)), PrintWriter::Disabled)
+        .unwrap();
+    let (completed, value) = result.into_complete().unwrap();
+    assert_eq!(value, MontyObject::int(42));
+
+    // Completion and abandonment both release module literals but retain the function's strings.
+    for mut repl in [completed, progress.into_repl()] {
+        repl.feed_run(
+            "fresh = ''.join(['first_long_', 'string_value'])\nassert intern(fresh) is fresh\nassert id(example_function_name()) == name",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn runtime_interns_survive_dump_only_while_referenced() {
+    let mut repl = MontyRepl::new("intern.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        r"
+from sys import intern
+kept = intern(''.join(['canonical-', 'string-from-pieces']))
+computed = 'é' * 7 + 'x'
+short = intern(computed)
+short_id = id(short)
+boundary_heap = intern('🐍' * 4)
+discarded = intern(''.join(['discarded-', 'string-from-pieces']))
+discarded = None
+
+def load_literal():
+    return 'saved-long-literal'
+
+saved = load_literal()
+",
+        vec![],
+        PrintWriter::Stdout,
+    )
+    .unwrap();
+
+    let bytes = dump("intern.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let kept = b"canonical-string-from-pieces";
+    let discarded = b"discarded-string-from-pieces";
+    assert!(bytes.windows(kept.len()).any(|window| window == kept));
+    assert!(!bytes.windows(discarded.len()).any(|window| window == discarded));
+
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("dumped idle");
+    };
+    restored
+        .feed_run(
+            r"
+literal = 'canonical-string-from-pieces'
+assert literal is kept
+assert load_literal() is saved
+assert 'saved-long-literal' is saved
+assert intern(literal) is kept
+kept = None
+assert intern(literal) is literal
+assert short == computed
+assert short is not computed
+assert id(short) == short_id
+assert id(short) != id(computed)
+assert {short: 1}[computed] == 1
+assert 'éééééééx' is short
+assert '🐍🐍🐍🐍' is boundary_heap
+assert intern('éééééééx') is short
+assert intern(boundary_heap) is boundary_heap
+assert intern('🐍' * 4) is boundary_heap
+",
+            vec![],
+            PrintWriter::Stdout,
+        )
+        .unwrap();
+}
+
+/// Interns reachable only through a collected cycle leave the weak index too.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn collecting_cycles_releases_runtime_interns() {
+    let mut repl = MontyRepl::new("intern.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        r"
+import gc
+from sys import intern
+
+def make_cycle():
+    cycle = []
+    cycle.append(cycle)
+    cycle.append(intern(''.join(['cycled-', 'string-from-pieces'])))
+
+gc.disable()
+make_cycle()
+assert gc.collect() > 0
+",
+        vec![],
+        PrintWriter::Stdout,
+    )
+    .unwrap();
+    repl.feed_run(
+        "literal = 'cycled-string-from-pieces'\nassert intern(literal) is literal",
+        vec![],
+        PrintWriter::Stdout,
+    )
+    .unwrap();
+}
+
 /// The class definitions in `dataclasses_v13.bin`, kept for reference: the
 /// fixture was written by the 1.1.0 release, before `@dataclass` generated
 /// methods. It must never be regenerated, since this build writes generated

@@ -43,7 +43,8 @@ access raises `AttributeError`.
 - `sys.pycache_prefix` — always `None`.
 - `sys.flags` — the same 18 fields CPython 3.15 reports, in the same order.
     `utf8_mode` and `dont_write_bytecode` are always `1`; Monty has no other encoding and never writes bytecode.
-    `hash_randomization` is `0` because Monty seeds no hashes; CPython reports `1` by default.
+    `hash_randomization` is `0` because Python string and bytes hashes use fixed seeds.
+    CPython reports `1` by default.
     `int_max_str_digits` is `4300`, the limit Monty enforces, but there is no `sys.set_int_max_str_digits` to change it.
     The remaining switches read `0` / `False`, including `safe_path` even though the sandbox has no `sys.path`.
     CPython 3.15 carries three
@@ -59,10 +60,24 @@ access raises `AttributeError`.
     which routes output to that stream through the host print callback (see
     [print.md](print.md)).
 
+## `sys.intern(string, /)`
+
+Monty interns string literals even across separate feeds, so an equal literal can be identical to a live result of
+`sys.intern()` where CPython would create a distinct object.
+For strings of 2–15 UTF-8 bytes, equal [computed strings can share an identity](builtins.md#behavioural-divergences)
+but remain distinct from the interned result.
+
+Monty keeps a function's string literals and name alive once loaded, even across feeds and dump/restore.
+Deleting or redefining the function does not release those strings before the session ends.
+A top-level literal is kept alive only until its feed ends, unless another reference remains.
+An `id()` saved without the string can therefore be reused in a later feed.
+Calling `sys.intern()` alone does not keep a runtime string alive.
+For portable identity comparisons, keep and compare the [return values of `sys.intern()`](https://docs.python.org/3.15/library/sys.html#sys.intern).
+
 ## Not implemented
 
 `path`, `modules`, `exit`, `exc_info`, `getrecursionlimit`,
-`getsizeof`, `getrefcount`, `intern`, `displayhook`, `excepthook`,
+`getsizeof`, `getrefcount`, `displayhook`, `excepthook`,
 `settrace`, `setprofile`, `__stdout__`, `_getframe`, `audit`.
 
 `hash_info`, `int_info` and `thread_info` also raise `AttributeError`.

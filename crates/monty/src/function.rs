@@ -7,6 +7,7 @@ use std::{
 use crate::{
     args::Signature,
     bytecode::{Code, VM},
+    exception_private::RunResult,
     expressions::Identifier,
     heap::{HeapData, HeapId},
     intern::{FunctionId, Interns, StaticStrings, StringId},
@@ -279,15 +280,23 @@ pub(crate) fn display_name(func_id: FunctionId, globals: Option<HeapId>, vm: &VM
 ///
 /// `__module__` is the `__name__` of the globals dict the function was made under (`None`
 /// if it has none, as in CPython), or `'__main__'` for module code without one.
-pub(crate) fn metadata_attr(func_id: FunctionId, globals: Option<HeapId>, attr: &str, vm: &VM<'_>) -> Option<Value> {
+pub(crate) fn metadata_attr(
+    func_id: FunctionId,
+    globals: Option<HeapId>,
+    attr: &str,
+    vm: &VM<'_>,
+) -> RunResult<Option<Value>> {
     let function = vm.interns.get_function(func_id);
-    match attr {
-        "__name__" => Some(Value::InternString(function.name.name_id)),
+    Ok(match attr {
+        "__name__" => Some(vm.name_string(function.name.name_id)?),
         "__qualname__" => Some(match function.qualname_prefix {
-            None => Value::InternString(function.name.name_id),
+            None => vm.name_string(function.name.name_id)?,
             Some(_) => Value::from_str(&*function.qualname().render(vm.interns), vm.heap),
         }),
-        "__doc__" => Some(function.doc.map_or(Value::None, Value::InternString)),
+        "__doc__" => Some(match function.doc {
+            Some(id) => vm.name_string(id)?,
+            None => Value::None,
+        }),
         "__module__" => Some(match globals.map(|globals| vm.heap.get(globals)) {
             Some(HeapData::Dict(dict)) => dict
                 .get_by_str("__name__", vm.heap, vm.interns)
@@ -295,5 +304,5 @@ pub(crate) fn metadata_attr(func_id: FunctionId, globals: Option<HeapId>, attr: 
             _ => Value::InternString(vm.interns.intern_static(StaticStrings::DunderMain)),
         }),
         _ => None,
-    }
+    })
 }

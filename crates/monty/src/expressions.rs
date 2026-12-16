@@ -637,7 +637,7 @@ impl Expr {
 ///
 /// Note: unlike the AST `Constant` type, we store tuples only as expressions since they
 /// can't always be recorded as constants.
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum Literal {
     Ellipsis,
     None,
@@ -648,8 +648,9 @@ pub enum Literal {
     /// part is always zero). It has no constant-pool form: the compiler emits a
     /// `complex()` constructor call, since a complex value lives on the heap.
     Complex(f64),
-    /// An interned string literal. The StringId references the string in the Interns table.
-    Str(StringId),
+    Str(Box<str>),
+    /// A name used as a string value, such as a key in `__annotations__`.
+    Symbol(StringId),
     /// An interned bytes literal. The BytesId references the bytes in the Interns table.
     Bytes(BytesId),
     /// An interned long integer literal. The `LongIntId` references the value in the Interns table.

@@ -1725,13 +1725,25 @@ impl<'a, 'i> Compiler<'a, 'i> {
             Literal::Ellipsis => Value::Ellipsis,
             Literal::Int(n) => Value::Int(*n),
             Literal::Float(v) => Value::Float(*v),
-            Literal::Str(string_id) => Value::InternString(*string_id),
+            Literal::Str(text) => return self.compile_string_literal(text),
+            Literal::Symbol(id) => Value::InternString(*id),
             Literal::Bytes(bytes_id) => Value::InternBytes(*bytes_id),
             Literal::LongInt(long_int_id) => Value::InternLongInt(*long_int_id),
             Literal::Marker(marker) => Value::Marker(*marker),
         };
         let idx = self.code.add_const(value)?;
         self.code.emit_u16(Opcode::LoadConst, idx)
+    }
+
+    /// Short strings fit in a constant. The VM interns longer literals when it loads them.
+    fn compile_string_literal(&mut self, text: &str) -> Result<(), CompileError> {
+        if let Some(value) = Value::compact_interned_str(text) {
+            let idx = self.code.add_const(value)?;
+            self.code.emit_u16(Opcode::LoadConst, idx)
+        } else {
+            let idx = self.code.add_string_literal(text)?;
+            self.code.emit_u16(Opcode::LoadString, idx)
+        }
     }
 
     // ========================================================================
@@ -3890,19 +3902,13 @@ impl<'a, 'i> Compiler<'a, 'i> {
     }
 
     /// Compiles f-string parts, returning the number of string parts to concatenate.
-    ///
-    /// Each part is compiled to leave a string value on the stack:
-    /// - `Literal(StringId)`: Push the interned string directly
-    /// - `Interpolation`: Compile expr, emit FormatValue to convert to string
     fn compile_fstring_parts(&mut self, parts: &[FStringPart]) -> Result<u16, CompileError> {
         let mut count = 0u16;
 
         for part in parts {
             match part {
-                FStringPart::Literal(string_id) => {
-                    // Push the interned string as a constant
-                    let const_idx = self.code.add_const(Value::InternString(*string_id))?;
-                    self.code.emit_u16(Opcode::LoadConst, const_idx)?;
+                FStringPart::Literal(text) => {
+                    self.compile_string_literal(text)?;
                     count += 1;
                 }
                 FStringPart::Interpolation {
@@ -3911,10 +3917,8 @@ impl<'a, 'i> Compiler<'a, 'i> {
                     format_spec,
                     debug_prefix,
                 } => {
-                    // If debug prefix present, push it first
-                    if let Some(prefix_id) = debug_prefix {
-                        let const_idx = self.code.add_const(Value::InternString(*prefix_id))?;
-                        self.code.emit_u16(Opcode::LoadConst, const_idx)?;
+                    if let Some(prefix) = debug_prefix {
+                        self.compile_string_literal(prefix)?;
                         count += 1;
                     }
 

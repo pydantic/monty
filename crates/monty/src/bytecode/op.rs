@@ -104,7 +104,7 @@ pub fn decode_assert_flags(flags: u8) -> Option<Option<CmpOperator>> {
 /// Opcode bytes are part of Monty's serialized `Code` format. Explicit
 /// discriminants prevent source reordering or removal from changing that format
 /// accidentally; intentional renumbering requires a dump-format version bump.
-#[monty_macros::explicit_discriminants(checksum = 0x5678_4e47_a0f1_2ea5)]
+#[monty_macros::explicit_discriminants(checksum = 0x0649_754f_a8e0_7e83)]
 #[repr(u8)]
 #[cfg_attr(test, derive(strum::EnumIter))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
@@ -641,6 +641,8 @@ pub enum Opcode {
     SelectMetaclass = 135,
     /// Replace TOS with its validated truth value, suspending in user hooks if needed.
     ToBool = 136,
+    /// Intern and push a string literal. Operand: u16 index into the code's string literals.
+    LoadString = 137,
 }
 
 /// `LoadName` flag: the load is in call position, so an unresolved name under
@@ -778,6 +780,7 @@ impl Opcode {
             Self::LoadSmallInt => OperandShape::I8,
             Self::LoadModule
             | Self::LoadConst
+            | Self::LoadString
             | Self::LoadLocalW
             | Self::StoreLocalW
             | Self::LoadGlobal
@@ -1073,7 +1076,7 @@ impl Opcode {
             (WithExceptStart, Operand::None) => 1,
 
             // === Fixed-effect, U16 operand ===
-            (LoadConst | LoadModule, Operand::U16(_)) => 1,
+            (LoadConst | LoadString | LoadModule, Operand::U16(_)) => 1,
             (LoadLocalW | LoadGlobal | LoadCell, Operand::U16(_)) => 1,
             (StoreLocalW | StoreGlobal | StoreCell, Operand::U16(_)) => -1,
             (DeleteGlobal | DeleteCell, Operand::U16(_)) => 0,

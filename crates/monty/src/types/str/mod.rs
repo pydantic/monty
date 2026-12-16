@@ -515,22 +515,51 @@ impl Value {
         Self::from_str_with_ascii(text, None, heap)
     }
 
+    /// Returns the canonical Python string without adding its text to the compiler's name table.
+    /// `sys.intern` can register its argument in place; a bytecode literal has only borrowed text.
+    pub(crate) fn intern_string<'h>(
+        text: &str,
+        candidate: Option<&HeapObjectRead<'h, HeapStr>>,
+        heap: &HeapReader<'h>,
+    ) -> RunResult<Self> {
+        if let Some(value) = Self::compact_interned_str(text) {
+            Ok(value)
+        } else if let Some(id) = heap.interned_string(text) {
+            Ok(Self::Ref(id))
+        } else if let Some(candidate) = candidate {
+            heap.remember_interned_string(candidate.id());
+            Ok(candidate.clone_value(heap))
+        } else {
+            check_estimated_size(text.len(), heap.tracker())?;
+            let string = heap.allocate_as(HeapStr::new(text.into()));
+            heap.remember_interned_string(string.id());
+            Ok(string.into_value())
+        }
+    }
+
+    /// The compiler and runtime must give short strings the same identity.
+    pub(crate) fn compact_interned_str(text: &str) -> Option<Self> {
+        match Self::compact_str(text, None)? {
+            Self::InlineString(inline) => Some(Self::InlineString(inline.interned())),
+            reserved => Some(reserved),
+        }
+    }
+
+    /// Empty and single-byte strings always have reserved IDs, even when computed.
+    fn compact_str(text: &str, ascii: Option<bool>) -> Option<Self> {
+        match text.as_bytes() {
+            [] => Some(Self::InternString(StringId::EMPTY)),
+            [byte] => Some(Self::InternString(StringId::from_ascii(*byte))),
+            _ => InlineStr::with_ascii(text, ascii).map(Self::InlineString),
+        }
+    }
+
     /// Uses the caller's ASCII status when known.
     fn from_str_with_ascii(text: impl AsRef<str> + Into<Box<str>>, ascii: Option<bool>, heap: &Heap) -> Self {
-        let bytes = text.as_ref().as_bytes();
-        match bytes.len() {
-            0 => Self::InternString(StringId::EMPTY),
-            1 => Self::InternString(StringId::from_ascii(bytes[0])),
-            2..=InlineStr::CAPACITY => {
-                let text = text.as_ref();
-                let inline = InlineStr::with_ascii(text, ascii).expect("length checked above");
-                Self::InlineString(inline)
-            }
-            _ => match ascii {
-                Some(ascii) => Self::allocate(HeapStr::with_ascii(ascii, text.into()), heap),
-                None => allocate_string_on_heap(text, heap),
-            },
-        }
+        Self::compact_str(text.as_ref(), ascii).unwrap_or_else(|| match ascii {
+            Some(ascii) => Self::allocate(HeapStr::with_ascii(ascii, text.into()), heap),
+            None => allocate_string_on_heap(text, heap),
+        })
     }
 
     /// Encodes one Unicode scalar on the stack and creates a Python string.
@@ -2483,7 +2512,7 @@ mod tests {
     fn heap_string_metadata_survives_text_only_serialization() {
         assert_eq!(
             size_of::<HeapStr>(),
-            size_of::<(Box<str>, Cell<Option<HashValue>>, Cell<usize>, AccessCache)>()
+            size_of::<(Box<str>, Cell<Option<HashValue>>, Cell<usize>, AccessCache, Cell<bool>)>()
         );
         for text in ["", "abcdefghijklmnop", "aé🐍e\u{301}", "éééééééééééééééé"] {
             let value = HeapStr::new(text.into());
