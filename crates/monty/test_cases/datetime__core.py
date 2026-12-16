@@ -579,6 +579,20 @@ assert datetime.datetime(2024, 6, 15, 10, 30).date() == datetime.date(2024, 6, 1
 
 assert datetime.datetime(2024, 6, 15, 10, 30, 0, tzinfo=datetime.timezone.utc).timestamp() == 1718447400.0
 
+# Aware timestamps use the exact difference from the UTC epoch, even across an offset.
+_east = datetime.timezone(datetime.timedelta(hours=1))
+assert datetime.datetime(1969, 12, 31, 23, 59, 59, 999999, tzinfo=datetime.timezone.utc).timestamp() == -0.000001
+assert datetime.datetime(1970, 1, 1, 0, 59, 59, 999999, tzinfo=_east).timestamp() == -0.000001
+
+# Beyond 2**53 microseconds, converting either operand to float before division can lose a microsecond.
+_far = datetime.datetime(2300, 1, 1, microsecond=1, tzinfo=datetime.timezone.utc)
+_elapsed = _far - datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+_second = datetime.timedelta(seconds=1)
+assert _far.timestamp() == 10413792000.000002
+assert _elapsed.total_seconds() == 10413792000.000002
+assert _elapsed / _second == 10413792000.000002
+assert _second / _elapsed == 1_000_000 / 10413792000000001
+
 # === timedelta * int ===
 
 assert datetime.timedelta(days=1) * 7 == datetime.timedelta(days=7)

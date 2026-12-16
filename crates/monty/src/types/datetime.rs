@@ -966,13 +966,15 @@ fn isoformat_separator(sep: Option<&Value>, vm: &VM<'_>) -> RunResult<char> {
 /// `datetime.timestamp()`: seconds since the Unix epoch. An aware value converts
 /// through its own offset; a naive one is read as session-local wall time, as
 /// CPython reads it in the host's zone, at its first occurrence in a DST fold.
-fn compute_timestamp(dt: &DateTime, zone: &SandboxTimeZone) -> RunResult<f64> {
-    let offset = if let Some(offset) = dt.offset_seconds {
-        offset
-    } else {
-        probe_local_offset(dt.naive, zone)?;
-        zone.offset_for_local(dt.naive).ok_or_else(date_out_of_range)?
-    };
+fn compute_timestamp(dt: &DateTime, zone: &SandboxTimeZone, tracker: &ResourceTracker) -> RunResult<f64> {
+    if let Some(offset) = dt.offset_seconds {
+        // CPython uses timedelta.total_seconds() for aware datetimes. Adding the fraction
+        // separately loses precision just before the epoch, when the two terms nearly cancel.
+        let micros = epoch_duration(dt.naive).as_micros() - i128::from(offset) * timedelta::MICROSECONDS_PER_SECOND;
+        return timedelta::microsecond_ratio(micros, timedelta::MICROSECONDS_PER_SECOND, tracker);
+    }
+    probe_local_offset(dt.naive, zone)?;
+    let offset = zone.offset_for_local(dt.naive).ok_or_else(date_out_of_range)?;
     // Seconds, not a datetime: the instant may fall outside the range a `datetime`
     // holds at either end of it, and CPython still returns the number.
     let nanos = epoch_duration(dt.naive).as_nanos();
@@ -1312,7 +1314,7 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
     fn timestamp<'h>(this: &mut HeapObjectRead<'h, DateTime>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         args.check_zero_args("datetime.timestamp", vm.heap)?;
         let dt = this.get(vm.heap);
-        let ts = compute_timestamp(dt, &vm.env.os_policy.timezone)?;
+        let ts = compute_timestamp(dt, &vm.env.os_policy.timezone, vm.heap.tracker())?;
         Ok(Value::Float(ts))
     }
 
