@@ -78,6 +78,145 @@ for target, args, kwargs, message in [
 assert mapping.default_factory is list
 
 
+# === Mapping initialization uses keys before iteration and applies keywords last ===
+class Mapping:
+    def keys(self):
+        return iter(['a', 'b'])
+
+    def __getitem__(self, key):
+        return key.upper()
+
+    def __iter__(self):
+        raise AssertionError('mapping must not be iterated')
+
+
+for target in (dict.__new__(dict), defaultdict.__new__(defaultdict)):
+    if isinstance(target, defaultdict):
+        target.__init__(list, Mapping(), b='override')
+        assert target.default_factory is list
+    else:
+        target.__init__(Mapping(), b='override')
+    assert target == {'a': 'A', 'b': 'override'}
+    target.update(Mapping())
+    assert target == {'a': 'A', 'b': 'B'}
+assert dict(Mapping()) == defaultdict(None, Mapping()) == {'a': 'A', 'b': 'B'}
+
+
+class KeysProperty:
+    reads = 0
+
+    @property
+    def keys(self):
+        self.reads += 1
+        return lambda: ['key']
+
+    def __getitem__(self, key):
+        return self.reads
+
+
+assert dict(KeysProperty()) == {'key': 2}
+
+
+class BrokenMapping(Mapping):
+    def __getitem__(self, key):
+        if key == 'b':
+            raise KeyError(key)
+        return 1
+
+
+partial = {}
+try:
+    partial.__init__(BrokenMapping(), extra=3)
+except KeyError as exc:
+    assert str(exc) == "'b'"
+else:
+    assert False, 'expected KeyError'
+assert partial == {'a': 1}
+
+
+class BadKeys:
+    def keys(self):
+        return 1
+
+
+try:
+    partial.__init__(BadKeys())
+except TypeError as exc:
+    assert str(exc) == 'BadKeys.keys() must return an iterable, not int'
+else:
+    assert False, 'expected TypeError'
+
+
+class BrokenKeysIterator:
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        raise TypeError('bad next')
+
+
+class BrokenKeys:
+    def keys(self):
+        return BrokenKeysIterator()
+
+
+try:
+    partial.update(BrokenKeys())
+except TypeError as exc:
+    assert str(exc) == 'bad next'
+else:
+    assert False, 'expected TypeError'
+
+
+# === Exact dict sources carry their key hashes into sets ===
+class Key:
+    calls = 0
+
+    def __hash__(self):
+        Key.calls += 1
+        return 42
+
+
+key = Key()
+source = {key: 1}
+for make in (set, frozenset, set().__init__, set().update, dict().__init__):
+    make(source)
+assert Key.calls == 1
+subclass = defaultdict(None, source)
+Key.calls = 0
+members.__init__(subclass)
+assert Key.calls == 1
+assert list(members) == [key]
+
+# === Native slots and Python initializers report different receiver errors ===
+for ctor in (list, dict, set, defaultdict):
+    owner = 'collections.defaultdict' if ctor is defaultdict else ctor.__name__
+    for args, message in [
+        ((), f"descriptor '__init__' of '{owner}' object needs an argument"),
+        ((1,), f"descriptor '__init__' requires a '{owner}' object but received a 'int'"),
+    ]:
+        try:
+            ctor.__init__(*args)
+        except TypeError as exc:
+            assert str(exc) == message
+        else:
+            assert False, 'expected TypeError'
+
+for args, message in [
+    ((), "Counter.__init__() missing 1 required positional argument: 'self'"),
+    ((1,), 'super(type, obj): obj (instance of int) is not an instance or subtype of type (Counter).'),
+    (({},), 'super(type, obj): obj (instance of dict) is not an instance or subtype of type (Counter).'),
+    ((dict,), 'super(type, obj): obj (type dict) is not an instance or subtype of type (Counter).'),
+    ((1, 2, 3), 'Counter.__init__() takes from 1 to 2 positional arguments but 3 were given'),
+]:
+    try:
+        Counter.__init__(*args)
+    except TypeError as exc:
+        assert str(exc) == message
+    else:
+        assert False, 'expected TypeError'
+
+
 # === Saved constructors never bind a receiver ===
 class Factory:
     create = int.__new__
@@ -260,6 +399,33 @@ assert type(Branch()) is Branch
 setattr(Member, name, lookup)
 delattr(Shadow, name)
 assert Shadow(1) is registry[1]
+
+
+# === The allocator is read through the class, including descriptor binding ===
+class Allocator:
+    def __get__(self, instance, owner):
+        assert instance is None
+        return lambda cls, value: (owner, cls, value)
+
+
+setattr(Member, name, Allocator())
+assert Branch(7) == (Branch, Branch, 7)
+setattr(Member, name, classmethod(lambda owner, cls: (owner, cls)))
+assert Branch() == (Branch, Branch)
+
+
+class BrokenAllocator:
+    def __get__(self, instance, owner):
+        raise ValueError('allocator lookup failed')
+
+
+setattr(Member, name, BrokenAllocator())
+try:
+    Branch([1], key=[2])
+except ValueError as exc:
+    assert str(exc) == 'allocator lookup failed'
+else:
+    assert False, 'expected ValueError'
 
 # Explicit __new__ uses different arity wording from a direct type call.
 for ctor, limit in ((int, 2), (str, 3)):

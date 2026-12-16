@@ -224,9 +224,7 @@ pub(crate) fn builtin_object_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult
     args.drop_with(vm);
     kwargs.drop_with(vm);
     let Some(instance) = instance else {
-        return Err(ExcType::type_error(
-            "descriptor '__init__' of 'object' object needs an argument",
-        ));
+        return Err(ExcType::init_missing_receiver("object"));
     };
     defer_drop!(instance, vm);
     if !excess {

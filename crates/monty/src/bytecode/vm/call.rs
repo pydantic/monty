@@ -30,9 +30,8 @@ use crate::{
     resource_checks::check_estimated_size,
     types::{
         Dict, Instance, PyTrait, Tuple, Type, TypeRef,
-        class::{init_override, uses_python_new},
+        class::{class_getattr, init_override, uses_python_new},
         descriptor,
-        instance::class_lookup,
         str::PyStr,
     },
     value::{VALUE_SIZE, Value},
@@ -1164,15 +1163,18 @@ impl<'h> VM<'h> {
     /// serialization so a suspended initializer resumes correctly.
     pub(crate) fn instantiate_class(&mut self, class_id: HeapId, args: ArgValues) -> Result<CallResult, RunError> {
         let mut pending = DropGuard::new(args, self);
-        let custom = uses_python_new(class_id, pending.ctx())?;
-        let (args, _) = pending.into_parts();
-        if custom {
-            let new_func = class_lookup(class_id, "__new__", self.heap, self.interns).map_or_else(
-                || Value::from(BuiltinsFunctions::ObjectNew),
-                |value| value.clone_with_heap(self.heap),
-            );
-            return self.instantiate_with_new(class_id, new_func, args);
+        let vm = pending.ctx();
+        if uses_python_new(class_id, vm)? {
+            // Resolve descriptors as cls.__new__ before passing cls explicitly.
+            let name = PyStr::Interned(vm.interns.intern_static(StaticStrings::DunderNew));
+            let new_func = match class_getattr(class_id, &name, vm)? {
+                Some(result) => result.require_synchronous(vm)?,
+                None => Value::from(BuiltinsFunctions::ObjectNew),
+            };
+            let (args, vm) = pending.into_parts();
+            return vm.instantiate_with_new(class_id, new_func, args);
         }
+        let args = pending.into_inner();
         let instance_id = self
             .heap
             .allocate(HeapData::Instance(Box::new(Instance::new(class_id, Dict::new()))));

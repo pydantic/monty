@@ -627,6 +627,11 @@ pub(crate) trait ExcTypeExt: Sized {
         .into()
     }
 
+    /// A native initializer is a slot wrapper, not an ordinary method descriptor.
+    fn init_missing_receiver(owner: &str) -> RunError {
+        Self::type_error(format!("descriptor '__init__' of '{owner}' object needs an argument"))
+    }
+
     /// Creates a TypeError for missing positional arguments.
     ///
     /// Matches CPython's format: `{name}() missing {count} required positional argument(s): 'a' and 'b'`

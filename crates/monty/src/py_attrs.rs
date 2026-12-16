@@ -220,6 +220,9 @@ pub(crate) fn call_unbound<'h>(
         Ok(parts) => parts,
         Err(args) => {
             args.drop_with(vm);
+            if attr.static_string(vm) == Some(StaticStrings::DunderInit) {
+                return Err(ExcType::init_missing_receiver(owner.name()));
+            }
             return Err(ExcType::type_error(format!(
                 "unbound method {}.{}() needs an argument",
                 owner.dunder_name(),
@@ -232,7 +235,19 @@ pub(crate) fn call_unbound<'h>(
     // The guard owns the receiver until after the view drops.
     let mut view = receiver.py_value(vm);
     let receiver_type = view.py_type(vm);
-    check_receiver(owner, attr, receiver_type, &view, vm)?;
+    if receiver_type != owner {
+        if attr.static_string(vm) == Some(StaticStrings::DunderInit) {
+            if !receiver_type.is_subclass_of(owner.into(), vm.heap) {
+                return Err(ExcType::type_error(format!(
+                    "descriptor '__init__' requires a '{}' object but received a '{}'",
+                    owner.name(),
+                    view.py_type_name(vm)
+                )));
+            }
+        } else {
+            check_receiver(owner, attr, receiver_type, &view, vm)?;
+        }
+    }
     let args = mem::replace(args, ArgValues::Empty);
     if receiver_type == owner {
         // The handler can use the native view already opened for the type check.

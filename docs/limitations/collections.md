@@ -60,6 +60,9 @@ divergences. `repr(Point)` is `<class 'Point'>` where CPython gives
 
 ## `Counter`
 
+- **`Counter.__init__(None)` raises `TypeError`** because `None` is not a `Counter` instance.
+    CPython 3.15.3 can raise `AttributeError` on the first call and `TypeError` on subsequent calls.
+
 - **Unbound Python-defined methods use native receiver representations.**
     `Counter.most_common(mapping)`, `Counter.total(mapping)`, `Counter.elements(mapping)`,
     `Counter.update(mapping, ...)` and `Counter.subtract(mapping, ...)` accept native dictionaries,

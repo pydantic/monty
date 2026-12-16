@@ -23,8 +23,13 @@ use crate::{
     resource_checks::check_repeat_size,
     sorting::{py_eq_item, py_lt, sort_indices, sort_indices_by},
     types::{
-        Dict, List, PyTrait, Tuple, Type, dict::dict_update, iter::collect_owned_iterable, key_hash::plain_hash,
-        py_trait::CmpOrder, str::PyStr,
+        Dict, List, PyTrait, Tuple, Type,
+        dict::{DictInitArgs, dict_update},
+        iter::collect_owned_iterable,
+        key_hash::plain_hash,
+        py_trait::CmpOrder,
+        str::PyStr,
+        super_::supercheck,
     },
     value::{VALUE_SIZE, Value},
 };
@@ -40,7 +45,8 @@ pub(crate) fn call_unbound<'h>(
     if !matches!(
         name,
         Some(
-            StaticStrings::MostCommon
+            StaticStrings::DunderInit
+                | StaticStrings::MostCommon
                 | StaticStrings::Elements
                 | StaticStrings::Total
                 | StaticStrings::Copy
@@ -55,15 +61,21 @@ pub(crate) fn call_unbound<'h>(
         Ok(parts) => parts,
         Err(args) => {
             args.drop_with(vm);
-            return Err(ExcType::type_error(format!(
-                "Counter.{}() missing 1 required positional argument: 'self'",
-                attr.as_str(vm)
-            )));
+            return Err(ExcType::type_error_missing_positional_with_names(
+                &format!("Counter.{}", attr.as_str(vm)),
+                &["self"],
+            ));
         }
     };
     let mut pending = DropGuard::new((receiver, args), vm);
     let ((receiver, args), vm) = pending.as_parts_mut();
     let receiver_type = receiver.py_type(vm);
+    if name == Some(StaticStrings::DunderInit) && receiver_type != Type::Counter {
+        // Python binds the arguments before Counter.__init__ calls super().__init__().
+        check_init_count(args.count())?;
+        supercheck(Type::Counter.into(), receiver, vm)?;
+        return Err(ExcType::init_missing_receiver("dict"));
+    }
     if name == Some(StaticStrings::Copy) {
         let ((receiver, args), vm) = pending.into_parts();
         defer_drop!(receiver, vm);
@@ -91,6 +103,30 @@ pub(crate) fn call_unbound<'h>(
     let ((receiver, args), vm) = pending.into_parts();
     defer_drop!(receiver, vm);
     call(&mut receiver.py_value(vm), args, vm)
+}
+
+/// Both Counter construction and explicit initialization accept one source and keyword counts.
+pub(crate) fn init_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<DictInitArgs> {
+    if let Err(error) = check_init_count(args.count()) {
+        args.drop_with(vm);
+        return Err(error);
+    }
+    DictInitArgs::from_args(args, vm)
+}
+
+/// Counter's Python initializer counts `self` in its positional argument errors.
+fn check_init_count(count: usize) -> RunResult<()> {
+    if count > 1 {
+        Err(ExcType::type_error_too_many_positional_range(
+            "Counter.__init__",
+            1,
+            2,
+            count + 1,
+            0,
+        ))
+    } else {
+        Ok(())
+    }
 }
 
 /// Adds (or subtracts) `delta` from two counts, with CPython's operator wording
