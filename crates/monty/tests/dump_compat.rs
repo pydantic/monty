@@ -437,6 +437,72 @@ assert host_type.__name__ is saved[3]",
     }
 }
 
+/// Literal IDs remain distinct even when no Python variable holds the strings during a host call.
+#[test]
+fn string_constants_survive_suspension() {
+    let repl = MontyRepl::new("constants.py", ResourceTracker::default(), CompileOptions::default());
+    let progress = repl
+        .feed_start(
+            r"
+from sys import intern
+
+def example_function_name():
+    return 'example_function_name'
+
+def short():
+    return 'short'
+
+class ExampleClassNameLong:
+    @property
+    def example_property_name(self):
+        return 1
+
+class_name = 'ExampleClassNameLong'
+property_name = 'example_property_name'
+assert ExampleClassNameLong.__name__ is class_name
+assert ExampleClassNameLong.__qualname__ is class_name
+assert ExampleClassNameLong.example_property_name.__name__ is property_name
+assert example_function_name.__module__ is __name__
+first = id('first_long_string_value')
+second = id('second_long_string_value')
+assert first != second
+name = id(example_function_name.__name__)
+assert name == id(example_function_name())
+assert short.__name__ is short()
+answer = host_value
+assert first == id('first_long_string_value')
+assert second == id('second_long_string_value')
+assert name == id(example_function_name.__qualname__)
+assert example_function_name.__name__ is intern(example_function_name())
+answer
+",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    let bytes = dump("constants.py", None, &[], SessionRef::Suspended(&progress)).unwrap();
+    let Session::Suspended(restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected a suspended execution");
+    };
+    let result = restored
+        .into_name_lookup()
+        .unwrap()
+        .resume(NameLookupResult::Value(MontyObject::int(42)), PrintWriter::Disabled)
+        .unwrap();
+    let (completed, value) = result.into_complete().unwrap();
+    assert_eq!(value, MontyObject::int(42));
+
+    // Neither completion nor abandonment should leave the literal in the weak index.
+    for mut repl in [completed, progress.into_repl()] {
+        repl.feed_run(
+            "fresh = ''.join(['first_long_', 'string_value'])\nassert intern(fresh) is fresh",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    }
+}
+
 #[test]
 fn runtime_interns_survive_dump_only_while_referenced() {
     let mut repl = MontyRepl::new("intern.py", ResourceTracker::default(), CompileOptions::default());

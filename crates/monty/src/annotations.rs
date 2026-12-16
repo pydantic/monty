@@ -55,7 +55,9 @@ pub(crate) fn function_getattr<'h>(
         }
         "__annotate__" => Some(Ok(CallResult::Value(function_annotate(func_id, globals, vm)))),
         "__annotations__" => Some(function_annotations(func_id, globals, vm)),
-        name => function::metadata_attr(func_id, globals, name, vm).map(|value| Ok(CallResult::Value(value))),
+        name => function::metadata_attr(func_id, globals, name, vm)
+            .transpose()
+            .map(|value| value.map(CallResult::Value)),
     }
 }
 

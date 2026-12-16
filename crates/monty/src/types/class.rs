@@ -456,14 +456,19 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
     let is_init_subclass = attr_str == "__init_subclass__";
     Ok(Some(CallResult::Value(match attr_str {
         "__class__" => class.metaclass().to_value(vm.heap),
-        "__name__" => class.name.clone_with_heap(vm.heap).into_value(),
-        "__qualname__" => class
-            .namespace
-            .get_by_str("__qualname__", vm.heap, vm.interns)
-            .map_or_else(
-                || class.name.clone_with_heap(vm.heap).into_value(),
-                |value| value.clone_with_heap(vm.heap),
-            ),
+        "__name__" | "__qualname__" => {
+            let qualname = (attr_str == "__qualname__")
+                .then(|| class.namespace.get_by_str("__qualname__", vm.heap, vm.interns))
+                .flatten();
+            match qualname {
+                Some(Value::InternString(id)) => vm.name_string(*id)?,
+                Some(value) => value.clone_with_heap(vm.heap),
+                None => match &class.name {
+                    EitherStr::Interned(id) => vm.name_string(*id)?,
+                    name => name.clone_with_heap(vm.heap).into_value(),
+                },
+            }
+        }
         "__module__" => {
             if let Some(member) = class.namespace.get_by_str("__module__", vm.heap, vm.interns) {
                 let member = member.clone_with_heap(vm.heap);

@@ -26,6 +26,7 @@ mod pattern;
 mod recursion;
 mod scheduler;
 mod snapshot_dump;
+mod string_constants;
 
 use std::{hint::cold_path, mem, sync::Arc};
 
@@ -42,6 +43,7 @@ pub(crate) use recursion::{ContainsVM, RecursionToken, RunReentryGuard};
 use recursion::{frame_recursion_depth, frozen_frame_depth};
 use scheduler::Scheduler;
 pub(crate) use snapshot_dump::{SnapshotDumpRef, SuspendedExecution};
+use string_constants::StringConstants;
 
 use crate::{
     args::ArgValues,
@@ -699,6 +701,9 @@ pub struct VMSnapshot {
     /// with operands pushed above.
     pub(crate) stack: Vec<Value>,
 
+    /// Loaded literal and name identities must survive a suspension.
+    string_constants: StringConstants,
+
     /// Call frames (serializable form — stores FunctionId, not &Code).
     frames: Vec<SerializedFrame>,
 
@@ -733,6 +738,7 @@ impl VMSnapshot {
     pub(crate) fn abandon(self, state: &mut ExecutionState, heap: &mut TrackedHeap) {
         let Self {
             stack,
+            string_constants,
             frames,
             exception_stack,
             mut scheduler,
@@ -745,6 +751,7 @@ impl VMSnapshot {
             pending_lookup_effect.drop_with(heap);
             exception_stack.drop_with(heap);
             stack.drop_with(heap);
+            string_constants.drop_with(heap);
             for frame in frames {
                 frame.namespace.drop_with(heap);
                 frame.generator.drop_with(heap);
@@ -845,6 +852,9 @@ pub struct VM<'h> {
     /// the call expression.
     ext_function_load_ip: Option<usize>,
 
+    /// Canonical Python strings retained by this run, not by the compiled program.
+    string_constants: StringConstants,
+
     /// Per-run string cache for `json.loads()`.
     ///
     /// Deduplicates heap allocations for repeated strings (especially dict keys)
@@ -943,6 +953,7 @@ impl<'h> VM<'h> {
             scheduler: Scheduler::new(),
             ext_function_load_ip: None, // Set by LoadGlobalCallable
             module_code: &program.module_code,
+            string_constants: StringConstants::default(),
             json_string_cache: JsonStringCache::default(),
             pending_effect: None,
             pending_lookup_effect: None,
@@ -1023,6 +1034,7 @@ impl<'h> VM<'h> {
             scheduler: snapshot.scheduler,
             module_code: &program.module_code,
             ext_function_load_ip: None,
+            string_constants: snapshot.string_constants,
             json_string_cache: JsonStringCache::default(),
             pending_effect: snapshot.pending_effect,
             pending_lookup_effect: snapshot.pending_lookup_effect,
@@ -1069,6 +1081,7 @@ impl<'h> VM<'h> {
             // Move values directly — no clone, no refcount increment needed
             // (the VM owned them, now the snapshot owns them)
             stack: mem::take(&mut self.stack),
+            string_constants: mem::take(&mut self.string_constants),
             frames: if self.current_frame.is_parked {
                 Vec::new()
             } else {
@@ -1362,8 +1375,7 @@ impl<'h> VM<'h> {
                 // Constants & Literals
                 Opcode::LoadString => {
                     let idx = self.current_frame.fetch_u16();
-                    let text = self.current_frame.code.string_literal(idx);
-                    match Value::intern_string(text, None, self.heap) {
+                    match self.load_string(idx) {
                         Ok(value) => self.push(value),
                         Err(error) => catch!(self, error),
                     }
@@ -3154,5 +3166,6 @@ impl Drop for VM<'_> {
             self.modules.remove_unfinished(self.heap);
         }
         self.json_string_cache.drop_all(self.heap);
+        mem::take(&mut self.string_constants).drop_with(self.heap);
     }
 }

@@ -8,7 +8,7 @@ fn short_interned_strings_and_long_endpoint_reads_skip_the_cache() {
     let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
     let short = "é".repeat(32);
     let code = format!(
-        "def {short}(): pass\ndef {short}中(): pass\nshort = {short}.__name__\ntext = {short}中.__name__\n\
+        "def f({short}: int, {short}中: int): pass\nshort, text = f.__annotations__\n\
          class First:\n    def __index__(self):\n        return 0\n\
          assert short[1] == 'é'\nassert short[8:10] == 'éé'\nassert short.rfind('é', 8) == 31\n\
          len(text)\ntext[0]\ntext[-1]\ntext[First()]\ntext.startswith('é')\ntext.endswith('中')"
