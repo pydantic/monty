@@ -16,7 +16,7 @@ use crate::{
         ModuleFunctions,
         typing::{HintFormat, HintsRequest, HintsTask, collect_hints, namespace_dict},
     },
-    types::{Class, Dict, Module, PyTrait, Type, forward_ref::format_code},
+    types::{Dict, Module, PyClass, PyTrait, Type, forward_ref::format_code},
     value::{EitherStr, Value},
 };
 
@@ -73,7 +73,7 @@ fn format_class(vm: &mut VM<'_>) -> Value {
             .expect("class attribute keys are interned, so hashing cannot fail");
     }
     let name = EitherStr::Interned(vm.interns.intern_static(StaticStrings::FormatClass));
-    Value::allocate(Class::new(name, namespace, vm.heap), vm.heap)
+    Value::allocate(PyClass::new(name, namespace, vm.heap), vm.heap)
 }
 
 /// Arguments of `get_annotations(obj, *, globals=None, locals=None, eval_str=False, format=Format.VALUE)`.

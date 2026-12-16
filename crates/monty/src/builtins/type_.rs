@@ -2,17 +2,17 @@
 
 use std::mem;
 
-use super::object::builtin_object_init_subclass;
+use super::object::init_subclass;
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
+    heap::{DropGuard, DropWithContext, HeapData, HeapReadOutput},
     intern::StaticStrings,
     types::{
-        Class, Dict, List, PyTrait, Tuple, Type, TypeRef, bind_method, builtin_descriptor, descriptor,
-        type_ref::c3_merge,
+        Dict, List, PyClass, PyClassId, PyTrait, Tuple, Type, TypeRef, bind_method, builtin_descriptor, descriptor,
+        instance::namespace_member, type_ref::c3_merge,
     },
     value::Value,
 };
@@ -127,7 +127,7 @@ fn create_class(
     // A class statement selects its metaclass before the body runs. A direct call like
     // `M(name, bases, namespace)` starts with `M`, and a base can supply a more-derived metaclass.
     let metaclass = select_metaclass(initial_metaclass, bases, vm)?;
-    if let TypeRef::Class(metaclass_id) = metaclass {
+    if let Some(metaclass_id) = metaclass.as_py_class(vm.heap) {
         // The selected metaclass defines how the new class is allocated and initialized.
         reject_metaclass_hooks(metaclass_id, &["__new__", "__init__", "mro"], vm)?;
     }
@@ -215,7 +215,7 @@ fn create_class(
         // Native `type` is the default and needs no heap reference.
         TypeRef::Native(_) => None,
     };
-    let class = Class::with_bases(
+    let class = PyClass::with_bases(
         class_name,
         namespace_dict,
         metaclass_id,
@@ -281,12 +281,10 @@ pub(crate) fn prepare_metaclass(initial_metaclass: &Value, bases: &Value, vm: &V
         .get_as::<Tuple>(vm.heap)
         .expect("compiler builds class bases as a tuple");
     let metaclass = select_metaclass(initial_metaclass, bases, vm)?;
-    if let TypeRef::Class(metaclass_id) = metaclass {
+    if let Some(metaclass_id) = metaclass.as_py_class(vm.heap) {
         // Ordinary attribute lookup for `M.__prepare__` can find the hook on `M` or `type(M)`.
         reject_metaclass_hooks(metaclass_id, &["__prepare__"], vm)?;
-        if let HeapData::Class(metaclass) = vm.heap.get(metaclass_id)
-            && let TypeRef::Class(metaclass_type_id) = metaclass.metaclass()
-        {
+        if let Some(metaclass_type_id) = metaclass_id.get(vm.heap).metaclass().as_py_class(vm.heap) {
             reject_metaclass_hooks(metaclass_type_id, &["__prepare__"], vm)?;
         }
     }
@@ -294,10 +292,8 @@ pub(crate) fn prepare_metaclass(initial_metaclass: &Value, bases: &Value, vm: &V
 }
 
 /// Rejects unsupported overrides in the given metaclass's Python MRO.
-pub(crate) fn reject_metaclass_hooks(metaclass_id: HeapId, names: &[&str], vm: &VM<'_>) -> RunResult<()> {
-    let HeapData::Class(class) = vm.heap.get(metaclass_id) else {
-        unreachable!("a Python metaclass has class storage")
-    };
+pub(crate) fn reject_metaclass_hooks(metaclass_id: PyClassId, names: &[&str], vm: &VM<'_>) -> RunResult<()> {
+    let class = metaclass_id.get(vm.heap);
     let tracker = vm.heap.tracker();
     for name in names {
         // Ancestor namespaces can acquire hooks after the metaclass was created.
@@ -331,7 +327,7 @@ fn class_bases(bases: &Tuple, vm: &VM<'_>) -> RunResult<Vec<TypeRef>> {
                     ty.name()
                 )));
             }
-            TypeRef::Class(id) if matches!(vm.heap.get(id), HeapData::Class(_)) => {}
+            _ if base.as_py_class(vm.heap).is_some() => {}
             _ => {
                 return Err(ExcType::type_error(format!(
                     "Monty does not support subclassing '{name}': classes can only inherit from classes \
@@ -369,29 +365,25 @@ fn linearize(bases: &[TypeRef], vm: &VM<'_>) -> RunResult<Vec<TypeRef>> {
 /// Runs the first `__init_subclass__` among the new class's ancestors, as
 /// CPython's `super(cls, cls).__init_subclass__(**kwargs)`: a user hook
 /// receives the class first, `object`'s rejects any keyword argument.
-pub(crate) fn run_init_subclass(class_id: HeapId, kwargs: KwargsValues, vm: &mut VM<'_>) -> RunResult<()> {
-    let HeapData::Class(class) = vm.heap.get(class_id) else {
-        unreachable!("run_init_subclass takes a class")
-    };
-    let hook = class.ancestors().iter().find_map(|ancestor| match ancestor {
-        TypeRef::Class(id) => match vm.heap.get(*id) {
-            HeapData::Class(base) => base.namespace().get_by_str("__init_subclass__", vm.heap, vm.interns),
-            _ => None,
-        },
-        TypeRef::Native(_) => None,
-    });
+pub(crate) fn run_init_subclass(class: PyClassId, kwargs: KwargsValues, vm: &mut VM<'_>) -> RunResult<()> {
+    let hook = class
+        .get(vm.heap)
+        .ancestors()
+        .iter()
+        .find_map(|ancestor| match ancestor {
+            TypeRef::Class(id) => namespace_member(*id, "__init_subclass__", vm.heap, vm.interns),
+            TypeRef::Native(_) => None,
+        });
     let Some(hook) = hook.map(|v| v.clone_with_heap(vm.heap)) else {
-        vm.heap.inc_ref(class_id);
-        let args = ArgValues::from_parts(vec![Value::Ref(class_id)], kwargs);
-        return builtin_object_init_subclass(vm, args).map(|_| ());
+        return init_subclass(class.into(), ArgValues::from_parts(Vec::new(), kwargs), vm);
     };
     defer_drop!(hook, vm);
     let mut guard = DropGuard::new(kwargs, vm);
     let (_, vm) = guard.as_parts_mut();
     let callable = if descriptor::has_get(hook, vm) {
-        descriptor::get(hook, None, class_id, vm)?.require_synchronous(vm)?
+        descriptor::get(hook, None, class.heap_id(), vm)?.require_synchronous(vm)?
     } else {
-        bind_method(hook, class_id, vm)
+        bind_method(hook, class.heap_id(), vm)
     };
     let (kwargs, vm) = guard.into_parts();
     defer_drop!(callable, vm);

@@ -191,3 +191,49 @@ assert dwn.a == 7 and dwn.b == 'ok' and dwn.from_new is True
 # === object.__init__ ignores extra arguments for types built in __new__ ===
 for immutable in (1, 'a', (1,), decimal.Decimal(1), frozenset()):
     assert object.__init__(immutable, 1) is None
+
+
+# === Native object methods bind the original instance or its accessing class ===
+class Child(Bare):
+    pass
+
+
+child = Child()
+for receiver in (sentinel, child, 42, 'text', (1, 2)):
+    assert receiver.__init__.__self__ is receiver
+    assert receiver.__init__() is None
+    assert receiver.__init_subclass__.__self__ is type(receiver)
+    assert receiver.__init_subclass__() is None
+    assert receiver.__setattr__.__self__ is receiver
+
+assert Child.__init__ is object.__init__
+assert Child.__setattr__ is object.__setattr__
+assert super(Child, Child).__init__ is object.__init__
+assert super(Child, child).__init_subclass__.__self__ is Child
+assert super(Child, Child).__init_subclass__.__self__ is Child
+super(Child, child).__setattr__('answer', 42)
+assert child.answer == 42
+assert (42).__init__(1, ignored=True) is None
+assert int.__init__(42, 1) is None
+
+for method in (Child.__init_subclass__, child.__init_subclass__, super(Child, child).__init_subclass__):
+    try:
+        method(1, ignored=True)
+    except TypeError as exc:
+        assert str(exc) == 'Child.__init_subclass__() takes no keyword arguments'
+    else:
+        assert False, 'expected a class-specific argument error'
+
+
+# A slot wrapper stored in a Python namespace still binds under another name.
+class Aliases:
+    __init__ = object.__init__
+    store = object.__setattr__
+
+
+alias = Aliases()
+assert Aliases.store is object.__setattr__
+alias.store('answer', 42)
+assert alias.answer == 42
+alias.store = 'shadowed'
+assert alias.store == 'shadowed'

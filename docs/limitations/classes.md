@@ -84,9 +84,11 @@ A plain function defined as `__class_getitem__` in the class body becomes a clas
     CPython allows a compatible `__bases__` assignment.
 - **`object`'s members are builtin functions**: `Foo.__init__` for a class
     without its own reads as `<built-in function object.__init__>`, where CPython
-    shows `<slot wrapper '__init__' of 'object' objects>`. Only `__init__`,
-    `__new__`, `__init_subclass__` and `__setattr__` come from `object`; its
-    other dunders (`__repr__`, `__eq__`, `__hash__`, ...) raise `AttributeError`
+    shows `<slot wrapper '__init__' of 'object' objects>`.
+    The builtin functions `object.__init__` and `object.__setattr__` lack the
+    explicit `__get__` and `__objclass__` attributes of CPython's slot wrappers.
+    Only `__init__`, `__new__`, `__init_subclass__` and `__setattr__` come from `object`.
+    Its other dunders (`__repr__`, `__eq__`, `__hash__`, ...) raise `AttributeError`
     when looked up explicitly (`object.__repr__`, `Foo.__eq__`).
 - **`__new__` and `__init_subclass__` cannot suspend**: they run to completion
     synchronously, so one that calls an external/OS function raises rather than
@@ -133,8 +135,7 @@ order and error wording, but with these divergences:
     *can* suspend on external/OS calls.
 - **Only a plain-function `__init__` can suspend.** When `__init__` is bound to
     something else (a builtin, another class, a bound method, ...), it is called
-    with CPython's descriptor-binding semantics (no `self` prepended unless it is
-    a plain function) and CPython's `None`-return contract is enforced, but it
+    with descriptor binding and CPython's `None`-return contract is enforced, but it
     runs to completion synchronously, so it cannot yield to the host, and an
     external-function `__init__` raises `NotImplementedError` rather than
     suspending.

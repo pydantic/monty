@@ -748,11 +748,20 @@ C = type(class_name, (), {attribute: field})
 assert field.owner is C
 assert getattr(C, attribute) is field
 obj = C()
+saved_init = obj.__init__
+saved_hook = obj.__init_subclass__
+saved_setter = super(C, obj).__setattr__
+unbound_setter = C.__setattr__
 setattr(obj, attribute, 41)
 assert getattr(obj, attribute, 0) == 41
 assert hasattr(obj, attribute)
+assert saved_init.__self__ is obj and saved_init() is None
+assert saved_hook.__self__ is C and saved_hook() is None
+assert unbound_setter is object.__setattr__
 object.__setattr__(obj, attribute, 42)
 assert getattr(obj, attribute) == 42
+saved_setter(attribute, 43)
+assert obj.value == 43
 delattr(obj, attribute)
 assert obj.value is None
 assert C.__name__ is class_name
@@ -780,7 +789,7 @@ assert field.name is attribute
             }
         };
     }
-    assert_eq!(calls, 7);
+    assert_eq!(calls, 8);
 }
 
 #[test]

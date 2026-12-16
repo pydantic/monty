@@ -1085,7 +1085,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
     /// [`emit_make_class_body`](Self::emit_make_class_body)) that runs the class
     /// statements in its own scope and returns the namespace `Dict`. We evaluate
     /// decorator expressions, bases and class keywords, select the metaclass, run
-    /// the class body, build the `Class` object, invoke `__init_subclass__`, apply
+    /// the class body, build the `PyClass` object, invoke `__init_subclass__`, apply
     /// decorators, and bind the result to the class name.
     #[expect(clippy::too_many_arguments)]
     fn compile_class_def(
