@@ -612,19 +612,19 @@ pub(super) trait ByteSequence<'h> {
     fn splitlines(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let keepends = parse_bytes_splitlines_args(args, vm)?;
 
-        let mut lines_guard = DropGuard::new(ListBuilder::new(vm.heap.tracker()), vm);
+        let tracker = vm.heap.tracker();
+        let mut lines_guard = DropGuard::new(ListBuilder::new(tracker), vm);
         let (lines, vm) = lines_guard.as_parts_mut();
         let mut start = 0;
         let bytes = self.as_bytes(vm);
         let len = bytes.len();
 
         while start < len {
-            vm.heap.tracker().check_memory_time_every(lines.len())?;
-
             let mut end = start;
             let mut line_end = start;
 
             while end < len {
+                tracker.check_time_every(end)?;
                 match bytes[end] {
                     b'\n' => {
                         line_end = end;
