@@ -30,9 +30,9 @@ For compilation and runtime limits, see [resource limits](../resource-limits.md)
 - Decorators on functions and classes
 - Simple classes: instance methods, `__init__`, `__repr__`/`__str__`, `__eq__`/`__hash__`, `__iter__`/`__next__`,
     `__contains__`, `__bool__`/`__len__`, `__index__`, `__int__`/`__float__`, `__abs__`, `__round__`,
-    `__floor__`/`__ceil__`/`__trunc__`, `__call__`, `__getitem__`/`__setitem__`/`__delitem__`, unary `+`/`-`/`~`,
-    binary arithmetic and reflected operators, class variables, nested classes, multiple inheritance, and `super()`
-    including the zero-argument form (see [classes.md](classes.md#inheritance))
+    `__floor__`/`__ceil__`/`__trunc__`, `__call__`, `__class_getitem__`, `__getitem__`/`__setitem__`/`__delitem__`,
+    unary `+`/`-`/`~`, binary arithmetic and reflected operators, class variables, nested classes, multiple inheritance,
+    and `super()` including the zero-argument form (see [classes.md](classes.md#inheritance))
 - `@dataclass`, with the `eq=` and `frozen=` options only (every other option raises `NotImplementedError`),
     `field()` (with `default=...` / `default_factory=...`) and `__post_init__`, but no `fields()` or `asdict()`, plus host
     class instances passed in and out (and host classes the sandbox may instantiate when granted)

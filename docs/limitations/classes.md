@@ -54,6 +54,10 @@ it. `isinstance`, `issubclass`,
 subclass-first rule for reflected operators and `==` all follow CPython.
 `super()` searches that same MRO and binds descriptors to the receiver and its most-derived class.
 
+For `C[key]`, Monty calls `__getitem__` on the metaclass of `C` if defined.
+Otherwise, Monty calls `C.__class_getitem__(key)` if the hook exists and is not `None`.
+A plain function defined as `__class_getitem__` in the class body becomes a class method automatically.
+
 ## Inheritance
 
 - **Native bases are limited to `object` and `type`.** Subclassing a native type CPython
@@ -65,11 +69,12 @@ subclass-first rule for reflected operators and `==` all follow CPython.
     user-defined exception classes yet (see [exceptions.md](exceptions.md)).
 - **`super` uses the actual type of its receiver.** Unlike CPython, it does not fall back to a receiver's overridden `__class__` attribute.
     Unbound `super` objects do not act as descriptors when stored on a class, and `super.__get__` is not exposed.
-- **Custom metaclass hooks raise `NotImplementedError`.**
+- **Some custom metaclass hooks raise `NotImplementedError`.**
     A custom `__prepare__` raises before the class body runs.
     Class allocation rejects metaclasses that override `__new__`, `__init__` or `mro`.
     Calling a class rejects an override of `__call__` on its metaclass.
-    Other metaclass attributes and operator overrides are unavailable on the resulting class.
+    Apart from class subscription, Monty ignores metaclass operator overrides.
+    Ordinary class attribute lookup does not expose arbitrary metaclass attributes.
     When an ordinary class's `__new__` returns a class object, Monty returns it directly.
     CPython may run its metaclass's `__init__` when the result is an instance of the class being called.
 - **Callable factories used as metaclasses raise `NotImplementedError`** before the class body runs.
@@ -140,7 +145,7 @@ order and error wording, but with these divergences:
 - **Arithmetic, conversion, rounding and subscript dunders cannot suspend.**
     `__neg__`, `__pos__`, `__abs__`, `__invert__`, `__int__`, `__float__`, `__round__`, `__floor__`, `__ceil__`,
     `__trunc__`, binary numeric dunders (including reflected forms), and `__getitem__`, `__setitem__` and `__delitem__`
-    run synchronously.
+    run synchronously. This includes `__class_getitem__` during class subscription (`C[key]`).
     An external or OS call raises `NotImplementedError` rather than yielding to the host.
     `__call__` uses the ordinary suspendable call path.
 - **Native consumers require synchronous length and truth hooks.**
