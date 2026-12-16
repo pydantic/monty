@@ -13,7 +13,7 @@ use super::native::Constructor;
 pub use super::native::Type;
 use crate::{
     args::{ArgValues, FromArgs},
-    builtins::{Builtins, BuiltinsFunctions},
+    builtins::{Builtins, BuiltinsFunctions, type_},
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
@@ -36,9 +36,9 @@ use crate::{
 impl<'h> PyAttrs<'h> for Type {
     type Receiver = PyValue<'h>;
 
-    #[pyvalue(DunderNew)]
-    fn __new__(_vm: &mut VM<'_>) -> Value {
-        Value::from(BuiltinsFunctions::TypeNew)
+    #[pystaticmethod(DunderNew)]
+    fn __new__(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        type_::builtin_type_new(vm, args)
     }
 
     #[pyclassmethod(DunderPrepare)]

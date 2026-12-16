@@ -574,7 +574,7 @@ fn class_type_hook(class_id: HeapId, hook: StaticStrings, vm: &mut VM<'_>) -> Ru
         return descriptor::get(member, instance, owner, vm);
     }
     if hook == StaticStrings::DunderNew {
-        return Ok(CallResult::Value(Value::from(BuiltinsFunctions::TypeNew)));
+        return Ok(CallResult::Value(NativeMethod::static_method(Type::Type, hook, vm)));
     }
     let receiver = if hook == StaticStrings::DunderPrepare {
         let owner = if unbound {

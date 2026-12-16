@@ -151,10 +151,13 @@ impl NativeMethod {
     /// Both forms include the defining class in `__qualname__`, but only descriptors
     /// such as `list.append` expose it separately as `__objclass__`.
     pub(crate) fn attr(self, name: &str, vm: &VM<'_>) -> Option<Value> {
+        let is_new = self.is_static && vm.interns.static_string(self.name) == Some(StaticStrings::DunderNew);
         Some(match name {
             "__name__" => Value::InternString(self.name),
             "__qualname__" => self.qualname(self.owner.dunder_name(), vm),
             "__objclass__" if self.is_descriptor() => Value::from(self.owner),
+            "__self__" if is_new => Value::from(self.owner),
+            "__module__" if is_new => Value::None,
             // CPython exposes `str.maketrans` and `bytes.maketrans` as functions in
             // `builtins` with no bound receiver. Monty omits their native docstrings.
             "__self__" | "__doc__" if self.is_static => Value::None,
