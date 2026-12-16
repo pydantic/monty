@@ -165,7 +165,11 @@ The attribute annotations are:
   A getter without a setter is read-only.
 
 Only the getter needs an annotation. Rust checks the setter's name and signature.
-`set` works with either visibility option, as in `#[pyget(Flags, instance_only, set = set_flags)]`.
+The generated `Accessor` stores the optional setter separately from `descriptor: Option<DescriptorKind>`.
+`member` selects `Some(DescriptorKind::Member)` instead of the default `Some(DescriptorKind::GetSet)`.
+`instance_only` selects `None`: `#[pyget(Flags, instance_only, set = set_flags)]` lets code read and assign
+`ctx.flags` without exposing `Context.flags`.
+A class lookup creates a `BuiltinDescriptor::Accessor` only when a descriptor kind is present.
 Both handlers run synchronously: they cannot return a suspended `CallResult`.
 For example, `ctx.prec = 8` and `Context.prec.__set__(ctx, 8)` use the same setter.
 The explicit call first checks that `ctx` is an instance of the type that declared the descriptor or a subclass.

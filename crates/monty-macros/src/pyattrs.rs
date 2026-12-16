@@ -90,13 +90,7 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
                     }
                 }
                 method.attrs = remaining;
-                let Some(Registration {
-                    kind,
-                    name,
-                    variant,
-                    setter,
-                }) = annotation
-                else {
+                let Some(Registration { kind, name }) = annotation else {
                     continue;
                 };
                 if method.attrs.iter().any(|attr| attr.path().is_ident("cfg_attr")) {
@@ -110,9 +104,11 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
                 let cfg = method.attrs.iter().filter(|attr| attr.path().is_ident("cfg"));
                 let cfg = quote!(#(#cfg)*);
                 let definition = match kind {
-                    Kind::Get => {
-                        let variant = variant.unwrap_or_else(|| quote!(GetSet));
-                        let set = if let Some(setter) = setter {
+                    Kind::Getter(options) => {
+                        let descriptor = options
+                            .descriptor_kind
+                            .unwrap_or_else(|| quote!(Some(crate::py_attrs::DescriptorKind::GetSet)));
+                        let set = if let Some(setter) = options.setter {
                             quote!(Some(|this, value, vm| {
                                 let Some(receiver) = (#projection) else {
                                     crate::heap::DropWithContext::drop_with(value, vm);
@@ -124,7 +120,7 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
                             quote!(None)
                         };
                         quote!(crate::py_attrs::AttrDef::Accessor(crate::py_attrs::Accessor {
-                            kind: crate::py_attrs::AccessorKind::#variant,
+                            descriptor: #descriptor,
                             get: |this, vm| {
                                 let Some(receiver) = (#projection) else {
                                     return Err(crate::py_attrs::invalid_receiver_error(#key));
@@ -251,52 +247,54 @@ fn trait_adapter(adapter: &syn::Ident) -> syn::Result<(syn::Ident, TokenStream)>
     Ok((key, call))
 }
 
-/// One Python name and its optional `#[pyget]` arguments.
+/// One entry in the generated Python attribute table.
 struct Registration {
     kind: Kind,
     name: syn::Ident,
-    variant: Option<TokenStream>,
-    setter: Option<syn::Ident>,
 }
 
-#[derive(Clone, Copy)]
+/// The annotation that determines how to call the registered function.
 enum Kind {
     Method,
     ClassMethod,
     StaticMethod,
-    Get,
+    Getter(GetterOptions),
     Value,
+}
+
+/// `#[pyget]` defaults to a read-only getset descriptor.
+#[derive(Default)]
+struct GetterOptions {
+    /// An omitted option defaults to getset. Explicit `instance_only` emits `None` in the table.
+    descriptor_kind: Option<TokenStream>,
+    setter: Option<syn::Ident>,
 }
 
 impl Kind {
     /// All annotations start with a static key. Only getters take additional options.
-    fn parse_registration(self, attr: &Attribute) -> syn::Result<Registration> {
+    fn parse_registration(mut self, attr: &Attribute) -> syn::Result<Registration> {
         let mut name = None;
-        let mut variant = None;
-        let mut setter = None;
         attr.parse_nested_meta(|arg| {
             if name.is_none() {
                 name = Some(arg.path.require_ident()?.clone());
-            } else if !matches!(self, Self::Get) {
+                return Ok(());
+            }
+            let Self::Getter(options) = &mut self else {
                 return Err(arg.error("expected one StaticStrings key"));
-            } else if arg.path.is_ident("member") && variant.is_none() {
-                variant = Some(quote!(Member));
-            } else if arg.path.is_ident("instance_only") && variant.is_none() {
-                variant = Some(quote!(Instance));
-            } else if arg.path.is_ident("set") && setter.is_none() {
-                setter = Some(arg.value()?.parse()?);
+            };
+            if arg.path.is_ident("member") && options.descriptor_kind.is_none() {
+                options.descriptor_kind = Some(quote!(Some(crate::py_attrs::DescriptorKind::Member)));
+            } else if arg.path.is_ident("instance_only") && options.descriptor_kind.is_none() {
+                options.descriptor_kind = Some(quote!(None));
+            } else if arg.path.is_ident("set") && options.setter.is_none() {
+                options.setter = Some(arg.value()?.parse()?);
             } else {
                 return Err(arg.error("invalid or duplicate #[pyget] option"));
             }
             Ok(())
         })?;
         let name = name.ok_or_else(|| syn::Error::new_spanned(attr, "expected a StaticStrings key"))?;
-        Ok(Registration {
-            kind: self,
-            name,
-            variant,
-            setter,
-        })
+        Ok(Registration { kind: self, name })
     }
 
     fn from_attr(attr: &Attribute) -> Option<Self> {
@@ -307,7 +305,7 @@ impl Kind {
         } else if attr.path().is_ident("pystaticmethod") {
             Some(Self::StaticMethod)
         } else if attr.path().is_ident("pyget") {
-            Some(Self::Get)
+            Some(Self::Getter(GetterOptions::default()))
         } else if attr.path().is_ident("pyvalue") {
             Some(Self::Value)
         } else {

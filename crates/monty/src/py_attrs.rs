@@ -56,13 +56,13 @@ pub(crate) struct AttrTable {
     pub lookup: fn(StaticStrings) -> Option<AttrDef>,
 }
 
-/// Determines what a class read returns and how a read-only assignment fails.
-#[derive(Clone, Copy)]
-pub(crate) enum AccessorKind {
+/// The Python descriptor type exposed by a class read. Neither kind implies a writable attribute.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub(crate) enum DescriptorKind {
+    /// `getset_descriptor`, as in `decimal.Context.prec`.
     GetSet,
+    /// `member_descriptor`, as in `complex.real`. Read-only writes raise `AttributeError: readonly attribute`.
     Member,
-    /// A fixed instance attribute without a descriptor on the class.
-    Instance,
 }
 
 /// One entry in a native type's attribute table, shared by class and instance lookup.
@@ -81,23 +81,20 @@ pub(crate) enum AttrDef {
 pub(crate) struct Accessor {
     pub get: Getter,
     pub set: Option<Setter>,
-    pub kind: AccessorKind,
+    /// `None` keeps the getter and setter available on instances without exposing a class descriptor.
+    pub descriptor: Option<DescriptorKind>,
 }
 
 impl Accessor {
-    /// Instance-only fields have no entry in the class namespace.
-    pub(crate) fn descriptor(self, owner: Type, key: StaticStrings, vm: &VM<'_>) -> Option<Value> {
-        if matches!(self.kind, AccessorKind::Instance) {
-            None
-        } else {
-            let name = vm.interns.intern_static(key);
-            Some(builtin_descriptor::native_attribute(
-                owner,
-                name,
-                matches!(self.kind, AccessorKind::Member),
-                vm,
-            ))
-        }
+    /// Class lookup creates a descriptor without running the getter.
+    pub(crate) fn class_descriptor(self, owner: Type, key: StaticStrings, vm: &VM<'_>) -> Option<Value> {
+        let kind = self.descriptor?;
+        Some(builtin_descriptor::accessor(
+            owner,
+            vm.interns.intern_static(key),
+            kind,
+            vm,
+        ))
     }
 
     /// `None` requests deletion, which no native accessor supports. `Some(Value::None)` assigns Python `None`.
@@ -113,7 +110,7 @@ impl Accessor {
             (Some(set), Some(value)) => set(&mut instance.py_value(vm), value, vm),
             (_, value) => {
                 value.drop_with(vm);
-                Err(if matches!(self.kind, AccessorKind::Member) {
+                Err(if matches!(self.descriptor, Some(DescriptorKind::Member)) {
                     ExcType::attribute_error_readonly()
                 } else {
                     ExcType::attribute_error_not_writable(attr.as_str(vm), owner.name())
@@ -266,7 +263,7 @@ pub(crate) fn read_class_member<'h>(ty: Type, attr: &PyStr<'h>, vm: &mut VM<'h>)
     let receiver = match definition {
         AttrDef::StaticMethod(_) => return Some(NativeMethod::static_method(owner, key, vm)),
         AttrDef::Value(get) => return Some(get(vm)),
-        AttrDef::Accessor(accessor) => return accessor.descriptor(owner, key, vm),
+        AttrDef::Accessor(accessor) => return accessor.class_descriptor(owner, key, vm),
         AttrDef::ClassMethod(_) => Some(Value::from(ty)),
         AttrDef::Method(_) => None,
     };

@@ -166,7 +166,7 @@ impl<'h> HeapRead<'h, Super> {
                         {
                             return Some(match definition {
                                 AttrDef::Accessor(accessor) => {
-                                    let Some(value) = accessor.descriptor(ty, key, vm) else {
+                                    let Some(value) = accessor.class_descriptor(ty, key, vm) else {
                                         continue;
                                     };
                                     self.bind_value(value, attr.as_str(vm), receiver_type, vm)

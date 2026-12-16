@@ -16,7 +16,7 @@ use crate::{
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
     intern::{FunctionId, StringId},
     modules::ModuleFunctions,
-    py_attrs::{self, Accessor, AttrDef},
+    py_attrs::{self, Accessor, AttrDef, DescriptorKind},
     value::Value,
 };
 
@@ -33,19 +33,19 @@ pub(crate) enum BuiltinDescriptor {
     },
     ClassMethod(Value),
     StaticMethod(Value),
-    /// Dumps store the declaring type and name, not function pointers. After restore, each access
-    /// resolves the handlers in that type's table. `member` distinguishes the two Python descriptor types.
-    Native {
+    /// A class-level descriptor, never an instance-only field. Dumps retain the Python descriptor kind
+    /// and identify the handlers by declaring type and name rather than storing function pointers.
+    Accessor {
         owner: Type,
         name: StringId,
-        member: bool,
+        kind: DescriptorKind,
     },
 }
 
 impl BuiltinDescriptor {
     /// Even a read-only descriptor takes precedence over an entry in the instance dictionary.
     pub(crate) fn is_data(&self) -> bool {
-        matches!(self, Self::Property { .. } | Self::Native { .. })
+        matches!(self, Self::Property { .. } | Self::Accessor { .. })
     }
 
     /// Include every owned edge, including names installed by __set_name__, in cycle collection.
@@ -71,7 +71,7 @@ impl BuiltinDescriptor {
                 }
             }
             Self::ClassMethod(function) | Self::StaticMethod(function) => visit(function),
-            Self::Native { .. } => {}
+            Self::Accessor { .. } => {}
         }
     }
 
@@ -81,8 +81,10 @@ impl BuiltinDescriptor {
             Self::Property { .. } => Type::Property,
             Self::ClassMethod(_) => Type::ClassMethod,
             Self::StaticMethod(_) => Type::StaticMethod,
-            Self::Native { member: true, .. } => Type::MemberDescriptor,
-            Self::Native { member: false, .. } => Type::GetSetDescriptor,
+            Self::Accessor { kind, .. } => match kind {
+                DescriptorKind::Member => Type::MemberDescriptor,
+                DescriptorKind::GetSet => Type::GetSetDescriptor,
+            },
         }
     }
 }
@@ -165,8 +167,8 @@ fn allocate(descriptor: BuiltinDescriptor, vm: &VM<'_>) -> Value {
 }
 
 /// A class read exposes the descriptor without evaluating the getter.
-pub(crate) fn native_attribute(owner: Type, name: StringId, member: bool, vm: &VM<'_>) -> Value {
-    allocate(BuiltinDescriptor::Native { owner, name, member }, vm)
+pub(crate) fn accessor(owner: Type, name: StringId, kind: DescriptorKind, vm: &VM<'_>) -> Value {
+    allocate(BuiltinDescriptor::Accessor { owner, name, kind }, vm)
 }
 
 /// Resolve the saved name against its declaring type, not an override on the receiver.
@@ -210,11 +212,11 @@ fn protocol_get(id: HeapId, instance: &Value, owner: Option<&Value>, vm: &mut VM
             };
             Ok(CallResult::Value(BoundMethod::allocate(instance, func, vm.heap)))
         }
-        BuiltinDescriptor::Property { .. } | BuiltinDescriptor::Native { .. } if matches!(instance, Value::None) => {
+        BuiltinDescriptor::Property { .. } | BuiltinDescriptor::Accessor { .. } if matches!(instance, Value::None) => {
             vm.heap.inc_ref(id);
             Ok(CallResult::Value(Value::Ref(id)))
         }
-        BuiltinDescriptor::Native { owner, name, .. } => {
+        BuiltinDescriptor::Accessor { owner, name, .. } => {
             let (_, accessor) = native_access(*owner, *name, instance, vm)?;
             (accessor.get)(&mut instance.py_value(vm), vm).map(CallResult::Value)
         }
@@ -241,7 +243,7 @@ pub(crate) fn mutate(id: HeapId, object: &Value, value: Option<Value>, vm: &mut 
     let HeapData::BuiltinDescriptor(descriptor) = vm.heap.get(id) else {
         return Err(ExcType::type_error("invalid descriptor receiver"));
     };
-    if let BuiltinDescriptor::Native { owner, name, .. } = **descriptor {
+    if let BuiltinDescriptor::Accessor { owner, name, .. } = **descriptor {
         let (attr, accessor) = native_access(owner, name, object, vm)?;
         let (value, vm) = pending.into_parts();
         accessor.write(owner, &attr, object, value, vm)?;
@@ -414,7 +416,7 @@ impl HeapItem for BuiltinDescriptor {
                 }
             }
             Self::ClassMethod(function) | Self::StaticMethod(function) => function.py_dec_ref_ids(stack),
-            Self::Native { .. } => {}
+            Self::Accessor { .. } => {}
         }
     }
 }
@@ -434,8 +436,11 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BuiltinDescriptor> {
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _: &mut LazyHeapSet) -> RunResult<()> {
         match self.get(vm.heap) {
-            BuiltinDescriptor::Native { owner, name, member } => {
-                let kind = if *member { "member" } else { "attribute" };
+            BuiltinDescriptor::Accessor { owner, name, kind } => {
+                let kind = match kind {
+                    DescriptorKind::Member => "member",
+                    DescriptorKind::GetSet => "attribute",
+                };
                 Ok(write!(
                     f,
                     "<{kind} '{}' of '{}' objects>",
@@ -483,7 +488,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BuiltinDescriptor> {
                     _ => return Ok(None),
                 }
             }
-            BuiltinDescriptor::Native { owner, name: key, .. } => match name {
+            BuiltinDescriptor::Accessor { owner, name: key, .. } => match name {
                 "__name__" => return Ok(Some(CallResult::Value(Value::InternString(*key)))),
                 "__objclass__" => return Ok(Some(CallResult::Value(Value::from(*owner)))),
                 "__qualname__" => {

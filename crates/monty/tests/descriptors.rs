@@ -108,7 +108,12 @@ fn native_accessors_survive_restore() {
     .unwrap();
     restore_idle(repl)
         .feed_run(
-            "prec.__set__(ctx, 7)\nassert ctx.prec == 7\nassert prec.__get__(ctx) == 7\nassert real.__get__(2+3j) == 2",
+            "assert type(prec).__name__ == 'getset_descriptor'
+assert type(real).__name__ == 'member_descriptor'
+prec.__set__(ctx, 7)
+assert ctx.prec == 7
+assert prec.__get__(ctx) == 7
+assert real.__get__(2+3j) == 2",
             vec![],
             PrintWriter::Disabled,
         )

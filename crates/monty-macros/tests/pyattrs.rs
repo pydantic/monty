@@ -101,10 +101,9 @@ mod py_attrs {
     type Setter = for<'h> fn(&mut PyValue<'h>, Value, &mut VM<'h>) -> RunResult<()>;
 
     #[derive(Clone, Copy)]
-    pub enum AccessorKind {
+    pub enum DescriptorKind {
         GetSet,
         Member,
-        Instance,
     }
 
     #[derive(Clone, Copy)]
@@ -119,7 +118,7 @@ mod py_attrs {
     pub struct Accessor {
         pub get: Getter,
         pub set: Option<Setter>,
-        pub kind: AccessorKind,
+        pub descriptor: Option<DescriptorKind>,
     }
     pub fn invalid_receiver_error(_: StaticStrings) -> &'static str {
         "invalid receiver"
@@ -217,7 +216,7 @@ fn pairs_getter_and_setter_in_one_entry() {
     let Some(py_attrs::AttrDef::Accessor(py_attrs::Accessor {
         get,
         set: Some(set),
-        kind: py_attrs::AccessorKind::Member,
+        descriptor: Some(py_attrs::DescriptorKind::Member),
     })) = (FloatMethods::TABLE.lookup)(StaticStrings::Size)
     else {
         panic!("member getter/setter missing");
@@ -233,7 +232,7 @@ fn pairs_getter_and_setter_in_one_entry() {
     assert!(matches!(
         (FloatMethods::TABLE.lookup)(StaticStrings::InstanceValue),
         Some(py_attrs::AttrDef::Accessor(py_attrs::Accessor {
-            kind: py_attrs::AccessorKind::Instance,
+            descriptor: None,
             set: None,
             ..
         }))
@@ -241,7 +240,7 @@ fn pairs_getter_and_setter_in_one_entry() {
     assert!(matches!(
         (FloatMethods::TABLE.lookup)(StaticStrings::Other),
         Some(py_attrs::AttrDef::Accessor(py_attrs::Accessor {
-            kind: py_attrs::AccessorKind::GetSet,
+            descriptor: Some(py_attrs::DescriptorKind::GetSet),
             set: None,
             ..
         }))
