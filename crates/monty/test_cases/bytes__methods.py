@@ -1,3 +1,5 @@
+from collections import namedtuple
+
 # === bytes.decode() ===
 assert b'hello'.decode() == 'hello'
 assert b'hello'.decode('utf-8') == 'hello'
@@ -369,6 +371,49 @@ try:
 except OverflowError as exc:
     assert str(exc) == 'Python int too large to convert to C ssize_t'
 
+# === bytes.hex() separator validation ===
+for sep in ['', b'ab', [], 'éü']:
+    check_error(ValueError, 'sep must be length 1.', data.hex, sep=sep)
+for sep in ['ÿ', b'\xff']:
+    check_error(ValueError, 'sep must be ASCII.', data.hex, sep)
+check_error(TypeError, 'sep must be str or bytes.', data.hex, [1])
+check_error(TypeError, "object of type 'NoneType' has no len()", data.hex, None)
+check_error(TypeError, "hex() got an unexpected keyword argument 'unknown'", data.hex, unknown=1)
+check_error(TypeError, "argument for hex() given by name ('sep') and position (1)", data.hex, ':', sep=':')
+
+
+class BadSeparator:
+    def __len__(self):
+        raise RuntimeError('bad length')
+
+
+check_error(RuntimeError, 'bad length', data.hex, sep=BadSeparator())
+check_error(TypeError, "'NoneType' object cannot be interpreted as an integer", data.hex, BadSeparator(), None)
+
+
+# Adapted from CPython's BaseBytesTest.test_hex_separator_basics.
+# https://github.com/python/cpython/blob/3.14/Lib/test/test_bytes.py
+class GroupSize:
+    def __index__(self):
+        return -2
+
+
+for source in [b'', b'ab', b'abc']:
+    value = bytes(list(source))
+    assert value.hex(':', 0) == value.hex()
+    assert value.hex(b':', 1) == ':'.join(source[i : i + 1].hex() for i in range(len(source)))
+    for args in [(None,), (None, 0), (None, 2), (':', None), (b':', None)]:
+        try:
+            value.hex(*args)
+        except TypeError:
+            pass
+        else:
+            assert False, args
+assert b'abc'.hex(':', GroupSize()) == '6162:63'
+assert b'abc'.hex(bytes_per_sep=2) == '616263'
+assert b'abc'.hex(sep=':', bytes_per_sep=2) == '61:6263'
+check_error(TypeError, "'NoneType' object cannot be interpreted as an integer", b'abc'.hex, bytes_per_sep=None)
+
 # === bytes.fromhex() ===
 assert bytes.fromhex('deadbeef') == b'\xde\xad\xbe\xef'
 assert bytes.fromhex('DEADBEEF') == b'\xde\xad\xbe\xef'
@@ -443,6 +488,99 @@ assert b'hello'.endswith((b'hello', b'world'))
 assert b'abcdef'.startswith((b'bc', b'cd'), 1)
 assert b'abcdef'.endswith((b'de', b'cd'), 0, 5)
 
+# Adapted from CPython's BaseBytesTest.test_none_arguments and prefix/suffix tests.
+# https://github.com/python/cpython/blob/3.14/Lib/test/test_bytes.py
+data = b'abcabc'
+assert data.startswith(b'ab')
+assert data.endswith(b'bc')
+assert not data.startswith(b'bc')
+assert not data.endswith(b'ab')
+assert data.startswith((b'x', b'bc'), 1, 3)
+assert data.endswith((b'x', b'ab'), -6, -4)
+assert data.startswith(bytes(), None, None)
+assert data.endswith(bytes(), 6)
+assert not data.startswith(bytes(), 7)
+assert not data.endswith(bytes(), 2, 1)
+assert not data.startswith(())
+assert not data.endswith(())
+# A matching entry prevents inspection of later invalid tuple entries.
+assert data.startswith((b'a', None))
+assert data.endswith((b'c', 42))
+Pair = namedtuple('Pair', ['first', 'second'])
+assert data.startswith(Pair(b'x', b'ab'))
+assert data.endswith(Pair(b'x', b'bc'))
+assert data.startswith(Pair(b'a', None))
+assert data.endswith(Pair(b'c', None))
+for method in [data.startswith, data.endswith]:
+    for candidates in [(b'x', 97), Pair(b'x', 97)]:
+        check_error(TypeError, "a bytes-like object is required, not 'int'", method, candidates)
+    for candidate in [None, 97, 'a', [b'abc'], (None, b'a'), (b'x', (b'a',))]:
+        for end in [0, 6]:
+            try:
+                method(candidate, 0, end)
+            except TypeError:
+                pass
+            else:
+                assert False, (method, candidate, end)
+
+# === Integer and bytes-like search arguments ===
+# Adapted from CPython 3.14 Lib/test/test_bytes.py, BaseBytesTest search methods.
+# https://github.com/python/cpython/blob/3.14/Lib/test/test_bytes.py
+
+
+class Index:
+    def __init__(self, value):
+        self.value = value
+
+    def __index__(self):
+        return self.value
+
+
+class IntOnly:
+    def __int__(self):
+        return 105
+
+
+class RaisingIndex:
+    def __index__(self):
+        raise ZeroDivisionError('index failed')
+
+
+data = b'mississippi'
+for method, expected, bounded in [
+    ('find', 1, 7),
+    ('rfind', 10, 7),
+    ('count', 4, 1),
+    ('index', 1, 7),
+    ('rindex', 10, 7),
+]:
+    search = getattr(data, method)
+    check_error(TypeError, f'{method} expected at least 1 argument, got 0', search)
+    check_error(TypeError, f'bytes.{method}() takes no keyword arguments', search, 105, start=0)
+    for needle in [105, Index(105), b'i', bytes([105])]:
+        assert search(needle) == expected
+        assert search(needle, -5, -1) == bounded
+    for absent in [119, Index(119)]:
+        if method in ['index', 'rindex']:
+            check_error(ValueError, 'subsection not found', search, absent)
+        else:
+            assert search(absent) == (0 if method == 'count' else -1)
+    for value in [-1, 256, 2**100, -(2**100)]:
+        for needle in [value, Index(value)]:
+            check_error(ValueError, 'byte must be in range(0, 256)', search, needle, 100, 0)
+    for needle in [1.5, 'i', None, IntOnly()]:
+        message = f"argument should be integer or bytes-like object, not '{type(needle).__name__}'"
+        check_error(TypeError, message, search, needle)
+    check_error(TypeError, 'Index.__index__() must return an int, not str', search, Index('i'))
+    check_error(ZeroDivisionError, 'index failed', search, RaisingIndex())
+
+data = b'\x00\x01\xff\x01'
+assert data.find(False) == 0
+assert data.rfind(True) == 3
+assert data.count(True) == 2
+assert data.index(255) == 2
+assert data.rindex(Index(255)) == 2
+
 # === Empty-substring edge cases ===
 # Edge case: start == len (boundary) - this works
 assert b'hello'.find(b'', 5) == 5
@@ -478,25 +616,6 @@ for search in (
         assert False, 'expected TypeError'
     except TypeError as e:
         assert str(e) == 'slice indices must be integers or have an __index__ method'
-
-# === bytes.hex() separator validation ===
-for sep in ['', b'ab', [], 'éü']:
-    check_error(ValueError, 'sep must be length 1.', data.hex, sep=sep)
-for sep in ['ÿ', b'\xff']:
-    check_error(ValueError, 'sep must be ASCII.', data.hex, sep)
-check_error(TypeError, 'sep must be str or bytes.', data.hex, [1])
-check_error(TypeError, "object of type 'NoneType' has no len()", data.hex, None)
-check_error(TypeError, "hex() got an unexpected keyword argument 'unknown'", data.hex, unknown=1)
-check_error(TypeError, "argument for hex() given by name ('sep') and position (1)", data.hex, ':', sep=':')
-
-
-class BadSeparator:
-    def __len__(self):
-        raise RuntimeError('bad length')
-
-
-check_error(RuntimeError, 'bad length', data.hex, sep=BadSeparator())
-check_error(TypeError, "'NoneType' object cannot be interpreted as an integer", data.hex, BadSeparator(), None)
 
 # === bytes.decode() with errors argument ===
 # Valid errors values
