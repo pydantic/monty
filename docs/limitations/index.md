@@ -36,6 +36,7 @@ For compilation and runtime limits, see [resource limits](../resource-limits.md)
 - `@dataclass`, with the `eq=` and `frozen=` options only (every other option raises `NotImplementedError`),
     `field()` (with `default=...` / `default_factory=...`) and `__post_init__`, but no `fields()` or `asdict()`, plus host
     class instances passed in and out (and host classes the sandbox may instantiate when granted)
+- Mutable `bytearray` buffers; see [builtins.md](builtins.md#bytearray) for unsupported operations
 - List, dict and set comprehensions
 - `try` / `except` / `else` / `finally`, `raise ... from ...`
 - `IOError` and `EnvironmentError` as aliases of `OSError`; see [exceptions.md](exceptions.md) for the supported exception classes and constructor limitations.

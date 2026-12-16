@@ -47,6 +47,7 @@ suites = [
     "test_binascii.py",
     "test_bisect.py",
     "test_bool.py",
+    "test_bytes.py",
     "test_colorsys.py",
     "test_contains.py",
     "test_copy.py",
@@ -89,6 +90,7 @@ suites = [
     "test_unicode_identifiers.py",
 ]
 support = [
+    "test/string_tests.py",
     "test/support/__init__.py",
     "test/test_json/__init__.py",
     "test/test_string/__init__.py",

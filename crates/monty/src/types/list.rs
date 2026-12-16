@@ -30,7 +30,7 @@ use crate::{
         LazyHeapSet, Slice, Type, TypeRef,
         repr::repr_sequence_fmt,
         sequence::SequenceItems,
-        slice::{normalize_sequence_index, sequence_index_args, slice_collect_iterator},
+        slice::{normalize_sequence_index, sequence_index_args, slice_collect_iterator, slice_len},
     },
     value::{VALUE_SIZE, Value},
     vec_builder::VecBuilder,
@@ -67,8 +67,12 @@ impl<'h> ListBuilder<'h> {
         self.items.as_mut_slice().reverse();
     }
 
+    pub(crate) fn into_vec(self) -> Vec<Value> {
+        self.items.into_vec()
+    }
+
     pub(crate) fn finish(self, heap: &HeapReader<'h>) -> Value {
-        List::allocate(self.items.into_vec(), heap)
+        List::allocate(self.into_vec(), heap)
     }
 }
 
@@ -209,14 +213,7 @@ impl<'h> HeapReadMut<'h, List> {
 
         // Iteration may have changed the target list's length.
         let (start, stop, step) = slice.indices(self.get(vm.heap).len())?;
-        let count = if step > 0 && start < stop {
-            usize::try_from((stop - start - 1) / step + 1).expect("slice length fits usize")
-        } else if step < 0 && start > stop {
-            usize::try_from((start - stop - 1).unsigned_abs() / step.unsigned_abs() + 1)
-                .expect("slice length fits usize")
-        } else {
-            0
-        };
+        let count = slice_len(start, stop, step);
 
         // Only step 1 permits resizing; other steps require one value per selected position.
         if step != 1 && items.len() != count {
