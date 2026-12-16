@@ -1186,7 +1186,11 @@ The list of stdlib modules in `docs/limitations/index.md` must be updated if a n
     `make test-js` applies the TypeScript check.
 - `make docs` builds the site with `--strict`, which fails on a broken internal link or a
     page missing from the nav. `make docs-serve` previews it. Both first run
-    `make generate-api-docs`, which writes the gitignored `docs/api/rust/` pages; CI's
+    `make generate-api-docs`, which writes the gitignored `docs/api/rust/` pages.
+    It runs [`rustdoc-markdown`](https://github.com/pydantic/rustdoc-markdown), which
+    `.rustdoc-markdown.toml` configures. Install the tool with
+    `cargo install --locked --git https://github.com/pydantic/rustdoc-markdown`, then the nightly it
+    needs with `rustup toolchain install "$(rustdoc-markdown --toolchain)" --profile minimal`. CI's
     `publish-docs` job publishes those with `docs/` to the `docs-source` branch that
     pydantic.dev reads, and `make docs-dev` previews this checkout in a sibling
     `unified-docs` checkout.

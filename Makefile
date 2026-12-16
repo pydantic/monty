@@ -149,7 +149,10 @@ check-proto: generate-proto ## Verify monty-proto's checked-in code matches the 
 
 .PHONY: generate-api-docs
 generate-api-docs: ## Generate the Rust API reference into docs/api/rust/ (gitignored) from rustdoc JSON
-	cargo run -p monty-apidoc
+	@rustdoc-markdown --toolchain > /dev/null || (echo 'Please install rustdoc-markdown and the nightly it needs:'; \
+		echo '  cargo install --locked --git https://github.com/pydantic/rustdoc-markdown'; \
+		echo '  rustup toolchain install "$$(rustdoc-markdown --toolchain)" --profile minimal'; exit 1)
+	rustdoc-markdown --config .rustdoc-markdown.toml
 
 .PHONY: lint-py
 lint-py: dev-py-bindings ## Lint Python code with ruff
