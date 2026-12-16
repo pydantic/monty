@@ -1,4 +1,10 @@
-use std::{cell::OnceCell, convert::Infallible, fmt::Write, iter::once};
+use std::{
+    cell::{Cell, OnceCell},
+    convert::Infallible,
+    fmt::Write,
+    iter::once,
+    ptr,
+};
 
 use monty_types::MontyUuid;
 use smallvec::smallvec;
@@ -11,19 +17,19 @@ use crate::{
     annotations,
     args::ArgValues,
     boundary_uuid::create_uuid,
-    builtins::{BuiltinsFunctions, type_},
+    builtins::{Builtins, BuiltinsFunctions, type_},
     bytecode::{CallResult, VM},
     defer_drop,
     dump_upgrade::names::StoredNames,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     hash::{HashValue, identity_hash},
     heap::{
-        BorrowedHeapReadMut, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadMut,
-        HeapReader, heap_read_ref_as_field_mut,
+        BorrowedHeapReadMut, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapPayload,
+        HeapReadMut, HeapReader, heap_read_ref_as_field_mut,
     },
     intern::{Interns, StaticStrings, StringId},
     types::{Tuple, Union, str::PyStr, r#type::bind_init_subclass},
-    value::{EitherStr, Value},
+    value::{EitherStr, VALUE_SIZE, Value},
 };
 
 /// A user-defined class object created by a `class Foo: ...` statement.
@@ -56,6 +62,14 @@ pub(crate) struct Class {
     /// Recomputed on first use after restoring a dump.
     #[serde(skip)]
     is_metaclass: OnceCell<bool>,
+    /// CPython's allocation slot. A native `__new__` preserves the previous slot,
+    /// so the namespace alone cannot reconstruct it after reassignment.
+    #[serde(default)]
+    python_new: Cell<Option<bool>>,
+    /// A class decorator usually changes `__new__` before any subclasses exist.
+    /// After restore, conservatively check for descendants on the next change.
+    #[serde(skip)]
+    known_leaf: Cell<bool>,
     /// Boundary identity, generated lazily the first time the class (or one of
     /// its instances) crosses to the host; dumped with the heap so it stays
     /// stable across restores.
@@ -68,6 +82,16 @@ pub(crate) struct Class {
     /// User-defined members remain candidates because their types can acquire setter/deleter hooks.
     #[serde(default)]
     data_descriptor_free: bool,
+}
+
+/// Only bare native constructor wrappers preserve the existing slot.
+/// A staticmethod wrapping one still installs Python dispatch.
+fn native_new(value: &Value, vm: &VM<'_>) -> bool {
+    match value {
+        Value::Builtin(Builtins::Function(BuiltinsFunctions::ObjectNew)) => true,
+        Value::NativeMethod(method) => method.is_new(vm),
+        _ => false,
+    }
 }
 
 impl Class {
@@ -88,6 +112,13 @@ impl Class {
         mro: Box<[TypeRef]>,
         heap: &Heap,
     ) -> Self {
+        for base in &bases {
+            if let Some(id) = base.class_id()
+                && let HeapData::Class(parent) = heap.get(id)
+            {
+                parent.known_leaf.set(false);
+            }
+        }
         // A base can acquire a descriptor after the subclass is created.
         let local_only = !mro.iter().any(|base| matches!(base, TypeRef::Class(_)));
         let descriptor_free = local_only
@@ -105,6 +136,8 @@ impl Class {
             bases,
             is_metaclass: OnceCell::from(mro.contains(&TypeRef::Native(Type::Type))),
             mro,
+            python_new: Cell::new(None),
+            known_leaf: Cell::new(true),
             uuid: None,
             descriptor_free,
             data_descriptor_free,
@@ -155,6 +188,52 @@ impl Class {
         *self
             .is_metaclass
             .get_or_init(|| self.mro.contains(&TypeRef::Native(Type::Type)))
+    }
+
+    /// New classes inherit the primary base's slot unless a Python allocator is visible.
+    /// Walk bases iteratively when restoring older dumps without slots.
+    pub(crate) fn uses_python_new(&self, vm: &VM<'_>) -> RunResult<bool> {
+        if let Some(cached) = self.python_new.get() {
+            return Ok(cached);
+        }
+        let mut class = self;
+        let tracker = vm.heap.tracker();
+        let mut visited = 0;
+        let mut poll = || {
+            let index = visited;
+            visited += 1;
+            tracker.check_time_every(index)
+        };
+        let dispatch = loop {
+            poll()?;
+            let member = class.try_lookup("__new__", vm.heap, vm.interns, |_| poll())?;
+            if member.is_some_and(|value| !native_new(value, vm)) {
+                break true;
+            }
+            let Some(base) = class.bases.first().and_then(|base| base.class_id()) else {
+                break false;
+            };
+            class = Self::from_heap_data(vm.heap.get(base)).expect("Python base class");
+            if let Some(cached) = class.python_new.get() {
+                break cached;
+            }
+        };
+        self.python_new.set(Some(dispatch));
+        Ok(dispatch)
+    }
+
+    /// A Python member selects dynamic dispatch. A native wrapper, including
+    /// `object.__new__` after deletion, leaves the current slot alone.
+    fn update_new_slot(&self, vm: &VM<'_>) -> RunResult<()> {
+        if self.python_new.get() == Some(false) {
+            let member = self.try_lookup("__new__", vm.heap, vm.interns, |i| {
+                vm.heap.tracker().check_time_every(i)
+            })?;
+            if member.is_some_and(|value| !native_new(value, vm)) {
+                self.python_new.set(Some(true));
+            }
+        }
+        Ok(())
     }
 
     /// The direct bases (`__bases__`); empty means `(object,)`.
@@ -217,6 +296,19 @@ impl Class {
     }
 }
 
+/// Whether construction calls the most derived class's `__new__` member.
+pub(crate) fn uses_python_new(class_id: HeapId, vm: &VM<'_>) -> RunResult<bool> {
+    Class::from_heap_data(vm.heap.get(class_id))
+        .expect("Python class")
+        .uses_python_new(vm)
+}
+
+/// Explicitly assigning `object.__init__` restores the default initializer.
+pub(crate) fn init_override<'v>(class_id: HeapId, vm: &'v VM<'_>) -> Option<&'v Value> {
+    super::instance::class_lookup(class_id, "__init__", vm.heap, vm.interns)
+        .filter(|value| !matches!(value, Value::Builtin(Builtins::Function(BuiltinsFunctions::ObjectInit))))
+}
+
 impl<'h> HeapReadMut<'h, Class> {
     /// Borrows the inline namespace for reader-gated attribute mutation.
     fn namespace_mut(&self) -> BorrowedHeapReadMut<'_, 'h, Dict> {
@@ -238,6 +330,7 @@ impl<'h> HeapReadMut<'h, Class> {
             self.get_mut(vm.heap).data_descriptor_free = false;
         }
         match name.as_str(vm) {
+            Some("__new__") => self.change_new(Some((name, value)), vm),
             Some("__bases__" | "__class__") => {
                 [name, value].drop_with(vm);
                 Err(ExcType::type_error("type controls __class__ and __bases__"))
@@ -279,9 +372,91 @@ impl<'h> HeapReadMut<'h, Class> {
 
     /// Removes a class attribute, returning it for the caller to drop.
     ///
-    /// Only `@dataclass` needs this, to clear the `field()` object a class body
-    /// bound for a factory-only field — CPython's decorator `delattr`s it.
+    /// Used by `delattr` and by the dataclass decorator for factory-only fields.
     pub fn pop_attr(&self, name: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        if name.as_str(vm) == Some("__new__") {
+            self.change_new(None, vm)
+        } else {
+            self.remove_member(name, vm)
+        }
+    }
+
+    /// Preserve the old slot before changing the MRO lookup result, including for
+    /// classes restored from dumps that predate allocation slots.
+    fn change_new(&self, replacement: Option<(Value, Value)>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        let mut pending = DropGuard::new(replacement, vm);
+        let vm = pending.ctx();
+        let class = self.get(vm.heap);
+        class.uses_python_new(vm)?;
+        let classes = if class.known_leaf.get() {
+            Vec::new()
+        } else {
+            self.object_allocators(vm)?
+        };
+        let (replacement, vm) = pending.into_parts();
+        defer_drop!(classes, vm);
+        let previous = if let Some((name, value)) = replacement {
+            self.namespace_mut().set(name, value, vm)?
+        } else {
+            self.remove_member(
+                &Value::InternString(vm.interns.intern_static(StaticStrings::DunderNew)),
+                vm,
+            )?
+        };
+        let mut previous = DropGuard::new(previous, vm);
+        let vm = previous.ctx();
+        self.get(vm.heap).update_new_slot(vm)?;
+        for (i, value) in classes.iter().enumerate() {
+            vm.heap.tracker().check_time_every(i)?;
+            value
+                .get_as::<Class>(vm.heap)
+                .expect("held class")
+                .update_new_slot(vm)?;
+        }
+        Ok(previous.into_inner())
+    }
+
+    /// Monty has no subclass registry. Scan live classes only on `__new__` writes,
+    /// retaining descendants that can still switch to Python dispatch.
+    fn object_allocators(&self, vm: &mut VM<'h>) -> RunResult<Vec<Value>> {
+        let mut classes = DropGuard::new(Vec::new(), vm);
+        let (values, vm) = classes.as_parts_mut();
+        let target = self.get(vm.heap);
+        let tracker = vm.heap.tracker();
+        for index in 0..vm.heap.size() {
+            tracker.check_time_every(index)?;
+            let id = HeapId::from_index(index);
+            let slot = vm.heap.read_ptr(id);
+            if slot.try_entry(vm.heap).is_none() {
+                continue;
+            }
+            let HeapData::Class(class) = slot.data(vm.heap) else {
+                continue;
+            };
+            if class.python_new.get() == Some(true) {
+                continue;
+            }
+            let mut affected = false;
+            for (i, ancestor) in class.ancestors().iter().enumerate() {
+                tracker.check_time_every(i)?;
+                if let TypeRef::Class(base) = ancestor
+                    && matches!(vm.heap.get(*base), HeapData::Class(parent) if ptr::eq(target, parent.as_ref()))
+                {
+                    affected = true;
+                    break;
+                }
+            }
+            if affected && !class.uses_python_new(vm)? {
+                tracker.check_growth(values.len(), values.capacity(), VALUE_SIZE)?;
+                vm.heap.inc_ref(id);
+                values.push(Value::Ref(id));
+            }
+        }
+        Ok(classes.into_inner())
+    }
+
+    /// Remove a namespace entry and release its key.
+    fn remove_member(&self, name: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         Ok(self.namespace_mut().pop(name, vm)?.map(|(key, value)| {
             key.drop_with(vm);
             value

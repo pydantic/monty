@@ -22,7 +22,7 @@ use crate::{
     py_attrs::PyAttrs,
     py_value::PyValue,
     types::{
-        LazyHeapSet, Type, TypeRef,
+        Dict, LazyHeapSet, Type, TypeRef,
         hash_table::{CloneTableEntry, Live, PyHashTable, TableCursor, TableEntry, TableProbe, TableSource, TableWalk},
         key_hash::{HashRole, hash_as, set_element_hash},
         repr::repr_items_fmt,
@@ -924,6 +924,12 @@ impl Set {
         // only the iterator path below takes it back.
         let mut guard = DropGuard::new(iterable, vm);
         let (iterable, vm) = guard.as_parts();
+        if iterable.py_type(vm) == Type::Dict {
+            let mut result = DropGuard::new(Self::new(), vm);
+            let (set, vm) = result.as_parts_mut();
+            vm.heap.protect_mut(set).extend_dict_keys(iterable, vm)?;
+            return Ok(result.into_inner());
+        }
         let storage = copy_storage_from_set(iterable, vm)?;
         if let Some(storage) = storage {
             return Ok(Self(storage));
@@ -1125,6 +1131,10 @@ impl<'h> HeapReadMut<'h, Set> {
 
     /// Updates from a snapshotted set or an arbitrary iterable.
     fn hr_update(&self, other: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        if other.py_type(vm) == Type::Dict {
+            defer_drop!(other, vm);
+            return self.extend_dict_keys(other, vm);
+        }
         // Empty set updates retain nothing and run no callbacks.
         if borrow_set_storage(&other, vm.heap).is_some_and(SetStorage::is_empty) {
             other.drop_with(vm);
@@ -1147,6 +1157,17 @@ impl<'h> HeapReadMut<'h, Set> {
         // Arbitrary iterables must finish collecting before the destination is mutated.
         let mut temp_set = Set::from_iterable(other, vm)?;
         self.extend_from_entries(temp_set.0.table.take_entries(), vm)
+    }
+
+    /// CPython reuses hashes for exact dictionaries but iterates dict subclasses.
+    fn extend_dict_keys(&self, source: &Value, vm: &mut VM<'h>) -> RunResult<()> {
+        let dict = source.read_as::<Dict>(vm.heap).expect("exact dict");
+        let iter = dict.iter(vm)?;
+        defer_drop_mut!(iter, vm);
+        while let Some((key, hash)) = iter.next_hashed_key(vm)? {
+            self.add_with_hash(key, hash, vm)?;
+        }
+        Ok(())
     }
 
     /// Inserts owned entries in order, releasing any that are left if one fails.
@@ -1495,7 +1516,10 @@ impl FrozenSet {
     /// - `frozenset(iterable)` creates a frozenset from any iterable (list, tuple, set, dict, range, str, bytes)
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         // Just frozenset()
-        let Some(source) = args.get_zero_one_arg("frozenset", vm.heap)? else {
+        let Some(source) = args
+            .reject_kwargs("frozenset", vm.heap)?
+            .get_zero_one_arg("frozenset", vm.heap)?
+        else {
             return Ok(CallResult::Value(Value::allocate(Self::new(), vm.heap)));
         };
 
@@ -1864,6 +1888,11 @@ pub(crate) struct PyFrozenSetImpl;
 impl<'heap> PyAttrs<'heap> for PyFrozenSetImpl {
     type Receiver = HeapObjectRead<'heap, FrozenSet>;
 
+    #[pystaticmethod(DunderNew)]
+    fn __new__(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        Type::FrozenSet.native_new(args, vm)
+    }
+
     #[pymethod(DunderContains)]
     fn __contains__<'h>(
         this: &mut HeapObjectRead<'h, FrozenSet>,
@@ -1952,6 +1981,31 @@ pub(crate) struct PySetImpl;
 #[pyattrs(pytrait_adapters(__iter__))]
 impl<'heap> PyAttrs<'heap> for PySetImpl {
     type Receiver = HeapObjectRead<'heap, Set>;
+
+    #[pystaticmethod(DunderNew)]
+    fn __new__(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        Type::Set.native_new(args, vm)
+    }
+
+    #[pymethod(DunderInit)]
+    fn __init__<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        let source = args.reject_kwargs("set", vm.heap)?.get_zero_one_arg("set", vm.heap)?;
+        this.clear(vm);
+        if let Some(source) = source {
+            if source.py_type(vm) == Type::Dict || borrow_set_storage(&source, vm.heap).is_some() {
+                this.hr_update(source, vm)?;
+            } else {
+                // A failed initialization leaves the successfully inserted prefix visible.
+                let iterator = source.into_py_iter(vm)?.require_synchronous(vm)?;
+                defer_drop!(iterator, vm);
+                let mut iterator = iterator.read(vm);
+                while let Some(item) = iterator.py_next(vm)? {
+                    this.add(item, vm)?;
+                }
+            }
+        }
+        Ok(Value::None)
+    }
 
     #[pymethod(DunderContains)]
     fn __contains__<'h>(this: &mut HeapObjectRead<'h, Set>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {

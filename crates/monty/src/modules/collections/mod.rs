@@ -94,24 +94,9 @@ def __monty_counter(object, extras, counter_type):
 /// Reached via [`Type::call`](crate::types::Type::call) — `collections.Counter`
 /// is exposed as the type object, so `type(c) is Counter` holds.
 pub(crate) fn counter_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let (mut pos, kwargs) = args.into_parts();
-    let total = pos.len();
-
-    // Counter accepts at most one positional (the iterable/mapping).
-    if total > 1 {
-        pos.drop_with(vm);
-        kwargs.drop_with(vm);
-        return Err(ExcType::type_error_too_many_positional_range(
-            "Counter.__init__",
-            1,
-            2,
-            total + 1,
-            0,
-        ));
-    }
-
+    let DictInitArgs { source, extras: kwargs } = counter::init_args(args, vm)?;
     // Counter() or Counter(None), with optional keyword counts
-    let source = match pos.next() {
+    let source = match source {
         None | Some(Value::None) => return counter_init_sync(vm, None, kwargs).map(CallResult::Value),
         Some(source) => source,
     };

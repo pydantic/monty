@@ -1022,7 +1022,12 @@ fn native_static_methods_survive_restore() {
     let mut session = repl();
     session
         .feed_run(
-            "make = ''.maketrans\nallocate = object.__new__\nkeys = {make: 1, allocate: 2}",
+            r"
+make = ''.maketrans
+allocate = object.__new__
+integer = int.__new__
+keys = {make: 1, allocate: 2, integer: 3, bool.__new__: 4}
+",
             vec![],
             PrintWriter::Disabled,
         )
@@ -1034,6 +1039,97 @@ assert make is str.maketrans and keys[str.maketrans] == 1
 assert make('a', 'b') == {97: 98}
 assert allocate is object.__new__ and keys[object.__new__] == 2
 assert type(allocate(object)) is object
+assert integer is int.__new__ and integer.__self__ is int
+assert keys[int.__new__] == 3 and keys[bool.__new__] == 4
+assert integer(int, 'ff', 16) == 255
+",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+}
+
+#[test]
+fn tuple_new_does_not_suggest_a_missing_namedtuple_allocator() {
+    repl()
+        .feed_run(
+            r"
+from collections import namedtuple
+Point = namedtuple('Point', 'x y')
+try:
+    tuple.__new__(Point, (1, 2))
+except TypeError as exc:
+    assert str(exc) == 'tuple.__new__(Point) is not supported'
+else:
+    raise AssertionError
+assert Point._make((1, 2)) == Point(1, 2)
+",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+}
+
+#[test]
+fn allocation_slot_history_survives_restore() {
+    let mut session = repl();
+    session
+        .feed_run(
+            r"
+class Base:
+    pass
+
+class Child(Base):
+    pass
+
+Plain = type('Plain', (), {'__new__': int.__new__})
+class PlainChild(Plain):
+    pass
+
+Base.__new__ = lambda cls: 42
+Base.__new__ = int.__new__
+
+def check():
+    assert Base.__new__ is Child.__new__ is Plain.__new__
+    assert type(Plain()) is Plain
+    for cls in (Base, Child):
+        try:
+            cls()
+        except TypeError as exc:
+            name = cls.__name__
+            assert str(exc) == f'int.__new__({name}): {name} is not a subtype of int'
+        else:
+            raise AssertionError
+
+check()
+",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    restore_idle(session)
+        .feed_run(
+            r"
+check()
+Plain.__new__ = lambda cls: 43
+assert PlainChild() == 43
+del Base.__new__
+instance = Child()
+instance.__new__ = 7
+assert instance.__new__ == 7
+del instance.__new__
+Child.x = 1
+assert Child.x == 1
+delattr(Child, 'x')
+assert not hasattr(Child, 'x')
+
+def init(self):
+    self.value = 42
+
+setattr(Child, '__init__', init)
+assert Child().value == 42
+delattr(Child, '__init__')
+assert not hasattr(Child(), 'value')
 ",
             vec![],
             PrintWriter::Disabled,

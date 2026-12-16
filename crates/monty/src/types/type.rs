@@ -225,6 +225,62 @@ impl Type {
         ExcType::attribute_error_type(self.name(), attr.as_str(vm))
     }
 
+    /// Native `__new__` takes an explicit class even when read through an instance.
+    /// Only classes whose native layout we can construct may use this allocator.
+    pub(crate) fn native_new(self, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        let owner = self.name();
+        let (cls, args) = py_attrs::take_receiver(args).map_err(|args| {
+            args.drop_with(vm);
+            ExcType::type_error(format!("{owner}.__new__(): not enough arguments"))
+        })?;
+        defer_drop!(cls, vm);
+        let Some(class) = TypeRef::from_value(cls, vm.heap) else {
+            args.drop_with(vm);
+            return Err(ExcType::type_error(format_args!(
+                "{owner}.__new__(X): X is not a type object ({})",
+                cls.py_type_name(vm)
+            )));
+        };
+
+        // Mutable containers consume their arguments in __init__. The two native
+        // dict subclasses inherit dict.__new__ but need their own empty storage.
+        if let TypeRef::Native(ty) = class
+            && (ty == self || (self == Self::Dict && matches!(ty, Self::Counter | Self::DefaultDict)))
+        {
+            if matches!(self, Self::List | Self::Dict | Self::Set) {
+                args.drop_with(vm);
+                return ty.call(vm, ArgValues::Empty);
+            }
+            // Direct int() and str() calls use vectorcall's positional arity
+            // errors. Explicit __new__ goes through the clinic parser instead.
+            let max = match self {
+                Self::Int => 2,
+                Self::Str => 3,
+                _ => return self.call(vm, args),
+            };
+            let count = args.count();
+            if count > max && !args.has_kwargs() {
+                args.drop_with(vm);
+                return Err(ExcType::type_error_method_at_most(owner, max, count, false));
+            }
+            return self.call(vm, args);
+        }
+
+        args.drop_with(vm);
+        let name = class.name(vm.heap, vm.interns);
+        if self == Self::Int && class == Self::Bool {
+            Err(ExcType::type_error("int.__new__(bool) is not safe, use bool.__new__()"))
+        } else if class.is_subclass_of(self.into(), vm.heap) {
+            Err(ExcType::type_error(format_args!(
+                "{owner}.__new__({name}) is not supported"
+            )))
+        } else {
+            Err(ExcType::type_error(format_args!(
+                "{owner}.__new__({name}): {name} is not a subtype of {owner}"
+            )))
+        }
+    }
+
     /// Calls this type as a constructor (e.g., `list(x)`, `int(x)`).
     ///
     /// Iterator acquisition and truth testing may suspend in user code.
@@ -271,7 +327,10 @@ const CALLABLE_TYPES: [Type; 17] = [
 
 /// `float(x=0.0, /)`: numeric coercion, then str/bytes parsing.
 pub(crate) fn float_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let Some(v) = args.get_zero_one_arg("float", vm.heap)? else {
+    let Some(v) = args
+        .reject_kwargs("float", vm.heap)?
+        .get_zero_one_arg("float", vm.heap)?
+    else {
         return Ok(Value::Float(0.0));
     };
     defer_drop!(v, vm);

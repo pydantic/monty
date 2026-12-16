@@ -94,6 +94,11 @@ impl NativeMethod {
         self.is_static
     }
 
+    /// Native allocators take an explicit class and report their owner as `__self__`.
+    pub(crate) fn is_new(self, vm: &VM<'_>) -> bool {
+        self.is_static && vm.interns.static_string(self.name) == Some(StaticStrings::DunderNew)
+    }
+
     /// Whether this value implements `__get__`.
     ///
     /// Looking up a static method such as `str.maketrans` already returns the underlying
@@ -155,6 +160,9 @@ impl NativeMethod {
             "__name__" => Value::InternString(self.name),
             "__qualname__" => self.qualname(self.owner.dunder_name(), vm),
             "__objclass__" if self.is_descriptor() => Value::from(self.owner),
+            // __new__ reports its defining class even though callers pass cls explicitly.
+            "__self__" if self.is_new(vm) => Value::from(self.owner),
+            "__module__" if self.is_new(vm) => Value::None,
             // CPython exposes `str.maketrans` and `bytes.maketrans` as functions in
             // `builtins` with no bound receiver. Monty omits their native docstrings.
             "__self__" | "__doc__" if self.is_static => Value::None,
@@ -212,6 +220,9 @@ pub(crate) fn call_unbound<'h>(
         Ok(parts) => parts,
         Err(args) => {
             args.drop_with(vm);
+            if attr.static_string(vm) == Some(StaticStrings::DunderInit) {
+                return Err(ExcType::init_missing_receiver(owner.name()));
+            }
             return Err(ExcType::type_error(format!(
                 "unbound method {}.{}() needs an argument",
                 owner.dunder_name(),
@@ -224,7 +235,19 @@ pub(crate) fn call_unbound<'h>(
     // The guard owns the receiver until after the view drops.
     let mut view = receiver.py_value(vm);
     let receiver_type = view.py_type(vm);
-    check_receiver(owner, attr, receiver_type, &view, vm)?;
+    if receiver_type != owner {
+        if attr.static_string(vm) == Some(StaticStrings::DunderInit) {
+            if !receiver_type.is_subclass_of(owner.into(), vm.heap) {
+                return Err(ExcType::type_error(format!(
+                    "descriptor '__init__' requires a '{}' object but received a '{}'",
+                    owner.name(),
+                    view.py_type_name(vm)
+                )));
+            }
+        } else {
+            check_receiver(owner, attr, receiver_type, &view, vm)?;
+        }
+    }
     let args = mem::replace(args, ArgValues::Empty);
     if receiver_type == owner {
         // The handler can use the native view already opened for the type check.

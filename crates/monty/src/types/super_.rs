@@ -100,7 +100,7 @@ fn implicit_super_args<'a>(vm: &'a VM<'_>) -> RunResult<(TypeRef, &'a Value)> {
 }
 
 /// Resolves the type whose MRO to search: a subclass receiver itself, or an instance's type.
-fn supercheck(start: TypeRef, receiver: &Value, vm: &VM<'_>) -> RunResult<TypeRef> {
+pub(crate) fn supercheck(start: TypeRef, receiver: &Value, vm: &VM<'_>) -> RunResult<TypeRef> {
     let class_receiver = TypeRef::from_value(receiver, vm.heap);
     if let Some(ty) = class_receiver
         && ty.is_subclass_of(start, vm.heap)

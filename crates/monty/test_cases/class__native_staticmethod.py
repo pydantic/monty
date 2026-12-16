@@ -6,10 +6,17 @@ assert binary is b'abc'.maketrans
 assert text is not binary
 assert type(text) is type(len)
 assert text.__self__ is binary.__self__ is None
+assert text.__module__ == binary.__module__ == 'builtins'
+text_repr = repr(text)
+assert text_repr.startswith('<built-in method maketrans of type object at 0x')
+assert text_repr.endswith('>')
+assert int(text_repr.rsplit(' at ', 1)[1][:-1], 16) == id(str)
 assert text.__name__ == 'maketrans'
 assert text.__qualname__ == 'str.maketrans'
 assert binary.__qualname__ == 'bytes.maketrans'
 assert not hasattr(text, '__get__')
+assert not hasattr(binary, '__get__')
+assert hasattr(list.append, '__get__')
 assert not hasattr(text, '__objclass__')
 assert text('a', 'b') == {97: 98}
 assert b'abc'.translate(binary(b'a', b'b')) == b'bbc'

@@ -853,6 +853,11 @@ pub(crate) struct PyIntImpl;
 impl<'h> PyAttrs<'h> for PyIntImpl {
     type Receiver = PyInt<'h>;
 
+    #[pystaticmethod(DunderNew)]
+    fn __new__(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        Type::Int.native_new(args, vm)
+    }
+
     #[pymethod(BitLength)]
     fn bit_length<'a>(integer: &PyInt<'a>, args: ArgValues, vm: &mut VM<'a>) -> RunResult<Value> {
         args.check_zero_args("int.bit_length", vm.heap)?;

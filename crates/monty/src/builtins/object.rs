@@ -16,7 +16,9 @@ use crate::{
     heap::{DropWithContext, HeapData, HeapId, HeapObjectRead, HeapRead},
     py_attrs::PyAttrs,
     types::{
-        BoundMethod, Dict, Instance, PyTrait, Type, TypeRef, instance::class_defines, str::PyStr,
+        BoundMethod, Dict, Instance, PyTrait, Type, TypeRef,
+        class::{init_override, uses_python_new},
+        str::PyStr,
         r#type::bind_init_subclass,
     },
     value::Value,
@@ -187,12 +189,12 @@ pub(crate) fn builtin_object_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<
         }
     };
     if excess {
-        if class_defines(class_id, "__new__", vm) {
+        if uses_python_new(class_id, vm)? {
             return Err(ExcType::type_error(
                 "object.__new__() takes exactly one argument (the type to instantiate)",
             ));
         }
-        if !class_defines(class_id, "__init__", vm) {
+        if init_override(class_id, vm).is_none() {
             return Err(takes_no_arguments(class_id, vm));
         }
     }
@@ -222,9 +224,7 @@ pub(crate) fn builtin_object_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult
     args.drop_with(vm);
     kwargs.drop_with(vm);
     let Some(instance) = instance else {
-        return Err(ExcType::type_error(
-            "descriptor '__init__' of 'object' object needs an argument",
-        ));
+        return Err(ExcType::init_missing_receiver("object"));
     };
     defer_drop!(instance, vm);
     if !excess {
@@ -232,9 +232,9 @@ pub(crate) fn builtin_object_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult
     }
     match instance.py_type(vm) {
         TypeRef::Class(class_id) if matches!(vm.heap.get(class_id), HeapData::Class(_)) => {
-            if class_defines(class_id, "__init__", vm) {
+            if init_override(class_id, vm).is_some() {
                 Err(init_takes_one_argument("object"))
-            } else if class_defines(class_id, "__new__", vm) {
+            } else if uses_python_new(class_id, vm)? {
                 Ok(Value::None)
             } else {
                 let name = TypeRef::Class(class_id).name(vm.heap, vm.interns);

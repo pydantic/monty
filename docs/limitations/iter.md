@@ -11,6 +11,8 @@ and `collections.defaultdict()` can suspend while consuming an iterable.
 On the suspendable path, `tuple()` builds a temporary list, `frozenset()` builds a temporary set, and `bytes()` fills
 a temporary byte buffer.
 
+`dict.update()` and explicit container `__init__` calls consume their inputs without yielding to the host.
+
 A `map()` or `filter()` callback can suspend when the consumer supports suspension while advancing the adaptor.
 Synchronous consumers such as `sum()`, `sorted()`, and `itertools.islice()` drive inputs without yielding to the host.
 A host call made in a Python iterator method, generator body, or callback they drive raises `NotImplementedError`
@@ -21,6 +23,9 @@ inside that Python code.
 - `iter(callable, sentinel)` calls `callable` synchronously. An external or OS call raises `NotImplementedError`.
 
 ## Other differences
+
+- `dict()`, `collections.defaultdict()`, their explicit initializers and `dict.update()` treat custom mappings as
+    iterables of pairs instead of reading `keys()` and `__getitem__()`.
 
 - The vendored type stub is upstream typeshed's verbatim, so `-t` accepts `iter(obj)` for an object with only
     `__getitem__`; Monty has no `__getitem__` iteration fallback and raises `TypeError` at runtime.
