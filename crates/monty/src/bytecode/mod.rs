@@ -25,7 +25,8 @@ pub use compiler::Compiler;
 #[cfg(test)]
 pub(crate) use op::opcode_operand_shapes_fingerprint;
 pub(crate) use op::{
-    IMPORT_STAR_LOAD, IMPORT_STAR_NAMES, NAME_CALLABLE, NAME_GLOBAL_ONLY, NAME_REQUIRE_BINDING, Opcode,
+    IMPORT_STAR_LOAD, IMPORT_STAR_NAMES, NAME_CALLABLE, NAME_CLASS, NAME_CLASS_CELL, NAME_GLOBAL_ONLY, NAME_IF_MISSING,
+    NAME_REQUIRE_BINDING, Opcode,
 };
 pub(crate) use vm::{
     CallResult, ContainsVM, ExecutionState, FrameGlobals, FrameNamespace, Generator, MissingNames, ModuleCache,
