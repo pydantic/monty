@@ -12,6 +12,7 @@ use super::{
     bytes::{PyBytes, index_byte},
     iter::{checked_preallocation_hint, collect_owned_iterable},
     list::ListBuilder,
+    sequence::SequenceItems,
     slice::{SearchRange, search_range_with_len, slice_len},
 };
 use crate::{
@@ -502,7 +503,7 @@ fn bytes_rindex<'h>(bytes: &BytesView<'_, 'h>, args: ArgValues, vm: &mut VM<'h>)
     bytes_search(bytes, args, Search::Rindex, vm)
 }
 
-/// Convert the bounds before the needle, keeping all arguments alive during the scan.
+/// Convert the bounds before the needle and keep its owner alive throughout the scan.
 fn bytes_search<'h>(bytes: &BytesView<'_, 'h>, args: ArgValues, search: Search, vm: &mut VM<'h>) -> RunResult<Value> {
     let name = match search {
         Search::Count => "bytes.count",
@@ -511,16 +512,20 @@ fn bytes_search<'h>(bytes: &BytesView<'_, 'h>, args: ArgValues, search: Search, 
         Search::Index => "bytes.index",
         Search::Rindex => "bytes.rindex",
     };
-    let pos = args.into_pos_only(name, vm.heap)?;
-    defer_drop!(pos, vm);
-    let (sub, range) = search_args(name, bytes, pos.as_slice(), vm)?;
+    let (sub, range) = search_args(name, bytes, args, vm)?;
+    defer_drop!(sub, vm);
     let single;
     let needle = if let Some(index) = sub.py_index_impl_sync(vm)? {
         defer_drop!(index, vm);
         single = [byte_value(index, vm)?];
         &single[..]
     } else {
-        extract_bytes_only(sub, vm)?
+        sub.as_bytes(vm).ok_or_else(|| {
+            ExcType::type_error(format_args!(
+                "argument should be integer or bytes-like object, not '{}'",
+                sub.py_type_name(vm)
+            ))
+        })?
     };
 
     let data = bytes.get(vm.heap);
@@ -550,50 +555,60 @@ fn bytes_search<'h>(bytes: &BytesView<'_, 'h>, args: ArgValues, search: Search, 
     }
 }
 
+/// Positional arguments shared by substring and prefix/suffix searches.
+#[derive(FromArgs)]
+#[from_args(name = dynamic, style = unpack)]
+struct BytesSearchArgs {
+    #[from_args(pos_only)]
+    sub: Value,
+    #[from_args(pos_only, default)]
+    start: Option<Value>,
+    #[from_args(pos_only, default)]
+    end: Option<Value>,
+}
+
 /// Convert bounds in argument order before normalizing them.
-fn search_args<'a, 'h>(
-    name: &str,
+fn search_args<'h>(
+    name: &'static str,
     bytes: &BytesView<'_, 'h>,
-    pos: &'a [Value],
+    args: ArgValues,
     vm: &mut VM<'h>,
-) -> RunResult<(&'a Value, SearchRange)> {
-    match pos {
-        [value, bounds @ ..] if bounds.len() <= 2 => {
-            let range = search_range_with_len(bounds.first(), bounds.get(1), |vm| bytes.get(vm.heap).len(), vm)?;
-            Ok((value, range))
-        }
-        [] => Err(ExcType::type_error_at_least(name, 1, 0)),
-        _ => Err(ExcType::type_error_at_most(name, 3, pos.len())),
-    }
+) -> RunResult<(Value, SearchRange)> {
+    // CPython qualifies the method name only for keyword errors.
+    let args = args.reject_kwargs(name, vm.heap)?;
+    let method = name.strip_prefix("bytes.").unwrap_or(name);
+    let BytesSearchArgs { sub, start, end } = BytesSearchArgs::from_args(args, vm, method)?;
+    defer_drop!(start, vm);
+    defer_drop!(end, vm);
+    let mut sub = DropGuard::new(sub, vm);
+    let range = search_range_with_len(start.as_ref(), end.as_ref(), |vm| bytes.get(vm.heap).len(), sub.ctx())?;
+    Ok((sub.into_inner(), range))
 }
 
 /// Implements Python's `bytes.startswith(prefix[, start[, end]])` method.
 ///
 /// Accepts a bytes-like prefix or a tuple of them, stopping at the first match.
 fn bytes_startswith<'h>(bytes: &BytesView<'_, 'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-    bytes_tailmatch("startswith", bytes, args, false, vm)
+    bytes_tailmatch("bytes.startswith", bytes, args, false, vm)
 }
 
 /// Implements Python's `bytes.endswith(suffix[, start[, end]])` method.
 ///
 /// Accepts a bytes-like suffix or a tuple of them, stopping at the first match.
 fn bytes_endswith<'h>(bytes: &BytesView<'_, 'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-    bytes_tailmatch("endswith", bytes, args, true, vm)
+    bytes_tailmatch("bytes.endswith", bytes, args, true, vm)
 }
 
 /// Borrows buffers after bound callbacks and validates tuple items only until a match.
 fn bytes_tailmatch<'h>(
-    method: &str,
+    name: &'static str,
     bytes: &BytesView<'_, 'h>,
     args: ArgValues,
     suffix: bool,
     vm: &mut VM<'h>,
 ) -> RunResult<Value> {
-    let qualified_method = format!("bytes.{method}");
-    let pos = args.into_pos_only(&qualified_method, vm.heap)?;
-    defer_drop!(pos, vm);
-
-    let (value, range) = search_args(&qualified_method, bytes, pos.as_slice(), vm)?;
+    let (value, range) = search_args(name, bytes, args, vm)?;
+    defer_drop!(value, vm);
     let matches = |candidate: &[u8]| {
         range.is_some_and(|(start, end)| {
             let slice = &bytes.get(vm.heap)[start..end];
@@ -605,9 +620,9 @@ fn bytes_tailmatch<'h>(
         })
     };
 
-    if let PyValue::Tuple(tuple) = value.py_value(vm) {
-        for item in tuple.get(vm.heap).as_slice() {
-            if matches(extract_bytes_only(item, vm)?) {
+    if let Some(tuple) = value.ref_id().and_then(|id| SequenceItems::from_tuple(vm.heap.get(id))) {
+        for candidate in tuple.map(|item| item.try_as_bytes(vm)) {
+            if matches(candidate?) {
                 return Ok(Value::Bool(true));
             }
         }
@@ -615,10 +630,8 @@ fn bytes_tailmatch<'h>(
     } else if let Some(candidate) = value.as_bytes(vm) {
         Ok(Value::Bool(matches(candidate)))
     } else {
-        Err(ExcType::type_error(format!(
-            "{method} first arg must be bytes or a tuple of bytes, not {}",
-            value.py_type_name(vm)
-        )))
+        let method = name.strip_prefix("bytes.").unwrap_or(name);
+        Err(ExcType::type_error_affix_arg(method, "bytes", &value.py_type_name(vm)))
     }
 }
 
@@ -1554,37 +1567,44 @@ fn bytes_expandtabs<'h>(bytes: &BytesView<'_, 'h>, args: ArgValues, vm: &mut VM<
 
 // Join method
 
-/// Implements Python's `bytes.join(iterable)` method.
-///
-/// Joins elements of the iterable with the separator bytes.
+/// Borrow built-in sequences directly. Other iterables must finish before validation.
 fn bytes_join<'h>(separator: &BytesView<'_, 'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-    let iterable = args.get_one_arg("bytes.join", vm.heap)?;
-    // Checked up front: a user `__iter__` can raise anything, and rewriting that
-    // as "can only join an iterable" would hide it, resource errors included.
-    if !iterable.py_is_iterable(vm) {
-        iterable.drop_with(vm);
-        return Err(ExcType::type_error_join_not_iterable());
+    let mut input = DropGuard::new(args.get_one_arg("bytes.join", vm.heap)?, vm);
+    let (iterable, vm) = input.as_parts();
+    if let Some(items) = SequenceItems::from_value(iterable, vm.heap) {
+        join_bytes(separator.get(vm.heap), items, vm)
+    } else if !iterable.py_is_iterable(vm) {
+        Err(ExcType::type_error_join_not_iterable())
+    } else {
+        let (iterable, vm) = input.into_parts();
+        let items: Vec<Value> = collect_owned_iterable(iterable, vm)?;
+        defer_drop!(items, vm);
+        join_bytes(separator.get(vm.heap), SequenceItems::from_slice(items), vm)
     }
-    let items: Vec<Value> = collect_owned_iterable(iterable, vm)?;
-    defer_drop!(items, vm);
-    let separator = separator.get(vm.heap);
+}
+
+/// Validate the items and reserve the exact joined size before copying any bytes.
+fn join_bytes(separator: &[u8], items: SequenceItems<'_>, vm: &VM<'_>) -> RunResult<Value> {
+    let tracker = vm.heap.tracker();
+    let buffer = |index| {
+        tracker.check_time_every(index)?;
+        items.map_item(index, |item| {
+            item.as_bytes(vm)
+                .ok_or_else(|| ExcType::type_error_bytes_join_item(index, &item.py_type_name(vm)))
+        })
+    };
     let mut size = separator.len().saturating_mul(items.len().saturating_sub(1));
-    for (index, item) in items.iter().enumerate() {
-        let bytes = item
-            .as_bytes(vm)
-            .ok_or_else(|| ExcType::type_error_bytes_join_item(index, &item.py_type_name(vm)))?;
-        size = size.saturating_add(bytes.len());
-        vm.heap.tracker().check_time_every(index)?;
+    for index in 0..items.len() {
+        size = size.saturating_add(buffer(index)?.len());
     }
 
-    vm.heap.tracker().check_allocation(size)?;
+    tracker.check_allocation(size)?;
     let mut result = try_vec_with_capacity(size)?;
-    for (index, item) in items.iter().enumerate() {
+    for index in 0..items.len() {
         if index > 0 {
             result.extend_from_slice(separator);
         }
-        result.extend_from_slice(item.as_bytes(vm).expect("validated buffer"));
-        vm.heap.tracker().check_time_every(index)?;
+        result.extend_from_slice(buffer(index)?);
     }
 
     Ok(Bytes::allocate(result, vm.heap))
@@ -1934,7 +1954,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BytesIterator> {
             self.get_mut(vm.heap).index += 1;
             Ok(Some(CallResult::Value(Value::Int(i64::from(byte)))))
         } else {
-            self.get_mut(vm.heap).index = usize::MAX;
             Ok(None)
         }
     }

@@ -1424,6 +1424,17 @@ fn assert_memory_error(code: &str, max_memory: u64) {
 // Enough for one 16 MiB buffer or two 8 MiB buffers, but no extra copy.
 const BYTES_LIMIT: u64 = 24 * 1024 * 1024;
 
+/// The sequence and joined result fit together, but a second array of item references does not.
+#[test]
+fn bytes_join_borrows_sequence_items() {
+    for parts in ["[b'x'] * 100_000", "(b'x',) * 100_000"] {
+        let mut child = ChildProc::with_memory_limit(4 * 1024 * 1024);
+        child.feed_complete(&format!("parts = {parts}"));
+        assert_eq!(child.feed_complete("len(b','.join(parts))"), MontyObject::int(199_999));
+        child.shutdown();
+    }
+}
+
 #[test]
 fn bytes_decoding_respects_memory_limits() {
     for operation in ["a.decode()", "str(a, 'utf-8')", "a.decode('ascii')"] {

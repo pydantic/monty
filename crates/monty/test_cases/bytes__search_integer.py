@@ -29,6 +29,18 @@ for method, expected, bounded in [
     ('rindex', 10, 7),
 ]:
     search = getattr(data, method)
+    try:
+        search()
+    except TypeError as exc:
+        assert str(exc) == f'{method} expected at least 1 argument, got 0'
+    else:
+        assert False
+    try:
+        search(105, start=0)
+    except TypeError as exc:
+        assert str(exc) == f'bytes.{method}() takes no keyword arguments'
+    else:
+        assert False
     for needle in [105, Index(105), b'i', bytes([105])]:
         assert search(needle) == expected
         assert search(needle, -5, -1) == bounded
@@ -48,13 +60,19 @@ for method, expected, bounded in [
                 assert str(exc) == 'byte must be in range(0, 256)'
             else:
                 assert False, (method, needle)
-    for needle in [1.5, 'i', None, IntOnly(), Index('i')]:
+    for needle in [1.5, 'i', None, IntOnly()]:
         try:
             search(needle)
-        except TypeError:
-            pass
+        except TypeError as exc:
+            assert str(exc) == f"argument should be integer or bytes-like object, not '{type(needle).__name__}'"
         else:
             assert False, (method, needle)
+    try:
+        search(Index('i'))
+    except TypeError as exc:
+        assert str(exc) == 'Index.__index__() must return an int, not str'
+    else:
+        assert False
     try:
         search(RaisingIndex())
     except ZeroDivisionError as exc:

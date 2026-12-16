@@ -291,6 +291,8 @@ assert b','.join([b'a', b'b', b'c']) == b'a,b,c'
 assert b''.join([b'a', b'b']) == b'ab'
 assert b','.join([]) == b''
 assert b'-'.join([b'hello']) == b'hello'
+assert b'-'.join((b'a', b'b')) == b'a-b'
+assert b'-'.join(part for part in [b'a', b'b']) == b'a-b'
 
 # === bytes.hex() ===
 assert b'\xde\xad\xbe\xef'.hex() == 'deadbeef'
