@@ -2980,6 +2980,17 @@ fn bytes_expandtabs_respects_max_memory() {
     assert_eq!(err.exc_type(), ExcType::MemoryError);
 }
 
+/// Padding must report an allocation failure even when no memory limit is configured.
+#[test]
+fn bytes_padding_unaddressable_width_is_a_memory_error() {
+    for method in ["center", "ljust", "rjust", "zfill"] {
+        let code = format!("b'x'.{method}(2**62)");
+        let mut ex = MontyRun::new(code.clone(), "test.py", vec![], CompileOptions::default()).unwrap();
+        let exc = ex.run_no_limits(vec![]).unwrap_err();
+        assert_eq!(exc.exc_type(), ExcType::MemoryError, "{code}");
+    }
+}
+
 /// An oversized `to_bytes` length raises `MemoryError` instead of aborting on allocation.
 #[test]
 fn to_bytes_unaddressable_length_is_a_memory_error() {

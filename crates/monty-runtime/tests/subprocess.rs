@@ -64,6 +64,13 @@ impl ChildProc {
         Self::spawn_with(Stdio::inherit(), &[])
     }
 
+    /// Start a fresh session with a memory ceiling for allocation tests.
+    fn with_memory_limit(max_memory: u64) -> Self {
+        let mut child = Self::spawn();
+        child.create_repl_with(configure_with_max_memory(max_memory));
+        child
+    }
+
     /// Spawns a child that builds its type checker while idle (`--prewarm-type-checker`).
     fn spawn_warm() -> Self {
         Self::spawn_with(Stdio::inherit(), &["--prewarm-type-checker"])
@@ -1401,6 +1408,71 @@ fn copy_of_a_near_limit_dict_raises_rather_than_dying() {
     // The session survives, which is the whole point: a hard-limit exit would
     // have taken the worker with it.
     assert_eq!(child.feed_complete("1 + 1"), MontyObject::int(2));
+    child.shutdown();
+}
+
+/// Check that a failed allocation leaves the same worker ready for another feed.
+#[track_caller]
+fn assert_memory_error(code: &str, max_memory: u64) {
+    let mut child = ChildProc::with_memory_limit(max_memory);
+    let (_, event) = child.feed(code);
+    assert_eq!(expect_error(event).exc_type, "MemoryError", "{code}");
+    assert_eq!(child.feed_complete("1 + 1"), MontyObject::int(2), "{code}");
+    child.shutdown();
+}
+
+// Enough for one 16 MiB buffer or two 8 MiB buffers, but no extra copy.
+const BYTES_LIMIT: u64 = 24 * 1024 * 1024;
+
+#[test]
+fn bytes_decoding_respects_memory_limits() {
+    for operation in ["a.decode()", "str(a, 'utf-8')", "a.decode('ascii')"] {
+        assert_memory_error(&format!("a = bytes(16 * 1024 * 1024)\n{operation}"), BYTES_LIMIT);
+    }
+
+    // The source and initial reservation fit together. Substituting invalid units
+    // grows the result beyond the budget while the original buffer is still live.
+    let mut child = ChildProc::with_memory_limit(4 * 1024 * 1024);
+    child.feed_complete("a = bytes(b'\\xff') * 1_200_000");
+    for code in [
+        "a.decode(errors='replace')",
+        "str(a, 'ascii', 'backslashreplace')",
+        "a.decode('utf-32-le', 'backslashreplace')",
+        "a = bytes(b'\\x00\\xdc') * 600_000\na.decode('utf-16-le', 'backslashreplace')",
+    ] {
+        let (_, event) = child.feed(code);
+        assert_eq!(expect_error(event).exc_type, "MemoryError", "{code}");
+        assert_eq!(child.feed_complete("len(a)"), MontyObject::int(1_200_000));
+    }
+    child.shutdown();
+}
+
+#[test]
+fn bytes_encoded_text_respects_memory_limits() {
+    for (encoding, source_mib) in [
+        ("utf-8", 16),
+        ("ascii", 16),
+        ("utf-16", 10),
+        ("utf-16-le", 10),
+        ("utf-16-be", 10),
+        ("utf-32", 6),
+        ("utf-32-le", 6),
+        ("utf-32-be", 6),
+    ] {
+        for operation in [format!("bytes(s, '{encoding}')"), format!("s.encode('{encoding}')")] {
+            assert_memory_error(
+                &format!("s = 'x' * ({source_mib} * 1024 * 1024)\n{operation}"),
+                BYTES_LIMIT,
+            );
+        }
+    }
+
+    // These characters use two bytes in UTF-16 and three in UTF-8; budget the exact output.
+    let mut child = ChildProc::with_memory_limit(BYTES_LIMIT);
+    assert_eq!(
+        child.feed_complete("s = '€' * (4 * 1024 * 1024)\nlen(bytes(s, 'utf-16'))"),
+        MontyObject::int(8 * 1024 * 1024 + 2),
+    );
     child.shutdown();
 }
 
