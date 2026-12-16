@@ -11,12 +11,12 @@ use serde::ser::SerializeStruct;
 use super::{DictItemsView, DictKeysView, DictValuesView, LazyHeapSet, PyTrait, repr::repr_should_truncate};
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
-    builtins::Builtins,
+    builtins::BuiltinsFunctions,
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     expressions::CmpOperator,
-    frozen::FrozenFunction,
+    frozen::{FrozenFunction, FrozenFunctions},
     heap::{
         ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead,
         HeapReadMut, HeapReadOutput, HeapReader,
@@ -34,11 +34,12 @@ use crate::{
     },
     py_attrs::PyAttrs,
     types::{
-        Tuple, Type, TypeRef,
+        Tuple, Type, TypeRef, descriptor,
         hash_table::{
             CloneTableEntry, Live, PyHashTable, Slot, TableCursor, TableEntry, TableProbe, TableScan, TableSource,
             TableWalk,
         },
+        instance::class_member,
         key_hash::dict_key_hash,
         str::PyStr,
     },
@@ -786,28 +787,91 @@ impl<'h> HeapReadMut<'h, Dict> {
     }
 }
 
-/// Validates and inserts each pair before advancing the source.
+/// Snapshot mapping keys before fetching values. For iterables, validate and insert
+/// each pair before advancing the source. Both paths apply keyword entries last.
 pub(crate) const DICT_SOURCE: &str = r"
-def __monty_dict(object, extras, dict_type, value_error):
-    result = dict_type()
-    index = 0
-    for item in object:
-        length = 0
-        key = None
-        value = None
-        for part in item:
-            if length == 0:
-                key = part
-            elif length == 1:
-                value = part
-            length += 1
-        if length != 2:
-            raise value_error(f'dictionary update sequence element #{index} has length {length}; 2 is required')
-        result[key] = value
-        index += 1
-    result.update(extras)
-    return result
+def __monty_dict(source, extras, target, probe, get_item, iter_fn, list_type, dict_type, type_fn, type_error, value_error):
+    result = dict_type() if target is None else target
+    if probe is not None and probe(source, 'keys'):
+        keys = source.keys()
+        try:
+            iterator = iter_fn(keys)
+        except type_error:
+            raise type_error(f'{type_fn(source).__name__}.keys() must return an iterable, not {type_fn(keys).__name__}')
+        for key in list_type(iterator):
+            result[key] = get_item(source, key)
+    else:
+        index = 0
+        for item in source:
+            length = 0
+            key = None
+            value = None
+            for part in item:
+                if length == 0:
+                    key = part
+                elif length == 1:
+                    value = part
+                length += 1
+            if length != 2:
+                raise value_error(f'dictionary update sequence element #{index} has length {length}; 2 is required')
+            result[key] = value
+            index += 1
+    if extras:
+        dict_type.update(result, extras)
+    if target is None:
+        return result
 ";
+
+/// Use special-method binding rather than `source.__getitem__`, which an instance
+/// attribute could shadow. The regular subscript opcode currently runs synchronously.
+pub(crate) fn mapping_item(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+    let (source, key) = args.get_two_args("mapping_item", vm.heap)?;
+    defer_drop!(source, vm);
+    if let Value::Ref(id) = source
+        && let HeapData::Instance(instance) = vm.heap.get(*id)
+        && let Some(member) = class_member(instance.class(), "__getitem__", vm)
+    {
+        defer_drop!(member, vm);
+        descriptor::call_member(member, *id, ArgValues::One(key), vm)
+    } else {
+        key.drop_with(vm);
+        Err(ExcType::type_error_not_sub(&source.py_type_name(vm)))
+    }
+}
+
+/// `None` requests a new dictionary. For an in-place operation the frame retains
+/// the target across host calls and returns `None` instead.
+fn merge_suspended<'h>(
+    source: Value,
+    extras: KwargsValues,
+    target: Option<&HeapObjectRead<'h, Dict>>,
+    vm: &mut VM<'h>,
+) -> RunResult<CallResult> {
+    let mut source = DropGuard::new(source, vm);
+    let extras = Dict::init_sync(source.ctx(), None, extras)?;
+    let (source, vm) = source.into_parts();
+    let probe = if source.is_instance(vm.heap) {
+        Value::from(BuiltinsFunctions::Hasattr)
+    } else {
+        Value::None
+    };
+    vm.call_frozen_exact(
+        FrozenFunction::DictMerge,
+        [
+            source,
+            extras,
+            target.map_or(Value::None, |dict| dict.clone_value(vm.heap)),
+            probe,
+            Value::from(FrozenFunctions::MappingItem),
+            Value::from(Type::Iterator),
+            Value::from(Type::List),
+            Value::from(Type::Dict),
+            Value::from(Type::Type),
+            Value::from(Type::TypeError),
+            Value::from(Type::ValueError),
+        ],
+    )
+}
 
 impl Dict {
     /// Returns the number of key-value pairs in the dict.
@@ -860,8 +924,7 @@ impl Dict {
     /// Keyword arguments are applied after the optional positional source, matching
     /// CPython precedence (`dict([('a', 1)], a=2)` yields `{'a': 2}`).
     ///
-    /// For now, only real `dict` values use mapping-copy semantics; other values
-    /// are interpreted as iterables of pairs.
+    /// Custom mappings supply `keys()` and `__getitem__` instead of pairs.
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         let DictInitArgs { source, extras } = DictInitArgs::from_args(args, vm)?;
 
@@ -878,19 +941,8 @@ impl Dict {
             return Ok(CallResult::Value(value));
         }
 
-        // Suspendable path
-        // Unpacking a pair can also suspend.
-        let extra = Self::init_sync(vm, None, mem::replace(extras, KwargsValues::Empty))?;
-        let ((source, _), vm) = inputs.into_parts();
-        vm.call_frozen_exact(
-            FrozenFunction::Dict,
-            [
-                source,
-                extra,
-                Value::Builtin(Builtins::Type(Type::Dict)),
-                Value::Builtin(Builtins::Type(Type::ValueError)),
-            ],
-        )
+        let ((source, extras), vm) = inputs.into_parts();
+        merge_suspended(source, extras, None, vm)
     }
 
     /// Runs synchronously for a dict source, reusing cached hashes.
@@ -1095,7 +1147,7 @@ impl<'h> HeapReadMut<'h, Dict> {
     }
 
     /// Merges kwargs into self.
-    fn merge_from_kwargs(&self, kwargs: KwargsValues, vm: &mut VM<'h>) -> RunResult<()> {
+    pub(crate) fn merge_from_kwargs(&self, kwargs: KwargsValues, vm: &mut VM<'h>) -> RunResult<()> {
         let kwargs_iter = kwargs.into_iter();
         defer_drop_mut!(kwargs_iter, vm);
         for (key, value) in kwargs_iter {
@@ -1779,27 +1831,6 @@ fn dict_or<'h>(left: &HeapRead<'h, Dict>, right: &Value, vm: &mut VM<'h>) -> Run
     Ok(Some(Value::allocate(merged, vm.heap)))
 }
 
-/// Implements Python's `dict.update([other], **kwargs)` method.
-///
-/// Updates the dict with key-value pairs from `other` and/or `kwargs`.
-/// If `other` is a dict, copies its key-value pairs.
-/// If `other` is an iterable, expects pairs of (key, value).
-/// Keyword arguments are also added to the dict.
-pub(crate) fn dict_update<'h>(dict: &HeapReadMut<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-    let DictUpdateArgs { source, extras } = DictUpdateArgs::from_args(args, vm)?;
-    let mut kwargs_guard = DropGuard::new(extras, vm);
-
-    if let Some(other_value) = source {
-        let other_value_guard = DropGuard::new(other_value, kwargs_guard.ctx());
-        let other_value = other_value_guard.into_inner();
-        dict.merge_from_value(other_value, kwargs_guard.ctx())?;
-    }
-
-    let kwargs = kwargs_guard.into_inner();
-    dict.merge_from_kwargs(kwargs, vm)?;
-    Ok(Value::None)
-}
-
 /// Argument shape for `dict.update([other], **kwargs)`.
 ///
 /// Mirrors [`DictInitArgs`] — an optional positional source plus arbitrary
@@ -2297,8 +2328,18 @@ impl<'heap> PyAttrs<'heap> for PyDictImpl {
     }
 
     #[pymethod(Update)]
-    fn update<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        dict_update(this, args, vm)
+    fn update<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let DictUpdateArgs { source, extras } = DictUpdateArgs::from_args(args, vm)?;
+        let mut extras = DropGuard::new(extras, vm);
+        if let Some(source) = source {
+            if source.is_instance(extras.ctx().heap) {
+                let (extras, vm) = extras.into_parts();
+                return merge_suspended(source, extras, Some(this), vm);
+            }
+            this.merge_from_value(source, extras.ctx())?;
+        }
+        this.merge_from_kwargs(extras.into_inner(), vm)?;
+        Ok(CallResult::Value(Value::None))
     }
 
     #[pymethod(Setdefault)]

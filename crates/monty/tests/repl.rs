@@ -1139,6 +1139,107 @@ fn repl_frozen_iteration_survives_dumps() {
     }
 }
 
+/// A mapping snapshots all keys before fetching values, including across host calls.
+#[test]
+fn repl_mapping_merge_survives_dumps() {
+    let (repl, _) = init_repl(
+        r"
+from collections import defaultdict
+
+def key(n):
+    ext_fn('key', n)
+    return n
+
+class Source:
+    @property
+    def keys(self):
+        ext_fn('probe')
+        return self.read_keys
+
+    def read_keys(self):
+        ext_fn('keys')
+        return map(key, [1, 2])
+
+    def __getitem__(self, k):
+        ext_fn('item', k)
+        return k * 10
+
+source = Source()
+",
+    );
+    for operation in [
+        "d = dict(source, extra=3)",
+        "d = defaultdict(list, source, extra=3)",
+        "d = {}\nassert d.update(source, extra=3) is None",
+        "d = {}\nupdate = d.update\nassert update(source, extra=3) is None",
+        "d = defaultdict(list)\nassert d.update(source, extra=3) is None",
+    ] {
+        let code = format!(
+            "{operation}\nassert d == {{1: 10, 2: 20, 'extra': 3}}\nif isinstance(d, defaultdict):\n    assert d.default_factory is list"
+        );
+        let progress = round_trip_repl(&repl)
+            .feed_start(&code, vec![], PrintWriter::Disabled)
+            .unwrap();
+        resume_iteration_events(
+            progress,
+            [
+                ("probe", vec![]),
+                ("probe", vec![]),
+                ("keys", vec![]),
+                ("key", vec![1]),
+                ("key", vec![2]),
+                ("item", vec![1]),
+                ("item", vec![2]),
+            ],
+        );
+    }
+}
+
+/// A failed host lookup keeps previous insertions and skips the pending keywords.
+#[test]
+fn repl_mapping_merge_host_error() {
+    let (repl, _) = init_repl(
+        r"
+class Source:
+    def keys(self):
+        return ['first', 'second']
+    def __getitem__(self, k):
+        return ext_fn(k)
+
+d = {'keep': 0}
+",
+    );
+    let mut progress = repl
+        .feed_start(
+            r"
+try:
+    d.update(Source(), extra=3)
+except ValueError as exc:
+    assert str(exc) == 'failed'
+else:
+    raise AssertionError
+d == {'keep': 0, 'first': 1}
+",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    for (key, result) in [
+        ("first", MontyObject::int(1).into()),
+        (
+            "second",
+            ExtFunctionResult::Error(MontyException::new(ExcType::ValueError, Some("failed".to_owned()))),
+        ),
+    ] {
+        let restored = round_trip_progress(&progress);
+        drop(progress.into_repl());
+        let call = restored.into_function_call().unwrap();
+        assert_eq!(call.args.args().collect::<Vec<_>>(), vec![MontyObject::string(key)]);
+        progress = call.resume(result, PrintWriter::Disabled).unwrap();
+    }
+    assert_eq!(progress.into_complete().unwrap().1, MontyObject::bool(true));
+}
+
 /// Loop and comprehension continuations retain acquisition, exhaustion targets and adaptor state.
 #[test]
 fn repl_suspendable_loops_and_adaptors_survive_dumps() {

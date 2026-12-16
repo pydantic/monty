@@ -355,6 +355,34 @@ fn check_fixture(bytes: &[u8]) {
     );
 }
 
+/// Resume `dict(map(make_pair, [1]))` inside `make_pair` and then use the new
+/// mapping helper in the same session, which still caches the old pair constructor.
+#[test]
+fn suspended_dict_pairs_v18() {
+    let loaded = Dump::load(include_bytes!("fixtures/dict_pairs_v18.bin")).unwrap();
+    let Session::Suspended(progress) = loaded.state else {
+        panic!("expected a suspended dictionary constructor");
+    };
+    let call = progress.into_function_call().unwrap();
+    assert_eq!(call.function_name, "host");
+    let progress = call.resume(MontyObject::int(42), PrintWriter::Disabled).unwrap();
+    let (mut repl, _) = progress.into_complete().unwrap();
+    repl.feed_run(
+        r"
+assert d == {1: 42}
+class Source:
+    def keys(self):
+        return [1]
+    def __getitem__(self, key):
+        return 42
+assert dict(Source()) == d
+",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+}
+
 /// Older fixtures, including the independent upstream v16, retain usable namedtuple names.
 #[test]
 fn upstream_fixtures_load_after_name_ownership_bump() {

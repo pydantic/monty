@@ -23,8 +23,8 @@ use crate::{
     resource_checks::check_repeat_size,
     sorting::{py_eq_item, py_lt, sort_indices, sort_indices_by},
     types::{
-        Dict, List, PyTrait, Tuple, Type, dict::dict_update, iter::collect_owned_iterable, key_hash::plain_hash,
-        py_trait::CmpOrder, str::PyStr,
+        Dict, List, PyTrait, Tuple, Type, iter::collect_owned_iterable, key_hash::plain_hash, py_trait::CmpOrder,
+        str::PyStr,
     },
     value::{VALUE_SIZE, Value},
 };
@@ -418,7 +418,8 @@ pub(crate) fn counter_update_method<'h>(
         kwargs.drop_with(vm);
         Err(ExcType::attribute_error(counter.py_type_name(vm), "subtract"))
     } else {
-        dict_update(counter, ArgValues::Kwargs(kwargs), vm)
+        counter.merge_from_kwargs(kwargs, vm)?;
+        Ok(Value::None)
     }
 }
 
