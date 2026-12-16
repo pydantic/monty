@@ -1095,6 +1095,10 @@ fn legacy_native_fnmatch_alias_survives_vendoring() {
         r"import fnmatch
 assert id(old_match) == old_id
 assert old_match(b'a.py', b'*.py')
+assert [fnmatch.fnmatch(k, '[b-a!x]') for k in ['x', 'z', '!']] == [False, True, True]
+assert [old_match(k, '[b-a!x]') for k in ['x', 'z', '!']] == [False, True, True], 'saved str callable'
+assert [old_match(k, b'[b-a!x]') for k in [b'x', b'z', b'!']] == [False, True, True], 'saved bytes callable'
+assert [old_match(k, '[b-a!-x]') for k in ['-', 'x', 'z']] == [False, False, True], 'literal hyphen'
 assert fnmatch.fnmatch is not old_match
 assert fnmatch.filterfalse(['a.py', 'b.txt'], '*.py') == ['b.txt']",
         vec![],
