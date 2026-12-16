@@ -132,7 +132,7 @@ struct AccessorArgs {
 /// Construct a property; an unset `__name__` or `__doc__` is read from the current getter.
 pub(crate) fn property_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let PropertyArgs { fget, fset, fdel, doc } = PropertyArgs::from_args(args, vm)?;
-    Ok(allocate(
+    Ok(Value::allocate(
         BuiltinDescriptor::Property {
             fget: fget.unwrap_or(Value::None),
             fset: fset.unwrap_or(Value::None),
@@ -140,7 +140,7 @@ pub(crate) fn property_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value
             doc: doc.unwrap_or(Value::None),
             name: None,
         },
-        vm,
+        vm.heap,
     ))
 }
 
@@ -152,23 +152,18 @@ pub(crate) fn classmethod_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Va
 
 /// Wrap a callable in a classmethod, including implicit wrappers installed by type.__new__.
 pub(crate) fn classmethod(function: Value, vm: &mut VM<'_>) -> Value {
-    allocate(BuiltinDescriptor::ClassMethod(function), vm)
+    Value::allocate(BuiltinDescriptor::ClassMethod(function), vm.heap)
 }
 
 /// Construct a descriptor that returns its callable without binding.
 pub(crate) fn staticmethod_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let StaticMethodArgs { function } = StaticMethodArgs::from_args(args, vm)?;
-    Ok(allocate(BuiltinDescriptor::StaticMethod(function), vm))
-}
-
-/// Transfer the wrapper's owned values into the heap.
-fn allocate(descriptor: BuiltinDescriptor, vm: &VM<'_>) -> Value {
-    Value::Ref(vm.heap.allocate(HeapData::BuiltinDescriptor(Box::new(descriptor))))
+    Ok(Value::allocate(BuiltinDescriptor::StaticMethod(function), vm.heap))
 }
 
 /// A class read exposes the descriptor without evaluating the getter.
 pub(crate) fn accessor(owner: Type, name: StringId, kind: DescriptorKind, vm: &VM<'_>) -> Value {
-    allocate(BuiltinDescriptor::Accessor { owner, name, kind }, vm)
+    Value::allocate(BuiltinDescriptor::Accessor { owner, name, kind }, vm.heap)
 }
 
 /// Resolve the saved name against its declaring type, not an override on the receiver.
@@ -354,7 +349,7 @@ impl DescriptorMethod {
                     doc: doc.clone_with_heap(vm.heap),
                     name: name.as_ref().map(|name| name.clone_with_heap(vm.heap)),
                 };
-                Ok(CallResult::Value(allocate(property, vm)))
+                Ok(CallResult::Value(Value::allocate(property, vm.heap)))
             } else {
                 Err(ExcType::type_error("invalid property receiver"))
             }
