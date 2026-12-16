@@ -105,6 +105,9 @@ fn native_accessors_survive_restore() {
 ctx = Context()
 prec = Context.prec
 real = complex.real
+# Unlike CPython, Monty creates a new descriptor on each class lookup.
+assert Context.prec is not prec
+assert complex.real is not real
 saved_types = {type(prec): id(type(prec)), type(real): id(type(real))}",
         vec![],
         PrintWriter::Disabled,
