@@ -14,8 +14,6 @@ error[E0599]: no method named `get_mut` found for struct `BorrowedHeapRead<'_, '
     | ----------------------------------------------------- method `get_mut` not found for this struct
     |
     = help: items from traits can only be used if the trait is implemented and in scope
-    = note: the following traits define an item `get_mut`, perhaps you need to implement one of them:
+    = note: the following trait defines an item `get_mut`, perhaps you need to implement it:
             candidate #1: `SliceIndex`
-            candidate #2: `bitvec::slice::api::BitSliceIndex`
-            candidate #3: `radium::Radium`
 For more information about this error, try `rustc --explain E0599`.

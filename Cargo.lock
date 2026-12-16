@@ -1960,15 +1960,14 @@ checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
 [[package]]
 name = "jiter"
 version = "0.19.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4027f86130c7a1997f880ed407580e58514b867af49e7ce44370f80fa6ff999f"
+source = "git+https://github.com/pydantic/jiter?rev=9a316f3a8e6708304848d65160f2bf6d52791b6a#9a316f3a8e6708304848d65160f2bf6d52791b6a"
 dependencies = [
- "bitvec",
  "lexical-parse-float",
  "num-bigint",
  "num-traits",
  "pyo3",
  "smallvec",
+ "zmij",
 ]
 
 [[package]]
