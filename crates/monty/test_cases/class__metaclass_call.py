@@ -88,6 +88,12 @@ else:
 
 
 class Mixin:
+    def __init__(self):
+        raise AssertionError('type.__init__ takes precedence')
+
+    def mro(self):
+        raise AssertionError('type.mro takes precedence')
+
     def __call__(self):
         return 10
 

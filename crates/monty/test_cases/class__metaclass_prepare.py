@@ -60,6 +60,8 @@ class Mapping:
         self.data[key] = value
 
     def __delitem__(self, key):
+        if key == 'protected':
+            raise ValueError('blocked')
         del self.data[key]
 
 
@@ -88,6 +90,18 @@ assert Tracked.names is ns and Tracked.item == 8
 assert ns.writes[:3] == ['__module__', '__qualname__', '__firstlineno__']
 assert 'source' not in ns.data
 assert [k for k in ns.writes if not k.startswith('__')] == ['item', 'item', 'names']
+
+
+try:
+
+    class Blocked(metaclass=M):
+        protected = 1
+        del protected
+
+except NameError as exc:
+    assert str(exc) == "name 'protected' is not defined"
+else:
+    assert False, 'expected NameError'
 
 
 class Bad(type):

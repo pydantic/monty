@@ -567,17 +567,9 @@ fn selected_metaclass(initial_metaclass: &Value, bases: &Value, vm: &VM<'_>) -> 
 }
 
 /// Rejects unsupported overrides in the given metaclass's Python MRO.
-pub(crate) fn reject_metaclass_hooks(metaclass_id: HeapId, names: &[&str], vm: &VM<'_>) -> RunResult<()> {
-    let HeapData::Class(class) = vm.heap.get(metaclass_id) else {
-        unreachable!("a Python metaclass has class storage")
-    };
-    let tracker = vm.heap.tracker();
+fn reject_metaclass_hooks(metaclass_id: HeapId, names: &[&str], vm: &VM<'_>) -> RunResult<()> {
     for name in names {
-        // Ancestor namespaces can acquire hooks after the metaclass was created.
-        if class
-            .try_lookup(name, vm.heap, vm.interns, |index| tracker.check_time_every(index))?
-            .is_some()
-        {
+        if lookup_type_hook(metaclass_id, name, vm)?.is_some() {
             return Err(ExcType::not_implemented(format!("custom metaclass {name} is not supported")).into());
         }
     }

@@ -578,9 +578,8 @@ impl<'h> VM<'h> {
             let result = mapping.py_delitem(Value::InternString(name_id), self);
             mapping.drop_with(self);
             return match result {
-                Err(error) if error.is_catchable(ExcType::KeyError) => {
-                    Err(ExcType::name_error(self.interns.get_str(name_id)).into())
-                }
+                // CPython's DELETE_NAME replaces any Python exception from __delitem__.
+                Err(RunError::Exc(_)) => Err(ExcType::name_error(self.interns.get_str(name_id)).into()),
                 other => other,
             };
         }
