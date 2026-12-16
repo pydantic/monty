@@ -24,7 +24,7 @@ pub(crate) mod validate;
 use crate::{
     builtins::Builtins,
     bytecode::VM,
-    intern::StaticStrings,
+    symbols::StaticStrings,
     types::{Module, Type},
     value::Value,
 };
@@ -37,7 +37,7 @@ pub(crate) const MAX_NATIVE_DEPTH: usize = 64;
 
 /// Creates the `pydantic` module.
 pub fn create_module(vm: &mut VM<'_>) -> Module {
-    let mut module = Module::new(StaticStrings::Pydantic, vm.interns);
+    let mut module = Module::new(StaticStrings::Pydantic, vm.symbols);
     for (name, ty) in [
         (StaticStrings::ValidationError, Type::ValidationError),
         (StaticStrings::PydanticUserError, Type::PydanticUserError),

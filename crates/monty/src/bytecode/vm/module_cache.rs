@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::{
     heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapId},
-    intern::StringId,
+    symbols::SymbolId,
     value::Value,
 };
 
@@ -22,9 +22,9 @@ struct CachedModule {
     initializing: bool,
     // TODO: move this ID to FileModule. Reclaiming source text also requires
     // compiled code to keep its traceback source alive independently of the module.
-    /// Interned filename and source of this particular load.
+    /// Symbol filename and source of this particular load.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    source: Option<StringId>,
+    source: Option<SymbolId>,
 }
 
 impl ModuleCache {
@@ -79,12 +79,12 @@ impl ModuleCache {
     }
 
     /// Records the source only after the module's body has been compiled.
-    pub fn set_source(&mut self, name: &str, source: StringId) {
+    pub fn set_source(&mut self, name: &str, source: SymbolId) {
         self.0.get_mut(name).expect("module just cached").source = Some(source);
     }
 
     /// Source of the cached load, if recorded by its producer.
-    pub fn source(&self, name: &str) -> Option<StringId> {
+    pub fn source(&self, name: &str) -> Option<SymbolId> {
         self.0.get(name)?.source
     }
 

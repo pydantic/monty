@@ -17,11 +17,11 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult},
     expressions::CmpOperator,
     heap::{DropGuard, DropWithContext, HeapData, HeapObjectRead},
-    intern::StaticStrings,
     py_attrs::{self, MethodCall},
     py_value::PyValue,
     resource_checks::check_repeat_size,
     sorting::{py_eq_item, py_lt, sort_indices, sort_indices_by},
+    symbols::StaticStrings,
     types::{
         Dict, List, PyTrait, Tuple, Type, dict::dict_update, iter::collect_owned_iterable, key_hash::plain_hash,
         py_trait::CmpOrder, str::PyStr,
@@ -357,7 +357,7 @@ fn counter_merge_mapping<'h>(
 fn counter_kwarg_deltas(kwargs: KwargsValues) -> Vec<(Value, Value)> {
     match kwargs {
         KwargsValues::Empty => Vec::new(),
-        KwargsValues::Inline(kvs) => kvs.into_iter().map(|(id, v)| (Value::InternString(id), v)).collect(),
+        KwargsValues::Inline(kvs) => kvs.into_iter().map(|(id, v)| (Value::Symbol(id), v)).collect(),
         KwargsValues::Pairs(kvs) => kvs,
         KwargsValues::Dict(dict) => dict.into_iter().collect(),
     }

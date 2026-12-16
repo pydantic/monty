@@ -11,8 +11,8 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     heap::{Heap, HeapReader},
-    intern::StaticStrings,
     py_attrs::PyAttrs,
+    symbols::StaticStrings,
     types::{LongInt, Tuple, TypeRef, long_int::bigint_true_divide},
     value::Value,
 };

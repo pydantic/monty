@@ -1,14 +1,14 @@
 use super::Class;
 use crate::{
     heap::Heap,
-    intern::{Interns, StringId},
+    symbols::{SymbolId, SymbolTable},
     types::{Dict, OwnedTypeRef, Type, TypeRef},
     value::EitherStr,
 };
 
 fn metaclass(heap: &Heap) -> Class {
     Class::with_bases(
-        EitherStr::Interned(StringId::EMPTY),
+        EitherStr::Symbol(SymbolId::EMPTY),
         Dict::new(),
         None,
         Box::new([OwnedTypeRef::Native(Type::Type)]),
@@ -32,11 +32,11 @@ fn metaclass_layout_comes_from_mro_after_restore() {
 #[test]
 fn class_lookup_propagates_ancestor_poll_error() {
     let heap = Heap::new(16);
-    let interns = Interns::new("");
+    let symbols = SymbolTable::new("");
     let class = metaclass(&heap);
-    assert!(class.lookup("__call__", &heap, &interns).is_none());
+    assert!(class.lookup("__call__", &heap, &symbols).is_none());
     assert!(matches!(
-        class.try_lookup("__call__", &heap, &interns, |_| Err("stop")),
+        class.try_lookup("__call__", &heap, &symbols, |_| Err("stop")),
         Err("stop")
     ));
 }

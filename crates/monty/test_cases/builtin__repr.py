@@ -39,7 +39,7 @@ assert str(880050140835704.25) == '880050140835704.2'
 assert f'{2**50 + 0.25}' == '1125899906842624.2'
 assert repr([2**50 + 0.25]) == '[1125899906842624.2]'
 
-# === repr of strings (Value::InternString / HeapData::Str) ===
+# === repr of strings (Value::Symbol / HeapData::Str) ===
 assert repr('') == "''"
 assert repr('hello') == "'hello'"
 assert repr("it's") == '"it\'s"'

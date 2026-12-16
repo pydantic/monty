@@ -29,9 +29,9 @@ use crate::{
     expressions::CmpOperator,
     hash::{HashValue, hash_f64, hash_python_long_int, identity_hash},
     heap::{DropWithContext, HeapData, HeapId, HeapObjectRead},
-    intern::StaticStrings,
     py_attrs::PyAttrs,
     py_value::PyValue,
+    symbols::StaticStrings,
     types::{
         CmpOrder, Complex, LazyHeapSet, LongInt, NamedTuple, PyTrait, Tuple, Type, TypeRef, sequence::SequenceItems,
         str::PyStr,
@@ -951,11 +951,11 @@ fn as_tuple(d: &Decimal, vm: &VM<'_>) -> Value {
         Special::SignalingNan => Value::from_str("N", vm.heap),
     };
     let fields = vec![
-        EitherStr::Interned(vm.interns.intern_static(StaticStrings::Sign)),
-        EitherStr::Interned(vm.interns.intern_static(StaticStrings::Digits)),
-        EitherStr::Interned(vm.interns.intern_static(StaticStrings::Exponent)),
+        EitherStr::Symbol(vm.symbols.get_or_insert_static_symbol(StaticStrings::Sign)),
+        EitherStr::Symbol(vm.symbols.get_or_insert_static_symbol(StaticStrings::Digits)),
+        EitherStr::Symbol(vm.symbols.get_or_insert_static_symbol(StaticStrings::Exponent)),
     ];
-    let name = EitherStr::Interned(vm.interns.intern_static(StaticStrings::DecimalTuple));
+    let name = EitherStr::Symbol(vm.symbols.get_or_insert_static_symbol(StaticStrings::DecimalTuple));
     let tuple = NamedTuple::new(name, fields, vec![Value::Int(i64::from(d.sign())), digits, exponent]);
     Value::allocate(tuple, vm.heap)
 }

@@ -23,25 +23,25 @@ use monty_types::ResourceError;
 use super::VM;
 use crate::{
     heap::{ContainsHeap, DropWithContext},
-    intern::{FunctionId, Interns},
+    symbols::{FunctionId, SymbolTable},
 };
 
 /// Bounds implementation-only call cycles without reducing the user's Python recursion budget.
 const MAX_FROZEN_FRAME_DEPTH: usize = 1024;
 
 /// Reconstructs the independent implementation-frame budget on restore and task switches.
-pub(super) fn frozen_frame_depth(frames: impl Iterator<Item = Option<FunctionId>>, interns: &Interns) -> usize {
+pub(super) fn frozen_frame_depth(frames: impl Iterator<Item = Option<FunctionId>>, symbols: &SymbolTable) -> usize {
     frames
-        .filter(|id| id.is_some_and(|id| interns.is_internal_function(id)))
+        .filter(|id| id.is_some_and(|id| symbols.is_internal_function(id)))
         .count()
 }
 
 /// Counts charged frames when restoring a VM or switching tasks.
 /// The first frame is the uncharged root; frozen implementation frames never contribute.
-pub(super) fn frame_recursion_depth(frames: impl Iterator<Item = Option<FunctionId>>, interns: &Interns) -> usize {
+pub(super) fn frame_recursion_depth(frames: impl Iterator<Item = Option<FunctionId>>, symbols: &SymbolTable) -> usize {
     frames
         .skip(1)
-        .filter(|id| id.is_none_or(|id| !interns.is_internal_function(id)))
+        .filter(|id| id.is_none_or(|id| !symbols.is_internal_function(id)))
         .count()
 }
 

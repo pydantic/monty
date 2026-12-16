@@ -16,11 +16,11 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     heap::{DropGuard, DropWithContext},
-    intern::StaticStrings,
     modules::ModuleFunctions,
     parse::{MAX_NESTING_DEPTH, check_decimal_literal_digits, parse_int_literal, trailing_indent},
     resource_checks::try_vec_with_capacity,
     source_nesting::{parse_shallow, scan_literal_expression},
+    symbols::StaticStrings,
     types::{
         Bytes, Complex, Dict, List, LongInt, Module, Set, Tuple, TupleVec,
         long_int::{INT_MAX_STR_DIGITS, decimal_digit_count_ascii},
@@ -36,7 +36,7 @@ pub(crate) enum AstFunctions {
 }
 
 pub(super) fn create_module(vm: &mut VM<'_>) -> Module {
-    let mut module = Module::new(StaticStrings::Ast, vm.interns);
+    let mut module = Module::new(StaticStrings::Ast, vm.symbols);
     module.set_attr(
         StaticStrings::LiteralEval,
         Value::ModuleFunction(ModuleFunctions::Ast(AstFunctions::LiteralEval)),

@@ -20,7 +20,7 @@ use crate::{
     exception_private::{ExcTypeExt, ExceptionValue, RunResult},
     hash::HashValue,
     heap::{HeapId, HeapItem, HeapObjectRead},
-    intern::FunctionId,
+    symbols::FunctionId,
     types::{LazyHeapSet, LongInt, PyTrait, Type, TypeRef, str::PyStr},
     value::Value,
 };
@@ -596,7 +596,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Closure> {
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _: &mut LazyHeapSet) -> RunResult<()> {
         let func_id = self.get(vm.heap).func_id;
-        Ok(vm.interns.get_function(func_id).py_repr_fmt(f, vm.interns, 0)?)
+        Ok(vm.symbols.get_function(func_id).py_repr_fmt(f, vm.symbols, 0)?)
     }
 
     fn py_call(&mut self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
@@ -644,7 +644,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, FunctionDefaults> {
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _: &mut LazyHeapSet) -> RunResult<()> {
         let func_id = self.get(vm.heap).func_id;
-        Ok(vm.interns.get_function(func_id).py_repr_fmt(f, vm.interns, 0)?)
+        Ok(vm.symbols.get_function(func_id).py_repr_fmt(f, vm.symbols, 0)?)
     }
 
     fn py_call(&mut self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {

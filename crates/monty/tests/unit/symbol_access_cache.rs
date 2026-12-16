@@ -4,7 +4,7 @@ use super::*;
 use crate::MontyRepl;
 
 #[test]
-fn short_interned_strings_and_long_endpoint_reads_skip_the_cache() {
+fn short_symbol_strings_and_long_endpoint_reads_skip_the_cache() {
     let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
     let short = "é".repeat(32);
     let code = format!(
@@ -13,25 +13,25 @@ fn short_interned_strings_and_long_endpoint_reads_skip_the_cache() {
          len(text)\ntext[0]\ntext[-1]\ntext[First()]\ntext.startswith('é')\ntext.endswith('🐍')"
     );
     repl.feed_run(&code, vec![], PrintWriter::Disabled).unwrap();
-    assert!(!repl.heap_and_interns().1.string_access_caches.is_initialized());
+    assert!(!repl.heap_and_symbols().1.string_access_caches.is_initialized());
 
     repl.feed_run("text[1]", vec![], PrintWriter::Disabled).unwrap();
-    assert!(repl.heap_and_interns().1.string_access_caches.is_initialized());
+    assert!(repl.heap_and_symbols().1.string_access_caches.is_initialized());
 }
 
 #[test]
 fn ascii_entries_keep_the_pre_cache_footprint() {
     assert_eq!(
-        size_of::<InternedString>(),
-        size_of::<(Option<StaticStrings>, Option<NonZeroU32>, WithHash<InternedText>)>()
+        size_of::<Symbol>(),
+        size_of::<(Option<StaticStrings>, Option<NonZeroU32>, WithHash<SymbolText>)>()
     );
-    let interns = Interns::new("");
-    for i in 0..interns.strings.len() {
+    let symbols = SymbolTable::new("");
+    for i in 0..symbols.strings.len() {
         assert!(
-            interns
-                .str_access_cache(next_string_id(i), &ResourceTracker::default())
+            symbols
+                .str_access_cache(next_symbol_id(i), &ResourceTracker::default())
                 .is_none()
         );
     }
-    assert!(!interns.string_access_caches.is_initialized());
+    assert!(!symbols.string_access_caches.is_initialized());
 }

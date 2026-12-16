@@ -14,8 +14,8 @@ use crate::{
     function,
     hash::{HashValue, identity_hash},
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
-    intern::FunctionId,
     modules::ModuleFunctions,
+    symbols::FunctionId,
     value::Value,
 };
 

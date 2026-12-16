@@ -33,7 +33,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::FrozenFunction,
     heap::{DropGuard, DropWithContext},
-    intern::StaticStrings,
+    symbols::StaticStrings,
     types::{
         Dict, Module, NamedTupleClass, PyTrait, Type,
         dict::DictInitArgs,
@@ -46,7 +46,7 @@ use crate::{
 /// Creates the `collections` module.
 ///
 pub fn create_module(vm: &mut VM<'_>) -> Module {
-    let mut module = Module::new(StaticStrings::Collections, vm.interns);
+    let mut module = Module::new(StaticStrings::Collections, vm.symbols);
 
     module.set_attr(StaticStrings::Deque, Value::from(Type::Deque), vm);
     module.set_attr(
@@ -317,7 +317,7 @@ fn namedtuple(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // CPython substitutes the calling module's `__name__` for a `None` module, and
     // otherwise stores the argument unvalidated (it need not be a string).
     let module = match module {
-        Value::None => Value::InternString(vm.interns.intern_static(StaticStrings::DunderMain)),
+        Value::None => Value::Symbol(vm.symbols.get_or_insert_static_symbol(StaticStrings::DunderMain)),
         other => other.clone_with_heap(vm.heap),
     };
 
@@ -378,11 +378,11 @@ fn apply_rename(names: &mut [EitherStr], vm: &mut VM<'_>) {
     let original: Vec<EitherStr> = names.iter().map(|name| name.clone_with_heap(vm.heap)).collect();
     defer_drop!(original, vm);
     for (index, name) in names.iter_mut().enumerate() {
-        let text = name.as_str(vm.heap, vm.interns);
+        let text = name.as_str(vm.heap, vm.symbols);
         let invalid = !str_isidentifier(text)
             || is_keyword(text)
             || text.starts_with('_')
-            || original[..index].iter().any(|s| s.as_str(vm.heap, vm.interns) == text);
+            || original[..index].iter().any(|s| s.as_str(vm.heap, vm.symbols) == text);
         if invalid {
             let replacement = EitherStr::new(format!("_{index}"), vm.heap);
             mem::replace(name, replacement).drop_with(vm);
@@ -397,7 +397,7 @@ fn apply_rename(names: &mut [EitherStr], vm: &mut VM<'_>) {
 /// When `rename` is true the underscore check is skipped, matching CPython —
 /// `rename=True` deliberately produces `_0`, `_1`, ... placeholders.
 fn validate_names(type_name: &str, field_names: &[EitherStr], rename: bool, vm: &VM<'_>) -> RunResult<()> {
-    for name in once(type_name).chain(field_names.iter().map(|name| name.as_str(vm.heap, vm.interns))) {
+    for name in once(type_name).chain(field_names.iter().map(|name| name.as_str(vm.heap, vm.symbols))) {
         if !str_isidentifier(name) {
             return Err(ExcType::value_error(format!(
                 "Type names and field names must be valid identifiers: {}",
@@ -414,7 +414,7 @@ fn validate_names(type_name: &str, field_names: &[EitherStr], rename: bool, vm: 
 
     let mut seen: Vec<&str> = Vec::with_capacity(field_names.len());
     for name in field_names {
-        let name = name.as_str(vm.heap, vm.interns);
+        let name = name.as_str(vm.heap, vm.symbols);
         if name.starts_with('_') && !rename {
             return Err(ExcType::value_error(format!(
                 "Field names cannot start with an underscore: {}",

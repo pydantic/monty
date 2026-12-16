@@ -18,7 +18,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::{HashValue, hash_one},
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapPayload},
-    intern::StaticStrings,
+    symbols::StaticStrings,
     types::{
         LazyHeapSet, PyTrait, Tuple, TupleVec, Type, TypeRef, generic_alias::repr_type_arg, repr::repr_should_truncate,
         str::PyStr,

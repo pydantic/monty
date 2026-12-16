@@ -19,9 +19,9 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::{HashValue, identity_hash},
     heap::{DropGuard, HeapData, HeapId, HeapItem, HeapObjectRead},
-    intern::StaticStrings,
     py_attrs::PyAttrs,
     py_value::PyValue,
+    symbols::StaticStrings,
     types::{Bytes, LazyHeapSet, PyTrait, Type, TypeRef, bytes::index_byte, list::ListBuilder, str::PyStr},
     value::Value,
 };

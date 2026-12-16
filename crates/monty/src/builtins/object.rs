@@ -167,7 +167,7 @@ pub(crate) fn builtin_object_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<
         }
         Some(ty @ TypeRef::Class(id)) => {
             // Metaclasses, named tuple classes and host classes require their own allocators.
-            let name = ty.dunder_name(vm.heap, vm.interns);
+            let name = ty.dunder_name(vm.heap, vm.symbols);
             let base = match vm.heap.get(id) {
                 // Metaclasses and opaque host classes name their own constructor.
                 HeapData::Class(_) | HeapData::HostClassType(_) => name.as_ref(),
@@ -237,7 +237,7 @@ pub(crate) fn builtin_object_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult
             } else if class_defines(class_id, "__new__", vm) {
                 Ok(Value::None)
             } else {
-                let name = TypeRef::Class(class_id).name(vm.heap, vm.interns);
+                let name = TypeRef::Class(class_id).name(vm.heap, vm.symbols);
                 Err(init_takes_one_argument(&name))
             }
         }
@@ -295,7 +295,7 @@ pub(crate) fn builtin_object_init_subclass(vm: &mut VM<'_>, args: ArgValues) -> 
         Some(cls) => {
             defer_drop!(cls, vm);
             match TypeRef::from_value(cls, vm.heap) {
-                Some(ty) => ty.dunder_name(vm.heap, vm.interns).into_owned(),
+                Some(ty) => ty.dunder_name(vm.heap, vm.symbols).into_owned(),
                 None => "object".to_owned(),
             }
         }
@@ -321,6 +321,6 @@ fn init_takes_one_argument(type_name: &str) -> RunError {
 
 /// `Foo() takes no arguments`, for a class with neither `__init__` nor `__new__`.
 pub(crate) fn takes_no_arguments(class_id: HeapId, vm: &VM<'_>) -> RunError {
-    let name = TypeRef::Class(class_id).name(vm.heap, vm.interns);
+    let name = TypeRef::Class(class_id).name(vm.heap, vm.symbols);
     ExcType::type_error(format!("{name}() takes no arguments"))
 }

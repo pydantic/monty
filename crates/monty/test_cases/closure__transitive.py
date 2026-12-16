@@ -392,3 +392,42 @@ def lambda_default_two_level():
 
 
 assert lambda_default_two_level() == 42
+
+
+def make_default_reader(start, end):
+    def make_reader():
+        return lambda first=start, /, *, last=end: (first, last)
+
+    return make_reader
+
+
+read_bounds = make_default_reader(3, 8)()
+assert read_bounds() == (3, 8)
+assert read_bounds(5, last=9) == (5, 9)
+
+
+def capture_in_dict_filter(items):
+    def last_seen():
+        return seen
+
+    accepted = {n: n * 2 for n in items if (seen := n) > 0}
+    return accepted, last_seen()
+
+
+assert capture_in_dict_filter([1, 2, -3]) == ({1: 2, 2: 4}, -3)
+
+
+def update_pair(box):
+    def update(value):
+        box.left = box.right = value
+
+    return update
+
+
+class Pair:
+    pass
+
+
+pair = Pair()
+update_pair(pair)(7)
+assert (pair.left, pair.right) == (7, 7)
