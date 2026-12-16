@@ -13,7 +13,7 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop,
     fstring::{FormatError, ascii_escape},
-    heap::{DropWithContext, Heap, HeapId, HeapRead},
+    heap::{DropWithContext, Heap, HeapData, HeapId, HeapRead},
     intern::{Interns, StaticStrings, StringId},
     modules::pydantic,
     parse::CodeRange,
@@ -1186,7 +1186,14 @@ pub(crate) trait ExcTypeExt: Sized {
 
     /// Reports which constructor to use when `object.__new__` rejects a type.
     #[must_use]
-    fn type_error_unsafe_object_new(name: &str, base: &str) -> RunError {
+    fn type_error_unsafe_object_new(ty: TypeRef, vm: &VM<'_>) -> RunError {
+        // `object.__new__(list)` would bypass the allocator that sets up list storage.
+        let name = ty.dunder_name_ref(vm.heap, vm.interns);
+        // Named tuples inherit their allocator from `tuple`.
+        let base = match ty {
+            TypeRef::Class(id) if matches!(vm.heap.get(id), HeapData::NamedTupleClass(_)) => Type::Tuple.dunder_name(),
+            _ => name,
+        };
         Self::type_error(format_args!("object.__new__({name}) is not safe, use {base}.__new__()"))
     }
 
