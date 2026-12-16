@@ -203,6 +203,23 @@ assert b'hello'.removesuffix(b'xxx') == b'hello'
 assert b'hello'.removesuffix(b'') == b'hello'
 assert b''.removesuffix(b'x') == b''
 
+
+def check_error(exc_type, message, method, *args, **kwargs):
+    try:
+        method(*args, **kwargs)
+    except exc_type as exc:
+        assert str(exc) == message, (str(exc), message)
+    else:
+        assert False, (method, args)
+
+
+# Separator errors from CPython's BaseBytesTest in test_bytes.py.
+data = b'a b'
+for method in [data.split, data.rsplit, data.partition, data.rpartition]:
+    check_error(ValueError, 'empty separator', method, b'')
+    check_error(TypeError, "a bytes-like object is required, not 'str'", method, ' ')
+    check_error(TypeError, "a bytes-like object is required, not 'int'", method, 32)
+
 # === bytes.split() ===
 assert b'a,b,c'.split(b',') == [b'a', b'b', b'c']
 assert b'a b c'.split() == [b'a', b'b', b'c']
@@ -210,6 +227,9 @@ assert b'a  b  c'.split() == [b'a', b'b', b'c']
 assert b'a,b,c'.split(b',', 1) == [b'a', b'b,c']
 assert b''.split() == []
 assert b'hello'.split(b'x') == [b'hello']
+assert b'a,b'.split(b',', 0) == [b'a,b']
+assert b'a'.split(b'ab') == [b'a']
+assert b'a  b'.split(None, 3) == [b'a', b'b']
 assert b'aaa'.split(b'aa') == [b'', b'a']
 assert b'<>alpha<><>'.split(b'<>', 2) == [b'', b'alpha', b'<>']
 assert b' \talpha  beta \r'.split(maxsplit=0) == [b'alpha  beta \r']
@@ -220,6 +240,9 @@ assert b' \t\r'.split(maxsplit=1) == []
 assert b'a,b,c'.rsplit(b',') == [b'a', b'b', b'c']
 assert b'a,b,c'.rsplit(b',', 1) == [b'a,b', b'c']
 assert b'a b c'.rsplit() == [b'a', b'b', b'c']
+assert b'a,b'.rsplit(b',', 0) == [b'a,b']
+assert b'a'.rsplit(b'ab') == [b'a']
+assert b'a  b'.rsplit(None, 3) == [b'a', b'b']
 # Overlapping separators pair up from the right
 assert b'aaa'.rsplit(b'aa') == [b'a', b'']
 assert b'<><>alpha<>'.rsplit(b'<>', 2) == [b'<>', b'alpha', b'']
@@ -249,6 +272,7 @@ assert b'hello world here'.partition(b' ') == (b'hello', b' ', b'world here')
 # === bytes.rpartition() ===
 assert b'hello world'.rpartition(b' ') == (b'hello', b' ', b'world')
 assert b'hello'.rpartition(b'x') == (b'', b'', b'hello')
+assert b'a'.rpartition(b'ab') == (b'', b'', b'a')
 assert b'hello world here'.rpartition(b' ') == (b'hello world', b' ', b'here')
 
 # === bytes.replace() ===
@@ -256,12 +280,29 @@ assert b'hello'.replace(b'l', b'L') == b'heLLo'
 assert b'hello'.replace(b'l', b'L', 1) == b'heLlo'
 assert b'hello'.replace(b'l', b'L', count=1) == b'heLlo'
 assert b'hello'.replace(b'x', b'y') == b'hello'
+assert b'aa'.replace(b'a', b'b', count=0) == b'aa'
+assert b'a'.replace(b'ab', b'x') == b'a'
+assert b'abc'.replace(b'', b'') == b'abc'
+check_error(TypeError, "a bytes-like object is required, not 'int'", data.replace, 32, b'')
 assert b'aaa'.replace(b'a', b'bb') == b'bbbbbb'
 assert b'aaa'.replace(b'aa', b'b') == b'ba'
 assert b'abc'.replace(b'', b'-') == b'-a-b-c-'
 assert b'abc'.replace(b'', b'-', 2) == b'-a-bc'
 assert b'abc'.replace(b'', b'-', 0) == b'abc'
 assert b''.replace(b'', b'-') == b'-'
+
+# === Shared padding arguments ===
+for name in ['center', 'ljust', 'rjust']:
+    pad = getattr(data, name)
+    assert pad(-1) == data
+    check_error(TypeError, f'{name} expected at least 1 argument, got 0', pad)
+    check_error(TypeError, f'{name} expected at most 2 arguments, got 3', pad, 7, b'-', 0)
+    check_error(TypeError, f'bytes.{name}() takes no keyword arguments', pad, width=7)
+    check_error(TypeError, "'str' object cannot be interpreted as an integer", pad, 'x', 32)
+    check_error(TypeError, f'{name}() argument 2 must be a byte string of length 1, not int', pad, 7, 32)
+    for fill in [b'', b'xx']:
+        message = f'{name}(): argument 2 must be a byte string of length 1, not a bytes object of length {len(fill)}'
+        check_error(TypeError, message, pad, 7, fill)
 
 # === bytes.center() ===
 assert b'hello'.center(10) == b'  hello   '
@@ -285,11 +326,17 @@ assert b'42'.zfill(5) == b'00042'
 assert b'-42'.zfill(5) == b'-0042'
 assert b'+42'.zfill(5) == b'+0042'
 assert b'hello'.zfill(3) == b'hello'
+assert b'-42'.zfill(-1) == b'-42'
 
 # === bytes.join() ===
 assert b','.join([b'a', b'b', b'c']) == b'a,b,c'
 assert b''.join([b'a', b'b']) == b'ab'
 assert b','.join([]) == b''
+check_error(TypeError, 'can only join an iterable', b','.join, 42)
+# join consumes an iterator before it validates the first item.
+items = iter(b'ab')
+check_error(TypeError, 'sequence item 0: expected a bytes-like object, int found', b','.join, items)
+assert next(items, None) is None
 assert b'-'.join([b'hello']) == b'hello'
 assert b'-'.join((b'a', b'b')) == b'a-b'
 assert b'-'.join(part for part in [b'a', b'b']) == b'a-b'

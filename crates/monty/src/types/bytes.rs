@@ -2,11 +2,12 @@
 
 use std::{cell::Cell, fmt::Write, mem, ops};
 
+use monty_macros::pyattrs;
 pub use monty_types::{bytes_repr, bytes_repr_fmt};
 
 use super::{
-    BytesIterator, CmpOrder, LazyHeapSet, PyTrait, Type, TypeRef,
-    bytes_common::{BytesView, collect_iterator, encode_text, try_bytes_from_size},
+    BytesIterator, LazyHeapSet, PyTrait, Type, TypeRef,
+    bytes_view::{BytesView, bytes_fromhex, bytes_maketrans, collect_iterator, encode_text, try_bytes_from_size},
 };
 use crate::{
     args::{ArgValues, FromArgs, StrArg},
@@ -18,9 +19,10 @@ use crate::{
     hash::{HashValue, hash_python_bytes},
     heap::{DropGuard, Heap, HeapId, HeapItem, HeapObjectRead, heap_read_ref_as_field},
     identity::Identity,
-    intern::BytesId,
+    intern::{BytesId, StaticStrings},
     modules::ModuleFunctions,
     percent_format::percent_format_bytes,
+    py_attrs::PyAttrs,
     py_value::PyValue,
     types::py_trait::PyObjectIdentity,
     value::{Value, eq_bytes},
@@ -74,6 +76,16 @@ impl Bytes {
     #[must_use]
     pub fn as_slice(&self) -> &[u8] {
         &self.0
+    }
+
+    /// Cache the same content hash used by interned bytes so either can look up the same key.
+    fn hash(&self) -> HashValue {
+        if let Some(hash) = self.1.get() {
+            return hash;
+        }
+        let hash = hash_python_bytes(self.as_slice());
+        self.1.set(Some(hash));
+        hash
     }
 
     /// Creates bytes from the `bytes()` constructor call.
@@ -210,6 +222,14 @@ impl<'h> PyBytes<'h> {
         }
     }
 
+    /// Keeps the receiver live while Python arguments are converted.
+    fn view<'a>(&'a self, vm: &VM<'h>) -> BytesView<'a, 'h> {
+        match self {
+            Self::Interned(id) => BytesView::Interned(vm.interns.get_bytes(*id)),
+            Self::Heap(value) => BytesView::Heap(value),
+        }
+    }
+
     /// Borrows the buffer only for the duration of the heap borrow.
     pub(crate) fn as_slice<'a>(&'a self, vm: &'a VM<'h>) -> &'a [u8] {
         match self {
@@ -236,14 +256,14 @@ impl<'h> PyTrait<'h> for PyBytes<'h> {
     fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
         match self {
             Self::Interned(id) => Ok(CallResult::Value(BytesIterator::from_intern(*id, vm))),
-            Self::Heap(value) => value.py_iter(vm),
+            Self::Heap(value) => Ok(CallResult::Value(BytesIterator::from_heap(value.id(), vm))),
         }
     }
 
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         match self {
             Self::Interned(id) => Ok(Some(vm.interns.bytes_hash(*id))),
-            Self::Heap(value) => value.py_hash(vm),
+            Self::Heap(value) => Ok(Some(value.get(vm.heap).hash())),
         }
     }
 
@@ -254,7 +274,7 @@ impl<'h> PyTrait<'h> for PyBytes<'h> {
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         match self {
             Self::Interned(id) => Value::InternBytes(*id).py_eq_impl(other, vm),
-            Self::Heap(value) => value.py_eq_impl(other, vm),
+            Self::Heap(value) => Ok(eq_bytes(value.get(vm.heap).as_slice(), other, vm)),
         }
     }
 
@@ -289,7 +309,14 @@ impl<'h> PyTrait<'h> for PyBytes<'h> {
     }
 
     fn py_mod_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        percent_format_bytes(&self.view(vm), other, vm).map(Some)
+        match self {
+            Self::Interned(id) => percent_format_bytes(&*vm.heap.protect(vm.interns.get_bytes(*id)), other, vm),
+            Self::Heap(bytes) => {
+                let template = heap_read_ref_as_field!(bytes, Bytes, 0);
+                percent_format_bytes(&template.as_slice(), other, vm)
+            }
+        }
+        .map(Some)
     }
 }
 
@@ -319,73 +346,223 @@ impl ops::Deref for Bytes {
     }
 }
 
-impl<'h> PyTrait<'h> for HeapObjectRead<'h, Bytes> {
-    /// One-sided implementation of Python membership (`__contains__`).
-    fn py_contains_impl(&self, item: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        BytesView::Heap(self).contains(item, vm).map(Some)
-    }
-
-    fn py_is_iterable(&self, _vm: &VM<'h>) -> bool {
-        true
-    }
-
-    fn py_type(&self, _vm: &VM<'h>) -> TypeRef {
-        Type::Bytes.into()
-    }
-
-    fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        Ok(CallResult::Value(BytesIterator::from_heap(self.id(), vm)))
-    }
-
-    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        i64::try_from(self.get(vm.heap).0.len())
-            .map(|length| Some(CallResult::Value(Value::Int(length))))
-            .map_err(|_| ExcType::overflow_c_ssize_t())
-    }
-
-    fn py_getitem(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
-        BytesView::Heap(self).getitem(key, vm)
-    }
-
-    fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        // Heap bytes equal interned or heap bytes with the same content.
-        Ok(eq_bytes(self.get(vm.heap).as_slice(), other, vm))
-    }
-
-    fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
-        let b = self.get(vm.heap);
-        if let Some(cached) = b.1.get() {
-            return Ok(Some(cached));
-        }
-        // Delegates to the canonical helper used by both heap and intern paths;
-        // an interned `b"foo"` and a heap `b"foo"` must hash identically for
-        // dict lookup to work.
-        let hash = hash_python_bytes(b.as_slice());
-        b.1.set(Some(hash));
-        Ok(Some(hash))
-    }
-
-    fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
-        Ok(CmpOrder::Ordered(self.get(vm.heap).0.cmp(&other.get(vm.heap).0)))
-    }
-
-    fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
-        Ok(bytes_repr_fmt(&self.get(vm.heap).0, f)?)
-    }
-
-    fn py_add_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        BytesView::Heap(self).add(other, vm)
-    }
-
-    /// `bytes % args` is printf-style formatting, see `percent_format`.
-    fn py_mod_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let template = heap_read_ref_as_field!(self, Bytes, 0);
-        percent_format_bytes(&template.as_slice(), other, vm).map(Some)
-    }
-}
-
 impl HeapItem for Bytes {
     fn py_dec_ref_ids(&mut self, _stack: &mut Vec<HeapId>) {
         // No-op: bytes don't hold Value references
+    }
+}
+
+#[pyattrs(pytrait_adapters(__iter__))]
+impl<'h> PyAttrs<'h> for PyBytes<'h> {
+    type Receiver = PyBytes<'h>;
+
+    #[pymethod(Decode)]
+    fn decode(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).decode(args, vm)
+    }
+
+    #[pymethod(Lower)]
+    fn lower(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).lower(args, vm)
+    }
+
+    #[pymethod(Upper)]
+    fn upper(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).upper(args, vm)
+    }
+
+    #[pymethod(Capitalize)]
+    fn capitalize(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).capitalize(args, vm)
+    }
+
+    #[pymethod(Title)]
+    fn title(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).title(args, vm)
+    }
+
+    #[pymethod(Swapcase)]
+    fn swapcase(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).swapcase(args, vm)
+    }
+
+    #[pymethod(Isalpha)]
+    fn isalpha(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).isalpha(args, vm)
+    }
+
+    #[pymethod(Isdigit)]
+    fn isdigit(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).isdigit(args, vm)
+    }
+
+    #[pymethod(Isalnum)]
+    fn isalnum(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).isalnum(args, vm)
+    }
+
+    #[pymethod(Isspace)]
+    fn isspace(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).isspace(args, vm)
+    }
+
+    #[pymethod(Islower)]
+    fn islower(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).islower(args, vm)
+    }
+
+    #[pymethod(Isupper)]
+    fn isupper(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).isupper(args, vm)
+    }
+
+    #[pymethod(Isascii)]
+    fn isascii(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).isascii(args, vm)
+    }
+
+    #[pymethod(Istitle)]
+    fn istitle(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).istitle(args, vm)
+    }
+
+    #[pymethod(Count)]
+    fn count(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).count(args, vm)
+    }
+
+    #[pymethod(Find)]
+    fn find(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).find(args, vm)
+    }
+
+    #[pymethod(Rfind)]
+    fn rfind(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).rfind(args, vm)
+    }
+
+    #[pymethod(Index)]
+    fn index(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).index(args, vm)
+    }
+
+    #[pymethod(Rindex)]
+    fn rindex(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).rindex(args, vm)
+    }
+
+    #[pymethod(Startswith)]
+    fn startswith(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).startswith(args, vm)
+    }
+
+    #[pymethod(Endswith)]
+    fn endswith(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).endswith(args, vm)
+    }
+
+    #[pymethod(Strip)]
+    fn strip(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).strip(args, vm)
+    }
+
+    #[pymethod(Lstrip)]
+    fn lstrip(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).lstrip(args, vm)
+    }
+
+    #[pymethod(Rstrip)]
+    fn rstrip(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).rstrip(args, vm)
+    }
+
+    #[pymethod(Removeprefix)]
+    fn removeprefix(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).removeprefix(args, vm)
+    }
+
+    #[pymethod(Removesuffix)]
+    fn removesuffix(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).removesuffix(args, vm)
+    }
+
+    #[pymethod(Split)]
+    fn split(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).split(args, vm)
+    }
+
+    #[pymethod(Rsplit)]
+    fn rsplit(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).rsplit(args, vm)
+    }
+
+    #[pymethod(Splitlines)]
+    fn splitlines(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).splitlines(args, vm)
+    }
+
+    #[pymethod(Partition)]
+    fn partition(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).partition(args, vm)
+    }
+
+    #[pymethod(Rpartition)]
+    fn rpartition(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).rpartition(args, vm)
+    }
+
+    #[pymethod(Replace)]
+    fn replace(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).replace(args, vm)
+    }
+
+    #[pymethod(Center)]
+    fn center(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).center(args, vm)
+    }
+
+    #[pymethod(Ljust)]
+    fn ljust(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).ljust(args, vm)
+    }
+
+    #[pymethod(Rjust)]
+    fn rjust(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).rjust(args, vm)
+    }
+
+    #[pymethod(Zfill)]
+    fn zfill(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).zfill(args, vm)
+    }
+
+    #[pymethod(Expandtabs)]
+    fn expandtabs(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).expandtabs(args, vm)
+    }
+
+    #[pymethod(Join)]
+    fn join(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).join(args, vm)
+    }
+
+    #[pymethod(Hex)]
+    fn hex(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).hex(args, vm)
+    }
+
+    #[pymethod(Translate)]
+    fn translate(this: &PyBytes<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        this.view(vm).translate(args, vm)
+    }
+
+    #[pystaticmethod(Maketrans)]
+    fn maketrans(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        bytes_maketrans(args, vm)
+    }
+
+    #[pyclassmethod(Fromhex)]
+    fn fromhex(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        bytes_fromhex(args, vm).map(CallResult::Value)
     }
 }

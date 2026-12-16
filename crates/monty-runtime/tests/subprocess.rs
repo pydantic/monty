@@ -1424,6 +1424,15 @@ fn assert_memory_error(code: &str, max_memory: u64) {
 // Enough for one 16 MiB buffer or two 8 MiB buffers, but no extra copy.
 const BYTES_LIMIT: u64 = 24 * 1024 * 1024;
 
+/// A resource failure in __index__ must propagate through membership's buffer fallback.
+#[test]
+fn bytes_contains_propagates_memory_error() {
+    assert_memory_error(
+        "class Probe:\n    def __index__(self):\n        return len(bytes(8 * 1024 * 1024))\nProbe() in b'abc'",
+        4 * 1024 * 1024,
+    );
+}
+
 /// The sequence and joined result fit together, but a second array of item references does not.
 #[test]
 fn bytes_join_borrows_sequence_items() {
