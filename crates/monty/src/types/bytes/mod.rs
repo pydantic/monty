@@ -309,15 +309,6 @@ pub(crate) enum PyBytes<'h> {
 }
 
 impl<'h> PyBytes<'h> {
-    /// Extracts bytes without copying their contents.
-    pub(crate) fn from_value(value: &Value, vm: &VM<'h>) -> Option<Self> {
-        match value {
-            Value::InternBytes(id) => Some(Self::Interned(*id)),
-            Value::Ref(id) => vm.heap.read_as(*id).map(Self::Heap),
-            _ => None,
-        }
-    }
-
     /// Borrows the buffer only for the duration of the heap borrow.
     pub(crate) fn as_slice<'a>(&'a self, vm: &'a VM<'h>) -> &'a [u8] {
         match self {
@@ -752,8 +743,8 @@ pub(super) fn bytes_maketrans(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Cal
     defer_drop!(frm_val, vm);
     defer_drop!(to_val, vm);
 
-    let frm = frm_val.try_as_buffer(vm)?;
-    let to = to_val.try_as_buffer(vm)?;
+    let frm = frm_val.try_as_bytes(vm)?;
+    let to = to_val.try_as_bytes(vm)?;
 
     if frm.len() != to.len() {
         return Err(ExcType::value_error("maketrans arguments must have same length"));

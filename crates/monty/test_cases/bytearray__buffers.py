@@ -1,3 +1,5 @@
+from io import BytesIO
+
 # The separator determines the result type even when all items are mutable.
 for constructor in [bytes, bytearray]:
     result = constructor(b'').join(iter([bytearray(b'ab'), bytearray(b'c')]))
@@ -19,6 +21,14 @@ for invalid in [bytearray(b'x'), bytearray(b'\xff')]:
 assert str(bytearray('café', 'utf-8'), 'utf-8') == 'café'
 assert str(bytearray(b'\xffok'), 'ascii', 'ignore') == 'ok'
 assert int.from_bytes(bytearray(b'\x01\x02'), 'big') == 258
+
+initial = bytearray(b'abc')
+with BytesIO(initial) as stream:
+    initial[0] = 0
+    assert stream.getvalue() == b'abc'
+    assert stream.write(bytearray(b'x')) == 1
+    stream.writelines([bytearray(b'y'), b'z'])
+    assert stream.getvalue() == b'xyz'
 
 
 class Base:

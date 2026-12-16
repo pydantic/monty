@@ -1,3 +1,7 @@
+import base64
+import hashlib
+import json
+import random
 from copy import copy, deepcopy
 
 # === Mixed operations and result types ===
@@ -14,7 +18,11 @@ assert bytearray('é', 'latin-1') == b'\xe9'
 assert repr(bytearray(b"'")) == 'bytearray(b"\'")'
 assert type(iter(a)).__name__ == 'bytearray_iterator'
 
-# === Formatting ===
+# === Standard library and formatting ===
+assert base64.b64encode(bytearray(b'abc')) == b'YWJj'
+assert hashlib.sha256(bytearray(b'abc')).hexdigest() == hashlib.sha256(b'abc').hexdigest()
+assert json.loads(bytearray(b'{"x":1}')) == {'x': 1}
+assert random.Random(bytearray(b'abc')).random() == random.Random(b'abc').random()
 assert b'%b' % bytearray(b'ok') == b'ok'
 assert bytearray(b'%b') % b'ok' == bytearray(b'ok')
 

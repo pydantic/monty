@@ -29,10 +29,8 @@ and `io` is CPython's `Lib/io.py`, which re-exports them and adds `SEEK_SET` / `
     `AttributeError: '_io.StringIO' object has no attribute 'x' and no __dict__ for setting new attributes`;
     CPython's instances have a `__dict__`.
 - **Missing methods:** `BytesIO.getbuffer()`, `readinto()`, `readinto1()`, `__getstate__()` and `__setstate__()`.
-    Monty has no `bytearray` or `memoryview` for the first three to use.
-    `copy.copy()` and `copy.deepcopy()` work without the last two.
-- **`BytesIO` takes only `bytes`.** The constructor, `write()` and `writelines()` reject `bytearray` and
-    `memoryview`, which Monty does not have.
+    `copy.copy()` and `copy.deepcopy()` work without the state methods.
+- **`BytesIO` buffers.** The constructor, `write()` and `writelines()` accept `bytes` and `bytearray`.
 
 ## Streams as file arguments
 

@@ -123,7 +123,7 @@ pub(in crate::types) trait ByteSequence<'h> {
             }
             // CPython falls back to a buffer probe when integer conversion raises.
             Ok(None) | Err(RunError::Exc(_)) => {
-                let needle = item.try_as_buffer(vm)?;
+                let needle = item.try_as_bytes(vm)?;
                 Ok(contains_subsequence(self.as_bytes(vm), needle, vm.heap.tracker())?)
             }
             Err(err) => Err(err),
@@ -481,7 +481,7 @@ pub(in crate::types) trait ByteSequence<'h> {
         };
 
         if let Some(tuple) = value.ref_id().and_then(|id| SequenceItems::from_tuple(vm.heap.get(id))) {
-            for candidate in tuple.map(|item| item.try_as_buffer(vm)) {
+            for candidate in tuple.map(|item| item.try_as_bytes(vm)) {
                 if matches(candidate?) {
                     return Ok(Value::Bool(true));
                 }
@@ -505,7 +505,7 @@ pub(in crate::types) trait ByteSequence<'h> {
         defer_drop!(value, vm);
         let result = match value {
             None | Some(Value::None) => bytes_strip_whitespace_both(self.as_bytes(vm)),
-            Some(v) => bytes_strip_both(self.as_bytes(vm), v.try_as_buffer(vm)?),
+            Some(v) => bytes_strip_both(self.as_bytes(vm), v.try_as_bytes(vm)?),
         };
         Ok(Self::allocate_result(copy_buffer(result, vm.heap)?, vm.heap))
     }
@@ -518,7 +518,7 @@ pub(in crate::types) trait ByteSequence<'h> {
         defer_drop!(value, vm);
         let result = match value {
             None | Some(Value::None) => bytes_strip_whitespace_start(self.as_bytes(vm)),
-            Some(v) => bytes_strip_start(self.as_bytes(vm), v.try_as_buffer(vm)?),
+            Some(v) => bytes_strip_start(self.as_bytes(vm), v.try_as_bytes(vm)?),
         };
         Ok(Self::allocate_result(copy_buffer(result, vm.heap)?, vm.heap))
     }
@@ -531,7 +531,7 @@ pub(in crate::types) trait ByteSequence<'h> {
         defer_drop!(value, vm);
         let result = match value {
             None | Some(Value::None) => bytes_strip_whitespace_end(self.as_bytes(vm)),
-            Some(v) => bytes_strip_end(self.as_bytes(vm), v.try_as_buffer(vm)?),
+            Some(v) => bytes_strip_end(self.as_bytes(vm), v.try_as_bytes(vm)?),
         };
         Ok(Self::allocate_result(copy_buffer(result, vm.heap)?, vm.heap))
     }
@@ -543,7 +543,7 @@ pub(in crate::types) trait ByteSequence<'h> {
     fn removeprefix(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let prefix_value = args.get_one_arg("bytes.removeprefix", vm.heap)?;
         defer_drop!(prefix_value, vm);
-        let prefix = prefix_value.try_as_buffer(vm)?;
+        let prefix = prefix_value.try_as_bytes(vm)?;
 
         let bytes = self.as_bytes(vm);
         let result = if bytes.starts_with(prefix) {
@@ -561,7 +561,7 @@ pub(in crate::types) trait ByteSequence<'h> {
     fn removesuffix(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let suffix_value = args.get_one_arg("bytes.removesuffix", vm.heap)?;
         defer_drop!(suffix_value, vm);
-        let suffix = suffix_value.try_as_buffer(vm)?;
+        let suffix = suffix_value.try_as_bytes(vm)?;
 
         let bytes = self.as_bytes(vm);
         let result = if bytes.ends_with(suffix) && !suffix.is_empty() {
@@ -593,7 +593,7 @@ pub(in crate::types) trait ByteSequence<'h> {
         let (parts, vm) = parts_guard.as_parts_mut();
         let sep = match sep {
             Value::None => None,
-            _ => Some(sep.try_as_buffer(vm)?),
+            _ => Some(sep.try_as_bytes(vm)?),
         };
         let bytes = self.as_bytes(vm);
         let max = usize::try_from(maxsplit).unwrap_or(usize::MAX);
@@ -696,7 +696,7 @@ pub(in crate::types) trait ByteSequence<'h> {
         let name = if reverse { "bytes.rpartition" } else { "bytes.partition" };
         let sep_value = args.get_one_arg(name, vm.heap)?;
         defer_drop!(sep_value, vm);
-        let sep = sep_value.try_as_buffer(vm)?;
+        let sep = sep_value.try_as_bytes(vm)?;
         if sep.is_empty() {
             return Err(ExcType::value_error_empty_separator());
         }
@@ -732,15 +732,15 @@ pub(in crate::types) trait ByteSequence<'h> {
         defer_drop!(new, vm);
         defer_drop!(count, vm);
         // The count callback may overwrite either buffer but cannot resize it.
-        old.try_as_buffer(vm)?;
+        old.try_as_bytes(vm)?;
         let old_export = old.ref_id().and_then(|id| export_buffer(id, vm));
         defer_drop!(old_export, vm);
-        new.try_as_buffer(vm)?;
+        new.try_as_bytes(vm)?;
         let new_export = new.ref_id().and_then(|id| export_buffer(id, vm));
         defer_drop!(new_export, vm);
         let limit = usize::try_from(count.as_int(vm)?).unwrap_or(usize::MAX);
-        let old = old.try_as_buffer(vm)?;
-        let new = new.try_as_buffer(vm)?;
+        let old = old.try_as_bytes(vm)?;
+        let new = new.try_as_bytes(vm)?;
         let bytes = self.as_bytes(vm);
         let tracker = vm.heap.tracker();
         let result = if old.is_empty() {
@@ -1048,7 +1048,7 @@ pub(in crate::types) trait ByteSequence<'h> {
         let table_arr: Option<[u8; 256]> = match table {
             Value::None => None,
             v => {
-                let slice = v.try_as_buffer(vm)?;
+                let slice = v.try_as_bytes(vm)?;
                 let Ok(arr) = <[u8; 256]>::try_from(slice) else {
                     return Err(ExcType::value_error("translation table must be 256 characters long"));
                 };
@@ -1060,7 +1060,7 @@ pub(in crate::types) trait ByteSequence<'h> {
         let has_delete = match delete {
             None => false,
             Some(v) => {
-                let slice = v.try_as_buffer(vm)?;
+                let slice = v.try_as_bytes(vm)?;
                 for (i, &b) in slice.iter().enumerate() {
                     vm.heap.tracker().check_time_every(i)?;
                     delete_mask[usize::from(b)] = true;
