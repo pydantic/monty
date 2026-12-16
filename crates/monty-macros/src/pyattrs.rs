@@ -1,7 +1,4 @@
-use std::{
-    collections::{BTreeMap, HashSet},
-    mem,
-};
+use std::{collections::HashSet, mem};
 
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
@@ -73,8 +70,6 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
         }
     }
 
-    let mut getters = Vec::new();
-    let mut setters = BTreeMap::new();
     for item in &mut input.items {
         match item {
             ImplItem::Type(item) if item.ident == "Receiver" => {}
@@ -89,22 +84,19 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
                                 "use one Python attribute annotation per function",
                             ));
                         }
-                        let args = attr.parse_args_with(Punctuated::<syn::Ident, syn::Token![,]>::parse_terminated)?;
-                        let mut args = args.into_iter();
-                        let name = args
-                            .next()
-                            .ok_or_else(|| syn::Error::new_spanned(&attr, "expected a StaticStrings key"))?;
-                        let option = if matches!(kind, Kind::Get) { args.next() } else { None };
-                        if args.next().is_some() {
-                            return Err(syn::Error::new_spanned(attr, "expected one StaticStrings key"));
-                        }
-                        annotation = Some((kind, name, option));
+                        annotation = Some(kind.parse_registration(&attr)?);
                     } else {
                         remaining.push(attr);
                     }
                 }
                 method.attrs = remaining;
-                let Some((kind, name, option)) = annotation else {
+                let Some(Registration {
+                    kind,
+                    name,
+                    variant,
+                    setter,
+                }) = annotation
+                else {
                     continue;
                 };
                 if method.attrs.iter().any(|attr| attr.path().is_ident("cfg_attr")) {
@@ -119,20 +111,28 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
                 let cfg = quote!(#(#cfg)*);
                 let definition = match kind {
                     Kind::Get => {
-                        let variant = match option {
-                            None => quote!(GetSet),
-                            Some(opt) if opt == "member" => quote!(Member),
-                            Some(opt) if opt == "instance_only" => quote!(Instance),
-                            Some(opt) => return Err(syn::Error::new_spanned(opt, "expected member or instance_only")),
+                        let variant = variant.unwrap_or_else(|| quote!(GetSet));
+                        let set = if let Some(setter) = setter {
+                            quote!(Some(|this, value, vm| {
+                                let Some(receiver) = (#projection) else {
+                                    crate::heap::DropWithContext::drop_with(value, vm);
+                                    return Err(crate::py_attrs::invalid_receiver_error(#key));
+                                };
+                                crate::py_attrs::IntoAttrResult::into_attr_result(<#owner>::#setter(receiver, value, vm))
+                            }))
+                        } else {
+                            quote!(None)
                         };
-                        getters.push((name, handler.clone(), variant, cfg));
-                        continue;
-                    }
-                    Kind::Set => {
-                        if setters.insert(name.clone(), (handler.clone(), cfg)).is_some() {
-                            return Err(syn::Error::new_spanned(name, "duplicate Python attribute name"));
-                        }
-                        continue;
+                        quote!(crate::py_attrs::AttrDef::Accessor(crate::py_attrs::Accessor {
+                            kind: crate::py_attrs::AccessorKind::#variant,
+                            get: |this, vm| {
+                                let Some(receiver) = (#projection) else {
+                                    return Err(crate::py_attrs::invalid_receiver_error(#key));
+                                };
+                                crate::py_attrs::IntoAttrResult::into_attr_result(<#owner>::#handler(receiver, vm))
+                            },
+                            set: #set,
+                        }))
                     }
                     Kind::Method => method_entry(&name, quote!(<#owner>::#handler(receiver, args, vm)), &projection),
                     Kind::ClassMethod => quote! {
@@ -152,41 +152,6 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
                 ));
             }
         }
-    }
-    // A setter may precede its getter. Emit one table entry per pair.
-    for (name, getter, variant, cfg) in getters {
-        let key = quote!(crate::intern::StaticStrings::#name);
-        let set = if let Some((setter, setter_cfg)) = setters.remove(&name) {
-            if cfg.to_string() != setter_cfg.to_string() {
-                return Err(syn::Error::new_spanned(
-                    setter,
-                    "use the same #[cfg] on getter and setter",
-                ));
-            }
-            quote!(Some(|this, value, vm| {
-                let Some(receiver) = (#projection) else {
-                    crate::heap::DropWithContext::drop_with(value, vm);
-                    return Err(crate::py_attrs::invalid_receiver_error(#key));
-                };
-                crate::py_attrs::IntoAttrResult::into_attr_result(<#owner>::#setter(receiver, value, vm))
-            }))
-        } else {
-            quote!(None)
-        };
-        let definition = quote!(crate::py_attrs::AttrDef::GetSet {
-            kind: crate::py_attrs::AccessorKind::#variant,
-            get: |this, vm| {
-                let Some(receiver) = (#projection) else {
-                    return Err(crate::py_attrs::invalid_receiver_error(#key));
-                };
-                crate::py_attrs::IntoAttrResult::into_attr_result(<#owner>::#getter(receiver, vm))
-            },
-            set: #set,
-        });
-        register(&name, definition, cfg)?;
-    }
-    if let Some((name, _)) = setters.first_key_value() {
-        return Err(syn::Error::new_spanned(name, "#[pyset] requires a matching #[pyget]"));
     }
     input.items.retain(|item| matches!(item, ImplItem::Fn(_)));
     // Cfg-gated enum variants keep lookup indices aligned with the filtered entries.
@@ -286,17 +251,54 @@ fn trait_adapter(adapter: &syn::Ident) -> syn::Result<(syn::Ident, TokenStream)>
     Ok((key, call))
 }
 
+/// One Python name and its optional `#[pyget]` arguments.
+struct Registration {
+    kind: Kind,
+    name: syn::Ident,
+    variant: Option<TokenStream>,
+    setter: Option<syn::Ident>,
+}
+
 #[derive(Clone, Copy)]
 enum Kind {
     Method,
     ClassMethod,
     StaticMethod,
     Get,
-    Set,
     Value,
 }
 
 impl Kind {
+    /// All annotations start with a static key. Only getters take additional options.
+    fn parse_registration(self, attr: &Attribute) -> syn::Result<Registration> {
+        let mut name = None;
+        let mut variant = None;
+        let mut setter = None;
+        attr.parse_nested_meta(|arg| {
+            if name.is_none() {
+                name = Some(arg.path.require_ident()?.clone());
+            } else if !matches!(self, Self::Get) {
+                return Err(arg.error("expected one StaticStrings key"));
+            } else if arg.path.is_ident("member") && variant.is_none() {
+                variant = Some(quote!(Member));
+            } else if arg.path.is_ident("instance_only") && variant.is_none() {
+                variant = Some(quote!(Instance));
+            } else if arg.path.is_ident("set") && setter.is_none() {
+                setter = Some(arg.value()?.parse()?);
+            } else {
+                return Err(arg.error("invalid or duplicate #[pyget] option"));
+            }
+            Ok(())
+        })?;
+        let name = name.ok_or_else(|| syn::Error::new_spanned(attr, "expected a StaticStrings key"))?;
+        Ok(Registration {
+            kind: self,
+            name,
+            variant,
+            setter,
+        })
+    }
+
     fn from_attr(attr: &Attribute) -> Option<Self> {
         if attr.path().is_ident("pymethod") {
             Some(Self::Method)
@@ -306,8 +308,6 @@ impl Kind {
             Some(Self::StaticMethod)
         } else if attr.path().is_ident("pyget") {
             Some(Self::Get)
-        } else if attr.path().is_ident("pyset") {
-            Some(Self::Set)
         } else if attr.path().is_ident("pyvalue") {
             Some(Self::Value)
         } else {
@@ -379,24 +379,20 @@ mod tests {
         for (members, expected) in [
             ("", "declare type Receiver"),
             (
-                "type Receiver = bool; #[pyset(A)] fn set() {}",
-                "#[pyset] requires a matching #[pyget]",
+                "type Receiver = bool; #[pyget(A, set = a, set = b)] fn get() {}",
+                "invalid or duplicate #[pyget] option",
             ),
             (
                 "type Receiver = bool; #[pyget(A)] fn a() {} #[pyget(A)] fn b() {}",
                 "duplicate Python attribute name",
             ),
             (
-                "type Receiver = bool; #[pyset(A)] fn a() {} #[pyset(A)] fn b() {}",
-                "duplicate Python attribute name",
+                "type Receiver = bool; #[pyget(A, member, instance_only)] fn a() {}",
+                "invalid or duplicate #[pyget] option",
             ),
             (
                 "type Receiver = bool; #[pyget(A, unknown)] fn a() {}",
-                "expected member or instance_only",
-            ),
-            (
-                "type Receiver = bool; #[cfg(test)] #[pyget(A)] fn a() {} #[pyset(A)] fn b() {}",
-                "use the same #[cfg] on getter and setter",
+                "invalid or duplicate #[pyget] option",
             ),
             ("type Receiver = &bool;", "expected a named receiver type"),
             ("type Receiver = i32;", "unsupported native receiver type"),

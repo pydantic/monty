@@ -551,8 +551,7 @@ of `AttributeError`, so `except AttributeError:` catches it, as in CPython's
 - Native operations that already run Python hooks synchronously, including dataclass comparison and repr,
     also require descriptor reads to finish synchronously.
     Data-descriptor setters in the synthesized dataclass initializer also cannot suspend; see [dataclasses.md](dataclasses.md).
-- Class reads of `complex.real`, `complex.imag` and `decimal.Context` descriptors create a fresh object each time.
-    For example, `complex.real is complex.real` is `False` rather than `True`.
-    Other native fields may only be available on instances.
+- Class reads of [complex members](complex.md#members) and [decimal context fields](decimal.md#contexts) return a fresh
+    descriptor each time, unlike CPython, which reuses the same object.
 - Explicit `property.__get__` and other methods on the descriptor *type* are unavailable;
     access the methods on the descriptor object instead (`descriptor.__get__(obj, cls)`).

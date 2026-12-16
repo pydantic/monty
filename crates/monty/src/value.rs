@@ -1451,9 +1451,9 @@ impl Value {
     /// Sets an attribute, consuming `value` on both success and error.
     pub fn py_set_attr<'h>(&self, name: &PyStr<'h>, value: Self, vm: &mut VM<'h>) -> RunResult<()> {
         if let TypeRef::Native(ty) = self.py_type(vm)
-            && let Some((owner, py_attrs::AttrDef::GetSet { kind, set, .. })) = ty.lookup_attr(name, vm)
+            && let Some((owner, py_attrs::AttrDef::Accessor(accessor))) = ty.lookup_attr(name, vm)
         {
-            py_attrs::set_attribute(owner, name, kind, set, &mut self.py_value(vm), Some(value), vm)
+            accessor.write(owner, name, self, Some(value), vm)
         } else if let Self::Ref(heap_id) = self {
             PyValue::from_heap(*heap_id, vm.heap).py_set_attr(name, value, vm)
         } else {

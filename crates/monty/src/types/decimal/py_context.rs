@@ -813,82 +813,74 @@ pub(crate) struct PyContextImpl;
 impl<'heap> PyAttrs<'heap> for PyContextImpl {
     type Receiver = HeapObjectRead<'heap, DecContext>;
 
-    #[pyget(Prec)]
+    #[pyget(Prec, set = set_prec)]
     fn prec<'h>(this: &HeapObjectRead<'h, DecContext>, vm: &mut VM<'h>) -> Value {
         get_context_field(this, ContextField::Prec, vm)
     }
 
-    #[pyset(Prec)]
     fn set_prec<'h>(this: &HeapObjectRead<'h, DecContext>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         set_context_field(this, ContextField::Prec, value, vm)
     }
 
-    #[pyget(Rounding)]
+    #[pyget(Rounding, set = set_rounding)]
     fn rounding<'h>(this: &HeapObjectRead<'h, DecContext>, vm: &mut VM<'h>) -> Value {
         get_context_field(this, ContextField::Rounding, vm)
     }
 
-    #[pyset(Rounding)]
     fn set_rounding<'h>(this: &HeapObjectRead<'h, DecContext>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         set_context_field(this, ContextField::Rounding, value, vm)
     }
 
-    #[pyget(Emin)]
+    #[pyget(Emin, set = set_emin)]
     fn emin<'h>(this: &HeapObjectRead<'h, DecContext>, vm: &mut VM<'h>) -> Value {
         get_context_field(this, ContextField::Emin, vm)
     }
 
-    #[pyset(Emin)]
     fn set_emin<'h>(this: &HeapObjectRead<'h, DecContext>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         set_context_field(this, ContextField::Emin, value, vm)
     }
 
-    #[pyget(Emax)]
+    #[pyget(Emax, set = set_emax)]
     fn emax<'h>(this: &HeapObjectRead<'h, DecContext>, vm: &mut VM<'h>) -> Value {
         get_context_field(this, ContextField::Emax, vm)
     }
 
-    #[pyset(Emax)]
     fn set_emax<'h>(this: &HeapObjectRead<'h, DecContext>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         set_context_field(this, ContextField::Emax, value, vm)
     }
 
-    #[pyget(Capitals)]
+    #[pyget(Capitals, set = set_capitals)]
     fn capitals<'h>(this: &HeapObjectRead<'h, DecContext>, vm: &mut VM<'h>) -> Value {
         get_context_field(this, ContextField::Capitals, vm)
     }
 
-    #[pyset(Capitals)]
     fn set_capitals<'h>(this: &HeapObjectRead<'h, DecContext>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         set_context_field(this, ContextField::Capitals, value, vm)
     }
 
-    #[pyget(Clamp)]
+    #[pyget(Clamp, set = set_clamp)]
     fn clamp<'h>(this: &HeapObjectRead<'h, DecContext>, vm: &mut VM<'h>) -> Value {
         get_context_field(this, ContextField::Clamp, vm)
     }
 
-    #[pyset(Clamp)]
     fn set_clamp<'h>(this: &HeapObjectRead<'h, DecContext>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         set_context_field(this, ContextField::Clamp, value, vm)
     }
 
-    #[pyget(Flags, instance_only)]
+    #[pyget(Flags, instance_only, set = set_flags)]
     fn flags<'h>(this: &HeapObjectRead<'h, DecContext>, vm: &mut VM<'h>) -> Value {
         get_context_field(this, ContextField::Flags, vm)
     }
 
-    #[pyset(Flags)]
     fn set_flags<'h>(this: &HeapObjectRead<'h, DecContext>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         set_context_field(this, ContextField::Flags, value, vm)
     }
 
-    #[pyget(Traps, instance_only)]
+    #[pyget(Traps, instance_only, set = set_traps)]
     fn traps<'h>(this: &HeapObjectRead<'h, DecContext>, vm: &mut VM<'h>) -> Value {
         get_context_field(this, ContextField::Traps, vm)
     }
 
-    #[pyset(Traps)]
     fn set_traps<'h>(this: &HeapObjectRead<'h, DecContext>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         set_context_field(this, ContextField::Traps, value, vm)
     }

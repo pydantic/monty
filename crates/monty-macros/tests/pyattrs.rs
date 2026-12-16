@@ -113,11 +113,13 @@ mod py_attrs {
         ClassMethod(for<'h> fn(TypeRef, ArgValues, &mut VM<'h>) -> RunResult<bytecode::CallResult>),
         StaticMethod(fn(ArgValues, &mut VM<'_>) -> RunResult<bytecode::CallResult>),
         Value(fn(&mut VM<'_>) -> Value),
-        GetSet {
-            get: Getter,
-            set: Option<Setter>,
-            kind: AccessorKind,
-        },
+        Accessor(Accessor),
+    }
+    #[derive(Clone, Copy)]
+    pub struct Accessor {
+        pub get: Getter,
+        pub set: Option<Setter>,
+        pub kind: AccessorKind,
     }
     pub fn invalid_receiver_error(_: StaticStrings) -> &'static str {
         "invalid receiver"
@@ -182,13 +184,13 @@ impl PyAttrs<'_> for FloatMethods {
     fn parse(_: ArgValues, _: &mut VM<'_>) -> RunResult<Value> {
         Err("invalid number")
     }
-    #[pyset(Size)]
     #[expect(clippy::unnecessary_wraps, reason = "setter adapter requires a fallible handler")]
     fn set_size(_: f64, _: Value, _: &mut VM<'_>) -> RunResult<()> {
         Ok(())
     }
 
-    #[pyget(Size, member)]
+    #[cfg(test)]
+    #[pyget(Size, member, set = set_size)]
     fn size(_: f64, _: &mut VM<'_>) -> Value {
         Value(3)
     }
@@ -212,11 +214,11 @@ impl PyAttrs<'_> for FloatMethods {
 #[test]
 fn pairs_getter_and_setter_in_one_entry() {
     let mut vm = VM(PhantomData);
-    let Some(py_attrs::AttrDef::GetSet {
+    let Some(py_attrs::AttrDef::Accessor(py_attrs::Accessor {
         get,
         set: Some(set),
         kind: py_attrs::AccessorKind::Member,
-    }) = (FloatMethods::TABLE.lookup)(StaticStrings::Size)
+    })) = (FloatMethods::TABLE.lookup)(StaticStrings::Size)
     else {
         panic!("member getter/setter missing");
     };
@@ -230,19 +232,19 @@ fn pairs_getter_and_setter_in_one_entry() {
     );
     assert!(matches!(
         (FloatMethods::TABLE.lookup)(StaticStrings::InstanceValue),
-        Some(py_attrs::AttrDef::GetSet {
+        Some(py_attrs::AttrDef::Accessor(py_attrs::Accessor {
             kind: py_attrs::AccessorKind::Instance,
             set: None,
             ..
-        })
+        }))
     ));
     assert!(matches!(
         (FloatMethods::TABLE.lookup)(StaticStrings::Other),
-        Some(py_attrs::AttrDef::GetSet {
+        Some(py_attrs::AttrDef::Accessor(py_attrs::Accessor {
             kind: py_attrs::AccessorKind::GetSet,
             set: None,
             ..
-        })
+        }))
     ));
     assert_eq!(get(&mut PyValue::Float(1.0), &mut vm), Ok(Value(3)));
     assert_eq!(

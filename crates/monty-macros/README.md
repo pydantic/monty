@@ -129,7 +129,7 @@ Projects a struct into the `CallArgs` a host callback takes, reusing the `#[from
 
 ## `#[pyattrs]`
 
-Collects Python-visible functions on a namespace implementing `PyAttrs` inside `monty`.
+Registers methods, class values and instance attributes on a namespace implementing `PyAttrs` inside `monty`.
 The macro keeps their native bodies in an inherent implementation and generates `PyAttrs::TABLE`.
 The table contains enumerable entries and a lookup function generated from the same declarations.
 `TypeDef::attrs` registers each native namespace once.
@@ -156,13 +156,19 @@ The attribute annotations are:
   For `__new__`, the caller supplies the class as the first positional argument.
 - `#[pyvalue(Min)]` registers `(&mut VM) -> Value`.
 - `#[pyget(Prec)]` registers `(Receiver, &mut VM)` returning `Value` or `RunResult<Value>` for an instance attribute.
-  Reading the name through the class returns a descriptor.
-  Use `#[pyget(Real, member)]` for a native member descriptor.
-  Use `#[pyget(Flags, instance_only)]` for an attribute accessible only through instances.
-- `#[pyset(Prec)]` adds a setter for the getter with the same key.
-  It takes `(Receiver, Value, &mut VM)` and returns `()` or `RunResult<()>`.
+  A class read returns a `getset_descriptor` without running the getter.
+  Use `#[pyget(Real, member)]` when CPython exposes a `member_descriptor`, as for `complex.real`.
+  Use `#[pyget(Flags, instance_only)]` when the name exists only on instances, as for `ctx.flags`.
+- `#[pyget(Prec, set = set_prec)]` names an associated function as the setter.
+  The setter takes `(Receiver, Value, &mut VM)` and returns `()` or `RunResult<()>`.
   The setter owns the incoming value and must release or store it on every path.
   A getter without a setter is read-only.
+
+Only the getter needs an annotation. Rust checks the setter's name and signature.
+`set` works with either visibility option, as in `#[pyget(Flags, instance_only, set = set_flags)]`.
+Both handlers run synchronously: they cannot return a suspended `CallResult`.
+For example, `ctx.prec = 8` and `Context.prec.__set__(ctx, 8)` use the same setter.
+The explicit call first checks that `ctx` is an instance of the type that declared the descriptor or a subclass.
 
 `Receiver` declares the view borrowed from `PyValue`:
 `HeapRead<'heap, T>`, `HeapReadMut<'heap, T>`, `HeapObjectRead<'heap, T>`,
@@ -177,7 +183,8 @@ An incompatible native view raises `TypeError` and releases the arguments.
 
 Rust resolves the trait path, including aliases, and checks handler signatures and receiver type arguments.
 The macro selects the receiver projection and checks duplicate attribute keys.
-Conditional registrations are rejected because a table entry and its handler must have the same availability.
+Use `#[cfg]`, not `#[cfg_attr]`, for conditional registrations.
+The setter must be available whenever the getter is compiled.
 Functions retain their visibility, lifetime parameters, documentation, and bodies.
 Unannotated helper functions are preserved without registration.
 

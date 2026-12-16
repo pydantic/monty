@@ -21,7 +21,9 @@ use crate::{
 pub(crate) type ClassMethodCall = for<'h> fn(TypeRef, ArgValues, &mut VM<'h>) -> RunResult<CallResult>;
 /// A generated handler that borrows the concrete payload from a receiver view.
 pub(crate) type MethodCall = for<'h> fn(&mut PyValue<'h>, ArgValues, &mut VM<'h>) -> RunResult<CallResult>;
+/// Reads an instance attribute synchronously and returns an owned value.
 pub(crate) type Getter = for<'h> fn(&mut PyValue<'h>, &mut VM<'h>) -> RunResult<Value>;
+/// Consumes the assigned value on both success and error.
 pub(crate) type Setter = for<'h> fn(&mut PyValue<'h>, Value, &mut VM<'h>) -> RunResult<()>;
 
 /// Adapts both infallible and fallible native accessors to the table signature.
@@ -54,6 +56,7 @@ pub(crate) struct AttrTable {
     pub lookup: fn(StaticStrings) -> Option<AttrDef>,
 }
 
+/// Determines what a class read returns and how a read-only assignment fails.
 #[derive(Clone, Copy)]
 pub(crate) enum AccessorKind {
     GetSet,
@@ -62,6 +65,7 @@ pub(crate) enum AccessorKind {
     Instance,
 }
 
+/// One entry in a native type's attribute table, shared by class and instance lookup.
 #[derive(Clone, Copy)]
 pub(crate) enum AttrDef {
     Method(MethodCall),
@@ -69,49 +73,52 @@ pub(crate) enum AttrDef {
     /// Receives exactly the arguments supplied by the caller.
     StaticMethod(fn(ArgValues, &mut VM<'_>) -> RunResult<CallResult>),
     Value(fn(&mut VM<'_>) -> Value),
-    GetSet {
-        get: Getter,
-        set: Option<Setter>,
-        kind: AccessorKind,
-    },
+    Accessor(Accessor),
 }
 
-impl AccessorKind {
+/// The getter, optional setter and class visibility for a single instance attribute.
+#[derive(Clone, Copy)]
+pub(crate) struct Accessor {
+    pub get: Getter,
+    pub set: Option<Setter>,
+    pub kind: AccessorKind,
+}
+
+impl Accessor {
     /// Instance-only fields have no entry in the class namespace.
     pub(crate) fn descriptor(self, owner: Type, key: StaticStrings, vm: &VM<'_>) -> Option<Value> {
-        if matches!(self, Self::Instance) {
+        if matches!(self.kind, AccessorKind::Instance) {
             None
         } else {
             let name = vm.interns.intern_static(key);
             Some(builtin_descriptor::native_attribute(
                 owner,
                 name,
-                matches!(self, Self::Member),
+                matches!(self.kind, AccessorKind::Member),
                 vm,
             ))
         }
     }
-}
 
-/// Writes a native descriptor, consuming the value even when it is read-only.
-pub(crate) fn set_attribute<'h>(
-    owner: Type,
-    attr: &PyStr<'h>,
-    kind: AccessorKind,
-    setter: Option<Setter>,
-    receiver: &mut PyValue<'h>,
-    value: Option<Value>,
-    vm: &mut VM<'h>,
-) -> RunResult<()> {
-    match (setter, value) {
-        (Some(set), Some(value)) => set(receiver, value, vm),
-        (_, value) => {
-            value.drop_with(vm);
-            Err(if matches!(kind, AccessorKind::Member) {
-                ExcType::attribute_error_readonly()
-            } else {
-                ExcType::attribute_error_not_writable(attr.as_str(vm), owner.name())
-            })
+    /// `None` requests deletion, which no native accessor supports. `Some(Value::None)` assigns Python `None`.
+    pub(crate) fn write<'h>(
+        self,
+        owner: Type,
+        attr: &PyStr<'h>,
+        instance: &Value,
+        value: Option<Value>,
+        vm: &mut VM<'h>,
+    ) -> RunResult<()> {
+        match (self.set, value) {
+            (Some(set), Some(value)) => set(&mut instance.py_value(vm), value, vm),
+            (_, value) => {
+                value.drop_with(vm);
+                Err(if matches!(self.kind, AccessorKind::Member) {
+                    ExcType::attribute_error_readonly()
+                } else {
+                    ExcType::attribute_error_not_writable(attr.as_str(vm), owner.name())
+                })
+            }
         }
     }
 }
@@ -259,7 +266,7 @@ pub(crate) fn read_class_member<'h>(ty: Type, attr: &PyStr<'h>, vm: &mut VM<'h>)
     let receiver = match definition {
         AttrDef::StaticMethod(_) => return Some(NativeMethod::static_method(owner, key, vm)),
         AttrDef::Value(get) => return Some(get(vm)),
-        AttrDef::GetSet { kind, .. } => return kind.descriptor(owner, key, vm),
+        AttrDef::Accessor(accessor) => return accessor.descriptor(owner, key, vm),
         AttrDef::ClassMethod(_) => Some(Value::from(ty)),
         AttrDef::Method(_) => None,
     };
@@ -278,7 +285,7 @@ pub(crate) fn read_member<'h>(
     let receiver = match definition {
         AttrDef::StaticMethod(_) => return Some(Ok(NativeMethod::static_method(owner, key, vm))),
         AttrDef::Value(_) => return None,
-        AttrDef::GetSet { get, .. } => return Some(get(&mut instance.py_value(vm), vm)),
+        AttrDef::Accessor(accessor) => return Some((accessor.get)(&mut instance.py_value(vm), vm)),
         AttrDef::ClassMethod(_) => instance.py_class(vm).to_value(vm.heap),
         AttrDef::Method(_) => instance.clone_with_heap(vm),
     };

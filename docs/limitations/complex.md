@@ -5,7 +5,6 @@ form, arithmetic with CPython 3.14's mixed-mode rules, `abs()`, `==` and `hash()
 `real`, `imag` and `conjugate()` members, `complex.from_number()`, and the format mini-language.
 A `complex` crosses the host boundary as a Python `complex` and as a `{ __monty_type__: 'Complex', real, imag }`
 marker in JavaScript.
-The divergences are the ones the rest of the numeric tower already has.
 
 ## Construction
 
@@ -15,8 +14,9 @@ The divergences are the ones the rest of the numeric tower already has.
 
 ## Members
 
-- **`complex.real` and `complex.imag` on the type** raise `AttributeError`; CPython returns
-    descriptors.
+- **`complex.real` and `complex.imag`** return a fresh member descriptor on each class lookup.
+    `complex.real.__get__(z)` reads `z.real`, but `complex.real is complex.real` is `False`.
+    See [descriptor limitations](classes.md#descriptor-limitations) for calls on the descriptor type.
 - **Dunder methods** such as `z.__abs__()` or `z.__complex__()` raise `AttributeError`; use `abs(z)` and `complex(z)`.
 
 ## Operators
