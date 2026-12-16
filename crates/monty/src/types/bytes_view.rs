@@ -28,26 +28,6 @@ use crate::{
     value::Value,
 };
 
-/// Validate and collect each item before advancing the iterator.
-pub(super) fn collect_iterator(iterator: Value, vm: &mut VM<'_>) -> RunResult<Vec<u8>> {
-    defer_drop!(iterator, vm);
-    let mut iterator = iterator.read(vm);
-    let tracker = vm.heap.tracker();
-    let hint = checked_preallocation_hint(iterator.iter_size_hint(vm), 1, tracker)?;
-    let mut bytes = BytesBuilder::with_capacity(hint, tracker)?;
-
-    while let Some(item) = iterator.py_next(vm)? {
-        let byte = {
-            defer_drop!(item, vm);
-            index_byte(item, vm)?
-        };
-        bytes.push_slice(&[byte])?;
-        tracker.check_memory_time_every(bytes.len())?;
-    }
-
-    Ok(bytes.finish())
-}
-
 /// Resolves each receiver against the current heap without copying its contents.
 pub(super) enum BytesView<'a, 'h> {
     Interned(&'a [u8]),
@@ -64,6 +44,8 @@ impl<'h> HeapView<'h, [u8]> for BytesView<'_, 'h> {
 }
 
 impl<'h> BytesView<'_, 'h> {
+    // Sequence operations
+
     /// Concatenation preserves the left operand's type and reserves exactly one result buffer.
     pub(super) fn add(&self, other: &Value, vm: &VM<'h>) -> RunResult<Option<Value>> {
         let Some(rhs) = other.as_bytes(vm) else {
@@ -138,84 +120,9 @@ impl<'h> BytesView<'_, 'h> {
             Err(err) => Err(err),
         }
     }
-}
 
-/// Repeat a buffer into already reserved space, doubling the filled prefix each round.
-pub(super) fn fill_repeated(data: &mut Vec<u8>, total: usize) {
-    if data.is_empty() || total == 0 {
-        data.clear();
-        return;
-    }
-    while data.len() < total {
-        let available = data.len().min(total - data.len());
-        data.extend_from_within(..available);
-    }
-}
+    // Decoding and case conversion
 
-/// Applies `__index__` and rejects values outside `0..=255`, including oversized integers.
-pub(super) fn byte_value(value: &Value, vm: &mut VM<'_>) -> RunResult<u8> {
-    let n = value.saturating_index(vm)?;
-    u8::try_from(n).map_err(|_| ExcType::value_error("byte must be in range(0, 256)"))
-}
-
-/// Both constructors use strict error handling unless the caller overrides it.
-pub(super) fn encode_text(text: &str, encoding: &StrArg, errors: Option<&StrArg>, vm: &VM<'_>) -> RunResult<Vec<u8>> {
-    let encoding = encoding.as_str(vm);
-    let codec = Codec::find(encoding).ok_or_else(|| ExcType::lookup_error_unknown_encoding(encoding))?;
-    let errors = errors.map_or("strict", |value| value.as_str(vm));
-    codec.encode(text, errors, vm.heap.tracker())
-}
-
-/// Allocates a zero-filled byte buffer for either constructor.
-fn bytes_from_count(count: i64, vm: &VM<'_>) -> RunResult<Vec<u8>> {
-    if count < 0 {
-        return Err(ExcType::value_error_negative_bytes_count());
-    }
-    // A count that fits i64 can still exceed usize on wasm32.
-    let size = usize::try_from(count).map_err(|_| ExcType::overflow_index_sized_int())?;
-    check_repeat_size(size, 1, vm.heap.tracker())?;
-    let mut bytes = try_vec_with_capacity(size)?;
-    bytes.resize(size, 0);
-    Ok(bytes)
-}
-
-/// Attempts to interpret `source` as an integer count for `bytes(count)` via `__index__`.
-pub(super) fn try_bytes_from_size(source: &Value, vm: &mut VM<'_>) -> RunResult<Option<Vec<u8>>> {
-    let count = match source {
-        Value::Int(n) => *n,
-        Value::Bool(b) => i64::from(*b),
-        _ => {
-            let index = match source.py_index_impl_sync(vm) {
-                Ok(Some(index)) => index,
-                Ok(None) => return Ok(None),
-                Err(e) if e.is_catchable(ExcType::TypeError) => return Ok(None),
-                Err(e) => return Err(e),
-            };
-            defer_drop!(index, vm);
-            match index {
-                Value::Int(n) => *n,
-                Value::Bool(b) => i64::from(*b),
-                _ => index
-                    .as_long_int(vm)
-                    .and_then(ToPrimitive::to_i64)
-                    .ok_or_else(ExcType::overflow_index_sized_int)?,
-            }
-        }
-    };
-    bytes_from_count(count, vm).map(Some)
-}
-
-/// Returns true if the byte is Python ASCII whitespace.
-///
-/// Python considers these bytes as whitespace: space, tab, newline, carriage return,
-/// vertical tab (0x0b), and form feed (0x0c). Note: Rust's `is_ascii_whitespace()`
-/// does not include vertical tab (0x0b).
-#[inline]
-fn is_py_whitespace(b: u8) -> bool {
-    matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
-}
-
-impl<'h> BytesView<'_, 'h> {
     /// Implements Python's `bytes.decode([encoding[, errors]])` method.
     ///
     /// Converts bytes to a string. Encoding-name resolution and the codec
@@ -235,164 +142,224 @@ impl<'h> BytesView<'_, 'h> {
         let s = codec.decode(self.get(vm.heap), errors, vm.heap.tracker())?;
         Ok(Value::from_str(s, vm.heap))
     }
-}
 
-/// Argument shape for `bytes.decode(encoding='utf-8', errors='strict')`.
-///
-/// `bad_arg_named` opts in to CPython's `_PyArg_BadArgument` named wording
-/// (`decode() argument 'encoding' must be str, not <type>`) so wrong-type
-/// errors match the C implementation. Both fields default to absent;
-/// CPython rejects explicit `None` here with the bad-arg error, which falls
-/// out naturally because `Option<StrArg>::from_value` delegates to
-/// `StrArg::from_value` and rejects `Value::None`.
-#[derive(FromArgs)]
-#[from_args(name = "decode", at_most_total, bad_arg_named)]
-struct BytesDecodeArgs {
-    #[from_args(default)]
-    encoding: Option<StrArg>,
-    #[from_args(default)]
-    errors: Option<StrArg>,
-}
-
-// Substring scanning
-
-// Every `bytes` substring operation funnels through the scanners below. A scan
-// runs inside one bytecode instruction, so the VM's per-instruction
-// `check_time()` cannot preempt it — hence the chunked polling.
-
-/// Bytes scanned between `check_time()` polls.
-const SCAN_CHUNK: usize = 64 * 1024;
-
-/// UTF-8 strings and bytes have identical substring boundaries for a valid UTF-8 needle in a UTF-8 haystack.
-pub(super) fn contains_subsequence(
-    haystack: &[u8],
-    needle: &[u8],
-    tracker: &ResourceTracker,
-) -> Result<bool, ResourceError> {
-    Ok(needle.is_empty() || find_subsequence(haystack, needle, tracker)?.is_some())
-}
-
-/// Finds the first occurrence of `needle` in `haystack`.
-///
-/// Callers must handle the empty needle: it would spin [`count_non_overlapping`].
-/// Repeated scans for the same needle should build one [`Finder`] via
-/// [`finder_for`] and call [`find_with`] instead — see their docstrings.
-fn find_subsequence(haystack: &[u8], needle: &[u8], tracker: &ResourceTracker) -> Result<Option<usize>, ResourceError> {
-    match finder_for(needle, haystack) {
-        Some(finder) => find_with(&finder, haystack, tracker),
-        None => Ok(None),
+    /// Implements Python's `bytes.lower()` method.
+    ///
+    /// Returns a copy of the bytes with all ASCII uppercase characters converted to lowercase.
+    pub(super) fn lower(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("bytes.lower", vm.heap)?;
+        let bytes = self.get(vm.heap);
+        vm.heap.tracker().check_allocation(bytes.len())?;
+        let result: Vec<u8> = bytes.iter().map(|&b| b.to_ascii_lowercase()).collect();
+        Ok(Bytes::allocate(result, vm.heap))
     }
-}
 
-/// Builds a forward finder, or `None` when `needle` cannot fit in `haystack`.
-///
-/// [`Finder::new`] runs Two-Way preprocessing over the whole needle *before*
-/// [`find_with`] reaches its first `check_time()`, so a host-supplied needle
-/// longer than the haystack would burn unpolled time on a search that provably
-/// cannot match. Every finder must be built through this or [`rfinder_for`].
-fn finder_for<'n>(needle: &'n [u8], haystack: &[u8]) -> Option<Finder<'n>> {
-    (needle.len() <= haystack.len()).then(|| Finder::new(needle))
-}
+    /// Implements Python's `bytes.upper()` method.
+    ///
+    /// Returns a copy of the bytes with all ASCII lowercase characters converted to uppercase.
+    pub(super) fn upper(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("bytes.upper", vm.heap)?;
+        let bytes = self.get(vm.heap);
+        vm.heap.tracker().check_allocation(bytes.len())?;
+        let result: Vec<u8> = bytes.iter().map(|&b| b.to_ascii_uppercase()).collect();
+        Ok(Bytes::allocate(result, vm.heap))
+    }
 
-/// Builds a reverse finder, or `None` when `needle` cannot fit in `haystack`.
-///
-/// The mirror of [`finder_for`], with the same preprocessing rationale.
-fn rfinder_for<'n>(needle: &'n [u8], haystack: &[u8]) -> Option<FinderRev<'n>> {
-    (needle.len() <= haystack.len()).then(|| FinderRev::new(needle))
-}
-
-/// Finds the first occurrence of `finder`'s needle in `haystack`.
-///
-/// Chunks overlap by `needle.len() - 1` so boundary-straddling matches are
-/// found; the stride never drops below the needle length so that overlap cannot
-/// dominate. Above that floor a chunk spans up to `2 * needle.len()`, so a long
-/// needle widens the time-limit overshoot — a window shorter than the
-/// needle cannot hold a match.
-///
-/// Takes the [`Finder`] by reference because constructing one runs Two-Way
-/// preprocessing over the needle; callers scanning in a loop (counting,
-/// splitting, replacing) build it once rather than per match.
-fn find_with(finder: &Finder<'_>, haystack: &[u8], tracker: &ResourceTracker) -> Result<Option<usize>, ResourceError> {
-    let needle_len = finder.needle().len();
-    debug_assert!(needle_len > 0, "callers must handle the empty needle");
-    let stride = SCAN_CHUNK.max(needle_len);
-    let mut start = 0;
-    while start < haystack.len() {
-        tracker.check_time()?;
-        let end = start
-            .saturating_add(stride + needle_len.saturating_sub(1))
-            .min(haystack.len());
-        if let Some(pos) = finder.find(&haystack[start..end]) {
-            return Ok(Some(start + pos));
+    /// Implements Python's `bytes.capitalize()` method.
+    ///
+    /// Returns a copy of the bytes with the first byte capitalized (if ASCII) and
+    /// the rest lowercased.
+    pub(super) fn capitalize(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("bytes.capitalize", vm.heap)?;
+        let bytes = self.get(vm.heap);
+        vm.heap.tracker().check_allocation(bytes.len())?;
+        let mut result = Vec::with_capacity(bytes.len());
+        if let Some((&first, rest)) = bytes.split_first() {
+            result.push(first.to_ascii_uppercase());
+            for &b in rest {
+                result.push(b.to_ascii_lowercase());
+            }
         }
-        start += stride;
+        Ok(Bytes::allocate(result, vm.heap))
     }
-    Ok(None)
-}
 
-/// Finds the last occurrence of `needle` in `haystack`.
-///
-/// The mirror of [`find_subsequence`]; [`rfind_with`] is the reusable form.
-fn rfind_subsequence(
-    haystack: &[u8],
-    needle: &[u8],
-    tracker: &ResourceTracker,
-) -> Result<Option<usize>, ResourceError> {
-    match rfinder_for(needle, haystack) {
-        Some(finder) => rfind_with(&finder, haystack, tracker),
-        None => Ok(None),
-    }
-}
+    /// Implements Python's `bytes.title()` method.
+    ///
+    /// Returns a titlecased version of the bytes where words start with an uppercase
+    /// ASCII character and the remaining characters are lowercase.
+    pub(super) fn title(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("bytes.title", vm.heap)?;
+        let bytes = self.get(vm.heap);
+        vm.heap.tracker().check_allocation(bytes.len())?;
+        let mut result = Vec::with_capacity(bytes.len());
+        let mut prev_is_cased = false;
 
-/// Finds the last occurrence of `finder`'s needle in `haystack`.
-///
-/// The mirror of [`find_with`], walking chunks from the end; the same
-/// preprocessing-reuse rationale applies.
-fn rfind_with(
-    finder: &FinderRev<'_>,
-    haystack: &[u8],
-    tracker: &ResourceTracker,
-) -> Result<Option<usize>, ResourceError> {
-    let needle_len = finder.needle().len();
-    debug_assert!(needle_len > 0, "callers must handle the empty needle");
-    let stride = SCAN_CHUNK.max(needle_len);
-    let mut end = haystack.len();
-    while end > 0 {
-        tracker.check_time()?;
-        let start = end.saturating_sub(stride + needle_len.saturating_sub(1));
-        if let Some(pos) = finder.rfind(&haystack[start..end]) {
-            return Ok(Some(start + pos));
+        for &b in bytes {
+            if prev_is_cased {
+                result.push(b.to_ascii_lowercase());
+            } else {
+                result.push(b.to_ascii_uppercase());
+            }
+            prev_is_cased = b.is_ascii_alphabetic();
         }
-        end = end.saturating_sub(stride);
+
+        Ok(Bytes::allocate(result, vm.heap))
     }
-    Ok(None)
-}
 
-/// Counts non-overlapping occurrences of `needle` in `haystack`.
-fn count_non_overlapping(haystack: &[u8], needle: &[u8], tracker: &ResourceTracker) -> Result<usize, ResourceError> {
-    let Some(finder) = finder_for(needle, haystack) else {
-        return Ok(0);
-    };
-    let mut count = 0;
-    let mut pos = 0;
-    while let Some(found) = find_with(&finder, &haystack[pos..], tracker)? {
-        count += 1;
-        pos += found + needle.len();
+    /// Implements Python's `bytes.swapcase()` method.
+    ///
+    /// Returns a copy of the bytes with ASCII uppercase characters converted to
+    /// lowercase and vice versa.
+    pub(super) fn swapcase(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("bytes.swapcase", vm.heap)?;
+        let bytes = self.get(vm.heap);
+        vm.heap.tracker().check_allocation(bytes.len())?;
+        let result: Vec<u8> = bytes
+            .iter()
+            .map(|&b| {
+                if b.is_ascii_uppercase() {
+                    b.to_ascii_lowercase()
+                } else if b.is_ascii_lowercase() {
+                    b.to_ascii_uppercase()
+                } else {
+                    b
+                }
+            })
+            .collect();
+        Ok(Bytes::allocate(result, vm.heap))
     }
-    Ok(count)
-}
 
-/// The five subsequence methods share conversion order and buffer lifetimes.
-#[derive(Clone, Copy)]
-enum Search {
-    Count,
-    Find,
-    Rfind,
-    Index,
-    Rindex,
-}
+    // ASCII classification
 
-impl<'h> BytesView<'_, 'h> {
+    /// Implements Python's `bytes.isalpha()` method.
+    ///
+    /// Returns True if all bytes in the bytes are ASCII letters and there is at least one byte.
+    pub(super) fn isalpha(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("bytes.isalpha", vm.heap)?;
+        let bytes = self.get(vm.heap);
+        Ok(Value::Bool(
+            !bytes.is_empty() && bytes.iter().all(|&b| b.is_ascii_alphabetic()),
+        ))
+    }
+
+    /// Implements Python's `bytes.isdigit()` method.
+    ///
+    /// Returns True if all bytes in the bytes are ASCII digits and there is at least one byte.
+    pub(super) fn isdigit(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("bytes.isdigit", vm.heap)?;
+        let bytes = self.get(vm.heap);
+        Ok(Value::Bool(
+            !bytes.is_empty() && bytes.iter().all(|&b| b.is_ascii_digit()),
+        ))
+    }
+
+    /// Implements Python's `bytes.isalnum()` method.
+    ///
+    /// Returns True if all bytes in the bytes are ASCII alphanumeric and there is at least one byte.
+    pub(super) fn isalnum(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("bytes.isalnum", vm.heap)?;
+        let bytes = self.get(vm.heap);
+        Ok(Value::Bool(
+            !bytes.is_empty() && bytes.iter().all(|&b| b.is_ascii_alphanumeric()),
+        ))
+    }
+
+    /// Implements Python's `bytes.isspace()` method.
+    ///
+    /// Returns True if all bytes in the bytes are ASCII whitespace and there is at least one byte.
+    pub(super) fn isspace(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("bytes.isspace", vm.heap)?;
+        let bytes = self.get(vm.heap);
+        Ok(Value::Bool(
+            !bytes.is_empty() && bytes.iter().all(|&b| is_py_whitespace(b)),
+        ))
+    }
+
+    /// Implements Python's `bytes.islower()` method.
+    ///
+    /// Returns True if all cased bytes are lowercase and there is at least one cased byte.
+    pub(super) fn islower(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("bytes.islower", vm.heap)?;
+        let bytes = self.get(vm.heap);
+        let mut has_cased = false;
+        for &b in bytes {
+            if b.is_ascii_uppercase() {
+                return Ok(Value::Bool(false));
+            }
+            if b.is_ascii_lowercase() {
+                has_cased = true;
+            }
+        }
+        Ok(Value::Bool(has_cased))
+    }
+
+    /// Implements Python's `bytes.isupper()` method.
+    ///
+    /// Returns True if all cased bytes are uppercase and there is at least one cased byte.
+    pub(super) fn isupper(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("bytes.isupper", vm.heap)?;
+        let bytes = self.get(vm.heap);
+        let mut has_cased = false;
+        for &b in bytes {
+            if b.is_ascii_lowercase() {
+                return Ok(Value::Bool(false));
+            }
+            if b.is_ascii_uppercase() {
+                has_cased = true;
+            }
+        }
+        Ok(Value::Bool(has_cased))
+    }
+
+    pub(super) fn isascii(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("bytes.isascii", vm.heap)?;
+        let bytes = self.get(vm.heap);
+        let tracker = vm.heap.tracker();
+        let ascii = if tracker.has_time_limit() {
+            check_ascii(bytes, || tracker.check_time())?
+        } else {
+            bytes.is_ascii()
+        };
+        Ok(Value::Bool(ascii))
+    }
+
+    /// Implements Python's `bytes.istitle()` method.
+    ///
+    /// Returns True if the bytes are titlecased: uppercase characters follow
+    /// uncased characters and lowercase characters follow cased characters.
+    pub(super) fn istitle(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("bytes.istitle", vm.heap)?;
+        let bytes = self.get(vm.heap);
+        if bytes.is_empty() {
+            return Ok(Value::Bool(false));
+        }
+
+        let mut prev_cased = false;
+        let mut has_cased = false;
+
+        for &b in bytes {
+            if b.is_ascii_uppercase() {
+                if prev_cased {
+                    return Ok(Value::Bool(false));
+                }
+                prev_cased = true;
+                has_cased = true;
+            } else if b.is_ascii_lowercase() {
+                if !prev_cased {
+                    return Ok(Value::Bool(false));
+                }
+                prev_cased = true;
+                has_cased = true;
+            } else {
+                prev_cased = false;
+            }
+        }
+
+        Ok(Value::Bool(has_cased))
+    }
+
+    // Search and prefix or suffix tests
+
     pub(super) fn count(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         self.search(args, Search::Count, vm)
     }
@@ -523,242 +490,9 @@ impl<'h> BytesView<'_, 'h> {
             Err(ExcType::type_error_affix_arg(method, "bytes", &value.py_type_name(vm)))
         }
     }
-}
 
-/// Positional arguments shared by substring and prefix/suffix searches.
-#[derive(FromArgs)]
-#[from_args(name = dynamic, style = unpack)]
-struct BytesSearchArgs {
-    #[from_args(pos_only)]
-    sub: Value,
-    #[from_args(pos_only, default)]
-    start: Option<Value>,
-    #[from_args(pos_only, default)]
-    end: Option<Value>,
-}
+    // Trimming
 
-/// Budgets a copy while its source is still live.
-pub(super) fn copy_buffer(bytes: &[u8], heap: &HeapReader<'_>) -> RunResult<Vec<u8>> {
-    heap.tracker().check_allocation(bytes.len())?;
-    Ok(bytes.to_vec())
-}
-
-impl<'h> BytesView<'_, 'h> {
-    /// Implements Python's `bytes.lower()` method.
-    ///
-    /// Returns a copy of the bytes with all ASCII uppercase characters converted to lowercase.
-    pub(super) fn lower(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        args.check_zero_args("bytes.lower", vm.heap)?;
-        let bytes = self.get(vm.heap);
-        vm.heap.tracker().check_allocation(bytes.len())?;
-        let result: Vec<u8> = bytes.iter().map(|&b| b.to_ascii_lowercase()).collect();
-        Ok(Bytes::allocate(result, vm.heap))
-    }
-
-    /// Implements Python's `bytes.upper()` method.
-    ///
-    /// Returns a copy of the bytes with all ASCII lowercase characters converted to uppercase.
-    pub(super) fn upper(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        args.check_zero_args("bytes.upper", vm.heap)?;
-        let bytes = self.get(vm.heap);
-        vm.heap.tracker().check_allocation(bytes.len())?;
-        let result: Vec<u8> = bytes.iter().map(|&b| b.to_ascii_uppercase()).collect();
-        Ok(Bytes::allocate(result, vm.heap))
-    }
-
-    /// Implements Python's `bytes.capitalize()` method.
-    ///
-    /// Returns a copy of the bytes with the first byte capitalized (if ASCII) and
-    /// the rest lowercased.
-    pub(super) fn capitalize(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        args.check_zero_args("bytes.capitalize", vm.heap)?;
-        let bytes = self.get(vm.heap);
-        vm.heap.tracker().check_allocation(bytes.len())?;
-        let mut result = Vec::with_capacity(bytes.len());
-        if let Some((&first, rest)) = bytes.split_first() {
-            result.push(first.to_ascii_uppercase());
-            for &b in rest {
-                result.push(b.to_ascii_lowercase());
-            }
-        }
-        Ok(Bytes::allocate(result, vm.heap))
-    }
-
-    /// Implements Python's `bytes.title()` method.
-    ///
-    /// Returns a titlecased version of the bytes where words start with an uppercase
-    /// ASCII character and the remaining characters are lowercase.
-    pub(super) fn title(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        args.check_zero_args("bytes.title", vm.heap)?;
-        let bytes = self.get(vm.heap);
-        vm.heap.tracker().check_allocation(bytes.len())?;
-        let mut result = Vec::with_capacity(bytes.len());
-        let mut prev_is_cased = false;
-
-        for &b in bytes {
-            if prev_is_cased {
-                result.push(b.to_ascii_lowercase());
-            } else {
-                result.push(b.to_ascii_uppercase());
-            }
-            prev_is_cased = b.is_ascii_alphabetic();
-        }
-
-        Ok(Bytes::allocate(result, vm.heap))
-    }
-
-    /// Implements Python's `bytes.swapcase()` method.
-    ///
-    /// Returns a copy of the bytes with ASCII uppercase characters converted to
-    /// lowercase and vice versa.
-    pub(super) fn swapcase(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        args.check_zero_args("bytes.swapcase", vm.heap)?;
-        let bytes = self.get(vm.heap);
-        vm.heap.tracker().check_allocation(bytes.len())?;
-        let result: Vec<u8> = bytes
-            .iter()
-            .map(|&b| {
-                if b.is_ascii_uppercase() {
-                    b.to_ascii_lowercase()
-                } else if b.is_ascii_lowercase() {
-                    b.to_ascii_uppercase()
-                } else {
-                    b
-                }
-            })
-            .collect();
-        Ok(Bytes::allocate(result, vm.heap))
-    }
-
-    /// Implements Python's `bytes.isalpha()` method.
-    ///
-    /// Returns True if all bytes in the bytes are ASCII letters and there is at least one byte.
-    pub(super) fn isalpha(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        args.check_zero_args("bytes.isalpha", vm.heap)?;
-        let bytes = self.get(vm.heap);
-        Ok(Value::Bool(
-            !bytes.is_empty() && bytes.iter().all(|&b| b.is_ascii_alphabetic()),
-        ))
-    }
-
-    /// Implements Python's `bytes.isdigit()` method.
-    ///
-    /// Returns True if all bytes in the bytes are ASCII digits and there is at least one byte.
-    pub(super) fn isdigit(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        args.check_zero_args("bytes.isdigit", vm.heap)?;
-        let bytes = self.get(vm.heap);
-        Ok(Value::Bool(
-            !bytes.is_empty() && bytes.iter().all(|&b| b.is_ascii_digit()),
-        ))
-    }
-
-    /// Implements Python's `bytes.isalnum()` method.
-    ///
-    /// Returns True if all bytes in the bytes are ASCII alphanumeric and there is at least one byte.
-    pub(super) fn isalnum(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        args.check_zero_args("bytes.isalnum", vm.heap)?;
-        let bytes = self.get(vm.heap);
-        Ok(Value::Bool(
-            !bytes.is_empty() && bytes.iter().all(|&b| b.is_ascii_alphanumeric()),
-        ))
-    }
-
-    /// Implements Python's `bytes.isspace()` method.
-    ///
-    /// Returns True if all bytes in the bytes are ASCII whitespace and there is at least one byte.
-    pub(super) fn isspace(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        args.check_zero_args("bytes.isspace", vm.heap)?;
-        let bytes = self.get(vm.heap);
-        Ok(Value::Bool(
-            !bytes.is_empty() && bytes.iter().all(|&b| is_py_whitespace(b)),
-        ))
-    }
-
-    /// Implements Python's `bytes.islower()` method.
-    ///
-    /// Returns True if all cased bytes are lowercase and there is at least one cased byte.
-    pub(super) fn islower(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        args.check_zero_args("bytes.islower", vm.heap)?;
-        let bytes = self.get(vm.heap);
-        let mut has_cased = false;
-        for &b in bytes {
-            if b.is_ascii_uppercase() {
-                return Ok(Value::Bool(false));
-            }
-            if b.is_ascii_lowercase() {
-                has_cased = true;
-            }
-        }
-        Ok(Value::Bool(has_cased))
-    }
-
-    /// Implements Python's `bytes.isupper()` method.
-    ///
-    /// Returns True if all cased bytes are uppercase and there is at least one cased byte.
-    pub(super) fn isupper(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        args.check_zero_args("bytes.isupper", vm.heap)?;
-        let bytes = self.get(vm.heap);
-        let mut has_cased = false;
-        for &b in bytes {
-            if b.is_ascii_lowercase() {
-                return Ok(Value::Bool(false));
-            }
-            if b.is_ascii_uppercase() {
-                has_cased = true;
-            }
-        }
-        Ok(Value::Bool(has_cased))
-    }
-
-    pub(super) fn isascii(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        args.check_zero_args("bytes.isascii", vm.heap)?;
-        let bytes = self.get(vm.heap);
-        let tracker = vm.heap.tracker();
-        let ascii = if tracker.has_time_limit() {
-            check_ascii(bytes, || tracker.check_time())?
-        } else {
-            bytes.is_ascii()
-        };
-        Ok(Value::Bool(ascii))
-    }
-
-    /// Implements Python's `bytes.istitle()` method.
-    ///
-    /// Returns True if the bytes are titlecased: uppercase characters follow
-    /// uncased characters and lowercase characters follow cased characters.
-    pub(super) fn istitle(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        args.check_zero_args("bytes.istitle", vm.heap)?;
-        let bytes = self.get(vm.heap);
-        if bytes.is_empty() {
-            return Ok(Value::Bool(false));
-        }
-
-        let mut prev_cased = false;
-        let mut has_cased = false;
-
-        for &b in bytes {
-            if b.is_ascii_uppercase() {
-                if prev_cased {
-                    return Ok(Value::Bool(false));
-                }
-                prev_cased = true;
-                has_cased = true;
-            } else if b.is_ascii_lowercase() {
-                if !prev_cased {
-                    return Ok(Value::Bool(false));
-                }
-                prev_cased = true;
-                has_cased = true;
-            } else {
-                prev_cased = false;
-            }
-        }
-
-        Ok(Value::Bool(has_cased))
-    }
-}
-
-impl<'h> BytesView<'_, 'h> {
     /// Implements Python's `bytes.strip([chars])` method.
     ///
     /// Returns a copy of the bytes with leading and trailing bytes removed.
@@ -834,56 +568,9 @@ impl<'h> BytesView<'_, 'h> {
         };
         Ok(Bytes::allocate(copy_buffer(result, vm.heap)?, vm.heap))
     }
-}
 
-/// Strips bytes in `chars` from both ends of the byte slice.
-fn bytes_strip_both<'a>(bytes: &'a [u8], chars: &[u8]) -> &'a [u8] {
-    let start = bytes.iter().position(|b| !chars.contains(b)).unwrap_or(bytes.len());
-    let end = bytes
-        .iter()
-        .rposition(|b| !chars.contains(b))
-        .map_or(start, |pos| pos + 1);
-    &bytes[start..end]
-}
+    // Splitting, partitioning and replacement
 
-/// Strips bytes in `chars` from the start of the byte slice.
-fn bytes_strip_start<'a>(bytes: &'a [u8], chars: &[u8]) -> &'a [u8] {
-    let start = bytes.iter().position(|b| !chars.contains(b)).unwrap_or(bytes.len());
-    &bytes[start..]
-}
-
-/// Strips bytes in `chars` from the end of the byte slice.
-fn bytes_strip_end<'a>(bytes: &'a [u8], chars: &[u8]) -> &'a [u8] {
-    let end = bytes.iter().rposition(|b| !chars.contains(b)).map_or(0, |pos| pos + 1);
-    &bytes[..end]
-}
-
-/// Strips ASCII whitespace from both ends of the byte slice.
-fn bytes_strip_whitespace_both(bytes: &[u8]) -> &[u8] {
-    let start = bytes.iter().position(|b| !is_py_whitespace(*b)).unwrap_or(bytes.len());
-    let end = bytes
-        .iter()
-        .rposition(|b| !is_py_whitespace(*b))
-        .map_or(start, |pos| pos + 1);
-    &bytes[start..end]
-}
-
-/// Strips ASCII whitespace from the start of the byte slice.
-fn bytes_strip_whitespace_start(bytes: &[u8]) -> &[u8] {
-    let start = bytes.iter().position(|b| !is_py_whitespace(*b)).unwrap_or(bytes.len());
-    &bytes[start..]
-}
-
-/// Strips ASCII whitespace from the end of the byte slice.
-fn bytes_strip_whitespace_end(bytes: &[u8]) -> &[u8] {
-    let end = bytes
-        .iter()
-        .rposition(|b| !is_py_whitespace(*b))
-        .map_or(0, |pos| pos + 1);
-    &bytes[..end]
-}
-
-impl<'h> BytesView<'_, 'h> {
     pub(super) fn split(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let BytesSplitArgs { sep, maxsplit } = BytesSplitArgs::from_args(args, vm)?;
         self.split_impl(sep, maxsplit, false, vm)
@@ -983,132 +670,7 @@ impl<'h> BytesView<'_, 'h> {
         let (lines, vm) = lines_guard.into_parts();
         Ok(lines.finish(vm.heap))
     }
-}
 
-/// Argument shape for `bytes.split(sep=None, maxsplit=-1)`.
-#[derive(FromArgs)]
-#[from_args(name = "split", at_most_total)]
-struct BytesSplitArgs {
-    #[from_args(default = Value::None)]
-    sep: Value,
-    #[from_args(default = Value::Int(-1))]
-    maxsplit: Value,
-}
-
-/// Argument shape for `bytes.rsplit(sep=None, maxsplit=-1)`.
-#[derive(FromArgs)]
-#[from_args(name = "rsplit", at_most_total)]
-struct BytesRsplitArgs {
-    #[from_args(default = Value::None)]
-    sep: Value,
-    #[from_args(default = Value::Int(-1))]
-    maxsplit: Value,
-}
-
-/// Reuses one finder per split; rightmost matches matter when the separator overlaps itself.
-fn split_bytes_on_sep(
-    mut rest: &[u8],
-    sep: &[u8],
-    maxsplit: usize,
-    reverse: bool,
-    parts: &mut ListBuilder<'_>,
-    heap: &HeapReader<'_>,
-) -> RunResult<()> {
-    // Avoid preprocessing a separator that cannot be used.
-    if maxsplit > 0 {
-        let tracker = heap.tracker();
-        if reverse {
-            if let Some(finder) = rfinder_for(sep, rest) {
-                for _ in 0..maxsplit {
-                    let Some(pos) = rfind_with(&finder, rest, tracker)? else {
-                        break;
-                    };
-                    push_bytes_part(parts, &rest[pos + sep.len()..], heap)?;
-                    rest = &rest[..pos];
-                }
-            }
-        } else if let Some(finder) = finder_for(sep, rest) {
-            for _ in 0..maxsplit {
-                let Some(pos) = find_with(&finder, rest, tracker)? else {
-                    break;
-                };
-                push_bytes_part(parts, &rest[..pos], heap)?;
-                rest = &rest[pos + sep.len()..];
-            }
-        }
-    }
-    push_bytes_part(parts, rest, heap)
-}
-
-/// Leaves the unsplit remainder intact once `maxsplit` is reached.
-fn split_bytes_on_whitespace(
-    mut rest: &[u8],
-    maxsplit: usize,
-    reverse: bool,
-    parts: &mut ListBuilder<'_>,
-    heap: &HeapReader<'_>,
-) -> RunResult<()> {
-    for count in 0..=maxsplit {
-        rest = if reverse {
-            bytes_strip_whitespace_end(rest)
-        } else {
-            bytes_strip_whitespace_start(rest)
-        };
-        if rest.is_empty() {
-            break;
-        }
-        if count < maxsplit {
-            if reverse {
-                if let Some(pos) = rest.iter().rposition(|&b| is_py_whitespace(b)) {
-                    push_bytes_part(parts, &rest[pos + 1..], heap)?;
-                    rest = &rest[..pos];
-                    continue;
-                }
-            } else if let Some(pos) = rest.iter().position(|&b| is_py_whitespace(b)) {
-                push_bytes_part(parts, &rest[..pos], heap)?;
-                rest = &rest[pos + 1..];
-                continue;
-            }
-        }
-        push_bytes_part(parts, rest, heap)?;
-        break;
-    }
-    Ok(())
-}
-
-fn push_bytes_part(parts: &mut ListBuilder<'_>, part: &[u8], heap: &HeapReader<'_>) -> RunResult<()> {
-    heap.tracker().check_memory_time_every(parts.len())?;
-    parts.push_with(|| {
-        check_estimated_size(part.len(), heap.tracker())?;
-        Ok(Bytes::allocate(part.to_vec(), heap))
-    })
-}
-
-/// Parses arguments for bytes.splitlines method.
-fn parse_bytes_splitlines_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<bool> {
-    let BytesSplitlinesArgs { keepends } = BytesSplitlinesArgs::from_args(args, vm)?;
-    let result = match keepends {
-        None => false,
-        Some(v) => {
-            let result = v.py_bool_sync(vm);
-            v.drop_with(vm.heap);
-            result?
-        }
-    };
-    Ok(result)
-}
-
-/// Argument shape for `bytes.splitlines(keepends=False)`. CPython evaluates
-/// `keepends` for truthiness rather than strict-typing, so the field stays as
-/// a raw `Value` for `py_bool_sync` to inspect.
-#[derive(FromArgs)]
-#[from_args(name = "splitlines", at_most_total)]
-struct BytesSplitlinesArgs {
-    #[from_args(default)]
-    keepends: Option<Value>,
-}
-
-impl<'h> BytesView<'_, 'h> {
     /// A matching separator retains its identity.
     pub(super) fn partition(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         self.partition_impl(args, false, vm)
@@ -1185,44 +747,9 @@ impl<'h> BytesView<'_, 'h> {
         };
         Ok(Bytes::allocate(result, vm.heap))
     }
-}
 
-/// Argument shape for `bytes.replace(old, new, count=-1)`.
-#[derive(FromArgs)]
-#[from_args(name = "replace", style = c_named, at_most_total)]
-struct BytesReplaceArgs {
-    #[from_args(pos_only)]
-    old: Value,
-    #[from_args(pos_only)]
-    new: Value,
-    #[from_args(default = Value::Int(-1))]
-    count: Value,
-}
+    // Padding and tab expansion
 
-/// Replaces an empty pattern, including the boundary after the last byte.
-fn insert_between_bytes(bytes: &[u8], new: &[u8], limit: usize, tracker: &ResourceTracker) -> RunResult<Vec<u8>> {
-    tracker.check_time()?;
-    let count = limit.min(bytes.len() + 1);
-    let capacity = bytes.len().saturating_add(count.saturating_mul(new.len()));
-    let mut result = BytesBuilder::with_capacity(capacity, tracker)?;
-    if new.is_empty() {
-        result.push_slice(bytes)?;
-    } else {
-        let (head, tail) = bytes.split_at(count.min(bytes.len()));
-        for (index, &byte) in head.iter().enumerate() {
-            tracker.check_time_every(index)?;
-            result.push_slice(new)?;
-            result.push_slice(&[byte])?;
-        }
-        if count > bytes.len() {
-            result.push_slice(new)?;
-        }
-        result.push_slice(tail)?;
-    }
-    Ok(result.finish())
-}
-
-impl<'h> BytesView<'_, 'h> {
     /// Implements Python's `bytes.center(width[, fillbyte])` method.
     ///
     /// Returns centered in a bytes of length width.
@@ -1388,68 +915,9 @@ impl<'h> BytesView<'_, 'h> {
         }
         Ok(Bytes::allocate(result, vm.heap))
     }
-}
 
-/// Positional arguments shared by center, ljust and rjust.
-#[derive(FromArgs)]
-#[from_args(name = dynamic, style = unpack)]
-struct BytesJustifyArgs {
-    #[from_args(pos_only)]
-    width: Value,
-    #[from_args(pos_only, default)]
-    fill: Option<Value>,
-}
+    // Joining, hexadecimal output and translation
 
-fn parse_bytes_justify_args(name: &'static str, args: ArgValues, vm: &mut VM<'_>) -> RunResult<(usize, u8)> {
-    let args = args.reject_kwargs(name, vm.heap)?;
-    let method = name.strip_prefix("bytes.").unwrap_or(name);
-    let BytesJustifyArgs { width, fill } = BytesJustifyArgs::from_args(args, vm, method)?;
-    defer_drop!(width, vm);
-    defer_drop!(fill, vm);
-
-    // CPython converts the width before checking the fill byte.
-    let width = padding_width(width, vm)?;
-    let byte = match fill {
-        None => b' ',
-        Some(value) => match value.as_bytes(vm) {
-            Some([byte]) => *byte,
-            Some(bytes) => {
-                return Err(ExcType::type_error(format_args!(
-                    "{method}(): argument 2 must be a byte string of length 1, not a bytes object of length {}",
-                    bytes.len()
-                )));
-            }
-            None => {
-                return Err(ExcType::type_error(format_args!(
-                    "{method}() argument 2 must be a byte string of length 1, not {}",
-                    value.py_type_name(vm)
-                )));
-            }
-        },
-    };
-    Ok((width, byte))
-}
-
-/// Negative widths leave the input unpadded.
-fn padding_width(value: &Value, vm: &mut VM<'_>) -> RunResult<usize> {
-    Ok(usize::try_from(value.as_int(vm)?.max(0)).unwrap_or(usize::MAX))
-}
-
-/// Argument shape for `bytes.expandtabs(tabsize=8)`.
-#[derive(FromArgs)]
-#[from_args(name = "expandtabs", at_most_total)]
-struct BytesExpandtabsArgs {
-    #[from_args(default)]
-    tabsize: Option<Value>,
-}
-
-/// Extracts a C `int`-bounded integer, matching CPython's clinic `int` converter.
-fn extract_c_int_arg(value: &Value, vm: &mut VM<'_>) -> RunResult<i32> {
-    let as_i64 = value.as_int_with_overflow(vm, ExcType::overflow_c_int)?;
-    i32::try_from(as_i64).map_err(|_| ExcType::overflow_c_int())
-}
-
-impl<'h> BytesView<'_, 'h> {
     /// Borrow built-in sequences directly. Other iterables must finish before validation.
     pub(super) fn join(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let mut input = DropGuard::new(args.get_one_arg("bytes.join", vm.heap)?, vm);
@@ -1536,6 +1004,538 @@ impl<'h> BytesView<'_, 'h> {
 
         Ok(Bytes::allocate(result, vm.heap))
     }
+}
+
+/// Validate and collect each item before advancing the iterator.
+pub(super) fn collect_iterator(iterator: Value, vm: &mut VM<'_>) -> RunResult<Vec<u8>> {
+    defer_drop!(iterator, vm);
+    let mut iterator = iterator.read(vm);
+    let tracker = vm.heap.tracker();
+    let hint = checked_preallocation_hint(iterator.iter_size_hint(vm), 1, tracker)?;
+    let mut bytes = BytesBuilder::with_capacity(hint, tracker)?;
+
+    while let Some(item) = iterator.py_next(vm)? {
+        let byte = {
+            defer_drop!(item, vm);
+            index_byte(item, vm)?
+        };
+        bytes.push_slice(&[byte])?;
+        tracker.check_memory_time_every(bytes.len())?;
+    }
+
+    Ok(bytes.finish())
+}
+
+/// Repeat a buffer into already reserved space, doubling the filled prefix each round.
+pub(super) fn fill_repeated(data: &mut Vec<u8>, total: usize) {
+    if data.is_empty() || total == 0 {
+        data.clear();
+        return;
+    }
+    while data.len() < total {
+        let available = data.len().min(total - data.len());
+        data.extend_from_within(..available);
+    }
+}
+
+/// Applies `__index__` and rejects values outside `0..=255`, including oversized integers.
+pub(super) fn byte_value(value: &Value, vm: &mut VM<'_>) -> RunResult<u8> {
+    let n = value.saturating_index(vm)?;
+    u8::try_from(n).map_err(|_| ExcType::value_error("byte must be in range(0, 256)"))
+}
+
+/// Both constructors use strict error handling unless the caller overrides it.
+pub(super) fn encode_text(text: &str, encoding: &StrArg, errors: Option<&StrArg>, vm: &VM<'_>) -> RunResult<Vec<u8>> {
+    let encoding = encoding.as_str(vm);
+    let codec = Codec::find(encoding).ok_or_else(|| ExcType::lookup_error_unknown_encoding(encoding))?;
+    let errors = errors.map_or("strict", |value| value.as_str(vm));
+    codec.encode(text, errors, vm.heap.tracker())
+}
+
+/// Allocates a zero-filled byte buffer for either constructor.
+fn bytes_from_count(count: i64, vm: &VM<'_>) -> RunResult<Vec<u8>> {
+    if count < 0 {
+        return Err(ExcType::value_error_negative_bytes_count());
+    }
+    // A count that fits i64 can still exceed usize on wasm32.
+    let size = usize::try_from(count).map_err(|_| ExcType::overflow_index_sized_int())?;
+    check_repeat_size(size, 1, vm.heap.tracker())?;
+    let mut bytes = try_vec_with_capacity(size)?;
+    bytes.resize(size, 0);
+    Ok(bytes)
+}
+
+/// Attempts to interpret `source` as an integer count for `bytes(count)` via `__index__`.
+pub(super) fn try_bytes_from_size(source: &Value, vm: &mut VM<'_>) -> RunResult<Option<Vec<u8>>> {
+    let count = match source {
+        Value::Int(n) => *n,
+        Value::Bool(b) => i64::from(*b),
+        _ => {
+            let index = match source.py_index_impl_sync(vm) {
+                Ok(Some(index)) => index,
+                Ok(None) => return Ok(None),
+                Err(e) if e.is_catchable(ExcType::TypeError) => return Ok(None),
+                Err(e) => return Err(e),
+            };
+            defer_drop!(index, vm);
+            match index {
+                Value::Int(n) => *n,
+                Value::Bool(b) => i64::from(*b),
+                _ => index
+                    .as_long_int(vm)
+                    .and_then(ToPrimitive::to_i64)
+                    .ok_or_else(ExcType::overflow_index_sized_int)?,
+            }
+        }
+    };
+    bytes_from_count(count, vm).map(Some)
+}
+
+/// Returns true if the byte is Python ASCII whitespace.
+///
+/// Python considers these bytes as whitespace: space, tab, newline, carriage return,
+/// vertical tab (0x0b), and form feed (0x0c). Note: Rust's `is_ascii_whitespace()`
+/// does not include vertical tab (0x0b).
+#[inline]
+fn is_py_whitespace(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
+}
+
+/// Argument shape for `bytes.decode(encoding='utf-8', errors='strict')`.
+///
+/// `bad_arg_named` opts in to CPython's `_PyArg_BadArgument` named wording
+/// (`decode() argument 'encoding' must be str, not <type>`) so wrong-type
+/// errors match the C implementation. Both fields default to absent;
+/// CPython rejects explicit `None` here with the bad-arg error, which falls
+/// out naturally because `Option<StrArg>::from_value` delegates to
+/// `StrArg::from_value` and rejects `Value::None`.
+#[derive(FromArgs)]
+#[from_args(name = "decode", at_most_total, bad_arg_named)]
+struct BytesDecodeArgs {
+    #[from_args(default)]
+    encoding: Option<StrArg>,
+    #[from_args(default)]
+    errors: Option<StrArg>,
+}
+
+// Substring scanning
+
+// Every `bytes` substring operation funnels through the scanners below. A scan
+// runs inside one bytecode instruction, so the VM's per-instruction
+// `check_time()` cannot preempt it — hence the chunked polling.
+
+/// Bytes scanned between `check_time()` polls.
+const SCAN_CHUNK: usize = 64 * 1024;
+
+/// UTF-8 strings and bytes have identical substring boundaries for a valid UTF-8 needle in a UTF-8 haystack.
+pub(super) fn contains_subsequence(
+    haystack: &[u8],
+    needle: &[u8],
+    tracker: &ResourceTracker,
+) -> Result<bool, ResourceError> {
+    Ok(needle.is_empty() || find_subsequence(haystack, needle, tracker)?.is_some())
+}
+
+/// Finds the first occurrence of `needle` in `haystack`.
+///
+/// Callers must handle the empty needle: it would spin [`count_non_overlapping`].
+/// Repeated scans for the same needle should build one [`Finder`] via
+/// [`finder_for`] and call [`find_with`] instead — see their docstrings.
+fn find_subsequence(haystack: &[u8], needle: &[u8], tracker: &ResourceTracker) -> Result<Option<usize>, ResourceError> {
+    match finder_for(needle, haystack) {
+        Some(finder) => find_with(&finder, haystack, tracker),
+        None => Ok(None),
+    }
+}
+
+/// Builds a forward finder, or `None` when `needle` cannot fit in `haystack`.
+///
+/// [`Finder::new`] runs Two-Way preprocessing over the whole needle *before*
+/// [`find_with`] reaches its first `check_time()`, so a host-supplied needle
+/// longer than the haystack would burn unpolled time on a search that provably
+/// cannot match. Every finder must be built through this or [`rfinder_for`].
+fn finder_for<'n>(needle: &'n [u8], haystack: &[u8]) -> Option<Finder<'n>> {
+    (needle.len() <= haystack.len()).then(|| Finder::new(needle))
+}
+
+/// Builds a reverse finder, or `None` when `needle` cannot fit in `haystack`.
+///
+/// The mirror of [`finder_for`], with the same preprocessing rationale.
+fn rfinder_for<'n>(needle: &'n [u8], haystack: &[u8]) -> Option<FinderRev<'n>> {
+    (needle.len() <= haystack.len()).then(|| FinderRev::new(needle))
+}
+
+/// Finds the first occurrence of `finder`'s needle in `haystack`.
+///
+/// Chunks overlap by `needle.len() - 1` so boundary-straddling matches are
+/// found; the stride never drops below the needle length so that overlap cannot
+/// dominate. Above that floor a chunk spans up to `2 * needle.len()`, so a long
+/// needle widens the time-limit overshoot — a window shorter than the
+/// needle cannot hold a match.
+///
+/// Takes the [`Finder`] by reference because constructing one runs Two-Way
+/// preprocessing over the needle; callers scanning in a loop (counting,
+/// splitting, replacing) build it once rather than per match.
+fn find_with(finder: &Finder<'_>, haystack: &[u8], tracker: &ResourceTracker) -> Result<Option<usize>, ResourceError> {
+    let needle_len = finder.needle().len();
+    debug_assert!(needle_len > 0, "callers must handle the empty needle");
+    let stride = SCAN_CHUNK.max(needle_len);
+    let mut start = 0;
+    while start < haystack.len() {
+        tracker.check_time()?;
+        let end = start
+            .saturating_add(stride + needle_len.saturating_sub(1))
+            .min(haystack.len());
+        if let Some(pos) = finder.find(&haystack[start..end]) {
+            return Ok(Some(start + pos));
+        }
+        start += stride;
+    }
+    Ok(None)
+}
+
+/// Finds the last occurrence of `needle` in `haystack`.
+///
+/// The mirror of [`find_subsequence`]; [`rfind_with`] is the reusable form.
+fn rfind_subsequence(
+    haystack: &[u8],
+    needle: &[u8],
+    tracker: &ResourceTracker,
+) -> Result<Option<usize>, ResourceError> {
+    match rfinder_for(needle, haystack) {
+        Some(finder) => rfind_with(&finder, haystack, tracker),
+        None => Ok(None),
+    }
+}
+
+/// Finds the last occurrence of `finder`'s needle in `haystack`.
+///
+/// The mirror of [`find_with`], walking chunks from the end; the same
+/// preprocessing-reuse rationale applies.
+fn rfind_with(
+    finder: &FinderRev<'_>,
+    haystack: &[u8],
+    tracker: &ResourceTracker,
+) -> Result<Option<usize>, ResourceError> {
+    let needle_len = finder.needle().len();
+    debug_assert!(needle_len > 0, "callers must handle the empty needle");
+    let stride = SCAN_CHUNK.max(needle_len);
+    let mut end = haystack.len();
+    while end > 0 {
+        tracker.check_time()?;
+        let start = end.saturating_sub(stride + needle_len.saturating_sub(1));
+        if let Some(pos) = finder.rfind(&haystack[start..end]) {
+            return Ok(Some(start + pos));
+        }
+        end = end.saturating_sub(stride);
+    }
+    Ok(None)
+}
+
+/// Counts non-overlapping occurrences of `needle` in `haystack`.
+fn count_non_overlapping(haystack: &[u8], needle: &[u8], tracker: &ResourceTracker) -> Result<usize, ResourceError> {
+    let Some(finder) = finder_for(needle, haystack) else {
+        return Ok(0);
+    };
+    let mut count = 0;
+    let mut pos = 0;
+    while let Some(found) = find_with(&finder, &haystack[pos..], tracker)? {
+        count += 1;
+        pos += found + needle.len();
+    }
+    Ok(count)
+}
+
+/// The five subsequence methods share conversion order and buffer lifetimes.
+#[derive(Clone, Copy)]
+enum Search {
+    Count,
+    Find,
+    Rfind,
+    Index,
+    Rindex,
+}
+
+/// Positional arguments shared by substring and prefix/suffix searches.
+#[derive(FromArgs)]
+#[from_args(name = dynamic, style = unpack)]
+struct BytesSearchArgs {
+    #[from_args(pos_only)]
+    sub: Value,
+    #[from_args(pos_only, default)]
+    start: Option<Value>,
+    #[from_args(pos_only, default)]
+    end: Option<Value>,
+}
+
+/// Budgets a copy while its source is still live.
+pub(super) fn copy_buffer(bytes: &[u8], heap: &HeapReader<'_>) -> RunResult<Vec<u8>> {
+    heap.tracker().check_allocation(bytes.len())?;
+    Ok(bytes.to_vec())
+}
+
+/// Strips bytes in `chars` from both ends of the byte slice.
+fn bytes_strip_both<'a>(bytes: &'a [u8], chars: &[u8]) -> &'a [u8] {
+    let start = bytes.iter().position(|b| !chars.contains(b)).unwrap_or(bytes.len());
+    let end = bytes
+        .iter()
+        .rposition(|b| !chars.contains(b))
+        .map_or(start, |pos| pos + 1);
+    &bytes[start..end]
+}
+
+/// Strips bytes in `chars` from the start of the byte slice.
+fn bytes_strip_start<'a>(bytes: &'a [u8], chars: &[u8]) -> &'a [u8] {
+    let start = bytes.iter().position(|b| !chars.contains(b)).unwrap_or(bytes.len());
+    &bytes[start..]
+}
+
+/// Strips bytes in `chars` from the end of the byte slice.
+fn bytes_strip_end<'a>(bytes: &'a [u8], chars: &[u8]) -> &'a [u8] {
+    let end = bytes.iter().rposition(|b| !chars.contains(b)).map_or(0, |pos| pos + 1);
+    &bytes[..end]
+}
+
+/// Strips ASCII whitespace from both ends of the byte slice.
+fn bytes_strip_whitespace_both(bytes: &[u8]) -> &[u8] {
+    let start = bytes.iter().position(|b| !is_py_whitespace(*b)).unwrap_or(bytes.len());
+    let end = bytes
+        .iter()
+        .rposition(|b| !is_py_whitespace(*b))
+        .map_or(start, |pos| pos + 1);
+    &bytes[start..end]
+}
+
+/// Strips ASCII whitespace from the start of the byte slice.
+fn bytes_strip_whitespace_start(bytes: &[u8]) -> &[u8] {
+    let start = bytes.iter().position(|b| !is_py_whitespace(*b)).unwrap_or(bytes.len());
+    &bytes[start..]
+}
+
+/// Strips ASCII whitespace from the end of the byte slice.
+fn bytes_strip_whitespace_end(bytes: &[u8]) -> &[u8] {
+    let end = bytes
+        .iter()
+        .rposition(|b| !is_py_whitespace(*b))
+        .map_or(0, |pos| pos + 1);
+    &bytes[..end]
+}
+
+/// Argument shape for `bytes.split(sep=None, maxsplit=-1)`.
+#[derive(FromArgs)]
+#[from_args(name = "split", at_most_total)]
+struct BytesSplitArgs {
+    #[from_args(default = Value::None)]
+    sep: Value,
+    #[from_args(default = Value::Int(-1))]
+    maxsplit: Value,
+}
+
+/// Argument shape for `bytes.rsplit(sep=None, maxsplit=-1)`.
+#[derive(FromArgs)]
+#[from_args(name = "rsplit", at_most_total)]
+struct BytesRsplitArgs {
+    #[from_args(default = Value::None)]
+    sep: Value,
+    #[from_args(default = Value::Int(-1))]
+    maxsplit: Value,
+}
+
+/// Reuses one finder per split; rightmost matches matter when the separator overlaps itself.
+fn split_bytes_on_sep(
+    mut rest: &[u8],
+    sep: &[u8],
+    maxsplit: usize,
+    reverse: bool,
+    parts: &mut ListBuilder<'_>,
+    heap: &HeapReader<'_>,
+) -> RunResult<()> {
+    // Avoid preprocessing a separator that cannot be used.
+    if maxsplit > 0 {
+        let tracker = heap.tracker();
+        if reverse {
+            if let Some(finder) = rfinder_for(sep, rest) {
+                for _ in 0..maxsplit {
+                    let Some(pos) = rfind_with(&finder, rest, tracker)? else {
+                        break;
+                    };
+                    push_bytes_part(parts, &rest[pos + sep.len()..], heap)?;
+                    rest = &rest[..pos];
+                }
+            }
+        } else if let Some(finder) = finder_for(sep, rest) {
+            for _ in 0..maxsplit {
+                let Some(pos) = find_with(&finder, rest, tracker)? else {
+                    break;
+                };
+                push_bytes_part(parts, &rest[..pos], heap)?;
+                rest = &rest[pos + sep.len()..];
+            }
+        }
+    }
+    push_bytes_part(parts, rest, heap)
+}
+
+/// Leaves the unsplit remainder intact once `maxsplit` is reached.
+fn split_bytes_on_whitespace(
+    mut rest: &[u8],
+    maxsplit: usize,
+    reverse: bool,
+    parts: &mut ListBuilder<'_>,
+    heap: &HeapReader<'_>,
+) -> RunResult<()> {
+    for count in 0..=maxsplit {
+        rest = if reverse {
+            bytes_strip_whitespace_end(rest)
+        } else {
+            bytes_strip_whitespace_start(rest)
+        };
+        if rest.is_empty() {
+            break;
+        }
+        if count < maxsplit {
+            if reverse {
+                if let Some(pos) = rest.iter().rposition(|&b| is_py_whitespace(b)) {
+                    push_bytes_part(parts, &rest[pos + 1..], heap)?;
+                    rest = &rest[..pos];
+                    continue;
+                }
+            } else if let Some(pos) = rest.iter().position(|&b| is_py_whitespace(b)) {
+                push_bytes_part(parts, &rest[..pos], heap)?;
+                rest = &rest[pos + 1..];
+                continue;
+            }
+        }
+        push_bytes_part(parts, rest, heap)?;
+        break;
+    }
+    Ok(())
+}
+
+fn push_bytes_part(parts: &mut ListBuilder<'_>, part: &[u8], heap: &HeapReader<'_>) -> RunResult<()> {
+    heap.tracker().check_memory_time_every(parts.len())?;
+    parts.push_with(|| {
+        check_estimated_size(part.len(), heap.tracker())?;
+        Ok(Bytes::allocate(part.to_vec(), heap))
+    })
+}
+
+/// Parses arguments for bytes.splitlines method.
+fn parse_bytes_splitlines_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<bool> {
+    let BytesSplitlinesArgs { keepends } = BytesSplitlinesArgs::from_args(args, vm)?;
+    let result = match keepends {
+        None => false,
+        Some(v) => {
+            let result = v.py_bool_sync(vm);
+            v.drop_with(vm.heap);
+            result?
+        }
+    };
+    Ok(result)
+}
+
+/// Argument shape for `bytes.splitlines(keepends=False)`. CPython evaluates
+/// `keepends` for truthiness rather than strict-typing, so the field stays as
+/// a raw `Value` for `py_bool_sync` to inspect.
+#[derive(FromArgs)]
+#[from_args(name = "splitlines", at_most_total)]
+struct BytesSplitlinesArgs {
+    #[from_args(default)]
+    keepends: Option<Value>,
+}
+
+/// Argument shape for `bytes.replace(old, new, count=-1)`.
+#[derive(FromArgs)]
+#[from_args(name = "replace", style = c_named, at_most_total)]
+struct BytesReplaceArgs {
+    #[from_args(pos_only)]
+    old: Value,
+    #[from_args(pos_only)]
+    new: Value,
+    #[from_args(default = Value::Int(-1))]
+    count: Value,
+}
+
+/// Replaces an empty pattern, including the boundary after the last byte.
+fn insert_between_bytes(bytes: &[u8], new: &[u8], limit: usize, tracker: &ResourceTracker) -> RunResult<Vec<u8>> {
+    tracker.check_time()?;
+    let count = limit.min(bytes.len() + 1);
+    let capacity = bytes.len().saturating_add(count.saturating_mul(new.len()));
+    let mut result = BytesBuilder::with_capacity(capacity, tracker)?;
+    if new.is_empty() {
+        result.push_slice(bytes)?;
+    } else {
+        let (head, tail) = bytes.split_at(count.min(bytes.len()));
+        for (index, &byte) in head.iter().enumerate() {
+            tracker.check_time_every(index)?;
+            result.push_slice(new)?;
+            result.push_slice(&[byte])?;
+        }
+        if count > bytes.len() {
+            result.push_slice(new)?;
+        }
+        result.push_slice(tail)?;
+    }
+    Ok(result.finish())
+}
+
+/// Positional arguments shared by center, ljust and rjust.
+#[derive(FromArgs)]
+#[from_args(name = dynamic, style = unpack)]
+struct BytesJustifyArgs {
+    #[from_args(pos_only)]
+    width: Value,
+    #[from_args(pos_only, default)]
+    fill: Option<Value>,
+}
+
+fn parse_bytes_justify_args(name: &'static str, args: ArgValues, vm: &mut VM<'_>) -> RunResult<(usize, u8)> {
+    let args = args.reject_kwargs(name, vm.heap)?;
+    let method = name.strip_prefix("bytes.").unwrap_or(name);
+    let BytesJustifyArgs { width, fill } = BytesJustifyArgs::from_args(args, vm, method)?;
+    defer_drop!(width, vm);
+    defer_drop!(fill, vm);
+
+    // CPython converts the width before checking the fill byte.
+    let width = padding_width(width, vm)?;
+    let byte = match fill {
+        None => b' ',
+        Some(value) => match value.as_bytes(vm) {
+            Some([byte]) => *byte,
+            Some(bytes) => {
+                return Err(ExcType::type_error(format_args!(
+                    "{method}(): argument 2 must be a byte string of length 1, not a bytes object of length {}",
+                    bytes.len()
+                )));
+            }
+            None => {
+                return Err(ExcType::type_error(format_args!(
+                    "{method}() argument 2 must be a byte string of length 1, not {}",
+                    value.py_type_name(vm)
+                )));
+            }
+        },
+    };
+    Ok((width, byte))
+}
+
+/// Negative widths leave the input unpadded.
+fn padding_width(value: &Value, vm: &mut VM<'_>) -> RunResult<usize> {
+    Ok(usize::try_from(value.as_int(vm)?.max(0)).unwrap_or(usize::MAX))
+}
+
+/// Argument shape for `bytes.expandtabs(tabsize=8)`.
+#[derive(FromArgs)]
+#[from_args(name = "expandtabs", at_most_total)]
+struct BytesExpandtabsArgs {
+    #[from_args(default)]
+    tabsize: Option<Value>,
+}
+
+/// Extracts a C `int`-bounded integer, matching CPython's clinic `int` converter.
+fn extract_c_int_arg(value: &Value, vm: &mut VM<'_>) -> RunResult<i32> {
+    let as_i64 = value.as_int_with_overflow(vm, ExcType::overflow_c_int)?;
+    i32::try_from(as_i64).map_err(|_| ExcType::overflow_c_int())
 }
 
 /// Validate the items and reserve the exact joined size before copying any bytes.
