@@ -333,10 +333,16 @@ assert b','.join([b'a', b'b', b'c']) == b'a,b,c'
 assert b''.join([b'a', b'b']) == b'ab'
 assert b','.join([]) == b''
 check_error(TypeError, 'can only join an iterable', b','.join, 42)
-# join consumes an iterator before it validates the first item.
+# join consumes the iterator before reporting an invalid item.
 items = iter(b'ab')
 check_error(TypeError, 'sequence item 0: expected a bytes-like object, int found', b','.join, items)
 assert next(items, None) is None
+items = iter([b'first', None, 'later'])
+check_error(TypeError, 'sequence item 1: expected a bytes-like object, NoneType found', b','.join, items)
+assert next(items, None) is None
+# A later iteration error takes precedence over the invalid first item.
+items = (int(value) for value in ['1', 'bad'])
+check_error(ValueError, "invalid literal for int() with base 10: 'bad'", b','.join, items)
 assert b'-'.join([b'hello']) == b'hello'
 assert b'-'.join((b'a', b'b')) == b'a-b'
 assert b'-'.join(part for part in [b'a', b'b']) == b'a-b'
@@ -411,6 +417,10 @@ except ValueError as e:
         f'fromhex invalid hex char message, error: {e}'
     )
 
+# CPython checks text for non-ASCII characters before parsing, but parses bytes in order.
+check_error(ValueError, 'non-hexadecimal number found in fromhex() arg at position 2', bytes.fromhex, 'ggÿ')
+check_error(ValueError, 'non-hexadecimal number found in fromhex() arg at position 0', bytes.fromhex, b'gg\xff')
+
 # === bytes.fromhex() instance access ===
 # fromhex is a classmethod but should also work on instances
 assert b''.fromhex('4142') == b'AB'
@@ -469,14 +479,24 @@ for search in (
     except TypeError as e:
         assert str(e) == 'slice indices must be integers or have an __index__ method'
 
-# === bytes.hex() non-ASCII separator errors ===
-try:
-    b'\x01\x02'.hex('\xff')
-    assert False, 'hex with non-ASCII separator should error'
-except ValueError as e:
-    # CPython uses 'sep must be ASCII.' with period
-    msg = str(e)
-    assert 'sep' in msg.lower() and 'ascii' in msg.lower(), f'hex non-ASCII sep message, error: {e}'
+# === bytes.hex() separator validation ===
+for sep in ['', b'ab', [], 'éü']:
+    check_error(ValueError, 'sep must be length 1.', data.hex, sep=sep)
+for sep in ['ÿ', b'\xff']:
+    check_error(ValueError, 'sep must be ASCII.', data.hex, sep)
+check_error(TypeError, 'sep must be str or bytes.', data.hex, [1])
+check_error(TypeError, "object of type 'NoneType' has no len()", data.hex, None)
+check_error(TypeError, "hex() got an unexpected keyword argument 'unknown'", data.hex, unknown=1)
+check_error(TypeError, "argument for hex() given by name ('sep') and position (1)", data.hex, ':', sep=':')
+
+
+class BadSeparator:
+    def __len__(self):
+        raise RuntimeError('bad length')
+
+
+check_error(RuntimeError, 'bad length', data.hex, sep=BadSeparator())
+check_error(TypeError, "'NoneType' object cannot be interpreted as an integer", data.hex, BadSeparator(), None)
 
 # === bytes.decode() with errors argument ===
 # Valid errors values

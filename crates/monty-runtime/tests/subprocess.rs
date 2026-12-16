@@ -1444,6 +1444,15 @@ fn bytes_join_borrows_sequence_items() {
     }
 }
 
+/// Joining a small result must not require retaining a value for every iterator item.
+#[test]
+fn bytes_join_streams_iterators() {
+    let mut child = ChildProc::with_memory_limit(4 * 1024 * 1024);
+    let code = "from itertools import repeat\nlen(b''.join(repeat(b'x', 200_000)))";
+    assert_eq!(child.feed_complete(code), MontyObject::int(200_000));
+    child.shutdown();
+}
+
 #[test]
 fn bytes_decoding_respects_memory_limits() {
     for operation in ["a.decode()", "str(a, 'utf-8')", "a.decode('ascii')"] {

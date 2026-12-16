@@ -1,5 +1,7 @@
 //! Sequence operations borrow the receiver's bytes and construct results in its Python type.
 
+use std::str;
+
 use monty_types::ResourceTracker;
 
 use super::{
@@ -14,14 +16,12 @@ use crate::{
     bytecode::VM,
     codecs::Codec,
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{DropGuard, Heap, HeapReader},
-    py_value::PyValue,
     resource_checks::{check_ascii, check_estimated_size, check_repeat_size, repeated_len, try_vec_with_capacity},
     string_builder::{BytesBuilder, StringBuilder},
     types::{
         PyTrait, Slice, Tuple, Type,
-        iter::collect_owned_iterable,
         list::ListBuilder,
         sequence::SequenceItems,
         slice::{SearchRange, search_range_with_len, slice_len},
@@ -907,7 +907,7 @@ pub(super) trait ByteSequence<'h> {
 
     // Joining, hexadecimal output and translation
 
-    /// Borrow built-in sequences directly. Other iterables must finish before validation.
+    /// Borrow built-in sequences directly and stream other iterables into the result.
     fn join(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let mut input = DropGuard::new(args.get_one_arg("bytes.join", vm.heap)?, vm);
         let (iterable, vm) = input.as_parts();
@@ -917,10 +917,33 @@ pub(super) trait ByteSequence<'h> {
             Err(ExcType::type_error_join_not_iterable())
         } else {
             let (iterable, vm) = input.into_parts();
-            let items: Vec<Value> = collect_owned_iterable(iterable, vm)?;
-            defer_drop!(items, vm);
-            self.join_items(SequenceItems::from_slice(items), vm)
+            self.join_iter(iterable, vm)
         }
+    }
+
+    /// Finish iteration before reporting the first invalid item so iterator errors take precedence.
+    fn join_iter(&self, iterable: Value, vm: &mut VM<'h>) -> RunResult<Value> {
+        let iterator = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
+        defer_drop!(iterator, vm);
+        let mut iterator = iterator.read(vm);
+        let mut result = Ok(BytesBuilder::new(vm.heap.tracker()));
+        let mut index = 0;
+        while let Some(item) = iterator.py_next(vm)? {
+            defer_drop!(item, vm);
+            let Ok(output) = &mut result else {
+                continue;
+            };
+            let Some(bytes) = item.as_bytes(vm) else {
+                result = Err(ExcType::type_error_bytes_join_item(index, &item.py_type_name(vm)));
+                continue;
+            };
+            if index > 0 {
+                output.push_slice(self.as_bytes(vm))?;
+            }
+            output.push_slice(bytes)?;
+            index += 1;
+        }
+        Ok(Self::allocate_result(result?.finish(), vm.heap))
     }
 
     /// Validate the items and reserve the exact joined size before copying any bytes.
@@ -1390,31 +1413,24 @@ fn parse_bytes_hex_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Option<c
         return Ok((None, bytes_per_sep));
     };
 
-    let sep_char = match sep_value.py_value(vm) {
-        PyValue::Str(sep) => match sep.as_str(vm).as_bytes() {
-            [b] if b.is_ascii() => *b as char,
-            _ => {
-                return Err(
-                    SimpleException::new_msg(ExcType::ValueError, "sep must be a single ASCII character").into(),
-                );
-            }
-        },
-        PyValue::Bytes(sep) => match sep.as_slice(vm) {
-            [b] if b.is_ascii() => *b as char,
-            _ => {
-                return Err(
-                    SimpleException::new_msg(ExcType::ValueError, "sep must be a single ASCII character").into(),
-                );
-            }
-        },
-        _ => return Err(ExcType::type_error("sep must be str or bytes")),
+    // CPython calls len() before checking the separator's type or ASCII range.
+    if sep_value.py_len_sync(vm)? != 1 {
+        return Err(ExcType::value_error("sep must be length 1."));
+    }
+    let sep = sep_value
+        .as_str(vm)
+        .map(str::as_bytes)
+        .or_else(|| sep_value.as_bytes(vm))
+        .ok_or_else(|| ExcType::type_error("sep must be str or bytes."))?;
+    let sep_char = match sep {
+        [byte] if byte.is_ascii() => char::from(*byte),
+        _ => return Err(ExcType::value_error("sep must be ASCII.")),
     };
-
     Ok((Some(sep_char), bytes_per_sep))
 }
 
 #[derive(FromArgs)]
-#[from_args(name = "bytes.hex", style = c_named, at_most_total)]
+#[from_args(name = "hex", style = c_named, at_most_total)]
 struct BytesHexArgs {
     #[from_args(default)]
     sep: Option<Value>,

@@ -20,7 +20,7 @@ use crate::{
     bytecode::{CallResult, VM},
     codecs::Codec,
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
+    exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
     hash::{HashValue, hash_python_bytes},
     heap::{DropGuard, Heap, HeapId, HeapItem, HeapObjectRead, heap_read_ref_as_field},
@@ -695,12 +695,22 @@ fn bytes_fromhex(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
         if high.is_none() && is_py_whitespace(byte) {
             continue;
         }
-        let digit = hex_digit_value(byte).ok_or_else(|| {
-            SimpleException::new_msg(
-                ExcType::ValueError,
-                format!("non-hexadecimal number found in fromhex() arg at position {index}"),
-            )
-        })?;
+        let Some(digit) = hex_digit_value(byte) else {
+            // CPython checks text for non-ASCII characters first. Only scan the rest on a decoding error.
+            let mut position = index;
+            if hex_value.is_str(vm.heap) {
+                for (i, b) in input.iter().enumerate().skip(index) {
+                    vm.heap.tracker().check_time_every(i)?;
+                    if !b.is_ascii() {
+                        position = i;
+                        break;
+                    }
+                }
+            }
+            return Err(ExcType::value_error(format_args!(
+                "non-hexadecimal number found in fromhex() arg at position {position}"
+            )));
+        };
         if let Some(hi) = high.take() {
             result.push_slice(&[(hi << 4) | digit])?;
         } else {
