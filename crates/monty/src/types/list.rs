@@ -67,8 +67,12 @@ impl<'h> ListBuilder<'h> {
         self.items.as_mut_slice().reverse();
     }
 
+    pub(crate) fn into_vec(self) -> Vec<Value> {
+        self.items.into_vec()
+    }
+
     pub(crate) fn finish(self, heap: &HeapReader<'h>) -> Value {
-        List::allocate(self.items.into_vec(), heap)
+        List::allocate(self.into_vec(), heap)
     }
 }
 

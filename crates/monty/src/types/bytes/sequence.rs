@@ -21,7 +21,8 @@ use crate::{
     resource_checks::{check_ascii, check_estimated_size, check_repeat_size, repeated_len, try_vec_with_capacity},
     string_builder::{BytesBuilder, StringBuilder},
     types::{
-        PyTrait, Slice, Tuple, Type,
+        ByteArray, PyTrait, Slice, Tuple, Type,
+        bytearray::{BufferExport, export_buffer},
         list::ListBuilder,
         sequence::SequenceItems,
         slice::{SearchRange, search_range_with_len, slice_len},
@@ -30,7 +31,14 @@ use crate::{
 };
 
 /// Python operations shared by byte sequences, independent of how their buffers are stored.
-pub(super) trait ByteSequence<'h> {
+pub(in crate::types) trait ByteSequence<'h> {
+    const TYPE: Type;
+
+    /// A mutable receiver must stay the same size while callbacks use its buffer.
+    fn export(&self, _vm: &mut VM<'h>) -> Option<BufferExport<'h>> {
+        None
+    }
+
     /// Borrow the current buffer after any argument conversions that can run Python.
     fn as_bytes<'a>(&'a self, vm: &'a VM<'h>) -> &'a [u8];
 
@@ -41,7 +49,7 @@ pub(super) trait ByteSequence<'h> {
 
     /// Concatenation preserves the left operand's type and reserves exactly one result buffer.
     fn add(&self, other: &Value, vm: &VM<'h>) -> RunResult<Option<Value>> {
-        let Some(rhs) = other.as_bytes(vm) else {
+        let Some(rhs) = other.as_buffer(vm) else {
             return Ok(None);
         };
         let lhs = self.as_bytes(vm);
@@ -59,7 +67,10 @@ pub(super) trait ByteSequence<'h> {
             return Ok(None);
         };
         let bytes = self.as_bytes(vm);
-        let total = repeated_len(bytes.len(), count, 1).map_err(|_| ExcType::repeated_bytes_too_long())?;
+        let total = repeated_len(bytes.len(), count, 1).map_err(|err| match Self::TYPE {
+            Type::Bytes => ExcType::repeated_bytes_too_long(),
+            _ => err,
+        })?;
         check_repeat_size(bytes.len(), count, vm.heap.tracker())?;
         let mut result = try_vec_with_capacity(total)?;
         if total > 0 {
@@ -85,20 +96,25 @@ pub(super) trait ByteSequence<'h> {
             }
             Ok(Self::allocate_result(result, vm.heap))
         } else {
-            let index = key.as_index(vm, Type::Bytes)?;
+            let index = key.as_index(vm, Self::TYPE)?;
             let bytes = self.as_bytes(vm);
             let len = i64::try_from(bytes.len()).expect("buffer length fits i64");
             let index = if index < 0 { index + len } else { index };
             let byte = usize::try_from(index)
                 .ok()
                 .and_then(|i| bytes.get(i))
-                .ok_or_else(ExcType::bytes_index_error)?;
+                .ok_or_else(|| match Self::TYPE {
+                    Type::ByteArray => ExcType::index_error_bytearray_out_of_range(),
+                    _ => ExcType::bytes_index_error(),
+                })?;
             Ok(Value::Int(i64::from(*byte)))
         }
     }
 
     /// Membership accepts either a single byte index or a bytes-like substring.
     fn contains(&self, item: &Value, vm: &mut VM<'h>) -> RunResult<bool> {
+        let export = self.export(vm);
+        defer_drop!(export, vm);
         match item.py_index_impl_sync(vm) {
             Ok(Some(index)) => {
                 defer_drop!(index, vm);
@@ -107,7 +123,7 @@ pub(super) trait ByteSequence<'h> {
             }
             // CPython falls back to a buffer probe when integer conversion raises.
             Ok(None) | Err(RunError::Exc(_)) => {
-                let needle = item.try_as_bytes(vm)?;
+                let needle = item.try_as_buffer(vm)?;
                 Ok(contains_subsequence(self.as_bytes(vm), needle, vm.heap.tracker())?)
             }
             Err(err) => Err(err),
@@ -363,21 +379,23 @@ pub(super) trait ByteSequence<'h> {
     /// Convert the bounds before the needle and keep its owner alive throughout the scan.
     fn search(&self, args: ArgValues, search: Search, vm: &mut VM<'h>) -> RunResult<Value> {
         let name = match search {
-            Search::Count => "bytes.count",
-            Search::Find => "bytes.find",
-            Search::Rfind => "bytes.rfind",
-            Search::Index => "bytes.index",
-            Search::Rindex => "bytes.rindex",
+            Search::Count => "count",
+            Search::Find => "find",
+            Search::Rfind => "rfind",
+            Search::Index => "index",
+            Search::Rindex => "rindex",
         };
         let (sub, range) = self.search_args(name, args, vm)?;
         defer_drop!(sub, vm);
+        let export = self.export(vm);
+        defer_drop!(export, vm);
         let single;
         let needle = if let Some(index) = sub.py_index_impl_sync(vm)? {
             defer_drop!(index, vm);
             single = [byte_value(index, vm)?];
             &single[..]
         } else {
-            sub.as_bytes(vm).ok_or_else(|| {
+            sub.as_buffer(vm).ok_or_else(|| {
                 ExcType::type_error(format_args!(
                     "argument should be integer or bytes-like object, not '{}'",
                     sub.py_type_name(vm)
@@ -415,10 +433,15 @@ pub(super) trait ByteSequence<'h> {
     }
 
     /// Convert bounds in argument order before normalizing them.
-    fn search_args(&self, name: &'static str, args: ArgValues, vm: &mut VM<'h>) -> RunResult<(Value, SearchRange)> {
+    fn search_args(&self, method: &'static str, args: ArgValues, vm: &mut VM<'h>) -> RunResult<(Value, SearchRange)> {
         // CPython qualifies the method name only for keyword errors.
-        let args = args.reject_kwargs(name, vm.heap)?;
-        let method = name.strip_prefix("bytes.").unwrap_or(name);
+        if args.has_kwargs() {
+            defer_drop!(args, vm);
+            return Err(ExcType::type_error_no_kwargs(&format!(
+                "{}.{method}",
+                Self::TYPE.name()
+            )));
+        }
         let BytesSearchArgs { sub, start, end } = BytesSearchArgs::from_args(args, vm, method)?;
         defer_drop!(start, vm);
         defer_drop!(end, vm);
@@ -431,14 +454,14 @@ pub(super) trait ByteSequence<'h> {
     ///
     /// Accepts a bytes-like prefix or a tuple of them, stopping at the first match.
     fn startswith(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        self.tailmatch("bytes.startswith", args, false, vm)
+        self.tailmatch("startswith", args, false, vm)
     }
 
     /// Implements Python's `bytes.endswith(suffix[, start[, end]])` method.
     ///
     /// Accepts a bytes-like suffix or a tuple of them, stopping at the first match.
     fn endswith(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        self.tailmatch("bytes.endswith", args, true, vm)
+        self.tailmatch("endswith", args, true, vm)
     }
 
     /// Borrows buffers after bound callbacks and validates tuple items only until a match.
@@ -457,17 +480,16 @@ pub(super) trait ByteSequence<'h> {
         };
 
         if let Some(tuple) = value.ref_id().and_then(|id| SequenceItems::from_tuple(vm.heap.get(id))) {
-            for candidate in tuple.map(|item| item.try_as_bytes(vm)) {
+            for candidate in tuple.map(|item| item.try_as_buffer(vm)) {
                 if matches(candidate?) {
                     return Ok(Value::Bool(true));
                 }
             }
             Ok(Value::Bool(false))
-        } else if let Some(candidate) = value.as_bytes(vm) {
+        } else if let Some(candidate) = value.as_buffer(vm) {
             Ok(Value::Bool(matches(candidate)))
         } else {
-            let method = name.strip_prefix("bytes.").unwrap_or(name);
-            Err(ExcType::type_error_affix_arg(method, "bytes", &value.py_type_name(vm)))
+            Err(ExcType::type_error_affix_arg(name, "bytes", &value.py_type_name(vm)))
         }
     }
 
@@ -482,7 +504,7 @@ pub(super) trait ByteSequence<'h> {
         defer_drop!(value, vm);
         let result = match value {
             None | Some(Value::None) => bytes_strip_whitespace_both(self.as_bytes(vm)),
-            Some(v) => bytes_strip_both(self.as_bytes(vm), v.try_as_bytes(vm)?),
+            Some(v) => bytes_strip_both(self.as_bytes(vm), v.try_as_buffer(vm)?),
         };
         Ok(Self::allocate_result(copy_buffer(result, vm.heap)?, vm.heap))
     }
@@ -495,7 +517,7 @@ pub(super) trait ByteSequence<'h> {
         defer_drop!(value, vm);
         let result = match value {
             None | Some(Value::None) => bytes_strip_whitespace_start(self.as_bytes(vm)),
-            Some(v) => bytes_strip_start(self.as_bytes(vm), v.try_as_bytes(vm)?),
+            Some(v) => bytes_strip_start(self.as_bytes(vm), v.try_as_buffer(vm)?),
         };
         Ok(Self::allocate_result(copy_buffer(result, vm.heap)?, vm.heap))
     }
@@ -508,7 +530,7 @@ pub(super) trait ByteSequence<'h> {
         defer_drop!(value, vm);
         let result = match value {
             None | Some(Value::None) => bytes_strip_whitespace_end(self.as_bytes(vm)),
-            Some(v) => bytes_strip_end(self.as_bytes(vm), v.try_as_bytes(vm)?),
+            Some(v) => bytes_strip_end(self.as_bytes(vm), v.try_as_buffer(vm)?),
         };
         Ok(Self::allocate_result(copy_buffer(result, vm.heap)?, vm.heap))
     }
@@ -520,7 +542,7 @@ pub(super) trait ByteSequence<'h> {
     fn removeprefix(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let prefix_value = args.get_one_arg("bytes.removeprefix", vm.heap)?;
         defer_drop!(prefix_value, vm);
-        let prefix = prefix_value.try_as_bytes(vm)?;
+        let prefix = prefix_value.try_as_buffer(vm)?;
 
         let bytes = self.as_bytes(vm);
         let result = if bytes.starts_with(prefix) {
@@ -538,7 +560,7 @@ pub(super) trait ByteSequence<'h> {
     fn removesuffix(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let suffix_value = args.get_one_arg("bytes.removesuffix", vm.heap)?;
         defer_drop!(suffix_value, vm);
-        let suffix = suffix_value.try_as_bytes(vm)?;
+        let suffix = suffix_value.try_as_buffer(vm)?;
 
         let bytes = self.as_bytes(vm);
         let result = if bytes.ends_with(suffix) && !suffix.is_empty() {
@@ -570,7 +592,7 @@ pub(super) trait ByteSequence<'h> {
         let (parts, vm) = parts_guard.as_parts_mut();
         let sep = match sep {
             Value::None => None,
-            _ => Some(sep.try_as_bytes(vm)?),
+            _ => Some(sep.try_as_buffer(vm)?),
         };
         let bytes = self.as_bytes(vm);
         let max = usize::try_from(maxsplit).unwrap_or(usize::MAX);
@@ -673,7 +695,7 @@ pub(super) trait ByteSequence<'h> {
         let name = if reverse { "bytes.rpartition" } else { "bytes.partition" };
         let sep_value = args.get_one_arg(name, vm.heap)?;
         defer_drop!(sep_value, vm);
-        let sep = sep_value.try_as_bytes(vm)?;
+        let sep = sep_value.try_as_buffer(vm)?;
         if sep.is_empty() {
             return Err(ExcType::value_error_empty_separator());
         }
@@ -686,9 +708,13 @@ pub(super) trait ByteSequence<'h> {
             None if reverse => (&[][..], bytes),
             None => (bytes, &[][..]),
         };
-        vm.heap.tracker().check_allocation(before.len() + after.len())?;
+        // bytes preserves the separator's identity. bytearray returns three fresh buffers.
+        let copy_sep = pos.is_some() && matches!(Self::TYPE, Type::ByteArray);
+        let size = before.len() + after.len() + if copy_sep { sep.len() } else { 0 };
+        vm.heap.tracker().check_allocation(size)?;
         let middle = match pos {
             None => Self::allocate_result(Vec::new(), vm.heap),
+            Some(_) if copy_sep => Self::allocate_result(sep.to_vec(), vm.heap),
             Some(_) => sep_value.clone_with_heap(vm.heap),
         };
         let before = Self::allocate_result(before.to_vec(), vm.heap);
@@ -704,12 +730,16 @@ pub(super) trait ByteSequence<'h> {
         defer_drop!(old, vm);
         defer_drop!(new, vm);
         defer_drop!(count, vm);
-        // Validate both arguments before calling the count's __index__.
-        old.try_as_bytes(vm)?;
-        new.try_as_bytes(vm)?;
+        // The count callback may overwrite either buffer but cannot resize it.
+        old.try_as_buffer(vm)?;
+        let old_export = old.ref_id().and_then(|id| export_buffer(id, vm));
+        defer_drop!(old_export, vm);
+        new.try_as_buffer(vm)?;
+        let new_export = new.ref_id().and_then(|id| export_buffer(id, vm));
+        defer_drop!(new_export, vm);
         let limit = usize::try_from(count.as_int(vm)?).unwrap_or(usize::MAX);
-        let old = old.try_as_bytes(vm)?;
-        let new = new.try_as_bytes(vm)?;
+        let old = old.try_as_buffer(vm)?;
+        let new = new.try_as_buffer(vm)?;
         let bytes = self.as_bytes(vm);
         let tracker = vm.heap.tracker();
         let result = if old.is_empty() {
@@ -909,7 +939,10 @@ pub(super) trait ByteSequence<'h> {
 
     /// Borrow built-in sequences directly and stream other iterables into the result.
     fn join(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let mut input = DropGuard::new(args.get_one_arg("bytes.join", vm.heap)?, vm);
+        let iterable = args.get_one_arg("bytes.join", vm.heap)?;
+        let export = self.export(vm);
+        defer_drop!(export, vm);
+        let mut input = DropGuard::new(iterable, vm);
         let (iterable, vm) = input.as_parts();
         if let Some(items) = SequenceItems::from_value(iterable, vm.heap) {
             self.join_items(items, vm)
@@ -921,21 +954,30 @@ pub(super) trait ByteSequence<'h> {
         }
     }
 
-    /// Finish iteration before reporting the first invalid item so iterator errors take precedence.
+    /// Stream immutable bytes until a later callback could change the result.
+    /// Keep a mutable separator or the first mutable item and its successors live
+    /// until iteration ends, then read their final contents.
     fn join_iter(&self, iterable: Value, vm: &mut VM<'h>) -> RunResult<Value> {
         let iterator = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
         defer_drop!(iterator, vm);
         let mut iterator = iterator.read(vm);
-        let mut result = Ok(BytesBuilder::new(vm.heap.tracker()));
+        let mut output = BytesBuilder::new(vm.heap.tracker());
+        let mut pending = DropGuard::new(ListBuilder::new(vm.heap.tracker()), vm);
+        let (tail, vm) = pending.as_parts_mut();
         let mut index = 0;
         while let Some(item) = iterator.py_next(vm)? {
+            if matches!(Self::TYPE, Type::ByteArray) || tail.len() > 0 || item.get_as::<ByteArray>(vm.heap).is_some() {
+                tail.push(item, vm.heap)?;
+                continue;
+            }
             defer_drop!(item, vm);
-            let Ok(output) = &mut result else {
-                continue;
-            };
             let Some(bytes) = item.as_bytes(vm) else {
-                result = Err(ExcType::type_error_bytes_join_item(index, &item.py_type_name(vm)));
-                continue;
+                // Iterator errors take precedence over an invalid item.
+                let err = ExcType::type_error_bytes_join_item(index, &item.py_type_name(vm));
+                while let Some(extra) = iterator.py_next(vm)? {
+                    defer_drop!(extra, vm);
+                }
+                return Err(err);
             };
             if index > 0 {
                 output.push_slice(self.as_bytes(vm))?;
@@ -943,7 +985,21 @@ pub(super) trait ByteSequence<'h> {
             output.push_slice(bytes)?;
             index += 1;
         }
-        Ok(Self::allocate_result(result?.finish(), vm.heap))
+        let (tail, vm) = pending.into_parts();
+        let items = tail.into_vec();
+        defer_drop!(items, vm);
+        for item in items {
+            vm.heap.tracker().check_time_every(index)?;
+            let bytes = item
+                .as_buffer(vm)
+                .ok_or_else(|| ExcType::type_error_bytes_join_item(index, &item.py_type_name(vm)))?;
+            if index > 0 {
+                output.push_slice(self.as_bytes(vm))?;
+            }
+            output.push_slice(bytes)?;
+            index += 1;
+        }
+        Ok(Self::allocate_result(output.finish(), vm.heap))
     }
 
     /// Validate the items and reserve the exact joined size before copying any bytes.
@@ -953,7 +1009,7 @@ pub(super) trait ByteSequence<'h> {
         let buffer = |index| {
             tracker.check_time_every(index)?;
             items.map_item(index, |item| {
-                item.as_bytes(vm)
+                item.as_buffer(vm)
                     .ok_or_else(|| ExcType::type_error_bytes_join_item(index, &item.py_type_name(vm)))
             })
         };
@@ -991,7 +1047,7 @@ pub(super) trait ByteSequence<'h> {
         let table_arr: Option<[u8; 256]> = match table {
             Value::None => None,
             v => {
-                let slice = v.try_as_bytes(vm)?;
+                let slice = v.try_as_buffer(vm)?;
                 let Ok(arr) = <[u8; 256]>::try_from(slice) else {
                     return Err(ExcType::value_error("translation table must be 256 characters long"));
                 };
@@ -1003,7 +1059,7 @@ pub(super) trait ByteSequence<'h> {
         let has_delete = match delete {
             None => false,
             Some(v) => {
-                let slice = v.try_as_bytes(vm)?;
+                let slice = v.try_as_buffer(vm)?;
                 for (i, &b) in slice.iter().enumerate() {
                     vm.heap.tracker().check_time_every(i)?;
                     delete_mask[usize::from(b)] = true;
@@ -1047,7 +1103,7 @@ pub(super) trait ByteSequence<'h> {
 }
 
 /// Repeat a buffer into already reserved space, doubling the filled prefix each round.
-fn fill_repeated(data: &mut Vec<u8>, total: usize) {
+pub(in crate::types) fn fill_repeated(data: &mut Vec<u8>, total: usize) {
     if data.is_empty() || total == 0 {
         data.clear();
         return;
@@ -1059,7 +1115,7 @@ fn fill_repeated(data: &mut Vec<u8>, total: usize) {
 }
 
 /// Applies `__index__` and rejects values outside `0..=255`, including oversized integers.
-fn byte_value(value: &Value, vm: &mut VM<'_>) -> RunResult<u8> {
+pub(in crate::types) fn byte_value(value: &Value, vm: &mut VM<'_>) -> RunResult<u8> {
     let n = value.saturating_index(vm)?;
     u8::try_from(n).map_err(|_| ExcType::value_error("byte must be in range(0, 256)"))
 }
@@ -1083,7 +1139,7 @@ struct BytesDecodeArgs {
 
 /// The five subsequence methods share conversion order and buffer lifetimes.
 #[derive(Clone, Copy)]
-pub(super) enum Search {
+pub(in crate::types) enum Search {
     Count,
     Find,
     Rfind,
@@ -1104,7 +1160,7 @@ struct BytesSearchArgs {
 }
 
 /// Budgets a copy while its source is still live.
-fn copy_buffer(bytes: &[u8], heap: &HeapReader<'_>) -> RunResult<Vec<u8>> {
+pub(in crate::types) fn copy_buffer(bytes: &[u8], heap: &HeapReader<'_>) -> RunResult<Vec<u8>> {
     heap.tracker().check_allocation(bytes.len())?;
     Ok(bytes.to_vec())
 }
@@ -1325,11 +1381,12 @@ fn parse_bytes_justify_args(name: &'static str, args: ArgValues, vm: &mut VM<'_>
     let width = padding_width(width, vm)?;
     let byte = match fill {
         None => b' ',
-        Some(value) => match value.as_bytes(vm) {
+        Some(value) => match value.as_buffer(vm) {
             Some([byte]) => *byte,
             Some(bytes) => {
                 return Err(ExcType::type_error(format_args!(
-                    "{method}(): argument 2 must be a byte string of length 1, not a bytes object of length {}",
+                    "{method}(): argument 2 must be a byte string of length 1, not a {} object of length {}",
+                    value.py_type_name(vm),
                     bytes.len()
                 )));
             }

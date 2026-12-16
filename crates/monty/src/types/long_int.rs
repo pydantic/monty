@@ -42,7 +42,7 @@ use crate::{
     },
     types::{
         Bytes, LazyHeapSet, PyTrait, Tuple, Type, TypeRef,
-        bytes::collect_iterator,
+        bytes::{collect_iterator, index_byte},
         numeric::{round_bigint, round_digits, round_int},
         py_trait::PyObjectIdentity,
         str::PyStr,
@@ -778,7 +778,7 @@ fn int_from_bytes(args: ArgValues, as_bool: bool, vm: &mut VM<'_>) -> RunResult<
     let order = parse_byteorder(byteorder.as_ref(), vm)?;
 
     let owned_bytes;
-    let slice: &[u8] = if let Some(buffer) = bytes.as_bytes(vm) {
+    let slice: &[u8] = if let Some(buffer) = bytes.as_buffer(vm) {
         buffer
     } else if matches!(bytes.py_value(vm), PyValue::Str(_)) {
         return Err(ExcType::type_error_bytes_init(&bytes.py_type_name(vm)));
@@ -790,7 +790,7 @@ fn int_from_bytes(args: ArgValues, as_bool: bool, vm: &mut VM<'_>) -> RunResult<
             }
             Err(e) => return Err(e),
         };
-        owned_bytes = collect_iterator(iterator, vm)?;
+        owned_bytes = collect_iterator(iterator, vm, index_byte)?;
         &owned_bytes
     };
 

@@ -223,6 +223,16 @@ assert capture_error(b'%.*f', (2147482624, float('inf'))) == ('ValueError', 'pre
 assert capture_error(b'%.3000000000d', 1) == ('ValueError', 'precision too big at position 0')
 assert capture_error(b'%.99999999999999999999d', 1) == ('ValueError', 'precision too big at position 0')
 
+# A mutable format string uses the same precision bound.
+limit = 2**31 - 1 - 1024
+for code in ['g', 'G', 'f', 'F', 'e', 'E']:
+    template = bytearray('%.*' + code, 'ascii')
+    expected = b'INF' if code.isupper() else b'inf'
+    assert template % (limit, float('inf')) == expected
+    for value in [1.0, float('inf'), float('-inf'), float('nan')]:
+        assert capture_error(template, (limit + 1, value)) == ('ValueError', 'precision too big')
+assert bytearray(b'%.*g') % (limit, 1.0) == b'1'
+
 # === Operand type errors ===
 assert capture_error(b'%s', 'x') == (
     'TypeError',

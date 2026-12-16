@@ -42,14 +42,13 @@ pub(crate) fn percent_format(template: &str, args: &Value, vm: &mut VM<'_>) -> R
     Ok(Value::from_str(output, vm.heap))
 }
 
-/// Renders `template % args` for a `bytes` template.
+/// Renders `template % args` for a bytes or bytearray template.
 pub(crate) fn percent_format_bytes<'h>(
     template: &impl HeapView<'h, [u8]>,
     args: &Value,
     vm: &mut VM<'h>,
-) -> RunResult<Value> {
-    let bytes = format_template::<BytesTarget>(template, args, vm)?;
-    Ok(Bytes::allocate(bytes, vm.heap))
+) -> RunResult<Vec<u8>> {
+    format_template::<BytesTarget>(template, args, vm)
 }
 
 /// Bytes scanned between tracker clock polls while looking for the next `%`.
@@ -265,14 +264,14 @@ impl Target for BytesTarget {
         Text { len: body.len(), body }
     }
 
-    /// Borrow the bytes argument for this directive.
+    /// Accept both immutable and mutable buffers.
     fn text_operand(
         value: &Value,
         spec: &Directive,
         argument: &FormatArgument,
         vm: &mut VM<'_>,
     ) -> RunResult<Text<Self>> {
-        let bytes = value.as_bytes(vm).ok_or_else(|| {
+        let bytes = value.as_buffer(vm).ok_or_else(|| {
             argument.error(
                 ExcType::TypeError,
                 format_args!(
@@ -460,7 +459,7 @@ struct Arguments {
     tuple: bool,
     /// The operand again when `%(key)` may index it: the types CPython's
     /// mapping check accepts (see `limitations/format.md`), minus `bytes`
-    /// for a `bytes` template.
+    /// for a bytes or bytearray template.
     mapping: Option<Value>,
 }
 
@@ -824,7 +823,7 @@ fn star_operand<'h>(
 }
 
 /// The `%r` / `%a` operand: `repr()` or `ascii()` for a `str` template, and
-/// always `ascii()` for a `bytes` template.
+/// always `ascii()` for a bytes or bytearray template.
 fn repr_operand<T: Target>(value: &Value, conversion: u8, spec: &Directive, vm: &mut VM<'_>) -> RunResult<Text<T>> {
     let ascii = T::IS_BYTES || conversion == b'a';
     let text = vm.convert_value(value, if ascii { 3 } else { 2 })?;
@@ -1082,7 +1081,7 @@ fn byte_char(value: &Value, argument: &FormatArgument, vm: &mut VM<'_>) -> RunRe
             .and_then(|i| u8::try_from(i).ok())
             .ok_or_else(|| argument.error(ExcType::OverflowError, "%c argument not in range(256)", vm)),
         PyValue::Bool(value) => Ok(u8::from(value)),
-        _ if let Some(bytes) = value.as_bytes(vm) => match bytes {
+        _ if let Some(bytes) = value.as_buffer(vm) => match bytes {
             [byte] => Ok(*byte),
             bytes => Err(argument.error(
                 ExcType::TypeError,
