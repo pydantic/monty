@@ -7,7 +7,7 @@ use crate::{
     expressions::CmpOperator,
     heap::{DropWithContext, HeapObjectRead},
     py_value::PyValue,
-    types::{List, PyTrait, Type, repr::repr_string, str::PyStr},
+    types::{List, PyTrait, Type, str::PyStr},
     value::Value,
 };
 
@@ -69,7 +69,7 @@ pub(crate) fn next<'h>(receiver: &mut impl PyTrait<'h>, vm: &mut VM<'h>) -> RunR
 }
 
 pub(crate) fn repr<'h>(receiver: &PyValue<'h>, vm: &mut VM<'h>) -> RunResult<Value> {
-    Ok(Value::from_str(repr_string(receiver, vm)?, vm.heap))
+    receiver.py_repr(vm)
 }
 
 pub(crate) fn hash<'h>(receiver: &impl PyTrait<'h>, vm: &mut VM<'h>) -> RunResult<Value> {
