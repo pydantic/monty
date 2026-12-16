@@ -15,7 +15,7 @@ use crate::{
     hash::{HashValue, identity_hash},
     heap::{DropWithContext, HeapObjectRead, HeapRead},
     py_attrs::PyAttrs,
-    types::{BoundMethod, NamedTupleClass, PyClassId, PyTrait, Type, TypeRef, str::PyStr, r#type::bind_init_subclass},
+    types::{BoundMethod, PyClassId, PyTrait, Type, TypeRef, str::PyStr, r#type::bind_init_subclass},
     value::Value,
 };
 
@@ -131,6 +131,7 @@ fn new_object(excess: bool, vm: &mut VM<'_>) -> RunResult<Value> {
 #[derive(FromArgs)]
 #[from_args(name = "object.__new__")]
 struct ObjectNewArgs {
+    // Parse required `cls` as optional so we can raise CPython’s “not enough arguments” error.
     #[from_args(pos_only, default)]
     cls: Option<Value>,
     #[from_args(varargs)]
@@ -141,46 +142,52 @@ struct ObjectNewArgs {
 
 /// `object.__new__(cls, *args, **kwargs)`: a new, empty instance of the class `cls`.
 ///
-/// Extra arguments are an error unless the class overrides `__init__` and not
-/// `__new__`, CPython's `object_new` rule. A native type with its own layout
-/// requires its own allocator.
+/// Python passes the same constructor arguments to `__new__` and `__init__`.
+/// If a class overrides only `__init__`, `object.__new__` ignores the extra
+/// arguments so the initializer can handle them. Otherwise, even a simple
+/// `__init__(self, x)` would need a matching `__new__` just to discard `x`.
+///
+/// If neither method is overridden, no one consumes the arguments, so CPython
+/// rejects them. A custom `__new__` must handle them itself and pass only
+/// `cls` to `object.__new__`.
+///
+/// A native type with its own layout requires its own allocator.
 pub(crate) fn builtin_object_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let ObjectNewArgs { cls, args, kwargs } = ObjectNewArgs::from_args(args, vm)?;
     let excess = !args.is_empty() || !kwargs.is_empty();
     args.drop_with(vm);
     kwargs.drop_with(vm);
     let Some(cls) = cls else {
+        // `object.__new__(cls=C)` also lands here because `cls` is positional-only.
         return Err(ExcType::type_error("object.__new__(): not enough arguments"));
     };
     defer_drop!(cls, vm);
 
     let ty = TypeRef::from_value(cls, vm.heap).ok_or_else(|| {
+        // `object.__new__(C())` passes an instance where a class is required.
         ExcType::type_error(format!(
             "object.__new__(X): X is not a type object ({})",
             cls.py_type_name(vm)
         ))
     })?;
+    // Use the same path as `object()`.
     if ty == Type::Object {
         return new_object(excess, vm);
     }
-    let Some(class) = ty
+    let class = ty
+        // Native types, named tuples and host classes have their own storage.
         .as_py_class(vm.heap)
+        // Metaclasses allocate `PyClass` objects instead of `Instance` objects.
         .filter(|class| !class.get(vm.heap).is_metaclass())
-    else {
-        let name = ty.dunder_name_ref(vm.heap, vm.interns);
-        let base = if cls.get_as::<NamedTupleClass>(vm.heap).is_some() {
-            Type::Tuple.dunder_name()
-        } else {
-            name
-        };
-        return Err(ExcType::type_error_unsafe_object_new(name, base));
-    };
+        .ok_or_else(|| ExcType::type_error_unsafe_object_new(ty, vm))?;
     if excess {
+        // Even if `__init__` accepts `x`, a custom `__new__` must call `super().__new__(cls)` without it.
         if class.defines("__new__", vm) {
             return Err(ExcType::type_error(
                 "object.__new__() takes exactly one argument (the type to instantiate)",
             ));
         }
+        // With `object.__new__` inherited, only a custom `__init__` can consume the extra arguments.
         if !class.defines("__init__", vm) {
             return Err(takes_no_arguments(class, vm));
         }
@@ -200,9 +207,16 @@ struct ObjectInitArgs {
     kwargs: KwargsValues,
 }
 
-/// `object.__init__(self, *args, **kwargs)`: does nothing, but rejects extra
-/// arguments unless the class overrides `__new__` and not `__init__`, CPython's
-/// `object_init` rule.
+/// `object.__init__(self, /, *args, **kwargs)` leaves the instance unchanged and returns `None`.
+///
+/// Python passes the same constructor arguments to `__new__` and `__init__`. If the receiver's
+/// type overrides `__new__` but inherits `object.__init__` (as `int` does), the allocator handles
+/// those arguments and this initializer ignores them.
+///
+/// Otherwise, extra positional or keyword arguments raise `TypeError`. If the type overrides
+/// `__init__`, even a call through `super()` must pass no extra arguments, and CPython names
+/// `object.__init__` in the error. If it inherits both methods from `object`, the error names
+/// the receiver's type instead.
 pub(crate) fn builtin_object_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let ObjectInitArgs { instance, args, kwargs } = ObjectInitArgs::from_args(args, vm)?;
     let excess = !args.is_empty() || !kwargs.is_empty();
@@ -219,12 +233,18 @@ pub(crate) fn builtin_object_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult
     }
     let ty = instance.py_type(vm);
     if let Some(class) = ty.as_py_class(vm.heap) {
+        // Check __init__ first. Even if the class also overrides __new__, its
+        // initializer must consume the arguments before calling super().__init__().
         if class.defines("__init__", vm) {
             return Err(init_takes_one_argument("object"));
         }
         if class.defines("__new__", vm) {
+            // During construction, this inherited initializer sees the same arguments
+            // that Python already passed to the custom __new__.
             return Ok(Value::None);
         }
+        // With neither override, CPython reports C.__init__ for an instance
+        // of C, even when the caller wrote object.__init__(instance, extra).
         return Err(init_takes_one_argument(class.name(vm)));
     }
     match ty {
