@@ -27,27 +27,31 @@ pub(super) struct Place<'a> {
 }
 
 impl<'a> Place<'a> {
-    fn build(ty: &'a str, owners: &Owners, start: usize) -> Self {
-        let mut next = start;
-        let mut child = |t: &'a str| {
-            let node = Self::build(t, owners, next);
-            next += node.slots.len;
-            node
-        };
-        let (children, len) = if let Some(sum) = Sum::parse(ty) {
-            let children = Vec::from(sum.arms().map(|(_, t)| child(t.unwrap_or("()"))));
-            (children, next - start)
+    fn build(ty: &'a str, owners: &Owners, root: &'a str, slots: &mut Vec<Slot<'a>>) -> Self {
+        let start = slots.len();
+        let class = owners.classify(ty, false);
+        let mut child = |t| Self::build(t, owners, root, slots);
+        let fields = if let Some(sum) = Sum::parse(ty) {
+            Vec::from(sum.arms().map(|(_, t)| child(t.unwrap_or("()"))))
         } else if let Some(parts) = tuple(ty) {
-            let children = fields(parts, ",").filter(|t| !t.is_empty()).map(child).collect();
-            (children, next - start)
+            fields(parts, ",").filter(|t| !t.is_empty()).map(child).collect()
         } else {
-            (Vec::new(), usize::from(owners.classify(ty, false) != Ownership::Plain))
+            if class != Ownership::Plain {
+                slots.push(Slot {
+                    root,
+                    unknown: (class == Ownership::Unknown).then_some(ty),
+                });
+            }
+            Vec::new()
         };
         Self {
             ty,
-            slots: Slots { start, len },
-            unknown: len != 0 && owners.classify(ty, false) == Ownership::Unknown,
-            fields: children,
+            slots: Slots {
+                start,
+                len: slots.len() - start,
+            },
+            unknown: class == Ownership::Unknown,
+            fields,
         }
     }
 
@@ -77,23 +81,26 @@ fn supported(ty: &str, owners: &Owners) -> bool {
     }
 }
 
+pub(super) struct Slot<'a> {
+    pub root: &'a str,
+    pub unknown: Option<&'a str>,
+}
+
 pub(super) struct Layout<'a> {
     pub roots: HashMap<&'a str, Place<'a>>,
-    pub names: Vec<&'a str>,
+    pub slots: Vec<Slot<'a>>,
 }
 
 impl<'a> Layout<'a> {
     pub fn new(locals: &Locals<'a>, owners: &Owners) -> Self {
         let mut roots = HashMap::new();
-        let mut names = Vec::new();
+        let mut slots = Vec::new();
         for (&p, &ty) in locals {
             if supported(ty, owners) {
-                let place = Place::build(ty, owners, names.len());
-                names.resize(names.len() + place.slots.len, p);
-                roots.insert(p, place);
+                roots.insert(p, Place::build(ty, owners, p, &mut slots));
             }
         }
-        Self { roots, names }
+        Self { roots, slots }
     }
 
     pub fn get(&self, p: &str) -> Option<&Place<'a>> {

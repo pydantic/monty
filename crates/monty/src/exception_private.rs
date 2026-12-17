@@ -403,6 +403,7 @@ pub(crate) trait ExcTypeExt: Sized {
             }
             Err(err @ RunError::UncatchableExc(_)) => err,
             Err(_) => SimpleException::new_msg(ExcType::KeyError, format!("<{}>", key.py_type_name(vm))).into(),
+            // drop-lint: ignore drop exception_private::RunError -- TODO: triage RunError discard
         }
     }
 

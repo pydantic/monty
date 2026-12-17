@@ -113,8 +113,6 @@ static OPTION_FORWARD: LazyLock<Regex> = LazyLock::new(|| {
         r"\A(?:std::option::)?Option::<.+>::(unwrap|expect|unwrap_or|unwrap_or_default|unwrap_or_else|ok_or_else)(?:::<.+>)?\z",
     )
 });
-static RESULT_FORWARD: LazyLock<Regex> =
-    LazyLock::new(|| regex(r"\A(?:std::result::)?Result::<.+>::(unwrap|expect|map_err)(?:::<.+>)?\z"));
 static ARGS_MAP_OR: LazyLock<Regex> = LazyLock::new(|| {
     regex(concat!(
         r"\A(?:std::option::)?Option::<(?:value::)?Value>::map_or::<(?:args::)?ArgValues, ",
@@ -145,6 +143,8 @@ struct Policy {
     #[serde(default)]
     owned: Vec<String>,
     #[serde(default)]
+    plain: HashMap<String, String>,
+    #[serde(default)]
     guards: HashSet<String>,
     #[serde(default)]
     calls: Vec<String>,
@@ -156,6 +156,7 @@ struct Policy {
 
 struct Verifier<'a> {
     mode: ScanMode,
+    include_unwind: bool,
     pending: RefCell<BTreeSet<Instance>>,
     active_type: Option<String>,
     callees: Option<Callees<'a>>,
@@ -166,6 +167,11 @@ struct Verifier<'a> {
     storage_calls: RegexSet,
     aggregate_storage: Option<&'a HashMap<String, HashMap<String, Vec<String>>>>,
     unmatched_slots: RefCell<BTreeSet<(&'a str, &'a str, &'a str)>>,
+}
+
+enum Handoff<'a> {
+    Verified,
+    Unknown(&'a str),
 }
 
 type Candidate<'a> = (&'static str, Cow<'a, str>, Cow<'a, str>);
@@ -181,7 +187,7 @@ pub fn scan(mir: &Mir<'_>, policy: &str, mode: ScanMode, include_unwind: bool) -
     Ok(scan_checked(mir, policy, mode, include_unwind)?.0)
 }
 
-/// Return findings and policy contracts absent from this dump.
+/// Return findings and diagnostics for invalid or unmatched policy contracts.
 pub fn scan_checked(
     mir: &Mir<'_>,
     policy: &str,
@@ -230,11 +236,17 @@ pub fn scan_checked(
                 .map(|(ty, _)| ty.clone()),
         );
     }
+    let mut policy_errors: Vec<_> = policy
+        .plain
+        .into_iter()
+        .filter_map(|(ty, reason)| owners.audit_plain(ty, &reason).err())
+        .collect();
     if !include_unwind && let Some((callees, tags)) = callees.as_mut().zip(tags.as_ref()) {
         callees.index_delegates(mir, tags, &owners);
     }
     let mut verifier = Verifier {
         mode,
+        include_unwind,
         pending: RefCell::default(),
         active_type: None,
         callees,
@@ -285,17 +297,10 @@ pub fn scan_checked(
             }
         }
         saw_body |= !body.blocks.is_empty();
-        verifier.scan_body(
-            mir.view(body),
-            &locals,
-            None,
-            tags.as_ref(),
-            include_unwind,
-            &mut body_findings,
-        );
+        verifier.scan_body(mir.view(body), &locals, None, tags.as_ref(), &mut body_findings);
         findings.append(&mut body_findings);
     }
-    let instance_calls = verifier.check_instances(mir, tags.as_ref(), include_unwind, &mut findings);
+    let instance_calls = verifier.check_instances(mir, tags.as_ref(), &mut findings);
     if !saw_body {
         return Err("no MIR function bodies found".to_owned());
     }
@@ -339,9 +344,15 @@ pub fn scan_checked(
                 .into_iter()
                 .map(|(ty, variant, slot)| format!("aggregate_storage: {ty}.{variant}.{slot}")),
         );
-        stale.sort_unstable();
+        stale.extend(verifier.owners.unused_plain().map(|ty| format!("plain: {ty}")));
+        policy_errors.extend(
+            stale
+                .into_iter()
+                .map(|entry| format!("unmatched refcount policy entry: {entry}")),
+        );
     }
-    Ok((findings, stale))
+    policy_errors.sort_unstable();
+    Ok((findings, policy_errors))
 }
 
 impl<'m> Verifier<'m> {
@@ -349,7 +360,6 @@ impl<'m> Verifier<'m> {
         &mut self,
         mir: &Mir<'m>,
         tags: Option<&RuntimeTags<'_>>,
-        include_unwind: bool,
         findings: &mut Vec<Finding>,
     ) -> HashSet<String> {
         let mut calls = HashSet::new();
@@ -371,7 +381,7 @@ impl<'m> Verifier<'m> {
                         mir,
                         &bodies,
                         specialized,
-                        tags.filter(|_| !include_unwind),
+                        tags.filter(|_| !self.include_unwind),
                         &self.owners,
                     );
                 }
@@ -379,27 +389,20 @@ impl<'m> Verifier<'m> {
                 let types = locals(specialized, concrete).expect("instantiated function signature");
                 let mut found = Vec::new();
                 let formal = locals(mir, body).expect("indexed function signature");
-                self.scan_body(
-                    specialized.view(concrete),
-                    &types,
-                    Some(&formal),
-                    tags,
-                    include_unwind,
-                    &mut found,
-                );
+                self.scan_body(specialized.view(concrete), &types, Some(&formal), tags, &mut found);
                 if !found.is_empty() {
                     let mut prior = HashMap::new();
                     for f in findings.iter().filter(|f| body.lines.contains(&f.line)) {
-                        *prior.entry(f).or_insert(0usize) += 1;
+                        prior.entry(f.line).or_insert_with(Vec::new).push(f.site_key());
                     }
                     found.retain_mut(|f| {
                         restore_site(f, mir, &formal, specialized, &types);
-                        !prior.get_mut(f).is_some_and(|n| {
-                            if *n == 0 {
-                                false
-                            } else {
-                                *n -= 1;
+                        !prior.get_mut(&f.line).is_some_and(|sites| {
+                            if let Some(index) = sites.iter().position(|&site| site == f.site_key()) {
+                                sites.swap_remove(index);
                                 true
+                            } else {
+                                false
                             }
                         })
                     });
@@ -462,9 +465,9 @@ impl<'m> Verifier<'m> {
         locals: &Locals<'a>,
         template: Option<&Locals<'_>>,
         tags: Option<&RuntimeTags<'_>>,
-        include_unwind: bool,
         findings: &mut Vec<Finding>,
     ) {
+        let include_unwind = self.include_unwind;
         let BodyView { mir, body } = view;
         let BodyKind::Function { name, .. } = body.kind else {
             return;
@@ -474,7 +477,7 @@ impl<'m> Verifier<'m> {
         let origins = visitor
             .filter(|_| !include_unwind)
             .and_then(|factory| factory.origins(mir, body, locals, &self.owners));
-        let mut report = |block, line, operation: &str, place: &str, ty: &str| {
+        let mut report = |block, line, operation: &str, place: &str, ty: &str, unknown: Option<&str>| {
             if self.mode != ScanMode::ExplicitDiscards || operation != "drop" {
                 let snapshot = !explicit_discard(operation) && visitor.is_some();
                 findings.push(Finding {
@@ -484,6 +487,7 @@ impl<'m> Verifier<'m> {
                     operation: operation.to_owned(),
                     place: place.to_owned(),
                     ty: ty.to_owned(),
+                    unknown_type: unknown.map(str::to_owned),
                     snapshot,
                     detached: snapshot
                         && origins
@@ -505,8 +509,9 @@ impl<'m> Verifier<'m> {
             facts.immediate.clear();
             facts.borrowing.clear();
             let mut box_alias: Option<(&str, &Statement<'_>)> = None;
-            let mut emit =
-                |line, operation: &str, place: &str, ty: &str| report(block.number, line, operation, place, ty);
+            let mut emit = |line, operation: &str, place: &str, ty: &str, unknown: Option<&str>| {
+                report(block.number, line, operation, place, ty, unknown);
+            };
             for statement in mir.rows(block) {
                 if let Some((place, pending)) = box_alias {
                     if BOX_DEREF
@@ -574,7 +579,7 @@ impl<'m> Verifier<'m> {
         statement: &Statement<'a>,
         locals: &Locals<'a>,
         facts: &BlockFacts<'a>,
-        emit: &mut impl FnMut(usize, &str, &str, &str),
+        emit: &mut impl FnMut(usize, &str, &str, &str, Option<&str>),
     ) {
         if self.proven_sites.contains(&statement.line) {
             return;
@@ -582,7 +587,19 @@ impl<'m> Verifier<'m> {
         let call = mir.call(statement);
         if let Some((operation, place, ty)) = discard(mir, statement, locals, call) {
             if self.owners.may_own(&ty, operation == "std::mem::forget") {
-                emit(statement.line, operation, &place, &ty);
+                emit(statement.line, operation, &place, &ty, None);
+            } else if matches!(operation, "Result::ok" | "Result::err") {
+                let receiver = place_type(&place, locals);
+                if let Some((ok, err)) = result_args(&receiver)
+                    && self.owners.may_own(&receiver, false)
+                {
+                    let payload = if operation == "Result::ok" { err } else { ok };
+                    match self.owners.classify(payload, false) {
+                        Ownership::Plain if same_spelling(payload, &ty) => (),
+                        Ownership::Plain | Ownership::Owner => emit(statement.line, operation, &place, &ty, None),
+                        Ownership::Unknown => emit(statement.line, operation, &place, &ty, Some(payload)),
+                    }
+                }
             }
             return;
         }
@@ -591,7 +608,7 @@ impl<'m> Verifier<'m> {
             && !facts.immediate.contains(place.as_ref())
             && self.owners.may_own(ty, false)
         {
-            emit(statement.line, operation, place, ty);
+            emit(statement.line, operation, place, ty, None);
             return;
         }
         if self.mode != ScanMode::WholeCrate {
@@ -631,6 +648,7 @@ impl<'m> Verifier<'m> {
             }
             return;
         }
+        let mut unknown = None;
         let operation = if let Some(call) = call {
             if call.callee.ends_with("::drop_with")
                 && let Some(instance) = self
@@ -661,6 +679,13 @@ impl<'m> Verifier<'m> {
             if instance(call, &destination) {
                 return;
             }
+            if let [(place, ty)] = moves.as_slice() {
+                match self.result_forward(mir, call, locals, place, ty, &destination) {
+                    Some(Handoff::Verified) => return,
+                    Some(Handoff::Unknown(error)) => unknown = Some(error.to_owned()),
+                    None => (),
+                }
+            }
             Cow::Owned(format!("unmodeled call {}", call.callee))
         } else if let StatementKind::Assign { place, value } = statement.kind {
             let destination = place_type(place, locals);
@@ -677,7 +702,7 @@ impl<'m> Verifier<'m> {
             Cow::Borrowed("unmodeled ownership use")
         };
         for (place, ty) in moves {
-            emit(statement.line, &operation, place, &ty);
+            emit(statement.line, &operation, place, &ty, unknown.as_deref());
         }
     }
 
@@ -739,24 +764,66 @@ impl<'m> Verifier<'m> {
                     self.owners.may_own(destination, false)
                 };
         }
-        if let Some(method) = RESULT_FORWARD.captures(callee)
-            && let Some((ok, error)) = result_args(ty)
-            && self.owners.classify(error, false) == Ownership::Plain
-            && let Some((args, _)) = callee
-                .split_once("::<")
-                .and_then(|(_, rest)| split_top_level(rest, ">"))
-            && let Some((this_ok, this_error)) = split_top_level(args, ",")
-            && same_spelling(this_ok, ok)
-            && same_spelling(this_error, error)
-        {
-            let output = if &method[1] == "map_err" {
-                result_args(destination).map(|(ok, _)| ok)
-            } else {
-                Some(destination)
-            };
-            return output.is_some_and(|out| same_spelling(ok, out) && self.owners.may_own(out, false));
-        }
         false
+    }
+
+    /// Check the returned `Ok` payload. A normal `map_err` return must also account for
+    /// its error; `expect` and `unwrap` can lose that arm only while panicking.
+    fn result_forward<'a>(
+        &self,
+        mir: &Mir<'_>,
+        call: &Call<'_>,
+        locals: &Locals<'_>,
+        place: &str,
+        ty: &'a str,
+        destination: &'a str,
+    ) -> Option<Handoff<'a>> {
+        let (ok, error) = result_args(ty)?;
+        let (head, args) = call.callee.split_once("::<")?;
+        let (receiver, method) = split_top_level(args, ">")?;
+        let (this_ok, this_error) = split_top_level(receiver, ",")?;
+        let (first, rest) = mir.arguments(call).split_first()?;
+        if !(head == "std::result::Result" || head == "Result" && ty.starts_with("std::result::Result<"))
+            || first.text != place
+            || !matches!(first.kind, OperandKind::Move | OperandKind::Copy)
+            || !same_spelling(this_ok, ok)
+            || !same_spelling(this_error, error)
+        {
+            return None;
+        }
+        let output = match (method, rest) {
+            ("::unwrap", []) => destination,
+            ("::expect", [msg])
+                if (msg.kind == OperandKind::Constant && msg.text.starts_with('"'))
+                    || place_type(msg.text, locals) == "&str" =>
+            {
+                destination
+            }
+            (m, [_]) => {
+                let (output, output_err) = result_args(destination)?;
+                let (mapper_result, _) = split_top_level(m.strip_prefix("::map_err::<")?.strip_suffix('>')?, ",")?;
+                same_spelling(output_err, mapper_result).then_some(output)?
+            }
+            _ => return None,
+        };
+        if !same_spelling(ok, output) || !same_spelling(this_ok, output) {
+            return None;
+        }
+        if matches!(method, "::unwrap" | "::expect") && !self.include_unwind {
+            match self.owners.classify(output, false) {
+                Ownership::Owner => Some(Handoff::Verified),
+                Ownership::Plain => (!self.owners.may_own(ok, false)).then_some(Handoff::Verified),
+                Ownership::Unknown => Some(Handoff::Unknown(output)),
+            }
+        } else if self.owners.may_own(output, false) {
+            match self.owners.classify(error, false) {
+                Ownership::Plain => Some(Handoff::Verified),
+                Ownership::Owner => None,
+                Ownership::Unknown => Some(Handoff::Unknown(error)),
+            }
+        } else {
+            None
+        }
     }
 
     fn stored_operands<'a>(&self, rhs: &'a str, destination: &str) -> HashSet<&'a str> {

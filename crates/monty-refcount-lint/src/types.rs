@@ -1,5 +1,6 @@
 use std::{
     borrow::Cow,
+    cell::Cell,
     collections::{BTreeSet, HashMap, HashSet},
     iter,
     sync::LazyLock,
@@ -34,6 +35,7 @@ pub(super) enum Ownership {
 #[derive(Default)]
 pub(super) struct Owners {
     spellings: HashSet<String>,
+    plain: HashMap<String, Cell<bool>>,
     pub(super) guards: HashSet<String>,
     qualified: HashSet<String>,
     pub(super) payload_products: HashSet<String>,
@@ -96,11 +98,41 @@ impl Owners {
         }
     }
 
+    pub(super) fn audit_plain(&mut self, ty: String, reason: &str) -> Result<(), String> {
+        if !ty.contains("::") || !TYPE_PATH.is_match(&ty) {
+            Err(format!(
+                "plain: `{ty}` must be an exact qualified, non-generic type path"
+            ))
+        } else if reason.trim().is_empty() {
+            Err(format!("plain: `{ty}` requires an audit reason"))
+        } else {
+            match self.classification::<false>(&ty, true) {
+                Ownership::Owner => Err(format!("plain: `{ty}` conflicts with a known owner or guard")),
+                Ownership::Plain => Err(format!("plain: `{ty}` is already known plain")),
+                Ownership::Unknown => {
+                    self.plain.insert(ty, Cell::new(false));
+                    Ok(())
+                }
+            }
+        }
+    }
+
+    pub(super) fn unused_plain(&self) -> impl Iterator<Item = &str> {
+        self.plain
+            .iter()
+            .filter_map(|(ty, used)| (!used.get()).then_some(ty.as_str()))
+    }
+
     pub(super) fn may_own(&self, ty: &str, guards: bool) -> bool {
-        self.classify(ty, guards) == Ownership::Owner
+        // A positive owner query does not use an audit that distinguishes Unknown from Plain.
+        self.classification::<false>(ty, guards) == Ownership::Owner
     }
 
     pub(super) fn classify(&self, ty: &str, guards: bool) -> Ownership {
+        self.classification::<true>(ty, guards)
+    }
+
+    fn classification<const AUDITED: bool>(&self, ty: &str, guards: bool) -> Ownership {
         if ty.starts_with(['&', '*'])
             || ty.starts_with("fn(")
             || matches!(
@@ -147,6 +179,9 @@ impl Owners {
             }
             return if self.fieldless.contains(ty) {
                 Ownership::Plain
+            } else if AUDITED && let Some(used) = self.plain.get(ty) {
+                used.set(true);
+                Ownership::Plain
             } else {
                 Ownership::Unknown
             };
@@ -154,12 +189,12 @@ impl Owners {
         if let Some(tuple) = ty.strip_prefix('(').and_then(|ty| ty.strip_suffix(')')) {
             return fields(tuple, ",")
                 .filter(|t| !t.is_empty())
-                .map(|t| self.classify(t, guards))
+                .map(|t| self.classification::<AUDITED>(t, guards))
                 .max()
                 .unwrap_or(Ownership::Plain);
         }
         if let Some(array) = ty.strip_prefix('[').and_then(|ty| ty.strip_suffix(']')) {
-            return self.classify(first_field(array, ";"), guards);
+            return self.classification::<AUDITED>(first_field(array, ";"), guards);
         }
         if let Some((name, arguments)) = generic(ty) {
             if matches!(name, "std::marker::PhantomData" | "core::marker::PhantomData") {
@@ -174,7 +209,7 @@ impl Owners {
             {
                 let payload = fields(arguments, ",")
                     .filter(|t| !t.starts_with('\''))
-                    .map(|t| self.classify(t, guards))
+                    .map(|t| self.classification::<AUDITED>(t, guards))
                     .max();
                 return match payload {
                     Some(Ownership::Owner) => Ownership::Owner,

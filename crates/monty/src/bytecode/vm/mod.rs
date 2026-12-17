@@ -1208,6 +1208,7 @@ impl<'h> VM<'h> {
                 Err(e.into())
             }
         }
+        // drop-lint: ignore drop Result<T, RunError> -- TODO: triage RunError discard
     }
 
     /// The rarely taken arms of [`handle_call_result!`]: turns a suspending

@@ -2,7 +2,7 @@
 
 mod layout;
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use self::layout::{Layout, Place, Slots};
 use crate::{
@@ -50,7 +50,7 @@ pub(super) fn check<'a>(
     owners: &Owners,
     tags: &RuntimeTags<'_>,
     origins: Option<&Origins<'a>>,
-    mut emit: impl FnMut(u32, usize, &str, &str, &str),
+    mut emit: impl FnMut(u32, usize, &str, &str, &str, Option<&str>),
 ) -> HashSet<&'a str> {
     let layout = Layout::new(locals, owners);
     if layout.roots.is_empty() {
@@ -68,6 +68,7 @@ pub(super) fn check<'a>(
                 "unmodeled obligation control flow",
                 p,
                 locals[p],
+                None,
             );
         }
         return HashSet::new();
@@ -141,20 +142,28 @@ pub(super) fn check<'a>(
     );
     for ((block, events), input) in blocks.iter().zip(events).zip(inputs) {
         if let Some(mut input) = input {
-            let mut reported = BTreeSet::new();
+            let mut reported = BTreeMap::new();
             apply(&events, &mut input, |line, op, id| {
-                let p = layout.names[id];
-                if p != "_0" || op != "return" {
-                    reported.insert((line, if op == "return" { "abandon" } else { op }, p));
+                let slot = &layout.slots[id];
+                if slot.root != "_0" || op != "return" {
+                    let site = (line, if op == "return" { "abandon" } else { op }, slot.root);
+                    reported
+                        .entry(site)
+                        .and_modify(|unknown| {
+                            if *unknown != slot.unknown {
+                                *unknown = None;
+                            }
+                        })
+                        .or_insert(slot.unknown);
                 }
             });
-            for (line, op, root) in reported {
+            for ((line, op, root), unknown) in reported {
                 let p = if op == "drop" {
                     view.mir.rows(block).last().and_then(Statement::dropped).unwrap_or(root)
                 } else {
                     root
                 };
-                emit(block.number, line, op, p, &place_type(p, locals));
+                emit(block.number, line, op, p, &place_type(p, locals), unknown);
             }
         }
     }

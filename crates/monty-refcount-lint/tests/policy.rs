@@ -5,7 +5,7 @@ use std::{
     process::{Command, ExitCode},
 };
 
-use monty_refcount_lint::{Finding, Mir, ScanMode, report_findings, scan};
+use monty_refcount_lint::{Finding, Mir, ScanMode, report_findings, scan, scan_checked};
 use tempfile::tempdir;
 
 const OWNER: &str = "fn owner(_1: Value) -> () {
@@ -26,6 +26,7 @@ fn finding(operation: &str) -> Finding {
         operation: operation.to_owned(),
         place: "_1".to_owned(),
         ty: "Value".to_owned(),
+        unknown_type: None,
         snapshot: false,
         detached: false,
     }
@@ -43,6 +44,42 @@ fn report(text: &str, findings: &[Finding], root: &Path) -> (String, ExitCode) {
     let mut out = Vec::new();
     let result = report_findings(&mir, findings, &[], Path::new("input.mir"), root, &mut out, false);
     (String::from_utf8(out).unwrap(), result.unwrap())
+}
+
+#[test]
+fn plain_audits_require_an_exact_unknown_type_and_a_reason() {
+    let text = OWNER.replace("Value", "pkg::Value")
+        + "fn pkg::Value::drop_with(_1: pkg::Value) -> () {\n    bb0: {\n        return;\n    }\n}\n";
+    let mir = Mir::parse(&text).unwrap();
+    let policy = "[plain]\n'Value' = 'short'\n'pkg::Value' = 'conflict'\n'pkg::*' = 'wildcard'\n'pkg::E<T>' = 'generic'\n'pkg::Unused' = 'not present'\n'pkg::Blank' = ' '\n";
+    let (found, errors) = scan_checked(&mir, policy, ScanMode::WholeCrate, false).unwrap();
+    assert!(found.iter().any(|f| f.function == "owner" && f.operation == "drop"));
+    assert_eq!(
+        errors,
+        [
+            "plain: `Value` must be an exact qualified, non-generic type path",
+            "plain: `pkg::*` must be an exact qualified, non-generic type path",
+            "plain: `pkg::Blank` requires an audit reason",
+            "plain: `pkg::E<T>` must be an exact qualified, non-generic type path",
+            "plain: `pkg::Value` conflicts with a known owner or guard",
+            "unmatched refcount policy entry: plain: pkg::Unused",
+        ]
+    );
+    let mut out = Vec::new();
+    let dir = tempdir().unwrap();
+    assert_eq!(
+        report_findings(
+            &mir,
+            &found,
+            &errors,
+            Path::new("input.mir"),
+            dir.path(),
+            &mut out,
+            false
+        )
+        .unwrap(),
+        ExitCode::from(2)
+    );
 }
 
 #[test]

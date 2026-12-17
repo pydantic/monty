@@ -19,10 +19,26 @@ pub struct Finding {
     pub operation: String,
     pub place: String,
     pub ty: String,
+    /// The payload for which the operation lacks a plain-type proof, if known.
+    pub unknown_type: Option<String>,
     /// A derive visitor eligible for detached-origin analysis.
     pub snapshot: bool,
     /// Proven detached by the analysis; not a waiver for explicit discards.
     pub detached: bool,
+}
+
+impl Finding {
+    /// Specializations can explain a site differently without adding another occurrence.
+    pub(super) fn site_key(&self) -> (usize, &str, &str, &str, bool, bool) {
+        (
+            self.line,
+            &self.operation,
+            &self.place,
+            &self.ty,
+            self.snapshot,
+            self.detached,
+        )
+    }
 }
 
 #[derive(Debug)]
@@ -40,7 +56,7 @@ impl Error for AuditError {}
 pub fn report_findings(
     mir: &Mir<'_>,
     findings: &[Finding],
-    stale_contracts: &[String],
+    policy_errors: &[String],
     mir_path: &Path,
     source_root: &Path,
     out: &mut impl Write,
@@ -90,6 +106,9 @@ pub fn report_findings(
             &mut sources,
             color,
         )?;
+        if let Some(unknown) = &finding.unknown_type {
+            writeln!(out, "note: ownership of `{unknown}` is unknown")?;
+        }
         if let Some(site) = site {
             site.write_hint(out, counts[site])?;
         }
@@ -100,21 +119,17 @@ pub fn report_findings(
         write_diagnostic(out, message, &span.location(), Some(span), &mut sources, color)?;
         writeln!(out)?;
     }
-    for contract in stale_contracts {
-        writeln!(
-            out,
-            "{}: unmatched refcount policy entry: {contract}\n",
-            style("error[refcount]", "1;31", color)
-        )?;
+    for error in policy_errors {
+        writeln!(out, "{}: {error}\n", style("error[refcount]", "1;31", color))?;
     }
-    let errors = blocking + invalid.len() + stale_contracts.len();
+    let errors = blocking + invalid.len() + policy_errors.len();
     if errors == 0 {
         writeln!(out, "{}", style("Lint OK", "1;32", color))?;
     }
     let noun = if errors == 1 { "error" } else { "errors" };
     writeln!(out, "{errors} {noun}; {ignored} ignored; {allowed} allowed")?;
     out.flush()?;
-    Ok(if !invalid.is_empty() || !stale_contracts.is_empty() {
+    Ok(if !invalid.is_empty() || !policy_errors.is_empty() {
         ExitCode::from(2)
     } else if blocking != 0 {
         ExitCode::FAILURE

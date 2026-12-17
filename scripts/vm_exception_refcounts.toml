@@ -38,6 +38,11 @@ storage_calls = [
     '''merge_keywords::<(?:std::vec::Drain<'_, \(value::Value, value::Value\)>|(?:args::)?KwargsValuesIter)>''',
 ]
 
+# Audited types that never own a Monty cleanup obligation. Recheck the fields when a definition changes.
+# Keys match qualified MIR paths exactly, not aliases, suffixes, or generic instantiations.
+[plain]
+'monty_types::InvalidInputError' = 'InvalidType holds a host string; Resource holds only limits, usage, and clock scope.'
+
 [aggregate_storage]
 # Frame cleanup releases the namespace and generator role.
 'bytecode::vm::CallFrame' = { __struct__ = ['namespace', 'generator'] }

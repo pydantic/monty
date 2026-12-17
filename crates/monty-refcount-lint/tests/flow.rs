@@ -1,6 +1,6 @@
 use std::fmt::Write;
 
-use monty_refcount_lint::{Mir, ScanMode, scan};
+use monty_refcount_lint::{Mir, ScanMode, scan, scan_checked};
 
 fn ticket_findings(text: &str) -> Vec<(String, String, String)> {
     scan(
@@ -129,6 +129,28 @@ fn unknown_error_payload_is_not_a_plain_discard() {
         [("bb2".into(), "drop".into(), "((_1 as Err).0: Opaque)".into())]
     );
     assert_eq!(ticket_findings(&text.replace("Opaque", "u8")), []);
+
+    let audit = "owned = ['Ticket']\n[plain]\n'dep::Error' = 'Only host strings.'";
+    let check = |text: &str| scan_checked(&Mir::parse(text).unwrap(), audit, ScanMode::WholeCrate, false).unwrap();
+    let qualified = text.replace("Opaque", "dep::Error");
+    assert_eq!(check(&qualified), (vec![], vec![]));
+    for ty in ["Error", "other::Error", "other::dep::Error", "dep::Error<Ticket>"] {
+        let (found, invalid) = check(&text.replace("Opaque", ty));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].unknown_type.as_deref(), Some(ty));
+        assert_eq!(invalid, ["unmatched refcount policy entry: plain: dep::Error"]);
+    }
+    let lost_ok = qualified.replace(
+        "_0 = move _1;\n        return;",
+        "drop(_1) -> [return: bb3, unwind continue];",
+    );
+    let (found, invalid) = check(&lost_ok);
+    assert_eq!(invalid, Vec::<String>::new());
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        (&*found[0].block, &*found[0].operation, &found[0].unknown_type),
+        ("bb1", "drop", &None)
+    );
 }
 
 #[test]

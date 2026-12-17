@@ -351,7 +351,7 @@ fn save(_1: Owner, _2: Owner) -> state::Saved<'_> {
     let renamed = policy.replace("'accepted'", "'missing'");
     assert_eq!(
         scan_checked(&mir, &renamed, ScanMode::WholeCrate, false).unwrap().1,
-        ["aggregate_storage: state::Saved.__struct__.missing"]
+        ["unmatched refcount policy entry: aggregate_storage: state::Saved.__struct__.missing"]
     );
     assert_eq!(findings.len(), 1, "{findings:?}");
     assert_eq!(findings[0].place, "_2");
@@ -367,7 +367,11 @@ fn stale_contracts_match_whole_callee_names_and_guard_types() {
         scan_checked(&Mir::parse(text).unwrap(), policy, ScanMode::WholeCrate, false)
             .unwrap()
             .1,
-        ["calls: hand", "guards: other::Guard", "storage_calls: other"]
+        [
+            "unmatched refcount policy entry: calls: hand",
+            "unmatched refcount policy entry: guards: other::Guard",
+            "unmatched refcount policy entry: storage_calls: other"
+        ]
     );
 }
 
@@ -1046,13 +1050,14 @@ fn dispatch(_1: &mut Owner) -> () {{
 }
 
 #[test]
-fn expecting_a_result_requires_a_plain_error_and_the_same_ok_payload() {
-    let check = |error: &str, method_error: &str, output: &str| {
+fn panicking_result_methods_transfer_only_the_success_arm() {
+    let check = |method: &str, error: &str, method_error: &str, output: &str, unwind: bool| {
+        let message = if method == "expect" { ", const \"ok\"" } else { "" };
         let text = format!(
             "fn caller(_1: std::result::Result<Owner, {error}>) -> {output} {{
     let mut _0: {output};
     bb0: {{
-        _0 = Result::<Owner, {method_error}>::expect(move _1, const \"ok\") -> [return: bb1, unwind continue];
+        _0 = Result::<Owner, {method_error}>::{method}(move _1{message}) -> [return: bb1, unwind continue];
     }}
     bb1: {{
         return;
@@ -1063,28 +1068,87 @@ fn expecting_a_result_requires_a_plain_error_and_the_same_ok_payload() {
             &Mir::parse(&text).unwrap(),
             "owned = ['Owner']",
             ScanMode::WholeCrate,
-            false,
+            unwind,
         )
         .unwrap()
         .into_iter()
-        .map(|f| f.operation)
+        .map(|f| (f.operation, f.unknown_type))
         .collect::<Vec<_>>()
     };
-    assert_eq!(check("u8", "u8", "Owner"), Vec::<String>::new());
-    let phantom = "std::marker::PhantomData<Owner>";
-    assert_eq!(check(phantom, phantom, "Owner"), Vec::<String>::new());
-    for (err, callee, output) in [
-        ("Opaque", "Opaque", "Owner"),
-        ("other::PhantomData<Owner>", "other::PhantomData<Owner>", "Owner"),
-        ("Owner", "Owner", "Owner"),
-        ("u8", "u16", "Owner"),
-        ("u8", "u8", "(Owner, Owner)"),
-    ] {
-        assert_eq!(
-            check(err, callee, output),
-            [format!("unmodeled call Result::<Owner, {callee}>::expect")]
-        );
+    for method in ["unwrap", "expect"] {
+        for err in ["u8", "std::marker::PhantomData<Owner>", "Opaque", "Owner"] {
+            assert_eq!(check(method, err, err, "Owner", false), []);
+        }
+        assert_eq!(check(method, "u8", "u8", "Owner", true), []);
+        for (err, callee, output, unwind, unknown) in [
+            ("Opaque", "Opaque", "Owner", true, Some("Opaque")),
+            ("Owner", "Owner", "Owner", true, None),
+            ("u8", "u16", "Owner", false, None),
+            ("u8", "u8", "(Owner, Owner)", false, None),
+        ] {
+            assert_eq!(
+                check(method, err, callee, output, unwind),
+                [(
+                    format!("unmodeled call Result::<Owner, {callee}>::{method}"),
+                    unknown.map(str::to_owned)
+                )]
+            );
+        }
     }
+}
+
+#[test]
+fn normally_discarded_errors_need_an_exact_plain_proof() {
+    let text = "fn adapt(_1: std::result::Result<Owner, dep::Error>) -> std::result::Result<Owner, ()> {
+    let mut _0: std::result::Result<Owner, ()>;
+    bb0: {
+        _0 = Result::<Owner, Error>::map_err::<(), fn(Error) -> () {forget_error}>(move _1, forget_error) -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        return;
+    }
+}";
+    let audit = "owned = ['Owner']\n[plain]\n'dep::Error' = 'Only a host string.'";
+    let check =
+        |text: &str, policy: &str| scan(&Mir::parse(text).unwrap(), policy, ScanMode::WholeCrate, false).unwrap();
+    for text in [
+        text.to_owned(),
+        text.replace("std::result::Result<Owner, ()>", "std::option::Option<Owner>")
+            .replace(
+                "map_err::<(), fn(Error) -> () {forget_error}>(move _1, forget_error)",
+                "ok(move _1)",
+            ),
+    ] {
+        let found = check(&text, "owned = ['Owner']");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].unknown_type.as_deref(), Some("dep::Error"));
+        assert_eq!(check(&text, audit), []);
+        assert_eq!(check(&text.replace("dep::Error", "other::Error"), audit).len(), 1);
+    }
+    assert_eq!(check(&text.replace("std::result::Result", "Result"), audit).len(), 1);
+    let thrown_away = text
+        .replace("fn adapt", "fn lose")
+        .replace("-> std::result::Result<Owner, ()> {", "-> () {")
+        .replace("_0", "_2")
+        .replace(
+            "        return;",
+            "        drop(_2) -> [return: bb2, unwind continue];\n    }\n    bb2: {\n        return;",
+        );
+    let findings = check(&thrown_away, audit);
+    assert_eq!(findings.len(), 1);
+    assert_eq!(
+        (&*findings[0].operation, &*findings[0].ty),
+        ("drop", "std::result::Result<Owner, ()>")
+    );
+    let lost_success = thrown_away
+        .replace("let mut _2: std::result::Result<Owner, ()>;", "let mut _2: Owner;")
+        .replace(
+            "map_err::<(), fn(Error) -> () {forget_error}>(move _1, forget_error)",
+            "expect(move _1, const \"checked\")",
+        );
+    let findings = check(&lost_success, "owned = ['Owner']");
+    assert_eq!(findings.len(), 1);
+    assert_eq!((&*findings[0].operation, &*findings[0].ty), ("drop", "Owner"));
 }
 
 #[test]

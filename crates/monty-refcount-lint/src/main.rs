@@ -32,7 +32,7 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
     let source = fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
     let mir = Mir::parse(&source)?;
     let policy = include_str!("../../../scripts/vm_exception_refcounts.toml");
-    let (findings, stale) = scan_checked(&mir, policy, ScanMode::WholeCrate, false)?;
+    let (findings, policy_errors) = scan_checked(&mir, policy, ScanMode::WholeCrate, false)?;
     let mut stdout = io::stdout().lock();
     let color = stdout.is_terminal()
         && env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
@@ -40,7 +40,7 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
     report_findings(
         &mir,
         &findings,
-        &stale,
+        &policy_errors,
         path,
         Path::new("crates/monty/src"),
         &mut stdout,

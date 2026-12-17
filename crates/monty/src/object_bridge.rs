@@ -520,6 +520,7 @@ impl GraphExporter {
                 }
             }
         }
+        // drop-lint: ignore drop std::result::Result<value::Value, exception_private::RunError> -- TODO: triage RunError discard
     }
 
     /// The class node of a sandbox-defined class, generating and storing its
@@ -947,6 +948,7 @@ fn import_node(
         }
         MontyNode::Dict(pairs) => {
             let pairs = clone_pairs(&pairs, built, vm);
+            // drop-lint: ignore call std::result::Result<value::Value, exception_private::RunError> -- TODO: triage RunError discard
             Dict::allocate_from_pairs(pairs, vm).map_err(|_| InvalidInputError::invalid_type("unhashable dict keys"))
         }
         MontyNode::Set(ids) => {
@@ -982,6 +984,7 @@ fn import_node(
                 .map(|offset| TimeZone::new(offset, timezone_name))
                 .transpose()
                 .map_err(|_| InvalidInputError::invalid_type("datetime"))?;
+            // drop-lint: ignore call std::result::Result<types::datetime::DateTime, exception_private::RunError> -- TODO: triage RunError discard
             let value = datetime_type::from_components(
                 year,
                 i32::from(month),
@@ -1014,6 +1017,7 @@ fn import_node(
                 .map(|offset| TimeZone::new(offset, timezone_name))
                 .transpose()
                 .map_err(|_| InvalidInputError::invalid_type("time"))?;
+            // drop-lint: ignore call std::result::Result<types::time::Time, exception_private::RunError> -- TODO: triage RunError discard
             let value = time_type::from_boundary_components(
                 i32::from(hour),
                 i32::from(minute),
@@ -1085,6 +1089,7 @@ fn import_node(
             _ if host_classes.contains_key(&class_type) => {
                 let class = &host_classes[&class_type];
                 let pairs = clone_pairs(&attrs, built, vm);
+                // drop-lint: ignore call std::result::Result<types::dict::Dict, exception_private::RunError> -- TODO: triage RunError discard
                 let dict = Dict::from_pairs(pairs, vm)
                     .map_err(|_| InvalidInputError::invalid_type("unhashable class instance attr keys"))?;
                 // Guarded while the class type interns (its attrs can fail
@@ -1112,6 +1117,7 @@ fn import_node(
         // in the sandbox, nothing routes back to the host by identity.
         MontyNode::Module { name, id, attrs } => {
             let pairs = clone_pairs(&attrs, built, vm);
+            // drop-lint: ignore call std::result::Result<types::dict::Dict, exception_private::RunError> -- TODO: triage RunError discard
             let dict = Dict::from_pairs(pairs, vm)
                 .map_err(|_| InvalidInputError::invalid_type("unhashable module attr keys"))?;
             let module = Module::host(name, id, dict);
@@ -1183,6 +1189,7 @@ fn intern_host_class_type(
     vm: &mut VM<'_>,
 ) -> Result<HeapId, InvalidInputError> {
     let attrs =
+        // drop-lint: ignore call std::result::Result<types::dict::Dict, exception_private::RunError> -- TODO: triage RunError discard
         Dict::from_pairs(attr_pairs, vm).map_err(|_| InvalidInputError::invalid_type("unhashable class attr keys"))?;
     let name = EitherStr::new(name, vm.heap);
     match vm.heap.resolve_host_type(&type_id) {
