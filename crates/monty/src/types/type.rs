@@ -43,6 +43,15 @@ impl PyAttrs<'_> for Type {
 }
 
 impl Type {
+    /// A native base needs an allocator that understands its layout. Inheriting
+    /// `object.__new__` alone does not make a native type safe to subclass.
+    pub(crate) fn has_subclass_allocator(self) -> bool {
+        matches!(
+            self.lookup_static_attr(StaticStrings::DunderNew),
+            Some((owner, AttrDef::StaticMethod(_))) if self == Self::Object || owner != Self::Object
+        )
+    }
+
     /// The name CPython's `__name__` reports: [`name`](Self::name) with any
     /// module qualifier stripped (`datetime.date` → `date`). CPython keeps one
     /// dotted `tp_name` per C type and derives the bare `__name__` from it, so
@@ -152,7 +161,8 @@ impl Type {
             Some((_, AttrDef::StaticMethod(call))) if !matches!(self, Self::Type | Self::Super | Self::Module) => {
                 call(args, vm)
             }
-            Some((owner, AttrDef::Method(call))) => py_attrs::call_method(owner, obj, attr, call, args, vm),
+            Some((owner, AttrDef::Method(call))) if owner == self => call(obj, args, vm),
+            Some((owner, AttrDef::Method(call))) => py_attrs::call_native_method(owner, obj, attr, call, args, vm),
             Some((_, AttrDef::ClassMethod(call))) => match obj.class_method_receiver(vm) {
                 Some(class) => call(class, args, vm),
                 None => obj.call_dynamic_attr(vm, attr, args),

@@ -1,3 +1,5 @@
+//! Instance allocation, attribute access, and Python protocol dispatch.
+
 use std::{borrow::Cow, fmt::Write, mem};
 
 use monty_types::MontyUuid;
@@ -6,11 +8,12 @@ use super::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, descriptor};
 use crate::{
     args::{ArgValues, KwargsValues},
     boundary_uuid::create_uuid,
+    builtins::object::PyObject,
     bytecode::{CallResult, RunReentryGuard, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
-    hash::{HashValue, identity_hash},
+    hash::HashValue,
     heap::{
         BorrowedHeapReadMut, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead,
         HeapReadMut, HeapReadOutput, heap_read_ref_as_field_mut,
@@ -20,16 +23,15 @@ use crate::{
         copy::{Memo, PyDeepCopy, deep_copy_attrs},
         dataclasses,
     },
+    py_value::PyValue,
     types::str::PyStr,
     value::Value,
 };
 
 /// An instance of a user-defined class.
 ///
-/// Holds a reference to its [`Class`](super::Class) (whose `HeapId` is the type
-/// identity used by `type()`/`isinstance`) and an `attrs` [`Dict`] — the instance
-/// `__dict__`. Attribute reads fall through to the class namespace for methods and
-/// class variables; attribute writes only ever touch `attrs`.
+/// The class determines Python type identity and method resolution. Instance
+/// attributes live in `__dict__`, and the native base determines the payload layout.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Instance {
     /// The class this is an instance of (a `HeapData::Class`).
@@ -42,6 +44,17 @@ pub(crate) struct Instance {
     /// to the host; dumped with the heap so it stays stable across restores.
     #[serde(rename = "U")]
     uuid: Option<MontyUuid>,
+    /// Native constructor result, or `PhantomObject` for an ordinary instance.
+    #[serde(
+        rename = "N",
+        default = "phantom_object",
+        skip_serializing_if = "Value::is_phantom_object"
+    )]
+    native: Value,
+}
+
+fn phantom_object() -> Value {
+    Value::PhantomObject
 }
 
 impl Instance {
@@ -52,6 +65,42 @@ impl Instance {
             class,
             attrs,
             uuid: None,
+            native: Value::PhantomObject,
+        }
+    }
+
+    /// Takes ownership of the class reference and its native constructor result.
+    pub(crate) fn with_native_value(class: HeapId, native: Value) -> Self {
+        Self {
+            native,
+            ..Self::new(class, Dict::new())
+        }
+    }
+
+    /// An inherited object slot uses the enclosing instance as its receiver.
+    fn native_view<'h>(&self, receiver: HeapId, vm: &VM<'h>) -> PyValue<'h> {
+        match self.native() {
+            Value::PhantomObject => {
+                PyValue::Object(PyObject::Derived(vm.heap.read_as(receiver).expect("instance receiver")))
+            }
+            native => native.py_value(vm),
+        }
+    }
+
+    /// Borrows the stored value for typed heap access without method lookup.
+    pub(crate) fn native(&self) -> &Value {
+        &self.native
+    }
+
+    /// Returns the stored layout used to check whether a `__class__` assignment is compatible.
+    pub(crate) fn native_type(&self, heap: &Heap) -> TypeRef {
+        self.native.py_type_heap(heap)
+    }
+
+    /// Visits native payload references. The heap traces the class and attributes separately.
+    pub(crate) fn visit_native_children(&self, mut visit: impl FnMut(HeapId)) {
+        if let Some(id) = self.native.ref_id() {
+            visit(id);
         }
     }
 
@@ -93,6 +142,12 @@ impl<'h> HeapObjectRead<'h, Instance> {
         }
     }
 
+    /// Opens the receiver for an inherited native implementation after resolving Python overrides.
+    /// Keep the original instance for calls to Python code.
+    pub(crate) fn native_view(&self, vm: &VM<'h>) -> PyValue<'h> {
+        self.get(vm.heap).native_view(self.id(), vm)
+    }
+
     /// Dispatches class-only `__iter__` for the frozen wrapper to validate after any suspension.
     pub(crate) fn call_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
         let class_id = self.get(vm.heap).class();
@@ -121,16 +176,14 @@ impl<'h> HeapObjectRead<'h, Instance> {
 }
 
 impl<'h> HeapRead<'h, Instance> {
-    /// Allocates an instance of the same class as this one, with no attributes
-    /// and without calling `__init__` — taking a counted reference to the class.
-    ///
-    /// What `copy` builds before filling a copy's `__dict__`; CPython's reducer
-    /// path skips `__init__` the same way.
+    /// Allocates an instance of the same class and copies its native payload.
+    /// The empty `__dict__` lets deepcopy memoize the instance before visiting its attributes.
     pub(crate) fn allocate_empty_like(&self, vm: &mut VM<'h>) -> HeapId {
-        let class_id = self.get(vm.heap).class();
+        let original = self.get(vm.heap);
+        let class_id = original.class();
         vm.heap.inc_ref(class_id);
-        vm.heap
-            .allocate(HeapData::Instance(Box::new(Instance::new(class_id, Dict::new()))))
+        let copy = Instance::with_native_value(class_id, original.native.clone_with_heap(vm.heap));
+        vm.heap.allocate(HeapData::Instance(Box::new(copy)))
     }
 }
 
@@ -175,13 +228,20 @@ impl<'h> HeapReadMut<'h, Instance> {
         }
     }
 
-    /// `obj.__class__ = cls` transfers the class reference when `cls` uses the ordinary instance layout.
-    /// A metaclass requires class-object storage, so assigning it raises a layout error.
+    /// Reassigns `__class__` when the new class uses the instance’s existing native layout.
     fn assign_class(&self, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         match value {
-            Value::Ref(id)
-                if matches!(vm.heap.get(id), HeapData::Class(_)) && !TypeRef::Class(id).is_metaclass(vm.heap) =>
-            {
+            Value::Ref(id) if matches!(vm.heap.get(id), HeapData::Class(_)) => {
+                let old = self.get(vm.heap).class;
+                if self.get(vm.heap).native_type(vm.heap) != TypeRef::Class(id).native_base(vm.heap) {
+                    let msg = format!(
+                        "__class__ assignment: '{}' object layout differs from '{}'",
+                        class_name(id, vm.heap, vm.interns),
+                        class_name(old, vm.heap, vm.interns)
+                    );
+                    value.drop_with(vm);
+                    return Err(ExcType::type_error(msg));
+                }
                 // The instance takes over `value`'s reference to the new class.
                 let class_id = value.into_ref_id().expect("matched a reference");
                 let previous = mem::replace(&mut self.get_mut(vm.heap).class, class_id);
@@ -211,13 +271,25 @@ impl<'h> HeapReadMut<'h, Instance> {
     }
 }
 
+/// A Python override returning NotImplemented declines the operation.
+/// Only a missing override falls back to the inherited native slot.
+fn call_binary_dunder(self_id: HeapId, func: Value, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
+    Ok(match call_dunder_member(self_id, func, args, vm)? {
+        Value::NotImplemented => None,
+        result => Some(result),
+    })
+}
+
 /// Defines the one-argument numeric slots, sharing binding and `NotImplemented` handling.
 macro_rules! instance_binary_slots {
     ($($method:ident => $dunder:literal,)*) => {
         $(
             fn $method(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-                let args = ArgValues::One(other.clone_with_heap(vm.heap));
-                call_binary_dunder(self.id(), $dunder, args, vm)
+                if let Some(func) = class_member(self.get(vm.heap).class, $dunder, vm) {
+                    let args = ArgValues::One(other.clone_with_heap(vm.heap));
+                    return call_binary_dunder(self.id(), func, args, vm);
+                }
+                self.native_view(vm).$method(other, vm)
             }
         )*
     };
@@ -432,8 +504,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
 
     /// Hashes an instance, following CPython's precedence: the class's
     /// `__hash__` is used, `__hash__ = None` is the unhashable opt-out, and
-    /// defining `__eq__` is the same opt-out implicitly. What is left hashes by
-    /// identity. A `@dataclass`-generated `__hash__` runs natively.
+    /// defining `__eq__` is the same opt-out implicitly. Otherwise, the instance
+    /// inherits the native base hash. A `@dataclass`-generated `__hash__` runs natively.
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         let class_id = self.get(vm.heap).class();
         if let Some(field_names) = dataclasses::generated_fields(class_id, "__hash__", vm) {
@@ -448,12 +520,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
             // CPython's `type` sets `__hash__ = None` whenever `__eq__` is defined.
             Ok(None)
         } else {
-            Ok(Some(identity_hash(self.id())))
+            self.native_view(vm).py_hash(vm)
         }
     }
 
-    /// Dispatches to the class's `__repr__`, falling back to the
-    /// identity-bearing default representation. A `@dataclass`-generated one
+    /// Dispatches to the class's `__repr__` or inherits the native base representation.
+    /// A `@dataclass`-generated `__repr__`
     /// runs natively and shares `heap_ids`, so a field pointing back renders `...`.
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
         let self_id = self.id();
@@ -464,7 +536,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
             defer_drop!(s, vm);
             Ok(f.write_str(s.as_str(vm).expect("__repr__ result is validated"))?)
         } else {
-            self.py_default_repr_fmt(f, vm)
+            self.native_view(vm).py_repr_fmt(f, vm, heap_ids)
         }
     }
 
@@ -564,6 +636,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
 
 impl HeapItem for Instance {
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
+        self.native.py_dec_ref_ids(stack);
         stack.push(self.class);
         self.attrs.py_dec_ref_ids(stack);
     }
@@ -760,19 +833,6 @@ fn call_dunder_args_sync(
     }
 }
 
-/// Numeric binary slots alone translate `NotImplemented` into reflected fallback.
-fn call_binary_dunder(
-    self_id: HeapId,
-    dunder: &'static str,
-    args: ArgValues,
-    vm: &mut VM<'_>,
-) -> RunResult<Option<Value>> {
-    Ok(match call_dunder_args_sync(self_id, dunder, args, vm)? {
-        Some(Value::NotImplemented) => None,
-        result => result,
-    })
-}
-
 /// Passes a power slot its original operands, omitting a `None` modulus.
 fn call_power_dunder(
     self_id: HeapId,
@@ -781,12 +841,15 @@ fn call_power_dunder(
     modulus: Option<&Value>,
     vm: &mut VM<'_>,
 ) -> RunResult<Option<Value>> {
+    let Some(func) = class_member(instance_class(self_id, vm), dunder, vm) else {
+        return Ok(None);
+    };
     let other = other.clone_with_heap(vm.heap);
     let args = match modulus {
         Some(modulus) => ArgValues::Two(other, modulus.clone_with_heap(vm.heap)),
         None => ArgValues::One(other),
     };
-    call_binary_dunder(self_id, dunder, args, vm)
+    call_binary_dunder(self_id, func, args, vm)
 }
 
 /// As [`instance_call_dunder_sync`], but a `None` member counts as absent.
@@ -897,6 +960,12 @@ pub(crate) fn class_lookup<'v>(class_id: HeapId, name: &str, heap: &'v Heap, int
 /// tag check and the class lookup stays out of line.
 #[inline]
 pub(crate) fn subclass_overrides(lhs: &Value, rhs: &Value, dunder: Option<&str>, vm: &VM<'_>) -> bool {
+    if let Some(instance) = rhs.get_as::<Instance>(vm.heap)
+        && !instance.native.is_phantom_object()
+        && instance.native_type(vm.heap) == lhs.py_type_heap(vm.heap)
+    {
+        return dunder.is_none_or(|name| class_defines(instance.class, name, vm));
+    }
     match (lhs, rhs) {
         (Value::Ref(lhs_id), Value::Ref(rhs_id)) => heap_subclass_overrides(*lhs_id, *rhs_id, dunder, vm),
         _ => false,
@@ -932,24 +1001,25 @@ fn instance_class(self_id: HeapId, vm: &VM<'_>) -> HeapId {
     }
 }
 
-/// Dispatches the class's `__eq__`, or `Ok(None)` when it is absent.
+/// Dispatches the class's `__eq__`, falling back to the native implementation.
 ///
 /// The user's value is preserved so direct equality can return it unchanged;
 /// callers interpret `NotImplemented` according to their comparison mode. A
 /// `@dataclass`-generated `__eq__` runs natively rather than through a call.
 pub(crate) fn instance_user_eq(self_id: HeapId, other: &Value, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
-    if !matches!(vm.heap.get(self_id), HeapData::Instance(_)) {
+    let HeapData::Instance(instance) = vm.heap.get(self_id) else {
         return Ok(None);
-    }
-    let class_id = instance_class(self_id, vm);
+    };
+    let class_id = instance.class;
     if let Some(field_names) = dataclasses::generated_fields(class_id, "__eq__", vm) {
         let equal = dataclasses::dataclass_eq(self_id, &field_names, other, vm)?;
         Ok(Some(equal.map_or(Value::NotImplemented, Value::Bool)))
-    } else if class_defines(class_id, "__eq__", vm) {
-        let other = other.clone_with_heap(vm.heap);
-        instance_call_dunder_sync(self_id, "__eq__", Some(other), vm)
+    } else if let Some(func) = class_member(class_id, "__eq__", vm) {
+        let args = ArgValues::One(other.clone_with_heap(vm.heap));
+        call_dunder_member(self_id, func, args, vm).map(Some)
     } else {
-        Ok(None)
+        let native = instance.native_view(self_id, vm);
+        Ok(native.py_eq_impl(other, vm)?.map(Value::Bool))
     }
 }
 
@@ -1062,6 +1132,46 @@ mod tests {
 
     use super::*;
     use crate::{bytecode::FrameExit, heap::TrackedHeap, run::Executor};
+
+    #[test]
+    fn plain_instances_keep_their_dump_encoding() {
+        #[derive(serde::Serialize)]
+        struct PlainInstance {
+            #[serde(rename = "C")]
+            class: HeapId,
+            #[serde(rename = "A")]
+            attrs: Dict,
+            #[serde(rename = "U")]
+            uuid: Option<MontyUuid>,
+        }
+
+        let class = HeapId::from_index(42);
+        let bytes = minicbor_serde::to_vec(PlainInstance {
+            class,
+            attrs: Dict::new(),
+            uuid: None,
+        })
+        .unwrap();
+        let restored: Instance = minicbor_serde::from_slice(&bytes).unwrap();
+        assert_eq!(restored.class(), class);
+        assert!(restored.native.is_phantom_object());
+        assert_eq!(
+            minicbor_serde::to_vec(Instance::new(class, Dict::new())).unwrap(),
+            bytes
+        );
+    }
+
+    #[test]
+    fn teardown_visits_each_owned_reference_once() {
+        let class = HeapId::from_index(1);
+        let backing = HeapId::from_index(2);
+        let mut instance = Instance::with_native_value(class, Value::Ref(backing));
+        let mut ids = Vec::new();
+        instance.py_dec_ref_ids(&mut ids);
+        assert_eq!(ids.len(), 2);
+        assert!(ids.contains(&class));
+        assert!(ids.contains(&backing));
+    }
 
     struct FailingWriter;
 

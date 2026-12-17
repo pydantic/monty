@@ -5,14 +5,14 @@
 //! writing to the owning class. Class hints must therefore account for possible future hooks.
 
 use super::{
-    Dict, TupleVec, Type, bind_method,
+    Dict, TupleVec, Type, TypeRef, bind_method,
     builtin_descriptor::{self, DescriptorMethod},
     instance::{class_defines, class_dunder, class_member, implicit_receiver, is_method_value},
     str::PyStr,
 };
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
-    builtins::{BuiltinsFunctions, object::object_method, type_::run_init_subclass},
+    builtins::{object::object_method, type_::run_init_subclass},
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
@@ -20,6 +20,7 @@ use crate::{
     heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId},
     intern::StaticStrings,
     modules::{ModuleFunctions, dataclasses},
+    py_attrs::{AttrDef, NativeMethod},
     types::Tuple,
     value::Value,
 };
@@ -136,13 +137,10 @@ pub(crate) enum AttributeResolution<'a> {
     Value(&'a Value),
     /// A native function that binds the instance when read or called.
     Method(&'a Value, HeapId),
-    ObjectMethod(BuiltinsFunctions, Option<HeapId>),
+    /// An inherited native member or a synthesized attribute such as `__class__`.
+    Resolved(Value),
     /// A descriptor whose getter may suspend.
     Getter(&'a Value),
-    /// The synthesized instance __class__ attribute.
-    Class(HeapId),
-    /// The `'__main__'` fallback for `__module__` on classes loaded from older dumps.
-    DefaultModule,
     /// Neither storage nor the class provides this name.
     Missing,
 }
@@ -153,18 +151,7 @@ impl AttributeResolution<'_> {
         match self {
             Self::Value(value) => Some(value.clone_with_heap(vm.heap)),
             Self::Method(value, receiver) => Some(bind_method(value, receiver, vm)),
-            Self::ObjectMethod(f, receiver) => {
-                let method = Value::from(f);
-                Some(match receiver {
-                    Some(id) => bind_method(&method, id, vm),
-                    None => method,
-                })
-            }
-            Self::Class(class) => {
-                vm.heap.inc_ref(class);
-                Some(Value::Ref(class))
-            }
-            Self::DefaultModule => Some(Value::InternString(vm.interns.intern_static(StaticStrings::DunderMain))),
+            Self::Resolved(value) => Some(value),
             Self::Getter(_) | Self::Missing => None,
         }
     }
@@ -210,12 +197,36 @@ pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> At
                 None => AttributeResolution::Value(member),
             },
             Some(member) => AttributeResolution::Value(member),
-            None if name == "__class__" => AttributeResolution::Class(class_id),
-            None if name == "__module__" => AttributeResolution::DefaultModule,
+            None if name == "__class__" => AttributeResolution::Resolved(TypeRef::Class(class_id).to_value(vm.heap)),
+            None if name == "__module__" => {
+                AttributeResolution::Resolved(Value::InternString(vm.interns.intern_static(StaticStrings::DunderMain)))
+            }
+            None if let Some(method) = inherited_method(instance.native_type(vm.heap), id, name, vm) => {
+                AttributeResolution::Resolved(method)
+            }
             None => object_method(name).map_or(AttributeResolution::Missing, |f| {
-                AttributeResolution::ObjectMethod(f, implicit_receiver(name, id, class_id))
+                let function = Value::from(f);
+                AttributeResolution::Resolved(match implicit_receiver(name, id, class_id) {
+                    Some(receiver) => bind_method(&function, receiver, vm),
+                    None => function,
+                })
             }),
         }
+    }
+}
+
+/// Resolve a native method on the backing type after Python attributes have had
+/// their turn. Only instance methods bind the original Python receiver.
+fn inherited_method(base: TypeRef, id: HeapId, name: &str, vm: &VM<'_>) -> Option<Value> {
+    let key = name.parse().ok()?;
+    let (owner, attr) = base.native()?.lookup_static_attr(key)?;
+    match attr {
+        AttrDef::StaticMethod(_) => Some(NativeMethod::static_method(owner, key, vm)),
+        AttrDef::Method(_) => {
+            vm.heap.inc_ref(id);
+            Some(NativeMethod::descriptor(owner, key, Some(Value::Ref(id)), vm))
+        }
+        _ => None,
     }
 }
 

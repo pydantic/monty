@@ -493,7 +493,7 @@ impl Type {
     /// Whether `self` is `other` or inherits from it.
     #[inline]
     pub(crate) fn is_subclass_of(self, other: Self) -> bool {
-        self == other || other == Self::Object || self.mro().skip(1).any(|ty| ty == other)
+        self.mro().any(|ty| ty == other)
     }
 }
 
@@ -1385,6 +1385,10 @@ native_types! {
     PydanticSchemaGenerationError("pydantic.errors.PydanticSchemaGenerationError", PydanticUserError)
         .exc(ExcType::PydanticSchemaGenerationError),
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/native_subclass_layout.rs"]
+mod native_subclass_layout_tests;
 
 #[cfg(test)]
 mod tests {
