@@ -8,7 +8,7 @@
 
 Do not open a public issue for a security problem. Report it privately: open this repository's **Security** tab and click **Report a vulnerability**.
 
-Include the affected version, your configuration, and a minimal reproduction. Say which input you control and what it lets you reach.
+Include the affected version, your configuration, a minimal reproduction and the impact of the vulnerability.
 
 Monty has a continuous bounty program for reported security vulnerabilities.
 
