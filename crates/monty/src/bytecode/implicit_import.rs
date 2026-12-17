@@ -10,8 +10,9 @@ use monty_types::SANDBOX_MODULE_NAMES;
 
 /// The `module.attr` pairs that import `module` when its name is unbound.
 ///
-/// Excludes the `datetime.datetime` class methods (`datetime.now()`, `strptime()`, …): code using them meant
-/// `from datetime import datetime`, and the module has no such attributes.
+/// Excludes `datetime.datetime` class methods called on the bare name (`datetime.now()`, `datetime.strptime()`, …):
+/// code using them meant `from datetime import datetime`, and the module has no such attributes.
+/// The qualified `datetime.datetime.now()` resolves through the listed `datetime.datetime`.
 #[rustfmt::skip] // one module per row, wrapped by hand
 const IMPLICIT_IMPORTS: &[(&str, &[&str])] = &[
     ("json", &["loads", "dumps", "load", "dump", "JSONDecodeError"]),

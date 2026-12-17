@@ -251,6 +251,8 @@ try:
     assert False, 'expected NameError'
 except NameError as exc:
     assert str(exc) == "name 'datetime' is not defined"
+# the qualified form goes through the listed `datetime.datetime`
+assert datetime.datetime.strptime('2020', '%Y').year == 2020
 
 # === A bound name is used as is ===
 random = 'not a module'
@@ -280,3 +282,23 @@ try:
     assert False, 'expected UnboundLocalError'
 except UnboundLocalError as exc:
     assert str(exc) == "cannot access local variable 'os' where it is not associated with a value"
+
+
+# === Annotations import only in the VALUE format ===
+import annotationlib
+
+
+def annotated(x: decimal.Decimal) -> json.JSONDecodeError: ...
+
+
+class Annotated:
+    field: decimal.Decimal
+
+
+annotations = annotationlib.get_annotations(annotated, format=annotationlib.Format.STRING)
+assert annotations == {'x': 'decimal.Decimal', 'return': 'json.JSONDecodeError'}
+annotations = annotationlib.get_annotations(annotated, format=annotationlib.Format.FORWARDREF)
+assert type(annotations['x']) is annotationlib.ForwardRef
+assert annotations['x'].__forward_arg__ == 'decimal.Decimal'
+assert annotated.__annotations__ == {'x': decimal.Decimal, 'return': json.JSONDecodeError}
+assert Annotated.__annotations__ == {'field': decimal.Decimal}

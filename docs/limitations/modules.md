@@ -235,8 +235,9 @@ constants of `json`, `re`, `math`, `random`, `itertools`, `functools`, `collecti
 and `asyncio`.
 
 - The import does not bind the name, so a later `json.JSONEncoder` that is not on the list still raises `NameError`.
-- `datetime.now()`, `datetime.strptime()` and the other `datetime.datetime` class methods are not on the list, since
-    code calling them meant `from datetime import datetime`; they raise `NameError`.
+- `datetime.now()`, `datetime.strptime()` and other calls of a `datetime.datetime` class method on the bare name
+    raise `NameError`: they are not on the list, since code calling them meant `from datetime import datetime`.
+    The qualified `datetime.datetime.now()` works, through the listed `datetime.datetime`.
 - It applies only to an unbound global name: never bound, or deleted (`import json; del json; json.loads('2')`
     returns `2`).
     A bound name, or a function local (`UnboundLocalError`), is used as in CPython.
