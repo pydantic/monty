@@ -7,16 +7,17 @@ This document sets out which defects in Monty are security vulnerabilities.
 
 ### What Monty supplies and guarantees
 
-Monty supplies the interpreter and its worker runtimes, the pool clients, the mount table and the language bindings.
-Together they guarantee that sandboxed code reaches only what the application grants (see [what "secure" means
-here](architecture.md#what-secure-means-here)), stays inside its mounts (see
-[mounts](architecture.md#mounts-and-the-os-callback)) and host-object policies (see [host
-objects](architecture.md#host-objects-and-classes)).
+Monty is made up of the interpreter and its worker runtimes, the pool clients, the mount table and the language bindings.
+Monty has a [capabilities architecture](architecture.md#what-secure-means-here), including
+[mounts](architecture.md#mounts-and-the-os-callback) and [host object
+policies](architecture.md#host-objects-and-classes).
+In particular, Monty aims to be "correct-by-construction": agents are not able to exploit it because they are not given
+the language-level vocabulary to express the exploit.
 
 Only the following setups are robust for production, with the guarantee that sandboxed code cannot make a host-side
 component crash or exceed a documented bound (see [resource exhaustion](architecture.md#resource-exhaustion)):
 
-- Using the Monty interpreter with a pool to isolate the worker (Rust, JS, Python)
+- Using the Monty interpreter with a subprocess pool to isolate the worker (Rust, JS, Python)
 - Using the remote client with a trusted server (Rust, JS, Python)
 
 The following setups have the access guarantees of the language-level sandbox, but not full guarantees against aborts,
@@ -29,7 +30,7 @@ out-of-memory or timeouts:
 
 - Python code fed to a session, and everything it computes: values returned to the host, arguments to host functions and
     OS calls, exceptions and printed output.
-- The contents of an untampered snapshot taken while that code ran.
+- The contents of an unmodified snapshot; a snapshot written by Monty that is provided in full and that is unedited.
 
 ### Your application code (your responsibility)
 
@@ -74,13 +75,15 @@ Report these privately, as described in [SECURITY.md](https://github.com/pydanti
         allowed name ([host objects](architecture.md#host-objects-and-classes));
     - undefined behaviour reachable from sandboxed code, with or without a working exploit
         ([security-critical parts](architecture.md#the-parts-that-are-most-security-critical));
-    - a genuine snapshot whose restore escapes or relaxes a limit
+    - an unmodified snapshot that, once restored, reaches anything the restoring checkout did not grant
         ([snapshots](architecture.md#deserializing-snapshots)).
 - **Host-side crash or exhaustion** ([resource exhaustion](architecture.md#resource-exhaustion)):
     - a value the sandboxed code shaped that crashes the client or bypasses its decode budget;
     - `request_timeout`, the CPU supervisor limit, `max_total_sleep_secs`, `max_suspensions`, a mount's memory limit or
         the pool's capacity not holding;
-    - host-side conversion or mount work out of proportion to its input.
+    - host-side conversion or mount work out of proportion to its input;
+    - an unmodified snapshot that, once restored, runs under a looser host-side limit than the stricter of its saved
+        limit and the restoring checkout's ([snapshots](architecture.md#deserializing-snapshots)).
 - **Information disclosure.** A host path, host environment value or another session's data reaching the sandbox
     unasked.
 - **Remote transport.** A remote pool accepting a certificate it should refuse
@@ -92,24 +95,21 @@ Open a public issue for these.
 
 - **Crashes and exhaustion that stay inside the worker**, past `max_memory`, the recursion limit or a duration limit
     included, and worker panics and aborts.
-    Outside a worker subprocess (in-process, CLI, WASM within its documented limits) these are bugs too.
-- **A leak or panic** that cannot lead to undefined behaviour.
+    If you run Monty in-process, without a separate worker subprocess, crashes are a bug but not a security vulnerability.
+- **A memory leak or Rust panic** that cannot lead to undefined behaviour.
 - **Malformed frames from a worker already taken over**; the takeover is the vulnerability.
 - **Documentation** that promises more than the code does, and examples or snippets that misuse an API.
-- **Secrets in the application's own telemetry.**
 - **CPython divergences** not recorded in [limitations](../limitations/index.md).
 - **The repository's CI, `Makefile` and developer scripts.**
 
 ### Invalid (engineered outside the trust boundary)
 
-These need the attacker to control something Monty trusts, or describe documented behaviour.
+These need the attacker to control something Monty trusts.
 
 - **Tampered trusted inputs:** a remote server other than Pydantic's, a replaced `monty` binary
     ([pin the worker binary](architecture.md#pin-the-worker-binary)), or modified snapshot bytes.
 - **What the application grants:** host functions, host objects and mounts run with the authority the application
     chose ([your own callbacks](architecture.md#your-own-callbacks)).
-- **Documented behaviour:** using a session after a limit fires, budgets restarting at each feed, and the clock and
-    entropy the sandbox can see ([the clock](architecture.md#the-clock)).
 - **Dependency vulnerabilities**, which belong to that project; a bypass of a Monty check built on one is still ours.
 - **Releases other than the latest.**
 
