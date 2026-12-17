@@ -4,6 +4,7 @@ mod constructors;
 mod defaults;
 mod delegates;
 mod pointers;
+mod required;
 
 use std::{
     borrow::Cow,
@@ -19,6 +20,7 @@ use syn::GenericParam;
 
 use super::{
     BodyKind, Call, Mir,
+    instances::Instance,
     policy::SourceSpan,
     statement_annotation,
     syntax::{fields, split_top_level},
@@ -123,6 +125,7 @@ impl Signature<'_> {
 #[derive(Default)]
 pub(super) struct Callees<'a> {
     signatures: Vec<Signature<'a>>,
+    instantiable: HashSet<&'a str>,
     direct: HashMap<&'a str, Vec<usize>>,
     methods: HashMap<&'a str, Vec<usize>>,
     traits: HashMap<&'a str, Vec<usize>>,
@@ -132,6 +135,7 @@ pub(super) struct Callees<'a> {
     native_pointers: Vec<String>,
     constructed: HashMap<&'a str, HashSet<usize>>,
     payload_constructors: HashMap<&'a str, (&'a str, &'a str)>,
+    required: HashMap<usize, required::Required<'a>>,
     defaults: HashMap<String, defaults::Dispatch<'a>>,
     delegates: HashMap<String, (usize, &'a str, Option<&'a str>)>,
 }
@@ -139,6 +143,7 @@ pub(super) struct Callees<'a> {
 impl<'a> Callees<'a> {
     pub(super) fn collect(mir: &Mir<'a>) -> Self {
         let mut inventory = Self::default();
+        let bodies = mir.runtime_functions();
         let mut sources = HashMap::new();
         let mut seen = HashMap::new();
         let lines: Vec<_> = mir.source.lines().collect();
@@ -168,6 +173,16 @@ impl<'a> Callees<'a> {
                 && let Some(span) = statement_annotation(lines[ret.line - 1]).1.and_then(SourceSpan::parse)
                 && let Some(decl) = method_declaration(span, method, &mut sources)
             {
+                if impl_vars == 0
+                    && !has_trait
+                    && (!from_impl || !receiver.is_empty())
+                    && decl.generics.params.len() == 1
+                    && let Some(GenericParam::Type(param)) = decl.generics.params.first()
+                    && bodies.get(name).is_some_and(Option::is_some)
+                    && Instance::supports(mir.view(body), &param.ident.to_string())
+                {
+                    inventory.instantiable.insert(name);
+                }
                 vars.extend(decl.generics.params.into_iter().filter_map(|p| match p {
                     GenericParam::Type(p) => Some(p.ident.to_string()),
                     GenericParam::Const(p) => Some(p.ident.to_string()),
@@ -219,12 +234,8 @@ impl<'a> Callees<'a> {
                 insert(&mut inventory.receivers, method, id);
             }
         }
-        inventory.defaults = defaults::collect(
-            mir,
-            &inventory,
-            &mir.runtime_functions(),
-            mir.calls.iter().map(|call| call.callee),
-        );
+        inventory.defaults = defaults::collect(mir, &inventory, &bodies, mir.calls.iter().map(|call| call.callee));
+        inventory.index_required(mir, &bodies);
         inventory.constructed = constructors::summarize(mir, &inventory);
         inventory.native_pointers = inventory.native_pointer_signatures(mir);
         inventory

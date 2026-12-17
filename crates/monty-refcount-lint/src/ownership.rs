@@ -47,6 +47,7 @@ struct Inputs {
 pub(super) struct Analysis {
     pub(super) reachable: HashSet<u32>,
     pub(super) empty_drops: HashSet<usize>,
+    pub(super) drop_tags: HashMap<usize, String>,
     pub(super) empty_moves: HashMap<usize, HashSet<String>>,
     pub(super) returns: Facts,
     pub(super) local_receiver: bool,
@@ -172,6 +173,7 @@ fn analyze<'a>(
     let mut analysis = Analysis {
         reachable: HashSet::new(),
         empty_drops: HashSet::new(),
+        drop_tags: HashMap::new(),
         empty_moves: HashMap::new(),
         returns: Facts::new(),
         local_receiver: observe_return
@@ -219,6 +221,13 @@ fn analyze<'a>(
         if !observe_return {
             for statement in statements {
                 if !common.is_empty() {
+                    if let Some(place) = statement.dropped()
+                        && is_local(place)
+                        && !context.escaped(place)
+                        && let Some(tag) = common.get(&format!("tag:{place}"))
+                    {
+                        analysis.drop_tags.insert(statement.line, tag.clone());
+                    }
                     let empty: HashSet<_> = operands(statement.text, locals)
                         .filter_map(|(place, ty)| {
                             (!ty.starts_with('&') && context.nonowning_place(place, &common)).then(|| place.to_owned())

@@ -158,7 +158,7 @@ struct Policy {
 struct Verifier<'a> {
     mode: ScanMode,
     pending: RefCell<BTreeSet<Instance>>,
-    active_self: Option<String>,
+    active_type: Option<String>,
     callees: Option<Callees<'a>>,
     proven_sites: HashSet<usize>,
     factories: Option<Factories<'a>>,
@@ -228,7 +228,7 @@ pub fn scan_checked(
     let mut verifier = Verifier {
         mode,
         pending: RefCell::default(),
-        active_self: None,
+        active_type: None,
         callees,
         proven_sites,
         factories: whole_crate.then(|| Factories::collect(mir)),
@@ -280,6 +280,7 @@ pub fn scan_checked(
         verifier.scan_body(
             mir.view(body),
             &locals,
+            None,
             tags.as_ref(),
             include_unwind,
             &mut body_findings,
@@ -353,8 +354,8 @@ impl<'m> Verifier<'m> {
             if checked.contains(&instance) {
                 continue;
             }
-            let body = bodies[instance.body.as_str()].expect("unique local default");
-            self.active_self = Some(instance.witness.clone());
+            let body = bodies[instance.body.as_str()].expect("unique runtime body");
+            self.active_type = Some(instance.witness.clone());
             instance.check(mir.view(body), |specialized| {
                 calls.extend(specialized.calls.iter().map(|call| call.callee.to_owned()));
                 if let Some(callees) = &mut self.callees {
@@ -369,9 +370,16 @@ impl<'m> Verifier<'m> {
                 let concrete = &specialized.bodies[0];
                 let types = locals(specialized, concrete).expect("instantiated function signature");
                 let mut found = Vec::new();
-                self.scan_body(specialized.view(concrete), &types, tags, include_unwind, &mut found);
+                let formal = locals(mir, body).expect("indexed function signature");
+                self.scan_body(
+                    specialized.view(concrete),
+                    &types,
+                    Some(&formal),
+                    tags,
+                    include_unwind,
+                    &mut found,
+                );
                 if !found.is_empty() {
-                    let formal = locals(mir, body).expect("indexed function signature");
                     let mut prior = HashMap::new();
                     for f in findings.iter().filter(|f| body.lines.contains(&f.line)) {
                         *prior.entry(f).or_insert(0usize) += 1;
@@ -400,6 +408,7 @@ impl<'m> Verifier<'m> {
         mir: &Mir<'a>,
         body: &Body<'a>,
         locals: &Locals<'a>,
+        template: Option<&Locals<'_>>,
         tags: Option<&RuntimeTags<'_>>,
         findings: &mut Vec<Finding>,
     ) {
@@ -423,7 +432,13 @@ impl<'m> Verifier<'m> {
                 if block.is_some_and(|block| !flow.reachable.contains(&block)) {
                     return false;
                 }
-                !(finding.operation == "drop" && flow.empty_drops.contains(&finding.line)
+                !(finding.operation == "drop"
+                    && (flow.empty_drops.contains(&finding.line)
+                        || template
+                            .zip(flow.drop_tags.get(&finding.line))
+                            .is_some_and(|(formal, tag)| {
+                                Instance::unchanged_result_arm(body, &finding.place, tag, formal, locals, &self.owners)
+                            }))
                     || finding.operation.starts_with("unmodeled ")
                         && flow
                             .empty_moves
@@ -437,6 +452,7 @@ impl<'m> Verifier<'m> {
         &self,
         view: BodyView<'_, 'a>,
         locals: &Locals<'a>,
+        template: Option<&Locals<'_>>,
         tags: Option<&RuntimeTags<'_>>,
         include_unwind: bool,
         findings: &mut Vec<Finding>,
@@ -533,7 +549,7 @@ impl<'m> Verifier<'m> {
             }
         }
         if !include_unwind {
-            self.filter(mir, body, locals, tags, findings);
+            self.filter(mir, body, locals, template, tags, findings);
         }
     }
 
@@ -594,6 +610,7 @@ impl<'m> Verifier<'m> {
                 || self.callees.as_ref().is_some_and(|callees| {
                     callees.forwards_native_pointer(mir, call, &moves, locals)
                         || callees.follows_mapper(mir, call, &destination, &moves, &self.owners, &facts.borrowing)
+                        || callees.forwards_required(statement.line, mir, call, locals, &self.owners, &moves)
                         || callees.forwards(mir, call, &destination, &moves, locals, &self.owners)
                 })
             {
@@ -602,9 +619,9 @@ impl<'m> Verifier<'m> {
             if let Some(instance) = self
                 .callees
                 .as_ref()
-                .and_then(|c| c.loan_instance(mir, call, &destination, locals, &self.owners, &moves))
+                .and_then(|c| c.instance(mir, call, &destination, locals, &self.owners, &moves))
                 // Leave polymorphic recursion unverified rather than expanding types without bound.
-                && self.active_self.as_ref().is_none_or(|ty| *ty == instance.witness)
+                && self.active_type.as_ref().is_none_or(|ty| *ty == instance.witness)
             {
                 self.pending.borrow_mut().insert(instance);
                 return;

@@ -92,8 +92,8 @@ impl Dispatch<'_> {
 }
 
 impl Callees<'_> {
-    /// Hand off a loan only to a unique local body whose ownership-relevant types can be instantiated.
-    pub(crate) fn loan_instance(
+    /// A private default with a `Self` loan, or a local function with one explicit type argument.
+    pub(crate) fn instance(
         &self,
         mir: &Mir<'_>,
         call: &Call<'_>,
@@ -102,23 +102,48 @@ impl Callees<'_> {
         owners: &Owners,
         moves: &[(&str, Cow<'_, str>)],
     ) -> Option<Instance> {
-        let dispatch = self.defaults.get(call.callee)?;
-        let sig = &self.signatures[dispatch.id];
-        if !dispatch.self_loan || !dispatch.unoverridden(self) || !owners.may_own(&dispatch.target, false) {
-            return None;
-        }
+        let (sig, parameter, target) = if let Some(dispatch) = self.defaults.get(call.callee) {
+            if !dispatch.self_loan || !dispatch.unoverridden(self) {
+                return None;
+            }
+            (&self.signatures[dispatch.id], "Self", Some(dispatch.target.as_str()))
+        } else {
+            if !call.callee.ends_with('>') || call.callee.starts_with('<') {
+                return None;
+            }
+            let sig = self.unique_signature(call.callee)?;
+            if !self.instantiable.contains(sig.name) {
+                return None;
+            }
+            let [param] = sig.vars.as_slice() else { return None };
+            // Direct loans of the generic value need alias and escape analysis of the pointee.
+            if sig.parameters.iter().any(|p| mutable_borrow(p) == Some(param.as_str())) {
+                return None;
+            }
+            (sig, param.as_str(), None)
+        };
         let args = mir.arguments(call);
         if args.len() != sig.parameters.len() || !moves.iter().all(|(p, _)| args.iter().any(|a| a.text == *p)) {
             return None;
         }
         let types: Vec<_> = args.iter().map(|a| place_type(a.text, locals)).collect();
-        let mut bindings = sig.bindings(call.callee, Some(&dispatch.target))?;
+        let mut bindings = sig.bindings(call.callee, target)?;
+        if !owners.may_own(bindings.get(parameter)?, false)
+            || !args.iter().zip(&sig.parameters).any(|(a, formal)| {
+                moves.iter().any(|(p, _)| *p == a.text) && type_tokens(formal).any(|t| t == parameter)
+            })
+        {
+            return None;
+        }
         if !bindings.matches(sig.result, result)
             || !args.iter().zip(&types).zip(&sig.parameters).all(|((arg, ty), formal)| {
                 if ty.is_empty() {
-                    arg.kind == OperandKind::Constant && !type_tokens(formal).any(|t| t == "Self")
+                    arg.kind == OperandKind::Constant && !type_tokens(formal).any(|t| t == parameter)
                 } else {
                     bindings.matches(formal, ty)
+                        && (!moves.iter().any(|(p, _)| *p == arg.text)
+                            || type_tokens(formal).any(|t| t == parameter)
+                            || sig.checked_parameter(formal, ty, owners))
                 }
             })
         {
@@ -126,7 +151,8 @@ impl Callees<'_> {
         }
         Some(Instance {
             body: sig.name.to_owned(),
-            witness: bindings.get("Self")?.to_owned(),
+            parameter: parameter.to_owned(),
+            witness: bindings.get(parameter)?.to_owned(),
         })
     }
 }
@@ -211,7 +237,7 @@ fn required_methods(
             let self_loan = method.sig.receiver().is_none()
                 && method.sig.generics.params.is_empty()
                 && item.generics.params.is_empty()
-                && Instance::supports(mir.view(body));
+                && Instance::self_loan(mir.view(body));
             Some((item.items.iter().filter_map(required_loan_method).collect(), self_loan))
         })
 }

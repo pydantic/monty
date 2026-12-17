@@ -5,8 +5,6 @@ calls = [
     '''<.+ as DropWithContext<.+>>::drop_with''',
     # Construction defers cleanup, accessors lend, and into_* transfers ownership back to the caller.
     '''heap_traits::DropGuard::<.+>::(?:new|as_parts|as_parts_mut|ctx|into_inner|into_parts)''',
-    # Coercion owns the raw input on both the success and the error paths.
-    '''<(?:Self|T) as FromValue>::from_value''',
     # Allocation moves the payload into owning heap storage.
     '''value::Value::allocate::<.+>''',
     '''(?:heap::stable_heap::)?StableHeap::<heap::HeapEntry>::allocate(?:_with_slot)?''',
@@ -22,10 +20,6 @@ calls = [
     # Allocation moves the payload into the heap; protect_mut only lends existing storage.
     '''(?:heap::)?HeapReader::<'_>::allocate_as::<(?:types::dict::)?Dict>''',
     '''(?:heap::)?HeapReader::<'_>::protect_mut::<(?:(?:types::dict::)?Dict|SetStorage)>''',
-    # Completion contextual-drops a successful exit on a resource error and otherwise returns it.
-    '''VM::<'_>::finish_host_turn::<FrameExit>''',
-    # The permutation uses swaps, with no replacement or discard of elements.
-    '''(?:sorting::)?apply_permutation::<(?:value::Value|\(value::Value, value::Value\))>''',
     # These standard collections exhaust the positional iterator into the result.
     '''<&?(?:mut )?(?:args::)?ArgPosIter as (?:std::iter::)?Iterator>::collect::<(?:smallvec::)?SmallVec<\[value::Value; 2\]>>''',
 ]

@@ -328,8 +328,6 @@ impl<'j, 'a> Input for JsonInput<'j, 'a> {
             Some(Scalar::Str(text)) if !strict => str_as_int(&text, vm.heap).map(Match::lax),
             _ => Err(ErrorType::IntType {}),
         };
-        // drop-lint: ignore call &mut JsonInput<'_, '_> -- TODO: triage
-        // drop-lint: ignore call std::result::Result<modules::pydantic::input::Match<value::Value>, modules::pydantic::catalogue::ErrorType> -- TODO: triage
         self.outcome(result, vm)
     }
 
@@ -352,8 +350,6 @@ impl<'j, 'a> Input for JsonInput<'j, 'a> {
             Some(Read::Text(value)) => Ok(Match::strict(value)),
             _ => Err(ErrorType::StringType {}),
         };
-        // drop-lint: ignore call &mut JsonInput<'_, '_> -- TODO: triage
-        // drop-lint: ignore call std::result::Result<modules::pydantic::input::Match<value::Value>, modules::pydantic::catalogue::ErrorType> -- TODO: triage
         self.outcome(result, vm)
     }
 
@@ -362,8 +358,6 @@ impl<'j, 'a> Input for JsonInput<'j, 'a> {
             Some(Read::Text(value)) => Ok(Match::strict(value)),
             _ => Err(ErrorType::BytesType {}),
         };
-        // drop-lint: ignore call &mut JsonInput<'_, '_> -- TODO: triage
-        // drop-lint: ignore call std::result::Result<modules::pydantic::input::Match<value::Value>, modules::pydantic::catalogue::ErrorType> -- TODO: triage
         self.outcome(result, vm)
     }
 
@@ -377,8 +371,6 @@ impl<'j, 'a> Input for JsonInput<'j, 'a> {
             Some(Read::Scalar(Scalar::Float(float))) if !strict => float_as_datetime(float, vm).map(Match::lax),
             _ => Err(ErrorType::DatetimeType {}),
         };
-        // drop-lint: ignore call &mut JsonInput<'_, '_> -- TODO: triage
-        // drop-lint: ignore call std::result::Result<modules::pydantic::input::Match<value::Value>, modules::pydantic::catalogue::ErrorType> -- TODO: triage
         self.outcome(result, vm)
     }
 
@@ -387,8 +379,6 @@ impl<'j, 'a> Input for JsonInput<'j, 'a> {
             Some(Read::Text(parsed)) => parsed.map(Match::strict),
             _ => Err(ErrorType::DateType {}),
         };
-        // drop-lint: ignore call &mut JsonInput<'_, '_> -- TODO: triage
-        // drop-lint: ignore call std::result::Result<modules::pydantic::input::Match<value::Value>, modules::pydantic::catalogue::ErrorType> -- TODO: triage
         self.outcome(result, vm)
     }
 
@@ -400,8 +390,6 @@ impl<'j, 'a> Input for JsonInput<'j, 'a> {
             Some(Read::Scalar(Scalar::Float(float))) if !strict => float_as_time(float, vm).map(Match::lax),
             _ => Err(ErrorType::TimeType {}),
         };
-        // drop-lint: ignore call &mut JsonInput<'_, '_> -- TODO: triage
-        // drop-lint: ignore call std::result::Result<modules::pydantic::input::Match<value::Value>, modules::pydantic::catalogue::ErrorType> -- TODO: triage
         self.outcome(result, vm)
     }
 
@@ -415,8 +403,6 @@ impl<'j, 'a> Input for JsonInput<'j, 'a> {
             Some(Read::Scalar(Scalar::Float(float))) if !strict => float_as_duration(float, vm.heap)?.map(Match::lax),
             _ => Err(ErrorType::TimeDeltaType {}),
         };
-        // drop-lint: ignore call &mut JsonInput<'_, '_> -- TODO: triage
-        // drop-lint: ignore call std::result::Result<modules::pydantic::input::Match<value::Value>, modules::pydantic::catalogue::ErrorType> -- TODO: triage
         self.outcome(result, vm)
     }
 
@@ -437,8 +423,6 @@ impl<'j, 'a> Input for JsonInput<'j, 'a> {
                 .map_err(|_| ErrorType::DecimalParsing {}),
             None => Err(ErrorType::DecimalType {}),
         };
-        // drop-lint: ignore call &mut JsonInput<'_, '_> -- TODO: triage
-        // drop-lint: ignore call std::result::Result<modules::pydantic::input::Match<value::Value>, modules::pydantic::catalogue::ErrorType> -- TODO: triage
         self.outcome(result, vm)
     }
 
