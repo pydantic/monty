@@ -209,7 +209,7 @@ impl Class {
         self.try_lookup_with_hash(name, hash_python_str(name).raw(), heap, interns, poll)
     }
 
-    /// [`try_lookup`](Self::try_lookup) hashing `name` once for every namespace it probes.
+    /// [`try_lookup`](Self::try_lookup) using `name`'s precomputed hash for every namespace it probes.
     fn try_lookup_with_hash<'h, E>(
         &'h self,
         name: &str,
