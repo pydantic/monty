@@ -511,25 +511,11 @@ impl<'a> Context<'a, '_> {
             return false;
         };
         let layout = self.tags.unit_enums.get(ty.as_ref());
-        let payloads = layout.map(|layout| {
-            layout
-                .payloads
-                .iter()
-                .map(|(variant, slots)| (variant.as_str(), *slots))
-                .collect::<Vec<_>>()
-        });
-        let layouts = payloads.as_deref().or_else(|| {
-            if self.tags.unit_enums.is_empty() {
-                None
-            } else if option_arg(&ty).is_some() {
-                Some(&[("None", 0), ("Some", 1)][..])
-            } else if result_args(&ty).is_some() {
-                Some(&[("Ok", 1), ("Err", 1)][..])
-            } else {
-                None
-            }
-        });
-        if layouts.is_some_and(|layout| self.enum_payloads_empty(place, tag, layout, facts)) {
+        if self
+            .tags
+            .variant_fields(&ty)
+            .is_some_and(|layout| self.enum_payloads_empty(place, tag, &layout, facts))
+        {
             return true;
         }
         option_arg(&ty).is_some() && tag == "0"

@@ -7,8 +7,6 @@ calls = [
     '''heap_traits::DropGuard::<.+>::(?:new|as_parts|as_parts_mut|ctx|into_inner|into_parts)''',
     # Coercion owns the raw input on both the success and the error paths.
     '''<(?:Self|T) as FromValue>::from_value''',
-    # The generic Option implementation delegates cleanup to the extracted payload.
-    '''<std::option::Option<(?:value::Value|StrArg)> as FromValue>::drop_extracted::<.+>''',
     # Allocation moves the payload into owning heap storage.
     '''value::Value::allocate::<.+>''',
     '''(?:heap::stable_heap::)?StableHeap::<heap::HeapEntry>::allocate(?:_with_slot)?''',
@@ -26,8 +24,6 @@ calls = [
     '''(?:heap::)?HeapReader::<'_>::protect_mut::<(?:(?:types::dict::)?Dict|SetStorage)>''',
     # Completion contextual-drops a successful exit on a resource error and otherwise returns it.
     '''VM::<'_>::finish_host_turn::<FrameExit>''',
-    # This const-sized binder releases rejected arguments and returns the rest as an array.
-    '''exact_args::<\d+>''',
     # The permutation uses swaps, with no replacement or discard of elements.
     '''(?:sorting::)?apply_permutation::<(?:value::Value|\(value::Value, value::Value\))>''',
     # These standard collections exhaust the positional iterator into the result.
@@ -40,8 +36,6 @@ storage_calls = [
     '''(?:sorting::timsort::)?sort_short::<value::Value, \{closure@[^}]+\}>''',
     # Insertion transfers the task into the table and returns any replaced task.
     '''(?:ahash::)?AHashMap::<TaskId, Task>::insert''',
-    # The typed argument slot takes the converted value; overwrites release the old one.
-    '''<.+ as (?:args::(?:from_value::)?)?FromValue>::extract_into''',
     # Insertion stores the entry; replacement returns the displaced entry to the caller.
     '''(?:types::hash_table::)?PyHashTable::<.+>::(?:push|replace)''',
     # List extension stores all of the concrete collection's items.

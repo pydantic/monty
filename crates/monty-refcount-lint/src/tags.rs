@@ -12,7 +12,7 @@ use super::{
     flow::local_mentions,
     scan::IMMEDIATE,
     syntax::{fields, split_top_level},
-    types::{regex, same_spelling, signature},
+    types::{generic, option_arg, regex, result_args, same_spelling, signature},
 };
 
 static ENUM_DECLARATION: LazyLock<Regex> =
@@ -58,6 +58,25 @@ impl<'a> RuntimeTags<'a> {
         };
         tags.immediate_results = immediate_value_results(mir, &tags);
         tags
+    }
+
+    pub(super) fn variant_fields(&self, ty: &str) -> Option<Vec<(&str, usize)>> {
+        let name = generic(ty).map_or(ty, |(name, _)| name);
+        if let Some(layout) = self.unit_enums.get(name) {
+            Some(
+                layout
+                    .payloads
+                    .iter()
+                    .map(|(variant, fields)| (variant.as_str(), *fields))
+                    .collect(),
+            )
+        } else if option_arg(ty).is_some() && (ty.starts_with("std::option::") || !self.unit_enums.is_empty()) {
+            Some(vec![("None", 0), ("Some", 1)])
+        } else if result_args(ty).is_some() && (ty.starts_with("std::result::") || !self.unit_enums.is_empty()) {
+            Some(vec![("Ok", 1), ("Err", 1)])
+        } else {
+            None
+        }
     }
 
     pub(super) fn immediate_value(&self, rhs: &str) -> bool {

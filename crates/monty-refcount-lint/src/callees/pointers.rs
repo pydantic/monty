@@ -2,7 +2,7 @@ use std::{borrow::Cow, collections::HashSet, sync::LazyLock};
 
 use regex::Regex;
 
-use super::{Callees, call_stem, lookup, matches_name, tracks_parameter, unborrow};
+use super::{Callees, call_stem, lookup, matches_name, unborrow};
 use crate::{
     Mir, OperandKind,
     syntax::{fields, split_top_level},
@@ -47,7 +47,7 @@ impl<'a> Callees<'a> {
                             && formal
                                 .iter()
                                 .zip(&params)
-                                .all(|(a, b)| tracks_parameter(&erase_lifetime_names(a), b))
+                                .all(|(a, b)| same_spelling(&erase_lifetime_names(a), b))
                             && same_spelling(&erase_lifetime_names(ret), result)
                     };
                     let verified = if kind.contains("ClosureFnPointer(Safe)")

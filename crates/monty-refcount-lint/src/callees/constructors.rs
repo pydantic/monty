@@ -3,7 +3,7 @@ use std::{
     collections::{HashMap, HashSet},
 };
 
-use super::{Callees, Signature, call_stem, generic_parameter};
+use super::{Bindings, Callees, Signature, call_stem};
 use crate::{
     Body, BodyKind, Mir, Statement, StatementKind,
     flow::local_mentions,
@@ -27,6 +27,7 @@ impl<'a> Callees<'a> {
     /// A single-block constructor storing its sole generic argument directly in the return value.
     pub(crate) fn index_payload_constructors(&mut self, mir: &Mir<'a>, owners: &mut Owners) {
         let mut seen = HashSet::new();
+        let declared: HashMap<_, _> = self.signatures.iter().map(|sig| (sig.name, &sig.vars)).collect();
         for body in &mir.bodies {
             let BodyKind::Function { name, .. } = body.kind else {
                 continue;
@@ -37,7 +38,9 @@ impl<'a> Callees<'a> {
             let Some((product, param)) = generic(result) else {
                 continue;
             };
-            if !generic_parameter(param) || params.strip_prefix("_1: ") != Some(param) {
+            if !declared.get(name).is_some_and(|vars| vars.iter().any(|v| v == param))
+                || params.strip_prefix("_1: ") != Some(param)
+            {
                 continue;
             }
             if !seen.insert(name) {
@@ -101,17 +104,19 @@ impl<'a> Callees<'a> {
         let Some(product) = product.strip_suffix("::") else {
             return false;
         };
-        if let Some(&(short, qualified)) = self
-            .resolved_name(callee)
-            .and_then(|name| self.payload_constructors.get(name))
-        {
-            [short, qualified].contains(&product)
-                && same_spelling(arg, payload)
-                && generic(result)
-                    .is_some_and(|(path, item)| [short, qualified].contains(&path) && same_spelling(arg, item))
-        } else {
-            false
-        }
+        let Some(sig) = self.unique_signature(callee) else {
+            return false;
+        };
+        let Some(&(short, qualified)) = self.payload_constructors.get(sig.name) else {
+            return false;
+        };
+        let paths = [short, qualified];
+        let mut bindings = Bindings::new(&sig.vars);
+        paths.contains(&product)
+            && generic(result).is_some_and(|(path, _)| paths.contains(&path))
+            && bindings.matches(sig.parameters[0], arg)
+            && bindings.matches(sig.parameters[0], payload)
+            && bindings.matches(sig.result, result)
     }
 
     pub(super) fn stores_arguments(&self, callee: &str, sig: &Signature<'_>, args: &[(Cow<'_, str>, bool)]) -> bool {

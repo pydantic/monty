@@ -89,7 +89,7 @@ fn sites(mir: &Mir<'_>, ref_tag: u32) -> (HashSet<usize>, HashSet<String>) {
                 if name.chars().all(|ch| ch.is_alphanumeric() || ch == '_') {
                     (name.to_owned(), "_1")
                 } else if name.starts_with("value::<impl at ") {
-                    let (receiver, trait_name) = impl_identity(name, "", &mut sources);
+                    let (receiver, trait_name, _) = impl_identity(name, "", &mut sources);
                     if receiver != "Value" || !trait_name.is_empty() {
                         continue;
                     }

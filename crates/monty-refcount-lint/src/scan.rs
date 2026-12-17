@@ -9,10 +9,11 @@ use regex::{Regex, RegexSet};
 use serde::Deserialize;
 
 use super::{
-    Body, BodyKind, Call, Finding, Mir, Operand, OperandKind, Statement, StatementKind,
-    callees::{Callees, binds_native_args, borrowing_closure, sequence_try_into_array},
+    Body, BodyKind, BodyView, Call, Finding, Mir, Operand, OperandKind, Statement, StatementKind,
+    callees::{Callees, borrowing_closure, sequence_try_into_array},
     discover_context_owners,
     flow::local_mentions,
+    instances::Instance,
     ownership::reachable_blocks,
     places::Facts,
     policy::explicit_discard,
@@ -156,6 +157,8 @@ struct Policy {
 
 struct Verifier<'a> {
     mode: ScanMode,
+    pending: RefCell<BTreeSet<Instance>>,
+    active_self: Option<String>,
     callees: Option<Callees<'a>>,
     proven_sites: HashSet<usize>,
     factories: Option<Factories<'a>>,
@@ -219,8 +222,13 @@ pub fn scan_checked(
     let ref_tag = read_reference_tag();
     let (proven_sites, rejects_ref) = proven_sites(mir, ref_tag);
     let mut tags = whole_crate.then(|| RuntimeTags::collect(mir, ref_tag, rejects_ref));
-    let verifier = Verifier {
+    if !include_unwind && let Some((callees, tags)) = callees.as_mut().zip(tags.as_ref()) {
+        callees.index_delegates(mir, tags, &owners);
+    }
+    let mut verifier = Verifier {
         mode,
+        pending: RefCell::default(),
+        active_self: None,
         callees,
         proven_sites,
         factories: whole_crate.then(|| Factories::collect(mir)),
@@ -253,9 +261,9 @@ pub fn scan_checked(
     let mut saw_body = false;
     let mut guards = policy.guards;
     for body in &mir.bodies {
-        let BodyKind::Function { name, .. } = body.kind else {
+        if !matches!(body.kind, BodyKind::Function { .. }) {
             continue;
-        };
+        }
         let Some(locals) = locals(mir, body) else {
             return Err(format!("line {}: unrecognized function signature", body.lines.start));
         };
@@ -269,39 +277,16 @@ pub fn scan_checked(
             }
         }
         saw_body |= !body.blocks.is_empty();
-        verifier.scan_body(mir, body, name, &locals, include_unwind, &mut body_findings);
-        if !include_unwind
-            && !body_findings.is_empty()
-            && let Some(callees) = &verifier.callees
-        {
-            let callbacks = callees.callback_sites(mir, body, &locals, &verifier.owners);
-            body_findings.retain(|finding| {
-                !(finding.operation.starts_with("unmodeled call ") && callbacks.collected_maps.contains(&finding.line)
-                    || finding.operation == "unmodeled ownership transfer"
-                        && callbacks.invoked_captures.contains(&finding.line))
-            });
-            if let Some((tags, factories)) = tags.as_ref().zip(verifier.factories.as_ref())
-                && let Some(flow) = reachable_blocks(mir, body, &locals, tags, factories, Facts::new(), false)
-            {
-                body_findings.retain(|finding| {
-                    if explicit_discard(&finding.operation) {
-                        return true;
-                    }
-                    let block = finding.block.strip_prefix("bb").and_then(|block| block.parse().ok());
-                    if block.is_some_and(|block| !flow.reachable.contains(&block)) {
-                        return false;
-                    }
-                    !(finding.operation == "drop" && flow.empty_drops.contains(&finding.line)
-                        || finding.operation.starts_with("unmodeled ")
-                            && flow
-                                .empty_moves
-                                .get(&finding.line)
-                                .is_some_and(|places| places.contains(finding.place.as_str())))
-                });
-            }
-        }
+        verifier.scan_body(
+            mir.view(body),
+            &locals,
+            tags.as_ref(),
+            include_unwind,
+            &mut body_findings,
+        );
         findings.append(&mut body_findings);
     }
+    let instance_calls = verifier.check_instances(mir, tags.as_ref(), include_unwind, &mut findings);
     if !saw_body {
         return Err("no MIR function bodies found".to_owned());
     }
@@ -313,7 +298,12 @@ pub fn scan_checked(
     }
     let mut stale = Vec::new();
     if whole_crate {
-        let names: HashSet<_> = mir.calls.iter().map(|call| call.callee).collect();
+        let names: HashSet<_> = mir
+            .calls
+            .iter()
+            .map(|call| call.callee)
+            .chain(instance_calls.iter().map(String::as_str))
+            .collect();
         for (kind, patterns, set) in [
             ("calls", &policy.calls, &verifier.calls),
             ("storage_calls", &policy.storage_calls, &verifier.storage_calls),
@@ -345,16 +335,116 @@ pub fn scan_checked(
     Ok((findings, stale))
 }
 
-impl<'a> Verifier<'a> {
-    fn scan_body(
+impl<'m> Verifier<'m> {
+    fn check_instances(
+        &mut self,
+        mir: &Mir<'m>,
+        tags: Option<&RuntimeTags<'_>>,
+        include_unwind: bool,
+        findings: &mut Vec<Finding>,
+    ) -> HashSet<String> {
+        let mut calls = HashSet::new();
+        if self.pending.get_mut().is_empty() {
+            return calls;
+        }
+        let bodies = mir.runtime_functions();
+        let mut checked = BTreeSet::new();
+        while let Some(instance) = self.pending.get_mut().pop_first() {
+            if checked.contains(&instance) {
+                continue;
+            }
+            let body = bodies[instance.body.as_str()].expect("unique local default");
+            self.active_self = Some(instance.witness.clone());
+            instance.check(mir.view(body), |specialized| {
+                calls.extend(specialized.calls.iter().map(|call| call.callee.to_owned()));
+                if let Some(callees) = &mut self.callees {
+                    callees.index_instance_calls(
+                        mir,
+                        &bodies,
+                        specialized,
+                        tags.filter(|_| !include_unwind),
+                        &self.owners,
+                    );
+                }
+                let concrete = &specialized.bodies[0];
+                let types = locals(specialized, concrete).expect("instantiated function signature");
+                let mut found = Vec::new();
+                self.scan_body(specialized.view(concrete), &types, tags, include_unwind, &mut found);
+                if !found.is_empty() {
+                    let formal = locals(mir, body).expect("indexed function signature");
+                    let mut prior = HashMap::new();
+                    for f in findings.iter().filter(|f| body.lines.contains(&f.line)) {
+                        *prior.entry(f).or_insert(0usize) += 1;
+                    }
+                    found.retain_mut(|f| {
+                        restore_site(f, mir, &formal, specialized, &types);
+                        !prior.get_mut(f).is_some_and(|n| {
+                            if *n == 0 {
+                                false
+                            } else {
+                                *n -= 1;
+                                true
+                            }
+                        })
+                    });
+                    findings.extend(found);
+                }
+            });
+            checked.insert(instance);
+        }
+        calls
+    }
+
+    fn filter<'a>(
         &self,
         mir: &Mir<'a>,
         body: &Body<'a>,
-        function: &str,
         locals: &Locals<'a>,
+        tags: Option<&RuntimeTags<'_>>,
+        findings: &mut Vec<Finding>,
+    ) {
+        let Some(callees) = self.callees.as_ref().filter(|_| !findings.is_empty()) else {
+            return;
+        };
+        let callbacks = callees.callback_sites(mir, body, locals, &self.owners);
+        findings.retain(|finding| {
+            !(finding.operation.starts_with("unmodeled call ") && callbacks.collected_maps.contains(&finding.line)
+                || finding.operation == "unmodeled ownership transfer"
+                    && callbacks.invoked_captures.contains(&finding.line))
+        });
+        if let Some((tags, factories)) = tags.zip(self.factories.as_ref())
+            && let Some(flow) = reachable_blocks(mir, body, locals, tags, factories, Facts::new(), false)
+        {
+            findings.retain(|finding| {
+                if explicit_discard(&finding.operation) {
+                    return true;
+                }
+                let block = finding.block.strip_prefix("bb").and_then(|block| block.parse().ok());
+                if block.is_some_and(|block| !flow.reachable.contains(&block)) {
+                    return false;
+                }
+                !(finding.operation == "drop" && flow.empty_drops.contains(&finding.line)
+                    || finding.operation.starts_with("unmodeled ")
+                        && flow
+                            .empty_moves
+                            .get(&finding.line)
+                            .is_some_and(|places| places.contains(finding.place.as_str())))
+            });
+        }
+    }
+
+    fn scan_body<'a>(
+        &self,
+        view: BodyView<'_, 'a>,
+        locals: &Locals<'a>,
+        tags: Option<&RuntimeTags<'_>>,
         include_unwind: bool,
         findings: &mut Vec<Finding>,
     ) {
+        let BodyView { mir, body } = view;
+        let BodyKind::Function { name, .. } = body.kind else {
+            return;
+        };
         let mut facts = BlockFacts::default();
         let visitor = self
             .factories
@@ -363,7 +453,7 @@ impl<'a> Verifier<'a> {
         let origins = visitor
             .filter(|_| !include_unwind)
             .and_then(|factory| factory.origins(mir, body, locals, &self.owners));
-        for block in mir.view(body).blocks() {
+        for block in view.blocks() {
             if block.cleanup && !include_unwind {
                 continue;
             }
@@ -375,7 +465,7 @@ impl<'a> Verifier<'a> {
                     let snapshot = !explicit_discard(operation) && visitor.is_some();
                     findings.push(Finding {
                         line,
-                        function: function.to_owned(),
+                        function: name.to_owned(),
                         block: format!("bb{}", block.number),
                         operation: operation.to_owned(),
                         place: place.to_owned(),
@@ -442,9 +532,12 @@ impl<'a> Verifier<'a> {
                 }
             }
         }
+        if !include_unwind {
+            self.filter(mir, body, locals, tags, findings);
+        }
     }
 
-    fn statement(
+    fn statement<'a>(
         &self,
         mir: &Mir<'a>,
         statement: &Statement<'a>,
@@ -494,7 +587,6 @@ impl<'a> Verifier<'a> {
         let operation = if let Some(call) = call {
             let destination = place_type(call.destination, locals);
             if self.accepts_call(call.callee, &destination, &moves)
-                || binds_native_args(mir, call, locals)
                 || (fallback
                     .as_ref()
                     .is_some_and(|(_, place, _)| facts.immediate.contains(place.as_ref()))
@@ -505,6 +597,16 @@ impl<'a> Verifier<'a> {
                         || callees.forwards(mir, call, &destination, &moves, locals, &self.owners)
                 })
             {
+                return;
+            }
+            if let Some(instance) = self
+                .callees
+                .as_ref()
+                .and_then(|c| c.loan_instance(mir, call, &destination, locals, &self.owners, &moves))
+                // Leave polymorphic recursion unverified rather than expanding types without bound.
+                && self.active_self.as_ref().is_none_or(|ty| *ty == instance.witness)
+            {
+                self.pending.borrow_mut().insert(instance);
                 return;
             }
             Cow::Owned(format!("unmodeled call {}", call.callee))
@@ -604,7 +706,7 @@ impl<'a> Verifier<'a> {
         false
     }
 
-    fn stored_operands(&self, rhs: &'a str, destination: &str) -> HashSet<&'a str> {
+    fn stored_operands<'a>(&self, rhs: &'a str, destination: &str) -> HashSet<&'a str> {
         let target = destination.split_once('<').map_or(destination, |(target, _)| target);
         let Some((target_key, rules)) = self.aggregate_storage.and_then(|storage| storage.get_key_value(target)) else {
             return HashSet::new();
@@ -664,6 +766,36 @@ impl<'a> Verifier<'a> {
                 }
             })
             .collect()
+    }
+}
+
+/// Report at the generic MIR site, not once per concrete spelling of the same operand.
+fn restore_site(f: &mut Finding, mir: &Mir<'_>, formal: &Locals<'_>, instance: &Mir<'_>, types: &Locals<'_>) {
+    let row = |mir: &Mir<'_>| {
+        mir.statements
+            .binary_search_by_key(&f.line, |r| r.line)
+            .expect("preserved MIR line")
+    };
+    let original = &mir.statements[row(mir)];
+    let concrete = &instance.statements[row(instance)];
+    let call = mir.call(original);
+    if let Some((_, place, ty)) = discard(mir, original, formal, call)
+        .or_else(|| eager_default(mir, call?, formal))
+        .filter(|(op, _, _)| *op == f.operation)
+    {
+        f.place = place.into_owned();
+        f.ty = ty.into_owned();
+    } else if let Some((_, (place, ty))) = operands(concrete.text, types)
+        .zip(operands(original.text, formal))
+        .find(|((place, _), _)| *place == f.place)
+    {
+        f.place = place.to_owned();
+        f.ty = ty.into_owned();
+    }
+    if f.operation.starts_with("unmodeled call ")
+        && let Some(call) = call
+    {
+        f.operation = format!("unmodeled call {}", call.callee);
     }
 }
 

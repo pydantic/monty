@@ -4,6 +4,7 @@ use std::{collections::HashMap, error::Error, fmt, ops::Range};
 
 mod callees;
 mod flow;
+mod instances;
 mod ownership;
 mod ownership_proofs;
 mod places;
@@ -248,6 +249,20 @@ impl<'a> Mir<'a> {
             });
         }
         Ok(mir)
+    }
+
+    /// Duplicate runtime names do not identify a body; CTFE copies are not runtime candidates.
+    fn runtime_functions(&self) -> HashMap<&'a str, Option<&Body<'a>>> {
+        let mut functions = HashMap::new();
+        for body in &self.bodies {
+            if let BodyKind::Function { name, ctfe: false } = body.kind {
+                functions
+                    .entry(name)
+                    .and_modify(|slot| *slot = None)
+                    .or_insert(Some(body));
+            }
+        }
+        functions
     }
 
     fn view<'m>(&'m self, body: &'m Body<'a>) -> BodyView<'m, 'a> {

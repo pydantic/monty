@@ -11,7 +11,7 @@ use std::{
 use super::Mir;
 
 /// An unfiltered ownership finding, identified by its original MIR coordinates.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Hash)]
 pub struct Finding {
     pub line: usize,
     pub function: String,

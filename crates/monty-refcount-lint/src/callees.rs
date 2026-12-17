@@ -1,20 +1,26 @@
+mod bindings;
 mod callbacks;
 mod constructors;
 mod defaults;
+mod delegates;
 mod pointers;
 
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
-    fs, slice,
+    fs, iter, slice,
     sync::LazyLock,
 };
 
+use bindings::Bindings;
 pub(super) use callbacks::borrowing_closure;
 use regex::Regex;
+use syn::GenericParam;
 
 use super::{
     BodyKind, Call, Mir,
+    policy::SourceSpan,
+    statement_annotation,
     syntax::{fields, split_top_level},
     types::{Locals, Owners, generic, mutable_borrow, place_type, regex, result_args, same_spelling, signature},
 };
@@ -26,9 +32,6 @@ static PYATTRS: LazyLock<Regex> =
 static PATH: LazyLock<Regex> = LazyLock::new(|| regex(r"\A(?:\w+::)*(?:r#)?\w+\z"));
 static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| regex(r"\A(?:r#)?[\p{XID_Start}_]\p{XID_Continue}*\z"));
 static INTO: LazyLock<Regex> = LazyLock::new(|| regex(r"\A<(.+) as (?:std::convert::)?Into<(.+)>>::into\z"));
-static NATIVE_BIND: LazyLock<Regex> = LazyLock::new(|| regex(r"\A(?:bind_native::)?bind(?:_slow)?::<(?:\d+|N)>\z"));
-static PARAM_SPEC: LazyLock<Regex> = LazyLock::new(|| regex(r"\A&(?:(?:args::)?bind_native::)?ParamSpec\z"));
-static BOUND: LazyLock<Regex> = LazyLock::new(|| regex(r"\A&mut (?:(?:args::)?bind_native::)?Bound<(?:\d+|N)>\z"));
 static VEC_TO_ARRAY: LazyLock<Regex> = LazyLock::new(|| {
     regex(r"\A<(\[.+; (?:N|\d+)\]) as (?:std::convert::)?TryFrom<((?:std::vec::)?Vec<.+>)>>::try_from\z")
 });
@@ -38,13 +41,83 @@ static BOX_TO_ARRAY: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 
-#[derive(Hash, PartialEq, Eq)]
+#[derive(Clone, Hash, PartialEq, Eq)]
 struct Signature<'a> {
     name: &'a str,
     parameters: Vec<&'a str>,
     result: &'a str,
     receiver: String,
     trait_name: String,
+    vars: Vec<String>,
+    method_vars: usize,
+}
+
+impl Signature<'_> {
+    /// Changing an array length leaves the same element type visible to the body scan.
+    /// Binding a type parameter to an owner, in contrast, needs an instantiated body proof.
+    fn checked_parameter(&self, formal: &str, actual: &str, owners: &Owners) -> bool {
+        let array = |s| split_top_level(bracket_contents(s)?, ";");
+        let tracked = same_spelling(formal, actual)
+            || array(formal)
+                .zip(array(actual))
+                .is_some_and(|((element, length), (ty, n))| {
+                    self.vars.iter().any(|v| v == length)
+                        && !n.is_empty()
+                        && n.bytes().all(|b| b.is_ascii_digit())
+                        && same_spelling(element, ty)
+                });
+        tracked && owners.may_own(formal.strip_prefix("&mut ").unwrap_or(formal), true)
+    }
+
+    fn bindings<'s>(&'s self, callee: &'s str, target: Option<&'s str>) -> Option<Bindings<'s>> {
+        let mut bindings = target.map_or_else(|| Bindings::new(&self.vars), |ty| Bindings::with_self(&self.vars, ty));
+        if self.method_vars != 0
+            && let Some(args) = callee[call_stem(callee).len()..]
+                .strip_prefix("::<")
+                .and_then(|args| args.strip_suffix('>'))
+        {
+            let mut actual = fields(args, ",").filter(|arg| !arg.starts_with('\''));
+            for name in &self.vars[self.vars.len() - self.method_vars..] {
+                if !bindings.matches(name, actual.next()?) {
+                    return None;
+                }
+            }
+            let extra = actual.count();
+            if extra > 0
+                && extra
+                    != self
+                        .parameters
+                        .iter()
+                        .map(|ty| ty.matches("impl ").count())
+                        .sum::<usize>()
+            {
+                return None;
+            }
+        }
+        let stem = call_stem(callee);
+        if !self.receiver.is_empty()
+            && stem != self.name
+            && let Some((scope, _)) = stem.rsplit_once("::")
+        {
+            if let Some((receiver, tr)) = trait_parts(scope) {
+                if !bindings.matches(&self.trait_name, tr) || !bindings.matches(&self.receiver, receiver) {
+                    return None;
+                }
+            } else if let Some((_, receiver)) = scope.split_once("::<impl ") {
+                if !bindings.matches(&self.receiver, receiver.strip_suffix('>')?) {
+                    return None;
+                }
+            } else if let Some((_, args)) = scope.split_once("::<")
+                && !scope.contains("<impl at ")
+            {
+                let (_, formal) = generic(&self.receiver)?;
+                if !bindings.list(formal, args.strip_suffix('>')?, ",") {
+                    return None;
+                }
+            }
+        }
+        Some(bindings)
+    }
 }
 
 #[derive(Default)]
@@ -59,7 +132,8 @@ pub(super) struct Callees<'a> {
     native_pointers: Vec<String>,
     constructed: HashMap<&'a str, HashSet<usize>>,
     payload_constructors: HashMap<&'a str, (&'a str, &'a str)>,
-    defaults: HashMap<&'a str, defaults::Dispatch<'a>>,
+    defaults: HashMap<String, defaults::Dispatch<'a>>,
+    delegates: HashMap<String, (usize, &'a str, Option<&'a str>)>,
 }
 
 impl<'a> Callees<'a> {
@@ -78,7 +152,8 @@ impl<'a> Callees<'a> {
             let parameters: Vec<_> = fields(parameters, ",")
                 .filter_map(|parameter| parameter.split_once(": ").map(|(_, ty)| ty))
                 .collect();
-            let (receiver, trait_name) = impl_identity(name, parameters.first().copied().unwrap_or(""), &mut sources);
+            let (receiver, trait_name, mut vars) =
+                impl_identity(name, parameters.first().copied().unwrap_or(""), &mut sources);
             let method = name.rsplit("::").next().unwrap_or(name);
             let closure = parameters
                 .first()
@@ -88,27 +163,32 @@ impl<'a> Callees<'a> {
             let invokes_callback = callbacks::callback_invoker(mir, body, &parameters);
             let from_impl = name.contains("<impl at ");
             let has_trait = !trait_name.is_empty();
+            let impl_vars = vars.len();
+            if let Some(ret) = mir.locals[body.locals.clone()].iter().find(|l| l.name == "_0")
+                && let Some(span) = statement_annotation(lines[ret.line - 1]).1.and_then(SourceSpan::parse)
+                && let Some(decl) = method_declaration(span, method, &mut sources)
+            {
+                vars.extend(decl.generics.params.into_iter().filter_map(|p| match p {
+                    GenericParam::Type(p) => Some(p.ident.to_string()),
+                    GenericParam::Const(p) => Some(p.ident.to_string()),
+                    GenericParam::Lifetime(_) => None,
+                }));
+            }
+            let method_vars = vars.len() - impl_vars;
             let signature = Signature {
                 name,
                 parameters,
                 result,
                 receiver,
                 trait_name,
+                vars,
+                method_vars,
             };
             let id = if let Some(id) = seen.get(&signature) {
                 *id
             } else {
                 let id = inventory.signatures.len();
-                seen.insert(
-                    Signature {
-                        name,
-                        parameters: signature.parameters.clone(),
-                        result,
-                        receiver: signature.receiver.clone(),
-                        trait_name: signature.trait_name.clone(),
-                    },
-                    id,
-                );
+                seen.insert(signature.clone(), id);
                 inventory.signatures.push(signature);
                 id
             };
@@ -134,12 +214,17 @@ impl<'a> Callees<'a> {
             }
             if lines[body.lines.start - 1..body.lines.end - 1]
                 .iter()
-                .any(|line| super::statement_annotation(line).0 == "    debug self => _1;")
+                .any(|line| statement_annotation(line).0 == "    debug self => _1;")
             {
                 insert(&mut inventory.receivers, method, id);
             }
         }
-        inventory.defaults = defaults::collect(mir, &inventory);
+        inventory.defaults = defaults::collect(
+            mir,
+            &inventory,
+            &mir.runtime_functions(),
+            mir.calls.iter().map(|call| call.callee),
+        );
         inventory.constructed = constructors::summarize(mir, &inventory);
         inventory.native_pointers = inventory.native_pointer_signatures(mir);
         inventory
@@ -191,17 +276,38 @@ impl<'a> Callees<'a> {
         let mut found = false;
         for id in first.iter().chain(second.iter().filter(|id| !first.contains(id))) {
             let body = &self.signatures[*id];
+            let callee = match &name {
+                Cow::Owned(converted) => converted,
+                Cow::Borrowed(_) => call.callee,
+            };
+            let Some(mut bindings) = body.bindings(callee, None) else {
+                continue;
+            };
+            let delegated = self.delegates.get(call.callee).is_some_and(|(selected, short, full)| {
+                selected == id
+                    && types
+                        .first()
+                        .and_then(|(actual, _)| generic(actual))
+                        .is_some_and(|(_, ty)| ty == *short || Some(ty) == *full)
+            });
             if body.parameters.len() == types.len()
-                && same_shape(body.result, destination)
+                && bindings.matches(body.result, destination)
                 && matches_name(&name, body)
-                && inherited.is_none_or(|dispatch| dispatch.selects_override(self, body))
-                && (body.parameters.iter().zip(&types).all(|(formal, (actual, tracked))| {
-                    if *tracked {
-                        checked_parameter(formal, actual, owners)
-                    } else {
-                        actual.is_empty() || same_shape(formal, actual)
-                    }
-                }) || (owners.may_own(destination, false) && self.stores_arguments(call.callee, body, &types)))
+                && (delegated || inherited.is_none_or(|dispatch| dispatch.selects_override(self, body)))
+                && (body
+                    .parameters
+                    .iter()
+                    .zip(&types)
+                    .enumerate()
+                    .all(|(index, (formal, (actual, tracked)))| {
+                        if *tracked {
+                            bindings.matches(formal, actual)
+                                && ((delegated && index == 0) || body.checked_parameter(formal, actual, owners))
+                        } else {
+                            actual.is_empty() || bindings.matches(formal, actual)
+                        }
+                    })
+                    || (owners.may_own(destination, false) && self.stores_arguments(call.callee, body, &types)))
             {
                 if found {
                     return false;
@@ -209,7 +315,7 @@ impl<'a> Callees<'a> {
                 found = true;
             }
         }
-        found || inherited.is_some_and(|dispatch| dispatch.forwards(self, &types, destination, owners))
+        found || inherited.is_some_and(|dispatch| dispatch.forwards(self, call.callee, &types, destination, owners))
     }
 
     fn named_signatures<'s>(&'s self, callee: &'s str) -> impl Iterator<Item = &'s Signature<'a>> {
@@ -227,7 +333,9 @@ impl<'a> Callees<'a> {
             .map(|&id| &self.signatures[id])
             .filter(move |body| {
                 default.is_some()
-                    || (matches_name(stem, body) && inherited.is_none_or(|d| d.selects_override(self, body)))
+                    || (matches_name(stem, body)
+                        && body.bindings(callee, None).is_some()
+                        && inherited.is_none_or(|d| d.selects_override(self, body)))
             })
     }
 
@@ -267,39 +375,17 @@ impl<'a> Callees<'a> {
     }
 }
 
-pub(super) fn binds_native_args<'a>(mir: &Mir<'a>, call: &Call<'a>, locals: &Locals<'a>) -> bool {
-    if call.callee != "invalid_receiver" && !NATIVE_BIND.is_match(call.callee) {
-        return false;
-    }
-    let types: Vec<_> = mir.operands[call.operands.clone()]
-        .iter()
-        .map(|operand| place_type(operand.text, locals))
-        .collect();
-    let Some((vm, args)) = types.split_last() else {
-        return false;
-    };
-    if !matches!(vm.as_ref(), "&mut VM<'_>" | "&mut bytecode::vm::VM<'_>") {
-        return false;
-    }
-    let native_args = |ty: &str| matches!(ty, "ArgValues" | "args::ArgValues");
-    if call.callee == "invalid_receiver" {
-        matches!(args, [name, args] if matches!(name.as_ref(), "StaticStrings" | "intern::StaticStrings" | "intern::static_strings::StaticStrings") && native_args(args))
-    } else {
-        matches!(args, [spec, bound, args] if PARAM_SPEC.is_match(spec) && BOUND.is_match(bound) && native_args(args))
-    }
-}
-
 pub(super) fn sequence_try_into_array(callee: &str, destination: &str, source: &str) -> bool {
     let Some((array, error)) = result_args(destination) else {
         return false;
     };
-    same_shape(source, error)
+    same_spelling(source, error)
         && (VEC_TO_ARRAY
             .captures(callee)
-            .is_some_and(|m| same_shape(&m[1], array) && same_shape(&m[2], source))
+            .is_some_and(|m| same_spelling(&m[1], array) && same_spelling(&m[2], source))
             || BOX_TO_ARRAY
                 .captures(callee)
-                .is_some_and(|m| same_shape(&m[1], source) && same_shape(&m[2], array)))
+                .is_some_and(|m| same_spelling(&m[1], source) && same_spelling(&m[2], array)))
 }
 
 /// The module prefix and source file shared by distinct impls in a MIR naming scope.
@@ -312,38 +398,15 @@ pub(super) fn impl_identity(
     name: &str,
     mir_receiver: &str,
     sources: &mut HashMap<String, Vec<String>>,
-) -> (String, String) {
-    fn read(name: &str, mir_receiver: &str, sources: &mut HashMap<String, Vec<String>>) -> Option<(String, String)> {
-        let span = IMPL_SPAN.captures(name)?;
-        let path = &span[1];
-        let lines = sources.entry(path.to_owned()).or_insert_with(|| {
-            fs::read_to_string(path).map_or_else(|_| Vec::new(), |text| text.lines().map(str::to_owned).collect())
-        });
-        let start = span[2].parse::<usize>().ok()?.checked_sub(1)?;
-        let column = span[3].parse::<usize>().ok()?.checked_sub(1)?;
-        let end = span[4].parse::<usize>().ok()?.checked_sub(1)?;
-        let end_column = span[5].parse::<usize>().ok()?.checked_sub(1)?;
-        if start > end {
-            return None;
-        }
-        let first = lines.get(start)?;
-        let last = lines.get(end)?;
-        let offset = |line: &str, column| line.char_indices().map(|(i, _)| i).nth(column).unwrap_or(line.len());
-        let header = if first.as_ptr() == last.as_ptr() {
-            Cow::Borrowed(first.get(offset(first, column)..offset(first, end_column))?)
-        } else {
-            let mut parts = Vec::with_capacity(end - start + 1);
-            parts.push(&first[offset(first, column)..]);
-            parts.extend(lines[start + 1..end].iter().map(String::as_str));
-            parts.push(&last[..offset(last, end_column)]);
-            Cow::Owned(parts.join(" "))
-        };
-        let pyattrs = PYATTRS.is_match(&header);
-        let header = if pyattrs { lines.get(end + 1)?.trim() } else { &header };
-        if !header.starts_with("impl ") && !header.starts_with("impl<") {
-            return None;
-        }
+) -> (String, String, Vec<String>) {
+    fn read(
+        name: &str,
+        mir_receiver: &str,
+        sources: &mut HashMap<String, Vec<String>>,
+    ) -> Option<(String, String, Vec<String>)> {
+        let (header, pyattrs) = impl_header(name, sources)?;
         let mut header = header.strip_prefix("impl")?.trim();
+        let vars = declared_parameters(header);
         if let Some(args) = header.strip_prefix('<') {
             header = split_top_level(args, ">")?.1;
         }
@@ -352,26 +415,131 @@ pub(super) fn impl_identity(
             .split('{')
             .next()?
             .trim();
-        let (trait_name, receiver) =
-            split_top_level(head, " for ").map_or(("", head), |(trait_name, receiver)| (outer(trait_name), receiver));
+        let (trait_name, receiver) = split_top_level(head, " for ").unwrap_or(("", head));
         let receiver = if !trait_name.is_empty() && receiver.starts_with('$') {
             unborrow(mir_receiver)
         } else {
             receiver
         };
-        let receiver = outer(receiver);
-        if !PATH.is_match(receiver)
-            || (!trait_name.is_empty() && !PATH.is_match(trait_name))
-            || (pyattrs && trait_name != "PyAttrs")
+        if !PATH.is_match(outer(receiver))
+            || (!trait_name.is_empty() && !PATH.is_match(outer(trait_name)))
+            || (pyattrs && outer(trait_name) != "PyAttrs")
         {
             return None;
         }
-        Some((
-            receiver.to_owned(),
-            if pyattrs { String::new() } else { trait_name.to_owned() },
-        ))
+        let receiver = receiver.to_owned();
+        let mut trait_name = if pyattrs { String::new() } else { trait_name.to_owned() };
+        if let Some((path, meta)) = generic(&trait_name)
+            && meta.strip_prefix('$').is_some_and(|ident| IDENTIFIER.is_match(ident))
+        {
+            // In `impl Trait<$ty>`, the source ties `$ty` to a MIR type if the method
+            // starts with `fn method(arg: $ty)`. Without that witness leave it unresolved.
+            let span = IMPL_SPAN.captures(name)?;
+            let method = name.rsplit_once("::")?.1;
+            let line = sources.get(&span[1])?.get(span[4].parse::<usize>().ok()?)?.trim();
+            let params = line.strip_prefix("fn ")?.strip_prefix(method)?.strip_prefix('(')?;
+            let (params, _) = split_top_level(params, ")")?;
+            let (arg, ty) = fields(params, ",").next()?.split_once(": ")?;
+            if !IDENTIFIER.is_match(arg) || ty != meta || mir_receiver.is_empty() {
+                return None;
+            }
+            trait_name = format!("{path}<{mir_receiver}>");
+        }
+        Some((receiver, trait_name, vars))
     }
     read(name, mir_receiver, sources).unwrap_or_default()
+}
+
+fn impl_header<'s>(name: &str, sources: &'s mut HashMap<String, Vec<String>>) -> Option<(Cow<'s, str>, bool)> {
+    let span = IMPL_SPAN.captures(name)?;
+    let path = &span[1];
+    let lines = sources.entry(path.to_owned()).or_insert_with_key(|p| source_lines(p));
+    let start = span[2].parse::<usize>().ok()?.checked_sub(1)?;
+    let column = span[3].parse::<usize>().ok()?.checked_sub(1)?;
+    let end = span[4].parse::<usize>().ok()?.checked_sub(1)?;
+    let end_column = span[5].parse::<usize>().ok()?.checked_sub(1)?;
+    if start > end {
+        return None;
+    }
+    let first = lines.get(start)?;
+    let last = lines.get(end)?;
+    let offset = |line: &str, column| line.char_indices().map(|(i, _)| i).nth(column).unwrap_or(line.len());
+    let header = if first.as_ptr() == last.as_ptr() {
+        Cow::Borrowed(first.get(offset(first, column)..offset(first, end_column))?)
+    } else {
+        let mut parts = Vec::with_capacity(end - start + 1);
+        parts.push(&first[offset(first, column)..]);
+        parts.extend(lines[start + 1..end].iter().map(String::as_str));
+        parts.push(&last[..offset(last, end_column)]);
+        Cow::Owned(parts.join(" "))
+    };
+    let pyattrs = PYATTRS.is_match(&header);
+    let header = if pyattrs {
+        Cow::Borrowed(lines.get(end + 1)?.trim())
+    } else {
+        header
+    };
+    if !header.starts_with("impl ") && !header.starts_with("impl<") {
+        return None;
+    }
+    Some((header, pyattrs))
+}
+
+/// Rustc locates `_0` at the return type. Only take binders from a complete function
+/// signature ending at that span, not an earlier same-named declaration or macro expansion.
+fn method_declaration(
+    span: SourceSpan,
+    method: &str,
+    sources: &mut HashMap<String, Vec<String>>,
+) -> Option<syn::Signature> {
+    let lines = sources.entry(span.path).or_insert_with_key(|p| source_lines(p));
+    let (last, before) = lines.get(..span.line)?.split_last()?;
+    let column = span.column.checked_sub(1)?;
+    let last = last.get(..last.char_indices().nth(column).map_or(last.len(), |(byte, _)| byte))?;
+    for (i, line) in iter::once(last)
+        .chain(before.iter().rev().map(String::as_str))
+        .take(24)
+        .enumerate()
+    {
+        if let Some((_, tail)) = line.split_once("fn ") {
+            tail.strip_prefix(method)?.strip_prefix('<')?;
+            let mut decl = format!("fn {tail}");
+            if i > 0 {
+                for continued in &before[before.len() + 1 - i..] {
+                    decl.push('\n');
+                    decl.push_str(continued);
+                }
+                decl.push('\n');
+                decl.push_str(last);
+            }
+            if decl.trim_end().ends_with("->") {
+                decl.push_str("()");
+            }
+            return syn::parse_str(&decl).ok();
+        }
+        if line.contains(['{', '}']) || line.trim_end().ends_with(';') {
+            break;
+        }
+    }
+    None
+}
+
+fn source_lines(path: &str) -> Vec<String> {
+    fs::read_to_string(path).map_or_else(|_| Vec::new(), |s| s.lines().map(str::to_owned).collect())
+}
+
+fn declared_parameters(header: &str) -> Vec<String> {
+    header
+        .strip_prefix('<')
+        .and_then(|s| split_top_level(s, ">"))
+        .into_iter()
+        .flat_map(|(params, _)| fields(params, ","))
+        .filter_map(|decl| {
+            let decl = decl.strip_prefix("const ").unwrap_or(decl);
+            let name = decl.split([':', '=']).next()?.trim();
+            IDENTIFIER.is_match(name).then(|| name.to_owned())
+        })
+        .collect()
 }
 
 fn matches_name(callee: &str, body: &Signature<'_>) -> bool {
@@ -383,8 +551,8 @@ fn matches_name(callee: &str, body: &Signature<'_>) -> bool {
     };
     if let Some((target, trait_name)) = trait_parts(scope) {
         return !body.trait_name.is_empty()
-            && same_spelling(outer(target), &body.receiver)
-            && same_spelling(outer(trait_name), &body.trait_name);
+            && same_spelling(outer(target), outer(&body.receiver))
+            && same_spelling(outer(trait_name), outer(&body.trait_name));
     }
     if let Some((module, receiver)) = scope.split_once("::<impl ") {
         let Some(receiver) = receiver.strip_suffix('>') else {
@@ -401,11 +569,11 @@ fn matches_name(callee: &str, body: &Signature<'_>) -> bool {
                     .first()
                     .is_some_and(|ty| same_spelling(receiver, unborrow(ty)))
             } else {
-                same_spelling(outer(receiver), &body.receiver)
+                same_spelling(outer(receiver), outer(&body.receiver))
             };
     }
     if !body.receiver.is_empty() {
-        return body.trait_name.is_empty() && same_spelling(outer(scope).trim_end_matches("::"), &body.receiver);
+        return body.trait_name.is_empty() && same_spelling(outer(scope).trim_end_matches("::"), outer(&body.receiver));
     }
     method == "from_args"
         && PATH.is_match(scope)
@@ -431,47 +599,6 @@ fn trait_parts(scope: &str) -> Option<(&str, &str)> {
     split_top_level(scope.strip_prefix('<')?.strip_suffix('>')?, " as ")
 }
 
-fn checked_parameter(formal: &str, actual: &str, owners: &Owners) -> bool {
-    tracks_parameter(formal, actual) && owners.may_own(formal.strip_prefix("&mut ").unwrap_or(formal), true)
-}
-
-fn tracks_parameter(formal: &str, actual: &str) -> bool {
-    let array = |ty| split_top_level(bracket_contents(ty)?, ";");
-    same_spelling(formal, actual)
-        || (array(formal)
-            .zip(array(actual))
-            .is_some_and(|((element, constant), (actual, length))| {
-                generic_parameter(constant)
-                    && !length.is_empty()
-                    && length.bytes().all(|byte| byte.is_ascii_digit())
-                    && tracks_parameter(element, actual)
-            }))
-}
-
-pub(super) fn same_shape(formal: &str, actual: &str) -> bool {
-    if same_spelling(formal, actual) {
-        return true;
-    }
-    if generic_parameter(formal) || formal.starts_with("impl ") {
-        return !actual.is_empty();
-    }
-    for borrow in ["&mut ", "&"] {
-        if let Some(formal) = formal.strip_prefix(borrow) {
-            return actual
-                .strip_prefix(borrow)
-                .is_some_and(|actual| same_shape(formal, actual));
-        }
-    }
-    let Some(((formal, left), (actual, right))) = generic(formal).zip(generic(actual)) else {
-        return false;
-    };
-    if !same_spelling(formal, actual) {
-        return false;
-    }
-    let mut right = fields(right, ",");
-    fields(left, ",").all(|a| right.next().is_some_and(|b| same_shape(a, b))) && right.next().is_none()
-}
-
 fn outer(ty: &str) -> &str {
     ty.split('<').next().unwrap_or("").trim()
 }
@@ -480,9 +607,6 @@ fn unborrow(ty: &str) -> &str {
 }
 fn bracket_contents(ty: &str) -> Option<&str> {
     ty.strip_prefix('[')?.strip_suffix(']')
-}
-fn generic_parameter(ty: &str) -> bool {
-    ty.len() == 1 && ty.as_bytes()[0].is_ascii_uppercase()
 }
 fn lookup<'a>(map: &'a HashMap<&str, Vec<usize>>, method: &str) -> &'a [usize] {
     map.get(method).map_or(&[], Vec::as_slice)

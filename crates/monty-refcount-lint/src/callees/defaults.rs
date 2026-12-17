@@ -4,28 +4,26 @@ use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
     fs,
-    sync::LazyLock,
 };
 
 use proc_macro2::LineColumn;
-use regex::Regex;
 use syn::{Item, ItemTrait, ReceiverKind, TraitItem, Visibility};
 
-use super::{Callees, Signature, call_stem, checked_parameter, lookup, outer, same_shape, trait_parts};
+use super::{Bindings, Callees, Signature, call_stem, lookup, outer, trait_parts};
 use crate::{
-    Body, BodyKind, Mir,
+    Body, Call, Mir, OperandKind,
     flow::local_mentions,
+    instances::Instance,
     policy::SourceSpan,
     syntax::fields,
-    types::{Owners, basename, generic, mutable_borrow, regex, same_spelling},
+    types::{Locals, Owners, basename, generic, mutable_borrow, place_type, same_spelling, type_tokens},
 };
-
-static SELF: LazyLock<Regex> = LazyLock::new(|| regex(r"\bSelf\b"));
 
 pub(super) struct Dispatch<'a> {
     pub(super) id: usize,
-    target: &'a str,
+    target: String,
     method: &'a str,
+    self_loan: bool,
     // Concrete receiver types checked in each implementation to which the default lends `self`.
     loans: Option<Vec<&'a str>>,
 }
@@ -46,7 +44,7 @@ impl Dispatch<'_> {
             && body
                 .parameters
                 .first()
-                .is_some_and(|ty| same_spelling(ty, &SELF.replace(formal, self.target)))
+                .is_some_and(|ty| Bindings::with_self(&[], &self.target).matches(formal, ty))
     }
 
     /// In open dispatch, this proves an argument arrives in an independently scanned owner slot
@@ -54,13 +52,16 @@ impl Dispatch<'_> {
     pub(super) fn forwards(
         &self,
         callees: &Callees<'_>,
+        callee: &str,
         args: &[(Cow<'_, str>, bool)],
         result: &str,
         owners: &Owners,
     ) -> bool {
         let default = &callees.signatures[self.id];
-        let instantiate = |ty| SELF.replace_all(ty, self.target);
-        if args.len() != default.parameters.len() || !same_shape(&instantiate(default.result), result) {
+        let Some(mut bindings) = default.bindings(callee, Some(&self.target)) else {
+            return false;
+        };
+        if args.len() != default.parameters.len() || !bindings.matches(default.result, result) {
             return false;
         }
         args.iter()
@@ -68,24 +69,65 @@ impl Dispatch<'_> {
             .enumerate()
             .all(|(i, ((actual, tracked), formal))| {
                 if !tracked {
-                    return if matches!(*formal, "Self" | "&Self" | "&mut Self") {
-                        same_spelling(&instantiate(formal), actual)
+                    return if actual.is_empty() {
+                        !formal.contains("Self")
                     } else {
-                        actual.is_empty() || same_shape(&instantiate(formal), actual)
+                        bindings.matches(formal, actual)
                     };
                 }
                 let checked_loan = i == 0
                     && *formal == "&mut Self"
-                    && mutable_borrow(actual).is_some_and(|ty| same_spelling(ty, self.target))
+                    && mutable_borrow(actual).is_some_and(|ty| same_spelling(ty, &self.target))
                     && self
                         .loans
                         .as_ref()
                         .is_some_and(|types| types.iter().all(|ty| owners.may_own(ty, true)));
-                (checked_parameter(formal, actual, owners) || checked_loan)
+                (bindings.matches(formal, actual) && default.checked_parameter(formal, actual, owners) || checked_loan)
                     && implementations(callees, self.method).all(|other| {
-                        other.parameters.len() != args.len() || checked_parameter(other.parameters[i], actual, owners)
+                        other.parameters.len() != args.len()
+                            || other.checked_parameter(other.parameters[i], actual, owners)
                     })
             })
+    }
+}
+
+impl Callees<'_> {
+    /// Hand off a loan only to a unique local body whose ownership-relevant types can be instantiated.
+    pub(crate) fn loan_instance(
+        &self,
+        mir: &Mir<'_>,
+        call: &Call<'_>,
+        result: &str,
+        locals: &Locals<'_>,
+        owners: &Owners,
+        moves: &[(&str, Cow<'_, str>)],
+    ) -> Option<Instance> {
+        let dispatch = self.defaults.get(call.callee)?;
+        let sig = &self.signatures[dispatch.id];
+        if !dispatch.self_loan || !dispatch.unoverridden(self) || !owners.may_own(&dispatch.target, false) {
+            return None;
+        }
+        let args = mir.arguments(call);
+        if args.len() != sig.parameters.len() || !moves.iter().all(|(p, _)| args.iter().any(|a| a.text == *p)) {
+            return None;
+        }
+        let types: Vec<_> = args.iter().map(|a| place_type(a.text, locals)).collect();
+        let mut bindings = sig.bindings(call.callee, Some(&dispatch.target))?;
+        if !bindings.matches(sig.result, result)
+            || !args.iter().zip(&types).zip(&sig.parameters).all(|((arg, ty), formal)| {
+                if ty.is_empty() {
+                    arg.kind == OperandKind::Constant && !type_tokens(formal).any(|t| t == "Self")
+                } else {
+                    bindings.matches(formal, ty)
+                }
+            })
+        {
+            return None;
+        }
+        Some(Instance {
+            body: sig.name.to_owned(),
+            witness: bindings.get("Self")?.to_owned(),
+        })
     }
 }
 
@@ -96,20 +138,16 @@ fn implementations<'s, 'a>(callees: &'s Callees<'a>, method: &str) -> impl Itera
         .map(|&id| &callees.signatures[id])
 }
 
-pub(super) fn collect<'a>(mir: &Mir<'a>, callees: &Callees<'a>) -> HashMap<&'a str, Dispatch<'a>> {
-    let mut bodies = HashMap::new();
-    for body in &mir.bodies {
-        if let BodyKind::Function { name, ctfe: false } = body.kind {
-            bodies.entry(name).and_modify(|slot| *slot = None).or_insert(Some(body));
-        }
-    }
+pub(super) fn collect<'a, 'n>(
+    mir: &Mir<'a>,
+    callees: &Callees<'a>,
+    bodies: &HashMap<&str, Option<&Body<'a>>>,
+    names: impl Iterator<Item = &'n str>,
+) -> HashMap<String, Dispatch<'a>> {
     let mut declarations = HashMap::new();
     let mut sources = HashMap::new();
-    let names: HashSet<_> = mir
-        .calls
-        .iter()
-        .map(|call| call.callee)
-        .filter(|name| name.starts_with('<'))
+    let names: HashSet<_> = names
+        .filter(|name| name.starts_with('<') && !callees.defaults.contains_key(*name))
         .collect();
     names
         .into_iter()
@@ -125,7 +163,7 @@ pub(super) fn collect<'a>(mir: &Mir<'a>, callees: &Callees<'a>) -> HashMap<&'a s
             };
             let sig = &callees.signatures[id];
             let body = bodies.get(sig.name).copied().flatten()?;
-            let required = declarations
+            let (required, self_loan) = declarations
                 .entry(id)
                 .or_insert_with(|| required_methods(mir, body, basename(trait_path), method, &mut sources))
                 .as_ref()?;
@@ -133,11 +171,12 @@ pub(super) fn collect<'a>(mir: &Mir<'a>, callees: &Callees<'a>) -> HashMap<&'a s
                 .then(|| receiver_loans(mir, body, trait_ty, target, required, callees))
                 .flatten();
             Some((
-                name,
+                name.to_owned(),
                 Dispatch {
                     id,
-                    target,
-                    method,
+                    target: target.to_owned(),
+                    method: sig.name.rsplit_once("::")?.1,
+                    self_loan: *self_loan,
                     loans,
                 },
             ))
@@ -153,7 +192,7 @@ fn required_methods(
     trait_name: &str,
     method: &str,
     sources: &mut HashMap<String, Vec<ItemTrait>>,
-) -> Option<HashSet<String>> {
+) -> Option<(HashSet<String>, bool)> {
     mir.view(body)
         .normal_statements()
         .filter_map(|row| SourceSpan::parse(row.source_span?))
@@ -163,18 +202,17 @@ fn required_methods(
                 column: span.column.checked_sub(1)?,
             };
             let traits = sources.entry(span.path).or_insert_with_key(|path| private_traits(path));
-            let defines_default = |member: &TraitItem| {
-                let TraitItem::Fn(f) = member else { return false };
-                f.sig.ident == method
-                    && f.default.as_ref().is_some_and(|body| {
-                        let span = body.brace_token.span;
-                        (span.open().start()..span.close().end()).contains(&start)
-                    })
-            };
-            let item = traits
-                .iter()
-                .find(|item| item.ident == trait_name && item.items.iter().any(defines_default))?;
-            Some(item.items.iter().filter_map(required_loan_method).collect())
+            let item = traits.iter().find(|item| item.ident == trait_name)?;
+            let method = item.items.iter().find_map(|m| {
+                let TraitItem::Fn(f) = m else { return None };
+                let span = f.default.as_ref()?.brace_token.span;
+                (f.sig.ident == method && (span.open().start()..span.close().end()).contains(&start)).then_some(f)
+            })?;
+            let self_loan = method.sig.receiver().is_none()
+                && method.sig.generics.params.is_empty()
+                && item.generics.params.is_empty()
+                && Instance::supports(mir.view(body));
+            Some((item.items.iter().filter_map(required_loan_method).collect(), self_loan))
         })
 }
 

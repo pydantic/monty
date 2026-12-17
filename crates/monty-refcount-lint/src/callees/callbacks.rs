@@ -6,7 +6,7 @@ use std::{
 
 use regex::Regex;
 
-use super::{Callees, call_stem, lookup, matches_name, same_shape, tracks_parameter};
+use super::{Bindings, Callees, call_stem, lookup, matches_name};
 use crate::{
     Block, Body, Call, EdgeKind, Mir, Operand, OperandKind, Statement, StatementKind,
     flow::{local_mentions, normal_targets},
@@ -269,7 +269,7 @@ impl<'a> Callees<'a> {
         let candidates = lookup(&self.closures, mapper);
         !candidates.is_empty() && candidates.iter().all(|&id| {
             let body = &self.signatures[id];
-            matches!(body.parameters.as_slice(), [closure, formal] if closure.strip_prefix("&mut ").unwrap_or(closure) == mapper && tracks_parameter(formal, payload))
+            matches!(body.parameters.as_slice(), [closure, formal] if closure.strip_prefix("&mut ").unwrap_or(closure) == mapper && same_spelling(formal, payload))
                 && same_spelling(body.result, element)
         })
     }
@@ -341,17 +341,22 @@ impl<'a> Callees<'a> {
             return false;
         }
         let (first, second) = self.candidates(stem);
+        let types: Vec<_> = args.iter().map(|arg| place_type(arg.text, locals)).collect();
         let mut candidates = first
             .iter()
             .chain(second.iter().filter(|id| !first.contains(id)))
             .filter(|&&id| {
                 let body = &self.signatures[id];
+                let Some(mut bindings) = body.bindings(invoke.callee, None) else {
+                    return false;
+                };
                 body.parameters.len() == args.len()
                     && matches_name(stem, body)
-                    && body.parameters.iter().zip(args).enumerate().all(|(i, (formal, arg))| {
-                        let actual = place_type(arg.text, locals);
-                        i == index || actual.is_empty() || same_shape(formal, &actual)
-                    })
+                    && body
+                        .parameters
+                        .iter()
+                        .zip(&types)
+                        .all(|(formal, actual)| actual.is_empty() || bindings.matches(formal, actual))
             });
         candidates
             .next()
@@ -419,8 +424,8 @@ impl<'a> Callees<'a> {
             let candidates = lookup(&self.closures, closure);
             return !candidates.is_empty() && candidates.iter().all(|&id| {
                 let body = &self.signatures[id];
-                matches!(body.parameters.as_slice(), [first, second] if *first == closure && tracks_parameter(second, payload) && owners.may_own(second, false))
-                    && same_shape(body.result, output)
+                matches!(body.parameters.as_slice(), [first, second] if *first == closure && same_spelling(second, payload) && owners.may_own(second, false))
+                    && Bindings::new(&body.vars).matches(body.result, output)
             });
         }
         let item = mapper.text;
@@ -443,8 +448,9 @@ impl<'a> Callees<'a> {
         let second = lookup(&self.methods, stem.rsplit("::").next().unwrap_or(stem));
         first.iter().chain(second.iter().filter(|id| !first.contains(id))).filter(|&&id| {
             let body = &self.signatures[id];
-            matches!(body.parameters.as_slice(), [formal] if tracks_parameter(formal, payload) && owners.may_own(formal, false))
-                && same_spelling(body.result, output) && matches_name(stem, body)
+            let Some(mut bindings) = body.bindings(item, None) else { return false };
+            matches!(body.parameters.as_slice(), [formal] if same_spelling(formal, payload) && owners.may_own(formal, false) && bindings.matches(formal, payload))
+                && bindings.matches(body.result, output) && matches_name(stem, body)
         }).take(2).count() == 1
     }
 }
