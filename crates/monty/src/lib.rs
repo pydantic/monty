@@ -21,6 +21,7 @@ mod hash;
 mod heap_data;
 mod identity;
 mod intern;
+mod json_buffer;
 mod modules;
 mod name_map;
 mod namespace;

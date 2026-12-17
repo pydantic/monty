@@ -130,7 +130,8 @@ ahash = { version = "0.8.0", features = ["serde"] }
 indexmap = "2"
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
-jiter = { version = "0.20.1" }
+# TEMPORARY: unreleased `JsonWriter` API (pydantic/jiter#381, #383)
+jiter = { git = "https://github.com/pydantic/jiter", branch = "writer-format" }
 # the `# /// monty` fixture headers (monty-fixture)
 toml = "1"
 # CBOR codec for session dumps; see crates/monty/src/dump_format.rs for versioning rules.
