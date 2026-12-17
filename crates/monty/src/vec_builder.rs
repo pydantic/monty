@@ -46,8 +46,21 @@ impl<'t, T> VecBuilder<'t, T> {
         Ok(())
     }
 
+    pub(crate) fn as_slice(&self) -> &[T] {
+        &self.inner
+    }
+
     pub(crate) fn as_mut_slice(&mut self) -> &mut [T] {
         &mut self.inner
+    }
+
+    /// The length the vector can reach without another tracker check.
+    pub(crate) fn capacity(&self) -> usize {
+        self.inner.capacity()
+    }
+
+    pub(crate) fn truncate(&mut self, len: usize) {
+        self.inner.truncate(len);
     }
 
     pub(crate) fn into_vec(self) -> Vec<T> {
@@ -55,7 +68,7 @@ impl<'t, T> VecBuilder<'t, T> {
     }
 
     #[inline]
-    fn reserve(&mut self, additional: usize) -> RunResult<()> {
+    pub(crate) fn reserve(&mut self, additional: usize) -> RunResult<()> {
         if additional <= self.inner.capacity() - self.inner.len() {
             Ok(())
         } else {

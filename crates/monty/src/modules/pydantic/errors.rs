@@ -34,7 +34,7 @@ use crate::{
     intern::StaticStrings,
     modules::pydantic::{
         catalogue::ErrorType,
-        json_writer::{InfNan, JsonWriter},
+        json_writer::{InfNan, JsonDocument},
         snapshot::{Snapshotter, restore_value, str_string, try_repr_string, type_name},
     },
     py_attrs::PyAttrs,
@@ -621,47 +621,46 @@ fn errors_json(
     includes: &Includes,
     vm: &mut VM<'_>,
 ) -> RunResult<Value> {
-    let mut writer = JsonWriter::new(indent, InfNan::Constants, vm.heap.tracker());
-    writer.begin_array()?;
-    for (index, line) in data.line_errors.iter().enumerate() {
-        vm.heap.tracker().check_memory_time_every(index)?;
-        writer.element()?;
-        writer.begin_object()?;
-        writer.key("type")?;
-        writer.string(&line.error_type)?;
-        writer.key("loc")?;
+    let tracker = vm.heap.tracker();
+    let text = JsonDocument::new(indent, tracker).write(InfNan::Constants, |writer| {
         writer.begin_array()?;
-        for item in &line.loc {
-            writer.element()?;
-            match item {
-                LocItem::Key(key) => writer.string(key)?,
-                LocItem::Index(index) => writer.int(*index)?,
-            }
-        }
-        writer.end_array()?;
-        writer.key("msg")?;
-        writer.string(&line.msg)?;
-        if includes.input {
-            writer.key("input")?;
-            writer.object(&line.input)?;
-        }
-        if includes.context && !line.ctx.is_empty() {
-            writer.key("ctx")?;
+        for (index, line) in data.line_errors.iter().enumerate() {
+            tracker.check_memory_time_every(index)?;
             writer.begin_object()?;
-            for (name, value) in &line.ctx {
-                writer.key(name)?;
-                writer.object(value)?;
+            writer.key("type")?;
+            writer.string(&line.error_type)?;
+            writer.key("loc")?;
+            writer.begin_array()?;
+            for item in &line.loc {
+                match item {
+                    LocItem::Key(key) => writer.string(key)?,
+                    LocItem::Index(index) => writer.int(*index)?,
+                }
+            }
+            writer.end_array()?;
+            writer.key("msg")?;
+            writer.string(&line.msg)?;
+            if includes.input {
+                writer.key("input")?;
+                writer.object(&line.input)?;
+            }
+            if includes.context && !line.ctx.is_empty() {
+                writer.key("ctx")?;
+                writer.begin_object()?;
+                for (name, value) in &line.ctx {
+                    writer.key(name)?;
+                    writer.object(value)?;
+                }
+                writer.end_object()?;
+            }
+            if includes.url {
+                writer.key("url")?;
+                writer.string(&format!("{ERROR_URL_PREFIX}{}", line.error_type))?;
             }
             writer.end_object()?;
         }
-        if includes.url {
-            writer.key("url")?;
-            writer.string(&format!("{ERROR_URL_PREFIX}{}", line.error_type))?;
-        }
-        writer.end_object()?;
-    }
-    writer.end_array()?;
-    let text = writer.finish()?;
+        writer.end_array()
+    })?;
     Ok(Value::from_str(text, vm.heap))
 }
 

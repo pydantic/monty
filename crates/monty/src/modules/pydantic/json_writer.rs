@@ -2,16 +2,17 @@
 //! forms and errors pydantic's JSON mode shares between `dump_json`,
 //! `dump_python(mode='json')` and `ValidationError.json()`.
 //!
-//! pydantic-core serialises through `serde_json`, so this writer follows its
-//! rules rather than the `json` module's: compact separators (`,` and `:`),
-//! `serde_json`'s pretty layout under `indent`, non-ASCII text left as UTF-8,
-//! control characters escaped as `\uXXXX` save the short forms `\b \f \n \r \t`,
-//! floats in `zmij`'s shortest form and `null` for an infinite or NaN float.
-//! Output grows through a [`StringBuilder`], so an oversized document fails
-//! softly at the resource limit.
+//! pydantic-core serialises through `serde_json`, and jiter's writer follows
+//! the same rules rather than the `json` module's: compact separators (`,` and
+//! `:`), `serde_json`'s pretty layout under `indent`, non-ASCII text left as
+//! UTF-8, control characters escaped as `\uXXXX` save the short forms
+//! `\b \f \n \r \t`, floats in their shortest form and `null` for an infinite
+//! or NaN float. Output grows through a [`TrackedJson`], so an oversized
+//! document fails softly at the resource limit.
 
-use std::{fmt, mem, str};
+use std::{fmt, str};
 
+use jiter::{CompactFormat, CustomFormat, JsonWriter as Writer, PrettyFormat};
 use monty_types::{
     FormatFloat, MontyObject, ObjectRef, ResourceTracker,
     unstable::{self, MontyNode, NodeId},
@@ -20,6 +21,7 @@ use num_bigint::BigInt;
 
 use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    json_buffer::TrackedJson,
     modules::pydantic::iso,
     string_builder::StringBuilder,
     types::long_int::check_bigint_str_digits_limit,
@@ -44,30 +46,23 @@ const MAX_JSON_INTEGER_BITS: u64 = 128 * 1024;
 /// What `ValidationError.json()` writes for a value its recursion guard stops.
 const RECURSION_PLACEHOLDER: &str = "...";
 
-/// Accumulates one JSON document.
-pub(crate) struct JsonWriter<'t> {
-    out: StringBuilder<'t>,
+/// The buffer and layout of one JSON document, which [`write`](Self::write) fills.
+pub(crate) struct JsonDocument<'t> {
+    out: TrackedJson<'t>,
     tracker: &'t ResourceTracker,
-    key_steps: usize,
     /// Spaces per nesting level, `None` for compact output.
     indent: Option<usize>,
-    inf_nan: InfNan,
     /// Escape every non-ASCII character as `\uXXXX` (`ensure_ascii=True`).
     ensure_ascii: bool,
-    /// One flag per open container, innermost last: whether it has had a member written.
-    has_member: Vec<bool>,
 }
 
-impl<'t> JsonWriter<'t> {
-    pub(crate) fn new(indent: Option<usize>, inf_nan: InfNan, tracker: &'t ResourceTracker) -> Self {
+impl<'t> JsonDocument<'t> {
+    pub(crate) fn new(indent: Option<usize>, tracker: &'t ResourceTracker) -> Self {
         Self {
-            out: StringBuilder::new(tracker),
+            out: TrackedJson::new(tracker),
             tracker,
-            key_steps: 0,
             indent,
-            inf_nan,
             ensure_ascii: false,
-            has_member: Vec::new(),
         }
     }
 
@@ -77,21 +72,87 @@ impl<'t> JsonWriter<'t> {
         self
     }
 
-    /// The finished document.
-    pub(crate) fn finish(self) -> RunResult<String> {
-        self.out.finish_raw()
+    /// Returns the document that `fill` writes.
+    pub(crate) fn write(
+        mut self,
+        inf_nan: InfNan,
+        fill: impl FnOnce(&mut JsonWriter<'_, 't>) -> RunResult<()>,
+    ) -> RunResult<String> {
+        // Only an escaping writer takes its indentation as text.
+        let spaces = match self.indent {
+            Some(indent) if self.ensure_ascii => {
+                let mut spaces = StringBuilder::with_capacity(indent, self.tracker)?;
+                spaces.push_repeated(' ', indent)?;
+                spaces.finish_raw()?
+            }
+            _ => String::new(),
+        };
+        let layout = match (self.ensure_ascii, self.indent) {
+            (false, None) => Layout::Compact(Writer::new(&mut self.out)),
+            (false, Some(indent)) => Layout::Pretty(Writer::pretty(&mut self.out, indent)),
+            (true, None) => Layout::Escaped(Writer::with_format(
+                &mut self.out,
+                CustomFormat::new().ensure_ascii(true),
+            )),
+            (true, Some(_)) => Layout::Escaped(Writer::with_format(
+                &mut self.out,
+                CustomFormat::new()
+                    .separators(",", ": ")
+                    .indent(&spaces)
+                    .ensure_ascii(true),
+            )),
+        };
+        let mut writer = JsonWriter {
+            layout,
+            tracker: self.tracker,
+            key_steps: 0,
+            inf_nan,
+        };
+        let result = fill(&mut writer);
+        each_layout!(writer.layout, writer => writer.finish());
+        result?;
+        Ok(self.out.into_string())
     }
+}
 
+/// jiter's writer in the layout a document asked for, each a type of its own.
+enum Layout<'a, 't> {
+    Compact(Writer<'a, CompactFormat, TrackedJson<'t>>),
+    Pretty(Writer<'a, PrettyFormat, TrackedJson<'t>>),
+    Escaped(Writer<'a, CustomFormat<'a>, TrackedJson<'t>>),
+}
+
+/// Evaluates `$call` with `$writer` bound to the jiter writer of `$layout`.
+macro_rules! each_layout {
+    ($layout:expr, $writer:ident => $call:expr) => {
+        match $layout {
+            Layout::Compact($writer) => $call,
+            Layout::Pretty($writer) => $call,
+            Layout::Escaped($writer) => $call,
+        }
+    };
+}
+use each_layout;
+
+/// Writes the values of one JSON document, in document order.
+pub(crate) struct JsonWriter<'a, 't> {
+    layout: Layout<'a, 't>,
+    tracker: &'t ResourceTracker,
+    key_steps: usize,
+    inf_nan: InfNan,
+}
+
+impl JsonWriter<'_, '_> {
     pub(crate) fn null(&mut self) -> RunResult<()> {
-        Ok(self.out.push_str("null")?)
+        each_layout!(&mut self.layout, writer => writer.write_null())
     }
 
     pub(crate) fn bool(&mut self, value: bool) -> RunResult<()> {
-        Ok(self.out.push_str(bool_text(value))?)
+        each_layout!(&mut self.layout, writer => writer.write_bool(value))
     }
 
     pub(crate) fn int(&mut self, value: i64) -> RunResult<()> {
-        Ok(self.out.push_str(itoa::Buffer::new().format(value))?)
+        each_layout!(&mut self.layout, writer => writer.write_i64(value))
     }
 
     pub(crate) fn bigint(&mut self, value: &BigInt) -> RunResult<()> {
@@ -103,86 +164,47 @@ impl<'t> JsonWriter<'t> {
             };
             return Err(surface.serde_error(format_args!("integer exceeds {MAX_JSON_INTEGER_BITS}-bit limit")));
         }
-        Ok(self.out.push_str(&value.to_string())?)
+        self.raw(&value.to_string())
     }
 
     /// A float in `serde_json`'s form; a non-finite one follows [`InfNan`].
     pub(crate) fn float(&mut self, value: f64) -> RunResult<()> {
         if value.is_finite() {
-            Ok(self.out.push_str(zmij::Buffer::new().format_finite(value))?)
+            each_layout!(&mut self.layout, writer => writer.write_f64(value))
         } else if self.inf_nan == InfNan::Null {
             self.null()
         } else if value.is_nan() {
-            Ok(self.out.push_str("NaN")?)
+            self.raw("NaN")
         } else if value.is_sign_negative() {
-            Ok(self.out.push_str("-Infinity")?)
+            self.raw("-Infinity")
         } else {
-            Ok(self.out.push_str("Infinity")?)
+            self.raw("Infinity")
         }
     }
 
     pub(crate) fn string(&mut self, value: &str) -> RunResult<()> {
-        self.out.push('"')?;
-        let mut start = 0;
-        for (index, c) in value.char_indices() {
-            let escape: &str = match c {
-                '"' => "\\\"",
-                '\\' => "\\\\",
-                '\n' => "\\n",
-                '\r' => "\\r",
-                '\t' => "\\t",
-                '\u{8}' => "\\b",
-                '\u{c}' => "\\f",
-                '\0'..='\u{1f}' => "",
-                _ if self.ensure_ascii && !c.is_ascii() => "",
-                _ => continue,
-            };
-            self.out.push_str(&value[start..index])?;
-            if escape.is_empty() {
-                // `\uXXXX`, as a surrogate pair past the BMP.
-                let mut units = [0u16; 2];
-                for unit in c.encode_utf16(&mut units) {
-                    self.out.push_str("\\u")?;
-                    for shift in [12, 8, 4, 0] {
-                        self.out.push(HEX[usize::from((*unit >> shift) & 0xf)] as char)?;
-                    }
-                }
-            } else {
-                self.out.push_str(escape)?;
-            }
-            start = index + c.len_utf8();
-        }
-        self.out.push_str(&value[start..])?;
-        Ok(self.out.push('"')?)
+        each_layout!(&mut self.layout, writer => writer.write_str(value))
     }
 
     pub(crate) fn begin_array(&mut self) -> RunResult<()> {
-        self.begin('[')
+        each_layout!(&mut self.layout, writer => writer.start_array())
     }
 
     pub(crate) fn end_array(&mut self) -> RunResult<()> {
-        self.end(']')
+        each_layout!(&mut self.layout, writer => writer.end_array())
     }
 
     pub(crate) fn begin_object(&mut self) -> RunResult<()> {
-        self.begin('{')
+        each_layout!(&mut self.layout, writer => writer.start_object())
     }
 
     pub(crate) fn end_object(&mut self) -> RunResult<()> {
-        self.end('}')
-    }
-
-    /// Starts an array element: the separator and, when indenting, the newline
-    /// and indentation that precede it.
-    pub(crate) fn element(&mut self) -> RunResult<()> {
-        self.member_start()
+        each_layout!(&mut self.layout, writer => writer.end_object())
     }
 
     /// Writes an object key and its separator, leaving the value to the caller.
     pub(crate) fn key(&mut self, key: &str) -> RunResult<()> {
-        self.member_start()?;
-        self.string(key)?;
-        Ok(self.out.push_str(if self.indent.is_some() { ": " } else { ":" })?)
+        each_layout!(&mut self.layout, writer => writer.write_key(key))
     }
 
     /// Writes a `ValidationError` payload value as pydantic's `json()` does:
@@ -193,38 +215,9 @@ impl<'t> JsonWriter<'t> {
         self.node(value.as_ref(), 1)
     }
 
-    fn begin(&mut self, open: char) -> RunResult<()> {
-        self.out.push(open)?;
-        self.has_member.push(false);
-        Ok(())
-    }
-
-    fn end(&mut self, close: char) -> RunResult<()> {
-        if self.has_member.pop().unwrap_or(false) {
-            self.newline()?;
-        }
-        Ok(self.out.push(close)?)
-    }
-
-    fn member_start(&mut self) -> RunResult<()> {
-        let first = match self.has_member.last_mut() {
-            Some(flag) => !mem::replace(flag, true),
-            None => true,
-        };
-        if !first {
-            self.out.push(',')?;
-        }
-        self.newline()
-    }
-
-    /// Under `indent`, a newline followed by the current level's indentation.
-    fn newline(&mut self) -> RunResult<()> {
-        if let Some(indent) = self.indent {
-            self.out.push('\n')?;
-            self.out
-                .push_repeated(' ', self.has_member.len().saturating_mul(indent))?;
-        }
-        Ok(())
+    /// Writes ASCII text that is already a JSON value.
+    fn raw(&mut self, json: &str) -> RunResult<()> {
+        each_layout!(&mut self.layout, writer => writer.write_raw_ascii(json.as_bytes()))
     }
 
     /// One payload node, `depth` inferred values down.
@@ -262,7 +255,6 @@ impl<'t> JsonWriter<'t> {
     fn array(&mut self, holder: ObjectRef<'_>, items: &[NodeId], depth: usize) -> RunResult<()> {
         self.begin_array()?;
         for item in items {
-            self.element()?;
             self.node(unstable::child(holder, *item), depth + 1)?;
         }
         self.end_array()
@@ -304,8 +296,6 @@ impl<'t> JsonWriter<'t> {
         Ok(())
     }
 }
-
-const HEX: &[u8; 16] = b"0123456789abcdef";
 
 /// The text pydantic writes for a scalar node with no JSON type of its own:
 /// ISO text, a complex's parts, an exception's message, `str()` of the rest.
