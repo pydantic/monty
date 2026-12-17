@@ -9,7 +9,7 @@
 use std::fmt::Write;
 
 use insta::assert_snapshot;
-use monty::{Dump, MontyRun, RunProgress, Session, SessionRef, dump};
+use monty::{Dump, MontyRepl, MontyRun, RunProgress, Session, SessionRef, dump};
 use monty_types::{
     CompileOptions, MontyException, MontyObject, MontyType, NameLookupResult, PrintWriter, ResourceTracker,
 };
@@ -41,6 +41,25 @@ fn resolve_name_lookups(mut progress: RunProgress) -> Result<RunProgress, MontyE
         )?;
     }
     Ok(progress)
+}
+
+/// An exhausted iterator dumped on a 64-bit host must still fit a wasm32 index.
+#[test]
+fn exhausted_bytes_iterator_keeps_its_position() {
+    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        "it = iter(b'abc')\nlist(it)\nassert next(it, None) is None",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+    let state = to_value(&repl).unwrap();
+    let index = state["heap"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|entry| entry["D"]["BytesIterator"]["index"].as_u64());
+    assert_eq!(index, Some(3));
 }
 
 // === MontyRun round-trip tests ===

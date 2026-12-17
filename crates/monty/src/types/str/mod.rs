@@ -19,6 +19,7 @@ pub use monty_types::{StringRepr, string_repr_fmt};
 use self::fast_offsets::Anchor;
 use super::{
     Bytes, CmpOrder, Dict, PyTrait,
+    bytes::contains_subsequence,
     unicode_type::{casefold, is_space, lowercase, map_case, type_record, uppercase},
     unicode_type_data::TypeRecord,
 };
@@ -2124,7 +2125,7 @@ pub(crate) fn str_isidentifier(s: &str) -> bool {
 /// A non-str probe reports its own type, as CPython does.
 pub(crate) fn str_contains(container_str: &str, item: &Value, vm: &VM<'_>) -> RunResult<bool> {
     if let Some(text) = item.as_str_heap(vm.heap, vm.interns) {
-        Ok(super::bytes::contains_subsequence(
+        Ok(contains_subsequence(
             container_str.as_bytes(),
             text.as_bytes(),
             vm.heap.tracker(),

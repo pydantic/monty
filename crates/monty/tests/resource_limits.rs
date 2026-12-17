@@ -1695,6 +1695,25 @@ s.splitlines()
     assert_timeout_in_builtin(code, "bytes.splitlines()");
 }
 
+/// A single long line must poll even when no line break triggers a per-line check.
+#[test]
+fn timeout_in_bytes_splitlines_single_line() {
+    let code = "data = b'a' * 131_072\nprint('start')\ndata.splitlines()\nprint('done')";
+    let mut run = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let budget = Duration::from_millis(50);
+    let tracker = ResourceTracker::new(ResourceLimits::default().max_feed_duration(budget));
+    let mut printed = CpuConsumingOutput {
+        output: String::new(),
+        burn: Some(budget * 2),
+    };
+    let exc = run
+        .run(vec![], tracker, PrintWriter::Callback(&mut printed))
+        .unwrap_err();
+    assert_eq!(exc.exc_type(), ExcType::TimeoutError);
+    // The final budget check would also raise, but only after printing "done".
+    assert_eq!(printed.output, "start\n");
+}
+
 /// Test that `bytes.translate()` on large bytes respects the time limit even on the no-op path.
 #[test]
 fn timeout_in_bytes_translate() {
@@ -2978,6 +2997,17 @@ fn bytes_expandtabs_respects_max_memory() {
     let tracker = ResourceTracker::new(ResourceLimits::default().max_memory(10_000));
     let err = ex.run(vec![], tracker, PrintWriter::Stdout).unwrap_err();
     assert_eq!(err.exc_type(), ExcType::MemoryError);
+}
+
+/// Padding must report an allocation failure even when no memory limit is configured.
+#[test]
+fn bytes_padding_unaddressable_width_is_a_memory_error() {
+    for method in ["center", "ljust", "rjust", "zfill"] {
+        let code = format!("b'x'.{method}(2**62)");
+        let mut ex = MontyRun::new(code.clone(), "test.py", vec![], CompileOptions::default()).unwrap();
+        let exc = ex.run_no_limits(vec![]).unwrap_err();
+        assert_eq!(exc.exc_type(), ExcType::MemoryError, "{code}");
+    }
 }
 
 /// An oversized `to_bytes` length raises `MemoryError` instead of aborting on allocation.
