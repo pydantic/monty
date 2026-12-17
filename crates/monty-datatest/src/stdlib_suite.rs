@@ -72,6 +72,7 @@ struct Manifest {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct SuitePolicy {
+    isolated: bool,
     exclude: BTreeMap<String, String>,
 }
 
@@ -138,21 +139,25 @@ pub(crate) fn run_test_cases_monty_stdlib(path: &Path) -> Result<(), Box<dyn Err
     let suite = Suite::new(path)?;
     let manifest = MANIFEST.as_ref().map_err(String::as_str)?;
     let policy = manifest.suites.get(&suite.file);
-    let code: String = suite.with_cpython(|runner, path, module| {
+    let snippets: Vec<String> = suite.with_cpython(|runner, path, module| {
         let exclude = policy.map(|policy| &policy.exclude);
+        let isolated = policy.is_some_and(|policy| policy.isolated);
         runner
-            .call_method1("monty_source", (STDLIB_TESTS_DIR, path, module, exclude))?
+            .call_method1("monty_sources", (STDLIB_TESTS_DIR, path, module, exclude, isolated))?
             .extract()
     })?;
     let mut mounts = suite_mounts()?;
     run_monty_case(&suite.path, false, move |path| {
-        try_run_mounted_test(
-            path,
-            &code,
-            &Expectation::NoException,
-            &TestConfig::default(),
-            &mut mounts,
-        )
+        for code in snippets {
+            try_run_mounted_test(
+                path,
+                &code,
+                &Expectation::NoException,
+                &TestConfig::default(),
+                &mut mounts,
+            )?;
+        }
+        Ok(())
     })
 }
 

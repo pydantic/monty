@@ -128,9 +128,6 @@ fn lazy_import_scope_errors() {
         assert_eq!(err.exc_type(), ExcType::SyntaxError);
         assert_eq!(err.message(), Some(message));
     }
-    let err = get_parse_err("lazy import os.path");
-    assert_eq!(err.exc_type(), ExcType::NotImplementedError);
-    assert_snapshot!(err.message().unwrap(), @"The monty syntax parser does not yet support unaliased dotted lazy imports");
 }
 
 #[test]

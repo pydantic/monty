@@ -3,6 +3,12 @@
 # ///
 (root / 'events.py').write_text('log = []\n')
 (root / 'unused.py').write_text("raise AssertionError('unused import ran')\n")
+(root / 'lazy_tree').mkdir()
+(root / 'lazy_tree' / '__init__.py').write_text('label = "root"\n')
+(root / 'lazy_tree' / 'branch').mkdir()
+(root / 'lazy_tree' / 'branch' / '__init__.py').write_text('label = "branch"\n')
+(root / 'lazy_tree' / 'branch' / 'leaf.py').write_text('value = 42\n')
+(root / 'lazy_tree' / 'other.py').write_text('value = 43\n')
 (root / 'lazy_pkg').mkdir()
 (root / 'lazy_pkg' / '__init__.py').write_text("from events import log\nlog.append('pkg')\nlazy from . import child\n")
 (root / 'lazy_pkg' / 'first.py').write_text("from events import log\nlog.append('first')\nvalue = 41\n")
@@ -22,7 +28,43 @@
 (root / 'rebinding.py').write_text('lazy from publisher import value\n')
 (root / 'publisher.py').write_text("import rebinding\nrebinding.value = 'replacement'\nvalue = 'imported'\n")
 
+import sys
+
 import events
+
+# === An unaliased dotted import leaves each descendant pending until read ===
+lazy import lazy_tree.branch.leaf, lazy_tree.other
+
+assert 'lazy_tree' not in sys.modules
+assert 'lazy_tree.branch.leaf' in sys.lazy_modules
+assert 'lazy_tree.other' in sys.lazy_modules
+assert lazy_tree.label == 'root'
+assert sys.modules['lazy_tree'] is lazy_tree
+assert 'lazy_tree.branch' not in sys.modules
+assert 'lazy_tree.other' not in sys.modules
+assert lazy_tree.branch.label == 'branch'
+assert 'lazy_tree.branch.leaf' not in sys.modules
+assert lazy_tree.branch.leaf.value == 42
+assert sys.modules['lazy_tree.branch.leaf'] is lazy_tree.branch.leaf
+assert 'lazy_tree.branch.leaf' not in sys.lazy_modules
+assert 'lazy_tree.other' in sys.lazy_modules
+assert 'lazy_tree.other' not in sys.modules
+assert lazy_tree.other.value == 43
+assert 'lazy_tree.other' not in sys.lazy_modules
+
+# === The root must be a package unless the child is a native alias ===
+lazy import math.pi
+
+try:
+    math
+    assert False, 'expected ModuleNotFoundError'
+except ModuleNotFoundError as exc:
+    assert str(exc) == "No module named 'math.pi'; 'math' is not a package"
+
+lazy import os.path
+
+path = os.path
+assert sys.modules['os.path'] is path
 
 # === Unused and overwritten names do not trigger an import ===
 lazy import unused, unused as dropped
@@ -59,7 +101,9 @@ assert relative.value == 42
 import lazy_attrs
 
 assert events.log == ['pkg', 'first', 'second']
-assert getattr(lazy_attrs, 'read', None)() == 42
+read = getattr(lazy_attrs, 'read', None)
+assert read is not None
+assert read() == 42
 assert events.log == ['pkg', 'first', 'second', 'tools']
 assert lazy_attrs.add(20, b=22) == 42
 assert hasattr(lazy_attrs, 'combine') is True

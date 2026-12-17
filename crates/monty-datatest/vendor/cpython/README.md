@@ -33,6 +33,7 @@ The runner does not implement class or module fixtures, `skipTest()`, or expecte
 Under `[suites."<file>".exclude]`, list exact `unittest` IDs with reasons.
 Patch import-time blockers so every enabled suite loads and runs at least one method on Monty.
 Stale IDs and enabled suites with no runnable methods are errors.
+Set `isolated = true` under a suite's table when methods need separate Monty sessions, such as for an empty module cache.
 Use `--nocapture` to see manifest exclusions and skipped tests on both interpreters.
 
 ## Type checking
@@ -48,6 +49,9 @@ Keep those comments in a separate patch, and remove them when the relevant stub 
 
 Add the suite path relative to `Lib/test` to `[tests].suites` in `vendor.toml`.
 List any additional files outside `Lib/test`, or helper files that need patches, in `[tests].support` relative to `Lib`.
+Use `[tests.slices.<file>]` for an intentionally partial suite: list the selected methods by class, with an empty list for helper base classes.
+The preparation step retains the selected methods verbatim and applies patches to that slice.
+List namespace-package fixture directories under `[tests].fixture_packages` to give them empty `__init__.py` files.
 Run `make prepare-cpython-tests`, then edit the generated files and save the changes with `scripts/vendor_stdlib.py --test --make-patch … --reason '…'`.
 Preparing the tree again overwrites local edits, so save the patch first.
 Keep upstream imports, inputs, and assertions where possible.

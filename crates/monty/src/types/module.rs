@@ -142,6 +142,18 @@ impl Module {
         &self.attrs
     }
 
+    /// Reads the stored attribute without invoking descriptors or lazy imports.
+    pub(crate) fn peek_attr<'a>(&'a self, name: &str, vm: &'a VM<'_>) -> Option<&'a Value> {
+        let attrs = match self.namespace() {
+            Some(namespace) => match vm.heap.get(namespace) {
+                HeapData::Dict(dict) => dict,
+                _ => return None,
+            },
+            None => &self.attrs,
+        };
+        attrs.get_by_str(name, vm.heap, vm.interns)
+    }
+
     /// Sets an attribute in the module's dictionary.
     ///
     /// Attribute names are interned lazily when the module materializes them.
@@ -215,8 +227,11 @@ impl<'h> HeapObjectRead<'h, Module> {
     /// Reads the attribute, resolving lazy imports and native properties before returning it.
     pub fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let name = attr.as_str(vm);
+        if let Some(path) = self.lazy_child(name, vm) {
+            return vm.resolve_lazy_child(self.id(), path).map(Some);
+        }
         match self.attr_value(name, vm) {
-            Some(Value::Property(prop)) => Ok(Some(prop.get())),
+            Some(Value::Property(prop)) => prop.get(vm).map(Some),
             Some(Value::LazyImport(resolver)) => {
                 let namespace = self
                     .get(vm.heap)
@@ -235,12 +250,11 @@ impl<'h> HeapObjectRead<'h, Module> {
         let mut args_guard = DropGuard::new(args, vm);
         let vm = args_guard.ctx();
 
+        if self.lazy_child(attr.as_str(vm), vm).is_some() {
+            return self.call_deferred_attr(attr, args_guard);
+        }
         match self.attr_value(attr.as_str(vm), vm) {
-            Some(Value::LazyImport(_)) => {
-                let (args, vm) = args_guard.into_parts();
-                vm.heap.inc_ref(self.id());
-                descriptor::call_attr(Value::Ref(self.id()), attr, args, vm)
-            }
+            Some(Value::LazyImport(_)) => self.call_deferred_attr(attr, args_guard),
             Some(value) => {
                 let (args, vm) = args_guard.into_parts();
                 defer_drop!(value, vm);
@@ -271,18 +285,37 @@ impl<'h> HeapObjectRead<'h, Module> {
         Ok(())
     }
 
-    /// An owned copy of the attribute `name`, from the file namespace or `attrs`.
-    fn attr_value(&self, name: &str, vm: &VM<'h>) -> Option<Value> {
+    /// Preserves call arguments while the deferred attribute loads.
+    fn call_deferred_attr(
+        &self,
+        attr: &PyStr<'h>,
+        args_guard: DropGuard<'_, VM<'h>, ArgValues>,
+    ) -> RunResult<CallResult> {
+        let (args, vm) = args_guard.into_parts();
+        vm.heap.inc_ref(self.id());
+        descriptor::call_attr(Value::Ref(self.id()), attr, args, vm)
+    }
+
+    fn lazy_child(&self, attr: &str, vm: &VM<'h>) -> Option<StringId> {
         let module = self.get(vm.heap);
-        let attrs = match module.namespace() {
-            Some(namespace) => match vm.heap.get(namespace) {
-                HeapData::Dict(dict) => dict,
-                _ => return None,
-            },
-            None => &module.attrs,
-        };
-        attrs
-            .get_by_str(name, vm.heap, vm.interns)
+        let path = vm.lazy_child_path(module, attr)?;
+        match module.peek_attr(attr, vm) {
+            None => Some(path),
+            Some(value)
+                if module.id().is_none()
+                    && module.peek_attr("__path__", vm).is_none()
+                    && (module.namespace().is_some() || value.get_as::<Module>(vm.heap).is_none()) =>
+            {
+                Some(path)
+            }
+            Some(_) => None,
+        }
+    }
+
+    /// An owned copy of the stored attribute.
+    fn attr_value(&self, name: &str, vm: &VM<'h>) -> Option<Value> {
+        self.get(vm.heap)
+            .peek_attr(name, vm)
             .map(|value| value.clone_with_heap(vm.heap))
     }
 }

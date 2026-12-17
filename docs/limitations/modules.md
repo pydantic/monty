@@ -6,9 +6,9 @@ Other imports ask the host, which answers with a [host module](#host-modules) or
 [`.py` file](#modules-from-files) from the working directory, and raise `ModuleNotFoundError` if it has neither.
 There is no `sys.path` or site-packages.
 
-`os.path` (also importable as `posixpath`) is the only submodule.
+`os.path` (also importable as `posixpath`) is the only native submodule.
 
-Native, vendored and file modules are cached for the session, but Python code cannot access or modify that cache as `sys.modules`.
+Native, vendored and file modules are cached for the session; [`sys.modules`](sys.md#attributes) exposes a copy of the cache.
 Assigning a native module's attributes raises `AttributeError`, as in `sys.x = 1`.
 [Host modules](#host-modules) are not cached.
 
@@ -274,7 +274,7 @@ Differences from CPython:
     [`max_suspensions`](../resource-limits.md#suspensions), however many files the host reads.
 - A worker or binding from a release before file imports leaves the search out, so a mixed pairing raises
     `ModuleNotFoundError` for every module file.
-- A file module is cached for the session by its dotted name, but there is no `sys.modules` or `importlib`, so nothing
+- A file module is cached for the session by its dotted name, but `sys.modules` is a snapshot and there is no `importlib`, so nothing
     clears the cache: a file edited after its first import is not read again, even in later feeds or after `os.chdir`,
     and later imports of the name bind the cached module without asking the host.
     A module whose body raises is dropped from the cache, so the next import runs it again.

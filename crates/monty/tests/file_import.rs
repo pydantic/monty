@@ -194,6 +194,59 @@ fn a_lazy_binding_survives_idle_and_suspended_dumps_and_retries() {
 }
 
 #[test]
+fn lazy_dotted_children_survive_dumps_and_resolve_separately() {
+    let files = &[
+        ("/proj/tree/__init__.py", ""),
+        ("/proj/tree/left.py", "value = 42\n"),
+        ("/proj/tree/right.py", "value = 43\n"),
+    ];
+    let mut imports = Vec::new();
+    let (repl, declared) = feed_logged(repl(), "lazy import tree.left, tree.right", files, &mut imports);
+    assert_eq!(declared.unwrap(), MontyObject::none());
+    assert_eq!(imports, []);
+
+    let bytes = dump("main.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(repl) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected an idle session");
+    };
+    let (repl, left) = feed_logged(*repl, "tree.left.value", files, &mut imports);
+    assert_eq!(left.unwrap(), MontyObject::int(42));
+    assert_eq!(
+        asked(&imports),
+        [("tree", vec!["/proj"]), ("tree.left", vec!["/proj/tree"])]
+    );
+
+    imports.clear();
+    let (_, right) = feed_logged(repl, "tree.right.value", files, &mut imports);
+    assert_eq!(right.unwrap(), MontyObject::int(43));
+    assert_eq!(asked(&imports), [("tree.right", vec!["/proj/tree"])]);
+}
+
+#[test]
+fn sys_import_state_snapshots_do_not_mutate_the_session() {
+    let files = &[("/proj/foo.py", FOO)];
+    let (_, result) = feed(
+        repl(),
+        "
+import sys
+lazy import foo
+modules = sys.modules
+pending = sys.lazy_modules
+pending.clear()
+modules['foo'] = None
+assert 'foo' in sys.lazy_modules
+assert 'foo' not in sys.modules
+assert foo.x == 41
+assert 'foo' not in sys.lazy_modules
+assert sys.modules['foo'] is foo
+modules['foo'] is None
+",
+        files,
+    );
+    assert_eq!(result.unwrap(), MontyObject::bool(true));
+}
+
+#[test]
 fn a_lazy_module_attribute_call_resumes_with_its_arguments() {
     let files = &[
         ("/proj/reexport.py", "lazy from foo import add\n"),

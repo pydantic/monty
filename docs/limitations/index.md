@@ -55,8 +55,8 @@ For compilation and runtime limits, see [resource limits](../resource-limits.md)
     see [modules.md](modules.md#host-modules), which may answer with the module's `.py` file from the working
     directory instead, see [modules from files](modules.md#modules-from-files).
     Modules in a file package can use [relative imports](language.md#imports), such as `from . import sibling`.
-- Explicit lazy imports (`lazy import x`, `lazy import x.y as y`, `lazy from x import y`); see
-    [lazy imports](language.md#lazy-imports) for the supported forms.
+- Explicit lazy imports (`lazy import x`, `lazy import x.y`, `lazy import x.y as y`, `lazy from x import y`); see
+    [lazy imports](language.md#lazy-imports).
 - Starred unpacking in displays, assignments and calls
 - Runtime generic aliases (`list[int]`) and `|` unions (`int | None`), see [typing.md](typing.md)
 
@@ -67,7 +67,7 @@ For compilation and runtime limits, see [resource limits](../resource-limits.md)
 - PEP 695 `type` aliases
 - `async with`, `async for` and async comprehensions
 - t-strings
-- Unaliased dotted lazy imports and unpacking in comprehension result expressions
+- Unpacking in comprehension result expressions
 
 **Missing in other ways:**
 

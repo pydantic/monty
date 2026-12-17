@@ -7,7 +7,44 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from vendor_stdlib import open_test_archive
+from vendor_stdlib import open_test_archive, slice_tests
+
+
+class StdlibSliceTests(unittest.TestCase):
+    def test_selects_methods_and_drops_unselected_class_decorators(self) -> None:
+        source = """import unittest
+
+
+@skip
+class Omitted(unittest.TestCase):
+    def test_omitted(self): pass
+
+
+class Selected(unittest.TestCase):
+    def setUp(self): pass
+
+    @decorate
+    def test_selected(self):
+        self.assertEqual(1, 1)
+
+    @skip
+    def test_omitted(self): pass
+"""
+        self.assertEqual(
+            slice_tests(source, {'Selected': ['test_selected']}),
+            """import unittest
+
+
+class Selected(unittest.TestCase):
+    def setUp(self): pass
+
+    @decorate
+    def test_selected(self):
+        self.assertEqual(1, 1)
+""",
+        )
+        with self.assertRaisesRegex(SystemExit, 'Selected does not define'):
+            slice_tests(source, {'Selected': ['test_missing']})
 
 
 class StdlibArchiveTests(unittest.TestCase):

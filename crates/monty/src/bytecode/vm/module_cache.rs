@@ -2,16 +2,18 @@
 
 use std::collections::BTreeMap;
 
+use super::VM;
 use crate::{
-    heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapId},
+    exception_private::RunResult,
+    heap::{ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId},
     intern::StringId,
+    types::{Dict, dict::check_pairs_into_fresh_dict},
     value::Value,
 };
 
 /// Modules imported in this session, by canonical dotted name. Every `HeapId` is owned.
 /// File modules are cached before their body runs, so circular imports see the partial
 /// module. A failed import removes the entry so the next import retries.
-// TODO: back a live `sys.modules` dict with this, and add `importlib.reload`.
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ModuleCache(BTreeMap<String, CachedModule>);
 
@@ -25,6 +27,31 @@ struct CachedModule {
     /// Interned filename and source of this particular load.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source: Option<StringId>,
+}
+
+impl VM<'_> {
+    /// Copies the sandbox cache without exposing mutation of import state.
+    pub(crate) fn sys_modules(&mut self) -> RunResult<Value> {
+        let os_path = self
+            .modules
+            .get_id("posixpath")
+            .filter(|_| self.modules.get_id("os").is_some());
+        let len = self.modules.0.len() + usize::from(os_path.is_some());
+        check_pairs_into_fresh_dict(len, self)?;
+        let mut guard = DropGuard::new(Vec::with_capacity(len), self);
+        let (pairs, vm) = guard.as_parts_mut();
+        for (index, (name, entry)) in vm.modules.0.iter().enumerate() {
+            vm.heap.tracker().check_memory_time_every(index)?;
+            vm.heap.inc_ref(entry.module);
+            pairs.push((Value::from_str(name.as_str(), vm.heap), Value::Ref(entry.module)));
+        }
+        if let Some(id) = os_path {
+            vm.heap.inc_ref(id);
+            pairs.push((Value::from_str("os.path", vm.heap), Value::Ref(id)));
+        }
+        let (pairs, vm) = guard.into_parts();
+        Dict::allocate_from_pairs(pairs, vm)
+    }
 }
 
 impl ModuleCache {

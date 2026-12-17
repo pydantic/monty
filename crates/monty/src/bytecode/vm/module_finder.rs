@@ -27,7 +27,6 @@ use super::{
 use crate::{
     builtins::eval_exec::{SnippetSource, compile_and_push},
     bytecode::CallResult,
-    defer_drop,
     exception_private::{ExcTypeExt, ExceptionRaise, RunError, RunResult, SimpleException},
     heap::{DropWithContext, HeapData, HeapId, HeapReadOutput},
     intern::{StaticStrings, StringId},
@@ -153,18 +152,16 @@ impl VM<'_> {
     /// CPython would import a missing `parent` too, but one instruction can run only one
     /// import, so an uncached file parent raises `ModuleNotFoundError` naming `base`.
     fn reimport_package(&mut self, base: &str, parent: &str) -> RunResult<CallResult> {
-        let this = self;
-        let Some(parent_module) = this.modules.get(parent, this.heap) else {
+        let Some(parent_module) = self.modules.get_id(parent) else {
             let builtin = StaticStrings::from_str(parent).ok().and_then(StandardLib::from_static);
             return Err(ExcType::module_not_found_error(base, builtin.map(|_| parent)));
         };
-        defer_drop!(parent_module, this);
-        this.import_file_submodule(parent_module, base)
+        self.import_file_submodule(parent_module, base)
             .unwrap_or_else(|| Err(ExcType::module_not_found_error(base, Some(parent))))
     }
 
     /// The absolute name of the package `level` dots name from the current frame's package.
-    fn relative_base(&self, level: usize) -> RunResult<String> {
+    pub(super) fn relative_base(&self, level: usize) -> RunResult<String> {
         let package = self.frame_package()?;
         let mut base = package.as_str();
         for _ in 1..level {
@@ -217,7 +214,7 @@ impl VM<'_> {
     /// `import pkg.sub` past a file module: the cached submodule `name`, else the
     /// host's `import` call searching the package's `__path__`. `None` when
     /// `parent` is not a file module.
-    pub(super) fn import_file_submodule(&mut self, parent: &Value, name: &str) -> Option<RunResult<CallResult>> {
+    pub(super) fn import_file_submodule(&mut self, parent: HeapId, name: &str) -> Option<RunResult<CallResult>> {
         let parent = self.file_parent(parent)?;
         Some(match parent.search_path {
             None => Err(ExcType::module_not_found_error(name, Some(&parent.name))),
@@ -230,7 +227,7 @@ impl VM<'_> {
     /// `from pkg import name` where `pkg` has no attribute `name`: for a file
     /// package, its submodule `name`. `None` when `parent` is not a file module.
     pub(super) fn import_file_attr(&mut self, parent: &Value, name_id: StringId) -> Option<RunResult<CallResult>> {
-        let parent = self.file_parent(parent)?;
+        let parent = self.file_parent(parent.ref_id()?)?;
         let attr = self.interns.get_str(name_id);
         Some(match parent.search_path {
             None => Err(cannot_import(attr, &parent.name, &parent.origin, parent.initializing)),
@@ -331,6 +328,7 @@ impl VM<'_> {
             return Ok(());
         };
         self.modules.finish(&name, module);
+        self.finish_lazy_module(&name);
         let Some((parent_name, leaf)) = name.rsplit_once('.') else {
             return Ok(());
         };
@@ -430,8 +428,7 @@ impl VM<'_> {
     }
 
     /// `value` as a file module, with what an import of one of its submodules needs.
-    fn file_parent(&self, value: &Value) -> Option<FileParent> {
-        let id = value.ref_id()?;
+    fn file_parent(&self, id: HeapId) -> Option<FileParent> {
         let HeapData::Module(module) = self.heap.get(id) else {
             return None;
         };

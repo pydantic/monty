@@ -1046,9 +1046,6 @@ impl<'a, 'i> Parser<'a, 'i> {
                         let (module_name, submodules) = self.import_path("", &alias_node.name, position)?;
                         // `import a.b` loads `a.b` but binds `a`; an alias binds `a.b` itself.
                         let binds_top_level = alias_node.asname.is_none() && !submodules.is_empty();
-                        if is_lazy && binds_top_level {
-                            return Err(ParseError::not_implemented("unaliased dotted lazy imports", position));
-                        }
                         // The binding name is the alias if present, otherwise the module
                         // name (or its top-level package when dotted).
                         let binding_name = alias_node

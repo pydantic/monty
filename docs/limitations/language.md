@@ -123,9 +123,9 @@ Invalid targets such as `del *x` raise `SyntaxError: Invalid delete target`, whe
 
 ### Lazy imports
 
-- `lazy import pkg.sub` raises `NotImplementedError`; use `lazy import pkg.sub as sub` to defer the full dotted import.
 - Only the explicit keyword defers imports. `__lazy_modules__` does not affect plain `import`,
-    `__lazy_import__` is undefined, and the CPython `sys` lazy-import controls and `sys.lazy_modules` are absent.
+    `__lazy_import__` is undefined, and the CPython `sys` lazy-import mode and filter APIs are absent.
+- See [sys.md](sys.md) for the differences in `sys.lazy_modules`.
 - An unresolved binding read from a namespace dict is opaque: it does not provide `types.LazyImportType` or `resolve()`.
 - `lazy from m import x` defers reading `m.x` even if `m` is already initialized.
     Reassigning `m.x` before the first read can therefore change the value Monty binds.

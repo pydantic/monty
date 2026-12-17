@@ -21,6 +21,7 @@ mod iteration;
 pub(crate) use iteration::compile_iteration_catcher;
 mod lazy_import;
 use lazy_import::LazyBinding;
+pub(crate) use lazy_import::LazyImports;
 mod module_cache;
 mod module_finder;
 mod namespace;
@@ -906,6 +907,7 @@ pub struct VM<'h> {
 
     /// Modules imported from files, preserved across snapshots and REPL feeds.
     pub(crate) modules: &'h mut ModuleCache,
+    lazy_imports: &'h mut LazyImports,
 
     /// Current sandbox working directory, shared across turns.
     pub(crate) cwd: &'h mut Arc<str>,
@@ -957,6 +959,7 @@ impl<'h> VM<'h> {
             re_pattern_cache: RePatternCache::default(),
             random: &mut state.random,
             modules: &mut state.modules,
+            lazy_imports: &mut state.lazy_imports,
             cwd: &mut state.cwd,
             env: program.vm_env(),
             may_have_unfinished_imports: false,
@@ -1038,6 +1041,7 @@ impl<'h> VM<'h> {
             re_pattern_cache: RePatternCache::default(),
             random: &mut state.random,
             modules: &mut state.modules,
+            lazy_imports: &mut state.lazy_imports,
             cwd: &mut state.cwd,
             env: program.vm_env(),
             may_have_unfinished_imports: true,
@@ -1999,8 +2003,12 @@ impl<'h> VM<'h> {
                     // Read the initializer flag before popping the frame.
                     let result = self.current_frame().result;
                     let is_init = self.current_frame().is_initializer;
-                    if let FrameResult::LazyImport(binding) = result {
-                        self.finish_lazy_import(binding, &value);
+                    if let FrameResult::LazyImport(binding) = result
+                        && let Err(err) = self.finish_lazy_import(binding, &value)
+                    {
+                        value.drop_with(self);
+                        catch!(self, err);
+                        continue;
                     }
                     // Pop current frame; `stop` requests returning to the host
                     // (e.g. `evaluate_function`).

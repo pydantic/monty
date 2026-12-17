@@ -52,7 +52,7 @@ use crate::{
 ///
 /// Uses `u32` to save space (4 bytes vs 8 bytes for `usize`). This limits us to
 /// ~4 billion unique interns, which is more than sufficient.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub struct StringId(u32);
 
 impl StringId {
@@ -3191,6 +3191,10 @@ pub enum StaticStrings {
     SymmetricDifferenceUpdate,
     /// Module name for `import sys`.
     Sys,
+    #[strum(serialize = "modules")]
+    Modules,
+    #[strum(serialize = "lazy_modules")]
+    LazyModules,
     /// Named-tuple type name of `sys.flags`.
     #[strum(serialize = "sys.flags")]
     SysFlags,

@@ -32,7 +32,7 @@ use crate::{
         SequenceItem, Submodule, UnpackTarget,
     },
     fstring::{ConversionFlag, FStringPart, FormatSpec},
-    function::Function,
+    function::{Function, LazyImportSpec},
     intern::{CompileInterns, FunctionId, StaticStrings, StringId},
     name_map::NameMap,
     namespace::NamespaceId,
@@ -856,7 +856,13 @@ impl<'a, 'i> Compiler<'a, 'i> {
             Node::Import { names, lazy } => {
                 for import in names {
                     if *lazy {
-                        self.compile_lazy_import(import.module_name, &import.submodules, None, &import.binding)?;
+                        self.compile_lazy_import(
+                            import.module_name,
+                            &import.submodules,
+                            None,
+                            &import.binding,
+                            import.binds_top_level,
+                        )?;
                     } else {
                         self.compile_import(import)?;
                     }
@@ -871,7 +877,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
             } => {
                 if *lazy {
                     for (name, binding) in names {
-                        self.compile_lazy_import(*module_name, submodules, Some(*name), binding)?;
+                        self.compile_lazy_import(*module_name, submodules, Some(*name), binding, false)?;
                     }
                 } else {
                     self.compile_import_from(*module_name, submodules, names, *position)?;
@@ -1331,6 +1337,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         submodules: &[Submodule],
         attribute: Option<StringId>,
         binding: &Identifier,
+        binds_root: bool,
     ) -> Result<(), CompileError> {
         let position = binding.position;
         let mut resolver = Compiler::new(self.interns, false, 0, self.flags);
@@ -1338,7 +1345,9 @@ impl<'a, 'i> Compiler<'a, 'i> {
         resolver
             .code
             .emit_u16(Opcode::LoadModule, check_name_index_u16(module_name, position)?)?;
-        resolver.compile_submodules(submodules, position)?;
+        if !binds_root {
+            resolver.compile_submodules(submodules, position)?;
+        }
         if let Some(name) = attribute {
             resolver
                 .code
@@ -1346,7 +1355,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         }
         resolver.code.emit(Opcode::ReturnValue)?;
         let code = resolver.finish();
-        let function = Function::new(
+        let mut function = Function::new(
             *binding,
             Signature::default(),
             0,
@@ -1358,6 +1367,11 @@ impl<'a, 'i> Compiler<'a, 'i> {
             false,
             code,
         );
+        function.lazy_import = Some(Box::new(LazyImportSpec {
+            module: submodules.last().map_or(module_name, |submodule| submodule.path),
+            attribute,
+            binds_root,
+        }));
         let id = self.interns.push_function(function);
 
         self.code.set_location(position, None);

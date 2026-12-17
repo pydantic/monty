@@ -1,6 +1,6 @@
 use std::{mem, sync::Arc};
 
-use super::ModuleCache;
+use super::{ModuleCache, lazy_import::LazyImports};
 use crate::{
     heap::{ContainsHeap, DropWithContext},
     types::SessionRandom,
@@ -18,6 +18,7 @@ pub(crate) struct ExecutionState {
     pub(crate) random: SessionRandom,
     /// Imported file modules, including any whose body is still executing.
     pub(crate) modules: ModuleCache,
+    pub(crate) lazy_imports: LazyImports,
 }
 
 impl ExecutionState {
@@ -28,6 +29,7 @@ impl ExecutionState {
             cwd,
             random: SessionRandom::default(),
             modules: ModuleCache::default(),
+            lazy_imports: LazyImports::default(),
         }
     }
 

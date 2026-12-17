@@ -123,10 +123,10 @@ def discover(root: str, path: str, name: str) -> list[tuple[str, str, str]]:
         return cases
 
 
-def monty_source(
-    root: str, path: str, name: str, exclude: dict[str, str] | None, *, report_excluded: bool = True
-) -> str:
-    """Generate a Monty snippet for the discovered tests, checking exclusions for stale IDs."""
+def monty_sources(
+    root: str, path: str, name: str, exclude: dict[str, str] | None, isolated: bool, *, report_excluded: bool = True
+) -> list[str]:
+    """Check the exclusions and generate snippets, optionally one per fresh interpreter."""
     exclude = exclude or {}
     discovered: set[str] = set()
     calls: list[str] = []
@@ -143,7 +143,8 @@ def monty_source(
         raise RuntimeError(f'skips.toml: {name} did not discover {", ".join(sorted(stale))}')
     if not calls:
         raise RuntimeError(f'{name}: no tests selected on Monty')
-    return f'import {name} as _monty_suite\n{MONTY_RUNNER}\n' + ''.join(calls)
+    prelude = f'import {name} as _monty_suite\n{MONTY_RUNNER}\n'
+    return [prelude + call for call in calls] if isolated else [prelude + ''.join(calls)]
 
 
 def run(root: str, path: str, name: str) -> str:
