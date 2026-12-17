@@ -20,7 +20,7 @@ use crate::{
     heap::{DropGuard, DropWithContext, Heap},
     intern::StaticStrings,
     modules::collections,
-    py_attrs::{self, AttrDef, NativeMethod},
+    py_attrs::{self, AttrDef, NativeMethod, PyAttrs},
     py_value::PyValue,
     types::{
         BoundMethod, GenericAlias, LongInt, PyTrait, Tuple, TypeRef,
@@ -31,6 +31,16 @@ use crate::{
     },
     value::Value,
 };
+
+#[monty_macros::pyattrs]
+impl PyAttrs<'_> for Type {
+    type Receiver = ();
+
+    #[pyvalue(Mro)]
+    fn mro_function(_: &mut VM<'_>) -> Value {
+        Value::from(BuiltinsFunctions::TypeMro)
+    }
+}
 
 impl Type {
     /// The name CPython's `__name__` reports: [`name`](Self::name) with any
@@ -205,8 +215,14 @@ impl Type {
             "__mro__" => Tuple::allocate(self.mro().map(Value::from).collect(), vm.heap),
             // `type.mro` is the method itself; any other type's is bound to that type.
             "__class__" => Value::from(Self::Type),
-            "mro" if self == Self::Type => Value::from(BuiltinsFunctions::TypeMro),
-            "mro" => BoundMethod::allocate(Value::from(self), Value::from(BuiltinsFunctions::TypeMro), vm.heap),
+            "mro" => {
+                let mro = Self::Type.class_constant(attr, vm)?;
+                if self == Self::Type {
+                    mro
+                } else {
+                    BoundMethod::allocate(Value::from(self), mro, vm.heap)
+                }
+            }
             "__init_subclass__" => bind_init_subclass(Value::from(self), self.class_constant(attr, vm)?, vm.heap),
             _ => py_attrs::read_class_member(self, attr, vm)?,
         })

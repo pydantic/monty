@@ -15,8 +15,16 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
         ImplItem::Type(item) if item.ident == "Receiver" => Some(&item.ty),
         _ => None,
     });
-    let projection =
-        project_receiver(receiver.ok_or_else(|| syn::Error::new_spanned(&input, "declare type Receiver"))?)?;
+    let receiver = receiver.ok_or_else(|| syn::Error::new_spanned(&input, "declare type Receiver"))?;
+    let projection = match receiver {
+        Type::Tuple(tuple) if tuple.elems.is_empty() => None,
+        _ => Some(project_receiver(receiver)?),
+    };
+    let instance_receiver = |name: &syn::Ident| {
+        projection
+            .as_ref()
+            .ok_or_else(|| syn::Error::new_spanned(name, "instance methods require a native receiver type"))
+    };
     // Both impls are generated, even though their bodies retain the source's spans.
     input.impl_token = syn::Token![impl](Span::call_site());
     let mut table_impl = input.clone();
@@ -60,6 +68,7 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
         }
         for adapter in options.parse_args_with(Punctuated::<syn::Ident, syn::Token![,]>::parse_terminated)? {
             let (name, call) = trait_adapter(&adapter)?;
+            let projection = instance_receiver(&adapter)?;
             // Tuple subclasses and directory walks use a different payload from the table's receiver.
             let receiver = if name == "DunderIter" || name == "DunderNext" {
                 quote!(Some(this))
@@ -105,6 +114,7 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
                 let cfg = quote!(#(#cfg)*);
                 let definition = match kind {
                     Kind::Getter(options) => {
+                        let projection = instance_receiver(handler)?;
                         let descriptor = options
                             .descriptor_kind
                             .unwrap_or_else(|| quote!(Some(crate::py_attrs::DescriptorKind::GetSet)));
@@ -130,7 +140,11 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
                             set: #set,
                         }))
                     }
-                    Kind::Method => method_entry(&name, quote!(<#owner>::#handler(receiver, args, vm)), &projection),
+                    Kind::Method => method_entry(
+                        &name,
+                        quote!(<#owner>::#handler(receiver, args, vm)),
+                        instance_receiver(handler)?,
+                    ),
                     Kind::ClassMethod => quote! {
                         crate::py_attrs::AttrDef::ClassMethod(|this, args, vm| <#owner>::#handler(#key, this, args, vm))
                     },
@@ -393,6 +407,10 @@ mod tests {
                 "invalid or duplicate #[pyget] option",
             ),
             ("type Receiver = &bool;", "expected a named receiver type"),
+            (
+                "type Receiver = (); #[pymethod(A)] fn first() {}",
+                "instance methods require a native receiver type",
+            ),
             ("type Receiver = i32;", "unsupported native receiver type"),
             ("type Receiver = HeapRead;", "expected a heap payload type"),
             ("type Receiver = HeapRead<'h>;", "expected a heap payload type"),

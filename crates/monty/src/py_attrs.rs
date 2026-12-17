@@ -13,7 +13,11 @@ use crate::{
     heap::{DropGuard, DropWithContext},
     intern::{StaticStrings, StringId},
     py_value::PyValue,
-    types::{BoundMethod, PyTrait, Type, TypeRef, builtin_descriptor, str::PyStr},
+    types::{
+        BoundMethod, PyTrait, Type, TypeRef,
+        builtin_descriptor::{self, BuiltinDescriptor},
+        str::PyStr,
+    },
     value::Value,
 };
 
@@ -337,6 +341,9 @@ pub(crate) fn check_receiver<'h>(
     vm: &VM<'h>,
 ) -> RunResult<()> {
     if !receiver_type.is_subclass_of(owner.into(), vm.heap) {
+        if BuiltinDescriptor::is_wrapper_type(owner) {
+            return Err(ExcType::type_error("invalid descriptor receiver"));
+        }
         return Err(ExcType::type_error(format!(
             "descriptor '{}' for '{}' objects doesn't apply to a '{}' object",
             attr.as_str(vm),

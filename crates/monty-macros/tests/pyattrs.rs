@@ -210,6 +210,26 @@ impl PyAttrs<'_> for FloatMethods {
     }
 }
 
+struct ValueOnly;
+
+#[pyattrs]
+impl PyAttrs<'_> for ValueOnly {
+    type Receiver = ();
+
+    #[pyvalue(Min)]
+    fn minimum(_: &mut VM<'_>) -> Value {
+        Value(-2)
+    }
+}
+
+#[test]
+fn values_do_not_require_a_native_receiver() {
+    let Some(py_attrs::AttrDef::Value(get)) = (ValueOnly::TABLE.lookup)(StaticStrings::Min) else {
+        panic!("value missing");
+    };
+    assert_eq!(get(&mut VM(PhantomData)), Value(-2));
+}
+
 #[test]
 fn pairs_getter_and_setter_in_one_entry() {
     let mut vm = VM(PhantomData);
