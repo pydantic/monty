@@ -511,7 +511,6 @@ fn none_to_none_type(key: Value, limit: usize, vm: &mut VM<'_>) -> RunResult<Val
             } else {
                 item
             });
-            // drop-lint: ignore drop value::Value — TODO: triage refcount finding.
         }
         converted
     };

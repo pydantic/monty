@@ -1,12 +1,13 @@
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet},
     sync::LazyLock,
 };
 
 use regex::Regex;
 
 use super::{
-    Body, BodyKind, EdgeKind, Mir, StatementKind,
+    Body, BodyKind, Mir, StatementKind,
+    flow::NormalGraph,
     scan::{RESULT_RESIDUAL, RESULT_TRY, is_aggregate},
     syntax::split_top_level,
     types::{Locals, Owners, is_local, operands, place_type, regex, same_spelling, signature},
@@ -189,94 +190,80 @@ impl<'a> Factories<'a> {
         body: &Body<'a>,
         locals: &Locals<'a>,
         owners: &Owners,
-    ) -> Option<HashMap<usize, HashSet<&'a str>>> {
-        let blocks: HashMap<_, _> = mir
-            .view(body)
-            .normal_blocks()
-            .map(|block| (block.number, block))
-            .collect();
-        let addresses: HashSet<_> = blocks
-            .values()
-            .flat_map(|block| mir.rows(block))
+    ) -> Option<Origins<'a>> {
+        let view = mir.view(body);
+        let graph = NormalGraph::new(view)?;
+        let addresses: HashSet<_> = view
+            .normal_statements()
             .flat_map(|statement| ADDRESS.captures_iter(statement.text))
             .filter_map(|m| m.get(1).map(|m| m.as_str()))
             .collect();
-        let mut inputs = HashMap::from([(0, HashSet::new())]);
-        let mut origins = HashMap::new();
-        let mut pending = VecDeque::from([0]);
-        while let Some(label) = pending.pop_front() {
-            let mut present = inputs.get(&label)?.clone();
-            let statements = &mir.statements[blocks.get(&label)?.statements.clone()];
-            for statement in statements {
-                if present.is_empty() {
-                    origins.remove(&statement.line);
-                } else {
-                    origins.insert(statement.line, present.clone());
-                }
-                let invoke = mir.call(statement);
-                let (destination, value) = if let Some(call) = invoke {
-                    (call.destination, statement.text)
-                } else if let StatementKind::Assign { place, value } = statement.kind {
-                    (place, value)
-                } else {
-                    continue;
-                };
-                let Some(root) = ROOT.find(destination).map(|found| found.as_str()) else {
-                    continue;
-                };
-                let ty = place_type(destination, locals);
-                let detached = if let Some(call) = invoke {
-                    let callee = call.callee;
-                    if ACCESS.is_match(callee) || MISSING.is_match(callee) || self.default(callee) {
-                        true
-                    } else if ERROR.is_match(callee) || OPTION_PREDICATE.is_match(callee) {
-                        !owners.may_own(&ty, false)
+        let mut origins = Origins::default();
+        graph.forward(
+            HashSet::new(),
+            |i, present| {
+                for statement in mir.rows(&view.blocks()[i]) {
+                    if present.is_empty() {
+                        origins.before.remove(&statement.line);
                     } else {
-                        (forwarded(callee) || self.unwrap(callee))
-                            && operands(value, locals).all(|(place, _)| detached_place(place, &present))
+                        origins.before.insert(statement.line, present.clone());
                     }
-                } else {
-                    (["copy ", "move ", "const ", "discriminant("]
-                        .iter()
-                        .any(|prefix| value.starts_with(prefix))
-                        || OPTION_NONE.is_match(value)
-                        || is_aggregate(value, &ty))
-                        && operands(value, locals).all(|(place, _)| detached_place(place, &present))
-                };
-                if is_local(destination) && detached && !addresses.contains(destination) {
-                    present.insert(destination);
-                } else if !detached {
-                    present.remove(root);
-                }
-            }
-            match &statements.last()?.kind {
-                StatementKind::Exit => (),
-                StatementKind::Terminator { edges, .. } => {
-                    for edge in &mir.edges[edges.clone()] {
-                        match edge.kind {
-                            EdgeKind::Unwind | EdgeKind::UnwindExit(_) | EdgeKind::Imaginary => (),
-                            EdgeKind::Unknown(_) => return None,
-                            _ => {
-                                let target = edge.target?;
-                                if let Some(existing) = inputs.get_mut(&target) {
-                                    let previous = existing.len();
-                                    existing.retain(|place| present.contains(place));
-                                    if existing.len() != previous {
-                                        pending.push_back(target);
-                                    }
-                                } else {
-                                    inputs.insert(target, present.clone());
-                                    pending.push_back(target);
-                                }
-                            }
+                    let invoke = mir.call(statement);
+                    let (destination, value) = if let Some(call) = invoke {
+                        (call.destination, statement.text)
+                    } else if let StatementKind::Assign { place, value } = statement.kind {
+                        (place, value)
+                    } else {
+                        continue;
+                    };
+                    let Some(root) = ROOT.find(destination).map(|found| found.as_str()) else {
+                        continue;
+                    };
+                    let ty = place_type(destination, locals);
+                    let detached = if let Some(call) = invoke {
+                        let callee = call.callee;
+                        if ACCESS.is_match(callee) || MISSING.is_match(callee) || self.default(callee) {
+                            true
+                        } else if ERROR.is_match(callee) || OPTION_PREDICATE.is_match(callee) {
+                            !owners.may_own(&ty, false)
+                        } else {
+                            (forwarded(callee) || self.unwrap(callee))
+                                && operands(value, locals).all(|(place, _)| detached_place(place, present))
+                        }
+                    } else {
+                        (["copy ", "move ", "const ", "discriminant("]
+                            .iter()
+                            .any(|prefix| value.starts_with(prefix))
+                            || OPTION_NONE.is_match(value)
+                            || is_aggregate(value, &ty))
+                            && operands(value, locals).all(|(place, _)| detached_place(place, present))
+                    };
+                    if is_local(destination) && detached && !addresses.contains(destination) {
+                        origins.detached_writes.insert(statement.line);
+                        present.insert(destination);
+                    } else {
+                        origins.detached_writes.remove(&statement.line);
+                        if !detached {
+                            present.remove(root);
                         }
                     }
                 }
-                _ => return None,
-            }
-        }
+            },
+            |_, _, _| None,
+            |known, present| {
+                let previous = known.len();
+                known.retain(|p| present.contains(p));
+                previous != known.len()
+            },
+        );
         Some(origins)
     }
+}
+
+#[derive(Default)]
+pub(super) struct Origins<'a> {
+    pub(super) before: HashMap<usize, HashSet<&'a str>>,
+    pub(super) detached_writes: HashSet<usize>,
 }
 
 pub(super) fn detached_place(place: &str, roots: &HashSet<&str>) -> bool {

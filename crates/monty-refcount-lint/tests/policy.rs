@@ -69,6 +69,7 @@ fn cli_always_applies_annotations_and_reports_its_verdict_on_stdout() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.starts_with("error[refcount]: `_1` (`Value`) may be dropped without `drop_with`\n  --> crates/monty/src/example.rs:2:5\n  |\n2 |     drop(value);\n  |     ^^^^^^^^^^^\nif audited, add above the source line and supply a reason:\n// drop-lint: ignore drop Value --\n\n"));
     assert!(stdout.contains("unmatched refcount policy entry: calls:"));
+    assert!(stdout.contains("unmatched refcount policy entry: linear_owners: asyncio::Awaiter"));
 
     fs::write(
         &source,

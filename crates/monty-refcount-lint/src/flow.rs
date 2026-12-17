@@ -8,6 +8,7 @@ use super::{Block, BodyView, EdgeKind, Mir, Statement, StatementKind, types::is_
 /// Normal control-flow edges, retaining repeated switch targets. Unknown edges preclude a proof.
 #[derive(Default)]
 pub(super) struct NormalGraph<'m, 'a> {
+    layout: &'m [Block],
     blocks: HashMap<u32, (usize, &'m [Statement<'a>])>,
     pub(super) predecessors: HashMap<u32, Vec<u32>>,
     pub(super) successors: HashMap<u32, Vec<u32>>,
@@ -15,7 +16,10 @@ pub(super) struct NormalGraph<'m, 'a> {
 
 impl<'m, 'a> NormalGraph<'m, 'a> {
     pub(super) fn new(view: BodyView<'m, 'a>) -> Option<Self> {
-        let mut graph = Self::default();
+        let mut graph = Self {
+            layout: view.blocks(),
+            ..Self::default()
+        };
         for (index, block) in view.blocks().iter().enumerate().filter(|(_, block)| !block.cleanup) {
             let rows = view.mir.rows(block);
             let targets = normal_targets(view.mir, &rows.last()?.kind)?;
@@ -27,11 +31,12 @@ impl<'m, 'a> NormalGraph<'m, 'a> {
                 return None;
             }
         }
-        graph
-            .predecessors
-            .keys()
-            .all(|target| graph.blocks.contains_key(target))
-            .then_some(graph)
+        (graph.blocks.contains_key(&0)
+            && graph
+                .predecessors
+                .keys()
+                .all(|target| graph.blocks.contains_key(target)))
+        .then_some(graph)
     }
 
     pub(super) fn rows(&self, label: u32) -> Option<&'m [Statement<'a>]> {
@@ -44,6 +49,42 @@ impl<'m, 'a> NormalGraph<'m, 'a> {
 
     pub(super) fn blocks(&self) -> impl Iterator<Item = (u32, &'m [Statement<'a>])> {
         self.blocks.iter().map(|(&label, &(_, rows))| (label, rows))
+    }
+
+    /// Entry states on reachable normal paths. `join` returns whether a successor needs revisiting.
+    pub(super) fn forward<S: Clone>(
+        &self,
+        entry: S,
+        mut step: impl FnMut(usize, &mut S),
+        edge: impl Fn(usize, usize, &S) -> Option<S>,
+        join: impl Fn(&mut S, &S) -> bool,
+    ) -> Vec<Option<S>> {
+        let start = self.blocks[&0].0;
+        let mut inputs = vec![None; self.layout.len()];
+        inputs[start] = Some(entry);
+        let mut pending = VecDeque::from([start]);
+        let mut queued = vec![false; self.layout.len()];
+        while let Some(i) = pending.pop_front() {
+            queued[i] = false;
+            let mut outgoing = inputs[i].clone().expect("queued input");
+            step(i, &mut outgoing);
+            for (n, target) in self.successors[&self.layout[i].number].iter().enumerate() {
+                let refined = edge(i, n, &outgoing);
+                let outgoing = refined.as_ref().unwrap_or(&outgoing);
+                let j = self.blocks[target].0;
+                let changed = if let Some(input) = &mut inputs[j] {
+                    join(input, outgoing)
+                } else {
+                    inputs[j] = Some(outgoing.clone());
+                    true
+                };
+                if changed && !queued[j] {
+                    queued[j] = true;
+                    pending.push_back(j);
+                }
+            }
+        }
+        inputs
     }
 
     pub(super) fn only_predecessor(&self, label: u32) -> Option<u32> {

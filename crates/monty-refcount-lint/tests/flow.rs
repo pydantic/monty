@@ -2,6 +2,130 @@ use std::fmt::Write;
 
 use monty_refcount_lint::{Mir, ScanMode, scan};
 
+fn ticket_findings(text: &str) -> Vec<(String, String, String)> {
+    scan(
+        &Mir::parse(text).unwrap(),
+        "linear_owners = ['Ticket']\ncalls = ['release']",
+        ScanMode::WholeCrate,
+        false,
+    )
+    .unwrap()
+    .into_iter()
+    .map(|f| (f.block, f.operation, f.place))
+    .collect()
+}
+
+#[test]
+fn a_back_edge_can_bring_an_obligation_to_an_initially_empty_block() {
+    let text = "fn example(_1: bool) -> () {
+    let mut _0: ();
+    let mut _2: Ticket;
+    bb0: {
+        goto -> bb1;
+    }
+    bb1: {
+        switchInt(copy _1) -> [0: bb2, otherwise: bb3];
+    }
+    bb2: {
+        _2 = make() -> [return: bb1, unwind continue];
+    }
+    bb3: {
+        return;
+    }
+}";
+    assert_eq!(
+        ticket_findings(text),
+        [
+            ("bb2".into(), "abandon".into(), "_2".into()),
+            ("bb3".into(), "abandon".into(), "_2".into())
+        ]
+    );
+    let released = text
+        .replace("make() -> [return: bb1", "make() -> [return: bb4")
+        .replace(
+            "    bb3: {",
+            "    bb4: {\n        _0 = release(move _2) -> [return: bb1, unwind continue];\n    }\n    bb3: {",
+        );
+    assert_eq!(ticket_findings(&released), []);
+}
+
+#[test]
+fn a_loan_is_not_a_transfer_and_a_loss_is_not_reported_twice() {
+    let text = "fn example(_1: Ticket) -> () {
+    let mut _0: ();
+    let _2: &Ticket;
+    bb0: {
+        _2 = &_1;
+        _0 = look(move _2) -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        StorageDead(_1);
+        return;
+    }
+}";
+    assert_eq!(ticket_findings(text), [("bb1".into(), "abandon".into(), "_1".into())]);
+    let unknown = text.replace("look(move _2)", "unknown(move _1)");
+    assert_eq!(
+        ticket_findings(&unknown),
+        [("bb0".into(), "unmodeled call unknown".into(), "_1".into())]
+    );
+    let dropped = text.replace("_0 = look(move _2)", "drop(_1)");
+    assert_eq!(ticket_findings(&dropped), [("bb0".into(), "drop".into(), "_1".into())]);
+    let literal = text
+        .replace("let _2: &Ticket;", "let _2: (&str, bool);")
+        .replace("_2 = &_1;", "_2 = (const \"move _1\", const true);");
+    assert!(
+        ticket_findings(&literal)
+            .iter()
+            .any(|(_, op, p)| op == "abandon" && p == "_1")
+    );
+    let invalid = text.replace("return: bb1", "return: bb9");
+    assert_eq!(ticket_findings(&invalid)[0].1, "unmodeled obligation control flow");
+}
+
+#[test]
+fn moving_into_some_transfers_the_payload_but_reading_its_field_does_not() {
+    let text = "fn example(_1: Ticket) -> () {
+    let _2: Option<Ticket>;
+    let _3: usize;
+    bb0: {
+        _2 = Option::<Ticket>::Some(move _1);
+        _3 = copy (((_2 as Some).0: Ticket).0: usize);
+        return;
+    }
+}";
+    assert_eq!(ticket_findings(text), [("bb0".into(), "abandon".into(), "_2".into())]);
+    let returned = text
+        .replace(" -> () {", " -> Option<Ticket> {\n    let mut _0: Option<Ticket>;")
+        .replace("        return;", "        _0 = move _2;\n        return;");
+    assert_eq!(ticket_findings(&returned), []);
+}
+
+#[test]
+fn a_switch_on_an_old_discriminant_cannot_clear_the_new_owner() {
+    let text = "fn example(_1: Option<Ticket>, _2: Ticket) -> Option<Ticket> {
+    let mut _0: Option<Ticket>;
+    let _3: isize;
+    let _4: ();
+    bb0: {
+        _3 = discriminant(_1);
+        _0 = move _1;
+        _1 = Option::<Ticket>::Some(move _2);
+        switchInt(move _3) -> [0: bb1, otherwise: bb2];
+    }
+    bb1: {
+        return;
+    }
+    bb2: {
+        _4 = release(move _1) -> [return: bb3, unwind continue];
+    }
+    bb3: {
+        return;
+    }
+}";
+    assert_eq!(ticket_findings(text), [("bb1".into(), "abandon".into(), "_1".into())]);
+}
+
 #[test]
 fn widening_preserves_common_facts_without_hiding_a_possible_drop() {
     let mut text = String::from(

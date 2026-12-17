@@ -81,11 +81,10 @@ impl<'h> VM<'h> {
         let awaitable = this.pop();
         defer_drop!(awaitable, this);
 
-        let awaiter = Awaiter::Task(
-            this.scheduler
-                .current_task_id()
-                .expect("exec_get_awaitable called without a current task"),
-        );
+        let task_id = this
+            .scheduler
+            .current_task_id()
+            .expect("exec_get_awaitable called without a current task");
 
         match awaitable {
             Value::Ref(heap_id) => {
@@ -93,10 +92,10 @@ impl<'h> VM<'h> {
 
                 let poll = match this.heap.read(heap_id) {
                     HeapReadOutput::Coroutine(coro) => return this.await_coroutine(&coro),
-                    HeapReadOutput::GatherFuture(gather) => this.await_gather_future(gather, awaiter)?,
+                    HeapReadOutput::GatherFuture(gather) => this.await_gather_future(gather, Awaiter::Task(task_id))?,
                     HeapReadOutput::ExternalFuture(fut) => {
                         let is_sleep = fut.get(this.heap).is_sleep;
-                        match this.await_external_future(&fut, awaiter)? {
+                        match this.await_external_future(&fut, Awaiter::Task(task_id))? {
                             Poll::Ready(value) if is_sleep => {
                                 this.push(value);
                                 return this.yield_to_ready_tasks();
@@ -104,7 +103,7 @@ impl<'h> VM<'h> {
                             poll => poll,
                         }
                     }
-                    HeapReadOutput::Task(task) => this.await_task(&task, awaiter)?,
+                    HeapReadOutput::Task(task) => this.await_task(&task, Awaiter::Task(task_id))?,
                     HeapReadOutput::WaitFuture(wait) => {
                         if at_await_opcode && this.scheduler.has_ready_tasks() && this.take_wait_turn(&wait)? {
                             // Re-run this `Await` once the ready tasks have stepped.
@@ -113,7 +112,7 @@ impl<'h> VM<'h> {
                             this.current_frame.ip -= 1;
                             return this.yield_to_ready_tasks();
                         }
-                        this.await_wait_future(&wait, awaiter)?
+                        this.await_wait_future(&wait, Awaiter::Task(task_id))?
                     }
                     _ => return Err(ExcType::object_not_awaitable(&awaitable.py_type_name(this))),
                 };
@@ -1007,11 +1006,7 @@ impl<'h> VM<'h> {
             .expect("handle_task_completion called without current task");
         // The awaiter keeps the gather alive across task teardown.
         let task = self.scheduler.get_task_mut(task_id);
-        let awaiter = task.awaiter.take();
-        // Transfer the scheduler's handle reference out before `cancel_task`
-        // drops the task. Otherwise a task the sandbox stopped referencing has
-        // already been freed when the delivery below takes its own reference.
-        let python_handle = task.python_handle.take();
+        let awaiter = task.take_delivery_awaiter();
         let coroutine_id = task
             .coroutine_id
             .expect("handle_task_completion: spawned task without a coroutine");
@@ -1025,9 +1020,7 @@ impl<'h> VM<'h> {
 
         self.scheduler.cancel_task(task_id, self.heap);
 
-        let delivery = if let Some(handle) = python_handle {
-            self.deliver_awaiter_success(Awaiter::UserTask { task: handle }, result)
-        } else if let Some(awaiter) = awaiter {
+        let delivery = if let Some(awaiter) = awaiter {
             self.deliver_awaiter_success(awaiter, result)
         } else {
             result.drop_with(self);
@@ -1073,15 +1066,10 @@ impl<'h> VM<'h> {
             .expect("handle_task_failure called without current task");
         debug_assert!(!task_id.is_main(), "handle_task_failure called for main task");
 
-        let awaiter = self.scheduler.get_task_mut(task_id).awaiter.take();
-        // Take the handle reference before cancellation drops the task; see
-        // `handle_task_completion`.
-        let python_handle = self.scheduler.get_task_mut(task_id).python_handle.take();
+        let awaiter = self.scheduler.get_task_mut(task_id).take_delivery_awaiter();
         self.cleanup_current_task();
         self.scheduler.cancel_task(task_id, self.heap);
-        if let Some(handle) = python_handle {
-            self.deliver_awaiter_failure(Awaiter::UserTask { task: handle }, error)
-        } else if let Some(awaiter) = awaiter {
+        if let Some(awaiter) = awaiter {
             self.deliver_awaiter_failure(awaiter, error)
         } else {
             Ok(None)
@@ -1512,7 +1500,9 @@ impl<'h> VM<'h> {
         let mut first = None;
         while let Some((mut awaiter, mut value)) = stack.pop() {
             loop {
-                match awaiter {
+                let current = awaiter;
+                defer_drop!(current, this);
+                match *current {
                     Awaiter::Task(task_id) => {
                         if let Some(awakened) = this.deliver_value_to_task(task_id, value) {
                             first.get_or_insert(awakened);
@@ -1520,8 +1510,6 @@ impl<'h> VM<'h> {
                         break;
                     }
                     Awaiter::GatherSlot { gather, source } => {
-                        let gather_val = Value::Ref(gather);
-                        defer_drop!(gather_val, this);
                         let HeapReadOutput::GatherFuture(outer) = this.heap.read(gather) else {
                             panic!("Awaiter::GatherSlot gather id is not a GatherFuture")
                         };
@@ -1532,8 +1520,6 @@ impl<'h> VM<'h> {
                         value = Value::Ref(success.list_id);
                     }
                     Awaiter::WaitSlot { wait, source } => {
-                        let wait_val = Value::Ref(wait);
-                        defer_drop!(wait_val, this);
                         let Some((next, result)) = this.resolve_wait_child_success(wait, source, value)? else {
                             break;
                         };
@@ -1541,8 +1527,6 @@ impl<'h> VM<'h> {
                         value = result;
                     }
                     Awaiter::UserTask { task } => {
-                        let task_val = Value::Ref(task);
-                        defer_drop!(task_val, this);
                         let mut waiters = this.record_task_success(task, &value);
                         if waiters.is_empty() {
                             value.drop_with(this);
@@ -1568,37 +1552,33 @@ impl<'h> VM<'h> {
     /// Returns the first awakened task, or `None` if everything already
     /// settled.
     fn deliver_awaiter_failure(&mut self, awaiter: Awaiter, error: RunError) -> RunResult<Option<TaskId>> {
+        let this = self;
         let mut stack = vec![(awaiter, error)];
         let mut first = None;
         while let Some((mut awaiter, error)) = stack.pop() {
             loop {
-                match awaiter {
+                let current = awaiter;
+                defer_drop!(current, this);
+                match *current {
                     Awaiter::Task(target) => {
-                        if !self.scheduler.is_blocked(target) {
+                        if !this.scheduler.is_blocked(target) {
                             break;
                         }
-                        self.scheduler.make_ready(target, Err(error), self.heap);
+                        this.scheduler.make_ready(target, Err(error), this.heap);
                         first.get_or_insert(target);
                         break;
                     }
                     Awaiter::GatherSlot { gather, .. } => {
-                        let HeapReadOutput::GatherFuture(outer) = self.heap.read(gather) else {
+                        let HeapReadOutput::GatherFuture(outer) = this.heap.read(gather) else {
                             panic!("Awaiter::GatherSlot gather id is not a GatherFuture")
                         };
-                        let next = outer.fail(self.heap, &error);
-                        drop(outer);
-                        // The slot owned an inc_ref on the gather; `fail` hands
-                        // back only the gather's own waiter.
-                        self.heap.dec_ref(gather);
+                        let next = outer.fail(this.heap, &error);
                         let Some(next) = next else {
                             break;
                         };
                         awaiter = next;
                     }
                     Awaiter::WaitSlot { wait, source } => {
-                        let wait_val = Value::Ref(wait);
-                        let this = &mut *self;
-                        defer_drop!(wait_val, this);
                         let Some((next, result)) = this.resolve_wait_child_failure(wait, source, &error)? else {
                             break;
                         };
@@ -1608,18 +1588,14 @@ impl<'h> VM<'h> {
                         break;
                     }
                     Awaiter::UserTask { task } => {
-                        let task_val = Value::Ref(task);
-                        let this = &mut *self;
-                        defer_drop!(task_val, this);
                         let mut waiters = this.record_task_failure(task, &error);
                         if waiters.is_empty() {
                             break;
                         }
-                        let last = waiters.pop().expect("waiters is not empty");
-                        let additional = waiters.len().saturating_add(1);
+                        let additional = waiters.len();
                         let required = error
                             .clone_allocation_size()
-                            .saturating_mul(waiters.len())
+                            .saturating_mul(additional - 1)
                             .saturating_add(
                                 stack
                                     .capacity()
@@ -1630,6 +1606,7 @@ impl<'h> VM<'h> {
                         // awaiters left unreleased here need no cleanup.
                         this.heap.tracker().check_allocation(required)?;
                         stack.reserve_exact(additional);
+                        let last = waiters.pop().expect("waiters is not empty");
                         for waiter in waiters {
                             stack.push((waiter, error.clone()));
                         }

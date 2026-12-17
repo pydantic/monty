@@ -14,6 +14,7 @@ use super::{
     discover_context_owners,
     flow::local_mentions,
     instances::Instance,
+    obligations,
     ownership::reachable_blocks,
     places::Facts,
     policy::explicit_discard,
@@ -21,7 +22,7 @@ use super::{
     return_summaries::summarize,
     snapshot::{Factories, detached_place},
     storage::{Effect, TABLE_TAKE_ENTRIES, primitive_effect},
-    syntax::{fields, split_top_level},
+    syntax::{aggregate_fields, fields, split_top_level},
     tags::RuntimeTags,
     types::{
         Locals, Owners, aggregate_owners, basename, enum_owners, first_field, generic, is_local, locals,
@@ -144,6 +145,8 @@ struct Policy {
     #[serde(default)]
     owned: Vec<String>,
     #[serde(default)]
+    linear_owners: HashSet<String>,
+    #[serde(default)]
     guards: HashSet<String>,
     #[serde(default)]
     calls: Vec<String>,
@@ -155,6 +158,7 @@ struct Policy {
 
 struct Verifier<'a> {
     mode: ScanMode,
+    linear_owners: HashSet<String>,
     pending: RefCell<BTreeSet<Instance>>,
     active_type: Option<String>,
     callees: Option<Callees<'a>>,
@@ -223,8 +227,15 @@ pub fn scan_checked(
     if !include_unwind && let Some((callees, tags)) = callees.as_mut().zip(tags.as_ref()) {
         callees.index_delegates(mir, tags, &owners);
     }
+    let mut missing_linear = policy.linear_owners.clone();
+    let mut linear_owners = policy.linear_owners;
+    for ty in &missing_linear {
+        owners.insert(ty.clone());
+        linear_owners.insert(basename(ty).to_owned());
+    }
     let mut verifier = Verifier {
         mode,
+        linear_owners,
         pending: RefCell::default(),
         active_type: None,
         callees,
@@ -271,6 +282,14 @@ pub fn scan_checked(
                     guards.remove(token);
                     missing.remove(token);
                     missing.remove(basename(token));
+                }
+            }
+        }
+        if !missing_linear.is_empty() {
+            for ty in locals.values() {
+                missing_linear.remove(*ty);
+                if let Some(inner) = option_arg(ty) {
+                    missing_linear.remove(inner);
                 }
             }
         }
@@ -321,6 +340,7 @@ pub fn scan_checked(
                     .map(|(p, _)| format!("{kind}: {p}")),
             );
         }
+        stale.extend(missing_linear.into_iter().map(|name| format!("linear_owners: {name}")));
         stale.extend(guards.into_iter().map(|name| format!("guards: {name}")));
         stale.extend(
             verifier
@@ -467,6 +487,30 @@ impl<'m> Verifier<'m> {
         let origins = visitor
             .filter(|_| !include_unwind)
             .and_then(|factory| factory.origins(mir, body, locals, &self.owners));
+        let mut report = |block, line, operation: &str, place: &str, ty: &str| {
+            if self.mode != ScanMode::ExplicitDiscards || operation != "drop" {
+                let snapshot = !explicit_discard(operation) && visitor.is_some();
+                findings.push(Finding {
+                    line,
+                    function: name.to_owned(),
+                    block: format!("bb{block}"),
+                    operation: operation.to_owned(),
+                    place: place.to_owned(),
+                    ty: ty.to_owned(),
+                    snapshot,
+                    detached: snapshot
+                        && origins
+                            .as_ref()
+                            .and_then(|origins| origins.before.get(&line))
+                            .is_some_and(|roots| detached_place(place, roots)),
+                });
+            }
+        };
+        let tracked = if let Some(tags) = tags {
+            obligations::check(view, locals, &self.linear_owners, tags, origins.as_ref(), &mut report)
+        } else {
+            HashSet::new()
+        };
         for block in view.blocks() {
             if block.cleanup && !include_unwind {
                 continue;
@@ -474,25 +518,8 @@ impl<'m> Verifier<'m> {
             facts.immediate.clear();
             facts.borrowing.clear();
             let mut box_alias: Option<(&str, &Statement<'_>)> = None;
-            let mut emit = |line, operation: &str, place: &str, ty: &str| {
-                if self.mode != ScanMode::ExplicitDiscards || operation != "drop" {
-                    let snapshot = !explicit_discard(operation) && visitor.is_some();
-                    findings.push(Finding {
-                        line,
-                        function: name.to_owned(),
-                        block: format!("bb{}", block.number),
-                        operation: operation.to_owned(),
-                        place: place.to_owned(),
-                        ty: ty.to_owned(),
-                        snapshot,
-                        detached: snapshot
-                            && origins
-                                .as_ref()
-                                .and_then(|origins| origins.get(&line))
-                                .is_some_and(|roots| detached_place(place, roots)),
-                    });
-                }
-            };
+            let mut emit =
+                |line, operation: &str, place: &str, ty: &str| report(block.number, line, operation, place, ty);
             for statement in mir.rows(block) {
                 if let Some((place, pending)) = box_alias {
                     if BOX_DEREF
@@ -509,6 +536,9 @@ impl<'m> Verifier<'m> {
                     }
                     self.statement(mir, pending, locals, &facts, &mut emit);
                     box_alias = None;
+                }
+                if !block.cleanup && statement.dropped().is_some_and(|p| tracked.contains(p)) {
+                    continue;
                 }
                 if let StatementKind::Assign { place, value } = statement.kind
                     && let Some(source) = value.strip_prefix("no_retag copy ")
@@ -733,33 +763,8 @@ impl<'m> Verifier<'m> {
         let Some((variant_key, slots)) = rules.get_key_value(variant).filter(|_| same_spelling(base, target)) else {
             return HashSet::new();
         };
-        let tail = &rhs[aggregate.get(0).expect("whole match").end()..];
-        let fields: Vec<_> = match &aggregate[2] {
-            "{" => {
-                let Some(tail) = tail.strip_suffix('}') else {
-                    return HashSet::new();
-                };
-                let Some(fields) = fields(tail, ",")
-                    .map(|field| field.split_once(": "))
-                    .collect::<Option<Vec<_>>>()
-                else {
-                    return HashSet::new();
-                };
-                fields
-                    .into_iter()
-                    .map(|(field, value)| (Cow::Borrowed(field), value))
-                    .collect()
-            }
-            "(" => {
-                let Some(tail) = tail.strip_suffix(')') else {
-                    return HashSet::new();
-                };
-                fields(tail, ",")
-                    .enumerate()
-                    .map(|(slot, operand)| (Cow::Owned(slot.to_string()), operand))
-                    .collect()
-            }
-            _ => return HashSet::new(),
+        let Some(fields) = aggregate_fields(rhs) else {
+            return HashSet::new();
         };
         let moved = |value: &'a str| value.strip_prefix("copy ").or_else(|| value.strip_prefix("move "));
         fields
@@ -787,6 +792,12 @@ fn restore_site(f: &mut Finding, mir: &Mir<'_>, formal: &Locals<'_>, instance: &
             .binary_search_by_key(&f.line, |r| r.line)
             .expect("preserved MIR line")
     };
+    if f.operation == "abandon"
+        && let Some(ty) = formal.get(f.place.as_str())
+    {
+        f.ty = (*ty).to_owned();
+        return;
+    }
     let original = &mir.statements[row(mir)];
     let concrete = &instance.statements[row(instance)];
     let call = mir.call(original);

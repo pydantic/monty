@@ -22,6 +22,8 @@ static DETACHED_FIELDS: LazyLock<Regex> = LazyLock::new(|| {
     regex(r"\A(?:bool|[ui](?:8|16|32|64|size)|String|StringId|InlineStr|RunError|RunResult<\(\)>|Vec<CallId>)\z")
 });
 static VALUE_CONSTRUCTION: LazyLock<Regex> = LazyLock::new(|| regex(r"\A(?:value::)?Value::(\w+)(?:\(.+\))?\z"));
+pub(super) static OPTION_NONE: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"\A(?:const )?(?:std::option::)?Option::<.+>::None\z"));
 static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| regex(r"\A[\p{XID_Start}_]\p{XID_Continue}*\z"));
 
 pub(super) type Products = HashMap<&'static str, Vec<(&'static str, usize, &'static str)>>;
@@ -74,6 +76,17 @@ impl<'a> RuntimeTags<'a> {
             Some(vec![("None", 0), ("Some", 1)])
         } else if result_args(ty).is_some() && (ty.starts_with("std::result::") || !self.unit_enums.is_empty()) {
             Some(vec![("Ok", 1), ("Err", 1)])
+        } else {
+            None
+        }
+    }
+
+    /// The only variant that can carry a cleanup obligation, when known.
+    pub(super) fn owning_tag(&self, ty: &str) -> Option<u32> {
+        if option_arg(ty).is_some() {
+            Some(1)
+        } else if matches!(ty, "Value" | "value::Value") {
+            self.value_ref
         } else {
             None
         }

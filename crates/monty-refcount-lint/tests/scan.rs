@@ -54,6 +54,16 @@ fn scans_rustc_emitted_context_owners_and_discards() {
     assert_eq!(findings("eager_option_map", "Option::map_or"), 1);
     assert_eq!(findings("discard_vec_items", "Vec::truncate"), 1);
 
+    let tickets = scan(&mir, "linear_owners = ['Ticket']", ScanMode::WholeCrate, false).unwrap();
+    for (name, expected) in [("ticket_or_return", 1), ("transfer_ticket", 0), ("abandon_argument", 1)] {
+        let ops: Vec<_> = tickets
+            .iter()
+            .filter(|f| f.function == name)
+            .map(|f| f.operation.as_str())
+            .collect();
+        assert_eq!(ops, vec!["abandon"; expected], "{name}");
+    }
+
     let explicit = scan(&mir, policy, ScanMode::ExplicitDiscards, false).unwrap();
     assert!(explicit.iter().all(|f| f.operation != "drop"));
     assert!(
@@ -561,6 +571,67 @@ fn caller(_1: Choice) -> () {
                 .count(),
             expected
         );
+    }
+}
+
+#[test]
+fn only_the_ref_arm_owes_cleanup_with_or_without_rust_drop_glue() {
+    let dir = tempdir().unwrap();
+    let src = dir.path().join("crates/monty/src");
+    fs::create_dir_all(&src).unwrap();
+    for glue in [false, true] {
+        let mut definition =
+            "type HeapId = u32;\npub(crate) enum Value {\n    None,\n    Undefined,\n    Ref(HeapId),\n}\n".to_owned();
+        if glue {
+            definition.push_str("impl Drop for Value { fn drop(&mut self) {} }");
+        }
+        fs::write(src.join("value.rs"), definition).unwrap();
+        for (arm, expected) in [("Some(v)", 0), ("None", 1)] {
+            let source = r"
+mod value;
+use value::Value;
+
+fn check(input: Option<Value>) -> Option<Value> {
+    let v = input?;
+    match v {
+        Value::Ref(id) => { std::hint::black_box(id); ARM },
+        _ => None,
+    }
+}";
+            fs::write(src.join("lib.rs"), source.replace("ARM", arm)).unwrap();
+            assert!(
+                Command::new("rustc")
+                    .current_dir(dir.path())
+                    .args([
+                        "--edition=2024",
+                        "--crate-type=lib",
+                        "-Awarnings",
+                        "--emit=mir=test.mir",
+                        "crates/monty/src/lib.rs"
+                    ])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            let output = Command::new(env!("CARGO_BIN_EXE_monty-refcount-lint"))
+                .arg("test.mir")
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(2)); // Production contracts not used in this fixture.
+            let report = String::from_utf8(output.stdout).unwrap();
+            let losses: Vec<_> = report
+                .lines()
+                .filter(|line| line.starts_with("error[refcount]") && !line.contains("unmatched refcount policy entry"))
+                .collect();
+            assert_eq!(losses.len(), expected, "{losses:?}");
+            if let [loss] = losses.as_slice() {
+                assert!(
+                    loss.contains(if glue { "may be dropped" } else { "may still own" }),
+                    "{loss}"
+                );
+            }
+        }
     }
 }
 

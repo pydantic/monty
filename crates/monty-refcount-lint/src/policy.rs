@@ -192,7 +192,7 @@ fn finding_message(mir: &Mir<'_>, finding: &Finding) -> String {
         .replace("std::option::Option", "Option")
         .replace("value::Value", "Value");
     let operation = finding.operation.as_str();
-    if operation == "drop" {
+    if matches!(operation, "drop" | "abandon") {
         let index = mir.bodies.partition_point(|body| body.lines.end <= finding.line);
         let mut names = mir
             .bodies
@@ -205,7 +205,13 @@ fn finding_message(mir: &Mir<'_>, finding: &Finding) -> String {
             .next()
             .filter(|first| names.all(|other| other == *first))
             .unwrap_or(&finding.place);
-        format!("`{name}` (`{ty}`) may be dropped without `drop_with`")
+        if operation == "abandon" {
+            format!("`{name}` (`{ty}`) may still own a cleanup obligation here")
+        } else {
+            format!("`{name}` (`{ty}`) may be dropped without `drop_with`")
+        }
+    } else if operation == "unmodeled obligation control flow" {
+        format!("cannot track `{ty}` through unsupported normal control flow")
     } else if operation.starts_with("unmodeled call ") {
         format!("cannot verify that this call handles ownership of `{ty}`")
     } else if operation.starts_with("unmodeled") {
@@ -248,7 +254,7 @@ struct AnnotationSite<'a> {
 impl<'a> AnnotationSite<'a> {
     fn new(mir: &Mir<'_>, finding: &'a Finding) -> Option<Self> {
         let operation = match finding.operation.as_str() {
-            "drop" => "drop",
+            "drop" | "abandon" => "drop",
             "unmodeled ownership transfer" => "transfer",
             operation if operation.starts_with("unmodeled call ") => "call",
             operation if explicit_discard(operation) => operation,

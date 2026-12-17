@@ -436,6 +436,21 @@ impl Drop for GenericOwner<'_> {
     fn drop(&mut self) {}
 }
 
+pub struct Ticket(pub usize);
+
+pub fn ticket_or_return(make: fn() -> Ticket, early: bool) -> Option<Ticket> {
+    let ticket = make();
+    if early { None } else { Some(ticket) }
+}
+
+pub fn transfer_ticket(ticket: Ticket) -> Ticket {
+    ticket
+}
+
+pub fn abandon_argument(ticket: Ticket) -> usize {
+    ticket.0
+}
+
 pub fn discard_generic(owner: GenericOwner<'_>) {
     drop(owner);
 }

@@ -1,4 +1,4 @@
-use std::{iter, mem};
+use std::{borrow::Cow, iter, mem};
 
 use super::{Edge, EdgeKind, types::is_local};
 
@@ -145,6 +145,28 @@ pub(super) fn fields<'a>(text: &'a str, separator: &'static str) -> impl Iterato
             Some(text.trim())
         }
     })
+}
+
+/// Whole field operands of an already identified aggregate; text inside literals is never a move.
+pub(super) fn aggregate_fields(rhs: &str) -> Option<Vec<(Cow<'_, str>, &str)>> {
+    let (open, close) = match rhs.as_bytes().last()? {
+        b')' => ("(", ')'),
+        b'}' => ("{", '}'),
+        b']' => ("[", ']'),
+        _ => return None,
+    };
+    let (_, tail) = split_top_level(rhs, open)?;
+    fields(tail.strip_suffix(close)?, ",")
+        .enumerate()
+        .map(|(i, field)| {
+            if close == '}' {
+                let (name, value) = field.split_once(": ")?;
+                Some((Cow::Borrowed(name), value))
+            } else {
+                Some((Cow::Owned(i.to_string()), field))
+            }
+        })
+        .collect()
 }
 
 fn delimiter(text: &str, separator: &str, last: bool) -> Option<usize> {

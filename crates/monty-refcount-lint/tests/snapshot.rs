@@ -45,6 +45,25 @@ fn snapshots::_::<impl at src.rs:1:1: 1:2>::deserialize::<impl at src.rs:1:1: 1:
     assert!(!check(text));
     let both_detached = text.replace("Owner::Empty", "const Owner::Empty");
     assert!(check(&both_detached));
+    // `_5` is initialized on only one incoming edge. Its write, not its value at the join,
+    // must have detached provenance before the linear pass can omit an obligation.
+    let loss = |text: &str| {
+        let text = text.replace(
+            "_3 = Result::<Owner, Error>::Ok(move _5);",
+            "_3 = const Result::<Owner, Error>::Err(Error);",
+        );
+        scan(
+            &Mir::parse(&text).unwrap(),
+            "linear_owners = ['Owner']",
+            ScanMode::WholeCrate,
+            false,
+        )
+        .unwrap()
+        .into_iter()
+        .any(|f| f.place == "_5" && f.operation == "abandon" && !f.detached)
+    };
+    assert!(loss(text));
+    assert!(!loss(&both_detached));
     let unknown_call = both_detached.replace(
         "<__A as MapAccess<'_>>::next_value::<Owner>",
         "custom::next_value::<Owner>",

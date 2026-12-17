@@ -14,14 +14,13 @@ use super::{
     snapshot::Factories,
     storage::{SMALLVEC_INLINE_SIZE, Storage, bool_tag, local_lend, storage_effects, storage_return},
     syntax::{fields, split_top_level},
-    tags::RuntimeTags,
+    tags::{OPTION_NONE, RuntimeTags},
     types::{
         Locals, is_local, locals as body_locals, operands, option_arg, place_type, regex, result_args, same_spelling,
     },
 };
 
 static SCALAR: LazyLock<Regex> = LazyLock::new(|| regex(r"\Aconst (true|false|\d+(?:_\w+)?)\z"));
-static OPTION_NONE: LazyLock<Regex> = LazyLock::new(|| regex(r"\A(?:std::option::)?Option::<.+>::None\z"));
 static SHARED_TAG: LazyLock<Regex> = LazyLock::new(|| regex(r"\Adiscriminant\(\(\*(_\d+)\)\)\z"));
 static SHARED_FIELD: LazyLock<Regex> = LazyLock::new(|| regex(r"\A&\(\(\(\*(_\d+)\) as \w+\)\.\d+: [^()]+\)\z"));
 static UNSIGNED_CONST: LazyLock<Regex> = LazyLock::new(|| regex(r"\Aconst (\d+)_usize\z"));
@@ -519,6 +518,12 @@ impl<'a> Context<'a, '_> {
         let Some(tag) = facts.get(&format!("tag:{place}")) else {
             return false;
         };
+        if matches!(ty.as_ref(), "Value" | "value::Value") {
+            return self
+                .tags
+                .owning_tag(&ty)
+                .is_some_and(|owning| excludes_tag(tag, &owning.to_string()));
+        }
         let layout = self.tags.unit_enums.get(ty.as_ref());
         if self
             .tags
@@ -527,12 +532,9 @@ impl<'a> Context<'a, '_> {
         {
             return true;
         }
-        option_arg(&ty).is_some() && tag == "0"
-            || (matches!(ty.as_ref(), "Value" | "value::Value")
-                && self
-                    .tags
-                    .value_ref
-                    .is_some_and(|tag_id| excludes_tag(tag, &tag_id.to_string())))
+        self.tags
+            .owning_tag(&ty)
+            .is_some_and(|owning| excludes_tag(tag, &owning.to_string()))
             || layout.is_some_and(|layout| {
                 !layout.units.is_empty()
                     && tags_only(

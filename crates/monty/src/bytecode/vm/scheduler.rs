@@ -136,6 +136,14 @@ impl Task {
             state: TaskState::Ready(Ok(())),
         }
     }
+
+    /// Transfers the delivery reference before cancellation releases the rest of the task.
+    pub(super) fn take_delivery_awaiter(&mut self) -> Option<Awaiter> {
+        match self.python_handle.take() {
+            Some(task) => Some(Awaiter::UserTask { task }),
+            None => self.awaiter.take(),
+        }
+    }
 }
 
 /// Owns live tasks, pending external futures, and call IDs for both sync and async execution.

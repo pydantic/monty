@@ -5,6 +5,7 @@ use std::{collections::HashMap, error::Error, fmt, ops::Range};
 mod callees;
 mod flow;
 mod instances;
+mod obligations;
 mod ownership;
 mod ownership_proofs;
 mod places;
