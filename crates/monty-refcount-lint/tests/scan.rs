@@ -75,8 +75,30 @@ fn scans_rustc_emitted_context_owners_and_discards() {
             .map(|f| f.operation.as_str())
             .collect::<Vec<_>>()
     };
-    assert_eq!(operations("take_option"), [] as [&str; 0]);
-    assert_eq!(operations("discard_taken_option"), ["drop"]);
+    for function in [
+        "swap_slots",
+        "pop_owner",
+        "pop_deque_owner",
+        "replace_owner",
+        "take_option",
+        "take_all",
+        "fill_empty",
+    ] {
+        assert_eq!(operations(function), [] as [&str; 0], "{function}");
+    }
+    for function in [
+        "swap_into_empty",
+        "discard_popped_owner",
+        "discard_replaced_owner",
+        "discard_taken_option",
+        "overwrite_after_replace",
+        "overwrite",
+        "leave_rest",
+        "leave_default",
+    ] {
+        assert_eq!(operations(function), ["drop"], "{function}");
+    }
+    assert_eq!(operations("replace_then_discard"), ["std::mem::drop"]);
     assert_eq!(operations("take_either"), ["drop", "drop"]);
     assert_eq!(operations("box_owner"), [] as [&str; 0]);
     assert_eq!(operations("discard_boxed_owner"), ["drop"]);
@@ -133,6 +155,14 @@ fn discard(_1: PyHashTable<Owner>) -> () {{
 fn forwarding_requires_the_return_type_to_preserve_the_payload() {
     for (callee, input, output) in [
         ("Box::<Owner>::new", "Owner", "Box<Option<Owner>>"),
+        ("std::mem::take::<Owner>", "&mut Owner", "Option<Owner>"),
+        (
+            "std::option::Option::<Owner>::take",
+            "&mut Option<Owner>",
+            "Option<Other>",
+        ),
+        ("Vec::<Other>::pop", "&mut Vec<Owner>", "Option<Owner>"),
+        ("Vec::<Owner>::pop", "Vec<Owner>", "Option<Owner>"),
         (
             "PyHashTable::<Owner>::take_entries",
             "&mut PyHashTable<Owner>",
@@ -151,7 +181,7 @@ fn forwarding_requires_the_return_type_to_preserve_the_payload() {
 }}"
         );
         let mir = Mir::parse(&text).unwrap();
-        let policy = if input.starts_with("&mut") {
+        let policy = if input.contains("PyHashTable") {
             "owned = ['Owner', 'PyHashTable']"
         } else {
             "owned = ['Owner']"
@@ -159,6 +189,49 @@ fn forwarding_requires_the_return_type_to_preserve_the_payload() {
         let findings = scan(&mir, policy, ScanMode::WholeCrate, false).unwrap();
         assert_eq!(findings.len(), 1, "{callee}: {findings:?}");
         assert_eq!(findings[0].operation, format!("unmodeled call {callee}"));
+    }
+}
+
+#[test]
+fn replacement_and_swap_require_the_same_type_in_both_slots() {
+    for (callee, slot, second, ret) in [
+        ("std::mem::replace::<Owner>", "&mut a::Owner", "b::Owner", "a::Owner"),
+        ("std::mem::swap::<Owner>", "&mut a::Owner", "&mut b::Owner", "()"),
+        (
+            "Option::<Owner>::replace",
+            "&mut Option<a::Owner>",
+            "b::Owner",
+            "Option<a::Owner>",
+        ),
+    ] {
+        let text = format!(
+            "fn exchange(_1: {slot}, _2: {second}) -> {ret} {{
+    let mut _0: {ret};
+    bb0: {{
+        _0 = {callee}(copy _1, move _2) -> [return: bb1, unwind continue];
+    }}
+    bb1: {{
+        return;
+    }}
+}}"
+        );
+        let check = |text: &str| {
+            scan(
+                &Mir::parse(text).unwrap(),
+                "owned = ['Owner']",
+                ScanMode::WholeCrate,
+                false,
+            )
+            .unwrap()
+        };
+        assert!(check(&text.replace("b::Owner", "a::Owner")).is_empty(), "{callee}");
+        let findings = check(&text);
+        assert_eq!(findings.len(), 2, "{callee}: {findings:?}");
+        assert!(
+            findings
+                .iter()
+                .all(|f| f.operation == format!("unmodeled call {callee}"))
+        );
     }
 }
 

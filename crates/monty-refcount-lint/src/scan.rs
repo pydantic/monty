@@ -20,7 +20,7 @@ use super::{
     predicates::{proven_sites, read_reference_tag, then_some_type},
     return_summaries::summarize,
     snapshot::{Factories, detached_place},
-    storage::{OPTION_TAKE, TABLE_TAKE_ENTRIES},
+    storage::{Effect, TABLE_TAKE_ENTRIES, primitive_effect},
     syntax::{fields, split_top_level},
     tags::RuntimeTags,
     types::{
@@ -48,7 +48,6 @@ pub(super) static RESULT_RESIDUAL: LazyLock<Regex> =
     LazyLock::new(|| regex(r"\A<Result<.+> as (?:std::ops::)?FromResidual<Result<.+>>>::from_residual\z"));
 static CONSUMING: LazyLock<RegexSet> = LazyLock::new(|| {
     regex_set([
-    r"std::mem::(?:replace|swap|take)::<.+>",
     r"(?:(?:std::vec::)?Vec::<.+>::(?:push|insert|append)|(?:smallvec::)?SmallVec::<.+>::push|(?:std::collections::)?VecDeque::<.+>::(?:insert|push_(?:front|back)))",
     r"<std::vec::Vec<.+> as Extend<.+>>::extend::<(?:std::vec::(?:Vec|IntoIter|Drain)<.+>|std::option::Option<.+>|&?(?:mut )?(?:args::)?ArgPosIter|\[.+\])>",
     r"<(?:smallvec::)?SmallVec<.+> as Extend<.+>>::extend::<(?:smallvec::)?SmallVec<.+>>",
@@ -59,7 +58,7 @@ static BORROWED_CALLS: LazyLock<RegexSet> = LazyLock::new(|| {
     regex_set([
     r"<(?:std::boxed::)?Box<.+> as (?:std::ops::)?Drop>::drop",
     r"<(?:std::vec::Vec|(?:smallvec::)?SmallVec|(?:std::collections::)?VecDeque)<.+> as (?:std::ops::)?(?:DerefMut>::deref_mut|IndexMut<.+>>::index_mut)",
-    r"(?:core|std)::slice::<impl \[.+\]>::(?:iter_mut|swap|swap_with_slice|reverse|rotate_left|rotate_right|last_mut|first_mut)",
+    r"(?:core|std)::slice::<impl \[.+\]>::(?:iter_mut|swap_with_slice|reverse|rotate_left|rotate_right|last_mut|first_mut)",
     r"(?:std::collections::)?VecDeque::<.+>::(?:make_contiguous|rotate_left|rotate_right)",
     r"(?:std::vec::Vec|(?:smallvec::)?SmallVec|(?:std::collections::)?VecDeque)::<.+>::(?:try_)?reserve(?:_exact)?",
     r"<&mut (?:std::vec::(?:Vec|IntoIter|Drain)<.+>|(?:std::collections::)?VecDeque<.+>|(?:smallvec::)?SmallVec<.+>|\[.+\]|(?:std::boxed::)?Box<\[.+\]>) as (?:std::iter::)?IntoIterator>::into_iter",
@@ -86,10 +85,10 @@ static CHAIN: LazyLock<RegexSet> = LazyLock::new(|| {
 });
 static FORWARD: LazyLock<RegexSet> = LazyLock::new(|| {
     regex_set([
-    r"(?:std::vec::)?Vec::<.+>::(?:pop|remove|swap_remove|split_off|drain)(?:::<.+>)?",
+    r"(?:std::vec::)?Vec::<.+>::(?:remove|swap_remove|split_off|drain)(?:::<.+>)?",
     r"<(?:std::vec::Vec|Vec|(?:std::collections::)?VecDeque|(?:smallvec::)?SmallVec)<.+> as (?:std::iter::)?IntoIterator>::into_iter",
     r"<std::(?:vec|collections::vec_deque)::(?:IntoIter|Drain)<.+> as (?:std::iter::)?(?:Iterator>::next|DoubleEndedIterator>::next_back)",
-    r"(?:std::collections::)?VecDeque::<.+>::(?:pop_front|pop_back|remove|swap_remove_front|swap_remove_back|split_off|drain)(?:::<.+>)?",
+    r"(?:std::collections::)?VecDeque::<.+>::(?:remove|swap_remove_front|swap_remove_back|split_off|drain)(?:::<.+>)?",
     r"<(?:std::collections::)?VecDeque<.+> as (?:std::convert::)?From<(?:std::vec::)?Vec<.+>>>::from",
     r"(?:smallvec::)?SmallVec::<.+>::(?:from_vec|into_vec)",
     r"<(?:std::vec|std::collections::vec_deque)::(?:IntoIter|Drain)<.+> as (?:std::iter::)?Iterator>::(?:rev|enumerate)",
@@ -130,7 +129,6 @@ static PAYLOAD_MAPPER: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 static INTO_MAPPER: LazyLock<Regex> = LazyLock::new(|| regex(r"\{<(.+) as (?:std::convert::)?Into<(.+)>>::into\}>\z"));
-static OPTION_REPLACE: LazyLock<Regex> = LazyLock::new(|| regex(r"\A(?:std::option::)?Option::<.+>::replace\z"));
 
 /// Select the ownership scope and checks to run before applying report policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -602,7 +600,9 @@ impl<'m> Verifier<'m> {
         }
         let operation = if let Some(call) = call {
             let destination = place_type(call.destination, locals);
-            if self.accepts_call(call.callee, &destination, &moves)
+            if primitive_effect(mir, call, locals)
+                .is_some_and(|op| op == Effect::Swap || self.owners.may_own(&destination, true))
+                || self.accepts_call(call.callee, &destination, &moves)
                 || (fallback
                     .as_ref()
                     .is_some_and(|(_, place, _)| facts.immediate.contains(place.as_ref()))
@@ -654,7 +654,6 @@ impl<'m> Verifier<'m> {
             || CONSUMING.is_match(callee)
             || (BORROWED_CALLS.is_match(callee) && moves.iter().all(|(_, ty)| mutable_borrow(ty).is_some()))
             || (CHAIN.is_match(callee) && self.owners.may_own(destination, false))
-            || (OPTION_REPLACE.is_match(callee) && self.owners.may_own(destination, false))
         {
             return true;
         }
@@ -686,11 +685,6 @@ impl<'m> Verifier<'m> {
                 return false;
             };
             return matches!(generic(destination), Some(("Vec" | "std::vec::Vec", item)) if same_spelling(entry, item))
-                && self.owners.may_own(destination, true);
-        }
-        if OPTION_TAKE.is_match(callee) {
-            return mutable_borrow(ty).and_then(option_arg).is_some()
-                && option_arg(destination).is_some()
                 && self.owners.may_own(destination, true);
         }
         if FORWARD.is_match(callee)

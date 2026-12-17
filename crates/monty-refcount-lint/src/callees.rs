@@ -13,7 +13,7 @@ use std::{
     sync::LazyLock,
 };
 
-use bindings::Bindings;
+pub(crate) use bindings::Bindings;
 pub(super) use callbacks::borrowing_closure;
 use regex::Regex;
 use syn::GenericParam;

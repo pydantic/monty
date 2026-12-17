@@ -180,6 +180,38 @@ fn caller(_1: Pair, _2: bool, _3: value::Value) -> () {
 }
 
 #[test]
+fn returning_the_old_slot_into_a_sibling_invalidates_the_receiver() {
+    let text = "fn exchange(_1: (Option<Owner>, Option<Owner>), _2: Owner) -> () {
+    let _3: &mut Option<Owner>;
+    bb0: {
+        (_1.0: Option<Owner>) = Option::<Owner>::None;
+        _3 = &mut (_1.0: Option<Owner>);
+        (_1.1: Option<Owner>) = Option::<Owner>::replace(move _3, move _2) -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        drop((_1.0: Option<Owner>)) -> [return: bb2, unwind continue];
+    }
+    bb2: {
+        return;
+    }
+}";
+    let findings = scan(
+        &Mir::parse(text).unwrap(),
+        "owned = ['Owner']",
+        ScanMode::WholeCrate,
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        findings
+            .iter()
+            .map(|f| (f.operation.as_str(), f.place.as_str()))
+            .collect::<Vec<_>>(),
+        [("drop", "(_1.0: Option<Owner>)")]
+    );
+}
+
+#[test]
 fn unreachable_drops_require_a_known_control_flow_graph() {
     for (terminator, reports_drop) in [
         ("_2 = fail() -> unwind continue;", false),

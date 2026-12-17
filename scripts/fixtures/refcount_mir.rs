@@ -387,6 +387,42 @@ pub fn swap_slots(left: &mut OwnedException, right: &mut OwnedException) {
     std::mem::swap(left, right);
 }
 
+pub fn swap_into_empty(mut incoming: Option<OwnedException>) -> Option<OwnedException> {
+    let mut empty = None;
+    std::mem::swap(&mut incoming, &mut empty);
+    incoming
+}
+
+pub fn overwrite_after_replace(slot: &mut Option<OwnedException>, new: OwnedException) -> Option<OwnedException> {
+    let old = slot.replace(new);
+    *slot = None;
+    old
+}
+
+pub fn fill_empty(new: OwnedException) -> Option<OwnedException> {
+    let mut slot = None;
+    let _ = slot.replace(new);
+    slot
+}
+
+impl Default for OwnedException {
+    fn default() -> Self {
+        Self(1)
+    }
+}
+
+pub fn leave_default(mut item: OwnedException) -> OwnedException {
+    std::mem::take(&mut item)
+}
+
+pub fn take_all(mut items: Vec<OwnedException>) -> Vec<OwnedException> {
+    std::mem::take(&mut items)
+}
+
+pub fn leave_rest(mut items: Vec<OwnedException>) -> Option<OwnedException> {
+    items.pop()
+}
+
 pub struct GenericOwner<'a>(&'a mut bool);
 
 impl GenericOwner<'_> {

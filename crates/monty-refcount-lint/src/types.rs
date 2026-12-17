@@ -16,6 +16,7 @@ use super::{
 static TYPE_PATH: LazyLock<Regex> = LazyLock::new(|| regex(r"\A(?:(?:r#)?\w+::)*(?:r#)?\w+\z"));
 static TYPE_TOKEN: LazyLock<Regex> = LazyLock::new(|| regex(r"\b(?:(?:r#)?\w+::)*(?:r#)?\w+\b"));
 static LOCAL: LazyLock<Regex> = LazyLock::new(|| regex(r"\A_\d+\z"));
+pub(super) static USIZE_CONST: LazyLock<Regex> = LazyLock::new(|| regex(r"\A[0-9]+_usize\z"));
 static MOVE: LazyLock<Regex> = LazyLock::new(|| regex(r"\b(?:move|copy) "));
 static MUT_BORROW: LazyLock<Regex> = LazyLock::new(|| regex(r"\A&(?:'\w+ )?mut (.+)\z"));
 

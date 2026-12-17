@@ -11,7 +11,7 @@ use super::{
     flow::{NormalGraph, local_mentions},
     places::{Facts, forget_place, place_path},
     storage::{Effect, has_exposing_raw_pointers, local_lend},
-    types::{Locals, is_local, regex},
+    types::{Locals, USIZE_CONST, is_local, regex},
 };
 
 static DEREF: LazyLock<Regex> = LazyLock::new(|| regex(r"\(\*(_\d+)\)"));
@@ -21,7 +21,6 @@ static VEC_INDEX: LazyLock<Regex> = LazyLock::new(|| {
 static INDEX_SUM: LazyLock<Regex> =
     LazyLock::new(|| regex(r"\AAddWithOverflow\((copy _\d+|const \d+_usize), (copy _\d+|const \d+_usize)\);\z"));
 static INDEX_SUM_VALUE: LazyLock<Regex> = LazyLock::new(|| regex(r"\A(?:move|copy) \((_\d+)\.0: usize\);\z"));
-static INDEX_CONST: LazyLock<Regex> = LazyLock::new(|| regex(r"\A\d+_usize\z"));
 static DIRECT_BORROW: LazyLock<Regex> = LazyLock::new(|| regex(r"\A&(?:mut )?\(\*(_\d+)\);\z"));
 static ASYNC_TYPE: LazyLock<Regex> =
     LazyLock::new(|| regex(r"\A(?:asyncio::)?(?:TaskFuture|ExternalFuture|WaitFuture|GatherFuture)\z"));
@@ -166,7 +165,7 @@ fn canonical_index_projections(view: BodyView<'_, '_>, locals: &Locals<'_>, chan
         let Some(mut base) = receiver.local() else {
             continue;
         };
-        let index = if offset.kind == OperandKind::Constant && INDEX_CONST.is_match(offset.text) {
+        let index = if offset.kind == OperandKind::Constant && USIZE_CONST.is_match(offset.text) {
             format!("const {}", offset.text)
         } else if let Some(local) = offset.local() {
             symbolic_index(local, label, &defs, &graph, changes)

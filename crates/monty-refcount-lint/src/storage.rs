@@ -8,12 +8,12 @@ use regex::Regex;
 
 use super::{
     BodyView, Call, Mir, Operand, OperandKind, StatementKind,
-    callees::sequence_try_into_array,
+    callees::{Bindings, sequence_try_into_array},
     flow::{NormalGraph, local_mentions},
     places::{DIRECT_DEREF, EscapedFields, Facts, escaped, forget_place, place_path},
     snapshot::Factories,
     tags::RuntimeTags,
-    types::{Locals, is_local, mutable_borrow, place_type, regex},
+    types::{Locals, USIZE_CONST, generic, is_local, mutable_borrow, place_type, regex},
 };
 
 static LOCAL_LEND: LazyLock<Regex> = LazyLock::new(|| regex(r"\A(_\d+) = &(mut )?(.+);\z"));
@@ -24,13 +24,6 @@ static STORAGE_READ: LazyLock<Regex> = LazyLock::new(|| {
         r"\A(?:(?:(?:(?:std::vec::)?Vec|(?:smallvec::)?SmallVec|(?:std::collections::)?VecDeque)::<.+>|(?:args::)?KwargsValues|<(?:args::)?(?:ArgPosIter|KwargsValuesIter) as ExactSizeIterator>)::(len|is_empty)|",
         r"(?:std::option::)?Option::<.+>::(is_none|is_some))\z"
     ))
-});
-/// Returns the receiver's former value and leaves it `None` on the normal return edge.
-pub(super) static OPTION_TAKE: LazyLock<Regex> = LazyLock::new(|| regex(r"\A(?:std::option::)?Option::<.+>::take\z"));
-static STORAGE_WRITE: LazyLock<Regex> = LazyLock::new(|| {
-    regex(
-        r"\A(?:(?:std::vec::)?Vec::<.+>::pop|std::mem::take::<(?:(?:std::vec::)?Vec|(?:std::option::)?Option)<.+>>|std::mem::replace::<.+>)\z",
-    )
 });
 static FULL_DRAIN: LazyLock<Regex> =
     LazyLock::new(|| regex(r"\A(?:std::vec::)?Vec::<.+>::drain::<(?:std::ops::)?RangeFull>\z"));
@@ -98,6 +91,9 @@ pub(super) enum Effect {
     TakeEntries,
     Insert,
     Replace,
+    ReplaceSome,
+    Swap,
+    TakeDefault,
     Pop,
     Take,
     Next,
@@ -111,6 +107,51 @@ pub(super) enum Effect {
     Len,
     IsEmpty,
     Observe,
+}
+
+/// The signature accounts for every operand and the result; the effect describes the borrowed
+/// storage on normal return. `TakeDefault` alone says nothing about the new contents.
+pub(super) fn primitive_effect(mir: &Mir<'_>, call: &Call<'_>, locals: &Locals<'_>) -> Option<Effect> {
+    const OPTION: &str = "std::option::Option<Self>";
+    const OPT_SLOT: &str = "&mut std::option::Option<Self>";
+    let (head, tail) = call.callee.split_once("::<")?;
+    let (ty, method) = tail.rsplit_once('>')?;
+    let (args, result, effect): (&[&str], _, _) = match (head, method) {
+        ("std::mem::replace", "") => (&["&mut Self", "Self"], "Self", Effect::Replace),
+        ("std::mem::take", "") => (&["&mut Self"], "Self", Effect::TakeDefault),
+        ("std::mem::swap", "") => (&["&mut Self", "&mut Self"], "()", Effect::Swap),
+        ("core::slice" | "std::slice", "::swap") => (&["&mut Self", "usize", "usize"], "()", Effect::Swap),
+        ("Option" | "std::option::Option", "::replace") => (&[OPT_SLOT, "Self"], OPTION, Effect::ReplaceSome),
+        ("Option" | "std::option::Option", "::take") => (&[OPT_SLOT], OPTION, Effect::Take),
+        ("Vec" | "std::vec::Vec", "::pop") => (&["&mut std::vec::Vec<Self>"], OPTION, Effect::Pop),
+        ("VecDeque" | "std::collections::VecDeque", "::pop_back" | "::pop_front") => {
+            (&["&mut std::collections::VecDeque<Self>"], OPTION, Effect::Pop)
+        }
+        _ => return None,
+    };
+    let ty = if matches!(head, "core::slice" | "std::slice") {
+        ty.strip_prefix("impl ")
+            .filter(|s| s.starts_with('[') && s.ends_with(']'))?
+    } else {
+        ty
+    };
+    let operands = mir.arguments(call);
+    if args.len() != operands.len() || ty.is_empty() {
+        return None;
+    }
+    let actual: Vec<_> = operands
+        .iter()
+        .map(|op| match op.kind {
+            OperandKind::Move | OperandKind::Copy => Some(place_type(op.text, locals)),
+            OperandKind::Constant if matches!(op.text, "true" | "false") => Some(Cow::Borrowed("bool")),
+            OperandKind::Constant if USIZE_CONST.is_match(op.text) => Some(Cow::Borrowed("usize")),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    let destination = place_type(call.destination, locals);
+    let mut bindings = Bindings::with_self(&[], ty);
+    (bindings.matches(result, &destination) && args.iter().zip(&actual).all(|(f, a)| bindings.matches(f, a)))
+        .then_some(effect)
 }
 
 #[derive(Default)]
@@ -199,19 +240,20 @@ pub(super) fn storage_effects<'a>(
             Some(Effect::Element)
         } else if SEQUENCE_RESERVE.is_match(callee) || SMALLVEC_INLINE_SIZE.is_match(callee) {
             Some(Effect::Observe)
-        } else if STORAGE_WRITE.is_match(callee) {
-            Some(if callee.starts_with("std::mem::replace::<") {
-                Effect::Replace
-            } else if callee.ends_with("::pop") {
-                Effect::Pop
-            } else {
-                Effect::Take
-            })
-        } else if OPTION_TAKE.is_match(callee)
-            || (callee == "std::mem::take::<ModuleCache>"
-                && defaults.default("<ModuleCache as std::default::Default>::default"))
+        } else if let Some(call) = call
+            && let Some(effect) = primitive_effect(mir, call, locals)
         {
-            Some(Effect::Take)
+            match effect {
+                Effect::Swap => None, // Neither loan keeps its old element facts.
+                Effect::TakeDefault => {
+                    let ty = place_type(call.destination, locals);
+                    let empty = matches!(generic(&ty), Some(("std::vec::Vec" | "std::option::Option", _)))
+                        || ty == "bytecode::vm::module_cache::ModuleCache"
+                            && defaults.default("<ModuleCache as std::default::Default>::default");
+                    empty.then_some(Effect::Take)
+                }
+                _ => Some(effect),
+            }
         } else {
             STORAGE_READ.captures(callee).map(|read| {
                 match read.get(1).or_else(|| read.get(2)).map(|name| name.as_str()) {
@@ -222,12 +264,19 @@ pub(super) fn storage_effects<'a>(
                 }
             })
         };
-        let direct = effect.is_some_and(|effect| match effect {
-            Effect::Replace | Effect::Push => operands.len() == 2,
-            Effect::Pop | Effect::Take => operands.len() == 1,
-            Effect::Clear => true,
-            _ => false,
+        let effect = effect.filter(|effect| match effect {
+            Effect::Clear | Effect::Replace | Effect::ReplaceSome | Effect::Pop | Effect::Take => true,
+            Effect::Insert => operands.len() == 3,
+            Effect::Push | Effect::Drain | Effect::AppendSource | Effect::Remove | Effect::Element => {
+                operands.len() == 2
+            }
+            Effect::Observe if SEQUENCE_RESERVE.is_match(callee) => operands.len() == 2,
+            _ => operands.len() == 1,
         });
+        let direct = matches!(
+            effect,
+            Some(Effect::Clear | Effect::Replace | Effect::ReplaceSome | Effect::Pop | Effect::Take | Effect::Push)
+        );
         if let Some(first) = first
             && direct
             && storage.projected.contains(first)
@@ -263,31 +312,14 @@ pub(super) fn storage_effects<'a>(
         let Some(effect) = effect else {
             continue;
         };
-        let receiver = if effect == Effect::AppendSource
-            && operands.len() == 2
-            && matches!(operands[1].kind, OperandKind::Copy | OperandKind::Move)
-        {
-            Some(operands[1].text)
+        let receiver = if effect == Effect::AppendSource {
+            operands[1].local()
         } else {
             first
         };
         let Some(&(lend, mutable, place)) = receiver.and_then(|receiver| lends.get(receiver)) else {
             continue;
         };
-        let expected = match effect {
-            Effect::Insert => 3,
-            Effect::Replace
-            | Effect::Push
-            | Effect::Drain
-            | Effect::AppendSource
-            | Effect::Remove
-            | Effect::Element => 2,
-            Effect::Observe if SEQUENCE_RESERVE.is_match(callee) => 2,
-            _ => 1,
-        };
-        if effect != Effect::Clear && operands.len() != expected {
-            continue;
-        }
         if effect == Effect::Drain
             && !(operands[1].kind == OperandKind::Constant
                 && matches!(operands[1].text, "RangeFull" | "std::ops::RangeFull"))
@@ -403,6 +435,7 @@ pub(super) fn storage_return<'a>(
             forget_place(state, place);
         }
         if local_mentions(destination).any(|local| local == root) {
+            forget_place(state, place);
             return;
         }
         if *operation == Effect::Clear {
@@ -447,13 +480,15 @@ pub(super) fn storage_return<'a>(
                     state.insert(format!("tag:{destination}"), "0".to_owned());
                 }
             }
-            Effect::Replace => {
+            Effect::Replace | Effect::ReplaceSome => {
                 let replacement = args.get(1).map_or("", |arg| arg.text);
                 forget_place(state, place);
                 if tags.immediate_value(replacement) || old_value(1).is_some_and(|old| nonowner(old, before)) {
                     state.insert(format!("immediate:{place}"), "yes".to_owned());
                 }
-                if let Some(tag) = tags.unit_variant_tag(&place_type(place, locals), replacement) {
+                if *operation == Effect::ReplaceSome {
+                    state.insert(format!("tag:{place}"), "1".to_owned());
+                } else if let Some(tag) = tags.unit_variant_tag(&place_type(place, locals), replacement) {
                     state.insert(format!("tag:{place}"), tag.to_owned());
                 }
                 if safe_destination {

@@ -5,7 +5,7 @@ use crate::{
 
 /// One-way matching of a MIR signature. Bindings belong to one candidate at one call site.
 /// Discard the whole candidate on a mismatch; a failed match can leave partial bindings.
-pub(super) struct Bindings<'a> {
+pub(crate) struct Bindings<'a> {
     vars: &'a [String],
     bound: Vec<(&'a str, &'a str)>,
 }
@@ -18,7 +18,7 @@ impl<'a> Bindings<'a> {
         }
     }
 
-    pub(super) fn with_self(vars: &'a [String], target: &'a str) -> Self {
+    pub(crate) fn with_self(vars: &'a [String], target: &'a str) -> Self {
         Self {
             vars,
             bound: vec![("Self", target)],
@@ -31,7 +31,7 @@ impl<'a> Bindings<'a> {
             .find_map(|&(param, value)| (param == name).then_some(value))
     }
 
-    pub(super) fn matches(&mut self, formal: &'a str, actual: &'a str) -> bool {
+    pub(crate) fn matches(&mut self, formal: &'a str, actual: &'a str) -> bool {
         if self.vars.is_empty() && self.bound.is_empty() && same_spelling(formal, actual) {
             return true;
         }
