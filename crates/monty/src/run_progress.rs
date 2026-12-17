@@ -67,14 +67,29 @@ impl RunProgress {
         }
     }
 
+    /// Releases a suspension rejected by a consuming accessor.
+    fn discard<T>(self) -> Option<T> {
+        let (vm_state, mut heap) = match self {
+            Self::FunctionCall(FunctionCall { snapshot, .. })
+            | Self::OsCall(OsCall { snapshot, .. })
+            | Self::NameLookup(NameLookup { snapshot, .. }) => (snapshot.vm_state, snapshot.heap),
+            Self::ResolveFutures(ResolveFutures { vm_state, heap, .. }) => (vm_state, heap),
+            Self::Complete(_) => return None,
+        };
+        let SuspendedExecution { mut state, snapshot } = vm_state;
+        snapshot.abandon(&mut state, &mut heap);
+        state.drop_with(&mut heap);
+        None
+        // drop-lint: ignore drop RunProgress -- Suspended arms release their state above; Complete owns a host value.
+    }
+
     /// Consumes the progress and returns the [`FunctionCall`] struct if this is a function call.
     #[must_use]
     pub fn into_function_call(self) -> Option<FunctionCall> {
         match self {
             Self::FunctionCall(call) => Some(call),
-            _ => None,
+            other => other.discard(),
         }
-        // drop-lint: ignore drop RunProgress — TODO: triage refcount finding.
     }
 
     /// Consumes the progress and returns the [`OsCall`] struct if this is an OS call.
@@ -82,9 +97,8 @@ impl RunProgress {
     pub fn into_os_call(self) -> Option<OsCall> {
         match self {
             Self::OsCall(call) => Some(call),
-            _ => None,
+            other => other.discard(),
         }
-        // drop-lint: ignore drop RunProgress — TODO: triage refcount finding.
     }
 
     /// Consumes the progress and returns the final value if execution completed.
@@ -92,9 +106,8 @@ impl RunProgress {
     pub fn into_complete(self) -> Option<MontyObject> {
         match self {
             Self::Complete(value) => Some(value),
-            _ => None,
+            other => other.discard(),
         }
-        // drop-lint: ignore drop RunProgress — TODO: triage refcount finding.
     }
 
     /// Consumes the progress and returns the [`ResolveFutures`] struct.
@@ -102,9 +115,8 @@ impl RunProgress {
     pub fn into_resolve_futures(self) -> Option<ResolveFutures> {
         match self {
             Self::ResolveFutures(state) => Some(state),
-            _ => None,
+            other => other.discard(),
         }
-        // drop-lint: ignore drop RunProgress — TODO: triage refcount finding.
     }
 
     /// Consumes the progress and returns the [`NameLookup`] struct.
@@ -112,9 +124,8 @@ impl RunProgress {
     pub fn into_name_lookup(self) -> Option<NameLookup> {
         match self {
             Self::NameLookup(lookup) => Some(lookup),
-            _ => None,
+            other => other.discard(),
         }
-        // drop-lint: ignore drop RunProgress — TODO: triage refcount finding.
     }
 }
 

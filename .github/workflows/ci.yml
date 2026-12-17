@@ -27,10 +27,6 @@ env:
 jobs:
   lint:
     runs-on: ubuntu-latest
-    env:
-      # Keep in sync with REFCOUNT_NIGHTLY in Makefile.
-      REFCOUNT_NIGHTLY: nightly-2026-08-31
-
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -105,10 +101,10 @@ jobs:
         run: uv run pytest scripts/test_vendor_*.py
 
       - name: Install the nightly pinned for refcount MIR
-        run: rustup toolchain install "$REFCOUNT_NIGHTLY" --profile minimal
+        run: rustup toolchain install "$(make -s refcount-nightly)" --profile minimal
 
       - name: Test the refcount checker
-        run: cargo +"$REFCOUNT_NIGHTLY" test -p monty-refcount-lint
+        run: cargo +"$(make -s refcount-nightly)" test -p monty-refcount-lint
 
       - name: Enforce refcount policy
         run: make lint-refcounts

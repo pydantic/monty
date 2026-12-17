@@ -40,6 +40,7 @@ impl Error for AuditError {}
 pub fn report_findings(
     mir: &Mir<'_>,
     findings: &[Finding],
+    stale_contracts: &[String],
     mir_path: &Path,
     source_root: &Path,
     out: &mut impl Write,
@@ -83,7 +84,7 @@ pub fn report_findings(
         );
         write_diagnostic(
             out,
-            &finding_message(finding),
+            &finding_message(mir, finding),
             &location,
             span.as_ref(),
             &mut sources,
@@ -99,14 +100,21 @@ pub fn report_findings(
         write_diagnostic(out, message, &span.location(), Some(span), &mut sources, color)?;
         writeln!(out)?;
     }
-    let errors = blocking + invalid.len();
+    for contract in stale_contracts {
+        writeln!(
+            out,
+            "{}: unmatched refcount policy entry: {contract}\n",
+            style("error[refcount]", "1;31", color)
+        )?;
+    }
+    let errors = blocking + invalid.len() + stale_contracts.len();
     if errors == 0 {
         writeln!(out, "{}", style("Lint OK", "1;32", color))?;
     }
     let noun = if errors == 1 { "error" } else { "errors" };
     writeln!(out, "{errors} {noun}; {ignored} ignored; {allowed} allowed")?;
     out.flush()?;
-    Ok(if !invalid.is_empty() {
+    Ok(if !invalid.is_empty() || !stale_contracts.is_empty() {
         ExitCode::from(2)
     } else if blocking != 0 {
         ExitCode::FAILURE
@@ -178,14 +186,26 @@ fn style(text: &str, code: &str, color: bool) -> String {
     }
 }
 
-fn finding_message(finding: &Finding) -> String {
+fn finding_message(mir: &Mir<'_>, finding: &Finding) -> String {
     let ty = finding
         .ty
         .replace("std::option::Option", "Option")
         .replace("value::Value", "Value");
     let operation = finding.operation.as_str();
     if operation == "drop" {
-        format!("`{ty}` may be dropped without `drop_with`")
+        let index = mir.bodies.partition_point(|body| body.lines.end <= finding.line);
+        let mut names = mir
+            .bodies
+            .get(index)
+            .filter(|b| b.lines.contains(&finding.line))
+            .into_iter()
+            .flat_map(|b| &b.debug_names)
+            .filter_map(|&(place, name)| (place == finding.place).then_some(name));
+        let name = names
+            .next()
+            .filter(|first| names.all(|other| other == *first))
+            .unwrap_or(&finding.place);
+        format!("`{name}` (`{ty}`) may be dropped without `drop_with`")
     } else if operation.starts_with("unmodeled call ") {
         format!("cannot verify that this call handles ownership of `{ty}`")
     } else if operation.starts_with("unmodeled") {
@@ -326,7 +346,7 @@ impl IgnorePolicy {
                             })
                             .min_by_key(|(selector, _)| selector.len())
                     })
-                    .and_then(|(selector, reason)| Some((annotation_selector(selector)?, reason)));
+                    .and_then(|(selector, reason)| Some((annotation_selector(selector.trim_end())?, reason)));
                 let mut has_reason = selector.is_some_and(|(_, reason)| !reason.trim().is_empty());
                 while let Some((_, continuation)) = source.next_if(|(_, text)| {
                     let text = text.trim();

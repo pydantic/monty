@@ -1,5 +1,6 @@
 use std::{
     borrow::Cow,
+    cell::RefCell,
     collections::{BTreeSet, HashMap, HashSet},
     sync::LazyLock,
 };
@@ -162,6 +163,7 @@ struct Verifier<'a> {
     calls: RegexSet,
     storage_calls: RegexSet,
     aggregate_storage: Option<&'a HashMap<String, HashMap<String, Vec<String>>>>,
+    unmatched_slots: RefCell<BTreeSet<(&'a str, &'a str, &'a str)>>,
 }
 
 type Candidate<'a> = (&'static str, Cow<'a, str>, Cow<'a, str>);
@@ -174,12 +176,27 @@ struct BlockFacts<'a> {
 
 /// Produce findings before applying source annotations.
 pub fn scan(mir: &Mir<'_>, policy: &str, mode: ScanMode, include_unwind: bool) -> Result<Vec<Finding>, String> {
+    Ok(scan_checked(mir, policy, mode, include_unwind)?.0)
+}
+
+/// Return findings and policy contracts absent from this dump.
+pub fn scan_checked(
+    mir: &Mir<'_>,
+    policy: &str,
+    mode: ScanMode,
+    include_unwind: bool,
+) -> Result<(Vec<Finding>, Vec<String>), String> {
     let transfers = mode != ScanMode::Drops;
     let policy: Policy = toml::from_str(policy).map_err(|error| error.to_string())?;
     let mut missing: BTreeSet<_> = policy.owned.iter().map(String::as_str).collect();
     let mut owners = Owners::default();
     for ty in &policy.owned {
         owners.insert(ty.clone());
+    }
+    let whole_crate = mode == ScanMode::WholeCrate;
+    let mut callees = whole_crate.then(|| Callees::collect(mir));
+    if let Some(callees) = &mut callees {
+        callees.index_payload_constructors(mir, &mut owners);
     }
     if transfers {
         let mut add = |owners: &mut Owners, discovered: BTreeSet<_>| {
@@ -197,16 +214,11 @@ pub fn scan(mir: &Mir<'_>, policy: &str, mode: ScanMode, include_unwind: bool) -
             add(&mut owners, native);
             missing.extend(aggregate_owners(mir, &mut owners));
         }
-        owners.guards = policy.guards;
+        owners.guards.clone_from(&policy.guards);
     }
     let ref_tag = read_reference_tag();
     let (proven_sites, rejects_ref) = proven_sites(mir, ref_tag);
-    let whole_crate = mode == ScanMode::WholeCrate;
     let mut tags = whole_crate.then(|| RuntimeTags::collect(mir, ref_tag, rejects_ref));
-    let mut callees = whole_crate.then(|| Callees::collect(mir));
-    if let Some(callees) = &mut callees {
-        callees.index_payload_constructors(mir, &mut owners);
-    }
     let verifier = Verifier {
         mode,
         callees,
@@ -216,6 +228,19 @@ pub fn scan(mir: &Mir<'_>, policy: &str, mode: ScanMode, include_unwind: bool) -
         calls: regex_set(&policy.calls).map_err(|error| error.to_string())?,
         storage_calls: regex_set(&policy.storage_calls).map_err(|error| error.to_string())?,
         aggregate_storage: whole_crate.then_some(&policy.aggregate_storage),
+        unmatched_slots: RefCell::new(
+            policy
+                .aggregate_storage
+                .iter()
+                .flat_map(|(ty, variants)| {
+                    variants.iter().flat_map(move |(variant, slots)| {
+                        slots
+                            .iter()
+                            .map(move |slot| (ty.as_str(), variant.as_str(), slot.as_str()))
+                    })
+                })
+                .collect(),
+        ),
     };
     if let Some((tags, (callees, factories))) = tags
         .as_mut()
@@ -226,6 +251,7 @@ pub fn scan(mir: &Mir<'_>, policy: &str, mode: ScanMode, include_unwind: bool) -
     let mut findings = Vec::new();
     let mut body_findings = Vec::new();
     let mut saw_body = false;
+    let mut guards = policy.guards;
     for body in &mir.bodies {
         let BodyKind::Function { name, .. } = body.kind else {
             continue;
@@ -233,9 +259,10 @@ pub fn scan(mir: &Mir<'_>, policy: &str, mode: ScanMode, include_unwind: bool) -
         let Some(locals) = locals(mir, body) else {
             return Err(format!("line {}: unrecognized function signature", body.lines.start));
         };
-        if !missing.is_empty() {
+        if !missing.is_empty() || !guards.is_empty() {
             for ty in locals.values() {
                 for token in type_tokens(ty) {
+                    guards.remove(token);
                     missing.remove(token);
                     missing.remove(basename(token));
                 }
@@ -284,7 +311,38 @@ pub fn scan(mir: &Mir<'_>, policy: &str, mode: ScanMode, include_unwind: bool) -
             missing.into_iter().collect::<Vec<_>>().join(", ")
         ));
     }
-    Ok(findings)
+    let mut stale = Vec::new();
+    if whole_crate {
+        let names: HashSet<_> = mir.calls.iter().map(|call| call.callee).collect();
+        for (kind, patterns, set) in [
+            ("calls", &policy.calls, &verifier.calls),
+            ("storage_calls", &policy.storage_calls, &verifier.storage_calls),
+        ] {
+            let mut seen = vec![false; patterns.len()];
+            for name in &names {
+                for index in set.matches(name) {
+                    seen[index] = true;
+                }
+            }
+            stale.extend(
+                patterns
+                    .iter()
+                    .zip(seen)
+                    .filter(|(_, seen)| !seen)
+                    .map(|(p, _)| format!("{kind}: {p}")),
+            );
+        }
+        stale.extend(guards.into_iter().map(|name| format!("guards: {name}")));
+        stale.extend(
+            verifier
+                .unmatched_slots
+                .into_inner()
+                .into_iter()
+                .map(|(ty, variant, slot)| format!("aggregate_storage: {ty}.{variant}.{slot}")),
+        );
+        stale.sort_unstable();
+    }
+    Ok((findings, stale))
 }
 
 impl<'a> Verifier<'a> {
@@ -548,7 +606,7 @@ impl<'a> Verifier<'a> {
 
     fn stored_operands(&self, rhs: &'a str, destination: &str) -> HashSet<&'a str> {
         let target = destination.split_once('<').map_or(destination, |(target, _)| target);
-        let Some(rules) = self.aggregate_storage.and_then(|storage| storage.get(target)) else {
+        let Some((target_key, rules)) = self.aggregate_storage.and_then(|storage| storage.get_key_value(target)) else {
             return HashSet::new();
         };
         let Some(aggregate) = AGGREGATE.captures(rhs) else {
@@ -559,7 +617,7 @@ impl<'a> Verifier<'a> {
             .rsplit_once("::")
             .filter(|(base, _)| same_spelling(base, target))
             .map_or((head.as_ref(), "__struct__"), |(base, variant)| (base, variant));
-        let Some(slots) = rules.get(variant).filter(|_| same_spelling(base, target)) else {
+        let Some((variant_key, slots)) = rules.get_key_value(variant).filter(|_| same_spelling(base, target)) else {
             return HashSet::new();
         };
         let tail = &rhs[aggregate.get(0).expect("whole match").end()..];
@@ -595,9 +653,15 @@ impl<'a> Verifier<'a> {
             .iter()
             .filter_map(|(slot, value)| {
                 let place = moved(value)?;
-                (slots.iter().any(|known| known == slot)
-                    && fields.iter().filter(|(_, v)| moved(v) == Some(place)).count() == 1)
-                    .then_some(place)
+                let known = slots.iter().find(|known| *known == slot)?;
+                if fields.iter().filter(|(_, v)| moved(v) == Some(place)).count() == 1 {
+                    self.unmatched_slots
+                        .borrow_mut()
+                        .remove(&(target_key, variant_key, known));
+                    Some(place)
+                } else {
+                    None
+                }
             })
             .collect()
     }

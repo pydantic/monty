@@ -431,7 +431,7 @@ impl<'a> Callees<'a> {
         {
             return false;
         }
-        if method == "map" && result_args(ty).is_some() && self.wraps_payload(item, payload, output) {
+        if method == "map" && self.wraps_payload(item, payload, output) {
             return true;
         }
         if BOX_NEW.is_match(item) {

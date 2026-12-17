@@ -166,6 +166,26 @@ fn external_function_as_init_raises_not_implemented() {
     "#);
 }
 
+#[test]
+fn mismatched_progress_accessor_discards_the_suspended_stack() {
+    let runner = MontyRun::new(
+        "([1], ext_fn())".to_owned(),
+        "test.py",
+        vec!["ext_fn".to_owned()],
+        CompileOptions::default(),
+    )
+    .unwrap();
+    let progress = runner
+        .start(
+            vec![MontyObject::function("ext_fn".to_owned(), None)],
+            ResourceTracker::default(),
+            PrintWriter::Stdout,
+        )
+        .unwrap();
+    assert!(matches!(progress, RunProgress::FunctionCall(_)));
+    assert!(progress.into_complete().is_none());
+}
+
 /// `functools.reduce` runs its callback from a frozen Python frame, allowing
 /// every reduction step to suspend and round-trip through a VM snapshot.
 #[test]

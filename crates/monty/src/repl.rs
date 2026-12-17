@@ -683,14 +683,20 @@ impl ReplProgress {
         }
     }
 
+    /// Releases a suspension rejected by a consuming accessor.
+    fn discard<T>(self) -> Option<T> {
+        // drop-lint: ignore drop repl::MontyRepl -- into_repl abandons the suspended stack; MontyRepl::drop clears the session.
+        let _ = self.into_repl();
+        None
+    }
+
     /// Consumes the progress and returns the [`ReplFunctionCall`] struct.
     #[must_use]
     pub fn into_function_call(self) -> Option<ReplFunctionCall> {
         match self {
             Self::FunctionCall(call) => Some(call),
-            _ => None,
+            other => other.discard(),
         }
-        // drop-lint: ignore drop ReplProgress — TODO: triage refcount finding.
     }
 
     /// Consumes the progress and returns the [`ReplResolveFutures`] struct.
@@ -698,9 +704,8 @@ impl ReplProgress {
     pub fn into_resolve_futures(self) -> Option<ReplResolveFutures> {
         match self {
             Self::ResolveFutures(state) => Some(state),
-            _ => None,
+            other => other.discard(),
         }
-        // drop-lint: ignore drop ReplProgress — TODO: triage refcount finding.
     }
 
     /// Consumes the progress and returns the [`ReplNameLookup`] struct.
@@ -708,9 +713,8 @@ impl ReplProgress {
     pub fn into_name_lookup(self) -> Option<ReplNameLookup> {
         match self {
             Self::NameLookup(lookup) => Some(lookup),
-            _ => None,
+            other => other.discard(),
         }
-        // drop-lint: ignore drop ReplProgress — TODO: triage refcount finding.
     }
 
     /// Consumes the progress and returns the completed REPL and value.
@@ -718,9 +722,8 @@ impl ReplProgress {
     pub fn into_complete(self) -> Option<(MontyRepl, MontyObject)> {
         match self {
             Self::Complete { repl, value } => Some((repl, value)),
-            _ => None,
+            other => other.discard(),
         }
-        // drop-lint: ignore drop ReplProgress — TODO: triage refcount finding.
     }
 
     /// Extracts the REPL session from any progress variant, discarding

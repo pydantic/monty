@@ -1,6 +1,6 @@
 use std::{fs, path::Path, process::Command};
 
-use monty_refcount_lint::{Finding, Mir, ScanMode, discover_context_owners, scan};
+use monty_refcount_lint::{Finding, Mir, ScanMode, discover_context_owners, scan, scan_checked};
 use tempfile::tempdir;
 
 #[test]
@@ -176,10 +176,29 @@ fn save(_1: Owner, _2: Owner) -> state::Saved<'_> {
     )
     .unwrap();
     let policy = "owned = ['Owner']\n[aggregate_storage]\n'state::Saved' = { __struct__ = ['accepted'] }";
-    let findings = scan(&mir, policy, ScanMode::WholeCrate, false).unwrap();
+    let (findings, stale) = scan_checked(&mir, policy, ScanMode::WholeCrate, false).unwrap();
+    assert_eq!(stale, Vec::<String>::new());
+    let renamed = policy.replace("'accepted'", "'missing'");
+    assert_eq!(
+        scan_checked(&mir, &renamed, ScanMode::WholeCrate, false).unwrap().1,
+        ["aggregate_storage: state::Saved.__struct__.missing"]
+    );
     assert_eq!(findings.len(), 1, "{findings:?}");
     assert_eq!(findings[0].place, "_2");
     assert_eq!(findings[0].operation, "unmodeled ownership transfer");
+}
+
+#[test]
+fn stale_contracts_match_whole_callee_names_and_guard_types() {
+    let text = "fn caller() -> () {\n    let _1: heap::Guard<Value>;\n    bb0: {\n        _0 = handler(move _1) -> [return: bb1, unwind continue];\n    }\n    bb1: {\n        return;\n    }\n}";
+    let policy =
+        "guards = ['heap::Guard', 'other::Guard']\ncalls = ['handler', 'hand']\nstorage_calls = ['hand.*', 'other']";
+    assert_eq!(
+        scan_checked(&Mir::parse(text).unwrap(), policy, ScanMode::WholeCrate, false)
+            .unwrap()
+            .1,
+        ["calls: hand", "guards: other::Guard", "storage_calls: other"]
+    );
 }
 
 #[test]
@@ -385,7 +404,8 @@ fn mapped(_1: Result<Owner, ()>) -> Result<pkg::parcel::Parcel<Owner>, ()> {
     bb1: {
         return;
     }
-}".replace("SPAN", &format!("{}:1:1: 1:{}", source.display(), header.len()+1));
+}";
+    let text = text.replace("SPAN", &format!("{}:1:1: 1:{}", source.display(), header.len() + 1));
     let findings = |text: &str| {
         scan(
             &Mir::parse(text).unwrap(),
@@ -399,7 +419,17 @@ fn mapped(_1: Result<Owner, ()>) -> Result<pkg::parcel::Parcel<Owner>, ()> {
         .collect::<Vec<_>>()
     };
     assert_eq!(findings(&text), [("direct".to_owned(), "drop".to_owned())]);
-    let lost = findings(&text.replace("_0 = parcel::Parcel::<T> { item: move _1 };", "drop(_1) -> [return: bb1, unwind continue];\n    }\n    bb1: {\n        _0 = replacement() -> [return: bb2, unwind continue];\n    }\n    bb2: {"));
+    let tuple = text.replace("parcel::Parcel::<T> { item: move _1 }", "parcel::Parcel::<T>(move _1)");
+    assert_eq!(findings(&tuple), findings(&text));
+    let option = tuple
+        .replace("Result<", "Option<")
+        .replace("Result::<", "Option::<")
+        .replace(", ()>", ">");
+    assert_eq!(findings(&option), findings(&text));
+    let outer = "\nfn outer(_1: pkg::parcel::Parcel<Owner>) -> () {\n    let _2: Outer;\n    bb0: {\n        _2 = Outer { item: move _1 };\n        drop(_2) -> [return: bb1, unwind continue];\n    }\n    bb1: {\n        return;\n    }\n}";
+    assert!(findings(&format!("{text}{outer}")).contains(&("outer".into(), "drop".into())));
+    let discard = "drop(_1) -> [return: bb1, unwind continue];\n    }\n    bb1: {\n        _0 = replacement() -> [return: bb2, unwind continue];\n    }\n    bb2: {";
+    let lost = findings(&text.replace("_0 = parcel::Parcel::<T> { item: move _1 };", discard));
     assert_eq!(
         lost.iter()
             .filter(|(_, op)| op.starts_with("unmodeled call"))
@@ -450,7 +480,14 @@ fn caller(_1: Choice) -> () {
             .current_dir(root.path())
             .output()
             .unwrap();
-        assert_eq!(output.status.code(), Some(expected), "{output:?}");
+        assert_eq!(output.status.code(), Some(2)); // The production contracts are absent from this fixture.
+        assert_eq!(
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .matches("may be dropped without `drop_with`")
+                .count(),
+            expected
+        );
     }
 }
 

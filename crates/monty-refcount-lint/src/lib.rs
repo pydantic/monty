@@ -19,7 +19,7 @@ mod tags;
 mod types;
 
 pub use policy::{Finding, report_findings};
-pub use scan::{ScanMode, scan};
+pub use scan::{ScanMode, scan, scan_checked};
 use syntax::{Invocation, parse_edges};
 pub use syntax::{Operand, OperandKind};
 pub use types::discover_context_owners;
@@ -42,6 +42,7 @@ pub struct Mir<'a> {
 #[derive(Debug, Clone)]
 pub struct Body<'a> {
     pub header: &'a str,
+    debug_names: Vec<(&'a str, &'a str)>,
     pub kind: BodyKind<'a>,
     pub lines: Range<usize>,
     pub locals: Range<usize>,
@@ -287,6 +288,7 @@ impl<'a> Mir<'a> {
     ) -> Result<(), ParseError> {
         let locals = self.locals.len();
         let blocks = self.blocks.len();
+        let mut debug_names = Vec::new();
         while let Some((line, text)) = lines.next() {
             if text == "}" {
                 if self.blocks.len() == blocks {
@@ -297,6 +299,7 @@ impl<'a> Mir<'a> {
                 }
                 let body = Body {
                     header,
+                    debug_names,
                     kind,
                     lines: start..line + 1,
                     locals: locals..self.locals.len(),
@@ -316,6 +319,13 @@ impl<'a> Mir<'a> {
                     message: "unrecognized MIR block header",
                 })?;
                 self.parse_block(lines, line, number, cleanup)?;
+            } else if let Some((name, place)) = text
+                .trim()
+                .strip_prefix("debug ")
+                .and_then(|s| s.strip_suffix(';'))
+                .and_then(|s| s.split_once(" => "))
+            {
+                debug_names.push((place, name));
             } else if let Some(declaration) = text.trim_start().strip_prefix("let ") {
                 let (name, ty) = declaration
                     .strip_prefix("mut ")

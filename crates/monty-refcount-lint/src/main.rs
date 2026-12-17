@@ -7,7 +7,7 @@ use std::{
     process::ExitCode,
 };
 
-use monty_refcount_lint::{Mir, ScanMode, report_findings, scan};
+use monty_refcount_lint::{Mir, ScanMode, report_findings, scan_checked};
 
 const USAGE: &str = "usage: monty-refcount-lint <mir>";
 
@@ -32,10 +32,18 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
     let source = fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
     let mir = Mir::parse(&source)?;
     let policy = include_str!("../../../scripts/vm_exception_refcounts.toml");
-    let findings = scan(&mir, policy, ScanMode::WholeCrate, false)?;
+    let (findings, stale) = scan_checked(&mir, policy, ScanMode::WholeCrate, false)?;
     let mut stdout = io::stdout().lock();
     let color = stdout.is_terminal()
         && env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
         && env::var_os("TERM").is_none_or(|value| value != "dumb");
-    report_findings(&mir, &findings, path, Path::new("crates/monty/src"), &mut stdout, color)
+    report_findings(
+        &mir,
+        &findings,
+        &stale,
+        path,
+        Path::new("crates/monty/src"),
+        &mut stdout,
+        color,
+    )
 }

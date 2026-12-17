@@ -41,7 +41,7 @@ fn annotated(path: &Path, line: usize) -> String {
 fn report(text: &str, findings: &[Finding], root: &Path) -> (String, ExitCode) {
     let mir = Mir::parse(text).unwrap();
     let mut out = Vec::new();
-    let result = report_findings(&mir, findings, Path::new("input.mir"), root, &mut out, false);
+    let result = report_findings(&mir, findings, &[], Path::new("input.mir"), root, &mut out, false);
     (String::from_utf8(out).unwrap(), result.unwrap())
 }
 
@@ -64,11 +64,11 @@ fn cli_always_applies_annotations_and_reports_its_verdict_on_stdout() {
 
     fs::write(&source, "fn owner(value: Value) {\n    drop(value);\n}\n").unwrap();
     let output = run(&["input.mir"]);
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(
-        String::from_utf8(output.stdout).unwrap(),
-        "error[refcount]: `Value` may be dropped without `drop_with`\n  --> crates/monty/src/example.rs:2:5\n  |\n2 |     drop(value);\n  |     ^^^^^^^^^^^\nif audited, add above the source line and supply a reason:\n// drop-lint: ignore drop Value --\n\n1 error; 0 ignored; 0 allowed\n"
-    );
+    // This fixture contains no uses of the embedded production contracts.
+    assert_eq!(output.status.code(), Some(2));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.starts_with("error[refcount]: `_1` (`Value`) may be dropped without `drop_with`\n  --> crates/monty/src/example.rs:2:5\n  |\n2 |     drop(value);\n  |     ^^^^^^^^^^^\nif audited, add above the source line and supply a reason:\n// drop-lint: ignore drop Value --\n\n"));
+    assert!(stdout.contains("unmatched refcount policy entry: calls:"));
 
     fs::write(
         &source,
@@ -76,8 +76,12 @@ fn cli_always_applies_annotations_and_reports_its_verdict_on_stdout() {
     )
     .unwrap();
     let output = run(&["input.mir"]);
-    assert!(output.status.success());
-    assert_eq!(output.stdout, b"Lint OK\n0 errors; 1 ignored; 0 allowed\n");
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .ends_with("; 1 ignored; 0 allowed\n")
+    );
     let annotation = "// drop-lint: ignore drop Other -- audited";
     fs::write(&source, format!("    {annotation}\n    drop(value);\n")).unwrap();
     let output = run(&["input.mir"]);
@@ -87,9 +91,7 @@ fn cli_always_applies_annotations_and_reports_its_verdict_on_stdout() {
     assert!(stdout.contains("error[refcount]: stale ignore: no finding matched (drop Other)"));
     let underline = "^".repeat(annotation.len());
     assert!(
-        stdout.ends_with(&format!(
-            ":1:5\n  |\n1 |     {annotation}\n  |     {underline}\n\n2 errors; 0 ignored; 0 allowed\n"
-        )),
+        stdout.contains(&format!(":1:5\n  |\n1 |     {annotation}\n  |     {underline}\n")),
         "{stdout}"
     );
     assert_eq!(run(&["input.mir", "--include-unwind"]).status.code(), Some(2));
@@ -102,7 +104,7 @@ fn color_highlights_only_the_success_line() {
     let mir = Mir::parse(OWNER).unwrap();
     let mut out = Vec::new();
     assert_eq!(
-        report_findings(&mir, &[], Path::new("input.mir"), root.path(), &mut out, true).unwrap(),
+        report_findings(&mir, &[], &[], Path::new("input.mir"), root.path(), &mut out, true).unwrap(),
         ExitCode::SUCCESS
     );
     assert_eq!(out, b"\x1b[1;32mLint OK\x1b[0m\n0 errors; 0 ignored; 0 allowed\n");
@@ -112,7 +114,7 @@ fn color_highlights_only_the_success_line() {
 fn allowances_and_ignores_match_only_their_operation_line_and_type() {
     let root = tempdir().unwrap();
     let source = root.path().join("owner.rs");
-    fs::write(&source, "// drop-lint: allow Option::filter Value -- audited\n// drop-lint: ignore drop Value — audited\n    discard(value);\n").unwrap();
+    fs::write(&source, "// drop-lint: allow Option::filter Value -- audited\n// drop-lint: ignore drop Value   — audited\n    discard(value);\n").unwrap();
     let text = annotated(&source, 3);
     let findings = [
         finding("Option::filter"),
@@ -144,6 +146,27 @@ fn allowances_and_ignores_match_only_their_operation_line_and_type() {
         assert_eq!(result, ExitCode::from(2));
         assert!(output.contains("stale ignore: no finding matched"));
     }
+}
+
+#[test]
+fn drop_diagnostics_use_only_unambiguous_debug_names_in_the_same_body() {
+    let root = tempdir().unwrap();
+    let make = |debug: &str, name: &str| {
+        OWNER
+            .replace("fn owner", &format!("fn {name}"))
+            .replace("    bb0:", &format!("{debug}\n    bb0:"))
+    };
+    let named = make("    debug owner => _1;", "first");
+    let ambiguous = make("    debug left => _1;\n    debug right => _1;", "second");
+    let mut second = finding("drop");
+    second.line = named.lines().count() + 5;
+    let first = Finding {
+        line: 4,
+        ..finding("drop")
+    };
+    let (out, _) = report(&(named + &ambiguous), &[first, second], root.path());
+    assert!(out.contains("`owner` (`Value`) may be dropped"));
+    assert!(out.contains("`_1` (`Value`) may be dropped"));
 }
 
 #[test]

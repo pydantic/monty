@@ -134,8 +134,11 @@ lint-rs:  ## Lint Rust code with clippy and import checks
 	cargo clippy --workspace --tests --all-features -- -D warnings
 	./scripts/check_imports.py
 
-# Keep in sync with the refcount gate in .github/workflows/ci.yml.
 REFCOUNT_NIGHTLY := nightly-2026-08-31
+
+.PHONY: refcount-nightly
+refcount-nightly:
+	@echo $(REFCOUNT_NIGHTLY)
 
 .PHONY: lint-refcounts
 lint-refcounts: ## Check Monty's reference-count ownership against MIR (requires nightly-2026-08-31)

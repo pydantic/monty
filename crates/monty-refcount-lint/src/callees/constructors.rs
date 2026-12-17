@@ -53,7 +53,11 @@ impl<'a> Callees<'a> {
             let StatementKind::Assign { place: "_0", value } = assignment.kind else {
                 continue;
             };
-            let Some((head, fields_text)) = value.strip_suffix(" }").and_then(|v| v.split_once(" { ")) else {
+            let Some((head, fields_text)) = value
+                .strip_suffix(" }")
+                .and_then(|v| v.split_once(" { "))
+                .or_else(|| value.strip_suffix(')').and_then(|v| v.split_once('(')))
+            else {
                 continue;
             };
             let Some((path, args)) = generic(head) else { continue };
@@ -62,7 +66,7 @@ impl<'a> Callees<'a> {
                     && !local_mentions(row.text).any(|p| matches!(p, "_1" | "_0"))
             });
             let carries_input = fields(fields_text, ",")
-                .any(|field| field.split_once(": ").and_then(|(_, v)| copied_local(v)) == Some("_1"));
+                .any(|field| copied_local(field.split_once(": ").map_or(field, |(_, value)| value)) == Some("_1"));
             if ret.text != "return;"
                 || path.strip_suffix("::") != Some(product)
                 || args != param

@@ -565,6 +565,14 @@ fn repl_dump_load_preserves_heap_aliasing() {
 }
 
 #[test]
+fn mismatched_progress_accessor_discards_the_suspended_stack() {
+    let (repl, _) = init_repl("");
+    let progress = repl.feed_start("([1], ext_fn())", vec![], PrintWriter::Stdout).unwrap();
+    assert!(matches!(progress, ReplProgress::FunctionCall(_)));
+    assert!(progress.into_complete().is_none());
+}
+
+#[test]
 fn repl_start_external_call_resumes_to_updated_repl() {
     let (repl, init_output) = init_repl("");
     assert_eq!(init_output, MontyObject::none());
