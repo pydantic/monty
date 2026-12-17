@@ -392,19 +392,6 @@ fn ordering_against(id: HeapId, other: &Value, reflected: bool, vm: &mut VM<'_>)
     })
 }
 
-/// The ordering `Value::py_cmp` uses (sorting, `min`, `max`, sequence comparison)
-/// when either operand is a `Decimal`; `None` when neither is.
-pub(crate) fn cmp_order(lhs: &Value, rhs: &Value, vm: &mut VM<'_>) -> RunResult<Option<CmpOrder>> {
-    let (id, other, reflected) = match (lhs, rhs) {
-        (Value::Ref(id), _) if matches!(vm.heap.get(*id), HeapData::Decimal(_)) => (*id, rhs, false),
-        (_, Value::Ref(id)) if matches!(vm.heap.get(*id), HeapData::Decimal(_)) => (*id, lhs, true),
-        _ => return Ok(None),
-    };
-    Ok(Some(
-        ordering_against(id, other, reflected, vm)?.unwrap_or(CmpOrder::Incomparable),
-    ))
-}
-
 /// Stores new settings on the context at `id` without checking traps.
 fn update_flags(vm: &mut VM<'_>, id: HeapId, settings: DecContext) {
     let context = vm.heap.read_as::<DecContext>(id).expect("decimal context id");
@@ -516,6 +503,15 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Decimal> {
 
     fn py_cmp_op(&self, other: &Value, op: CmpOperator, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         self.ordering(other, op, vm)
+    }
+
+    fn py_cmp_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
+        Ok(ordering_against(self.id(), other, false, vm)?.unwrap_or(CmpOrder::Incomparable))
+    }
+
+    /// Declines another `Decimal`, which `py_cmp_impl` has already ordered.
+    fn py_rcmp_impl(&self, lhs: &Value, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
+        Ok(ordering_against(self.id(), lhs, true, vm)?.unwrap_or(CmpOrder::Incomparable))
     }
 
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {

@@ -386,6 +386,31 @@ impl<'h, C: ContainsVM<'h>> DropWithContext<C> for NamedTupleIter<'_, 'h> {
 /// `PyTrait` implementation for `HeapObjectRead<NamedTuple>`, providing all Python
 /// operations on heap-allocated named tuples via short-lived borrow patterns.
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
+    /// Orders like the tuple it subclasses, against a namedtuple or a plain tuple.
+    fn py_cmp_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
+        let other_items = match other.read_heap(vm) {
+            Some(HeapReadOutput::NamedTuple(other)) => other.cloned_items(vm, Vec::with_capacity)?,
+            Some(HeapReadOutput::Tuple(other)) => other.cloned_items(vm)?,
+            _ => return Ok(CmpOrder::Incomparable),
+        };
+        // Guard the first clone while the second clone's memory check can still fail.
+        let mut other_items = DropGuard::new(other_items, vm);
+        let items = self.cloned_items(other_items.ctx(), Vec::with_capacity)?;
+        cmp_item_seqs(items, other_items.into_inner(), vm)
+    }
+
+    /// A plain tuple on the left does not know namedtuples, so `tuple < namedtuple` lands here.
+    fn py_rcmp_impl(&self, lhs: &Value, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
+        let Some(lhs) = lhs.read_as::<Tuple>(vm.heap) else {
+            return Ok(CmpOrder::Incomparable);
+        };
+        let lhs_items = lhs.cloned_items(vm)?;
+        drop(lhs);
+        let mut lhs_items = DropGuard::new(lhs_items, vm);
+        let items = self.cloned_items(lhs_items.ctx(), Vec::with_capacity)?;
+        cmp_item_seqs(lhs_items.into_inner(), items, vm)
+    }
+
     fn py_is_iterable(&self, _vm: &VM<'h>) -> bool {
         true
     }

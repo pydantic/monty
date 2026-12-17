@@ -190,7 +190,9 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     /// `Err(ResourceError::Recursion)` if maximum depth is exceeded.
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>>;
 
-    /// Python comparison (`<`, `>`, etc.).
+    /// Python comparison (`<`, `>`, etc.) against a value of the same type.
+    /// `Value` implements it as the entry point for any pair, dispatching to
+    /// [`py_cmp_impl`](Self::py_cmp_impl).
     ///
     /// For containers, this performs element-wise comparison using the heap
     /// to resolve nested references. Takes `&mut VM` to allow lazy hash
@@ -205,6 +207,22 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     /// default is [`CmpOrder::Incomparable`] (the type has no ordering).
     /// Returns `Err(ResourceError::Recursion)` if maximum depth is exceeded.
     fn py_cmp(&self, _other: &Self, _vm: &mut VM<'h>) -> RunResult<CmpOrder> {
+        Ok(CmpOrder::Incomparable)
+    }
+
+    /// One side of ordering: how `self` orders against any `other` this type compares with.
+    ///
+    /// [`CmpOrder::Incomparable`] declines, like a `None` from [`py_eq_impl`](Self::py_eq_impl);
+    /// `Value::py_cmp` then offers the pair to `other`'s [`py_rcmp_impl`](Self::py_rcmp_impl).
+    fn py_cmp_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<CmpOrder> {
+        Ok(CmpOrder::Incomparable)
+    }
+
+    /// Reflected ordering: how `lhs` orders against `self`, tried once `lhs` has declined.
+    ///
+    /// Only for a left operand that cannot know this type. An implementation MUST decline
+    /// its own type without comparing, or nested containers would compare twice per level.
+    fn py_rcmp_impl(&self, _lhs: &Value, _vm: &mut VM<'h>) -> RunResult<CmpOrder> {
         Ok(CmpOrder::Incomparable)
     }
 

@@ -1039,6 +1039,13 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DateTime> {
         Ok(Some(HashValue::new(hasher.finish())))
     }
 
+    fn py_cmp_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
+        match other.read_as::<DateTime>(vm.heap) {
+            Some(other) => self.py_cmp(&other, vm),
+            None => Ok(CmpOrder::Incomparable),
+        }
+    }
+
     fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
         let a = self.get(vm.heap);
         let b = other.get(vm.heap);

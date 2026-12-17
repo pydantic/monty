@@ -460,6 +460,13 @@ impl<'h> PyTrait<'h> for PyStr<'h> {
         percent_format(&template, other, vm).map(Some)
     }
 
+    fn py_cmp_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
+        Ok(match other.as_str(vm) {
+            Some(other) => CmpOrder::Ordered(self.as_str(vm).cmp(other)),
+            None => CmpOrder::Incomparable,
+        })
+    }
+
     fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
         Ok(CmpOrder::Ordered(self.as_str(vm).cmp(other.as_str(vm))))
     }

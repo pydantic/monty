@@ -705,6 +705,13 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Path> {
         Ok(Some(self.get(vm.heap).path == other.get(vm.heap).path))
     }
 
+    fn py_cmp_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
+        match other.read_as::<Path>(vm.heap) {
+            Some(other) => self.py_cmp(&other, vm),
+            None => Ok(CmpOrder::Incomparable),
+        }
+    }
+
     /// Orders by `/`-separated parts, as CPython does, so `/a/b` sorts before `/a-b`.
     fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
         let (a, b) = (self.get(vm.heap).as_str(), other.get(vm.heap).as_str());

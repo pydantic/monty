@@ -41,7 +41,7 @@ use crate::{
         check_div_size, check_lshift_size, check_mult_size, check_pow_size, check_repeat_size, try_vec_with_capacity,
     },
     types::{
-        Bytes, LazyHeapSet, PyTrait, Tuple, Type, TypeRef,
+        Bytes, CmpOrder, LazyHeapSet, PyTrait, Tuple, Type, TypeRef,
         bytes::collect_iterator,
         numeric::{round_bigint, round_digits, round_int},
         py_trait::PyObjectIdentity,
@@ -384,6 +384,22 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
             Self::Small(value) => Value::Int(*value).py_eq_impl(other, vm),
             Self::Interned(id) => Value::InternLongInt(*id).py_eq_impl(other, vm),
             Self::Heap(value) => value.py_eq_impl(other, vm),
+        }
+    }
+
+    fn py_cmp_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
+        match self {
+            Self::Small(lhs) => Ok(match other {
+                Value::Int(rhs) => CmpOrder::Ordered(lhs.cmp(rhs)),
+                Value::Bool(rhs) => CmpOrder::Ordered(lhs.cmp(&i64::from(*rhs))),
+                Value::Float(rhs) => CmpOrder::from_numeric(i64_cmp_f64(*lhs, *rhs)),
+                _ => match other.as_long_int(vm) {
+                    Some(rhs) => CmpOrder::Ordered(bigint_cmp_i64(rhs, *lhs).reverse()),
+                    None => CmpOrder::Incomparable,
+                },
+            }),
+            Self::Interned(id) => Ok(cmp_bigint(vm.interns.get_long_int(*id), other, vm)),
+            Self::Heap(value) => value.py_cmp_impl(other, vm),
         }
     }
 
@@ -1130,6 +1146,19 @@ pub(crate) fn bigint_eq_i64(b: &BigInt, i: i64) -> bool {
     b.to_i64() == Some(i)
 }
 
+/// Orders a big `int` against `other` over the numeric tower; `Incomparable` for a non-number.
+pub(crate) fn cmp_bigint(lhs: &BigInt, other: &Value, vm: &VM<'_>) -> CmpOrder {
+    match other {
+        Value::Int(rhs) => CmpOrder::Ordered(bigint_cmp_i64(lhs, *rhs)),
+        Value::Bool(rhs) => CmpOrder::Ordered(bigint_cmp_i64(lhs, i64::from(*rhs))),
+        Value::Float(rhs) => CmpOrder::from_numeric(bigint_cmp_f64(lhs, *rhs)),
+        _ => match other.as_long_int(vm) {
+            Some(rhs) => CmpOrder::Ordered(lhs.cmp(rhs)),
+            None => CmpOrder::Incomparable,
+        },
+    }
+}
+
 /// Orders a borrowed bigint against an i64 without allocating a temporary bigint.
 pub(crate) fn bigint_cmp_i64(b: &BigInt, i: i64) -> Ordering {
     if let Some(value) = b.to_i64() {
@@ -1242,6 +1271,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, LongInt> {
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         Ok(eq_bigint(self.get(vm.heap).inner(), other, vm))
+    }
+
+    fn py_cmp_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
+        Ok(cmp_bigint(self.get(vm.heap).inner(), other, vm))
     }
 
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {

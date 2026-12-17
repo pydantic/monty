@@ -625,6 +625,13 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
             .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
+    fn py_cmp_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
+        match other.read_as::<List>(vm.heap) {
+            Some(other) => self.py_cmp(&other, vm),
+            None => Ok(CmpOrder::Incomparable),
+        }
+    }
+
     fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
         HeapRead::py_cmp(self, other, vm)
     }

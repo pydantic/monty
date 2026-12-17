@@ -523,6 +523,13 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Deque> {
         Ok(Some(true))
     }
 
+    fn py_cmp_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
+        match other.read_as::<Deque>(vm.heap) {
+            Some(other) => self.py_cmp(&other, vm),
+            None => Ok(CmpOrder::Incomparable),
+        }
+    }
+
     /// Lexicographic ordering, deque-vs-deque only.
     ///
     /// The trait takes `&Self`, so the dispatcher has already rejected other

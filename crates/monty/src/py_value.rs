@@ -4,6 +4,7 @@
 
 use std::{
     borrow::Cow,
+    cmp::Ordering,
     fmt::{self, Write},
 };
 
@@ -27,10 +28,10 @@ use crate::{
     modules::{ModuleFunctions, collections::defaultdict::defaultdict_missing},
     py_attrs::NativeMethod,
     types::{
-        GenericAlias, LazyHeapSet, LongInt, Property, PyTrait, Type, TypeRef, Union,
+        CmpOrder, GenericAlias, LazyHeapSet, LongInt, Property, PyTrait, Type, TypeRef, Union,
         bytes::PyBytes,
         file::unloaded_iteration_error,
-        long_int::{PyInt, arithmetic::float_binary, is_int_numeric_member},
+        long_int::{PyInt, arithmetic::float_binary, bigint_cmp_f64, i64_cmp_f64, is_int_numeric_member},
         numeric::{round_digits, round_float},
         py_trait::PyObjectIdentity,
         str::{PyStr, string_repr_fmt},
@@ -710,6 +711,27 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
             Self::Property(value) => Value::Property(*value).py_eq_impl(other, vm),
             _ => Ok(None),
         })
+    }
+
+    fn py_cmp_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
+        forward_py_value!(self, |value| value.py_cmp_impl(other, vm), {
+            Self::Bool(value) => PyInt::Small(i64::from(*value)).py_cmp_impl(other, vm),
+            // Ordering against an int is exact: neither operand is rounded.
+            Self::Float(lhs) => Ok(match other {
+                Value::Float(rhs) => CmpOrder::from_numeric(lhs.partial_cmp(rhs)),
+                Value::Int(rhs) => CmpOrder::from_numeric(i64_cmp_f64(*rhs, *lhs).map(Ordering::reverse)),
+                Value::Bool(rhs) => CmpOrder::from_numeric(i64_cmp_f64(i64::from(*rhs), *lhs).map(Ordering::reverse)),
+                _ => match other.as_long_int(vm) {
+                    Some(rhs) => CmpOrder::from_numeric(bigint_cmp_f64(rhs, *lhs).map(Ordering::reverse)),
+                    None => CmpOrder::Incomparable,
+                },
+            }),
+            _ => Ok(CmpOrder::Incomparable),
+        })
+    }
+
+    fn py_rcmp_impl(&self, lhs: &Value, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
+        forward_py_value!(self, |value| value.py_rcmp_impl(lhs, vm), else Ok(CmpOrder::Incomparable))
     }
 
     fn py_add_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {

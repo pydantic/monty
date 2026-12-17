@@ -498,6 +498,13 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Time> {
         Ok(Some(HashValue::new(hasher.finish())))
     }
 
+    fn py_cmp_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
+        match other.read_as::<Time>(vm.heap) {
+            Some(other) => self.py_cmp(&other, vm),
+            None => Ok(CmpOrder::Incomparable),
+        }
+    }
+
     fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
         let (a, b) = (self.get(vm.heap), other.get(vm.heap));
         if a.tzinfo.is_some() != b.tzinfo.is_some() {

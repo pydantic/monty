@@ -13,7 +13,7 @@ use num_traits::ToPrimitive;
 pub(super) use search::contains_subsequence;
 use sequence::ByteSequence;
 
-use super::{LazyHeapSet, PyTrait, Type, TypeRef};
+use super::{CmpOrder, LazyHeapSet, PyTrait, Type, TypeRef};
 use crate::{
     args::{ArgValues, FromArgs, StrArg},
     builtins::{Builtins, BuiltinsFunctions},
@@ -339,6 +339,13 @@ impl PyObjectIdentity for PyBytes<'_> {
 }
 
 impl<'h> PyTrait<'h> for PyBytes<'h> {
+    fn py_cmp_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
+        Ok(match other.as_bytes(vm) {
+            Some(other) => CmpOrder::Ordered(self.as_slice(vm).cmp(other)),
+            None => CmpOrder::Incomparable,
+        })
+    }
+
     fn py_is_iterable(&self, _vm: &VM<'h>) -> bool {
         true
     }
