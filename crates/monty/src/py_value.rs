@@ -72,6 +72,7 @@ macro_rules! define_py_value {
             ModuleFunction(ModuleFunctions),
             NativeMethod(NativeMethod),
             DefFunction(FunctionId),
+            LazyImport(FunctionId),
             Marker(Marker),
             Property(Property),
             $($variant(HeapObjectRead<'h, $payload>),)*
@@ -113,6 +114,7 @@ macro_rules! define_py_value {
                     Self::NativeMethod(method) => Identity::NativeMethod(*method),
                     Self::ModuleFunction(value) => Identity::ModuleFunction(*value),
                     Self::DefFunction(id) => Identity::DefFunction(id.index()),
+                    Self::LazyImport(id) => Identity::LazyImport(id.index()),
                     Self::Marker(value) => Identity::Marker(*value),
                     Self::Property(value) => Identity::Property(*value),
                     $(Self::$variant(value) => value.py_identity(),)*
@@ -127,7 +129,7 @@ macro_rules! define_py_value {
                     Self::Str(_) | Self::Bytes(_) | Self::Int(_)
                     | Self::Undefined | Self::Ellipsis | Self::NotImplemented | Self::None
                     | Self::Bool(_) | Self::Float(_) | Self::Builtin(_) | Self::ModuleFunction(_) | Self::NativeMethod(_)
-                    | Self::DefFunction(_) | Self::Marker(_) | Self::Property(_) => None,
+                    | Self::DefFunction(_) | Self::LazyImport(_) | Self::Marker(_) | Self::Property(_) => None,
                     $(Self::$variant(value) => Some(value.id()),)*
                 }
             }
@@ -394,6 +396,7 @@ impl<'h> PyValue<'h> {
                     .get_function(*id)
                     .py_repr_fmt(f, vm.interns, PythonIdDisplay::new(py_id, vm.heap))?)
             }
+            Self::LazyImport(_) => Ok(f.write_str("<lazy import>")?),
             Self::Marker(value) => Ok(value.py_repr_fmt(f)?),
             Self::Property(value) => Ok(write!(f, "<property {value:?}>")?),
             Self::Cell(cell) => Ok(write!(f, "<cell: {} object>", cell.get(vm.heap).0.py_type_name(vm))?),
@@ -554,7 +557,7 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
             |value| value.py_getattr(attr, vm),
             else {
                 match self {
-                    Self::Module(m) => Ok(m.py_getattr(attr, vm)),
+                    Self::Module(m) => m.py_getattr(attr, vm),
                     Self::Exception(e) => Ok(e.py_getattr(attr, vm)),
                     _ => Ok(None),
                 }
@@ -579,6 +582,7 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
             Self::NativeMethod(method) => Value::NativeMethod(*method).py_hash(vm),
             Self::ModuleFunction(value) => Value::ModuleFunction(*value).py_hash(vm),
             Self::DefFunction(id) => Value::DefFunction(*id).py_hash(vm),
+            Self::LazyImport(id) => Value::LazyImport(*id).py_hash(vm),
             Self::Marker(value) => Value::Marker(*value).py_hash(vm),
             Self::Property(value) => Value::Property(*value).py_hash(vm),
             _ => Ok(None),
@@ -607,6 +611,7 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
             Self::NativeMethod(method) => method.kind().into(),
             Self::ModuleFunction(_) => Type::BuiltinFunction.into(),
             Self::DefFunction(_) => Type::Function.into(),
+            Self::LazyImport(_) => Type::Object.into(),
             Self::Marker(value) => value.py_type().into(),
             Self::Property(_) => Type::Property.into(),
             Self::Cell(_) => Type::Cell.into(),
@@ -684,6 +689,7 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
             Self::NativeMethod(method) => Value::NativeMethod(*method).py_eq_impl(other, vm),
             Self::ModuleFunction(value) => Value::ModuleFunction(*value).py_eq_impl(other, vm),
             Self::DefFunction(id) => Value::DefFunction(*id).py_eq_impl(other, vm),
+            Self::LazyImport(id) => Value::LazyImport(*id).py_eq_impl(other, vm),
             Self::Marker(value) => Value::Marker(*value).py_eq_impl(other, vm),
             Self::Property(value) => Value::Property(*value).py_eq_impl(other, vm),
             _ => Ok(None),

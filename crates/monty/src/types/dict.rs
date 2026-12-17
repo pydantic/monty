@@ -21,7 +21,7 @@ use crate::{
         ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead,
         HeapReadMut, HeapReadOutput, HeapReader,
     },
-    intern::{Interns, StaticStrings, StringId},
+    intern::{FunctionId, Interns, StaticStrings, StringId},
     modules::{
         collections::{
             counter::{
@@ -642,6 +642,22 @@ impl Dict {
 }
 
 impl<'h> HeapReadMut<'h, Dict> {
+    /// Updates the exact string binding if it still contains this lazy import, without running Python equality.
+    pub(crate) fn resolve_lazy_import(&self, key: StringId, resolver: FunctionId, value: &Value, vm: &mut VM<'h>) {
+        let name = vm.interns.get_str(key);
+        let hash = vm.interns.str_hash(key).raw();
+        let found = self.get(vm.heap).table.find(hash, |entry| {
+            matches!(entry.value, Value::LazyImport(id) if id == resolver)
+                && json_key_equals_str(&entry.key, name, vm.heap, vm.interns)
+        });
+        if let Some(slot) = found {
+            let value = value.clone_with_heap(vm.heap);
+            let dict = self.get_mut(vm.heap);
+            dict.contains_refs |= matches!(value, Value::Ref(_));
+            dict.table.entry_mut(slot).value = value;
+        }
+    }
+
     /// Sets a key-value pair in the dict.
     ///
     /// The caller transfers ownership of `key` and `value` to the dict. Their refcounts

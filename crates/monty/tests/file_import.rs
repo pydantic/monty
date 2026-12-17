@@ -168,6 +168,72 @@ fn a_module_runs_once_per_session() {
 }
 
 #[test]
+fn a_lazy_binding_survives_idle_and_suspended_dumps_and_retries() {
+    let mut imports = Vec::new();
+    let (repl, result) = feed_logged(repl(), "lazy from foo import f\n0", &[], &mut imports);
+    assert_eq!(result.unwrap(), MontyObject::int(0));
+    assert_eq!(imports, []);
+
+    let bytes = dump("main.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    drop(repl);
+    let Session::Idle(mut repl) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected an idle session");
+    };
+    repl.set_cwd("/elsewhere");
+    let (repl, missing) = feed_logged(*repl, "f()", &[], &mut imports);
+    insta::assert_snapshot!(missing.unwrap_err(), @"ModuleNotFoundError: No module named 'foo'");
+    assert_eq!(asked(&imports), [("foo", vec!["/elsewhere"])]);
+
+    imports.clear();
+    let (_, result) = feed_logged(repl, "(f(), f())", &[("/elsewhere/foo.py", FOO)], &mut imports);
+    assert_eq!(
+        result.unwrap(),
+        MontyObject::tuple([MontyObject::int(42), MontyObject::int(42)])
+    );
+    assert_eq!(asked(&imports), [("foo", vec!["/elsewhere"])]);
+}
+
+#[test]
+fn a_lazy_module_attribute_call_resumes_with_its_arguments() {
+    let files = &[
+        ("/proj/reexport.py", "lazy from foo import add\n"),
+        ("/proj/foo.py", "def add(a, *, b):\n    return a + b\n"),
+    ];
+    let mut imports = Vec::new();
+    let (repl, result) = feed_logged(repl(), "import reexport", files, &mut imports);
+    assert_eq!(result.unwrap(), MontyObject::none());
+    assert_eq!(asked(&imports), [("reexport", vec!["/proj"])]);
+
+    imports.clear();
+    let (_, result) = feed_logged(repl, "reexport.add(40, b=2)", files, &mut imports);
+    assert_eq!(result.unwrap(), MontyObject::int(42));
+    assert_eq!(asked(&imports), [("foo", vec!["/proj"])]);
+}
+
+#[test]
+fn errors_point_to_the_lazy_imports_first_read() {
+    insta::assert_snapshot!(traceback("lazy import bad\nbad", &[("/proj/bad.py", "raise ValueError('broken')\n")]), @r#"
+    Traceback (most recent call last):
+      File "<python-input-0>", line 2, in <module>
+        bad
+        ~~~
+      File "/proj/bad.py", line 1, in <module>
+        raise ValueError('broken')
+    ValueError: broken
+    "#);
+}
+
+#[test]
+fn a_lazy_import_cycle_is_detected_at_the_reentrant_read() {
+    let files = &[
+        ("/proj/outer.py", "lazy from inner import x\n"),
+        ("/proj/inner.py", "import outer\nx = outer.x\n"),
+    ];
+    let (_, result) = feed(repl(), "import outer\nouter.x", files);
+    insta::assert_snapshot!(result.unwrap_err(), @"ImportError: cannot resolve circular lazy import 'x'");
+}
+
+#[test]
 fn the_cache_survives_an_idle_dump() {
     let files = &[("/proj/foo.py", FOO)];
     let (repl, result) = feed(repl(), "import foo\nfoo.x = 7", files);

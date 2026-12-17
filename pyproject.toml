@@ -90,6 +90,9 @@ extend-exclude = [
     "crates/monty/test_cases/decorator__class_body_traceback.py",
 ]
 
+[tool.ruff.per-file-target-version]
+"crates/monty/test_cases/import__lazy.py" = "py315"
+
 [tool.uv]
 # this is a monorepo without a root package
 package = false

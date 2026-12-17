@@ -19,6 +19,8 @@ pub(crate) use generator::{Generator, PyGeneratorImpl};
 mod import_star;
 mod iteration;
 pub(crate) use iteration::compile_iteration_catcher;
+mod lazy_import;
+use lazy_import::LazyBinding;
 mod module_cache;
 mod module_finder;
 mod namespace;
@@ -315,9 +317,7 @@ impl<C: ContainsHeap> DropWithContext<C> for FrameExit {
     }
 }
 
-/// Closed set of opcode stack effects for descriptor continuations.
-/// MatchAttr is shared by attribute and class-pattern metadata reads; other continuations
-/// must return one ordinary value rather than introduce new return-stack shapes.
+/// How a VM continuation returns its result to its caller.
 #[derive(Debug, Default, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) enum FrameResult {
     #[default]
@@ -327,6 +327,8 @@ pub(crate) enum FrameResult {
     Discard,
     /// Unpack the frozen pattern helper's (value, matched) pair for the pattern opcode.
     MatchAttr,
+    /// Replace the unresolved binding, then push its result.
+    LazyImport(LazyBinding),
 }
 
 /// A single function activation record.
@@ -391,7 +393,7 @@ pub struct CallFrame<'code> {
     /// construction or import. Threaded through serialization (`SerializedFrame`)
     /// so a suspended initializer resumes correctly.
     is_initializer: bool,
-    /// Post-process a descriptor continuation after restoring its caller.
+    /// Post-process a continuation's return value.
     result: FrameResult,
 
     /// Module name for `LoadAttrImport` errors, set by `LoadModule`/`LoadSubmodule`.
@@ -1465,7 +1467,7 @@ impl<'h> VM<'h> {
                 Opcode::LoadGlobalCallable => {
                     let (slot, name_idx) = self.current_frame.fetch_u16_u16();
                     let name_id = StringId::from_index(name_idx);
-                    self.load_global_callable(slot, name_id);
+                    try_catch!(self, self.load_global_callable(slot, name_id));
                 }
                 Opcode::StoreGlobal => {
                     let slot = self.current_frame.fetch_u16();
@@ -1997,6 +1999,9 @@ impl<'h> VM<'h> {
                     // Read the initializer flag before popping the frame.
                     let result = self.current_frame().result;
                     let is_init = self.current_frame().is_initializer;
+                    if let FrameResult::LazyImport(binding) = result {
+                        self.finish_lazy_import(binding, &value);
+                    }
                     // Pop current frame; `stop` requests returning to the host
                     // (e.g. `evaluate_function`).
                     let stop = self.pop_frame();
@@ -2117,6 +2122,10 @@ impl<'h> VM<'h> {
                     // No operation
                 }
                 // Module Operations
+                Opcode::LoadLazyImport => {
+                    let id = self.current_frame.fetch_u16();
+                    try_catch!(self, self.load_lazy_import(FunctionId::from_index(id)));
+                }
                 Opcode::LoadModule => {
                     let module_id = self.current_frame.fetch_u16();
                     // for the `LoadAttrImport`s of a `from ... import`; harmless for a bare `import`
@@ -2795,27 +2804,28 @@ impl<'h> VM<'h> {
     /// (see [`builtin_for_name`]) so `f()` style calls into a builtin still work when
     /// the name happens to have a module slot allocated (e.g. because the module also
     /// `def`-binds the same name elsewhere) but that slot is currently `Undefined`.
-    fn load_global_callable(&mut self, slot: u16, name_id: StringId) {
+    fn load_global_callable(&mut self, slot: u16, name_id: StringId) -> RunResult<()> {
         let value = self.globals[slot as usize].clone_with_heap(self);
 
         if matches!(value, Value::Undefined) {
             if let Some(builtin) = self.builtin_for_name(name_id) {
                 self.push(builtin);
-                return;
+                return Ok(());
             }
             // A reserved module dunder (e.g. `__name__`) in call position resolves
             // to its fixed value; the subsequent call then fails with the usual
             // "object is not callable" error, matching CPython.
             if let Some(value) = self.module_dunder(name_id) {
                 self.push(value);
-                return;
+                return Ok(());
             }
             // Save the load instruction's IP so NameError tracebacks point to the name
             self.ext_function_load_ip = Some(self.instruction_ip);
             let function = self.heap.get_ext_function(self.interns.get_str(name_id), false);
             self.push(function);
+            Ok(())
         } else {
-            self.push(value);
+            self.push_import_binding(value, LazyBinding::Slot(slot), None)
         }
     }
 
@@ -2940,7 +2950,7 @@ impl<'h> VM<'h> {
                 is_global: true,
             }))
         } else {
-            self.push(value);
+            self.push_import_binding(value, LazyBinding::Slot(slot), None)?;
             Ok(None)
         }
     }

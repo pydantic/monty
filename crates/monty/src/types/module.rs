@@ -7,9 +7,9 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapRead, HeapReadOutput},
+    heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
     intern::{Interns, StaticStrings, StringId},
-    types::{Dict, List, str::PyStr},
+    types::{Dict, List, descriptor, str::PyStr},
     value::Value,
 };
 
@@ -211,34 +211,36 @@ impl Module {
     }
 }
 
-impl<'h> HeapRead<'h, Module> {
-    /// Gets an attribute by string ID for the `py_getattr` trait method.
-    ///
-    /// Returns the attribute value if found, or `None` if the attribute doesn't exist.
-    /// For `Property` values, invokes the property getter rather than returning
-    /// the Property itself - this implements Python's descriptor protocol.
-    pub fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<CallResult> {
-        let value = self.attr_value(attr.as_str(vm), vm)?;
-        // If the value is a Property, invoke its getter to compute the actual value
-        if let Value::Property(prop) = value {
-            Some(prop.get())
-        } else {
-            Some(CallResult::Value(value))
+impl<'h> HeapObjectRead<'h, Module> {
+    /// Reads the attribute, resolving lazy imports and native properties before returning it.
+    pub fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        let name = attr.as_str(vm);
+        match self.attr_value(name, vm) {
+            Some(Value::Property(prop)) => Ok(Some(prop.get())),
+            Some(Value::LazyImport(resolver)) => {
+                let namespace = self
+                    .get(vm.heap)
+                    .namespace()
+                    .expect("lazy imports are in file module globals");
+                let name_id = vm.interns.get_string_id_by_name(name);
+                vm.resolve_lazy_attribute(resolver, namespace, name_id)
+            }
+            Some(value) => Ok(Some(CallResult::Value(value))),
+            None => Ok(None),
         }
     }
 
-    /// Calls an attribute as a function on this module.
-    ///
-    /// Modules don't have methods - they have callable attributes. This looks up
-    /// the attribute and calls it if it's a `ModuleFunction`.
-    ///
-    /// Returns `CallResult` because module functions may need OS operations
-    /// (e.g., `os.getenv()`) that require host involvement.
+    /// Calls the module's callable without binding `self`, preserving arguments if the lookup suspends.
     pub fn py_call_attr(&self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
         let mut args_guard = DropGuard::new(args, vm);
         let vm = args_guard.ctx();
 
         match self.attr_value(attr.as_str(vm), vm) {
+            Some(Value::LazyImport(_)) => {
+                let (args, vm) = args_guard.into_parts();
+                vm.heap.inc_ref(self.id());
+                descriptor::call_attr(Value::Ref(self.id()), attr, args, vm)
+            }
             Some(value) => {
                 let (args, vm) = args_guard.into_parts();
                 defer_drop!(value, vm);

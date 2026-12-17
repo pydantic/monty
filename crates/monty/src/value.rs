@@ -96,6 +96,9 @@ pub(crate) enum Value {
     /// A function defined in the module (not a closure, doesn't capture any variables)
     #[serde(rename = "D")]
     DefFunction(FunctionId),
+    /// An unresolved explicit lazy import, with the bytecode to load its binding.
+    #[serde(rename = "Y")]
+    LazyImport(FunctionId),
     /// A marker value representing special objects like sys.stdout/stderr.
     /// These exist but have minimal functionality in the sandboxed environment.
     #[serde(rename = "K")]
@@ -289,6 +292,7 @@ impl<'h> PyTrait<'h> for Value {
             Self::NativeMethod(method) => method.kind().into(),
             Self::ModuleFunction(_) => Type::BuiltinFunction.into(),
             Self::DefFunction(_) => Type::Function.into(),
+            Self::LazyImport(_) => Type::Object.into(),
             Self::Marker(m) => m.py_type().into(),
             Self::Property(_) => Type::Property.into(),
             Self::Ref(id) => PyValue::from_heap(*id, vm.heap).py_type(vm),
@@ -335,6 +339,10 @@ impl<'h> PyTrait<'h> for Value {
             }),
             Self::ModuleFunction(mf) => Ok(match other {
                 Self::ModuleFunction(o) => Some(mf == o),
+                _ => None,
+            }),
+            Self::LazyImport(id) => Ok(match other {
+                Self::LazyImport(other) => Some(id == other),
                 _ => None,
             }),
             Self::DefFunction(f) => Ok(match other {
@@ -936,6 +944,7 @@ impl Value {
             Self::NativeMethod(method) => PyValue::NativeMethod(*method),
             Self::ModuleFunction(value) => PyValue::ModuleFunction(*value),
             Self::DefFunction(id) => PyValue::DefFunction(*id),
+            Self::LazyImport(id) => PyValue::LazyImport(*id),
             Self::Marker(value) => PyValue::Marker(*value),
             Self::Property(value) => PyValue::Property(*value),
             #[cfg(feature = "memory-model-checks")]
@@ -1067,6 +1076,7 @@ impl Value {
             Self::Builtin(_) => Type::BuiltinFunction,
             Self::NativeMethod(method) => method.kind(),
             Self::ModuleFunction(_) | Self::DefFunction(_) => Type::Function,
+            Self::LazyImport(_) => Type::Object,
             Self::Marker(m) => m.py_type(),
             Self::Property(_) => Type::Property,
             Self::Ref(_) => Type::NoneType, // callers should resolve Ref via HeapData::py_type()
@@ -1286,6 +1296,7 @@ impl Value {
             Self::ModuleFunction(function) => Ok(Some(hash_named("module_function", &format!("{function:?}")))),
             // Hash functions based on function ID
             Self::DefFunction(f_id) => Ok(Some(hash_one(f_id))),
+            Self::LazyImport(id) => Ok(Some(hash_one(id))),
             Self::Marker(marker) => Ok(Some(hash_named("marker", marker.0.into()))),
             Self::Property(property) => Ok(Some(hash_named("property", property.name()))),
             #[cfg(feature = "memory-model-checks")]
@@ -1989,6 +2000,7 @@ impl Value {
             Self::NativeMethod(method) => Self::NativeMethod(*method),
             Self::ModuleFunction(mf) => Self::ModuleFunction(*mf),
             Self::DefFunction(f) => Self::DefFunction(*f),
+            Self::LazyImport(id) => Self::LazyImport(*id),
             Self::InternString(s) => Self::InternString(*s),
             Self::InlineString(text) => Self::InlineString(*text),
             Self::InternBytes(b) => Self::InternBytes(*b),

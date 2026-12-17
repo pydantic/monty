@@ -197,7 +197,7 @@ Monty ignores `re.ASCII`, so inside `<script>`, `<style>`, `<title>` and the oth
 name differs only by a non-ASCII case variant is not kept as text: `<style>a</ſtyle>b</style>` reports the data `a`
 and `b` and drops `</ſtyle>`, where CPython reports `a</ſtyle>b`.
 
-`difflib` is patched because Monty has no `_colorize` module and no lazy imports.
+`difflib` is patched because Monty has no `_colorize` module.
 
 - The type checker accepts `SequenceMatcher[str]`, but it raises `TypeError` at runtime.
     Its `__class_getitem__` calls [`types.GenericAlias`](typing.md#runtime-generic-aliases) directly, which Monty does not

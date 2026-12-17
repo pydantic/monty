@@ -91,17 +91,46 @@ fn async_generator_expression_body_is_rejected() {
 #[test]
 fn python_315_syntax_outside_the_subset_is_rejected() {
     insta::allow_duplicates! {
-        for code in ["lazy import sys", "lazy from sys import version"] {
-            let err = get_parse_err(code);
-            assert_eq!(err.exc_type(), ExcType::NotImplementedError);
-            assert_snapshot!(err.message().unwrap(), @"The monty syntax parser does not yet support lazy imports");
-        }
         for code in ["[*x for x in []]", "{*x for x in []}", "{**x for x in []}", "(*x for x in [])"] {
             let err = get_parse_err(code);
             assert_eq!(err.exc_type(), ExcType::NotImplementedError);
             assert_snapshot!(err.message().unwrap(), @"The monty syntax parser does not yet support unpacking in comprehensions");
         }
     }
+}
+
+#[test]
+fn lazy_import_scope_errors() {
+    for (code, message) in [
+        (
+            "def f():\n    lazy import sys",
+            "lazy import not allowed inside functions",
+        ),
+        (
+            "class C:\n    lazy import sys",
+            "lazy import not allowed inside classes",
+        ),
+        (
+            "try:\n    lazy import sys\nexcept:\n    pass",
+            "lazy import not allowed inside try/except blocks",
+        ),
+        (
+            "try:\n    pass\nfinally:\n    lazy from sys import version",
+            "lazy from ... import not allowed inside try/except blocks",
+        ),
+        ("lazy from sys import *", "lazy from ... import * is not allowed"),
+        (
+            "lazy from __future__ import annotations",
+            "lazy from __future__ import is not allowed",
+        ),
+    ] {
+        let err = get_parse_err(code);
+        assert_eq!(err.exc_type(), ExcType::SyntaxError);
+        assert_eq!(err.message(), Some(message));
+    }
+    let err = get_parse_err("lazy import os.path");
+    assert_eq!(err.exc_type(), ExcType::NotImplementedError);
+    assert_snapshot!(err.message().unwrap(), @"The monty syntax parser does not yet support unaliased dotted lazy imports");
 }
 
 #[test]
