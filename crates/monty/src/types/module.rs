@@ -237,7 +237,12 @@ impl<'h> HeapObjectRead<'h, Module> {
                     .get(vm.heap)
                     .namespace()
                     .expect("lazy imports are in file module globals");
-                let name_id = vm.interns.get_string_id_by_name(name);
+                let name_id = if let Some(id) = vm.interns.get_string_id_by_name(name) {
+                    id
+                } else {
+                    vm.heap.tracker().check_allocation(name.len())?;
+                    vm.interns.intern_runtime(name)
+                };
                 vm.resolve_lazy_attribute(resolver, namespace, name_id)
             }
             Some(value) => Ok(Some(CallResult::Value(value))),
@@ -302,8 +307,7 @@ impl<'h> HeapObjectRead<'h, Module> {
         match module.peek_attr(attr, vm) {
             None => Some(path),
             Some(value)
-                if module.id().is_none()
-                    && module.peek_attr("__path__", vm).is_none()
+                if (module.namespace().is_none() || module.peek_attr("__path__", vm).is_none())
                     && (module.namespace().is_some() || value.get_as::<Module>(vm.heap).is_none()) =>
             {
                 Some(path)

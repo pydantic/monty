@@ -247,6 +247,49 @@ modules['foo'] is None
 }
 
 #[test]
+fn a_lazy_import_replaces_the_marker_behind_an_equal_globals_key() {
+    let (_, result) = feed(
+        repl(),
+        "
+class Key:
+    def __hash__(self):
+        return hash('f')
+    def __eq__(self, other):
+        return other == 'f'
+
+key = Key()
+namespace = {key: None}
+exec('lazy from foo import f', namespace)
+value = eval('f', namespace)
+namespace[key] is value
+",
+        &[("/proj/foo.py", FOO)],
+    );
+    assert_eq!(result.unwrap(), MontyObject::bool(true));
+}
+
+#[test]
+fn a_lazy_import_replaces_the_marker_under_a_dynamic_attribute_name() {
+    let files = &[("/proj/reexport.py", ""), ("/proj/foo.py", FOO)];
+    let (_, result) = feed(
+        repl(),
+        "
+import reexport
+namespace = {}
+exec('lazy from foo import f', namespace)
+name = ''.join(['copied_', 'binding'])
+setattr(reexport, name, namespace['f'])
+value = getattr(reexport, name)
+import foo
+foo.f = None
+getattr(reexport, name) is value
+",
+        files,
+    );
+    assert_eq!(result.unwrap(), MontyObject::bool(true));
+}
+
+#[test]
 fn a_lazy_module_attribute_call_resumes_with_its_arguments() {
     let files = &[
         ("/proj/reexport.py", "lazy from foo import add\n"),

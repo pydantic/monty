@@ -192,6 +192,14 @@ fn a_host_object_answer_looks_up_missing_submodules_lazily() {
 }
 
 #[test]
+fn a_lazy_dotted_host_import_rejects_a_non_module_attribute() {
+    insta::assert_snapshot!(
+        import_error("lazy import tools.value\ntools.value", "tools", host_module("tools", 1, vec![("value", MontyObject::int(41))])),
+        @"ModuleNotFoundError: No module named 'tools.value'"
+    );
+}
+
+#[test]
 fn a_missing_name_is_an_import_error_naming_the_module() {
     let progress = start("from tools import missing");
     let progress = answer_import(progress, "tools", host_object("tools", 1, vec![]));

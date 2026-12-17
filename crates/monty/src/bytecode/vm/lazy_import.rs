@@ -35,8 +35,9 @@ struct LazyTarget {
 pub(in crate::bytecode) enum LazyBinding {
     Slot(u16),
     Name(StringId),
-    /// An opaque marker copied through a dict can appear under a name that was never interned.
+    /// Kept for dumps that did not retain dynamic attribute names.
     Detached,
+    Attribute(StringId),
 }
 
 impl VM<'_> {
@@ -122,9 +123,9 @@ impl VM<'_> {
         &mut self,
         resolver: FunctionId,
         dict: HeapId,
-        name: Option<StringId>,
+        name: StringId,
     ) -> RunResult<Option<CallResult>> {
-        let binding = name.map_or(LazyBinding::Detached, LazyBinding::Name);
+        let binding = LazyBinding::Attribute(name);
         if self.current_frame.bytecode.get(self.instruction_ip) == Some(&(Opcode::LoadAttrImport as u8))
             && is_resolving(&self.current_frame, resolver, binding, Some(dict))
         {
@@ -143,14 +144,9 @@ impl VM<'_> {
         for (index, target) in targets.iter().enumerate() {
             vm.heap.tracker().check_memory_time_every(index)?;
             if !vm.lazy_target_loaded(target) {
-                let name = match target.attribute {
-                    Some(attribute) => {
-                        let name = format!("{}.{}", target.module, vm.interns.get_str(attribute));
-                        Value::from_str(name, vm.heap)
-                    }
-                    None => Value::from_str(target.module.as_str(), vm.heap),
-                };
-                names.add(name, vm)?;
+                let suffix = target.attribute.map_or("", |attribute| vm.interns.get_str(attribute));
+                let name = vm.copy_lazy_path(&target.module, suffix)?;
+                names.add(Value::from_str(name, vm.heap), vm)?;
             }
         }
         let (names, vm) = guard.into_parts();
@@ -159,7 +155,7 @@ impl VM<'_> {
 
     /// Records pending names independently of how the root is bound.
     fn register_lazy_import(&mut self, spec: &LazyImportSpec) -> RunResult<()> {
-        let Some(target) = self.lazy_target(spec) else {
+        let Some(target) = self.lazy_target(spec)? else {
             return Ok(());
         };
         if spec.binds_root {
@@ -184,33 +180,47 @@ impl VM<'_> {
             }
         }
         if !self.lazy_target_loaded(&target) && !self.lazy_imports.pending.contains(&target) {
-            self.heap
-                .tracker()
-                .check_allocation(target.module.len().saturating_add(128))?;
+            self.heap.tracker().check_allocation(128)?;
             self.lazy_imports.pending.insert(target);
         }
         Ok(())
     }
 
     /// A relative target may have no package. Leave its error for the first use.
-    fn lazy_target(&self, spec: &LazyImportSpec) -> Option<LazyTarget> {
+    fn lazy_target(&self, spec: &LazyImportSpec) -> RunResult<Option<LazyTarget>> {
         let path = self.interns.get_str(spec.module);
         let suffix = path.trim_start_matches('.');
         let level = path.len() - suffix.len();
-        let module = if level == 0 {
-            path.to_owned()
+        let (base, suffix) = if level == 0 {
+            (path, "")
+        } else if let Ok(base) = self.relative_base(level) {
+            (base, suffix)
         } else {
-            let mut base = self.relative_base(level).ok()?;
-            if !suffix.is_empty() {
-                base.push('.');
-                base.push_str(suffix);
-            }
-            base
+            return Ok(None);
         };
-        Some(LazyTarget {
+        let module = self.copy_lazy_path(base, suffix)?;
+        Ok(Some(LazyTarget {
             module,
             attribute: spec.attribute,
-        })
+        }))
+    }
+
+    /// Preflights the whole name, including any relative suffix or imported attribute.
+    fn copy_lazy_path(&self, base: &str, suffix: &str) -> RunResult<String> {
+        let size = base
+            .len()
+            .saturating_add(suffix.len())
+            .saturating_add(usize::from(!suffix.is_empty()));
+        self.heap.tracker().check_allocation(size)?;
+        if suffix.is_empty() {
+            Ok(base.to_owned())
+        } else {
+            let mut path = String::with_capacity(size);
+            path.push_str(base);
+            path.push('.');
+            path.push_str(suffix);
+            Ok(path)
+        }
     }
 
     /// A partially initialized module is still pending for introspection.
@@ -268,7 +278,7 @@ impl VM<'_> {
             if spec.binds_root {
                 self.check_lazy_root(spec, value)?;
             } else if !self.lazy_imports.pending.is_empty()
-                && let Some(target) = self.lazy_target(spec)
+                && let Some(target) = self.lazy_target(spec)?
             {
                 self.lazy_imports.pending.remove(&target);
             }
@@ -279,7 +289,7 @@ impl VM<'_> {
                     self.set_global_slot(slot, value.clone_with_heap(self.heap));
                 }
             }
-            LazyBinding::Name(name) => {
+            LazyBinding::Name(name) | LazyBinding::Attribute(name) => {
                 let Some(id) = self
                     .current_frame
                     .namespace
@@ -291,7 +301,13 @@ impl VM<'_> {
                 let HeapReadOutput::Dict(dict) = self.heap.read(id) else {
                     unreachable!("namespace is not a dict")
                 };
-                dict.resolve_lazy_import(name, resolver, value, self);
+                dict.resolve_lazy_import(
+                    name,
+                    resolver,
+                    value,
+                    matches!(binding, LazyBinding::Attribute(_)),
+                    self,
+                )?;
             }
             LazyBinding::Detached => {}
         }
@@ -332,6 +348,9 @@ fn child_key(path: &str, interns: &Interns) -> Option<(StringId, StringId)> {
 /// A resolver's identity includes its binding and owning namespace, not just its bytecode.
 fn is_resolving(frame: &CallFrame<'_>, resolver: FunctionId, binding: LazyBinding, dict: Option<HeapId>) -> bool {
     frame.function_id == Some(resolver)
-        && matches!(frame.result, FrameResult::LazyImport(current) if current == binding)
+        && matches!(frame.result, FrameResult::LazyImport(current) if current == binding || matches!(
+            (current, binding),
+            (LazyBinding::Name(a), LazyBinding::Attribute(b)) | (LazyBinding::Attribute(a), LazyBinding::Name(b)) if a == b
+        ))
         && frame.namespace.as_deref().and_then(FrameNamespace::dict_globals) == dict
 }

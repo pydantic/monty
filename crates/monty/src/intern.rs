@@ -2237,6 +2237,8 @@ pub enum StaticStrings {
     Lambd,
     /// `last_node` parameter of `hashlib.blake2b()`.
     LastNode,
+    #[strum(serialize = "lazy_modules")]
+    LazyModules,
     /// `math.lcm()` function.
     Lcm,
     /// `math.ldexp()` function.
@@ -2466,6 +2468,8 @@ pub enum StaticStrings {
     /// `namedtuple(..., module=...)` keyword argument.
     #[strum(serialize = "module")]
     ModuleKwarg,
+    #[strum(serialize = "modules")]
+    Modules,
     /// Kwarg name `modulo` — `Context.power()`.
     Modulo,
     /// `time.monotonic()` function.
@@ -3191,10 +3195,6 @@ pub enum StaticStrings {
     SymmetricDifferenceUpdate,
     /// Module name for `import sys`.
     Sys,
-    #[strum(serialize = "modules")]
-    Modules,
-    #[strum(serialize = "lazy_modules")]
-    LazyModules,
     /// Named-tuple type name of `sys.flags`.
     #[strum(serialize = "sys.flags")]
     SysFlags,

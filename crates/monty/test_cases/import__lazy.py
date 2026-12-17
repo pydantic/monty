@@ -13,7 +13,8 @@
 (root / 'lazy_pkg' / '__init__.py').write_text("from events import log\nlog.append('pkg')\nlazy from . import child\n")
 (root / 'lazy_pkg' / 'first.py').write_text("from events import log\nlog.append('first')\nvalue = 41\n")
 (root / 'lazy_pkg' / 'second.py').write_text("from events import log\nlog.append('second')\nvalue = 42\n")
-(root / 'lazy_pkg' / 'relative.py').write_text('lazy from .second import value\n')
+(root / 'lazy_pkg' / 'relative.py').write_text('lazy from .relative_target import value\n')
+(root / 'lazy_pkg' / 'relative_target.py').write_text("from events import log\nlog.append('relative')\nvalue = 44\n")
 (root / 'lazy_pkg' / 'child.py').write_text("from events import log\nlog.append('child')\nvalue = 43\n")
 (root / 'lazy_attrs.py').write_text('lazy from lazy_tools import read, add, combine\n')
 (root / 'lazy_tools.py').write_text(
@@ -95,16 +96,18 @@ lazy import lazy_pkg.first as leaf
 assert leaf is first
 from lazy_pkg import relative
 
-assert relative.value == 42
+assert events.log.count('relative') == 0
+assert relative.value == 44
+assert events.log == ['pkg', 'first', 'second', 'relative']
 
 # === Reads and calls through a file module resolve lazy bindings ===
 import lazy_attrs
 
-assert events.log == ['pkg', 'first', 'second']
+assert events.log == ['pkg', 'first', 'second', 'relative']
 read = getattr(lazy_attrs, 'read', None)
 assert read is not None
 assert read() == 42
-assert events.log == ['pkg', 'first', 'second', 'tools']
+assert events.log == ['pkg', 'first', 'second', 'relative', 'tools']
 assert lazy_attrs.add(20, b=22) == 42
 assert hasattr(lazy_attrs, 'combine') is True
 assert lazy_attrs.combine(*(6,), **{'b': 7}) == 42

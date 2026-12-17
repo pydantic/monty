@@ -125,11 +125,11 @@ def discover(root: str, path: str, name: str) -> list[tuple[str, str, str]]:
 
 def monty_sources(
     root: str, path: str, name: str, exclude: dict[str, str] | None, isolated: bool, *, report_excluded: bool = True
-) -> list[str]:
-    """Check the exclusions and generate snippets, optionally one per fresh interpreter."""
+) -> list[tuple[str | None, str]]:
+    """Generate snippets and the test IDs of isolated runs."""
     exclude = exclude or {}
     discovered: set[str] = set()
-    calls: list[str] = []
+    calls: list[tuple[str, str]] = []
     for test_id, cls, method in discover(root, path, name):
         if test_id in discovered:
             raise RuntimeError(f'{name}: unittest discovered {test_id} twice')
@@ -138,13 +138,15 @@ def monty_sources(
             if report_excluded:
                 print(f'Monty excluded test {test_id}: {exclude[test_id]}', file=sys.stderr)
         else:
-            calls.append(f'_monty_run_unittest(_monty_suite.{cls}, {method!r})\n')
+            calls.append((test_id, f'_monty_run_unittest(_monty_suite.{cls}, {method!r})\n'))
     if stale := exclude.keys() - discovered:
         raise RuntimeError(f'skips.toml: {name} did not discover {", ".join(sorted(stale))}')
     if not calls:
         raise RuntimeError(f'{name}: no tests selected on Monty')
     prelude = f'import {name} as _monty_suite\n{MONTY_RUNNER}\n'
-    return [prelude + call for call in calls] if isolated else [prelude + ''.join(calls)]
+    if isolated:
+        return [(test_id, prelude + call) for test_id, call in calls]
+    return [(None, prelude + ''.join(call for _, call in calls))]
 
 
 def run(root: str, path: str, name: str) -> str:

@@ -7,10 +7,28 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from vendor_stdlib import open_test_archive, slice_tests
+from run_stdlib_suite import monty_sources
+from vendor_stdlib import open_test_archive, slice_tests, write_test_slice
 
 
 class StdlibSliceTests(unittest.TestCase):
+    def test_writes_lf_for_patching(self) -> None:
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / 'suite.py'
+            path.write_bytes(b'class Suite:\r\n    def test_keep(self): pass\r\n')
+            write_test_slice(path, {'Suite': ['test_keep']})
+            self.assertEqual(path.read_bytes(), b'class Suite:\n    def test_keep(self): pass\n')
+
+    def test_isolated_snippets_keep_unittest_ids(self) -> None:
+        tests = [('test.suite.C.test_one', 'C', 'test_one'), ('test.suite.C.test_two', 'C', 'test_two')]
+        with patch('run_stdlib_suite.discover', return_value=tests):
+            isolated = monty_sources('', '', 'test.suite', None, True)
+        self.assertEqual([test_id for test_id, _ in isolated], [item[0] for item in tests])
+        self.assertEqual(
+            [snippet.splitlines()[-1] for _, snippet in isolated],
+            ["_monty_run_unittest(_monty_suite.C, 'test_one')", "_monty_run_unittest(_monty_suite.C, 'test_two')"],
+        )
+
     def test_selects_methods_and_drops_unselected_class_decorators(self) -> None:
         source = """import unittest
 

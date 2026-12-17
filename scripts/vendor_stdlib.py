@@ -168,7 +168,7 @@ def prepare_pgo(
                 isolated,
                 report_excluded=False,
             )
-            for index, source in enumerate(snippets):
+            for index, (_, source) in enumerate(snippets):
                 filename = f'{name}.{index}.py' if isolated else f'{name}.py'
                 (cases / filename).write_text(source, encoding='utf-8')
                 count += 1
@@ -204,8 +204,7 @@ def prepare_tests(
             if not (lib / file).is_file():
                 sys.exit(f'CPython {commit} archive is missing Lib/{file}')
         for file, classes in slices.items():
-            path = lib / file
-            path.write_text(slice_tests(path.read_text(encoding='utf-8'), classes), encoding='utf-8')
+            write_test_slice(lib / file, classes)
         for package in packages:
             (lib / package / '__init__.py').touch(exist_ok=False)
         allowed = set(files)
@@ -215,6 +214,11 @@ def prepare_tests(
         if destination.exists():
             shutil.rmtree(destination)
         source.rename(destination)
+
+
+def write_test_slice(path: Path, classes: dict[str, list[str]]) -> None:
+    # git apply expects the same LF line endings as the upstream source.
+    path.write_bytes(slice_tests(path.read_text(encoding='utf-8'), classes).encode('utf-8'))
 
 
 def slice_tests(source: str, classes: dict[str, list[str]]) -> str:

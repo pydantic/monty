@@ -139,7 +139,7 @@ pub(crate) fn run_test_cases_monty_stdlib(path: &Path) -> Result<(), Box<dyn Err
     let suite = Suite::new(path)?;
     let manifest = MANIFEST.as_ref().map_err(String::as_str)?;
     let policy = manifest.suites.get(&suite.file);
-    let snippets: Vec<String> = suite.with_cpython(|runner, path, module| {
+    let snippets: Vec<(Option<String>, String)> = suite.with_cpython(|runner, path, module| {
         let exclude = policy.map(|policy| &policy.exclude);
         let isolated = policy.is_some_and(|policy| policy.isolated);
         runner
@@ -148,14 +148,20 @@ pub(crate) fn run_test_cases_monty_stdlib(path: &Path) -> Result<(), Box<dyn Err
     })?;
     let mut mounts = suite_mounts()?;
     run_monty_case(&suite.path, false, move |path| {
-        for code in snippets {
+        for (test_id, code) in snippets {
             try_run_mounted_test(
                 path,
                 &code,
                 &Expectation::NoException,
                 &TestConfig::default(),
                 &mut mounts,
-            )?;
+            )
+            .map_err(|mut err| {
+                if let Some(test_id) = test_id {
+                    err.test_name = test_id;
+                }
+                err
+            })?;
         }
         Ok(())
     })

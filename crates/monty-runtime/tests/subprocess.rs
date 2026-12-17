@@ -1505,6 +1505,46 @@ fn bytes_encoded_text_respects_memory_limits() {
     child.shutdown();
 }
 
+#[test]
+fn lazy_import_names_respect_the_memory_limit() {
+    let declaration = "exec('lazy from .suffix import value', {'__package__': pkg})";
+    for code in [declaration, "sys.lazy_modules"] {
+        let mut child = ChildProc::with_memory_limit(1_000_000);
+        child.feed_complete("import sys\npkg = 'p' * 300_000");
+        child.feed_complete(declaration);
+        child.feed_complete("padding = 'p' * 120_000");
+        let (_, event) = child.feed(code);
+        assert_eq!(expect_error(event).exc_type, "MemoryError", "{code}");
+        child.shutdown();
+    }
+}
+
+#[test]
+fn sys_modules_accounts_for_long_keys() {
+    let mut child = ChildProc::with_memory_limit(2_000_000);
+    let name = "m".repeat(100_000);
+    let (_, event) = child.feed(&format!("import sys\nimport {name} as module"));
+    let pb::worker_event::Kind::OsCall(call) = event else {
+        panic!("expected import, got {event:?}");
+    };
+    let (_, event) = child.resume_call(
+        call.call_id,
+        pb::ext_function_result::Kind::ModuleFile(pb::ModuleFile {
+            path: "/proj/module.py".into(),
+            source: String::new(),
+        }),
+    );
+    expect_complete(event);
+    assert_eq!(
+        child.feed_complete("sys.modules[module.__name__] is module"),
+        MontyObject::bool(true)
+    );
+    child.feed_complete("padding = 'p' * 1_375_000");
+    let (_, event) = child.feed("len(sys.modules)");
+    assert_eq!(expect_error(event).exc_type, "MemoryError");
+    child.shutdown();
+}
+
 /// Known large results are rejected against allocator usage before they can
 /// jump from below the soft limit past the hard ceiling. The reported figure is
 /// what each result really costs, so it pins down that the refusal accounted for

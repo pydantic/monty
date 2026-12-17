@@ -7,7 +7,7 @@ use crate::{
     exception_private::RunResult,
     heap::{ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId},
     intern::StringId,
-    types::{Dict, dict::check_pairs_into_fresh_dict},
+    types::{Dict, dict::pairs_into_fresh_dict_bytes, str::InlineStr},
     value::Value,
 };
 
@@ -37,7 +37,16 @@ impl VM<'_> {
             .get_id("posixpath")
             .filter(|_| self.modules.get_id("os").is_some());
         let len = self.modules.0.len() + usize::from(os_path.is_some());
-        check_pairs_into_fresh_dict(len, self)?;
+        let mut key_bytes = 0usize;
+        for (index, name) in self.modules.0.keys().enumerate() {
+            self.heap.tracker().check_time_every(index)?;
+            if name.len() > InlineStr::CAPACITY {
+                key_bytes = key_bytes.saturating_add(name.len());
+            }
+        }
+        self.heap
+            .tracker()
+            .check_allocation(pairs_into_fresh_dict_bytes(len).saturating_add(key_bytes))?;
         let mut guard = DropGuard::new(Vec::with_capacity(len), self);
         let (pairs, vm) = guard.as_parts_mut();
         for (index, (name, entry)) in vm.modules.0.iter().enumerate() {

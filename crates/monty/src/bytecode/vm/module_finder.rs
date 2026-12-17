@@ -129,7 +129,7 @@ impl VM<'_> {
     /// `from .. import name` and the head of `from ..pkg import name`: the package
     /// `level` dots name, counted up from the frame's `__package__` as CPython does.
     pub(super) fn import_relative_package(&mut self, level: usize) -> RunResult<CallResult> {
-        let base = self.relative_base(level)?;
+        let base = self.relative_base(level)?.to_owned();
         // `exec()` globals can name anything, but only dotted identifiers may reach the host
         if let Some(invalid) = invalid_prefix(&base) {
             return Err(ExcType::module_not_found_error(invalid, None));
@@ -161,22 +161,21 @@ impl VM<'_> {
     }
 
     /// The absolute name of the package `level` dots name from the current frame's package.
-    pub(super) fn relative_base(&self, level: usize) -> RunResult<String> {
-        let package = self.frame_package()?;
-        let mut base = package.as_str();
+    pub(super) fn relative_base(&self, level: usize) -> RunResult<&str> {
+        let mut base = self.frame_package()?;
         for _ in 1..level {
             base = base
                 .rsplit_once('.')
                 .ok_or_else(ExcType::relative_import_beyond_top_level)?
                 .0;
         }
-        Ok(base.to_owned())
+        Ok(base)
     }
 
     /// The package a relative import in the current frame resolves against, as CPython's
     /// `_calc___package__` finds it: `__package__`, else `__name__`, less its last
     /// component unless `__path__` is set. Slot globals (the main script) have none.
-    fn frame_package(&self) -> RunResult<String> {
+    fn frame_package(&self) -> RunResult<&str> {
         let globals = self
             .current_frame
             .namespace
@@ -190,8 +189,7 @@ impl VM<'_> {
         let package = match get("__package__") {
             Some(package) if !matches!(package, Value::None) => package
                 .as_str_heap(self.heap, self.interns)
-                .ok_or_else(|| SimpleException::new_msg(ExcType::TypeError, "package must be a string"))?
-                .to_owned(),
+                .ok_or_else(|| SimpleException::new_msg(ExcType::TypeError, "package must be a string"))?,
             _ => {
                 let name = get("__name__")
                     .ok_or_else(|| SimpleException::new_msg(ExcType::KeyError, "'__name__' not in globals"))?
@@ -201,7 +199,6 @@ impl VM<'_> {
                     Some(_) => name,
                     None => name.rsplit_once('.').map_or("", |(parent, _)| parent),
                 }
-                .to_owned()
             }
         };
         if package.is_empty() {
