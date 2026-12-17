@@ -365,12 +365,13 @@ pub enum Opcode {
     CallFunctionKw = 83,
     /// Call attribute on object. Operands: u16 name_id, u8 arg_count.
     ///
-    /// This is used for both method calls (`obj.method(args)`) and module
-    /// attribute calls (`module.func(args)`). The attribute is looked up
-    /// on the object and called with the given arguments.
+    /// New code emits this only for calls without arguments (`obj.method()`), where the
+    /// lookup order cannot be observed; dumps before version 19 use it for positional calls too.
     CallAttr = 84,
-    /// Call attribute with keyword args. Operands: u16 name_id, u8 pos_count, u8 kw_count, then kw_count u16 name indices.
+    /// Legacy call from dumps before version 19; new code emits `CallPreparedAttr`.
+    /// Operands: u16 name_id, u8 pos_count, u8 kw_count, then kw_count u16 name indices.
     ///
+    /// Looks the attribute up after the arguments have run.
     /// Stack: [obj, pos_args..., kw_values...]
     /// After the operands, there are kw_count little-endian u16 values,
     /// each being a StringId index for the corresponding keyword argument name.
@@ -387,7 +388,8 @@ pub enum Opcode {
     ///
     /// Used for calls with `*args` and/or `**kwargs` unpacking.
     CallFunctionExtended = 86,
-    /// Call attribute with *args tuple and **kwargs dict. Operands: u16 name_id, u8 flags.
+    /// Legacy call from dumps before version 19; new code emits `CallPreparedAttrExtended`.
+    /// Looks the attribute up after the arguments have run. Operands: u16 name_id, u8 flags.
     ///
     /// Flags:
     /// - bit 0: has kwargs dict on stack
