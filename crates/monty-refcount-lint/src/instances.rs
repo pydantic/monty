@@ -7,7 +7,7 @@ use regex::Regex;
 use crate::{
     Body, BodyView, Mir, StatementKind,
     syntax::fields,
-    types::{Locals, Owners, mutable_borrow, regex, result_args, signature, type_tokens},
+    types::{Locals, Owners, Ownership, mutable_borrow, regex, result_args, signature, type_tokens},
 };
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -68,7 +68,8 @@ impl Instance {
         };
         standard
             && result_args(ty).and_then(arm).is_some_and(|t| {
-                !owners.may_own(t, true) && template.get(place).and_then(|s| result_args(s)).and_then(arm) == Some(t)
+                owners.classify(t, true) == Ownership::Plain
+                    && template.get(place).and_then(|s| result_args(s)).and_then(arm) == Some(t)
             })
     }
 

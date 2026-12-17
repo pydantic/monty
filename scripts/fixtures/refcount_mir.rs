@@ -443,6 +443,24 @@ pub fn ticket_or_return(make: fn() -> Ticket, early: bool) -> Option<Ticket> {
     if early { None } else { Some(ticket) }
 }
 
+pub fn forget_ticket_map(_: std::collections::BTreeMap<u32, Ticket>) {}
+
+pub fn phantom_ticket(_: std::marker::PhantomData<Ticket>) {}
+
+pub fn first_ticket(value: Result<(Ticket, Ticket), ()>) -> Option<Ticket> {
+    match value {
+        Ok((first, _)) => Some(first),
+        Err(()) => None,
+    }
+}
+
+pub fn both_tickets(value: Result<(Ticket, Ticket), ()>) -> Option<(Ticket, Ticket)> {
+    match value {
+        Ok((first, second)) => Some((second, first)),
+        Err(()) => None,
+    }
+}
+
 pub fn transfer_ticket(ticket: Ticket) -> Ticket {
     ticket
 }

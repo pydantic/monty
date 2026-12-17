@@ -17,7 +17,7 @@ use crate::{
     bytecode::VM,
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, RunError, RunResult},
-    heap::{DropGuard, DropWithContext, HeapData, HeapId},
+    heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId},
     modules::{
         dataclasses::run_post_init,
         pydantic::{
@@ -649,9 +649,10 @@ fn validate_union<I: Input>(
 ) -> ValResult<Value> {
     let old_exactness = state.exactness;
     let old_fields_set = state.fields_set_count;
-    let mut best: Option<(Value, Exactness, Option<usize>)> = None;
     let mut errors = DropGuard::new(Vec::new(), vm);
     let (lines_out, vm) = errors.as_parts_mut();
+    let mut best_guard = DropGuard::new(None::<UnionMatch>, vm);
+    let (best, vm) = best_guard.as_parts_mut();
     let kind = input.kind();
     for choice in choices {
         if !might_match(arena, *choice, kind) {
@@ -670,7 +671,6 @@ fn validate_union<I: Input>(
                     }
                 }
                 Err(err) => {
-                    drop_best(&mut best, vm);
                     return Err(err);
                 }
             }
@@ -687,19 +687,21 @@ fn validate_union<I: Input>(
                 if exactness == Exactness::Exact && fields_set.is_none() {
                     state.exactness = old_exactness;
                     state.fields_set_count = old_fields_set;
-                    drop_best(&mut best, vm);
                     return Ok(value);
                 }
-                let is_best =
-                    best.as_ref()
-                        .is_none_or(|(_, cur_exactness, cur_fields)| match (*cur_fields, fields_set) {
-                            (Some(cur), Some(new)) if cur != new => cur < new,
-                            _ => *cur_exactness < exactness,
-                        });
+                let is_best = best
+                    .as_ref()
+                    .is_none_or(|current| match (current.fields_set, fields_set) {
+                        (Some(cur), Some(new)) if cur != new => cur < new,
+                        _ => current.exactness < exactness,
+                    });
                 if is_best {
-                    drop_best(&mut best, vm);
-                    // drop-lint: ignore drop std::option::Option<(value::Value, modules::pydantic::input::Exactness, std::option::Option<usize>)> -- TODO: triage
-                    best = Some((value, exactness, fields_set));
+                    best.replace(UnionMatch {
+                        value,
+                        exactness,
+                        fields_set,
+                    })
+                    .drop_with(vm);
                 } else {
                     value.drop_with(vm);
                 }
@@ -714,7 +716,6 @@ fn validate_union<I: Input>(
             Err(err) => {
                 state.exactness = old_exactness;
                 state.fields_set_count = old_fields_set;
-                drop_best(&mut best, vm);
                 return Err(err);
             }
         }
@@ -722,7 +723,12 @@ fn validate_union<I: Input>(
     }
     state.exactness = old_exactness;
     state.fields_set_count = old_fields_set;
-    if let Some((value, exactness, fields_set)) = best {
+    if let Some(UnionMatch {
+        value,
+        exactness,
+        fields_set,
+    }) = best_guard.into_inner()
+    {
         state.floor_exactness(exactness);
         if let Some(count) = fields_set {
             state.add_fields_set(count);
@@ -731,13 +737,18 @@ fn validate_union<I: Input>(
     } else {
         Err(ValError::Lines(errors.into_inner()))
     }
-    // drop-lint: ignore drop std::option::Option<(value::Value, modules::pydantic::input::Exactness, std::option::Option<usize>)> -- TODO: triage
 }
 
-/// Releases a union's provisional best match.
-fn drop_best(best: &mut Option<(Value, Exactness, Option<usize>)>, vm: &mut VM<'_>) {
-    if let Some((value, _, _)) = best.take() {
-        value.drop_with(vm);
+/// A provisional union match owns its value until it is replaced or returned.
+struct UnionMatch {
+    value: Value,
+    exactness: Exactness,
+    fields_set: Option<usize>,
+}
+
+impl<C: ContainsHeap> DropWithContext<C> for UnionMatch {
+    fn drop_with(self, ctx: &mut C) {
+        self.value.drop_with(ctx);
     }
 }
 

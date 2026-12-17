@@ -60,6 +60,11 @@ impl<'a> Bindings<'a> {
             self.bound.push((formal, actual));
             return true;
         }
+        if let Some(result) = formal.strip_prefix("fn() -> ") {
+            return actual
+                .strip_prefix("fn() -> ")
+                .is_some_and(|ty| self.matches(result, ty));
+        }
         if let Some(formal) = formal.strip_prefix('&') {
             let Some(actual) = actual.strip_prefix('&') else {
                 return false;

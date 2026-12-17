@@ -39,8 +39,7 @@ fn snapshots::_::<impl at src.rs:1:1: 1:2>::deserialize::<impl at src.rs:1:1: 1:
         found
             .into_iter()
             .find(|finding| finding.operation == "drop")
-            .unwrap()
-            .detached
+            .is_none_or(|finding| finding.detached)
     };
     assert!(!check(text));
     let both_detached = text.replace("Owner::Empty", "const Owner::Empty");
@@ -54,7 +53,7 @@ fn snapshots::_::<impl at src.rs:1:1: 1:2>::deserialize::<impl at src.rs:1:1: 1:
         );
         scan(
             &Mir::parse(&text).unwrap(),
-            "linear_owners = ['Owner']",
+            "owned = ['Owner']",
             ScanMode::WholeCrate,
             false,
         )

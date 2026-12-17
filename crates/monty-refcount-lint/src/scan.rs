@@ -25,7 +25,7 @@ use super::{
     syntax::{aggregate_fields, fields, split_top_level},
     tags::RuntimeTags,
     types::{
-        Locals, Owners, aggregate_owners, basename, enum_owners, first_field, generic, is_local, locals,
+        Locals, Owners, Ownership, aggregate_owners, basename, enum_owners, first_field, generic, is_local, locals,
         mutable_borrow, operands, option_arg, place_type, regex, result_args, same_spelling, signature, type_tokens,
     },
 };
@@ -145,8 +145,6 @@ struct Policy {
     #[serde(default)]
     owned: Vec<String>,
     #[serde(default)]
-    linear_owners: HashSet<String>,
-    #[serde(default)]
     guards: HashSet<String>,
     #[serde(default)]
     calls: Vec<String>,
@@ -158,7 +156,6 @@ struct Policy {
 
 struct Verifier<'a> {
     mode: ScanMode,
-    linear_owners: HashSet<String>,
     pending: RefCell<BTreeSet<Instance>>,
     active_type: Option<String>,
     callees: Option<Callees<'a>>,
@@ -195,6 +192,7 @@ pub fn scan_checked(
     let policy: Policy = toml::from_str(policy).map_err(|error| error.to_string())?;
     let mut missing: BTreeSet<_> = policy.owned.iter().map(String::as_str).collect();
     let mut owners = Owners::default();
+    owners.configured.extend(policy.owned.iter().cloned());
     for ty in &policy.owned {
         owners.insert(ty.clone());
     }
@@ -224,18 +222,19 @@ pub fn scan_checked(
     let ref_tag = read_reference_tag();
     let (proven_sites, rejects_ref) = proven_sites(mir, ref_tag);
     let mut tags = whole_crate.then(|| RuntimeTags::collect(mir, ref_tag, rejects_ref));
+    if let Some(tags) = &tags {
+        owners.fieldless.extend(
+            tags.unit_enums
+                .iter()
+                .filter(|(_, layout)| layout.payloads.iter().all(|(_, count)| *count == 0))
+                .map(|(ty, _)| ty.clone()),
+        );
+    }
     if !include_unwind && let Some((callees, tags)) = callees.as_mut().zip(tags.as_ref()) {
         callees.index_delegates(mir, tags, &owners);
     }
-    let mut missing_linear = policy.linear_owners.clone();
-    let mut linear_owners = policy.linear_owners;
-    for ty in &missing_linear {
-        owners.insert(ty.clone());
-        linear_owners.insert(basename(ty).to_owned());
-    }
     let mut verifier = Verifier {
         mode,
-        linear_owners,
         pending: RefCell::default(),
         active_type: None,
         callees,
@@ -263,7 +262,7 @@ pub fn scan_checked(
         .as_mut()
         .zip(verifier.callees.as_ref().zip(verifier.factories.as_ref()))
     {
-        summarize(mir, tags, callees, &verifier.owners, factories);
+        summarize(mir, tags, callees, factories);
     }
     let mut findings = Vec::new();
     let mut body_findings = Vec::new();
@@ -282,14 +281,6 @@ pub fn scan_checked(
                     guards.remove(token);
                     missing.remove(token);
                     missing.remove(basename(token));
-                }
-            }
-        }
-        if !missing_linear.is_empty() {
-            for ty in locals.values() {
-                missing_linear.remove(*ty);
-                if let Some(inner) = option_arg(ty) {
-                    missing_linear.remove(inner);
                 }
             }
         }
@@ -340,7 +331,6 @@ pub fn scan_checked(
                     .map(|(p, _)| format!("{kind}: {p}")),
             );
         }
-        stale.extend(missing_linear.into_iter().map(|name| format!("linear_owners: {name}")));
         stale.extend(guards.into_iter().map(|name| format!("guards: {name}")));
         stale.extend(
             verifier
@@ -480,10 +470,7 @@ impl<'m> Verifier<'m> {
             return;
         };
         let mut facts = BlockFacts::default();
-        let visitor = self
-            .factories
-            .as_ref()
-            .filter(|factory| factory.visitor(mir, body, &self.owners));
+        let visitor = self.factories.as_ref().filter(|factory| factory.visitor(mir, body));
         let origins = visitor
             .filter(|_| !include_unwind)
             .and_then(|factory| factory.origins(mir, body, locals, &self.owners));
@@ -507,7 +494,7 @@ impl<'m> Verifier<'m> {
             }
         };
         let tracked = if let Some(tags) = tags {
-            obligations::check(view, locals, &self.linear_owners, tags, origins.as_ref(), &mut report)
+            obligations::check(view, locals, &self.owners, tags, origins.as_ref(), &mut report)
         } else {
             HashSet::new()
         };
@@ -625,7 +612,23 @@ impl<'m> Verifier<'m> {
                     .is_some_and(|(_, default, _)| *place == default.as_ref() && facts.immediate.contains(place))
             })
             .collect();
+        let instance = |call: &Call<'a>, destination: &str| {
+            if let Some(instance) = self
+                .callees
+                .as_ref()
+                .and_then(|c| c.instance(mir, call, destination, locals, &self.owners, &moves))
+                && self.active_type.as_ref().is_none_or(|ty| *ty == instance.witness)
+            {
+                self.pending.borrow_mut().insert(instance);
+                true
+            } else {
+                false
+            }
+        };
         if moves.is_empty() {
+            if let Some(call) = call.filter(|c| c.callee.ends_with('>')) {
+                instance(call, &place_type(call.destination, locals));
+            }
             return;
         }
         let operation = if let Some(call) = call {
@@ -646,14 +649,7 @@ impl<'m> Verifier<'m> {
             {
                 return;
             }
-            if let Some(instance) = self
-                .callees
-                .as_ref()
-                .and_then(|c| c.instance(mir, call, &destination, locals, &self.owners, &moves))
-                // Leave polymorphic recursion unverified rather than expanding types without bound.
-                && self.active_type.as_ref().is_none_or(|ty| *ty == instance.witness)
-            {
-                self.pending.borrow_mut().insert(instance);
+            if instance(call, &destination) {
                 return;
             }
             Cow::Owned(format!("unmodeled call {}", call.callee))
@@ -735,14 +731,21 @@ impl<'m> Verifier<'m> {
                 };
         }
         if let Some(method) = RESULT_FORWARD.captures(callee)
-            && let Some((_, error)) = result_args(ty)
-            && !self.owners.may_own(error, false)
+            && let Some((ok, error)) = result_args(ty)
+            && self.owners.classify(error, false) == Ownership::Plain
+            && let Some((args, _)) = callee
+                .split_once("::<")
+                .and_then(|(_, rest)| split_top_level(rest, ">"))
+            && let Some((this_ok, this_error)) = split_top_level(args, ",")
+            && same_spelling(this_ok, ok)
+            && same_spelling(this_error, error)
         {
-            return if &method[1] == "map_err" {
-                result_args(destination).is_some_and(|(ok, _)| self.owners.may_own(ok, false))
+            let output = if &method[1] == "map_err" {
+                result_args(destination).map(|(ok, _)| ok)
             } else {
-                self.owners.may_own(destination, false)
+                Some(destination)
             };
+            return output.is_some_and(|out| same_spelling(ok, out) && self.owners.may_own(out, false));
         }
         false
     }

@@ -54,7 +54,7 @@ fn scans_rustc_emitted_context_owners_and_discards() {
     assert_eq!(findings("eager_option_map", "Option::map_or"), 1);
     assert_eq!(findings("discard_vec_items", "Vec::truncate"), 1);
 
-    let tickets = scan(&mir, "linear_owners = ['Ticket']", ScanMode::WholeCrate, false).unwrap();
+    let tickets = scan(&mir, "owned = ['Ticket']", ScanMode::WholeCrate, false).unwrap();
     for (name, expected) in [("ticket_or_return", 1), ("transfer_ticket", 0), ("abandon_argument", 1)] {
         let ops: Vec<_> = tickets
             .iter()
@@ -62,6 +62,20 @@ fn scans_rustc_emitted_context_owners_and_discards() {
             .map(|f| f.operation.as_str())
             .collect();
         assert_eq!(ops, vec!["abandon"; expected], "{name}");
+    }
+
+    for (name, expected) in [
+        ("forget_ticket_map", Some("drop")),
+        ("phantom_ticket", None),
+        ("first_ticket", Some("abandon")),
+        ("both_tickets", None),
+    ] {
+        let ops: Vec<_> = tickets
+            .iter()
+            .filter(|f| f.function == name)
+            .map(|f| f.operation.as_str())
+            .collect();
+        assert_eq!(ops, expected.into_iter().collect::<Vec<_>>(), "{name}");
     }
 
     let explicit = scan(&mir, policy, ScanMode::ExplicitDiscards, false).unwrap();
@@ -329,7 +343,9 @@ fn <impl at example.rs:1:1: 1:1>::drop_with(_1: Owner, _2: &mut ()) -> () {
     .unwrap();
     for policy in ["owned = []", "owned = ['Owner']"] {
         let findings = scan(&mir, policy, ScanMode::WholeCrate, false).unwrap();
-        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings.len(), 2, "{findings:?}");
+        assert_eq!(findings[1].operation, "abandon");
+        assert_eq!(findings[1].ty, "Owner");
         assert_eq!(findings[0].function, "discard");
         assert_eq!(findings[0].ty, "state::Outer");
         assert_eq!(findings[0].operation, "drop");
@@ -585,6 +601,7 @@ fn only_the_ref_arm_owes_cleanup_with_or_without_rust_drop_glue() {
         if glue {
             definition.push_str("impl Drop for Value { fn drop(&mut self) {} }");
         }
+        definition.push_str("impl Value { fn drop_with(self) { std::process::abort() } }");
         fs::write(src.join("value.rs"), definition).unwrap();
         for (arm, expected) in [("Some(v)", 0), ("None", 1)] {
             let source = r"
@@ -673,7 +690,9 @@ fn branch(_1: value::Value, _2: bool) -> () {
         let mir = Mir::parse(text).unwrap();
         scan(&mir, "owned = ['value::Value']", ScanMode::WholeCrate, false)
             .unwrap()
-            .len()
+            .iter()
+            .filter(|f| f.operation == "drop")
+            .count()
     };
     assert_eq!(check(text), 1);
     assert_eq!(check(&text.replace("move _1;", "value::Value::Undefined;")), 0);
@@ -714,6 +733,7 @@ fn branch(_1: Option<Owner>, _2: Option<Owner>) -> () {
         scan(&mir, "owned = ['Owner']", ScanMode::WholeCrate, false)
             .unwrap()
             .into_iter()
+            .filter(|f| f.operation == "drop")
             .map(|f| f.block)
             .collect::<Vec<_>>()
     };
@@ -896,6 +916,48 @@ fn dispatch(_1: &mut Owner) -> () {{
 }
 
 #[test]
+fn expecting_a_result_requires_a_plain_error_and_the_same_ok_payload() {
+    let check = |error: &str, method_error: &str, output: &str| {
+        let text = format!(
+            "fn caller(_1: std::result::Result<Owner, {error}>) -> {output} {{
+    let mut _0: {output};
+    bb0: {{
+        _0 = Result::<Owner, {method_error}>::expect(move _1, const \"ok\") -> [return: bb1, unwind continue];
+    }}
+    bb1: {{
+        return;
+    }}
+}}"
+        );
+        scan(
+            &Mir::parse(&text).unwrap(),
+            "owned = ['Owner']",
+            ScanMode::WholeCrate,
+            false,
+        )
+        .unwrap()
+        .into_iter()
+        .map(|f| f.operation)
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(check("u8", "u8", "Owner"), Vec::<String>::new());
+    let phantom = "std::marker::PhantomData<Owner>";
+    assert_eq!(check(phantom, phantom, "Owner"), Vec::<String>::new());
+    for (err, callee, output) in [
+        ("Opaque", "Opaque", "Owner"),
+        ("other::PhantomData<Owner>", "other::PhantomData<Owner>", "Owner"),
+        ("Owner", "Owner", "Owner"),
+        ("u8", "u16", "Owner"),
+        ("u8", "u8", "(Owner, Owner)"),
+    ] {
+        assert_eq!(
+            check(err, callee, output),
+            [format!("unmodeled call Result::<Owner, {callee}>::expect")]
+        );
+    }
+}
+
+#[test]
 fn emitted_callee_handoff_requires_a_tracked_formal_parameter() {
     let text = "\
 fn Owner::drop_with(_1: Owner) -> () {
@@ -943,6 +1005,7 @@ fn handoff(_1: Owner, _2: Owner, _3: Owner) -> () {
     assert_eq!(
         operations,
         [
+            ("Owner::drop_with", "abandon"),
             ("concrete", "drop"),
             ("handoff", "unmodeled call generic::<Owner>"),
             ("handoff", "unmodeled call unknown"),

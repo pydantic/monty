@@ -10,7 +10,7 @@ use super::{
     flow::NormalGraph,
     scan::{RESULT_RESIDUAL, RESULT_TRY, is_aggregate},
     syntax::split_top_level,
-    types::{Locals, Owners, is_local, operands, place_type, regex, same_spelling, signature},
+    types::{Locals, Owners, Ownership, is_local, operands, place_type, regex, same_spelling, signature},
 };
 
 static ACCESS: LazyLock<Regex> = LazyLock::new(|| {
@@ -140,7 +140,7 @@ impl<'a> Factories<'a> {
     }
 
     /// Recognize only derive visitors whose calls are closed over detached inputs.
-    pub(super) fn visitor(&self, mir: &Mir<'a>, body: &Body<'a>, owners: &Owners) -> bool {
+    pub(super) fn visitor(&self, mir: &Mir<'a>, body: &Body<'a>) -> bool {
         let BodyKind::Function { name, .. } = body.kind else {
             return false;
         };
@@ -168,7 +168,7 @@ impl<'a> Factories<'a> {
                         || OPTION_PREDICATE.is_match(callee)
                         || forwarded(callee)
                         || self.unwrap(callee)
-                        || DEFAULT.captures(callee).is_some_and(|m| !owners.may_own(&m[1], false)))
+                        || (DEFAULT.is_match(callee) && mir.arguments(call).is_empty()))
                     {
                         return false;
                     }
@@ -225,7 +225,7 @@ impl<'a> Factories<'a> {
                         if ACCESS.is_match(callee) || MISSING.is_match(callee) || self.default(callee) {
                             true
                         } else if ERROR.is_match(callee) || OPTION_PREDICATE.is_match(callee) {
-                            !owners.may_own(&ty, false)
+                            owners.classify(&ty, false) == Ownership::Plain
                         } else {
                             (forwarded(callee) || self.unwrap(callee))
                                 && operands(value, locals).all(|(place, _)| detached_place(place, present))

@@ -14,7 +14,7 @@ use super::{
     snapshot::Factories,
     storage::local_lend,
     tags::RuntimeTags,
-    types::{Owners, first_field, locals, regex, result_args, same_spelling, signature},
+    types::{first_field, locals, regex, result_args, same_spelling, signature},
 };
 
 static EXECUTION: LazyLock<Regex> = LazyLock::new(|| {
@@ -34,7 +34,6 @@ pub(super) fn summarize<'a>(
     mir: &Mir<'a>,
     tags: &mut RuntimeTags<'a>,
     callees: &Callees<'a>,
-    owners: &Owners,
     defaults: &Factories<'a>,
 ) {
     if datetime_clone_is_borrowed(mir) {
@@ -52,7 +51,7 @@ pub(super) fn summarize<'a>(
                 .is_some_and(|facts| facts.get("immediate:_0").is_some_and(|fact| fact == "yes"))
         });
     tags.inline_generators = inline_sequence_generators(mir, tags, defaults);
-    tags.immediate_successes = immediate_success_results(mir, tags, callees, owners, defaults);
+    tags.immediate_successes = immediate_success_results(mir, tags, callees, defaults);
 }
 
 fn cleared_receiver_places<'a>(
@@ -170,7 +169,6 @@ fn immediate_success_results<'a>(
     mir: &Mir<'a>,
     tags: &RuntimeTags<'a>,
     callees: &Callees<'a>,
-    owners: &Owners,
     defaults: &Factories<'a>,
 ) -> HashSet<&'a str> {
     let mut verdicts = HashMap::new();
@@ -178,10 +176,10 @@ fn immediate_success_results<'a>(
         let BodyKind::Function { name, .. } = body.kind else {
             continue;
         };
-        let Some((ok, err)) = signature(body).and_then(|(_, result)| result_args(result)) else {
+        let Some((ok, _)) = signature(body).and_then(|(_, result)| result_args(result)) else {
             continue;
         };
-        if !matches!(ok, "Value" | "value::Value") || owners.may_own(err, false) {
+        if !matches!(ok, "Value" | "value::Value") {
             continue;
         }
         let safe = return_facts(mir, body, tags, defaults, Facts::new())

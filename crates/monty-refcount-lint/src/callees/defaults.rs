@@ -130,7 +130,8 @@ impl Callees<'_> {
         let mut bindings = sig.bindings(call.callee, target)?;
         if !owners.may_own(bindings.get(parameter)?, false)
             || !args.iter().zip(&sig.parameters).any(|(a, formal)| {
-                moves.iter().any(|(p, _)| *p == a.text) && type_tokens(formal).any(|t| t == parameter)
+                formal.strip_prefix("fn() -> ") == Some(parameter)
+                    || moves.iter().any(|(p, _)| *p == a.text) && type_tokens(formal).any(|t| t == parameter)
             })
         {
             return None;

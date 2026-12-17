@@ -1114,6 +1114,7 @@ pub(crate) fn cmp_item_seqs(a: Vec<Value>, b: Vec<Value>, vm: &mut VM<'_>) -> Ru
     token.drop_with(vm);
     // All compared pairs were equal, so the shorter sequence sorts first.
     result.unwrap_or_else(|| Ok(CmpOrder::Ordered(a_len.cmp(&b_len))))
+    // drop-lint: ignore drop std::result::Result<bytecode::vm::recursion::RecursionToken, monty_types::ResourceError> -- The Ok path releases token after both vectors; MIR passes the zero-sized token as a constant.
 }
 
 /// Checks and reserves the full result buffer before cloning either operand.

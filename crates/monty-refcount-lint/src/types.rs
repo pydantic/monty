@@ -24,12 +24,22 @@ pub(super) fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).expect("valid MIR pattern")
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Ownership {
+    Plain,
+    Unknown,
+    Owner,
+}
+
 #[derive(Default)]
 pub(super) struct Owners {
     spellings: HashSet<String>,
     pub(super) guards: HashSet<String>,
     qualified: HashSet<String>,
     pub(super) payload_products: HashSet<String>,
+    compound: HashSet<String>,
+    pub(super) fieldless: HashSet<String>,
+    pub(super) configured: HashSet<String>,
 }
 
 impl Owners {
@@ -87,37 +97,107 @@ impl Owners {
     }
 
     pub(super) fn may_own(&self, ty: &str, guards: bool) -> bool {
-        if ty.starts_with(['&', '*']) {
-            return false;
+        self.classify(ty, guards) == Ownership::Owner
+    }
+
+    pub(super) fn classify(&self, ty: &str, guards: bool) -> Ownership {
+        if ty.starts_with(['&', '*'])
+            || ty.starts_with("fn(")
+            || matches!(
+                ty,
+                "()" | "!"
+                    | "bool"
+                    | "char"
+                    | "str"
+                    | "f32"
+                    | "f64"
+                    | "u8"
+                    | "u16"
+                    | "u32"
+                    | "u64"
+                    | "u128"
+                    | "usize"
+                    | "i8"
+                    | "i16"
+                    | "i32"
+                    | "i64"
+                    | "i128"
+                    | "isize"
+                    | "std::string::String"
+                    | "std::convert::Infallible"
+                    | "std::num::TryFromIntError"
+            )
+        {
+            return Ownership::Plain;
         }
         let guarded = |name| guards && self.guards.contains(name);
         if self.spellings.contains(ty) || guarded(ty) || self.qualified.contains(ty) {
-            return true;
+            return Ownership::Owner;
         }
         if TYPE_PATH.is_match(ty) {
             if let Some((_, base)) = ty.rsplit_once("::") {
-                return self.spellings.contains(base)
+                if self.spellings.contains(base)
                     || qualified_suffixes(ty).any(|suffix| self.spellings.contains(suffix))
-                    || guarded(base);
+                    || guarded(base)
+                {
+                    return Ownership::Owner;
+                }
+            } else if self.spellings.contains(&format!("::{ty}")) {
+                return Ownership::Owner;
             }
-            return self.spellings.contains(&format!("::{ty}"));
+            return if self.fieldless.contains(ty) {
+                Ownership::Plain
+            } else {
+                Ownership::Unknown
+            };
         }
         if let Some(tuple) = ty.strip_prefix('(').and_then(|ty| ty.strip_suffix(')')) {
-            return fields(tuple, ",").any(|item| self.may_own(item, guards));
+            return fields(tuple, ",")
+                .filter(|t| !t.is_empty())
+                .map(|t| self.classify(t, guards))
+                .max()
+                .unwrap_or(Ownership::Plain);
         }
         if let Some(array) = ty.strip_prefix('[').and_then(|ty| ty.strip_suffix(']')) {
-            return self.may_own(first_field(array, ";"), guards);
+            return self.classify(first_field(array, ";"), guards);
         }
         if let Some((name, arguments)) = generic(ty) {
+            if matches!(name, "std::marker::PhantomData" | "core::marker::PhantomData") {
+                return Ownership::Plain;
+            }
             if self.spellings.contains(name) || self.spellings.contains(basename(name)) {
-                return true;
+                return Ownership::Owner;
             }
             if container(name) || guarded(name) || self.payload_products.contains(name) {
-                return (guarded(name) && fields(arguments, ",").all(|arg| arg.starts_with('\'')))
-                    || fields(arguments, ",").any(|item| self.may_own(item, guards));
+                let payload = fields(arguments, ",")
+                    .filter(|t| !t.starts_with('\''))
+                    .map(|t| self.classify(t, guards))
+                    .max();
+                return match payload {
+                    Some(Ownership::Owner) => Ownership::Owner,
+                    Some(Ownership::Plain)
+                        if matches!(
+                            name,
+                            "std::result::Result"
+                                | "std::option::Option"
+                                | "std::vec::Vec"
+                                | "std::boxed::Box"
+                                | "std::collections::BTreeMap"
+                        ) =>
+                    {
+                        Ownership::Plain
+                    }
+                    None if guarded(name) => Ownership::Owner,
+                    _ => Ownership::Unknown,
+                };
             }
         }
-        false
+        Ownership::Unknown
+    }
+
+    pub(super) fn atomic(&self, ty: &str) -> bool {
+        TYPE_PATH.is_match(ty)
+            && (self.configured.contains(ty) || !self.compound.contains(ty) && self.may_own(ty, false))
     }
 }
 
@@ -206,7 +286,7 @@ pub(super) fn aggregate_owners<'a>(mir: &Mir<'a>, known: &mut Owners) -> Vec<&'a
                 let Cow::Borrowed(ty) = place_type(place, &locals) else {
                     continue;
                 };
-                if !TYPE_PATH.is_match(ty) || container(ty) || known.may_own(ty, false) {
+                if !TYPE_PATH.is_match(ty) || container(ty) {
                     continue;
                 }
                 if !same_spelling(head, ty)
@@ -227,12 +307,13 @@ pub(super) fn aggregate_owners<'a>(mir: &Mir<'a>, known: &mut Owners) -> Vec<&'a
     loop {
         let mut changed = false;
         edges.retain(|(target, field)| {
-            if inferred.contains(target) {
-                false
-            } else if known.may_own(field, false) {
-                known.insert((*target).to_owned());
-                inferred.insert(*target);
-                changed = true;
+            if known.may_own(field, false) {
+                known.compound.insert((*target).to_owned());
+                if !known.may_own(target, false) {
+                    known.insert((*target).to_owned());
+                    inferred.insert(*target);
+                    changed = true;
+                }
                 false
             } else {
                 true
@@ -242,6 +323,24 @@ pub(super) fn aggregate_owners<'a>(mir: &Mir<'a>, known: &mut Owners) -> Vec<&'a
             break;
         }
     }
+    let short: Vec<_> = known
+        .compound
+        .iter()
+        .filter(|ty| {
+            ty.contains("::")
+                && known
+                    .spellings
+                    .iter()
+                    .filter(|other| !other.starts_with("::") && basename(other) == basename(ty))
+                    .all(|other| same_spelling(other, ty))
+        })
+        .flat_map(|ty| {
+            qualified_suffixes(ty)
+                .chain(iter::once(basename(ty)))
+                .map(str::to_owned)
+        })
+        .collect();
+    known.compound.extend(short);
     inferred.into_iter().collect()
 }
 
@@ -298,6 +397,27 @@ pub(super) fn same_spelling(left: &str, right: &str) -> bool {
 pub(super) fn generic(ty: &str) -> Option<(&str, &str)> {
     let (name, contents) = ty.split_once('<')?;
     Some((name, contents.strip_suffix('>')?))
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Sum<'a> {
+    Option(&'a str),
+    Result(&'a str, &'a str),
+}
+
+impl<'a> Sum<'a> {
+    pub(super) fn parse(ty: &'a str) -> Option<Self> {
+        option_arg(ty)
+            .map(Self::Option)
+            .or_else(|| result_args(ty).map(|(ok, err)| Self::Result(ok, err)))
+    }
+
+    pub(super) fn arms(self) -> [(&'static str, Option<&'a str>); 2] {
+        match self {
+            Self::Option(t) => [("None", None), ("Some", Some(t))],
+            Self::Result(ok, err) => [("Ok", Some(ok)), ("Err", Some(err))],
+        }
+    }
 }
 
 pub(super) fn result_args(ty: &str) -> Option<(&str, &str)> {
@@ -407,6 +527,8 @@ fn container(ty: &str) -> bool {
     matches!(
         ty,
         "Box"
+            | "BTreeMap"
+            | "std::collections::BTreeMap"
             | "ControlFlow"
             | "Option"
             | "Poll"

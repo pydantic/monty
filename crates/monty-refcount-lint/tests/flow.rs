@@ -5,7 +5,7 @@ use monty_refcount_lint::{Mir, ScanMode, scan};
 fn ticket_findings(text: &str) -> Vec<(String, String, String)> {
     scan(
         &Mir::parse(text).unwrap(),
-        "linear_owners = ['Ticket']\ncalls = ['release']",
+        "owned = ['Ticket']\ncalls = ['release']",
         ScanMode::WholeCrate,
         false,
     )
@@ -102,6 +102,36 @@ fn moving_into_some_transfers_the_payload_but_reading_its_field_does_not() {
 }
 
 #[test]
+fn unknown_error_payload_is_not_a_plain_discard() {
+    let text = "fn example(_1: Result<Ticket, Opaque>) -> Result<Ticket, Opaque> {
+    let mut _0: Result<Ticket, Opaque>;
+    let _2: isize;
+    bb0: {
+        _2 = discriminant(_1);
+        switchInt(move _2) -> [0: bb1, otherwise: bb2];
+    }
+    bb1: {
+        _0 = move _1;
+        return;
+    }
+    bb2: {
+        drop(((_1 as Err).0: Opaque)) -> [return: bb3, unwind continue];
+    }
+    bb3: {
+        _0 = replacement() -> [return: bb4, unwind continue];
+    }
+    bb4: {
+        return;
+    }
+}";
+    assert_eq!(
+        ticket_findings(text),
+        [("bb2".into(), "drop".into(), "((_1 as Err).0: Opaque)".into())]
+    );
+    assert_eq!(ticket_findings(&text.replace("Opaque", "u8")), []);
+}
+
+#[test]
 fn a_switch_on_an_old_discriminant_cannot_clear_the_new_owner() {
     let text = "fn example(_1: Option<Ticket>, _2: Ticket) -> Option<Ticket> {
     let mut _0: Option<Ticket>;
@@ -162,7 +192,13 @@ fn widening_preserves_common_facts_without_hiding_a_possible_drop() {
     );
     let mir = Mir::parse(&text).unwrap();
     let findings = scan(&mir, "owned = ['Owner']", ScanMode::WholeCrate, false).unwrap();
-    assert_eq!(findings.iter().map(|f| f.block.as_str()).collect::<Vec<_>>(), ["bb18"]);
+    assert_eq!(
+        findings
+            .iter()
+            .map(|f| (f.block.as_str(), f.operation.as_str()))
+            .collect::<Vec<_>>(),
+        [("bb18", "drop"), ("bb19", "abandon")]
+    );
 }
 
 #[test]
@@ -198,7 +234,12 @@ fn example(_1: Option<Owner>, _2: Owner) -> () {{
         );
         let mir = Mir::parse(&text).unwrap();
         let findings = scan(&mir, "owned = ['Owner']", ScanMode::WholeCrate, false).unwrap();
-        let spans: Vec<_> = findings.iter().map(|f| mir.source_span(f.line).unwrap()).collect();
+        let mut spans: Vec<_> = findings
+            .iter()
+            .filter(|f| f.operation == "drop")
+            .map(|f| mir.source_span(f.line).unwrap())
+            .collect();
+        spans.sort_unstable();
         assert_eq!(spans, expected_spans);
     }
 }
@@ -331,7 +372,12 @@ fn returning_the_old_slot_into_a_sibling_invalidates_the_receiver() {
             .iter()
             .map(|f| (f.operation.as_str(), f.place.as_str()))
             .collect::<Vec<_>>(),
-        [("drop", "(_1.0: Option<Owner>)")]
+        [
+            ("abandon", "_1"),
+            ("abandon", "_1"),
+            ("abandon", "_1"),
+            ("drop", "(_1.0: Option<Owner>)")
+        ]
     );
 }
 
@@ -362,6 +408,15 @@ fn unreachable_drops_require_a_known_control_flow_graph() {
         );
         let mir = Mir::parse(&text).unwrap();
         let findings = scan(&mir, "owned = ['Owner']", ScanMode::WholeCrate, false).unwrap();
-        assert_eq!(findings.len(), usize::from(reports_drop), "{terminator}: {findings:?}");
+        let operations: Vec<_> = findings.iter().map(|f| f.operation.as_str()).collect();
+        if reports_drop {
+            assert_eq!(
+                operations,
+                ["unmodeled obligation control flow", "drop"],
+                "{terminator}"
+            );
+        } else {
+            assert!(operations.is_empty(), "{terminator}: {findings:?}");
+        }
     }
 }

@@ -18,9 +18,8 @@ use super::{
 static ENUM_DECLARATION: LazyLock<Regex> =
     LazyLock::new(|| regex(r"(?m)^([ \t]*)(?:pub(?:\([^)]*\))? )?enum ([A-Z]\w*)(?:<[^{}\n]+>)? \{"));
 static VARIANT_NAME: LazyLock<Regex> = LazyLock::new(|| regex(r"\A([A-Z]\w*)\s*"));
-static DETACHED_FIELDS: LazyLock<Regex> = LazyLock::new(|| {
-    regex(r"\A(?:bool|[ui](?:8|16|32|64|size)|String|StringId|InlineStr|RunError|RunResult<\(\)>|Vec<CallId>)\z")
-});
+static DETACHED_FIELDS: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"\A(?:bool|[ui](?:8|16|32|64|size)|String|StringId|InlineStr|Vec<CallId>)\z"));
 static VALUE_CONSTRUCTION: LazyLock<Regex> = LazyLock::new(|| regex(r"\A(?:value::)?Value::(\w+)(?:\(.+\))?\z"));
 pub(super) static OPTION_NONE: LazyLock<Regex> =
     LazyLock::new(|| regex(r"\A(?:const )?(?:std::option::)?Option::<.+>::None\z"));

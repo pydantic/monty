@@ -179,6 +179,41 @@ fn caller(_1: std::result::Result<NewOwner, u8>) -> () {{
 }
 
 #[test]
+fn factory_result_is_checked_without_an_incoming_owner() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("factory.rs");
+    let decl = "fn produce<T>(make: fn() -> T) -> Option<T>";
+    fs::write(&path, format!("{decl} {{ Some(make()) }}")).unwrap();
+    let text = format!(
+        "fn produce(_1: fn() -> T) -> Option<T> {{
+    let mut _0: Option<T>; // return place in scope 0 at {}:1:{col}: 1:{col}
+    let _2: T;
+    bb0: {{
+        _2 = copy _1() -> [return: bb1, unwind continue];
+    }}
+    bb1: {{
+        _0 = Option::<T>::Some(move _2);
+        return;
+    }}
+}}
+fn caller(_1: fn() -> NewOwner) -> Option<NewOwner> {{
+    let mut _0: Option<NewOwner>;
+    bb0: {{
+        _0 = produce::<NewOwner>(copy _1) -> [return: bb1, unwind continue];
+    }}
+    bb1: {{
+        return;
+    }}
+}}",
+        path.display(),
+        col = decl.len() + 1
+    );
+    assert_eq!(operations(&text), []);
+    let bad = text.replace("Option::<T>::Some(move _2)", "Option::<T>::None");
+    assert_eq!(operations(&bad), [("produce".into(), "abandon".into())]);
+}
+
+#[test]
 fn generic_slice_reorders_but_cannot_discard_an_element() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("slice.rs");

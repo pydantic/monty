@@ -1,5 +1,3 @@
-# Check for abandoned locals of these types, including Option payloads.
-linear_owners = ['value::Value', 'asyncio::Awaiter', 'bytecode::vm::recursion::RecursionToken', 'bytecode::vm::generator::RunningGenerator']
 guards = ['heap_traits::DropGuard']
 
 calls = [
