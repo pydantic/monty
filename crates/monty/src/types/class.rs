@@ -4,7 +4,7 @@ use monty_types::MontyUuid;
 use smallvec::smallvec;
 
 use super::{
-    BoundMethod, Dict, LazyHeapSet, OwnedTypeRef, PyTrait, Type, TypeRef, descriptor,
+    BoundMethod, Dict, LazyHeapSet, OwnedTypeRef, PyClassId, PyTrait, Type, TypeRef, descriptor,
     instance::{class_dunder, class_member, is_method_value},
 };
 use crate::{
@@ -35,7 +35,7 @@ use crate::{
 ///
 /// Attribute lookup follows the stored C3 method resolution order.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
-pub(crate) struct Class {
+pub(crate) struct PyClass {
     /// Owned name identity for `repr` and `__name__`: interned for compiled
     /// `class` statements, or a retained string from `type(name, bases, dict)`.
     name: EitherStr,
@@ -70,7 +70,7 @@ pub(crate) struct Class {
     data_descriptor_free: bool,
 }
 
-impl Class {
+impl PyClass {
     /// Creates a new class object with no explicit bases, so `object` is its only ancestor.
     #[must_use]
     pub fn new(name: EitherStr, namespace: Dict, heap: &Heap) -> Self {
@@ -217,10 +217,10 @@ impl Class {
     }
 }
 
-impl<'h> HeapReadMut<'h, Class> {
+impl<'h> HeapReadMut<'h, PyClass> {
     /// Borrows the inline namespace for reader-gated attribute mutation.
     fn namespace_mut(&self) -> BorrowedHeapReadMut<'_, 'h, Dict> {
-        heap_read_ref_as_field_mut!(self, Class, namespace)
+        heap_read_ref_as_field_mut!(self, PyClass, namespace)
     }
 
     /// Sets a class attribute (`Foo.x = 1`), returning the previous value (if any)
@@ -289,7 +289,7 @@ impl<'h> HeapReadMut<'h, Class> {
     }
 }
 
-impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
+impl<'h> PyTrait<'h> for HeapObjectRead<'h, PyClass> {
     /// Calling an ordinary class `C` creates an instance of `C` by default.
     /// Calling a metaclass `M` as `M(name, bases, namespace)` creates a class object.
     /// That class is an instance of the selected metaclass, which can be a subclass of `M`.
@@ -298,14 +298,14 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
         // `C(...)` looks up `__call__` on `type(C)`. When `type(C) is M`, this
         // checks `M` for an override. Monty implements the inherited
         // `type.__call__` here and raises `NotImplementedError` for overrides.
-        if let TypeRef::Class(metaclass_id) = class.metaclass()
+        if let Some(metaclass_id) = class.metaclass().as_py_class(vm.heap)
             && let Err(error) = type_::reject_metaclass_hooks(metaclass_id, &["__call__"], vm)
         {
             args.drop_with(vm);
             return Err(error);
         }
 
-        // A subclass of `type` allocates a `Class` with its own namespace and
+        // A subclass of `type` allocates a `PyClass` with its own namespace and
         // bases. All three positional arguments are required. The supplied
         // namespace means a direct call skips the `__prepare__` step.
         if class.is_metaclass() {
@@ -318,7 +318,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
         // Ordinary classes support a custom `__new__`. The VM runs `__init__`
         // on a result with ordinary instance storage whose class is `C` or a
         // subclass of `C`.
-        vm.instantiate_class(self.id(), args)
+        vm.instantiate_class(PyClassId::from_class(self), args)
     }
 
     fn py_type(&self, vm: &VM<'h>) -> TypeRef {
@@ -517,7 +517,7 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
 }
 
 /// `cls.__bases__`: the declared bases, or `(object,)` for a class with none.
-fn bases_tuple(class: &Class, heap: &Heap) -> Value {
+fn bases_tuple(class: &PyClass, heap: &Heap) -> Value {
     let items = if class.bases.is_empty() {
         smallvec![Value::from(Type::Object)]
     } else {
@@ -532,13 +532,13 @@ pub(crate) fn mro_tuple(class_id: HeapId, heap: &Heap) -> Value {
     Tuple::allocate(items, heap)
 }
 
-impl StoredNames for Class {
+impl StoredNames for PyClass {
     fn names_mut(&mut self) -> impl Iterator<Item = &mut EitherStr> {
         once(&mut self.name)
     }
 }
 
-impl HeapItem for Class {
+impl HeapItem for PyClass {
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
         self.name.py_dec_ref_ids(stack);
         stack.extend(self.metaclass.take());
