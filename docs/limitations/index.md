@@ -24,7 +24,7 @@ For compilation and runtime limits, see [resource limits](../resource-limits.md)
 - `def`, `async def`, nested functions, closures, `lambda`
 - Generator functions and expressions, `yield`, `yield from` and `send()`; see [generators.md](generators.md)
 - `object()` and `object.__new__(object)` for creating sentinels
-- Python-defined metaclasses with default construction.
+- Python-defined metaclasses with default construction and descriptor hooks.
     Custom `__prepare__`, `__new__`, `__init__`, `mro`, and `__call__` hooks and callable factory metaclasses raise
     `NotImplementedError`. See [class limitations](classes.md#inheritance).
 - Decorators on functions and classes

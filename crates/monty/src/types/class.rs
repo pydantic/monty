@@ -60,13 +60,15 @@ pub(crate) struct Class {
     /// its instances) crosses to the host; dumped with the heap so it stays
     /// stable across restores.
     uuid: Option<MontyUuid>,
-    /// No member needs descriptor-hook dispatch; native function binding is handled separately.
-    /// Missing hints in older dumps default to false, retaining full precedence checks.
+    // Older dumps stored separate hints that overlooked classes with custom metaclasses.
+    // Default to checking descriptors when loading those dumps.
     #[serde(default)]
+    hints: DescriptorHints,
+}
+
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+struct DescriptorHints {
     descriptor_free: bool,
-    /// Instance storage can be checked first, even with builtin non-data descriptors present.
-    /// User-defined members remain candidates because their types can acquire setter/deleter hooks.
-    #[serde(default)]
     data_descriptor_free: bool,
 }
 
@@ -106,19 +108,21 @@ impl Class {
             is_metaclass: OnceCell::from(mro.contains(&TypeRef::Native(Type::Type))),
             mro,
             uuid: None,
-            descriptor_free,
-            data_descriptor_free,
+            hints: DescriptorHints {
+                descriptor_free,
+                data_descriptor_free,
+            },
         }
     }
 
     /// No stored member can require descriptor-hook dispatch without a namespace write.
     pub(crate) fn descriptor_free(&self) -> bool {
-        self.descriptor_free
+        self.hints.descriptor_free
     }
 
     /// No stored member can become a data descriptor without a namespace write.
     pub(crate) fn data_descriptor_free(&self) -> bool {
-        self.data_descriptor_free
+        self.hints.data_descriptor_free
     }
 
     /// Boundary identity of the class, generated and stored on first use so
@@ -148,6 +152,13 @@ impl Class {
 
     pub(crate) fn metaclass(&self) -> TypeRef {
         self.metaclass.map_or(TypeRef::Native(Type::Type), TypeRef::Class)
+    }
+
+    /// Metaclass data descriptors with a getter take precedence over the class namespace.
+    pub(crate) fn metaclass_getter<'a>(&self, name: &str, vm: &'a VM<'_>) -> Option<(HeapId, &'a Value)> {
+        let meta = self.metaclass?;
+        let member = super::instance::class_dunder(meta, name, vm)?;
+        (descriptor::is_data(member, vm) && descriptor::has_get(member, vm)).then_some((meta, member))
     }
 
     /// Whether instances of this class need class-object storage.
@@ -232,10 +243,10 @@ impl<'h> HeapReadMut<'h, Class> {
         // Clear hints before publishing a candidate, including instances whose types have no hooks yet.
         // Re-enabling after replacement/deletion would require rescanning all remaining candidates.
         if descriptor::may_be_descriptor(&value, vm.heap) {
-            self.get_mut(vm.heap).descriptor_free = false;
+            self.get_mut(vm.heap).hints.descriptor_free = false;
         }
         if descriptor::may_be_data_descriptor(&value, vm.heap) {
-            self.get_mut(vm.heap).data_descriptor_free = false;
+            self.get_mut(vm.heap).hints.data_descriptor_free = false;
         }
         match name.as_str(vm) {
             Some("__bases__" | "__class__") => {
@@ -269,10 +280,10 @@ impl<'h> HeapReadMut<'h, Class> {
     ) -> Option<Value> {
         // Dump upgrades currently write native methods; keep other future writers conservative too.
         if descriptor::may_be_descriptor(&value, heap) {
-            self.get_mut(heap).descriptor_free = false;
+            self.get_mut(heap).hints.descriptor_free = false;
         }
         if descriptor::may_be_data_descriptor(&value, heap) {
-            self.get_mut(heap).data_descriptor_free = false;
+            self.get_mut(heap).hints.data_descriptor_free = false;
         }
         self.namespace_mut().set_interned_str(name, value, heap, interns)
     }
@@ -393,11 +404,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
     }
 
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        // PEP 649: computed from the class's own `__annotate__` on first access,
-        // which may run Python code, so it cannot go through `class_getattr`.
-        if attr.as_str(vm) == "__annotations__" {
-            return annotations::class_annotations(self.id(), vm).map(Some);
-        }
         match class_getattr(self.id(), attr, vm)? {
             Some(call) => Ok(Some(call)),
             None => Err(ExcType::attribute_error_type(
@@ -411,6 +417,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
     /// is inserted, the caller passes the instance explicitly. `__init_subclass__`
     /// is an implicit classmethod, which `class_getattr` binds to the class.
     fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
+        if self.get(vm.heap).metaclass_getter(attr.as_str(vm), vm).is_some() {
+            vm.heap.inc_ref(self.id());
+            return descriptor::call_attr(Value::Ref(self.id()), attr, args, vm);
+        }
         let mut guard = DropGuard::new(args, vm);
         let (_, vm) = guard.as_parts_mut();
         // Synthesized metaclass attributes must follow the same read path as LoadAttr.
@@ -453,6 +463,11 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
         unreachable!("class_getattr takes a class")
     };
     let attr_str = attr.as_str(vm);
+    if let Some((meta, member)) = class.metaclass_getter(attr_str, vm) {
+        let member = member.clone_with_heap(vm.heap);
+        defer_drop!(member, vm);
+        return descriptor::get(member, Some(class_id), meta, vm).map(Some);
+    }
     let is_init_subclass = attr_str == "__init_subclass__";
     Ok(Some(CallResult::Value(match attr_str {
         "__class__" => class.metaclass().to_value(vm.heap),
@@ -478,6 +493,7 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
         }
         "__bases__" => bases_tuple(class, vm.heap),
         "__mro__" => mro_tuple(class_id, vm.heap),
+        "__annotations__" => return annotations::class_annotations(class_id, vm).map(Some),
         // Annotations are per class: an inherited `__annotate__` would describe the base.
         "__annotate__" | "__annotate_func__" => class
             .namespace

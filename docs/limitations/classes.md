@@ -60,6 +60,11 @@ A plain function defined as `__class_getitem__` in the class body becomes a clas
 
 ## Inheritance
 
+Data descriptors on a metaclass take precedence over the class namespace.
+For example, assigning to `C.x` calls the setter of a property `x` on `type(C)`.
+If the property has no setter, assignment raises `AttributeError`.
+A class can itself act as a descriptor when its metaclass defines `__get__`, `__set__` or `__delete__`.
+
 - **Native bases are limited to `object` and `type`.** Subclassing a native type CPython
     allows (`int`, `list`, `dict`, `Exception`, `ValueError`, `datetime.date`, a
     `namedtuple` class, a host class, ...) raises

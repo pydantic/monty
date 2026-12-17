@@ -24,14 +24,13 @@ pub(crate) fn builtin_delattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Cal
             name.py_type_name(vm)
         )));
     };
-    if let Some(class) = descriptor::descriptor_class(object, vm)
+    let class = descriptor::descriptor_class(object, vm.heap);
+    if let Some(class) = class
         && let Some(error) = dataclasses::frozen_deletion_error(class, name, vm)
     {
         return Err(error);
     }
-    if let Some(class) = descriptor::descriptor_class(object, vm)
-        && let Some(member) = descriptor::data_member(class, attr.as_str(vm), vm)
-    {
+    if let Some(member) = class.and_then(|id| descriptor::data_member(id, attr.as_str(vm), vm)) {
         defer_drop!(member, vm);
         return descriptor::mutate(member, object, None, vm);
     }
