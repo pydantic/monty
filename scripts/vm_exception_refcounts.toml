@@ -6,11 +6,9 @@ calls = [
     # Construction defers cleanup, accessors lend, and into_* transfers ownership back to the caller.
     '''heap_traits::DropGuard::<.+>::(?:new|as_parts|as_parts_mut|ctx|into_inner|into_parts)''',
     # Coercion owns the raw input on both the success and the error paths.
-    '''<.+ as (?:args::(?:from_value::)?)?FromValue>::(?:extract|from_value|report_extract_fail)''',
-    # These extracted owners override ordinary drop; Option delegates to its payload.
-    '''<(?:value::Value|StrArg|(?:std::option::)?Option<(?:value::Value|StrArg)>) as FromValue>::drop_extracted::<.+>''',
-    # The ExcTypeExt implementation uses the default method, which releases the rejected args.
-    '''<ExcType as ExcTypeExt>::attribute_error_method::<native::Type>''',
+    '''<(?:Self|T) as FromValue>::from_value''',
+    # The generic Option implementation delegates cleanup to the extracted payload.
+    '''<std::option::Option<(?:value::Value|StrArg)> as FromValue>::drop_extracted::<.+>''',
     # Allocation moves the payload into owning heap storage.
     '''value::Value::allocate::<.+>''',
     '''(?:heap::stable_heap::)?StableHeap::<heap::HeapEntry>::allocate(?:_with_slot)?''',

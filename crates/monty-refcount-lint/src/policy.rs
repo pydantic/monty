@@ -123,15 +123,15 @@ pub fn report_findings(
     })
 }
 
-struct SourceSpan {
-    path: String,
-    line: usize,
-    column: usize,
+pub(super) struct SourceSpan {
+    pub(super) path: String,
+    pub(super) line: usize,
+    pub(super) column: usize,
     end_column: Option<usize>,
 }
 
 impl SourceSpan {
-    fn parse(span: &str) -> Option<Self> {
+    pub(super) fn parse(span: &str) -> Option<Self> {
         let (start, end) = span.rsplit_once(": ")?;
         let (start, column) = start.rsplit_once(':')?;
         let (path, line) = start.rsplit_once(':')?;

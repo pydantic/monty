@@ -9,7 +9,9 @@ description = "Checks Monty's reference-count ownership in rustc MIR"
 publish = false
 
 [dependencies]
+proc-macro2 = { version = "1", features = ["span-locations"] }
 regex = "1"
+syn = { version = "3", features = ["full"] }
 serde = { workspace = true }
 toml = { workspace = true }
 

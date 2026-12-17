@@ -1,11 +1,12 @@
 mod callbacks;
 mod constructors;
+mod defaults;
 mod pointers;
 
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
-    fs,
+    fs, slice,
     sync::LazyLock,
 };
 
@@ -36,7 +37,6 @@ static BOX_TO_ARRAY: LazyLock<Regex> = LazyLock::new(|| {
         r"\A<((?:std::boxed::)?Box<\[.+\]>) as (?:std::convert::)?TryInto<((?:std::boxed::)?Box<\[.+; \d+\]>)>>::try_into\z",
     )
 });
-static PY_TRAIT: LazyLock<Regex> = LazyLock::new(|| regex(r"\A<.+ as (?:types::py_trait::)?PyTrait<'_>>::(\w+)\z"));
 
 #[derive(Hash, PartialEq, Eq)]
 struct Signature<'a> {
@@ -59,6 +59,7 @@ pub(super) struct Callees<'a> {
     native_pointers: Vec<String>,
     constructed: HashMap<&'a str, HashSet<usize>>,
     payload_constructors: HashMap<&'a str, (&'a str, &'a str)>,
+    defaults: HashMap<&'a str, defaults::Dispatch<'a>>,
 }
 
 impl<'a> Callees<'a> {
@@ -113,12 +114,18 @@ impl<'a> Callees<'a> {
             };
             if !from_impl {
                 insert(&mut inventory.direct, name, id);
+                if name
+                    .rsplit_once("::")
+                    .is_some_and(|(scope, _)| trait_parts(scope).is_some())
+                {
+                    insert(&mut inventory.traits, method, id);
+                }
             }
             if let Some(closure) = closure {
                 insert(&mut inventory.closures, closure, id);
             } else if from_impl && IDENTIFIER.is_match(method) {
                 insert(&mut inventory.methods, method, id);
-                if has_trait {
+                if has_trait || inventory.signatures[id].receiver.is_empty() {
                     insert(&mut inventory.traits, method, id);
                 }
             }
@@ -132,6 +139,7 @@ impl<'a> Callees<'a> {
                 insert(&mut inventory.receivers, method, id);
             }
         }
+        inventory.defaults = defaults::collect(mir, &inventory);
         inventory.constructed = constructors::summarize(mir, &inventory);
         inventory.native_pointers = inventory.native_pointer_signatures(mir);
         inventory
@@ -160,29 +168,9 @@ impl<'a> Callees<'a> {
         {
             return true;
         }
-        if let Some(method) = PY_TRAIT.captures(call.callee) {
-            let declaration = format!("PyTrait::{}", &method[1]);
-            if let Some(ids) = self.direct.get(declaration.as_str())
-                && let [id] = ids.as_slice()
-            {
-                let parameters = &self.signatures[*id].parameters;
-                if parameters.len() == arguments.len()
-                    && moves.iter().all(|(place, ty)| {
-                        matches!(ty.as_ref(), "value::Value" | "ArgValues" | "args::ArgValues")
-                            && arguments
-                                .iter()
-                                .zip(parameters)
-                                .skip(1)
-                                .find(|(arg, _)| arg.text == *place)
-                                .is_some_and(|(_, ty_)| same_spelling(ty, ty_))
-                    })
-                {
-                    return true;
-                }
-            }
-        }
+        let inherited = self.defaults.get(call.callee);
         let (first, second) = self.candidates(&name);
-        if first.is_empty() && second.is_empty() {
+        if inherited.is_none() && first.is_empty() && second.is_empty() {
             return false;
         }
         if !moves
@@ -206,10 +194,10 @@ impl<'a> Callees<'a> {
             if body.parameters.len() == types.len()
                 && same_shape(body.result, destination)
                 && matches_name(&name, body)
+                && inherited.is_none_or(|dispatch| dispatch.selects_override(self, body))
                 && (body.parameters.iter().zip(&types).all(|(formal, (actual, tracked))| {
                     if *tracked {
-                        tracks_parameter(formal, actual)
-                            && owners.may_own(formal.strip_prefix("&mut ").unwrap_or(formal), true)
+                        checked_parameter(formal, actual, owners)
                     } else {
                         actual.is_empty() || same_shape(formal, actual)
                     }
@@ -221,17 +209,26 @@ impl<'a> Callees<'a> {
                 found = true;
             }
         }
-        found
+        found || inherited.is_some_and(|dispatch| dispatch.forwards(self, &types, destination, owners))
     }
 
     fn named_signatures<'s>(&'s self, callee: &'s str) -> impl Iterator<Item = &'s Signature<'a>> {
         let stem = call_stem(callee);
-        let (first, second) = self.candidates(stem);
+        let inherited = self.defaults.get(callee);
+        let default = inherited.filter(|dispatch| dispatch.unoverridden(self));
+        let (first, second) = if let Some(dispatch) = default {
+            (slice::from_ref(&dispatch.id), &[][..])
+        } else {
+            self.candidates(stem)
+        };
         first
             .iter()
             .chain(second.iter().filter(|id| !first.contains(id)))
             .map(|&id| &self.signatures[id])
-            .filter(move |body| matches_name(stem, body))
+            .filter(move |body| {
+                default.is_some()
+                    || (matches_name(stem, body) && inherited.is_none_or(|d| d.selects_override(self, body)))
+            })
     }
 
     pub(super) fn all_named_bodies(&self, callee: &str, mut check: impl FnMut(&str) -> bool) -> bool {
@@ -432,6 +429,10 @@ pub(super) fn call_stem(callee: &str) -> &str {
 
 fn trait_parts(scope: &str) -> Option<(&str, &str)> {
     split_top_level(scope.strip_prefix('<')?.strip_suffix('>')?, " as ")
+}
+
+fn checked_parameter(formal: &str, actual: &str, owners: &Owners) -> bool {
+    tracks_parameter(formal, actual) && owners.may_own(formal.strip_prefix("&mut ").unwrap_or(formal), true)
 }
 
 fn tracks_parameter(formal: &str, actual: &str) -> bool {

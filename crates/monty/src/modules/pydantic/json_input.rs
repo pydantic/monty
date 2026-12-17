@@ -184,7 +184,6 @@ impl<'j, 'a> JsonInput<'j, 'a> {
     fn outcome<T>(&mut self, result: Result<Match<T>, ErrorType>, vm: &mut VM<'_>) -> ValResult<Match<T>> {
         match result {
             Ok(matched) => Ok(matched),
-            // drop-lint: ignore call &mut JsonInput<'_, '_> -- TODO: triage
             Err(error_type) => self.error(error_type, vm),
         }
     }
@@ -203,7 +202,6 @@ impl<'j, 'a> JsonInput<'j, 'a> {
             Self::Token {
                 parser, peek, depth, ..
             } if *peek == wanted => Ok(make(parser, *depth + 1)),
-            // drop-lint: ignore call &mut JsonInput<'_, '_> -- TODO: triage
             _ => self.error(error_type, vm),
         }
     }

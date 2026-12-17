@@ -200,8 +200,9 @@ fn create_class(
     }
     // Allocate the implicit classmethod once the source namespace borrow ends.
     if let Some(index) = class_getitem {
-        let function = mem::replace(&mut pairs[index].1, Value::None);
-        pairs[index].1 = builtin_descriptor::classmethod(function, vm);
+        let slot = &mut pairs[index].1;
+        let function = mem::replace(slot, Value::None);
+        *slot = builtin_descriptor::classmethod(function, vm);
     }
     let namespace_dict = Dict::from_pairs(pairs, vm)?;
 

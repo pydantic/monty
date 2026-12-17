@@ -171,15 +171,16 @@ macro_rules! handle_load_result {
 macro_rules! handle_call_result {
     ($self:expr, $result:expr) => {
         match $result {
-            Ok(CallResult::Value(result)) => $self.push(result),
-            Ok(CallResult::FramePushed | CallResult::CallerRestored) => {}
-            Ok(other) => match $self.suspend_call_result(other) {
-                Ok(None) => {}
-                Ok(Some(exit)) => return Ok(exit),
-                Err(err) => catch!($self, err),
+            Ok(result) => match result {
+                CallResult::Value(value) => $self.push(value),
+                CallResult::FramePushed | CallResult::CallerRestored => {}
+                other => match $self.suspend_call_result(other) {
+                    Ok(None) => {}
+                    Ok(Some(exit)) => return Ok(exit),
+                    Err(err) => catch!($self, err),
+                },
             },
             Err(err) => catch!($self, err),
-            // drop-lint: ignore 17 drop bytecode::vm::call::CallResult — TODO: triage refcount finding.
         }
     };
 }
@@ -1715,7 +1716,6 @@ impl<'h> VM<'h> {
                     let result = PyValue::from_heap(heap_id, self.heap).py_next(self);
                     match result {
                         Ok(Some(CallResult::Value(item))) => self.push(item),
-                        // drop-lint: ignore drop bytecode::vm::call::CallResult — TODO: triage refcount finding.
                         Ok(Some(call)) => handle_call_result!(self, self.catch_deferred_iteration(call, stack_base)),
                         Err(error) if !error.is_stop_iteration() => catch!(self, error),
                         Ok(None) | Err(_) => {
@@ -1723,7 +1723,7 @@ impl<'h> VM<'h> {
                             jump_relative!(self.current_frame.ip, offset);
                         }
                     }
-                    // drop-lint: ignore drop bytecode::vm::call::CallResult — TODO: triage refcount finding.
+                    // drop-lint: ignore drop bytecode::vm::call::CallResult -- Value's item is pushed; every other call moves into catch_deferred_iteration.
                 }
                 // Function Calls
                 Opcode::CallFunction => {
@@ -1734,7 +1734,6 @@ impl<'h> VM<'h> {
                     let (builtin_id, arg_count) = self.current_frame.fetch_u8_u8();
                     let result = self.exec_call_builtin_function(builtin_id, arg_count as usize);
                     handle_call_result!(self, result);
-                    // drop-lint: ignore drop bytecode::vm::call::CallResult — TODO: triage refcount finding.
                 }
                 Opcode::CallBuiltinType => {
                     let (type_id, arg_count) = self.current_frame.fetch_u8_u8();
@@ -2527,10 +2526,13 @@ impl<'h> VM<'h> {
     /// Consumes a boolean already validated by conversion or a builtin predicate.
     #[inline]
     pub(super) fn pop_bool(&mut self) -> bool {
-        let Value::Bool(value) = self.pop() else {
-            unreachable!("expected a validated boolean on the stack")
-        };
-        value
+        match self.pop() {
+            Value::Bool(value) => value,
+            other => {
+                other.drop_with(self);
+                unreachable!("expected a validated boolean on the stack")
+            }
+        }
     }
 
     /// Peeks at the top of the operand stack without removing it.

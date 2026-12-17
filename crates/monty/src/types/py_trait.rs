@@ -139,11 +139,12 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     /// Resolves a length for native consumers that cannot suspend.
     fn py_len_impl_sync(&self, vm: &mut VM<'h>) -> RunResult<Option<i64>> {
         self.py_len_impl(vm)?
-            .map(|result| {
-                let Value::Int(length) = result.require_synchronous(vm)? else {
+            .map(|result| match result.require_synchronous(vm)? {
+                Value::Int(length) => Ok(length),
+                other => {
+                    other.drop_with(vm);
                     unreachable!("length protocol returns a validated integer")
-                };
-                Ok(length)
+                }
             })
             .transpose()
     }
@@ -230,10 +231,13 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
 
     /// Resolves truthiness for native consumers that cannot suspend.
     fn py_bool_sync(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        let Value::Bool(truth) = self.py_bool(vm)?.require_synchronous(vm)? else {
-            unreachable!("truth protocol returns a validated bool")
-        };
-        Ok(truth)
+        match self.py_bool(vm)?.require_synchronous(vm)? {
+            Value::Bool(truth) => Ok(truth),
+            other => {
+                other.drop_with(vm);
+                unreachable!("truth protocol returns a validated bool")
+            }
+        }
     }
 
     /// Writes Python's identity-bearing default object representation.

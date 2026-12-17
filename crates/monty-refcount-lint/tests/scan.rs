@@ -639,6 +639,119 @@ fn dispatch(_1: &Receiver, _2: ArgValues) -> () {{
 }
 
 #[test]
+fn trait_defaults_forward_to_checked_parameters_not_just_matching_method_names() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("dispatch.rs");
+    let check = |visibility: &str, (target, receiver): (&str, &str), override_ty: &str, trait_path: &str| {
+        fs::write(&path, format!("{visibility}trait Handle {{ fn handle(&self, args: ArgValues) {{ args.release() }} }}\nimpl Handle for Other {{}}\n")).unwrap();
+        let path = path.display();
+        let text = format!(
+            "fn Handle::handle(_1: &Self, _2: ArgValues) -> () {{
+    bb0: {{
+        drop(_2) -> [return: bb1, unwind continue]; // scope 0 at {path}:1:55: 1:59
+    }}
+    bb1: {{
+        return;
+    }}
+}}
+fn <impl at {path}:2:1: 2:22>::handle(_1: &Other, _2: {override_ty}) -> () {{
+    bb0: {{
+        drop(_2) -> [return: bb1, unwind continue];
+    }}
+    bb1: {{
+        return;
+    }}
+}}
+fn dispatch(_1: &{receiver}, _2: ArgValues) -> () {{
+    let mut _0: ();
+    bb0: {{
+        _0 = <{target} as {trait_path}>::handle(copy _1, move _2) -> [return: bb1, unwind continue];
+    }}
+    bb1: {{
+        return;
+    }}
+}}"
+        );
+        let mir = Mir::parse(&text).unwrap();
+        let findings = scan(&mir, "owned = ['ArgValues']", ScanMode::WholeCrate, false).unwrap();
+        (
+            findings.iter().any(|f| f.function == "dispatch"),
+            findings.iter().filter(|f| f.operation == "drop").count(),
+        )
+    };
+    for receiver in ["Inherited", "Other", "Self"] {
+        assert_eq!(check("", (receiver, receiver), "ArgValues", "Handle"), (false, 2));
+    }
+    // A possibly selected override with an untracked parameter cannot discharge the caller.
+    assert_eq!(check("", ("Self", "Self"), "T", "Handle"), (true, 1));
+    assert_eq!(check("pub ", ("Self", "Self"), "ArgValues", "Handle"), (true, 2));
+    assert_eq!(
+        check("", ("Inherited", "Inherited"), "ArgValues", "elsewhere::Handle"),
+        (true, 2)
+    );
+    assert_eq!(
+        check("", ("Wrapper<A>", "Wrapper<B>"), "ArgValues", "Handle"),
+        (true, 2)
+    );
+}
+
+#[test]
+fn default_receiver_loan_requires_direct_forwarding_to_a_checked_impl() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("loan.rs");
+    fs::write(
+        &path,
+        "trait Loan {\nfn read(&mut self);\nfn lend(&mut self) { self.read() }\n}\nimpl Loan for Owner {}\n",
+    )
+    .unwrap();
+    let check = |callee: &str, extra_use: &str, implementation: &str, result: &str| {
+        let path = path.display();
+        let text = format!(
+            "fn Loan::lend(_1: &mut Self) -> () {{
+    let mut _0: ();
+    bb0: {{
+        {extra_use}
+        _0 = {callee}(copy _1) -> [return: bb1, unwind continue]; // scope 0 at {path}:3:22: 3:33
+    }}
+    bb1: {{
+        return;
+    }}
+}}
+fn <impl at {path}:5:1: 5:20>::read(_1: &mut {implementation}) -> {result} {{
+    bb0: {{
+        return;
+    }}
+}}
+fn dispatch(_1: &mut Owner) -> () {{
+    let mut _0: ();
+    bb0: {{
+        _0 = <Owner as Loan>::lend(copy _1) -> [return: bb1, unwind continue];
+    }}
+    bb1: {{
+        return;
+    }}
+}}"
+        );
+        let mir = Mir::parse(&text).unwrap();
+        scan(&mir, "owned = ['Owner']", ScanMode::WholeCrate, false)
+            .unwrap()
+            .iter()
+            .any(|f| f.function == "dispatch")
+    };
+    let required = "<Self as Loan>::read";
+    assert!(!check(required, "", "Owner", "()"));
+    assert!(check(required, "_2 = copy _1;", "Owner", "()"));
+    assert!(check(required, "", "T", "()"));
+    assert!(check(required, "", "Owner", "&mut Owner"));
+    assert!(check("<Self as Other>::read", "", "Owner", "()"));
+    let source = fs::read_to_string(&path)
+        .unwrap()
+        .replace("fn read(&mut self)", "fn read<'a>(&'a mut self)");
+    fs::write(&path, source).unwrap();
+    assert!(check(required, "", "Owner", "()"));
+}
+
+#[test]
 fn emitted_callee_handoff_requires_a_tracked_formal_parameter() {
     let text = "\
 fn Owner::drop_with(_1: Owner) -> () {
