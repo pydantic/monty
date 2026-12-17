@@ -16,7 +16,7 @@ use crate::{
     builtins::Builtins,
     bytecode::{CallResult, VM},
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     expressions::CmpOperator,
     fstring::FormatFloat,
     hash::{HashValue, identity_hash},
@@ -364,6 +364,23 @@ impl<'h> PyValue<'h> {
         }
     }
 
+    /// The error for assigning an attribute of a type without `py_set_attr`.
+    /// The numeric members of `bool` (inherited from `int`) and `float` are read-only.
+    fn unsupported_set_attr(&self, name: &PyStr<'h>, vm: &VM<'h>) -> RunError {
+        let readonly_owner = match (self, name.static_string(vm)) {
+            (
+                Self::Bool(_),
+                Some(StaticStrings::Real | StaticStrings::Imag | StaticStrings::Numerator | StaticStrings::Denominator),
+            ) => Some("int"),
+            (Self::Float(_), Some(StaticStrings::Real | StaticStrings::Imag)) => Some("float"),
+            _ => None,
+        };
+        match readonly_owner {
+            Some(owner) => ExcType::attribute_error_not_writable(name.as_str(vm), owner),
+            None => ExcType::attribute_error_no_setattr(&self.py_type_name(vm), name.as_str(vm)),
+        }
+    }
+
     /// Formats the payload after the caller has handled repr recursion.
     fn repr_inner(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
         forward_py_value!(self, |value| value.py_repr_fmt(f, vm, heap_ids), {
@@ -539,11 +556,7 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
             |item| item.py_set_attr(name, value, vm),
             else {
                 value.drop_with(vm);
-                let type_name = self.py_type_name(vm);
-                Err(ExcType::attribute_error_no_setattr(
-                    &type_name,
-                    name.as_str(vm),
-                ))
+                Err(self.unsupported_set_attr(name, vm))
             }
         )
     }
@@ -556,6 +569,13 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
                 match self {
                     Self::Module(m) => Ok(m.py_getattr(attr, vm)),
                     Self::Exception(e) => Ok(e.py_getattr(attr, vm)),
+                    // `bool` inherits `int`'s numeric members.
+                    Self::Bool(value) => PyInt::Small(i64::from(*value)).py_getattr(attr, vm),
+                    Self::Float(value) => Ok(match attr.static_string(vm) {
+                        Some(StaticStrings::Real) => Some(CallResult::Value(Value::Float(*value))),
+                        Some(StaticStrings::Imag) => Some(CallResult::Value(Value::Float(0.0))),
+                        _ => None,
+                    }),
                     _ => Ok(None),
                 }
             }
@@ -593,6 +613,10 @@ impl<'h> PyTrait<'h> for PyValue<'h> {
     fn py_next(&mut self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         forward_py_value!(self, |value| value.py_next(vm),
             else Err(ExcType::type_error_not_iterator(&self.py_type_name(vm))))
+    }
+
+    fn py_length_hint(&self, vm: &VM<'h>) -> usize {
+        forward_py_value!(self, |value| value.py_length_hint(vm), else 0)
     }
 
     fn py_type(&self, vm: &VM<'h>) -> TypeRef {

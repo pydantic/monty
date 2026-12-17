@@ -774,6 +774,10 @@ impl HeapItem for DequeIterator {
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, DequeIterator> {
+    fn py_length_hint(&self, vm: &VM<'h>) -> usize {
+        self.get(vm.heap).size_hint(vm.heap)
+    }
+
     fn py_is_iterator(&self, _: &VM<'h>) -> bool {
         true
     }

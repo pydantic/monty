@@ -776,6 +776,13 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
         false
     }
 
+    /// Items an iterator has left to yield, or `0` when unbounded or unknown.
+    ///
+    /// Drives preallocation only, so it must never over-report (see `checked_preallocation_hint`).
+    fn py_length_hint(&self, _vm: &VM<'h>) -> usize {
+        0
+    }
+
     /// Invokes `__iter__`; use `Value::py_iter` to also validate a user method's eventual result.
     fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
         Err(ExcType::type_error_not_iterable(&self.py_type_name(vm)))
