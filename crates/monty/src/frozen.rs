@@ -47,9 +47,12 @@ pub(crate) enum FrozenFunction {
     /// Build a deque from a suspendable iterator.
     #[serde(rename = "collections.deque")]
     Deque,
-    /// Build a dict from a suspendable sequence of pairs.
+    /// Earlier dumps can retain the four-argument pair constructor and its active frames.
     #[serde(rename = "builtins.dict")]
-    Dict,
+    LegacyDict,
+    /// Merge a custom mapping or sequence of pairs into a new or existing dictionary.
+    #[serde(rename = "builtins.dict.merge")]
+    DictMerge,
     /// Build bytes from a suspendable iterator.
     #[serde(rename = "builtins.bytes")]
     Bytes,
@@ -168,7 +171,7 @@ impl FrozenFunction {
             Self::Tuple => tuple::TUPLE_SOURCE,
             Self::Set => set::SET_SOURCE,
             Self::Deque => deque::DEQUE_SOURCE,
-            Self::Dict => dict::DICT_SOURCE,
+            Self::LegacyDict | Self::DictMerge => dict::DICT_SOURCE,
             Self::Bytes => bytes::BYTES_SOURCE,
             Self::Counter => collections::COUNTER_SOURCE,
             Self::DefaultDict => collections::DEFAULTDICT_SOURCE,
@@ -223,7 +226,7 @@ impl FrozenFunction {
 
 /// Native primitives passed directly to internal Python functions.
 /// These identities and their signatures are part of the captured bytecode's ABI.
-#[monty_macros::explicit_discriminants(checksum = 0x8811_4b42_f7aa_d708)]
+#[monty_macros::explicit_discriminants(checksum = 0x073b_077a_eda0_b2b5)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, strum::Display)]
 #[strum(serialize_all = "snake_case")]
 pub(crate) enum FrozenFunctions {
@@ -275,6 +278,8 @@ pub(crate) enum FrozenFunctions {
     BindTruthHook = 26,
     /// Invoke a bound truth hook, treating `None` as an opt-out.
     InvokeBoolHook = 27,
+    /// Read a mapping value through the class's subscript slot.
+    MappingItem = 28,
 }
 
 /// Dispatches private helpers using the same argument ownership rules as public natives.
@@ -293,6 +298,7 @@ pub(crate) fn call_helper(function: FrozenFunctions, args: ArgValues, vm: &mut V
         FrozenFunctions::BindDescriptor => descriptor::bind_descriptor(args, vm),
         FrozenFunctions::GetAttribute => descriptor::get_attribute(args, vm),
         FrozenFunctions::GetIter => iter::call_get_iter(args, vm),
+        FrozenFunctions::MappingItem => dict::mapping_item(args, vm),
         FrozenFunctions::Store => lru_cache::call_store(args, vm).map(CallResult::Value),
         FrozenFunctions::TypeRepr => typing::call_type_repr(args, vm).map(CallResult::Value),
         FrozenFunctions::ValidateIterator => iter::call_validate_iterator(args, vm).map(CallResult::Value),
