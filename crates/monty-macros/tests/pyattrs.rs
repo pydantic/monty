@@ -28,6 +28,17 @@ mod value {
 mod exception_private {
     pub type RunResult<T> = Result<T, &'static str>;
 }
+mod heap {
+    use super::*;
+
+    pub trait DropWithContext {
+        fn drop_with(self, vm: &mut VM<'_>);
+    }
+
+    impl DropWithContext for Value {
+        fn drop_with(self, _: &mut VM<'_>) {}
+    }
+}
 mod intern {
     #[derive(Clone, Copy, PartialEq)]
     pub enum StaticStrings {
@@ -36,6 +47,9 @@ mod intern {
         FromNumber,
         Parse,
         Min,
+        Size,
+        InstanceValue,
+        Other,
     }
 }
 mod bytecode {
@@ -58,6 +72,23 @@ mod py_value {
 }
 mod py_attrs {
     use super::*;
+    /// Adapts both infallible and fallible native accessors to the table signature.
+    pub trait IntoAttrResult<T> {
+        fn into_attr_result(self) -> RunResult<T>;
+    }
+
+    impl<T> IntoAttrResult<T> for T {
+        fn into_attr_result(self) -> RunResult<T> {
+            Ok(self)
+        }
+    }
+
+    impl<T> IntoAttrResult<T> for RunResult<T> {
+        fn into_attr_result(self) -> Self {
+            self
+        }
+    }
+
     pub trait PyAttrs<'h> {
         type Receiver;
         const TABLE: AttrTable;
@@ -66,12 +97,31 @@ mod py_attrs {
         pub entries: &'static [(StaticStrings, AttrDef)],
         pub lookup: fn(StaticStrings) -> Option<AttrDef>,
     }
+    type Getter = for<'h> fn(&mut PyValue<'h>, &mut VM<'h>) -> RunResult<Value>;
+    type Setter = for<'h> fn(&mut PyValue<'h>, Value, &mut VM<'h>) -> RunResult<()>;
+
+    #[derive(Clone, Copy)]
+    pub enum DescriptorKind {
+        GetSet,
+        Member,
+    }
+
     #[derive(Clone, Copy)]
     pub enum AttrDef {
         Method(for<'h> fn(&mut PyValue<'h>, ArgValues, &mut VM<'h>) -> RunResult<bytecode::CallResult>),
         ClassMethod(for<'h> fn(TypeRef, ArgValues, &mut VM<'h>) -> RunResult<bytecode::CallResult>),
         StaticMethod(fn(ArgValues, &mut VM<'_>) -> RunResult<bytecode::CallResult>),
         Value(fn(&mut VM<'_>) -> Value),
+        Accessor(Accessor),
+    }
+    #[derive(Clone, Copy)]
+    pub struct Accessor {
+        pub get: Getter,
+        pub set: Option<Setter>,
+        pub descriptor: Option<DescriptorKind>,
+    }
+    pub fn invalid_receiver_error(_: StaticStrings) -> &'static str {
+        "invalid receiver"
     }
     pub fn invalid_receiver(_: StaticStrings, _: ArgValues, _: &mut VM<'_>) -> RunResult<bytecode::CallResult> {
         Err("invalid receiver")
@@ -133,6 +183,27 @@ impl PyAttrs<'_> for FloatMethods {
     fn parse(_: ArgValues, _: &mut VM<'_>) -> RunResult<Value> {
         Err("invalid number")
     }
+    #[expect(clippy::unnecessary_wraps, reason = "setter adapter requires a fallible handler")]
+    fn set_size(_: f64, _: Value, _: &mut VM<'_>) -> RunResult<()> {
+        Ok(())
+    }
+
+    #[cfg(test)]
+    #[pyget(Size, member, set = set_size)]
+    fn size(_: f64, _: &mut VM<'_>) -> Value {
+        Value(3)
+    }
+
+    #[pyget(InstanceValue, instance_only)]
+    fn instance_value(_: f64, _: &mut VM<'_>) -> Value {
+        Value(1)
+    }
+
+    #[pyget(Other)]
+    fn other(_: f64, _: &mut VM<'_>) -> Value {
+        Value(0)
+    }
+
     #[pyvalue(Min)]
     fn minimum(_: &mut VM<'_>) -> Value {
         Value(-1)
@@ -157,6 +228,53 @@ fn values_do_not_require_a_native_receiver() {
         panic!("value missing");
     };
     assert_eq!(get(&mut VM(PhantomData)), Value(-2));
+}
+
+#[test]
+fn pairs_getter_and_setter_in_one_entry() {
+    let mut vm = VM(PhantomData);
+    let Some(py_attrs::AttrDef::Accessor(py_attrs::Accessor {
+        get,
+        set: Some(set),
+        descriptor: Some(py_attrs::DescriptorKind::Member),
+    })) = (FloatMethods::TABLE.lookup)(StaticStrings::Size)
+    else {
+        panic!("member getter/setter missing");
+    };
+    assert_eq!(
+        FloatMethods::TABLE
+            .entries
+            .iter()
+            .filter(|entry| entry.0 == StaticStrings::Size)
+            .count(),
+        1
+    );
+    assert!(matches!(
+        (FloatMethods::TABLE.lookup)(StaticStrings::InstanceValue),
+        Some(py_attrs::AttrDef::Accessor(py_attrs::Accessor {
+            descriptor: None,
+            set: None,
+            ..
+        }))
+    ));
+    assert!(matches!(
+        (FloatMethods::TABLE.lookup)(StaticStrings::Other),
+        Some(py_attrs::AttrDef::Accessor(py_attrs::Accessor {
+            descriptor: Some(py_attrs::DescriptorKind::GetSet),
+            set: None,
+            ..
+        }))
+    ));
+    assert_eq!(get(&mut PyValue::Float(1.0), &mut vm), Ok(Value(3)));
+    assert_eq!(
+        get(&mut PyValue::Int(PyInt::Small(1)), &mut vm),
+        Err("invalid receiver")
+    );
+    assert_eq!(set(&mut PyValue::Float(1.0), Value(4), &mut vm), Ok(()));
+    assert_eq!(
+        set(&mut PyValue::Int(PyInt::Small(1)), Value(4), &mut vm),
+        Err("invalid receiver")
+    );
 }
 
 #[test]

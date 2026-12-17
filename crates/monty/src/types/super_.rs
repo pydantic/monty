@@ -165,6 +165,12 @@ impl<'h> HeapRead<'h, Super> {
                             && let Some(definition) = (attrs.lookup)(key)
                         {
                             return Some(match definition {
+                                AttrDef::Accessor(accessor) => {
+                                    let Some(value) = accessor.class_descriptor(ty, key, vm) else {
+                                        continue;
+                                    };
+                                    self.bind_value(value, attr.as_str(vm), receiver_type, vm)
+                                }
                                 AttrDef::Value(get) => {
                                     let value = get(vm);
                                     self.bind_value(value, attr.as_str(vm), receiver_type, vm)

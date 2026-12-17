@@ -392,6 +392,7 @@ Calling a loader after a feed or a previous load is rejected before restoration,
     A release that breaks compatibility in either direction, including a patch release, uses a new dump version and
     notes the change in its release notes.
     Older releases reject the new dumps even if the new release can still read older dumps.
+    Version 19 adds native descriptors such as `complex.real` and still reads version 18 dumps.
     Version 18 adds bytecode for relative imports and suspendable truth tests.
     Monty 1.7.0 rejects version 18 dumps, but version 18 workers can still resume version 17 dumps.
     Code compiled before version 18 can call `__bool__` and `__len__` when testing truth, but those implicit tests cannot suspend; an attempted host call raises an error.
