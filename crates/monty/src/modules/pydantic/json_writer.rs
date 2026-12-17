@@ -12,7 +12,7 @@
 
 use std::{fmt, str};
 
-use jiter::{CompactFormat, CustomFormat, JsonWriter as Writer, PrettyFormat};
+use jiter::{AsciiFormat, CompactFormat, JsonWriter as Writer, PrettyFormat};
 use monty_types::{
     FormatFloat, MontyObject, ObjectRef, ResourceTracker,
     unstable::{self, MontyNode, NodeId},
@@ -78,29 +78,14 @@ impl<'t> JsonDocument<'t> {
         inf_nan: InfNan,
         fill: impl FnOnce(&mut JsonWriter<'_, 't>) -> RunResult<()>,
     ) -> RunResult<String> {
-        // Only an escaping writer takes its indentation as text.
-        let spaces = match self.indent {
-            Some(indent) if self.ensure_ascii => {
-                let mut spaces = StringBuilder::with_capacity(indent, self.tracker)?;
-                spaces.push_repeated(' ', indent)?;
-                spaces.finish_raw()?
-            }
-            _ => String::new(),
-        };
+        let out = &mut self.out;
         let layout = match (self.ensure_ascii, self.indent) {
-            (false, None) => Layout::Compact(Writer::new(&mut self.out)),
-            (false, Some(indent)) => Layout::Pretty(Writer::pretty(&mut self.out, indent)),
-            (true, None) => Layout::Escaped(Writer::with_format(
-                &mut self.out,
-                CustomFormat::new().ensure_ascii(true),
-            )),
-            (true, Some(_)) => Layout::Escaped(Writer::with_format(
-                &mut self.out,
-                CustomFormat::new()
-                    .separators(",", ": ")
-                    .indent(&spaces)
-                    .ensure_ascii(true),
-            )),
+            (false, None) => Layout::Compact(Writer::new(out)),
+            (false, Some(indent)) => Layout::Pretty(Writer::pretty(out, indent)),
+            (true, None) => Layout::AsciiCompact(Writer::with_format(out, AsciiFormat::new(CompactFormat))),
+            (true, Some(indent)) => {
+                Layout::AsciiPretty(Writer::with_format(out, AsciiFormat::new(PrettyFormat::new(indent))))
+            }
         };
         let mut writer = JsonWriter {
             layout,
@@ -115,11 +100,12 @@ impl<'t> JsonDocument<'t> {
     }
 }
 
-/// jiter's writer in the layout a document asked for, each a type of its own.
+/// jiter's writer in the layout and escaping a document asked for, each a type of its own.
 enum Layout<'a, 't> {
     Compact(Writer<'a, CompactFormat, TrackedJson<'t>>),
     Pretty(Writer<'a, PrettyFormat, TrackedJson<'t>>),
-    Escaped(Writer<'a, CustomFormat<'a>, TrackedJson<'t>>),
+    AsciiCompact(Writer<'a, AsciiFormat<CompactFormat>, TrackedJson<'t>>),
+    AsciiPretty(Writer<'a, AsciiFormat<PrettyFormat>, TrackedJson<'t>>),
 }
 
 /// Evaluates `$call` with `$writer` bound to the jiter writer of `$layout`.
@@ -128,7 +114,8 @@ macro_rules! each_layout {
         match $layout {
             Layout::Compact($writer) => $call,
             Layout::Pretty($writer) => $call,
-            Layout::Escaped($writer) => $call,
+            Layout::AsciiCompact($writer) => $call,
+            Layout::AsciiPretty($writer) => $call,
         }
     };
 }
