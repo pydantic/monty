@@ -1,7 +1,7 @@
 use std::{cmp::Ordering, fmt::Write, mem};
 
 use monty_macros::pyattrs;
-use monty_types::{ResourceError, ResourceTracker};
+use monty_types::ResourceTracker;
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
@@ -28,8 +28,9 @@ use crate::{
     sorting::parse_and_sort,
     types::{
         LazyHeapSet, Slice, Type, TypeRef,
+        repr::repr_sequence_fmt,
         sequence::SequenceItems,
-        slice::{normalize_sequence_index, sequence_index_args, slice_collect_iterator},
+        slice::{normalize_sequence_index, sequence_index_args, slice_collect_iterator, slice_len},
     },
     value::{VALUE_SIZE, Value},
     vec_builder::VecBuilder,
@@ -210,14 +211,7 @@ impl<'h> HeapReadMut<'h, List> {
 
         // Iteration may have changed the target list's length.
         let (start, stop, step) = slice.indices(self.get(vm.heap).len())?;
-        let count = if step > 0 && start < stop {
-            usize::try_from((stop - start - 1) / step + 1).expect("slice length fits usize")
-        } else if step < 0 && start > stop {
-            usize::try_from((start - stop - 1).unsigned_abs() / step.unsigned_abs() + 1)
-                .expect("slice length fits usize")
-        } else {
-            0
-        };
+        let count = slice_len(start, stop, step);
 
         // Only step 1 permits resizing; other steps require one value per selected position.
         if step != 1 && items.len() != count {
@@ -624,8 +618,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
         Type::List.into()
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
-        Ok(Some(self.get(vm.heap).items.len()))
+    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        i64::try_from(self.get(vm.heap).items.len())
+            .map(|length| Some(CallResult::Value(Value::Int(length))))
+            .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
     fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
@@ -739,10 +735,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
         // `__eq__` can leave them different lengths, which CPython reports as
         // not equal.
         Ok(Some(self.get(vm.heap).items.len() == other.get(vm.heap).items.len()))
-    }
-
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(!self.get(vm.heap).items.is_empty())
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -913,100 +905,6 @@ impl HeapItem for List {
                 obj.dec_ref_forget();
             }
         }
-    }
-}
-
-/// Writes a formatted sequence of values to a formatter.
-///
-/// This helper function is used to implement `__repr__` for sequence types like
-/// lists and tuples. It writes items as comma-separated repr interns.
-///
-/// There is no length parameter: `get_item` is asked for indices from 0 until
-/// it returns `None`. For an immutable sequence (tuple) that is simply its
-/// fixed end; for a mutable one (list) it means a user `__repr__` growing or
-/// shrinking the sequence mid-format is observed rather than panicking on a
-/// stale bound — CPython's list repr re-checks the live length the same way.
-///
-/// # Arguments
-/// * `start` - The opening character (e.g., '[' for lists, '(' for tuples)
-/// * `end` - The closing character (e.g., ']' for lists, ')' for tuples)
-/// * `get_item` - Returns an owned clone of the i-th value via brief heap access,
-///   or `None` once `i` is out of range. The clone keeps the item alive across
-///   user `__repr__` calls that may remove it from the container.
-/// * `f` - The formatter to write to
-/// * `vm` - The VM for resolving value references and looking up interned strings
-/// * `heap_ids` - Set of heap IDs being repr'd (for cycle detection)
-pub(crate) fn repr_sequence_fmt<'h>(
-    start: char,
-    end: char,
-    get_item: impl Fn(&HeapReader<'h>, usize) -> Option<Value>,
-    f: &mut impl Write,
-    vm: &mut VM<'h>,
-    heap_ids: &mut LazyHeapSet,
-) -> RunResult<()> {
-    // Check depth limit before recursing
-    let Ok(mut guard) = vm.recursion_guard() else {
-        return Ok(f.write_str("...")?);
-    };
-    let vm = &mut *guard;
-
-    f.write_char(start)?;
-    // The item is fetched before the separator is written so nothing is emitted
-    // for an index that turned out to be out of range. `repr_should_truncate` bounds
-    // reprs that keep growing the sequence from inside a user `__repr__`.
-    for i in 0.. {
-        let Some(item) = get_item(vm.heap, i) else { break };
-        defer_drop!(item, vm);
-        if i > 0 {
-            if repr_should_truncate(i, vm)? {
-                f.write_str(", ...[timeout]")?;
-                break;
-            }
-            f.write_str(", ")?;
-        }
-        item.py_repr_fmt(f, vm, heap_ids)?;
-    }
-    f.write_char(end)?;
-
-    Ok(())
-}
-
-/// Writes the comma-separated reprs of an already-snapshotted item slice.
-///
-/// The slice is a refcount-bumped snapshot owned by the caller (deque, set),
-/// so items are formatted by reference with no per-item clone; the caller owns
-/// the recursion guard and any surrounding brackets. Live containers must go
-/// through [`repr_sequence_fmt`] instead, which re-fetches (and clones) each
-/// item so a mutating user `__repr__` is observed safely.
-pub(crate) fn repr_items_fmt(
-    items: &[Value],
-    f: &mut impl Write,
-    vm: &mut VM<'_>,
-    heap_ids: &mut LazyHeapSet,
-) -> RunResult<()> {
-    for (i, item) in items.iter().enumerate() {
-        if i > 0 {
-            if repr_should_truncate(i, vm)? {
-                f.write_str(", ...[timeout]")?;
-                break;
-            }
-            f.write_str(", ")?;
-        }
-        item.py_repr_fmt(f, vm, heap_ids)?;
-    }
-    Ok(())
-}
-
-/// Polls the time and memory soft limits every 64th item of a container repr.
-///
-/// `Ok(true)` means the time limit ran out, so the caller writes `", ...[timeout]"`
-/// and stops (tested in `resource_limits.rs`). A memory error propagates instead,
-/// since a truncated repr would let the feed carry on past `max_memory`.
-pub(crate) fn repr_should_truncate(i: usize, vm: &VM<'_>) -> RunResult<bool> {
-    match vm.heap.tracker().check_memory_time_every(i) {
-        Ok(()) => Ok(false),
-        Err(ResourceError::Time { .. }) => Ok(true),
-        Err(err) => Err(err.into()),
     }
 }
 

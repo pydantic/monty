@@ -64,6 +64,8 @@ assert fnmatch.fnmatch(b'a.py', b'*.py')
 assert fnmatch.fnmatchcase(b'a.py', b'*.[px]?')
 assert not fnmatch.fnmatchcase(b'a.pyc', b'*.py')
 assert fnmatch.filter([b'a.py', b'b.txt'], b'*.py') == [b'a.py']
+assert fnmatch.fnmatchcase(b'\xff', b'[\xfe-\xff]')
+assert fnmatch.filterfalse([b'\xff', b'\xfd'], b'[\xfe-\xff]') == [b'\xfd']
 
 # Compile translated byte globs through the same Latin-1 round-trip as CPython.
 for glob, yes, no in (

@@ -163,10 +163,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BytesIo> {
         Ok(Some(identity_hash(self.id())))
     }
 
-    fn py_bool(&self, _vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(true)
-    }
-
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
         self.py_default_repr_fmt(f, vm)
     }
@@ -218,7 +214,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BytesIo> {
 /// `BytesIO`'s methods; the `closed` attribute stays in `py_getattr`.
 pub(crate) struct PyBytesIoImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__iter__, __next__))]
 impl<'heap> PyAttrs<'heap> for PyBytesIoImpl {
     type Receiver = HeapObjectRead<'heap, BytesIo>;
 

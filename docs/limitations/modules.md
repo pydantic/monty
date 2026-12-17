@@ -8,15 +8,9 @@ There is no `sys.path` or site-packages.
 
 `os.path` (also importable as `posixpath`) is the only submodule.
 
-Every import of a native module builds a fresh module object; there is no `sys.modules` cache, except for
-[vendored CPython modules](#vendored-cpython-modules) and [modules from files](#modules-from-files).
-Thus `import math as a; import math as b` leaves `a is not b`, and changes such as `sys.argv.append(...)` do not
-survive the next import.
+Native, vendored and file modules are cached for the session, but Python code cannot access or modify that cache as `sys.modules`.
 Assigning a native module's attributes raises `AttributeError`, as in `sys.x = 1`.
-[Host modules](#host-modules) are module objects too, bound afresh by every import.
-The one exception is `random`'s module-level generator, which is session
-state: a `random.seed(...)` is still in effect after a later `import random`,
-in the next feed, and after a dump (see [random.md](random.md)).
+[Host modules](#host-modules) are not cached.
 
 ## Modules available
 
@@ -24,6 +18,7 @@ in the next feed, and after a dump (see [random.md](random.md)).
 | --------------- | ------------------------------------- |
 | `_io`           | [io.md](io.md)                        |
 | `annotationlib` | [annotationlib.md](annotationlib.md)  |
+| `ast`           | [ast.md](ast.md)                      |
 | `asyncio`       | [asyncio.md](asyncio.md)              |
 | `base64`        | [base64.md](base64.md)                |
 | `binascii`      | [base64.md](base64.md)                |
@@ -36,11 +31,15 @@ in the next feed, and after a dump (see [random.md](random.md)).
 | `dataclasses`   | [dataclasses.md](dataclasses.md)      |
 | `datetime`      | [datetime.md](datetime.md)            |
 | `decimal`       | [decimal.md](decimal.md)              |
+| `difflib`       | [vendored](#vendored-cpython-modules) |
 | `errno`         | [errno.md](errno.md)                  |
 | `fnmatch`       | [fnmatch.md](fnmatch.md)              |
 | `functools`     | [functools.md](functools.md)          |
 | `hashlib`       | [hashlib.md](hashlib.md)              |
 | `heapq`         | [vendored](#vendored-cpython-modules) |
+| `html`          | [vendored](#vendored-cpython-modules) |
+| `html.entities` | [vendored](#vendored-cpython-modules) |
+| `html.parser`   | [vendored](#vendored-cpython-modules) |
 | `io`            | [io.md](io.md)                        |
 | `itertools`     | [itertools.md](itertools.md)          |
 | `json`          | [json.md](json.md)                    |
@@ -102,16 +101,16 @@ typeshed's `abc` declarations.
 
 ## Vendored CPython modules
 
-`colorsys`, `heapq`, `io`, `keyword`, `operator`, `quopri`, `shlex`, `stat`, `string`, `textwrap`, `this`, `token` and `types` run Python source
+`colorsys`, `difflib`, `fnmatch`, `heapq`, `html` (with `html.entities`, `html.parser` and their helper `_markupbase`), `io`, `keyword`, `operator`, `quopri`, `shlex`, `stat`, `string`, `textwrap`, `this`, `token` and `types` run Python source
 copied from the CPython 3.15 release pinned in `crates/monty/stdlib/vendor.toml`.
 See [string.md](string.md) and [types.md](types.md) for their omitted APIs.
 They differ from CPython's modules in how they are loaded:
 
 - Each is compiled the first time a session imports it, then cached by name for the rest of the session, like a
     [module from a file](#modules-from-files); a session dump keeps it.
-- `__file__` is `<stdlib>/<name>.py` or `<stdlib>/<name>/__init__.py`, which is not a path in the sandbox's
-    filesystem.
-    Tracebacks through the module show that name where CPython shows its installation path.
+- `__file__` is `<stdlib>/` followed by the file's path under `Lib/` (`<stdlib>/shlex.py`, `<stdlib>/html/parser.py`),
+    which is not a path in the sandbox's filesystem, and tracebacks through the module show that name where CPython
+    shows its installation path.
 - Their globals are those of a [module from a file](#modules-from-files): `__spec__`, `__loader__`, `__cached__`,
     `__builtins__` and `__doc__` are not defined.
 - The host is never asked for these names, so neither a host module nor a same-named `.py` file in the working
@@ -153,8 +152,6 @@ pure-Python functions accept.
 
 - Popping an empty heap raises `IndexError: pop from empty list` (CPython: `index out of range`).
 
-- `heapq.merge()` ignores a `__next__` assigned directly to an iterator instance. CPython calls it.
-
 `operator` always uses the pure-Python definitions.
 The type checker resolves `_operator` for the `operator` stub, but the runtime reserves the name: `import _operator`
 raises `ModuleNotFoundError` without consulting the host.
@@ -178,8 +175,7 @@ raises `ModuleNotFoundError` without consulting the host.
     `ValueError: __length_hint__() should return >= 0` (CPython: `Hint.__length_hint__() must return a non-negative int`).
 - `operator.indexOf()` uses `enumerate`, which is eager (see [builtins.md](builtins.md)), so it consumes the whole
     iterator before returning and runs until a resource limit on an infinite one.
-- Functions that apply an operator dispatch user dunders as the operator does (see [classes.md](classes.md)):
-    `operator.iadd()` never calls `__iadd__`, and `operator.truth()` and `operator.not_()` ignore `__bool__`.
+- `operator.iadd()` does not call a user-defined `__iadd__`, just like `+=` (see [classes.md](classes.md)).
 
 Monty patches `operator` because its native types do not expose dunder methods such as `__index__` and `__getitem__`
 as attributes:
@@ -193,6 +189,25 @@ as attributes:
 
 `quopri.main()`, the `python -m quopri` command line, imports `getopt`, which Monty does not provide, so it raises
 `ModuleNotFoundError` unless the host supplies a `getopt` module.
+
+`html.parser.HTMLParser` relies on `re`, so it shares that module's divergences (see [re.md](re.md)).
+A start tag left open across about a megabyte of input, such as `<a href='` with no closing quote, raises
+`re.PatternError` from the backtracking limit.
+Monty ignores `re.ASCII`, so inside `<script>`, `<style>`, `<title>` and the other raw-text elements an end tag whose
+name differs only by a non-ASCII case variant is not kept as text: `<style>a</ſtyle>b</style>` reports the data `a`
+and `b` and drops `</ſtyle>`, where CPython reports `a</ſtyle>b`.
+
+`difflib` is patched because Monty has no `_colorize` module and no lazy imports.
+
+- The type checker accepts `SequenceMatcher[str]`, but it raises `TypeError` at runtime.
+    Its `__class_getitem__` calls [`types.GenericAlias`](typing.md#runtime-generic-aliases) directly, which Monty does not
+    support.
+- `unified_diff(..., color=True)` never adds colour codes, even where CPython would (for example with `FORCE_COLOR`
+    set).
+- `diff_bytes` raises `NotImplementedError` when an argument holds a non-ASCII byte, because it decodes with the
+    `surrogateescape` handler (see [encoding.md](encoding.md)).
+- `HtmlDiff.make_file(charset=...)` raises `LookupError` for a charset Monty has no codec for, such as `iso-8859-1`
+    (see [encoding.md](encoding.md)).
 
 ## Star imports
 

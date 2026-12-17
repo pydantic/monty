@@ -1,0 +1,35 @@
+Never colour unified_diff() output, as Monty has neither lazy imports nor the _colorize module; color=True is ignored.
+
+--- a/difflib.py
++++ b/difflib.py
+@@ -33,9 +33,17 @@
+ from heapq import nlargest as _nlargest
+ from collections import namedtuple as _namedtuple
+ from types import GenericAlias
+-lazy from _colorize import can_colorize, get_theme
+ 
+ Match = _namedtuple('Match', 'a b size')
++
++class _NoColorTheme:
++    # Monty has no _colorize module, so unified_diff() never colours its output.
++    added = ''
++    context = ''
++    header = ''
++    hunk = ''
++    removed = ''
++    reset = ''
+ 
+ def _calculate_ratio(matches, length):
+     if length:
+@@ -1143,10 +1151,7 @@
+      four
+     """
+ 
+-    if color and can_colorize():
+-        t = get_theme(force_color=True).difflib
+-    else:
+-        t = get_theme(force_no_color=True).difflib
++    t = _NoColorTheme
+ 
+     _check_types(a, b, fromfile, tofile, fromfiledate, tofiledate, lineterm)
+     started = False

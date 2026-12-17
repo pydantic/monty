@@ -806,7 +806,7 @@ fn math_nextafter(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         return Ok(Value::Float(libm::nextafter(x, y)));
     }
 
-    let index = steps.py_index(vm)?;
+    let index = steps.py_index_sync(vm)?;
     defer_drop!(index, vm);
     // Read a long int by reference rather than cloning it, and saturate:
     // any count beyond `u64` already covers every float between `x` and `y`.

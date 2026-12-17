@@ -19,6 +19,7 @@
 
 mod compile;
 mod storage;
+mod string_access_cache;
 
 use std::{
     borrow::Cow,
@@ -33,8 +34,10 @@ use std::{
 
 use ahash::AHashMap;
 pub(crate) use compile::CompileInterns;
+use monty_types::ResourceTracker;
 use num_bigint::BigInt;
 use storage::Entries;
+use string_access_cache::AccessCacheStore;
 use strum::{EnumString, FromRepr, IntoStaticStr};
 
 use crate::{
@@ -42,6 +45,7 @@ use crate::{
     function::Function,
     hash::{HashValue, RESERVED_STRING_HASHES, WithHash, hash_python_str},
     prepare::SnippetNames,
+    types::str::AccessCache,
 };
 
 /// Index into the string interner's storage.
@@ -639,6 +643,8 @@ pub enum StaticStrings {
     AssertNever,
     /// `typing.assert_type()` function.
     AssertType,
+    /// Module name for `import ast`.
+    Ast,
     /// `datetime.astimezone()` method.
     Astimezone,
     /// Module name for `import asyncio`.
@@ -1020,6 +1026,8 @@ pub enum StaticStrings {
     Delay,
     /// `delete` parameter of `bytes.translate()`.
     Delete,
+    /// `property.deleter()` method.
+    Deleter,
     /// `delimiter` dialect attribute and `csv` format parameter.
     Delimiter,
     /// `int.denominator` attribute.
@@ -1168,6 +1176,9 @@ pub enum StaticStrings {
     /// `__delattr__` — the frozen-dataclass hook `@dataclass` generates.
     #[strum(serialize = "__delattr__")]
     DunderDelattr,
+    /// Descriptor hook for deleting an attribute.
+    #[strum(serialize = "__delete__")]
+    DunderDelete,
     /// `Context.__delitem__()`.
     #[strum(serialize = "__delitem__")]
     DunderDelitem,
@@ -1260,7 +1271,7 @@ pub enum StaticStrings {
     /// `object.__new__` instance construction hook.
     #[strum(serialize = "__new__")]
     DunderNew,
-    /// `generator.__next__`.
+    /// `__next__` of a native iterator.
     #[strum(serialize = "__next__")]
     DunderNext,
     /// `__origin__` of a `types.GenericAlias`.
@@ -1289,6 +1300,12 @@ pub enum StaticStrings {
     /// `Decimal.__round__()`.
     #[strum(serialize = "__round__")]
     DunderRound,
+    /// Descriptor hook for assigning an attribute.
+    #[strum(serialize = "__set__")]
+    DunderSet,
+    /// Hook that receives the owning class and attribute name.
+    #[strum(serialize = "__set_name__")]
+    DunderSetName,
     /// `__setattr__` — the frozen-dataclass hook `@dataclass` generates.
     #[strum(serialize = "__setattr__")]
     DunderSetattr,
@@ -1827,6 +1844,8 @@ pub enum StaticStrings {
     FromNumber,
     /// `bytes.fromhex()` and `float.fromhex()` classmethods.
     Fromhex,
+    /// `date.fromisocalendar()` classmethod.
+    Fromisocalendar,
     /// `date.fromisoformat()` / `datetime.fromisoformat()` classmethod.
     Fromisoformat,
     /// `dict.fromkeys()` classmethod.
@@ -1907,6 +1926,8 @@ pub enum StaticStrings {
     Getsize,
     /// `random.getstate()` function.
     Getstate,
+    /// `property.getter()` method.
+    Getter,
     /// `StringIO.getvalue()` / `BytesIO.getvalue()` method.
     Getvalue,
     /// `Path.glob()` method — yields a host scan.
@@ -2082,6 +2103,8 @@ pub enum StaticStrings {
     IsNormalized,
     /// `Decimal.is_qnan()` / `Context.is_qnan()`.
     IsQnan,
+    /// `Path.is_relative_to()` method.
+    IsRelativeTo,
     /// `Path.is_reserved()` method.
     IsReserved,
     /// `Decimal.is_signed()` / `Context.is_signed()`.
@@ -2251,6 +2274,8 @@ pub enum StaticStrings {
     /// `typing.Literal` marker.
     #[strum(serialize = "Literal")]
     Literal,
+    /// `ast.literal_eval()` function.
+    LiteralEval,
     /// The value of `sys.byteorder` on every target Monty builds for.
     Little,
     /// `ljust()` method, shared by `str` and `bytes`.
@@ -2460,6 +2485,8 @@ pub enum StaticStrings {
     /// `Counter.most_common()` method.
     #[strum(serialize = "most_common")]
     MostCommon,
+    /// `type.mro()` method.
+    Mro,
     /// `msg` key of a `ValidationError.errors()` entry.
     Msg,
     /// `mu` parameter of `random.gauss()` and the other normal variates.
@@ -2512,6 +2539,8 @@ pub enum StaticStrings {
     NodeDepth,
     /// `node_offset` parameter of `hashlib.blake2b()`.
     NodeOffset,
+    /// `node_or_string` parameter of `ast.literal_eval()`.
+    NodeOrString,
     /// `repr()`/`str()` text of `None`, interned so rendering allocates nothing.
     #[strum(serialize = "None")]
     NoneRepr,
@@ -2574,7 +2603,7 @@ pub enum StaticStrings {
     /// Named-tuple type name of the `os.stat()` result.
     #[strum(serialize = "StatResult")]
     OsStatResult,
-    /// Kwarg name `other` — the binary `Decimal` methods.
+    /// Kwarg name `other` — the binary `Decimal` and `Path` methods.
     Other,
     /// `decimal.Overflow` signal.
     #[strum(serialize = "Overflow")]
@@ -2800,6 +2829,8 @@ pub enum StaticStrings {
     Reduce,
     /// Kwarg name `rel_tol` — `math.isclose(rel_tol=...)`.
     RelTol,
+    /// `Path.relative_to()` method.
+    RelativeTo,
     /// `sys.version_info.releaselevel` field.
     Releaselevel,
     /// `os.path.relpath()` function.
@@ -2973,6 +3004,8 @@ pub enum StaticStrings {
     Setrecursionlimit,
     /// `random.setstate()` function.
     Setstate,
+    /// `property.setter()` method.
+    Setter,
     /// `hashlib.sha1()` function and hash name.
     Sha1,
     /// `hashlib.sha224()` function and hash name.
@@ -3396,6 +3429,10 @@ pub enum StaticStrings {
     UserFunction,
     /// `timezone.utc` class constant.
     Utc,
+    /// `datetime.utcfromtimestamp()` classmethod.
+    Utcfromtimestamp,
+    /// `datetime.utcnow()` classmethod.
+    Utcnow,
     /// `utcoffset()` method of `time`, `datetime` and `timezone`.
     Utcoffset,
     /// `sys.flags.utf8_mode` field.
@@ -3442,6 +3479,8 @@ pub enum StaticStrings {
     Wait,
     /// `os.walk()` / `Path.walk()` — yields a host scan.
     Walk,
+    /// Kwarg name `walk_up` — `Path.relative_to(walk_up=...)`.
+    WalkUp,
     /// `sys.flags.warn_default_encoding` field.
     WarnDefaultEncoding,
     /// Kwarg name `warnings` — `TypeAdapter.dump_*`.
@@ -3747,6 +3786,8 @@ fn get_static_string(strings: &Entries<InternedString>, id: StringId) -> Option<
 #[serde(try_from = "InternsWire")]
 pub(crate) struct Interns {
     strings: Entries<InternedString>,
+    #[serde(skip)]
+    string_access_caches: AccessCacheStore,
     bytes: Entries<WithHash<Vec<u8>>>,
     long_ints: Entries<WithHash<BigInt>>,
     /// Boxes keep a mostly empty storage page from reserving hundreds of function bodies.
@@ -3818,6 +3859,7 @@ impl TryFrom<InternsWire> for Interns {
 
         Ok(Self {
             strings: wire.strings,
+            string_access_caches: AccessCacheStore::default(),
             bytes: wire.bytes,
             long_ints: wire.long_ints,
             functions: wire.functions,
@@ -3856,6 +3898,7 @@ impl Interns {
     fn placeholder() -> Self {
         Self {
             strings: Entries::default(),
+            string_access_caches: AccessCacheStore::default(),
             bytes: Entries::default(),
             long_ints: Entries::default(),
             functions: Entries::default(),
@@ -3874,6 +3917,7 @@ impl Interns {
         let capacity = code.bytes().filter(|&b| b == b'"' || b == b'\'').count() >> 1;
         let interns = Self {
             strings: Entries::with_capacity(capacity + CORE_STATIC_STRINGS.len()),
+            string_access_caches: AccessCacheStore::default(),
             bytes: Entries::default(),
             long_ints: Entries::default(),
             functions: Entries::default(),
@@ -4014,6 +4058,15 @@ impl Interns {
         }
     }
 
+    /// Returns a Unicode cursor cache when its optional allocation fits the resource budget.
+    pub(crate) fn str_access_cache(&self, id: StringId, tracker: &ResourceTracker) -> Option<&AccessCache> {
+        let index = id.index().checked_sub(INTERN_STRING_ID_OFFSET)?;
+        if self.str_is_ascii(id) {
+            return None;
+        }
+        self.string_access_caches.get(index, tracker)
+    }
+
     /// Returns the same hash as an equal heap string.
     #[inline]
     pub fn str_hash(&self, id: StringId) -> HashValue {
@@ -4070,3 +4123,7 @@ impl Interns {
 #[cfg(test)]
 #[path = "../tests/unit/string_metadata.rs"]
 mod string_metadata_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/intern_access_cache.rs"]
+mod cache_layout_tests;

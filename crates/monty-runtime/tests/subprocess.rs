@@ -64,6 +64,13 @@ impl ChildProc {
         Self::spawn_with(Stdio::inherit(), &[])
     }
 
+    /// Start a fresh session with a memory ceiling for allocation tests.
+    fn with_memory_limit(max_memory: u64) -> Self {
+        let mut child = Self::spawn();
+        child.create_repl_with(configure_with_max_memory(max_memory));
+        child
+    }
+
     /// Spawns a child that builds its type checker while idle (`--prewarm-type-checker`).
     fn spawn_warm() -> Self {
         Self::spawn_with(Stdio::inherit(), &["--prewarm-type-checker"])
@@ -1404,6 +1411,100 @@ fn copy_of_a_near_limit_dict_raises_rather_than_dying() {
     child.shutdown();
 }
 
+/// Check that a failed allocation leaves the same worker ready for another feed.
+#[track_caller]
+fn assert_memory_error(code: &str, max_memory: u64) {
+    let mut child = ChildProc::with_memory_limit(max_memory);
+    let (_, event) = child.feed(code);
+    assert_eq!(expect_error(event).exc_type, "MemoryError", "{code}");
+    assert_eq!(child.feed_complete("1 + 1"), MontyObject::int(2), "{code}");
+    child.shutdown();
+}
+
+// Enough for one 16 MiB buffer or two 8 MiB buffers, but no extra copy.
+const BYTES_LIMIT: u64 = 24 * 1024 * 1024;
+
+/// A resource failure in __index__ must propagate through membership's buffer fallback.
+#[test]
+fn bytes_contains_propagates_memory_error() {
+    assert_memory_error(
+        "class Probe:\n    def __index__(self):\n        return len(bytes(8 * 1024 * 1024))\nProbe() in b'abc'",
+        4 * 1024 * 1024,
+    );
+}
+
+/// The sequence and joined result fit together, but a second array of item references does not.
+#[test]
+fn bytes_join_borrows_sequence_items() {
+    for parts in ["[b'x'] * 100_000", "(b'x',) * 100_000"] {
+        let mut child = ChildProc::with_memory_limit(4 * 1024 * 1024);
+        child.feed_complete(&format!("parts = {parts}"));
+        assert_eq!(child.feed_complete("len(b','.join(parts))"), MontyObject::int(199_999));
+        child.shutdown();
+    }
+}
+
+/// Joining a small result must not require retaining a value for every iterator item.
+#[test]
+fn bytes_join_streams_iterators() {
+    let mut child = ChildProc::with_memory_limit(4 * 1024 * 1024);
+    let code = "from itertools import repeat\nlen(b''.join(repeat(b'x', 200_000)))";
+    assert_eq!(child.feed_complete(code), MontyObject::int(200_000));
+    child.shutdown();
+}
+
+#[test]
+fn bytes_decoding_respects_memory_limits() {
+    for operation in ["a.decode()", "str(a, 'utf-8')", "a.decode('ascii')"] {
+        assert_memory_error(&format!("a = bytes(16 * 1024 * 1024)\n{operation}"), BYTES_LIMIT);
+    }
+
+    // The source and initial reservation fit together. Substituting invalid units
+    // grows the result beyond the budget while the original buffer is still live.
+    let mut child = ChildProc::with_memory_limit(4 * 1024 * 1024);
+    child.feed_complete("a = bytes(b'\\xff') * 1_200_000");
+    for code in [
+        "a.decode(errors='replace')",
+        "str(a, 'ascii', 'backslashreplace')",
+        "a.decode('utf-32-le', 'backslashreplace')",
+        "a = bytes(b'\\x00\\xdc') * 600_000\na.decode('utf-16-le', 'backslashreplace')",
+    ] {
+        let (_, event) = child.feed(code);
+        assert_eq!(expect_error(event).exc_type, "MemoryError", "{code}");
+        assert_eq!(child.feed_complete("len(a)"), MontyObject::int(1_200_000));
+    }
+    child.shutdown();
+}
+
+#[test]
+fn bytes_encoded_text_respects_memory_limits() {
+    for (encoding, source_mib) in [
+        ("utf-8", 16),
+        ("ascii", 16),
+        ("utf-16", 10),
+        ("utf-16-le", 10),
+        ("utf-16-be", 10),
+        ("utf-32", 6),
+        ("utf-32-le", 6),
+        ("utf-32-be", 6),
+    ] {
+        for operation in [format!("bytes(s, '{encoding}')"), format!("s.encode('{encoding}')")] {
+            assert_memory_error(
+                &format!("s = 'x' * ({source_mib} * 1024 * 1024)\n{operation}"),
+                BYTES_LIMIT,
+            );
+        }
+    }
+
+    // These characters use two bytes in UTF-16 and three in UTF-8; budget the exact output.
+    let mut child = ChildProc::with_memory_limit(BYTES_LIMIT);
+    assert_eq!(
+        child.feed_complete("s = '€' * (4 * 1024 * 1024)\nlen(bytes(s, 'utf-16'))"),
+        MontyObject::int(8 * 1024 * 1024 + 2),
+    );
+    child.shutdown();
+}
+
 /// Known large results are rejected against allocator usage before they can
 /// jump from below the soft limit past the hard ceiling. The reported figure is
 /// what each result really costs, so it pins down that the refusal accounted for
@@ -1452,7 +1553,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // make that step deterministic. Formatting borrows the receiver's zone name.
         (
             "from datetime import datetime, timezone, timedelta\ntz = timezone(timedelta(0), 'n' * 100_000)\ndatetime(2024, 1, 1, tzinfo=tz).strftime('%Z' * 5_000)",
-            1_155_965,
+            1_157_497,
         ),
         // Bulk container clones: `+=` preflights the temp clone plus the target
         // growth, `+` preflights each side's clone.
@@ -1469,7 +1570,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // 4,096-entry buffer from incremental insertion, lowering repr's baseline.
         (
             "from collections import Counter\ns = 'x' * 200\nc = Counter({(i, s): 1 for i in range(4_000)})\nlen(repr(c))",
-            1_058_190,
+            1_059_369,
         ),
         (
             "import functools\ns = 'x' * 200\np = functools.partial(print, *([s] * 5_000))\nlen(repr(p))",
@@ -1495,55 +1596,55 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // is preflighted like any other bulk container copy.
         (
             "import functools\ndef f(*a):\n    return 0\np = functools.partial(f, *range(20_000))\njunk = [None] * 40_000\np()",
-            1_328_523,
+            1_329_354,
         ),
         // Reading `p.args` / `p.keywords` rebuilds them in full, so both are
         // preflighted like any other bulk container copy.
         (
             "import functools\ndef f(*a):\n    return 0\np = functools.partial(f, *range(20_000))\njunk = [0] * 40_000\np.args",
-            1_328_523,
+            1_329_498,
         ),
         (
             "import functools\ndef f(**k):\n    return 0\np = functools.partial(f, **{str(i): i for i in range(6_000)})\njunk = [0] * 30_000\np.keywords",
-            1_104_703,
+            1_105_672,
         ),
         // A `typing` alias copies its subscript into its `__args__`, and a class's
         // `__annotations__` copies the namespace into the dict the annotations
         // evaluate under; both are preflighted like any container copy.
-        ("from typing import Tuple\nTuple[(None,) * 40_000]", 1_325_337),
+        ("from typing import Tuple\nTuple[(None,) * 40_000]", 1_328_439),
         (
             "class C:\n    x: int\nfor i in range(16_000):\n    setattr(C, str(i), i)\nC.__annotations__",
             1_179_753,
         ),
         // `Literal` copies its values to deduplicate them, `Callable` its
         // parameter list; both copies are preflighted.
-        ("from typing import Literal\nLiteral[(None,) * 40_000]", 1_325_349),
-        ("from typing import Callable\nCallable[[None] * 40_000, int]", 1_325_369),
+        ("from typing import Literal\nLiteral[(None,) * 40_000]", 1_328_451),
+        ("from typing import Callable\nCallable[[None] * 40_000, int]", 1_328_489),
         // `__metadata__` copies an `Annotated` alias's metadata, preflighted too.
         (
             "from typing import Annotated\nmeta = (None,) * 12_000\na = Annotated[(int,) + meta]\njunk = [None] * 30_000\na.__metadata__",
-            1_172_102,
+            1_175_222,
         ),
         // Flattening a nested `Annotated` copies both aliases' arguments into
         // one buffer, preflighted as a whole.
         (
             "from typing import Annotated\nmeta = (None,) * 12_000\ninner = Annotated[(int,) + meta]\nAnnotated[(inner,) + meta]",
-            1_408_357,
+            1_411_475,
         ),
         // Comparing or hashing a `Literal` copies its values again, so an alias
         // that fits is refused when the copy would not.
         (
             "from typing import Literal\nL = Literal[tuple(range(10_000))]\njunk = [None] * 40_000\nL == L",
-            1_108_019,
+            1_111_133,
         ),
         (
             "from typing import Literal\nL = Literal[tuple(range(10_000))]\njunk = [None] * 40_000\nhash(L)",
-            1_108_020,
+            1_111_134,
         ),
         // `deque.extend` preflights exact-hint iterators up front.
         (
             "from collections import deque\nd = deque()\nd.extend(range(1_000_000))",
-            16_044_991,
+            16_046_344,
         ),
         // `re.finditer` preflights the matches it builds from its scanned spans as a whole.
         ("import re\nre.finditer('ab', 'ab ' * 10_000)", 2_718_261),
@@ -1566,16 +1667,15 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             1_245_188,
         ),
         // The JSON encoder preflights each doubling of its output buffer.
-        // Center the estimate between the observed Linux and macOS accounting.
-        ("import json\njson.dumps(['x' * 1000] * 2000)", 1_105_348),
+        ("import json\njson.dumps(['x' * 1000] * 2000)", 1_106_404),
         // A validated JSON array is far larger than its text: the output list
         // preflights each doubling like `List.append`.
         (
             "from pydantic import TypeAdapter\nTypeAdapter(list[int]).validate_json('[' + '1,' * 150_000 + '1]')",
-            1_170_450,
+            1_172_300,
         ),
         // `randbytes` charges its word buffer and the byte buffer it fills.
-        ("import random\nrandom.seed(0)\nrandom.randbytes(600_000)", 1_249_543),
+        ("import random\nrandom.seed(0)\nrandom.randbytes(600_000)", 1_250_629),
         // A `range` population can be as long as `i64::MAX` while costing nothing,
         // so `sample` must saturate its size arithmetic and refuse the pick buffer.
         (
@@ -1586,7 +1686,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // that result past the limit while the counter and its pairs still fit.
         (
             "import statistics\njunk = [None] * 12_000\nstatistics.multimode(range(8_000))",
-            1_097_230,
+            1_098_102,
         ),
         // An io stream's buffer is preflighted at each doubling, including through `print(file=)`.
         (
@@ -1658,29 +1758,30 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         // A SHAKE digest preflights its output; `hexdigest` also counts the raw
         // digest it keeps live while encoding, so a length whose hex alone
         // would fit is still refused.
-        ("import hashlib\nhashlib.shake_128().digest(2_000_000)", 2_047_989),
-        ("import hashlib\nhashlib.shake_128().hexdigest(400_000)", 1_247_990),
+        ("import hashlib\nhashlib.shake_128().digest(2_000_000)", 2_049_380),
+        ("import hashlib\nhashlib.shake_128().hexdigest(400_000)", 1_249_381),
         // A csv record copies its fields' text into the line, refused at a capacity
         // doubling like the formatter cases above.
         (
             "import csv\nclass S:\n    def write(self, t):\n        pass\ns = 'x' * 400_000\ncsv.writer(S()).writerow([s, s])",
-            1_251_615,
+            1_252_826,
         ),
         // A `DictReader` row's dict is sized from `fieldnames` up front, preflighted like a
         // dict copy.
         (
             "import csv\nnames = list(range(30_000))\nnext(csv.DictReader(['x'], fieldnames=names))",
-            1_968_218,
+            1_969_315,
         ),
         // A list `fieldnames` is copied per row, and the keys of a row dict are copied for
         // the `extrasaction='raise'` check: both bulk copies are preflighted.
         (
             "import csv\nclass S:\n    def write(self, t):\n        pass\nnames = [None] * 40_000\ncsv.DictWriter(S(), names).writerow({})",
-            1_331_652,
+            1_332_863,
         ),
+        // Reserve the wide row up front so it fits and the key copy is what fails.
         (
-            "import csv\nclass S:\n    def write(self, t):\n        pass\nrow = {i: None for i in range(10_000)}\ncsv.DictWriter(S(), []).writerow(row)",
-            1_056_349,
+            "import csv\nclass S:\n    def write(self, t):\n        pass\nrow = dict.fromkeys(range(13_000))\ncsv.DictWriter(S(), []).writerow(row)",
+            1_063_956,
         ),
         // A key can return an existing repr; copying repeated reprs into the error
         // message must still respect the budget.
@@ -1721,7 +1822,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         "from dataclasses import dataclass\ns = 'x' * 6_000\n@dataclass\nclass C:\n{fields}c = C(*([s] * 200))\nlen(repr(c))"
     );
     let cases = cases.map(|(code, expected)| (code.to_owned(), expected));
-    for (code, expected) in cases.into_iter().chain([(dataclass, 1_249_564)]) {
+    for (code, expected) in cases.into_iter().chain([(dataclass, 1_250_823)]) {
         let code = code.as_str();
         let mut child = ChildProc::spawn();
         child.create_repl_with(configure_with_max_memory(1024 * 1024));
@@ -2172,7 +2273,7 @@ fn dict_writer_rows_are_rejected_before_the_hard_limit() {
     let error = expect_error(event);
     assert_eq!(error.exc_type, "MemoryError", "{code}");
     let message = error.message.expect("MemoryError should have a message");
-    assert_reported_usage(&message, 1_208_620, code);
+    assert_reported_usage(&message, 1_209_676, code);
     assert_eq!(child.feed_complete("1 + 1"), MontyObject::int(2), "{code}");
     child.shutdown();
 }
@@ -2793,6 +2894,20 @@ fn tomllib_documents_are_refused_before_the_hard_limit() {
         assert_eq!(child.feed_complete("1 + 1"), MontyObject::int(2), "{code}");
         child.shutdown();
     }
+}
+
+/// A wide expression fits as source but its tokens and AST exceed the worker budget.
+#[test]
+fn literal_eval_refuses_wide_input_before_parsing() {
+    let mut child = ChildProc::spawn();
+    child.create_repl_with(configure_with_max_memory(8 * 1024 * 1024));
+    let setup = "from ast import literal_eval\nsource = '[' + '0,' * 500_000 + ']'\nlen(source)";
+    assert_eq!(child.feed_complete(setup), MontyObject::int(1_000_002));
+
+    let (_, event) = child.feed("literal_eval(source)");
+    assert_eq!(expect_error(event).exc_type, "MemoryError");
+    assert_eq!(child.feed_complete("literal_eval('[1, 2]')[1]"), MontyObject::int(2));
+    child.shutdown();
 }
 
 /// A document of many keys or tables fits under these soft limits until one

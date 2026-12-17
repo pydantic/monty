@@ -302,10 +302,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, StringIo> {
         Ok(Some(identity_hash(self.id())))
     }
 
-    fn py_bool(&self, _vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(true)
-    }
-
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
         self.py_default_repr_fmt(f, vm)
     }
@@ -379,7 +375,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, StringIo> {
 /// `StringIO`'s methods; `closed`, `newlines` and the other data attributes stay in `py_getattr`.
 pub(crate) struct PyStringIoImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__iter__, __next__))]
 impl<'heap> PyAttrs<'heap> for PyStringIoImpl {
     type Receiver = HeapObjectRead<'heap, StringIo>;
 

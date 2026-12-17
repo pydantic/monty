@@ -23,6 +23,8 @@ env:
   LLVM_COV_IGNORE_FILENAME_REGEX: '(tests/|test_cases/|/tests\.rs$$)'
   # PR-scoped caches share the repository quota and can evict main's reusable caches.
   SAVE_CI_CACHE: ${{ github.ref == 'refs/heads/main' || contains(github.event.pull_request.labels.*.name, 'Save CI cache') }}
+  # the commit of pydantic/rustdoc-markdown which writes the Rust API reference in docs/api/rust
+  RUSTDOC_MARKDOWN_REV: 7beb003baffce80438b095b0d9a284dd0a175621
 
 jobs:
   lint:
@@ -129,18 +131,17 @@ jobs:
       - name: Check the type checker warm-up snippet is in sync
         run: make check-type-check-warm-up
 
-      # rustdoc JSON is nightly-only and format-unstable, so the API reference
-      # is generated with the exact nightly matching monty-apidoc's pinned
-      # `rustdoc-types` (see crates/monty-apidoc/src/main.rs)
-      - name: Install the nightly pinned for rustdoc JSON
-        run: rustup toolchain install nightly-2026-08-31 --profile minimal
+      # rustdoc JSON is nightly-only and format-unstable, so each commit of
+      # rustdoc-markdown reads the output of one nightly, which it names
+      - name: Install rustdoc-markdown and the nightly it reads rustdoc JSON from
+        run: |
+          cargo install --locked --git https://github.com/pydantic/rustdoc-markdown --rev "$RUSTDOC_MARKDOWN_REV"
+          rustup toolchain install "$(rustdoc-markdown --toolchain)" --profile minimal
 
       # the pages are not checked in (publish-docs below pushes them to the
       # `docs-source` branch); this only proves generation still succeeds
       - name: Generate the Rust API reference
         run: make generate-api-docs
-
-      - run: cargo test -p monty-apidoc
 
   # Keep the interpreter's feature builds separate from the default-feature crate tests.
   test-rust:
@@ -714,10 +715,6 @@ jobs:
         with:
           toolchain: stable
 
-      # rustdoc JSON is nightly-only and format-unstable, see the lint job
-      - name: Install the nightly pinned for rustdoc JSON
-        run: rustup toolchain install nightly-2026-08-31 --profile minimal
-
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           lookup-only: false # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts; it pushes generated markdown only
@@ -729,6 +726,12 @@ jobs:
         with:
           enable-cache: true # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts; it pushes generated markdown only
           save-cache: ${{ env.SAVE_CI_CACHE }}
+
+      # see the lint job
+      - name: Install rustdoc-markdown and the nightly it reads rustdoc JSON from
+        run: |
+          cargo install --locked --git https://github.com/pydantic/rustdoc-markdown --rev "$RUSTDOC_MARKDOWN_REV"
+          rustup toolchain install "$(rustdoc-markdown --toolchain)" --profile minimal
 
       - name: Generate the Rust API reference
         run: make generate-api-docs

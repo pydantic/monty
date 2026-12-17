@@ -229,6 +229,13 @@ pub(crate) enum ClockReading {
     Ctime,
     /// `time.strftime(format)`: the format applied to the local `struct_time`.
     Strftime(Box<str>),
+    /// `datetime.utcnow()`: a naive datetime at microsecond precision.
+    UtcNow,
+}
+
+/// Reads UTC from the session clock, delegating to `time.time` in host-clock mode.
+pub(crate) fn utcnow(vm: &mut VM<'_>) -> RunResult<CallResult> {
+    suspend_or_apply(vm, TimeCaller::Time, ClockReading::UtcNow)
 }
 
 impl ClockReading {
@@ -237,6 +244,10 @@ impl ClockReading {
         match self {
             Self::Nanoseconds => epoch_nanoseconds(utc).map(Value::Int),
             Self::Gmtime => Ok(gmtime_value(utc, vm)),
+            Self::UtcNow => {
+                let utc = utc.with().nanosecond(0).build().expect("zero nanosecond is valid");
+                datetime_type::naive_value(utc, vm)
+            }
             Self::Localtime => localtime_value(utc, vm),
             Self::Ctime => {
                 let fields = local_fields(utc, vm)?;
@@ -353,7 +364,7 @@ fn index_seconds(index: &Value, vm: &VM<'_>) -> f64 {
 fn sleep_seconds(value: &Value, vm: &mut VM<'_>) -> RunResult<f64> {
     match value {
         Value::Float(f) => Ok(*f),
-        _ => match value.py_index_impl(vm)? {
+        _ => match value.py_index_impl_sync(vm)? {
             Some(index) => {
                 let seconds = index_seconds(&index, vm);
                 index.drop_with(vm);

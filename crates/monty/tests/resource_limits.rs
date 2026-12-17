@@ -1695,6 +1695,25 @@ s.splitlines()
     assert_timeout_in_builtin(code, "bytes.splitlines()");
 }
 
+/// A single long line must poll even when no line break triggers a per-line check.
+#[test]
+fn timeout_in_bytes_splitlines_single_line() {
+    let code = "data = b'a' * 131_072\nprint('start')\ndata.splitlines()\nprint('done')";
+    let mut run = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let budget = Duration::from_millis(50);
+    let tracker = ResourceTracker::new(ResourceLimits::default().max_feed_duration(budget));
+    let mut printed = CpuConsumingOutput {
+        output: String::new(),
+        burn: Some(budget * 2),
+    };
+    let exc = run
+        .run(vec![], tracker, PrintWriter::Callback(&mut printed))
+        .unwrap_err();
+    assert_eq!(exc.exc_type(), ExcType::TimeoutError);
+    // The final budget check would also raise, but only after printing "done".
+    assert_eq!(printed.output, "start\n");
+}
+
 /// Test that `bytes.translate()` on large bytes respects the time limit even on the no-op path.
 #[test]
 fn timeout_in_bytes_translate() {
@@ -2361,6 +2380,9 @@ re.compile('(a\\g<1>?\\g<1>?\\g<1>?)')
 #[test]
 fn recursive_instance_protocols_are_bounded() {
     for (slot, body, invocation) in [
+        ("__len__", "return len(self)", "len(obj)"),
+        ("__len__", "return len(self)", "bool(obj)"),
+        ("__bool__", "return bool(self)", "bool(obj)"),
         ("__neg__", "return -self", "-obj"),
         ("__add__", "return self + args[0]", "obj + ['argument']"),
         ("__radd__", "return args[0] + self", "['argument'] + obj"),
@@ -2706,6 +2728,21 @@ fn native_repr_descriptor_checks_buffer_growth() {
     );
 }
 
+#[test]
+fn literal_eval_budgets_the_decoded_length_of_adjacent_literals() {
+    let padding = " ".repeat(64_000);
+    for prefix in ["", "b"] {
+        let code =
+            format!("from ast import literal_eval\nliteral_eval(\"{prefix}'a'{padding}{prefix}'b'\") == {prefix}'ab'");
+        let mut run = MontyRun::new(code, "test.py", vec![], CompileOptions::default()).unwrap();
+        let limits = ResourceLimits::default().max_memory(32_000);
+        let result = run
+            .run(vec![], ResourceTracker::new(limits), PrintWriter::Disabled)
+            .unwrap();
+        assert_eq!(result, MontyObject::bool(true));
+    }
+}
+
 /// `typing.assert_never` quotes at most 100 characters of the value's `repr`, and never builds the rest.
 ///
 /// The list costs about 48 KB but its full `repr` is over 3 MB, so with a 300 KB limit the
@@ -2960,6 +2997,17 @@ fn bytes_expandtabs_respects_max_memory() {
     let tracker = ResourceTracker::new(ResourceLimits::default().max_memory(10_000));
     let err = ex.run(vec![], tracker, PrintWriter::Stdout).unwrap_err();
     assert_eq!(err.exc_type(), ExcType::MemoryError);
+}
+
+/// Padding must report an allocation failure even when no memory limit is configured.
+#[test]
+fn bytes_padding_unaddressable_width_is_a_memory_error() {
+    for method in ["center", "ljust", "rjust", "zfill"] {
+        let code = format!("b'x'.{method}(2**62)");
+        let mut ex = MontyRun::new(code.clone(), "test.py", vec![], CompileOptions::default()).unwrap();
+        let exc = ex.run_no_limits(vec![]).unwrap_err();
+        assert_eq!(exc.exc_type(), ExcType::MemoryError, "{code}");
+    }
 }
 
 /// An oversized `to_bytes` length raises `MemoryError` instead of aborting on allocation.

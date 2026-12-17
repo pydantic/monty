@@ -378,10 +378,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, OpenFile> {
         Ok(None)
     }
 
-    fn py_bool(&self, _vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(true)
-    }
-
     fn py_is_iterable(&self, _vm: &VM<'h>) -> bool {
         true
     }
@@ -1716,7 +1712,7 @@ fn is_bytes(data: &Value, heap: &Heap) -> bool {
 
 pub(crate) struct PyFileImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__iter__, __next__))]
 impl<'heap> PyAttrs<'heap> for PyFileImpl {
     type Receiver = HeapObjectRead<'heap, OpenFile>;
 

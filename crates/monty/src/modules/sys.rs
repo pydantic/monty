@@ -15,7 +15,7 @@
 //!   can simulate Monty's lower default depth on CPython too. Only allows
 //!   *lowering* the host-configured ceiling — see [`SysFunctions`].
 
-use smallvec::SmallVec;
+use std::sync::LazyLock;
 
 #[cfg(feature = "test-hooks")]
 use crate::{
@@ -52,6 +52,12 @@ const MAXSIZE: i64 = i64::MAX;
 
 /// `sys.maxunicode` — the largest code point, `U+10FFFF`.
 const MAXUNICODE: i64 = 0x0010_FFFF;
+
+static BUILTIN_MODULE_NAMES: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+    let mut names: Vec<_> = StandardLib::names().collect();
+    names.sort_unstable();
+    names
+});
 
 /// Functions exposed by the `sys` module under the `test-hooks` feature.
 ///
@@ -200,9 +206,7 @@ fn version_info(vm: &VM<'_>) -> Value {
 /// Monty runs no command line, so there are no arguments after `argv[0]`;
 /// host-supplied ones are not wired up yet. The name is the script's final
 /// path component, the same basis as `__file__`, so a host path never reaches
-/// the sandbox. Like CPython's, the list is mutable — but Monty builds a fresh
-/// module per `import`, so edits do not survive one (see
-/// `limitations/modules.md`).
+/// the sandbox.
 fn argv(vm: &VM<'_>) -> Value {
     let script = Value::from_str(vm.env.script_basename(), vm.heap);
     List::allocate(vec![script], vm.heap)
@@ -303,10 +307,10 @@ fn int_max_str_digits() -> Value {
 
 /// Lists built-in imports from the same registry used by the import opcode.
 fn builtin_module_names(vm: &VM<'_>) -> Value {
-    let mut names: SmallVec<[&str; 32]> = StandardLib::names().collect();
-    names.sort_unstable();
-
-    let values = names.into_iter().map(|name| Value::from_str(name, vm.heap)).collect();
+    let values = BUILTIN_MODULE_NAMES
+        .iter()
+        .map(|&name| Value::from_str(name, vm.heap))
+        .collect();
     Tuple::allocate(values, vm.heap)
 }
 

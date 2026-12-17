@@ -6,7 +6,9 @@ use std::{
     sync::Arc,
 };
 
-use monty_types::{ExcData, JsonErrorData, MontyException, StackFrame, UnicodeErrorData, UnicodeErrorObject};
+use monty_types::{
+    ExcData, JsonErrorData, MontyException, StackFrame, UnicodeErrorData, UnicodeErrorObject, ValidationErrorData,
+};
 
 use crate::{
     args::ArgValues,
@@ -987,6 +989,19 @@ pub(crate) trait ExcTypeExt: Sized {
         .into()
     }
 
+    /// Creates CPython's `PurePath` segment TypeError:
+    /// `argument should be a str or an os.PathLike object where __fspath__ returns a str, not '{type}'`.
+    #[must_use]
+    fn type_error_pathlike_str(type_name: &str) -> RunError {
+        SimpleException::new_msg(
+            ExcType::TypeError,
+            format!(
+                "argument should be a str or an os.PathLike object where __fspath__ returns a str, not '{type_name}'"
+            ),
+        )
+        .into()
+    }
+
     /// Creates the `dir_fd` converter TypeError:
     /// `argument should be integer or None, not {type}`
     #[must_use]
@@ -1897,6 +1912,16 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(ExcType::ZeroDivisionError, "division by zero")
     }
 
+    /// A user `__len__` returned a negative integer, including one beyond i64.
+    fn value_error_negative_len() -> RunError {
+        Self::value_error("__len__() should return >= 0")
+    }
+
+    /// An explicit `__bool__ = None` opts out of truth testing.
+    fn type_error_not_boolean(type_name: &str) -> RunError {
+        Self::type_error(format!("'{type_name}' cannot be interpreted as a boolean"))
+    }
+
     /// Creates an OverflowError for an int too large for an index-sized integer.
     ///
     /// This is CPython's `PyNumber_AsSsize_t` wording, used wherever a count or
@@ -2711,6 +2736,12 @@ pub(crate) trait ExcTypeExt: Sized {
         SimpleException::new_msg(ExcType::RePatternError, msg).into()
     }
 
+    /// The error for a regex subject that is neither a string nor a bytes-like object.
+    #[must_use]
+    fn re_subject_type(type_name: impl fmt::Display) -> RunError {
+        Self::type_error(format_args!("expected string or bytes-like object, got '{type_name}'"))
+    }
+
     /// Creates the mixed `str`/`bytes` error raised by regex matching.
     #[must_use]
     fn re_subject_mismatch(bytes_pattern: bool) -> RunError {
@@ -3462,18 +3493,21 @@ impl<'h> HeapRead<'h, ExceptionValue> {
         Some(CallResult::Value(value))
     }
 
-    /// Calls a method on this exception: only a `ValidationError` has any
-    /// (`errors()`, `error_count()`, `json()`); every other name is an
-    /// `AttributeError`.
-    pub fn py_call_attr(&self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
-        if let ExcData::Validation(data) = &self.get(vm.heap).data {
-            // The methods allocate while reading the payload, so they share their own handle.
-            let data = Arc::clone(data);
-            pydantic::errors::call_method(&data, attr, args, vm)
+    /// Share the payload so validation methods can allocate while reading it.
+    /// Host exceptions without structured data must fail before argument binding.
+    pub(crate) fn validation_data(
+        &self,
+        method: &str,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<(Arc<ValidationErrorData>, ArgValues)> {
+        let exc = self.get(vm.heap);
+        if let ExcData::Validation(data) = &exc.data {
+            Ok((Arc::clone(data), args))
         } else {
-            let type_name: &'static str = self.get(vm.heap).exc_type.into();
-            // drop-lint: ignore call args::ArgValues -- TODO: triage
-            Err(ExcType::attribute_error_method(type_name, attr, args, vm))
+            let type_name: &'static str = exc.exc_type.into();
+            args.drop_with(vm);
+            Err(ExcType::attribute_error(type_name, method))
         }
     }
 

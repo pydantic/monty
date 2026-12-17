@@ -81,9 +81,7 @@ pub(crate) enum OsPathFunctions {
     Splitroot = 30,
 }
 
-/// Creates the `os.path` module (named `posixpath`, as CPython's is).
-/// `os.create_module` hangs one off `os.path`; `import os.path` /
-/// `import posixpath` build their own.
+/// Creates the module shared by `os.path` and `posixpath`.
 pub fn create_module(vm: &mut VM<'_>) -> Module {
     /// Shorthand for the function-attribute entries in the table below.
     fn function(f: OsPathFunctions) -> Value {
@@ -490,7 +488,7 @@ struct CommonprefixArgs {
 fn commonprefix(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let CommonprefixArgs { m } = CommonprefixArgs::from_args(args, vm)?;
     defer_drop!(m, vm);
-    if !m.py_bool(vm)? {
+    if !m.py_bool_sync(vm)? {
         return Ok(Value::from_str("", vm.heap));
     }
     let first = m.py_getitem(&Value::Int(0), vm)?;

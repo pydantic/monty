@@ -1,4 +1,5 @@
 import _io
+import ast
 import asyncio
 import bisect
 import datetime
@@ -6,6 +7,9 @@ import decimal
 import fnmatch
 import functools
 import hashlib
+import html
+import html.entities
+import html.parser
 import io
 import itertools
 import json
@@ -892,6 +896,10 @@ assert_type(cast('list[int]', get_type_hints(annotated)), list[int])
 assert_type(this.s, str)
 assert_type(this.d, dict[str, str])
 
+# === ast ===
+
+assert_type(ast.literal_eval(node_or_string='[1, 2]'), Any)
+
 # === statistics ===
 
 assert_type(statistics.mean([1, 2, 3]), float)
@@ -953,3 +961,20 @@ assert_type(quopri.decodestring('caf=C3=A9'), bytes)
 assert_type(quopri.decodestring(b'a_b', header=True), bytes)
 assert_type(quopri.encode(BytesIO(b'x'), BytesIO(), quotetabs=False), None)
 assert_type(quopri.decode(BytesIO(b'x'), BytesIO(), header=True), None)
+# === html ===
+
+assert_type(html.escape('<a>', quote=False), str)
+assert_type(html.unescape('&amp;'), str)
+assert_type(html.entities.name2codepoint['amp'], int)
+assert_type(html.entities.html5['amp;'], str)
+
+
+class TagCollector(html.parser.HTMLParser):
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        assert_type(tag, str)
+
+
+collector = TagCollector(convert_charrefs=False)
+collector.feed('<p>')
+assert_type(collector.getpos(), tuple[int, int])
+assert_type(collector.get_starttag_text(), str | None)

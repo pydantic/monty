@@ -580,6 +580,20 @@ assert datetime.datetime(2024, 6, 15, 10, 30).date() == datetime.date(2024, 6, 1
 
 assert datetime.datetime(2024, 6, 15, 10, 30, 0, tzinfo=datetime.timezone.utc).timestamp() == 1718447400.0
 
+# Aware timestamps use the exact difference from the UTC epoch, even across an offset.
+_east = datetime.timezone(datetime.timedelta(hours=1))
+assert datetime.datetime(1969, 12, 31, 23, 59, 59, 999999, tzinfo=datetime.timezone.utc).timestamp() == -0.000001
+assert datetime.datetime(1970, 1, 1, 0, 59, 59, 999999, tzinfo=_east).timestamp() == -0.000001
+
+# Beyond 2**53 microseconds, converting either operand to float before division can lose a microsecond.
+_far = datetime.datetime(2300, 1, 1, microsecond=1, tzinfo=datetime.timezone.utc)
+_elapsed = _far - datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+_second = datetime.timedelta(seconds=1)
+assert _far.timestamp() == 10413792000.000002
+assert _elapsed.total_seconds() == 10413792000.000002
+assert _elapsed / _second == 10413792000.000002
+assert _second / _elapsed == 1_000_000 / 10413792000000001
+
 # === timedelta * int ===
 
 assert datetime.timedelta(days=1) * 7 == datetime.timedelta(days=7)
@@ -1341,10 +1355,68 @@ try:
 except TypeError as e:
     assert str(e) == "'str' object cannot be interpreted as an integer", f'dt.replace bad type: {e}'
 
-# NOTE: CPython's datetime.replace() accepts positional args (year, month,
-# day, ...). Monty's existing implementation rejects all positional args for
-# replace(); that divergence pre-dates the FromArgs migration and is not
-# regression-tested here because it is CPython-incompatible.
+# datetime.replace: positional and mixed positional/keyword arguments
+pos_dt = datetime.datetime(2024, 6, 15, 10, 30, 45, 123456)
+assert pos_dt.replace(2025) == datetime.datetime(2025, 6, 15, 10, 30, 45, 123456)
+assert pos_dt.replace(2025, 3, 20) == datetime.datetime(2025, 3, 20, 10, 30, 45, 123456)
+assert pos_dt.replace(2025, 3, hour=8) == datetime.datetime(2025, 3, 15, 8, 30, 45, 123456)
+assert pos_dt.replace(2025, 2, 3, 4, 5, 6, 7, datetime.timezone.utc) == datetime.datetime(
+    2025, 2, 3, 4, 5, 6, 7, tzinfo=datetime.timezone.utc
+)
+assert pos_dt.replace(tzinfo=datetime.timezone.utc).replace(2025, 2, 3, 4, 5, 6, 7, None) == datetime.datetime(
+    2025, 2, 3, 4, 5, 6, 7
+)
+assert pos_dt.replace(2025, fold=1) == datetime.datetime(2025, 6, 15, 10, 30, 45, 123456)
+
+try:
+    pos_dt.replace(fold=2)
+    assert False, 'datetime.replace(fold=2) should raise ValueError'
+except ValueError as e:
+    assert str(e) == 'fold must be either 0 or 1, not 2'
+
+try:
+    pos_dt.replace(2025, 2, 3, 4, 5, 6, 7, None, 1)
+    assert False, 'datetime.replace with 9 positional args should raise TypeError'
+except TypeError as e:
+    assert str(e) == 'replace() takes at most 8 positional arguments (9 given)'
+
+try:
+    pos_dt.replace(2025, 2, 3, 4, 5, 6, 7, None, fold=0, badkw=1)
+    assert False, 'datetime.replace with 10 total args should raise TypeError'
+except TypeError as e:
+    assert str(e) == 'replace() takes at most 9 arguments (10 given)'
+
+try:
+    pos_dt.replace(2025, year=2026)
+    assert False, 'datetime.replace with duplicate year should raise TypeError'
+except TypeError as e:
+    assert str(e) == "argument for replace() given by name ('year') and position (1)"
+
+# time.replace: positional and mixed positional/keyword arguments
+pos_t = datetime.time(1, 2, 3, 4)
+assert pos_t.replace(5) == datetime.time(5, 2, 3, 4)
+assert pos_t.replace(5, 6, fold=1) == datetime.time(5, 6, 3, 4, fold=1)
+assert pos_t.replace(5, 6, fold=1).fold == 1
+assert pos_t.replace(5, 6, 7, 8, datetime.timezone.utc) == datetime.time(5, 6, 7, 8, tzinfo=datetime.timezone.utc)
+assert pos_t.replace(tzinfo=datetime.timezone.utc).replace(5, 6, 7, 8, None) == datetime.time(5, 6, 7, 8)
+
+try:
+    pos_t.replace(5, 6, 7, 8, None, 1)
+    assert False, 'time.replace with 6 positional args should raise TypeError'
+except TypeError as e:
+    assert str(e) == 'replace() takes at most 5 positional arguments (6 given)'
+
+try:
+    pos_t.replace(5, 6, 7, 8, None, fold=0, badkw=1)
+    assert False, 'time.replace with 7 total args should raise TypeError'
+except TypeError as e:
+    assert str(e) == 'replace() takes at most 6 arguments (7 given)'
+
+try:
+    pos_t.replace(5, hour=6)
+    assert False, 'time.replace with duplicate hour should raise TypeError'
+except TypeError as e:
+    assert str(e) == "argument for replace() given by name ('hour') and position (1)"
 
 # date.replace: day as wrong type
 base_date = datetime.date(2024, 6, 15)
@@ -1353,6 +1425,21 @@ try:
     assert False, 'date.replace(day=str) should raise TypeError'
 except TypeError as e:
     assert str(e) == "'str' object cannot be interpreted as an integer", f'date.replace bad type: {e}'
+
+# date.replace and datetime.replace read each field as a C int, like their constructors
+for replace, kwargs in [
+    (base_date.replace, {'year': 2**31}),
+    (base_date.replace, {'month': -(2**31) - 1}),
+    (base_date.replace, {'day': 2**100}),
+    (base_dt.replace, {'hour': 2**31}),
+    (base_dt.replace, {'microsecond': -(2**63)}),
+    (base_dt.replace, {'year': 2**100}),
+]:
+    try:
+        replace(**kwargs)
+        assert False, 'expected OverflowError'
+    except OverflowError as e:
+        assert str(e) == 'Python int too large to convert to C int'
 
 # datetime constructor: missing required positional (yields a precise message,
 # shared with CPython's `PyArg_ParseTupleAndKeywords`)

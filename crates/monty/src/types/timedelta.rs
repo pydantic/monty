@@ -13,7 +13,7 @@ use std::{
 
 use jiff::SignedDuration;
 use monty_macros::pyattrs;
-use monty_types::MontyTimeDelta;
+use monty_types::{MontyTimeDelta, ResourceTracker};
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{Signed, ToPrimitive, Zero};
@@ -136,10 +136,15 @@ pub(crate) fn total_microseconds(delta: &TimeDelta) -> i128 {
     delta.0.as_micros()
 }
 
-/// Returns the duration as total whole seconds plus fractional microseconds.
-#[must_use]
-pub(crate) fn total_seconds(delta: &TimeDelta) -> f64 {
-    total_microseconds(delta) as f64 / (MICROSECONDS_PER_SECOND as f64)
+/// Divides two microsecond counts with a single rounding, as CPython's integer division does.
+///
+/// The caller has checked for a zero divisor. Keep the common case allocation-free when
+/// both counts are exactly representable as floats.
+pub(crate) fn microsecond_ratio(lhs: i128, rhs: i128, tracker: &ResourceTracker) -> RunResult<f64> {
+    if lhs.unsigned_abs() <= 1 << f64::MANTISSA_DIGITS && rhs.unsigned_abs() <= 1 << f64::MANTISSA_DIGITS {
+        return Ok(lhs as f64 / rhs as f64);
+    }
+    long_int::bigint_true_divide(&BigInt::from(lhs), &BigInt::from(rhs), tracker)
 }
 
 /// Returns total seconds only when exact (no microseconds), otherwise `None`.
@@ -446,8 +451,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TimeDelta> {
         ))
     }
 
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(total_microseconds(self.get(vm.heap)) != 0)
+    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        Ok(CallResult::Value(Value::Bool(
+            total_microseconds(self.get(vm.heap)) != 0,
+        )))
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -545,7 +552,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TimeDelta> {
     fn py_truediv_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         // `td / td` is a plain ratio, so it yields a float rather than a duration.
         if let Some(rhs) = rhs_microseconds(other, vm)? {
-            let ratio = total_microseconds(self.get(vm.heap)) as f64 / rhs as f64;
+            let ratio = microsecond_ratio(total_microseconds(self.get(vm.heap)), rhs, vm.heap.tracker())?;
             return Ok(Some(Value::Float(ratio)));
         }
         let divisor = match other {
@@ -630,7 +637,8 @@ impl<'heap> PyAttrs<'heap> for PyTimeDeltaImpl {
     ) -> RunResult<Value> {
         let td = *value.get(vm.heap);
         args.check_zero_args("timedelta.total_seconds", vm.heap)?;
-        Ok(Value::Float(total_seconds(&td)))
+        let seconds = microsecond_ratio(total_microseconds(&td), MICROSECONDS_PER_SECOND, vm.heap.tracker())?;
+        Ok(Value::Float(seconds))
     }
 
     #[pyvalue(Min)]

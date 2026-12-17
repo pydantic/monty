@@ -1047,6 +1047,62 @@ fn layout_edits_load_older_encodings() {
     }
 }
 
+/// Native and vendored modules keep their session identity through a dump.
+#[test]
+fn cached_modules_survive_a_dump() {
+    let mut repl = MontyRepl::new("imports.py", ResourceTracker::default(), CompileOptions::default());
+    repl.feed_run(
+        r"import posixpath
+import os
+import sys
+import fnmatch
+sys.argv.append('--flag')
+assert fnmatch.fnmatch(b'a.py', b'*.py')",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+    let bytes = dump("imports.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("dump was idle");
+    };
+    restored
+        .feed_run(
+            r"import posixpath as path_again
+import os.path as dotted
+import sys as sys_again
+import fnmatch as fnmatch_again
+assert path_again is posixpath
+assert dotted is os.path is posixpath
+assert sys_again is sys
+assert sys_again.argv == ['imports.py', '--flag']
+assert fnmatch_again is fnmatch
+assert fnmatch_again.fnmatch(b'a.py', b'*.py')",
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+}
+
+/// `fnmatch_v17.bin` was written by v1.7.0 with a saved native callable and its `id()`.
+#[test]
+fn legacy_native_fnmatch_alias_survives_vendoring() {
+    let bytes = include_bytes!("fixtures/fnmatch_v17.bin");
+    let Session::Idle(mut repl) = Dump::load(bytes).unwrap().state else {
+        panic!("dump was idle");
+    };
+    repl.feed_run(
+        r"import fnmatch
+assert id(old_match) == old_id
+assert old_match(b'a.py', b'*.py')
+assert fnmatch.fnmatch is not old_match
+assert fnmatch.filterfalse(['a.py', 'b.txt'], '*.py') == ['b.txt']",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
+}
+
 /// Legacy wall-clock snapshots retain consumed time across a resume.
 #[test]
 fn legacy_wall_clock_snapshot_preserves_consumption() {
@@ -1242,4 +1298,27 @@ fn legacy_classes_default_to_descriptor_lookup() {
         vec![],
         PrintWriter::Disabled,
     ).unwrap();
+}
+
+#[test]
+fn unicode_string_access_caches_rebuild_after_dump() {
+    let mut repl = MontyRepl::new("strings.py", ResourceTracker::default(), CompileOptions::default());
+    let setup = "text = 'aé中🐍' * 4096\nfor i in range(1000):\n    assert text[(i * 7919) % len(text)] == 'aé中🐍'[(i * 7919) % 4]\n";
+    repl.feed_run(setup, vec![], PrintWriter::Stdout).unwrap();
+    let bytes = dump("strings.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("expected idle session");
+    };
+    restored.feed_run("for i in range(1000):\n    assert text[(i * 7919) % len(text)] == 'aé中🐍'[(i * 7919) % 4]\nassert len(text) == 16384\nassert text[-2] == '中'\nassert text.find('中🐍', 100) == 102\nassert text.rfind('中🐍') == 16382\n", vec![], PrintWriter::Stdout).unwrap();
+    let after = dump("strings.py", None, &[], SessionRef::Idle(&restored)).unwrap();
+    let Session::Idle(mut restored_again) = Dump::load(&after).unwrap().state else {
+        panic!("expected idle session after rebuilding the cursor");
+    };
+    restored_again
+        .feed_run(
+            "assert text[8190:8194] == '中🐍aé'\nassert text.find('中🐍', 8190) == 8190\n",
+            vec![],
+            PrintWriter::Stdout,
+        )
+        .unwrap();
 }

@@ -322,14 +322,11 @@
 "test.test_bisect.TestInsortPython.test_vsBuiltinSort_userlist" = "Duplicates the C case on Monty."
 
 [suites."test_bool.py".exclude]
-"test.test_bool.BoolTest.test_blocked" = "Monty does not treat __bool__ or __len__ set to None as disabling the protocol."
-"test.test_bool.BoolTest.test_bool_called_at_least_once" = "Monty folds the truth test in `if x or True` without invoking __bool__."
 "test.test_bool.BoolTest.test_bool_new" = "Monty does not expose bool.__new__."
-"test.test_bool.BoolTest.test_convert_to_bool" = "Monty coerces non-bool return values from __bool__ and does not allow subclassing int."
+"test.test_bool.BoolTest.test_convert_to_bool" = "Monty does not allow subclassing int."
 "test.test_bool.BoolTest.test_fileclosed" = "Requires CPython os_helper and a writable fixture directory."
 "test.test_bool.BoolTest.test_from_bytes" = "Monty does not expose bool.from_bytes."
 "test.test_bool.BoolTest.test_invert_warnings" = "Monty does not emit DeprecationWarning for bool inversion."
-"test.test_bool.BoolTest.test_len_when_bool_raises_attributeerror" = "Monty does not fall back to __len__ when a __bool__ descriptor raises AttributeError."
 "test.test_bool.BoolTest.test_marshal" = "Monty does not provide marshal."
 "test.test_bool.BoolTest.test_pickle" = "Monty does not provide pickle."
 "test.test_bool.BoolTest.test_picklevalues" = "Monty does not provide pickle."
@@ -417,16 +414,18 @@
 "test.test_dictviews.DictSetTest.test_keys_intersection_with_set_subclass" = "Monty does not support subclassing set."
 "test.test_dictviews.DictSetTest.test_pickle" = "Monty does not provide pickle."
 
+[suites."test_difflib.py".exclude]
+"test.test_difflib.TestBytes.test_byte_content" = "Monty cannot decode non-ASCII bytes with the surrogateescape handler diff_bytes uses (see limitations/encoding.md)."
+"test.test_difflib.TestBytes.test_byte_filenames" = "Monty cannot decode non-ASCII bytes with the surrogateescape handler diff_bytes uses (see limitations/encoding.md)."
+"test.test_difflib.TestSFpatches.test_recursion_limit" = "Monty does not provide sys.getrecursionlimit() (see limitations/sys.md)."
+"test.test_difflib.TestOutputFormat.test_unified_diff_colored_output" = "The vendored difflib never colours unified_diff() output (see limitations/modules.md)."
+"test.test_difflib.TestSFpatches.test_make_file_iso88591_charset" = "Monty does not provide the iso-8859-1 codec (see limitations/encoding.md)."
+
 [suites."test_errno.py".exclude]
 "test.test_errno.ErrorcodeTests.test_attributes_in_errorcode" = "Monty modules do not expose __dict__."
 
 [suites."test_fnmatch.py".exclude]
-"test.test_fnmatch.FilterFalseTestCase.test_case" = "Monty does not implement fnmatch.filterfalse."
-"test.test_fnmatch.FilterFalseTestCase.test_filterfalse" = "Monty does not implement fnmatch.filterfalse."
-"test.test_fnmatch.FilterFalseTestCase.test_mix_bytes_str" = "Monty does not implement fnmatch.filterfalse."
-"test.test_fnmatch.FilterFalseTestCase.test_sep" = "Monty does not implement fnmatch.filterfalse."
 "test.test_fnmatch.FnmatchTestCase.test_warnings" = "Monty does not provide the warnings module."
-"test.test_fnmatch.TranslateTestCase.test_star_indices_locations" = "Monty does not expose the private fnmatch._translate helper."
 
 [suites."test_heapq.py".exclude]
 "test.test_heapq.TestErrorHandlingPython.test_cmp_err" = "User comparison dunders are not dispatched (see limitations/classes.md)."
@@ -699,8 +698,6 @@
 "test.test_operator.PyOperatorTestCase.test_methodcaller_cyclic_gc" = "Monty does not provide the weakref module."
 "test.test_operator.PyOperatorTestCase.test_methodcaller_signature" = "Monty does not provide inspect."
 "test.test_operator.PyOperatorTestCase.test_ne" = "User __ne__ is not dispatched (see limitations/classes.md)."
-"test.test_operator.PyOperatorTestCase.test_not_" = "User __bool__ is not dispatched (see limitations/classes.md)."
-"test.test_operator.PyOperatorTestCase.test_truth" = "User __bool__ is not dispatched (see limitations/classes.md)."
 "test.test_operator.PyPyOperatorPickleTestCase.test_attrgetter" = "Monty does not provide the pickle module."
 "test.test_operator.PyPyOperatorPickleTestCase.test_itemgetter" = "Monty does not provide the pickle module."
 "test.test_operator.PyPyOperatorPickleTestCase.test_methodcaller" = "Monty does not provide the pickle module."
@@ -937,3 +934,9 @@
 [suites."test_unicode_identifiers.py".exclude]
 "test.test_unicode_identifiers.PEP3131Test.test_invalid" = "Monty reports different syntax error messages and does not expose their position attributes."
 "test.test_unicode_identifiers.PEP3131Test.test_non_bmp_normalized" = "Monty does not implement dir()."
+
+[suites."test_htmlparser.py".exclude]
+"test.test_htmlparser.HTMLParserTestCase.test_eof_no_quadratic_complexity" = "CPython skips it without the cpu resource."
+"test.test_htmlparser.HTMLParserTestCase.test_incremental_no_quadratic_complexity" = "CPython skips it without the cpu resource."
+"test.test_htmlparser.HTMLParserTestCase.test_invalid_nonascii_closing_tag" = "Monty ignores re.ASCII, so an IGNORECASE end-tag pattern matches non-ASCII case variants such as 'ſ'."
+"test.test_htmlparser.TestInheritance.test_base_class_methods_called" = "Monty does not provide unittest.mock."

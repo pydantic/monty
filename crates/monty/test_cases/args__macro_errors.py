@@ -302,6 +302,37 @@ try:
 except TypeError as e:
     assert str(e) == 'int() takes at most 2 keyword arguments (3 given)', f'vectorcall-atmost-kw: {e}'
 
+# === at_most_total: str/bytes split, rsplit, replace, bytes.splitlines ===
+for call, expected in [
+    (lambda: 'a'.split(',', 1, 2), 'split() takes at most 2 arguments (3 given)'),
+    (lambda: 'a'.split(',', 1, bogus=1), 'split() takes at most 2 arguments (3 given)'),
+    (lambda: 'a'.split(',', 1, maxsplit=2), 'split() takes at most 2 arguments (3 given)'),
+    (lambda: 'a'.split(sep=',', maxsplit=1, bogus=1), 'split() takes at most 2 keyword arguments (3 given)'),
+    (lambda: 'a'.rsplit(',', 1, 2), 'rsplit() takes at most 2 arguments (3 given)'),
+    (lambda: 'a'.rsplit(',', 1, bogus=1), 'rsplit() takes at most 2 arguments (3 given)'),
+    (lambda: 'a'.rsplit(sep=',', maxsplit=1, bogus=1), 'rsplit() takes at most 2 keyword arguments (3 given)'),
+    (lambda: 'a'.replace('b', 'c', 1, 2), 'replace() takes at most 3 arguments (4 given)'),
+    (lambda: 'a'.replace('b', 'c', 1, bogus=1), 'replace() takes at most 3 arguments (4 given)'),
+    (lambda: 'a'.replace('b', 'c', 1, count=2), 'replace() takes at most 3 arguments (4 given)'),
+    (lambda: 'a'.replace(count=1, a=2, b=3, c=4), 'replace() takes at most 3 keyword arguments (4 given)'),
+    (lambda: b'a'.split(b',', 1, 2), 'split() takes at most 2 arguments (3 given)'),
+    (lambda: b'a'.split(b',', 1, bogus=1), 'split() takes at most 2 arguments (3 given)'),
+    (lambda: b'a'.split(b',', 1, maxsplit=2), 'split() takes at most 2 arguments (3 given)'),
+    (lambda: b'a'.split(sep=b',', maxsplit=1, bogus=1), 'split() takes at most 2 keyword arguments (3 given)'),
+    (lambda: b'a'.rsplit(b',', 1, 2), 'rsplit() takes at most 2 arguments (3 given)'),
+    (lambda: b'a'.rsplit(b',', 1, bogus=1), 'rsplit() takes at most 2 arguments (3 given)'),
+    (lambda: b'a'.rsplit(sep=b',', maxsplit=1, bogus=1), 'rsplit() takes at most 2 keyword arguments (3 given)'),
+    (lambda: b'a'.splitlines(True, False), 'splitlines() takes at most 1 argument (2 given)'),
+    (lambda: b'a'.splitlines(True, bogus=1), 'splitlines() takes at most 1 argument (2 given)'),
+    (lambda: b'a'.splitlines(True, keepends=False), 'splitlines() takes at most 1 argument (2 given)'),
+    (lambda: b'a'.splitlines(keepends=True, bogus=1), 'splitlines() takes at most 1 keyword argument (2 given)'),
+]:
+    try:
+        call()
+        assert False, f'expected TypeError: {expected}'
+    except TypeError as e:
+        assert str(e) == expected, (str(e), expected)
+
 # === Python: sorted() positional-arity wording (PyArg_UnpackTuple style) ===
 # `builtin_sorted` manually checks the positional iterator length and
 # emits CPython's `"sorted expected N argument(s), got M"` wording before

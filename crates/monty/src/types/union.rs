@@ -20,7 +20,7 @@ use crate::{
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapPayload},
     intern::StaticStrings,
     types::{
-        LazyHeapSet, PyTrait, Tuple, TupleVec, Type, TypeRef, generic_alias::repr_type_arg, list::repr_should_truncate,
+        LazyHeapSet, PyTrait, Tuple, TupleVec, Type, TypeRef, generic_alias::repr_type_arg, repr::repr_should_truncate,
         str::PyStr,
     },
     value::{VALUE_SIZE, Value},

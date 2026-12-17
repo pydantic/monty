@@ -35,9 +35,9 @@ impl<'h> PyAttrs<'h> for Object {
         Value::from(BuiltinsFunctions::ObjectSetattr)
     }
 
-    #[pyvalue(DunderNew)]
-    fn __new__(_vm: &mut VM<'_>) -> Value {
-        Value::from(BuiltinsFunctions::ObjectNew)
+    #[pystaticmethod(DunderNew)]
+    fn __new__(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+        builtin_object_new(vm, args)
     }
 
     #[pyvalue(DunderInit)]

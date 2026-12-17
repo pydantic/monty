@@ -11,7 +11,7 @@ use monty_types::{
     unstable::{ClassEq, ClassHash, ClassTypeNode},
 };
 
-use super::{Dict, LazyHeapSet, PyTrait, list::repr_should_truncate};
+use super::{Dict, LazyHeapSet, PyTrait, repr::repr_should_truncate};
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
@@ -171,11 +171,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClass> {
     /// compares class id + attrs, and attrs are mutable).
     fn py_hash(&self, _vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         Ok(None)
-    }
-
-    fn py_bool(&self, _vm: &mut VM<'h>) -> RunResult<bool> {
-        // Host class instances are always truthy (like Python objects)
-        Ok(true)
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -520,10 +515,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClassType> {
         let mut hasher = DefaultHasher::new();
         self.get(vm.heap).type_id.hash(&mut hasher);
         Ok(Some(HashValue::new(hasher.finish())))
-    }
-
-    fn py_bool(&self, _vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(true)
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {

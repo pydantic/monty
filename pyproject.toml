@@ -351,7 +351,7 @@ exclude = [
 
 [tool.codespell]
 # Ref: https://github.com/codespell-project/codespell#using-a-config-file
-ignore-words-list = 'crate,NotIn,assertIn,ser,IST,Nd,afterAll,beforeAll,deques,wit,acount'
+ignore-words-list = 'crate,NotIn,notin,assertIn,ser,IST,Nd,afterAll,beforeAll,deques,wit,acount'
 skip = [
     "Cargo.lock",
     "crates/monty-js/package-lock.json",
@@ -364,7 +364,7 @@ skip = [
     "crates/monty/stdlib/*",
     "crates/monty-datatest/vendor/cpython/work/*",
     "crates/monty-datatest/vendor/cpython/patches/*",
-    "crates/monty/src/types/str.rs",
+    "crates/monty/src/types/str/mod.rs",
 ]
 
 [tool.inline-snapshot]

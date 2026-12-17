@@ -17,8 +17,14 @@ archive_sha256 = "0b5aa12cf0166e778fb3968137d6232ab888371ba84384fa384e75aaa9d0c4
 
 # Paths under CPython's `Lib/`; `pkg/__init__.py` makes `pkg` a package.
 files = [
+    "_markupbase.py",
     "colorsys.py",
+    "difflib.py",
+    "fnmatch.py",
     "heapq.py",
+    "html/__init__.py",
+    "html/entities.py",
+    "html/parser.py",
     "io.py",
     "keyword.py",
     "operator.py",
@@ -48,10 +54,13 @@ suites = [
     "test_defaultdict.py",
     "test_dictcomps.py",
     "test_dictviews.py",
+    "test_difflib.py",
     "test_errno.py",
     "test_fnmatch.py",
     "test_generator_stop.py",
     "test_heapq.py",
+    "test_html.py",
+    "test_htmlparser.py",
     "test_int_literal.py",
     "test_io/test_memoryio.py",
     "test_json/test_decode.py",
