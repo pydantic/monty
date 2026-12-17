@@ -84,6 +84,9 @@ Report these privately, as described in [SECURITY.md](https://github.com/pydanti
     - host-side conversion or mount work out of proportion to its input;
     - an unmodified snapshot that, once restored, runs under a looser host-side limit than the stricter of its saved
         limit and the restoring checkout's ([snapshots](architecture.md#deserializing-snapshots)).
+- **Malicious worker messages.** A message from a worker, malformed or breaking the protocol's rules, that causes
+    one of the escapes or host-side failures above.
+    Where a report first needs control of the worker, [the score](#how-we-score) reflects that.
 - **Information disclosure.** A host path, host environment value or another session's data reaching the sandbox
     unasked.
 - **Remote transport.** A remote pool accepting a certificate it should refuse
@@ -97,7 +100,6 @@ Open a public issue for these.
     included, and worker panics and aborts.
     If you run Monty in-process, without a separate worker subprocess, crashes are a bug but not a security vulnerability.
 - **A memory leak or Rust panic** that cannot lead to undefined behaviour.
-- **Malformed frames from a worker already taken over**; the takeover is the vulnerability.
 - **Documentation** that promises more than the code does, and examples or snippets that misuse an API.
 - **CPython divergences** not recorded in [limitations](../limitations/index.md).
 - **The repository's CI, `Makefile` and developer scripts.**
