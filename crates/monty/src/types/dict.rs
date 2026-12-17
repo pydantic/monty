@@ -583,11 +583,19 @@ impl Dict {
     /// This is an O(1) lookup that doesn't require mutable heap access.
     /// Only works for string keys - returns None if the key is not found.
     pub fn get_by_str(&self, key_str: &str, heap: &Heap, interns: &Interns) -> Option<&Value> {
-        // Compute hash for the string key
         let mut hasher = DefaultHasher::new();
         key_str.hash(&mut hasher);
-        let hash = hasher.finish();
+        self.get_by_str_with_hash(key_str, hasher.finish(), heap, interns)
+    }
 
+    /// [`get_by_str`](Self::get_by_str) with `key_str`'s Python string hash already computed.
+    pub(crate) fn get_by_str_with_hash(
+        &self,
+        key_str: &str,
+        hash: u64,
+        heap: &Heap,
+        interns: &Interns,
+    ) -> Option<&Value> {
         self.table
             .find(hash, |entry| json_key_equals_str(&entry.key, key_str, heap, interns))
             .map(|slot| &self.table.entry(&slot).value)
