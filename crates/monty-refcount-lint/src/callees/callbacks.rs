@@ -6,7 +6,7 @@ use std::{
 
 use regex::Regex;
 
-use super::{Bindings, Callees, call_stem, lookup, matches_name};
+use super::{Bindings, Callees, call_stem, constructors::Variant, lookup, matches_name};
 use crate::{
     Block, Body, Call, EdgeKind, Mir, Operand, OperandKind, Statement, StatementKind,
     flow::{local_mentions, normal_targets},
@@ -21,7 +21,9 @@ static CLOSURE_TYPE: LazyLock<Regex> = LazyLock::new(|| regex(r"\A\{closure@[^}]
 static OPTIONAL_CALLBACK: LazyLock<Regex> =
     LazyLock::new(|| regex(r"\A(?:std::option::)?Option::<.+>::(?:map|unwrap_or_else)::<.+>\z"));
 static PAYLOAD_ADAPTER: LazyLock<Regex> = LazyLock::new(|| {
-    regex(r"\A(?:(?:std::result::)?Result|(?:std::option::)?Option)::<.+>::(map|and_then|unwrap_or_else)::<.+>\z")
+    regex(
+        r"\A(?:(?:std::result::)?Result|(?:std::option::)?Option)::<.+>::(map|map_err|and_then|unwrap_or_else)::<.+>\z",
+    )
 });
 static BOX_NEW: LazyLock<Regex> = LazyLock::new(|| regex(r"\A(?:std::boxed::)?Box::<.+>::new\z"));
 static OPTION_SOME: LazyLock<Regex> = LazyLock::new(|| regex(r"\A(?:std::option::)?Option::<.+>::Some\z"));
@@ -364,6 +366,50 @@ impl<'a> Callees<'a> {
             && candidates.next().is_none()
     }
 
+    /// The mapper is the enum variant's function item. Its MIR moves the whole error
+    /// into the returned variant; the source error need not be known plain.
+    fn maps_error_to_variant(
+        &self,
+        call: &Call<'_>,
+        item: &str,
+        source: &str,
+        destination: &str,
+        owners: &Owners,
+    ) -> bool {
+        let Some(&Variant {
+            parameter: param,
+            result,
+            qualified,
+        }) = self.variants.get(item)
+        else {
+            return false;
+        };
+        let Some((ok, err)) = result_args(source) else {
+            return false;
+        };
+        let Some((next_ok, next_err)) = result_args(destination) else {
+            return false;
+        };
+        let Some((head, args)) = call.callee.split_once("::<") else {
+            return false;
+        };
+        let Some((receiver, method)) = split_top_level(args, ">") else {
+            return false;
+        };
+        let Some((call_ok, call_err)) = split_top_level(receiver, ",") else {
+            return false;
+        };
+        matches!(head, "Result" | "std::result::Result")
+            && call_err == param
+            && same_spelling(err, param)
+            && method == format!("::map_err::<{result}, fn({param}) -> {result} {{{item}}}>")
+            && same_spelling(call_ok, ok)
+            && same_spelling(call_ok, next_ok)
+            && same_spelling(ok, next_ok)
+            && same_spelling(next_err, qualified)
+            && owners.may_own(next_err, false)
+    }
+
     pub(crate) fn follows_mapper(
         &self,
         mir: &Mir<'a>,
@@ -386,6 +432,9 @@ impl<'a> Callees<'a> {
             return false;
         }
         let method = &adapter[1];
+        if method == "map_err" {
+            return self.maps_error_to_variant(invoke, mapper.text, ty, destination, owners);
+        }
         let (payload, output) =
             if invoke.callee.starts_with("Option::") || invoke.callee.starts_with("std::option::Option::") {
                 if method == "unwrap_or_else" {

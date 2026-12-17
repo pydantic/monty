@@ -168,7 +168,10 @@ impl Owners {
             if self.spellings.contains(name) || self.spellings.contains(basename(name)) {
                 return Ownership::Owner;
             }
-            if container(name) || guarded(name) || self.payload_products.contains(name) {
+            if container(name)
+                || guarded(name)
+                || self.payload_products.contains(name) && split_top_level(arguments, ",").is_none()
+            {
                 let payload = fields(arguments, ",")
                     .filter(|t| !t.starts_with('\''))
                     .map(|t| self.classify(t, guards))

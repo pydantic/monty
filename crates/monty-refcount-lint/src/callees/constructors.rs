@@ -5,11 +5,45 @@ use std::{
 
 use super::{Bindings, Callees, Signature, call_stem};
 use crate::{
-    Body, BodyKind, Mir, Statement, StatementKind,
+    Body, BodyKind, BodyView, Mir, Statement, StatementKind,
     flow::local_mentions,
     syntax::{copied_local, fields},
     types::{Owners, generic, is_local, same_spelling, signature},
 };
+
+/// A unary variant constructor whose only assignment moves the parameter into `_0`.
+#[derive(Clone, Copy)]
+pub(super) struct Variant<'a> {
+    pub(super) parameter: &'a str,
+    pub(super) result: &'a str,
+    pub(super) qualified: &'a str,
+}
+
+impl<'a> Variant<'a> {
+    pub(super) fn from_body(view: BodyView<'_, 'a>, name: &str, params: &[&'a str], result: &'a str) -> Option<Self> {
+        let [parameter] = params else { return None };
+        let [block] = view.blocks() else { return None };
+        let [assign, ret] = view.mir.rows(block) else {
+            return None;
+        };
+        let StatementKind::Assign { place: "_0", value } = assign.kind else {
+            return None;
+        };
+        let qualified = view.mir.locals[view.body.locals.clone()]
+            .iter()
+            .find(|l| l.name == "_0")?
+            .ty;
+        (name.rsplit_once("::")?.0 == result
+            && value.strip_prefix(name) == Some("(move _1)")
+            && ret.text == "return;"
+            && same_spelling(qualified, result))
+        .then_some(Self {
+            parameter,
+            result,
+            qualified,
+        })
+    }
+}
 
 impl<'a> Signature<'a> {
     fn identity_target(&self) -> Option<&'a str> {
@@ -24,8 +58,14 @@ impl<'a> Signature<'a> {
 }
 
 impl<'a> Callees<'a> {
-    /// A single-block constructor storing its sole generic argument directly in the return value.
-    pub(crate) fn index_payload_constructors(&mut self, mir: &Mir<'a>, owners: &mut Owners) {
+    /// A bounded cleanup impl or a constructor storing its sole argument supplies positive
+    /// evidence about the payload, not proof that it is the product's only owning field.
+    pub(crate) fn index_payload_products(&mut self, mir: &Mir<'a>, owners: &mut Owners) {
+        owners.payload_products.extend(
+            self.unary_cleanup
+                .iter()
+                .filter_map(|(&head, rule)| rule.map(|_| head.to_owned())),
+        );
         let mut seen = HashSet::new();
         let declared: HashMap<_, _> = self.signatures.iter().map(|sig| (sig.name, &sig.vars)).collect();
         for body in &mir.bodies {

@@ -199,7 +199,7 @@ pub fn scan_checked(
     let whole_crate = mode == ScanMode::WholeCrate;
     let mut callees = whole_crate.then(|| Callees::collect(mir));
     if let Some(callees) = &mut callees {
-        callees.index_payload_constructors(mir, &mut owners);
+        callees.index_payload_products(mir, &mut owners);
     }
     if transfers {
         let mut add = |owners: &mut Owners, discovered: BTreeSet<_>| {
@@ -632,6 +632,15 @@ impl<'m> Verifier<'m> {
             return;
         }
         let operation = if let Some(call) = call {
+            if call.callee.ends_with("::drop_with")
+                && let Some(instance) = self
+                    .callees
+                    .as_ref()
+                    .and_then(|c| c.cleanup_instance(mir, call, locals, &self.owners))
+                && self.active_type.as_ref().is_none_or(|ty| *ty == instance.witness)
+            {
+                self.pending.borrow_mut().insert(instance);
+            }
             let destination = place_type(call.destination, locals);
             if primitive_effect(mir, call, locals)
                 .is_some_and(|op| op == Effect::Swap || self.owners.may_own(&destination, true))

@@ -139,6 +139,79 @@ fn scans_rustc_emitted_context_owners_and_discards() {
 }
 
 #[test]
+fn cleanup_impl_checks_the_bound_payload_inside_the_body() {
+    let dir = tempdir().unwrap();
+    let source = dir.path().join("bag.rs");
+    let output = dir.path().join("bag.mir");
+    let program = r"
+pub trait DropWithContext<C> { fn drop_with(self, ctx: &mut C); }
+pub struct Owner(pub String);
+impl DropWithContext<()> for Owner { fn drop_with(self, _: &mut ()) { std::mem::forget(self); } }
+pub struct Bag<U> { value: U }
+impl<C, U: DropWithContext<C>> DropWithContext<C> for Bag<U> {
+    fn drop_with(self, ctx: &mut C) { self.value.drop_with(ctx); }
+}
+pub fn release(b: Bag<Owner>) { b.drop_with(&mut ()); }
+pub fn release_again(b: Bag<Owner>) { b.drop_with(&mut ()); }
+pub fn lose(_: Bag<Owner>) {}
+pub fn unrelated<U>(value: U) { drop(value); }
+";
+    let compile = |program: &str| {
+        fs::write(&source, program).unwrap();
+        assert!(
+            Command::new("rustc")
+                .args(["--crate-type=lib", "--emit=mir", "-o"])
+                .arg(&output)
+                .arg(&source)
+                .status()
+                .unwrap()
+                .success()
+        );
+        fs::read_to_string(&output).unwrap()
+    };
+    let check = |text: &str, policy: &str| {
+        scan(&Mir::parse(text).unwrap(), policy, ScanMode::WholeCrate, false)
+            .unwrap()
+            .into_iter()
+            .map(|f| (f.operation, f.ty))
+            .collect::<Vec<_>>()
+    };
+    let policy = "owned = ['Owner']\ncalls = ['<.+ as DropWithContext<.+>>::drop_with']";
+    let good = check(&compile(program), policy);
+    assert_eq!(
+        good,
+        [
+            ("std::mem::forget".into(), "Owner".into()),
+            ("drop".into(), "Bag<Owner>".into())
+        ]
+    );
+    let broken = program.replace("self.value.drop_with(ctx)", "{ let _ = ctx; drop(self.value) }");
+    let text = compile(&broken);
+    assert_eq!(
+        check(&text, policy).strip_prefix(good.as_slice()).unwrap(),
+        [("std::mem::drop".into(), "U".into())]
+    );
+
+    let start = text[..text.find("::drop_with(_1: Bag<U>").unwrap()]
+        .rfind("\nfn ")
+        .unwrap();
+    let duplicate = &text[start..][..text[start..].find("\n}").unwrap() + 2];
+    let unresolved = |unsupported: &str| {
+        let findings = check(unsupported, "owned = ['Owner']");
+        assert_eq!(
+            findings
+                .iter()
+                .filter(|(op, _)| op.starts_with("unmodeled call <Bag<Owner>"))
+                .count(),
+            2
+        );
+        assert!(!findings.contains(&("std::mem::drop".into(), "U".into())));
+    };
+    unresolved(&format!("{text}{duplicate}"));
+    unresolved(&compile(&broken.replace("U: DropWithContext<C>", "U: Sized")));
+}
+
+#[test]
 fn table_removal_transfers_entries_but_only_take_entries_empties_the_table() {
     let check = |method, result| {
         let text = format!(
@@ -540,6 +613,63 @@ fn mapped(_1: Result<Owner, ()>) -> Result<pkg::parcel::Parcel<Owner>, ()> {
         findings(&text.replace("pkg::parcel::Parcel<Owner>", "other::parcel::Parcel<Owner>"))
             .iter()
             .any(|(f, op)| f == "mapped" && op.starts_with("unmodeled call"))
+    );
+}
+
+#[test]
+fn map_err_moves_an_opaque_error_into_the_returned_variant() {
+    let text = r"
+fn Wrapped::Source(_1: Opaque) -> Wrapped {
+    let mut _0: errors::Wrapped;
+    bb0: {
+        _0 = Wrapped::Source(move _1);
+        return;
+    }
+}
+fn adapt(_1: std::result::Result<Owner, Opaque>) -> std::result::Result<Owner, errors::Wrapped> {
+    let mut _0: std::result::Result<Owner, errors::Wrapped>;
+    bb0: {
+        _0 = Result::<Owner, Opaque>::map_err::<Wrapped, fn(Opaque) -> Wrapped {Wrapped::Source}>(move _1, Wrapped::Source) -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        return;
+    }
+}";
+    let scan_ops = |text: &str| {
+        scan(
+            &Mir::parse(text).unwrap(),
+            "owned = ['Owner', 'errors::Wrapped']",
+            ScanMode::WholeCrate,
+            false,
+        )
+        .unwrap()
+        .into_iter()
+        .map(|f| (f.function, f.operation))
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(scan_ops(text), []);
+    for bad in [
+        text.replace("fn Wrapped::Source", "fn Other::Source"),
+        text.replace("Result::<Owner, Opaque>", "Result::<Owner, Other>"),
+        text.replace("Result<Owner, errors::Wrapped>", "Result<Other, errors::Wrapped>"),
+        text.replace("fn(Opaque) -> Wrapped {", "fn(Other) -> Wrapped {"),
+        text.replace("move _1, Wrapped::Source)", "move _1, other::Wrapped::Source)"),
+        format!("{text}\n{}", text.split("fn adapt").next().unwrap()),
+    ] {
+        assert!(
+            matches!(scan_ops(&bad).as_slice(), [(f, op)] if f == "adapt" && op.starts_with("unmodeled call ")),
+            "{bad}"
+        );
+    }
+    let bad_mapper = text.replace("Opaque", "Owner").replace(
+        "_0 = Wrapped::Source(move _1);",
+        "drop(_1) -> [return: bb1, unwind continue];\n    }\n    bb1: {\n        _0 = Wrapped::Empty;",
+    );
+    let ops = scan_ops(&bad_mapper);
+    assert!(ops.contains(&("Wrapped::Source".into(), "drop".into())));
+    assert!(
+        ops.iter()
+            .any(|(f, op)| f == "adapt" && op.starts_with("unmodeled call "))
     );
 }
 

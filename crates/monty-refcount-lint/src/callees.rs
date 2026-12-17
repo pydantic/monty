@@ -1,5 +1,6 @@
 mod bindings;
 mod callbacks;
+mod cleanup;
 mod constructors;
 mod defaults;
 mod delegates;
@@ -126,6 +127,7 @@ impl Signature<'_> {
 pub(super) struct Callees<'a> {
     signatures: Vec<Signature<'a>>,
     instantiable: HashSet<&'a str>,
+    unary_cleanup: HashMap<&'a str, Option<(&'a str, &'a str)>>,
     direct: HashMap<&'a str, Vec<usize>>,
     methods: HashMap<&'a str, Vec<usize>>,
     traits: HashMap<&'a str, Vec<usize>>,
@@ -134,6 +136,7 @@ pub(super) struct Callees<'a> {
     invokers: HashSet<(usize, usize)>,
     native_pointers: Vec<String>,
     constructed: HashMap<&'a str, HashSet<usize>>,
+    variants: HashMap<&'a str, constructors::Variant<'a>>,
     payload_constructors: HashMap<&'a str, (&'a str, &'a str)>,
     required: HashMap<usize, required::Required<'a>>,
     defaults: HashMap<String, defaults::Dispatch<'a>>,
@@ -148,7 +151,7 @@ impl<'a> Callees<'a> {
         let mut seen = HashMap::new();
         let lines: Vec<_> = mir.source.lines().collect();
         for body in &mir.bodies {
-            let BodyKind::Function { name, .. } = body.kind else {
+            let BodyKind::Function { name, ctfe } = body.kind else {
                 continue;
             };
             let Some((parameters, result)) = signature(body) else {
@@ -160,6 +163,13 @@ impl<'a> Callees<'a> {
             let (receiver, trait_name, mut vars) =
                 impl_identity(name, parameters.first().copied().unwrap_or(""), &mut sources);
             let method = name.rsplit("::").next().unwrap_or(name);
+            if !ctfe
+                && method.starts_with(char::is_uppercase)
+                && bodies.get(name).is_some_and(Option::is_some)
+                && let Some(variant) = constructors::Variant::from_body(mir.view(body), name, &parameters, result)
+            {
+                inventory.variants.insert(name, variant);
+            }
             let closure = parameters
                 .first()
                 .copied()
@@ -199,6 +209,13 @@ impl<'a> Callees<'a> {
                 vars,
                 method_vars,
             };
+            if !ctfe
+                && method == "drop_with"
+                && bodies.get(name).is_some_and(Option::is_some)
+                && let Some((header, false)) = impl_header(name, &mut sources)
+            {
+                inventory.index_unary_cleanup(mir.view(body), &signature, &header);
+            }
             let id = if let Some(id) = seen.get(&signature) {
                 *id
             } else {
