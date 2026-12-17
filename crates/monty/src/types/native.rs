@@ -1508,13 +1508,30 @@ mod tests {
         }
     }
 
-    /// The `CallBuiltinType` operand table round-trips.
+    /// Older dumps use fixed `CallBuiltinType` operands, independent of the native type table.
     #[test]
-    fn callable_operands_round_trip() {
-        for ty in Type::ALL {
-            if let Some(operand) = ty.callable_to_u8() {
-                assert_eq!(Type::callable_from_u8(operand), Some(ty));
-            }
+    fn legacy_callable_operands() {
+        let legacy = [
+            Type::Bool,
+            Type::Int,
+            Type::Float,
+            Type::Str,
+            Type::Bytes,
+            Type::List,
+            Type::Tuple,
+            Type::Dict,
+            Type::Set,
+            Type::FrozenSet,
+            Type::Range,
+            Type::Slice,
+            Type::Iterator,
+            Type::Path,
+            Type::Complex,
+            Type::Map,
+            Type::Filter,
+        ];
+        for (operand, ty) in (0..).zip(legacy) {
+            assert_eq!(Type::callable_from_u8(operand), Some(ty), "operand {operand}");
         }
         assert_eq!(Type::callable_from_u8(17), None);
     }

@@ -1578,13 +1578,13 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ),
         (
             "import functools\ns = 'x' * 400\np = functools.partial(print, **{f'k{i}': s for i in range(2_500)})\nlen(repr(p))",
-            1_097_607,
+            1_098_740,
         ),
         ("s = 'x' * 200\ng = list[(s,) * 5_000]\nlen(repr(g))", 1_813_070),
         // The suspendable tuple constructor retains its compiled helper in the session.
         (
             "import typing\ns = 'x' * 600\nu = typing.Union[tuple(list[i, s] for i in range(2_000))]\nlen(repr(u))",
-            1_109_803,
+            1_111_137,
         ),
         // `dict | dict` snapshots the left pairs and builds the merged dict
         // while that snapshot is live, so both are preflighted together.

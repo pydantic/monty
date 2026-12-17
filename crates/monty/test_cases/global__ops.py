@@ -198,7 +198,7 @@ late_value = 'bound'
 assert read_late_value() == 'bound'
 
 
-# === Late binding overrides parse-time builtin resolution ===
+# === A function sees later module bindings ===
 
 
 def call_min():
@@ -225,6 +225,16 @@ def max(*args):
 
 
 assert max(1, 2) == 'shadowed-max'
+
+
+# A module-level loop can revisit the same read after rebinding a builtin.
+results = []
+for _ in range(2):
+    results.append(abs(-3))
+    abs = int
+assert results == [3, -3]
+del abs
+assert abs(-3) == 3
 
 
 # === Deeply nested `global X` ===

@@ -15,8 +15,7 @@ assert f(key='before', **{'a': 1}) == ((), {'key': 'before', 'a': 1})
 # === Mixed ===
 assert f(1, *[2, 3], **{'x': 4}) == ((1, 2, 3), {'x': 4})
 
-# === Builtin callable with GeneralizedCall (Callable::Builtin path) ===
-# max(*[1,2], *[3,4]) exercises the Callable::Builtin branch in compile_call GeneralizedCall
+# === Builtin calls with generalized unpacking ===
 result = max(*[1, 2], *[3, 4])
 assert result == 4
 

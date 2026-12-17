@@ -409,3 +409,10 @@ try:
 except ValueError as e:
     assert str(e) == 'after definition'
 assert retained_namespace['retained']() == 'published literal'
+
+# === Module-level reads and calls see builtins rebound by exec ===
+exec('max = min')
+assert max is min
+assert max(2, 3) == 2
+exec('from math import *')
+assert type(pow(2, 3)) is float

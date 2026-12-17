@@ -109,19 +109,7 @@ impl Type {
         self.def().sync_iterable
     }
 
-    /// Converts a callable type to a u8 for the `CallBuiltinType` opcode.
-    ///
-    /// The values are bytecode operands persisted in dumps, so this is an
-    /// explicit table rather than the discriminant; `None` for other types.
-    #[must_use]
-    pub fn callable_to_u8(self) -> Option<u8> {
-        CALLABLE_TYPES
-            .iter()
-            .position(|ty| *ty == self)
-            .map(|index| u8::try_from(index).expect("CALLABLE_TYPES fits in u8"))
-    }
-
-    /// Converts a u8 back to a callable `Type` for the `CallBuiltinType` opcode.
+    /// Decodes a `CallBuiltinType` operand from an older dump.
     #[must_use]
     pub fn callable_from_u8(id: u8) -> Option<Self> {
         CALLABLE_TYPES.get(usize::from(id)).copied()
