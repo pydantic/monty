@@ -8,6 +8,7 @@ use smallvec::SmallVec;
 use super::{
     CmpOrder, PyTrait,
     iter::{collect_owned_iterable, collect_python_iterator},
+    py_trait::cmp_same_type,
 };
 #[cfg(feature = "test-hooks")]
 use crate::intern::StaticStrings;
@@ -626,10 +627,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
     }
 
     fn py_cmp_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
-        match other.read_as::<List>(vm.heap) {
-            Some(other) => self.py_cmp(&other, vm),
-            None => Ok(CmpOrder::Incomparable),
-        }
+        cmp_same_type(self, other, vm)
     }
 
     fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {

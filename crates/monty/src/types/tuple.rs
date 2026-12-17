@@ -26,7 +26,7 @@ use monty_macros::pyattrs;
 /// All tuple methods from Python's builtins are implemented.
 use smallvec::{SmallVec, smallvec};
 
-use super::{CmpOrder, PyTrait, iter::collect_owned_iterable};
+use super::{CmpOrder, PyTrait, iter::collect_owned_iterable, py_trait::cmp_same_type};
 use crate::{
     args::ArgValues,
     builtins::Builtins,
@@ -351,10 +351,7 @@ impl<'h, C: ContainsVM<'h>> DropWithContext<C> for TupleIter<'_, 'h> {
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
     /// A namedtuple on the right answers through its own `py_rcmp_impl`.
     fn py_cmp_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
-        match other.read_as::<Tuple>(vm.heap) {
-            Some(other) => self.py_cmp(&other, vm),
-            None => Ok(CmpOrder::Incomparable),
-        }
+        cmp_same_type(self, other, vm)
     }
 
     fn py_is_iterable(&self, _vm: &VM<'h>) -> bool {

@@ -32,6 +32,7 @@ use crate::{
     types::{
         CmpOrder, LazyHeapSet, PyTrait, TimeDelta, TimeZone, Type, TypeRef,
         date::{self, StrftimeArgs},
+        py_trait::cmp_same_type,
         str::{PyStr, StringRepr},
         time::{self, Time, TimeSpec},
         timedelta, timezone,
@@ -1040,10 +1041,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DateTime> {
     }
 
     fn py_cmp_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
-        match other.read_as::<DateTime>(vm.heap) {
-            Some(other) => self.py_cmp(&other, vm),
-            None => Ok(CmpOrder::Incomparable),
-        }
+        cmp_same_type(self, other, vm)
     }
 
     fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {

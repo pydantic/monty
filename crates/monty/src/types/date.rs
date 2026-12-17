@@ -35,6 +35,7 @@ use crate::{
     string_builder::StringBuilder,
     types::{
         CmpOrder, LazyHeapSet, NamedTuple, PyTrait, TimeDelta, Type, TypeRef, datetime,
+        py_trait::cmp_same_type,
         str::PyStr,
         timedelta,
         timezone::{format_offset_compact, format_offset_hms, tzname_string},
@@ -310,10 +311,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Date> {
     }
 
     fn py_cmp_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
-        match other.read_as::<Date>(vm.heap) {
-            Some(other) => self.py_cmp(&other, vm),
-            None => Ok(CmpOrder::Incomparable),
-        }
+        cmp_same_type(self, other, vm)
     }
 
     fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {

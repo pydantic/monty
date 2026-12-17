@@ -452,6 +452,10 @@ assert sorted([D(3), D('1.2'), 2, 0.5]) == [0.5, D('1.2'), 2, D(3)]
 assert max([D(3), D('3.5'), 1]) == D('3.5')
 assert min(D('-1'), -2) == -2
 assert (D(1), 2) < (D(1), 3)
+# an int too large for a machine word, on either side
+assert D(10**30) < 10**30 + 1
+assert 10**30 + 1 > D(10**30)
+assert sorted([10**30, D(1), -(10**30)]) == [-(10**30), D(1), 10**30]
 try:
     hash(D('snan'))
     assert False, 'expected TypeError'

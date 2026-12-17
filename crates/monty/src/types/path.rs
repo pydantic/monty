@@ -31,6 +31,7 @@ use crate::{
     types::{
         CmpOrder, LazyHeapSet, List, PyTrait, Tuple, Type, TypeRef,
         dir_scan::{glob_call, walk_call},
+        py_trait::cmp_same_type,
         str::{PyStr, StringRepr},
     },
     value::Value,
@@ -706,10 +707,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Path> {
     }
 
     fn py_cmp_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
-        match other.read_as::<Path>(vm.heap) {
-            Some(other) => self.py_cmp(&other, vm),
-            None => Ok(CmpOrder::Incomparable),
-        }
+        cmp_same_type(self, other, vm)
     }
 
     /// Orders by `/`-separated parts, as CPython does, so `/a/b` sorts before `/a-b`.

@@ -511,7 +511,11 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Decimal> {
 
     /// Declines another `Decimal`, which `py_cmp_impl` has already ordered.
     fn py_rcmp_impl(&self, lhs: &Value, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
-        Ok(ordering_against(self.id(), lhs, true, vm)?.unwrap_or(CmpOrder::Incomparable))
+        if lhs.read_as::<Decimal>(vm.heap).is_some() {
+            Ok(CmpOrder::Incomparable)
+        } else {
+            Ok(ordering_against(self.id(), lhs, true, vm)?.unwrap_or(CmpOrder::Incomparable))
+        }
     }
 
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {

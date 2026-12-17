@@ -9,7 +9,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     expressions::CmpOperator,
     hash::HashValue,
-    heap::{DropWithContext, HeapId, HeapObjectRead, HeapReadOutput},
+    heap::{DropWithContext, HeapId, HeapObjectRead, HeapPayload, HeapReadOutput},
     identity::Identity,
     string_builder::StringBuilder,
     types::str::PyStr,
@@ -109,6 +109,21 @@ impl PyObjectIdentity for Value {
     }
 }
 
+/// [`PyTrait::py_cmp_impl`] for a heap type that orders only against itself.
+pub(crate) fn cmp_same_type<'h, T: HeapPayload>(
+    this: &HeapObjectRead<'h, T>,
+    other: &Value,
+    vm: &mut VM<'h>,
+) -> RunResult<CmpOrder>
+where
+    HeapObjectRead<'h, T>: PyTrait<'h>,
+{
+    match other.read_as::<T>(vm.heap) {
+        Some(other) => this.py_cmp(&other, vm),
+        None => Ok(CmpOrder::Incomparable),
+    }
+}
+
 /// Common Python operations, with `'h` tying heap handles to their VM.
 ///
 /// [`PyValue`](crate::py_value::PyValue) normalizes representations for generic dispatch.
@@ -190,22 +205,11 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     /// `Err(ResourceError::Recursion)` if maximum depth is exceeded.
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>>;
 
-    /// Python comparison (`<`, `>`, etc.) against a value of the same type.
+    /// Ordering (`<`, `>`, etc.) against a value of the same type; containers compare element-wise.
+    ///
     /// `Value` implements it as the entry point for any pair, dispatching to
-    /// [`py_cmp_impl`](Self::py_cmp_impl).
-    ///
-    /// For containers, this performs element-wise comparison using the heap
-    /// to resolve nested references. Takes `&mut VM` to allow lazy hash
-    /// computation for dict key lookups and access to interned string content.
-    ///
-    /// Recursion depth is tracked via `vm.recursion_guard()`.
-    ///
-    /// Returns a [`CmpOrder`] distinguishing a definite ordering, a
-    /// `NaN`-driven unordered-but-valid result (ordering operators yield
-    /// `False`), and a genuine type mismatch (ordering operators raise
-    /// `TypeError`) — see [`CmpOrder`] for why the distinction matters. The
-    /// default is [`CmpOrder::Incomparable`] (the type has no ordering).
-    /// Returns `Err(ResourceError::Recursion)` if maximum depth is exceeded.
+    /// [`py_cmp_impl`](Self::py_cmp_impl). See [`CmpOrder`] for the three outcomes; the default
+    /// is [`CmpOrder::Incomparable`]. Errors when the recursion limit is exceeded.
     fn py_cmp(&self, _other: &Self, _vm: &mut VM<'h>) -> RunResult<CmpOrder> {
         Ok(CmpOrder::Incomparable)
     }

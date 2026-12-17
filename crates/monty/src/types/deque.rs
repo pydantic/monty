@@ -2,7 +2,7 @@ use std::{cmp::Ordering, collections::VecDeque, fmt::Write, mem};
 
 use monty_macros::pyattrs;
 
-use super::{CmpOrder, PyTrait, iter::collect_owned_iterable};
+use super::{CmpOrder, PyTrait, iter::collect_owned_iterable, py_trait::cmp_same_type};
 use crate::{
     args::{ArgValues, FromArgs},
     builtins::Builtins,
@@ -524,18 +524,13 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Deque> {
     }
 
     fn py_cmp_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
-        match other.read_as::<Deque>(vm.heap) {
-            Some(other) => self.py_cmp(&other, vm),
-            None => Ok(CmpOrder::Incomparable),
-        }
+        cmp_same_type(self, other, vm)
     }
 
     /// Lexicographic ordering, deque-vs-deque only.
     ///
-    /// The trait takes `&Self`, so the dispatcher has already rejected other
-    /// types with "'<' not supported between instances of ...". Charges a
-    /// recursion level for the same reason [`py_eq_impl`](Self::py_eq_impl)
-    /// does — nested deques recurse through here.
+    /// Charges a recursion level for the same reason [`py_eq_impl`](Self::py_eq_impl)
+    /// does: nested deques recurse through here.
     fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
         let self_len = self.get(vm.heap).len();
         let other_len = other.get(vm.heap).len();

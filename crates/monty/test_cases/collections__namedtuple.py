@@ -394,6 +394,11 @@ assert Pair(2, 0) > (1, 9), '> against a plain tuple'
 assert Pair(1, 2) < (1, 3), '< against a plain tuple'
 assert (1, 2) < Pair(1, 3), 'plain tuple on the left'
 assert (1,) < Pair(1, 2), 'a shorter prefix sorts first'
+# and nested inside another container
+assert [(1, 2)] < [Pair(1, 3)]
+assert (Pair(1, 2), 0) < ((1, 3), 0)
+assert ((1, 2), 0) < (Pair(1, 2), 1)
+assert sorted([(Pair(2, 0),), ((1, 9),)]) == [((1, 9),), (Pair(2, 0),)]
 
 # two different namedtuple classes compare by value
 assert Pair(1, 2) < Other2(1, 3), 'ordering ignores the class name'
