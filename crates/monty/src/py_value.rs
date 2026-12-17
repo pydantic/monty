@@ -30,7 +30,7 @@ use crate::{
         GenericAlias, LazyHeapSet, LongInt, Property, PyTrait, Type, TypeRef, Union,
         bytes::PyBytes,
         file::unloaded_iteration_error,
-        long_int::{PyInt, arithmetic::float_binary},
+        long_int::{PyInt, arithmetic::float_binary, is_int_numeric_member},
         numeric::{round_digits, round_float},
         py_trait::PyObjectIdentity,
         str::{PyStr, string_repr_fmt},
@@ -368,10 +368,7 @@ impl<'h> PyValue<'h> {
     /// The numeric members of `bool` (inherited from `int`) and `float` are read-only.
     fn unsupported_set_attr(&self, name: &PyStr<'h>, vm: &VM<'h>) -> RunError {
         let readonly_owner = match (self, name.static_string(vm)) {
-            (
-                Self::Bool(_),
-                Some(StaticStrings::Real | StaticStrings::Imag | StaticStrings::Numerator | StaticStrings::Denominator),
-            ) => Some("int"),
+            (Self::Bool(_), member) if is_int_numeric_member(member) => Some("int"),
             (Self::Float(_), Some(StaticStrings::Real | StaticStrings::Imag)) => Some("float"),
             _ => None,
         };
