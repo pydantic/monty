@@ -638,6 +638,7 @@ native_types! {
     Ellipsis("ellipsis"),
     NotImplementedType("NotImplementedType"),
     Type("type")
+        .attrs(<Type as PyAttrs<'static>>::TABLE)
         .builtin()
         .class_getitem()
         .ctor(Constructor::Call(builtin_type)),
@@ -826,6 +827,7 @@ native_types! {
         .ctor(Constructor::Value(Path::init)),
     /// A property descriptor - displays as "property"
     Property("property")
+        .attrs(<builtin_descriptor::PyPropertyImpl as PyAttrs<'static>>::TABLE)
         .ctor(Constructor::Value(builtin_descriptor::property_init))
         .builtin()
         .basetype(),
@@ -1354,10 +1356,12 @@ native_types! {
     InvalidStateError("asyncio.exceptions.InvalidStateError", Exception)
         .exc(ExcType::InvalidStateError),
     ClassMethod("classmethod")
+        .attrs(<builtin_descriptor::PyFunctionDescriptorImpl as PyAttrs<'static>>::TABLE)
         .builtin()
         .basetype()
         .ctor(Constructor::Value(builtin_descriptor::classmethod_init)),
     StaticMethod("staticmethod")
+        .attrs(<builtin_descriptor::PyFunctionDescriptorImpl as PyAttrs<'static>>::TABLE)
         .builtin()
         .basetype()
         .ctor(Constructor::Value(builtin_descriptor::staticmethod_init)),
