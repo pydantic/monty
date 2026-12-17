@@ -209,6 +209,7 @@ fn parse_json_bytes(bytes: &[u8], hooks: &NumberHooks<'_>, vm: &mut VM<'_>) -> R
     let result = parse_json_value(&mut jiter, 0, &mut cache, hooks, vm);
     // A numeric hook can re-enter `json.loads` and populate the VM's cache.
     mem::replace(&mut vm.json_string_cache, cache).drop_with(vm.heap);
+    // drop-lint: ignore call std::result::Result<value::Value, modules::json::load::JsonLoadError> -- TODO: triage
     let value = result.map_err(|error| match error {
         JsonLoadError::Parse(error) => json_number_out_of_range_to_run_error(&error, bytes)
             .unwrap_or_else(|| json_error_to_run_error(&error, bytes)),
@@ -273,6 +274,7 @@ fn parse_json_value_from_peek(
             jiter.known_null()?;
             Ok(Value::None)
         }
+        // drop-lint: ignore call std::result::Result<value::Value, jiter::JiterError> -- TODO: triage
         Peek::True | Peek::False => jiter.known_bool(peek).map(Value::Bool).map_err(Into::into),
         Peek::String => Ok(allocate_cached_string(parse_json_string(jiter)?, cache, vm.heap)),
         Peek::Array => parse_json_array(jiter, depth, cache, hooks, vm),

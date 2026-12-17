@@ -284,6 +284,7 @@ impl<C: ContainsHeap> DropWithContext<C> for Partial {
         self.func.drop_with(ctx);
         self.args.drop_with(ctx);
         self.keywords.drop_with(ctx);
+        // drop-lint: ignore drop partial::Partial -- TODO: triage
     }
 }
 

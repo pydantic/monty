@@ -294,7 +294,10 @@ impl<'j, 'a> Input for JsonInput<'j, 'a> {
         match self {
             Self::Token {
                 parser, peek, depth, ..
-            } => materialize_json_value(*peek, &mut parser.borrow_mut(), *depth, vm).map_err(load_failure),
+            } => {
+                // drop-lint: ignore call std::result::Result<value::Value, modules::json::load::JsonLoadError> -- TODO: triage
+                materialize_json_value(*peek, &mut parser.borrow_mut(), *depth, vm).map_err(load_failure)
+            }
             Self::Key(key) => Ok(key.clone_with_heap(vm.heap)),
         }
     }

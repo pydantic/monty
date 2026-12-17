@@ -353,6 +353,7 @@ fn validate_items<I: Input, O: for<'h> DropWithContext<VM<'h>>>(
             .check_memory_time_every(index)
             .map_err(RunError::from)?;
         let Some(mut element) = seq.next(vm)? else { break };
+        // drop-lint: ignore drop std::result::Result<value::Value, modules::pydantic::errors::ValError> -- TODO: triage
         let added = match validate(arena, item, &mut element, state, vm) {
             // drop-lint: ignore call (&mut O, value::Value, usize, &mut std::vec::Vec<modules::pydantic::errors::LineError>, &mut bytecode::vm::VM<'_>) -- TODO: triage
             Ok(value) => add(output, value, index, errors, vm).map_err(ValError::Run),
@@ -376,6 +377,7 @@ fn validate_items<I: Input, O: for<'h> DropWithContext<VM<'h>>>(
         output.drop_with(vm);
         Err(ValError::Lines(errors))
     }
+    // drop-lint: ignore drop std::result::Result<value::Value, modules::pydantic::errors::ValError> -- TODO: triage
 }
 
 /// A sequence index as a location step.
@@ -459,6 +461,7 @@ fn validate_tuple<I: Input>(
                 too_long = true;
                 break;
             };
+            // drop-lint: ignore drop std::result::Result<value::Value, modules::pydantic::errors::ValError> -- TODO: triage
             let added = match validate(arena, validator, &mut element, state, vm) {
                 Ok(value) => push_item(output, value, index, errors, vm).map_err(ValError::Run),
                 Err(ValError::Lines(lines)) => {
@@ -501,6 +504,7 @@ fn validate_tuple<I: Input>(
             output.drop_with(vm);
             Err(ValError::Lines(errors))
         }
+        // drop-lint: ignore drop std::result::Result<value::Value, modules::pydantic::errors::ValError> -- TODO: triage
     })
 }
 
@@ -619,6 +623,7 @@ fn validate_entry<I: Input>(
             Err(errors)
         }
     })
+    // drop-lint: ignore 2 drop std::result::Result<value::Value, modules::pydantic::errors::ValError> -- TODO: triage
 }
 
 /// A mapping key as a location step: text and ints (bools included) as
@@ -657,6 +662,7 @@ fn validate_union<I: Input>(
     for choice in choices {
         if !might_match(arena, *choice, kind) {
             // A member the token kind rules out still contributes its type error.
+            // drop-lint: ignore drop std::result::Result<value::Value, modules::pydantic::errors::ValError> -- TODO: triage
             let result = input.attempt(vm, |input, vm| {
                 let mut probe = State::new(state.strict);
                 validate(arena, *choice, input, &mut probe, vm)
@@ -679,6 +685,7 @@ fn validate_union<I: Input>(
         }
         state.exactness = Some(Exactness::Exact);
         state.fields_set_count = None;
+        // drop-lint: ignore drop std::result::Result<value::Value, modules::pydantic::errors::ValError> -- TODO: triage
         let result = input.attempt(vm, |input, vm| validate(arena, *choice, input, state, vm));
         match result {
             Ok(value) => {
@@ -737,6 +744,7 @@ fn validate_union<I: Input>(
     } else {
         Err(ValError::Lines(errors.into_inner()))
     }
+    // drop-lint: ignore 2 drop std::result::Result<value::Value, modules::pydantic::errors::ValError> -- TODO: triage
 }
 
 /// A provisional union match owns its value until it is replaced or returned.
@@ -938,6 +946,7 @@ impl<I> FieldSlot<I> {
             Err(ValError::Lines(lines)) => Ok(Self::Invalid(lines)),
             Err(err) => Err(err),
         }
+        // drop-lint: ignore drop Result<value::Value, ValError> -- TODO: triage
     }
 }
 

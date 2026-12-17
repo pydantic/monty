@@ -41,7 +41,10 @@ storage_calls = [
 # Audited types that never own a Monty cleanup obligation. Recheck the fields when a definition changes.
 # Keys match qualified MIR paths exactly, not aliases, suffixes, or generic instantiations.
 [plain]
+'bytecode::compiler::CompileError' = 'The message is a host string; the source range and exception type contain no heap references.'
+'intern::StringId' = 'A numeric index into the interner, not an owned heap reference.'
 'monty_types::InvalidInputError' = 'InvalidType holds a host string; Resource holds only limits, usage, and clock scope.'
+'types::generic_alias::AliasOrigin' = 'Builtin holds a native type tag; Special holds a static string marker.'
 
 [aggregate_storage]
 # Frame cleanup releases the namespace and generator role.

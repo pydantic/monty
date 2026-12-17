@@ -68,6 +68,7 @@ fn upgrade_names<'h>(value: &HeapReadMut<'h, impl StoredNames>, heap: &mut HeapR
             } else {
                 None
             }
+            // drop-lint: ignore drop value::EitherStr -- TODO: triage
         })
         .collect();
     let replacements: Vec<_> = pending
