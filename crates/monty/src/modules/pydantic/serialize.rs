@@ -77,7 +77,6 @@ pub(crate) fn dump_python(
         pending_keys: Vec::new(),
         result: None,
     };
-    // drop-lint: ignore call &mut modules::pydantic::serialize::PySink -- TODO: triage
     let walked = Serializer::new(arena, options, Surface::Python).value(root, value, &mut sink, vm);
     match walked {
         Ok(()) => sink.result.take().expect("a walk emits one value").build(vm),

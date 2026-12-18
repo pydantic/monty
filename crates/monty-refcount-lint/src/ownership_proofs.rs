@@ -6,11 +6,12 @@ use std::{
 use regex::Regex;
 
 use super::{
-    BodyKind, BodyView, Call, EdgeKind, Mir, OperandKind, StatementKind,
+    BodyKind, BodyView, Call, EdgeKind, Mir, OperandKind, Statement, StatementKind,
     flow::{NormalGraph, local_mentions},
     ownership::switch_place,
     places::place_path,
     storage::local_lend,
+    syntax::copied_local,
     types::{Locals, is_local, option_arg, place_type, regex},
 };
 
@@ -144,26 +145,7 @@ pub(super) fn raw_heap_handoffs(
                             || READER_BORROW.is_match(line.text)
                     })
             } else {
-                let [.., copy, wrap, release] = statements else {
-                    continue;
-                };
-                let StatementKind::Assign {
-                    place: source,
-                    value: "copy (_1.0: heap::HeapId)",
-                } = copy.kind
-                else {
-                    continue;
-                };
-                let StatementKind::Assign { place: wrapper, value } = wrap.kind else {
-                    continue;
-                };
-                (value == format!("value::Value::Ref(move {source})")
-                    || value == format!("value::Value::Ref(copy {source})"))
-                    && mir.call(release).is_some_and(|call| {
-                        call.callee == "value::Value::drop_with::<C>"
-                            && (has_arguments(mir, call, &[(OperandKind::Copy, wrapper), (OperandKind::Copy, "_2")])
-                                || has_arguments(mir, call, &[(OperandKind::Move, wrapper), (OperandKind::Copy, "_2")]))
-                    })
+                released_heap_field(mir, statements) == Some("(_1.0: heap::HeapId)")
             };
             if released {
                 result.insert(label, "released:(_1.0: heap::HeapId)");
@@ -171,6 +153,54 @@ pub(super) fn raw_heap_handoffs(
         }
     }
     result
+}
+
+/// Identify the `HeapId` field released by `dec_ref` or through a `Value::Ref` wrapper.
+/// The caller must separately prove that the field is owned.
+pub(super) fn released_heap_field<'a>(mir: &Mir<'a>, rows: &[Statement<'a>]) -> Option<&'a str> {
+    let (release, setup) = rows.split_last()?;
+    mir.return_target(release)?;
+    let call = mir.call(release)?;
+    let [first, second] = mir.arguments(call) else {
+        return None;
+    };
+    let field = if call.callee.starts_with("value::Value::drop_with::<") {
+        let (wrap, copies) = setup.split_last()?;
+        let StatementKind::Assign { place: wrapper, value } = wrap.kind else {
+            return None;
+        };
+        if first.local() != Some(wrapper) {
+            return None;
+        }
+        let id = copied_local(value.strip_prefix("value::Value::Ref(")?.strip_suffix(')')?)?;
+        copied_field(copies.last()?, id)?
+    } else if matches!(call.callee, "Heap::dec_ref" | "heap::Heap::dec_ref")
+        || call
+            .callee
+            .strip_prefix('<')
+            .and_then(|callee| callee.rsplit_once(" as "))
+            .is_some_and(|(_, method)| {
+                matches!(method, "ContainsHeap>::dec_ref" | "heap_traits::ContainsHeap>::dec_ref")
+            })
+    {
+        match second.kind {
+            OperandKind::Copy | OperandKind::Move if is_local(second.text) => copied_field(setup.last()?, second.text)?,
+            OperandKind::Copy | OperandKind::Move => second.text,
+            _ => return None,
+        }
+    } else {
+        return None;
+    };
+    (field.ends_with(": heap::HeapId)") && place_path(field).is_some()).then_some(field)
+}
+
+/// Resolve a local copied directly from a field in the preceding MIR statement.
+fn copied_field<'a>(row: &Statement<'a>, local: &str) -> Option<&'a str> {
+    let StatementKind::Assign { place, value } = row.kind else {
+        return None;
+    };
+    (place == local).then_some(())?;
+    value.strip_prefix("copy ")
 }
 
 pub(super) fn checked_option_overwrites(

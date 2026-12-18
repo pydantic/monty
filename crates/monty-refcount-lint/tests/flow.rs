@@ -1,4 +1,4 @@
-use std::fmt::Write;
+use std::{fmt::Write, slice::from_ref};
 
 use monty_refcount_lint::{Mir, ScanMode, scan, scan_checked};
 
@@ -81,6 +81,57 @@ fn a_loan_is_not_a_transfer_and_a_loss_is_not_reported_twice() {
     );
     let invalid = text.replace("return: bb1", "return: bb9");
     assert_eq!(ticket_findings(&invalid)[0].1, "unmodeled obligation control flow");
+}
+
+#[test]
+fn unknown_mutable_loan_preserves_the_callers_obligation() {
+    let text = r"
+fn example(_1: Ticket, _2: Ticket) -> () {
+    let mut _0: ();
+    let _3: &mut Ticket;
+    bb0: {
+        _3 = &mut _1;
+        _0 = unknown(move _3, move _2) -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        return;
+    }
+}";
+    let by_value = ("bb0".into(), "unmodeled call unknown".into(), "_2".into());
+    assert_eq!(
+        ticket_findings(text),
+        [("bb1".into(), "abandon".into(), "_1".into()), by_value.clone()]
+    );
+    let released = text.replace(
+        "bb1: {\n        return;",
+        "bb1: {\n        _0 = release(move _1) -> [return: bb2, unwind continue];\n    }\n    bb2: {\n        return;",
+    );
+    assert_eq!(ticket_findings(&released), from_ref(&by_value));
+    let returned = text
+        .replace("-> () {", "-> Ticket {")
+        .replace("    let mut _0: ();", "    let mut _0: Ticket;\n    let _4: ();")
+        .replace("_0 = unknown", "_4 = unknown")
+        .replace("        return;", "        _0 = move _1;\n        return;");
+    assert_eq!(ticket_findings(&returned), [by_value]);
+
+    let initially_empty = r"
+fn example() -> () {
+    let mut _0: ();
+    let mut _1: std::option::Option<Ticket>;
+    let _2: &mut std::option::Option<Ticket>;
+    bb0: {
+        _1 = Option::<Ticket>::None;
+        _2 = &mut _1;
+        _0 = unknown(move _2) -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        return;
+    }
+}";
+    assert_eq!(
+        ticket_findings(initially_empty),
+        [("bb1".into(), "abandon".into(), "_1".into())]
+    );
 }
 
 #[test]

@@ -403,7 +403,55 @@ pub(super) fn aggregate_owners<'a>(
         })
         .collect();
     known.compound.extend(short);
+    qualify_lifetime_aggregates(mir, known);
     inferred.into_iter().collect()
+}
+
+/// Classify abbreviated signatures like qualified locals only when MIR has
+/// no conflicting path for the lifetime-only aggregate.
+fn qualify_lifetime_aggregates(mir: &Mir<'_>, known: &mut Owners) {
+    let fields: HashSet<_> = mir
+        .locals
+        .iter()
+        .map(|local| local.ty)
+        .chain(
+            mir.bodies
+                .iter()
+                .filter_map(signature)
+                .flat_map(|(args, result)| [args, result]),
+        )
+        .collect();
+    let mut names: HashMap<_, Option<&str>> = HashMap::new();
+    for name in fields
+        .into_iter()
+        .flat_map(type_tokens)
+        .filter(|name| name.contains("::"))
+    {
+        names
+            .entry(basename(name))
+            .and_modify(|known| {
+                *known = known
+                    .filter(|old| same_spelling(old, name))
+                    .map(|old| if old.len() >= name.len() { old } else { name });
+            })
+            .or_insert(Some(name));
+    }
+    let aliases: Vec<_> = known
+        .compound
+        .iter()
+        .filter_map(|ty| {
+            let (path, args) = generic(ty)?;
+            let short = basename(path);
+            (LIFETIMES.is_match(args) && names.get(short) == Some(&Some(path))).then_some((path, args))
+        })
+        .flat_map(|(path, args)| {
+            qualified_suffixes(path)
+                .chain(iter::once(basename(path)))
+                .map(move |suffix| format!("{suffix}<{args}>"))
+        })
+        .collect();
+    known.qualified.extend(aliases.iter().cloned());
+    known.compound.extend(aliases);
 }
 
 pub(super) fn signature<'a>(body: &Body<'a>) -> Option<(&'a str, &'a str)> {

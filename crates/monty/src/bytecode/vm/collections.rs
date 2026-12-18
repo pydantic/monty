@@ -29,7 +29,6 @@ impl VM<'_> {
     pub(super) fn build_tuple(&mut self, count: usize) {
         let start = self.stack.len() - count;
         let mut items = TupleVec::with_capacity(count);
-        // drop-lint: ignore call &mut smallvec::SmallVec<[value::Value; 2]> — TODO: triage refcount finding.
         // drop-lint: ignore call std::vec::Drain<'_, value::Value> — TODO: triage refcount finding.
         items.extend(self.stack.drain(start..));
         self.push(Tuple::allocate(items, self.heap));

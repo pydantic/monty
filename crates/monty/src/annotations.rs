@@ -220,9 +220,12 @@ pub(crate) fn call_annotate_helper(args: ArgValues, vm: &mut VM<'_>) -> RunResul
     let Value::Int(format) = format else {
         unreachable!("frozen code passes the format as an int")
     };
-    let missing = missing_names(&fake, owner, matches!(is_class, Value::Bool(true)), vm);
+    let is_class = match is_class {
+        Value::Bool(b) => b,
+        _ => unreachable!("frozen code passes the is_class flag as a bool"),
+    };
+    let missing = missing_names(fake, owner, is_class, vm);
     vm.call_annotate(annotate, format, classdict.ref_id(), missing)
-    // drop-lint: ignore 2 drop value::Value — TODO: triage refcount finding.
 }
 
 /// What an unresolved name loads as while an `__annotate__` function runs, from
@@ -231,13 +234,13 @@ pub(crate) fn call_annotate_helper(args: ArgValues, vm: &mut VM<'_>) -> RunResul
 /// one for every name — CPython's `_StringifierDict` for `FORWARDREF` and
 /// `STRING` — and `3` a `NameError` without asking the host.
 /// `owner` is borrowed, cloned only when a stringifier needs it.
-fn missing_names(fake: &Value, owner: &Value, is_class: bool, vm: &VM<'_>) -> MissingNames {
+fn missing_names(fake: Value, owner: &Value, is_class: bool, vm: &VM<'_>) -> MissingNames {
     match fake {
         Value::Int(0) => MissingNames::Raise,
         Value::Int(every_name @ (1 | 2)) => MissingNames::ForwardRef {
             owner: owner.clone_with_heap(vm.heap),
             is_class,
-            every_name: *every_name == 2,
+            every_name: every_name == 2,
         },
         Value::Int(3) => MissingNames::NameError,
         _ => unreachable!("frozen code passes the fake-globals mode as an int"),
