@@ -110,6 +110,10 @@ impl HeapItem for StringIterator {
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, StringIterator> {
+    fn py_length_hint(&self, vm: &VM<'h>) -> usize {
+        self.get(vm.heap).size_hint(vm)
+    }
+
     fn py_is_iterable(&self, _: &VM<'h>) -> bool {
         true
     }

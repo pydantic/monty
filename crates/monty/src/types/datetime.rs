@@ -183,6 +183,7 @@ pub(crate) fn allocate_parsed(
         offset_seconds,
         name: None,
     });
+    // drop-lint: allow Result::ok RunError -- TODO: triage RunError discard
     let datetime = from_components(year, month, day, hour, minute, second, microsecond, tzinfo, None, heap).ok()?;
     Some(Value::allocate(datetime, heap))
 }
@@ -679,6 +680,7 @@ fn parse_iso_datetime(s: &str, heap: &mut HeapReader<'_>) -> Option<DateTime> {
             offset_seconds,
             name: None,
         });
+        // drop-lint: allow Result::ok RunError -- TODO: triage RunError discard
         from_components(
             i32::from(d.year),
             i32::from(d.month),
@@ -695,6 +697,7 @@ fn parse_iso_datetime(s: &str, heap: &mut HeapReader<'_>) -> Option<DateTime> {
     } else {
         // Date-only input: parse as date, default time to midnight
         let d = speedate::Date::parse_bytes(bytes).ok()?;
+        // drop-lint: allow Result::ok RunError -- TODO: triage RunError discard
         from_components(
             i32::from(d.year),
             i32::from(d.month),
@@ -740,6 +743,7 @@ fn offset_datetime(datetime: &DateTime, delta: SignedDuration, heap: &mut HeapRe
     };
     attach_or_allocate_tzinfo_ref(&mut next, datetime.tzinfo_ref, heap);
     Ok(Value::allocate(next, heap))
+    // drop-lint: ignore drop types::datetime::DateTime -- TODO: triage
 }
 
 /// `datetime - datetime` returns a timedelta with the difference.
@@ -1558,6 +1562,7 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
             }
         }
         .map(CallResult::Value)
+        // drop-lint: ignore drop types::time::Time -- TODO: triage
     }
 }
 

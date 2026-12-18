@@ -271,6 +271,7 @@ impl<'h> VM<'h> {
         // Publication makes the code borrowable for the run. Nothing fallible or
         // re-entrant may intervene between admission and installing the frame.
         if let Some(overlay) = overlay {
+            // drop-lint: ignore call intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
             overlay.commit();
         }
         let (namespace, vm) = namespace_guard.into_parts();

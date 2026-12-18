@@ -125,6 +125,8 @@ macro_rules! heap_payloads {
             DictValueIterator(inline $crate::types::DictValueIterator),
             /// A `set_iterator` object.
             SetIterator(inline $crate::types::SetIterator),
+            /// Indexes a user sequence until exhaustion.
+            SequenceIterator(inline $crate::types::iter::SequenceIterator),
             /// A `callable_iterator` object from `iter(callable, sentinel)`.
             CallableIterator(inline $crate::types::callable_iterator::CallableIterator),
             /// A lazy `map` or `filter`, retaining its callback and source iterators.
@@ -292,6 +294,7 @@ impl HeapData {
             | Self::DictItemIterator(_)
             | Self::DictValueIterator(_)
             | Self::SetIterator(_)
+            | Self::SequenceIterator(_)
             | Self::CallableIterator(_)
             | Self::MapFilter(_)
             | Self::Generator(_)
@@ -441,6 +444,7 @@ impl HeapData {
             Self::DictItemIterator(_) => Type::DictItemIterator,
             Self::DictValueIterator(_) => Type::DictValueIterator,
             Self::SetIterator(_) => Type::SetIterator,
+            Self::SequenceIterator(_) => Type::SequenceIterator,
             Self::CallableIterator(_) => Type::CallableIterator,
             Self::MapFilter(iter) => iter.py_type(),
             Self::Generator(_) => Type::WalkGenerator,

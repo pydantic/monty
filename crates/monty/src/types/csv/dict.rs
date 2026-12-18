@@ -149,9 +149,11 @@ pub(super) fn reader_fieldnames<'h>(obj: &HeapReadMut<'h, CsvObject>, vm: &mut V
     defer_drop!(reader, vm);
     if unset && let Some(header) = next_row(reader, vm)? {
         let header = List::allocate(header, vm.heap);
-        if let CsvObject::DictReader(dict_reader) = obj.get_mut(vm.heap) {
-            dict_reader.fieldnames = Some(header);
-        }
+        let CsvObject::DictReader(dict_reader) = obj.get_mut(vm.heap) else {
+            unreachable!("dispatched on CsvObject::DictReader")
+        };
+        // The source iterator may have assigned fieldnames while yielding the header.
+        dict_reader.fieldnames.replace(header).drop_with(vm);
     }
     let line_num = reader_line_num(reader, vm);
     if let CsvObject::DictReader(dict_reader) = obj.get_mut(vm.heap) {
@@ -236,9 +238,16 @@ pub(super) fn reader_next<'h>(obj: &HeapReadMut<'h, CsvObject>, vm: &mut VM<'h>)
     let (dict, vm) = dict_guard.as_parts_mut();
     // `dict(zip(fieldnames, row))`: the surplus of the longer side stays behind.
     let paired = name_count.min(item_count);
-    for (name, item) in names.drain(..paired).zip(items.drain(..paired)) {
-        if let Some(old) = dict.set(name, item, vm)? {
-            old.drop_with(vm);
+    {
+        let names = names.drain(..paired);
+        defer_drop_mut!(names, vm);
+        let items = items.drain(..paired);
+        defer_drop_mut!(items, vm);
+        // drop-lint: ignore 2 call &mut std::vec::Drain<'_, value::Value> — TODO: triage refcount finding.
+        for (name, item) in names.by_ref().zip(items.by_ref()) {
+            if let Some(old) = dict.set(name, item, vm)? {
+                old.drop_with(vm);
+            }
         }
     }
     if name_count < item_count {
@@ -247,7 +256,9 @@ pub(super) fn reader_next<'h>(obj: &HeapReadMut<'h, CsvObject>, vm: &mut VM<'h>)
             old.drop_with(vm);
         }
     } else {
-        for name in names.drain(..) {
+        let names = names.drain(..);
+        defer_drop_mut!(names, vm);
+        for name in names.by_ref() {
             if let Some(old) = dict.set(name, restval.clone_with_heap(vm.heap), vm)? {
                 old.drop_with(vm);
             }

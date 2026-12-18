@@ -3694,6 +3694,57 @@ async fn worker_environment_is_empty() {
     session.finish().await.unwrap();
 }
 
+#[tokio::test]
+async fn shared_list_repr_respects_memory_limit() {
+    assert_shared_list_repr_limit(
+        ResourceLimits::default().max_memory(2 * 1024 * 1024),
+        ExcType::MemoryError,
+        config(),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn shared_list_repr_respects_feed_time_limit() {
+    let limits = ResourceLimits::default()
+        .max_memory(256 * 1024 * 1024)
+        .max_feed_duration(Duration::from_millis(10));
+    // The host backstop distinguishes an early timeout from a timeout reported
+    // at the VM boundary after the full repr has already been rendered.
+    let mut pool_config = config();
+    pool_config.feed_duration_limit_grace = Some(Duration::from_millis(250));
+    assert_shared_list_repr_limit(limits, ExcType::TimeoutError, pool_config).await;
+}
+
+async fn assert_shared_list_repr_limit(limits: ResourceLimits, expected: ExcType, pool_config: PoolConfig) {
+    let pool = Pool::new(pool_config).await.unwrap();
+    let mut session = pool
+        .checkout(&ReplConfig {
+            limits: Some(limits),
+            ..ReplConfig::default()
+        })
+        .await
+        .unwrap();
+    // The setup is small, but rendering visits both references at every level.
+    // Each list has too few items to trigger the container-local time check.
+    let setup = "x = [0]\nfor _ in range(26):\n    x = [x, x]";
+    session.feed(setup, vec![], vec![], false, &mut no_print).await.unwrap();
+    let error = session
+        .feed("len(repr(x))", vec![], vec![], false, &mut no_print)
+        .await
+        .unwrap_err();
+    let PoolError::Runtime(exc) = error else {
+        panic!("expected Runtime, got {error:?}");
+    };
+    assert_eq!(exc.exc_type(), expected);
+    let event = session
+        .feed("len(x)", vec![], vec![], false, &mut no_print)
+        .await
+        .unwrap();
+    assert_eq!(expect_complete(event), MontyObject::int(2));
+    session.finish().await.unwrap();
+}
+
 /// The per-feed budget restarts at each feed, so a session survives any number
 /// of short feeds and the worker is never killed — the sandbox raises
 /// `TimeoutError` well inside `feed_duration_limit_grace`.

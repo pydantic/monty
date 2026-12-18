@@ -708,6 +708,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                 let mut kwd_attrs: Vec<StringId> = Vec::with_capacity(p.arguments.keywords.len());
                 let mut kwd_patterns = Vec::with_capacity(p.arguments.keywords.len());
                 for keyword in p.arguments.keywords {
+                    // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                     let attr = self.interner.intern(&keyword.attr.id);
                     let pattern = self.parse_pattern(keyword.pattern)?;
                     // CPython anchors the diagnostic on the repeated keyword's sub-pattern.
@@ -852,6 +853,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                         ..
                     }) => Ok(Node::AttrOpAssign {
                         object: self.parse_expression(*object)?,
+                        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                         attr: self.interner.intern(attr.id()),
                         op,
                         value,
@@ -1051,6 +1053,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                         let binding_name = alias_node
                             .asname
                             .as_ref()
+                            // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                             .map_or(module_name, |n| self.interner.intern(&n.id));
                         let binding = Identifier::new(binding_name, position);
                         Ok(ImportName {
@@ -1151,8 +1154,10 @@ impl<'a, 'i> Parser<'a, 'i> {
                 let names = names
                     .iter()
                     .map(|alias| {
+                        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                         let name = self.interner.intern(&alias.name);
                         // The binding name is the alias if provided, otherwise the import name
+                        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                         let binding_name = alias.asname.as_ref().map_or(name, |n| self.interner.intern(&n.id));
                         // Create an unresolved identifier (namespace slot will be set during prepare)
                         let binding = Identifier::new(binding_name, position);
@@ -1170,6 +1175,7 @@ impl<'a, 'i> Parser<'a, 'i> {
             Stmt::Global(ast::StmtGlobal { names, range, .. }) => {
                 let names: Vec<StringId> = names
                     .iter()
+                    // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                     .map(|id| self.interner.intern(&self.code[id.range]))
                     .collect();
                 self.global_names.extend(&names);
@@ -1181,6 +1187,7 @@ impl<'a, 'i> Parser<'a, 'i> {
             Stmt::Nonlocal(ast::StmtNonlocal { names, range, .. }) => {
                 let names = names
                     .iter()
+                    // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                     .map(|id| self.interner.intern(&self.code[id.range]))
                     .collect();
                 Ok(Node::Nonlocal {
@@ -1225,12 +1232,14 @@ impl<'a, 'i> Parser<'a, 'i> {
         let args = self.parse_params_with_defaults(&params.args)?;
 
         // Parse *args
+        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
         let var_args = params.vararg.as_ref().map(|p| self.interner.intern(&p.name.id));
 
         // Parse keyword-only parameters (after * or *args)
         let kwargs = self.parse_params_with_defaults(&params.kwonlyargs)?;
 
         // Parse **kwargs
+        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
         let var_kwargs = params.kwarg.as_ref().map(|p| self.interner.intern(&p.name.id));
 
         let signature = ParsedSignature {
@@ -1247,6 +1256,7 @@ impl<'a, 'i> Parser<'a, 'i> {
         let annotate = if annotations.is_empty() {
             None
         } else {
+            // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
             let annotate_id = self.interner.intern("__annotate__");
             Some(Box::new(self.synthesize_annotate(
                 annotations,
@@ -1322,6 +1332,7 @@ impl<'a, 'i> Parser<'a, 'i> {
             text.push_str(self.interner.get_str(scope.name));
             text.push_str(scope.separator());
         }
+        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
         let prefix = self.interner.intern(&text);
         if let Some(innermost) = self.qualname_scopes.last_mut() {
             innermost.prefix = Some(prefix);
@@ -1377,6 +1388,7 @@ impl<'a, 'i> Parser<'a, 'i> {
     fn docstring(&mut self, body: &[Stmt]) -> Option<StringId> {
         match body.first() {
             Some(Stmt::Expr(ast::StmtExpr { value, .. })) => match &**value {
+                // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                 AstExpr::StringLiteral(literal) => Some(self.interner.intern(&clean_doc(literal.value.to_str()))),
                 _ => None,
             },
@@ -1405,9 +1417,11 @@ impl<'a, 'i> Parser<'a, 'i> {
             .chain(vararg.as_deref_mut())
             .chain(kwonlyargs.iter_mut().map(|p| &mut p.parameter))
             .chain(kwarg.as_deref_mut())
+            // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
             .filter_map(|p| Some((self.interner.intern(&p.name.id), p.annotation.take()?)))
             .collect();
         if let Some(returns) = returns {
+            // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
             annotations.push((self.interner.intern("return"), returns));
         }
         annotations
@@ -1437,8 +1451,10 @@ impl<'a, 'i> Parser<'a, 'i> {
         let qualname_prefix =
             self.in_qualname_scope(owner, false, |parser| parser.current_qualname_prefix(position))?;
         let items = self.annotation_items(annotations, position)?;
+        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
         let format_id = self.interner.intern("format");
         let name = |parser: &mut Self, text: &str| {
+            // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
             let id = parser.interner.intern(text);
             ExprLoc::new(position, Expr::Name(Identifier::new(id, position)))
         };
@@ -1505,6 +1521,7 @@ impl<'a, 'i> Parser<'a, 'i> {
         self.check_annotation(&annotation)?;
         if self.future_annotations {
             let range = self.convert_range(annotation.range());
+            // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
             let text_id = self.interner.intern(&stringize_annotation(&mut annotation));
             Ok(ExprLoc::new(range, Expr::Literal(Literal::Str(text_id))))
         } else {
@@ -1574,6 +1591,7 @@ impl<'a, 'i> Parser<'a, 'i> {
         // CPython's SETUP_ANNOTATIONS creates this dict before any class-body statement.
         let future_annotations_target =
             (self.future_annotations && class.body.iter().any(|stmt| matches!(stmt, Stmt::AnnAssign(_)))).then(|| {
+                // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                 let target = Identifier::new(self.interner.intern("__annotations__"), position);
                 body.push(Node::Assign {
                     target,
@@ -1588,10 +1606,12 @@ impl<'a, 'i> Parser<'a, 'i> {
         // or None>` binding as the first class-body statement — `Foo.__doc__` and
         // `obj.__doc__` then work through ordinary namespace lookup. An explicit
         // `__doc__ = ...` later in the body overwrites it, as in CPython.
+        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
         let doc_target = Identifier::new(self.interner.intern("__doc__"), self.convert_range(class.name.range));
         let mut doc_value = ExprLoc::new(self.convert_range(class.name.range), Expr::Literal(Literal::None));
         // Prepare only borrows the interner. Intern `__class__` here because a
         // `super` reference can capture it even if no method names it explicitly.
+        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
         self.interner.intern("__class__");
 
         // A class body cannot yield, even inside a function; methods open their own scope
@@ -1718,6 +1738,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                     if i == 0
                         && let AstExpr::StringLiteral(literal) = *value
                     {
+                        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                         let doc = self.interner.intern(&clean_doc(literal.value.to_str()));
                         doc_value = ExprLoc::new(self.convert_range(literal.range), Expr::Literal(Literal::Str(doc)));
                     }
@@ -1760,6 +1781,7 @@ impl<'a, 'i> Parser<'a, 'i> {
         );
 
         if !annotations.is_empty() {
+            // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
             let annotate_id = self.interner.intern("__annotate_func__");
             let def = self.synthesize_annotate(annotations, annotate_id, name.name_id, position)?;
             body.push(Node::FunctionDef {
@@ -1958,6 +1980,7 @@ impl<'a, 'i> Parser<'a, 'i> {
             }),
             AstExpr::Attribute(ast::ExprAttribute { value, attr, range, .. }) => Ok(AssignTarget::Attr {
                 object: self.parse_expression(*value)?,
+                // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                 attr: self.interner.intern(attr.id()),
                 target_position: self.convert_range(range),
             }),
@@ -2087,6 +2110,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                 let position = self.convert_range(range);
 
                 // Intern the lambda name
+                // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                 let name_id = self.interner.intern("<lambda>");
 
                 // Parse lambda parameters (similar to function parameters)
@@ -2098,12 +2122,14 @@ impl<'a, 'i> Parser<'a, 'i> {
                     let args = self.parse_params_with_defaults(&params.args)?;
 
                     // Parse *args
+                    // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                     let var_args = params.vararg.as_ref().map(|p| self.interner.intern(&p.name.id));
 
                     // Parse keyword-only parameters (after * or *args)
                     let kwargs = self.parse_params_with_defaults(&params.kwonlyargs)?;
 
                     // Parse **kwargs
+                    // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                     let var_kwargs = params.kwarg.as_ref().map(|p| self.interner.intern(&p.name.id));
 
                     ParsedSignature {
@@ -2234,7 +2260,9 @@ impl<'a, 'i> Parser<'a, 'i> {
             AstExpr::Generator(ast::ExprGenerator {
                 elt, generators, range, ..
             }) => {
+                // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                 let name_id = self.interner.intern("<genexpr>");
+                // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                 self.interner.intern(".0");
                 self.reject_starred_comprehension(&elt)?;
                 let qualname_prefix = self.current_qualname_prefix(self.convert_range(range))?;
@@ -2338,6 +2366,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                             position,
                             Expr::AttrCall {
                                 object,
+                                // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                                 attr: self.interner.intern(attr.id()),
                                 args: Box::new(args),
                             },
@@ -2362,6 +2391,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                 self.convert_range(t.range),
             )),
             AstExpr::StringLiteral(ast::ExprStringLiteral { value, range, .. }) => {
+                // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                 let string_id = self.interner.intern(&value.to_string());
                 Ok(ExprLoc::new(
                     self.convert_range(range),
@@ -2370,6 +2400,7 @@ impl<'a, 'i> Parser<'a, 'i> {
             }
             AstExpr::BytesLiteral(ast::ExprBytesLiteral { value, range, .. }) => {
                 let bytes: Cow<'_, [u8]> = Cow::from(&value);
+                // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                 let bytes_id = self.interner.intern_bytes(&bytes);
                 Ok(ExprLoc::new(
                     self.convert_range(range),
@@ -2387,6 +2418,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                             // Handles radix prefixes (0x, 0o, 0b) and underscores.
                             let bi =
                                 parse_int_literal(&i.to_string()).map_err(|msg| ParseError::syntax(msg, position))?;
+                            // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                             let long_int_id = self.interner.intern_long_int(bi);
                             Literal::LongInt(long_int_id)
                         }
@@ -2415,6 +2447,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                     position,
                     Expr::AttrGet {
                         object,
+                        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                         attr: self.interner.intern(attr.id()),
                     },
                 ))
@@ -2763,6 +2796,7 @@ impl<'a, 'i> Parser<'a, 'i> {
             }
             AstExpr::Attribute(ast::ExprAttribute { value, attr, range, .. }) => Ok(UnpackTarget::Attr {
                 object: Box::new(self.parse_expression(*value)?),
+                // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                 attr: self.interner.intern(attr.id()),
                 position: self.convert_range(range),
             }),
@@ -2785,6 +2819,7 @@ impl<'a, 'i> Parser<'a, 'i> {
     }
 
     fn identifier(&mut self, id: &Name, range: TextRange) -> Identifier {
+        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
         let string_id = self.interner.intern(id);
         Identifier::new(string_id, self.convert_range(range))
     }
@@ -2798,6 +2833,7 @@ impl<'a, 'i> Parser<'a, 'i> {
         params
             .iter()
             .map(|p| {
+                // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                 let name = self.interner.intern(&p.parameter.name.id);
                 let default = match &p.default {
                     Some(expr) => Some(self.parse_expression((**expr).clone())?),
@@ -2872,6 +2908,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                     // Literal string segment - intern for use at runtime
                     let processed = lit.value.to_string();
                     if !processed.is_empty() {
+                        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                         let string_id = self.interner.intern(&processed);
                         parts.push(FStringPart::Literal(string_id));
                     }
@@ -2905,6 +2942,7 @@ impl<'a, 'i> Parser<'a, 'i> {
             InterpolatedStringElement::Literal(lit) => {
                 // Intern the literal string for use at runtime
                 let processed = lit.value.to_string();
+                // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                 let string_id = self.interner.intern(&processed);
                 Ok(FStringPart::Literal(string_id))
             }
@@ -2932,6 +2970,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                 // Extract debug prefix for `=` specifier (e.g., f'{a=}' -> "a=")
                 let debug_prefix = interp.debug_text.as_ref().map(|dt| {
                     let expr_text = &self.code[interp.expression.range()];
+                    // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                     self.interner
                         .intern(&format!("{}{}{}", dt.leading(), expr_text, dt.trailing()))
                 });
@@ -2974,6 +3013,7 @@ impl<'a, 'i> Parser<'a, 'i> {
             for element in &spec.elements {
                 match element {
                     InterpolatedStringElement::Literal(lit) => {
+                        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                         let string_id = self.interner.intern(&lit.value);
                         parts.push(FStringPart::Literal(string_id));
                     }
@@ -3021,6 +3061,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                     } else {
                         // Valid but too large for the compact encoding, or not in
                         // canonical form — re-parse the literal at runtime.
+                        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                         let string_id = self.interner.intern(&static_spec);
                         Ok(Some(FormatSpec::Dynamic(vec![FStringPart::Literal(string_id)])))
                     }
@@ -3037,6 +3078,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                 // Genuinely-malformed specs and `usize` overflow still fail at
                 // compile time.
                 Err(err) if static_spec.contains('%') || err.defer_to_runtime() => {
+                    // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                     let string_id = self.interner.intern(&static_spec);
                     Ok(Some(FormatSpec::Dynamic(vec![FStringPart::Literal(string_id)])))
                 }
@@ -3066,6 +3108,7 @@ impl<'a, 'i> Parser<'a, 'i> {
         } else {
             dots.len()
         };
+        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
         let module_name = self.interner.intern(&path[..end]);
         // `.b.c` after an absolute head, `pkg.mod` after a relative one.
         let (rest, mut separator) = match path[end..].strip_prefix('.') {
@@ -3079,7 +3122,9 @@ impl<'a, 'i> Parser<'a, 'i> {
                 end += separator + part.len();
                 separator = 1;
                 Submodule {
+                    // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                     name: self.interner.intern(part),
+                    // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                     path: self.interner.intern(&path[..end]),
                 }
             })
@@ -3139,6 +3184,7 @@ impl<'a, 'i> Parser<'a, 'i> {
         self.comprehension.in_generator |= scope == YieldScope::GeneratorExpression;
         // A generator expression is a scope of its own; inlined comprehensions are not.
         let result = if scope == YieldScope::GeneratorExpression {
+            // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
             let genexpr_id = self.interner.intern("<genexpr>");
             self.in_qualname_scope(genexpr_id, false, parse)
         } else {

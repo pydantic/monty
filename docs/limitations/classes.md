@@ -470,15 +470,8 @@ every construction request. Divergences:
     These methods can suspend in collection constructors, `for` loops, comprehensions, direct `iter()` and `next()` calls,
     and `functools.reduce()`.
     See [iter.md](iter.md) for other iteration restrictions.
-    Two related protocols are still not dispatched:
-    - the legacy `__getitem__`-only fallback: CPython iterates a class defining
-        `__getitem__` but not `__iter__` from index 0 until `IndexError`, while
-        Monty reports it as not iterable. (`monty -t` accepts `iter(obj)` for
-        such a class, so this fails only at runtime, see [iter.md](iter.md).)
-    - `__reversed__`, so `reversed(obj)` on any user instance raises
-        `TypeError: '{cls}' object is not reversible`. That matches CPython for a
-        class defining neither `__reversed__` nor `__len__` + `__getitem__`, and
-        diverges for one that does.
+- `reversed(obj)` raises `TypeError: '{cls}' object is not reversible` for user instances,
+    even if the class defines `__reversed__` or both `__len__` and `__getitem__`.
 - Attribute-access hooks are **never** dispatched: `__getattr__`,
     `__getattribute__`, `__setattr__`, `__delattr__`, and `__del__`. A missing
     attribute always raises the default `AttributeError` even when the class

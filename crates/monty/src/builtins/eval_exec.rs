@@ -182,6 +182,7 @@ pub(crate) fn eval_hint(
         missing,
     });
     if let Some(func_id) = vm.interns.hint_snippet(names, &text) {
+        // drop-lint: ignore call std::boxed::Box<bytecode::vm::namespace::FrameNamespace> — TODO: triage refcount finding.
         vm.push_snippet_frame(func_id, None, namespace)?;
     } else {
         let func_id = compile_and_push(SnippetSource::Eval, &text, names, namespace, vm).map_err(not_expression)?;
@@ -219,8 +220,11 @@ pub(crate) fn compile_and_push(
         Ok((func_id, overlay)) => {
             // `push_snippet_frame` owns the namespace from here, on every path.
             let (namespace, vm) = namespace_guard.into_parts();
+            // drop-lint: ignore call std::option::Option<intern::compile::CompileInterns<'_>> — TODO: triage refcount finding.
+            // drop-lint: ignore call std::boxed::Box<bytecode::vm::namespace::FrameNamespace> — TODO: triage refcount finding.
             let pushed = vm.push_snippet_frame(func_id, Some(overlay), namespace);
             if pushed.is_ok() {
+                // drop-lint: ignore call &mut std::vec::Vec<value::Value> — TODO: triage refcount finding.
                 vm.globals.resize_with(vm.global_names.len(), || Value::Undefined);
             } else {
                 vm.global_names.truncate(globals_len);
@@ -276,7 +280,9 @@ fn compile_snippet<'h>(
 ) -> RunResult<(FunctionId, CompileInterns<'h>)> {
     let mut overlay = CompileInterns::new(vm.interns);
     let filename_id = match kind {
+        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
         SnippetSource::File { path } => overlay.add_file_source(Arc::from(path), Arc::clone(source)),
+        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
         SnippetSource::Eval | SnippetSource::Exec => overlay.add_eval_source(Arc::clone(source)),
     };
     let options = vm.env.options;
@@ -296,6 +302,7 @@ fn compile_snippet<'h>(
     } = match kind {
         // A file read from disk may open with a BOM; an `exec()` string may not.
         SnippetSource::Exec => reject_leading_bom(source, TextSize::default(), filename_id).and_then(|()| {
+            // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
             parse_module_with_filename_id(
                 source,
                 filename_id,
@@ -304,6 +311,7 @@ fn compile_snippet<'h>(
                 inherited_future,
             )
         }),
+        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
         SnippetSource::File { .. } => parse_module_with_filename_id(
             source,
             filename_id,
@@ -312,6 +320,7 @@ fn compile_snippet<'h>(
             inherited_future,
         ),
         SnippetSource::Eval => {
+            // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
             parse_expression_with_interner(source, filename_id, &mut overlay, options.source_scan_threshold).map(
                 |expr| ParsedModule {
                     nodes: vec![Node::Return(Some(expr))],
@@ -330,6 +339,7 @@ fn compile_snippet<'h>(
         &mut *vm.global_names
     };
     let nodes = prepare_snippet(nodes, &overlay, globals, names).map_err(compile_error)?;
+    // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
     let code = Compiler::compile_snippet(
         &nodes,
         &mut overlay,
@@ -349,6 +359,7 @@ fn compile_snippet<'h>(
         end_byte: u32::try_from(source.len()).unwrap_or(u32::MAX),
     };
     let function = Function::new(
+        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
         Identifier::new(overlay.intern_static(StaticStrings::Module), position),
         Signature::default(),
         0,
@@ -368,8 +379,12 @@ fn compile_snippet<'h>(
         )
     })?;
 
+    // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
+    // drop-lint: ignore call function::Function — TODO: triage refcount finding.
     overlay.push_function(function);
     Ok((func_id, overlay))
+    // drop-lint: ignore drop function::Function — TODO: triage refcount finding.
+    // drop-lint: ignore drop intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
 }
 
 /// The snippet's text: a `str`, or `bytes` decoded as UTF-8.

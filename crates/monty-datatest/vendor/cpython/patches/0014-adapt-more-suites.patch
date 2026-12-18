@@ -124,32 +124,6 @@ Give the bisect and JSON mixins test-only bases for type checking.
      def test_grades(self):
          def grade(score):
              i = self.module.bisect([60, 70, 80, 90], score)
---- a/test/test_contains.py
-+++ b/test/test_contains.py
-@@ -19,11 +19,8 @@
-     def test_common_tests(self):
-         a = base_set(1)
-         b = myset(1)
--        c = seq(1)
-         self.assertIn(1, b)
-         self.assertNotIn(0, b)
--        self.assertIn(1, c)
--        self.assertNotIn(0, c)
-         msg = "argument of type 'base_set' is not a container or iterable"
-         with self.assertRaisesRegex(TypeError, msg):
-             1 in a
-@@ -38,6 +35,11 @@
-         self.assertIn('', 'abc')
- 
-         self.assertRaises(TypeError, lambda: None in 'abc')
-+
-+    def test_getitem_fallback(self):
-+        c = seq(1)
-+        self.assertIn(1, c)
-+        self.assertNotIn(0, c)
- 
-     def test_builtin_sequence_types(self):
-         # a collection of tests on builtin sequence types
 --- a/test/test_decorators.py
 +++ b/test/test_decorators.py
 @@ -17,20 +17,13 @@

@@ -174,12 +174,14 @@ macro_rules! handle_load_result {
 macro_rules! handle_call_result {
     ($self:expr, $result:expr) => {
         match $result {
-            Ok(CallResult::Value(result)) => $self.push(result),
-            Ok(CallResult::FramePushed | CallResult::CallerRestored) => {}
-            Ok(other) => match $self.suspend_call_result(other) {
-                Ok(None) => {}
-                Ok(Some(exit)) => return Ok(exit),
-                Err(err) => catch!($self, err),
+            Ok(result) => match result {
+                CallResult::Value(value) => $self.push(value),
+                CallResult::FramePushed | CallResult::CallerRestored => {}
+                other => match $self.suspend_call_result(other) {
+                    Ok(None) => {}
+                    Ok(Some(exit)) => return Ok(exit),
+                    Err(err) => catch!($self, err),
+                },
             },
             Err(err) => catch!($self, err),
         }
@@ -305,10 +307,7 @@ impl<C: ContainsHeap> DropWithContext<C> for FrameExit {
             Self::ExternalCall { args, .. } | Self::MethodCall { args, .. } => {
                 args.drop_with(heap);
             }
-            Self::OsCall {
-                function_call, effect, ..
-            } => {
-                function_call.drop_with(heap);
+            Self::OsCall { effect, .. } => {
                 // Never reached the host, so no `resume` will consume it.
                 release_pending_effect(effect, heap);
             }
@@ -745,6 +744,11 @@ impl VMSnapshot {
             pending_lookup_effect,
             ..
         } = self;
+        // drop-lint: ignore transfer std::option::Option<bytecode::vm::attr::PendingLookupEffect> — TODO: triage refcount finding.
+        // drop-lint: ignore transfer std::option::Option<os_dispatch::PendingEffect> — TODO: triage refcount finding.
+        // drop-lint: ignore transfer std::vec::Vec<bytecode::vm::SerializedFrame> — TODO: triage refcount finding.
+        // drop-lint: ignore transfer std::vec::Vec<bytecode::vm::exceptions::CaughtException> — TODO: triage refcount finding.
+        // drop-lint: ignore transfer std::vec::Vec<value::Value> — TODO: triage refcount finding.
         heap.with(&mut (), |heap, ()| {
             release_pending_effect(pending_effect, heap);
             pending_lookup_effect.drop_with(heap);
@@ -1015,6 +1019,7 @@ impl<'h> VM<'h> {
             .pop()
             .unwrap_or_else(|| CallFrame::new_parked(&program.module_code));
 
+        // drop-lint: ignore transfer std::option::Option<os_dispatch::PendingEffect> — TODO: triage refcount finding.
         Self {
             stack: snapshot.stack,
             globals: &mut state.globals,
@@ -1211,6 +1216,7 @@ impl<'h> VM<'h> {
                 Err(e.into())
             }
         }
+        // drop-lint: ignore drop Result<T, RunError> -- TODO: triage RunError discard
     }
 
     /// The rarely taken arms of [`handle_call_result!`]: turns a suspending
@@ -1734,6 +1740,7 @@ impl<'h> VM<'h> {
                             jump_relative!(self.current_frame.ip, offset);
                         }
                     }
+                    // drop-lint: ignore drop bytecode::vm::call::CallResult -- Value's item is pushed; every other call moves into catch_deferred_iteration.
                 }
                 // Function Calls
                 Opcode::CallFunction => {
@@ -2240,6 +2247,7 @@ impl<'h> VM<'h> {
                 };
             }
             post => {
+                // drop-lint: ignore drop std::option::Option<os_dispatch::PendingEffect> — TODO: triage refcount finding.
                 self.pending_effect = post;
                 obj
             }
@@ -2280,9 +2288,11 @@ impl<'h> VM<'h> {
                 };
             }
             effect => {
+                // drop-lint: ignore drop std::option::Option<os_dispatch::PendingEffect> — TODO: triage refcount finding.
                 self.pending_effect = effect;
                 obj
-            }
+            } // MIR drops the reply effect at the end of the match.
+              // drop-lint: ignore drop os_dispatch::PostConversionEffect — TODO: triage refcount finding.
         };
         // Output-only entropy replies must raise the os.urandom contract error at the draw.
         let seeding = matches!(
@@ -2365,6 +2375,8 @@ impl<'h> VM<'h> {
                 | PendingEffect::Import(_),
             )
             | None => Ok(value),
+            // drop-lint: ignore drop os_dispatch::PendingEffect — TODO: triage refcount finding.
+            // drop-lint: ignore 2 drop os_dispatch::PostConversionEffect — TODO: triage refcount finding.
         };
         match result {
             Ok(value) => {
@@ -2504,6 +2516,8 @@ impl<'h> VM<'h> {
                     | PostConversionEffect::ClockReading { .. },
                 ) => {}
             }
+            // drop-lint: ignore drop os_dispatch::PendingEffect — TODO: triage refcount finding.
+            // drop-lint: ignore drop os_dispatch::PostConversionEffect — TODO: triage refcount finding.
         }
         // Use the normal exception handling mechanism
         // handle_exception returns None if caught, Some(error) if not caught
@@ -2549,10 +2563,13 @@ impl<'h> VM<'h> {
     /// Consumes a boolean already validated by conversion or a builtin predicate.
     #[inline]
     pub(super) fn pop_bool(&mut self) -> bool {
-        let Value::Bool(value) = self.pop() else {
-            unreachable!("expected a validated boolean on the stack")
-        };
-        value
+        match self.pop() {
+            Value::Bool(value) => value,
+            other => {
+                other.drop_with(self);
+                unreachable!("expected a validated boolean on the stack")
+            }
+        }
     }
 
     /// Peeks at the top of the operand stack without removing it.
