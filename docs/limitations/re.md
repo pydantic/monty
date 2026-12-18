@@ -45,10 +45,7 @@ match CPython's, with these divergences:
 Supported: `NOFLAG`, `IGNORECASE` / `I`, `MULTILINE` / `M`, `DOTALL` / `S`,
 `VERBOSE` / `X`, `ASCII` / `A`.
 
-`ASCII` is accepted but has no effect on `str` patterns: `\w`, `\d` and `\s` stay Unicode-aware, with or without `(?a)`.
-
 Not implemented: `LOCALE` / `L`, `DEBUG`, `UNICODE` / `U`.
-`str` patterns are always Unicode-aware; bytes patterns always use ASCII character classes and case folding.
 Unknown flag bits within the accepted `u16` range are
 silently accepted; bits above that range are rejected by the integer range
 check.
@@ -95,7 +92,8 @@ parser memory, even if the compiled pattern would be small.
 When the backtracking engine exceeds its limit of 1,000,000 backtracks in one search, Monty raises `re.PatternError`.
 CPython has no backtracking limit.
 
-In `str` patterns, `\s` follows Unicode's `White_Space` property, so it does not match `\x1c`–`\x1f`, which CPython's `\s` does.
-Case-insensitive backreferences in `str` patterns compare by Unicode case folding, so `(?i)(σ)\1` matches `Σς`, which CPython does not.
+In Unicode mode, `\s` follows Unicode's `White_Space` property, so it does not match `\x1c`–`\x1f`, which CPython's `\s` does.
+Case-insensitive backreferences in `str` patterns use Unicode case folding even under `re.ASCII`.
+For example, `(?i)(σ)\1` matches `Σς`, which CPython does not.
 
 An escape for a surrogate (`\ud800`) never matches, since Monty strings cannot contain surrogates.
