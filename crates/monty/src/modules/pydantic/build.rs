@@ -122,8 +122,7 @@ impl Builder<'_> {
             HeapData::GenericAlias(alias) => {
                 let (origin, args) = (alias.origin(), alias.args(vm.heap));
                 guard!(args, vm);
-                let args = tuple_items(args, vm)?.expect("GenericAlias::args is a tuple");
-                guard!(args, vm);
+                guard!(let args = tuple_items(args, vm)?.expect("GenericAlias::args is a tuple"), vm);
                 match origin {
                     AliasOrigin::Builtin(origin) => self.generic(origin, args, hint, vm),
                     AliasOrigin::Special(Marker(StaticStrings::Literal)) => self.literal(args, hint, vm),
@@ -136,10 +135,8 @@ impl Builder<'_> {
                 }
             }
             HeapData::Union(union) => {
-                let args = union.args(vm.heap);
-                guard!(args, vm);
-                let members = tuple_items(args, vm)?.expect("Union::args is a tuple");
-                guard!(members, vm);
+                guard!(let args = union.args(vm.heap), vm);
+                guard!(let members = tuple_items(args, vm)?.expect("Union::args is a tuple"), vm);
                 self.union(members, vm)
             }
             HeapData::Class(_) if is_dataclass_class(id, vm) => self.dataclass(id, hint, vm),
@@ -280,8 +277,7 @@ impl Builder<'_> {
         }
         let id = self.arena.reserve(vm)?;
         self.classes.insert(class_id, id);
-        let hints = type_hints(fields_owner(class_id, vm), vm)?;
-        guard!(hints, vm);
+        guard!(let hints = type_hints(fields_owner(class_id, vm), vm)?, vm);
         let HeapData::Class(class) = vm.heap.get(class_id) else {
             unreachable!("is_dataclass_class checked a class")
         };
@@ -448,8 +444,7 @@ fn display(
             HeapData::GenericAlias(alias) => {
                 let (origin, args) = (alias.origin(), alias.args(vm.heap));
                 guard!(args, vm);
-                let items = tuple_items(args, vm)?.expect("GenericAlias::args is a tuple");
-                guard!(items, vm);
+                guard!(let items = tuple_items(args, vm)?.expect("GenericAlias::args is a tuple"), vm);
                 match origin {
                     AliasOrigin::Builtin(origin) => write!(f, "{}[", origin.dunder_name())?,
                     AliasOrigin::Special(Marker(form)) => write!(f, "{}[", <&'static str>::from(form))?,
@@ -468,10 +463,8 @@ fn display(
                 f.write_char(']')?;
             }
             HeapData::Union(union) => {
-                let args = union.args(vm.heap);
-                guard!(args, vm);
-                let members = tuple_items(args, vm)?.expect("Union::args is a tuple");
-                guard!(members, vm);
+                guard!(let args = union.args(vm.heap), vm);
+                guard!(let members = tuple_items(args, vm)?.expect("Union::args is a tuple"), vm);
                 f.write_str("Union[")?;
                 for (index, member) in members.iter().enumerate() {
                     if index > 0 {

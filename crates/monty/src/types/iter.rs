@@ -36,8 +36,7 @@ def __monty_iter(object, get_iter, validate):
 
 /// Invokes the user protocol without re-entering the instance's validation frame.
 pub(crate) fn call_get_iter(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-    let object = args.get_one_arg("get_iter", vm.heap)?;
-    guard!(object, vm);
+    guard!(let object = args.get_one_arg("get_iter", vm.heap)?, vm);
     let Some(instance) = object.read_as::<Instance>(vm.heap) else {
         unreachable!("only instances need frozen iterator validation")
     };
@@ -137,8 +136,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, SequenceIterator> {
         // Keep the source alive across `__getitem__`. A recursive `next()` can
         // exhaust this iterator and release its reference before the call returns.
         vm.heap.inc_ref(id);
-        let source = Value::Ref(id);
-        guard!(source, vm);
+        guard!(let source = Value::Ref(id), vm);
         match source.py_getitem(&Value::Int(index), vm) {
             Ok(item) => {
                 // Advance from the original index, even if a recursive `next()` advanced it too.
@@ -280,8 +278,7 @@ where
 
 /// Pulls at most `limit` items from an iterable, stopping early.
 pub fn collect_iterable_bounded(value: &Value, limit: usize, vm: &mut VM<'_>) -> RunResult<Vec<Value>> {
-    let iterator = value.py_iter(vm)?.require_synchronous(vm)?;
-    guard!(iterator, vm);
+    guard!(let iterator = value.py_iter(vm)?.require_synchronous(vm)?, vm);
     let mut iterator = iterator.read(vm);
     let mut items_guard = DropGuard::new(Vec::new(), vm);
     let (items, vm) = items_guard.as_parts_mut();

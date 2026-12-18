@@ -99,8 +99,7 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
     let ItertoolsIter::Accumulate(accumulate) = iter.get(vm.heap) else {
         unreachable!("dispatched on Kind::Accumulate")
     };
-    let total = accumulate.total.as_ref().map(|total| total.clone_with_heap(vm.heap));
-    guard!(total, vm);
+    guard!(let total = accumulate.total.as_ref().map(|total| total.clone_with_heap(vm.heap)), vm);
     let combined = match total {
         // The first item becomes the total untouched — never `func(item)`.
         None => item,

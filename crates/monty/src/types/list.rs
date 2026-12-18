@@ -444,8 +444,7 @@ impl<'h> HeapRead<'h, List> {
     /// Lexicographic ordering: skip identical or equal elements, then preserve
     /// the first unequal pair's rich result.
     fn compare_items(&self, other: &Self, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
-        let iter = self.iter(vm)?;
-        guard_mut!(iter, vm);
+        guard_mut!(let iter = self.iter(vm)?, vm);
         while let Some((i, av)) = iter.next_with_index(vm)? {
             // `other` may have been shrunk past `i` by a user comparison on a
             // previous iteration; CPython stops at whichever list ran out.
@@ -585,8 +584,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
     /// user `__eq__` re-entering the VM and shrinking the list halts the walk
     /// cleanly instead of indexing out of bounds.
     fn py_contains_impl(&self, item: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        let iter = self.iter(vm)?;
-        guard_mut!(iter, vm);
+        guard_mut!(let iter = self.iter(vm)?, vm);
         while let Some(el) = iter.next(vm)? {
             if el.py_eq(item, vm)? {
                 return Ok(Some(true));
@@ -705,8 +703,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
         if self.get(vm.heap).items.len() != other.get(vm.heap).items.len() {
             return Ok(Some(false));
         }
-        let iter = self.iter(vm)?;
-        guard_mut!(iter, vm);
+        guard_mut!(let iter = self.iter(vm)?, vm);
         while let Some((i, a)) = iter.next_with_index(vm)? {
             // `ListIter` re-reads `self`'s length each step, but `other` is
             // indexed directly and a user `__eq__` may have shrunk it.
@@ -782,8 +779,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
             .filter(|id| matches!(vm.heap.get(*id), HeapData::List(_)));
         let Some(other_id) = other_id else {
             // Append as the source yields so an iterator error keeps earlier additions.
-            let iterator = other.py_iter(vm)?.require_synchronous(vm)?;
-            guard!(iterator, vm);
+            guard!(let iterator = other.py_iter(vm)?.require_synchronous(vm)?, vm);
             let mut iterator = iterator.read(vm);
 
             // Preflight the size hint; append still checks growth if the iterator yields more.
@@ -1030,8 +1026,7 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
 
     #[pymethod(DunderInit)]
     fn __init__<'h>(list: &mut HeapObjectRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let iterable = args.get_zero_one_arg("list", vm.heap)?;
-        guard!(iterable, vm);
+        guard!(let iterable = args.get_zero_one_arg("list", vm.heap)?, vm);
         let items = mem::take(&mut list.get_mut(vm.heap).items);
         list.get_mut(vm.heap).contains_refs = false;
         items.drop_with(vm);
@@ -1117,8 +1112,7 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
         crate::guard!(let value = args.get_one_arg("list.remove", vm.heap)?, vm);
         let mut found_idx = None;
         {
-            let iter = list.iter(vm)?;
-            guard_mut!(iter, vm);
+            guard_mut!(let iter = list.iter(vm)?, vm);
             while let Some((i, item)) = iter.next_with_index(vm)? {
                 if value.py_eq(item, vm)? {
                     found_idx = Some(i);
@@ -1213,12 +1207,10 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
     /// Returns the number of occurrences of value in the list.
     #[pymethod(Count)]
     fn count<'h>(list: &HeapRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let value = args.get_one_arg("list.count", vm.heap)?;
-        guard!(value, vm);
+        guard!(let value = args.get_one_arg("list.count", vm.heap)?, vm);
 
         let mut count: usize = 0;
-        let iter = list.iter(vm)?;
-        guard_mut!(iter, vm);
+        guard_mut!(let iter = list.iter(vm)?, vm);
         while let Some(item) = iter.next(vm)? {
             if value.py_eq(item, vm)? {
                 count += 1;

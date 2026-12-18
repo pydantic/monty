@@ -2559,8 +2559,7 @@ impl<'h> VM<'h> {
             Ok(*value)
         } else {
             let this = self;
-            let value = this.peek().clone_with_heap(this.heap);
-            guard!(value, this);
+            guard!(let value = this.peek().clone_with_heap(this.heap), this);
             value.py_bool_sync(this)
         }
     }

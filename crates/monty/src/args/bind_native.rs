@@ -235,8 +235,7 @@ fn bind_slow<const N: usize>(
                 (key, value).drop_with(vm);
             }
             None => {
-                let keyword = (key, value);
-                guard!(keyword, vm);
+                guard!(let keyword = (key, value), vm);
                 let name = keyword.0.as_str(vm).expect("keyword validated above");
                 if is_def {
                     let pos_only = spec

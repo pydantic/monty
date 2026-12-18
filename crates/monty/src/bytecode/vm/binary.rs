@@ -194,8 +194,7 @@ impl VM<'_> {
     ) -> Result<(), RunError> {
         let this = self;
 
-        let value = this.pop();
-        guard!(value, this);
+        guard!(let value = this.pop(), this);
 
         if let Some(result) = operation(value, this)? {
             this.push(result);
@@ -271,10 +270,8 @@ impl VM<'_> {
     ) -> Result<(), RunError> {
         let this = self;
 
-        let rhs = this.pop();
-        guard!(rhs, this);
-        let lhs = this.pop();
-        guard!(lhs, this);
+        guard!(let rhs = this.pop(), this);
+        guard!(let lhs = this.pop(), this);
 
         let result = operation(lhs, rhs, this)?;
         this.push(result);
@@ -294,8 +291,7 @@ impl VM<'_> {
     ) -> Result<(), RunError> {
         let this = self;
 
-        let rhs = this.pop();
-        guard!(rhs, this);
+        guard!(let rhs = this.pop(), this);
         // A `DropGuard` rather than `guard!`: a successful in-place operation
         // reclaims the left operand to push it back onto the stack.
         let mut lhs_guard = DropGuard::new(this.pop(), this);

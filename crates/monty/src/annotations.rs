@@ -88,8 +88,7 @@ pub(crate) fn function_call_attr<'h>(
 /// `f.__annotations__`: runs `__annotate__(VALUE)` on every access, since a
 /// Monty function has no `__dict__` to cache the result in (see `limitations/typing.md`).
 fn function_annotations(func_id: FunctionId, globals: Option<HeapId>, vm: &mut VM<'_>) -> RunResult<CallResult> {
-    let annotate = function_annotate(func_id, globals, vm);
-    guard!(annotate, vm);
+    guard!(let annotate = function_annotate(func_id, globals, vm), vm);
     if matches!(annotate, Value::None) {
         Ok(CallResult::Value(empty_dict(vm)))
     } else {
@@ -126,8 +125,7 @@ pub(crate) fn class_annotations(class_id: HeapId, vm: &mut VM<'_>) -> RunResult<
     }
     if let Some(annotate) = class_annotate(class_id, vm) {
         guard!(annotate, vm);
-        let classdict = class_namespace_copy(class_id, vm)?;
-        guard!(classdict, vm);
+        guard!(let classdict = class_namespace_copy(class_id, vm)?, vm);
         vm.heap.inc_ref(class_id);
         vm.call_frozen_exact(
             FrozenFunction::ClassAnnotations,
@@ -205,28 +203,18 @@ pub(crate) fn class_namespace_copy(class_id: HeapId, vm: &mut VM<'_>) -> RunResu
 /// Frozen helper: calls `annotate(format)` under `classdict` for `owner`, with
 /// unresolved names handled per `fake` (see [`missing_names`]).
 pub(crate) fn call_annotate_helper(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-    let CallAnnotateArgs {
-        annotate,
-        classdict,
-        format,
-        fake,
-        owner,
-        is_class,
-    } = CallAnnotateArgs::from_args(args, vm)?;
-    guard!(annotate, vm);
-    guard!(classdict, vm);
-    guard!(owner, vm);
-    let Value::Int(format) = format else {
+    guard!(let args = CallAnnotateArgs::from_args(args, vm)?, vm);
+    let Value::Int(format) = args.format else {
         unreachable!("frozen code passes the format as an int")
     };
-    let Value::Bool(is_class) = is_class else {
+    let Value::Bool(is_class) = args.is_class else {
         unreachable!("frozen code passes the is_class flag as a bool")
     };
-    let Value::Int(fake) = fake else {
+    let Value::Int(fake) = args.fake else {
         unreachable!("frozen code passes the fake-globals mode as an int")
     };
-    let missing = missing_names(fake, owner, is_class, vm);
-    vm.call_annotate(annotate, format, classdict.ref_id(), missing)
+    let missing = missing_names(fake, &args.owner, is_class, vm);
+    vm.call_annotate(&args.annotate, format, args.classdict.ref_id(), missing)
 }
 
 /// What an unresolved name loads as while an `__annotate__` function runs, from
@@ -250,7 +238,7 @@ fn missing_names(fake: i64, owner: &Value, is_class: bool, vm: &VM<'_>) -> Missi
 
 /// Arguments of the private `call_annotate` helper.
 #[derive(FromArgs)]
-#[from_args(name = "call_annotate")]
+#[from_args(name = "call_annotate", guarded)]
 struct CallAnnotateArgs {
     #[from_args(pos_only)]
     annotate: Value,
@@ -269,9 +257,7 @@ struct CallAnnotateArgs {
 /// Frozen helper: caches a class's evaluated annotations under
 /// `__annotations_cache__`, rejecting a non-dict as CPython's `type.__annotations__` does.
 pub(crate) fn cache_class_annotations_helper(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
-    let (cls, annotations) = args.get_two_args("cache", vm.heap)?;
-    guard!(cls, vm);
-    guard!(annotations, vm);
+    guard!(let (cls, annotations) = args.get_two_args("cache", vm.heap)?, vm);
     let Value::Ref(class_id) = cls else {
         unreachable!("frozen code passes the class")
     };

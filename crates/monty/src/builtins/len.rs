@@ -11,7 +11,6 @@ use crate::{
 ///
 /// Returns the length of an object (number of items in a container).
 pub fn builtin_len(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let value = args.get_one_arg("len", vm.heap)?;
-    guard!(value, vm);
+    guard!(let value = args.get_one_arg("len", vm.heap)?, vm);
     value.py_len(vm)
 }

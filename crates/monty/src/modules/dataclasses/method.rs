@@ -321,8 +321,7 @@ fn call_method(method_id: HeapId, args: ArgValues, vm: &mut VM<'_>) -> RunResult
         }
         StaticStrings::DunderEq => {
             let names = field_names(method_id, vm);
-            let other = required(rest, 0).clone_with_heap(vm.heap);
-            guard!(other, vm);
+            guard!(let other = required(rest, 0).clone_with_heap(vm.heap), vm);
             Ok(dataclass_eq(self_id, &names, other, vm)?.map_or(Value::NotImplemented, Value::Bool))
         }
         StaticStrings::DunderHash => {
@@ -421,8 +420,7 @@ pub(crate) fn frozen_deletion_error(class_id: HeapId, name: &Value, vm: &mut VM<
 /// `FrozenInstanceError: cannot {action} field {name!r}`, as CPython's frozen
 /// `__setattr__`/`__delattr__` raise it. `Err` only when `repr(name)` raised.
 fn frozen_field_error(action: &str, name: &Value, vm: &mut VM<'_>) -> RunResult<RunError> {
-    let name = name.py_repr(vm)?;
-    guard!(name, vm);
+    guard!(let name = name.py_repr(vm)?, vm);
     let message = format!(
         "cannot {action} field {}",
         name.as_str(vm).expect("py_repr returns str")
@@ -490,8 +488,7 @@ fn init_instance(method_id: HeapId, instance_id: HeapId, slots: Vec<Option<Value
 /// `__init__` cannot leave the loop reading a freed plan. Each entry is taken
 /// as it is used, so an error part-way leaves the guard only those to come.
 fn fill_unbound_fields(method_id: HeapId, slots: &mut [Option<Value>], vm: &mut VM<'_>) -> RunResult<()> {
-    let plan = snapshot_field_inits(method_id, slots, vm);
-    guard_mut!(plan, vm);
+    guard_mut!(let plan = snapshot_field_inits(method_id, slots, vm), vm);
     for idx in 0..plan.len() {
         // Defaults and native factories need not dispatch any bytecode.
         vm.heap.tracker().check_time_every(idx)?;
@@ -562,8 +559,7 @@ fn store_fields(
             guard!(member, vm);
             let value = mem::replace(&mut values[i], Value::None);
             vm.heap.inc_ref(instance_id);
-            let object = Value::Ref(instance_id);
-            guard!(object, vm);
+            guard!(let object = Value::Ref(instance_id), vm);
             let result = descriptor::mutate(member, object, Some(value), vm)?.require_synchronous(vm)?;
             result.drop_with(vm);
             continue;
@@ -661,8 +657,7 @@ fn bind_keyword_args(
     qualname: &str,
     vm: &mut VM<'_>,
 ) -> RunResult<()> {
-    let kwargs = kwargs.into_iter();
-    guard_mut!(kwargs, vm);
+    guard_mut!(let kwargs = kwargs.into_iter(), vm);
     for (key, value) in kwargs.by_ref() {
         guard!(key, vm);
         let mut value = DropGuard::new(value, vm);
@@ -712,10 +707,8 @@ pub(crate) fn dataclass_eq(
         let field_name = vm.interns.get_str(*name_id).to_owned();
         // Both reads are guarded so a failing comparison below (or an early
         // return) cannot strand either value.
-        let a = instance_attr(self_id, &field_name, vm)?;
-        guard!(a, vm);
-        let b = instance_attr(other_id, &field_name, vm)?;
-        guard!(b, vm);
+        guard!(let a = instance_attr(self_id, &field_name, vm)?, vm);
+        guard!(let b = instance_attr(other_id, &field_name, vm)?, vm);
         match (a, b) {
             (Some(a), Some(b)) if !a.py_eq_operator(b, vm)? => return Ok(Some(false)),
             (Some(_), Some(_)) => {}
@@ -745,8 +738,7 @@ pub(crate) fn dataclass_hash(self_id: HeapId, field_names: &[StringId], vm: &mut
     let mut hasher = DefaultHasher::new();
     for name_id in field_names {
         let field_name = vm.interns.get_str(*name_id).to_owned();
-        let value = instance_attr(self_id, &field_name, vm)?;
-        guard!(value, vm);
+        guard!(let value = instance_attr(self_id, &field_name, vm)?, vm);
         let Some(value) = value else {
             let class_name = class_name(class_id, vm.heap, vm.interns).into_owned();
             return Err(ExcType::attribute_error(&class_name, &field_name));

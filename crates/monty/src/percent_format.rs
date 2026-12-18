@@ -170,8 +170,7 @@ impl Target for StrTarget {
         _argument: &FormatArgument,
         vm: &mut VM<'_>,
     ) -> RunResult<Text<Self>> {
-        let text = value.py_str(vm)?;
-        guard!(text, vm);
+        guard!(let text = value.py_str(vm)?, vm);
         let text = text.as_str(vm).expect("py_str returns str");
         let (prefix, len) = str_text_prefix(text, spec);
         check_estimated_size(prefix.len(), vm.heap.tracker())?;
@@ -389,10 +388,8 @@ fn format_template<'h, T: Target>(
     args: &Value,
     vm: &mut VM<'h>,
 ) -> RunResult<T::Output> {
-    let arguments = Arguments::new(args, T::IS_BYTES, vm)?;
-    guard!(arguments, vm);
-    let cursor = Cursor::default();
-    guard_mut!(cursor, vm);
+    guard!(let arguments = Arguments::new(args, T::IS_BYTES, vm)?, vm);
+    guard_mut!(let cursor = Cursor::default(), vm);
 
     let tracker = vm.heap.tracker();
     let mut output = T::Builder::from_existing(T::Output::default(), tracker);
@@ -801,8 +798,7 @@ fn star_operand<'h>(
             position(vm)
         )));
     }
-    let value = next_argument(arguments, cursor, false, vm)?;
-    guard!(value, vm);
+    guard!(let value = next_argument(arguments, cursor, false, vm)?, vm);
     let argument = FormatArgument {
         key: None,
         position: Some(cursor.next),
@@ -846,8 +842,7 @@ fn format_integer<T: Target>(
     argument: &FormatArgument,
     vm: &mut VM<'_>,
 ) -> RunResult<T::Output> {
-    let operand = integer_operand(value, conversion, argument, vm)?;
-    guard!(operand, vm);
+    guard!(let operand = integer_operand(value, conversion, argument, vm)?, vm);
     // CPython checks this once the operand is an int, before rendering digits.
     if spec
         .precision

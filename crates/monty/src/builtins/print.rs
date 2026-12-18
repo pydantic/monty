@@ -38,8 +38,7 @@ pub fn builtin_print(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         } else {
             target.write_or_push(sep_str.as_deref(), ' ', vm)?;
         }
-        let s = value.py_str(vm)?;
-        guard!(s, vm);
+        guard!(let s = value.py_str(vm)?, vm);
         match &target {
             // Resolve the `str` `Value` against the heap/interns tables directly so
             // the `&str` borrow stays disjoint from the `&mut vm.print_writer` write.

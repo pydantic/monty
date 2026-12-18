@@ -242,8 +242,7 @@ impl GraphExporter {
             // Cells are internal closure implementation details — export the
             // contents directly without a wrapper node.
             HeapReadOutput::Cell(cell) => {
-                let inner = cell.get(vm.heap).0.clone_with_heap(vm.heap);
-                guard!(inner, vm);
+                guard!(let inner = cell.get(vm.heap).0.clone_with_heap(vm.heap), vm);
                 self.push(inner, vm)
             }
             output => {
@@ -311,8 +310,7 @@ impl GraphExporter {
                 let len = tuple.get(vm.heap).as_slice().len();
                 let mut items = Vec::with_capacity(len);
                 for i in 0..len {
-                    let item = tuple.get(vm.heap).as_slice()[i].clone_with_heap(vm.heap);
-                    guard!(item, vm);
+                    guard!(let item = tuple.get(vm.heap).as_slice()[i].clone_with_heap(vm.heap), vm);
                     items.push(self.push(item, vm));
                 }
                 MontyNode::Tuple(items)
@@ -328,8 +326,7 @@ impl GraphExporter {
                 let len = nt.get(vm.heap).len();
                 let mut values = Vec::with_capacity(len);
                 for i in 0..len {
-                    let item = nt.get(vm.heap).as_vec()[i].clone_with_heap(vm.heap);
-                    guard!(item, vm);
+                    guard!(let item = nt.get(vm.heap).as_vec()[i].clone_with_heap(vm.heap), vm);
                     values.push(self.push(item, vm));
                 }
                 MontyNode::NamedTuple {
@@ -340,8 +337,7 @@ impl GraphExporter {
             }
             HeapReadOutput::Dict(dict) => {
                 // Snapshot before recursing: a nested `__repr__` may mutate this dict.
-                let children = snapshot_dict_pairs(dict.get(vm.heap), vm.heap);
-                guard!(children, vm);
+                guard!(let children = snapshot_dict_pairs(dict.get(vm.heap), vm.heap), vm);
                 MontyNode::Dict(self.push_pairs(children, vm))
             }
             HeapReadOutput::Set(set) => {
@@ -397,8 +393,7 @@ impl GraphExporter {
                 };
                 let class_type = self.host_class_node(class_id, vm);
                 // Snapshot before recursing: attrs are mutable via `setattr`.
-                let children = snapshot_dict_pairs(hc.get(vm.heap).attrs(), vm.heap);
-                guard!(children, vm);
+                guard!(let children = snapshot_dict_pairs(hc.get(vm.heap).attrs(), vm.heap), vm);
                 MontyNode::ClassInstance {
                     class_type,
                     instance_id,
@@ -414,8 +409,7 @@ impl GraphExporter {
                 let instance_id = vm.heap.boundary_uuid(id);
                 let class_type = self.sandbox_class_node(class_id, vm);
                 // Snapshot before recursing: attrs are mutable via `setattr`.
-                let children = snapshot_dict_pairs(inst.get(vm.heap).attrs(), vm.heap);
-                guard!(children, vm);
+                guard!(let children = snapshot_dict_pairs(inst.get(vm.heap).attrs(), vm.heap), vm);
                 MontyNode::ClassInstance {
                     class_type,
                     instance_id,
@@ -462,8 +456,7 @@ impl GraphExporter {
             HeapReadOutput::Module(m) => {
                 if let Some(id) = m.get(vm.heap).id() {
                     let name = m.get(vm.heap).name_str(vm.interns).to_owned();
-                    let children = snapshot_dict_pairs(m.get(vm.heap).attrs(), vm.heap);
-                    guard!(children, vm);
+                    guard!(let children = snapshot_dict_pairs(m.get(vm.heap).attrs(), vm.heap), vm);
                     MontyNode::Module {
                         name,
                         id,
@@ -579,8 +572,7 @@ impl GraphExporter {
         };
         let class_type = ty.get(vm.heap).class_type(vm.heap, vm.interns);
         let attrs = if self.in_progress.insert(type_id) {
-            let children = snapshot_dict_pairs(ty.get(vm.heap).attrs(), vm.heap);
-            guard!(children, vm);
+            guard!(let children = snapshot_dict_pairs(ty.get(vm.heap).attrs(), vm.heap), vm);
             let attrs = self.push_pairs(children, vm);
             self.in_progress.remove(&type_id);
             attrs

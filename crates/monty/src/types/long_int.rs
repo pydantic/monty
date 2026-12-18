@@ -243,14 +243,10 @@ impl<'h> PyInt<'h> {
 
     /// Implements `int.to_bytes(length=1, byteorder='big', *, signed=False)`.
     fn to_bytes(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let IntToBytesArgs {
-            length: ByteLength(length),
-            byteorder,
-            signed,
-        } = IntToBytesArgs::from_args(args, vm)?;
-        guard!(byteorder, vm);
-        let signed = signed.bool();
-        let order = parse_byteorder(byteorder.as_ref(), vm)?;
+        guard!(let args = IntToBytesArgs::from_args(args, vm)?, vm);
+        let length = args.length.0;
+        let signed = args.signed.bool();
+        let order = parse_byteorder(args.byteorder.as_ref(), vm)?;
 
         let is_neg = self.with_value(vm, |v| v < 0, BigInt::is_negative);
         if !signed && is_neg {
@@ -759,7 +755,7 @@ impl FromValue for ByteLength {
 }
 
 #[derive(FromArgs)]
-#[from_args(name = "to_bytes", style = c_named, at_most_total, bad_arg_named)]
+#[from_args(name = "to_bytes", style = c_named, at_most_total, bad_arg_named, guarded)]
 struct IntToBytesArgs {
     #[from_args(default = ByteLength(1))]
     length: ByteLength,
@@ -770,7 +766,7 @@ struct IntToBytesArgs {
 }
 
 #[derive(FromArgs)]
-#[from_args(name = "from_bytes", style = c_named, at_most_total, bad_arg_named)]
+#[from_args(name = "from_bytes", style = c_named, at_most_total, bad_arg_named, guarded)]
 struct IntFromBytesArgs {
     bytes: Value,
     #[from_args(default)]
@@ -781,13 +777,7 @@ struct IntFromBytesArgs {
 
 /// Implements `int.from_bytes(bytes, byteorder='big', *, signed=False)` and `bool.from_bytes(...)`.
 fn int_from_bytes(args: ArgValues, as_bool: bool, vm: &mut VM<'_>) -> RunResult<Value> {
-    let IntFromBytesArgs {
-        bytes,
-        byteorder,
-        signed,
-    } = IntFromBytesArgs::from_args(args, vm)?;
-    guard!(bytes, vm);
-    guard!(byteorder, vm);
+    guard!(let IntFromBytesArgs { bytes, byteorder, signed } = IntFromBytesArgs::from_args(args, vm)?, vm);
     let signed = signed.bool();
 
     // CPython validates `byteorder` BEFORE inspecting/converting `bytes`.

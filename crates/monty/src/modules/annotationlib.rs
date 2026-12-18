@@ -79,7 +79,7 @@ fn format_class(vm: &mut VM<'_>) -> Value {
 
 /// Arguments of `get_annotations(obj, *, globals=None, locals=None, eval_str=False, format=Format.VALUE)`.
 #[derive(FromArgs)]
-#[from_args(name = "get_annotations", style = def)]
+#[from_args(name = "get_annotations", style = def, guarded)]
 struct GetAnnotationsArgs {
     obj: Value,
     #[from_args(kw_only, default = Value::None)]
@@ -95,18 +95,14 @@ struct GetAnnotationsArgs {
 /// `annotationlib.get_annotations()`: `obj`'s annotations evaluated where they were
 /// written (or as stored, in `STRING` format), without resolving forward references.
 fn get_annotations(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+    guard!(let args = GetAnnotationsArgs::from_args(args, vm)?, vm);
     let GetAnnotationsArgs {
         obj,
         globals,
         locals,
         eval_str,
         format,
-    } = GetAnnotationsArgs::from_args(args, vm)?;
-    guard!(obj, vm);
-    guard!(globals, vm);
-    guard!(locals, vm);
-    guard!(eval_str, vm);
-    guard!(format, vm);
+    } = args;
 
     let eval_str = eval_str.py_bool_sync(vm)?;
     if eval_str && format_code(format) != Some(1) {

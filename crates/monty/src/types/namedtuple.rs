@@ -284,8 +284,7 @@ impl<'h> HeapRead<'h, NamedTuple> {
             return Ok(Ok(cached));
         }
         let mut hasher = DefaultHasher::new();
-        let iter = self.iter(vm)?;
-        guard_mut!(iter, vm);
+        guard_mut!(let iter = self.iter(vm)?, vm);
         while let Some(item) = iter.next(vm)? {
             match hash_or_culprit(item, vm)? {
                 Ok(hash) => hash.hash(&mut hasher),
@@ -303,11 +302,9 @@ impl<'h> HeapRead<'h, NamedTuple> {
             return Ok(false);
         }
         vm.heap.tracker().check_time()?;
-        let iter = self.iter(vm)?;
-        guard_mut!(iter, vm);
+        guard_mut!(let iter = self.iter(vm)?, vm);
         while let Some((i, a)) = iter.next_with_index(vm)? {
-            let b = other.clone_item(i, vm);
-            guard!(b, vm);
+            guard!(let b = other.clone_item(i, vm), vm);
             if !a.py_eq(b, vm)? {
                 return Ok(false);
             }
@@ -326,14 +323,12 @@ impl<'h> HeapRead<'h, NamedTuple> {
         let len = self.get(vm.heap).len();
         let shared_len = len.min(other_len);
         vm.heap.tracker().check_time()?;
-        let iter = self.iter(vm)?;
-        guard_mut!(iter, vm);
+        guard_mut!(let iter = self.iter(vm)?, vm);
         while let Some((i, a)) = iter.next_with_index(vm)? {
             if i >= shared_len {
                 break;
             }
-            let b = clone_other(i, vm);
-            guard!(b, vm);
+            guard!(let b = clone_other(i, vm), vm);
             if !a.py_eq_for_ordering(b, vm)? {
                 return a.py_richcompare(b, op, vm);
             }
@@ -423,8 +418,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
     /// falls back to iteration and allocates a heap `TupleIterator`, which can
     /// trip the allocation limit on a tight heap.
     fn py_contains_impl(&self, item: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        let iter = self.iter(vm)?;
-        guard_mut!(iter, vm);
+        guard_mut!(let iter = self.iter(vm)?, vm);
         while let Some(el) = iter.next(vm)? {
             if el.py_eq(item, vm)? {
                 return Ok(Some(true));
@@ -543,11 +537,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
                     return Ok(Some(false));
                 }
                 vm.heap.tracker().check_time()?;
-                let iter = self.iter(vm)?;
-                guard_mut!(iter, vm);
+                guard_mut!(let iter = self.iter(vm)?, vm);
                 while let Some((i, a)) = iter.next_with_index(vm)? {
-                    let b = other.clone_item(i, vm);
-                    guard!(b, vm);
+                    guard!(let b = other.clone_item(i, vm), vm);
                     if !a.py_eq(b, vm)? {
                         return Ok(Some(false));
                     }
@@ -598,8 +590,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
             }
             f.write_str(self.get(vm.heap).field_names[i].as_str(vm.heap, vm.interns))?;
             f.write_char('=')?;
-            let value = self.clone_item(i, vm);
-            guard!(value, vm);
+            guard!(let value = self.clone_item(i, vm), vm);
             value.py_repr_fmt(f, vm, heap_ids)?;
         }
 
@@ -729,12 +720,10 @@ impl<'h> HeapRead<'h, NamedTuple> {
 
     /// `p.count(x)` — how many items equal `x`, inherited from `tuple`.
     fn method_count(&self, vm: &mut VM<'h>, args: ArgValues) -> RunResult<Value> {
-        let value = args.get_one_arg("tuple.count", vm.heap)?;
-        guard!(value, vm);
+        guard!(let value = args.get_one_arg("tuple.count", vm.heap)?, vm);
 
         let mut count = 0usize;
-        let iter = self.iter(vm)?;
-        guard_mut!(iter, vm);
+        guard_mut!(let iter = self.iter(vm)?, vm);
         while let Some(item) = iter.next(vm)? {
             if value.py_eq(item, vm)? {
                 count += 1;
@@ -746,8 +735,7 @@ impl<'h> HeapRead<'h, NamedTuple> {
     /// `p.index(x[, start[, stop]])` — index of the first item equal to `x`,
     /// inherited from `tuple`.
     fn method_index(&self, vm: &mut VM<'h>, args: ArgValues) -> RunResult<Value> {
-        let pos_args = args.into_pos_only("tuple.index", vm.heap)?;
-        guard!(pos_args, vm);
+        guard!(let pos_args = args.into_pos_only("tuple.index", vm.heap)?, vm);
 
         let len = self.get(vm.heap).len();
         let (value, start, end) = match pos_args.as_slice() {
@@ -765,8 +753,7 @@ impl<'h> HeapRead<'h, NamedTuple> {
             other => return Err(ExcType::type_error_at_most("tuple.index", 3, other.len())),
         };
 
-        let iter = self.iter(vm)?;
-        guard_mut!(iter, vm);
+        guard_mut!(let iter = self.iter(vm)?, vm);
         while let Some((idx, item)) = iter.next_with_index(vm)? {
             if idx >= end {
                 // No further matches possible inside [start, end).

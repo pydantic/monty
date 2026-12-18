@@ -367,8 +367,7 @@ pub(crate) fn try_repr_string(value: &Value, vm: &mut VM<'_>) -> RunResult<Strin
 
 /// `str(value)` as a Rust string.
 pub(crate) fn str_string(value: &Value, vm: &mut VM<'_>) -> RunResult<String> {
-    let text = value.py_str(vm)?;
-    guard!(text, vm);
+    guard!(let text = value.py_str(vm)?, vm);
     Ok(text.as_str(vm).map_or_else(String::new, str::to_owned))
 }
 

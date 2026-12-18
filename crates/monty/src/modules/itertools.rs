@@ -5,8 +5,6 @@
 //! stubbed, so they raise `AttributeError` up front. See
 //! [`crate::types::itertools`] for why the family shares one `HeapData` variant.
 
-use std::mem;
-
 use monty_macros::pyattrs;
 
 use crate::{
@@ -620,7 +618,7 @@ fn ssize_arg(value: &Value, vm: &mut VM<'_>) -> RunResult<isize> {
 /// argument (`zip_longest() got an unexpected keyword argument`) — the derive
 /// appends the offending name, which `limitations/itertools.md` records.
 #[derive(FromArgs)]
-#[from_args(name = "zip_longest")]
+#[from_args(name = "zip_longest", guarded)]
 struct ZipLongestArgs {
     #[from_args(varargs)]
     iterables: Vec<Value>,
@@ -630,26 +628,16 @@ struct ZipLongestArgs {
 
 /// `itertools.zip_longest(*iterables, fillvalue=None)` — zip to the longest.
 fn call_zip_longest(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let ZipLongestArgs { iterables, fillvalue } = ZipLongestArgs::from_args(args, vm)?;
-    // Every argument is resolved up front, unlike `chain`'s lazy ones, so a
-    // later non-iterable must release the arguments never reached as well. The
-    // `Value::None` swap leaves those in the guard's vec: draining it instead
-    // would hand the tail to a Rust `Drop`, which cannot `drop_with`.
-    guard_mut!(iterables, vm);
+    guard_mut!(let ZipLongestArgs { iterables, fillvalue } = ZipLongestArgs::from_args(args, vm)?, vm);
+    // Take one slot at a time so an error releases the remaining arguments.
     let mut guard = DropGuard::new(Vec::with_capacity(iterables.len()), vm);
     for slot in iterables.iter_mut() {
-        let iterable = mem::replace(slot, Value::None);
         let (resolved, vm) = guard.as_parts_mut();
-        match iterable.into_py_iter(vm).and_then(|call| call.require_synchronous(vm)) {
-            Ok(source) => resolved.push(source),
-            Err(error) => {
-                fillvalue.drop_with(vm);
-                return Err(error);
-            }
-        }
+        let source = slot.take().into_py_iter(vm)?.require_synchronous(vm)?;
+        resolved.push(source);
     }
     let (sources, vm) = guard.into_parts();
-    let iter = ItertoolsIter::ZipLongest(ZipLongest::new(sources, fillvalue));
+    let iter = ItertoolsIter::ZipLongest(ZipLongest::new(sources, fillvalue.take()));
     Ok(Value::allocate(iter, vm.heap))
 }
 
@@ -770,7 +758,7 @@ fn permutations_r(r: Value, n: usize, vm: &mut VM<'_>) -> RunResult<usize> {
 /// wording for a bad name. `repeat` stays a raw `Value` for the `Py_ssize_t`
 /// conversion in the body.
 #[derive(FromArgs)]
-#[from_args(name = "product")]
+#[from_args(name = "product", guarded)]
 struct ProductArgs {
     #[from_args(varargs)]
     iterables: Vec<Value>,
@@ -780,14 +768,8 @@ struct ProductArgs {
 
 /// `itertools.product(*iterables, repeat=1)` — the cartesian product.
 fn call_product(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let ProductArgs { iterables, repeat } = ProductArgs::from_args(args, vm)?;
-    // Each argument is moved out of the vec as it is collected; the ones a
-    // `repeat` of zero never reaches stay in it and are released by the guard,
-    // as `zip_longest` does — see there for why not `drain`.
-    guard_mut!(iterables, vm);
-    let converted = ssize_arg(&repeat, vm);
-    repeat.drop_with(vm);
-    let repeat = usize::try_from(converted?).map_err(|_| ExcType::product_negative_repeat())?;
+    guard_mut!(let ProductArgs { iterables, repeat } = ProductArgs::from_args(args, vm)?, vm);
+    let repeat = usize::try_from(ssize_arg(repeat, vm)?).map_err(|_| ExcType::product_negative_repeat())?;
 
     // `repeat=0` never touches the arguments: CPython skips collecting them,
     // so `product(5, repeat=0)` is the single empty tuple, not a `TypeError`.
@@ -796,7 +778,7 @@ fn call_product(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
     let mut pools_guard = DropGuard::new(Vec::with_capacity(width), vm);
     for slot in iterables.iter_mut().take(width) {
-        let iterable = mem::replace(slot, Value::None);
+        let iterable = slot.take();
         let (pools, vm) = pools_guard.as_parts_mut();
         let pool: Vec<Value> = collect_owned_iterable(iterable, vm)?;
         pools.push(pool);

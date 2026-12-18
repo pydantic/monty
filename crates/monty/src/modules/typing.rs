@@ -156,7 +156,7 @@ fn assert_type(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 
 /// Arguments of `typing.assert_never(arg, /)`.
 #[derive(FromArgs)]
-#[from_args(name = "assert_never", style = def)]
+#[from_args(name = "assert_never", style = def, guarded)]
 struct AssertNeverArgs {
     #[from_args(pos_only, static_string = "Arg")]
     arg: Value,
@@ -196,8 +196,7 @@ impl fmt::Write for CappedRepr {
 
 /// `typing.assert_never()`: always raises `AssertionError` quoting a bounded `repr(arg)`.
 fn assert_never(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let AssertNeverArgs { arg } = AssertNeverArgs::from_args(args, vm)?;
-    guard!(arg, vm);
+    guard!(let AssertNeverArgs { arg } = AssertNeverArgs::from_args(args, vm)?, vm);
     // The repr is written into a capped buffer that refuses text past the limit, so a huge or
     // deeply nested value never has its whole repr built in host memory.
     let mut capped = CappedRepr::default();
@@ -402,7 +401,7 @@ def __monty_get_annotations(owner, annotate, stored, classdict, scopes, format_,
 
 /// Arguments of `typing.get_type_hints(obj, globalns=None, localns=None, include_extras=False, *, format=None)`.
 #[derive(FromArgs)]
-#[from_args(name = "get_type_hints", style = def)]
+#[from_args(name = "get_type_hints", style = def, guarded)]
 struct GetTypeHintsArgs {
     obj: Value,
     #[from_args(default = Value::None)]
@@ -417,18 +416,14 @@ struct GetTypeHintsArgs {
 
 /// `typing.get_type_hints()`: see [`collect_hints`].
 fn get_type_hints(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+    guard!(let args = GetTypeHintsArgs::from_args(args, vm)?, vm);
     let GetTypeHintsArgs {
         obj,
         globalns,
         localns,
         include_extras,
         format,
-    } = GetTypeHintsArgs::from_args(args, vm)?;
-    guard!(obj, vm);
-    guard!(globalns, vm);
-    guard!(localns, vm);
-    guard!(include_extras, vm);
-    guard!(format, vm);
+    } = args;
 
     // CPython reads `__no_type_check__` before it looks at anything else.
     if let HintSource::Class(class_id) = hint_source(obj, vm)
@@ -477,8 +472,7 @@ impl HintFormat {
             Some(3) => Ok(Self::ForwardRef),
             Some(4) => Ok(Self::String),
             _ => {
-                let repr = value.py_repr(vm)?;
-                guard!(repr, vm);
+                guard!(let repr = value.py_repr(vm)?, vm);
                 Err(ExcType::value_error(format!(
                     "Unsupported format {}",
                     repr.as_str(vm).unwrap_or_default()
@@ -549,8 +543,7 @@ pub(crate) struct HintsRequest {
 pub(crate) fn collect_hints(obj: &Value, request: &HintsRequest, vm: &mut VM<'_>) -> RunResult<CallResult> {
     match hint_source(obj, vm) {
         HintSource::Function(func_id, globals) => {
-            let annotate = annotations::function_annotate(func_id, globals, vm);
-            guard!(annotate, vm);
+            guard!(let annotate = annotations::function_annotate(func_id, globals, vm), vm);
             if matches!(annotate, Value::None) {
                 return Ok(CallResult::Value(empty_dict(vm)));
             }
@@ -570,23 +563,20 @@ pub(crate) fn collect_hints(obj: &Value, request: &HintsRequest, vm: &mut VM<'_>
             resolve_hints(obj, source, scopes, false, request, vm)
         }
         HintSource::Class(class_id) => {
-            let stored = annotations::stored_class_annotations(class_id, vm);
-            guard!(stored, vm);
+            guard!(let stored = annotations::stored_class_annotations(class_id, vm), vm);
             // CPython's `annotationlib` rejects a non-dict binding such as `None`.
             if let Some(stored) = stored
                 && !matches!(stored, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Dict(_)))
             {
                 return Err(not_a_dict_error(class_id, vm));
             }
-            let annotate = annotations::class_annotate(class_id, vm);
-            guard!(annotate, vm);
+            guard!(let annotate = annotations::class_annotate(class_id, vm), vm);
             if stored.is_none() && annotate.is_none() {
                 return Ok(CallResult::Value(empty_dict(vm)));
             }
             // The annotations evaluate with a copy of the class namespace (CPython's
             // `dict(vars(cls))`) over the module globals.
-            let classdict = annotations::class_namespace_copy(class_id, vm)?;
-            guard!(classdict, vm);
+            guard!(let classdict = annotations::class_namespace_copy(class_id, vm)?, vm);
             let classdict_id = classdict.ref_id();
             let (globals, locals, globals_first) = match request.task {
                 // Without explicit namespaces `get_type_hints` searches the module
@@ -714,8 +704,7 @@ fn resolve_hints(
 /// Frozen helper: CPython's `annotationlib.type_repr`, a type by its name and
 /// anything else by its repr, for `STRING` format.
 pub(crate) fn call_type_repr(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
-    let value = args.get_one_arg("type_repr", vm.heap)?;
-    guard!(value, vm);
+    guard!(let value = args.get_one_arg("type_repr", vm.heap)?, vm);
     let mut text = StringBuilder::new(vm.heap.tracker());
     text.push_with(|out| repr_type_arg(value, out, vm, &mut LazyHeapSet::default()))?;
     text.finish(vm.heap)
@@ -799,16 +788,14 @@ fn class_attr_is_true(class_id: HeapId, name: &str, vm: &mut VM<'_>) -> RunResul
     let Some(value) = class.namespace().get_by_str(name, vm.heap, vm.interns) else {
         return Ok(false);
     };
-    let value = value.clone_with_heap(vm.heap);
-    guard!(value, vm);
+    guard!(let value = value.clone_with_heap(vm.heap), vm);
     value.py_bool_sync(vm)
 }
 
 /// The `ValueError` for a class whose `__annotations__` is bound to a non-dict.
 fn not_a_dict_error(class_id: HeapId, vm: &mut VM<'_>) -> RunError {
     vm.heap.inc_ref(class_id);
-    let class = Value::Ref(class_id);
-    guard!(class, vm);
+    guard!(let class = Value::Ref(class_id), vm);
     match class.py_repr(vm) {
         Ok(repr) => {
             guard!(repr, vm);
@@ -833,7 +820,7 @@ pub(crate) fn namespace_dict(value: &Value, function: &str, param: &str, vm: &VM
 
 /// Arguments of the private annotation-evaluation primitive.
 #[derive(FromArgs)]
-#[from_args(name = "eval_hint")]
+#[from_args(name = "eval_hint", guarded)]
 struct EvalHintArgs {
     #[from_args(pos_only)]
     source: Value,
@@ -857,39 +844,25 @@ struct EvalHintArgs {
 /// Frozen helper: evaluates one annotation string; the namespaces are dicts or
 /// `None`, built by [`collect_hints`] and never seen by user code.
 pub(crate) fn call_eval_hint(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-    let EvalHintArgs {
-        source,
-        globals,
-        locals,
-        globals_first,
-        forward_ref,
-        missing,
-        owner,
-        is_class,
-    } = EvalHintArgs::from_args(args, vm)?;
-    guard!(source, vm);
-    guard!(globals, vm);
-    guard!(locals, vm);
-    guard!(owner, vm);
-    let globals_first = matches!(globals_first, Value::Bool(true));
-    let forward_ref = matches!(forward_ref, Value::Bool(true));
-    let missing = match missing {
+    guard!(let args = EvalHintArgs::from_args(args, vm)?, vm);
+    let globals_first = matches!(args.globals_first, Value::Bool(true));
+    let forward_ref = matches!(args.forward_ref, Value::Bool(true));
+    let missing = match args.missing {
         Value::Int(0) => MissingNames::Raise,
         Value::Int(every_name) => MissingNames::ForwardRef {
-            owner: owner.clone_with_heap(vm),
-            is_class: matches!(is_class, Value::Bool(true)),
+            owner: args.owner.clone_with_heap(vm),
+            is_class: matches!(args.is_class, Value::Bool(true)),
             every_name: every_name == 2,
         },
         _ => unreachable!("frozen code passes the name mode as an int"),
     };
     eval_exec::eval_hint(
-        source,
-        globals.ref_id(),
-        locals.ref_id(),
+        &args.source,
+        args.globals.ref_id(),
+        args.locals.ref_id(),
         globals_first,
         forward_ref,
         missing,
         vm,
     )
-    // drop-lint: ignore 3 drop value::Value — TODO: triage refcount finding.
 }

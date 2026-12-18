@@ -550,8 +550,7 @@ impl<'heap> PyAttrs<'heap> for PyHashImpl {
                 args.drop_with(vm);
                 return Err(ExcType::type_error_no_kwargs(&method("update")));
             }
-            let data = args.get_one_arg(&method("update"), vm.heap)?;
-            guard!(data, vm);
+            guard!(let data = args.get_one_arg(&method("update"), vm.heap)?, vm);
             let data = data.py_value(vm);
             // The input borrows the heap, so the state is lifted out while
             // it is absorbed and put back on every path.

@@ -26,7 +26,7 @@ use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    guard,
+    guard, guard_mut,
     heap::{HEAP_ENTRY_SIZE, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReader},
     intern::StaticStrings,
     modules::re::{ASCII, DOTALL, IGNORECASE, MULTILINE, SubStep, VERBOSE, finish_sub, is_callable_repl},
@@ -707,7 +707,7 @@ impl HeapItem for RePattern {
 /// is taken by the `re.Pattern.string` attribute name in CPython's class
 /// hierarchy).
 #[derive(FromArgs)]
-#[from_args(name = "sub", style = c_named, at_most_total)]
+#[from_args(name = "sub", style = c_named, at_most_total, guarded)]
 struct PatternSubArgs {
     repl: Value,
     #[from_args(static_string = "StringAttr")]
@@ -746,7 +746,7 @@ pattern_find_args!(
 macro_rules! pattern_scan_args {
     ($($args:ident = $name:tt),* $(,)?) => {$(
         #[derive(FromArgs)]
-        #[from_args(name = $name, style = c_named)]
+        #[from_args(name = $name, style = c_named, guarded)]
         struct $args {
             #[from_args(static_string = "StringAttr")]
             string: Value,
@@ -798,7 +798,7 @@ fn find_with_args<'h>(
 ///
 /// See `PatternSubArgs` for why `string` uses `static_string`.
 #[derive(FromArgs)]
-#[from_args(name = "split", style = c_named, at_most_total)]
+#[from_args(name = "split", style = c_named, at_most_total, guarded)]
 struct PatternSplitArgs {
     #[from_args(static_string = "StringAttr")]
     string: Value,
@@ -951,8 +951,7 @@ impl<'heap> PyAttrs<'heap> for PyRePatternImpl {
 
     #[pymethod(Findall)]
     fn findall<'h>(value: &HeapRead<'h, RePattern>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let PatternFindallArgs { string: arg } = PatternFindallArgs::from_args(args, vm)?;
-        guard!(arg, vm);
+        guard!(let PatternFindallArgs { string: arg } = PatternFindallArgs::from_args(args, vm)?, vm);
         let pattern = value.get(vm.heap);
         pattern.findall(pattern.subject_input(arg, vm)?, vm.heap)
     }
@@ -962,18 +961,11 @@ impl<'heap> PyAttrs<'heap> for PyRePatternImpl {
     /// Supports `count` as either positional or keyword argument.
     #[pymethod(Sub)]
     fn sub<'h>(pattern: &HeapRead<'h, RePattern>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        let PatternSubArgs {
-            repl: repl_val,
-            string: string_val,
-            count: count_val,
-        } = PatternSubArgs::from_args(args, vm)?;
-        guard!(repl_val, vm);
-        guard!(string_val, vm);
-
-        let count = extract_count(count_val, vm)?;
+        guard_mut!(let PatternSubArgs { repl, string, count } = PatternSubArgs::from_args(args, vm)?, vm);
+        let count = extract_count(count.take(), vm)?;
         let pattern = pattern.get(vm.heap);
-        let step = pattern.sub_step(repl_val, string_val, count, vm)?;
-        finish_sub(step, repl_val, string_val, vm)
+        let step = pattern.sub_step(repl, string, count, vm)?;
+        finish_sub(step, repl, string, vm)
     }
 
     /// Handles `pattern.split(string, maxsplit=0)` argument extraction and dispatch.
@@ -981,21 +973,15 @@ impl<'heap> PyAttrs<'heap> for PyRePatternImpl {
     /// Supports `maxsplit` as either positional or keyword argument.
     #[pymethod(Split)]
     fn split<'h>(pattern: &HeapRead<'h, RePattern>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let PatternSplitArgs {
-            string: string_val,
-            maxsplit: maxsplit_val,
-        } = PatternSplitArgs::from_args(args, vm)?;
-        guard!(string_val, vm);
-
-        let maxsplit = extract_maxsplit(maxsplit_val, vm)?;
+        guard_mut!(let PatternSplitArgs { string, maxsplit } = PatternSplitArgs::from_args(args, vm)?, vm);
+        let maxsplit = extract_maxsplit(maxsplit.take(), vm)?;
         let pattern = pattern.get(vm.heap);
-        pattern.split(pattern.subject_input(string_val, vm)?, maxsplit, vm.heap)
+        pattern.split(pattern.subject_input(string, vm)?, maxsplit, vm.heap)
     }
 
     #[pymethod(Finditer)]
     fn finditer<'h>(value: &HeapRead<'h, RePattern>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let PatternFinditerArgs { string: arg } = PatternFinditerArgs::from_args(args, vm)?;
-        guard!(arg, vm);
+        guard!(let PatternFinditerArgs { string: arg } = PatternFinditerArgs::from_args(args, vm)?, vm);
         let pattern = value.get(vm.heap);
         pattern.finditer(arg, pattern.subject_input(arg, vm)?, vm.heap)
     }

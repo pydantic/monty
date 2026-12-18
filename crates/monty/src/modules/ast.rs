@@ -52,14 +52,13 @@ pub(super) fn call(vm: &mut VM<'_>, function: AstFunctions, args: ArgValues) -> 
 }
 
 #[derive(FromArgs)]
-#[from_args(name = "literal_eval", style = def)]
+#[from_args(name = "literal_eval", style = def, guarded)]
 struct LiteralEvalArgs {
     node_or_string: Value,
 }
 
 fn literal_eval(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let LiteralEvalArgs { node_or_string } = LiteralEvalArgs::from_args(args, vm)?;
-    guard!(node_or_string, vm);
+    guard!(let LiteralEvalArgs { node_or_string } = LiteralEvalArgs::from_args(args, vm)?, vm);
 
     let source = node_or_string
         .as_str(vm)
@@ -229,11 +228,9 @@ impl LiteralSource<'_> {
                     return Err(self.malformed(expr, vm));
                 }
 
-                let left = self.number(left, negative, vm)?;
-                guard!(left, vm);
+                guard!(let left = self.number(left, negative, vm)?, vm);
 
-                let right = self.number(right, false, vm)?;
-                guard!(right, vm);
+                guard!(let right = self.number(right, false, vm)?, vm);
 
                 match op.op {
                     Operator::Add => left.py_add(right, vm),

@@ -21,8 +21,7 @@ fn binary_file_reads_interned_bytes_from_buffer() {
         guard_mut!(file, vm);
         let file = file.read(vm.heap);
         install_buffer(file, Value::InternBytes(id), vm).unwrap();
-        let line = next_line(file, vm).unwrap().unwrap();
-        guard!(line, vm);
+        guard!(let line = next_line(file, vm).unwrap().unwrap(), vm);
         assert_eq!(
             line.read_as::<Bytes>(vm.heap).unwrap().get(vm.heap).as_slice(),
             b"\xff\n"

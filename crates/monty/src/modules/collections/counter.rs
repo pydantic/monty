@@ -70,8 +70,7 @@ pub(crate) fn call_unbound<'h>(
         args.check_zero_args("Counter.copy", vm.heap)?;
         // copy() constructs self.__class__(self), even for a native non-mapping receiver.
         let copy = receiver.clone_with_heap(vm);
-        let class = receiver_type.to_value(vm.heap);
-        guard!(class, vm);
+        guard!(let class = receiver_type.to_value(vm.heap), vm);
         return vm.call_function(class, ArgValues::One(copy));
     }
     if !receiver_type.is_subclass_of(Type::Dict.into(), vm.heap) {
@@ -280,8 +279,7 @@ fn counter_merge_mapping<'h>(
     let is_empty = counter.get(vm.heap).is_empty();
     // A merge can fail on an unhashable key or a non-numeric count; the guard
     // releases the pairs it never reached.
-    let pairs = pairs.into_iter();
-    guard_mut!(pairs, vm);
+    guard_mut!(let pairs = pairs.into_iter(), vm);
     for (key, count) in pairs.by_ref() {
         // The fast path stores `count` itself, while a bump only reads it — so
         // that branch owns the release.
@@ -423,8 +421,7 @@ pub(crate) fn counter_most_common<'h>(
 ) -> RunResult<Value> {
     // Huge positive limits return every item; negative limits return none.
     let limit = {
-        let n_arg = args.get_zero_one_arg("most_common", vm.heap)?;
-        guard!(n_arg, vm);
+        guard!(let n_arg = args.get_zero_one_arg("most_common", vm.heap)?, vm);
         match n_arg.as_ref().map(|value| value.py_value(vm)) {
             None | Some(PyValue::None) => None,
             Some(PyValue::Int(integer)) => Some(integer.collection_limit(vm)),
@@ -440,8 +437,7 @@ pub(crate) fn counter_most_common<'h>(
     // Snapshot the entries before ordering: comparing counts can run a user
     // `__eq__` that mutates the Counter, so the ordered indices must refer to
     // the snapshot. CPython's `sorted(self.items(), ...)` snapshots the same way.
-    let pairs = counter.clone_all_pairs(vm)?;
-    guard!(pairs, vm);
+    guard!(let pairs = counter.clone_all_pairs(vm)?, vm);
     let counts: Vec<Value> = pairs.iter().map(|(_, count)| count.clone_with_heap(vm.heap)).collect();
     guard!(counts, vm);
     let order = match limit {
@@ -714,8 +710,7 @@ fn counter_binary_extreme<'h>(
 ) -> RunResult<()> {
     // Two guards cover every failure below, so each one is a plain `?`: the outer
     // releases the entries the loop never reached, the inner the one in flight.
-    let l_pairs = lhs.clone_all_pairs(vm)?.into_iter();
-    guard_mut!(l_pairs, vm);
+    guard_mut!(let l_pairs = lhs.clone_all_pairs(vm)?.into_iter(), vm);
     for entry in l_pairs.by_ref() {
         let mut entry = DropGuard::new(entry, vm);
         let ((key, count), vm) = entry.as_parts_mut();
@@ -744,8 +739,7 @@ fn counter_binary_extreme<'h>(
     }
 
     if matches!(op, ExtremeOp::Max) {
-        let r_pairs = rhs.clone_all_pairs(vm)?.into_iter();
-        guard_mut!(r_pairs, vm);
+        guard_mut!(let r_pairs = rhs.clone_all_pairs(vm)?.into_iter(), vm);
         for entry in r_pairs.by_ref() {
             let mut entry = DropGuard::new(entry, vm);
             let ((key, _), vm) = entry.as_parts_mut();
@@ -782,13 +776,10 @@ pub(crate) fn counter_compare<'h>(
         RichCompareOp::Ne => unreachable!("Counter inequality negates equality"),
     };
     for keys in [lhs, rhs] {
-        let iter = keys.iter(vm)?;
-        guard_mut!(iter, vm);
+        guard_mut!(let iter = keys.iter(vm)?, vm);
         while let Some((key, _)) = iter.next(vm)? {
-            let left = lhs.dict_get(key, vm)?.unwrap_or(Value::Int(0));
-            guard!(left, vm);
-            let right = rhs.dict_get(key, vm)?.unwrap_or(Value::Int(0));
-            guard!(right, vm);
+            guard!(let left = lhs.dict_get(key, vm)?.unwrap_or(Value::Int(0)), vm);
+            guard!(let right = rhs.dict_get(key, vm)?.unwrap_or(Value::Int(0)), vm);
             if !left.py_richcompare_bool(right, op, vm)? {
                 return Ok(false);
             }
@@ -832,8 +823,7 @@ pub(crate) fn counter_inplace_op<'h>(
         //     self[elem] = other_count` — walks *other*, so new keys can appear.
         CounterOp::Or => {
             let rhs = counter_require_mapping(rhs, vm)?;
-            let r_pairs = rhs.clone_all_pairs(vm)?.into_iter();
-            guard_mut!(r_pairs, vm);
+            guard_mut!(let r_pairs = rhs.clone_all_pairs(vm)?.into_iter(), vm);
             for entry in r_pairs.by_ref() {
                 let mut entry = DropGuard::new(entry, vm);
                 let ((key, other_count), vm) = entry.as_parts_mut();
@@ -855,8 +845,7 @@ pub(crate) fn counter_inplace_op<'h>(
         // `for elem, count in self.items(): if other[elem] < count:
         //     self[elem] = other[elem]` — walks *self*, subscripting `other`.
         CounterOp::And => {
-            let pairs = counter.clone_all_pairs(vm)?.into_iter();
-            guard_mut!(pairs, vm);
+            guard_mut!(let pairs = counter.clone_all_pairs(vm)?.into_iter(), vm);
             for entry in pairs.by_ref() {
                 let mut entry = DropGuard::new(entry, vm);
                 let ((key, count), vm) = entry.as_parts_mut();
@@ -907,8 +896,7 @@ pub(crate) fn counter_unary_op<'h>(
     // Scoped so the iterator guard releases its borrow of `result_guard` before
     // the result is handed back.
     {
-        let pairs = counter.clone_all_pairs(vm)?.into_iter();
-        guard_mut!(pairs, vm);
+        guard_mut!(let pairs = counter.clone_all_pairs(vm)?.into_iter(), vm);
         for entry in pairs.by_ref() {
             let mut entry = DropGuard::new(entry, vm);
             let ((_, count), vm) = entry.as_parts_mut();
@@ -949,8 +937,7 @@ fn counter_bump_all<'h>(
     subtract: bool,
     vm: &mut VM<'h>,
 ) -> RunResult<()> {
-    let pairs = pairs.into_iter();
-    guard_mut!(pairs, vm);
+    guard_mut!(let pairs = pairs.into_iter(), vm);
     for (key, delta) in pairs.by_ref() {
         // `counter_bump` borrows the delta, so each one is released here.
         let outcome = counter_bump(counter, key, &delta, subtract, false, vm);
@@ -976,8 +963,7 @@ fn counter_retain_positive<'h>(counter: &mut HeapObjectRead<'h, Dict>, vm: &mut 
     let mut remove = DropGuard::new(Vec::new(), vm);
     {
         let (remove, vm) = remove.as_parts_mut();
-        let entries = counter.clone_all_pairs(vm)?.into_iter();
-        guard_mut!(entries, vm);
+        guard_mut!(let entries = counter.clone_all_pairs(vm)?.into_iter(), vm);
         for (key, count) in entries {
             guard_mut!(count, vm);
             let mut key_guard = DropGuard::new(key, vm);
@@ -988,8 +974,7 @@ fn counter_retain_positive<'h>(counter: &mut HeapObjectRead<'h, Dict>, vm: &mut 
         }
     }
     let (remove, vm) = remove.into_parts();
-    let remove = remove.into_iter();
-    guard_mut!(remove, vm);
+    guard_mut!(let remove = remove.into_iter(), vm);
     for key in remove.by_ref() {
         guard!(key, vm);
         if let Some(old) = counter.pop(key, vm)? {

@@ -75,8 +75,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BoundMethod> {
             return call(class, args, vm);
         }
         let instance = bound.instance.clone_with_heap(vm);
-        let func = bound.func.clone_with_heap(vm);
-        guard!(func, vm);
+        guard!(let func = bound.func.clone_with_heap(vm), vm);
         vm.call_function(func, args.prepend(instance))
     }
 
@@ -141,8 +140,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BoundMethod> {
             name if is_function_attr(name) => {}
             _ => return Ok(None),
         }
-        let func = bound.func.clone_with_heap(vm.heap);
-        guard!(func, vm);
+        guard!(let func = bound.func.clone_with_heap(vm.heap), vm);
         func.py_getattr(attr, vm).map(Some)
     }
 
@@ -152,8 +150,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BoundMethod> {
         if is_function_attr(name) {
             let bound = self.get(vm.heap);
             if !matches!(bound.func, Value::NativeMethod(_)) {
-                let function = bound.func.clone_with_heap(vm.heap);
-                guard!(function, vm);
+                guard!(let function = bound.func.clone_with_heap(vm.heap), vm);
                 return function.py_value(vm).py_call_attr(vm, attr, args);
             }
         }

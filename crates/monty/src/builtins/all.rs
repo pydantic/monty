@@ -7,10 +7,8 @@ use crate::{args::ArgValues, bytecode::VM, exception_private::RunResult, guard, 
 /// Returns True if all elements of the iterable are true (or if the iterable is empty).
 /// Short-circuits on the first falsy value.
 pub fn builtin_all(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let iterable = args.get_one_arg("all", vm.heap)?;
-    guard!(iterable, vm);
-    let iter = iterable.py_iter(vm)?.require_synchronous(vm)?;
-    guard!(iter, vm);
+    guard!(let iterable = args.get_one_arg("all", vm.heap)?, vm);
+    guard!(let iter = iterable.py_iter(vm)?.require_synchronous(vm)?, vm);
     let mut iter = iter.read(vm);
 
     while let Some(item) = iter.py_next(vm)? {

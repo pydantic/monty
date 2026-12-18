@@ -35,8 +35,7 @@ impl VM<'_> {
             return Ok(());
         }
 
-        let parts = this.pop_n(count);
-        guard!(parts, this);
+        guard!(let parts = this.pop_n(count), this);
 
         let mut total_len = 0_usize;
         for part in parts.as_slice() {
@@ -73,8 +72,7 @@ impl VM<'_> {
         // Pop format spec if present (pushed before value, so popped after)
         let format_spec = if has_format_spec { Some(this.pop()) } else { None };
 
-        let value = this.pop();
-        guard!(value, this);
+        guard!(let value = this.pop(), this);
 
         let formatted = match format_spec {
             Some(spec_value) => {

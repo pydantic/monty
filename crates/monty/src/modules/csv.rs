@@ -234,8 +234,7 @@ fn call_writer(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
 /// `csv.get_dialect(name)`: one of the built-in dialects.
 fn call_get_dialect(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let GetDialectArgs { name } = GetDialectArgs::from_args(args, vm)?;
-    guard!(name, vm);
+    guard!(let GetDialectArgs { name } = GetDialectArgs::from_args(args, vm)?, vm);
     let dialect = name.as_str(vm).and_then(Dialect::by_name);
     dialect
         .map(|dialect| CsvObject::Dialect(dialect).allocate(vm))
@@ -254,15 +253,14 @@ fn call_list_dialects(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
 /// `get_dialect(name)`: Argument Clinic, so `name` may be a keyword.
 #[derive(FromArgs)]
-#[from_args(name = "get_dialect", style = c_named, at_most_total)]
+#[from_args(name = "get_dialect", style = c_named, at_most_total, guarded)]
 struct GetDialectArgs {
     name: Value,
 }
 
 /// `csv.field_size_limit([new_limit])`: reports CPython's default; the limit cannot change.
 fn call_field_size_limit(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let FieldSizeLimitArgs { new_limit: limit } = FieldSizeLimitArgs::from_args(args, vm)?;
-    guard!(limit, vm);
+    guard!(let FieldSizeLimitArgs { new_limit: limit } = FieldSizeLimitArgs::from_args(args, vm)?, vm);
     match limit {
         None => Ok(Value::Int(
             i64::try_from(FIELD_SIZE_LIMIT).expect("the limit fits an int"),
@@ -276,7 +274,7 @@ fn call_field_size_limit(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
 /// `field_size_limit(new_limit=<unrepresentable>)`: Argument Clinic, so the keyword form works.
 #[derive(FromArgs)]
-#[from_args(name = "field_size_limit", style = c_named, at_most_total)]
+#[from_args(name = "field_size_limit", style = c_named, at_most_total, guarded)]
 struct FieldSizeLimitArgs {
     #[from_args(default)]
     new_limit: Option<Value>,
@@ -441,8 +439,7 @@ fn materialize_fieldnames(fieldnames: &mut Value, vm: &mut VM<'_>) -> RunResult<
     if matches!(fieldnames, Value::None) {
         return Ok(());
     }
-    let iterator = fieldnames.py_iter(vm)?.require_synchronous(vm)?;
-    guard!(iterator, vm);
+    guard!(let iterator = fieldnames.py_iter(vm)?.require_synchronous(vm)?, vm);
     if iterator.is(fieldnames) {
         let names = collect_iterable(fieldnames, vm)?;
         mem::replace(fieldnames, List::allocate(names, vm.heap)).drop_with(vm);
