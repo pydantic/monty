@@ -21,6 +21,8 @@ env:
   UV_FROZEN: '1'
   DEBUG: 'napi:*'
   LLVM_COV_IGNORE_FILENAME_REGEX: '(tests/|test_cases/|/tests\.rs$$)'
+  # Line tables keep file and line numbers in backtraces while shrinking the cached target directories.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
   # PR-scoped caches share the repository quota and can evict main's reusable caches.
   SAVE_CI_CACHE: ${{ github.ref == 'refs/heads/main' || contains(github.event.pull_request.labels.*.name, 'Save CI cache') }}
 
@@ -581,18 +583,8 @@ jobs:
         with:
           toolchain: stable
 
-      - uses: Swatinem/rust-cache@v2.9.3
-        with:
-          # `pyo3-ffi` bakes in the ABI of the interpreter it was built against, and
-          # free-threaded builds lay `PyObject` out differently. Without the version in
-          # the key every entry in this matrix shares one cache, breaking 3.14t
-          key: ${{ matrix.python-version }}
-          # Start fresh rather than retaining immutable, dependency-only cache entries.
-          prefix-key: v1-python-bindings
-          lookup-only: false # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
-          cache-on-failure: true
-          cache-workspace-crates: true
-          save-if: ${{ env.SAVE_CI_CACHE }}
+      # No Rust cache: `pyo3-ffi` bakes in the interpreter's ABI, so each matrix entry would
+      # need its own ~500 MB cache, which evicts the other jobs' caches from the repository quota.
 
       - uses: astral-sh/setup-uv@v10.4.0
         with:
