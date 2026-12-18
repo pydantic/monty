@@ -846,6 +846,36 @@ fn types_fixture_loads_and_resumes() {
     assert_eq!(checked, MontyObject::string("done"));
 }
 
+/// A partially consumed sequence iterator keeps its index and identity as a dict key.
+#[test]
+fn sequence_iterator_round_trip() {
+    let mut repl = MontyRepl::new("sequence.py", ResourceTracker::default(), CompileOptions::default());
+    let setup = r"
+class Sequence:
+    def __getitem__(self, index):
+        return (10, 20)[index]
+
+
+seq_it = iter(Sequence())
+seq_keys = {seq_it: type(seq_it)}
+next(seq_it)
+spent = iter(Sequence())
+list(spent)
+";
+    repl.feed_run(setup, vec![], PrintWriter::Disabled).unwrap();
+    let bytes = dump("sequence.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("dump was idle");
+    };
+    let checks = r"
+assert seq_keys[seq_it] is type(seq_it)
+assert type(seq_it) is not iter
+assert list(seq_it) == [20]
+assert next(spent, None) is None
+";
+    restored.feed_run(checks, vec![], PrintWriter::Disabled).unwrap();
+}
+
 /// Dict and set entries persist their hash, so the hash of every kind of key
 /// without a heap identity is part of the dump contract: a change here needs a
 /// `DUMP_VERSION` bump.

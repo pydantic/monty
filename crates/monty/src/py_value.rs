@@ -173,6 +173,7 @@ macro_rules! forward_py_value {
             Self::DictItemIterator($value) => $body,
             Self::DictValueIterator($value) => $body,
             Self::SetIterator($value) => $body,
+            Self::SequenceIterator($value) => $body,
             Self::CallableIterator($value) => $body,
             Self::MapFilter($value) => $body,
             Self::Generator($value) => $body,

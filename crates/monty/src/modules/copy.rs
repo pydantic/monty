@@ -390,6 +390,7 @@ fn classify<'h>(output: &HeapReadOutput<'h>, vm: &VM<'h>) -> Copyability {
         | HeapReadOutput::DictItemIterator(_)
         | HeapReadOutput::DictValueIterator(_)
         | HeapReadOutput::SetIterator(_)
+        | HeapReadOutput::SequenceIterator(_)
         | HeapReadOutput::CallableIterator(_)
         | HeapReadOutput::MapFilter(_)
         | HeapReadOutput::Generator(_)

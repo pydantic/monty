@@ -423,6 +423,7 @@ impl GraphExporter {
             HeapReadOutput::DictItemIterator(_) => MontyNode::Repr("<dict_itemiterator object>".to_owned()),
             HeapReadOutput::DictValueIterator(_) => MontyNode::Repr("<dict_valueiterator object>".to_owned()),
             HeapReadOutput::SetIterator(_) => MontyNode::Repr("<set_iterator object>".to_owned()),
+            HeapReadOutput::SequenceIterator(_) => MontyNode::Repr("<iterator object>".to_owned()),
             HeapReadOutput::CallableIterator(_) => MontyNode::Repr("<callable_iterator object>".to_owned()),
             HeapReadOutput::MapFilter(iter) => {
                 MontyNode::Repr(format!("<{} object>", iter.py_type(vm).name(vm.heap, vm.interns)))
@@ -795,9 +796,8 @@ impl MontyTypeExt for MontyType {
             Type::Bytes => Self::Bytes,
             Type::List => Self::List,
             Type::Deque => Self::Deque,
-            // No dedicated host-side deque-iterator type; it crosses as the
-            // generic `iterator`, like any iterator without a MontyType variant.
-            Type::DequeIterator => Self::Iterator,
+            // The host uses the generic iterator type for both sequence and deque iterators.
+            Type::SequenceIterator | Type::DequeIterator => Self::Iterator,
             Type::ListIterator => Self::ListIterator,
             Type::TupleIterator => Self::TupleIterator,
             Type::StrAsciiIterator => Self::StrAsciiIterator,

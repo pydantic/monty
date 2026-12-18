@@ -2,7 +2,7 @@ use std::{borrow::Cow, fmt::Write, mem};
 
 use monty_types::MontyUuid;
 
-use super::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, descriptor};
+use super::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, descriptor, iter::SequenceIterator};
 use crate::{
     args::{ArgValues, KwargsValues},
     boundary_uuid::create_uuid,
@@ -103,6 +103,10 @@ impl<'h> HeapObjectRead<'h, Instance> {
             } else {
                 call_member_bound(member, self.id(), ArgValues::Empty, vm)
             }
+        } else if class_defines(class_id, "__getitem__", vm) {
+            let iterator = SequenceIterator::new(self.id());
+            vm.heap.inc_ref(self.id());
+            Ok(CallResult::Value(Value::allocate(iterator, vm.heap)))
         } else {
             Err(ExcType::type_error_not_iterable(&self.py_type_name(vm)))
         }
@@ -473,9 +477,13 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
     }
 
     fn py_is_iterable(&self, vm: &VM<'h>) -> bool {
-        // CPython also accepts a `__getitem__`-only class here; Monty has no
-        // such fallback, so it reports not-iterable (see limitations/classes.md).
-        class_defines_not_none(self.get(vm.heap).class, "__iter__", vm)
+        // Mirror `call_iter` without running user code. Only a missing `__iter__`
+        // allows the `__getitem__` fallback. An explicit `__iter__ = None` disables iteration.
+        let class = self.get(vm.heap).class;
+        match class_dunder(class, "__iter__", vm) {
+            Some(member) => !matches!(member, Value::None),
+            None => class_defines(class, "__getitem__", vm),
+        }
     }
 
     fn py_is_iterator(&self, vm: &VM<'h>) -> bool {
