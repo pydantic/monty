@@ -102,15 +102,6 @@ jobs:
       - name: Test the vendoring tools
         run: uv run pytest scripts/test_vendor_*.py
 
-      - name: Install the nightly pinned for refcount MIR
-        run: rustup toolchain install "$(make -s refcount-nightly)" --profile minimal
-
-      - name: Test the refcount checker
-        run: cargo +"$(make -s refcount-nightly)" test -p monty-refcount-lint
-
-      - name: Enforce refcount policy
-        run: make lint-refcounts
-
       - name: Check vendored typeshed stubs are in sync
         run: make check-typeshed
 
@@ -136,6 +127,31 @@ jobs:
       # `docs-source` branch); this only proves generation still succeeds
       - name: Generate the Rust API reference
         run: make generate-api-docs
+
+  lint-refcounts:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_INCREMENTAL: '0'
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the nightly pinned for refcount MIR
+        run: rustup toolchain install "$(make -s refcount-nightly)" --profile minimal
+
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          lookup-only: false # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
+          cache-on-failure: true
+          save-if: ${{ env.SAVE_CI_CACHE }}
+
+      - name: Test the refcount checker
+        run: cargo +"$(make -s refcount-nightly)" test -p monty-refcount-lint
+
+      - name: Enforce refcount policy
+        run: make lint-refcounts
 
   check-publish:
     runs-on: ubuntu-latest
@@ -689,6 +705,7 @@ jobs:
     if: always()
     needs:
       - lint
+      - lint-refcounts
       - check-publish
       - test-rust
       - test-rust-crates
