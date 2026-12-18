@@ -3,8 +3,8 @@
 use crate::{
     args::ArgValues,
     bytecode::VM,
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    guard,
     py_value::PyValue,
     value::Value,
 };
@@ -14,7 +14,7 @@ use crate::{
 /// Returns the Unicode code point of a one-character string, or the value of a one-byte `bytes`.
 pub fn builtin_ord(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("ord", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     match value.py_value(vm) {
         PyValue::Str(string) => {

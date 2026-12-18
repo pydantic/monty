@@ -6,8 +6,8 @@ use crate::{
     args::{ArgValues, FromArgs},
     builtins::{Builtins, BuiltinsFunctions},
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
+    guard,
     hash::{HashValue, identity_hash},
     heap::{DropWithContext, HeapId, HeapItem, HeapObjectRead, HeapRead},
     intern::StaticStrings,
@@ -44,8 +44,8 @@ struct SuperArgs {
 /// Constructs a bound or unbound `super` proxy.
 pub(crate) fn super_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let SuperArgs { start, receiver } = SuperArgs::from_args(args, vm)?;
-    defer_drop!(start, vm);
-    defer_drop!(receiver, vm);
+    guard!(start, vm);
+    guard!(receiver, vm);
     let unbound = Value::None;
     let (start, receiver) = if let Some(start) = start {
         let start_type = TypeRef::from_value(start, vm.heap).ok_or_else(|| {
@@ -233,7 +233,7 @@ impl<'h> HeapRead<'h, Super> {
         match self.lookup_member(attr, vm) {
             Some(Member::Value(value)) => Ok(Some(CallResult::Value(value))),
             Some(Member::Descriptor(member, instance, owner)) => {
-                defer_drop!(member, vm);
+                guard!(member, vm);
                 descriptor::get(member, instance, owner, vm).map(Some)
             }
             Some(Member::Method(owner, key, _, receiver_type)) => {
@@ -272,15 +272,15 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Super> {
         if let Some(hook) = hook
             && !matches!(hook, Value::None)
         {
-            defer_drop!(hook, vm);
+            guard!(hook, vm);
             vm.evaluate_function(hook, ArgValues::One(memo.dict_value(vm)))
         } else {
             let proxy = self.get(vm.heap);
             let start = proxy.start.borrow();
             let receiver = proxy.receiver.clone_with_heap(vm.heap);
-            defer_drop!(receiver, vm);
+            guard!(receiver, vm);
             let copied = deep_copy(receiver, memo, vm)?;
-            defer_drop!(copied, vm);
+            guard!(copied, vm);
             allocate_super(start, copied, vm)
         }
     }
@@ -322,11 +322,11 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Super> {
     fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
         match self.lookup_member(attr, vm) {
             Some(Member::Value(value)) => {
-                defer_drop!(value, vm);
+                guard!(value, vm);
                 vm.call_function(value, args)
             }
             Some(Member::Descriptor(member, instance, owner)) => {
-                defer_drop!(member, vm);
+                guard!(member, vm);
                 descriptor::bind_and_call(member, instance, owner, args, vm)
             }
             Some(Member::Method(owner, _, call, receiver_type)) => {

@@ -16,8 +16,8 @@ pub(crate) use monty_types::{MAX_TIMEZONE_OFFSET_SECONDS, MIN_TIMEZONE_OFFSET_SE
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::VM,
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    guard,
     hash::HashValue,
     heap::{Heap, HeapData, HeapId, HeapItem, HeapObjectRead},
     intern::Interns,
@@ -74,8 +74,8 @@ impl TimeZone {
     /// Parses timezone constructor arguments.
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         let TimezoneInitArgs { offset, name } = TimezoneInitArgs::from_args(args, vm)?;
-        defer_drop!(offset, vm);
-        defer_drop!(name, vm);
+        guard!(offset, vm);
+        guard!(name, vm);
         let offset_seconds = extract_offset_seconds(offset, vm.heap, vm.interns)?;
         let name_str = match name {
             Some(name) => extract_name(name, vm.heap, vm.interns)?,
@@ -335,7 +335,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TimeZone> {
 /// name is split apart here rather than passed as two literals per call site.
 fn take_dt_arg(qualified_name: &'static str, args: ArgValues, vm: &mut VM<'_>) -> RunResult<()> {
     let dt = args.get_one_arg(qualified_name, vm.heap)?;
-    defer_drop!(dt, vm);
+    guard!(dt, vm);
     let (_, method) = qualified_name
         .split_once('.')
         .expect("tzinfo method names are qualified as `timezone.<method>`");

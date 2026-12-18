@@ -24,8 +24,8 @@ use crate::{
         WaitFutureState, WaitPending,
     },
     bytecode::vm::scheduler::SerializedTaskFrame,
-    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    guard, guard_mut,
     heap::{
         ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapObjectRead, HeapRead, HeapReadMut,
         HeapReadOutput, HeapReader,
@@ -79,7 +79,7 @@ impl<'h> VM<'h> {
     pub(super) fn exec_get_awaitable(&mut self, at_await_opcode: bool) -> Result<AwaitResult, RunError> {
         let this = self;
         let awaitable = this.pop();
-        defer_drop!(awaitable, this);
+        guard!(awaitable, this);
 
         let task_id = this
             .scheduler
@@ -611,7 +611,7 @@ impl<'h> VM<'h> {
             return_when,
             timer,
         };
-        defer_drop_mut!(args, this);
+        guard_mut!(args, this);
 
         // CPython's order: the single-awaitable check, `if not fs`,
         // `return_when`, then the elements.
@@ -631,7 +631,7 @@ impl<'h> VM<'h> {
             .take()
             .expect("wait arguments hold the input set")
             .drop_with(this);
-        defer_drop_mut!(entries, this);
+        guard_mut!(entries, this);
         this.preflight_wait_storage(entries.len())?;
         validate_wait_entries(entries, this)?;
 
@@ -1313,7 +1313,7 @@ impl<'h> VM<'h> {
         // Ensure future cleaned up on all paths
         let fut_val = Value::Ref(future_id);
         let this = self;
-        defer_drop!(fut_val, this);
+        guard!(fut_val, this);
 
         let HeapReadOutput::ExternalFuture(fut) = this.heap.read(future_id) else {
             panic!("pending_externals entry doesn't point to an ExternalFuture")
@@ -1476,12 +1476,12 @@ impl<'h> VM<'h> {
     fn deliver_awaiter_success(&mut self, awaiter: Awaiter, value: Value) -> RunResult<Option<TaskId>> {
         let this = self;
         let stack = vec![(awaiter, value)];
-        defer_drop_mut!(stack, this);
+        guard_mut!(stack, this);
         let mut first = None;
         while let Some((mut awaiter, mut value)) = stack.pop() {
             loop {
                 let current = awaiter;
-                defer_drop!(current, this);
+                guard!(current, this);
                 match *current {
                     Awaiter::Task(task_id) => {
                         if let Some(awakened) = this.deliver_value_to_task(task_id, value) {
@@ -1538,7 +1538,7 @@ impl<'h> VM<'h> {
         while let Some((mut awaiter, error)) = stack.pop() {
             loop {
                 let current = awaiter;
-                defer_drop!(current, this);
+                guard!(current, this);
                 match *current {
                     Awaiter::Task(target) => {
                         if !this.scheduler.is_blocked(target) {
@@ -1610,7 +1610,7 @@ impl<'h> VM<'h> {
         };
         let fut_val = Value::Ref(future_id);
         let this = self;
-        defer_drop!(fut_val, this);
+        guard!(fut_val, this);
 
         let HeapReadOutput::ExternalFuture(fut) = this.heap.read(future_id) else {
             panic!("pending_externals entry doesn't point to an ExternalFuture")
@@ -2121,7 +2121,7 @@ fn parse_wait_condition(value: Option<&Value>, vm: &mut VM<'_>) -> RunResult<Wai
         }
     }
     let rendered = value.py_str(vm)?;
-    defer_drop!(rendered, vm);
+    guard!(rendered, vm);
     let text = rendered.as_str(vm).expect("str() always returns a string");
     let prefix = "Invalid return_when value: ";
     let mut message = StringBuilder::with_capacity(prefix.len().saturating_add(text.len()), vm.heap.tracker())?;

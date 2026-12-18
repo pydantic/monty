@@ -6,7 +6,7 @@
 //! they do with the item differs, so the guards that keep a raising test from
 //! leaking it live here rather than in three copies.
 
-use crate::{bytecode::VM, defer_drop, exception_private::RunResult, heap::DropGuard, value::Value};
+use crate::{bytecode::VM, exception_private::RunResult, guard, heap::DropGuard, value::Value};
 
 /// Pulls one item from a wrapped `source`, charging one recursion level.
 ///
@@ -27,7 +27,7 @@ pub(super) fn next_source(source: &Value, vm: &mut VM<'_>) -> RunResult<Option<V
 /// `source` is taken by value because it must be a clone: `py_next` re-enters
 /// the VM, and the adaptor's own reference is unreachable behind that borrow.
 pub(super) fn next_item(source: Value, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
-    defer_drop!(source, vm);
+    guard!(source, vm);
     next_source(source, vm)
 }
 
@@ -44,7 +44,7 @@ pub(super) fn next_tested<'h>(
     vm: &mut VM<'h>,
     test: impl FnOnce(&Value, &Value, &mut VM<'h>) -> RunResult<bool>,
 ) -> RunResult<Option<(Value, bool)>> {
-    defer_drop!(predicate, vm);
+    guard!(predicate, vm);
     let Some(item) = next_item(source, vm)? else {
         return Ok(None);
     };

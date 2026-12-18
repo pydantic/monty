@@ -20,8 +20,8 @@ use num_traits::ToPrimitive;
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues, StrArg},
     bytecode::VM,
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    guard,
     heap::{ContainsHeap, DropWithContext},
     intern::StaticStrings,
     modules::ModuleFunctions,
@@ -197,7 +197,7 @@ openssl_constructor_args!(
 
 /// Builds a hash of `algorithm` over the constructor's initial data.
 fn construct(algorithm: HashAlgorithm, args: ConstructorArgs, vm: &mut VM<'_>) -> RunResult<Value> {
-    defer_drop!(args, vm);
+    guard!(args, vm);
     let mut hash = HashObject::new(algorithm);
     if let Some(input) = initial_data(args.data.as_ref(), args.string.as_ref())? {
         hash.update(hash_input(input, vm)?, vm.heap.tracker())?;
@@ -266,10 +266,10 @@ fn call_new(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         usedforsecurity,
         string,
     } = OpensslNewArgs::from_args(ArgValues::from_parts(positional, kwargs), vm)?;
-    defer_drop!(name, vm);
-    defer_drop!(data, vm);
-    defer_drop!(usedforsecurity, vm);
-    defer_drop!(string, vm);
+    guard!(name, vm);
+    guard!(data, vm);
+    guard!(usedforsecurity, vm);
+    guard!(string, vm);
     // The data is checked before the name is resolved, as `_hashlib.new` does.
     let input_bytes = initial_data(data.as_ref(), string.as_ref())?
         .map(|input| hash_input(input, vm))
@@ -480,7 +480,7 @@ pub(crate) fn blake2_init(kind: Blake2Kind, vm: &mut VM<'_>, args: ArgValues) ->
         Blake2Kind::Blake2b => Blake2bArgs::from_args(args, vm)?.into(),
         Blake2Kind::Blake2s => Blake2sArgs::from_args(args, vm)?.into(),
     };
-    defer_drop!(args, vm);
+    guard!(args, vm);
     let max_digest = kind.max_digest_size();
     // drop-lint: allow Option::map_or std::result::Result<i32, exception_private::RunError> -- TODO: triage
     let digest_size = args
@@ -492,17 +492,17 @@ pub(crate) fn blake2_init(kind: Blake2Kind, vm: &mut VM<'_>, args: ArgValues) ->
         Some(value) => value.export_buffer(vm)?,
         None => None,
     };
-    defer_drop!(key_export, vm);
+    guard!(key_export, vm);
     let salt_export = match &args.salt {
         Some(value) => value.export_buffer(vm)?,
         None => None,
     };
-    defer_drop!(salt_export, vm);
+    guard!(salt_export, vm);
     let person_export = match &args.person {
         Some(value) => value.export_buffer(vm)?,
         None => None,
     };
-    defer_drop!(person_export, vm);
+    guard!(person_export, vm);
     // drop-lint: allow Option::map_or std::result::Result<i32, exception_private::RunError> -- TODO: triage
     let fanout = args.fanout.as_ref().map_or(Ok(1), |v| c_int(v, vm))?;
     // drop-lint: allow Option::map_or std::result::Result<i32, exception_private::RunError> -- TODO: triage
@@ -673,11 +673,11 @@ fn call_pbkdf2_hmac(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         iterations,
         dklen,
     } = Pbkdf2HmacArgs::from_args(args, vm)?;
-    defer_drop!(hash_name, vm);
-    defer_drop!(password, vm);
-    defer_drop!(salt, vm);
-    defer_drop!(iterations, vm);
-    defer_drop!(dklen, vm);
+    guard!(hash_name, vm);
+    guard!(password, vm);
+    guard!(salt, vm);
+    guard!(iterations, vm);
+    guard!(dklen, vm);
     let password = password.try_as_buffer(vm)?;
     let salt = salt.try_as_buffer(vm)?;
     let iterations = c_long(iterations, vm)?;

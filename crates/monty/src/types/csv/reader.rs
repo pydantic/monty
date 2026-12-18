@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     bytecode::VM,
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    guard,
     heap::{DropGuard, HeapId, HeapReadMut, HeapReader},
     types::{
         CsvObject, List,
@@ -82,7 +82,7 @@ pub(super) fn next_fields<'h>(obj: &HeapReadMut<'h, CsvObject>, vm: &mut VM<'h>)
             reader.field_hint,
         )
     };
-    defer_drop!(source, vm);
+    guard!(source, vm);
     vm.heap.tracker().check_allocation(field_hint * VALUE_SIZE)?;
     let mut fields_guard = DropGuard::new(Vec::with_capacity(field_hint), vm);
     let (fields, vm) = fields_guard.as_parts_mut();
@@ -110,7 +110,7 @@ pub(super) fn next_fields<'h>(obj: &HeapReadMut<'h, CsvObject>, vm: &mut VM<'h>)
             }
             return Ok(None);
         };
-        defer_drop!(line, vm);
+        guard!(line, vm);
         if !line.is_str(vm.heap) {
             return Err(ExcType::csv_error(format!(
                 "iterator should return strings, not {} (the file should be opened in text mode)",

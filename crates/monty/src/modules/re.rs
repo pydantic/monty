@@ -39,9 +39,9 @@ use monty_types::ResourceTracker;
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
-    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::FrozenFunction,
+    guard, guard_mut,
     heap::{ContainsHeap, DropGuard, DropWithContext, Heap},
     intern::StaticStrings,
     modules::ModuleFunctions,
@@ -224,9 +224,9 @@ fn call_compile(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// returning a `re.Match` or `None`.
 fn call_search(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let ReSearchArgs { pattern, string, flags } = ReSearchArgs::from_args(args, vm)?;
-    defer_drop!(string, vm);
+    guard!(string, vm);
     let resolved = resolve_pattern(pattern, flags, vm)?;
-    defer_drop!(resolved, vm);
+    guard!(resolved, vm);
     let pattern = resolved.get(vm.heap);
     pattern.search(string, pattern.subject_input(string, vm)?, vm.heap)
 }
@@ -235,9 +235,9 @@ fn call_search(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `re.Match` or `None`.
 fn call_match(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let ReMatchArgs { pattern, string, flags } = ReMatchArgs::from_args(args, vm)?;
-    defer_drop!(string, vm);
+    guard!(string, vm);
     let resolved = resolve_pattern(pattern, flags, vm)?;
-    defer_drop!(resolved, vm);
+    guard!(resolved, vm);
     let pattern = resolved.get(vm.heap);
     pattern.match_start(string, pattern.subject_input(string, vm)?, vm.heap)
 }
@@ -246,9 +246,9 @@ fn call_match(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `re.Match` or `None`.
 fn call_fullmatch(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let ReFullmatchArgs { pattern, string, flags } = ReFullmatchArgs::from_args(args, vm)?;
-    defer_drop!(string, vm);
+    guard!(string, vm);
     let resolved = resolve_pattern(pattern, flags, vm)?;
-    defer_drop!(resolved, vm);
+    guard!(resolved, vm);
     let pattern = resolved.get(vm.heap);
     pattern.fullmatch(string, pattern.subject_input(string, vm)?, vm.heap)
 }
@@ -257,9 +257,9 @@ fn call_fullmatch(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// strings or of tuples depending on the capture-group count (as CPython).
 fn call_findall(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let ReFindallArgs { pattern, string, flags } = ReFindallArgs::from_args(args, vm)?;
-    defer_drop!(string, vm);
+    guard!(string, vm);
     let resolved = resolve_pattern(pattern, flags, vm)?;
-    defer_drop!(resolved, vm);
+    guard!(resolved, vm);
     let pattern = resolved.get(vm.heap);
     pattern.findall(pattern.subject_input(string, vm)?, vm.heap)
 }
@@ -278,13 +278,13 @@ fn call_sub(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         count,
         flags,
     } = ReSubArgs::from_args(args, vm)?;
-    defer_drop!(string, vm);
-    defer_drop!(repl, vm);
+    guard!(string, vm);
+    guard!(repl, vm);
     // `count` must outlive `resolve_pattern`'s `?` (pattern errors win over a
     // bad count, so it cannot be extracted yet) — guard it, then `take` it out.
-    defer_drop_mut!(count, vm);
+    guard_mut!(count, vm);
     let resolved = resolve_pattern(pattern, flags, vm)?;
-    defer_drop!(resolved, vm);
+    guard!(resolved, vm);
 
     let count = extract_count(count.take(), vm)?;
     let pattern = resolved.get(vm.heap);
@@ -317,12 +317,12 @@ fn call_split(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         maxsplit,
         flags,
     } = ReSplitArgs::from_args(args, vm)?;
-    defer_drop!(string, vm);
+    guard!(string, vm);
     // As in `call_sub`: `maxsplit` must survive a pattern/flags error, so
     // guard it before `resolve_pattern` and `take` it out afterwards.
-    defer_drop_mut!(maxsplit, vm);
+    guard_mut!(maxsplit, vm);
     let resolved = resolve_pattern(pattern, flags, vm)?;
-    defer_drop!(resolved, vm);
+    guard!(resolved, vm);
 
     let maxsplit = extract_maxsplit(maxsplit.take(), vm)?;
     let pattern = resolved.get(vm.heap);
@@ -535,7 +535,7 @@ impl ReFlags {
 }
 
 /// A pattern ready to run: shared out of the [`RePatternCache`], or a still-live
-/// `re.Pattern` heap value (which callers keep alive with `defer_drop!`).
+/// `re.Pattern` heap value (which callers keep alive with `guard!`).
 enum ResolvedPattern {
     /// Compiled from source and shared (`Rc`) with the pattern cache
     /// (or uncached when its compiled form exceeds [`CACHED_SIZE_LIMIT`]).
@@ -702,9 +702,9 @@ fn resolve_pattern(pattern: Value, flags: Value, vm: &mut VM<'_>) -> RunResult<R
 /// `limitations/re.md`).
 fn call_finditer(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let ReFinditerArgs { pattern, string, flags } = ReFinditerArgs::from_args(args, vm)?;
-    defer_drop!(string, vm);
+    guard!(string, vm);
     let resolved = resolve_pattern(pattern, flags, vm)?;
-    defer_drop!(resolved, vm);
+    guard!(resolved, vm);
     let pattern = resolved.get(vm.heap);
     pattern.finditer(string, pattern.subject_input(string, vm)?, vm.heap)
 }
@@ -713,7 +713,7 @@ fn call_finditer(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// matching CPython 3.7+: `\t \n \v \f \r   # $ & ( ) * + - . ? [ \ ] ^ { | } ~`
 fn call_escape(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let ReEscapeArgs { pattern } = ReEscapeArgs::from_args(args, vm)?;
-    defer_drop!(pattern, vm);
+    guard!(pattern, vm);
     let input = ReInput::from_subject(pattern, vm)
         .ok_or_else(|| ExcType::type_error_decoding_need_bytes(pattern.py_type_name(vm)))?;
     let bytes = input.as_bytes();

@@ -31,8 +31,8 @@ use monty_types::{
 use crate::{
     args::{ArgValues, FromArgs, LaxBool},
     bytecode::{CallResult, PendingImport, VM},
-    defer_drop,
     exception_private::{ExcTypeExt, RunError, RunResult, SimpleException},
+    guard,
     heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapId, HeapReader},
     intern::{Interns, StaticStrings},
     modules::{
@@ -733,7 +733,7 @@ fn extract_bytes_data(
     vm: &mut VM<'_>,
 ) -> RunResult<PathBytesDataArgs> {
     let data = arg_or_missing_data(method, args, vm.heap)?;
-    defer_drop!(data, vm);
+    guard!(data, vm);
     let bytes = data.as_buffer(vm).ok_or_else(|| {
         ExcType::type_error(format!(
             "memoryview: a bytes-like object is required, not '{}'",
@@ -770,7 +770,7 @@ fn extract_mkdir_args(path: MontyPath, args: ArgValues, vm: &mut VM<'_>) -> RunR
         exist_ok,
     } = PathMkdirArgs::from_args(args.prepend(Value::None), vm)?;
     receiver.drop_with(vm);
-    defer_drop!(mode, vm);
+    guard!(mode, vm);
     check_mode(mode, vm)?;
     Ok(MkdirCallArgs {
         path,
@@ -814,7 +814,7 @@ fn extract_rename_args(src: MontyPath, args: ArgValues, replace: bool, vm: &mut 
         (receiver, target)
     };
     receiver.drop_with(vm);
-    defer_drop!(target, vm);
+    guard!(target, vm);
     if let Some(dst) = value_to_owned_string(target, vm.heap, vm.interns) {
         Ok(RenameCallArgs {
             src,

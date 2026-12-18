@@ -23,8 +23,8 @@ use num_bigint::BigInt;
 
 use crate::{
     bytecode::VM,
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    guard,
     heap::{ContainsHeap, HeapData, HeapId, HeapReadOutput},
     modules::pydantic::MAX_NATIVE_DEPTH,
     object_bridge::MontyObjectExt,
@@ -249,7 +249,7 @@ impl Snapshotter {
     /// Snapshots `children`, the first of `len` items, ending with one
     /// [`TRUNCATED`] marker if the budget stops it short.
     fn snapshot_all(&mut self, children: Vec<Value>, len: usize, vm: &mut VM<'_>) -> RunResult<Vec<MontyObject>> {
-        defer_drop!(children, vm);
+        guard!(children, vm);
         let mut out = Vec::with_capacity(children.len() + 1);
         for child in children {
             if self.spent() {
@@ -270,7 +270,7 @@ impl Snapshotter {
         len: usize,
         vm: &mut VM<'_>,
     ) -> RunResult<Vec<(MontyObject, MontyObject)>> {
-        defer_drop!(pairs, vm);
+        guard!(pairs, vm);
         let mut out = Vec::with_capacity(pairs.len() + 1);
         for (key, value) in pairs {
             if self.spent() {
@@ -355,7 +355,7 @@ pub(crate) fn repr_string(value: &Value, vm: &mut VM<'_>) -> String {
 pub(crate) fn try_repr_string(value: &Value, vm: &mut VM<'_>) -> RunResult<String> {
     match value.py_repr(vm) {
         Ok(repr) => {
-            defer_drop!(repr, vm);
+            guard!(repr, vm);
             let text = repr.as_str(vm).unwrap_or_default();
             check_large_text(text.len(), vm.heap.tracker())?;
             Ok(text.to_owned())
@@ -369,7 +369,7 @@ pub(crate) fn try_repr_string(value: &Value, vm: &mut VM<'_>) -> RunResult<Strin
 /// `str(value)` as a Rust string.
 pub(crate) fn str_string(value: &Value, vm: &mut VM<'_>) -> RunResult<String> {
     let text = value.py_str(vm)?;
-    defer_drop!(text, vm);
+    guard!(text, vm);
     Ok(text.as_str(vm).map_or_else(String::new, str::to_owned))
 }
 

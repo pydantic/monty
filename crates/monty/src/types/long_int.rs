@@ -29,8 +29,8 @@ use crate::{
     args::{ArgValues, FromArgs, FromValue, FromValueFail, LaxBool, StrArg},
     bytecode::{CallResult, VM},
     comparison::{Number, RichCompareOp},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
+    guard,
     hash::{HashValue, hash_python_long_int},
     heap::{Heap, HeapObjectRead, HeapReader},
     heap_data::HeapData,
@@ -248,7 +248,7 @@ impl<'h> PyInt<'h> {
             byteorder,
             signed,
         } = IntToBytesArgs::from_args(args, vm)?;
-        defer_drop!(byteorder, vm);
+        guard!(byteorder, vm);
         let signed = signed.bool();
         let order = parse_byteorder(byteorder.as_ref(), vm)?;
 
@@ -786,8 +786,8 @@ fn int_from_bytes(args: ArgValues, as_bool: bool, vm: &mut VM<'_>) -> RunResult<
         byteorder,
         signed,
     } = IntFromBytesArgs::from_args(args, vm)?;
-    defer_drop!(bytes, vm);
-    defer_drop!(byteorder, vm);
+    guard!(bytes, vm);
+    guard!(byteorder, vm);
     let signed = signed.bool();
 
     // CPython validates `byteorder` BEFORE inspecting/converting `bytes`.

@@ -1,6 +1,6 @@
 //! Implementation of the any() builtin function.
 
-use crate::{args::ArgValues, bytecode::VM, defer_drop, exception_private::RunResult, types::PyTrait, value::Value};
+use crate::{args::ArgValues, bytecode::VM, exception_private::RunResult, guard, types::PyTrait, value::Value};
 
 /// Implementation of the any() builtin function.
 ///
@@ -9,11 +9,11 @@ use crate::{args::ArgValues, bytecode::VM, defer_drop, exception_private::RunRes
 pub fn builtin_any(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let iterable = args.get_one_arg("any", vm.heap)?;
     let iter = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
-    defer_drop!(iter, vm);
+    guard!(iter, vm);
     let mut iter = iter.read(vm);
 
     while let Some(item) = iter.py_next(vm)? {
-        defer_drop!(item, vm);
+        guard!(item, vm);
         if item.py_bool_sync(vm)? {
             return Ok(Value::Bool(true));
         }

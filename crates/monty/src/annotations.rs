@@ -9,10 +9,9 @@
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, MissingNames, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
-    function,
+    function, guard,
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     heap_data::FunctionDefaults,
     intern::{FunctionId, StaticStrings},
@@ -82,7 +81,7 @@ pub(crate) fn function_call_attr<'h>(
         Err(err) => return Some(Err(err)),
     };
     let (args, vm) = args_guard.into_parts();
-    defer_drop!(callee, vm);
+    guard!(callee, vm);
     Some(vm.call_function(callee, args))
 }
 
@@ -90,7 +89,7 @@ pub(crate) fn function_call_attr<'h>(
 /// Monty function has no `__dict__` to cache the result in (see `limitations/typing.md`).
 fn function_annotations(func_id: FunctionId, globals: Option<HeapId>, vm: &mut VM<'_>) -> RunResult<CallResult> {
     let annotate = function_annotate(func_id, globals, vm);
-    defer_drop!(annotate, vm);
+    guard!(annotate, vm);
     if matches!(annotate, Value::None) {
         Ok(CallResult::Value(empty_dict(vm)))
     } else {
@@ -126,9 +125,9 @@ pub(crate) fn class_annotations(class_id: HeapId, vm: &mut VM<'_>) -> RunResult<
         return Ok(CallResult::Value(stored));
     }
     if let Some(annotate) = class_annotate(class_id, vm) {
-        defer_drop!(annotate, vm);
+        guard!(annotate, vm);
         let classdict = class_namespace_copy(class_id, vm)?;
-        defer_drop!(classdict, vm);
+        guard!(classdict, vm);
         vm.heap.inc_ref(class_id);
         vm.call_frozen_exact(
             FrozenFunction::ClassAnnotations,
@@ -214,9 +213,9 @@ pub(crate) fn call_annotate_helper(args: ArgValues, vm: &mut VM<'_>) -> RunResul
         owner,
         is_class,
     } = CallAnnotateArgs::from_args(args, vm)?;
-    defer_drop!(annotate, vm);
-    defer_drop!(classdict, vm);
-    defer_drop!(owner, vm);
+    guard!(annotate, vm);
+    guard!(classdict, vm);
+    guard!(owner, vm);
     let Value::Int(format) = format else {
         unreachable!("frozen code passes the format as an int")
     };
@@ -271,8 +270,8 @@ struct CallAnnotateArgs {
 /// `__annotations_cache__`, rejecting a non-dict as CPython's `type.__annotations__` does.
 pub(crate) fn cache_class_annotations_helper(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     let (cls, annotations) = args.get_two_args("cache", vm.heap)?;
-    defer_drop!(cls, vm);
-    defer_drop!(annotations, vm);
+    guard!(cls, vm);
+    guard!(annotations, vm);
     let Value::Ref(class_id) = cls else {
         unreachable!("frozen code passes the class")
     };

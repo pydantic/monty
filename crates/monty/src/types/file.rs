@@ -91,8 +91,8 @@ use super::{
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    guard,
     heap::{DropGuard, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadMut, HeapReadOutput},
     intern::StaticStrings,
     os_dispatch::{PostConversionEffect, stat_result_field},
@@ -663,7 +663,7 @@ impl<'h> HeapObjectRead<'h, OpenFile> {
     fn write(&mut self, vm: &mut VM<'h>, args: ArgValues) -> RunResult<CallResult> {
         let data = args.get_one_arg("write", vm.heap)?;
         let payload = {
-            defer_drop!(data, vm);
+            guard!(data, vm);
             // Check the argument type before the stream state, and only then budget the copy.
             if self.get(vm.heap).mode.is_binary() {
                 let bytes = data.try_as_buffer(vm)?;
@@ -981,7 +981,7 @@ pub(crate) fn apply_open_name(
 pub(crate) fn apply_buffer_store(file_id: HeapId, result: Value, vm: &mut VM<'_>) -> RunResult<Value> {
     // Ensure `file_id` is dec_ref'd on every path at end of this function.
     let pin = Value::Ref(file_id);
-    defer_drop!(pin, vm);
+    guard!(pin, vm);
     let mut result_guard = DropGuard::new(result, vm);
     let (_, vm) = result_guard.as_parts_mut();
 
@@ -1005,7 +1005,7 @@ pub(crate) fn apply_buffer_store(file_id: HeapId, result: Value, vm: &mut VM<'_>
 /// Consumes the pin on `file_id` and the host's result.
 pub(crate) fn apply_buffer_load(file_id: HeapId, result: Value, vm: &mut VM<'_>) -> RunResult<()> {
     let pin = Value::Ref(file_id);
-    defer_drop!(pin, vm);
+    guard!(pin, vm);
     let HeapReadOutput::OpenFile(file) = vm.heap.read(file_id) else {
         result.drop_with(vm);
         return Err(RunError::internal(
@@ -1024,7 +1024,7 @@ pub(crate) fn apply_file_next(
     vm: &mut VM<'_>,
 ) -> RunResult<Value> {
     let pin = Value::Ref(file_id);
-    defer_drop!(pin, vm);
+    guard!(pin, vm);
     let mut default_guard = DropGuard::new(default, vm);
     let (_, vm) = default_guard.as_parts_mut();
     let HeapReadOutput::OpenFile(file) = vm.heap.read(file_id) else {
@@ -1127,7 +1127,7 @@ pub(crate) fn apply_file_seek_end(
     vm: &mut VM<'_>,
 ) -> RunResult<Value> {
     let pin = Value::Ref(file_id);
-    defer_drop!(pin, vm);
+    guard!(pin, vm);
     let Some(MontyNode::Int(length)) = stat_result_field(result, "st_size") else {
         return Err(RunError::internal(
             "file.seek requires a stat result with an integer st_size",
@@ -1160,7 +1160,7 @@ pub(crate) fn apply_file_seek_end(
 /// `json.dump`); the logical position still advances by what reached the file.
 ///
 /// As with [`apply_buffer_store`], the pending-file-effect pin on `file_id`
-/// is released by `defer_drop!` regardless of which path the function takes.
+/// is released by `guard!` regardless of which path the function takes.
 pub(crate) fn apply_write_position(
     file_id: HeapId,
     payload_length: Option<u64>,
@@ -1170,7 +1170,7 @@ pub(crate) fn apply_write_position(
     vm: &mut VM<'_>,
 ) -> RunResult<Value> {
     let pin = Value::Ref(file_id);
-    defer_drop!(pin, vm);
+    guard!(pin, vm);
     let mut result_guard = DropGuard::new(result, vm);
     let (result_ref, vm) = result_guard.as_parts_mut();
 
@@ -1622,8 +1622,8 @@ fn populate_buffer_meta<'h>(file: &HeapReadMut<'h, OpenFile>, vm: &mut VM<'h>) -
 /// matches CPython's `invalid whence` message.
 fn parse_seek_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(i64, i64)> {
     let (offset, maybe_whence) = args.get_one_two_args("seek", vm.heap)?;
-    defer_drop!(offset, vm);
-    defer_drop!(maybe_whence, vm);
+    guard!(offset, vm);
+    guard!(maybe_whence, vm);
     let offset_int = offset.as_int(vm)?;
     let whence_int = match maybe_whence {
         Some(w) => w.as_int(vm)?,

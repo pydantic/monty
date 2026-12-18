@@ -3,8 +3,8 @@
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::VM,
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
+    guard,
     types::PyTrait,
     value::Value,
 };
@@ -21,8 +21,8 @@ struct RoundArgs {
 /// Rounds through `__round__`, leaving precision coercion to the receiving type.
 pub fn builtin_round(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let RoundArgs { number, ndigits } = RoundArgs::from_args(args, vm)?;
-    defer_drop!(number, vm);
-    defer_drop!(ndigits, vm);
+    guard!(number, vm);
+    guard!(ndigits, vm);
     let ndigits = if matches!(ndigits, Value::None) {
         None
     } else {

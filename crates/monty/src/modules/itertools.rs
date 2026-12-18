@@ -12,8 +12,8 @@ use monty_macros::pyattrs;
 use crate::{
     args::{ArgValues, FromArgs, LaxBool},
     bytecode::VM,
-    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    guard, guard_mut,
     heap::{DropGuard, DropWithContext, HEAP_ENTRY_SIZE, HeapObjectRead},
     intern::StaticStrings,
     modules::ModuleFunctions,
@@ -636,7 +636,7 @@ fn call_zip_longest(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // later non-iterable must release the arguments never reached as well. The
     // `Value::None` swap leaves those in the guard's vec: draining it instead
     // would hand the tail to a Rust `Drop`, which cannot `drop_with`.
-    defer_drop_mut!(iterables, vm);
+    guard_mut!(iterables, vm);
     let mut guard = DropGuard::new(Vec::with_capacity(iterables.len()), vm);
     for slot in iterables.iter_mut() {
         let iterable = mem::replace(slot, Value::None);
@@ -753,7 +753,7 @@ fn call_permutations(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `__index__` object are both `Expected int as r`; a `bool` passes as an
 /// `int` subclass.
 fn permutations_r(r: Value, n: usize, vm: &mut VM<'_>) -> RunResult<usize> {
-    defer_drop!(r, vm);
+    guard!(r, vm);
     if matches!(r, Value::None) {
         Ok(n)
     } else if matches!(r.py_type_heap(vm.heap).native(), Some(Type::Int | Type::Bool)) {
@@ -785,7 +785,7 @@ fn call_product(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // Each argument is moved out of the vec as it is collected; the ones a
     // `repeat` of zero never reaches stay in it and are released by the guard,
     // as `zip_longest` does — see there for why not `drain`.
-    defer_drop_mut!(iterables, vm);
+    guard_mut!(iterables, vm);
     let converted = ssize_arg(&repeat, vm);
     repeat.drop_with(vm);
     let repeat = usize::try_from(converted?).map_err(|_| ExcType::product_negative_repeat())?;

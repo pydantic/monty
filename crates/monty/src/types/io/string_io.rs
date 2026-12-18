@@ -24,8 +24,8 @@ use super::{
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
+    guard,
     hash::{HashValue, identity_hash},
     heap::{DropGuard, HeapData, HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
@@ -81,7 +81,7 @@ impl StringIo {
     /// A fresh, open stream from the constructor's arguments, shared with `__init__`.
     fn from_init_args(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Self> {
         let StringIoArgs { initial_value, newline } = StringIoArgs::from_args(args, vm)?;
-        defer_drop!(initial_value, vm);
+        guard!(initial_value, vm);
         let newline = parse_newline(newline, vm)?;
         let mut stream = Self {
             newline,
@@ -560,7 +560,7 @@ impl<'h> HeapObjectRead<'h, StringIo> {
         let text = args
             .reject_kwargs("StringIO.write", vm.heap)?
             .get_one_arg("StringIO.write", vm.heap)?;
-        defer_drop!(text, vm);
+        guard!(text, vm);
         self.write_value(text, vm)
     }
 
@@ -593,10 +593,10 @@ impl<'h> HeapObjectRead<'h, StringIo> {
             return Err(ExcType::value_error_closed_file());
         }
         let iter = lines.into_py_iter(vm)?.require_synchronous(vm)?;
-        defer_drop!(iter, vm);
+        guard!(iter, vm);
         let mut iter = iter.read(vm);
         while let Some(line) = iter.py_next(vm)? {
-            defer_drop!(line, vm);
+            guard!(line, vm);
             self.write_value(line, vm)?;
         }
         Ok(Value::None)
@@ -625,7 +625,7 @@ impl<'h> HeapObjectRead<'h, StringIo> {
         let size = args
             .reject_kwargs("StringIO.truncate", vm.heap)?
             .get_zero_one_arg("truncate", vm.heap)?;
-        defer_drop!(size, vm);
+        guard!(size, vm);
         ensure_open(self.get(vm.heap))?;
         let size = match size {
             None | Some(Value::None) => self.get(vm.heap).pos,
@@ -643,7 +643,7 @@ fn parse_newline(newline: Option<Value>, vm: &mut VM<'_>) -> RunResult<Newline> 
     let Some(newline) = newline else {
         return Ok(Newline::Lf);
     };
-    defer_drop!(newline, vm);
+    guard!(newline, vm);
     if matches!(newline, Value::None) {
         return Ok(Newline::Universal);
     }

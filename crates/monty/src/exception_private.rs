@@ -13,8 +13,8 @@ use monty_types::{
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
-    defer_drop,
     fstring::{FormatError, ascii_escape},
+    guard,
     heap::{ContainsHeap, DropWithContext, Heap, HeapId, HeapRead},
     intern::{Interns, StaticStrings, StringId},
     modules::pydantic,
@@ -234,7 +234,7 @@ pub(crate) trait ExcTypeExt: Sized {
     fn no_annotations(obj: &Value, vm: &mut VM<'_>) -> RunError {
         match obj.py_repr(vm) {
             Ok(repr_value) => {
-                defer_drop!(repr_value, vm);
+                guard!(repr_value, vm);
                 let repr = repr_value
                     .as_str(vm)
                     .map_or_else(|| format!("<{}>", obj.py_type_name(vm)), str::to_owned);
@@ -393,7 +393,7 @@ pub(crate) trait ExcTypeExt: Sized {
         match key.py_str(vm) {
             Ok(key_value) => {
                 // `key_value` is a heap `str` `Value`; extract its text and drop it.
-                defer_drop!(key_value, vm);
+                guard!(key_value, vm);
                 let key_str = if let Some(s) = key_value.as_str(vm) {
                     s.to_owned()
                 } else {
@@ -1211,7 +1211,7 @@ pub(crate) trait ExcTypeExt: Sized {
     fn value_error_duplicate_mapping_key(key: &Value, vm: &mut VM<'_>) -> RunError {
         let repr = match key.py_repr(vm) {
             Ok(repr_value) => {
-                defer_drop!(repr_value, vm);
+                guard!(repr_value, vm);
                 // drop-lint: ignore call std::result::Result<&str, exception_private::RunError> -- TODO: triage
                 repr_value
                     .try_as_str(vm)
@@ -3162,7 +3162,7 @@ impl ExcTypeExt for ExcType {
             let exc = pydantic::errors::new_user_error(self, args, vm)?;
             return Ok(ExceptionValue::allocate(exc, vm.heap));
         }
-        defer_drop!(args, vm);
+        guard!(args, vm);
         let exc = match args {
             ArgValues::Empty => Ok(SimpleException::new_none(self)),
             ArgValues::One(value) => match value.py_value(vm) {
@@ -3539,7 +3539,7 @@ impl<'h> HeapRead<'h, ExceptionValue> {
         let Some(value) = self.stop_value(vm) else {
             return Ok(self.get(vm.heap).exception.py_repr_fmt(f)?);
         };
-        defer_drop!(value, vm);
+        guard!(value, vm);
         // The value can hold the exception itself, or nest exceptions arbitrarily deep.
         let mut guard = vm.recursion_guard()?;
         f.write_str("StopIteration(")?;
@@ -3552,7 +3552,7 @@ impl<'h> HeapRead<'h, ExceptionValue> {
         let Some(value) = self.stop_value(vm) else {
             return Ok(Value::from_str(self.get(vm.heap).exception.py_str(), vm.heap));
         };
-        defer_drop!(value, vm);
+        guard!(value, vm);
         let mut guard = vm.recursion_guard()?;
         value.py_str(&mut guard)
     }

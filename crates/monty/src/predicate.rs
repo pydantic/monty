@@ -2,7 +2,7 @@
 //!
 //! Used by the `itertools` adaptors `takewhile`, `dropwhile` and `filterfalse`.
 
-use crate::{args::ArgValues, bytecode::VM, defer_drop, exception_private::RunResult, types::PyTrait, value::Value};
+use crate::{args::ArgValues, bytecode::VM, exception_private::RunResult, guard, types::PyTrait, value::Value};
 
 /// Applies `predicate` to `item` and returns its truthiness.
 ///
@@ -14,6 +14,6 @@ pub(crate) fn call_predicate(predicate: &Value, item: &Value, vm: &mut VM<'_>) -
     let arg = item.clone_with_heap(vm.heap);
     let result = vm.evaluate_function(predicate, ArgValues::One(arg))?;
     // Guarded because `py_bool_sync` can raise through a user `__bool__`.
-    defer_drop!(result, vm);
+    guard!(result, vm);
     result.py_bool_sync(vm)
 }

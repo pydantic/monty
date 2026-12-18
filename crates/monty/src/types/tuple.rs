@@ -31,9 +31,9 @@ use crate::{
     builtins::Builtins,
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},
     comparison::RichCompareOp,
-    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::FrozenFunction,
+    guard, guard_mut,
     hash::HashValue,
     heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead},
     modules::copy::{Memo, PyDeepCopy, deep_copy_slots},
@@ -253,7 +253,7 @@ impl<'h> HeapRead<'h, Tuple> {
         }
         let mut hasher = DefaultHasher::new();
         let iter = self.iter(vm)?;
-        defer_drop_mut!(iter, vm);
+        guard_mut!(iter, vm);
         while let Some(item) = iter.next(vm)? {
             match hash_or_culprit(item, vm)? {
                 Ok(hash) => hash.hash(&mut hasher),
@@ -276,12 +276,12 @@ impl<'h> HeapRead<'h, Tuple> {
 /// iterator itself owns the most-recently-yielded item in its `current`
 /// slot (using [`Value::Undefined`] as the empty sentinel) and drops the
 /// previous item at the start of each `next` call, so call sites do **not**
-/// need a per-item `defer_drop!`. The held item is also dropped when the
+/// need a per-item `guard!`. The held item is also dropped when the
 /// iterator is released via [`DropWithContext`].
 ///
 /// **Recursion guard.** Acquires a [`RecursionToken`] at construction and
 /// releases it via [`DropWithContext`]. The iterator MUST be wrapped in
-/// [`defer_drop_mut!`] so the token (and any in-flight item) is released
+/// [`guard_mut!`] so the token (and any in-flight item) is released
 /// on every exit path. Unlike list / dict / set iteration, tuples are
 /// immutable so size never changes during iteration, but the token still
 /// belongs here — tuple iteration almost always feeds into operations that
@@ -358,7 +358,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
     /// `__eq__` re-entering the VM cannot invalidate the walk.
     fn py_contains_impl(&self, item: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         let iter = self.iter(vm)?;
-        defer_drop_mut!(iter, vm);
+        guard_mut!(iter, vm);
         while let Some(el) = iter.next(vm)? {
             if el.py_eq(item, vm)? {
                 return Ok(Some(true));
@@ -414,10 +414,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
         }
         vm.heap.tracker().check_time()?;
         let iter = self.iter(vm)?;
-        defer_drop_mut!(iter, vm);
+        guard_mut!(iter, vm);
         while let Some((i, a)) = iter.next_with_index(vm)? {
             let b = other.clone_item(i, vm);
-            defer_drop!(b, vm);
+            guard!(b, vm);
             if !a.py_eq(b, vm)? {
                 return Ok(Some(false));
             }
@@ -449,7 +449,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
         let min_len = a_len.min(b_len);
         vm.heap.tracker().check_time()?;
         let iter = self.iter(vm)?;
-        defer_drop_mut!(iter, vm);
+        guard_mut!(iter, vm);
         while let Some((i, av)) = iter.next_with_index(vm)? {
             if i >= min_len {
                 // `self` was longer than `other`; remaining items don't
@@ -457,7 +457,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
                 break;
             }
             let bv = other.clone_item(i, vm);
-            defer_drop!(bv, vm);
+            guard!(bv, vm);
             if !av.py_eq_for_ordering(bv, vm)? {
                 return av.py_richcompare(bv, op, vm);
             }
@@ -523,7 +523,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
             let vm = &mut *guard;
             write!(f, "(")?;
             let item = self.clone_item(0, vm);
-            defer_drop!(item, vm);
+            guard!(item, vm);
             item.py_repr_fmt(f, vm, heap_ids)?;
             write!(f, ",)")?;
             return Ok(());
@@ -709,7 +709,7 @@ impl<'heap> PyAttrs<'heap> for PyTupleImpl {
     #[pymethod(Index)]
     fn index<'h>(tuple: &HeapRead<'h, Tuple>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let (value, start, stop) = sequence_index_args(args, "tuple.index", vm)?;
-        defer_drop!(value, vm);
+        guard!(value, vm);
         let len = tuple.get(vm.heap).as_slice().len();
         let start = normalize_sequence_index(start, len);
         let end = normalize_sequence_index(stop, len).max(start);
@@ -717,7 +717,7 @@ impl<'heap> PyAttrs<'heap> for PyTupleImpl {
         let mut iter = tuple.iter(vm)?;
         // Excluded prefix entries need neither equality calls nor reference-count traffic.
         iter.index = start;
-        defer_drop_mut!(iter, vm);
+        guard_mut!(iter, vm);
         while let Some((idx, item)) = iter.next_with_index(vm)? {
             if idx >= end {
                 // No further matches possible inside [start, end).
@@ -738,11 +738,11 @@ impl<'heap> PyAttrs<'heap> for PyTupleImpl {
     #[pymethod(Count)]
     fn count<'h>(tuple: &HeapRead<'h, Tuple>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let value = args.get_one_arg("tuple.count", vm.heap)?;
-        defer_drop!(value, vm);
+        guard!(value, vm);
 
         let mut count = 0usize;
         let iter = tuple.iter(vm)?;
-        defer_drop_mut!(iter, vm);
+        guard_mut!(iter, vm);
         while let Some(item) = iter.next(vm)? {
             if value.py_eq(item, vm)? {
                 count += 1;

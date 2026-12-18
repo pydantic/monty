@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::RunResult,
+    guard,
     heap::{DropGuard, HeapId, HeapItem, HeapObjectRead},
     types::{PyTrait, Type, TypeRef},
     value::Value,
@@ -128,8 +128,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, CallableIterator> {
 /// Takes both values by ownership: the caller has already cloned them out of the
 /// iterator so that no heap borrow is live across the re-entrant call.
 fn callable_next(callable: Value, sentinel: Value, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
-    defer_drop!(callable, vm);
-    defer_drop!(sentinel, vm);
+    guard!(callable, vm);
+    guard!(sentinel, vm);
     let result = match vm.evaluate_function(callable, ArgValues::Empty) {
         Ok(result) => result,
         // CPython's `calliter_iternext` swallows `StopIteration` from the

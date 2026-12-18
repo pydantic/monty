@@ -5,8 +5,8 @@ use std::mem;
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::VM,
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
+    guard,
     py_value::PyValue,
     types::{Complex, PyTrait, Type},
     value::Value,
@@ -33,7 +33,7 @@ struct SumArgs {
 pub fn builtin_sum(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     crate::guard_mut!(let args = SumArgs::from_args(args, vm)?, vm);
     let iter = args.iterable.take().into_py_iter(vm)?.require_synchronous(vm)?;
-    defer_drop!(iter, vm);
+    guard!(iter, vm);
     let mut iter = iter.read(vm);
 
     // Reject str/bytes start values - Python explicitly forbids these
@@ -46,7 +46,7 @@ pub fn builtin_sum(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     }
     let mut phase = Phase::start(accumulator, vm);
     while let Some(item) = iter.py_next(vm)? {
-        defer_drop!(item, vm);
+        guard!(item, vm);
         if phase.add(item, vm)? {
             continue;
         }

@@ -27,8 +27,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM, unpack_exact},
-    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    guard, guard_mut,
     heap::{ContainsHeap, DropGuard, DropWithContext},
     intern::StaticStrings,
     modules::ModuleFunctions,
@@ -201,7 +201,7 @@ fn seed_from_reply(
     reply: Value,
     vm: &mut VM<'_>,
 ) -> RunResult<Value> {
-    defer_drop!(reply, vm);
+    guard!(reply, vm);
     let seeded = match reply.as_bytes(vm) {
         Some(bytes) if bytes.len() == SEED_BYTES => Ok(Mt19937::from_entropy(bytes)),
         Some(bytes) => Err(urandom_reply_error(Ok(bytes.len()), SEED_BYTES)),
@@ -276,8 +276,8 @@ struct SeedArgs {
 /// explicit seeds follow `random.py`.
 fn seed(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
     let SeedArgs { a, version } = SeedArgs::from_args(args, vm)?;
-    defer_drop!(a, vm);
-    defer_drop!(version, vm);
+    guard!(a, vm);
+    guard!(version, vm);
     let state = if matches!(a, Value::None) {
         match vm.random.fresh_state(&vm.env.os_policy.random_start)? {
             Some(state) => state,
@@ -328,12 +328,12 @@ struct SetstateArgs {
 /// states (signed words) as CPython does.
 fn setstate(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     let SetstateArgs { state } = SetstateArgs::from_args(args, vm)?;
-    defer_drop!(state, vm);
+    guard!(state, vm);
 
     // `version = state[0]` runs before the unpack, so a non-subscriptable
     // state reports that rather than an unpack failure.
     let version = state.py_getitem(&Value::Int(0), vm)?;
-    defer_drop!(version, vm);
+    guard!(version, vm);
     let version = match version {
         Value::Int(v @ (2 | 3)) => *v,
         // `version == 3` in Python, which `3.0` satisfies.
@@ -344,7 +344,7 @@ fn setstate(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult
         }
         other => {
             let text = other.py_str(vm)?;
-            defer_drop!(text, vm);
+            guard!(text, vm);
             let text = text.as_str_heap(vm.heap, vm.interns).expect("py_str returns str");
             return Err(ExcType::value_error(format!(
                 "state with version {text} passed to Random.setstate() of version 3"
@@ -354,7 +354,7 @@ fn setstate(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult
 
     // `version, internalstate, self.gauss_next = state`
     let items = unpack_exact(state, 3, vm)?;
-    defer_drop!(items, vm);
+    guard!(items, vm);
     let internal = &items[1];
     let gauss_next = match &items[2] {
         Value::None => None,
@@ -388,7 +388,7 @@ fn setstate(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult
             .map(|entry| entry.clone_with_heap(vm.heap))
             .collect()
     };
-    defer_drop!(entries, vm);
+    guard!(entries, vm);
     if entries.len() != Mt19937::state_len() + 1 {
         return Err(ExcType::value_error("state vector is the wrong size"));
     }
@@ -422,7 +422,7 @@ fn setstate(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult
 /// applies to a version 2 state before the C `setstate` sees it.
 fn reduce_state_words(internal: &Value, vm: &mut VM<'_>) -> RunResult<Vec<Value>> {
     let items: Vec<Value> = collect_owned_iterable(internal.clone_with_heap(vm), vm)?;
-    defer_drop!(items, vm);
+    guard!(items, vm);
     let modulus = Value::Int(1 << 32);
     let mut reduced = Vec::with_capacity(items.len());
     for item in items {
@@ -491,7 +491,7 @@ fn getrandbits(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunRes
     let k = args
         .reject_kwargs("Random.getrandbits", vm.heap)?
         .get_one_arg("Random.getrandbits", vm.heap)?;
-    defer_drop!(k, vm);
+    guard!(k, vm);
     let k = k.as_int_with_overflow(vm, ExcType::overflow_c_uint64)?;
     let k = u64::try_from(k).map_err(|_| ExcType::value_error_negative_int())?;
     if k == 0 {
@@ -516,7 +516,7 @@ struct RandbytesArgs {
 /// `randbytes(n)`: `n` random bytes, the little-endian bytes of `getrandbits(8n)`.
 fn randbytes(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     let RandbytesArgs { n } = RandbytesArgs::from_args(args, vm)?;
-    defer_drop!(n, vm);
+    guard!(n, vm);
     // `getrandbits(n * 8)` is what rejects a negative or oversized count.
     let n = n.as_int_with_overflow(vm, ExcType::overflow_c_uint64)?;
     let n = usize::try_from(n).map_err(|_| ExcType::value_error_negative_int())?;
@@ -559,18 +559,18 @@ struct RandrangeArgs {
 /// `randrange(start, stop=None, step=1)`: a random member of the range.
 fn randrange(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     let RandrangeArgs { start, stop, step } = RandrangeArgs::from_args(args, vm)?;
-    defer_drop!(start, vm);
-    defer_drop!(stop, vm);
-    defer_drop!(step, vm);
+    guard!(start, vm);
+    guard!(stop, vm);
+    guard!(step, vm);
 
     let istart = start.py_index_sync(vm)?;
-    defer_drop!(istart, vm);
+    guard!(istart, vm);
     let istop = if matches!(stop, Value::None) {
         None
     } else {
         Some(stop.py_index_sync(vm)?)
     };
-    defer_drop!(istop, vm);
+    guard!(istop, vm);
     let istep = match (istop, step) {
         // CPython tests `step is not _ONE` before calling `__index__` on it.
         (None, Some(step)) if !matches!(step, Value::Int(1)) => {
@@ -579,7 +579,7 @@ fn randrange(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResul
         (Some(_), Some(step)) => step.py_index_sync(vm)?,
         _ => Value::Int(1),
     };
-    defer_drop!(istep, vm);
+    guard!(istep, vm);
     if matches!(istep, Value::Int(0)) {
         return Err(ExcType::value_error("zero step for randrange()"));
     }
@@ -654,8 +654,8 @@ struct RandintArgs {
 /// `randint(a, b)`: a random int in `[a, b]`.
 fn randint(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     let RandintArgs { a, b } = RandintArgs::from_args(args, vm)?;
-    defer_drop!(a, vm);
-    defer_drop!(b, vm);
+    guard!(a, vm);
+    guard!(b, vm);
     let a = i128::from(a.as_int(vm)?);
     let b = i128::from(b.as_int(vm)?);
     if b < a {
@@ -690,7 +690,7 @@ fn range_count<T: Integer>(width: T, step: &T) -> T {
 /// Empty-range errors format the original arguments, not their `__index__` results.
 fn randrange_arg_str(value: &Value, vm: &mut VM<'_>) -> RunResult<String> {
     let text = value.py_str(vm)?;
-    defer_drop!(text, vm);
+    guard!(text, vm);
     Ok(text.try_as_str(vm)?.to_owned())
 }
 
@@ -708,7 +708,7 @@ struct ChoiceArgs {
 /// `choice(seq)`: `seq[randbelow(len(seq))]`.
 fn choice(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     let ChoiceArgs { seq } = ChoiceArgs::from_args(args, vm)?;
-    defer_drop!(seq, vm);
+    guard!(seq, vm);
     let len = if seq.py_len_sync(vm)? == 0 {
         0
     } else {
@@ -737,7 +737,7 @@ struct ShuffleArgs {
 /// (or, for a dict keyed `0..n`, succeeds) exactly where CPython does.
 fn shuffle(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     let ShuffleArgs { x } = ShuffleArgs::from_args(args, vm)?;
-    defer_drop_mut!(x, vm);
+    guard_mut!(x, vm);
     let len = x.py_len_sync(vm)?;
     if let Some(list) = x.read_as::<List>(vm.heap) {
         let len = usize::try_from(len).expect("list length fits usize");
@@ -793,9 +793,9 @@ struct SampleArgs {
 /// rejection into a set above it).
 fn sample(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     let SampleArgs { population, k, counts } = SampleArgs::from_args(args, vm)?;
-    defer_drop!(population, vm);
-    defer_drop!(k, vm);
-    defer_drop!(counts, vm);
+    guard!(population, vm);
+    guard!(k, vm);
+    guard!(counts, vm);
 
     if !population.py_type_heap(vm.heap).native().is_some_and(is_sequence) {
         return Err(ExcType::type_error(
@@ -897,7 +897,7 @@ fn sample_indices(target: RandomTarget, n: i64, k: i64, vm: &mut VM<'_>) -> RunR
 /// `list(accumulate(counts))` for `sample(counts=...)`, which must be ints.
 fn cumulative_counts(counts: &Value, vm: &mut VM<'_>) -> RunResult<Vec<i128>> {
     let items: Vec<Value> = collect_owned_iterable(counts.clone_with_heap(vm), vm)?;
-    defer_drop!(items, vm);
+    guard!(items, vm);
     let mut cumulative = Vec::with_capacity(items.len());
     let mut running: i128 = 0;
     for item in items {
@@ -934,10 +934,10 @@ fn choices(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<
         cum_weights,
         k,
     } = ChoicesArgs::from_args(args, vm)?;
-    defer_drop!(population, vm);
-    defer_drop!(weights, vm);
-    defer_drop!(cum_weights, vm);
-    defer_drop!(k, vm);
+    guard!(population, vm);
+    guard!(weights, vm);
+    guard!(cum_weights, vm);
+    guard!(k, vm);
 
     let n = population.py_len_sync(vm)?;
     let cumulative = if matches!(cum_weights, Value::None) {
@@ -947,7 +947,7 @@ fn choices(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<
             // The common mistake `choices(pop, 5)`, which CPython names too,
             // for any int (`k=True` for a bool, as CPython's f-string prints).
             let k = weights.py_str(vm)?;
-            defer_drop!(k, vm);
+            guard!(k, vm);
             return Err(ExcType::type_error(format!(
                 "The number of choices must be a keyword argument: k={}",
                 k.as_str_heap(vm.heap, vm.interns).expect("py_str returns str")
@@ -957,7 +957,7 @@ fn choices(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<
         }
     } else if matches!(weights, Value::None) {
         let items: Vec<Value> = collect_owned_iterable(cum_weights.clone_with_heap(vm), vm)?;
-        defer_drop!(items, vm);
+        guard!(items, vm);
         let mut cumulative = Vec::with_capacity(items.len());
         for item in items {
             cumulative.push(to_float(item, vm)?);
@@ -1026,7 +1026,7 @@ fn choices(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<
 /// `list(accumulate(weights))` for `choices`, as floats.
 fn cumulative_weights(weights: &Value, vm: &mut VM<'_>) -> RunResult<Vec<f64>> {
     let items: Vec<Value> = collect_owned_iterable(weights.clone_with_heap(vm), vm)?;
-    defer_drop!(items, vm);
+    guard!(items, vm);
     let mut cumulative = Vec::with_capacity(items.len());
     let mut running = 0.0;
     for item in items {
@@ -1099,8 +1099,8 @@ struct UniformArgs {
 /// `uniform(a, b)`: `a + (b - a) * random()`.
 fn uniform(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     let UniformArgs { a, b } = UniformArgs::from_args(args, vm)?;
-    defer_drop!(a, vm);
-    defer_drop!(b, vm);
+    guard!(a, vm);
+    guard!(b, vm);
     let (a, b) = (to_float(a, vm)?, to_float(b, vm)?);
     let r = target.with_generator(vm, |random, _| random.rng().random());
     Ok(Value::Float(a + (b - a) * r))
@@ -1123,9 +1123,9 @@ struct TriangularArgs {
 /// and returns `low` itself, so an int `low` comes back as an int.
 fn triangular(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     let TriangularArgs { low, high, mode } = TriangularArgs::from_args(args, vm)?;
-    defer_drop!(low, vm);
-    defer_drop!(high, vm);
-    defer_drop!(mode, vm);
+    guard!(low, vm);
+    guard!(high, vm);
+    guard!(mode, vm);
     let (low_value, high_value) = (low, high);
     let (mut low, mut high) = (to_float(low_value, vm)?, to_float(high_value, vm)?);
     let mode = if matches!(mode, Value::None) {
@@ -1161,8 +1161,8 @@ struct NormalArgs {
 /// `normalvariate(mu=0.0, sigma=1.0)`: Kinderman–Monahan ratio of uniforms.
 fn normalvariate(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     let NormalArgs { mu, sigma } = NormalArgs::from_args(args, vm)?;
-    defer_drop!(mu, vm);
-    defer_drop!(sigma, vm);
+    guard!(mu, vm);
+    guard!(sigma, vm);
     let (mu, sigma) = (to_float(mu, vm)?, to_float(sigma, vm)?);
     let z = target.with_generator(vm, |random, vm| normal_deviate(random.rng(), vm.heap.tracker()))?;
     Ok(Value::Float(mu + z * sigma))
@@ -1200,8 +1200,8 @@ struct GaussArgs {
 /// the next call.
 fn gauss(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     let GaussArgs { mu, sigma } = GaussArgs::from_args(args, vm)?;
-    defer_drop!(mu, vm);
-    defer_drop!(sigma, vm);
+    guard!(mu, vm);
+    guard!(sigma, vm);
     let (mu, sigma) = (to_float(mu, vm)?, to_float(sigma, vm)?);
     Ok(Value::Float(target.with_generator(vm, |random, _| {
         let z = if let Some(z) = random.take_gauss_next() {
@@ -1228,8 +1228,8 @@ struct LognormArgs {
 /// `lognormvariate(mu, sigma)`: `exp(normalvariate(mu, sigma))`.
 fn lognormvariate(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     let LognormArgs { mu, sigma } = LognormArgs::from_args(args, vm)?;
-    defer_drop!(mu, vm);
-    defer_drop!(sigma, vm);
+    guard!(mu, vm);
+    guard!(sigma, vm);
     let (mu, sigma) = (to_float(mu, vm)?, to_float(sigma, vm)?);
     let z = target.with_generator(vm, |random, vm| normal_deviate(random.rng(), vm.heap.tracker()))?;
     let exponent = mu + z * sigma;
@@ -1252,7 +1252,7 @@ struct ExpovariateArgs {
 /// `expovariate(lambd=1.0)`: `-log(1 - random()) / lambd`.
 fn expovariate(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     let ExpovariateArgs { lambd } = ExpovariateArgs::from_args(args, vm)?;
-    defer_drop!(lambd, vm);
+    guard!(lambd, vm);
     let lambd = to_float(lambd, vm)?;
     let r = target.with_generator(vm, |random, _| random.rng().random());
     let numerator = -(1.0 - r).ln();
@@ -1274,8 +1274,8 @@ struct VonmisesArgs {
 )]
 fn vonmisesvariate(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     let VonmisesArgs { mu, kappa } = VonmisesArgs::from_args(args, vm)?;
-    defer_drop!(mu, vm);
-    defer_drop!(kappa, vm);
+    guard!(mu, vm);
+    guard!(kappa, vm);
     let (mu, kappa) = (to_float(mu, vm)?, to_float(kappa, vm)?);
     target.with_generator(vm, |random, vm| {
         let rng = random.rng();
@@ -1320,8 +1320,8 @@ struct GammaArgs {
 /// above `alpha == 1`, exponential at it, and Kennedy & Gentle's below.
 fn gammavariate(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     let GammaArgs { alpha, beta } = GammaArgs::from_args(args, vm)?;
-    defer_drop!(alpha, vm);
-    defer_drop!(beta, vm);
+    guard!(alpha, vm);
+    guard!(beta, vm);
     let (alpha, beta) = (to_float(alpha, vm)?, to_float(beta, vm)?);
     if alpha <= 0.0 || beta <= 0.0 {
         return Err(ExcType::value_error("gammavariate: alpha and beta must be > 0.0"));
@@ -1400,8 +1400,8 @@ struct BetaArgs {
 /// `betavariate(alpha, beta)`: a ratio of two gamma deviates.
 fn betavariate(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     let BetaArgs { alpha, beta } = BetaArgs::from_args(args, vm)?;
-    defer_drop!(alpha, vm);
-    defer_drop!(beta, vm);
+    guard!(alpha, vm);
+    guard!(beta, vm);
     let (alpha, beta) = (to_float(alpha, vm)?, to_float(beta, vm)?);
     // Both inner `gammavariate` calls validate; the first rejects `alpha`,
     // and `beta` only gets checked once `y` is non-zero, as in CPython.
@@ -1433,7 +1433,7 @@ struct ParetoArgs {
 /// `paretovariate(alpha)`: `(1 - random()) ** (-1 / alpha)`.
 fn paretovariate(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     let ParetoArgs { alpha } = ParetoArgs::from_args(args, vm)?;
-    defer_drop!(alpha, vm);
+    guard!(alpha, vm);
     let alpha = to_float(alpha, vm)?;
     let u = 1.0 - target.with_generator(vm, |random, _| random.rng().random());
     float_pow(u, float_div(-1.0, alpha)?).map(Value::Float)
@@ -1450,8 +1450,8 @@ struct WeibullArgs {
 /// `weibullvariate(alpha, beta)`: `alpha * (-log(1 - random())) ** (1 / beta)`.
 fn weibullvariate(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     let WeibullArgs { alpha, beta } = WeibullArgs::from_args(args, vm)?;
-    defer_drop!(alpha, vm);
-    defer_drop!(beta, vm);
+    guard!(alpha, vm);
+    guard!(beta, vm);
     let (alpha, beta) = (to_float(alpha, vm)?, to_float(beta, vm)?);
     let u = 1.0 - target.with_generator(vm, |random, _| random.rng().random());
     Ok(Value::Float(alpha * float_pow(-u.ln(), float_div(1.0, beta)?)?))
@@ -1475,8 +1475,8 @@ struct BinomialArgs {
 )]
 fn binomialvariate(target: RandomTarget, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     let BinomialArgs { n, p } = BinomialArgs::from_args(args, vm)?;
-    defer_drop!(n, vm);
-    defer_drop!(p, vm);
+    guard!(n, vm);
+    guard!(p, vm);
     let n = n.as_int(vm)?;
     let p = to_float(p, vm)?;
     if n < 0 {

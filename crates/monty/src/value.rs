@@ -15,9 +15,9 @@ use crate::{
     builtins::{Builtins, BuiltinsFunctions},
     bytecode::{CallResult, VM},
     comparison::{Number, RichCompareOp, compare_bytes, compare_str},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     frozen::FrozenFunctions,
+    guard,
     hash::{HashValue, hash_f64, hash_named, hash_one},
     heap::{
         ContainsHeap, DropWithContext, Heap, HeapData, HeapId, HeapObjectRead, HeapPayload, HeapReadOutput, HeapReader,
@@ -1112,7 +1112,7 @@ impl Value {
     /// re-check. An endless iterable runs until a resource limit fires.
     fn contains_by_iteration(&self, item: &Self, vm: &mut VM<'_>) -> RunResult<bool> {
         let iter = self.py_iter(vm)?.require_synchronous(vm)?;
-        defer_drop!(iter, vm);
+        guard!(iter, vm);
         let mut iter = iter.read(vm);
         loop {
             let Some(el) = iter.py_next(vm)? else {
@@ -1290,7 +1290,7 @@ impl Value {
     /// Converts an index to `i64`, saturating rather than raising on overflow.
     pub(crate) fn saturating_index(&self, vm: &mut VM<'_>) -> RunResult<i64> {
         let index = self.py_index_sync(vm)?;
-        defer_drop!(index, vm);
+        guard!(index, vm);
         Ok(match index {
             Self::Int(n) => *n,
             Self::Bool(b) => i64::from(*b),
@@ -1308,7 +1308,7 @@ impl Value {
         if let Some(value) = self.py_float_impl(vm)? {
             Ok(Some(value))
         } else if let Some(index) = self.py_index_impl_sync(vm)? {
-            defer_drop!(index, vm);
+            guard!(index, vm);
             index.py_float_impl(vm)
         } else {
             Ok(None)
@@ -1370,7 +1370,7 @@ impl Value {
     /// Narrows an `__index__` result to `i64`, consuming it.
     ///
     fn narrow_index_to_i64(index: Self, vm: &mut VM<'_>) -> Option<i64> {
-        defer_drop!(index, vm);
+        guard!(index, vm);
         match index {
             Self::Int(i) => Some(*i),
             Self::Bool(b) => Some(i64::from(*b)),
@@ -1777,7 +1777,7 @@ impl Value {
     /// # Important
     /// This method MUST be called before overwriting a namespace slot or discarding
     /// a value to prevent memory leaks. Call it directly only on a simple, linear
-    /// cleanup path; use `defer_drop!` or `DropGuard` when any branch or `?` could
+    /// cleanup path; use `guard!` or `DropGuard` when any branch or `?` could
     /// bypass cleanup.
     #[cfg(not(feature = "memory-model-checks"))]
     #[inline]
@@ -2376,7 +2376,7 @@ mod tests {
         program.with_test_vm(&mut heap, &mut tables, |vm| {
             let start = vm.interns.intern_static(StaticStrings::Start);
             let value = Value::from_str("start", vm.heap);
-            defer_drop!(value, vm);
+            guard!(value, vm);
             let name = PyStr::from_value(value, vm).unwrap();
             assert!(name.matches(start, vm));
             assert!(matches!(name, PyStr::Inline(_)));
@@ -2384,7 +2384,7 @@ mod tests {
             assert!(matches!(name.resolve_interned(vm), PyStr::Interned(id) if id == start));
 
             let value = Value::from_str("zzq", vm.heap);
-            defer_drop!(value, vm);
+            guard!(value, vm);
             let name = PyStr::from_value(value, vm).unwrap().resolve_interned(vm);
             assert!(matches!(name, PyStr::Inline(_)));
             assert!(!name.matches(start, vm));
@@ -2395,7 +2395,7 @@ mod tests {
 
             for text in ["start", "a_name_longer_than_inline"] {
                 let value = allocate_string_on_heap(text, vm.heap);
-                defer_drop!(value, vm);
+                guard!(value, vm);
                 let name = PyStr::from_value(value, vm).unwrap().resolve_interned(vm);
                 assert_eq!(name.as_str(vm), text);
                 assert_eq!(matches!(name, PyStr::Interned(_)), text == "start");

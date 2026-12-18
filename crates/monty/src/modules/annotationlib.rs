@@ -9,8 +9,8 @@
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
+    guard,
     intern::StaticStrings,
     modules::{
         ModuleFunctions,
@@ -102,11 +102,11 @@ fn get_annotations(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         eval_str,
         format,
     } = GetAnnotationsArgs::from_args(args, vm)?;
-    defer_drop!(obj, vm);
-    defer_drop!(globals, vm);
-    defer_drop!(locals, vm);
-    defer_drop!(eval_str, vm);
-    defer_drop!(format, vm);
+    guard!(obj, vm);
+    guard!(globals, vm);
+    guard!(locals, vm);
+    guard!(eval_str, vm);
+    guard!(format, vm);
 
     let eval_str = eval_str.py_bool_sync(vm)?;
     if eval_str && format_code(format) != Some(1) {

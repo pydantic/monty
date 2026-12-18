@@ -6,8 +6,8 @@ use super::object::builtin_object_init_subclass;
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
     bytecode::{CallResult, VM},
-    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    guard, guard_mut,
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     intern::StaticStrings,
     types::{
@@ -67,7 +67,7 @@ pub(crate) fn call_type(metaclass: TypeRef, vm: &mut VM<'_>, args: ArgValues) ->
 
 /// The 1-arg `type(obj)` form.
 fn type_of(vm: &mut VM<'_>, value: Value) -> Value {
-    defer_drop!(value, vm);
+    guard!(value, vm);
     type_of_ref(vm, value)
 }
 
@@ -102,10 +102,10 @@ fn create_class(
     namespace: Value,
     kwargs: KwargsValues,
 ) -> RunResult<CallResult> {
-    defer_drop!(name, vm);
-    defer_drop!(bases, vm);
-    defer_drop!(namespace, vm);
-    defer_drop_mut!(kwargs, vm);
+    guard!(name, vm);
+    guard!(bases, vm);
+    guard!(namespace, vm);
+    guard_mut!(kwargs, vm);
 
     let Some(class_name) = name.as_str(vm) else {
         let got = name.py_type(vm).cpython_arg_name(vm.heap, vm.interns);
@@ -387,7 +387,7 @@ pub(crate) fn run_init_subclass(class_id: HeapId, kwargs: KwargsValues, vm: &mut
         // drop-lint: ignore drop value::Value — The builtin only returns Value::None on success.
         return builtin_object_init_subclass(vm, args).map(|_| ());
     };
-    defer_drop!(hook, vm);
+    guard!(hook, vm);
     let mut guard = DropGuard::new(kwargs, vm);
     let (_, vm) = guard.as_parts_mut();
     let callable = if descriptor::has_get(hook, vm) {
@@ -396,7 +396,7 @@ pub(crate) fn run_init_subclass(class_id: HeapId, kwargs: KwargsValues, vm: &mut
         bind_method(hook, class_id, vm)
     };
     let (kwargs, vm) = guard.into_parts();
-    defer_drop!(callable, vm);
+    guard!(callable, vm);
     let result = vm.evaluate_function(callable, ArgValues::from_parts(Vec::new(), kwargs))?;
     result.drop_with(vm);
     Ok(())
@@ -422,7 +422,7 @@ pub(crate) fn builtin_type_mro(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Va
     let Some(cls) = cls else {
         return Err(ExcType::type_error("unbound method type.mro() needs an argument"));
     };
-    defer_drop!(cls, vm);
+    guard!(cls, vm);
     let Some(ty) = TypeRef::from_value(cls, vm.heap) else {
         let got = cls.py_type_name(vm);
         return Err(ExcType::type_error(format!(

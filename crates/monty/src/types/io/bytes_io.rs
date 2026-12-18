@@ -15,8 +15,8 @@ use super::{
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
+    guard,
     hash::{HashValue, identity_hash},
     heap::{DropGuard, HeapData, HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
@@ -56,8 +56,8 @@ struct BytesIoArgs {
 /// Writes one item from the suspendable `bytes()` constructor into its buffer.
 pub(crate) fn append_byte(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     let (buffer, item) = args.get_two_args("append_byte", vm.heap)?;
-    defer_drop!(buffer, vm);
-    defer_drop!(item, vm);
+    guard!(buffer, vm);
+    guard!(item, vm);
     let stream = buffer
         .read_as::<BytesIo>(vm.heap)
         .ok_or_else(|| ExcType::type_error("expected a BytesIO buffer"))?;
@@ -73,7 +73,7 @@ impl BytesIo {
     /// The `io.BytesIO(initial_bytes=b'')` constructor; the position starts at 0.
     pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         let BytesIoArgs { initial_bytes } = BytesIoArgs::from_args(args, vm)?;
-        defer_drop!(initial_bytes, vm);
+        guard!(initial_bytes, vm);
         let buf = initial_payload(initial_bytes, vm)?;
         let stream = Self { buf, ..Self::default() };
         Ok(Value::Ref(vm.heap.allocate(HeapData::BytesIo(Box::new(stream)))))
@@ -223,7 +223,7 @@ impl<'heap> PyAttrs<'heap> for PyBytesIoImpl {
     #[pymethod(DunderInit)]
     fn __init__<'h>(this: &mut HeapObjectRead<'h, BytesIo>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let BytesIoArgs { initial_bytes } = BytesIoArgs::from_args(args, vm)?;
-        defer_drop!(initial_bytes, vm);
+        guard!(initial_bytes, vm);
         *this.get_mut(vm.heap) = BytesIo::default();
         this.get_mut(vm.heap).buf = initial_payload(initial_bytes, vm)?;
         Ok(Value::None)
@@ -259,7 +259,7 @@ impl<'heap> PyAttrs<'heap> for PyBytesIoImpl {
         let data = args
             .reject_kwargs("BytesIO.write", vm.heap)?
             .get_one_arg("BytesIO.write", vm.heap)?;
-        defer_drop!(data, vm);
+        guard!(data, vm);
         this.write_value(data, vm)
     }
 
@@ -366,7 +366,7 @@ impl<'h> HeapObjectRead<'h, BytesIo> {
     fn readlines(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let hint = args.reject_kwargs("BytesIO.readlines", vm.heap)?;
         let hint = hint.get_zero_one_arg("readlines", vm.heap)?;
-        defer_drop!(hint, vm);
+        guard!(hint, vm);
         ensure_open(self.get(vm.heap))?;
         let hint = match hint {
             None | Some(Value::None) => None,
@@ -417,10 +417,10 @@ impl<'h> HeapObjectRead<'h, BytesIo> {
             return Err(err);
         }
         let iter = lines.into_py_iter(vm)?.require_synchronous(vm)?;
-        defer_drop!(iter, vm);
+        guard!(iter, vm);
         let mut iter = iter.read(vm);
         while let Some(line) = iter.py_next(vm)? {
-            defer_drop!(line, vm);
+            guard!(line, vm);
             self.write_value(line, vm)?;
         }
         Ok(Value::None)
@@ -455,7 +455,7 @@ impl<'h> HeapObjectRead<'h, BytesIo> {
     fn truncate(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let size = args.reject_kwargs("BytesIO.truncate", vm.heap)?;
         let size = size.get_zero_one_arg("truncate", vm.heap)?;
-        defer_drop!(size, vm);
+        guard!(size, vm);
         ensure_open(self.get(vm.heap))?;
         let size = match size {
             None | Some(Value::None) => self.get(vm.heap).pos,

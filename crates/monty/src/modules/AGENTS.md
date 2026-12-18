@@ -114,7 +114,7 @@ normalize_with(form, args.unistr.as_str(vm), vm.heap)
     (in `crate::intern`) for kwarg matching — add one, or point
     `static_string = "ExistingVariant"` at an existing one.
 - `Value` / `StrArg` / `Option<Value>` fields hold heap references: bind
-    them with `defer_drop!` in the body, or otherwise guarantee
+    them with `guard!` in the body, or otherwise guarantee
     `drop_with` on every path.
 - `varargs` fields must be `Vec<Value>`; convert elements in the body.
 

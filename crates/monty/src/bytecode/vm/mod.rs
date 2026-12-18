@@ -54,8 +54,8 @@ use crate::{
         code::{Code, LocationEntry},
         op::{ASSERT_CHECKED, IMPORT_STAR_BIND, MATCH_KEYS_REST, Opcode, YIELD_FROM, decode_assert_flags},
     },
-    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    guard, guard_mut,
     heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapId, HeapReadOutput, HeapReader, TrackedHeap},
     heap_data::{CellValue, Closure, FunctionDefaults},
     intern::{FunctionId, Interns, StaticStrings, StringId},
@@ -2564,7 +2564,7 @@ impl<'h> VM<'h> {
         } else {
             let this = self;
             let value = this.peek().clone_with_heap(this.heap);
-            defer_drop!(value, this);
+            guard!(value, this);
             value.py_bool_sync(this)
         }
     }
@@ -3143,7 +3143,7 @@ impl<'h> VM<'h> {
         let value = self.pop();
         // The guard will clean up the new value if we panic, or the old value if we swap
         let this = self;
-        defer_drop_mut!(value, this);
+        guard_mut!(value, this);
 
         let cell_id = this.cell_id_from_local(slot);
         let HeapReadOutput::Cell(cell) = this.heap.read(cell_id) else {
@@ -3156,7 +3156,7 @@ impl<'h> VM<'h> {
     fn delete_cell(&mut self, slot: u16) -> RunResult<()> {
         let value = Value::Undefined;
         let this = self;
-        defer_drop_mut!(value, this);
+        guard_mut!(value, this);
 
         let cell_id = this.cell_id_from_local(slot);
         let HeapReadOutput::Cell(cell) = this.heap.read(cell_id) else {

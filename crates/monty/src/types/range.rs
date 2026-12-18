@@ -15,8 +15,8 @@ use num_integer::div_ceil;
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
+    guard,
     hash::HashValue,
     heap::{Heap, HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
@@ -121,7 +121,7 @@ impl Range {
     /// - `range(start, stop, step)` - range with custom step
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         let pos_args = args.into_pos_only("range", vm.heap)?;
-        defer_drop!(pos_args, vm);
+        guard!(pos_args, vm);
 
         let range = match pos_args.as_slice() {
             [] => return Err(ExcType::type_error_at_least("range", 1, 0)),
@@ -359,7 +359,7 @@ impl<'heap> PyAttrs<'heap> for PyRangeImpl {
     fn count<'h>(range: &HeapObjectRead<'h, Range>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let args = args.reject_kwargs("range.count", vm.heap)?;
         let value = args.get_one_arg("range.count", vm.heap)?;
-        defer_drop!(value, vm);
+        guard!(value, vm);
 
         let range = *range.get(vm.heap);
         match value {
@@ -388,7 +388,7 @@ impl<'heap> PyAttrs<'heap> for PyRangeImpl {
     fn index<'h>(range: &HeapObjectRead<'h, Range>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let args = args.reject_kwargs("range.index", vm.heap)?;
         let value = args.get_one_arg("range.index", vm.heap)?;
-        defer_drop!(value, vm);
+        guard!(value, vm);
 
         let range = *range.get(vm.heap);
         let int_value = match value {

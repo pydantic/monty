@@ -5,8 +5,8 @@ use monty_types::ExcType;
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcTypeExt, RunResult, SimpleException},
+    guard,
     types::{descriptor, str::PyStr},
 };
 
@@ -22,7 +22,7 @@ use crate::{
 /// ```
 pub fn builtin_setattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let positional = args.into_pos_only("setattr", vm.heap)?;
-    defer_drop!(positional, vm);
+    guard!(positional, vm);
 
     let (object, name, value) = match positional.as_slice() {
         [object, name, value] => (object, name, value),

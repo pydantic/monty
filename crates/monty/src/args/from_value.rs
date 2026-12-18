@@ -374,7 +374,7 @@ impl FromValue for bool {
 /// of storage.
 ///
 /// Holds a heap reference for heap strings, so extracted fields must be
-/// released on every path: bind them with `defer_drop!` in the function body
+/// released on every path: bind them with `guard!` in the function body
 /// (the macro's error paths use [`FromValue::drop_extracted`]).
 #[derive(Debug)]
 pub(crate) struct StrArg(Value);

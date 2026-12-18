@@ -21,8 +21,8 @@ use crate::{
     args::{ArgValues, FromArgs},
     asyncio::GatherFuture,
     bytecode::{CallResult, VM},
-    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
+    guard, guard_mut,
     heap::{HeapData, HeapReader},
     heap_traits::DropGuard,
     intern::StaticStrings,
@@ -124,7 +124,7 @@ fn sleep(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let mut result_guard = DropGuard::new(result, vm);
     let delay = {
         let (_, vm) = result_guard.as_parts_mut();
-        defer_drop!(delay, vm);
+        guard!(delay, vm);
         let seconds = delay_seconds(delay, vm)?;
         // NaN is the one delay CPython refuses; the rest clamp.
         let delay = sleep_duration_saturating(seconds)
@@ -217,7 +217,7 @@ pub(crate) fn gather(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // flag with a `NotImplementedError: gather() does not yet support keyword
     // arguments` (CPython would have given a TypeError naming the bad kwarg).
     let GatherArgs { awaitables } = GatherArgs::from_args(args, vm)?;
-    defer_drop_mut!(awaitables, vm);
+    guard_mut!(awaitables, vm);
 
     // Validate every argument before transferring any references to the gather,
     // so an invalid later argument needs no raw-HeapId rollback.

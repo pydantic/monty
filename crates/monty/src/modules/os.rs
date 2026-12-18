@@ -25,8 +25,8 @@ use num_traits::Signed;
 use crate::{
     args::{ArgValues, FromArgs, LaxBool},
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    guard,
     intern::{StaticStrings, StringId},
     modules::ModuleFunctions,
     object_bridge::MontyObjectExt,
@@ -174,7 +174,7 @@ struct ScandirArgs {
 /// answered with a `ScandirIterator` whose entries need no further host calls.
 fn scandir(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let ScandirArgs { path } = ScandirArgs::from_args(args, vm)?;
-    defer_drop!(path, vm);
+    guard!(path, vm);
     let path = if matches!(path, Value::None) {
         MontyPath::from(".")
     } else {
@@ -211,7 +211,7 @@ fn walk(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         onerror,
         followlinks,
     } = WalkArgs::from_args(args, vm)?;
-    defer_drop!(top, vm);
+    guard!(top, vm);
     let top = match extract_path(top, vm, ExcType::type_error_fspath) {
         Ok(top) => top,
         Err(err) => {
@@ -245,7 +245,7 @@ struct UrandomFnArgs {
 /// enforced by [`PreConversionEffect::UrandomLength`] before it is converted.
 fn urandom(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let UrandomFnArgs { size } = UrandomFnArgs::from_args(args, vm)?;
-    defer_drop!(size, vm);
+    guard!(size, vm);
     let size = size.as_int_with_overflow(vm, ExcType::overflow_c_ssize_t)?;
     if size < 0 {
         return Err(ExcType::value_error("size cannot be negative"));
@@ -291,7 +291,7 @@ struct ChdirArgs {
 /// from the resume side.
 fn chdir(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let ChdirArgs { path } = ChdirArgs::from_args(args, vm)?;
-    defer_drop!(path, vm);
+    guard!(path, vm);
     let spelled = extract_os_path(path, "chdir", "path", PathAccepts::Fd, vm)?;
     if spelled.is_empty() {
         // CPython's `chdir("")` fails with ENOENT; the host would otherwise stat the root.
@@ -358,7 +358,7 @@ struct ListdirArgs {
 /// CPython, which the VM resolves to the working directory on its way out.
 fn listdir(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let ListdirArgs { path } = ListdirArgs::from_args(args, vm)?;
-    defer_drop!(path, vm);
+    guard!(path, vm);
     let path = if matches!(path, Value::None) {
         MontyPath::from(".")
     } else {
@@ -391,8 +391,8 @@ fn stat(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         dir_fd,
         follow_symlinks,
     } = StatArgs::from_args(args, vm)?;
-    defer_drop!(path, vm);
-    defer_drop!(dir_fd, vm);
+    guard!(path, vm);
+    guard!(dir_fd, vm);
     let path = extract_os_path(path, "stat", "path", PathAccepts::Fd, vm)?;
     check_dir_fd(dir_fd, vm)?;
     if follow_symlinks.bool() {
@@ -418,9 +418,9 @@ struct MkdirArgs {
 /// backends do not model POSIX permission bits.
 fn mkdir(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let MkdirArgs { path, mode, dir_fd } = MkdirArgs::from_args(args, vm)?;
-    defer_drop!(path, vm);
-    defer_drop!(mode, vm);
-    defer_drop!(dir_fd, vm);
+    guard!(path, vm);
+    guard!(mode, vm);
+    guard!(dir_fd, vm);
     let path = extract_os_path(path, "mkdir", "path", PathAccepts::NoFd, vm)?;
     check_mode(mode, vm)?;
     check_dir_fd(dir_fd, vm)?;
@@ -448,8 +448,8 @@ struct MakedirsArgs {
 /// recursive `mkdir` via the `parents=True` flag on the `Mkdir` OS call.
 fn makedirs(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let MakedirsArgs { name, mode, exist_ok } = MakedirsArgs::from_args(args, vm)?;
-    defer_drop!(name, vm);
-    defer_drop!(mode, vm);
+    guard!(name, vm);
+    guard!(mode, vm);
     // CPython's `makedirs` body starts with `path.split(name)`, whose
     // `fspath` call produces this wording (not the `mkdir` converter's).
     let path = extract_path(name, vm, ExcType::type_error_fspath)?;
@@ -502,8 +502,8 @@ fn single_path_call(
     make_call: impl FnOnce(MontyPath) -> OsFunctionCall,
     vm: &mut VM<'_>,
 ) -> RunResult<CallResult> {
-    defer_drop!(path, vm);
-    defer_drop!(dir_fd, vm);
+    guard!(path, vm);
+    guard!(dir_fd, vm);
     let path = extract_os_path(path, func, "path", PathAccepts::NoFd, vm)?;
     check_dir_fd(dir_fd, vm)?;
     Ok(CallResult::OsCall(make_call(path)))
@@ -584,10 +584,10 @@ fn rename_like(
     vm: &mut VM<'_>,
 ) -> RunResult<CallResult> {
     let func = if replace { "replace" } else { "rename" };
-    defer_drop!(src, vm);
-    defer_drop!(dst, vm);
-    defer_drop!(src_dir_fd, vm);
-    defer_drop!(dst_dir_fd, vm);
+    guard!(src, vm);
+    guard!(dst, vm);
+    guard!(src_dir_fd, vm);
+    guard!(dst_dir_fd, vm);
     let src = extract_os_path(src, func, "src", PathAccepts::NoFd, vm)?;
     let dst = extract_os_path(dst, func, "dst", PathAccepts::NoFd, vm)?;
     // Non-short-circuiting `|`: both fds are type-checked before either is
@@ -805,7 +805,7 @@ pub(crate) fn check_mode(value: &Value, vm: &mut VM<'_>) -> RunResult<()> {
             TypeRef::Native(Type::Int) => Err(ExcType::overflow_c_int()),
             other => {
                 if let Some(index) = value.py_index_impl_sync(vm)? {
-                    defer_drop!(index, vm);
+                    guard!(index, vm);
                     check_mode(index, vm)
                 } else {
                     Err(ExcType::type_error_not_integer(&other.name(vm.heap, vm.interns)))

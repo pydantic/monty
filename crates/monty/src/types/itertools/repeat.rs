@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     bytecode::VM,
-    defer_drop,
     exception_private::RunResult,
+    guard,
     heap::{HeapId, HeapRead, HeapReadMut},
     types::{LazyHeapSet, PyTrait, itertools::ItertoolsIter},
     value::Value,
@@ -97,7 +97,7 @@ pub(super) fn repr_fmt<'h>(
         };
         (repeat.object.clone_with_heap(vm.heap), repeat.remaining)
     };
-    defer_drop!(object, vm);
+    guard!(object, vm);
     f.write_str("repeat(")?;
     object.py_repr_fmt(f, vm, heap_ids)?;
     if let Some(remaining) = remaining {

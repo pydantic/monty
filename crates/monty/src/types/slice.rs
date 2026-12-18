@@ -16,8 +16,8 @@ use super::LazyHeapSet;
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
+    guard,
     hash::HashValue,
     heap::{DropGuard, HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
@@ -61,7 +61,7 @@ impl Slice {
     /// Each argument can be None to indicate "use default".
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         let pos_args = args.into_pos_only("slice", vm.heap)?;
-        defer_drop!(pos_args, vm);
+        guard!(pos_args, vm);
 
         let slice = match pos_args.as_slice() {
             [] => return Err(ExcType::type_error_at_least("slice", 1, 0)),
@@ -180,7 +180,7 @@ pub(crate) fn sequence_index_args(args: ArgValues, name: &str, vm: &mut VM<'_>) 
     let SequenceIndexArgs { value, start, stop } =
         SequenceIndexArgs::from_args(args.reject_kwargs(name, vm.heap)?, vm)?;
     let bounds = (start, stop);
-    defer_drop!(bounds, vm);
+    guard!(bounds, vm);
     let mut value = DropGuard::new(value, vm);
     let vm = value.ctx();
     let start = value_to_i64_bound(&bounds.0, vm)?;
@@ -252,7 +252,7 @@ fn saturating_slice_index(value: &Value, vm: &mut VM<'_>) -> RunResult<Option<i6
             // Recurses exactly once: `py_index_impl` validates an int result, so
             // the arms above take it on the way back in.
             Some(index) => {
-                defer_drop!(index, vm);
+                guard!(index, vm);
                 saturating_slice_index(index, vm)
             }
             None => Ok(None),
@@ -318,7 +318,7 @@ impl<'heap> PyAttrs<'heap> for PySliceImpl {
     #[pymethod(Indices)]
     fn indices<'h>(slice: &HeapObjectRead<'h, Slice>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let len_val = args.get_one_arg("slice.indices", vm.heap)?;
-        defer_drop!(len_val, vm);
+        guard!(len_val, vm);
         let index = len_val.saturating_index(vm)?;
         if index < 0 {
             return Err(ExcType::value_error("length should not be negative"));

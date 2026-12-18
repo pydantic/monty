@@ -4,9 +4,9 @@ use crate::{
     args::{ArgValues, FromArgs},
     builtins::BuiltinsFunctions,
     bytecode::{CallResult, VM},
-    defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::FrozenFunction,
+    guard_mut,
     heap::DropGuard,
     py_value::PyValue,
     types::{PyTrait, Type},
@@ -36,7 +36,7 @@ struct NextArgs {
 pub fn builtin_next(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let NextArgs { iterator, default } = NextArgs::from_args(args, vm)?;
     let Some(default) = default else {
-        defer_drop_mut!(iterator, vm);
+        guard_mut!(iterator, vm);
         return iterator.py_next(vm)?.ok_or_else(ExcType::stop_iteration);
     };
     // Only bypass the handler for sources known not to call Python. All other iterators

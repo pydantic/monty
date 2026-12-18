@@ -8,8 +8,8 @@ use num_traits::{Pow, ToPrimitive, float::FloatCore};
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
+    guard,
     heap::{Heap, HeapReader},
     intern::StaticStrings,
     py_attrs::PyAttrs,
@@ -281,7 +281,7 @@ impl<'heap> PyAttrs<'heap> for PyFloatImpl {
     fn fromhex(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
         let args = args.reject_kwargs("float.fromhex", vm.heap)?;
         let arg = args.get_one_arg("float.fromhex", vm.heap)?;
-        defer_drop!(arg, vm);
+        guard!(arg, vm);
         let Some(s) = arg.as_str(vm) else {
             return Err(ExcType::type_error("bad argument type for built-in operation"));
         };
@@ -292,7 +292,7 @@ impl<'heap> PyAttrs<'heap> for PyFloatImpl {
     fn from_number(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
         let args = args.reject_kwargs("float.from_number", vm.heap)?;
         let value = args.get_one_arg("float.from_number", vm.heap)?;
-        defer_drop!(value, vm);
+        guard!(value, vm);
         match value.py_float(vm)? {
             Some(f) => Ok(CallResult::Value(Value::Float(f))),
             None => Err(ExcType::type_error(format!(

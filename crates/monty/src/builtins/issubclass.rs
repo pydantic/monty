@@ -3,8 +3,8 @@
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::VM,
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
+    guard,
     heap::{HeapData, HeapRead, HeapReadOutput},
     types::{Tuple, TypeRef},
     value::Value,
@@ -26,8 +26,8 @@ struct IssubclassArgs {
 /// union of classes.
 pub fn builtin_issubclass(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let IssubclassArgs { cls, classinfo } = IssubclassArgs::from_args(args, vm)?;
-    defer_drop!(cls, vm);
-    defer_drop!(classinfo, vm);
+    guard!(cls, vm);
+    guard!(classinfo, vm);
     issubclass_check(cls, classinfo, vm).map(Value::Bool)
 }
 
@@ -44,7 +44,7 @@ pub(crate) fn issubclass_check(cls: &Value, classinfo: &Value, vm: &mut VM<'_>) 
         }
         Value::Ref(id) if let HeapData::Union(union) = vm.heap.get(*id) => {
             let args = union.args(vm.heap);
-            defer_drop!(args, vm);
+            guard!(args, vm);
             let Some(members) = args.read_as::<Tuple>(vm.heap) else {
                 unreachable!("Union::args is always a tuple")
             };
@@ -74,7 +74,7 @@ fn issubclass_check_tuple<'h>(cls: &Value, tuple: &HeapRead<'h, Tuple>, vm: &mut
         // Each entry may walk the whole MRO, so a long flat tuple needs polling too.
         vm.heap.tracker().check_time_every(i)?;
         let item = tuple.get(vm.heap).as_slice()[i].clone_with_heap(vm.heap);
-        defer_drop!(item, vm);
+        guard!(item, vm);
         if issubclass_check(cls, item, vm)? {
             return Ok(true);
         }

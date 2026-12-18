@@ -12,8 +12,8 @@ use crate::{
     args::{ArgValues, FromArgs},
     builtins::object::Object,
     bytecode::VM,
-    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    guard, guard_mut,
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     intern::StaticStrings,
     modules::ModuleFunctions,
@@ -69,7 +69,7 @@ struct CopyArgs {
 /// `copy.copy(x)`: a new object holding the *same* items as `x`.
 fn call_copy(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let CopyArgs { x } = CopyArgs::from_args(args, vm)?;
-    defer_drop!(x, vm);
+    guard!(x, vm);
     shallow_copy(x, vm)
 }
 
@@ -85,7 +85,7 @@ struct DeepcopyArgs {
 /// `copy.deepcopy(x, memo=None)`: rebuilds `x` and everything it holds.
 fn call_deepcopy(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let DeepcopyArgs { x, memo } = DeepcopyArgs::from_args(args, vm)?;
-    defer_drop!(x, vm);
+    guard!(x, vm);
     let memo = Memo::new(memo, vm)?;
     let mut guard = DropGuard::new(memo, vm);
     let (memo, vm) = guard.as_parts_mut();
@@ -544,7 +544,7 @@ impl Memo {
     /// Returns the copy this pass already made for `source`, if any.
     pub(crate) fn get(&self, source: &Value, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
         let key = source.id().into_value(vm.heap);
-        defer_drop!(key, vm);
+        guard!(key, vm);
         let HeapReadOutput::Dict(dict) = vm.heap.read(self.dict_id()) else {
             unreachable!("memo is a dict")
         };
@@ -667,7 +667,7 @@ fn attrs<'a>(id: HeapId, vm: &'a VM<'_>) -> &'a Dict {
 /// remaining pair inside the guard; pulling first would strand the one in hand.
 fn insert_pairs(dict_id: HeapId, pairs: Vec<(Value, Value)>, vm: &mut VM<'_>) -> RunResult<()> {
     let pairs = pairs.into_iter();
-    defer_drop_mut!(pairs, vm);
+    guard_mut!(pairs, vm);
     for index in 0.. {
         vm.heap.tracker().check_time_every(index)?;
         let Some((key, value)) = pairs.next() else {
@@ -689,7 +689,7 @@ fn insert_pairs(dict_id: HeapId, pairs: Vec<(Value, Value)>, vm: &mut VM<'_>) ->
 /// for the reasons [`insert_pairs`] is.
 fn insert_attrs(id: HeapId, pairs: Vec<(Value, Value)>, vm: &mut VM<'_>) -> RunResult<()> {
     let pairs = pairs.into_iter();
-    defer_drop_mut!(pairs, vm);
+    guard_mut!(pairs, vm);
     for index in 0.. {
         vm.heap.tracker().check_time_every(index)?;
         let Some((key, value)) = pairs.next() else {

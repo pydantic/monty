@@ -8,8 +8,8 @@ use crate::{
     args::ArgValues,
     builtins::BuiltinsFunctions,
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    guard,
     heap::{DropGuard, DropWithContext},
     intern::{StaticStrings, StringId},
     py_value::PyValue,
@@ -254,7 +254,7 @@ impl PyAttrs<'_> for NativeMethod {
     #[pymethod(DunderGet)]
     fn __get__(method: NativeMethod, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
         let pair = args.get_one_two_args("__get__", vm.heap)?;
-        defer_drop!(pair, vm);
+        guard!(pair, vm);
         match pair {
             (Value::None, None | Some(Value::None)) => Err(ExcType::type_error("__get__(None, None) is invalid")),
             (Value::None, _) => Ok(Value::NativeMethod(method)),

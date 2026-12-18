@@ -13,8 +13,8 @@ use ruff_text_size::{Ranged, TextSize};
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::VM,
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    guard,
     heap::{DropGuard, DropWithContext},
     intern::StaticStrings,
     modules::ModuleFunctions,
@@ -59,7 +59,7 @@ struct LiteralEvalArgs {
 
 fn literal_eval(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let LiteralEvalArgs { node_or_string } = LiteralEvalArgs::from_args(args, vm)?;
-    defer_drop!(node_or_string, vm);
+    guard!(node_or_string, vm);
 
     let source = node_or_string
         .as_str(vm)
@@ -230,10 +230,10 @@ impl LiteralSource<'_> {
                 }
 
                 let left = self.number(left, negative, vm)?;
-                defer_drop!(left, vm);
+                guard!(left, vm);
 
                 let right = self.number(right, false, vm)?;
-                defer_drop!(right, vm);
+                guard!(right, vm);
 
                 match op.op {
                     Operator::Add => left.py_add(right, vm),

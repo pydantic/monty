@@ -15,9 +15,9 @@ use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
     builtins::type_of_ref,
     bytecode::{CallResult, VM},
-    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
+    guard, guard_mut,
     hash::{HashValue, identity_hash},
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
     intern::StaticStrings,
@@ -127,12 +127,12 @@ pub(crate) fn call(cache_id: HeapId, args: ArgValues, vm: &mut VM<'_>) -> RunRes
     let Some(func) = func else {
         return decorate(maxsize, typed, args, vm).map(CallResult::Value);
     };
-    defer_drop!(func, vm);
+    guard!(func, vm);
 
     let CallArgs { positional, keywords } = CallArgs::from_args(args, vm)?;
-    defer_drop_mut!(positional, vm);
+    guard_mut!(positional, vm);
     let keywords = keywords.into_iter().collect::<Vec<_>>();
-    defer_drop_mut!(keywords, vm);
+    guard_mut!(keywords, vm);
 
     // Disabled caches must accept unhashable arguments and still use a frame,
     // rather than recursively dispatching nested wrappers on the Rust stack.
@@ -221,8 +221,8 @@ pub(crate) fn bad_maxsize_error() -> RunError {
 /// Private native entry for storing a successful frozen call's result.
 pub(crate) fn call_store(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     let StoreArgs { cache, key, value } = StoreArgs::from_args(args, vm)?;
-    defer_drop!(cache, vm);
-    defer_drop!(value, vm);
+    guard!(cache, vm);
+    guard!(value, vm);
     store_result(cache, key, value, vm)?;
     Ok(Value::None)
 }
@@ -406,7 +406,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, LruCache> {
             && let Some(func) = self.get(vm.heap).func.as_ref()
         {
             let func = func.clone_with_heap(vm);
-            defer_drop!(func, vm);
+            guard!(func, vm);
             return vm.call_function(func, args);
         }
         Err(ExcType::attribute_error_method(Type::LruCacheWrapper, attr, args, vm))

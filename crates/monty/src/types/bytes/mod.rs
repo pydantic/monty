@@ -20,9 +20,9 @@ use crate::{
     bytecode::{CallResult, VM},
     codecs::Codec,
     comparison::{RichCompareOp, compare_bytes},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
+    guard,
     hash::{HashValue, hash_python_bytes},
     heap::{DropGuard, Heap, HeapId, HeapItem, HeapObjectRead, HeapReader, heap_read_ref_as_field},
     identity::Identity,
@@ -120,8 +120,8 @@ impl Bytes {
             encoding,
             errors,
         } = BytesInitArgs::from_args(args, vm)?;
-        defer_drop!(encoding, vm);
-        defer_drop!(errors, vm);
+        guard!(encoding, vm);
+        guard!(errors, vm);
 
         // bytes() with no source
         let Some(source) = source else {
@@ -218,7 +218,7 @@ pub(super) fn collect_iterator(
     vm: &mut VM<'_>,
     convert: impl Fn(&Value, &mut VM<'_>) -> RunResult<u8>,
 ) -> RunResult<Vec<u8>> {
-    defer_drop!(iterator, vm);
+    guard!(iterator, vm);
     let mut iterator = iterator.read(vm);
     let tracker = vm.heap.tracker();
     let hint = checked_preallocation_hint(iterator.iter_size_hint(vm), 1, tracker)?;
@@ -226,7 +226,7 @@ pub(super) fn collect_iterator(
 
     while let Some(item) = iterator.py_next(vm)? {
         let byte = {
-            defer_drop!(item, vm);
+            guard!(item, vm);
             convert(item, vm)?
         };
         bytes.push_slice(&[byte])?;
@@ -270,7 +270,7 @@ pub(super) fn try_bytes_from_size(source: &Value, vm: &mut VM<'_>) -> RunResult<
                 Err(e) if e.is_catchable(ExcType::TypeError) => return Ok(None),
                 Err(e) => return Err(e),
             };
-            defer_drop!(index, vm);
+            guard!(index, vm);
             match index {
                 Value::Int(n) => *n,
                 Value::Bool(b) => i64::from(*b),
@@ -693,7 +693,7 @@ impl<'h> PyAttrs<'h> for PyBytes<'h> {
 /// but not between the two digits of a byte.
 pub(super) fn bytes_fromhex(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Vec<u8>> {
     let hex_value = args.get_one_arg("bytes.fromhex", vm.heap)?;
-    defer_drop!(hex_value, vm);
+    guard!(hex_value, vm);
 
     let input = hex_value
         .as_str(vm)
@@ -756,8 +756,8 @@ fn hex_digit_value(byte: u8) -> Option<u8> {
 pub(super) fn bytes_maketrans(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
     let args = args.reject_kwargs("bytes.maketrans", vm.heap)?;
     let (frm_val, to_val) = args.get_two_args("maketrans", vm.heap)?;
-    defer_drop!(frm_val, vm);
-    defer_drop!(to_val, vm);
+    guard!(frm_val, vm);
+    guard!(to_val, vm);
 
     let frm = frm_val.try_as_buffer(vm)?;
     let to = to_val.try_as_buffer(vm)?;

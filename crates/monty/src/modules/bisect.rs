@@ -3,9 +3,9 @@
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     expressions::CmpOperator,
+    guard,
     intern::StaticStrings,
     modules::ModuleFunctions,
     types::{Module, PyTrait, Type, str::PyStr},
@@ -106,11 +106,11 @@ pub(super) fn call(vm: &mut VM<'_>, function: BisectFunctions, args: ArgValues) 
             (a, x, lo, hi, key)
         }
     };
-    defer_drop!(a, vm);
-    defer_drop!(x, vm);
-    defer_drop!(key, vm);
-    defer_drop!(lo, vm);
-    defer_drop!(hi, vm);
+    guard!(a, vm);
+    guard!(x, vm);
+    guard!(key, vm);
+    guard!(lo, vm);
+    guard!(hi, vm);
     let lo = lo.as_int(vm)?;
     if lo < 0 {
         return Err(ExcType::value_error("lo cannot be negative"));
@@ -124,7 +124,7 @@ pub(super) fn call(vm: &mut VM<'_>, function: BisectFunctions, args: ArgValues) 
     } else {
         x.clone_with_heap(vm)
     };
-    defer_drop!(search_x, vm);
+    guard!(search_x, vm);
     let index = search(vm, a, search_x, (lo, hi), key, left)?;
     if insert {
         let Value::Ref(_) = a else {
@@ -167,7 +167,7 @@ fn search(vm: &mut VM<'_>, a: &Value, x: &Value, bounds: (i64, i64), key: &Value
         } else {
             vm.evaluate_function(key, ArgValues::One(item))?
         };
-        defer_drop!(item, vm);
+        guard!(item, vm);
         let less = if left {
             less_than(vm, item, x)?
         } else {
@@ -210,9 +210,9 @@ fn less_than(vm: &mut VM<'_>, a: &Value, b: &Value) -> RunResult<bool> {
         vm.heap.tracker().check_time_every(step)?;
         let index = Value::Int(i);
         let av = a.py_getitem(&index, vm)?;
-        defer_drop!(av, vm);
+        guard!(av, vm);
         let bv = b.py_getitem(&index, vm)?;
-        defer_drop!(bv, vm);
+        guard!(bv, vm);
         if !av.py_eq(bv, vm)? {
             return less_than(vm, av, bv);
         }
