@@ -64,7 +64,17 @@ class Grow:
         return 2
 
 
+# validate sees the live input unless altchars translation already made a copy.
+data = bytearray(b'YWJj')
+assert base64.b64decode(data, validate=Rewrite()) == b'def'
+data[:] = b'-_8='
+assert base64.b64decode(data, altchars=b'-_', validate=Grow()) == b'\xfb\xff'
+assert data == b'-_8=D'
+
 for codec in [
+    lambda: base64.b64decode(data, validate=Grow()),
+    lambda: binascii.a2b_base64(data, strict_mode=Grow()),
+    lambda: binascii.b2a_base64(data, newline=Grow()),
     lambda: base64.urlsafe_b64encode(data, padded=Grow()),
     lambda: base64.b85encode(data, pad=Grow()),
     lambda: base64.a85encode(data, pad=Grow()),
