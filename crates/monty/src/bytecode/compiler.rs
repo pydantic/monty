@@ -23,7 +23,7 @@ use super::{
     },
 };
 use crate::{
-    args::{ArgExprs, CallArg, CallKwarg, Kwarg},
+    args::{ArgExprs, CallArg, CallKwarg, Kwarg, Signature},
     builtins::{Builtins, BuiltinsFunctions},
     exception_private::{ExcType, ExceptionRaise, RunError, SimpleException},
     expressions::{
@@ -32,7 +32,7 @@ use crate::{
         SequenceItem, Submodule, UnpackTarget,
     },
     fstring::{ConversionFlag, FStringPart, FormatSpec},
-    function::Function,
+    function::{Function, LazyImportSpec},
     intern::{CompileInterns, FunctionId, StaticStrings, StringId},
     name_map::NameMap,
     namespace::NamespaceId,
@@ -855,17 +855,36 @@ impl<'a, 'i> Compiler<'a, 'i> {
             Node::With {
                 context, target, body, ..
             } => self.compile_with(context, target.as_ref(), body)?,
-            Node::Import { names } => {
-                for import_name in names {
-                    self.compile_import(import_name)?;
+            Node::Import { names, lazy } => {
+                for import in names {
+                    if *lazy {
+                        self.compile_lazy_import(
+                            import.module_name,
+                            &import.submodules,
+                            None,
+                            &import.binding,
+                            import.binds_top_level,
+                        )?;
+                    } else {
+                        self.compile_import(import)?;
+                    }
                 }
             }
             Node::ImportFrom {
                 module_name,
                 submodules,
                 names,
+                lazy,
                 position,
-            } => self.compile_import_from(*module_name, submodules, names, *position)?,
+            } => {
+                if *lazy {
+                    for (name, binding) in names {
+                        self.compile_lazy_import(*module_name, submodules, Some(*name), binding, false)?;
+                    }
+                } else {
+                    self.compile_import_from(*module_name, submodules, names, *position)?;
+                }
+            }
             Node::ImportStar {
                 module_name,
                 submodules,
@@ -1312,6 +1331,57 @@ impl<'a, 'i> Compiler<'a, 'i> {
             self.code.emit(Opcode::Pop)?;
         }
         self.compile_store(&import.binding)
+    }
+
+    /// Compiles an independent resolver for one binding, using the same import opcodes as an eager import.
+    fn compile_lazy_import(
+        &mut self,
+        module_name: StringId,
+        submodules: &[Submodule],
+        attribute: Option<StringId>,
+        binding: &Identifier,
+        binds_root: bool,
+    ) -> Result<(), CompileError> {
+        let position = binding.position;
+        let mut resolver = Compiler::new(self.interns, false, 0, self.flags);
+        resolver.code.set_location(position, None);
+        resolver
+            .code
+            .emit_u16(Opcode::LoadModule, check_name_index_u16(module_name, position)?)?;
+        if !binds_root {
+            resolver.compile_submodules(submodules, position)?;
+        }
+        if let Some(name) = attribute {
+            resolver
+                .code
+                .emit_u16(Opcode::LoadAttrImport, check_name_index_u16(name, position)?)?;
+        }
+        resolver.code.emit(Opcode::ReturnValue)?;
+        let code = resolver.finish();
+        let mut function = Function::new(
+            *binding,
+            Signature::default(),
+            0,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            0,
+            false,
+            code,
+        );
+        function.lazy_import = Some(Box::new(LazyImportSpec {
+            module: submodules.last().map_or(module_name, |submodule| submodule.path),
+            attribute,
+            binds_root,
+        }));
+        let id = self.interns.push_function(function);
+
+        self.code.set_location(position, None);
+        self.code
+            .emit_u16(Opcode::LoadLazyImport, check_function_count_u16(id, position)?)?;
+        self.compile_store(binding)
+        // drop-lint: ignore drop bytecode::compiler::Compiler<'_, '_> -- The resolver's constant pool is empty even on error.
     }
 
     /// Replaces the stack top with each successive submodule of a dotted import.

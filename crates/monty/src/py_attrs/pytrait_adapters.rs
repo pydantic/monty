@@ -4,10 +4,9 @@ use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, checked_type_error},
-    expressions::CmpOperator,
     heap::{DropWithContext, HeapObjectRead},
     py_value::PyValue,
-    types::{List, PyTrait, Type, str::PyStr},
+    types::{PyTrait, Type},
     value::Value,
 };
 
@@ -40,23 +39,6 @@ pub(crate) fn wrong_args<'h>(
     }
 }
 
-/// Sequence ordering accepts a second receiver of the same native type.
-pub(crate) trait Sequence<'h>: PyTrait<'h> + Sized {
-    fn operand(value: &Value, vm: &VM<'h>) -> Option<Self>;
-}
-
-impl<'h> Sequence<'h> for HeapObjectRead<'h, List> {
-    fn operand(value: &Value, vm: &VM<'h>) -> Option<Self> {
-        value.read_as(vm.heap)
-    }
-}
-
-impl<'h> Sequence<'h> for PyStr<'h> {
-    fn operand(value: &Value, vm: &VM<'h>) -> Option<Self> {
-        Self::from_value(value, vm)
-    }
-}
-
 pub(crate) fn length<'h>(receiver: &impl PyTrait<'h>, vm: &mut VM<'h>) -> RunResult<Value> {
     receiver
         .py_len_impl_sync(vm)?
@@ -86,29 +68,7 @@ pub(crate) fn contains<'h>(receiver: &impl PyTrait<'h>, item: &Value, vm: &mut V
         .ok_or_else(|| ExcType::type_error_not_iterable(&receiver.py_type_name(vm)))
 }
 
-pub(crate) fn equal<'h>(receiver: &impl PyTrait<'h>, other: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
-    Ok(receiver
-        .py_eq_impl(other, vm)?
-        .map_or(Value::NotImplemented, Value::Bool))
-}
-
-pub(crate) fn order<'h, S: Sequence<'h>>(
-    receiver: &S,
-    other: &Value,
-    op: CmpOperator,
-    vm: &mut VM<'h>,
-) -> RunResult<Value> {
-    let Some(other) = S::operand(other, vm) else {
-        return Ok(Value::NotImplemented);
-    };
-    receiver
-        .py_cmp(&other, vm)?
-        .test_order(op)
-        .map(Value::Bool)
-        .ok_or_else(|| ExcType::type_error_ordering(op.as_str(), &receiver.py_type_name(vm), &other.py_type_name(vm)))
-}
-
-pub(crate) fn add<'h>(receiver: &impl Sequence<'h>, other: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
+pub(crate) fn add<'h>(receiver: &impl PyTrait<'h>, other: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
     if let Some(result) = receiver.py_add_impl(other, vm)? {
         Ok(result)
     } else {

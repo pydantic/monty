@@ -304,13 +304,14 @@ impl<'h> VM<'h> {
             match self.heap.get(*id) {
                 // Module attributes don't bind `self`. Save the value now in case an argument reassigns it.
                 HeapData::Module(module) => {
-                    // Ordinary lookup supplies the module-specific error on a miss and runs property getters.
-                    let Some(target) = module.attr_value(self.interns.get_str(name), self) else {
+                    let name = self.interns.get_str(name);
+                    let Some(target) = module.peek_attr(name, self) else {
                         return false;
                     };
-                    if matches!(target, Value::Property(_)) {
+                    if matches!(target, Value::Property(_) | Value::LazyImport(_)) {
                         return false;
                     }
+                    let target = target.clone_with_heap(self.heap);
                     self.pop().drop_with(self);
                     self.push(Value::Undefined);
                     self.push(target);
@@ -646,6 +647,14 @@ impl<'h> VM<'h> {
         let this = &mut *guard;
 
         this.call_function(callable, args)?.finish_synchronously(this)
+    }
+
+    /// Reserves native stack depth before a synchronous call that may recurse during dispatch.
+    pub(crate) fn evaluate_call(&mut self, call: impl FnOnce(&mut Self) -> RunResult<CallResult>) -> RunResult<Value> {
+        self.enter_run_reentry()?;
+        let mut guard = RunReentryGuard::new(self);
+        let vm = &mut *guard;
+        call(vm)?.finish_synchronously(vm)
     }
 
     /// Converts a direct call suspension into a specific synchronous-context error.
