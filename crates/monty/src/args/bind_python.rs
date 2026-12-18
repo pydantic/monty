@@ -20,9 +20,9 @@ use std::cell::OnceCell;
 use crate::{
     args::{ArgPosIter, ArgValues},
     bytecode::VM,
-    defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     function::Qualname,
+    guard_mut,
     heap::{DropGuard, DropWithContext, HeapReader},
     intern::{Interns, StringId},
     resource_checks::check_estimated_size,
@@ -307,11 +307,10 @@ impl Signature {
         // Full binding algorithm for complex signatures or kwargs. Convert
         // kwargs to an iterator and guard it so remaining items are cleaned up
         // on any error path.
-        let keyword_args = keyword_args.into_iter();
-        defer_drop_mut!(keyword_args, vm);
+        guard_mut!(let keyword_args = keyword_args.into_iter(), vm);
 
         // Keep unconsumed positional values guarded throughout binding.
-        defer_drop_mut!(pos_iter, vm);
+        guard_mut!(pos_iter, vm);
 
         // Calculate how many positional params we have
         let pos_param_count = self.pos_arg_count();

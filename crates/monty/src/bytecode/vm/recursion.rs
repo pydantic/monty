@@ -14,7 +14,7 @@
 //! A stored token can't be released through the heap alone (the heap has no path
 //! back to the VM counter), so its [`DropWithContext`] impl is bound by
 //! [`ContainsVM`] rather than [`ContainsHeap`], and it is cleaned up through the
-//! same `defer_drop!` machinery as any other value.
+//! same `guard!` machinery as any other value.
 
 use std::ops::{Deref, DerefMut};
 
@@ -97,7 +97,7 @@ impl<'h> VM<'h> {
     ///
     /// Unlike [`recursion_guard`](Self::recursion_guard), the token does not
     /// borrow the VM, so it can be stored (e.g. inside a container iterator) and
-    /// released later with `defer_drop!`.
+    /// released later with `guard!`.
     pub(crate) fn recursion_token(&mut self) -> Result<RecursionToken, ResourceError> {
         self.incr_recursion()?;
         Ok(RecursionToken(()))
@@ -254,7 +254,7 @@ impl Drop for RunReentryGuard<'_, '_> {
 ///
 /// Released via [`DropWithContext`] (it cannot reach the VM counter through the heap).
 /// Stored by container iterators so the depth bound is owned by the iterator and
-/// released on every exit path via `defer_drop!`.
+/// released on every exit path via `guard!`.
 pub(crate) struct RecursionToken(());
 
 /// Accessor for the [`VM`] behind a cleanup context — the VM-capable extension of

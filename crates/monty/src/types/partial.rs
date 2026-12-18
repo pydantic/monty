@@ -18,8 +18,8 @@ use smallvec::SmallVec;
 use crate::{
     args::{ArgValues, KwargsValues},
     bytecode::{CallResult, RunReentryGuard, VM},
-    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
+    guard, guard_mut,
     hash::{HashValue, identity_hash},
     heap::{
         ContainsHeap, DropGuard, DropWithContext, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput,
@@ -72,10 +72,8 @@ impl Partial {
         }
 
         let (positional, keywords) = args.into_parts();
-        let positional = positional.collect::<Vec<_>>();
-        defer_drop_mut!(positional, vm);
-        let keywords = keywords.into_iter().collect::<Vec<_>>();
-        defer_drop_mut!(keywords, vm);
+        guard_mut!(let positional = positional.collect::<Vec<_>>(), vm);
+        guard_mut!(let keywords = keywords.into_iter().collect::<Vec<_>>(), vm);
 
         let func = positional.remove(0);
         if !func.is_callable(vm) {
@@ -331,7 +329,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Partial> {
         }
         let mut guard = RunReentryGuard::new(vm);
         let vm = &mut *guard;
-        defer_drop!(func, vm);
+        guard!(func, vm);
         let args = partial_call_args(bound_args, bound_keywords, args, vm);
         vm.call_function(func, args)
     }
@@ -361,8 +359,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Partial> {
         let vm = &mut *guard;
 
         f.write_str("functools.partial(")?;
-        let func = self.get(vm.heap).func.clone_with_heap(vm);
-        defer_drop!(func, vm);
+        guard!(let func = self.get(vm.heap).func.clone_with_heap(vm), vm);
         func.py_repr_fmt(f, vm, heap_ids)?;
 
         // Both loops share one counter so the 64-item poll cadence spans the
@@ -376,8 +373,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Partial> {
                     break 'items;
                 }
                 item += 1;
-                let arg = self.get(vm.heap).args[index].clone_with_heap(vm);
-                defer_drop!(arg, vm);
+                guard!(let arg = self.get(vm.heap).args[index].clone_with_heap(vm), vm);
                 f.write_str(", ")?;
                 arg.py_repr_fmt(f, vm, heap_ids)?;
             }
@@ -389,9 +385,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Partial> {
                 }
                 item += 1;
                 let (name, value) = &self.get(vm.heap).keywords[index];
-                let (name, value) = (name.clone_with_heap(vm), value.clone_with_heap(vm));
-                defer_drop!(name, vm);
-                defer_drop!(value, vm);
+                guard!(let (name, value) = (name.clone_with_heap(vm), value.clone_with_heap(vm)), vm);
                 // CPython writes the name unquoted, as keyword syntax rather than
                 // as a dict key. The `repr` fallback is for a non-`str` name, which
                 // Monty rejects at the `**` unpack before it can reach a partial.
@@ -581,9 +575,8 @@ mod tests {
                 (Value::Int(1), Value::Int(10)),
                 (Value::from_str("key", vm.heap), Value::Int(20)),
             ];
-            defer_drop!(bound, vm);
-            let key = Value::from_str("key", vm.heap);
-            defer_drop!(key, vm);
+            guard!(bound, vm);
+            guard!(let key = Value::from_str("key", vm.heap), vm);
 
             assert_eq!(keyword_index(bound, key, vm), Some(1));
             assert_eq!(keyword_index(bound, &Value::Int(1), vm), None);

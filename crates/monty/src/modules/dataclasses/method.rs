@@ -19,8 +19,8 @@ use std::{
 use crate::{
     args::{ArgValues, KwargsValues},
     bytecode::{CallResult, VM},
-    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    guard, guard_mut,
     hash::{HashValue, identity_hash},
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
     intern::{Interns, StaticStrings, StringId},
@@ -305,8 +305,8 @@ fn call_method(method_id: HeapId, args: ArgValues, vm: &mut VM<'_>) -> RunResult
     let mut slots = bind_def(&qualname, &params, false, args, vm)?.into_iter();
     let this = slots.next().flatten().expect("binding fills the required self");
     let rest: Vec<Option<Value>> = slots.collect();
-    defer_drop_mut!(rest, vm);
-    defer_drop!(this, vm);
+    guard_mut!(rest, vm);
+    guard!(this, vm);
     let self_id = require_instance(this, &qualname, vm)?;
     match dunder {
         StaticStrings::DunderInit => {
@@ -321,8 +321,7 @@ fn call_method(method_id: HeapId, args: ArgValues, vm: &mut VM<'_>) -> RunResult
         }
         StaticStrings::DunderEq => {
             let names = field_names(method_id, vm);
-            let other = required(rest, 0).clone_with_heap(vm.heap);
-            defer_drop!(other, vm);
+            guard!(let other = required(rest, 0).clone_with_heap(vm.heap), vm);
             Ok(dataclass_eq(self_id, &names, other, vm)?.map_or(Value::NotImplemented, Value::Bool))
         }
         StaticStrings::DunderHash => {
@@ -421,8 +420,7 @@ pub(crate) fn frozen_deletion_error(class_id: HeapId, name: &Value, vm: &mut VM<
 /// `FrozenInstanceError: cannot {action} field {name!r}`, as CPython's frozen
 /// `__setattr__`/`__delattr__` raise it. `Err` only when `repr(name)` raised.
 fn frozen_field_error(action: &str, name: &Value, vm: &mut VM<'_>) -> RunResult<RunError> {
-    let name = name.py_repr(vm)?;
-    defer_drop!(name, vm);
+    guard!(let name = name.py_repr(vm)?, vm);
     let message = format!(
         "cannot {action} field {}",
         name.as_str(vm).expect("py_repr returns str")
@@ -490,8 +488,7 @@ fn init_instance(method_id: HeapId, instance_id: HeapId, slots: Vec<Option<Value
 /// `__init__` cannot leave the loop reading a freed plan. Each entry is taken
 /// as it is used, so an error part-way leaves the guard only those to come.
 fn fill_unbound_fields(method_id: HeapId, slots: &mut [Option<Value>], vm: &mut VM<'_>) -> RunResult<()> {
-    let plan = snapshot_field_inits(method_id, slots, vm);
-    defer_drop_mut!(plan, vm);
+    guard_mut!(let plan = snapshot_field_inits(method_id, slots, vm), vm);
     for idx in 0..plan.len() {
         // Defaults and native factories need not dispatch any bytecode.
         vm.heap.tracker().check_time_every(idx)?;
@@ -501,7 +498,7 @@ fn fill_unbound_fields(method_id: HeapId, slots: &mut [Option<Value>], vm: &mut 
         slots[idx] = Some(match mem::replace(&mut plan[idx], FieldInit::Unsupplied) {
             FieldInit::Default(default) => default,
             FieldInit::Factory(factory) => {
-                defer_drop!(factory, vm);
+                guard!(factory, vm);
                 vm.evaluate_function(factory, ArgValues::Empty)?
             }
             FieldInit::Unsupplied => unreachable!("binding rejected every unbound required field"),
@@ -535,7 +532,7 @@ pub(crate) fn run_post_init(instance_id: HeapId, vm: &mut VM<'_>) -> RunResult<(
         let class_name = class_name(instance_class(instance_id, vm), vm.heap, vm.interns).into_owned();
         return Err(ExcType::attribute_error(&class_name, "__post_init__"));
     };
-    defer_drop!(post_init, vm);
+    guard!(post_init, vm);
     let result = vm.evaluate_function(post_init, ArgValues::Empty)?;
     result.drop_with(vm);
     Ok(())
@@ -552,18 +549,17 @@ fn store_fields(
     frozen: bool,
     vm: &mut VM<'_>,
 ) -> RunResult<()> {
-    defer_drop_mut!(values, vm);
+    guard_mut!(values, vm);
     let HeapReadOutput::Instance(instance) = vm.heap.read(instance_id) else {
         unreachable!("init_instance runs on an instance")
     };
     for i in 0..values.len() {
         let name = Value::InternString(names[i]);
         if let Some(member) = descriptor::data_member(instance.get(vm.heap).class(), vm.interns.get_str(names[i]), vm) {
-            defer_drop!(member, vm);
+            guard!(member, vm);
             let value = mem::replace(&mut values[i], Value::None);
             vm.heap.inc_ref(instance_id);
-            let object = Value::Ref(instance_id);
-            defer_drop!(object, vm);
+            guard!(let object = Value::Ref(instance_id), vm);
             let result = descriptor::mutate(member, object, Some(value), vm)?.require_synchronous(vm)?;
             result.drop_with(vm);
             continue;
@@ -661,10 +657,9 @@ fn bind_keyword_args(
     qualname: &str,
     vm: &mut VM<'_>,
 ) -> RunResult<()> {
-    let kwargs = kwargs.into_iter();
-    defer_drop_mut!(kwargs, vm);
+    guard_mut!(let kwargs = kwargs.into_iter(), vm);
     for (key, value) in kwargs.by_ref() {
-        defer_drop!(key, vm);
+        guard!(key, vm);
         let mut value = DropGuard::new(value, vm);
         let vm = value.ctx();
         let name = key
@@ -712,10 +707,8 @@ pub(crate) fn dataclass_eq(
         let field_name = vm.interns.get_str(*name_id).to_owned();
         // Both reads are guarded so a failing comparison below (or an early
         // return) cannot strand either value.
-        let a = instance_attr(self_id, &field_name, vm)?;
-        defer_drop!(a, vm);
-        let b = instance_attr(other_id, &field_name, vm)?;
-        defer_drop!(b, vm);
+        guard!(let a = instance_attr(self_id, &field_name, vm)?, vm);
+        guard!(let b = instance_attr(other_id, &field_name, vm)?, vm);
         match (a, b) {
             (Some(a), Some(b)) if !a.py_eq_operator(b, vm)? => return Ok(Some(false)),
             (Some(_), Some(_)) => {}
@@ -745,8 +738,7 @@ pub(crate) fn dataclass_hash(self_id: HeapId, field_names: &[StringId], vm: &mut
     let mut hasher = DefaultHasher::new();
     for name_id in field_names {
         let field_name = vm.interns.get_str(*name_id).to_owned();
-        let value = instance_attr(self_id, &field_name, vm)?;
-        defer_drop!(value, vm);
+        guard!(let value = instance_attr(self_id, &field_name, vm)?, vm);
         let Some(value) = value else {
             let class_name = class_name(class_id, vm.heap, vm.interns).into_owned();
             return Err(ExcType::attribute_error(&class_name, &field_name));

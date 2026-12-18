@@ -10,8 +10,8 @@
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
+    guard,
     heap::{ContainsHeap, DropWithContext, HeapId, HeapReadOutput},
     intern::StaticStrings,
     types::{io::is_memory_stream, str::PyStr},
@@ -54,7 +54,7 @@ impl FileTarget {
             }
             Self::Method(write) if write.is_callable(vm) => Ok(Self::Method(write)),
             Self::Method(write) => {
-                defer_drop!(write, vm);
+                guard!(write, vm);
                 Err(ExcType::type_error_not_callable_object(&write.py_type_name(vm)))
             }
         }
@@ -79,7 +79,7 @@ impl FileTarget {
                 Ok(CallResult::Value(Value::None))
             }
             Self::Method(write) => {
-                defer_drop!(write, vm);
+                guard!(write, vm);
                 let chunk = Value::from_str(text, vm.heap);
                 let returned = vm.evaluate_function(write, ArgValues::One(chunk))?;
                 returned.drop_with(vm);

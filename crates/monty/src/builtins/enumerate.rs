@@ -3,8 +3,8 @@
 use crate::{
     args::ArgValues,
     bytecode::VM,
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
+    guard,
     heap::{DropGuard, DropWithContext},
     types::{List, Tuple},
     value::Value,
@@ -18,9 +18,8 @@ pub fn builtin_enumerate(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let (iterable, start) = extract_enumerate_args(args, vm)?;
     // Guard `start` before building the iterator: a non-iterable `iterable`
     // errors out of `py_iter`, and a heap-backed start must not leak.
-    defer_drop!(start, vm);
-    let iter = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
-    defer_drop!(iter, vm);
+    guard!(start, vm);
+    guard!(let iter = iterable.into_py_iter(vm)?.require_synchronous(vm)?, vm);
     let mut iter = iter.read(vm);
 
     // Get start index (default 0)

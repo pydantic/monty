@@ -16,9 +16,9 @@ use unicode_general_category::{GeneralCategory, get_general_category};
 
 use crate::{
     bytecode::VM,
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     expressions::ExprLoc,
+    guard,
     heap::HeapData,
     intern::StringId,
     py_value::PyValue,
@@ -872,8 +872,7 @@ pub fn format_with_spec(value: &Value, spec: &ParsedFormatSpec, vm: &mut VM<'_>)
         // No type specifier on a non-string value: convert to string and
         // format. (`str` values are handled by the short-circuit above.)
         (_, None) => {
-            let s = value.py_str(vm)?;
-            defer_drop!(s, vm);
+            guard!(let s = value.py_str(vm)?, vm);
             format_string(s.as_str(vm).expect("py_str returns str"), spec, vm.heap.tracker())
         }
 

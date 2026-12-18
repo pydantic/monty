@@ -161,6 +161,14 @@ except ValueError as exc:
 # extrasaction is stored lower-cased.
 assert csv.DictWriter(Sink(), ['a'], extrasaction='IGNORE').extrasaction == 'ignore'
 assert csv.DictWriter(Sink(), ['a'], '-', 'ignore', 'excel-tab').extrasaction == 'ignore'
+
+sink = Sink()
+restval = []
+writer = csv.DictWriter(sink, iter(['a', 'b']), restval, 'IGNORE', csv.get_dialect('excel-tab'), lineterminator='!')
+assert writer.restval is restval
+writer.writerow({'a': 'one', 'extra': 3})
+assert sink.lines == ['one\t[]!']
+
 # A row that is not a dict fails on the method the check reaches first.
 for extrasaction, method in (('raise', 'keys'), ('ignore', 'get')):
     try:

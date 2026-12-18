@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     bytecode::VM,
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
+    guard,
     heap::{HeapData, HeapId, HeapObjectRead, HeapReadOutput, HeapReader},
     types::{
         TupleVec,
@@ -131,7 +131,7 @@ pub(crate) fn fork_group(tee: &Value, consumers: usize, vm: &mut VM<'_>) -> Opti
     };
     let (block, index) = (existing.block.clone_with_heap(vm.heap), existing.index);
     drop(read);
-    defer_drop!(block, vm);
+    guard!(block, vm);
     let Value::Ref(block_id) = block else {
         unreachable!("a tee's block is always a heap value")
     };
@@ -240,8 +240,7 @@ fn jump(block_id: HeapId, vm: &mut VM<'_>) -> HeapId {
 
 /// Reads one item from the source into `block_id`, reporting whether it got one.
 fn fill(block_id: HeapId, vm: &mut VM<'_>) -> RunResult<bool> {
-    let source = read_block(block_id, vm, |block, heap| block.source.clone_with_heap(heap));
-    defer_drop!(source, vm);
+    guard!(let source = read_block(block_id, vm, |block, heap| block.source.clone_with_heap(heap)), vm);
     // A source whose `__next__` steps any consumer of this group would
     // otherwise drive it again from inside its own read. CPython refuses the
     // same way rather than working out what the item belongs to.

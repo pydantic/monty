@@ -8,9 +8,9 @@ use crate::{
     args::{ArgValues, FromArgs},
     builtins::BuiltinsFunctions,
     bytecode::{CallResult, RunReentryGuard, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
+    guard,
     hash::{HashValue, identity_hash},
     heap::{DropGuard, HeapId, HeapItem, HeapObjectRead},
     py_value::PyValue,
@@ -172,8 +172,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, MapFilter> {
                 if sources.len() == 1
                     && let Some(mut iterator) = sources.map_item(0, |source| PyValue::native_iterator(source, vm))
                 {
-                    let function = function.clone_with_heap(vm);
-                    defer_drop!(function, vm);
+                    guard!(let function = function.clone_with_heap(vm), vm);
                     let Some(item) = iterator.next_sync(vm)? else {
                         return Ok(None);
                     };
@@ -348,9 +347,7 @@ pub(crate) fn build_filter(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value>
 
 /// Raises the exact strict-map mismatch for a zero-based source index.
 pub(crate) fn map_length_error(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
-    let (index, longer) = args.get_two_args("map_length_error", vm.heap)?;
-    defer_drop!(index, vm);
-    defer_drop!(longer, vm);
+    guard!(let (index, longer) = args.get_two_args("map_length_error", vm.heap)?, vm);
     let Value::Int(index) = index else {
         unreachable!("frozen map counts sources with integers")
     };

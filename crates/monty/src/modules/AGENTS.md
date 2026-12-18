@@ -79,7 +79,7 @@ inside `FromValue`:
 
 ```rust
 #[derive(FromArgs)]
-#[from_args(name = "normalize", style = unpack, bad_arg)]
+#[from_args(name = "normalize", style = unpack, bad_arg, guarded)]
 struct NormalizeArgs {
     #[from_args(pos_only)]
     form: StrArg,
@@ -88,16 +88,13 @@ struct NormalizeArgs {
 }
 ```
 
-Calling and consuming — sketch; see `unicodedata.rs` for the real body (note
-`defer_drop!` for fields that hold heap refs):
+The `guarded` option implements `DropWithContext` for `NormalizeArgs`.
+The guard releases both strings if parsing the form raises.
 
 ```rust
-fn call_normalize(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let NormalizeArgs { form, unistr } = NormalizeArgs::from_args(args, vm)?;
-    defer_drop!(unistr, vm);
-    let normalized = form.apply(unistr.as_str(vm)); // sketch — do the work here
-    // ... allocate and return the result; the guard releases `unistr`
-}
+crate::guard!(let args = NormalizeArgs::from_args(args, vm)?, vm);
+let form = NormForm::parse(args.form.as_str(vm))?;
+normalize_with(form, args.unistr.as_str(vm), vm.heap)
 ```
 
 ### 3. Field rules
@@ -116,9 +113,11 @@ fn call_normalize(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 - Field names that aren't single ASCII chars need a `StaticStrings` variant
     (in `crate::intern`) for kwarg matching — add one, or point
     `static_string = "ExistingVariant"` at an existing one.
-- `Value` / `StrArg` / `Option<Value>` fields hold heap references: bind
-    them with `defer_drop!` in the body, or otherwise guarantee
-    `drop_with` on every path.
+- `Value`, `StrArg` and `Option<Value>` fields hold heap references. Use
+    `guard!` for shared access and `guard_mut!` to mutate fields or transfer
+    ownership with `.take()`. The caller must transfer or release the taken
+    value on every path. Without a guard, ensure `drop_with` runs on every
+    path for each field the handler still owns.
 - `varargs` fields must be `Vec<Value>`; convert elements in the body.
 
 ### 4. Tests and docs

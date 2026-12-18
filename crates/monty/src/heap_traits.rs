@@ -51,7 +51,7 @@ pub(crate) trait ContainsHeap {
 ///
 /// **All implementers must be cleaned up on every code path** — not just the happy
 /// path, but early returns via `?`, `continue`, conditional branches, etc. A missed
-/// call leaks reference counts. Prefer [`defer_drop!`] or [`DropGuard`] to guarantee
+/// call leaks reference counts. Prefer [`guard!`] or [`DropGuard`] to guarantee
 /// cleanup automatically rather than inserting manual calls in every branch.
 pub(crate) trait DropWithContext<C: ?Sized> {
     /// Consume `self`, releasing every heap/VM reference it owns through `ctx`.
@@ -142,7 +142,7 @@ impl<C, U: DropWithContext<C>, V: DropWithContext<C>> DropWithContext<C> for (U,
 /// [`as_parts_mut`](Self::as_parts_mut), or reclaimed via [`into_inner`](Self::into_inner) /
 /// [`into_parts`](Self::into_parts) (which consume the guard without dropping the value).
 ///
-/// Prefer the [`defer_drop!`] macro for the common case where you just need to ensure a
+/// Prefer the [`guard!`] macro for the common case where you just need to ensure a
 /// value is dropped at scope exit. Use `DropGuard` directly when you need to conditionally
 /// reclaim the value (e.g. push it back onto the stack on success) or need mutable access
 /// to both the value and context through [`as_parts_mut`](Self::as_parts_mut).
@@ -178,7 +178,7 @@ impl<'a, C, V: DropWithContext<C>> DropGuard<'a, C, V> {
 
     /// Borrows the value (immutably) and context (mutably) out of the guard.
     ///
-    /// This is what [`defer_drop!`] calls internally. The returned references are tied
+    /// This is what [`guard!`] calls internally. The returned references are tied
     /// to the guard's lifetime, so the value cannot escape.
     #[inline]
     pub fn as_parts(&mut self) -> (&V, &mut C) {
@@ -187,7 +187,7 @@ impl<'a, C, V: DropWithContext<C>> DropGuard<'a, C, V> {
 
     /// Borrows the value (mutably) and context (mutably) out of the guard.
     ///
-    /// This is what [`defer_drop_mut!`] calls internally. Use this when the value needs
+    /// This is what [`guard_mut!`] calls internally. Use this when the value needs
     /// to be mutated in place (e.g. advancing an iterator, swapping during min/max).
     #[inline]
     pub fn as_parts_mut(&mut self) -> (&mut V, &mut C) {
@@ -232,38 +232,47 @@ impl<C, V: DropWithContext<C>> Drop for DropGuard<'_, C, V> {
 ///
 /// Beyond safety, this is often much more concise than inserting `drop_with` calls
 /// in every branch of complex control flow. For mutable access to the value, use
-/// [`defer_drop_mut!`](crate::defer_drop_mut).
+/// [`guard_mut!`](crate::guard_mut).
+///
+/// Use `guard!(value, vm)` for an existing binding or `guard!(let (key, value) = pair, vm)`
+/// to bind a pattern directly. Both forms evaluate the value once before borrowing the context.
 ///
 /// # Limitation
 ///
 /// The macro rebinds `$ctx` as a new `let` binding, so it cannot be used when `$ctx`
 /// is `self`. In `&mut self` methods, first assign `let this = self;` and pass `this`.
 #[macro_export]
-macro_rules! defer_drop {
-    ($value:ident, $ctx:ident) => {
+macro_rules! guard {
+    ($value:ident, $ctx:ident $(,)?) => {
+        $crate::guard!(let $value = $value, $ctx);
+    };
+    (let $pattern:pat = $value:expr, $ctx:ident $(,)?) => {
         let mut _guard = $crate::heap::DropGuard::new($value, $ctx);
         #[allow(
             clippy::allow_attributes,
             reason = "the reborrowed parts may not both be used in every case, so allow unused vars to avoid warnings"
         )]
         #[allow(unused_variables)]
-        let ($value, $ctx) = _guard.as_parts();
+        let ($pattern, $ctx) = _guard.as_parts();
     };
 }
 
-/// Like [`defer_drop!`](crate::defer_drop), but rebinds `$value` as `&mut V` via [`DropGuard::as_parts_mut`].
+/// Like [`guard!`](crate::guard), but rebinds `$value` as `&mut V` via [`DropGuard::as_parts_mut`].
 ///
 /// Use this when the value needs to be mutated in place — for example, advancing an
 /// iterator with `for_next()`, or swapping values during a min/max comparison.
 #[macro_export]
-macro_rules! defer_drop_mut {
-    ($value:ident, $ctx:ident) => {
+macro_rules! guard_mut {
+    ($value:ident, $ctx:ident $(,)?) => {
+        $crate::guard_mut!(let $value = $value, $ctx);
+    };
+    (let $pattern:pat = $value:expr, $ctx:ident $(,)?) => {
         let mut _guard = $crate::heap::DropGuard::new($value, $ctx);
         #[allow(
             clippy::allow_attributes,
             reason = "the reborrowed parts may not both be used in every case, so allow unused vars to avoid warnings"
         )]
         #[allow(unused_variables)]
-        let ($value, $ctx) = _guard.as_parts_mut();
+        let ($pattern, $ctx) = _guard.as_parts_mut();
     };
 }

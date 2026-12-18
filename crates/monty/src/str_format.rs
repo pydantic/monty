@@ -5,9 +5,9 @@ use std::{borrow::Cow, fmt};
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     fstring::decimal_digit_value,
+    guard,
     heap::{ContainsHeap, DropGuard, DropWithContext},
     string_builder::StringBuilder,
     types::{PyTrait, str::PyStr},
@@ -23,8 +23,7 @@ pub(crate) fn str_format(template: &str, args: ArgValues, vm: &mut VM<'_>) -> Ru
         KwargsValues::Pairs(keywords) => keywords,
         other => other.into_iter().collect(),
     };
-    let arguments = FormatArguments::Call { positional, keywords };
-    defer_drop!(arguments, vm);
+    guard!(let arguments = FormatArguments::Call { positional, keywords }, vm);
 
     let mut numbering = Numbering::default();
     let rendered = render(template, arguments, &mut numbering, MAX_FORMAT_RECURSION, vm)?;
@@ -184,8 +183,7 @@ fn render_field(
         _ => return Err(value_error("expected '}' before end of string")),
     };
 
-    let value = resolve_field(&template[start..field_end], arguments, numbering, vm)?;
-    defer_drop!(value, vm);
+    guard!(let value = resolve_field(&template[start..field_end], arguments, numbering, vm)?, vm);
     let conversion = match conversion {
         None | Some('\0') => None,
         Some('s') => Some(1),
@@ -405,13 +403,11 @@ fn resolve_keyword(name: &str, arguments: &FormatArguments<'_>, vm: &mut VM<'_>)
                 }
             }
 
-            let key = Value::from_str(name, vm.heap);
-            defer_drop!(key, vm);
+            guard!(let key = Value::from_str(name, vm.heap), vm);
             Err(ExcType::key_error(key, vm))
         }
         FormatArguments::Mapping(mapping) => {
-            let key = Value::from_str(name, vm.heap);
-            defer_drop!(key, vm);
+            guard!(let key = Value::from_str(name, vm.heap), vm);
             mapping.py_getitem(key, vm)
         }
     }
@@ -419,13 +415,13 @@ fn resolve_keyword(name: &str, arguments: &FormatArguments<'_>, vm: &mut VM<'_>)
 
 /// Resolves an attribute without allowing a suspending lookup.
 fn resolve_attribute(value: Value, name: &str, vm: &mut VM<'_>) -> RunResult<Value> {
-    defer_drop!(value, vm);
+    guard!(value, vm);
     let name = if let Some(id) = vm.interns.get_string_id_by_name(name) {
         Value::InternString(id)
     } else {
         Value::from_str(name, vm.heap)
     };
-    defer_drop!(name, vm);
+    guard!(name, vm);
     let name = PyStr::from_value(name, vm).expect("allocated a string");
     match value.py_getattr(&name, vm)? {
         CallResult::Value(value) => Ok(value),
@@ -438,9 +434,8 @@ fn resolve_attribute(value: Value, name: &str, vm: &mut VM<'_>) -> RunResult<Val
 
 /// Resolves an integer or string item lookup.
 fn resolve_item(value: Value, item: &str, vm: &mut VM<'_>) -> RunResult<Value> {
-    defer_drop!(value, vm);
-    let key = item_key(item, vm)?;
-    defer_drop!(key, vm);
+    guard!(value, vm);
+    guard!(let key = item_key(item, vm)?, vm);
     value.py_getitem(key, vm)
 }
 

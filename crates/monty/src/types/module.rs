@@ -5,8 +5,8 @@ use monty_types::{MontyUuid, StringRepr};
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    guard,
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
     intern::{Interns, StaticStrings, StringId},
     types::{Dict, List, descriptor, str::PyStr},
@@ -258,7 +258,7 @@ impl<'h> HeapObjectRead<'h, Module> {
             Some(Value::LazyImport(_)) | None => self.call_deferred_attr(attr, args_guard),
             Some(value) => {
                 let (args, vm) = args_guard.into_parts();
-                defer_drop!(value, vm);
+                guard!(value, vm);
                 vm.call_function(value, args)
             }
         }

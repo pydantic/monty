@@ -5,9 +5,9 @@ use monty_types::ExcType;
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, PendingLookupEffect, VM},
-    defer_drop,
     exception_private::{ExcTypeExt, RunError, RunResult, SimpleException},
     frozen::FrozenFunction,
+    guard,
     heap::DropWithContext,
     types::{
         Type, descriptor,
@@ -38,8 +38,7 @@ use crate::{
 /// getattr(module, 'function')   # Get module.function
 /// ```
 pub fn builtin_getattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let positional = args.into_pos_only("getattr", vm.heap)?;
-    defer_drop!(positional, vm);
+    guard!(let positional = args.into_pos_only("getattr", vm.heap)?, vm);
 
     let (object, name, default) = match positional.as_slice() {
         too_few @ ([] | [_]) => return Err(ExcType::type_error_at_least("getattr", 2, too_few.len())),

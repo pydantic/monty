@@ -4,12 +4,12 @@ use super::VM;
 use crate::{
     builtins::ascii::escape_non_ascii,
     bytecode::op::{FORMAT_VALUE_HAS_SPEC, FORMAT_VALUE_STATIC_SPEC},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, SimpleException},
     fstring::{
         ParseFormatSpecReason, ParsedFormatSpec, decode_format_spec, format_string, format_with_spec,
         validate_string_spec,
     },
+    guard,
     heap::HeapReadOutput,
     intern::StringId,
     string_builder::StringBuilder,
@@ -35,8 +35,7 @@ impl VM<'_> {
             return Ok(());
         }
 
-        let parts = this.pop_n(count);
-        defer_drop!(parts, this);
+        guard!(let parts = this.pop_n(count), this);
 
         let mut total_len = 0_usize;
         for part in parts.as_slice() {
@@ -73,12 +72,11 @@ impl VM<'_> {
         // Pop format spec if present (pushed before value, so popped after)
         let format_spec = if has_format_spec { Some(this.pop()) } else { None };
 
-        let value = this.pop();
-        defer_drop!(value, this);
+        guard!(let value = this.pop(), this);
 
         let formatted = match format_spec {
             Some(spec_value) => {
-                defer_drop!(spec_value, this);
+                guard!(spec_value, this);
                 if static_spec {
                     // The compiler only sets this flag for encoded integer specs.
                     let Value::Int(encoded) = spec_value else {
@@ -296,6 +294,6 @@ impl VM<'_> {
 /// f-string conversion arms, which need the text in an owned buffer to feed
 /// the mini-language formatter.
 fn str_value_into_string(value: Value, vm: &mut VM<'_>) -> String {
-    defer_drop!(value, vm);
+    guard!(value, vm);
     value.as_str(vm).expect("py_str and py_repr return str").to_owned()
 }

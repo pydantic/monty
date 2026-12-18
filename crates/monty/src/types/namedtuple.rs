@@ -33,9 +33,9 @@ use crate::{
     builtins::{BuiltinsFunctions, type_::builtin_type_mro},
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},
     comparison::RichCompareOp,
-    defer_drop, defer_drop_mut,
     dump_upgrade::names::StoredNames,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    guard, guard_mut,
     hash::{HashValue, identity_hash},
     heap::{
         DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput,
@@ -284,8 +284,7 @@ impl<'h> HeapRead<'h, NamedTuple> {
             return Ok(Ok(cached));
         }
         let mut hasher = DefaultHasher::new();
-        let iter = self.iter(vm)?;
-        defer_drop_mut!(iter, vm);
+        guard_mut!(let iter = self.iter(vm)?, vm);
         while let Some(item) = iter.next(vm)? {
             match hash_or_culprit(item, vm)? {
                 Ok(hash) => hash.hash(&mut hasher),
@@ -303,11 +302,9 @@ impl<'h> HeapRead<'h, NamedTuple> {
             return Ok(false);
         }
         vm.heap.tracker().check_time()?;
-        let iter = self.iter(vm)?;
-        defer_drop_mut!(iter, vm);
+        guard_mut!(let iter = self.iter(vm)?, vm);
         while let Some((i, a)) = iter.next_with_index(vm)? {
-            let b = other.clone_item(i, vm);
-            defer_drop!(b, vm);
+            guard!(let b = other.clone_item(i, vm), vm);
             if !a.py_eq(b, vm)? {
                 return Ok(false);
             }
@@ -326,14 +323,12 @@ impl<'h> HeapRead<'h, NamedTuple> {
         let len = self.get(vm.heap).len();
         let shared_len = len.min(other_len);
         vm.heap.tracker().check_time()?;
-        let iter = self.iter(vm)?;
-        defer_drop_mut!(iter, vm);
+        guard_mut!(let iter = self.iter(vm)?, vm);
         while let Some((i, a)) = iter.next_with_index(vm)? {
             if i >= shared_len {
                 break;
             }
-            let b = clone_other(i, vm);
-            defer_drop!(b, vm);
+            guard!(let b = clone_other(i, vm), vm);
             if !a.py_eq_for_ordering(b, vm)? {
                 return a.py_richcompare(b, op, vm);
             }
@@ -347,7 +342,7 @@ impl<'h> HeapRead<'h, NamedTuple> {
 /// Same shape as [`TupleIter`](super::tuple::TupleIter): yields each item by
 /// reference, owns the most-recently-yielded item in a `Value::Undefined`
 /// sentinel slot, and holds a [`RecursionToken`] for its lifetime. MUST be
-/// wrapped in [`defer_drop_mut!`] so the token and the in-flight item are
+/// wrapped in [`guard_mut!`] so the token and the in-flight item are
 /// released on every exit path.
 ///
 /// `NamedTuple` is immutable, so there is no size-change detection — only
@@ -423,8 +418,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
     /// falls back to iteration and allocates a heap `TupleIterator`, which can
     /// trip the allocation limit on a tight heap.
     fn py_contains_impl(&self, item: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        let iter = self.iter(vm)?;
-        defer_drop_mut!(iter, vm);
+        guard_mut!(let iter = self.iter(vm)?, vm);
         while let Some(el) = iter.next(vm)? {
             if el.py_eq(item, vm)? {
                 return Ok(Some(true));
@@ -543,11 +537,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
                     return Ok(Some(false));
                 }
                 vm.heap.tracker().check_time()?;
-                let iter = self.iter(vm)?;
-                defer_drop_mut!(iter, vm);
+                guard_mut!(let iter = self.iter(vm)?, vm);
                 while let Some((i, a)) = iter.next_with_index(vm)? {
-                    let b = other.clone_item(i, vm);
-                    defer_drop!(b, vm);
+                    guard!(let b = other.clone_item(i, vm), vm);
                     if !a.py_eq(b, vm)? {
                         return Ok(Some(false));
                     }
@@ -598,8 +590,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
             }
             f.write_str(self.get(vm.heap).field_names[i].as_str(vm.heap, vm.interns))?;
             f.write_char('=')?;
-            let value = self.clone_item(i, vm);
-            defer_drop!(value, vm);
+            guard!(let value = self.clone_item(i, vm), vm);
             value.py_repr_fmt(f, vm, heap_ids)?;
         }
 
@@ -729,12 +720,10 @@ impl<'h> HeapRead<'h, NamedTuple> {
 
     /// `p.count(x)` — how many items equal `x`, inherited from `tuple`.
     fn method_count(&self, vm: &mut VM<'h>, args: ArgValues) -> RunResult<Value> {
-        let value = args.get_one_arg("tuple.count", vm.heap)?;
-        defer_drop!(value, vm);
+        guard!(let value = args.get_one_arg("tuple.count", vm.heap)?, vm);
 
         let mut count = 0usize;
-        let iter = self.iter(vm)?;
-        defer_drop_mut!(iter, vm);
+        guard_mut!(let iter = self.iter(vm)?, vm);
         while let Some(item) = iter.next(vm)? {
             if value.py_eq(item, vm)? {
                 count += 1;
@@ -746,8 +735,7 @@ impl<'h> HeapRead<'h, NamedTuple> {
     /// `p.index(x[, start[, stop]])` — index of the first item equal to `x`,
     /// inherited from `tuple`.
     fn method_index(&self, vm: &mut VM<'h>, args: ArgValues) -> RunResult<Value> {
-        let pos_args = args.into_pos_only("tuple.index", vm.heap)?;
-        defer_drop!(pos_args, vm);
+        guard!(let pos_args = args.into_pos_only("tuple.index", vm.heap)?, vm);
 
         let len = self.get(vm.heap).len();
         let (value, start, end) = match pos_args.as_slice() {
@@ -765,8 +753,7 @@ impl<'h> HeapRead<'h, NamedTuple> {
             other => return Err(ExcType::type_error_at_most("tuple.index", 3, other.len())),
         };
 
-        let iter = self.iter(vm)?;
-        defer_drop_mut!(iter, vm);
+        guard_mut!(let iter = self.iter(vm)?, vm);
         while let Some((idx, item)) = iter.next_with_index(vm)? {
             if idx >= end {
                 // No further matches possible inside [start, end).
@@ -821,7 +808,7 @@ impl<'h> HeapRead<'h, NamedTuple> {
 
         let mut unexpected: Vec<String> = Vec::new();
         for (key, val) in normalize_kwargs(kwargs, vm) {
-            defer_drop!(key, vm);
+            guard!(key, vm);
             let key_str = key.as_str(vm.heap, vm.interns);
             if let Some(i) = field_names
                 .iter()
@@ -1175,7 +1162,7 @@ fn construct_namedtuple(class_id: HeapId, vm: &mut VM<'_>, args: ArgValues) -> R
     let mut first_err: Option<RunError> = None;
     let mut leftover: Vec<Value> = Vec::new();
     for (key, val) in normalize_kwargs(kwargs, vm) {
-        defer_drop!(key, vm);
+        guard!(key, vm);
         let key_str = key.as_str(vm.heap, vm.interns);
         match field_names
             .iter()

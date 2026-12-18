@@ -5,9 +5,8 @@ use std::mem;
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::VM,
-    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    heap::DropGuard,
+    guard,
     py_value::PyValue,
     types::{Complex, PyTrait, Type},
     value::Value,
@@ -18,7 +17,7 @@ use crate::{
 /// `at_most_total` reproduces `_PyArg_UnpackKeywords`' total pre-count
 /// (`sum() takes at most 2 arguments (3 given)`).
 #[derive(FromArgs)]
-#[from_args(name = "sum", at_most_total)]
+#[from_args(name = "sum", guarded, at_most_total)]
 struct SumArgs {
     #[from_args(pos_only)]
     iterable: Value,
@@ -32,31 +31,21 @@ struct SumArgs {
 /// The default start value is 0. Str and bytes start values are explicitly
 /// rejected, pointing at `''.join(seq)` / `b''.join(seq)` instead.
 pub fn builtin_sum(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let SumArgs { iterable, start } = SumArgs::from_args(args, vm)?;
-    defer_drop_mut!(start, vm);
-
-    let iter = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
-    defer_drop!(iter, vm);
+    crate::guard_mut!(let args = SumArgs::from_args(args, vm)?, vm);
+    guard!(let iter = args.iterable.take().into_py_iter(vm)?.require_synchronous(vm)?, vm);
     let mut iter = iter.read(vm);
 
     // Reject str/bytes start values - Python explicitly forbids these
-    match start.py_type(vm).native() {
+    let accumulator = &mut args.start;
+    match accumulator.py_type(vm).native() {
         Some(Type::Str) => return Err(ExcType::type_error_sum_start("strings", "''")),
         Some(Type::Bytes) => return Err(ExcType::type_error_sum_start("bytes", "b''")),
         Some(Type::ByteArray) => return Err(ExcType::type_error_sum_start("bytearray", "b''")),
         _ => {}
     }
-    // Take the start value out of its guard (dropping `None` is a no-op).
-    let accumulator = mem::replace(start, Value::None);
-
-    // DropGuard for accumulator: on success we extract it via into_inner(),
-    // on any error path it's dropped automatically
-    let mut acc_guard = DropGuard::new(accumulator, vm);
-    let (accumulator, vm) = acc_guard.as_parts_mut();
-
     let mut phase = Phase::start(accumulator, vm);
     while let Some(item) = iter.py_next(vm)? {
-        defer_drop!(item, vm);
+        guard!(item, vm);
         if phase.add(item, vm)? {
             continue;
         }
@@ -69,7 +58,7 @@ pub fn builtin_sum(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     }
     phase.store(accumulator, vm);
 
-    Ok(acc_guard.into_inner())
+    Ok(accumulator.take())
 }
 
 /// CPython's fast paths through `sum()`, in the order it tries them.

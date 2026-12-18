@@ -8,11 +8,11 @@ use super::{FrameResult, VM};
 use crate::{
     builtins::Builtins,
     bytecode::code::HandlerKind,
-    defer_drop,
     exception_private::{
         ExcType, ExcTypeExt, ExceptionRaise, ExceptionValue, RawStackFrame, RunError, RunResult, SimpleException,
     },
     expressions::CmpOperator,
+    guard,
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     intern::{StaticStrings, StringId},
     types::{LazyHeapSet, PyTrait, Tuple, Type, TypeRef},
@@ -333,8 +333,8 @@ impl VM<'_> {
             let this = &mut *self;
             let rhs = this.peek().clone_with_heap(this.heap);
             let lhs = this.stack[this.stack.len() - 2].clone_with_heap(this.heap);
-            defer_drop!(rhs, this);
-            defer_drop!(lhs, this);
+            guard!(rhs, this);
+            guard!(lhs, this);
             this.cmp_values(op, lhs, rhs)?
         } else {
             self.peek_truth_sync()?
@@ -358,8 +358,7 @@ impl VM<'_> {
     /// either formatting path raises a Python exception, the other still wins.
     pub(super) fn assert_failed_msg(&mut self, cmp_op: Option<CmpOperator>) -> RunError {
         let this = self;
-        let msg_value = this.pop();
-        defer_drop!(msg_value, this);
+        guard!(let msg_value = this.pop(), this);
         // Format the operands first so they are popped and released even if
         // the message itself fails to stringify.
         let detail = match this.assert_detail(cmp_op) {
@@ -391,16 +390,13 @@ impl VM<'_> {
     fn assert_detail(&mut self, cmp_op: Option<CmpOperator>) -> RunResult<Option<String>> {
         let this = self;
         if let Some(op) = cmp_op {
-            let rhs = this.pop();
-            defer_drop!(rhs, this);
-            let lhs = this.pop();
-            defer_drop!(lhs, this);
+            guard!(let rhs = this.pop(), this);
+            guard!(let lhs = this.pop(), this);
             let lhs_repr = assert_operand_repr(lhs, this)?;
             let rhs_repr = assert_operand_repr(rhs, this)?;
             Ok(Some(format!("{lhs_repr} {op} {rhs_repr}")))
         } else {
-            let test = this.pop();
-            defer_drop!(test, this);
+            guard!(let test = this.pop(), this);
             if matches!(test, Value::Bool(false)) {
                 Ok(None)
             } else {
@@ -761,8 +757,7 @@ fn assert_operand_repr(value: &Value, vm: &mut VM<'_>) -> RunResult<String> {
 /// `str()` of an explicit assert message, matching how the message renders in
 /// `AssertionError: {msg}` — not truncated, since the user chose it explicitly.
 fn assert_msg_str(value: &Value, vm: &mut VM<'_>) -> RunResult<String> {
-    let str_value = value.py_str(vm)?;
-    defer_drop!(str_value, vm);
+    guard!(let str_value = value.py_str(vm)?, vm);
     Ok(str_value.as_str(vm).expect("py_str returns str").to_owned())
 }
 

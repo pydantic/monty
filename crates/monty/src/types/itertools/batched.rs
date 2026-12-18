@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     bytecode::VM,
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
+    guard,
     heap::{DropGuard, DropWithContext, HeapId, HeapReadMut},
     resource_checks::check_estimated_size,
     types::{
@@ -64,7 +64,7 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
         return Ok(None);
     };
     let (n, strict) = (batched.n, batched.strict);
-    defer_drop!(source, vm);
+    guard!(source, vm);
 
     // One-shot preflight from the size hint, as `deque_extend` does, capped at
     // `n` because a batch keeps at most that many however long the source. A

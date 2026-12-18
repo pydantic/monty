@@ -3,15 +3,15 @@
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::VM,
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
+    guard,
     types::PyTrait,
     value::Value,
 };
 
 /// CPython's keyword-capable `round(number, ndigits=None)` argument shape.
 #[derive(FromArgs)]
-#[from_args(name = "round", style = c_named, at_most_total)]
+#[from_args(name = "round", style = c_named, at_most_total, guarded)]
 struct RoundArgs {
     number: Value,
     #[from_args(default = Value::None)]
@@ -20,9 +20,7 @@ struct RoundArgs {
 
 /// Rounds through `__round__`, leaving precision coercion to the receiving type.
 pub fn builtin_round(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let RoundArgs { number, ndigits } = RoundArgs::from_args(args, vm)?;
-    defer_drop!(number, vm);
-    defer_drop!(ndigits, vm);
+    guard!(let RoundArgs { number, ndigits } = RoundArgs::from_args(args, vm)?, vm);
     let ndigits = if matches!(ndigits, Value::None) {
         None
     } else {

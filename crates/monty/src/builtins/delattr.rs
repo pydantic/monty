@@ -3,8 +3,8 @@
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    guard,
     heap::{HeapData, HeapReadOutput},
     modules::dataclasses,
     types::{descriptor, instance::class_name, str::PyStr},
@@ -13,8 +13,7 @@ use crate::{
 
 /// Delete instance storage or dispatch its type's data-descriptor hook.
 pub(crate) fn builtin_delattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let args = args.into_pos_only("delattr", vm.heap)?;
-    defer_drop!(args, vm);
+    guard!(let args = args.into_pos_only("delattr", vm.heap)?, vm);
     let [object, name] = args.as_slice() else {
         return Err(ExcType::type_error_arg_count("delattr", 2, args.len()));
     };
@@ -32,11 +31,10 @@ pub(crate) fn builtin_delattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Cal
     if let Some(class) = descriptor::descriptor_class(object, vm)
         && let Some(member) = descriptor::data_member(class, attr.as_str(vm), vm)
     {
-        defer_drop!(member, vm);
+        guard!(member, vm);
         return descriptor::mutate(member, object, None, vm);
     }
-    let key = attr.clone_value(vm.heap);
-    defer_drop!(key, vm);
+    guard!(let key = attr.clone_value(vm.heap), vm);
     let removed = match object {
         Value::Ref(id) => match vm.heap.read(*id) {
             HeapReadOutput::Instance(instance) => instance.attrs_mut().pop(key, vm)?.map(|(key, value)| {

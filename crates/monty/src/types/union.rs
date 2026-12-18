@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     builtins::Builtins,
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
+    guard,
     hash::{HashValue, hash_one},
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapPayload},
     intern::StaticStrings,
@@ -102,9 +102,8 @@ impl Union {
     pub(crate) fn optional(key: Value, vm: &mut VM<'_>) -> RunResult<Value> {
         // CPython rejects a tuple as a whole, naming it in the error.
         if matches!(&key, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Tuple(_))) {
-            defer_drop!(key, vm);
-            let repr = key.py_repr(vm)?;
-            defer_drop!(repr, vm);
+            guard!(key, vm);
+            guard!(let repr = key.py_repr(vm)?, vm);
             Err(ExcType::optional_requires_single_type(
                 repr.as_str(vm).expect("py_repr returns str"),
             ))
@@ -121,16 +120,15 @@ impl Union {
     /// huge tuple is quadratic; the loop polls the time limit rather than
     /// running to completion.
     pub(crate) fn from_members(members: Vec<Value>, vm: &mut VM<'_>) -> RunResult<Value> {
-        defer_drop!(members, vm);
+        guard!(members, vm);
         let mut guard = DropGuard::new(TupleVec::new(), vm);
         let (flat, vm) = guard.as_parts_mut();
         for (index, member) in members.iter().enumerate() {
             vm.heap.tracker().check_memory_time_every(index)?;
-            let member = member.clone_with_heap(vm);
-            defer_drop!(member, vm);
+            guard!(let member = member.clone_with_heap(vm), vm);
             match tuple_items_of_union(member, vm)? {
                 Some(nested) => {
-                    defer_drop!(nested, vm);
+                    guard!(nested, vm);
                     for nested_member in nested {
                         push_unique(flat, nested_member, vm)?;
                     }
@@ -168,8 +166,7 @@ impl Union {
         other: &Value,
         vm: &mut VM<'h>,
     ) -> RunResult<Option<Value>> {
-        let this = this.clone_value(vm.heap);
-        defer_drop!(this, vm);
+        guard!(let this = this.clone_value(vm.heap), vm);
         Self::try_or(this, other, vm)
     }
 
@@ -180,8 +177,7 @@ impl Union {
         other: &Value,
         vm: &mut VM<'h>,
     ) -> RunResult<Option<Value>> {
-        let this = this.clone_value(vm.heap);
-        defer_drop!(this, vm);
+        guard!(let this = this.clone_value(vm.heap), vm);
         Self::try_or(other, this, vm)
     }
 }
@@ -193,7 +189,7 @@ fn push_unique(flat: &mut TupleVec, member: &Value, vm: &mut VM<'_>) -> RunResul
         Value::None => Value::from(Type::NoneType),
         other => other.clone_with_heap(vm),
     };
-    defer_drop!(member, vm);
+    guard!(member, vm);
     // The scan is linear per member, so a wide union polls the time limit here
     // rather than only in the outer construction loop.
     for (index, existing) in flat.iter().enumerate() {
@@ -247,8 +243,7 @@ fn tuple_items_of_union(value: &Value, vm: &mut VM<'_>) -> RunResult<Option<Vec<
     let HeapData::Union(union) = vm.heap.get(*id) else {
         return Ok(None);
     };
-    let args = union.args(vm.heap);
-    defer_drop!(args, vm);
+    guard!(let args = union.args(vm.heap), vm);
     tuple_items(args, vm)
 }
 
@@ -276,18 +271,16 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Union> {
         let Some(other) = other.read_as::<Union>(vm.heap) else {
             return Ok(None);
         };
-        let args = self.get(vm.heap).args(vm.heap);
-        defer_drop!(args, vm);
-        let other_args = other.get(vm.heap).args(vm.heap);
-        defer_drop!(other_args, vm);
+        guard!(let args = self.get(vm.heap).args(vm.heap), vm);
+        guard!(let other_args = other.get(vm.heap).args(vm.heap), vm);
         let Some(mine) = tuple_items(args, vm)? else {
             unreachable!("Union::args is always a tuple")
         };
-        defer_drop!(mine, vm);
+        guard!(mine, vm);
         let Some(theirs) = tuple_items(other_args, vm)? else {
             unreachable!("Union::args is always a tuple")
         };
-        defer_drop!(theirs, vm);
+        guard!(theirs, vm);
         if mine.len() != theirs.len() {
             return Ok(Some(false));
         }
@@ -312,12 +305,11 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Union> {
     /// Order-independent, so it agrees with `py_eq_impl`; an unhashable
     /// member (`int | list[[1]]`) makes the union unhashable.
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
-        let args = self.get(vm.heap).args(vm.heap);
-        defer_drop!(args, vm);
+        guard!(let args = self.get(vm.heap).args(vm.heap), vm);
         let Some(members) = tuple_items(args, vm)? else {
             unreachable!("Union::args is always a tuple")
         };
-        defer_drop!(members, vm);
+        guard!(members, vm);
         let mut combined = members.len() as u64;
         for (index, member) in members.iter().enumerate() {
             vm.heap.tracker().check_memory_time_every(index)?;
@@ -338,8 +330,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Union> {
             return Ok(f.write_str("...")?);
         };
         let vm = &mut *guard;
-        let args = self.get(vm.heap).args(vm.heap);
-        defer_drop!(args, vm);
+        guard!(let args = self.get(vm.heap).args(vm.heap), vm);
         let Some(args) = args.read_as::<Tuple>(vm.heap) else {
             unreachable!("Union::args is always a tuple")
         };
@@ -352,8 +343,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Union> {
                 }
                 f.write_str(" | ")?;
             }
-            let member = args.clone_item(index, vm);
-            defer_drop!(member, vm);
+            guard!(let member = args.clone_item(index, vm), vm);
             if matches!(member, Value::Builtin(Builtins::Type(Type::NoneType))) {
                 f.write_str("None")?;
             } else {

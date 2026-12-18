@@ -5,9 +5,9 @@ use monty_types::ExcType;
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, PendingLookupEffect, VM},
-    defer_drop,
     exception_private::{ExcTypeExt, RunError, RunResult, SimpleException},
     frozen::FrozenFunction,
+    guard,
     heap::DropWithContext,
     types::{
         Type, descriptor,
@@ -36,8 +36,7 @@ use crate::{
 /// hasattr(42, 'nonexistent')    # False - int has no such attribute
 /// ```
 pub fn builtin_hasattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let positional = args.into_pos_only("hasattr", vm.heap)?;
-    defer_drop!(positional, vm);
+    guard!(let positional = args.into_pos_only("hasattr", vm.heap)?, vm);
 
     let (object, name) = match positional.as_slice() {
         [object, name] => (object, name),

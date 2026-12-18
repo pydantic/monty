@@ -36,8 +36,8 @@ use std::{mem, ptr};
 use crate::{
     args::{ArgPosIter, ArgValues, KwargsValues, KwargsValuesIter},
     bytecode::VM,
-    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    guard, guard_mut,
     heap::{ContainsHeap, DropWithContext},
     intern::StaticStrings,
     types::str::PyStr,
@@ -114,7 +114,7 @@ fn bind_slow<const N: usize>(
     // values already moved into `bound` are covered by the *caller's* guard
     // around the slots struct, so no error arm needs manual drops beyond
     // values it has already pulled out of an iterator.
-    defer_drop_mut!(state, vm);
+    guard_mut!(state, vm);
 
     if spec.kwargs_not_supported_yet && state.kwargs.len() > 0 {
         return Err(ExcType::kwargs_not_implemented(spec.func_name));
@@ -235,8 +235,7 @@ fn bind_slow<const N: usize>(
                 (key, value).drop_with(vm);
             }
             None => {
-                let keyword = (key, value);
-                defer_drop!(keyword, vm);
+                guard!(let keyword = (key, value), vm);
                 let name = keyword.0.as_str(vm).expect("keyword validated above");
                 if is_def {
                     let pos_only = spec

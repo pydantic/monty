@@ -26,8 +26,8 @@ use crate::{
     args::{ArgValues, CInt, FromArgs, StrArg},
     bytecode::{CallResult, VM},
     comparison::RichCompareOp,
-    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
+    guard,
     hash::HashValue,
     heap::{Heap, HeapId, HeapItem, HeapObjectRead, HeapReadOutput, HeapReader},
     intern::StaticStrings,
@@ -169,19 +169,16 @@ impl Time {
 
 /// Constructor for `time(hour=0, minute=0, second=0, microsecond=0, tzinfo=None, *, fold=0)`.
 pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let TimeInitArgs {
-        hour: CInt(hour),
-        minute: CInt(minute),
-        second: CInt(second),
-        microsecond: CInt(microsecond),
-        tzinfo,
-        fold: CInt(fold),
-    } = TimeInitArgs::from_args(args, vm)?;
-    // `tzinfo` owns the input ref; hold it until `attach_tzinfo` has taken its
-    // own reference, or the TimeZone could be freed out from under us.
-    defer_drop_mut!(tzinfo, vm);
-
-    allocate(vm, hour, minute, second, microsecond, fold, tzinfo)
+    guard!(let args = TimeInitArgs::from_args(args, vm)?, vm);
+    allocate(
+        vm,
+        args.hour.0,
+        args.minute.0,
+        args.second.0,
+        args.microsecond.0,
+        args.fold.0,
+        &args.tzinfo,
+    )
 }
 
 /// Validates the components and allocates the `time`, taking a reference to
@@ -262,7 +259,7 @@ pub(crate) fn allocate_naive(hour: i32, minute: i32, second: i32, microsecond: i
 /// `fold`), a seventh the total. `tzinfo` stays a raw [`Value`] so the
 /// None-or-timezone check runs in the body with CPython's wording.
 #[derive(FromArgs)]
-#[from_args(name = "time", style = c_named)]
+#[from_args(name = "time", style = c_named, guarded)]
 struct TimeInitArgs {
     #[from_args(default)]
     hour: CInt,
@@ -430,7 +427,7 @@ impl TimeSpec {
 /// Argument shape for `time.isoformat(timespec='auto')`.
 ///
 #[derive(FromArgs)]
-#[from_args(name = "isoformat", style = c_named, at_most_total, bad_arg_named)]
+#[from_args(name = "isoformat", style = c_named, at_most_total, bad_arg_named, guarded)]
 struct IsoformatArgs {
     #[from_args(default)]
     timespec: Option<StrArg>,
@@ -618,7 +615,7 @@ impl<'h> HeapObjectRead<'h, Time> {
                 Ok(allocate_with_tz(vm, replaced, current_tz_ref))
             }
             Some(tzinfo) => {
-                defer_drop!(tzinfo, vm);
+                guard!(tzinfo, vm);
                 allocate(vm, hour, minute, second, microsecond, fold, tzinfo)
             }
         }
@@ -656,8 +653,7 @@ impl<'heap> PyAttrs<'heap> for PyTimeImpl {
 
     #[pymethod(Isoformat)]
     fn isoformat<'h>(value: &mut HeapObjectRead<'h, Time>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let IsoformatArgs { timespec } = IsoformatArgs::from_args(args, vm)?;
-        defer_drop!(timespec, vm);
+        guard!(let IsoformatArgs { timespec } = IsoformatArgs::from_args(args, vm)?, vm);
         let spec = match timespec {
             Some(timespec) => TimeSpec::parse(timespec.as_str(vm))?,
             None => TimeSpec::Auto,
@@ -669,8 +665,7 @@ impl<'heap> PyAttrs<'heap> for PyTimeImpl {
 
     #[pymethod(Strftime)]
     fn strftime<'h>(value: &mut HeapObjectRead<'h, Time>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let StrftimeArgs { format } = StrftimeArgs::from_args(args, vm)?;
-        defer_drop!(format, vm);
+        guard!(let StrftimeArgs { format } = StrftimeArgs::from_args(args, vm)?, vm);
         let time = value.get(vm.heap).clone();
         let tz = attached_timezone(&time, vm.heap);
         let formatted = format_time_strftime(&time, tz.as_ref(), format.as_str(vm), vm.heap.tracker())?;

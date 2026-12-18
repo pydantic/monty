@@ -20,11 +20,11 @@ use crate::{
     bytecode::{CallResult, VM},
     codecs::Codec,
     comparison::{RichCompareOp, compare_bytes},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
+    guard, guard_mut,
     hash::{HashValue, hash_python_bytes},
-    heap::{DropGuard, Heap, HeapId, HeapItem, HeapObjectRead, heap_read_ref_as_field},
+    heap::{Heap, HeapId, HeapItem, HeapObjectRead, heap_read_ref_as_field},
     identity::Identity,
     intern::{BytesId, StaticStrings},
     modules::ModuleFunctions,
@@ -109,13 +109,7 @@ impl Bytes {
     /// - `bytes(bytes)` returns the existing bytes object
     /// - `bytes(iterable)` builds bytes from an iterable of integers in `0..256`
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-        let BytesInitArgs {
-            source,
-            encoding,
-            errors,
-        } = BytesInitArgs::from_args(args, vm)?;
-        defer_drop!(encoding, vm);
-        defer_drop!(errors, vm);
+        guard_mut!(let BytesInitArgs { source, encoding, errors } = BytesInitArgs::from_args(args, vm)?, vm);
 
         // bytes() with no source
         let Some(source) = source else {
@@ -128,20 +122,16 @@ impl Bytes {
             return Ok(CallResult::Value(Self::allocate(Vec::new(), vm.heap)));
         };
 
-        let mut input = DropGuard::new(source, vm);
-        let (source, vm) = input.as_parts_mut();
-
         // Synchronous path
         if let Some(value) = Self::try_init_sync(vm, source, encoding.as_ref(), errors.as_ref())? {
             return Ok(CallResult::Value(value));
         }
 
         // Suspendable path
-        let (source, vm) = input.into_parts();
         vm.call_frozen_exact(
             FrozenFunction::Bytes,
             [
-                source,
+                source.take(),
                 Value::Builtin(Builtins::Type(Type::Iterator)),
                 Value::Builtin(Builtins::Type(Type::BytesIo)),
                 Value::ModuleFunction(ModuleFunctions::Frozen(FrozenFunctions::AppendByte)),
@@ -212,7 +202,7 @@ pub(super) fn collect_iterator(
     vm: &mut VM<'_>,
     convert: impl Fn(&Value, &mut VM<'_>) -> RunResult<u8>,
 ) -> RunResult<Vec<u8>> {
-    defer_drop!(iterator, vm);
+    guard!(iterator, vm);
     let mut iterator = iterator.read(vm);
     let tracker = vm.heap.tracker();
     let hint = checked_preallocation_hint(iterator.iter_size_hint(vm), 1, tracker)?;
@@ -220,7 +210,7 @@ pub(super) fn collect_iterator(
 
     while let Some(item) = iterator.py_next(vm)? {
         let byte = {
-            defer_drop!(item, vm);
+            guard!(item, vm);
             convert(item, vm)?
         };
         bytes.push_slice(&[byte])?;
@@ -263,7 +253,7 @@ pub(super) fn try_bytes_from_size(source: &Value, vm: &mut VM<'_>) -> RunResult<
                 Err(e) if e.is_catchable(ExcType::TypeError) => return Ok(None),
                 Err(e) => return Err(e),
             };
-            defer_drop!(index, vm);
+            guard!(index, vm);
             match index {
                 Value::Int(n) => *n,
                 Value::Bool(b) => i64::from(*b),
@@ -292,7 +282,7 @@ fn is_py_whitespace(b: u8) -> bool {
 /// `encoding`/`errors` with `_PyArg_BadArgument`'s wording (`must be str, not
 /// None` for `None`), which is exactly the macro's `bad_arg_named` form.
 #[derive(FromArgs)]
-#[from_args(name = "bytes", at_most_total, bad_arg_named)]
+#[from_args(name = "bytes", at_most_total, bad_arg_named, guarded)]
 struct BytesInitArgs {
     #[from_args(default)]
     source: Option<Value>,
@@ -694,8 +684,7 @@ impl<'h> PyAttrs<'h> for PyBytes<'h> {
 /// Creates bytes from a hexadecimal string. Whitespace is allowed between byte pairs,
 /// but not between the two digits of a byte.
 pub(super) fn bytes_fromhex(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Vec<u8>> {
-    let hex_value = args.get_one_arg("bytes.fromhex", vm.heap)?;
-    defer_drop!(hex_value, vm);
+    guard!(let hex_value = args.get_one_arg("bytes.fromhex", vm.heap)?, vm);
 
     let input = hex_value
         .as_str(vm)
@@ -757,9 +746,7 @@ fn hex_digit_value(byte: u8) -> Option<u8> {
 /// Build an immutable translation table.
 pub(super) fn bytes_maketrans(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
     let args = args.reject_kwargs("bytes.maketrans", vm.heap)?;
-    let (frm_val, to_val) = args.get_two_args("maketrans", vm.heap)?;
-    defer_drop!(frm_val, vm);
-    defer_drop!(to_val, vm);
+    guard!(let (frm_val, to_val) = args.get_two_args("maketrans", vm.heap)?, vm);
 
     let frm = frm_val.try_as_buffer(vm)?;
     let to = to_val.try_as_buffer(vm)?;

@@ -15,9 +15,9 @@ use crate::{
     args::ArgValues,
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},
     comparison::RichCompareOp,
-    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     frozen::FrozenFunction,
+    guard, guard_mut,
     heap::{
         ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead,
         HeapReadMut, HeapReadOutput, HeapReader,
@@ -213,7 +213,7 @@ impl<'h> HeapReadMut<'h, List> {
                 collect_python_iterator(iterator, vm)?
             }
         };
-        defer_drop_mut!(items, vm);
+        guard_mut!(items, vm);
 
         // Iteration may have changed the target list's length.
         let (start, stop, step) = slice.indices(self.get(vm.heap).len())?;
@@ -268,7 +268,7 @@ impl<'h> HeapReadMut<'h, List> {
         let mut first_removed: Option<usize> = None;
         while if step > 0 { index < stop } else { index > stop } {
             let slot = usize::try_from(index).expect("slice index is non-negative");
-            let item = mem::replace(&mut self.get_mut(vm.heap).items[slot], Value::Undefined);
+            let item = self.get_mut(vm.heap).items[slot].take();
             item.drop_with(vm);
             first_removed = Some(first_removed.map_or(slot, |first| first.min(slot)));
             index = index.saturating_add(step);
@@ -444,15 +444,14 @@ impl<'h> HeapRead<'h, List> {
     /// Lexicographic ordering: skip identical or equal elements, then preserve
     /// the first unequal pair's rich result.
     fn compare_items(&self, other: &Self, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
-        let iter = self.iter(vm)?;
-        defer_drop_mut!(iter, vm);
+        guard_mut!(let iter = self.iter(vm)?, vm);
         while let Some((i, av)) = iter.next_with_index(vm)? {
             // `other` may have been shrunk past `i` by a user comparison on a
             // previous iteration; CPython stops at whichever list ran out.
             let Some(bv) = other.try_clone_item(i, vm) else {
                 break;
             };
-            defer_drop!(bv, vm);
+            guard!(bv, vm);
             if !av.py_eq_for_ordering(bv, vm)? {
                 return av.py_richcompare(bv, op, vm);
             }
@@ -497,11 +496,11 @@ impl<'h> HeapRead<'h, List> {
 /// sentinel) and drops the previous item at the start of each `next` call.
 /// The held item is also dropped when the iterator itself is released via
 /// [`DropWithContext`]. This means call sites do **not** need a per-item
-/// `defer_drop!`; the iter manages every item it hands out.
+/// `guard!`; the iter manages every item it hands out.
 ///
 /// **Recursion guard.** Acquires a [`RecursionToken`] at construction and
 /// releases it via [`DropWithContext`]. The iterator MUST be wrapped in
-/// [`defer_drop_mut!`] so the token (and any in-flight item) is released on
+/// [`guard_mut!`] so the token (and any in-flight item) is released on
 /// every exit path (success, early `return`, error via `?`). The token is
 /// intentionally non-optional — every iteration of a Python container can
 /// transitively trigger `py_eq` / `py_hash` / `py_repr` / `py_richcompare` /
@@ -585,8 +584,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
     /// user `__eq__` re-entering the VM and shrinking the list halts the walk
     /// cleanly instead of indexing out of bounds.
     fn py_contains_impl(&self, item: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        let iter = self.iter(vm)?;
-        defer_drop_mut!(iter, vm);
+        guard_mut!(let iter = self.iter(vm)?, vm);
         while let Some(el) = iter.next(vm)? {
             if el.py_eq(item, vm)? {
                 return Ok(Some(true));
@@ -640,8 +638,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
     }
 
     fn py_setitem(&mut self, key: Value, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
-        defer_drop!(key, vm);
-        defer_drop_mut!(value, vm);
+        guard!(key, vm);
+        guard_mut!(value, vm);
 
         if let Some(slice) = key.get_as::<Slice>(vm.heap) {
             let slice = slice.clone();
@@ -674,14 +672,14 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
             self.get_mut(vm.heap).contains_refs = true;
         }
 
-        // Replace value (old one dropped by defer_drop_mut guard)
+        // Replace value (old one dropped by guard_mut!)
         mem::swap(&mut self.get_mut(vm.heap).items[idx], value);
 
         Ok(())
     }
 
     fn py_delitem(&self, key: Value, vm: &mut VM<'h>) -> RunResult<()> {
-        defer_drop!(key, vm);
+        guard!(key, vm);
         if let Some(slice) = key.get_as::<Slice>(vm.heap).cloned() {
             self.delitem_slice(&slice, vm)
         } else {
@@ -705,15 +703,14 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
         if self.get(vm.heap).items.len() != other.get(vm.heap).items.len() {
             return Ok(Some(false));
         }
-        let iter = self.iter(vm)?;
-        defer_drop_mut!(iter, vm);
+        guard_mut!(let iter = self.iter(vm)?, vm);
         while let Some((i, a)) = iter.next_with_index(vm)? {
             // `ListIter` re-reads `self`'s length each step, but `other` is
             // indexed directly and a user `__eq__` may have shrunk it.
             let Some(b) = other.try_clone_item(i, vm) else {
                 break;
             };
-            defer_drop!(b, vm);
+            guard!(b, vm);
             if !a.py_eq(b, vm)? {
                 return Ok(Some(false));
             }
@@ -782,8 +779,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
             .filter(|id| matches!(vm.heap.get(*id), HeapData::List(_)));
         let Some(other_id) = other_id else {
             // Append as the source yields so an iterator error keeps earlier additions.
-            let iterator = other.py_iter(vm)?.require_synchronous(vm)?;
-            defer_drop!(iterator, vm);
+            guard!(let iterator = other.py_iter(vm)?.require_synchronous(vm)?, vm);
             let mut iterator = iterator.read(vm);
 
             // Preflight the size hint; append still checks growth if the iterator yields more.
@@ -1030,8 +1026,7 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
 
     #[pymethod(DunderInit)]
     fn __init__<'h>(list: &mut HeapObjectRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let iterable = args.get_zero_one_arg("list", vm.heap)?;
-        defer_drop!(iterable, vm);
+        guard!(let iterable = args.get_zero_one_arg("list", vm.heap)?, vm);
         let items = mem::take(&mut list.get_mut(vm.heap).items);
         list.get_mut(vm.heap).contains_refs = false;
         items.drop_with(vm);
@@ -1058,10 +1053,7 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
     /// Implements Python's `list.insert(index, item)` method.
     #[pymethod(Insert)]
     fn insert<'h>(list: &HeapReadMut<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let (index_obj, item) = args.get_two_args("insert", vm.heap)?;
-        defer_drop!(index_obj, vm);
-        let mut item_guard = DropGuard::new(item, vm);
-        let vm = item_guard.ctx();
+        crate::guard_mut!(let (index_obj, item) = args.get_two_args("insert", vm.heap)?, vm);
         // Python's insert() handles negative indices by adding len
         // If still negative after adding len, clamps to 0
         // If >= len, appends to end
@@ -1076,8 +1068,7 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
             // Positive index: clamp to len if too large
             usize::try_from(index_i64).unwrap_or(len)
         };
-        let (item, heap) = item_guard.into_parts();
-        list.insert(heap, index, item)?;
+        list.insert(vm, index, item.take())?;
         Ok(Value::None)
     }
 
@@ -1087,19 +1078,13 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
     /// Raises IndexError if the list is empty or the index is out of range.
     #[pymethod(Pop)]
     fn pop<'h>(list: &HeapReadMut<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let index_arg = args.get_zero_one_arg("list.pop", vm.heap)?;
-
-        // Validate index type FIRST (if provided), matching Python's validation order.
-        // Python raises TypeError for bad index type even on empty list.
-        let index_i64 = if let Some(v) = index_arg {
-            let result = v.as_int(vm);
-            v.drop_with(vm);
-            result?
-        } else {
-            -1
+        // Validate the index type before checking whether the list is empty.
+        crate::guard!(let index = args.get_zero_one_arg("list.pop", vm.heap)?, vm);
+        let index_i64 = match index.as_ref() {
+            Some(index) => index.as_int(vm)?,
+            None => -1,
         };
 
-        // THEN check empty list
         if list.get(vm.heap).items.is_empty() {
             return Err(ExcType::index_error_pop_empty_list());
         }
@@ -1124,13 +1109,10 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
     /// Removes the first occurrence of value. Raises ValueError if not found.
     #[pymethod(Remove)]
     fn remove<'h>(list: &HeapReadMut<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let value = args.get_one_arg("list.remove", vm.heap)?;
-        defer_drop!(value, vm);
-
+        crate::guard!(let value = args.get_one_arg("list.remove", vm.heap)?, vm);
         let mut found_idx = None;
         {
-            let iter = list.iter(vm)?;
-            defer_drop_mut!(iter, vm);
+            guard_mut!(let iter = list.iter(vm)?, vm);
             while let Some((i, item)) = iter.next_with_index(vm)? {
                 if value.py_eq(item, vm)? {
                     found_idx = Some(i);
@@ -1197,7 +1179,7 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
     #[pymethod(Index)]
     fn index<'h>(list: &HeapRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let (value, start, stop) = sequence_index_args(args, "list.index", vm)?;
-        defer_drop!(value, vm);
+        guard!(value, vm);
         // A bound's __index__ may mutate the list before the search starts.
         let len = list.get(vm.heap).items.len();
         let start = normalize_sequence_index(start, len);
@@ -1206,7 +1188,7 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
         let mut iter = list.iter(vm)?;
         // Excluded prefix entries need neither equality calls nor reference-count traffic.
         iter.index = start;
-        defer_drop_mut!(iter, vm);
+        guard_mut!(iter, vm);
         while let Some((idx, item)) = iter.next_with_index(vm)? {
             if idx >= end {
                 // No further matches possible inside [start, end).
@@ -1225,12 +1207,10 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
     /// Returns the number of occurrences of value in the list.
     #[pymethod(Count)]
     fn count<'h>(list: &HeapRead<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let value = args.get_one_arg("list.count", vm.heap)?;
-        defer_drop!(value, vm);
+        guard!(let value = args.get_one_arg("list.count", vm.heap)?, vm);
 
         let mut count: usize = 0;
-        let iter = list.iter(vm)?;
-        defer_drop_mut!(iter, vm);
+        guard_mut!(let iter = list.iter(vm)?, vm);
         while let Some(item) = iter.next(vm)? {
             if value.py_eq(item, vm)? {
                 count += 1;
@@ -1266,7 +1246,7 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
         // in place if parsing somehow allocates or drops user values that run
         // arbitrary code.
         let List { items, contains_refs } = mem::take(list.get_mut(vm.heap));
-        defer_drop_mut!(items, vm);
+        guard_mut!(items, vm);
 
         let sort_result = parse_and_sort(items, args, vm);
 
@@ -1355,7 +1335,7 @@ items";
             let FrameExit::Return(value) = vm.run_external().unwrap() else {
                 panic!("expected the sorted list");
             };
-            defer_drop!(value, vm);
+            guard!(value, vm);
             let list = value.get_as::<List>(vm.heap).unwrap();
             assert!(matches!(list.items.as_slice(), [Value::Int(1), Value::Int(2)]));
             assert!(!list.contains_refs);

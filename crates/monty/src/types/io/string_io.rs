@@ -24,8 +24,8 @@ use super::{
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
+    guard, guard_mut,
     hash::{HashValue, identity_hash},
     heap::{DropGuard, HeapData, HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
@@ -59,7 +59,7 @@ pub(crate) struct StringIo {
 
 /// `StringIO(initial_value='', newline='\n')`.
 #[derive(FromArgs)]
-#[from_args(name = "StringIO", at_most_total)]
+#[from_args(name = "StringIO", at_most_total, guarded)]
 struct StringIoArgs {
     #[from_args(default = Value::None)]
     initial_value: Value,
@@ -80,9 +80,8 @@ impl StringIo {
 
     /// A fresh, open stream from the constructor's arguments, shared with `__init__`.
     fn from_init_args(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Self> {
-        let StringIoArgs { initial_value, newline } = StringIoArgs::from_args(args, vm)?;
-        defer_drop!(initial_value, vm);
-        let newline = parse_newline(newline, vm)?;
+        guard_mut!(let StringIoArgs { initial_value, newline } = StringIoArgs::from_args(args, vm)?, vm);
+        let newline = parse_newline(newline.take(), vm)?;
         let mut stream = Self {
             newline,
             ..Self::default()
@@ -561,10 +560,7 @@ impl<'h> HeapObjectRead<'h, StringIo> {
 
     /// `write(s, /)`: returns the length of `s`, before any newline translation.
     fn write(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let text = args
-            .reject_kwargs("StringIO.write", vm.heap)?
-            .get_one_arg("StringIO.write", vm.heap)?;
-        defer_drop!(text, vm);
+        guard!(let text = args.reject_kwargs("StringIO.write", vm.heap)?.get_one_arg("StringIO.write", vm.heap)?, vm);
         self.write_value(text, vm)
     }
 
@@ -596,11 +592,10 @@ impl<'h> HeapObjectRead<'h, StringIo> {
             lines.drop_with(vm);
             return Err(ExcType::value_error_closed_file());
         }
-        let iter = lines.into_py_iter(vm)?.require_synchronous(vm)?;
-        defer_drop!(iter, vm);
+        guard!(let iter = lines.into_py_iter(vm)?.require_synchronous(vm)?, vm);
         let mut iter = iter.read(vm);
         while let Some(line) = iter.py_next(vm)? {
-            defer_drop!(line, vm);
+            guard!(line, vm);
             self.write_value(line, vm)?;
         }
         Ok(Value::None)
@@ -626,10 +621,7 @@ impl<'h> HeapObjectRead<'h, StringIo> {
 
     /// `truncate(size=None, /)`: `None` truncates at the position.
     fn truncate(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let size = args
-            .reject_kwargs("StringIO.truncate", vm.heap)?
-            .get_zero_one_arg("truncate", vm.heap)?;
-        defer_drop!(size, vm);
+        guard!(let size = args.reject_kwargs("StringIO.truncate", vm.heap)?.get_zero_one_arg("truncate", vm.heap)?, vm);
         ensure_open(self.get(vm.heap))?;
         let size = match size {
             None | Some(Value::None) => self.get(vm.heap).pos,
@@ -647,7 +639,7 @@ fn parse_newline(newline: Option<Value>, vm: &mut VM<'_>) -> RunResult<Newline> 
     let Some(newline) = newline else {
         return Ok(Newline::Lf);
     };
-    defer_drop!(newline, vm);
+    guard!(newline, vm);
     if matches!(newline, Value::None) {
         return Ok(Newline::Universal);
     }

@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     args::{ArgValues, KwargsValues},
     bytecode::VM,
-    defer_drop,
     exception_private::RunResult,
+    guard,
     heap::{HeapId, HeapRead},
     types::{
         iter::collect_owned_iterable,
@@ -55,8 +55,8 @@ pub(super) fn next<'h>(iter: &HeapRead<'h, ItertoolsIter>, vm: &mut VM<'h>) -> R
     };
     let function = starmap.function.clone_with_heap(vm.heap);
     let source = starmap.source.clone_with_heap(vm.heap);
-    defer_drop!(function, vm);
-    defer_drop!(source, vm);
+    guard!(function, vm);
+    guard!(source, vm);
 
     let Some(item) = next_source(source, vm)? else {
         return Ok(None);

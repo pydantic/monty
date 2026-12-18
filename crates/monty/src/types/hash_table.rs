@@ -46,8 +46,8 @@ use smallvec::SmallVec;
 
 use crate::{
     bytecode::VM,
-    defer_drop, defer_drop_mut,
     exception_private::{RunError, RunResult},
+    guard, guard_mut,
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapReader},
     identity::Identity,
     resource_checks::check_entry_table_growth,
@@ -686,7 +686,7 @@ impl<'h, S: TableSource<'h>> TableProbe<'h> for S {
             // Guarded before the early returns below: the deferred keys are
             // owned, and only the `candidate_indices.is_empty()` condition in
             // the predicate above keeps them empty on the `found` path.
-            defer_drop!(candidate_keys, vm);
+            guard!(candidate_keys, vm);
             if let Some(index) = found {
                 return Ok(Some(Slot(index)));
             }
@@ -744,7 +744,7 @@ fn probe_after_compare<'h>(
     // The clones keep every compared key alive so its heap slot cannot be
     // recycled into a new key that would then be skipped by identity.
     let compared: SmallVec<[Value; 2]> = already_compared.iter().map(|k| k.clone_with_heap(vm.heap)).collect();
-    defer_drop_mut!(compared, vm);
+    guard_mut!(compared, vm);
     // Identity set for O(1) seen-checks — a linear scan is quadratic over
     // a fully colliding container, all skips, before the poll below is
     // reached.
@@ -754,7 +754,7 @@ fn probe_after_compare<'h>(
         // Check before rebuilding the candidate buffers, even on the last pass.
         vm.heap.tracker().check_memory_time()?;
         let (candidate_indices, candidate_keys) = probe_candidates(source, hash, vm);
-        defer_drop!(candidate_keys, vm);
+        guard!(candidate_keys, vm);
         let mut compared_any = false;
 
         for (&candidate_index, candidate_key) in candidate_indices.iter().zip(candidate_keys.iter()) {

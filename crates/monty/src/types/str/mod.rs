@@ -28,8 +28,8 @@ use crate::{
     bytecode::{CallResult, VM},
     codecs::Codec,
     comparison::{RichCompareOp, compare_str},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, checked_type_error},
+    guard,
     hash::{HashValue, hash_python_str},
     heap::{DropGuard, DropWithContext, Heap, HeapObjectRead, HeapReader},
     identity::Identity,
@@ -70,14 +70,7 @@ impl<'h> PyStr<'h> {
     /// - `str(x)` converts x to its string representation using `py_str`
     /// - `str(b, encoding, errors)` decodes a bytes object via the codec registry
     pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-        let StrInitArgs {
-            object,
-            encoding,
-            errors,
-        } = StrInitArgs::from_args(args, vm)?;
-        defer_drop!(object, vm);
-        defer_drop!(encoding, vm);
-        defer_drop!(errors, vm);
+        guard!(let StrInitArgs { object, encoding, errors } = StrInitArgs::from_args(args, vm)?, vm);
         if encoding.is_none() && errors.is_none() {
             return match object {
                 None => Ok(Value::InternString(StringId::EMPTY)),
@@ -474,7 +467,7 @@ impl<'h> PyTrait<'h> for PyStr<'h> {
 /// `bad_arg_named` wording can't be used. `vectorcall` + `at_most_total`
 /// model `unicode_vectorcall`'s dual arity wording.
 #[derive(FromArgs)]
-#[from_args(name = "str", at_most_total, vectorcall)]
+#[from_args(name = "str", at_most_total, vectorcall, guarded)]
 struct StrInitArgs {
     #[from_args(default)]
     object: Option<Value>,
@@ -710,7 +703,7 @@ fn push_mapped(builder: &mut StringBuilder<'_>, mapped: &Value, vm: &VM<'_>) -> 
 /// CPython parses it with `PyArg_UnpackTuple` (the arity wording) after clinic-converting `y` and `z` to `str`
 /// (the `bad_arg` wording). It is a static method, so `kwarg_error_name` reports `str.maketrans()`.
 #[derive(FromArgs)]
-#[from_args(name = "maketrans", style = unpack, bad_arg, kwarg_error_name = "str.maketrans")]
+#[from_args(name = "maketrans", style = unpack, bad_arg, kwarg_error_name = "str.maketrans", guarded)]
 struct MaketransArgs {
     #[from_args(pos_only)]
     x: Value,
@@ -786,10 +779,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
 
     #[pymethod(DunderFormat)]
     fn __format__(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let spec = args
-            .reject_kwargs("str.__format__", vm.heap)?
-            .get_one_arg("str.__format__", vm.heap)?;
-        defer_drop!(spec, vm);
+        guard!(let spec = args.reject_kwargs("str.__format__", vm.heap)?.get_one_arg("str.__format__", vm.heap)?, vm);
         let Some(spec) = spec.as_str(vm) else {
             let name = spec.py_type_name_ref(vm);
             return checked_type_error(vm, format_args!("__format__() argument must be str, not {name}"));
@@ -806,8 +796,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
             args.drop_with(vm);
             return Err(ExcType::type_error_no_kwargs("str.translate"));
         }
-        let table = args.get_one_arg("str.translate", vm.heap)?;
-        defer_drop!(table, vm);
+        guard!(let table = args.get_one_arg("str.translate", vm.heap)?, vm);
         let tracker = vm.heap.tracker();
         let text = copy_format_template(s.as_str(vm), tracker)?;
         let mut builder = StringBuilder::with_capacity(text.len(), tracker)?;
@@ -821,7 +810,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
                 Err(RunError::Exc(raise)) if Type::from(raise.exc.exc_type()).is_subclass_of(Type::LookupError) => None,
                 Err(error) => return Err(error),
             };
-            defer_drop!(mapped, vm);
+            guard!(mapped, vm);
             match mapped {
                 Some(mapped) => push_mapped(&mut builder, mapped, vm)?,
                 None => builder.push(c)?,
@@ -833,10 +822,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
 
     #[pystaticmethod(Maketrans)]
     fn maketrans(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        let MaketransArgs { x, y, z } = MaketransArgs::from_args(args, vm)?;
-        defer_drop!(x, vm);
-        defer_drop!(y, vm);
-        defer_drop!(z, vm);
+        guard!(let MaketransArgs { x, y, z } = MaketransArgs::from_args(args, vm)?, vm);
         let pairs = match y {
             Some(y) => {
                 let from = x.as_str(vm).ok_or_else(ExcType::type_error_maketrans_first_str)?;
@@ -1182,8 +1168,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     /// Otherwise, return a copy of the original string.
     #[pymethod(Removeprefix)]
     fn removeprefix(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let prefix_value = args.get_one_arg("str.removeprefix", vm.heap)?;
-        defer_drop!(prefix_value, vm);
+        guard!(let prefix_value = args.get_one_arg("str.removeprefix", vm.heap)?, vm);
         let prefix = extract_string_arg(prefix_value, vm)?;
 
         let s = s.as_str(vm);
@@ -1197,8 +1182,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     /// Otherwise, return a copy of the original string.
     #[pymethod(Removesuffix)]
     fn removesuffix(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let suffix_value = args.get_one_arg("str.removesuffix", vm.heap)?;
-        defer_drop!(suffix_value, vm);
+        guard!(let suffix_value = args.get_one_arg("str.removesuffix", vm.heap)?, vm);
         let suffix = extract_string_arg(suffix_value, vm)?;
 
         let s = s.as_str(vm);
@@ -1304,8 +1288,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     /// containing the part before the separator, the separator itself, and the part after.
     #[pymethod(Partition)]
     fn partition(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let sep_value = args.get_one_arg("str.partition", vm.heap)?;
-        defer_drop!(sep_value, vm);
+        guard!(let sep_value = args.get_one_arg("str.partition", vm.heap)?, vm);
         let sep = extract_string_arg(sep_value, vm)?;
 
         if sep.is_empty() {
@@ -1331,8 +1314,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     /// containing the part before the separator, the separator itself, and the part after.
     #[pymethod(Rpartition)]
     fn rpartition(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let sep_value = args.get_one_arg("str.rpartition", vm.heap)?;
-        defer_drop!(sep_value, vm);
+        guard!(let sep_value = args.get_one_arg("str.rpartition", vm.heap)?, vm);
         let sep = extract_string_arg(sep_value, vm)?;
 
         if sep.is_empty() {
@@ -1358,9 +1340,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     /// If count is given, only the first count occurrences are replaced.
     #[pymethod(Replace)]
     fn replace(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let ReplaceArgs { old, new, count } = ReplaceArgs::from_args(args, vm)?;
-        defer_drop!(old, vm);
-        defer_drop!(new, vm);
+        guard!(let ReplaceArgs { old, new, count } = ReplaceArgs::from_args(args, vm)?, vm);
         let old = old.as_str(vm);
         let new = new.as_str(vm);
         let s = s.as_str(vm);
@@ -1462,8 +1442,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     /// string of length width. A sign prefix is handled correctly.
     #[pymethod(Zfill)]
     fn zfill(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let width_value = args.get_one_arg("str.zfill", vm.heap)?;
-        defer_drop!(width_value, vm);
+        guard!(let width_value = args.get_one_arg("str.zfill", vm.heap)?, vm);
         let width_i64 = extract_int_arg(width_value, vm)?;
 
         // Safe cast: treat negative as 0, saturate large positive values
@@ -1516,10 +1495,10 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         let tabsize = match tabsize {
             None => 8,
             Some(val) => {
-                // `defer_drop!` rather than a trailing `drop_with`: the conversion
+                // `guard!` rather than a trailing `drop_with`: the conversion
                 // raises for anything outside C `int`, and that `?` would otherwise
                 // leave `val`'s reference behind.
-                defer_drop!(val, vm);
+                guard!(val, vm);
                 // A negative tabsize expands to nothing, as CPython's `<= 0` test does.
                 usize::try_from(extract_c_int_arg(val, vm)?).unwrap_or(0)
             }
@@ -1571,8 +1550,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     #[pymethod(FormatMap)]
     fn format_map(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let args = args.reject_kwargs("str.format_map", vm.heap)?;
-        let mapping = args.get_one_arg("str.format_map", vm.heap)?;
-        defer_drop!(mapping, vm);
+        guard!(let mapping = args.get_one_arg("str.format_map", vm.heap)?, vm);
         let template = copy_format_template(s.as_str(vm), vm.heap.tracker())?;
         str_format_map(&template, mapping, vm)
     }
@@ -1586,9 +1564,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
     /// the handler to do.
     #[pymethod(Encode)]
     fn encode(s: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let EncodeArgs { encoding, errors } = EncodeArgs::from_args(args, vm)?;
-        defer_drop!(encoding, vm);
-        defer_drop!(errors, vm);
+        guard!(let EncodeArgs { encoding, errors } = EncodeArgs::from_args(args, vm)?, vm);
         let encoding = encoding.as_ref().map_or("utf-8", |e| e.as_str(vm));
         let errors = errors.as_ref().map_or("strict", |e| e.as_str(vm));
 
@@ -1660,8 +1636,7 @@ fn str_join<'h>(separator: &PyStr<'h>, iterable: Value, vm: &mut VM<'h>) -> RunR
         iterable.drop_with(vm);
         return Err(ExcType::type_error_join_not_iterable());
     }
-    let iter = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
-    defer_drop!(iter, vm);
+    guard!(let iter = iterable.into_py_iter(vm)?.require_synchronous(vm)?, vm);
     let mut iter = iter.read(vm);
 
     let mut result = StringBuilder::new(vm.heap.tracker());
@@ -1669,7 +1644,7 @@ fn str_join<'h>(separator: &PyStr<'h>, iterable: Value, vm: &mut VM<'h>) -> RunR
     let mut char_len = Some(0);
 
     while let Some(item) = iter.py_next(vm)? {
-        defer_drop!(item, vm);
+        guard!(item, vm);
         let text =
             PyStr::from_value(item, vm).ok_or_else(|| ExcType::type_error_join_item(index, &item.py_type_name(vm)))?;
         if index > 0 {
@@ -1718,8 +1693,7 @@ fn str_starts_ends_with<'h>(
     args: ArgValues,
     vm: &mut VM<'h>,
 ) -> RunResult<Value> {
-    let pos = args.into_pos_only(method, vm.heap)?;
-    defer_drop!(pos, vm);
+    guard!(let pos = args.into_pos_only(method, vm.heap)?, vm);
     let [affix, rest @ ..] = pos.as_slice() else {
         return Err(ExcType::type_error_at_least(method, 1, 0));
     };
@@ -1794,8 +1768,7 @@ fn parse_search_args<'h>(
     args: ArgValues,
     vm: &mut VM<'h>,
 ) -> RunResult<(String, SearchRange)> {
-    let pos = args.into_pos_only(method, vm.heap)?;
-    defer_drop!(pos, vm);
+    guard!(let pos = args.into_pos_only(method, vm.heap)?, vm);
     match pos.as_slice() {
         [sub_value, bounds @ ..] if bounds.len() <= 2 => {
             let sub = extract_string_arg(sub_value, vm)?;
@@ -1860,7 +1833,7 @@ fn parse_strip_arg(method: &str, args: ArgValues, vm: &mut VM<'_>) -> RunResult<
         None => Ok(None),
         Some(Value::None) => Ok(None), // Explicit None means default whitespace
         Some(v) => {
-            defer_drop!(v, vm);
+            guard!(v, vm);
             let result = extract_string_arg(v, vm)?;
             Ok(Some(result))
         }
@@ -1879,8 +1852,8 @@ fn parse_strip_arg(method: &str, args: ArgValues, vm: &mut VM<'_>) -> RunResult<
 /// `maxsplit` is always coerced to `i64` via `extract_int_arg`. Each argument
 /// is dropped on every path so refcounts stay balanced.
 fn coerce_split_args(sep: Value, maxsplit: Value, vm: &mut VM<'_>) -> RunResult<(Option<String>, i64)> {
-    defer_drop!(sep, vm);
-    defer_drop!(maxsplit, vm);
+    guard!(sep, vm);
+    guard!(maxsplit, vm);
     let sep = match sep {
         Value::None => None,
         _ => Some(
@@ -2035,7 +2008,7 @@ impl FromValue for ReplaceCount {
 /// Python 3.13 promoted `count` from positional-only to
 /// positional-or-keyword, hence the un-annotated default.
 #[derive(FromArgs)]
-#[from_args(name = "replace", at_most_total, bad_arg)]
+#[from_args(name = "replace", at_most_total, bad_arg, guarded)]
 struct ReplaceArgs {
     #[from_args(pos_only)]
     old: StrArg,
@@ -2047,8 +2020,7 @@ struct ReplaceArgs {
 
 /// Parses arguments for justify methods (center, ljust, rjust).
 fn parse_justify_args(method: &str, args: ArgValues, vm: &mut VM<'_>) -> RunResult<(usize, char)> {
-    let pos = args.into_pos_only(method, vm.heap)?;
-    defer_drop!(pos, vm);
+    guard!(let pos = args.into_pos_only(method, vm.heap)?, vm);
 
     match pos.as_slice() {
         [width_value] => {
@@ -2098,7 +2070,7 @@ struct ExpandtabsArgs {
 /// out naturally because `Option<StrArg>::from_value` delegates to
 /// `StrArg::from_value` and rejects `Value::None`.
 #[derive(FromArgs)]
-#[from_args(name = "encode", at_most_total, bad_arg_named)]
+#[from_args(name = "encode", at_most_total, bad_arg_named, guarded)]
 struct EncodeArgs {
     #[from_args(default)]
     encoding: Option<StrArg>,
@@ -2143,7 +2115,7 @@ mod tests {
     use super::*;
     use crate::{
         builtins::{BuiltinsFunctions, BuiltinsFunctionsExt},
-        defer_drop_mut,
+        guard_mut,
         heap::TrackedHeap,
         py_attrs::AttrDef,
         run::{Program, SessionTables},
@@ -2168,7 +2140,7 @@ mod tests {
                     Value::InlineString(InlineStr::new(text).unwrap()),
                     allocate_string_on_heap(text, vm.heap),
                 ];
-                defer_drop!(values, vm);
+                guard!(values, vm);
                 for value in values {
                     let string = PyStr::from_value(value, vm).unwrap();
                     let expected_hash = Some(hash_python_str(text));
@@ -2186,8 +2158,7 @@ mod tests {
                         assert_eq!(read.py_eq_impl(value, vm).unwrap(), Some(true));
                         assert!(!read.py_iadd_impl(&Value::Int(1), vm).unwrap());
                         assert!(read.py_next(vm).is_err());
-                        let converted = value.py_value(vm).py_str(vm).unwrap();
-                        defer_drop!(converted, vm);
+                        guard!(let converted = value.py_value(vm).py_str(vm).unwrap(), vm);
                         assert!(Identity::new(converted) == Identity::new(value));
                     }
 
@@ -2198,7 +2169,7 @@ mod tests {
                     .unwrap()
                     .require_synchronous(vm)
                     .unwrap();
-                    defer_drop_mut!(iterator, vm);
+                    guard_mut!(iterator, vm);
                     let expected_type = if text.is_ascii() {
                         Type::StrAsciiIterator
                     } else {
@@ -2207,7 +2178,7 @@ mod tests {
                     assert_eq!(iterator.py_type(vm), expected_type);
                     let mut actual = String::new();
                     while let Some(character) = iterator.read(vm).py_next(vm).unwrap() {
-                        defer_drop!(character, vm);
+                        guard!(character, vm);
                         actual.push_str(character.as_str(vm).unwrap());
                     }
                     assert_eq!(actual, text);
@@ -2228,8 +2199,7 @@ mod tests {
                 (["abcdefghijklmnop", "é", "x", "y"], "abcdefghijklmnopéxy"),
             ] {
                 let mut fragments = fragments.into_iter();
-                let value = Value::from_str_fragments(&mut fragments, None, vm.heap).unwrap();
-                defer_drop!(value, vm);
+                guard!(let value = Value::from_str_fragments(&mut fragments, None, vm.heap).unwrap(), vm);
                 assert_eq!(
                     matches!(value, Value::InlineString(_)),
                     expected.len() <= InlineStr::CAPACITY
@@ -2252,13 +2222,10 @@ mod tests {
                 ("abcdefghijklmnop", "é", "abcdefghijklmnopé"),
                 ("é", "abcdefghijklmnop", "éabcdefghijklmnop"),
             ] {
-                let left = allocate_string_on_heap(left, vm.heap);
-                defer_drop!(left, vm);
-                let right = Value::from_str(right, vm.heap);
-                defer_drop!(right, vm);
+                guard!(let left = allocate_string_on_heap(left, vm.heap), vm);
+                guard!(let right = Value::from_str(right, vm.heap), vm);
                 let left = PyStr::from_value(left, vm).unwrap();
-                let result = left.py_add_impl(right, vm).unwrap().unwrap();
-                defer_drop!(result, vm);
+                guard!(let result = left.py_add_impl(right, vm).unwrap().unwrap(), vm);
                 assert_eq!(result.as_str(vm), Some(expected));
                 let text = PyStr::from_value(result, vm).unwrap();
                 assert_eq!(
@@ -2268,8 +2235,7 @@ mod tests {
                 assert_eq!(text.is_ascii(vm), expected.is_ascii());
                 assert_eq!(matches!(result, Value::InlineString(_)), expected.len() <= 15);
 
-                let unsupported = left.py_add_impl(&Value::Int(1), vm).unwrap();
-                defer_drop!(unsupported, vm);
+                guard!(let unsupported = left.py_add_impl(&Value::Int(1), vm).unwrap(), vm);
                 assert!(unsupported.is_none());
             }
         });
@@ -2281,8 +2247,7 @@ mod tests {
         let mut tables = SessionTables::default();
         let program = Program::for_tests();
         program.with_test_vm(&mut heap, &mut tables, |vm| {
-            let value = allocate_string_on_heap("a".repeat(128 * 1024), vm.heap);
-            defer_drop!(value, vm);
+            guard!(let value = allocate_string_on_heap("a".repeat(128 * 1024), vm.heap), vm);
             let text = PyStr::from_value(value, vm).unwrap();
             assert_eq!(text.known_char_len(vm), None);
             let start = Anchor { character: 0, byte: 0 };
@@ -2300,8 +2265,7 @@ mod tests {
         let program = Program::for_tests();
         heap.tracker.on_execution_start();
         program.with_test_vm(&mut heap, &mut tables, |vm| {
-            let value = allocate_string_on_heap("é".repeat(48_000), vm.heap);
-            defer_drop!(value, vm);
+            guard!(let value = allocate_string_on_heap("é".repeat(48_000), vm.heap), vm);
             for (method, args) in [
                 (StaticStrings::DunderLen, ArgValues::Empty),
                 (
@@ -2328,8 +2292,7 @@ mod tests {
         let program = Program::for_tests();
         heap.tracker.on_execution_start();
         program.with_test_vm(&mut heap, &mut tables, |vm| {
-            let value = allocate_string_on_heap("é🐍".repeat(32_768), vm.heap);
-            defer_drop!(value, vm);
+            guard!(let value = allocate_string_on_heap("é🐍".repeat(32_768), vm.heap), vm);
             let args = ArgValues::One(value.clone_with_heap(vm.heap));
             assert!(matches!(
                 BuiltinsFunctions::Len.call(vm, args),
@@ -2348,8 +2311,7 @@ mod tests {
         let program = Program::for_tests();
         heap.tracker.on_execution_start();
         program.with_test_vm(&mut heap, &mut tables, |vm| {
-            let value = allocate_string_on_heap("é🐍".repeat(32_768), vm.heap);
-            defer_drop!(value, vm);
+            guard!(let value = allocate_string_on_heap("é🐍".repeat(32_768), vm.heap), vm);
             let text = PyStr::from_value(value, vm).unwrap();
             assert_eq!(text.character_at(0, vm).unwrap(), Some('é'));
             assert_eq!(text.character_at(-1, vm).unwrap(), Some('🐍'));
@@ -2409,8 +2371,7 @@ mod tests {
         let program = Program::for_tests();
         heap.tracker.on_execution_start();
         program.with_test_vm(&mut heap, &mut tables, |vm| {
-            let value = allocate_string_on_heap("é".repeat(48_000), vm.heap);
-            defer_drop!(value, vm);
+            guard!(let value = allocate_string_on_heap("é".repeat(48_000), vm.heap), vm);
             let text = PyStr::from_value(value, vm).unwrap();
             assert!(!text.is_ascii(vm));
             let origin = Anchor { character: 0, byte: 0 };
@@ -2424,7 +2385,7 @@ mod tests {
                 HeapStr::with_char_len("é".repeat(80_000).into_boxed_str(), 80_000),
                 vm.heap,
             );
-            defer_drop!(value, vm);
+            guard!(value, vm);
             let text = PyStr::from_value(value, vm).unwrap();
             let (start, end) = text.byte_range(32_760, 32_800, vm).unwrap();
             assert_eq!((start.character, start.byte, end), (32_760, 65_520, 65_600));
@@ -2446,10 +2407,8 @@ mod tests {
         let program = Program::for_tests();
         program.with_test_vm(&mut heap, &mut tables, |vm| {
             for known in [false, true] {
-                let value = allocate_string_on_heap("é".repeat(16), vm.heap);
-                defer_drop!(value, vm);
-                let separator = allocate_string_on_heap("β".repeat(8), vm.heap);
-                defer_drop!(separator, vm);
+                guard!(let value = allocate_string_on_heap("é".repeat(16), vm.heap), vm);
+                guard!(let separator = allocate_string_on_heap("β".repeat(8), vm.heap), vm);
                 let text = PyStr::from_value(value, vm).unwrap();
                 let separator = PyStr::from_value(separator, vm).unwrap();
                 if known {
@@ -2460,8 +2419,7 @@ mod tests {
                     vec![value.clone_with_heap(vm.heap), value.clone_with_heap(vm.heap)],
                     vm.heap,
                 );
-                let result = str_join(&separator, iterable, vm).unwrap();
-                defer_drop!(result, vm);
+                guard!(let result = str_join(&separator, iterable, vm).unwrap(), vm);
                 let joined = PyStr::from_value(result, vm).unwrap();
                 assert_eq!(text.known_char_len(vm), known.then_some(16));
                 assert_eq!(separator.known_char_len(vm), known.then_some(8));
@@ -2552,7 +2510,7 @@ mod tests {
                     ]
                 })
                 .collect();
-            defer_drop!(values, vm);
+            guard!(values, vm);
 
             for lhs in values {
                 for rhs in values {
@@ -2571,11 +2529,9 @@ mod tests {
                         RichCompareOp::Ge,
                     ] {
                         let expected = op.apply(Some(order)).py_bool_sync(vm).unwrap();
-                        let result = view.py_richcompare_impl(rhs, op, vm).unwrap();
-                        defer_drop!(result, vm);
+                        guard!(let result = view.py_richcompare_impl(rhs, op, vm).unwrap(), vm);
                         assert!(matches!(result, Value::Bool(value) if *value == expected));
-                        let result = lhs.py_richcompare_impl(rhs, op, vm).unwrap();
-                        defer_drop!(result, vm);
+                        guard!(let result = lhs.py_richcompare_impl(rhs, op, vm).unwrap(), vm);
                         assert!(matches!(result, Value::Bool(value) if *value == expected));
                     }
                 }
@@ -2598,7 +2554,7 @@ mod tests {
                 Value::from_str("abcdefghijklmno", vm.heap),
                 allocate_string_on_heap("abcdefghijklmno", vm.heap),
             ];
-            defer_drop!(values, vm);
+            guard!(values, vm);
 
             for value in values {
                 let view = PyStr::from_value(value, vm).unwrap();
@@ -2607,12 +2563,10 @@ mod tests {
                 assert_eq!(view.py_eq_impl(&Value::Int(7), vm).unwrap(), None);
 
                 let text = view.as_str(vm).to_owned();
-                let equal = allocate_string_on_heap(text.clone(), vm.heap);
-                defer_drop!(equal, vm);
+                guard!(let equal = allocate_string_on_heap(text.clone(), vm.heap), vm);
                 assert_eq!(view.py_eq_impl(equal, vm).unwrap(), Some(true));
 
-                let copied = view.py_str(vm).unwrap();
-                defer_drop!(copied, vm);
+                guard!(let copied = view.py_str(vm).unwrap(), vm);
                 assert_eq!(copied.as_str(vm), Some(text.as_str()));
                 assert!(Identity::new(copied) == Identity::new(value));
             }

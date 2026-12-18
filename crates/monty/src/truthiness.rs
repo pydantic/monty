@@ -6,9 +6,9 @@ use crate::{
     args::ArgValues,
     builtins::BuiltinsFunctions,
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
+    guard,
     heap::{HeapObjectRead, HeapReadOutput},
     types::{
         Type, descriptor,
@@ -121,9 +121,7 @@ pub(crate) fn call_helper(function: FrozenFunctions, args: ArgValues, vm: &mut V
     match function {
         FrozenFunctions::BindTruthHook => bind_hook(args, vm),
         FrozenFunctions::InvokeBoolHook => {
-            let (method, receiver) = args.get_two_args("invoke __bool__", vm.heap)?;
-            defer_drop!(receiver, vm);
-            defer_drop!(method, vm);
+            guard!(let (method, receiver) = args.get_two_args("invoke __bool__", vm.heap)?, vm);
             if matches!(method, Value::None) {
                 Err(ExcType::type_error_not_boolean(&receiver.py_type_name(vm)))
             } else {
@@ -134,8 +132,7 @@ pub(crate) fn call_helper(function: FrozenFunctions, args: ArgValues, vm: &mut V
             validate_hook_result(function, args, vm).map(CallResult::Value)
         }
         FrozenFunctions::Index | FrozenFunctions::ValidateLength => {
-            let value = args.get_one_arg("length conversion", vm.heap)?;
-            defer_drop!(value, vm);
+            guard!(let value = args.get_one_arg("length conversion", vm.heap)?, vm);
             if function == FrozenFunctions::Index {
                 value.py_index(vm)
             } else if matches!(value, Value::Int(n) if *n < 0) || value.as_long_int(vm).is_some_and(Signed::is_negative)
@@ -153,9 +150,7 @@ pub(crate) fn call_helper(function: FrozenFunctions, args: ArgValues, vm: &mut V
 
 /// Binds a class-only protocol method without invoking it.
 fn bind_hook(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-    let (receiver, name) = args.get_two_args("bind truth hook", vm.heap)?;
-    defer_drop!(receiver, vm);
-    defer_drop!(name, vm);
+    guard!(let (receiver, name) = args.get_two_args("bind truth hook", vm.heap)?, vm);
     let Some(HeapReadOutput::Instance(instance)) = receiver.read_heap(vm) else {
         unreachable!("only user instances need protocol wrappers")
     };
@@ -163,21 +158,21 @@ fn bind_hook(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
     let name = name.as_str(vm).expect("hook names are strings");
     let member =
         class_member(class, name, vm).ok_or_else(|| ExcType::attribute_error(receiver.py_type_name(vm), name))?;
-    defer_drop!(member, vm);
+    guard!(member, vm);
     descriptor::get(member, Some(instance.id()), class, vm)
 }
 
 /// Checks the completed hook result without re-entering its protocol.
 fn validate_hook_result(function: FrozenFunctions, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     let (result, receiver) = args.get_two_args("truth protocol", vm.heap)?;
-    defer_drop!(receiver, vm);
+    guard!(receiver, vm);
     if function == FrozenFunctions::ValidateIndex {
         let owner = receiver.py_type_name(vm);
         validate_int_result(result, "__index__", &owner, vm)
     } else if matches!(result, Value::Bool(_)) {
         Ok(result)
     } else {
-        defer_drop!(result, vm);
+        guard!(result, vm);
         Err(ExcType::type_error_bad_dunder_return(
             receiver.py_type_name(vm),
             "__bool__",

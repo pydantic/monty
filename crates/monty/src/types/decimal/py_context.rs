@@ -20,8 +20,8 @@ use crate::{
     args::{ArgValues, FromArgs},
     builtins::Builtins,
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
+    guard,
     hash::{HashValue, identity_hash},
     heap::{DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadMut},
     py_attrs::PyAttrs,
@@ -167,8 +167,7 @@ pub(crate) fn getcontext(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
 /// `decimal.setcontext(context)`.
 pub(crate) fn setcontext(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let value = args.get_one_arg("_decimal.setcontext", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(let value = args.get_one_arg("_decimal.setcontext", vm.heap)?, vm);
     let id = as_context(value, vm).ok_or_else(|| ExcType::type_error("argument must be a context"))?;
     set_current(vm, id);
     Ok(Value::None)
@@ -176,7 +175,7 @@ pub(crate) fn setcontext(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
 /// Arguments of `decimal.localcontext(ctx=None, **kwargs)`.
 #[derive(FromArgs)]
-#[from_args(name = "localcontext", style = c)]
+#[from_args(name = "localcontext", style = c, guarded)]
 struct LocalContextArgs {
     #[from_args(default = Value::None)]
     ctx: Value,
@@ -202,26 +201,23 @@ struct LocalContextArgs {
 /// `ctx` (or of the current context), with the given attributes changed, for the
 /// duration of a `with` block.
 pub(crate) fn localcontext(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let LocalContextArgs {
-        ctx,
-        prec,
-        rounding,
-        emin,
-        emax,
-        capitals,
-        clamp,
-        flags,
-        traps,
-    } = LocalContextArgs::from_args(args, vm)?;
-    let fields = [prec, rounding, emin, emax, capitals, clamp, flags, traps];
-    defer_drop!(fields, vm);
-    defer_drop!(ctx, vm);
-    let source = if matches!(ctx, Value::None) {
+    guard!(let args = LocalContextArgs::from_args(args, vm)?, vm);
+    let source = if matches!(args.ctx, Value::None) {
         current_context(vm)
     } else {
-        as_context(ctx, vm).ok_or_else(|| ExcType::type_error("optional argument must be a context"))?
+        as_context(&args.ctx, vm).ok_or_else(|| ExcType::type_error("optional argument must be a context"))?
     };
     let mut settings = settings_of(vm, source);
+    let fields = [
+        &args.prec,
+        &args.rounding,
+        &args.emin,
+        &args.emax,
+        &args.capitals,
+        &args.clamp,
+        &args.flags,
+        &args.traps,
+    ];
     apply_fields(&mut settings, fields, vm)?;
     let local = vm.heap.allocate(HeapData::DecimalContext(settings));
     let manager = ContextManager { local, saved: None };
@@ -230,7 +226,7 @@ pub(crate) fn localcontext(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value>
 
 /// Arguments of `decimal.Context(...)`.
 #[derive(FromArgs)]
-#[from_args(name = "Context", style = c_named)]
+#[from_args(name = "Context", style = c_named, guarded)]
 struct ContextArgs {
     #[from_args(default = Value::None)]
     prec: Value,
@@ -253,29 +249,27 @@ struct ContextArgs {
 /// `decimal.Context(prec=None, rounding=None, Emin=None, Emax=None, capitals=None,
 /// clamp=None, flags=None, traps=None)`: a new context starting from `DefaultContext`.
 pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let ContextArgs {
-        prec,
-        rounding,
-        emin,
-        emax,
-        capitals,
-        clamp,
-        flags,
-        traps,
-    } = ContextArgs::from_args(args, vm)?;
-    let fields = [prec, rounding, emin, emax, capitals, clamp, flags, traps];
-    defer_drop!(fields, vm);
+    guard!(let args = ContextArgs::from_args(args, vm)?, vm);
     let default = template_id(vm, Template::Default);
     let mut settings = settings_of(vm, default);
     settings.flags = Conditions::EMPTY;
+    let fields = [
+        &args.prec,
+        &args.rounding,
+        &args.emin,
+        &args.emax,
+        &args.capitals,
+        &args.clamp,
+        &args.flags,
+        &args.traps,
+    ];
     apply_fields(&mut settings, fields, vm)?;
     Ok(Value::allocate(settings, vm.heap))
 }
 
 /// `decimal.IEEEContext(bits)`: the context of an IEEE 754 decimal interchange format.
 pub(crate) fn ieee_context(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let bits = args.get_one_arg("IEEEContext", vm.heap)?;
-    defer_drop!(bits, vm);
+    guard!(let bits = args.get_one_arg("IEEEContext", vm.heap)?, vm);
     let bits = match bits {
         Value::Int(n) => *n,
         Value::Bool(b) => i64::from(*b),
@@ -304,7 +298,7 @@ pub(crate) fn ieee_context(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value>
 pub(crate) const IEEE_CONTEXT_MAX_BITS: i64 = 512;
 
 /// Applies the eight `Context(...)` / `localcontext(...)` arguments, skipping `None`.
-fn apply_fields(settings: &mut DecContext, fields: &[Value; 8], vm: &mut VM<'_>) -> RunResult<()> {
+fn apply_fields(settings: &mut DecContext, fields: [&Value; 8], vm: &mut VM<'_>) -> RunResult<()> {
     for (field, value) in ContextField::CONSTRUCTOR_ORDER.into_iter().zip(fields) {
         if !matches!(value, Value::None) {
             match field {
@@ -433,7 +427,7 @@ fn signal_of(value: &Value) -> Option<Signal> {
 fn signal_set_arg(value: &Value, vm: &mut VM<'_>) -> RunResult<Conditions> {
     if let Some(list) = value.get_as::<List>(vm.heap) {
         let items: Vec<Value> = list.items().cloned(vm.heap).collect();
-        defer_drop!(items, vm);
+        guard!(items, vm);
         let mut set = Conditions::EMPTY;
         for item in items {
             set.set_signal(signal_key(item)?, true);
@@ -460,7 +454,7 @@ fn signal_dict_arg(value: &Value, vm: &mut VM<'_>) -> RunResult<Conditions> {
                 .iter()
                 .map(|(k, v)| (k.clone_with_heap(vm.heap), v.clone_with_heap(vm.heap)))
                 .collect();
-            defer_drop!(pairs, vm);
+            guard!(pairs, vm);
             let mut set = Conditions::EMPTY;
             let mut seen = Conditions::EMPTY;
             for (key, flag) in pairs {
@@ -526,7 +520,7 @@ impl<'h> HeapObjectRead<'h, DecContext> {
 impl<'h> HeapReadMut<'h, DecContext> {
     /// Validate the new settings before changing the live context.
     fn set_field(&self, field: ContextField, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
-        defer_drop!(value, vm);
+        guard!(value, vm);
         let mut settings = *self.get(vm.heap);
         match field {
             ContextField::Flags => settings.flags = signal_dict_arg(value, vm)?,
@@ -598,16 +592,14 @@ impl<'h> HeapObjectRead<'h, SignalDict> {
             _ => None,
         };
         if let Some(pairs) = pairs {
-            defer_drop!(pairs, vm);
+            guard!(pairs, vm);
             for (key, flag) in pairs {
                 self.set(signal_key(key)?, flag.py_bool_sync(vm)?, vm);
             }
         } else {
-            let items = collect_iterable(other, vm)?;
-            defer_drop!(items, vm);
+            guard!(let items = collect_iterable(other, vm)?, vm);
             for item in items {
-                let pair = collect_iterable(item, vm)?;
-                defer_drop!(pair, vm);
+                guard!(let pair = collect_iterable(item, vm)?, vm);
                 let [key, flag] = pair.as_slice() else {
                     return Err(ExcType::unpack_size_error(2, pair.len()));
                 };
@@ -724,8 +716,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, SignalDict> {
     }
 
     fn py_setitem(&mut self, key: Value, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
-        defer_drop!(key, vm);
-        defer_drop!(value, vm);
+        guard!(key, vm);
+        guard!(value, vm);
         let signal = signal_key(key)?;
         let on = value.py_bool_sync(vm)?;
         self.set(signal, on, vm);
@@ -741,8 +733,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, SignalDict> {
     }
 
     fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        let keys = self.listing(SignalDictPart::Keys, vm);
-        defer_drop!(keys, vm);
+        guard!(let keys = self.listing(SignalDictPart::Keys, vm), vm);
         keys.py_iter(vm)
     }
 }
@@ -1328,7 +1319,7 @@ impl<'heap> PyAttrs<'heap> for PySignalDictImpl {
     #[pymethod(Get)]
     fn get<'h>(value: &HeapObjectRead<'h, SignalDict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let (key, default) = args.get_one_two_args("get", vm.heap)?;
-        defer_drop!(key, vm);
+        guard!(key, vm);
         Ok(match signal_of(key) {
             Some(signal) => {
                 default.drop_with(vm);
@@ -1341,7 +1332,7 @@ impl<'heap> PyAttrs<'heap> for PySignalDictImpl {
     #[pymethod(Update)]
     fn update<'h>(value: &mut HeapObjectRead<'h, SignalDict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         if let Some(other) = args.get_zero_one_arg("update", vm.heap)? {
-            defer_drop!(other, vm);
+            guard!(other, vm);
             value.update(other, vm)?;
         }
         Ok(Value::None)

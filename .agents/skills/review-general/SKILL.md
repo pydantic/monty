@@ -13,7 +13,7 @@ git diff origin/main...HEAD
 Read the changed files in full — a hunk is rarely enough to judge correctness. Look for:
 
 - **Bugs** — logic errors, `DropWithContext` values not released on every exit path (the
-    fix is `defer_drop!`/`DropGuard`, not more `drop_with` calls), borrow/aliasing
+    fix is `guard!`/`DropGuard`, not more `drop_with` calls), borrow/aliasing
     mistakes, unhandled error paths.
 - **CPython divergence** — different results, exception types or messages, missing
     attributes. Check anything you're unsure of with `python-playground`.

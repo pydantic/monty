@@ -16,8 +16,8 @@ use crate::{
         TaskFutureState, WaitFuture, WaitFutureState,
     },
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcTypeExt, ExceptionValue, RunResult},
+    guard,
     hash::HashValue,
     heap::{HeapId, HeapItem, HeapObjectRead},
     intern::FunctionId,
@@ -565,7 +565,7 @@ fn call_def(
     args: ArgValues,
     vm: &mut VM<'_>,
 ) -> RunResult<CallResult> {
-    defer_drop!(defaults, vm);
+    guard!(defaults, vm);
     vm.call_def_function(func_id, cells, defaults, globals, args)
 }
 
@@ -616,16 +616,14 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Closure> {
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let closure = self.get(vm.heap);
         let (func_id, globals) = (closure.func_id, closure.globals);
-        let defaults = clone_defaults_for_attr(&closure.defaults, attr.as_str(vm), vm);
-        defer_drop!(defaults, vm);
+        guard!(let defaults = clone_defaults_for_attr(&closure.defaults, attr.as_str(vm), vm), vm);
         annotations::function_getattr(func_id, globals, defaults, attr, vm).transpose()
     }
 
     fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
         let closure = self.get(vm.heap);
         let (func_id, globals) = (closure.func_id, closure.globals);
-        let defaults = clone_defaults_for_attr(&closure.defaults, attr.as_str(vm), vm);
-        defer_drop!(defaults, vm);
+        guard!(let defaults = clone_defaults_for_attr(&closure.defaults, attr.as_str(vm), vm), vm);
         annotations::function_call_attr(func_id, globals, defaults, attr, args, vm)
             .unwrap_or_else(|| Err(ExcType::attribute_error("function", attr.as_str(vm))))
     }
@@ -664,16 +662,14 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, FunctionDefaults> {
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let function = self.get(vm.heap);
         let (func_id, globals) = (function.func_id, function.globals);
-        let defaults = clone_defaults_for_attr(&function.defaults, attr.as_str(vm), vm);
-        defer_drop!(defaults, vm);
+        guard!(let defaults = clone_defaults_for_attr(&function.defaults, attr.as_str(vm), vm), vm);
         annotations::function_getattr(func_id, globals, defaults, attr, vm).transpose()
     }
 
     fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
         let function = self.get(vm.heap);
         let (func_id, globals) = (function.func_id, function.globals);
-        let defaults = clone_defaults_for_attr(&function.defaults, attr.as_str(vm), vm);
-        defer_drop!(defaults, vm);
+        guard!(let defaults = clone_defaults_for_attr(&function.defaults, attr.as_str(vm), vm), vm);
         annotations::function_call_attr(func_id, globals, defaults, attr, args, vm)
             .unwrap_or_else(|| Err(ExcType::attribute_error("function", attr.as_str(vm))))
     }

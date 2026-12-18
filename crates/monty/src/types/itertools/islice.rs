@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     bytecode::VM,
-    defer_drop,
     exception_private::RunResult,
+    guard,
     heap::{DropWithContext, HeapId, HeapReadMut},
     types::itertools::{ItertoolsIter, step::next_source},
     value::Value,
@@ -84,7 +84,7 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
             finish(iter, vm);
             return Ok(None);
         };
-        defer_drop!(source, vm);
+        guard!(source, vm);
 
         let Some(item) = next_source(source, vm)? else {
             finish(iter, vm);

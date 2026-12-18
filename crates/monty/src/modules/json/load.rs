@@ -12,8 +12,8 @@ use super::{JsonStringCache, fp::FileTarget};
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
-    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    guard,
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput, HeapReader},
     intern::StaticStrings,
     os_dispatch::PostConversionEffect,
@@ -63,21 +63,12 @@ const JSON_RECURSION_LIMIT: usize = 200;
 /// their respective tokens. `cls`, `object_hook`, and `object_pairs_hook` are
 /// unsupported.
 pub(super) fn call_loads(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let JsonLoadsArgs {
-        s,
-        parse_float,
-        parse_int,
-        parse_constant,
-    } = JsonLoadsArgs::from_args(args, vm)?;
-    let hooks = [parse_float, parse_int, parse_constant];
-    defer_drop!(hooks, vm);
-    defer_drop_mut!(s, vm);
-    let bytes = json_input_bytes(s, vm)?;
-    let [parse_float, parse_int, parse_constant] = hooks;
+    guard!(let args = JsonLoadsArgs::from_args(args, vm)?, vm);
+    let bytes = json_input_bytes(&args.s, vm)?;
     let hooks = NumberHooks {
-        float: parse_float.py_bool_sync(vm)?.then_some(parse_float),
-        int: parse_int.py_bool_sync(vm)?.then_some(parse_int),
-        constant: parse_constant.py_bool_sync(vm)?.then_some(parse_constant),
+        float: args.parse_float.py_bool_sync(vm)?.then_some(&args.parse_float),
+        int: args.parse_int.py_bool_sync(vm)?.then_some(&args.parse_int),
+        constant: args.parse_constant.py_bool_sync(vm)?.then_some(&args.parse_constant),
     };
     parse_json_bytes(&bytes, &hooks, vm)
 }
@@ -99,7 +90,7 @@ struct NumberHooks<'a> {
 /// the macro emits the "unexpected keyword" error for them, naming
 /// `JSONDecoder.__init__` as CPython does for a keyword the decoder rejects.
 #[derive(FromArgs)]
-#[from_args(name = "loads", style = def, kwarg_error_name = "JSONDecoder.__init__")]
+#[from_args(name = "loads", style = def, kwarg_error_name = "JSONDecoder.__init__", guarded)]
 struct JsonLoadsArgs {
     s: Value,
     #[from_args(kw_only, default = Value::None)]
@@ -117,8 +108,7 @@ struct JsonLoadsArgs {
 /// loaded one parses the rest of its buffer at once. Any other object has
 /// its `read` attribute called synchronously.
 pub(super) fn call_load(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let JsonLoadArgs { fp } = JsonLoadArgs::from_args(args, vm)?;
-    defer_drop!(fp, vm);
+    guard!(let JsonLoadArgs { fp } = JsonLoadArgs::from_args(args, vm)?, vm);
     match FileTarget::reader(fp, vm)? {
         FileTarget::OpenFile(file_id) => {
             let HeapReadOutput::OpenFile(mut file) = vm.heap.read(file_id) else {
@@ -134,7 +124,7 @@ pub(super) fn call_load(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResul
             parse_owned(text, vm).map(CallResult::Value)
         }
         FileTarget::Method(read) => {
-            defer_drop!(read, vm);
+            guard!(read, vm);
             let text = vm.evaluate_function(read, ArgValues::Empty)?;
             parse_owned(text, vm).map(CallResult::Value)
         }
@@ -150,7 +140,7 @@ pub(crate) fn apply_json_load(file_id: HeapId, result: Value, vm: &mut VM<'_>) -
 
 /// Parses what `fp.read()` returned, releasing it afterwards.
 fn parse_owned(text: Value, vm: &mut VM<'_>) -> RunResult<Value> {
-    defer_drop!(text, vm);
+    guard!(text, vm);
     let bytes = json_input_bytes(text, vm)?;
     parse_json_bytes(&bytes, &NumberHooks::default(), vm)
 }
@@ -158,7 +148,7 @@ fn parse_owned(text: Value, vm: &mut VM<'_>) -> RunResult<Value> {
 /// Argument shape for `json.load(fp)`, a pure-Python `def` like [`JsonLoadsArgs`]
 /// with the same keyword policy.
 #[derive(FromArgs)]
-#[from_args(name = "load", style = def, kwarg_error_name = "JSONDecoder.__init__")]
+#[from_args(name = "load", style = def, kwarg_error_name = "JSONDecoder.__init__", guarded)]
 struct JsonLoadArgs {
     fp: Value,
 }

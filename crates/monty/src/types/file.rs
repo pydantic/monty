@@ -91,8 +91,8 @@ use super::{
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    guard,
     heap::{DropGuard, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadMut, HeapReadOutput},
     intern::StaticStrings,
     os_dispatch::{PostConversionEffect, stat_result_field},
@@ -668,7 +668,7 @@ impl<'h> HeapObjectRead<'h, OpenFile> {
     fn write(&mut self, vm: &mut VM<'h>, args: ArgValues) -> RunResult<CallResult> {
         let data = args.get_one_arg("write", vm.heap)?;
         let payload = {
-            defer_drop!(data, vm);
+            guard!(data, vm);
             let binary = self.get(vm.heap).mode.is_binary();
             validate_write_data(data, binary, vm)?;
             self.check_writable(vm)?;
@@ -984,8 +984,7 @@ pub(crate) fn apply_open_name(
 /// exception followed by a retry sees no stale slice spec.
 pub(crate) fn apply_buffer_store(file_id: HeapId, result: Value, vm: &mut VM<'_>) -> RunResult<Value> {
     // Ensure `file_id` is dec_ref'd on every path at end of this function.
-    let pin = Value::Ref(file_id);
-    defer_drop!(pin, vm);
+    guard!(let pin = Value::Ref(file_id), vm);
     let mut result_guard = DropGuard::new(result, vm);
     let (_, vm) = result_guard.as_parts_mut();
 
@@ -1008,8 +1007,7 @@ pub(crate) fn apply_buffer_store(file_id: HeapId, result: Value, vm: &mut VM<'_>
 /// Installs host content before replaying a consumer that required a loaded file.
 /// Consumes the pin on `file_id` and the host's result.
 pub(crate) fn apply_buffer_load(file_id: HeapId, result: Value, vm: &mut VM<'_>) -> RunResult<()> {
-    let pin = Value::Ref(file_id);
-    defer_drop!(pin, vm);
+    guard!(let pin = Value::Ref(file_id), vm);
     let HeapReadOutput::OpenFile(file) = vm.heap.read(file_id) else {
         result.drop_with(vm);
         return Err(RunError::internal(
@@ -1027,8 +1025,7 @@ pub(crate) fn apply_file_next(
     result: Value,
     vm: &mut VM<'_>,
 ) -> RunResult<Value> {
-    let pin = Value::Ref(file_id);
-    defer_drop!(pin, vm);
+    guard!(let pin = Value::Ref(file_id), vm);
     let mut default_guard = DropGuard::new(default, vm);
     let (_, vm) = default_guard.as_parts_mut();
     let HeapReadOutput::OpenFile(file) = vm.heap.read(file_id) else {
@@ -1130,8 +1127,7 @@ pub(crate) fn apply_file_seek_end(
     result: &MontyObject,
     vm: &mut VM<'_>,
 ) -> RunResult<Value> {
-    let pin = Value::Ref(file_id);
-    defer_drop!(pin, vm);
+    guard!(let pin = Value::Ref(file_id), vm);
     let Some(MontyNode::Int(length)) = stat_result_field(result, "st_size") else {
         return Err(RunError::internal(
             "file.seek requires a stat result with an integer st_size",
@@ -1164,7 +1160,7 @@ pub(crate) fn apply_file_seek_end(
 /// `json.dump`); the logical position still advances by what reached the file.
 ///
 /// As with [`apply_buffer_store`], the pending-file-effect pin on `file_id`
-/// is released by `defer_drop!` regardless of which path the function takes.
+/// is released by `guard!` regardless of which path the function takes.
 pub(crate) fn apply_write_position(
     file_id: HeapId,
     payload_length: Option<u64>,
@@ -1173,8 +1169,7 @@ pub(crate) fn apply_write_position(
     result: Value,
     vm: &mut VM<'_>,
 ) -> RunResult<Value> {
-    let pin = Value::Ref(file_id);
-    defer_drop!(pin, vm);
+    guard!(let pin = Value::Ref(file_id), vm);
     let mut result_guard = DropGuard::new(result, vm);
     let (result_ref, vm) = result_guard.as_parts_mut();
 
@@ -1625,9 +1620,7 @@ fn populate_buffer_meta<'h>(file: &HeapReadMut<'h, OpenFile>, vm: &mut VM<'h>) -
 /// `whence` outside `{0, 1, 2}` is deferred to `compute_slice` so the error
 /// matches CPython's `invalid whence` message.
 fn parse_seek_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(i64, i64)> {
-    let (offset, maybe_whence) = args.get_one_two_args("seek", vm.heap)?;
-    defer_drop!(offset, vm);
-    defer_drop!(maybe_whence, vm);
+    guard!(let (offset, maybe_whence) = args.get_one_two_args("seek", vm.heap)?, vm);
     let offset_int = offset.as_int(vm)?;
     let whence_int = match maybe_whence {
         Some(w) => w.as_int(vm)?,

@@ -5,7 +5,7 @@ use super::*;
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
     bytecode::VM,
-    defer_drop,
+    guard,
     heap::{HeapData, TrackedHeap},
     intern::{CompileInterns, Interns},
     py_attrs::AttrDef,
@@ -24,8 +24,7 @@ fn with_test_vm<R>(f: impl for<'h> FnOnce(&mut VM<'h>) -> R) -> R {
 #[test]
 fn native_attr_lookup_borrows_heap_strings() {
     with_test_vm(|vm| {
-        let name = Value::from_str("symmetric_difference", vm.heap);
-        defer_drop!(name, vm);
+        guard!(let name = Value::from_str("symmetric_difference", vm.heap), vm);
         let attr = PyStr::from_value(name, vm).unwrap();
         assert!(matches!(
             Type::Set.lookup_attr(&attr, vm),
@@ -35,7 +34,7 @@ fn native_attr_lookup_borrows_heap_strings() {
 }
 
 #[derive(FromArgs)]
-#[from_args(name = "heap_keyword", style = def)]
+#[from_args(name = "heap_keyword", guarded, style = def)]
 struct HeapKeywordArgs {
     #[from_args(pos_only)]
     as_integer_ratio: Value,
@@ -46,8 +45,7 @@ struct HeapKeywordArgs {
 #[test]
 fn positional_only_name_retains_heap_keyword_identity() {
     with_test_vm(|vm| {
-        let key = Value::from_str("as_integer_ratio", vm.heap);
-        defer_drop!(key, vm);
+        guard!(let key = Value::from_str("as_integer_ratio", vm.heap), vm);
         let key_id = key.ref_id().unwrap();
         let args = ArgValues::from_parts(
             vec![Value::Int(1)],
@@ -57,8 +55,7 @@ fn positional_only_name_retains_heap_keyword_identity() {
             as_integer_ratio,
             kwargs,
         } = HeapKeywordArgs::from_args(args, vm).unwrap();
-        let parsed = (as_integer_ratio, kwargs);
-        defer_drop!(parsed, vm);
+        guard!(let parsed = (as_integer_ratio, kwargs), vm);
         assert!(matches!(parsed.0, Value::Int(1)));
         let KwargsValues::Pairs(pairs) = &parsed.1 else {
             panic!("expected retained keyword pairs")
@@ -66,6 +63,87 @@ fn positional_only_name_retains_heap_keyword_identity() {
         assert_eq!(pairs.len(), 1);
         assert_eq!(pairs[0].0.ref_id(), Some(key_id));
         assert!(matches!(pairs[0].1, Value::Int(2)));
+    });
+}
+
+#[cfg(feature = "ref-count-return")]
+#[test]
+fn nested_guards_release_values_in_reverse_order() {
+    #[derive(FromArgs)]
+    #[from_args(name = dynamic, guarded)]
+    struct ItemArgs {
+        #[from_args(pos_only)]
+        item: Value,
+    }
+
+    with_test_vm(|vm| {
+        let item = Value::from_str("as_integer_ratio", vm.heap);
+        let id = item.ref_id().unwrap();
+        guard!(item, vm);
+        {
+            let input = ArgValues::One(item.clone_with_heap(vm.heap));
+            crate::guard!(let args = ItemArgs::from_args(input, vm, "get_item").unwrap(), vm);
+            assert_eq!(args.item.ref_id(), Some(id));
+            {
+                let input = (args.item.clone_with_heap(vm.heap), Some(Value::Int(42)));
+                crate::guard_mut!(let (key, default) = input, vm);
+                assert_eq!(key.ref_id(), Some(id));
+                assert_eq!(vm.heap.get_refcount(id), 3);
+                default.take().drop_with(vm);
+            }
+            assert_eq!(vm.heap.get_refcount(id), 2);
+        }
+        assert_eq!(vm.heap.get_refcount(id), 1);
+    });
+}
+
+#[cfg(feature = "ref-count-return")]
+#[test]
+fn bound_args_release_remaining_fields_on_error() {
+    fn fail(args: ArgValues, vm: &mut VM<'_>, taken: &mut Value) -> RunResult<()> {
+        crate::guard_mut!(let args = HeapKeywordArgs::from_args(args, vm)?, vm);
+        *taken = args.as_integer_ratio.take();
+        Err(ExcType::value_error("handler failed"))
+    }
+
+    with_test_vm(|vm| {
+        let value = Value::from_str("as_integer_ratio", vm.heap);
+        let id = value.ref_id().unwrap();
+        let args = ArgValues::from_parts(
+            vec![value.clone_with_heap(vm.heap)],
+            KwargsValues::Pairs(vec![(value.clone_with_heap(vm.heap), value)]),
+        );
+        let mut taken = Value::Undefined;
+        let result = fail(args, vm, &mut taken);
+        guard!(taken, vm);
+        assert!(result.is_err());
+        assert_eq!(taken.ref_id(), Some(id));
+        assert_eq!(vm.heap.get_refcount(id), 1);
+    });
+}
+
+#[cfg(feature = "ref-count-return")]
+#[test]
+fn positional_guard_drops_unconsumed_values_on_error() {
+    fn fail(args: ArgValues, vm: &mut VM<'_>, taken: &mut Value) -> RunResult<()> {
+        crate::guard_mut!(let args = args.into_pos_only("variadic", vm.heap)?, vm);
+        *taken = args.next().expect("first argument");
+        Err(ExcType::value_error("handler failed"))
+    }
+
+    with_test_vm(|vm| {
+        let value = Value::from_str("as_integer_ratio", vm.heap);
+        let id = value.ref_id().unwrap();
+        let args = ArgValues::from_parts(
+            vec![value.clone_with_heap(vm.heap), value.clone_with_heap(vm.heap), value],
+            KwargsValues::Empty,
+        );
+        let mut taken = Value::Undefined;
+        let result = fail(args, vm, &mut taken);
+        guard!(taken, vm);
+        assert!(result.is_err());
+        assert_eq!(taken.ref_id(), Some(id));
+        assert_eq!(vm.heap.get_refcount(id), 1);
     });
 }
 

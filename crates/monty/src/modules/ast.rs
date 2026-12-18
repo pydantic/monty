@@ -13,8 +13,8 @@ use ruff_text_size::{Ranged, TextSize};
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::VM,
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    guard,
     heap::{DropGuard, DropWithContext},
     intern::StaticStrings,
     modules::ModuleFunctions,
@@ -52,14 +52,13 @@ pub(super) fn call(vm: &mut VM<'_>, function: AstFunctions, args: ArgValues) -> 
 }
 
 #[derive(FromArgs)]
-#[from_args(name = "literal_eval", style = def)]
+#[from_args(name = "literal_eval", style = def, guarded)]
 struct LiteralEvalArgs {
     node_or_string: Value,
 }
 
 fn literal_eval(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let LiteralEvalArgs { node_or_string } = LiteralEvalArgs::from_args(args, vm)?;
-    defer_drop!(node_or_string, vm);
+    guard!(let LiteralEvalArgs { node_or_string } = LiteralEvalArgs::from_args(args, vm)?, vm);
 
     let source = node_or_string
         .as_str(vm)
@@ -229,11 +228,9 @@ impl LiteralSource<'_> {
                     return Err(self.malformed(expr, vm));
                 }
 
-                let left = self.number(left, negative, vm)?;
-                defer_drop!(left, vm);
+                guard!(let left = self.number(left, negative, vm)?, vm);
 
-                let right = self.number(right, false, vm)?;
-                defer_drop!(right, vm);
+                guard!(let right = self.number(right, false, vm)?, vm);
 
                 match op.op {
                     Operator::Add => left.py_add(right, vm),

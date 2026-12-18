@@ -16,8 +16,8 @@ use monty_types::{
 use crate::{
     asyncio::CallId,
     bytecode::{ExecutionState, FrameExit, PendingImport, PendingLookupEffect, SuspendedExecution, VM, VMSnapshot},
-    defer_drop_mut,
     exception_private::{ExcTypeExt, RunError, RunResult, SimpleException},
+    guard_mut,
     heap::{DropGuard, DropWithContext, Heap, TrackedHeap},
     intern::Interns,
     object_bridge::MontyObjectExt,
@@ -821,7 +821,7 @@ impl ResolveFutures {
             heap.tracker.on_turn_start();
             let SuspendedExecution { state, snapshot } = vm_state;
             let heap = &mut heap;
-            defer_drop_mut!(state, heap);
+            guard_mut!(state, heap);
             snapshot.abandon(state, heap);
             return Err(MontyException::runtime_error(format!(
                 "unknown call_id {call_id}, expected one of: {pending_call_ids:?}"

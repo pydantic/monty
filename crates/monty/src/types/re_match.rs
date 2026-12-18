@@ -10,8 +10,8 @@ use smallvec::smallvec;
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
-    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
+    guard, guard_mut,
     heap::{DropGuard, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReader},
     intern::StaticStrings,
     py_attrs::PyAttrs,
@@ -388,7 +388,7 @@ fn extract_optional_group_arg<'h>(
     let Some(group) = args.get_zero_one_arg(name, vm.heap)? else {
         return Ok(0);
     };
-    defer_drop!(group, vm);
+    guard!(group, vm);
     match group {
         Value::Int(n) => Ok(*n),
         // CPython treats bool as int subclass: True=1, False=0.
@@ -466,8 +466,7 @@ impl<'heap> PyAttrs<'heap> for PyReMatchImpl {
                 result
             }
             other => {
-                let pos = other.into_pos_only("re.Match.group", vm.heap)?;
-                defer_drop_mut!(pos, vm);
+                guard_mut!(let pos = other.into_pos_only("re.Match.group", vm.heap)?, vm);
                 let mut elements_guard = DropGuard::new(smallvec::smallvec![], vm);
                 let (elements, vm) = elements_guard.as_parts_mut();
                 for val in pos.as_slice() {
@@ -482,16 +481,14 @@ impl<'heap> PyAttrs<'heap> for PyReMatchImpl {
     #[pymethod(Groups)]
     fn groups<'h>(m: &HeapRead<'h, ReMatch>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let GroupsArgs { default } = GroupsArgs::from_args(args, vm)?;
-        let default = default.unwrap_or(Value::None);
-        defer_drop!(default, vm);
+        guard!(let default = default.unwrap_or(Value::None), vm);
         m.get_groups(default, vm)
     }
 
     #[pymethod(Groupdict)]
     fn groupdict<'h>(m: &HeapRead<'h, ReMatch>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let GroupdictArgs { default } = GroupdictArgs::from_args(args, vm)?;
-        let default = default.unwrap_or(Value::None);
-        defer_drop!(default, vm);
+        guard!(let default = default.unwrap_or(Value::None), vm);
         m.get_groupdict(default, vm)
     }
 

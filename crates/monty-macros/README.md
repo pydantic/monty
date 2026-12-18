@@ -16,11 +16,10 @@ The generated code then converts each raw slot via `FromValue` in
 declaration order and applies defaults.
 
 ```rust
-use monty::args::FromArgs;
-use monty::value::Value;
+use crate::{args::FromArgs, guard, value::Value};
 
 #[derive(FromArgs)]
-#[from_args(name = "function", style = c)]
+#[from_args(name = "function", style = c, guarded)]
 struct DatetimeArgs {
     year: i32,
     month: i32,
@@ -31,9 +30,17 @@ struct DatetimeArgs {
     tzinfo: Value,
 }
 
-let DatetimeArgs { year, month, day, hour, tzinfo } =
-    DatetimeArgs::from_args(args, vm)?;
+guard!(let args = DatetimeArgs::from_args(args, vm)?, vm);
+let year = args.year;
 ```
+
+Add `guarded` when the handler needs to guard the whole struct.
+It generates a `DropWithContext` implementation that releases each field through the same cleanup code used on conversion errors.
+Use `guard!` for read access or `guard_mut!` to transfer a field to a result or container.
+Both macros borrow the context until the end of the enclosing block.
+The macros rebind `vm` as `&mut VM`.
+`Value::take()` leaves `Value::Undefined` in the guard.
+The caller owns the returned value and must transfer or release it, including on error.
 
 Fields must appear in Python signature order:
 `[pos_only…] [pos_or_keyword…] [varargs] [kw_only…] [varkwargs]`, with

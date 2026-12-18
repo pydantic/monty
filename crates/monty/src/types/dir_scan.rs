@@ -24,8 +24,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     args::{ArgValues, FromArgs, LaxBool},
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, ExceptionValue, RunError, RunResult, SimpleException},
+    guard,
     hash::{HashValue, identity_hash},
     heap::{ContainsHeap, HeapData, HeapId, HeapItem, HeapObjectRead},
     identity::Identity,
@@ -364,7 +364,7 @@ fn walk_step<'h>(this: &mut HeapObjectRead<'h, DirScan>, vm: &mut VM<'h>) -> Run
                     DirScan::Walk(walk) => walk.onerror.clone_with_heap(vm.heap),
                     DirScan::Entry(_) | DirScan::Scandir(_) => unreachable!("walk_next is only called on a walk"),
                 };
-                defer_drop!(onerror, vm);
+                guard!(onerror, vm);
                 if !matches!(onerror, Value::None) {
                     let RunError::Exc(raise) = error else {
                         return Err(error);
@@ -423,8 +423,7 @@ fn descend_into_dirnames<'h>(
         spelled,
         dirnames,
     } = pending;
-    let dirnames = Value::Ref(dirnames);
-    defer_drop!(dirnames, vm);
+    guard!(let dirnames = Value::Ref(dirnames), vm);
     let Some(list) = dirnames.get_as::<List>(vm.heap) else {
         unreachable!("a walk's dirnames is always a list")
     };
