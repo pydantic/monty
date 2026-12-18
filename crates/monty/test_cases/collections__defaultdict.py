@@ -130,6 +130,30 @@ dc = defaultdict()
 dc.default_factory = lambda: dc
 assert dc['self'] is dc, 'factory may return the dict itself'
 
+
+class SharedFactory:
+    def __call__(self):
+        return 0
+
+    def __repr__(self):
+        if self.fail:
+            raise ValueError('retry')
+        return f'Factory for {other}'
+
+
+factory = SharedFactory()
+first = defaultdict(factory)
+other = defaultdict(factory, x=1)
+factory.fail = True
+try:
+    repr(first)
+except ValueError:
+    pass
+else:
+    raise AssertionError('expected the factory exception')
+factory.fail = False
+assert repr(first) == "defaultdict(Factory for defaultdict(..., {'x': 1}), {})"
+
 # === fromkeys() returns a defaultdict ===
 # CPython's `dict.fromkeys` is a classmethod, so it builds `cls()` — a
 # defaultdict, but constructed with no argument, hence a None factory.
