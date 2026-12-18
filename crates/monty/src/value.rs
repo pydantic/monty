@@ -2198,6 +2198,7 @@ pub(crate) enum EitherStr {
     /// Owned reference to a heap `Str`.
     #[serde(rename = "Ref")]
     Heap(HeapId),
+    // MAINTAIN-UNTIL(dump 17): see MAINTAIN_UNTIL.md
     /// Legacy copied text, replaced before the restored session is used.
     #[serde(rename = "Heap", skip_serializing)]
     LegacyText(Box<str>),

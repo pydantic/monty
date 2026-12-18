@@ -180,6 +180,7 @@ impl VM<'_> {
             .flatten()
     }
 
+    // MAINTAIN-UNTIL(dump 14): see MAINTAIN_UNTIL.md
     /// Returns the suspended `LoadModule` name, distinguishing imports from calls to `__import__`.
     pub(crate) fn suspended_import(&self) -> Option<StringId> {
         let ip = self.instruction_ip;

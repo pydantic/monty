@@ -54,6 +54,7 @@ pub enum BuiltinsFunctions {
     // Dir,
     Divmod = 5,
     Enumerate = 6,
+    // MAINTAIN-UNTIL(dump 16): see MAINTAIN_UNTIL.md
     // Legacy bytecode operand; new programs resolve filter as a type.
     Filter = 7,
     // float - handled by Type enum
@@ -72,6 +73,7 @@ pub enum BuiltinsFunctions {
     // Iter - handled by Type enum
     Len = 14,
     // list - handled by Type enum
+    // MAINTAIN-UNTIL(dump 16): see MAINTAIN_UNTIL.md
     // Legacy bytecode operand; new programs resolve map as a type.
     Map = 15,
     Max = 16,

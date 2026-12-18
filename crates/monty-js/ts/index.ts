@@ -4,6 +4,7 @@ export {
   MontyRemote,
   type MontyRemoteOptions,
   type RemoteCheckoutOptions,
+  // MAINTAIN-UNTIL(api 1): see MAINTAIN_UNTIL.md
   // the remote pool's former names, deprecated
   MontyWebsocket,
   type MontyWebsocketOptions,

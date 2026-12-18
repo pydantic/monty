@@ -557,6 +557,7 @@ export class MontySession {
     return this.cachedSessionId()
   }
 
+  // MAINTAIN-UNTIL(api 1): see MAINTAIN_UNTIL.md
   /**
    * @deprecated `undefined` until the session's first request has been
    * answered, so it races that request; use `await getSessionId()`.

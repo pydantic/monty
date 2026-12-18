@@ -916,6 +916,7 @@ pub(crate) fn resume_with_result(
     if let Some(pending) = vm.take_pending_import() {
         return vm.resume_import(pending, result, eager_call_id);
     }
+    // MAINTAIN-UNTIL(dump 14): see MAINTAIN_UNTIL.md
     if let Some(module_id) = vm.suspended_import() {
         let pending = PendingImport::top_level(vm.interns.get_str(module_id).to_owned());
         return vm.resume_import(pending, result, eager_call_id);

@@ -181,6 +181,7 @@ mod _monty {
         m.add("NOT_HANDLED", get_not_handled(py)?.clone_ref(py))?;
         // built by `monty-proto`, so value decoding never imports this package
         m.add("MontyNamedTuple", monty_named_tuple_type(py)?)?;
+        // MAINTAIN-UNTIL(api 1): see MAINTAIN_UNTIL.md
         // the remote pool's former name, kept as a plain alias of the class
         m.add("AsyncMontyWebsocket", m.getattr("AsyncMontyRemote")?)?;
         // cache the binary resolver now so pool construction never imports

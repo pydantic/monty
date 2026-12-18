@@ -94,12 +94,15 @@ pub struct TypeCheckState {
     pub pending_snippet: Option<String>,
     /// How diagnostics are rendered by whoever runs the type checker.
     pub config: TypeCheckingConfig,
+    // MAINTAIN-UNTIL(dump 13): see MAINTAIN_UNTIL.md
     /// Committed imports, injected before the stubs' star import to preserve bindings `.pyi` files omit.
     #[serde(default)]
     pub committed_imports: String,
+    // MAINTAIN-UNTIL(dump 13): see MAINTAIN_UNTIL.md
     /// Imports from `pending_snippet`, appended to `committed_imports` on commit.
     #[serde(default)]
     pub pending_imports: String,
+    // MAINTAIN-UNTIL(dump 13): see MAINTAIN_UNTIL.md
     /// Modules already requested from the host, including modules without stubs, to avoid asking twice.
     #[serde(default)]
     pub asked_modules: Vec<String>,

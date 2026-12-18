@@ -644,6 +644,7 @@ pub struct SerializedFrame {
     /// `None` instead of leaving the instance on the stack.
     #[serde(rename = "I")]
     is_initializer: bool,
+    // MAINTAIN-UNTIL(dump 17): see MAINTAIN_UNTIL.md
     #[serde(default, rename = "R")]
     result: FrameResult,
 
@@ -652,6 +653,7 @@ pub struct SerializedFrame {
     #[serde(rename = "N")]
     namespace: Option<Box<FrameNamespace>>,
 
+    // MAINTAIN-UNTIL(dump 13): see MAINTAIN_UNTIL.md
     /// The `from ... import` in progress, if the frame suspended inside one.
     #[serde(default, rename = "M")]
     import_from_module: Option<StringId>,
@@ -1904,6 +1906,7 @@ impl<'h> VM<'h> {
                     let cmp_op =
                         decode_assert_flags(flags & !ASSERT_CHECKED).expect("invalid assert flags in bytecode");
                     if flags & ASSERT_CHECKED == 0 {
+                        // MAINTAIN-UNTIL(dump 17): see MAINTAIN_UNTIL.md
                         try_catch!(self, self.assert_legacy(cmp_op));
                     } else {
                         try_catch!(self, self.assert_test(cmp_op));

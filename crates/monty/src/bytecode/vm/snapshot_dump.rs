@@ -67,6 +67,7 @@ struct DumpedExecution {
     pending_lookup_effect: Option<super::PendingLookupEffect>,
     cwd: Arc<str>,
     random: SessionRandom,
+    // MAINTAIN-UNTIL(dump 14): see MAINTAIN_UNTIL.md
     #[serde(default)]
     modules: ModuleCache,
 }

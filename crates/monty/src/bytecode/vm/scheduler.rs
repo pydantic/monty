@@ -58,6 +58,7 @@ pub(crate) struct Task {
     /// Result recipient, owning an inc_ref for a gather. An already-settled gather
     /// discards the result. The main task has no awaiter.
     pub awaiter: Option<Awaiter>,
+    // MAINTAIN-UNTIL(dump 16): see MAINTAIN_UNTIL.md
     /// Python-visible `asyncio.Task` handle for a task created by
     /// `asyncio.create_task`, owned by the scheduler until it completes, fails or is cancelled.
     #[serde(default)]
@@ -109,13 +110,16 @@ pub(crate) struct SerializedTaskFrame {
     pub call_offset: Option<u32>,
     /// Whether this frame is a class `__init__` or an imported module body (see `CallFrame.is_initializer`).
     pub is_initializer: bool,
+    // MAINTAIN-UNTIL(dump 17): see MAINTAIN_UNTIL.md
     #[serde(default)]
     pub result: super::FrameResult,
     /// Frame namespace, owning its dict references (see `CallFrame.namespace`).
     pub namespace: Option<Box<FrameNamespace>>,
+    // MAINTAIN-UNTIL(dump 13): see MAINTAIN_UNTIL.md
     /// The `from ... import` in progress, if the frame parked inside one.
     #[serde(default)]
     pub import_from_module: Option<StringId>,
+    // MAINTAIN-UNTIL(dump 17): see MAINTAIN_UNTIL.md
     /// The frame's generator role, owning a running generator's reference (see `CallFrame.generator`).
     #[serde(default)]
     pub generator: GeneratorRole,
@@ -510,6 +514,7 @@ impl Scheduler {
     }
 }
 
+// MAINTAIN-UNTIL(dump 16): see MAINTAIN_UNTIL.md
 /// Default for scheduler dumps written before automatic Task names existed.
 fn default_next_task_name() -> u32 {
     2

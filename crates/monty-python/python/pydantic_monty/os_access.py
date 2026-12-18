@@ -858,6 +858,7 @@ def _check_byte_cap(name: str, value: int | None) -> int | None:
     return value
 
 
+# MAINTAIN-UNTIL(api 1): see MAINTAIN_UNTIL.md
 @functools.cache
 def _dispatch_takes_is_async(cls: type[AbstractOS]) -> bool:
     """Whether `cls.dispatch` accepts `is_async`, cached per subclass.

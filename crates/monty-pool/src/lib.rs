@@ -8,6 +8,7 @@ mod remote;
 mod streamed_args;
 #[cfg(feature = "telemetry")]
 pub mod telemetry;
+// MAINTAIN-UNTIL(api 1): see MAINTAIN_UNTIL.md
 /// Compatibility alias for the former public module name.
 #[cfg(feature = "telemetry")]
 pub use telemetry as telemetry_adapter;

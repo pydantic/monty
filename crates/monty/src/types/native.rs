@@ -606,6 +606,7 @@ impl Serialize for Type {
     }
 }
 
+// MAINTAIN-UNTIL(dump 15): see MAINTAIN_UNTIL.md
 /// Reads a variant name, or the `{"Exception": "<ExcType>"}` map older dumps wrote
 /// for exception classes before they joined the table.
 impl<'de> Deserialize<'de> for Type {

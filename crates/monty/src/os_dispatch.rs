@@ -324,11 +324,13 @@ pub(crate) enum PostConversionEffect {
     /// [`BufferStore`](Self::BufferStore), then parse the rest of the file as
     /// JSON: `json.load(fp)` on a file whose buffer is not loaded yet.
     JsonLoad { file_id: HeapId },
+    // MAINTAIN-UNTIL(dump 16): see MAINTAIN_UNTIL.md
     /// Pre-v17 file loops replay the saved `ForIter` after installing the buffer, without pushing an item.
     BufferLoad { file_id: HeapId },
     /// Answer a file advancement; only pre-v17 `next(file, default)` stores its default here.
     FileNext {
         file_id: HeapId,
+        // MAINTAIN-UNTIL(dump 16): see MAINTAIN_UNTIL.md
         #[serde(default, skip_serializing_if = "Option::is_none")]
         default: Option<Value>,
     },
@@ -343,13 +345,16 @@ pub(crate) enum PostConversionEffect {
         previous_position: u64,
         /// Known file length before dispatch, restored on host exception.
         previous_length: u64,
+        // MAINTAIN-UNTIL(dump 15): see MAINTAIN_UNTIL.md
         /// Bound for a binary write reply; absent on older pending writes.
         #[serde(default)]
         payload_length: Option<u64>,
+        // MAINTAIN-UNTIL(dump 13): see MAINTAIN_UNTIL.md
         /// Length of the text as passed to `write()` when newline translation
         /// lengthened the payload: CPython reports that, not what reached the file.
         #[serde(default)]
         text_length: Option<u64>,
+        // MAINTAIN-UNTIL(dump 13): see MAINTAIN_UNTIL.md
         /// Answer `None` instead of the count: `csv.writer.writerows()` writes
         /// its lines in one host call but returns nothing.
         #[serde(default)]
@@ -367,6 +372,7 @@ pub(crate) enum PostConversionEffect {
     /// and apply the `newline` argument, whose value CPython validates after the open.
     OpenName {
         name: FileName,
+        // MAINTAIN-UNTIL(dump 13): see MAINTAIN_UNTIL.md
         #[serde(default)]
         newline: Option<String>,
     },
@@ -391,6 +397,7 @@ pub(crate) enum PostConversionEffect {
     /// [`release_pending_effect`].
     SleepResult {
         result: Value,
+        // MAINTAIN-UNTIL(dump 16): see MAINTAIN_UNTIL.md
         #[serde(default)]
         destination: SleepDestination,
     },

@@ -3280,6 +3280,7 @@ pub(crate) struct SimpleException {
     /// through catch/re-raise so it reaches the public `MontyException` when
     /// the exception escapes the sandbox.
     data: ExcData,
+    // MAINTAIN-UNTIL(dump 14): see MAINTAIN_UNTIL.md
     /// The chained exceptions; only the heap-resident object owns them. Boxed
     /// because most exceptions have none and `HeapData` has a size ceiling.
     #[serde(default)]

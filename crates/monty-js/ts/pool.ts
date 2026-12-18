@@ -147,6 +147,7 @@ export interface CheckoutOptions {
  * Exceeding either raises `TimeoutError` in the sandbox.
  */
 export interface ResourceLimits {
+  // MAINTAIN-UNTIL(api 1): see MAINTAIN_UNTIL.md
   /**
    * @deprecated Removed: it capped a whole session, which neither replacement
    * does, so there is no value to carry over. Pick `maxFeedDurationSecs` or

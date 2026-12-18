@@ -26,20 +26,24 @@ use crate::{
     parse::CodeRange,
 };
 
+// MAINTAIN-UNTIL(dump 14): see MAINTAIN_UNTIL.md
 /// The last dump version whose `eval()` positions count from after the source's
 /// leading whitespace, which those builds stripped with `str::trim_start`.
 const LEGACY_EVAL_OFFSETS_VERSION: u16 = 14;
 
 /// Runs every upgrade a dump written at `version` needs over its decoded heap.
 pub(crate) fn upgrade(version: u16, heap: &mut Heap, interns: &mut Interns) {
+    // MAINTAIN-UNTIL(dump 13): see MAINTAIN_UNTIL.md
     if version <= dataclasses::LEGACY_DUMP_VERSION {
         dataclasses::upgrade_legacy_classes(heap, interns);
     }
+    // MAINTAIN-UNTIL(dump 14): see MAINTAIN_UNTIL.md
     if version <= LEGACY_EVAL_OFFSETS_VERSION {
         rebase_legacy_eval_offsets(interns);
     }
 }
 
+// MAINTAIN-UNTIL(dump 14): see MAINTAIN_UNTIL.md
 /// Shifts every position in `eval()` code past the leading whitespace the old
 /// build stripped, so it indexes the whole source as current positions do.
 ///

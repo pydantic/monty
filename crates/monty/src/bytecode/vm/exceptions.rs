@@ -322,6 +322,7 @@ impl VM<'_> {
         }
     }
 
+    // MAINTAIN-UNTIL(dump 17): see MAINTAIN_UNTIL.md
     /// Runs an assertion saved before bytecode separated evaluation from failure formatting.
     pub(super) fn assert_legacy(&mut self, cmp_op: Option<CmpOperator>) -> RunResult<()> {
         let passed = if let Some(op) = cmp_op {

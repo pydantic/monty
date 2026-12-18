@@ -3797,6 +3797,7 @@ pub(crate) struct Interns {
     /// Installed internal implementations by identity, ordered for stable dump bytes.
     frozen_functions: RefCell<BTreeMap<FrozenFunction, FunctionId>>,
     eval_sources: Entries<Arc<str>>,
+    // MAINTAIN-UNTIL(dump 14): see MAINTAIN_UNTIL.md
     /// Sources of imported `.py` files, with the virtual paths tracebacks name.
     #[serde(default)]
     file_sources: Entries<FileSource>,
@@ -3825,9 +3826,11 @@ struct InternsWire {
     bytes: Entries<WithHash<Vec<u8>>>,
     long_ints: Entries<WithHash<BigInt>>,
     functions: Entries<Box<Function>>,
+    // MAINTAIN-UNTIL(dump 13): see MAINTAIN_UNTIL.md
     #[serde(default)]
     frozen_functions: RefCell<BTreeMap<FrozenFunction, FunctionId>>,
     eval_sources: Entries<Arc<str>>,
+    // MAINTAIN-UNTIL(dump 14): see MAINTAIN_UNTIL.md
     #[serde(default)]
     file_sources: Entries<FileSource>,
 }

@@ -59,6 +59,7 @@ pub(crate) enum FrameNamespace {
         /// `get_type_hints` gives a class forward reference (module, then class).
         #[serde(default, skip_serializing_if = "Not::not")]
         globals_first: bool,
+        // MAINTAIN-UNTIL(dump 14): see MAINTAIN_UNTIL.md
         /// What a name nothing resolves loads as.
         #[serde(default)]
         missing: MissingNames,

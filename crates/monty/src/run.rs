@@ -272,6 +272,7 @@ pub(crate) struct Program {
     pub(crate) options: CompileOptions,
     /// OS-call policies shared with the REPL session; see [`MontyRun::with_os_policy`].
     pub(crate) os_policy: Arc<OsPolicy>,
+    // MAINTAIN-UNTIL(dump 15): see MAINTAIN_UNTIL.md
     /// Restricts binary file writes to the original write/append host operations.
     #[serde(default)]
     pub(crate) legacy_binary_writes: bool,

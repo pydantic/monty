@@ -9,6 +9,7 @@
 //! See `limitations/dataclasses.md` for divergences from CPython.
 
 mod field;
+// MAINTAIN-UNTIL(dump 13): see MAINTAIN_UNTIL.md
 mod legacy;
 mod method;
 mod options;
