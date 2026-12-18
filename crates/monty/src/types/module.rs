@@ -166,7 +166,8 @@ impl Module {
         // the growth preflight leaves hashing, and `InternString` always hashes.
         self.attrs
             .set_without_growth_check(key, value, vm)
-            .expect("module attribute keys are interned, so hashing cannot fail");
+            .expect("module attribute keys are interned, so hashing cannot fail")
+            .drop_with(vm);
     }
 
     /// Sets an attribute whose name has no `StaticStrings` variant, interning it at runtime.
@@ -177,7 +178,8 @@ impl Module {
         // Infallible for the same reason as `set_attr`: the key is interned.
         self.attrs
             .set_without_growth_check(key, value, vm)
-            .expect("module attribute keys are interned, so hashing cannot fail");
+            .expect("module attribute keys are interned, so hashing cannot fail")
+            .drop_with(vm);
     }
 
     /// Sets `__all__` to the module's public attribute names in the order they
@@ -289,3 +291,7 @@ impl HeapItem for Module {
         Self::py_dec_ref_ids(self, stack);
     }
 }
+
+#[cfg(all(test, feature = "ref-count-return"))]
+#[path = "../../tests/unit/module.rs"]
+mod tests;

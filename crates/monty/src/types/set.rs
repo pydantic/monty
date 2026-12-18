@@ -404,6 +404,7 @@ impl SetStorage {
                 #[cfg(feature = "memory-model-checks")]
                 entry.value.dec_ref_forget();
             }
+            // drop-lint: ignore drop std::vec::Vec<types::set::SetEntry> — Each entry hands off and marks its ref before the buffer drops.
         }
     }
 }

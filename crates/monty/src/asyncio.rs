@@ -263,6 +263,7 @@ impl<C: ContainsHeap> DropWithContext<C> for Awaiter {
         if let Some(id) = self.heap_ref() {
             heap.dec_ref(id);
         }
+        // drop-lint: ignore drop Awaiter -- heap_ref names the one owned ID, released above, or None for Task.
     }
 }
 

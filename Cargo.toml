@@ -11,6 +11,7 @@ members = [
     "crates/monty-wasm-runtime",
     "crates/monty-python",
     "crates/monty-js",
+    "crates/monty-refcount-lint",
     "crates/monty-datatest",
     "crates/monty-pgo",
     "crates/monty-doctest",

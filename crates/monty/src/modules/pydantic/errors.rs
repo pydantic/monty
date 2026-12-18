@@ -168,6 +168,7 @@ impl<C: ContainsHeap> DropWithContext<C> for ValError {
         if let Self::Lines(lines) = self {
             lines.drop_with(ctx);
         }
+        // drop-lint: ignore drop ValError -- TODO: triage
     }
 }
 

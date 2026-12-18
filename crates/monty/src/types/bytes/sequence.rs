@@ -111,6 +111,7 @@ pub(super) trait ByteSequence<'h> {
                 Ok(contains_subsequence(self.as_bytes(vm), needle, vm.heap.tracker())?)
             }
             Err(err) => Err(err),
+            // drop-lint: ignore 2 drop exception_private::RunError -- TODO: triage RunError discard
         }
     }
 

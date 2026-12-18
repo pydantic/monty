@@ -200,8 +200,9 @@ fn create_class(
     }
     // Allocate the implicit classmethod once the source namespace borrow ends.
     if let Some(index) = class_getitem {
-        let function = mem::replace(&mut pairs[index].1, Value::None);
-        pairs[index].1 = builtin_descriptor::classmethod(function, vm);
+        let slot = &mut pairs[index].1;
+        let function = mem::replace(slot, Value::None);
+        *slot = builtin_descriptor::classmethod(function, vm);
     }
     let namespace_dict = Dict::from_pairs(pairs, vm)?;
 
@@ -383,6 +384,7 @@ pub(crate) fn run_init_subclass(class_id: HeapId, kwargs: KwargsValues, vm: &mut
     let Some(hook) = hook.map(|v| v.clone_with_heap(vm.heap)) else {
         vm.heap.inc_ref(class_id);
         let args = ArgValues::from_parts(vec![Value::Ref(class_id)], kwargs);
+        // drop-lint: ignore drop value::Value — The builtin only returns Value::None on success.
         return builtin_object_init_subclass(vm, args).map(|_| ());
     };
     defer_drop!(hook, vm);

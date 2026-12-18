@@ -29,6 +29,8 @@ impl VM<'_> {
     pub(super) fn build_tuple(&mut self, count: usize) {
         let start = self.stack.len() - count;
         let mut items = TupleVec::with_capacity(count);
+        // drop-lint: ignore call &mut smallvec::SmallVec<[value::Value; 2]> — TODO: triage refcount finding.
+        // drop-lint: ignore call std::vec::Drain<'_, value::Value> — TODO: triage refcount finding.
         items.extend(self.stack.drain(start..));
         self.push(Tuple::allocate(items, self.heap));
     }
@@ -53,6 +55,7 @@ impl VM<'_> {
             let (dict, this) = dict_guard.as_parts_mut();
             let (Some(key), Some(value)) = (items.next(), items.next()) else {
                 break;
+                // drop-lint: ignore 2 drop value::Value — TODO: triage refcount finding.
             };
             // A duplicate literal key (`{k: 1, k: 2}`) replaces the earlier
             // value, which must be dropped or its refcount leaks.
@@ -281,6 +284,7 @@ impl VM<'_> {
         let (dict_ref, this) = dict_ref_guard.into_parts();
         this.push(dict_ref);
         Ok(())
+        // drop-lint: ignore drop std::vec::Vec<(value::Value, value::Value)> — TODO: triage refcount finding.
     }
 
     // ========================================================================

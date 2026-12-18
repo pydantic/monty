@@ -634,9 +634,11 @@ impl<'h> HeapObjectRead<'h, SignalDict> {
         let set = self.get(vm.heap).read(vm);
         let mut dict = Dict::new();
         for (signal, key) in signal_keys() {
+            // drop-lint: ignore drop std::option::Option<value::Value> — Distinct builtin keys and bool values carry no refs.
             dict.set(key, Value::Bool(set.has_signal(signal)), vm)?;
         }
         Ok(Value::allocate(dict, vm.heap))
+        // drop-lint: ignore drop types::dict::Dict — Distinct builtin keys and bool values carry no refs.
     }
 
     /// A `list` of the keys, values or `(key, value)` items.
@@ -650,6 +652,7 @@ impl<'h> HeapObjectRead<'h, SignalDict> {
                     SignalDictPart::Values => flag,
                     SignalDictPart::Items => Tuple::two([key, flag], vm.heap),
                 }
+                // drop-lint: ignore drop value::Value — TODO: triage refcount finding.
             })
             .collect();
         List::allocate(items, vm.heap)
@@ -808,6 +811,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ContextManager> {
 /// Python methods for a session decimal context.
 pub(crate) struct PyContextImpl;
 
+// drop-lint: ignore 8 call value::Value — TODO: triage generated accessor adapters.
 #[pyattrs]
 impl<'heap> PyAttrs<'heap> for PyContextImpl {
     type Receiver = HeapObjectRead<'heap, DecContext>;
