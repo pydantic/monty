@@ -109,6 +109,7 @@ impl Serialize for ReplDumpRef<'_> {
         map.serialize_field("heap", &repl.heap)?;
         map.serialize_field("globals", &state.globals)?;
         map.end()
+        // drop-lint: ignore 2 drop bytecode::vm::execution_state::ExecutionState -- The placeholder has no globals or cached modules.
     }
 }
 

@@ -1358,12 +1358,14 @@ impl<'a, 'i> Compiler<'a, 'i> {
         binds_root: bool,
     ) -> Result<(), CompileError> {
         let position = binding.position;
+        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> -- The resolver only reborrows the interner.
         let mut resolver = Compiler::new(self.interns, false, 0, self.flags);
         resolver.code.set_location(position, None);
         resolver
             .code
             .emit_u16(Opcode::LoadModule, check_name_index_u16(module_name, position)?)?;
         if !binds_root {
+            // drop-lint: ignore call &mut bytecode::compiler::Compiler<'_, '_> -- Emits opcodes and interned IDs only.
             resolver.compile_submodules(submodules, position)?;
         }
         if let Some(name) = attribute {
@@ -1372,6 +1374,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 .emit_u16(Opcode::LoadAttrImport, check_name_index_u16(name, position)?)?;
         }
         resolver.code.emit(Opcode::ReturnValue)?;
+        // drop-lint: ignore call bytecode::compiler::Compiler<'_, '_> -- Moves the resolver's bytecode into Code.
         let code = resolver.finish();
         let mut function = Function::new(
             *binding,
@@ -1390,12 +1393,15 @@ impl<'a, 'i> Compiler<'a, 'i> {
             attribute,
             binds_root,
         }));
+        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> -- Appends to the pending or committed function table.
+        // drop-lint: ignore call function::Function -- The interner takes the resolver, which has no heap constants.
         let id = self.interns.push_function(function);
 
         self.code.set_location(position, None);
         self.code
             .emit_u16(Opcode::LoadLazyImport, check_function_count_u16(id, position)?)?;
         self.compile_store(binding)
+        // drop-lint: ignore drop bytecode::compiler::Compiler<'_, '_> -- The resolver's constant pool is empty even on error.
     }
 
     /// Replaces the stack top with each successive submodule of a dotted import.
