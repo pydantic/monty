@@ -84,8 +84,8 @@ Report these privately, as described in [SECURITY.md](https://github.com/pydanti
     - host-side conversion or mount work out of proportion to its input;
     - an unmodified snapshot that, once restored, runs under a looser host-side limit than the stricter of its saved
         limit and the restoring checkout's ([snapshots](architecture.md#deserializing-snapshots)).
-- **Malicious worker messages.** A message from a worker, malformed or breaking the protocol's rules, that causes
-    one of the escapes or host-side failures above.
+- **Malicious worker messages.** Any host-side exploit reached by a worker sending malformed frames or breaking the
+    protocol's rules.
     Where a report first needs control of the worker, [the score](#how-we-score) reflects that.
 - **Information disclosure.** A host path, host environment value or another session's data reaching the sandbox
     unasked.
