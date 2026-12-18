@@ -267,15 +267,13 @@ pub(crate) fn compare_str(s: &str, other: &Value, op: RichCompareOp, vm: &VM<'_>
     }
 }
 
-/// Compares bytes against either their interned or heap representation.
+/// Compares a byte buffer against `bytes` or `bytearray` without copying either buffer.
 pub(crate) fn compare_bytes(b: &[u8], other: &Value, op: RichCompareOp, vm: &VM<'_>) -> Value {
     if op.is_equality() {
         op.equality_result(eq_bytes(b, other, vm))
+    } else if let Some(other) = other.as_buffer(vm) {
+        op.apply(Some(b.cmp(other)))
     } else {
-        match other {
-            Value::InternBytes(id) => op.apply(Some(b.cmp(vm.interns.get_bytes(*id)))),
-            Value::Ref(id) if let HeapData::Bytes(other) = vm.heap.get(*id) => op.apply(Some(b.cmp(other.as_slice()))),
-            _ => Value::NotImplemented,
-        }
+        Value::NotImplemented
     }
 }

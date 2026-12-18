@@ -2,7 +2,7 @@ use std::{borrow::Cow, fmt::Write, str};
 
 use ahash::AHashSet;
 
-use super::{Type, TypeRef};
+use super::{Type, TypeRef, repr::repr_string};
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
@@ -11,7 +11,6 @@ use crate::{
     hash::HashValue,
     heap::{DropWithContext, HeapId, HeapObjectRead, HeapReadOutput},
     identity::Identity,
-    string_builder::StringBuilder,
     types::str::PyStr,
     value::Value,
 };
@@ -179,9 +178,7 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
 
     /// Returns the Python `repr()` as a resource-tracked Rust string.
     fn py_repr_string(&self, vm: &mut VM<'h>) -> RunResult<String> {
-        let mut out = StringBuilder::new(vm.heap.tracker());
-        out.push_with(|out| self.py_repr_fmt(out, vm, &mut LazyHeapSet::default()))?;
-        out.finish_raw()
+        repr_string(self, vm)
     }
 
     /// Returns the Python `str()` string for this value.

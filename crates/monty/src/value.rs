@@ -29,7 +29,8 @@ use crate::{
     py_value::PyValue,
     string_builder::StringBuilder,
     types::{
-        Bytes, BytesIterator, Complex, HeapStr, LazyHeapSet, LongInt, Property, PyTrait, Tuple, Type, TypeRef,
+        ByteArray, Bytes, BytesIterator, Complex, HeapStr, LazyHeapSet, LongInt, Property, PyTrait, Tuple, Type,
+        TypeRef,
         bytes::PyBytes,
         instance::{class_defines, instance_getattr, instance_str, subclass_overrides},
         long_int::{PyInt, bigint_divmod_tuple, bigint_eq_f64, bigint_eq_i64, i64_cmp_f64},
@@ -409,14 +410,17 @@ impl<'h> PyTrait<'h> for Value {
         }
     }
 
-    /// For lists/deques, tries user `__radd__` before native extension from an iterable.
-    /// A reflected result replaces the value; native extension preserves the container's identity.
+    /// For lists/deques/bytearrays, tries user `__radd__` before native concatenation.
+    /// A reflected result replaces the value; native concatenation preserves the container's identity.
     fn py_iadd_impl(&mut self, other: &Self, vm: &mut VM<'_>) -> RunResult<bool> {
         // CPython tries numeric addition, including the RHS's `__radd__`, before
         // sequence in-place concatenation. A user operand can therefore replace
         // the assigned value even if it is iterable; aliases keep the original container.
         // Only an absent or declined `__radd__` permits native extension; errors propagate.
-        let sequence = matches!(self.py_type_heap(vm.heap).native(), Some(Type::List | Type::Deque));
+        let sequence = matches!(
+            self.py_type_heap(vm.heap).native(),
+            Some(Type::List | Type::Deque | Type::ByteArray)
+        );
         if sequence
             && other.is_instance(vm.heap)
             && let Some(result) = other.py_radd_impl(self, vm)?
@@ -433,14 +437,17 @@ impl<'h> PyTrait<'h> for Value {
         }
     }
 
-    /// For lists/deques, tries user `__rmul__` before native repetition through `__index__`.
+    /// For lists/deques/bytearrays, tries user `__rmul__` before native repetition through `__index__`.
     /// A reflected result replaces the value; native repetition preserves the container's identity.
     fn py_imul_impl(&mut self, other: &Self, vm: &mut VM<'_>) -> RunResult<bool> {
         // CPython tries numeric multiplication, including the RHS's `__rmul__`, before
         // sequence in-place repetition. A user operand can therefore replace
         // the assigned value even if it implements `__index__`; aliases keep the original container.
         // Only an absent or declined `__rmul__` permits native repetition; errors propagate.
-        let sequence = matches!(self.py_type_heap(vm.heap).native(), Some(Type::List | Type::Deque));
+        let sequence = matches!(
+            self.py_type_heap(vm.heap).native(),
+            Some(Type::List | Type::Deque | Type::ByteArray)
+        );
         if sequence
             && other.is_instance(vm.heap)
             && let Some(result) = other.py_rmul_impl(self, vm)?
@@ -1813,6 +1820,12 @@ impl Value {
         }
     }
 
+    /// Borrows bytes or bytearray contents without invoking Python conversion hooks.
+    pub(crate) fn as_buffer<'a>(&self, vm: &'a VM<'_>) -> Option<&'a [u8]> {
+        self.as_bytes(vm)
+            .or_else(|| self.get_as::<ByteArray>(vm.heap).map(ByteArray::as_slice))
+    }
+
     /// Borrows the contents of interned or heap-allocated bytes.
     pub(crate) fn as_bytes<'a>(&self, vm: &'a VM<'_>) -> Option<&'a [u8]> {
         self.as_bytes_heap(vm.heap, vm.interns)
@@ -1829,6 +1842,12 @@ impl Value {
     /// Borrows a bytes argument or raises the buffer protocol's type error.
     pub(crate) fn try_as_bytes<'a>(&self, vm: &'a VM<'_>) -> RunResult<&'a [u8]> {
         self.as_bytes(vm)
+            .ok_or_else(|| ExcType::type_error_bytes_like(self.py_type_name(vm)))
+    }
+
+    /// Borrows a bytes-like argument or raises the buffer protocol's type error.
+    pub(crate) fn try_as_buffer<'a>(&self, vm: &'a VM<'_>) -> RunResult<&'a [u8]> {
+        self.as_buffer(vm)
             .ok_or_else(|| ExcType::type_error_bytes_like(self.py_type_name(vm)))
     }
 
@@ -1944,9 +1963,9 @@ pub(crate) fn eq_str(s: &str, other: &Value, vm: &VM<'_>) -> Option<bool> {
     }
 }
 
-/// `b == other`, resolving the other operand from interned or heap bytes.
+/// `b == other`, returning `None` unless the other operand is `bytes` or `bytearray`.
 pub(crate) fn eq_bytes(b: &[u8], other: &Value, vm: &VM<'_>) -> Option<bool> {
-    other.as_bytes(vm).map(|bytes| b == bytes)
+    other.as_buffer(vm).map(|bytes| b == bytes)
 }
 
 /// Owned string identity for names retained by objects.

@@ -1,17 +1,12 @@
 //! Conversions between Python special-method calls and native `PyTrait` operations.
 
-use std::fmt;
-
-use monty_types::{ResourceError, ResourceTracker};
-
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, checked_type_error},
     heap::{DropWithContext, HeapObjectRead},
     py_value::PyValue,
-    string_builder::StringBuilder,
-    types::{LazyHeapSet, PyTrait, Type},
+    types::{PyTrait, Type},
     value::Value,
 };
 
@@ -56,13 +51,7 @@ pub(crate) fn next<'h>(receiver: &mut impl PyTrait<'h>, vm: &mut VM<'h>) -> RunR
 }
 
 pub(crate) fn repr<'h>(receiver: &PyValue<'h>, vm: &mut VM<'h>) -> RunResult<Value> {
-    let mut output = ReprWriter::new(vm.heap.tracker());
-    let result = receiver.py_repr_fmt(&mut output, vm, &mut LazyHeapSet::default());
-    if let Some(error) = output.error {
-        return Err(error.into());
-    }
-    result?;
-    output.buffer.finish(vm.heap)
+    receiver.py_repr(vm)
 }
 
 pub(crate) fn hash<'h>(receiver: &impl PyTrait<'h>, vm: &mut VM<'h>) -> RunResult<Value> {
@@ -128,72 +117,5 @@ where
         Ok(receiver.clone_value(vm.heap))
     } else {
         invalid_repeat_count(count, vm)
-    }
-}
-
-// One writer spans all nested repr calls, so small containers share the same deadline cadence.
-struct ReprWriter<'t> {
-    buffer: StringBuilder<'t>,
-    tracker: &'t ResourceTracker,
-    writes: usize,
-    error: Option<ResourceError>,
-}
-
-impl<'t> ReprWriter<'t> {
-    fn new(tracker: &'t ResourceTracker) -> Self {
-        Self {
-            buffer: StringBuilder::new(tracker),
-            tracker,
-            writes: 0,
-            error: None,
-        }
-    }
-}
-
-impl fmt::Write for ReprWriter<'_> {
-    fn write_str(&mut self, text: &str) -> fmt::Result {
-        if self.error.is_some() {
-            return Err(fmt::Error);
-        }
-        let index = self.writes;
-        self.writes = self.writes.wrapping_add(1);
-        self.tracker
-            .check_time_every(index)
-            .and_then(|()| self.buffer.push_str(text))
-            .map_err(|error| {
-                self.error = Some(error);
-                fmt::Error
-            })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::{fmt::Write, hint::spin_loop, time::Duration};
-
-    use monty_types::{ResourceError, ResourceLimits, ResourceTracker};
-
-    use super::ReprWriter;
-
-    #[test]
-    fn repr_writer_polls_after_a_block_of_writes() {
-        let tracker = ResourceTracker::new(ResourceLimits::default().max_feed_duration(Duration::ZERO));
-        tracker.on_execution_start();
-        while tracker.check_time().is_ok() {
-            spin_loop();
-        }
-        tracker.on_execution_stop();
-
-        let mut writer = ReprWriter::new(&tracker);
-        for _ in 1..ResourceTracker::LOOP_CHECK_INTERVAL {
-            writer.write_char('x').unwrap();
-        }
-        assert!(writer.write_char('y').is_err());
-        assert!(matches!(writer.error, Some(ResourceError::Time { .. })));
-        assert!(writer.write_str("z").is_err());
-        assert_eq!(
-            writer.buffer.finish_raw().unwrap(),
-            "x".repeat(ResourceTracker::LOOP_CHECK_INTERVAL - 1)
-        );
     }
 }

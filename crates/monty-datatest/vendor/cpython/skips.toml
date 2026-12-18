@@ -332,7 +332,6 @@
 "test.test_bool.BoolTest.test_picklevalues" = "Monty does not provide pickle."
 
 [suites."test_compare.py".exclude]
-"test.test_compare.ComparisonFullTest.test_bytes" = "Monty does not provide bytearray."
 "test.test_compare.ComparisonFullTest.test_numbers" = "Monty does not provide fractions."
 "test.test_compare.ComparisonFullTest.test_str_subclass" = "Monty does not support subclassing str."
 

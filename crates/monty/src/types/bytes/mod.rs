@@ -11,7 +11,7 @@ use monty_macros::pyattrs;
 pub use monty_types::{bytes_repr, bytes_repr_fmt};
 use num_traits::ToPrimitive;
 pub(super) use search::contains_subsequence;
-use sequence::ByteSequence;
+pub(super) use sequence::{ByteSequence, byte_value, copy_buffer, fill_repeated};
 
 use super::{LazyHeapSet, PyTrait, Type, TypeRef};
 use crate::{
@@ -171,6 +171,10 @@ impl Bytes {
                 let data = encode_text(s.as_str(vm), encoding, errors, vm)?;
                 return Ok(Some(Self::allocate(data, vm.heap)));
             }
+            (PyValue::ByteArray(data), None, None) => {
+                let bytes = copy_buffer(data.get(vm.heap).as_slice(), vm.heap)?;
+                return Ok(Some(Self::allocate(bytes, vm.heap)));
+            }
             (PyValue::Bytes(_), None, None) => return Ok(Some(mem::replace(source, Value::Undefined))),
             (PyValue::Str(_), None, _) => return Err(ExcType::type_error_string_without_encoding()),
             (_, Some(_), _) => return Err(ExcType::type_error_encoding_without_string()),
@@ -192,7 +196,7 @@ impl Bytes {
 
     fn init_sync(vm: &mut VM<'_>, source: &Value) -> RunResult<Value> {
         let iterator = source.py_iter(vm)?.require_synchronous(vm)?;
-        let data = collect_iterator(iterator, vm)?;
+        let data = collect_iterator(iterator, vm, index_byte)?;
         Ok(Self::allocate(data, vm.heap))
     }
 }
@@ -203,7 +207,11 @@ pub(super) fn index_byte(item: &Value, vm: &mut VM<'_>) -> RunResult<u8> {
 }
 
 /// Validate and collect each item before advancing the iterator.
-pub(super) fn collect_iterator(iterator: Value, vm: &mut VM<'_>) -> RunResult<Vec<u8>> {
+pub(super) fn collect_iterator(
+    iterator: Value,
+    vm: &mut VM<'_>,
+    convert: impl Fn(&Value, &mut VM<'_>) -> RunResult<u8>,
+) -> RunResult<Vec<u8>> {
     defer_drop!(iterator, vm);
     let mut iterator = iterator.read(vm);
     let tracker = vm.heap.tracker();
@@ -213,7 +221,7 @@ pub(super) fn collect_iterator(iterator: Value, vm: &mut VM<'_>) -> RunResult<Ve
     while let Some(item) = iterator.py_next(vm)? {
         let byte = {
             defer_drop!(item, vm);
-            index_byte(item, vm)?
+            convert(item, vm)?
         };
         bytes.push_slice(&[byte])?;
         tracker.check_memory_time_every(bytes.len())?;
@@ -223,7 +231,7 @@ pub(super) fn collect_iterator(iterator: Value, vm: &mut VM<'_>) -> RunResult<Ve
 }
 
 /// Encoding defaults to strict error handling.
-fn encode_text(text: &str, encoding: &StrArg, errors: Option<&StrArg>, vm: &VM<'_>) -> RunResult<Vec<u8>> {
+pub(super) fn encode_text(text: &str, encoding: &StrArg, errors: Option<&StrArg>, vm: &VM<'_>) -> RunResult<Vec<u8>> {
     let encoding = encoding.as_str(vm);
     let codec = Codec::find(encoding).ok_or_else(|| ExcType::lookup_error_unknown_encoding(encoding))?;
     let errors = errors.map_or("strict", |value| value.as_str(vm));
@@ -244,7 +252,7 @@ fn bytes_from_count(count: i64, vm: &VM<'_>) -> RunResult<Vec<u8>> {
 }
 
 /// Attempts to interpret `source` as an integer count for `bytes(count)` via `__index__`.
-fn try_bytes_from_size(source: &Value, vm: &mut VM<'_>) -> RunResult<Option<Vec<u8>>> {
+pub(super) fn try_bytes_from_size(source: &Value, vm: &mut VM<'_>) -> RunResult<Option<Vec<u8>>> {
     let count = match source {
         Value::Int(n) => *n,
         Value::Bool(b) => i64::from(*b),
@@ -321,6 +329,8 @@ impl<'h> PyBytes<'h> {
 }
 
 impl<'h> ByteSequence<'h> for PyBytes<'h> {
+    const TYPE: Type = Type::Bytes;
+
     fn as_bytes<'a>(&'a self, vm: &'a VM<'h>) -> &'a [u8] {
         self.as_slice(vm)
     }
@@ -415,7 +425,7 @@ impl<'h> PyTrait<'h> for PyBytes<'h> {
                 percent_format_bytes(&template.as_slice(), other, vm)
             }
         }
-        .map(Some)
+        .map(|bytes| Some(Bytes::allocate(bytes, vm.heap)))
     }
 }
 
@@ -675,7 +685,7 @@ impl<'h> PyAttrs<'h> for PyBytes<'h> {
 
     #[pyclassmethod(Fromhex)]
     fn fromhex(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
-        bytes_fromhex(args, vm).map(CallResult::Value)
+        bytes_fromhex(args, vm).map(|bytes| CallResult::Value(Bytes::allocate(bytes, vm.heap)))
     }
 }
 
@@ -683,14 +693,14 @@ impl<'h> PyAttrs<'h> for PyBytes<'h> {
 ///
 /// Creates bytes from a hexadecimal string. Whitespace is allowed between byte pairs,
 /// but not between the two digits of a byte.
-fn bytes_fromhex(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+pub(super) fn bytes_fromhex(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Vec<u8>> {
     let hex_value = args.get_one_arg("bytes.fromhex", vm.heap)?;
     defer_drop!(hex_value, vm);
 
     let input = hex_value
         .as_str(vm)
         .map(str::as_bytes)
-        .or_else(|| hex_value.as_bytes(vm))
+        .or_else(|| hex_value.as_buffer(vm))
         .ok_or_else(|| {
             ExcType::type_error(format!(
                 "fromhex() argument must be str or bytes-like, not {}",
@@ -731,7 +741,7 @@ fn bytes_fromhex(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
             "fromhex() arg must contain an even number of hexadecimal digits",
         ));
     }
-    Ok(Bytes::allocate(result.finish(), vm.heap))
+    Ok(result.finish())
 }
 
 /// Converts a hex character to its numeric value.
@@ -745,14 +755,14 @@ fn hex_digit_value(byte: u8) -> Option<u8> {
 }
 
 /// Build an immutable translation table.
-fn bytes_maketrans(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+pub(super) fn bytes_maketrans(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
     let args = args.reject_kwargs("bytes.maketrans", vm.heap)?;
     let (frm_val, to_val) = args.get_two_args("maketrans", vm.heap)?;
     defer_drop!(frm_val, vm);
     defer_drop!(to_val, vm);
 
-    let frm = frm_val.try_as_bytes(vm)?;
-    let to = to_val.try_as_bytes(vm)?;
+    let frm = frm_val.try_as_buffer(vm)?;
+    let to = to_val.try_as_buffer(vm)?;
 
     if frm.len() != to.len() {
         return Err(ExcType::value_error("maketrans arguments must have same length"));
