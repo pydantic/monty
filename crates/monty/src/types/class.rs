@@ -1,4 +1,10 @@
-use std::{cell::OnceCell, convert::Infallible, fmt::Write, iter::once};
+use std::{
+    cell::OnceCell,
+    convert::Infallible,
+    fmt::Write,
+    iter::once,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use monty_types::MontyUuid;
 use smallvec::smallvec;
@@ -68,6 +74,40 @@ pub(crate) struct Class {
     /// User-defined members remain candidates because their types can acquire setter/deleter hooks.
     #[serde(default)]
     data_descriptor_free: bool,
+    /// Process-unique identity tag that keys the VM's `MethodCache`.
+    /// Not dumped: a restored class draws a fresh tag.
+    #[serde(skip, default = "next_class_version")]
+    version: u64,
+}
+
+/// Source of [`Class::version`] tags.
+static NEXT_CLASS_VERSION: AtomicU64 = AtomicU64::new(1);
+
+/// Draws a class tag no other class, past or present, has held.
+///
+/// Uniqueness lets the method cache hold raw ids without refcounts: a freed
+/// class's tag can never match a live one.
+fn next_class_version() -> u64 {
+    NEXT_CLASS_VERSION.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Counts writes to any class namespace, invalidating every cached method lookup.
+///
+/// One global counter rather than a tag per class: a write to a base must
+/// invalidate lookups cached on every subclass, and bases do not know their subclasses.
+static NAMESPACE_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// The current [`NAMESPACE_EPOCH`]; a cached lookup is valid only while it is unchanged.
+pub(crate) fn namespace_epoch() -> u64 {
+    NAMESPACE_EPOCH.load(Ordering::Relaxed)
+}
+
+/// Invalidates cached method lookups after a class namespace write.
+///
+/// Runs after the write, since storing a key may run user `__eq__` code
+/// that fills the cache from the old contents.
+fn bump_namespace_epoch() {
+    NAMESPACE_EPOCH.fetch_add(1, Ordering::Relaxed);
 }
 
 impl Class {
@@ -108,7 +148,14 @@ impl Class {
             uuid: None,
             descriptor_free,
             data_descriptor_free,
+            version: next_class_version(),
         }
+    }
+
+    /// This class's `MethodCache` key.
+    #[must_use]
+    pub(crate) fn version(&self) -> u64 {
+        self.version
     }
 
     /// No stored member can require descriptor-hook dispatch without a namespace write.
@@ -219,6 +266,7 @@ impl Class {
 
 impl<'h> HeapReadMut<'h, Class> {
     /// Borrows the inline namespace for reader-gated attribute mutation.
+    /// Every caller must call [`bump_namespace_epoch`] after writing.
     fn namespace_mut(&self) -> BorrowedHeapReadMut<'_, 'h, Dict> {
         heap_read_ref_as_field_mut!(self, Class, namespace)
     }
@@ -254,7 +302,11 @@ impl<'h> HeapReadMut<'h, Class> {
                     "can only assign string to {class_name}.__qualname__, not '{value_type}'"
                 )))
             }
-            _ => self.namespace_mut().set(name, value, vm),
+            _ => {
+                let result = self.namespace_mut().set(name, value, vm);
+                bump_namespace_epoch();
+                result
+            }
         }
     }
 
@@ -274,7 +326,9 @@ impl<'h> HeapReadMut<'h, Class> {
         if descriptor::may_be_data_descriptor(&value, heap) {
             self.get_mut(heap).data_descriptor_free = false;
         }
-        self.namespace_mut().set_interned_str(name, value, heap, interns)
+        let previous = self.namespace_mut().set_interned_str(name, value, heap, interns);
+        bump_namespace_epoch();
+        previous
     }
 
     /// Removes a class attribute, returning it for the caller to drop.
@@ -282,7 +336,9 @@ impl<'h> HeapReadMut<'h, Class> {
     /// Only `@dataclass` needs this, to clear the `field()` object a class body
     /// bound for a factory-only field — CPython's decorator `delattr`s it.
     pub fn pop_attr(&self, name: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        Ok(self.namespace_mut().pop(name, vm)?.map(|(key, value)| {
+        let popped = self.namespace_mut().pop(name, vm);
+        bump_namespace_epoch();
+        Ok(popped?.map(|(key, value)| {
             key.drop_with(vm);
             value
         }))

@@ -19,6 +19,7 @@ pub(crate) use generator::{Generator, PyGeneratorImpl};
 mod import_star;
 mod iteration;
 pub(crate) use iteration::compile_iteration_catcher;
+mod method_cache;
 mod module_cache;
 mod module_finder;
 mod namespace;
@@ -34,6 +35,7 @@ pub(crate) use call::CallResult;
 pub(crate) use collections::unpack_exact;
 use exceptions::CaughtException;
 pub(crate) use execution_state::ExecutionState;
+pub(crate) use method_cache::{CachedMethod, MethodCache};
 pub(crate) use module_cache::ModuleCache;
 pub(crate) use module_finder::PendingImport;
 use monty_types::{InvalidInputError, MontyObject, MontyUuid, OsFunctionCall, PrintWriter, ResourceError, SourceRange};
@@ -889,6 +891,10 @@ pub struct VM<'h> {
     /// `malloc`/`free` per call. Only held transiently within
     /// `call_sync_function`, so one shared buffer is safe under recursion.
     namespace_scratch: Vec<Value>,
+
+    /// Method lookups on user classes, keyed by class version and name.
+    /// Holds no references, so it needs no cleanup and is never dumped.
+    pub(crate) method_cache: MethodCache,
     /// Remaining native stack budget for `evaluate_function`, partials and callable-instance dispatch.
     /// Not serialized: nested runs cannot suspend, and callable wrappers release their
     /// charge before returning a suspending `CallResult`. Checked by [`Self::snapshot`].
@@ -951,6 +957,7 @@ impl<'h> VM<'h> {
             list_iteration_steps: 0,
             frozen_frame_depth: 0,
             namespace_scratch: Vec::new(),
+            method_cache: MethodCache::default(),
             run_reentry_depth: recursion::MAX_RUN_REENTRY_DEPTH,
             re_pattern_cache: RePatternCache::default(),
             random: &mut state.random,
@@ -1031,6 +1038,7 @@ impl<'h> VM<'h> {
             list_iteration_steps: 0,
             frozen_frame_depth: current_frozen_depth,
             namespace_scratch: Vec::new(),
+            method_cache: MethodCache::default(),
             // Always default value at a restore boundary — see the `run_reentry_depth` field doc.
             run_reentry_depth: recursion::MAX_RUN_REENTRY_DEPTH,
             re_pattern_cache: RePatternCache::default(),

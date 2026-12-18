@@ -6,7 +6,7 @@ use super::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, descriptor};
 use crate::{
     args::{ArgValues, KwargsValues},
     boundary_uuid::create_uuid,
-    bytecode::{CallResult, RunReentryGuard, VM},
+    bytecode::{CachedMethod, CallResult, RunReentryGuard, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
@@ -15,12 +15,12 @@ use crate::{
         BorrowedHeapReadMut, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead,
         HeapReadMut, HeapReadOutput, heap_read_ref_as_field_mut,
     },
-    intern::Interns,
+    intern::{Interns, StringId},
     modules::{
         copy::{Memo, PyDeepCopy, deep_copy_attrs},
         dataclasses,
     },
-    types::str::PyStr,
+    types::{class::namespace_epoch, str::PyStr},
     value::Value,
 };
 
@@ -570,9 +570,25 @@ impl HeapItem for Instance {
 }
 
 /// Call the selected value, binding native methods without allocating a bound method.
+///
+/// The MRO lookup goes through the VM's `MethodCache`, so repeated calls skip hashing
+/// the name into each ancestor's namespace.
 fn instance_call_attr<'h>(id: HeapId, attr: &PyStr<'h>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+    let key = method_cache_key(id, attr, vm);
+    let cached = key.and_then(|(version, name)| vm.method_cache.get(version, name, vm));
+    defer_drop!(cached, vm);
+    let epoch = namespace_epoch();
+    let mut fill = None;
     let name = attr.as_str(vm);
-    match descriptor::resolve_instance(id, name, vm) {
+    let resolution = match cached {
+        Some(member) => descriptor::resolve_instance_with(id, name, vm, |_| Some(member)),
+        None => descriptor::resolve_instance_with(id, name, vm, |class_id| {
+            let member = class_dunder(class_id, name, vm);
+            fill = member.and_then(|member| CachedMethod::from_value(member, vm));
+            member
+        }),
+    };
+    let result = match resolution {
         descriptor::AttributeResolution::Getter(member) => {
             let member = member.clone_with_heap(vm.heap);
             defer_drop!(member, vm);
@@ -596,6 +612,18 @@ fn instance_call_attr<'h>(id: HeapId, attr: &PyStr<'h>, args: ArgValues, vm: &mu
                 ))
             }
         }
+    };
+    if let (Some((version, name)), Some(method)) = (key, fill) {
+        vm.method_cache.insert(version, name, epoch, method);
+    }
+    result
+}
+
+/// The `MethodCache` key for calling `attr` on instance `id`; only interned names are cached.
+fn method_cache_key(id: HeapId, attr: &PyStr<'_>, vm: &VM<'_>) -> Option<(u64, StringId)> {
+    match (attr, vm.heap.get(instance_class(id, vm))) {
+        (PyStr::Interned(name), HeapData::Class(class)) => Some((class.version(), *name)),
+        _ => None,
     }
 }
 

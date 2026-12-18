@@ -172,6 +172,18 @@ impl AttributeResolution<'_> {
 
 /// Apply read precedence once: data getter, instance storage, then the class member.
 pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> AttributeResolution<'a> {
+    resolve_instance_with(id, name, vm, |class_id| class_dunder(class_id, name, vm))
+}
+
+/// [`resolve_instance`] with the MRO lookup supplied by the caller, so a cached member can stand in for it.
+///
+/// `class_member` must return what `class_dunder` would for the instance's class.
+pub(crate) fn resolve_instance_with<'a>(
+    id: HeapId,
+    name: &str,
+    vm: &'a VM<'_>,
+    class_member: impl FnOnce(HeapId) -> Option<&'a Value>,
+) -> AttributeResolution<'a> {
     let HeapData::Instance(instance) = vm.heap.get(id) else {
         unreachable!("instance resolver requires an instance")
     };
@@ -190,7 +202,7 @@ pub(crate) fn resolve_instance<'a>(id: HeapId, name: &str, vm: &'a VM<'_>) -> At
         "__qualname__" => None,
         // Each class defines its own `__module__`; older dumps without one fall back below.
         "__module__" => class.namespace().get_by_str(name, vm.heap, vm.interns),
-        _ => class_dunder(class_id, name, vm),
+        _ => class_member(class_id),
     };
     let getter = !class.descriptor_free() && member.is_some_and(|member| has_get(member, vm));
     // A setter alone never overrides a read; only a data descriptor with a getter does.
