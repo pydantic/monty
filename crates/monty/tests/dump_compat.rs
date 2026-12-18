@@ -188,7 +188,8 @@ class Pending:
 
 /// The host call the fixture is suspended on, from inside an `exec()` frame with a
 /// globals dict, a `finally` block, an `except` handler and an `__init__`.
-const FIXTURE_CALL: &str = "Pending(xs, d, b).result + 1";
+// Suspend with the prepared list.append handler on the stack.
+const FIXTURE_CALL: &str = "results = []\nresults.append(Pending(xs, d, b).result)\nresults[0] + 1";
 
 /// Fed after restoring and resuming the fixture: every value must have survived.
 const FIXTURE_CHECK: &str = r"
@@ -353,6 +354,38 @@ fn check_fixture(bytes: &[u8]) {
         checked,
         MontyObject::tuple(vec![MontyObject::int(42), MontyObject::int(13)])
     );
+}
+
+/// v1.8.0-beta.2 compiled `legacy` with the three original attribute call opcodes.
+/// Its bytecode looks up the method after `arg()` replaces it, unlike newly compiled calls.
+#[test]
+fn legacy_attribute_calls_keep_their_evaluation_order() {
+    let loaded = Dump::load(include_bytes!("fixtures/calls_v18.bin")).unwrap();
+    let Session::Idle(mut repl) = loaded.state else {
+        panic!("expected idle session");
+    };
+    repl.feed_run(
+        r"
+class C:
+    pass
+
+obj = C()
+def replace():
+    obj.method = lambda x, n=obj.method(0) + 1: n
+    return 0
+
+def current(obj, arg):
+    return obj.method(arg()), obj.method(x=arg()), obj.method(**{'x': arg()})
+
+obj.method = lambda x: 0
+assert legacy(obj, replace) == (1, 2, 3)
+obj.method = lambda x: 0
+assert current(obj, replace) == (0, 1, 2)
+",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
 }
 
 /// Older fixtures, including the independent upstream v16, retain usable namedtuple names.

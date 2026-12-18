@@ -1608,7 +1608,18 @@ jobs:
             echo "Publishing pre-release with 'next' tag"
             TAG_ARG=(--tag next)
           fi
+          # npm rejects a version that already exists, so a retry after a partial
+          # publish must skip the packages that the earlier attempt published.
+          publish() {
+            local spec
+            spec=$(tar -xOzf "$1" package/package.json | jq -r '.name + "@" + .version')
+            if [[ -n "$(npm view "$spec" version 2>/dev/null)" ]]; then
+              echo "Skipping $spec: already on npm"
+              return
+            fi
+            npm publish "$1" --provenance --access public "${TAG_ARG[@]}"
+          }
           for tarball in ./package-tarballs/monty-{darwin,linux,win32}-*.tgz; do
-            npm publish "$tarball" --provenance --access public "${TAG_ARG[@]}"
+            publish "$tarball"
           done
-          npm publish ./package-tarballs/monty-main.tgz --provenance --access public "${TAG_ARG[@]}"
+          publish ./package-tarballs/monty-main.tgz

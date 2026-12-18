@@ -149,20 +149,20 @@ impl CodeBuilder {
         self.emit_with_operand(Opcode::CallFunctionKw, Operand::CallKw { pos_count, kwname_ids })
     }
 
-    /// Emits CallAttrKw with inline keyword names.
+    /// Emits a prepared attribute call with inline keyword names.
     ///
     /// Operands: attr_name_id (u16) + pos_count (u8) + kw_count (u8) + kw_count * name_id (u16 each)
     ///
     /// The kwname_ids slice contains StringId indices for each keyword argument
     /// name, in order matching how the values were pushed to the stack.
-    pub fn emit_call_attr_kw(
+    pub fn emit_call_prepared_attr(
         &mut self,
         attr_name_id: u16,
         pos_count: u8,
         kwname_ids: &[u16],
     ) -> Result<(), CompileError> {
         self.emit_with_operand(
-            Opcode::CallAttrKw,
+            Opcode::CallPreparedAttr,
             Operand::CallAttrKw {
                 attr_name_id,
                 pos_count,

@@ -15,8 +15,8 @@ use crate::{
     function,
     hash::{HashValue, identity_hash},
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
-    intern::FunctionId,
-    py_attrs::PyAttrs,
+    intern::{FunctionId, StringId},
+    py_attrs::{self, Accessor, AttrDef, DescriptorKind, PyAttrs},
     value::Value,
 };
 
@@ -33,9 +33,21 @@ pub(crate) enum BuiltinDescriptor {
     },
     ClassMethod(Value),
     StaticMethod(Value),
+    /// A class-level descriptor, never an instance-only field. Dumps retain the Python descriptor kind
+    /// and identify the handlers by declaring type and name rather than storing function pointers.
+    Accessor {
+        owner: Type,
+        name: StringId,
+        kind: DescriptorKind,
+    },
 }
 
 impl BuiltinDescriptor {
+    /// Even a read-only descriptor takes precedence over an entry in the instance dictionary.
+    pub(crate) fn is_data(&self) -> bool {
+        matches!(self, Self::Property { .. } | Self::Accessor { .. })
+    }
+
     pub(crate) fn is_wrapper_type(ty: Type) -> bool {
         matches!(ty, Type::Property | Type::ClassMethod | Type::StaticMethod)
     }
@@ -63,6 +75,7 @@ impl BuiltinDescriptor {
                 }
             }
             Self::ClassMethod(function) | Self::StaticMethod(function) => visit(function),
+            Self::Accessor { .. } => {}
         }
     }
 
@@ -72,6 +85,10 @@ impl BuiltinDescriptor {
             Self::Property { .. } => Type::Property,
             Self::ClassMethod(_) => Type::ClassMethod,
             Self::StaticMethod(_) => Type::StaticMethod,
+            Self::Accessor { kind, .. } => match kind {
+                DescriptorKind::Member => Type::MemberDescriptor,
+                DescriptorKind::GetSet => Type::GetSetDescriptor,
+            },
         }
     }
 }
@@ -119,7 +136,7 @@ struct AccessorArgs {
 /// Construct a property; an unset `__name__` or `__doc__` is read from the current getter.
 pub(crate) fn property_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let PropertyArgs { fget, fset, fdel, doc } = PropertyArgs::from_args(args, vm)?;
-    Ok(allocate(
+    Ok(Value::allocate(
         BuiltinDescriptor::Property {
             fget: fget.unwrap_or(Value::None),
             fset: fset.unwrap_or(Value::None),
@@ -127,7 +144,7 @@ pub(crate) fn property_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value
             doc: doc.unwrap_or(Value::None),
             name: None,
         },
-        vm,
+        vm.heap,
     ))
 }
 
@@ -139,18 +156,28 @@ pub(crate) fn classmethod_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Va
 
 /// Wrap a callable in a classmethod, including implicit wrappers installed by type.__new__.
 pub(crate) fn classmethod(function: Value, vm: &mut VM<'_>) -> Value {
-    allocate(BuiltinDescriptor::ClassMethod(function), vm)
+    Value::allocate(BuiltinDescriptor::ClassMethod(function), vm.heap)
 }
 
 /// Construct a descriptor that returns its callable without binding.
 pub(crate) fn staticmethod_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let StaticMethodArgs { function } = StaticMethodArgs::from_args(args, vm)?;
-    Ok(allocate(BuiltinDescriptor::StaticMethod(function), vm))
+    Ok(Value::allocate(BuiltinDescriptor::StaticMethod(function), vm.heap))
 }
 
-/// Transfer the wrapper's owned values into the heap.
-fn allocate(descriptor: BuiltinDescriptor, vm: &mut VM<'_>) -> Value {
-    Value::Ref(vm.heap.allocate(HeapData::BuiltinDescriptor(Box::new(descriptor))))
+/// A class read exposes the descriptor without evaluating the getter.
+pub(crate) fn accessor(owner: Type, name: StringId, kind: DescriptorKind, vm: &VM<'_>) -> Value {
+    Value::allocate(BuiltinDescriptor::Accessor { owner, name, kind }, vm.heap)
+}
+
+/// Resolve the saved name against its declaring type, not an override on the receiver.
+fn native_access<'h>(owner: Type, name: StringId, instance: &Value, vm: &VM<'h>) -> RunResult<(PyStr<'h>, Accessor)> {
+    let attr = PyStr::Interned(name);
+    py_attrs::check_receiver(owner, &attr, instance.py_type(vm), instance, vm)?;
+    match owner.lookup_attr(&attr, vm) {
+        Some((declaring, AttrDef::Accessor(accessor))) if declaring == owner => Ok((attr, accessor)),
+        _ => Err(owner.attribute_error(&attr, vm)),
+    }
 }
 
 /// Bind an implicit attribute read using its instance and owning sandbox class.
@@ -184,9 +211,13 @@ fn protocol_get(id: HeapId, instance: &Value, owner: Option<&Value>, vm: &mut VM
             };
             Ok(CallResult::Value(BoundMethod::allocate(instance, func, vm.heap)))
         }
-        BuiltinDescriptor::Property { .. } if matches!(instance, Value::None) => {
+        BuiltinDescriptor::Property { .. } | BuiltinDescriptor::Accessor { .. } if matches!(instance, Value::None) => {
             vm.heap.inc_ref(id);
             Ok(CallResult::Value(Value::Ref(id)))
+        }
+        BuiltinDescriptor::Accessor { owner, name, .. } => {
+            let (_, accessor) = native_access(*owner, *name, instance, vm)?;
+            (accessor.get)(&mut instance.py_value(vm), vm).map(CallResult::Value)
         }
         BuiltinDescriptor::Property { fget, .. } => {
             let function = fget.clone_with_heap(vm);
@@ -204,12 +235,19 @@ fn protocol_get(id: HeapId, instance: &Value, owner: Option<&Value>, vm: &mut VM
     }
 }
 
-/// Run a property's setter or deleter, discarding its return value even across suspension.
+/// Run a native setter or a property's mutation hook, discarding any return value.
 pub(crate) fn mutate(id: HeapId, object: &Value, value: Option<Value>, vm: &mut VM<'_>) -> RunResult<CallResult> {
-    defer_drop!(value, vm);
+    let mut pending = DropGuard::new(value, vm);
+    let (value, vm) = pending.as_parts();
     let HeapData::BuiltinDescriptor(descriptor) = vm.heap.get(id) else {
         return Err(ExcType::type_error("invalid descriptor receiver"));
     };
+    if let BuiltinDescriptor::Accessor { owner, name, .. } = **descriptor {
+        let (attr, accessor) = native_access(owner, name, object, vm)?;
+        let (value, vm) = pending.into_parts();
+        accessor.write(owner, &attr, object, value, vm)?;
+        return Ok(CallResult::Value(Value::None));
+    }
     let BuiltinDescriptor::Property { fset, fdel, .. } = &**descriptor else {
         return Err(ExcType::type_error("descriptor does not support mutation"));
     };
@@ -317,7 +355,7 @@ impl DescriptorMethod {
                     doc: doc.clone_with_heap(vm.heap),
                     name: name.as_ref().map(|name| name.clone_with_heap(vm.heap)),
                 };
-                Ok(CallResult::Value(allocate(property, vm)))
+                Ok(CallResult::Value(Value::allocate(property, vm.heap)))
             } else {
                 Err(ExcType::type_error("invalid property receiver"))
             }
@@ -447,6 +485,41 @@ impl<'heap> PyAttrs<'heap> for PyFunctionDescriptorImpl {
     }
 }
 
+/// The protocol methods of `member_descriptor` and `getset_descriptor`.
+pub(crate) struct PyAccessorDescriptorImpl;
+
+#[pyattrs]
+impl<'heap> PyAttrs<'heap> for PyAccessorDescriptorImpl {
+    type Receiver = HeapObjectRead<'heap, BuiltinDescriptor>;
+
+    #[pymethod(DunderGet)]
+    fn __get__<'h>(
+        descriptor: &HeapObjectRead<'h, BuiltinDescriptor>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        DescriptorMethod::Get.call(vm, args.prepend(descriptor.clone_value(vm.heap)))
+    }
+
+    #[pymethod(DunderSet)]
+    fn __set__<'h>(
+        descriptor: &HeapObjectRead<'h, BuiltinDescriptor>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        DescriptorMethod::Set.call(vm, args.prepend(descriptor.clone_value(vm.heap)))
+    }
+
+    #[pymethod(DunderDelete)]
+    fn __delete__<'h>(
+        descriptor: &HeapObjectRead<'h, BuiltinDescriptor>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        DescriptorMethod::Delete.call(vm, args.prepend(descriptor.clone_value(vm.heap)))
+    }
+}
+
 impl HeapItem for BuiltinDescriptor {
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
         match self {
@@ -465,6 +538,7 @@ impl HeapItem for BuiltinDescriptor {
                 }
             }
             Self::ClassMethod(function) | Self::StaticMethod(function) => function.py_dec_ref_ids(stack),
+            Self::Accessor { .. } => {}
         }
     }
 }
@@ -483,7 +557,21 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BuiltinDescriptor> {
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _: &mut LazyHeapSet) -> RunResult<()> {
-        Ok(write!(f, "<{} object>", self.get(vm.heap).kind())?)
+        match self.get(vm.heap) {
+            BuiltinDescriptor::Accessor { owner, name, kind } => {
+                let kind = match kind {
+                    DescriptorKind::Member => "member",
+                    DescriptorKind::GetSet => "attribute",
+                };
+                Ok(write!(
+                    f,
+                    "<{kind} '{}' of '{}' objects>",
+                    vm.interns.get_str(*name),
+                    owner.name()
+                )?)
+            }
+            descriptor => Ok(write!(f, "<{} object>", descriptor.kind())?),
+        }
     }
 
     fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
@@ -510,6 +598,23 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BuiltinDescriptor> {
                 };
                 value.map(CallResult::Value)
             }
+            BuiltinDescriptor::Accessor { owner, name: key, .. } => match name {
+                "__name__" => Some(CallResult::Value(Value::InternString(*key))),
+                "__objclass__" => Some(CallResult::Value(Value::from(*owner))),
+                "__qualname__" => {
+                    let qualname = format!("{}.{}", owner.dunder_name(), vm.interns.get_str(*key));
+                    Some(CallResult::Value(Value::from_str(qualname, vm.heap)))
+                }
+                "__doc__" => {
+                    let doc = match (*owner, vm.interns.get_str(*key)) {
+                        (Type::Complex, "real") => Value::from_str("the real part of a complex number", vm.heap),
+                        (Type::Complex, "imag") => Value::from_str("the imaginary part of a complex number", vm.heap),
+                        _ => Value::None,
+                    };
+                    Some(CallResult::Value(doc))
+                }
+                _ => None,
+            },
             BuiltinDescriptor::ClassMethod(function) | BuiltinDescriptor::StaticMethod(function) => match name {
                 "__func__" | "__wrapped__" => Some(CallResult::Value(function.clone_with_heap(vm.heap))),
                 // CPython copies these from the wrapped function when the descriptor is made.

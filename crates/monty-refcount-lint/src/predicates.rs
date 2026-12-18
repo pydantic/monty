@@ -55,7 +55,7 @@ fn reference_tag(text: &str) -> Option<u32> {
             None
             | Some(
                 "bool" | "i64" | "f64" | "StringId" | "InlineStr" | "BytesId" | "LongIntId" | "Builtins"
-                | "ModuleFunctions" | "NativeMethod" | "FunctionId" | "Marker" | "Property",
+                | "ModuleFunctions" | "NativeMethod" | "PreparedMethod" | "FunctionId" | "Marker" | "Property",
             ) => (),
             Some(_) => return None,
         }
