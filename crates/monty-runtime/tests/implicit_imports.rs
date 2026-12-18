@@ -57,7 +57,9 @@ fn commands_files_and_the_type_checker_share_implicit_imports() {
 #[test]
 fn repl_without_a_script_uses_implicit_imports() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_monty"))
-        .arg("--implicit-imports")
+        // `--cwd` keeps an allocation alive: with no retained argument the CLI's allocator
+        // check fails at startup on Windows, where nothing else is allocated by then.
+        .args(["--implicit-imports", "--cwd", "/work"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
