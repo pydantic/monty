@@ -1184,6 +1184,6 @@ mod tests {
                     .is_err()
             );
         });
-        state.clear_heap_values(&mut heap);
+        state.drop_with(&mut heap);
     }
 }

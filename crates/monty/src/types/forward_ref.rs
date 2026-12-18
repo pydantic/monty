@@ -808,7 +808,6 @@ fn write_call<'h>(
     write_callee(text, vm)?;
     text.push('(')?;
     render_items(positional.as_slice(), vm, text)?;
-    // drop-lint: ignore call &mut args::KwargsValuesIter -- TODO triage
     for (index, pair) in keywords.enumerate() {
         defer_drop!(pair, vm);
         let (name, value) = pair;
@@ -855,7 +854,6 @@ fn render_operand(value: &Value, demanded: Precedence, vm: &mut VM<'_>, text: &m
                     .tracker()
                     .check_allocation(set.len().saturating_mul(VALUE_SIZE))?;
                 let mut items = Vec::with_capacity(set.len());
-                // drop-lint: ignore call &mut std::vec::Vec<value::Value> -- TODO triage
                 items.extend(set.iter().map(|item| item.clone_with_heap(vm.heap)));
                 Container::Set(items)
             }
@@ -864,7 +862,6 @@ fn render_operand(value: &Value, demanded: Precedence, vm: &mut VM<'_>, text: &m
                     .tracker()
                     .check_allocation(dict.len().saturating_mul(2 * VALUE_SIZE))?;
                 let mut pairs = Vec::with_capacity(dict.len());
-                // drop-lint: ignore call &mut std::vec::Vec<(value::Value, value::Value)> -- TODO triage
                 pairs.extend(
                     dict.iter()
                         .map(|(k, v)| (k.clone_with_heap(vm.heap), v.clone_with_heap(vm.heap))),

@@ -1101,7 +1101,6 @@ fn concatenate_tuple_items(
     items
         .try_reserve_exact(len)
         .map_err(|_| ExcType::allocation_too_large())?;
-    // drop-lint: ignore call &mut smallvec::SmallVec<[value::Value; 2]> — TODO: triage refcount finding.
     items.extend(left.cloned(heap).chain(right.cloned(heap)));
     Ok(Tuple::allocate(items, heap))
     // drop-lint: ignore drop smallvec::SmallVec<[value::Value; 2]> — TODO: triage refcount finding.
@@ -1169,7 +1168,6 @@ fn construct_namedtuple(class_id: HeapId, vm: &mut VM<'_>, args: ArgValues) -> R
 
     // Fill positional slots first, leaving the rest empty.
     let mut slots: Vec<Option<Value>> = pos.map(Some).collect();
-    // drop-lint: ignore call &mut std::vec::Vec<std::option::Option<value::Value>> — TODO: triage refcount finding.
     slots.resize_with(n, || None);
 
     // Bind keyword arguments. Errors are deferred to one cleanup point so every
@@ -1279,7 +1277,6 @@ fn clone_names(names: &[EitherStr], heap: &HeapReader<'_>) -> Vec<EitherStr> {
 /// Builds a tuple `Value` of the given field names (as string values).
 fn fields_tuple_from(names: &[EitherStr], vm: &VM<'_>) -> Value {
     let mut items = TupleVec::with_capacity(names.len());
-    // drop-lint: ignore call &mut smallvec::SmallVec<[value::Value; 2]> — TODO: triage refcount finding.
     items.extend(names.iter().map(|name| name.clone_with_heap(vm.heap).into_value()));
     Tuple::allocate(items, vm.heap)
 }

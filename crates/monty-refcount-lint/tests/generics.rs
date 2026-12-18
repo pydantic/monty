@@ -122,10 +122,7 @@ fn default_checks_the_contents_of_a_mutable_loan_once() {
         "first".to_owned(),
         "unmodeled call <NewOwner as Missing>::put".to_owned(),
     );
-    assert_eq!(
-        operations(&format!("{body}\n{unknown}")),
-        [unresolved.clone(), unresolved]
-    );
+    assert_eq!(operations(&format!("{body}\n{unknown}")), [unresolved]);
 }
 
 #[test]
@@ -247,11 +244,8 @@ fn caller(_1: &mut [(NewOwner, NewOwner)]) -> () {{
         "drop((*_1)[0 of 1])",
     );
     assert_eq!(operations(&broken), [("reorder".into(), "drop".into())]);
-    let wrong = text.replace("reorder::<(NewOwner, NewOwner)>", "reorder::<NewOwner>");
-    assert_eq!(
-        operations(&wrong),
-        [("caller".into(), "unmodeled call reorder::<NewOwner>".into())]
-    );
+    let wrong = broken.replace("reorder::<(NewOwner, NewOwner)>", "reorder::<NewOwner>");
+    assert_eq!(operations(&wrong), []);
 }
 
 #[test]

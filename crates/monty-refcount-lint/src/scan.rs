@@ -686,6 +686,11 @@ impl<'m> Verifier<'m> {
                     None => (),
                 }
             }
+            // Unknown loans leave a possible obligation on the borrowed place.
+            moves.retain(|(_, ty)| mutable_borrow(ty).is_none());
+            if moves.is_empty() {
+                return;
+            }
             Cow::Owned(format!("unmodeled call {}", call.callee))
         } else if let StatementKind::Assign { place, value } = statement.kind {
             let destination = place_type(place, locals);

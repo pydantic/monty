@@ -70,6 +70,14 @@ pub(crate) enum SequenceIterator {
     Exhausted,
 }
 
+impl<C: ContainsHeap> DropWithContext<C> for SequenceIterator {
+    fn drop_with(self, ctx: &mut C) {
+        if let Self::Active { source, .. } = self {
+            ctx.dec_ref(source);
+        }
+    }
+}
+
 impl SequenceIterator {
     /// Takes ownership of one reference to the sequence.
     pub(crate) fn new(source: HeapId) -> Self {
@@ -88,15 +96,6 @@ impl SequenceIterator {
 impl HeapItem for SequenceIterator {
     fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
         stack.extend(self.source_id());
-    }
-}
-
-impl<C: ContainsHeap> DropWithContext<C> for SequenceIterator {
-    fn drop_with(self, ctx: &mut C) {
-        if let Self::Active { source, .. } = self {
-            Value::Ref(source).drop_with(ctx);
-        }
-        // drop-lint: ignore drop SequenceIterator -- Active's source is the only owned reference.
     }
 }
 
@@ -151,7 +150,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, SequenceIterator> {
             // Only `IndexError` and `StopIteration` signal exhaustion.
             Err(error) if error.is_catchable(ExcType::IndexError) || error.is_stop_iteration() => {
                 // Only the first call to observe exhaustion owns the reference to release.
-                mem::replace(self.get_mut(vm.heap), SequenceIterator::Exhausted).drop_with(vm);
+                let previous = mem::replace(self.get_mut(vm.heap), SequenceIterator::Exhausted);
+                previous.drop_with(vm);
                 Ok(None)
             }
             // Other exceptions propagate without advancing the index.
