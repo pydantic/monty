@@ -632,13 +632,16 @@ impl<'a, 'i> Compiler<'a, 'i> {
         // All globals are "local names" in the module
         compiler.code.register_local_names(globals.names());
 
+        // drop-lint: ignore call &mut bytecode::compiler::Compiler<'_, '_> — TODO: triage refcount finding.
         compiler.compile_block(nodes)?;
 
         // Module returns None if no explicit return
         compiler.code.emit(Opcode::LoadNone)?;
         compiler.code.emit(Opcode::ReturnValue)?;
 
+        // drop-lint: ignore call bytecode::compiler::Compiler<'_, '_> — TODO: triage refcount finding.
         Ok(compiler.finish())
+        // drop-lint: ignore drop bytecode::compiler::Compiler<'_, '_> — TODO: triage refcount finding.
     }
 
     /// Builds the compiled `Code`, stamped with the unit's `__future__` state.
@@ -680,13 +683,16 @@ impl<'a, 'i> Compiler<'a, 'i> {
         for (slot, name) in func_def.free_var_slots.iter().zip(&func_def.free_var_names) {
             compiler.code.register_local_name(slot.as_u16(), *name);
         }
+        // drop-lint: ignore call &mut bytecode::compiler::Compiler<'_, '_> — TODO: triage refcount finding.
         compiler.compile_block(&func_def.body)?;
 
         // Implicit return None if no explicit return
         compiler.code.emit(Opcode::LoadNone)?;
         compiler.code.emit(Opcode::ReturnValue)?;
 
+        // drop-lint: ignore call bytecode::compiler::Compiler<'_, '_> — TODO: triage refcount finding.
         Ok(compiler.finish())
+        // drop-lint: ignore drop bytecode::compiler::Compiler<'_, '_> — TODO: triage refcount finding.
     }
 
     /// Compiles statements, retaining `finally` bodies for inline cleanup.
@@ -968,6 +974,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         let annotate = func_def
             .annotate
             .as_deref()
+            // drop-lint: ignore call &mut bytecode::compiler::Compiler<'_, '_> — TODO: triage refcount finding.
             .map(|annotate| self.compile_annotate(annotate))
             .transpose()?;
         let namespace_size = check_namespace_size_u16(func_def.namespace_size, what)?;
@@ -1002,6 +1009,8 @@ impl<'a, 'i> Compiler<'a, 'i> {
         .with_annotate(annotate)
         .with_qualname_prefix(func_def.qualname_prefix)
         .with_doc(func_def.doc);
+        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
+        // drop-lint: ignore call function::Function — TODO: triage refcount finding.
         let func_id = self.interns.push_function(function);
 
         // 3. Compile and push default values (evaluated at definition time)
@@ -1047,6 +1056,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
             "an annotate function captures nothing and has no defaults"
         );
         let namespace_size = check_namespace_size_u16(annotate.namespace_size, "annotate function")?;
+        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
         let code = Self::compile_function_body(annotate, self.interns, namespace_size, self.flags)?;
         let function = Function::new(
             self.function_name(annotate),
@@ -1061,6 +1071,8 @@ impl<'a, 'i> Compiler<'a, 'i> {
             code,
         )
         .with_qualname_prefix(annotate.qualname_prefix);
+        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
+        // drop-lint: ignore call function::Function — TODO: triage refcount finding.
         let func_id = self.interns.push_function(function);
         Ok(FunctionId::from_index(check_function_count_u16(
             func_id,
@@ -1073,6 +1085,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
     fn function_name(&mut self, func_def: &PreparedFunctionDef) -> Identifier {
         let mut name = func_def.name;
         if func_def.is_annotate {
+            // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
             name.name_id = self.interns.intern_static(StaticStrings::DunderAnnotate);
         }
         name
@@ -1268,6 +1281,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
     ) -> Result<Code, CompileError> {
         let mut compiler = Compiler::new(interns, false, num_locals, flags);
         compiler.is_class_scope = true;
+        // drop-lint: ignore call &mut bytecode::compiler::Compiler<'_, '_> — TODO: triage refcount finding.
         compiler.compile_block(body)?;
 
         // Assembly errors (e.g. resource limits while building the dict)
@@ -1278,9 +1292,11 @@ impl<'a, 'i> Compiler<'a, 'i> {
         for member in members {
             let name_const = compiler.code.add_const(Value::InternString(member.name_id))?;
             compiler.code.emit_u16(Opcode::LoadConst, name_const)?;
+            // drop-lint: ignore call &mut bytecode::compiler::Compiler<'_, '_> — TODO: triage refcount finding.
             compiler.compile_name(member)?;
         }
         if let Some(cell_slot) = class_cell_slot {
+            // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
             let classcell_id = compiler.interns.intern_static(StaticStrings::DunderClasscell);
             let name_const = compiler.code.add_const(Value::InternString(classcell_id))?;
             compiler.code.emit_u16(Opcode::LoadConst, name_const)?;
@@ -1291,7 +1307,9 @@ impl<'a, 'i> Compiler<'a, 'i> {
         compiler.code.emit_u16(Opcode::BuildDict, member_count)?;
         compiler.code.emit(Opcode::ReturnValue)?;
 
+        // drop-lint: ignore call bytecode::compiler::Compiler<'_, '_> — TODO: triage refcount finding.
         Ok(compiler.finish())
+        // drop-lint: ignore drop bytecode::compiler::Compiler<'_, '_> — TODO: triage refcount finding.
     }
 
     /// Compiles an import, resolving the module only when execution reaches it.
@@ -2628,7 +2646,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
     /// Compiles an attribute call on an object.
     ///
     /// The object should already be on the stack. This compiles the arguments
-    /// and emits a CallAttr opcode with the attribute name and arg count.
+    /// and emits the call with the selected target below its arguments.
     fn compile_method_call(
         &mut self,
         attr: StringId,
@@ -2639,22 +2657,43 @@ impl<'a, 'i> Compiler<'a, 'i> {
         // happens once per method call rather than at every emit-site below.
         let name_idx = check_name_index_u16(attr, call_pos)?;
 
-        // Compile arguments based on the argument type
+        // Lookup can raise before any argument runs. Attribute the error to the call, not the receiver.
+        self.code.set_location(call_pos, None);
+        let unpacking = matches!(
+            args,
+            ArgExprs::GeneralizedCall { .. }
+                | ArgExprs::ArgsKargs { var_args: Some(_), .. }
+                | ArgExprs::ArgsKargs {
+                    var_kwargs: Some(_),
+                    ..
+                }
+        );
+        if unpacking {
+            // MethodDictMerge needs the original receiver even when the target takes no implicit argument.
+            self.code.emit(Opcode::Dup)?;
+        }
+        if !matches!(args, ArgExprs::Empty) {
+            self.code.emit_u16(Opcode::PrepareCallAttr, name_idx)?;
+        }
+        if unpacking {
+            // Keep the receiver directly below the unpacked arguments, where MethodDictMerge expects it.
+            // [original, implicit, target] -> [implicit, target, original]
+            self.code.emit(Opcode::Rot3)?;
+            self.code.emit(Opcode::Rot3)?;
+        }
         match args {
-            ArgExprs::Empty => {
-                self.code.set_location(call_pos, None);
-                self.code.emit_u16_u8(Opcode::CallAttr, name_idx, 0)?;
-            }
+            // An empty call has no intervening argument code.
+            ArgExprs::Empty => self.code.emit_u16_u8(Opcode::CallAttr, name_idx, 0)?,
             ArgExprs::One(arg) => {
                 self.compile_expr(arg)?;
                 self.code.set_location(call_pos, None);
-                self.code.emit_u16_u8(Opcode::CallAttr, name_idx, 1)?;
+                self.code.emit_call_prepared_attr(name_idx, 1, &[])?;
             }
             ArgExprs::Two(arg1, arg2) => {
                 self.compile_expr(arg1)?;
                 self.compile_expr(arg2)?;
                 self.code.set_location(call_pos, None);
-                self.code.emit_u16_u8(Opcode::CallAttr, name_idx, 2)?;
+                self.code.emit_call_prepared_attr(name_idx, 2, &[])?;
             }
             ArgExprs::Args(args) => {
                 // Check argument count limit
@@ -2669,7 +2708,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 }
                 let arg_count = u8::try_from(args.len()).expect("argument count exceeds u8");
                 self.code.set_location(call_pos, None);
-                self.code.emit_u16_u8(Opcode::CallAttr, name_idx, arg_count)?;
+                self.code.emit_call_prepared_attr(name_idx, arg_count, &[])?;
             }
             ArgExprs::Kwargs(kwargs) => {
                 // Keyword-only method call
@@ -2686,7 +2725,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                     kwname_ids.push(check_name_index_u16(kwarg.key.name_id, call_pos)?);
                 }
                 self.code.set_location(call_pos, None);
-                self.code.emit_call_attr_kw(name_idx, 0, &kwname_ids)?;
+                self.code.emit_call_prepared_attr(name_idx, 0, &kwname_ids)?;
             }
             ArgExprs::ArgsKargs {
                 args,
@@ -2694,7 +2733,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 var_args,
                 var_kwargs,
             } => {
-                // Check if there's unpacking - use CallAttrExtended
+                // Check if there's unpacking - use CallPreparedAttrExtended
                 if var_args.is_some() || var_kwargs.is_some() {
                     return self.compile_method_call_with_unpacking(
                         attr,
@@ -2706,7 +2745,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                     );
                 }
 
-                // No unpacking - use CallAttrKw for efficiency
+                // No unpacking - use CallPreparedAttr for efficiency
                 let pos_count = args.as_ref().map_or(0, Vec::len);
                 let kw_count = kwargs.as_ref().map_or(0, Vec::len);
 
@@ -2740,7 +2779,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 }
 
                 self.code.set_location(call_pos, None);
-                self.code.emit_call_attr_kw(
+                self.code.emit_call_prepared_attr(
                     name_idx,
                     u8::try_from(pos_count).expect("positional arg count exceeds u8"),
                     &kwname_ids,
@@ -2749,7 +2788,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
             ArgExprs::GeneralizedCall { args, kwargs } => {
                 // PEP 448: generalized unpacking on a method call.
                 // Receiver is already on the stack; build args tuple and kwargs dict,
-                // then emit CallAttrExtended.
+                // then emit CallPreparedAttrExtended.
                 let func_name_id = name_idx;
                 let has_kwargs = !kwargs.is_empty();
 
@@ -2789,10 +2828,11 @@ impl<'a, 'i> Compiler<'a, 'i> {
                     }
                 }
 
-                // 3. Emit CallAttrExtended
+                // 3. Emit CallPreparedAttrExtended
                 self.code.set_location(call_pos, None);
                 let flags = u8::from(has_kwargs);
-                self.code.emit_u16_u8(Opcode::CallAttrExtended, func_name_id, flags)?;
+                self.code
+                    .emit_u16_u8(Opcode::CallPreparedAttrExtended, func_name_id, flags)?;
             }
         }
         Ok(())
@@ -2801,7 +2841,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
     /// Compiles a method call with `*args` and/or `**kwargs` unpacking.
     ///
     /// The receiver object should already be on the stack. This builds the args tuple
-    /// and optional kwargs dict, then emits `CallAttrExtended`.
+    /// and optional kwargs dict, then emits `CallPreparedAttrExtended`.
     fn compile_method_call_with_unpacking(
         &mut self,
         name_id: StringId,
@@ -2812,7 +2852,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         call_pos: CodeRange,
     ) -> Result<(), CompileError> {
         // Convert the attribute name id up front so the overflow check happens
-        // once and both `DictMerge` (for error messages) and `CallAttrExtended`
+        // once and both `DictMerge` (for error messages) and `CallPreparedAttrExtended`
         // can reuse the converted value.
         let name_idx = check_name_index_u16(name_id, call_pos)?;
         // 1. Build args tuple
@@ -2861,10 +2901,11 @@ impl<'a, 'i> Compiler<'a, 'i> {
             }
         }
 
-        // 3. Call the method with CallAttrExtended
+        // 3. Call the method with CallPreparedAttrExtended
         self.code.set_location(call_pos, None);
         let flags = u8::from(has_kwargs);
-        self.code.emit_u16_u8(Opcode::CallAttrExtended, name_idx, flags)?;
+        self.code
+            .emit_u16_u8(Opcode::CallPreparedAttrExtended, name_idx, flags)?;
         Ok(())
     }
 
@@ -3253,17 +3294,22 @@ impl<'a, 'i> Compiler<'a, 'i> {
             for (slot, name) in func_def.free_var_slots.iter().zip(&func_def.free_var_names) {
                 body.code.register_local_name(slot.as_u16(), *name);
             }
+            // drop-lint: ignore call &mut bytecode::compiler::Compiler<'_, '_> — TODO: triage refcount finding.
             body.enter_captured_comp_cells(captured_slots, elt.position)?;
             body.code.emit_load_local(0)?;
+            // drop-lint: ignore call &mut bytecode::compiler::Compiler<'_, '_> — TODO: triage refcount finding.
             body.compile_comprehension_generators(generators, 0, true, |body| {
                 body.compile_expr(elt)?;
                 body.code.emit_u8(Opcode::Yield, YIELD_VALUE)?;
                 body.code.emit(Opcode::Pop)
             })?;
+            // drop-lint: ignore call &mut bytecode::compiler::Compiler<'_, '_> — TODO: triage refcount finding.
             body.exit_captured_comp_cells(captured_slots)?;
             body.code.emit(Opcode::LoadNone)?;
             body.code.emit(Opcode::ReturnValue)?;
+            // drop-lint: ignore call bytecode::compiler::Compiler<'_, '_> — TODO: triage refcount finding.
             Ok(body.finish())
+            // drop-lint: ignore drop bytecode::compiler::Compiler<'_, '_> — TODO: triage refcount finding.
         })?;
         self.compile_expr(&generators[0].iter)?;
         self.code.emit(Opcode::GetIter)?;

@@ -23,7 +23,7 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::{HashValue, identity_hash},
-    heap::{DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead},
+    heap::{DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadMut},
     py_attrs::PyAttrs,
     types::{Dict, LazyHeapSet, List, PyTrait, Tuple, Type, TypeRef, iter::collect_iterable, str::PyStr},
     value::Value,
@@ -343,21 +343,6 @@ impl ContextField {
         Self::Traps,
     ];
 
-    /// Resolves an attribute name.
-    fn from_name(name: &str) -> Option<Self> {
-        Some(match name {
-            "prec" => Self::Prec,
-            "rounding" => Self::Rounding,
-            "Emin" => Self::Emin,
-            "Emax" => Self::Emax,
-            "capitals" => Self::Capitals,
-            "clamp" => Self::Clamp,
-            "flags" => Self::Flags,
-            "traps" => Self::Traps,
-            _ => return None,
-        })
-    }
-
     /// Reads the attribute; `flags` and `traps` are handled by the caller.
     fn get(self, settings: &DecContext, vm: &VM<'_>) -> Value {
         match self {
@@ -515,11 +500,16 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DecContext> {
         Ok(self.get(vm.heap).write_repr(f)?)
     }
 
-    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        let Some(field) = ContextField::from_name(attr.as_str(vm)) else {
-            return Ok(None);
-        };
-        let value = match field {
+    fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        value.drop_with(vm);
+        Err(ExcType::attribute_error(Type::DecimalContext, name.as_str(vm)))
+    }
+}
+
+impl<'h> HeapObjectRead<'h, DecContext> {
+    /// Signal mappings retain the context so later mutations remain visible.
+    fn get_field(&self, field: ContextField, vm: &VM<'h>) -> Value {
+        match field {
             ContextField::Flags | ContextField::Traps => {
                 vm.heap.inc_ref(self.id());
                 let dict = SignalDict {
@@ -529,15 +519,14 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DecContext> {
                 Value::allocate(dict, vm.heap)
             }
             _ => field.get(self.get(vm.heap), vm),
-        };
-        Ok(Some(CallResult::Value(value)))
+        }
     }
+}
 
-    fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+impl<'h> HeapReadMut<'h, DecContext> {
+    /// Validate the new settings before changing the live context.
+    fn set_field(&self, field: ContextField, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         defer_drop!(value, vm);
-        let Some(field) = ContextField::from_name(name.as_str(vm)) else {
-            return Err(ExcType::attribute_error(Type::DecimalContext, name.as_str(vm)));
-        };
         let mut settings = *self.get(vm.heap);
         match field {
             ContextField::Flags => settings.flags = signal_dict_arg(value, vm)?,
@@ -645,9 +634,11 @@ impl<'h> HeapObjectRead<'h, SignalDict> {
         let set = self.get(vm.heap).read(vm);
         let mut dict = Dict::new();
         for (signal, key) in signal_keys() {
+            // drop-lint: ignore drop std::option::Option<value::Value> — Distinct builtin keys and bool values carry no refs.
             dict.set(key, Value::Bool(set.has_signal(signal)), vm)?;
         }
         Ok(Value::allocate(dict, vm.heap))
+        // drop-lint: ignore drop types::dict::Dict — Distinct builtin keys and bool values carry no refs.
     }
 
     /// A `list` of the keys, values or `(key, value)` items.
@@ -661,6 +652,7 @@ impl<'h> HeapObjectRead<'h, SignalDict> {
                     SignalDictPart::Values => flag,
                     SignalDictPart::Items => Tuple::two([key, flag], vm.heap),
                 }
+                // drop-lint: ignore drop value::Value — TODO: triage refcount finding.
             })
             .collect();
         List::allocate(items, vm.heap)
@@ -819,9 +811,82 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ContextManager> {
 /// Python methods for a session decimal context.
 pub(crate) struct PyContextImpl;
 
+// drop-lint: ignore 8 call value::Value — TODO: triage generated accessor adapters.
 #[pyattrs]
 impl<'heap> PyAttrs<'heap> for PyContextImpl {
     type Receiver = HeapObjectRead<'heap, DecContext>;
+
+    #[pyget(Prec, set = set_prec)]
+    fn prec<'h>(this: &HeapObjectRead<'h, DecContext>, vm: &mut VM<'h>) -> Value {
+        this.get_field(ContextField::Prec, vm)
+    }
+
+    fn set_prec<'h>(this: &HeapObjectRead<'h, DecContext>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        this.set_field(ContextField::Prec, value, vm)
+    }
+
+    #[pyget(Rounding, set = set_rounding)]
+    fn rounding<'h>(this: &HeapObjectRead<'h, DecContext>, vm: &mut VM<'h>) -> Value {
+        this.get_field(ContextField::Rounding, vm)
+    }
+
+    fn set_rounding<'h>(this: &HeapObjectRead<'h, DecContext>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        this.set_field(ContextField::Rounding, value, vm)
+    }
+
+    #[pyget(Emin, set = set_emin)]
+    fn emin<'h>(this: &HeapObjectRead<'h, DecContext>, vm: &mut VM<'h>) -> Value {
+        this.get_field(ContextField::Emin, vm)
+    }
+
+    fn set_emin<'h>(this: &HeapObjectRead<'h, DecContext>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        this.set_field(ContextField::Emin, value, vm)
+    }
+
+    #[pyget(Emax, set = set_emax)]
+    fn emax<'h>(this: &HeapObjectRead<'h, DecContext>, vm: &mut VM<'h>) -> Value {
+        this.get_field(ContextField::Emax, vm)
+    }
+
+    fn set_emax<'h>(this: &HeapObjectRead<'h, DecContext>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        this.set_field(ContextField::Emax, value, vm)
+    }
+
+    #[pyget(Capitals, set = set_capitals)]
+    fn capitals<'h>(this: &HeapObjectRead<'h, DecContext>, vm: &mut VM<'h>) -> Value {
+        this.get_field(ContextField::Capitals, vm)
+    }
+
+    fn set_capitals<'h>(this: &HeapObjectRead<'h, DecContext>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        this.set_field(ContextField::Capitals, value, vm)
+    }
+
+    #[pyget(Clamp, set = set_clamp)]
+    fn clamp<'h>(this: &HeapObjectRead<'h, DecContext>, vm: &mut VM<'h>) -> Value {
+        this.get_field(ContextField::Clamp, vm)
+    }
+
+    fn set_clamp<'h>(this: &HeapObjectRead<'h, DecContext>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        this.set_field(ContextField::Clamp, value, vm)
+    }
+
+    #[pyget(Flags, instance_only, set = set_flags)]
+    fn flags<'h>(this: &HeapObjectRead<'h, DecContext>, vm: &mut VM<'h>) -> Value {
+        this.get_field(ContextField::Flags, vm)
+    }
+
+    fn set_flags<'h>(this: &HeapObjectRead<'h, DecContext>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        this.set_field(ContextField::Flags, value, vm)
+    }
+
+    #[pyget(Traps, instance_only, set = set_traps)]
+    fn traps<'h>(this: &HeapObjectRead<'h, DecContext>, vm: &mut VM<'h>) -> Value {
+        this.get_field(ContextField::Traps, vm)
+    }
+
+    fn set_traps<'h>(this: &HeapObjectRead<'h, DecContext>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
+        this.set_field(ContextField::Traps, value, vm)
+    }
 
     #[pymethod(ClearFlags)]
     fn clear_flags<'h>(

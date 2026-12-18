@@ -143,7 +143,8 @@ pub(crate) struct BufferExport<'h>(HeapObjectRead<'h, ByteArray>);
 
 impl<'h> DropWithContext<VM<'h>> for BufferExport<'h> {
     fn drop_with(self, vm: &mut VM<'h>) {
-        self.0.get_mut(vm.heap).exports -= 1;
+        let Self(buffer) = self;
+        buffer.get_mut(vm.heap).exports -= 1;
     }
 }
 

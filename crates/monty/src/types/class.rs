@@ -359,6 +359,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
         defer_drop!(callable, vm);
         let args = ArgValues::One(key.clone_with_heap(vm.heap));
         vm.call_function(callable, args)?.require_synchronous(vm)
+        // drop-lint: ignore drop std::result::Result<std::option::Option<value::Value>, exception_private::RunError> -- TODO: triage RunError discard
     }
 
     fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {

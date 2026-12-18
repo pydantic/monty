@@ -2,7 +2,7 @@ use std::{borrow::Cow, fmt::Write, mem};
 
 use monty_types::MontyUuid;
 
-use super::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, descriptor};
+use super::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, descriptor, iter::SequenceIterator};
 use crate::{
     args::{ArgValues, KwargsValues},
     boundary_uuid::create_uuid,
@@ -103,6 +103,10 @@ impl<'h> HeapObjectRead<'h, Instance> {
             } else {
                 call_member_bound(member, self.id(), ArgValues::Empty, vm)
             }
+        } else if class_defines(class_id, "__getitem__", vm) {
+            let iterator = SequenceIterator::new(self.id());
+            vm.heap.inc_ref(self.id());
+            Ok(CallResult::Value(Value::allocate(iterator, vm.heap)))
         } else {
             Err(ExcType::type_error_not_iterable(&self.py_type_name(vm)))
         }
@@ -473,9 +477,13 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
     }
 
     fn py_is_iterable(&self, vm: &VM<'h>) -> bool {
-        // CPython also accepts a `__getitem__`-only class here; Monty has no
-        // such fallback, so it reports not-iterable (see limitations/classes.md).
-        class_defines_not_none(self.get(vm.heap).class, "__iter__", vm)
+        // Mirror `call_iter` without running user code. Only a missing `__iter__`
+        // allows the `__getitem__` fallback. An explicit `__iter__ = None` disables iteration.
+        let class = self.get(vm.heap).class;
+        match class_dunder(class, "__iter__", vm) {
+            Some(member) => !matches!(member, Value::None),
+            None => class_defines(class, "__getitem__", vm),
+        }
     }
 
     fn py_is_iterator(&self, vm: &VM<'h>) -> bool {
@@ -601,16 +609,36 @@ fn instance_call_attr<'h>(id: HeapId, attr: &PyStr<'h>, args: ArgValues, vm: &mu
 
 /// Read the shared resolver's selection; getters run through ordinary suspendable frames.
 pub(crate) fn instance_getattr<'h>(id: HeapId, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<CallResult> {
-    match descriptor::resolve_instance(id, attr.as_str(vm), vm) {
+    resolve_attribute(id, attr, false, vm).map(|(_, result)| result)
+}
+
+/// In call position, borrow the implicit argument from the instance instead of allocating a bound method.
+/// Only a method returns an ID, and selecting it never runs Python.
+#[expect(
+    clippy::inline_always,
+    reason = "specializing ordinary reads and calls separately speeds up Barnes-Hut"
+)]
+#[inline(always)]
+pub(crate) fn resolve_attribute<'h>(
+    id: HeapId,
+    attr: &PyStr<'h>,
+    for_call: bool,
+    vm: &mut VM<'h>,
+) -> RunResult<(Option<HeapId>, CallResult)> {
+    let result = match descriptor::resolve_instance(id, attr.as_str(vm), vm) {
+        descriptor::AttributeResolution::Method(member, receiver) if for_call => {
+            return Ok((Some(receiver), CallResult::Value(member.clone_with_heap(vm.heap))));
+        }
         descriptor::AttributeResolution::Getter(member) => {
             let member = member.clone_with_heap(vm.heap);
             defer_drop!(member, vm);
-            descriptor::get(member, Some(id), instance_class(id, vm), vm)
+            descriptor::get(member, Some(id), instance_class(id, vm), vm)?
         }
         resolution => resolution.into_value(vm).map(CallResult::Value).ok_or_else(|| {
             ExcType::attribute_error(class_name(instance_class(id, vm), vm.heap, vm.interns), attr.as_str(vm))
-        }),
-    }
+        })?,
+    };
+    Ok((None, result))
 }
 
 /// Result of a read that runs no Python; getters and other object types require general dispatch.

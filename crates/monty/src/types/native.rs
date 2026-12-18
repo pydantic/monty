@@ -479,9 +479,12 @@ impl Type {
             Self::PydanticSerializationError => 176,
             Self::PydanticUserError => 177,
             Self::PydanticSchemaGenerationError => 178,
-            Self::ByteArray => 179,
-            Self::ByteArrayIterator => 180,
-            Self::BufferError => 181,
+            Self::MemberDescriptor => 179,
+            Self::GetSetDescriptor => 180,
+            Self::SequenceIterator => 181,
+            Self::ByteArray => 182,
+            Self::ByteArrayIterator => 183,
+            Self::BufferError => 184,
         }
     }
 
@@ -778,9 +781,13 @@ native_types! {
     Function("function"),
     BuiltinFunction("builtin_function_or_method"),
     Cell("cell"),
+    // The builtin's name and identity are persisted in existing dumps.
     Iterator("iterator")
         .builtin_as("iter")
         .ctor(Constructor::Call(builtin_iter)),
+    SequenceIterator("iterator")
+        .iterator()
+        .attrs(IteratorMethods::TABLE),
     ListIterator("list_iterator")
         .iterator()
         .sync_iterable()
@@ -1387,6 +1394,10 @@ native_types! {
     /// `pydantic.errors.PydanticSchemaGenerationError`, for a type with no schema.
     PydanticSchemaGenerationError("pydantic.errors.PydanticSchemaGenerationError", PydanticUserError)
         .exc(ExcType::PydanticSchemaGenerationError),
+    MemberDescriptor("member_descriptor")
+        .attrs(<builtin_descriptor::PyAccessorDescriptorImpl as PyAttrs<'static>>::TABLE),
+    GetSetDescriptor("getset_descriptor")
+        .attrs(<builtin_descriptor::PyAccessorDescriptorImpl as PyAttrs<'static>>::TABLE),
     ByteArray("bytearray")
         .attrs(<ByteArray as PyAttrs<'static>>::TABLE)
         .builtin()

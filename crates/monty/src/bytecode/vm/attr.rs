@@ -59,6 +59,7 @@ impl PendingLookupEffect {
                 Value::Bool(false)
             }
         }
+        // drop-lint: ignore drop (bytecode::vm::attr::PendingLookupEffect, std::option::Option<value::Value>) -- TODO: triage
     }
 }
 

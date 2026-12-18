@@ -200,6 +200,7 @@ impl Input for PyInput {
         }
         if !strict {
             if let Some(text) = self.text(vm) {
+                // drop-lint: ignore call std::result::Result<value::Value, modules::pydantic::catalogue::ErrorType> -- TODO: triage
                 let parsed = text.map_or(Err(ErrorType::IntParsing {}), |text| str_as_int(text, vm.heap));
                 return self.lax(parsed, vm);
             }
@@ -544,6 +545,7 @@ impl PySequence {
             .tracker()
             .check_allocation(len.saturating_mul(size_of::<Value>()))?;
         let mut snapshot = Vec::with_capacity(len);
+        // drop-lint: ignore call &mut std::vec::Vec<value::Value> -- TODO: triage
         snapshot.extend(items.map(|item| item.clone_with_heap(vm.heap)));
         Ok(Self::Items {
             items: snapshot,

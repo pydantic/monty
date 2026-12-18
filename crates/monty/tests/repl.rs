@@ -565,6 +565,14 @@ fn repl_dump_load_preserves_heap_aliasing() {
 }
 
 #[test]
+fn mismatched_progress_accessor_discards_the_suspended_stack() {
+    let (repl, _) = init_repl("");
+    let progress = repl.feed_start("([1], ext_fn())", vec![], PrintWriter::Stdout).unwrap();
+    assert!(matches!(progress, ReplProgress::FunctionCall(_)));
+    assert!(progress.into_complete().is_none());
+}
+
+#[test]
 fn repl_start_external_call_resumes_to_updated_repl() {
     let (repl, init_output) = init_repl("");
     assert_eq!(init_output, MontyObject::none());
@@ -2405,6 +2413,44 @@ point.boom",
         ~~~~~~~
     PermissionError: no lookups
     "#);
+}
+
+/// The argument can install an eager attribute after a lazy host method has been selected.
+#[test]
+fn argument_cannot_replace_selected_host_method() {
+    let code = "def replace():\n point.method = lambda x: 99\n return 5\npoint.method(replace())";
+    let repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    let progress = repl
+        .feed_start(code, vec![("point".to_owned(), host_point())], PrintWriter::Disabled)
+        .unwrap();
+    let call = progress.into_function_call().expect("selected the lazy host method");
+    assert_eq!(call.function_name, "method");
+    assert_eq!(call.object_id, Some(MontyUuid::from_u128(42)));
+    let (mut repl, _) = call
+        .resume(MontyObject::none(), PrintWriter::Disabled)
+        .unwrap()
+        .into_complete()
+        .unwrap();
+    assert_eq!(
+        repl.feed_run("point.method(0)", vec![], PrintWriter::Disabled).unwrap(),
+        MontyObject::int(99)
+    );
+}
+
+#[test]
+fn annotated_host_method_uses_origin_class_id() {
+    let repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    let progress = repl
+        .feed_start(
+            "from typing import Annotated\nAnnotated[Point, 'metadata'].method(5)",
+            vec![("Point".to_owned(), host_point_type(vec![]))],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    let call = progress.into_function_call().expect("selected the lazy class method");
+    assert_eq!(call.function_name, "method");
+    assert_eq!(call.object_id, Some(MontyUuid::from_u128(7)));
+    assert_eq!(call.args.args().collect::<Vec<_>>(), vec![MontyObject::int(5)]);
 }
 
 /// A host-defined `Point` instance with lazy attributes, for lookup tests.

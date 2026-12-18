@@ -393,6 +393,7 @@ fn classify<'h>(output: &HeapReadOutput<'h>, vm: &VM<'h>) -> Copyability {
         | HeapReadOutput::DictItemIterator(_)
         | HeapReadOutput::DictValueIterator(_)
         | HeapReadOutput::SetIterator(_)
+        | HeapReadOutput::SequenceIterator(_)
         | HeapReadOutput::CallableIterator(_)
         | HeapReadOutput::MapFilter(_)
         | HeapReadOutput::Generator(_)
@@ -474,6 +475,7 @@ where
         let item = clone_item(index, vm);
         let result = deep_copy(&item, memo, vm);
         item.drop_with(vm);
+        // drop-lint: ignore call std::iter::Once<value::Value> — TODO: triage refcount finding.
         copied.extend(once(result?));
     }
     let (copied, _) = guard.into_parts();

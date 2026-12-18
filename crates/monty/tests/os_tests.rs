@@ -923,6 +923,22 @@ os.environ
 }
 
 #[test]
+fn module_property_lookup_suspends_before_call_arguments() {
+    let call = run_to_oscall_start("import os\nos.environ(os.getenv('HOME'))");
+    assert_eq!(call.function_call.name(), "os.environ");
+    // Answering with a non-callable ends the run at the call, after the argument's own OS call.
+    let RunProgress::OsCall(call) = call.resume(MontyObject::dict(vec![]), PrintWriter::Stdout).unwrap() else {
+        panic!("expected the argument's os.getenv call");
+    };
+    assert_eq!(call.function_call.name(), "os.getenv");
+    let err = call.resume(MontyObject::none(), PrintWriter::Stdout).unwrap_err();
+    assert_eq!(
+        err.to_string().lines().last().unwrap_or_default(),
+        "TypeError: 'dict' object is not callable"
+    );
+}
+
+#[test]
 fn os_environ_result_is_dict() {
     let code = r"
 import os
