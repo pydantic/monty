@@ -1261,7 +1261,7 @@ fn math_perm(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
     let n = value_to_bigint(n_val, vm)?;
     // `perm(n)` and `perm(n, None)` are `n!`, argument errors included.
-    let Some(k_val) = k_val.filter(|k| !matches!(k, Value::None)) else {
+    let Some(k_val) = k_val.as_ref().filter(|k| !matches!(k, Value::None)) else {
         return Ok(LongInt::new(factorial(&n, vm.heap.tracker())?).into_value(vm.heap));
     };
     let k = value_to_bigint(k_val, vm)?;
