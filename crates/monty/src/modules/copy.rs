@@ -17,7 +17,10 @@ use crate::{
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     intern::StaticStrings,
     modules::ModuleFunctions,
-    types::{Dict, List, Module, Type, hash_table::TableCursor, instance_call_copy_hook},
+    types::{
+        Dict, List, Module, Type, builtin_descriptor::BuiltinDescriptor, hash_table::TableCursor,
+        instance_call_copy_hook,
+    },
     value::{VALUE_SIZE, Value},
 };
 
@@ -303,7 +306,10 @@ enum Copyability {
 /// Decides what the two passes do with a heap value.
 fn classify<'h>(output: &HeapReadOutput<'h>, vm: &VM<'h>) -> Copyability {
     match output {
-        HeapReadOutput::BoundMethod(method) if matches!(method.get(vm.heap).func, Value::NativeMethod(_)) => {
+        HeapReadOutput::BoundMethod(method)
+            if matches!(method.get(vm.heap).func, Value::NativeMethod(native)
+                if !BuiltinDescriptor::is_wrapper_type(native.owner)) =>
+        {
             Copyability::Shared
         }
         HeapReadOutput::Object(_)

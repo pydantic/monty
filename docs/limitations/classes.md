@@ -544,5 +544,5 @@ of `AttributeError`, so `except AttributeError:` catches it, as in CPython's
 - Native operations that already run Python hooks synchronously, including dataclass comparison and repr,
     also require descriptor reads to finish synchronously.
     Data-descriptor setters in the synthesized dataclass initializer also cannot suspend; see [dataclasses.md](dataclasses.md).
-- Explicit `property.__get__` and other methods on the descriptor *type* are unavailable;
-    access the methods on the descriptor object instead (`descriptor.__get__(obj, cls)`).
+- Calling a descriptor method with the wrong receiver, such as `staticmethod.__get__(1, None)`,
+    raises `TypeError: invalid descriptor receiver` instead of naming the expected and actual types.
