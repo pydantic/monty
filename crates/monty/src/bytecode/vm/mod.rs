@@ -19,6 +19,9 @@ pub(crate) use generator::{Generator, PyGeneratorImpl};
 mod import_star;
 mod iteration;
 pub(crate) use iteration::compile_iteration_catcher;
+mod lazy_import;
+use lazy_import::LazyBinding;
+pub(crate) use lazy_import::LazyImports;
 mod module_cache;
 mod module_finder;
 mod namespace;
@@ -314,9 +317,7 @@ impl<C: ContainsHeap> DropWithContext<C> for FrameExit {
     }
 }
 
-/// Closed set of opcode stack effects for descriptor continuations.
-/// MatchAttr is shared by attribute and class-pattern metadata reads; other continuations
-/// must return one ordinary value rather than introduce new return-stack shapes.
+/// How a VM continuation returns its result to its caller.
 #[derive(Debug, Default, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) enum FrameResult {
     #[default]
@@ -326,6 +327,10 @@ pub(crate) enum FrameResult {
     Discard,
     /// Unpack the frozen pattern helper's (value, matched) pair for the pattern opcode.
     MatchAttr,
+    /// Replace the unresolved binding, then push its result.
+    LazyImport(LazyBinding),
+    /// Check for pending descendants before publishing a lazily loaded submodule.
+    LazySubmodule,
 }
 
 /// A single function activation record.
@@ -390,7 +395,7 @@ pub struct CallFrame<'code> {
     /// construction or import. Threaded through serialization (`SerializedFrame`)
     /// so a suspended initializer resumes correctly.
     is_initializer: bool,
-    /// Post-process a descriptor continuation after restoring its caller.
+    /// Post-process a continuation's return value.
     result: FrameResult,
 
     /// Module name for `LoadAttrImport` errors, set by `LoadModule`/`LoadSubmodule`.
@@ -908,6 +913,7 @@ pub struct VM<'h> {
 
     /// Modules imported from files, preserved across snapshots and REPL feeds.
     pub(crate) modules: &'h mut ModuleCache,
+    lazy_imports: &'h mut LazyImports,
 
     /// Current sandbox working directory, shared across turns.
     pub(crate) cwd: &'h mut Arc<str>,
@@ -959,6 +965,7 @@ impl<'h> VM<'h> {
             re_pattern_cache: RePatternCache::default(),
             random: &mut state.random,
             modules: &mut state.modules,
+            lazy_imports: &mut state.lazy_imports,
             cwd: &mut state.cwd,
             env: program.vm_env(),
             may_have_unfinished_imports: false,
@@ -1041,6 +1048,7 @@ impl<'h> VM<'h> {
             re_pattern_cache: RePatternCache::default(),
             random: &mut state.random,
             modules: &mut state.modules,
+            lazy_imports: &mut state.lazy_imports,
             cwd: &mut state.cwd,
             env: program.vm_env(),
             may_have_unfinished_imports: true,
@@ -1471,7 +1479,7 @@ impl<'h> VM<'h> {
                 Opcode::LoadGlobalCallable => {
                     let (slot, name_idx) = self.current_frame.fetch_u16_u16();
                     let name_id = StringId::from_index(name_idx);
-                    self.load_global_callable(slot, name_id);
+                    try_catch!(self, self.load_global_callable(slot, name_id));
                 }
                 Opcode::StoreGlobal => {
                     let slot = self.current_frame.fetch_u16();
@@ -2018,6 +2026,13 @@ impl<'h> VM<'h> {
                     // Read the initializer flag before popping the frame.
                     let result = self.current_frame().result;
                     let is_init = self.current_frame().is_initializer;
+                    if let FrameResult::LazyImport(binding) = result
+                        && let Err(err) = self.finish_lazy_import(binding, &value)
+                    {
+                        value.drop_with(self);
+                        catch!(self, err);
+                        continue;
+                    }
                     // Pop current frame; `stop` requests returning to the host
                     // (e.g. `evaluate_function`).
                     let stop = self.pop_frame();
@@ -2052,7 +2067,10 @@ impl<'h> VM<'h> {
                         }
                         // Instance (or imported module) already on the caller's
                         // stack — push nothing.
-                        try_catch!(self, self.finish_module_init());
+                        try_catch!(
+                            self,
+                            self.finish_module_init(matches!(result, FrameResult::LazySubmodule))
+                        );
                     } else if matches!(result, FrameResult::MatchAttr) && !stop {
                         let Value::Ref(id) = &value else {
                             unreachable!("match continuation returns a tuple")
@@ -2138,6 +2156,10 @@ impl<'h> VM<'h> {
                     // No operation
                 }
                 // Module Operations
+                Opcode::LoadLazyImport => {
+                    let id = self.current_frame.fetch_u16();
+                    try_catch!(self, self.load_lazy_import(FunctionId::from_index(id)));
+                }
                 Opcode::LoadModule => {
                     let module_id = self.current_frame.fetch_u16();
                     // for the `LoadAttrImport`s of a `from ... import`; harmless for a bare `import`
@@ -2345,12 +2367,17 @@ impl<'h> VM<'h> {
             Some(PendingEffect::Post(PostConversionEffect::ClockReading { reading })) => {
                 apply_clock_reading(reading, value, self)
             }
+            Some(PendingEffect::Import(pending)) => {
+                self.heap.tracker().on_execution_start();
+                let result = self.finish_host_import(&pending, value);
+                self.heap.tracker().on_execution_stop();
+                result
+            }
             // The sleeps were answered above; any pre-conversion effect was consumed.
             Some(
                 PendingEffect::Post(PostConversionEffect::DiscardResult | PostConversionEffect::SleepResult { .. })
                 | PendingEffect::Pre(_)
-                | PendingEffect::Scan(_)
-                | PendingEffect::Import(_),
+                | PendingEffect::Scan(_),
             )
             | None => Ok(value),
             // drop-lint: ignore drop os_dispatch::PendingEffect — TODO: triage refcount finding.
@@ -2826,27 +2853,28 @@ impl<'h> VM<'h> {
     /// (see [`builtin_for_name`]) so `f()` style calls into a builtin still work when
     /// the name happens to have a module slot allocated (e.g. because the module also
     /// `def`-binds the same name elsewhere) but that slot is currently `Undefined`.
-    fn load_global_callable(&mut self, slot: u16, name_id: StringId) {
+    fn load_global_callable(&mut self, slot: u16, name_id: StringId) -> RunResult<()> {
         let value = self.globals[slot as usize].clone_with_heap(self);
 
         if matches!(value, Value::Undefined) {
             if let Some(builtin) = self.builtin_for_name(name_id) {
                 self.push(builtin);
-                return;
+                return Ok(());
             }
             // A reserved module dunder (e.g. `__name__`) in call position resolves
             // to its fixed value; the subsequent call then fails with the usual
             // "object is not callable" error, matching CPython.
             if let Some(value) = self.module_dunder(name_id) {
                 self.push(value);
-                return;
+                return Ok(());
             }
             // Save the load instruction's IP so NameError tracebacks point to the name
             self.ext_function_load_ip = Some(self.instruction_ip);
             let function = self.heap.get_ext_function(self.interns.get_str(name_id), false);
             self.push(function);
+            Ok(())
         } else {
-            self.push(value);
+            self.push_import_binding(value, LazyBinding::Slot(slot), None)
         }
     }
 
@@ -2971,7 +2999,7 @@ impl<'h> VM<'h> {
                 is_global: true,
             }))
         } else {
-            self.push(value);
+            self.push_import_binding(value, LazyBinding::Slot(slot), None)?;
             Ok(None)
         }
     }

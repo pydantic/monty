@@ -123,7 +123,9 @@ impl VM<'_> {
         defer_drop!(obj, this);
 
         let name = this.import_target_name(path_id, obj, Some(name_id));
-        if let Some(result) = this.import_file_submodule(obj, &name) {
+        if let Some(id) = obj.ref_id()
+            && let Some(result) = this.import_file_submodule(id, &name)
+        {
             return result;
         }
         let package = module_package(obj, this.heap);

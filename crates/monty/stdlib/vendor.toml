@@ -72,6 +72,7 @@ suites = [
     "test_json/test_unicode.py",
     "test_keyword.py",
     "test_keywordonlyarg.py",
+    "test_lazy_import/__init__.py",
     "test_named_expressions.py",
     "test_operator.py",
     "test_positional_only_arg.py",
@@ -99,3 +100,23 @@ support = [
     "unittest/case.py",
     "unittest/util.py",
 ]
+fixture_packages = ["test/test_lazy_import/data", "test/test_lazy_import/data/badsyntax"]
+
+[tests.slices."test_lazy_import/__init__.py"]
+LazyImportTestCase = []
+LazyImportTests = [
+    "test_basic_unused",
+    "test_sys_lazy_modules",
+    "test_basic_unused_use_externally",
+    "test_basic_from_unused_use_externally",
+    "test_basic_used",
+]
+SyntaxRestrictionTests = [
+    "test_lazy_try_except",
+    "test_lazy_try_except_from",
+    "test_lazy_try_except_from_star",
+    "test_lazy_import_func",
+    "test_lazy_import_exec_in_function",
+]
+AdditionalSyntaxRestrictionTests = ["test_lazy_import_inside_class_raises_syntax_error"]
+RelativeImportTests = ["test_relative_lazy_import", "test_relative_lazy_from_import"]

@@ -928,6 +928,7 @@ pub enum Node<F> {
     Import {
         /// The modules to import, each with a module name and binding target.
         names: Vec<ImportName>,
+        lazy: bool,
     },
     /// From-import statement (e.g., `from typing import TYPE_CHECKING`).
     ///
@@ -941,6 +942,7 @@ pub enum Node<F> {
         /// The import_name is the name in the module, the binding is the local name
         /// (alias if provided, otherwise the import name) with resolved namespace slot.
         names: Vec<(StringId, Identifier)>,
+        lazy: bool,
         /// Source position for error reporting.
         position: CodeRange,
     },

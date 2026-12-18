@@ -661,6 +661,10 @@
 "test.test_io.test_memoryio.PyStringIOTest.test_writelines" = "Tests the _pyio implementation; CStringIOTest runs these tests on Monty's io."
 "test.test_io.test_memoryio.PyStringIOTest.test_writelines_error" = "Tests the _pyio implementation; CStringIOTest runs these tests on Monty's io."
 
+# These methods each assert against an initially empty fixture-module cache.
+[suites."test_lazy_import/__init__.py"]
+isolated = true
+
 [suites."test_named_expressions.py".exclude]
 "test.test_named_expressions.NamedExpressionInvalidTest.test_named_expression_invalid_01" = "Monty reports a different syntax error message."
 "test.test_named_expressions.NamedExpressionInvalidTest.test_named_expression_invalid_02" = "Monty reports a different syntax error message."

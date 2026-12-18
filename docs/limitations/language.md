@@ -14,7 +14,6 @@ any code runs.
 - **`try*` / `except*` exception groups** — PEP 654 syntax rejected.
 - **`type` aliases** (PEP 695 `type Foo = int`).
 - **`async for` loops** and **async comprehensions**.
-- **Lazy imports** — `lazy import x` and `lazy from x import y` are rejected rather than run eagerly.
 
 ## Expressions rejected at parse time
 
@@ -121,6 +120,18 @@ Invalid targets such as `del *x` raise `SyntaxError: Invalid delete target`, whe
     - With `__package__ = 'os.path'`, `from .missing import x` reports `No module named 'posixpath.missing'` instead
         of naming `os.path.missing` as CPython does.
 - `__import__` is not defined.
+
+### Lazy imports
+
+- Only the explicit keyword defers imports. `__lazy_modules__` does not affect plain `import`,
+    `__lazy_import__` is undefined, and the CPython `sys` lazy-import mode and filter APIs are absent.
+- See [sys.md](sys.md) for the differences in `sys.lazy_modules`.
+- An unresolved binding read from a namespace dict is opaque: it does not provide `types.LazyImportType` or `resolve()`.
+- `lazy from m import x` defers reading `m.x` even if `m` is already initialized.
+    Reassigning `m.x` before the first read can therefore change the value Monty binds.
+- Re-entering the same unresolved binding raises `ImportError` rather than `ImportCycleError`.
+    Exceptions do not carry a note pointing back to the lazy import statement.
+- `from m import *` cannot use a lazily imported `m.__all__`.
 
 ## `__future__` imports
 

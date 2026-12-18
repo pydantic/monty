@@ -21,7 +21,7 @@ use crate::{
         ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead,
         HeapReadMut, HeapReadOutput, HeapReader,
     },
-    intern::{Interns, StaticStrings, StringId},
+    intern::{FunctionId, Interns, StaticStrings, StringId},
     modules::{
         collections::{
             counter::{
@@ -602,6 +602,35 @@ impl Dict {
 }
 
 impl<'h> HeapReadMut<'h, Dict> {
+    /// Replaces the marker only if the namespace lookup still reaches the same resolver.
+    pub(crate) fn resolve_lazy_import(
+        &self,
+        key: StringId,
+        resolver: FunctionId,
+        value: &Value,
+        attribute: bool,
+        vm: &mut VM<'h>,
+    ) -> RunResult<()> {
+        let hash = vm.interns.str_hash(key).raw();
+        let found = if attribute {
+            let name = vm.interns.get_str(key);
+            self.get(vm.heap)
+                .table
+                .find(hash, |entry| json_key_equals_str(&entry.key, name, vm.heap, vm.interns))
+        } else {
+            self.find_index(&Value::InternString(key), hash, vm)?
+        };
+        if let Some(slot) = found
+            && matches!(self.get(vm.heap).table.entry(&slot).value, Value::LazyImport(id) if id == resolver)
+        {
+            let value = value.clone_with_heap(vm.heap);
+            let dict = self.get_mut(vm.heap);
+            dict.contains_refs |= matches!(value, Value::Ref(_));
+            mem::replace(&mut dict.table.entry_mut(slot).value, value).drop_with(vm);
+        }
+        Ok(())
+    }
+
     /// Sets a key-value pair in the dict.
     ///
     /// The caller transfers ownership of `key` and `value` to the dict. Their refcounts
@@ -1818,10 +1847,12 @@ fn check_pair_snapshot(len: usize, vm: &VM<'_>) -> RunResult<()> {
 /// raises `MemoryError` rather than jumping past the allocator's hard ceiling.
 /// The growth term is exact only because the destination starts empty.
 pub(crate) fn check_pairs_into_fresh_dict(len: usize, vm: &VM<'_>) -> RunResult<()> {
-    Ok(vm
-        .heap
-        .tracker()
-        .check_allocation(len.saturating_mul(2 * VALUE_SIZE + mem::size_of::<DictEntry>() + mem::size_of::<usize>()))?)
+    Ok(vm.heap.tracker().check_allocation(pairs_into_fresh_dict_bytes(len))?)
+}
+
+/// Storage for the input pairs and the dict built from them, excluding their payloads.
+pub(crate) fn pairs_into_fresh_dict_bytes(len: usize) -> usize {
+    len.saturating_mul(2 * VALUE_SIZE + mem::size_of::<DictEntry>() + mem::size_of::<usize>())
 }
 
 /// Merges key-value pairs from an iterable of 2-item iterables.
