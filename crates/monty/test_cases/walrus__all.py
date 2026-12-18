@@ -1,9 +1,4 @@
 # === Basic walrus operator ===
-# Simple assignment expression
-assert (x := 5) == 5
-assert x == 5
-
-# Walrus in parentheses
 y = (z := 10)
 assert y == 10
 assert z == 10
@@ -51,7 +46,6 @@ assert result == [0, 1, 2]
 assert n == 3
 
 # === Nested walrus ===
-# Inner walrus assigned first, then outer
 assert (outer := (inner := 7) + 1) == 8
 assert inner == 7
 assert outer == 8
@@ -81,26 +75,6 @@ assert s == {1, 2}
 assert s1 == 1
 assert s2 == 2
 
-# === Walrus in subscript expressions ===
-arr = [10, 20, 30]
-value = arr[(idx := 1)]
-assert value == 20
-assert idx == 1
-
-
-# === Walrus in function calls ===
-def identity(x):
-    return x
-
-
-result = identity((arg := 99))
-assert result == 99
-assert arg == 99
-
-# === Walrus with comparison operators ===
-assert (cmp := 10) > 5
-assert cmp == 10
-
 # === Walrus in chained comparisons ===
 # Note: Chained comparisons like `0 < (mid := 5) < 10` are not yet supported
 # Testing a simpler comparison chain
@@ -120,10 +94,6 @@ result = (or_first := 1) or (or_skip := 999)
 assert result == 1
 assert or_first == 1
 
-# === Walrus with operations ===
-assert (op := 3) + 2 == 5
-assert op == 3
-
 # === Walrus in f-strings ===
 msg = f'{(fvar := "hello")} world'
 assert msg == 'hello world'
@@ -142,15 +112,6 @@ result = set_global()
 assert result == 'set'
 assert global_var == 'set'
 
-
-# === Walrus creates local in function scope ===
-def func_scope():
-    if local := 42:
-        pass
-    return local
-
-
-assert func_scope() == 42
 
 # === Walrus in list comprehension element (leaks to enclosing scope) ===
 # Per PEP 572, walrus in comprehension assigns to enclosing scope

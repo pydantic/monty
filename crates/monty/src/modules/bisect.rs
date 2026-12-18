@@ -1,0 +1,220 @@
+//! Binary search and sorted insertion, matching CPython's `_bisect` accelerator.
+
+use crate::{
+    args::{ArgValues, FromArgs},
+    bytecode::{CallResult, VM},
+    defer_drop,
+    exception_private::{ExcType, ExcTypeExt, RunResult},
+    expressions::CmpOperator,
+    intern::StaticStrings,
+    modules::ModuleFunctions,
+    types::{Module, PyTrait, Type, str::PyStr},
+    value::Value,
+};
+
+/// The aliases share the same callable value as their canonical function.
+#[monty_macros::explicit_discriminants(checksum = 0xf2cb_3563_78c3_d9db)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::Display, serde::Serialize, serde::Deserialize)]
+#[strum(serialize_all = "snake_case")]
+pub(crate) enum BisectFunctions {
+    BisectLeft = 0,
+    BisectRight = 1,
+    InsortLeft = 2,
+    InsortRight = 3,
+}
+
+/// Creates the module and its two aliases.
+pub fn create_module(vm: &mut VM<'_>) -> Module {
+    let mut module = Module::new(StaticStrings::Bisect, vm.interns);
+    for (name, function) in [
+        (StaticStrings::BisectLeft, BisectFunctions::BisectLeft),
+        (StaticStrings::BisectRight, BisectFunctions::BisectRight),
+        (StaticStrings::Bisect, BisectFunctions::BisectRight),
+        (StaticStrings::InsortLeft, BisectFunctions::InsortLeft),
+        (StaticStrings::InsortRight, BisectFunctions::InsortRight),
+        (StaticStrings::Insort, BisectFunctions::InsortRight),
+    ] {
+        module.set_attr(name, Value::ModuleFunction(ModuleFunctions::Bisect(function)), vm);
+    }
+    module
+}
+
+/// Clinic's nullable slice-index conversion for `hi`; -1 means the length,
+/// even when explicitly supplied. Other negative values are not normalized.
+fn convert_hi(value: &Value, vm: &mut VM<'_>) -> RunResult<i64> {
+    if matches!(value, Value::None) {
+        return Ok(-1);
+    }
+    let Some(index) = value.py_index_impl_sync(vm)? else {
+        return Err(ExcType::type_error(format!(
+            "argument should be integer or None, not '{}'",
+            value.py_type_name(vm)
+        )));
+    };
+    // The index protocol validated an integer; only overflow can fail here.
+    // CPython names the original object, including a user __index__ provider.
+    let result = index.as_int(vm).map_err(|_| {
+        ExcType::overflow_error(format!(
+            "cannot fit '{}' into an index-sized integer",
+            value.py_type_name(vm)
+        ))
+    });
+    index.drop_with(vm);
+    result
+}
+
+// Separate derives preserve each function's name in Clinic binding errors.
+macro_rules! arguments {
+    ($ty:ident, $name:literal) => {
+        #[derive(FromArgs)]
+        #[from_args(name = $name, style = c_named)]
+        struct $ty {
+            a: Value,
+            x: Value,
+            #[from_args(default = Value::Int(0))]
+            lo: Value,
+            #[from_args(default = Value::None)]
+            hi: Value,
+            #[from_args(kw_only, default = Value::None)]
+            key: Value,
+        }
+    };
+}
+arguments!(BisectLeftArgs, "bisect_left");
+arguments!(BisectRightArgs, "bisect_right");
+arguments!(InsortLeftArgs, "insort_left");
+arguments!(InsortRightArgs, "insort_right");
+
+/// Dispatch with shared search logic and CPython's key evaluation order.
+pub(super) fn call(vm: &mut VM<'_>, function: BisectFunctions, args: ArgValues) -> RunResult<Value> {
+    let (a, x, lo, hi, key) = match function {
+        BisectFunctions::BisectLeft => {
+            let BisectLeftArgs { a, x, lo, hi, key } = BisectLeftArgs::from_args(args, vm)?;
+            (a, x, lo, hi, key)
+        }
+        BisectFunctions::BisectRight => {
+            let BisectRightArgs { a, x, lo, hi, key } = BisectRightArgs::from_args(args, vm)?;
+            (a, x, lo, hi, key)
+        }
+        BisectFunctions::InsortLeft => {
+            let InsortLeftArgs { a, x, lo, hi, key } = InsortLeftArgs::from_args(args, vm)?;
+            (a, x, lo, hi, key)
+        }
+        BisectFunctions::InsortRight => {
+            let InsortRightArgs { a, x, lo, hi, key } = InsortRightArgs::from_args(args, vm)?;
+            (a, x, lo, hi, key)
+        }
+    };
+    defer_drop!(a, vm);
+    defer_drop!(x, vm);
+    defer_drop!(key, vm);
+    defer_drop!(lo, vm);
+    defer_drop!(hi, vm);
+    let lo = lo.as_int(vm)?;
+    if lo < 0 {
+        return Err(ExcType::value_error("lo cannot be negative"));
+    }
+    let hi = convert_hi(hi, vm)?;
+    let insert = matches!(function, BisectFunctions::InsortLeft | BisectFunctions::InsortRight);
+    let left = matches!(function, BisectFunctions::BisectLeft | BisectFunctions::InsortLeft);
+    let search_x = if insert && !matches!(key, Value::None) {
+        let argument = x.clone_with_heap(vm);
+        vm.evaluate_function(key, ArgValues::One(argument))?
+    } else {
+        x.clone_with_heap(vm)
+    };
+    defer_drop!(search_x, vm);
+    let index = search(vm, a, search_x, (lo, hi), key, left)?;
+    if insert {
+        let Value::Ref(_) = a else {
+            return Err(ExcType::attribute_error(a.py_type_name(vm), "insert"));
+        };
+        let argument = x.clone_with_heap(vm);
+        let result = a.py_value(vm).py_call_attr(
+            vm,
+            &PyStr::Interned(vm.interns.intern_static(StaticStrings::Insert)),
+            ArgValues::Two(Value::Int(index), argument),
+        )?;
+        let CallResult::Value(result) = result else {
+            unreachable!("built-in sequence insert methods are synchronous");
+        };
+        result.drop_with(vm);
+        Ok(Value::None)
+    } else {
+        Ok(Value::Int(index))
+    }
+}
+
+/// Search without retaining a borrowed container across Python callbacks.
+fn search(vm: &mut VM<'_>, a: &Value, x: &Value, bounds: (i64, i64), key: &Value, left: bool) -> RunResult<i64> {
+    let (mut lo, mut hi) = bounds;
+    if hi == -1 {
+        hi = a.py_len_sync(vm)?;
+    }
+    // _bisect obtains sq_item even when the search interval is empty.
+    if let Some(error) = ExcType::sequence_index_error(a, vm) {
+        return Err(error.into());
+    }
+    let mut steps = 0;
+    while lo < hi {
+        vm.heap.tracker().check_time_every(steps)?;
+        steps += 1;
+        let mid = lo + (hi - lo) / 2;
+        let item = a.py_getitem(&Value::Int(mid), vm)?;
+        let item = if matches!(key, Value::None) {
+            item
+        } else {
+            vm.evaluate_function(key, ArgValues::One(item))?
+        };
+        defer_drop!(item, vm);
+        let less = if left {
+            less_than(vm, item, x)?
+        } else {
+            less_than(vm, x, item)?
+        };
+        if less == left {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    Ok(lo)
+}
+
+/// Lists and tuples compare the first unequal pair with `<`, rather than
+/// deriving `<` from a three-way ordering. This preserves identity/equality
+/// shortcuts (including NaNs) and reports errors on the offending elements.
+fn less_than(vm: &mut VM<'_>, a: &Value, b: &Value) -> RunResult<bool> {
+    if !matches!(
+        (a.py_type(vm).native(), b.py_type(vm).native()),
+        (Some(Type::List), Some(Type::List))
+            | (
+                Some(Type::Tuple | Type::NamedTuple),
+                Some(Type::Tuple | Type::NamedTuple)
+            )
+    ) {
+        return vm.cmp_values(CmpOperator::Lt, a, b);
+    }
+    let mut guard = vm.recursion_guard()?;
+    let vm = &mut *guard;
+    let mut i = 0;
+    loop {
+        let a_len = a.py_len_sync(vm)?;
+        let b_len = b.py_len_sync(vm)?;
+        if i >= a_len.min(b_len) {
+            return Ok(a_len < b_len);
+        }
+        #[expect(clippy::cast_possible_truncation, reason = "time polling uses only the low bits")]
+        let step = i.cast_unsigned() as usize;
+        vm.heap.tracker().check_time_every(step)?;
+        let index = Value::Int(i);
+        let av = a.py_getitem(&index, vm)?;
+        defer_drop!(av, vm);
+        let bv = b.py_getitem(&index, vm)?;
+        defer_drop!(bv, vm);
+        if !av.py_eq(bv, vm)? {
+            return less_than(vm, av, bv);
+        }
+        i += 1;
+    }
+}

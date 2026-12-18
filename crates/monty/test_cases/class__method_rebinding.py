@@ -147,3 +147,80 @@ except AttributeError as exc:
     assert str(exc) == "'M' object has no attribute 'go'"
 M.go = lambda self: 'go'
 assert m.go() == 'go'
+
+
+# === Rebinding a base method is seen through a warm subclass ===
+class Base:
+    def m(self):
+        return 'base'
+
+
+class Mid(Base):
+    pass
+
+
+class Leaf(Mid):
+    pass
+
+
+leaf = Leaf()
+assert [leaf.m(), leaf.m()] == ['base', 'base']
+Base.m = lambda self: 'base2'
+assert leaf.m() == 'base2'
+
+# an override added to an intermediate class takes precedence
+Mid.m = lambda self: 'mid'
+assert leaf.m() == 'mid'
+assert Base().m() == 'base2'
+
+# an override added to the leaf class itself
+Leaf.m = lambda self: 'leaf'
+assert [leaf.m(), Mid().m(), Base().m()] == ['leaf', 'mid', 'base2']
+
+
+# === Diamond inheritance follows the MRO ===
+class Top:
+    def m(self):
+        return 'top'
+
+
+class Left(Top):
+    pass
+
+
+class Right(Top):
+    def m(self):
+        return 'right'
+
+
+class Bottom(Left, Right):
+    pass
+
+
+bottom = Bottom()
+assert [bottom.m(), bottom.m()] == ['right', 'right']
+Left.m = lambda self: 'left'
+assert bottom.m() == 'left'
+
+
+# === A warm method replaced by a property ===
+class P:
+    def m(self):
+        return 'method'
+
+
+p = P()
+assert p.m() == 'method'
+P.m = property(lambda self: lambda: 'property')
+assert p.m() == 'property'
+
+
+# === A functools.cache method ===
+class Q:
+    @functools.cache
+    def m(self):
+        return 'cached'
+
+
+q = Q()
+assert [q.m(), q.m()] == ['cached', 'cached']

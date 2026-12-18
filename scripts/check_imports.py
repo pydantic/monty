@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 """Check that `use` statements live at module scope, not inside function bodies.
 
-Enforces the rule in CLAUDE.md that imports must live at the top of the file.
+Enforces the rule in AGENTS.md that imports must live at the top of the file.
 Top-level `use` statements and `use` statements inside `mod { ... }` blocks are
 allowed; any `use` statement whose innermost enclosing item (walking outward)
 is a `fn` is flagged as a local import.
@@ -74,6 +74,7 @@ class LexState:
 
     block_comment_depth: int = 0
     raw_string_hashes: int | None = None
+    in_string: bool = False
 
 
 def check_file(path: Path) -> list[str]:
@@ -207,7 +208,6 @@ def mask_line(line: str, state: LexState) -> tuple[str, str]:
     out: list[str] = []
     line_comment = ''
     i, n = 0, len(line)
-    in_string = False
     while i < n:
         c = line[i]
         nxt = line[i + 1] if i + 1 < n else ''
@@ -240,13 +240,13 @@ def mask_line(line: str, state: LexState) -> tuple[str, str]:
             i += 1
             continue
 
-        if in_string:
+        if state.in_string:
             if c == '\\' and i + 1 < n:
                 out.append('  ')
                 i += 2
                 continue
             if c == '"':
-                in_string = False
+                state.in_string = False
                 out.append(' ')
                 i += 1
                 continue
@@ -281,7 +281,7 @@ def mask_line(line: str, state: LexState) -> tuple[str, str]:
         # handle it. Prefixes themselves are identifier chars, not braces, so
         # leaving them unmasked is harmless for brace counting.
         if c == '"':
-            in_string = True
+            state.in_string = True
             out.append(' ')
             i += 1
             continue

@@ -5,32 +5,21 @@ The base64, base32, base16, base85 and ascii85 codecs plus the MIME helpers
 `standard_b64encode`, `standard_b64decode`, `urlsafe_b64encode`,
 `urlsafe_b64decode`, `b32encode`, `b32decode`, `b32hexencode`, `b32hexdecode`,
 `b16encode`, `b16decode`, `b85encode`, `b85decode`, `z85encode`, `z85decode`,
-`a85encode`, `a85decode`, `encodebytes`, `decodebytes`. Output bytes, error
-types and error messages match CPython 3.14 subject to the divergences below.
+`a85encode`, `a85decode`, `encodebytes`, `decodebytes`.
 
 ## Not implemented
 
-- `base64.encode(input, output)` and `base64.decode(input, output)`, which read
-    and write binary file objects. These are pure Python in CPython, so they call
-    `read`/`readline`/`write` on whatever they are handed; a Monty builtin
-    reaching back into Python runs the call to completion and cannot pause, and
-    reading a real file is a suspension out to the host. They would therefore
-    work on a duck-typed object and fail on the file `open()` returns — the same
-    restriction `filter` and `sorted(key=)` carry. Accessing them raises
-    `AttributeError`.
+- `base64.encode(input, output)` and `base64.decode(input, output)`, which read and write binary file objects.
+    Accessing them raises `AttributeError`.
 - The `python -m base64` command line interface.
 
-## `a85encode` / `a85decode`
+## Codec options
 
-- `wrapcol` reaches CPython's `max()` and then a slice expression. Every
-    non-`int` fails at one or the other, so what differs is which message you
-    get, not whether the call fails. Monty matches CPython for a `float`
-    (`'float' object cannot be interpreted as an integer`) and for a type that
-    cannot be ordered against an `int`. A class defining both `__gt__` and
-    `__index__` diverges: CPython gets past `max()` and `range()` to fail on
-    `i + wrapcol` (`unsupported operand type(s) for +`), while Monty rejects it
-    at the comparison, since it does not dispatch ordering dunders at all
-    (see [classes.md](classes.md)).
+- `padded` is supported on the URL-safe Base64 helpers, but not on `b64encode`, `b64decode`, `b32encode`, `b32decode`, `b32hexencode` or `b32hexdecode`.
+- `ignorechars` is supported on `a85decode`, but not on the Base64, Base32, Base16, Base85 or Z85 decoders.
+- The `canonical` decoder option is not supported.
+- `wrapcol` is supported on `a85encode`, but not on the other encoders.
+- `z85encode` does not accept `pad`.
 
 ## Input types
 
@@ -46,8 +35,9 @@ raise `AttributeError`. They are not documented API.
 
 ## `binascii`
 
-Every name CPython's `binascii` exposes is implemented, so the divergence below
-is all that separates the two.
+The Base32, Ascii85 and Base85 functions and the alphabet constants added to `binascii` in CPython 3.15 are not exposed directly.
+The supported `binascii` functions do not accept the new `alphabet`, `padded`, `wrapcol`, `ignorechars` or `canonical` options.
+Passing `ignorechars=` to `unhexlify()` or `a2b_hex()` raises `NotImplementedError`.
 
 `repr()` of a `binascii.Error` or `binascii.Incomplete` uses the qualified name:
 `binascii.Error('Non-hexadecimal digit found')` where CPython gives

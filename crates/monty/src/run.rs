@@ -1,6 +1,5 @@
 //! Public interface for running Monty code.
 use std::{
-    borrow::Cow,
     mem,
     sync::{Arc, LazyLock},
 };
@@ -13,9 +12,10 @@ pub use monty_types::{CompileOptions, OsPolicy};
 use ruff_python_stdlib::identifiers::is_identifier;
 
 use crate::{
-    bytecode::{Code, CodeBuilder, Compiler, FrameExit, Opcode, VM},
+    bytecode::{Code, CodeBuilder, Compiler, ExecutionState, FrameExit, Opcode, SuspendedExecution, VM},
+    defer_drop_mut,
     exception_private::{ExcTypeExt, RunError, RunResult},
-    heap::{DropWithContext, Heap, HeapReader},
+    heap::{DropGuard, DropWithContext, TrackedHeap},
     intern::{CompileInterns, Interns, StringId},
     name_map::NameMap,
     namespace::NamespaceId,
@@ -201,17 +201,13 @@ impl MontyRun {
         let mut executor = self.executor;
 
         // Create heap and VM with empty globals, then populate inputs with VM alive
-        let mut heap = Heap::new(executor.namespace_size(), resource_tracker);
-        let globals = executor.empty_globals();
-        let (converted, vm_state) =
-            HeapReader::with(&mut heap, &mut (&mut executor, print), |reader, (executor, print)| {
-                let mut vm = VM::new(
-                    globals,
-                    &mut executor.tables,
-                    &executor.program,
-                    reader,
-                    print.reborrow(),
-                );
+        let mut heap = TrackedHeap::new(executor.namespace_size(), resource_tracker);
+        let mut state_guard = DropGuard::new(executor.execution_state(), &mut heap);
+        let (state, reader_heap) = state_guard.as_parts_mut();
+        let (converted, vm_state) = reader_heap.with(
+            &mut (&mut executor, state, print),
+            |reader, (executor, state, print)| {
+                let mut vm = VM::new(state, &mut executor.tables, &executor.program, reader, print.reborrow());
                 populate_inputs(inputs, &mut vm)?;
 
                 // Start execution
@@ -221,7 +217,12 @@ impl MontyRun {
                 let converted = convert_frame_exit(vm_result, &mut vm);
                 let vm_state = check_snapshot_from_converted(&converted, vm);
                 Ok((converted, vm_state))
-            })?;
+            },
+        )?;
+        let vm_state = vm_state.map(|snapshot| SuspendedExecution {
+            state: state_guard.into_inner(),
+            snapshot,
+        });
         build_run_progress(converted, vm_state, executor, heap)
     }
 }
@@ -270,6 +271,9 @@ pub(crate) struct Program {
     pub(crate) options: CompileOptions,
     /// OS-call policies shared with the REPL session; see [`MontyRun::with_os_policy`].
     pub(crate) os_policy: Arc<OsPolicy>,
+    /// Restricts binary file writes to the original write/append host operations.
+    #[serde(default)]
+    pub(crate) legacy_binary_writes: bool,
     /// The user-facing script name (`main.py`), whose final component
     /// `__file__` is derived from. For REPL snippets this is the session's
     /// name (shared with it, not copied per feed), not the `<python-input-N>`
@@ -281,15 +285,11 @@ pub(crate) struct Program {
     pub(crate) cwd: Arc<str>,
 }
 
-/// Per-run environment handed to a fresh VM: the sandbox working directory,
-/// what `__file__` derives from and the assert-repr cap. Built by
+/// Fixed per-run environment: what `__file__` derives from and the assert-repr cap. Built by
 /// [`Program::vm_env`] so every `VM::new` call site agrees on how the
 /// values derive from the executor. Borrows rather than clones: a VM is
 /// built per run, so this must not allocate.
 pub(crate) struct VmEnv<'h> {
-    /// Working directory `os.getcwd()` reports and relative paths resolve
-    /// against. Borrowed from the executor until `os.chdir` replaces it.
-    pub(crate) cwd: Cow<'h, str>,
     /// Working directory the run started in; `__file__` is `script_name`'s
     /// final component placed under it, unaffected by a later `os.chdir`.
     pub(crate) initial_cwd: &'h str,
@@ -301,6 +301,7 @@ pub(crate) struct VmEnv<'h> {
     pub(crate) options: CompileOptions,
     /// Clock, sleep and random initialization policies.
     pub(crate) os_policy: &'h OsPolicy,
+    pub(crate) legacy_binary_writes: bool,
 }
 
 impl VmEnv<'_> {
@@ -326,12 +327,12 @@ impl Default for VmEnv<'static> {
     /// root working directory, no script.
     fn default() -> Self {
         Self {
-            cwd: Cow::Borrowed(DEFAULT_CWD),
             initial_cwd: DEFAULT_CWD,
             script_name: "",
             assert_repr_max_bytes: AssertMessageAnnotations::DEFAULT_MAX_BYTES.get(),
             options: CompileOptions::default(),
             os_policy: &DEFAULT_OS_POLICY,
+            legacy_binary_writes: false,
         }
     }
 }
@@ -353,6 +354,10 @@ pub(crate) struct ReplSession<'a> {
     pub(crate) cwd: &'a Arc<str>,
     /// Clock, sleep and random initialization policies.
     pub(crate) os_policy: &'a Arc<OsPolicy>,
+    pub(crate) legacy_binary_writes: bool,
+    /// Whether an earlier feed ran `from __future__ import annotations`, which
+    /// persists for the rest of the session as in CPython's interactive mode.
+    pub(crate) future_annotations: bool,
 }
 
 impl Executor {
@@ -374,6 +379,7 @@ impl Executor {
             CompileInterns::direct(&mut interns),
             input_names,
             options,
+            false,
         )?;
         let namespace_size = globals.len();
 
@@ -389,6 +395,7 @@ impl Executor {
                 assert_repr_max_bytes: options.assert_message_annotations.max_bytes(),
                 options,
                 os_policy: Arc::new(OsPolicy::default()),
+                legacy_binary_writes: false,
                 script_name: Arc::from(script_name),
                 cwd: Arc::from(DEFAULT_CWD),
             },
@@ -426,6 +433,7 @@ impl Executor {
             CompileInterns::new(interns),
             input_names,
             options,
+            session.future_annotations,
         );
         if compiled.is_err() {
             globals.truncate(globals_len);
@@ -444,6 +452,7 @@ impl Executor {
                 assert_repr_max_bytes: options.assert_message_annotations.max_bytes(),
                 options,
                 os_policy: Arc::clone(session.os_policy),
+                legacy_binary_writes: session.legacy_binary_writes,
                 script_name: Arc::clone(session.script_name),
                 cwd: Arc::clone(session.cwd),
             },
@@ -509,7 +518,8 @@ impl Executor {
             .emit(Opcode::ReturnValue)
             .map_err(|e| e.into_python_exc(script_name, &code))?;
 
-        let module_code = builder.build();
+        // A callable bound to `exec` / `eval` inherits the session's `__future__` state from this frame.
+        let module_code = builder.build().with_future_annotations(session.future_annotations);
         overlay.commit();
         let tables = SessionTables {
             global_names: existing_globals,
@@ -525,6 +535,7 @@ impl Executor {
                 assert_repr_max_bytes: options.assert_message_annotations.max_bytes(),
                 options,
                 os_policy: Arc::clone(session.os_policy),
+                legacy_binary_writes: session.legacy_binary_writes,
                 script_name: Arc::clone(session.script_name),
                 cwd: Arc::clone(session.cwd),
             },
@@ -549,22 +560,17 @@ impl Executor {
         print: PrintWriter<'_>,
     ) -> Result<MontyObject, MontyException> {
         let heap_capacity = self.heap_capacity;
-        let mut heap = Heap::new(heap_capacity, resource_tracker);
-        let globals = self.empty_globals();
-
-        // Create VM first, then populate inputs with VM alive
-        let result = HeapReader::with(&mut heap, &mut (&mut *self, print), |reader, (executor, print)| {
-            let mut vm = VM::new(
-                globals,
-                &mut executor.tables,
-                &executor.program,
-                reader,
-                print.reborrow(),
-            );
-            populate_inputs(inputs, &mut vm)?;
-            Program::run_to_completion(&mut vm)
-        });
-
+        let mut heap = TrackedHeap::new(heap_capacity, resource_tracker);
+        let result = {
+            let state = self.execution_state();
+            let heap = &mut heap;
+            defer_drop_mut!(state, heap);
+            heap.with(&mut (&mut *self, state, print), |reader, (executor, state, print)| {
+                let mut vm = VM::new(state, &mut executor.tables, &executor.program, reader, print.reborrow());
+                populate_inputs(inputs, &mut vm)?;
+                Program::run_to_completion(&mut vm)
+            })
+        };
         if heap.size() > heap_capacity {
             self.heap_capacity = heap.size();
         }
@@ -588,8 +594,8 @@ impl Executor {
     /// reference counts (heap-allocated values only), any live-but-unreachable heap entries,
     /// and the total live heap population.
     ///
-    /// For strict-matching validation, assert that `unreachable` is empty: every live heap
-    /// object should be reachable from a named variable, so anything left over is a leak.
+    /// After the scheduler and module cache are released, a live heap object that
+    /// cannot be reached from a global or the return value is a leak.
     ///
     /// Only available when the `ref-count-return` feature is enabled.
     #[cfg(feature = "ref-count-return")]
@@ -598,33 +604,31 @@ impl Executor {
         inputs: Vec<MontyObject>,
         resource_tracker: ResourceTracker,
     ) -> Result<RefCountOutput, MontyException> {
-        let mut heap = Heap::new(self.namespace_size(), resource_tracker);
-        let globals = self.empty_globals();
-
-        HeapReader::with(&mut heap, self, |reader, executor| {
+        let mut heap = TrackedHeap::new(self.namespace_size(), resource_tracker);
+        let state = self.execution_state();
+        let heap = &mut heap;
+        defer_drop_mut!(state, heap);
+        heap.with(&mut (self, state), |reader, (executor, state)| {
             // Create VM, populate inputs, and run
             let mut vm = VM::new(
-                globals,
+                state,
                 &mut executor.tables,
                 &executor.program,
                 reader,
                 PrintWriter::Stdout,
             );
             populate_inputs(inputs, &mut vm)?;
-            // Lookups are answered before the globals are taken below: an
+            // Lookups are answered before inspecting refcounts below: an
             // armed `hasattr()` / `getattr()` effect runs the module on.
             let frame_exit_result = answer_unserved_lookups(vm.run_external(), &mut vm);
 
-            // Tasks the module left running (a sibling detached from a failed
-            // gather, say) hold real references, and are not reachable from
-            // any name — so tear the scheduler down first and hold the
-            // leak check to what survives that.
+            // The scheduler and module cache can own references not reachable
+            // from globals or the result. Release both before checking for leaks.
             vm.__finalize_tasks_for_tests();
+            mem::take(vm.modules).drop_with(vm.heap);
             vm.__force_gc_for_tests();
-
-            // Take globals out of the VM so we can inspect them, but keep VM alive
-            // for heap access and later conversion.
-            let globals = vm.take_globals();
+            // The JSON string cache keeps parsed strings for reuse; they are not leaks.
+            vm.json_string_cache.drop_all(vm.heap);
 
             // Read refcounts BEFORE converting the return value, because
             // `frame_exit_to_object` drops the return value (decrementing its refcount).
@@ -633,8 +637,8 @@ impl Executor {
 
             for (namespace_id, name_id) in vm.global_names.iter() {
                 let idx = namespace_id.index();
-                if idx < globals.len()
-                    && let Value::Ref(id) = &globals[idx]
+                if idx < vm.globals.len()
+                    && let Value::Ref(id) = &vm.globals[idx]
                 {
                     counts.insert(vm.interns.get_str(name_id).to_owned(), vm.heap.get_refcount(*id));
                     roots.push(*id);
@@ -660,9 +664,6 @@ impl Executor {
             let value = frame_exit_to_object(frame_exit_result, &mut vm)
                 .map_err(|e| e.into_python_exception(vm.interns, |_| Some(&*executor.program.code)))?;
 
-            // Drop globals with proper ref counting
-            globals.drop_with(vm.heap);
-
             let allocations_since_gc = vm.heap.get_allocations_since_gc();
 
             Ok(RefCountOutput {
@@ -675,26 +676,39 @@ impl Executor {
         })
     }
 
-    /// Creates an empty globals vector with all slots set to `Undefined`.
-    ///
-    /// Used to initialize global storage before input population. The VM is created
-    /// with these empty globals, then [`populate_inputs`] fills
-    /// the input slots while the VM is alive.
-    pub(crate) fn empty_globals(&self) -> Vec<Value> {
-        (0..self.namespace_size()).map(|_| Value::Undefined).collect()
+    /// Creates turn-persistent state for a fresh execution of this program.
+    pub(crate) fn execution_state(&self) -> ExecutionState {
+        let globals = (0..self.namespace_size()).map(|_| Value::Undefined).collect();
+        ExecutionState::new(globals, Arc::clone(&self.program.cwd))
     }
 }
 
 impl Program {
+    /// Gives unit tests a VM without a module namespace for calling runtime helpers.
+    #[cfg(test)]
+    pub(crate) fn with_test_vm<R>(
+        &self,
+        heap: &mut TrackedHeap,
+        tables: &mut SessionTables,
+        test: impl for<'h> FnOnce(&mut VM<'h>) -> R,
+    ) -> R {
+        let state = ExecutionState::new(Vec::new(), Arc::clone(&self.cwd));
+        defer_drop_mut!(state, heap);
+        heap.with(&mut (self, tables, state), |reader, (program, tables, state)| {
+            let mut vm = VM::new(state, tables, program, reader, PrintWriter::Disabled);
+            test(&mut vm)
+        })
+    }
+
     /// Builds the [`VmEnv`] a VM run from this program starts with.
     pub(crate) fn vm_env(&self) -> VmEnv<'_> {
         VmEnv {
-            cwd: Cow::Borrowed(&self.cwd),
             initial_cwd: &self.cwd,
             script_name: &self.script_name,
             assert_repr_max_bytes: self.assert_repr_max_bytes,
             options: self.options,
             os_policy: &self.os_policy,
+            legacy_binary_writes: self.legacy_binary_writes,
         }
     }
 
@@ -708,6 +722,7 @@ impl Program {
             assert_repr_max_bytes: AssertMessageAnnotations::DEFAULT_MAX_BYTES.get(),
             options: CompileOptions::default(),
             os_policy: Arc::new(OsPolicy::default()),
+            legacy_binary_writes: false,
             script_name: Arc::from(""),
             cwd: Arc::from(DEFAULT_CWD),
         }
@@ -742,16 +757,18 @@ impl Program {
                     if let Some(load_ip) = name_load_ip {
                         vm.set_instruction_ip(load_ip);
                     }
-                    let err = ExcType::name_error(function_name.as_str(vm.interns)).into();
+                    let err = ExcType::name_error(function_name.as_str()).into();
                     args.drop_with(vm);
                     frame_exit_result = vm.resume_with_exception(err);
                 }
-                // An import nobody serves is a missing module.
+                // An import nobody serves is a missing module, and host hints are `{}`.
                 Ok(FrameExit::OsCall {
-                    function_call: call @ OsFunctionCall::Import(_),
+                    function_call: call @ (OsFunctionCall::Import(_) | OsFunctionCall::GetTypeHints(_)),
+                    effect,
                     ..
                 }) => {
-                    frame_exit_result = resume_with_result(vm, ExtFunctionResult::Error(call.on_no_handler()), None);
+                    vm.pending_effect = effect;
+                    frame_exit_result = resume_with_result(vm, call.no_handler_result(), None);
                 }
                 // Standard execution waits inline, excluding sleep from execution time.
                 Ok(FrameExit::OsCall {
@@ -760,7 +777,7 @@ impl Program {
                     ..
                 }) => {
                     vm.pending_effect = effect;
-                    vm.heap.tracker.sandbox_sleep(delay);
+                    vm.heap.tracker().sandbox_sleep(delay);
                     frame_exit_result = resume_with_result(vm, ExtFunctionResult::Return(MontyObject::none()), None);
                 }
                 other => return frame_exit_to_object(other, vm),
@@ -772,7 +789,7 @@ impl Program {
 /// Converts `MontyObject` inputs to `Value`s and writes them into the VM's globals.
 ///
 /// This runs with the VM alive so that `to_value` has access to the full VM context.
-/// On error partway through, the VM's `Drop` impl will drain globals and
+/// On error partway through, the execution state owner will drain globals and
 /// properly decrement refcounts for any already-converted values.
 fn populate_inputs(inputs: Vec<MontyObject>, vm: &mut VM<'_>) -> Result<(), MontyException> {
     if inputs.len() > vm.globals.len() {
@@ -797,14 +814,14 @@ pub(crate) fn frame_exit_to_object(frame_exit_result: RunResult<FrameExit>, vm: 
     // so one `drop_with` releases whatever the exit owns, fields added later
     // included.
     let exit = match answer_unserved_lookups(frame_exit_result, vm)? {
-        FrameExit::Return(return_value) => return Ok(MontyObject::export(return_value, vm)),
+        FrameExit::Return(return_value) => return vm.export_on_clock(|vm| MontyObject::export(return_value, vm)),
         exit => exit,
     };
     let error: RunError = match &exit {
         FrameExit::Return(_) => unreachable!("returns are handled above"),
         FrameExit::ExternalCall { function_name, .. } => ExcType::not_implemented(format!(
             "External function '{}' not implemented with standard execution",
-            function_name.as_str(vm.interns)
+            function_name.as_str()
         ))
         .into(),
         FrameExit::OsCall { function_call, .. } => ExcType::not_implemented(format!(
@@ -813,7 +830,7 @@ pub(crate) fn frame_exit_to_object(frame_exit_result: RunResult<FrameExit>, vm: 
         ))
         .into(),
         FrameExit::MethodCall { method_name, .. } => {
-            let name = method_name.as_str(vm.interns);
+            let name = method_name.as_str();
             ExcType::not_implemented(format!("Method call '{name}' not implemented with standard execution")).into()
         }
         FrameExit::ResolveFutures(_) => {
@@ -833,10 +850,8 @@ pub(crate) fn frame_exit_to_object(frame_exit_result: RunResult<FrameExit>, vm: 
 pub struct RefCountOutput {
     pub value: MontyObject,
     pub counts: ahash::AHashMap<String, usize>,
-    /// Live heap entries reachable from no named variable, described as
-    /// `"<type> (id N)"`. Non-empty means the run leaked: a missed `drop_with`
-    /// left an object alive that nothing can reach. Reachability is transitive,
-    /// so objects owned by another object are accounted for by their owner.
+    /// Live heap entries unreachable from globals or the result, described as
+    /// `"<type> (id N)"`. Measured after releasing the scheduler and module cache.
     pub unreachable: Vec<String>,
     pub heap_count: usize,
     /// Number of GC-tracked allocations since the last cycle collection.
@@ -851,7 +866,8 @@ pub struct RefCountOutput {
 /// Compiles module source through the supplied tables, committing any overlay on success.
 /// On failure the caller restores provisional global slots or discards a fresh program's tables.
 /// The source must already have passed the nesting scan; `MontyRun::new` and
-/// the REPL feeds run it.
+/// the REPL feeds run it. `future_annotations` is inherited from earlier REPL feeds;
+/// the returned `Code` records it, or a `from __future__ import annotations` in `code`.
 fn compile_module_source(
     code: &str,
     script_name: &str,
@@ -859,6 +875,7 @@ fn compile_module_source(
     mut interns: CompileInterns<'_>,
     input_names: impl IntoIterator<Item = impl AsRef<str>>,
     options: CompileOptions,
+    future_annotations: bool,
 ) -> Result<(Code, Vec<NamespaceId>), MontyException> {
     let input_names = input_names.into_iter();
     let mut input_slots = Vec::with_capacity(input_names.size_hint().0);
@@ -869,11 +886,11 @@ fn compile_module_source(
             .map_err(|e| e.into_python_exc(script_name, code))?;
         input_slots.push(slot);
     }
-    let nodes =
-        parse_with_interner(code, script_name, &mut interns).map_err(|e| e.into_python_exc(script_name, code))?;
-    let nodes =
-        prepare_with_existing_names(nodes, &interns, globals).map_err(|e| e.into_python_exc(script_name, code))?;
-    let module_code = Compiler::compile_module(&nodes, &mut interns, globals, options)
+    let parsed = parse_with_interner(code, script_name, &mut interns, future_annotations)
+        .map_err(|e| e.into_python_exc(script_name, code))?;
+    let nodes = prepare_with_existing_names(parsed.nodes, &interns, globals)
+        .map_err(|e| e.into_python_exc(script_name, code))?;
+    let module_code = Compiler::compile_module(&nodes, &mut interns, globals, options, parsed.future_annotations)
         .map_err(|e| e.into_python_exc(script_name, code))?;
     interns.commit();
     Ok((module_code, input_slots))

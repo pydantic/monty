@@ -19,19 +19,17 @@
 //! line for `readline`, etc.) is computed from the now-loaded buffer and
 //! pushed in its place. Subsequent reads and seeks slice that heap buffer in
 //! pure Monty with no further OS calls. The buffer lives in the heap and
-//! counts against the configured `max_memory`. With `newline=None`, `\r\n`
+//! counts against the configured `max_memory`; writes invalidate it. With `newline=None`, `\r\n`
 //! and `\r` become `\n` as the buffer is installed, so positions count
 //! translated chars.
 //!
 //! # Iteration
 //!
-//! `__next__` slices the next line from the loaded buffer and cannot yield to
-//! the host, so only the `ForIter` opcode and `next()` load an unread file:
-//! [`needs_buffer_load`] then [`buffer_load_call`] with a `BufferLoad`
-//! (re-dispatch) or `FileNext` (answer the call) effect. Any other caller of
-//! `py_next` on an unread file raises `NotImplementedError`.
+//! Suspendable advancement loads an unread file through [`buffer_load_call`]
+//! with a `FileNext` effect, then returns the first line. This applies to
+//! `next()`, loops and lazy `map`/`filter` consumers. For synchronous consumers,
+//! [`PyValue::next_sync`](crate::py_value::PyValue::next_sync) rejects an unread file with `NotImplementedError`.
 //!
-//! [`needs_buffer_load`]: HeapObjectRead::needs_buffer_load
 //! [`buffer_load_call`]: HeapObjectRead::buffer_load_call
 //!
 //! A buffered read that *fails* in the host leaves the file in a retry-safe
@@ -55,10 +53,7 @@
 //!   `__exit__` always returns `None` — it cannot suppress an in-flight
 //!   exception. The file is closed on exit on both the success and exception
 //!   paths.
-//! - `+` update modes (`r+`, `w+`, `a+`, and their `b` variants) are
-//!   rejected at parse time because Monty has no read-position tracking;
-//!   without it a write after a read would silently truncate the file via
-//!   the one-shot OS write.
+//! - Update modes other than binary `w+b` / `wb+` are rejected at parse time.
 //! - The `encoding` and `errors` arguments to `open()` are accepted only at
 //!   their CPython defaults (with `encoding="utf-8"` as a documented no-op).
 //!   Text I/O is whole-file UTF-8 with no error handlers; `newline` is
@@ -69,8 +64,7 @@
 //!   cookie. Round-trips through `seek()` correctly.
 //! - `seek(N)` in text mode accepts any char-index offset, where CPython
 //!   restricts it to `seek(0)`, `seek(0, 2)`, or a cookie from `tell()`.
-//! - Iterating an unread file works from `for` loops and `next()` only; a
-//!   builtin consuming it synchronously (`list(f)`, `enumerate(f)`) raises
+//! - Iterating an unread file through a synchronous consumer (`list(f)`, `enumerate(f)`) raises
 //!   `NotImplementedError` until a read or `seek()` has loaded the buffer.
 //!
 //! Any code path that needs one of these should be added explicitly
@@ -81,23 +75,32 @@ use std::{
     mem,
 };
 
-use monty_types::{MontyPath, OsFunctionCall, PathBytesDataArgs, PathStringDataArgs};
+use monty_macros::pyattrs;
+use monty_types::{
+    MontyObject, MontyPath, OsFunctionCall, PathBytesDataArgs, PathStringDataArgs, WriteBytesAtArgs,
+    unstable::MontyNode,
+};
 
 use super::{
-    LazyHeapSet, List, PyTrait, Type,
+    LazyHeapSet, PyTrait, Type, TypeRef,
     bytes::{Bytes, bytes_repr_fmt},
-    str::{allocate_string, allocate_string_no_interning},
+    io::{Newline, translate_newlines},
+    list::ListBuilder,
+    str::allocate_string_on_heap,
 };
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput},
+    heap::{DropGuard, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadMut, HeapReadOutput},
     intern::StaticStrings,
-    os_dispatch::PostConversionEffect,
-    types::str::StringRepr,
-    value::{EitherStr, Value},
+    os_dispatch::{PostConversionEffect, stat_result_field},
+    py_attrs::PyAttrs,
+    py_value::PyValue,
+    resource_checks::check_estimated_size,
+    types::str::{PyStr, StringRepr},
+    value::Value,
     virtual_path::posix_join,
 };
 
@@ -112,8 +115,8 @@ impl FileName {
     /// Restores the caller's filename type for the file's `.name` attribute.
     fn to_value(&self, heap: &Heap) -> Value {
         match self {
-            Self::Str(name) => allocate_string(name.as_str(), heap),
-            Self::Bytes(name) => Value::Ref(heap.allocate(HeapData::Bytes(Bytes::new(name.clone())))),
+            Self::Str(name) => Value::from_str(name.as_str(), heap),
+            Self::Bytes(name) => Bytes::allocate(name.clone(), heap),
         }
     }
 }
@@ -156,76 +159,6 @@ pub(crate) enum ReadSpec {
 
 pub use monty_types::FileMode;
 
-/// The `newline` argument to `open()` for text files: where lines end on read,
-/// whether `\r\n` / `\r` are translated to `\n`, and what `\n` becomes on write.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-pub(crate) enum Newline {
-    /// `None`: universal newlines translated to `\n` on read; `\n` written as is,
-    /// since the sandbox's `os.linesep` is `\n` on every host.
-    #[default]
-    Universal,
-    /// `''`: universal line splitting with terminators kept; nothing translated.
-    Passthrough,
-    /// `'\n'`: lines end at `\n` only; nothing translated.
-    Lf,
-    /// `'\r'`: lines end at `\r`; `\n` is written as `\r`.
-    Cr,
-    /// `'\r\n'`: lines end at `\r\n`; `\n` is written as `\r\n`.
-    CrLf,
-}
-
-impl Newline {
-    /// Parses the str form of the argument; `None` for a value CPython rejects.
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "" => Some(Self::Passthrough),
-            "\n" => Some(Self::Lf),
-            "\r" => Some(Self::Cr),
-            "\r\n" => Some(Self::CrLf),
-            _ => None,
-        }
-    }
-
-    /// Whether `\r\n` and `\r` become `\n` when the buffer is installed.
-    fn translates_on_read(self) -> bool {
-        matches!(self, Self::Universal)
-    }
-
-    /// Byte length of the first line of `tail` including its terminator, or all
-    /// of `tail` for an unterminated last line. A `Universal` buffer was
-    /// translated on load, so only `\n` is left to find.
-    fn line_len(self, tail: &str) -> usize {
-        match self {
-            Self::Universal | Self::Lf => tail.find('\n').map_or(tail.len(), |i| i + 1),
-            Self::Cr => tail.find('\r').map_or(tail.len(), |i| i + 1),
-            Self::CrLf => tail.find("\r\n").map_or(tail.len(), |i| i + 2),
-            Self::Passthrough => match tail.find(['\r', '\n']) {
-                Some(i) if tail[i..].starts_with("\r\n") => i + 2,
-                Some(i) => i + 1,
-                None => tail.len(),
-            },
-        }
-    }
-
-    /// Applies the write-side translation: `\n` becomes `\r` or `\r\n` for
-    /// those modes, every other mode writes `text` as passed. Also returns the
-    /// original char count when the payload changed, since `write()` reports
-    /// the length of the text it was given rather than what reached the file.
-    fn translate_write(self, text: String) -> (String, Option<usize>) {
-        let replacement = match self {
-            Self::Cr => "\r",
-            Self::CrLf => "\r\n",
-            Self::Universal | Self::Passthrough | Self::Lf => return (text, None),
-        };
-        if text.contains('\n') {
-            let chars = text.chars().count();
-            (text.replace('\n', replacement), Some(chars))
-        } else {
-            (text, None)
-        }
-    }
-}
-
 /// Crate-internal extension mapping a [`FileMode`] to the runtime `_io`
 /// wrapper [`Type`] (`FileMode` lives in `monty-types`, `Type` does not).
 pub(crate) trait FileModeExt {
@@ -263,10 +196,8 @@ pub(crate) struct OpenFile {
     /// ignore it (their lines end at `\n`), as do host-injected handles.
     #[serde(default)]
     newline: Newline,
-    /// Whether at least one write has been issued. For `w`/`wb` mode this
-    /// switches subsequent writes from truncating to appending so write #2
-    /// doesn't clobber write #1. Truncating modes start `true` because the
-    /// host already emptied the file at `open()` time.
+    /// Selects append after the first text write. Binary writes use their cursor.
+    /// Truncating modes start `true` because `open()` already emptied the file.
     first_write_done: bool,
     /// Whether `close()` has been called. Operations on a closed file raise
     /// `ValueError`.
@@ -311,6 +242,16 @@ pub(crate) struct OpenFile {
     /// buffer. For read-capable files, the loaded buffer metadata remains the
     /// source of truth for `SEEK_END`.
     file_length: u64,
+    /// A failed binary write may have extended the file without returning a count.
+    #[serde(default)]
+    length_state: FileLengthState,
+}
+
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+enum FileLengthState {
+    #[default]
+    Known,
+    Unknown,
 }
 
 /// Cached metadata about an [`OpenFile`]'s loaded buffer.
@@ -341,6 +282,12 @@ struct BufferMeta {
     buffer_total: u64,
 }
 
+/// The owned data of one host write, already checked against the file's mode.
+enum WritePayload {
+    Text(String),
+    Bytes(Vec<u8>),
+}
+
 impl OpenFile {
     /// Creates a path-backed file wrapper from a parsed `open()` mode and the
     /// `position` carried across the host boundary by a
@@ -366,6 +313,7 @@ impl OpenFile {
             pending_read: None,
             eof: false,
             file_length: position,
+            length_state: FileLengthState::Known,
         }
     }
 
@@ -421,21 +369,13 @@ impl HeapItem for OpenFile {
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, OpenFile> {
-    fn py_type(&self, vm: &VM<'h>) -> Type {
-        self.get(vm.heap).file_type()
-    }
-
-    fn py_len(&self, _vm: &VM<'h>) -> Option<usize> {
-        None
+    fn py_type(&self, vm: &VM<'h>) -> TypeRef {
+        self.get(vm.heap).file_type().into()
     }
 
     fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         // File objects use identity equality (handled before the heap read).
         Ok(None)
-    }
-
-    fn py_bool(&self, _vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(true)
     }
 
     fn py_is_iterable(&self, _vm: &VM<'h>) -> bool {
@@ -447,22 +387,26 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, OpenFile> {
     }
 
     /// `iter(f) is f`, as in CPython; whether it can be read is `__next__`'s concern.
-    fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<Value> {
+    fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
         self.get(vm.heap).ensure_open()?;
-        Ok(self.clone_value(vm.heap))
+        Ok(CallResult::Value(self.clone_value(vm.heap)))
     }
 
-    /// The next line of the loaded buffer. An unread file cannot be loaded from
-    /// here (see the module docs): `for` and `next()` load it before calling this.
-    fn py_next(&mut self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+    fn py_next(&mut self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let file = self.get(vm.heap);
         file.ensure_open()?;
         if !file.mode.readable() {
-            Err(unsupported_operation("not readable"))
+            Err(ExcType::unsupported_operation("not readable"))
         } else if file.buffer.is_none() {
-            Err(unloaded_iteration_error(file.file_type()))
+            Ok(Some(self.buffer_load_call(
+                vm,
+                PostConversionEffect::FileNext {
+                    file_id: self.id(),
+                    default: None,
+                },
+            )))
         } else {
-            next_line(self, vm)
+            Ok(next_line(self, vm)?.map(CallResult::Value))
         }
     }
 
@@ -476,37 +420,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, OpenFile> {
         }
         write!(f, " mode={}>", StringRepr(file.mode()))?;
         Ok(())
-    }
-
-    fn py_call_attr(&mut self, vm: &mut VM<'h>, attr: &EitherStr, args: ArgValues) -> RunResult<CallResult> {
-        let Some(method) = attr.static_string(vm.interns) else {
-            args.drop_with(vm);
-            return Err(ExcType::attribute_error(
-                self.py_type(vm).name(vm.heap, vm.interns),
-                attr.as_str(vm.interns),
-            ));
-        };
-
-        match method {
-            StaticStrings::Read => self.read(vm, args),
-            StaticStrings::Readline => self.readline(vm, args),
-            StaticStrings::Readlines => self.readlines(vm, args),
-            StaticStrings::Tell => self.tell(vm, args),
-            StaticStrings::Seek => self.seek(vm, args),
-            StaticStrings::Write => self.write(vm, args),
-            StaticStrings::Close => self.close(vm, args),
-            StaticStrings::Flush => self.flush(vm, args),
-            StaticStrings::Readable => self.readable(vm, args),
-            StaticStrings::Writable => self.writable(vm, args),
-            StaticStrings::Seekable => self.seekable(vm, args),
-            _ => {
-                args.drop_with(vm);
-                Err(ExcType::attribute_error(
-                    self.py_type(vm).name(vm.heap, vm.interns),
-                    attr.as_str(vm.interns),
-                ))
-            }
-        }
     }
 
     fn py_is_context_manager(&self, _vm: &VM<'h>) -> bool {
@@ -536,28 +449,22 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, OpenFile> {
         Ok(CallResult::Value(Value::None))
     }
 
-    fn py_getattr(&self, attr: &EitherStr, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        let Some(method) = attr.static_string(vm.interns) else {
-            return Err(ExcType::attribute_error(
-                self.py_type(vm).name(vm.heap, vm.interns),
-                attr.as_str(vm.interns),
-            ));
+    fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        let Some(method) = attr.static_string(vm) else {
+            return Ok(None);
         };
 
         let file = self.get(vm.heap);
         let value = match method {
             StaticStrings::Name => file.name.as_ref().map_or_else(
-                || allocate_string(file.path.as_str(), vm.heap),
+                || Value::from_str(file.path.as_str(), vm.heap),
                 |name| name.to_value(vm.heap),
             ),
-            StaticStrings::Mode => allocate_string(file.mode.as_str().to_owned(), vm.heap),
+            StaticStrings::Mode => Value::from_str(file.mode.as_str().to_owned(), vm.heap),
             StaticStrings::Closed => Value::Bool(file.closed),
-            StaticStrings::Encoding if !file.mode.is_binary() => allocate_string("utf-8", vm.heap),
+            StaticStrings::Encoding if !file.mode.is_binary() => Value::from_str("utf-8", vm.heap),
             _ => {
-                return Err(ExcType::attribute_error(
-                    self.py_type(vm).name(vm.heap, vm.interns),
-                    attr.as_str(vm.interns),
-                ));
+                return Ok(None);
             }
         };
         Ok(Some(CallResult::Value(value)))
@@ -581,7 +488,7 @@ impl<'h> HeapObjectRead<'h, OpenFile> {
                 let file = self.get(vm.heap);
                 file.ensure_open()?;
                 if !file.mode.readable() {
-                    return Err(unsupported_operation("not readable"));
+                    return Err(ExcType::unsupported_operation("not readable"));
                 }
                 file.mode.is_binary()
             };
@@ -632,9 +539,19 @@ impl<'h> HeapObjectRead<'h, OpenFile> {
         if self.get(vm.heap).mode.readable() {
             self.read_with_spec(vm, ReadSpec::Seek { offset, whence })
         } else {
+            let file = self.get(vm.heap);
+            file.ensure_open()?;
+            if whence == 2 && matches!(file.length_state, FileLengthState::Unknown) {
+                let path = MontyPath::new(file.path().to_owned());
+                let file_id = self.id();
+                inc_ref_for_pending_oscall(vm, file_id);
+                return Ok(CallResult::OsCallWithEffect {
+                    call: OsFunctionCall::Stat(path),
+                    effect: PostConversionEffect::FileSeekEnd { file_id, offset }.into(),
+                });
+            }
             let (target, file_length) = {
                 let file = self.get(vm.heap);
-                file.ensure_open()?;
                 let position = i64::try_from(file.position).map_err(|_| ExcType::overflow_c_ssize_t())?;
                 let file_length = i64::try_from(file.file_length).map_err(|_| ExcType::overflow_c_ssize_t())?;
                 (
@@ -651,27 +568,35 @@ impl<'h> HeapObjectRead<'h, OpenFile> {
     }
 
     /// Shared dispatch for any operation that needs the buffer loaded
-    /// (`readline`, `readlines`, `seek`).
-    ///
+    /// (`read`, `readline`, `readlines`, `seek`).
+    fn read_with_spec(&mut self, vm: &mut VM<'h>, spec: ReadSpec) -> RunResult<CallResult> {
+        self.read_with_effect(vm, spec, |file_id| PostConversionEffect::BufferStore { file_id })
+    }
+
+    /// `json.load`'s `fp.read()`: the rest of the buffer when it is loaded,
+    /// otherwise the host load with `effect` armed to consume the content
+    /// (it must store the buffer via `apply_buffer_store`, which takes the
+    /// `pending_read` recorded here).
+    pub(crate) fn read_all_with(
+        &mut self,
+        vm: &mut VM<'h>,
+        effect: fn(HeapId) -> PostConversionEffect,
+    ) -> RunResult<CallResult> {
+        self.read_with_effect(vm, ReadSpec::All, effect)
+    }
+
     /// If the buffer is already loaded, computes the slice synchronously.
     /// Otherwise records the spec on the file and yields a
     /// [`CallResult::OsCallWithEffect`] so the host loads the full content
-    /// and the resume hook completes the operation.
-    fn read_with_spec(&mut self, vm: &mut VM<'h>, spec: ReadSpec) -> RunResult<CallResult> {
-        let buffer_loaded = {
-            let file = self.get(vm.heap);
-            file.ensure_open()?;
-            if !file.mode.readable() {
-                return Err(unsupported_operation("not readable"));
-            }
-            // `eof` on a readable file is only ever flipped by a path that
-            // also populates `buffer`, so we never need to short-circuit on
-            // EOF without a loaded buffer here. Write-only files would be
-            // the only case where `eof=true && buffer=None` is possible, and
-            // they're rejected by the readable check above.
-            debug_assert!(!file.eof || file.buffer.is_some());
-            file.buffer.is_some()
-        };
+    /// and the resume hook built by `effect` completes the operation.
+    fn read_with_effect(
+        &mut self,
+        vm: &mut VM<'h>,
+        spec: ReadSpec,
+        effect: fn(HeapId) -> PostConversionEffect,
+    ) -> RunResult<CallResult> {
+        self.check_readable(vm)?;
+        let buffer_loaded = self.get(vm.heap).buffer.is_some();
 
         if buffer_loaded {
             return compute_slice(self, spec, vm).map(CallResult::Value);
@@ -679,8 +604,35 @@ impl<'h> HeapObjectRead<'h, OpenFile> {
 
         // First buffered op: stash spec, yield to host for the full content.
         self.get_mut(vm.heap).pending_read = Some(spec);
-        let file_id = self.id();
-        Ok(self.buffer_load_call(vm, PostConversionEffect::BufferStore { file_id }))
+        let effect = effect(self.id());
+        Ok(self.buffer_load_call(vm, effect))
+    }
+
+    /// `tomllib.load(fp)`'s `fp.read()`: the whole remaining content as one
+    /// value. The caller loads an unread file first (see [`Self::needs_buffer_load`]).
+    pub(crate) fn read_all(&mut self, vm: &mut VM<'h>) -> RunResult<Value> {
+        if self.get(vm.heap).buffer.is_some() {
+            compute_slice(self, ReadSpec::All, vm)
+        } else {
+            Err(RunError::internal("read_all: file buffer is not loaded"))
+        }
+    }
+
+    /// Raises what a read on this file would: `ValueError` once closed, then
+    /// `io.UnsupportedOperation` when it was not opened for reading.
+    pub(crate) fn check_readable(&self, vm: &VM<'h>) -> RunResult<()> {
+        let file = self.get(vm.heap);
+        file.ensure_open()?;
+        if file.mode.readable() {
+            Ok(())
+        } else {
+            Err(ExcType::unsupported_operation("not readable"))
+        }
+    }
+
+    /// Whether reads yield `bytes` rather than `str`.
+    pub(crate) fn is_binary(&self, vm: &VM<'h>) -> bool {
+        self.get(vm.heap).mode.is_binary()
     }
 
     /// Whether an iteration step must load the buffer from the host first:
@@ -715,50 +667,142 @@ impl<'h> HeapObjectRead<'h, OpenFile> {
     /// itself, delivered to the host as a `MontyNode::FileHandle`.
     fn write(&mut self, vm: &mut VM<'h>, args: ArgValues) -> RunResult<CallResult> {
         let data = args.get_one_arg("write", vm.heap)?;
-        defer_drop!(data, vm);
-        let binary = self.get(vm.heap).mode.is_binary();
-        validate_write_data(data, binary, vm)?;
-        self.get(vm.heap).ensure_open()?;
-        let (path, append, binary, newline) = {
-            let file = self.get(vm.heap);
-            if !file.mode.writable() {
-                let message = if file.mode.is_binary() { "write" } else { "not writable" };
-                return Err(unsupported_operation(message));
+        let payload = {
+            defer_drop!(data, vm);
+            let binary = self.get(vm.heap).mode.is_binary();
+            validate_write_data(data, binary, vm)?;
+            self.check_writable(vm)?;
+            let tracker = vm.heap.tracker();
+            if binary {
+                let bytes = data.as_bytes(vm).expect("validated bytes");
+                check_estimated_size(bytes.len(), tracker)?;
+                WritePayload::Bytes(bytes.to_vec())
+            } else {
+                let text = data.as_str(vm).expect("validated str");
+                check_estimated_size(text.len(), tracker)?;
+                WritePayload::Text(text.to_owned())
             }
+        };
+        self.dispatch_write(vm, payload, false)
+    }
+
+    /// Writes owned text to the file, returning `None` rather than the character count.
+    pub(crate) fn write_text_discarding_count(&mut self, vm: &mut VM<'h>, text: String) -> RunResult<CallResult> {
+        self.check_text_write(vm)?;
+        self.dispatch_write(vm, WritePayload::Text(text), true)
+    }
+
+    /// The checks `write(str)` makes before reaching the host, in the same
+    /// order: text mode, then open and writable.
+    pub(crate) fn check_text_write(&self, vm: &VM<'h>) -> RunResult<()> {
+        if self.get(vm.heap).mode.is_binary() {
+            Err(ExcType::type_error("a bytes-like object is required, not 'str'"))
+        } else {
+            self.check_writable(vm)
+        }
+    }
+
+    /// Raises for a write on a closed or read-only file.
+    fn check_writable(&self, vm: &VM<'h>) -> RunResult<()> {
+        let file = self.get(vm.heap);
+        file.ensure_open()?;
+        if file.mode.writable() {
+            Ok(())
+        } else {
+            let message = if file.mode.is_binary() { "write" } else { "not writable" };
+            Err(ExcType::unsupported_operation(message))
+        }
+    }
+
+    /// Builds the one-shot write or append for an already validated payload,
+    /// with the position update armed for the host's reply.
+    fn dispatch_write(&mut self, vm: &mut VM<'h>, payload: WritePayload, result_none: bool) -> RunResult<CallResult> {
+        let (path, append, positional, newline, previous_position, previous_length) = {
+            let file = self.get(vm.heap);
             // `first_write_done` is flipped in `apply_write_position`, only once
             // the host confirms the write — a rejected or host-failed write must
             // not turn the next write into an append.
             let append = file.mode.is_append() || file.first_write_done;
-            let binary = file.mode.is_binary();
-            let path = file.path().to_owned();
-            (path, append, binary, file.newline)
+            (
+                MontyPath::new(file.path().to_owned()),
+                append,
+                file.mode.is_binary() && !file.mode.is_append(),
+                file.newline,
+                file.position,
+                file.file_length,
+            )
         };
 
-        // Extract the data payload into an owned `String` / `Vec<u8>` so the
-        // OS-call args struct can own it across the snapshot/resume boundary.
-        // `validate_write_data` already gated the variant — `binary` selects
-        // bytes vs str.
-        let path = MontyPath::new(path);
-        let mut text_length = None;
-        let call = if binary {
-            let bytes = extract_bytes_payload(data, vm).expect("validate_write_data accepted a bytes-shaped value");
-            let args = PathBytesDataArgs { path, data: bytes };
-            if append {
-                OsFunctionCall::AppendBytes(args)
-            } else {
-                OsFunctionCall::WriteBytes(args)
+        if positional && vm.env.legacy_binary_writes {
+            if self.get(vm.heap).mode.readable() {
+                return Err(
+                    ExcType::not_implemented("binary update mode requires positional filesystem writes").into(),
+                );
             }
-        } else {
-            let text = extract_str_payload(data, vm).expect("validate_write_data accepted a str-shaped value");
-            let (text, original_length) = newline.translate_write(text);
-            text_length = original_length.map(|length| u64::try_from(length).expect("usize fits in u64"));
-            let args = PathStringDataArgs { path, data: text };
-            if append {
-                OsFunctionCall::AppendText(args)
-            } else {
-                OsFunctionCall::WriteText(args)
+            if matches!(&payload, WritePayload::Bytes(bytes) if bytes.is_empty()) {
+                return Ok(CallResult::Value(if result_none { Value::None } else { Value::Int(0) }));
+            }
+            if previous_position != previous_length
+                || matches!(self.get(vm.heap).length_state, FileLengthState::Unknown)
+            {
+                return Err(
+                    ExcType::not_implemented("writing away from EOF requires positional filesystem writes").into(),
+                );
+            }
+        } else if positional
+            && previous_position > previous_length
+            && matches!(self.get(vm.heap).length_state, FileLengthState::Known)
+            && !matches!(&payload, WritePayload::Bytes(bytes) if bytes.is_empty())
+        {
+            // Hosts refuse gaps so one sandbox byte cannot grow a host file by the whole offset;
+            // fail here with a clearer error than the host's.
+            return Err(ExcType::not_implemented("writing past the end of a file is not supported").into());
+        }
+
+        let mut text_length = None;
+        let mut payload_length = None;
+        let call = match payload {
+            WritePayload::Bytes(bytes) => {
+                payload_length = Some(bytes.len() as u64);
+                if positional && !vm.env.legacy_binary_writes {
+                    let args = WriteBytesAtArgs {
+                        path,
+                        offset: previous_position,
+                        data: bytes,
+                    };
+                    args.validate().map_err(ExcType::value_error)?;
+                    OsFunctionCall::WriteBytesAt(args)
+                } else if append {
+                    OsFunctionCall::AppendBytes(PathBytesDataArgs { path, data: bytes })
+                } else {
+                    OsFunctionCall::WriteBytes(PathBytesDataArgs { path, data: bytes })
+                }
+            }
+            WritePayload::Text(text) => {
+                let tracker = vm.heap.tracker();
+                let (text, original_length) = newline.translate_write(text, tracker)?;
+                // The worker still holds the payload while encoding the call into a frame.
+                check_estimated_size(text.len(), tracker)?;
+                text_length = original_length.map(|length| u64::try_from(length).expect("usize fits in u64"));
+                let args = PathStringDataArgs { path, data: text };
+                if append {
+                    OsFunctionCall::AppendText(args)
+                } else {
+                    OsFunctionCall::WriteText(args)
+                }
             }
         };
+
+        // A failed host write can still modify a prefix, so discard cached reads before dispatch.
+        let buffer = {
+            let file = self.get_mut(vm.heap);
+            file.buffer_meta = None;
+            file.eof = false;
+            file.buffer.take()
+        };
+        if let Some(buffer) = buffer {
+            vm.heap.dec_ref(buffer);
+        }
 
         let file_id = self.id();
         inc_ref_for_pending_oscall(vm, file_id);
@@ -766,9 +810,11 @@ impl<'h> HeapObjectRead<'h, OpenFile> {
         // call rejected before dispatch cannot leave stale write state.
         let effect = PostConversionEffect::WritePosition {
             file_id,
-            previous_position: self.get(vm.heap).position,
-            previous_length: self.get(vm.heap).file_length,
+            previous_position,
+            previous_length,
+            payload_length,
             text_length,
+            result_none,
         }
         .into();
         Ok(CallResult::OsCallWithEffect { call, effect })
@@ -858,6 +904,9 @@ impl OpenFile {
         self.position = previous_position;
         self.file_length = previous_length;
         self.eof = previous_position >= previous_length;
+        if self.mode.is_binary() && !self.mode.is_append() {
+            self.length_state = FileLengthState::Unknown;
+        }
     }
 }
 
@@ -890,12 +939,11 @@ pub(crate) fn apply_open_name(
 ) -> RunResult<Value> {
     let parsed = newline.as_deref().map_or(Some(Newline::default()), Newline::parse);
     if let Some(parsed) = parsed
-        && let Value::Ref(id) = &value
-        && let HeapReadOutput::OpenFile(mut file) = vm.heap.read(*id)
+        && let Some(file) = value.read_as::<OpenFile>(vm.heap)
     {
         let file = file.get_mut(vm.heap);
         if !file.path.is_empty() && !file.path.starts_with('/') {
-            file.path = posix_join(&vm.env.cwd, &file.path);
+            file.path = posix_join(vm.cwd, &file.path);
         }
         file.name = Some(name);
         file.newline = parsed;
@@ -941,7 +989,7 @@ pub(crate) fn apply_buffer_store(file_id: HeapId, result: Value, vm: &mut VM<'_>
     let mut result_guard = DropGuard::new(result, vm);
     let (_, vm) = result_guard.as_parts_mut();
 
-    let HeapReadOutput::OpenFile(mut file) = vm.heap.read(file_id) else {
+    let HeapReadOutput::OpenFile(file) = vm.heap.read(file_id) else {
         return Err(RunError::internal(
             "apply_buffer_store: file_id does not point to an OpenFile",
         ));
@@ -951,31 +999,28 @@ pub(crate) fn apply_buffer_store(file_id: HeapId, result: Value, vm: &mut VM<'_>
     };
 
     let (result, vm) = result_guard.into_parts();
-    install_buffer(&mut file, result, vm)?;
+    install_buffer(&file, result, vm)?;
     // Compute the slice while the pin still keeps the file alive — otherwise
     // `open(p).read(5)` could release its last reference before slicing.
-    compute_slice(&mut file, spec, vm)
+    compute_slice(&file, spec, vm)
 }
 
-/// `BufferLoad` resume: installs the host content so the `ForIter` that
-/// found the file unread can re-dispatch against the buffer. Produces no
-/// value; the pin on `file_id` is released here.
+/// Installs host content before replaying a consumer that required a loaded file.
+/// Consumes the pin on `file_id` and the host's result.
 pub(crate) fn apply_buffer_load(file_id: HeapId, result: Value, vm: &mut VM<'_>) -> RunResult<()> {
     let pin = Value::Ref(file_id);
     defer_drop!(pin, vm);
-    let HeapReadOutput::OpenFile(mut file) = vm.heap.read(file_id) else {
+    let HeapReadOutput::OpenFile(file) = vm.heap.read(file_id) else {
         result.drop_with(vm);
         return Err(RunError::internal(
             "apply_buffer_load: file_id does not point to an OpenFile",
         ));
     };
-    install_buffer(&mut file, result, vm)
+    install_buffer(&file, result, vm)
 }
 
-/// `FileNext` resume: installs the host content, then answers the
-/// `next(file, default)` that triggered the load — the first line, `default`
-/// for an empty file, or `StopIteration`. Releases the pin on `file_id` and
-/// whichever of `default` / the line is not returned.
+/// Installs the host content, then returns the first line or raises `StopIteration`.
+/// A frozen caller handles exhaustion when the original operation supplied a default.
 pub(crate) fn apply_file_next(
     file_id: HeapId,
     default: Option<Value>,
@@ -986,24 +1031,22 @@ pub(crate) fn apply_file_next(
     defer_drop!(pin, vm);
     let mut default_guard = DropGuard::new(default, vm);
     let (_, vm) = default_guard.as_parts_mut();
-    let HeapReadOutput::OpenFile(mut file) = vm.heap.read(file_id) else {
+    let HeapReadOutput::OpenFile(file) = vm.heap.read(file_id) else {
         result.drop_with(vm);
         return Err(RunError::internal(
             "apply_file_next: file_id does not point to an OpenFile",
         ));
     };
-    install_buffer(&mut file, result, vm)?;
-    match next_line(&mut file, vm)? {
+    install_buffer(&file, result, vm)?;
+    match next_line(&file, vm)? {
         Some(line) => Ok(line),
         None => default_guard.into_inner().ok_or_else(ExcType::stop_iteration),
     }
 }
 
-/// Installs a host `ReadText` / `ReadBytes` result as `file`'s buffer and
-/// builds the position cache. Interned results are promoted to heap entries
-/// and universal-newline text is translated here, once. A buffer already
-/// present (a snapshot/restore race) is kept and the new content dropped.
-fn install_buffer<'h>(file: &mut HeapRead<'h, OpenFile>, result: Value, vm: &mut VM<'h>) -> RunResult<()> {
+/// Installs a host read result as a heap-backed buffer and builds the position cache.
+/// Translates universal newlines once. If a buffer is already present, keeps it and drops the result.
+fn install_buffer<'h>(file: &HeapReadMut<'h, OpenFile>, result: Value, vm: &mut VM<'h>) -> RunResult<()> {
     let mut result_guard = DropGuard::new(result, vm);
     let (result, vm) = result_guard.as_parts_mut();
     let translate = {
@@ -1012,22 +1055,22 @@ fn install_buffer<'h>(file: &mut HeapRead<'h, OpenFile>, result: Value, vm: &mut
     };
 
     let replacement = match &*result {
-        Value::InternString(string_id) => {
-            let text = vm.interns.get_str(*string_id);
+        Value::InternString(_) | Value::InlineString(_) => {
+            let text = result.as_str(vm).expect("string result checked above");
             let text = if translate {
                 translate_newlines(text)
             } else {
                 text.to_owned()
             };
-            Some(allocate_string_no_interning(text, vm.heap))
+            Some(allocate_string_on_heap(text, vm.heap))
         }
         Value::InternBytes(bytes_id) => {
             let bytes = vm.interns.get_bytes(*bytes_id).to_vec();
-            Some(Value::Ref(vm.heap.allocate(HeapData::Bytes(Bytes::new(bytes)))))
+            Some(Bytes::allocate(bytes, vm.heap))
         }
         Value::Ref(id) => match vm.heap.get(*id) {
             HeapData::Str(text) if translate && text.as_str().contains('\r') => {
-                Some(allocate_string_no_interning(translate_newlines(text.as_str()), vm.heap))
+                Some(allocate_string_on_heap(translate_newlines(text.as_str()), vm.heap))
             }
             _ => None,
         },
@@ -1056,27 +1099,9 @@ fn install_buffer<'h>(file: &mut HeapRead<'h, OpenFile>, result: Value, vm: &mut
     populate_buffer_meta(file, vm)
 }
 
-/// Rewrites `\r\n` and lone `\r` to `\n` in one pass: universal newlines on
-/// read. The output is never longer than the input, so a plain `String` is fine.
-fn translate_newlines(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\r' {
-            if chars.peek() == Some(&'\n') {
-                chars.next();
-            }
-            out.push('\n');
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
 /// The next line of a loaded buffer for the iterator protocol: `None` at EOF
 /// where `readline()` would return an empty string.
-fn next_line<'h>(file: &mut HeapRead<'h, OpenFile>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+fn next_line<'h>(file: &HeapReadMut<'h, OpenFile>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
     ensure_buffer_meta(file, vm)?;
     let at_eof = {
         let f = file.get(vm.heap);
@@ -1089,19 +1114,41 @@ fn next_line<'h>(file: &mut HeapRead<'h, OpenFile>, vm: &mut VM<'h>) -> RunResul
     }
 }
 
-/// `__next__` on an unread file from a caller that cannot suspend for the host
-/// read (`list(f)`, `enumerate(f)`, …); only `for` and `next()` issue it.
-///
-/// TODO: `enumerate`, `zip`, `map`, `filter` and `sorted` go away from this
-/// list once they are bytecode, since they then iterate through `ForIter`.
-/// The Rust-side consumers that remain (`list(f)`, `''.join(f)`, `sum(f)`, …)
-/// need a call-boundary retry: stash the call in a `PostConversionEffect`
-/// like `SeedRandom { retry }`, yield the load, replay the call on resume.
-fn unloaded_iteration_error(file_type: Type) -> RunError {
+/// Reports an unread file reached through a synchronous consumer such as `list` or `join`.
+/// Such callers must load the buffer first, or retain their call across the host read.
+pub(crate) fn unloaded_iteration_error(file_type: Type) -> RunError {
     ExcType::not_implemented(format!(
-        "iterating an unread {file_type} is only supported by 'for' loops and next(); call seek(0) first to load it"
+        "iterating an unread {file_type} cannot suspend in this synchronous context; call seek(0) first to load it"
     ))
     .into()
+}
+
+/// Completes a seek from EOF after a failed write made the tracked length unknown.
+pub(crate) fn apply_file_seek_end(
+    file_id: HeapId,
+    offset: i64,
+    result: &MontyObject,
+    vm: &mut VM<'_>,
+) -> RunResult<Value> {
+    let pin = Value::Ref(file_id);
+    defer_drop!(pin, vm);
+    let Some(MontyNode::Int(length)) = stat_result_field(result, "st_size") else {
+        return Err(RunError::internal(
+            "file.seek requires a stat result with an integer st_size",
+        ));
+    };
+    let file_length =
+        u64::try_from(*length).map_err(|_| RunError::internal("file.seek received a negative st_size"))?;
+    let target = resolve_seek_target(offset, 2, 0, *length)?;
+    let HeapReadOutput::OpenFile(file) = vm.heap.read(file_id) else {
+        return Err(RunError::internal("file seek effect does not refer to an open file"));
+    };
+    let file = file.get_mut(vm.heap);
+    file.file_length = file_length;
+    file.length_state = FileLengthState::Known;
+    file.position = u64::try_from(target).map_err(|_| ExcType::overflow_c_ssize_t())?;
+    file.eof = file.position >= file_length;
+    Ok(Value::Int(target))
 }
 
 /// Applies a successful host write result to an [`OpenFile`]'s logical
@@ -1112,14 +1159,17 @@ fn unloaded_iteration_error(file_type: Type) -> RunError {
 /// values returned by Monty's filesystem backends and CPython's `write()`.
 ///
 /// `text_length` replaces the host's count as the return value when newline
-/// translation lengthened the payload (see [`Newline::translate_write`]);
-/// the logical position still advances by what reached the file.
+/// translation lengthened the payload (see [`Newline::translate_write`]), and
+/// `result_none` replaces it with `None` (`csv.writer.writerows()`,
+/// `json.dump`); the logical position still advances by what reached the file.
 ///
 /// As with [`apply_buffer_store`], the pending-file-effect pin on `file_id`
 /// is released by `defer_drop!` regardless of which path the function takes.
 pub(crate) fn apply_write_position(
     file_id: HeapId,
+    payload_length: Option<u64>,
     text_length: Option<u64>,
+    result_none: bool,
     result: Value,
     vm: &mut VM<'_>,
 ) -> RunResult<Value> {
@@ -1130,13 +1180,14 @@ pub(crate) fn apply_write_position(
 
     let written = result_ref.as_int(vm)?;
     if written < 0 {
-        return Err(RunError::internal(
-            "apply_write_position: write count cannot be negative",
-        ));
+        return Err(RunError::internal("write count cannot be negative"));
     }
     let written = u64::try_from(written).map_err(|_| ExcType::overflow_c_ssize_t())?;
+    if payload_length.is_some_and(|length| written > length) {
+        return Err(RunError::internal("write count exceeds the supplied data length"));
+    }
 
-    let HeapReadOutput::OpenFile(mut file) = vm.heap.read(file_id) else {
+    let HeapReadOutput::OpenFile(file) = vm.heap.read(file_id) else {
         return Err(RunError::internal(
             "apply_write_position: file_id does not point to an OpenFile",
         ));
@@ -1147,7 +1198,9 @@ pub(crate) fn apply_write_position(
         .checked_add(written)
         .ok_or_else(ExcType::overflow_c_ssize_t)?;
     f.position = new_position;
-    f.file_length = f.file_length.max(new_position);
+    if written != 0 {
+        f.file_length = f.file_length.max(new_position);
+    }
     f.eof = new_position >= f.file_length;
     // The write is confirmed — subsequent writes append. Deliberately not set
     // at dispatch time so a rejected or host-failed write leaves the file in
@@ -1157,6 +1210,10 @@ pub(crate) fn apply_write_position(
 
     let (result, vm) = result_guard.into_parts();
     match text_length {
+        _ if result_none => {
+            result.drop_with(vm);
+            Ok(Value::None)
+        }
         Some(length) => {
             result.drop_with(vm);
             Ok(Value::Int(
@@ -1175,7 +1232,7 @@ pub(crate) fn apply_write_position(
 /// that's being returned, and allocates a fresh `Str`/`Bytes`/`List` for the
 /// result. All buffer reads go through the heap so the slice content is fully
 /// snapshot-safe.
-fn compute_slice<'h>(file: &mut HeapRead<'h, OpenFile>, spec: ReadSpec, vm: &mut VM<'h>) -> RunResult<Value> {
+fn compute_slice<'h>(file: &HeapReadMut<'h, OpenFile>, spec: ReadSpec, vm: &mut VM<'h>) -> RunResult<Value> {
     ensure_buffer_meta(file, vm)?;
 
     let (binary, buffer_id, position, byte_position, buffer_total) = {
@@ -1192,16 +1249,61 @@ fn compute_slice<'h>(file: &mut HeapRead<'h, OpenFile>, spec: ReadSpec, vm: &mut
         (f.mode.is_binary(), buffer, position, byte_position, buffer_total)
     };
 
-    if binary {
-        compute_slice_binary(file, buffer_id, position, buffer_total, spec, vm)
-    } else {
-        compute_slice_text(file, buffer_id, position, byte_position, buffer_total, spec, vm)
+    match spec {
+        ReadSpec::Lines => compute_readlines(file, buffer_id, position, byte_position, buffer_total, vm),
+        _ if binary => compute_slice_binary(file, buffer_id, position, buffer_total, spec, vm),
+        _ => compute_slice_text(file, buffer_id, position, byte_position, buffer_total, spec, vm),
     }
+}
+
+/// Builds a list from the buffer's current position through EOF.
+fn compute_readlines<'h>(
+    file: &HeapReadMut<'h, OpenFile>,
+    buffer_id: HeapId,
+    position: usize,
+    byte_position: usize,
+    buffer_total: usize,
+    vm: &mut VM<'h>,
+) -> RunResult<Value> {
+    let tracker = vm.heap.tracker();
+    let mut lines_guard = DropGuard::new(ListBuilder::new(tracker), vm);
+    let (lines, vm) = lines_guard.as_parts_mut();
+    let f = file.get(vm.heap);
+    let buffer_len = match (f.mode.is_binary(), vm.heap.get(buffer_id)) {
+        (false, HeapData::Str(buffer)) => {
+            let buffer = buffer.as_str();
+            let mut tail = &buffer[byte_position..];
+            while !tail.is_empty() {
+                tracker.check_memory_time_every(lines.len())?;
+                let (line, rest) = tail.split_at(f.newline.line_len(tail));
+                lines.push_with(|| Ok(Value::from_str(line, vm.heap)))?;
+                tail = rest;
+            }
+            buffer.len()
+        }
+        (true, HeapData::Bytes(buffer)) => {
+            let buffer = buffer.as_slice();
+            let mut tail = &buffer[position.min(buffer_total)..];
+            while !tail.is_empty() {
+                tracker.check_memory_time_every(lines.len())?;
+                let end = tail.iter().position(|b| *b == b'\n').map_or(tail.len(), |i| i + 1);
+                let (line, rest) = tail.split_at(end);
+                lines.push_with(|| Ok(Bytes::allocate(line.to_vec(), vm.heap)))?;
+                tail = rest;
+            }
+            buffer.len()
+        }
+        (true, _) => return Err(RunError::internal("compute_slice_binary: buffer is not Bytes")),
+        (false, _) => return Err(RunError::internal("compute_slice_text: buffer is not a Str")),
+    };
+    let (lines, vm) = lines_guard.into_parts();
+    update_file_state(file, position.max(buffer_total), buffer_len, true, vm);
+    Ok(lines.finish(vm.heap))
 }
 
 /// Rebuilds the position cache when a loaded buffer has none: `buffer_meta`
 /// is not serialized, so this is every first slice after a snapshot restore.
-fn ensure_buffer_meta<'h>(file: &mut HeapRead<'h, OpenFile>, vm: &mut VM<'h>) -> RunResult<()> {
+fn ensure_buffer_meta<'h>(file: &HeapReadMut<'h, OpenFile>, vm: &mut VM<'h>) -> RunResult<()> {
     let needs_meta = {
         let f = file.get(vm.heap);
         f.buffer.is_some() && f.buffer_meta.is_none()
@@ -1227,7 +1329,7 @@ fn ensure_buffer_meta<'h>(file: &mut HeapRead<'h, OpenFile>, vm: &mut VM<'h>) ->
 /// storage guarantees existing references stay valid across allocations, so
 /// the previous full-buffer `to_owned()` is gone.
 fn compute_slice_text<'h>(
-    file: &mut HeapRead<'h, OpenFile>,
+    file: &HeapReadMut<'h, OpenFile>,
     buffer_id: HeapId,
     position: usize,
     byte_position: usize,
@@ -1236,9 +1338,7 @@ fn compute_slice_text<'h>(
     vm: &mut VM<'h>,
 ) -> RunResult<Value> {
     let newline = file.get(vm.heap).newline;
-    // Phase 1: read the buffer through an immutable heap borrow, compute the
-    // slice, and allocate the result. `update_file_state` needs `&mut Heap`,
-    // so we cannot call it until this scope ends and the borrow is released.
+    // Release the buffer borrow before `update_file_state` mutably borrows the reader.
     let (value, new_position, new_byte_position, eof) = {
         let buffer = match vm.heap.get(buffer_id) {
             HeapData::Str(s) => s.as_str(),
@@ -1253,7 +1353,7 @@ fn compute_slice_text<'h>(
                     vm.heap.inc_ref(buffer_id);
                     Value::Ref(buffer_id)
                 } else {
-                    allocate_string(tail.to_owned(), vm.heap)
+                    Value::from_str(tail.to_owned(), vm.heap)
                 };
                 // Preserve `position` if it was already past `buffer_total`
                 // (set there by `seek()`) — CPython's read-at-EOF leaves the
@@ -1266,32 +1366,19 @@ fn compute_slice_text<'h>(
                 let take = buffer_total.saturating_sub(position).min(n);
                 let bytes_taken = tail.char_indices().nth(take).map_or(tail.len(), |(i, _)| i);
                 let slice = &tail[..bytes_taken];
-                let value = allocate_string(slice.to_owned(), vm.heap);
+                let value = Value::from_str(slice.to_owned(), vm.heap);
                 let new_pos = position + take;
                 let new_byte_pos = byte_position + bytes_taken;
                 (value, new_pos, new_byte_pos, new_pos >= buffer_total)
             }
             ReadSpec::Line => {
                 let slice = &tail[..newline.line_len(tail)];
-                let value = allocate_string(slice.to_owned(), vm.heap);
+                let value = Value::from_str(slice.to_owned(), vm.heap);
                 let new_pos = position + slice.chars().count();
                 let new_byte_pos = byte_position + slice.len();
                 (value, new_pos, new_byte_pos, new_pos >= buffer_total)
             }
-            ReadSpec::Lines => {
-                let mut items: Vec<Value> = Vec::new();
-                let mut start = 0usize;
-                while start < tail.len() {
-                    let rest = &tail[start..];
-                    let end = newline.line_len(rest);
-                    let line = &rest[..end];
-                    items.push(allocate_string(line.to_owned(), vm.heap));
-                    start += end;
-                }
-                let list_id = vm.heap.allocate(HeapData::List(List::new(items)));
-                // Past-EOF preservation: matches `ReadSpec::All`.
-                (Value::Ref(list_id), position.max(buffer_total), buffer.len(), true)
-            }
+            ReadSpec::Lines => unreachable!("handled by compute_readlines"),
             ReadSpec::Seek { offset, whence } => {
                 let target = resolve_seek_target_usize(offset, whence, position, buffer_total)?;
                 let target_usize = usize::try_from(target).map_err(|_| ExcType::overflow_c_ssize_t())?;
@@ -1322,7 +1409,7 @@ fn compute_slice_text<'h>(
 /// buffer was cloned on every call so the heap borrow could be released
 /// before `update_position_eof`).
 fn compute_slice_binary<'h>(
-    file: &mut HeapRead<'h, OpenFile>,
+    file: &HeapReadMut<'h, OpenFile>,
     buffer_id: HeapId,
     position: usize,
     buffer_total: usize,
@@ -1349,8 +1436,7 @@ fn compute_slice_binary<'h>(
                     vm.heap.inc_ref(buffer_id);
                     Value::Ref(buffer_id)
                 } else {
-                    let id = vm.heap.allocate(HeapData::Bytes(Bytes::new(tail.to_vec())));
-                    Value::Ref(id)
+                    Bytes::allocate(tail.to_vec(), vm.heap)
                 };
                 // Preserve `position` if it was already past `buffer_total`
                 // (set there by `seek()`) — CPython's read-at-EOF leaves the
@@ -1359,35 +1445,28 @@ fn compute_slice_binary<'h>(
             }
             ReadSpec::Size(n) => {
                 let take = tail.len().min(n);
-                let id = vm.heap.allocate(HeapData::Bytes(Bytes::new(tail[..take].to_vec())));
                 // Advance from the un-clamped user position so a past-EOF
                 // `read(N)` (which yields no bytes) leaves `position` alone
                 // instead of snapping it back to `buffer_total`.
                 let new_pos = position + take;
-                (Value::Ref(id), new_pos, new_pos >= buffer_total)
+                (
+                    Bytes::allocate(tail[..take].to_vec(), vm.heap),
+                    new_pos,
+                    new_pos >= buffer_total,
+                )
             }
             ReadSpec::Line => {
                 let end = tail.iter().position(|b| *b == b'\n').map_or(tail.len(), |i| i + 1);
-                let id = vm.heap.allocate(HeapData::Bytes(Bytes::new(tail[..end].to_vec())));
                 // See `Size` above — past-EOF `readline()` returns `b''`
                 // without rewinding `position`.
                 let new_pos = position + end;
-                (Value::Ref(id), new_pos, new_pos >= buffer_total)
+                (
+                    Bytes::allocate(tail[..end].to_vec(), vm.heap),
+                    new_pos,
+                    new_pos >= buffer_total,
+                )
             }
-            ReadSpec::Lines => {
-                let mut items: Vec<Value> = Vec::new();
-                let mut start = 0usize;
-                while start < tail.len() {
-                    let rest = &tail[start..];
-                    let end = rest.iter().position(|b| *b == b'\n').map_or(rest.len(), |i| i + 1);
-                    let id = vm.heap.allocate(HeapData::Bytes(Bytes::new(rest[..end].to_vec())));
-                    items.push(Value::Ref(id));
-                    start += end;
-                }
-                let list_id = vm.heap.allocate(HeapData::List(List::new(items)));
-                // Past-EOF preservation: matches `ReadSpec::All`.
-                (Value::Ref(list_id), position.max(buffer_total), true)
-            }
+            ReadSpec::Lines => unreachable!("handled by compute_readlines"),
             ReadSpec::Seek { offset, whence } => {
                 // Seek resolves against the un-clamped position so
                 // `seek(0, 1)` from a past-EOF position uses the user-visible
@@ -1461,7 +1540,7 @@ fn nth_char_byte_offset(s: &str, nth: usize) -> usize {
 /// to `u64` happens here at the single boundary so the slice code stays free
 /// of `as u64` casts that clippy would flag.
 fn update_file_state<'h>(
-    file: &mut HeapRead<'h, OpenFile>,
+    file: &HeapReadMut<'h, OpenFile>,
     new_position: usize,
     new_byte_position: usize,
     eof: bool,
@@ -1486,6 +1565,7 @@ fn update_file_state<'h>(
         buffer_total,
     });
     f.file_length = buffer_total;
+    f.length_state = FileLengthState::Known;
 }
 
 /// Populates [`OpenFile::buffer_meta`] from the just-loaded buffer.
@@ -1496,7 +1576,7 @@ fn update_file_state<'h>(
 /// values derived from `buffer.len()` and `position`. The walk is O(buffer)
 /// for text but happens exactly once per file (the cache is then maintained
 /// incrementally by [`update_file_state`]).
-fn populate_buffer_meta<'h>(file: &mut HeapRead<'h, OpenFile>, vm: &mut VM<'h>) -> RunResult<()> {
+fn populate_buffer_meta<'h>(file: &HeapReadMut<'h, OpenFile>, vm: &mut VM<'h>) -> RunResult<()> {
     // Pull what we need out of the file under a short scoped borrow
     let (buffer_id, position, binary, already_populated) = {
         let f = file.get(vm.heap);
@@ -1584,9 +1664,9 @@ fn parse_read_size_arg(size_arg: Option<Value>, vm: &mut VM<'_>) -> RunResult<Re
 /// Text mode reuses the canonical empty string without a heap allocation.
 fn empty_result(binary: bool, vm: &VM<'_>) -> Value {
     if binary {
-        Value::Ref(vm.heap.allocate(HeapData::Bytes(Bytes::new(Vec::new()))))
+        Bytes::allocate(Vec::new(), vm.heap)
     } else {
-        allocate_string("", vm.heap)
+        Value::from_str("", vm.heap)
     }
 }
 
@@ -1611,29 +1691,10 @@ fn validate_write_data(data: &Value, binary: bool, vm: &VM<'_>) -> RunResult<()>
     }
 }
 
-/// Owned `String` from a Python `str` value, interned or heap-resident;
-/// `None` for any other type. `write()` unwraps it after `validate_write_data`,
-/// `open()`'s `newline` argument uses `None` to raise its `TypeError`.
+/// An owned copy of a Python `str`, or `None` for any other type.
 pub(crate) fn extract_str_payload(data: &Value, vm: &VM<'_>) -> Option<String> {
-    match data {
-        Value::InternString(id) => Some(vm.interns.get_str(*id).to_owned()),
-        Value::Ref(id) => match vm.heap.get(*id) {
-            HeapData::Str(s) => Some(s.as_str().to_owned()),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-/// Owned `Vec<u8>` from a value pre-validated as Python `bytes` — binary
-/// companion to [`extract_str_payload`].
-fn extract_bytes_payload(data: &Value, vm: &VM<'_>) -> Option<Vec<u8>> {
-    match data {
-        Value::InternBytes(id) => Some(vm.interns.get_bytes(*id).to_owned()),
-        Value::Ref(id) => match vm.heap.get(*id) {
-            HeapData::Bytes(b) => Some(b.as_slice().to_owned()),
-            _ => None,
-        },
+    match data.py_value(vm) {
+        PyValue::Str(text) => Some(text.as_str(vm).to_owned()),
         _ => None,
     }
 }
@@ -1647,10 +1708,88 @@ fn is_bytes(data: &Value, heap: &Heap) -> bool {
     }
 }
 
-/// Builds the `io.UnsupportedOperation` used for file operations that the
-/// open mode forbids (e.g. `read()` on `'w'`, `write()` on `'r'`). In CPython
-/// this is a subclass of both `OSError` and `ValueError`; Monty matches both
-/// in `try`/`except` matching via [`ExcType::is_subclass_of`].
-fn unsupported_operation(message: &'static str) -> RunError {
-    SimpleException::new_msg(ExcType::UnsupportedOperation, message).into()
+pub(crate) struct PyFileImpl;
+
+#[pyattrs(pytrait_adapters(__iter__, __next__))]
+impl<'heap> PyAttrs<'heap> for PyFileImpl {
+    type Receiver = HeapObjectRead<'heap, OpenFile>;
+
+    #[pymethod(Read)]
+    fn read<'h>(this: &mut HeapObjectRead<'h, OpenFile>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        this.read(vm, args)
+    }
+
+    #[pymethod(Readline)]
+    fn readline<'h>(
+        this: &mut HeapObjectRead<'h, OpenFile>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        this.readline(vm, args)
+    }
+
+    #[pymethod(Readlines)]
+    fn readlines<'h>(
+        this: &mut HeapObjectRead<'h, OpenFile>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        this.readlines(vm, args)
+    }
+
+    #[pymethod(Tell)]
+    fn tell<'h>(this: &mut HeapObjectRead<'h, OpenFile>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        this.tell(vm, args)
+    }
+
+    #[pymethod(Seek)]
+    fn seek<'h>(this: &mut HeapObjectRead<'h, OpenFile>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        this.seek(vm, args)
+    }
+
+    #[pymethod(Write)]
+    fn write<'h>(this: &mut HeapObjectRead<'h, OpenFile>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        this.write(vm, args)
+    }
+
+    #[pymethod(Close)]
+    fn close<'h>(this: &mut HeapObjectRead<'h, OpenFile>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        this.close(vm, args)
+    }
+
+    #[pymethod(Flush)]
+    fn flush<'h>(this: &mut HeapObjectRead<'h, OpenFile>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        this.flush(vm, args)
+    }
+
+    #[pymethod(Readable)]
+    fn readable<'h>(
+        this: &mut HeapObjectRead<'h, OpenFile>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        this.readable(vm, args)
+    }
+
+    #[pymethod(Writable)]
+    fn writable<'h>(
+        this: &mut HeapObjectRead<'h, OpenFile>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        this.writable(vm, args)
+    }
+
+    #[pymethod(Seekable)]
+    fn seekable<'h>(
+        this: &mut HeapObjectRead<'h, OpenFile>,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<CallResult> {
+        this.seekable(vm, args)
+    }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/file.rs"]
+mod tests;

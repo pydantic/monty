@@ -1,70 +1,213 @@
 name: CodSpeed
 
+# Every mode runs in this one workflow so a commit gets a single CodSpeed run holding
+# all its instruments; separate workflows made separate runs, and a PR could then be
+# compared against a main run that lacked its instrument and carried stale values.
+#
+# Simulation and memory run everywhere. Walltime needs the CodSpeed bare-metal runner,
+# so it is opt-in on a PR through the `Full Codspeed` label, and `labeled` is a trigger.
 on:
   push:
     branches:
       - main
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+env:
+  SAVE_CI_CACHE: ${{ github.ref == 'refs/heads/main' || contains(github.event.pull_request.labels.*.name, 'Save CI cache') }}
+
 jobs:
+  build-worker:
+    name: Build release worker (x86_64)
+    # Adding any other label must not rerun the benchmarks; `benchmarks` follows this one.
+    if: github.event.action != 'labeled' || github.event.label.name == 'Full Codspeed'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          key: worker-x86_64
+          lookup-only: false # zizmor: ignore[cache-poisoning] -- Artifacts are only used for benchmarks in this workflow run
+          cache-on-failure: true
+          cache-workspace-crates: true
+          save-if: ${{ env.SAVE_CI_CACHE }}
+
+      - name: Build native release worker
+        run: cargo build --release --locked --no-default-features -p monty-runtime
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: codspeed-worker-x86_64
+          path: target/release/monty
+          if-no-files-found: error
+          retention-days: 7
+
   benchmarks:
-    name: Run benchmarks
-    runs-on: ubuntu-latest
+    name: Run benchmarks (${{ matrix.mode }})
+    needs: [build-worker]
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [simulation, memory]
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       id-token: write
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
-      # no release versioning, see https://github.com/dtolnay/rust-toolchain/issues/180
-      - uses: dtolnay/rust-toolchain@efa25f7f19611383d5b0ccf2d1c8914531636bf9
+      - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: stable
 
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           lookup-only: false # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
           cache-on-failure: true
+          key: ${{ matrix.mode }}
+          cache-workspace-crates: true
+          save-if: ${{ env.SAVE_CI_CACHE }}
 
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version: '3.14'
-
-      # Pinned so a rust-cache hit can't silently keep serving an old binary
-      # (older versions lack `--profile` and build without the workspace's
-      # LTO settings, skewing benchmark numbers).
       - name: Install cargo-codspeed
-        run: cargo install cargo-codspeed --version 5.0.1 --locked
-
-      # The `pool` bench's workers run the `monty` CLI. Build it in RELEASE so
-      # the workers are optimized (a debug interpreter would make the pool
-      # numbers meaningless), and point the bench at it via MONTY_TEST_BIN so it
-      # resolves the binary instead of shelling out to `cargo build` mid-run.
-      # (CodSpeed instruments only the bench process, so the pool benches
-      # measure parent-side spawn/checkout/wire cost; the uninstrumented worker
-      # children are not counted.)
-      - name: Build the monty worker binary
-        run: cargo build -p monty-runtime --release
-
-      # No `--bench` filter: build and run every monty-bench target (`main` +
-      # `pool`). CodSpeed runs all benches built into the package. The
-      # `codspeed` profile (root Cargo.toml) is release codegen — fat LTO,
-      # one codegen unit — with symbols kept for CodSpeed's flamegraphs, so
-      # measurements reflect the optimization level users actually run.
-      - name: Build benchmarks
-        run: cargo codspeed build -p monty-bench --profile codspeed
-
-      - name: Run benchmarks
-        uses: CodSpeedHQ/action@f842b9a3ffe213dbb81768fd7f7eeb4dfcf1c369 # v5.4.2
+        uses: taiki-e/install-action@v2.90.8
         with:
-          mode: simulation
-          run: cargo codspeed run -p monty-bench
+          tool: cargo-codspeed@5.0.1
+
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: codspeed-worker-x86_64
+          path: worker
+
+      # Artifact downloads do not preserve executable permissions.
+      - name: Make worker executable
+        run: chmod +x worker/monty
+
+      # Keep production codegen and symbols for CodSpeed's flamegraphs.
+      - name: Build benchmarks
         env:
-          MONTY_TEST_BIN: ${{ github.workspace }}/target/release/monty
+          MODE: ${{ matrix.mode }}
+        run: cargo codspeed build -m "$MODE" -p monty-bench --profile codspeed --no-default-features --features codspeed
+
+      # Disable ASLR for benchmark processes and their worker children.
+      - name: Run benchmarks
+        uses: CodSpeedHQ/action@v5.8.0
+        with:
+          mode: ${{ matrix.mode }}
+          run: setarch $(uname -m) -R cargo codspeed run -p monty-bench
+        env:
+          MONTY_TEST_BIN: ${{ github.workspace }}/worker/monty
+
+  build-worker-aarch64:
+    name: Build release worker (aarch64)
+    # Only a labelled PR, and not a rerun for some other label being added to it; `walltime` follows this one.
+    if: >-
+      contains(github.event.pull_request.labels.*.name, 'Full Codspeed')
+      && (github.event.action != 'labeled' || github.event.label.name == 'Full Codspeed')
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          key: worker-aarch64
+          lookup-only: false # zizmor: ignore[cache-poisoning] -- Artifacts are only used for benchmarks in this workflow run
+          cache-on-failure: true
+          cache-workspace-crates: true
+          save-if: ${{ env.SAVE_CI_CACHE }}
+
+      # manylinux keeps the executable compatible with the Ubuntu 22.04 runner.
+      - name: Build release worker wheel
+        uses: PyO3/maturin-action@v1.51.0
+        with:
+          target: aarch64
+          manylinux: manylinux_2_28
+          args: --release --locked --no-default-features --out dist
+          rust-toolchain: stable
+          working-directory: crates/monty-runtime
+
+      - name: Extract worker executable
+        run: |
+          mkdir -p worker
+          unzip -p crates/monty-runtime/dist/*.whl '*.data/scripts/monty' > worker/monty
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: codspeed-worker-aarch64
+          path: worker/monty
+          if-no-files-found: error
+          retention-days: 7
+
+  walltime:
+    name: Run benchmarks (walltime)
+    needs: [build-worker-aarch64]
+    # Keep the baseline on the same bare-metal Graviton hardware.
+    runs-on: codspeed-macro-arm64-graviton-ubuntu-22-04
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          lookup-only: false # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
+          cache-on-failure: true
+          key: walltime
+          cache-workspace-crates: true
+          save-if: ${{ env.SAVE_CI_CACHE }}
+
+      - name: Install cargo-codspeed
+        uses: taiki-e/install-action@v2.90.8
+        with:
+          tool: cargo-codspeed@5.0.1
+
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: codspeed-worker-aarch64
+          path: worker
+
+      # Artifact downloads do not preserve executable permissions.
+      - name: Make worker executable
+        run: chmod +x worker/monty
+
+      # Keep production codegen and symbols for CodSpeed's flamegraphs.
+      - name: Build benchmarks
+        run: cargo codspeed build -m walltime -p monty-bench --profile codspeed --no-default-features --features codspeed
+
+      # Fixed malloc thresholds prevent earlier benchmarks from changing later costs.
+      # Disable ASLR for benchmark processes and their worker children.
+      - name: Run benchmarks
+        uses: CodSpeedHQ/action@v5.8.0
+        with:
+          mode: walltime
+          run: setarch $(uname -m) -R cargo codspeed run -p monty-bench
+        env:
+          MONTY_TEST_BIN: ${{ github.workspace }}/worker/monty
+          GLIBC_TUNABLES: glibc.malloc.mmap_threshold=33554432:glibc.malloc.trim_threshold=67108864

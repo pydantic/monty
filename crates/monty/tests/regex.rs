@@ -9,8 +9,8 @@
 /// that grow unboundedly — a denial-of-service vector. Monty uses `fancy_regex`
 /// which enforces a default 1M-step backtrack limit, raising `re.PatternError`
 /// when exceeded. This is strictly better behavior for a sandbox.
-use monty::MontyRun;
-use monty_types::CompileOptions;
+use monty::{MontyRepl, MontyRun};
+use monty_types::{CompileOptions, ExcType, MontyObject, PrintWriter, ResourceLimits, ResourceTracker};
 
 /// Helper to run Python code and return the string result.
 fn run(code: &str) -> String {
@@ -102,6 +102,82 @@ m = re.fullmatch('(?:ab){3000}', 'ab' * 3000)
 assert m is not None, 'oversize counted repeat fullmatch succeeds'
 assert m.span() == (0, 6000), 'oversize counted repeat span'
 assert re.findall('a{5000}', 'a' * 5000) == ['a' * 5000], 'oversize pattern findall'
+'ok'
+");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn inline_capture_does_not_need_a_copy_budget() {
+    for (pattern, subject, inline) in [
+        ("'.*'", r"'abcdefghijklmno\n'", true),
+        ("'.*'", r"'é' * 8 + '\n'", false),
+        ("b'.*'", r"b'abcdefghijklmno\n'", false),
+    ] {
+        let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+        repl.feed_run(
+            &format!("import re\nsubject = {subject}\nm = re.match({pattern}, subject)\nexpected = subject[:-1]"),
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+
+        *repl.tracker_mut() = ResourceTracker::new(ResourceLimits::default().max_memory(14));
+        let result = repl.feed_run("m.group() == expected", vec![], PrintWriter::Disabled);
+        if inline {
+            assert_eq!(result.unwrap(), MontyObject::bool(true), "{subject}");
+        } else {
+            assert_eq!(result.unwrap_err().exc_type(), ExcType::MemoryError, "{subject}");
+        }
+    }
+}
+
+#[test]
+fn match_groups_accepts_a_default() {
+    let result = run(r"
+import re
+assert re.search('(a)|(b)', 'a').groups([1]) == ('a', [1])
+assert re.search('(a)', 'a').groups() == ('a',)
+'ok'
+
+");
+    assert_eq!(result, "ok");
+}
+
+#[test]
+fn pattern_method_arity_errors() {
+    let result = run(r"
+import re
+try:
+    re.compile('a').search()
+except (TypeError, ValueError) as exc:
+    assert str(exc) == 'search() missing required argument \'string\' (pos 1)'
+else:
+    assert False, 'expected argument error'
+try:
+    re.compile('a').match()
+except (TypeError, ValueError) as exc:
+    assert str(exc) == 'prefixmatch() missing required argument \'string\' (pos 1)'
+else:
+    assert False, 'expected argument error'
+try:
+    re.compile('a').fullmatch()
+except (TypeError, ValueError) as exc:
+    assert str(exc) == 'fullmatch() missing required argument \'string\' (pos 1)'
+else:
+    assert False, 'expected argument error'
+try:
+    re.compile('a').findall()
+except (TypeError, ValueError) as exc:
+    assert str(exc) == 'findall() missing required argument \'string\' (pos 1)'
+else:
+    assert False, 'expected argument error'
+try:
+    re.compile('a').finditer()
+except (TypeError, ValueError) as exc:
+    assert str(exc) == 'finditer() missing required argument \'string\' (pos 1)'
+else:
+    assert False, 'expected argument error'
 'ok'
 ");
     assert_eq!(result, "ok");

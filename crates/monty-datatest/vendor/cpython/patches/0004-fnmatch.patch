@@ -1,0 +1,42 @@
+Defer imports used only by methods Monty cannot run.
+
+--- a/test/test_fnmatch.py
++++ b/test/test_fnmatch.py
+@@ -1,10 +1,8 @@
+ """Test cases for the fnmatch module."""
+ 
+ import os
+-import string
+ import unittest
+-import warnings
+ from fnmatch import fnmatch, fnmatchcase, translate, filter, filterfalse
+ 
+ 
+ IGNORECASE = os.path.normcase('P') == os.path.normcase('p')
+@@ -95,6 +93,8 @@
+         check('usr\\bin', 'usr\\bin')
+ 
+     def test_char_set(self):
++        import string
++
+         check = self.check_match
+         tescases = string.ascii_lowercase + string.digits + string.punctuation
+         for c in tescases:
+@@ -121,6 +121,8 @@
+         check('[!]', '[!]')
+ 
+     def test_range(self):
++        import string
++
+         check = self.check_match
+         tescases = string.ascii_lowercase + string.digits + string.punctuation
+         for c in tescases:
+@@ -203,6 +205,8 @@
+         check('a[Z-/]b', r'a[Z-\]b', False)
+ 
+     def test_warnings(self):
++        import warnings
++
+         with warnings.catch_warnings():
+             warnings.simplefilter('error', Warning)
+             check = self.check_match

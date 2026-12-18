@@ -6,7 +6,7 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::RunResult,
-    heap::{DropGuard, HeapId, HeapRead},
+    heap::{DropGuard, HeapId, HeapReadMut},
     types::{
         PyTrait,
         itertools::{ItertoolsIter, step::next_source},
@@ -54,14 +54,10 @@ impl Compress {
 
 /// Pulls one item from each side per step, yielding the datum when its selector
 /// is truthy and stopping as soon as *either* side runs out.
-pub(super) fn next<'h>(iter: &mut HeapRead<'h, ItertoolsIter>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
     let mut steps = 0usize;
     loop {
-        // Native loop: the VM's dispatch checkpoint is per-`run()`, so a
-        // discarding pass over an infinite source reaches none. Poll the
-        // tracker so the time limits still bite (see `VM::run`'s
-        // `CHECK_INTERVAL`).
-        vm.heap.tracker.check_time_every(steps)?;
+        vm.heap.tracker().check_time_every(steps)?;
         steps += 1;
         let ItertoolsIter::Compress(compress) = iter.get(vm.heap) else {
             unreachable!("dispatched on Kind::Compress")
@@ -87,7 +83,7 @@ pub(super) fn next<'h>(iter: &mut HeapRead<'h, ItertoolsIter>, vm: &mut VM<'h>) 
         };
         let keep = {
             defer_drop!(selector, vm);
-            selector.py_bool(vm)?
+            selector.py_bool_sync(vm)?
         };
         if keep {
             let (datum, _) = datum_guard.into_parts();
@@ -98,7 +94,7 @@ pub(super) fn next<'h>(iter: &mut HeapRead<'h, ItertoolsIter>, vm: &mut VM<'h>) 
 
 /// Advances one side, latching `done` when it runs out so a `None` outcome
 /// means the whole adaptor is spent rather than just this step.
-fn step<'h>(iter: &mut HeapRead<'h, ItertoolsIter>, source: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+fn step<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, source: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
     if let Some(item) = next_source(source, vm)? {
         Ok(Some(item))
     } else {

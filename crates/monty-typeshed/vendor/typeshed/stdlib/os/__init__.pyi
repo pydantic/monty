@@ -1,9 +1,44 @@
+# Modified from python/typeshed's stdlib/os/__init__.pyi for Monty's os module.
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
 from typing import AnyStr, Callable, Protocol, TypeAlias, TypeVar, final, overload, runtime_checkable
 
 from _typeshed import AnyStr_co, structseq
+from _typeshed._monty import _ScandirIterator
 
 from . import path as path
+
+__all__ = [
+    'altsep',
+    'chdir',
+    'curdir',
+    'defpath',
+    'devnull',
+    'environ',
+    'extsep',
+    'fspath',
+    'getcwd',
+    'getcwdb',
+    'getenv',
+    'linesep',
+    'listdir',
+    'makedirs',
+    'mkdir',
+    'name',
+    'pardir',
+    'path',
+    'pathsep',
+    'remove',
+    'rename',
+    'replace',
+    'rmdir',
+    'scandir',
+    'sep',
+    'stat',
+    'unlink',
+    'urandom',
+    'walk',
+]
 
 _T = TypeVar('_T')
 environ: dict[str, str]
@@ -28,6 +63,13 @@ def getcwd() -> str: ...
 def getcwdb() -> bytes: ...
 def chdir(path: str | PathLike[str]) -> None: ...
 def listdir(path: str | PathLike[str] | None = None) -> list[str]: ...
+def scandir(path: str | PathLike[str] | None = None) -> _ScandirIterator: ...
+def walk(
+    top: str | PathLike[str],
+    topdown: bool = True,
+    onerror: Callable[[OSError], object] | None = None,
+    followlinks: bool = False,
+) -> Iterator[tuple[str, list[str], list[str]]]: ...
 def stat(path: str | PathLike[str], *, dir_fd: int | None = None, follow_symlinks: bool = True) -> stat_result: ...
 def mkdir(path: str | PathLike[str], mode: int = 0o777, *, dir_fd: int | None = None) -> None: ...
 def makedirs(name: str | PathLike[str], mode: int = 0o777, exist_ok: bool = False) -> None: ...
@@ -117,7 +159,7 @@ class stat_result(structseq[float], tuple[int, int, int, int, int, int, int, flo
 # At runtime it inherits from ABC and is not a Protocol, but it will be
 # on the allowlist for use as a Protocol starting in 3.14.
 @runtime_checkable
-class PathLike(ABC, Protocol[AnyStr_co]):  # type: ignore[misc]  # pyright: ignore[reportGeneralTypeIssues]
+class PathLike(ABC, Protocol[AnyStr_co]):  # type: ignore[misc]  # pyright: ignore[reportGeneralTypeIssues]  # ty:ignore[invalid-protocol]  # pyrefly: ignore [invalid-inheritance]
     __slots__ = ()
     @abstractmethod
     def __fspath__(self) -> AnyStr_co: ...

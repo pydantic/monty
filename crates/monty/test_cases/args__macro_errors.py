@@ -12,6 +12,7 @@
 import asyncio
 import base64
 import binascii
+import bisect
 import copy
 import datetime
 import json
@@ -19,6 +20,7 @@ import math
 import re
 import sys
 import unicodedata
+from decimal import Decimal
 
 is_monty = sys.platform == 'monty'
 
@@ -67,6 +69,12 @@ for function, args, kwargs, message in [
     (math.fma, (1, 2, 3, 4), {}, 'fma expected 3 arguments, got 4'),
     (math.fma, (), {'x': 1, 'y': 2, 'z': 3}, 'math.fma() takes no keyword arguments'),
     (math.fma, ('bad', 2, 3), {'x': 1}, 'math.fma() takes no keyword arguments'),
+    (math.nextafter, (1.0,), {}, 'nextafter() takes exactly 2 positional arguments (1 given)'),
+    (math.nextafter, (1.0, 2.0, 3), {}, 'nextafter() takes exactly 2 positional arguments (3 given)'),
+    (math.nextafter, (), {'x': 1.0, 'y': 2.0}, 'nextafter() takes exactly 2 positional arguments (0 given)'),
+    (math.nextafter, (1.0, 2.0), {'x': 1.0}, "nextafter() got an unexpected keyword argument 'x'"),
+    (math.nextafter, (1.0, 2.0, 3), {'steps': 1}, 'nextafter() takes at most 3 arguments (4 given)'),
+    (math.nextafter, (1.0, 2.0), {'steps': 1, 'bogus': 1}, 'nextafter() takes at most 3 arguments (4 given)'),
 ]:
     try:
         function(*args, **kwargs)
@@ -146,6 +154,76 @@ except TypeError as e:
         'dumps() takes 1 positional argument but 2 positional arguments (and 1 keyword-only argument) were given'
     ), f'py-def-overflow-kwonly: {e}'
 
+# `json.load` / `json.dump` bind like `loads` / `dumps` with the file object
+# as an extra positional; unknown keywords name the CPython decoder / encoder
+# constructor that would have rejected them.
+try:
+    json.load()
+    assert False, 'json.load() should raise missing'
+except TypeError as e:
+    assert str(e) == "load() missing 1 required positional argument: 'fp'"
+
+try:
+    json.load(1, 2)
+    assert False, 'json.load(1, 2) should raise overflow'
+except TypeError as e:
+    assert str(e) == 'load() takes 1 positional argument but 2 were given'
+
+try:
+    json.load(1, fp=2)
+    assert False, 'json.load(1, fp=2) should raise multiple-values'
+except TypeError as e:
+    assert str(e) == "load() got multiple values for argument 'fp'"
+
+
+# CPython reads `fp` before `loads` rejects the keyword, so the object needs a `read`.
+class _JsonReader:
+    def read(self):
+        return '1'
+
+
+try:
+    json.load(_JsonReader(), bogus=2)
+    assert False, 'json.load(bogus=) should raise'
+except TypeError as e:
+    assert str(e) == "JSONDecoder.__init__() got an unexpected keyword argument 'bogus'"
+
+try:
+    json.loads('1', bogus=2)
+    assert False, 'json.loads(bogus=) should raise'
+except TypeError as e:
+    assert str(e) == "JSONDecoder.__init__() got an unexpected keyword argument 'bogus'"
+
+try:
+    json.dump()
+    assert False, 'json.dump() should raise missing'
+except TypeError as e:
+    assert str(e) == "dump() missing 2 required positional arguments: 'obj' and 'fp'"
+
+try:
+    json.dump(1)
+    assert False, 'json.dump(1) should raise missing'
+except TypeError as e:
+    assert str(e) == "dump() missing 1 required positional argument: 'fp'"
+
+try:
+    json.dump(1, 2, 3)
+    assert False, 'json.dump(1, 2, 3) should raise overflow'
+except TypeError as e:
+    assert str(e) == 'dump() takes 2 positional arguments but 3 were given'
+
+try:
+    json.dump(1, 2, obj=3)
+    assert False, 'json.dump(1, 2, obj=3) should raise multiple-values'
+except TypeError as e:
+    assert str(e) == "dump() got multiple values for argument 'obj'"
+
+try:
+    json.dump(1, 2, bogus=3)
+    assert False, 'json.dump(bogus=) should raise'
+except TypeError as e:
+    assert str(e) == "JSONEncoder.__init__() got an unexpected keyword argument 'bogus'"
+
 # === Python: missing required positional (PyArg_UnpackKeywords wording derived from `pos_only`) ===
 try:
     'abc'.replace('a')
@@ -224,6 +302,37 @@ try:
 except TypeError as e:
     assert str(e) == 'int() takes at most 2 keyword arguments (3 given)', f'vectorcall-atmost-kw: {e}'
 
+# === at_most_total: str/bytes split, rsplit, replace, bytes.splitlines ===
+for call, expected in [
+    (lambda: 'a'.split(',', 1, 2), 'split() takes at most 2 arguments (3 given)'),
+    (lambda: 'a'.split(',', 1, bogus=1), 'split() takes at most 2 arguments (3 given)'),
+    (lambda: 'a'.split(',', 1, maxsplit=2), 'split() takes at most 2 arguments (3 given)'),
+    (lambda: 'a'.split(sep=',', maxsplit=1, bogus=1), 'split() takes at most 2 keyword arguments (3 given)'),
+    (lambda: 'a'.rsplit(',', 1, 2), 'rsplit() takes at most 2 arguments (3 given)'),
+    (lambda: 'a'.rsplit(',', 1, bogus=1), 'rsplit() takes at most 2 arguments (3 given)'),
+    (lambda: 'a'.rsplit(sep=',', maxsplit=1, bogus=1), 'rsplit() takes at most 2 keyword arguments (3 given)'),
+    (lambda: 'a'.replace('b', 'c', 1, 2), 'replace() takes at most 3 arguments (4 given)'),
+    (lambda: 'a'.replace('b', 'c', 1, bogus=1), 'replace() takes at most 3 arguments (4 given)'),
+    (lambda: 'a'.replace('b', 'c', 1, count=2), 'replace() takes at most 3 arguments (4 given)'),
+    (lambda: 'a'.replace(count=1, a=2, b=3, c=4), 'replace() takes at most 3 keyword arguments (4 given)'),
+    (lambda: b'a'.split(b',', 1, 2), 'split() takes at most 2 arguments (3 given)'),
+    (lambda: b'a'.split(b',', 1, bogus=1), 'split() takes at most 2 arguments (3 given)'),
+    (lambda: b'a'.split(b',', 1, maxsplit=2), 'split() takes at most 2 arguments (3 given)'),
+    (lambda: b'a'.split(sep=b',', maxsplit=1, bogus=1), 'split() takes at most 2 keyword arguments (3 given)'),
+    (lambda: b'a'.rsplit(b',', 1, 2), 'rsplit() takes at most 2 arguments (3 given)'),
+    (lambda: b'a'.rsplit(b',', 1, bogus=1), 'rsplit() takes at most 2 arguments (3 given)'),
+    (lambda: b'a'.rsplit(sep=b',', maxsplit=1, bogus=1), 'rsplit() takes at most 2 keyword arguments (3 given)'),
+    (lambda: b'a'.splitlines(True, False), 'splitlines() takes at most 1 argument (2 given)'),
+    (lambda: b'a'.splitlines(True, bogus=1), 'splitlines() takes at most 1 argument (2 given)'),
+    (lambda: b'a'.splitlines(True, keepends=False), 'splitlines() takes at most 1 argument (2 given)'),
+    (lambda: b'a'.splitlines(keepends=True, bogus=1), 'splitlines() takes at most 1 keyword argument (2 given)'),
+]:
+    try:
+        call()
+        assert False, f'expected TypeError: {expected}'
+    except TypeError as e:
+        assert str(e) == expected, (str(e), expected)
+
 # === Python: sorted() positional-arity wording (PyArg_UnpackTuple style) ===
 # `builtin_sorted` manually checks the positional iterator length and
 # emits CPython's `"sorted expected N argument(s), got M"` wording before
@@ -298,7 +407,7 @@ try:
     copy.deepcopy([], {}, None, 1)
     assert False, 'deepcopy() with 4 positionals should raise'
 except TypeError as e:
-    assert str(e) == 'deepcopy() takes from 1 to 3 positional arguments but 4 were given'
+    assert str(e) == 'deepcopy() takes from 1 to 2 positional arguments but 4 were given'
 
 try:
     copy.copy(bogus=1)
@@ -329,7 +438,7 @@ try:
     datetime.date(2024, 1, foo=1)
     assert False, 'date unknown kwarg under at_most_total should raise'
 except TypeError as e:
-    assert str(e) == "function missing required argument 'day' (pos 3)", f'c-unknown-kw: {e}'
+    assert str(e) == "date() missing required argument 'day' (pos 3)", f'c-unknown-kw: {e}'
 
 # === C: unknown kwarg with all required filled (unknown wins after missing check passes) ===
 try:
@@ -337,7 +446,7 @@ try:
     assert False, 'date with extra unknown should raise'
 except TypeError as e:
     # 1 pos + 3 kwargs = 4 total > 3 max → at_most_total fires first.
-    assert str(e) == 'function takes at most 3 arguments (4 given)', f'c-atmost-total-precheck: {e}'
+    assert str(e) == 'date() takes at most 3 arguments (4 given)', f'c-atmost-total-precheck: {e}'
 
 try:
     datetime.date(2024, day=3, month=2)
@@ -350,27 +459,27 @@ try:
     datetime.datetime(2024, 1, 1, year=2025)
     assert False, 'datetime year pos+kw should raise'
 except TypeError as e:
-    assert str(e) == "argument for function given by name ('year') and position (1)", f'c-pos-kw: {e}'
+    assert str(e) == "argument for datetime() given by name ('year') and position (1)", f'c-pos-kw: {e}'
 
 # === C: missing required positional ===
 try:
     datetime.date(2024)
     assert False, 'date with 1 positional should raise missing'
 except TypeError as e:
-    assert str(e) == "function missing required argument 'month' (pos 2)", f'c-missing: {e}'
+    assert str(e) == "date() missing required argument 'month' (pos 2)", f'c-missing: {e}'
 
 # === C: too-many total (at_most_total — date) ===
 try:
     datetime.date(2024, 1, 1, 1)
     assert False, 'date 4 positional should raise'
 except TypeError as e:
-    assert str(e) == 'function takes at most 3 arguments (4 given)', f'c-atmost-total-pos: {e}'
+    assert str(e) == 'date() takes at most 3 arguments (4 given)', f'c-atmost-total-pos: {e}'
 
 try:
     datetime.date(2024, 1, 1, year=2025)
     assert False, 'date 3pos + dup-kwarg should pre-count to too-many'
 except TypeError as e:
-    assert str(e) == 'function takes at most 3 arguments (4 given)', f'c-atmost-total-kwconflict: {e}'
+    assert str(e) == 'date() takes at most 3 arguments (4 given)', f'c-atmost-total-kwconflict: {e}'
 
 # === C: too-many positional (kw_only-derived pivot — datetime) ===
 # CPython's `datetime` constructor has 8 positional-or-keyword slots plus
@@ -384,7 +493,7 @@ try:
     datetime.datetime(1, 2, 3, 4, 5, 6, 7, 8, 9)
     assert False, 'datetime 9 positional should raise'
 except TypeError as e:
-    assert str(e) == 'function takes at most 8 positional arguments (9 given)', f'c-atmost-positional: {e}'
+    assert str(e) == 'datetime() takes at most 8 positional arguments (9 given)', f'c-atmost-positional: {e}'
 
 # Regression: the per-arg tail used to report `__pos_count + 1`, missing
 # both the remaining unconsumed positionals *and* any supplied kwargs.
@@ -394,7 +503,7 @@ try:
     datetime.datetime(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
     assert False, 'datetime 11 positional should raise'
 except TypeError as e:
-    assert str(e) == 'function takes at most 9 arguments (11 given)', f'c-atmost-positional-many: {e}'
+    assert str(e) == 'datetime() takes at most 9 arguments (11 given)', f'c-atmost-positional-many: {e}'
 
 # Same pivot reached via a kwarg counting toward the total: 9 positionals
 # + 1 kwarg = 10 args > max_total (= 9), so "9 arguments (10 given)".
@@ -402,7 +511,7 @@ try:
     datetime.datetime(1, 2, 3, 4, 5, 6, 7, 8, 9, fold=0)
     assert False, 'datetime 9 positional + fold kwarg should raise'
 except TypeError as e:
-    assert str(e) == 'function takes at most 9 arguments (10 given)', f'c-atmost-positional-kw: {e}'
+    assert str(e) == 'datetime() takes at most 9 arguments (10 given)', f'c-atmost-positional-kw: {e}'
 
 # === Python: too-many positional with >1 extra (count must include remaining iter) ===
 try:
@@ -546,23 +655,25 @@ try:
 except TypeError as e:
     assert str(e) == 'decode() takes at most 2 arguments (3 given)', f'clinic-atmost-total-decode: {e}'
 
-# === C: conversion error beats a same-param conflict ===
+# === date: missing arguments beat conversions and conflicts ===
 try:
     datetime.date('x', year=1)
-    assert False, 'date bad type + conflict should raise the conversion error'
+    assert False, 'date bad type + conflict should report the missing month'
 except TypeError as e:
-    assert str(e) == "'str' object cannot be interpreted as an integer", f'c-convert-vs-conflict: {e}'
+    assert str(e) == "date() missing required argument 'month' (pos 2)", f'c-convert-vs-conflict: {e}'
 
-# === C: conversion error at an earlier param beats a later-param conflict ===
+# === datetime: a later positional/keyword conflict beats conversion ===
 try:
     datetime.datetime('x', 1, 1, 4, hour=5)
-    assert False, 'datetime bad year + hour conflict should raise the conversion error'
+    assert False, 'datetime bad year + hour conflict should report the conflict'
 except TypeError as e:
-    assert str(e) == "'str' object cannot be interpreted as an integer", f'c-convert-vs-later-conflict: {e}'
+    assert str(e) == "argument for datetime() given by name ('hour') and position (4)", (
+        f'c-convert-vs-later-conflict: {e}'
+    )
 
 # === C: kwarg values convert at their parameter position ===
 try:
-    datetime.date(2024, month='x')
+    datetime.date(2024, month='x', day=1)
     assert False, 'date bad-type month kwarg should raise at param 2'
 except TypeError as e:
     assert str(e) == "'str' object cannot be interpreted as an integer", f'c-kwarg-convert: {e}'
@@ -572,21 +683,21 @@ try:
     datetime.date(month='x')
     assert False, 'date missing year should beat month conversion'
 except TypeError as e:
-    assert str(e) == "function missing required argument 'year' (pos 1)", f'c-missing-vs-kwarg-convert: {e}'
+    assert str(e) == "date() missing required argument 'year' (pos 1)", f'c-missing-vs-kwarg-convert: {e}'
 
 # === C: leftover conflict beats leftover unknown kwarg (either order) ===
 try:
     datetime.datetime(2024, 1, 1, bogus=6, year=5)
     assert False, 'datetime conflict + unknown should raise the conflict'
 except TypeError as e:
-    assert str(e) == "argument for function given by name ('year') and position (1)", f'c-conflict-vs-unknown: {e}'
+    assert str(e) == "argument for datetime() given by name ('year') and position (1)", f'c-conflict-vs-unknown: {e}'
 
 # === C: among several conflicts the earliest parameter is reported ===
 try:
     datetime.datetime(2024, 1, 1, day=1, month=2)
     assert False, 'datetime double conflict should report month'
 except TypeError as e:
-    assert str(e) == "argument for function given by name ('month') and position (2)", f'c-earliest-conflict: {e}'
+    assert str(e) == "argument for datetime() given by name ('month') and position (2)", f'c-earliest-conflict: {e}'
 
 # =====================================================================
 # === Unpack style (`style = unpack` — positional-only, no keywords) ===
@@ -856,6 +967,28 @@ except TypeError as e:
         'a85encode() takes 1 positional argument but 2 positional arguments (and 1 keyword-only argument) were given'
     )
 
+# === Decimal: shared C signatures report the actual method name ===
+if is_monty or type(Decimal.__new__).__name__ != 'function':
+    d = Decimal(1)
+    for call, expected in [
+        (lambda: d.compare_total(extra=1), "compare_total() missing required argument 'other' (pos 1)"),
+        (lambda: d.max(1, other=2), "argument for max() given by name ('other') and position (1)"),
+        (lambda: d.min(1, None, extra=1), 'min() takes at most 2 arguments (3 given)'),
+        (lambda: d.sqrt(extra=1), "sqrt() got an unexpected keyword argument 'extra'"),
+        (lambda: d.exp(context=None, extra=1), 'exp() takes at most 1 keyword argument (2 given)'),
+        (
+            lambda: d.to_integral(None, rounding=None),
+            "argument for to_integral() given by name ('rounding') and position (1)",
+        ),
+        (lambda: d.to_integral_exact(extra=1), "to_integral_exact() got an unexpected keyword argument 'extra'"),
+        (lambda: d.to_integral_value(None, None, None), 'to_integral_value() takes at most 2 arguments (3 given)'),
+    ]:
+        try:
+            call()
+            assert False, 'expected a Decimal argument-binding error'
+        except TypeError as e:
+            assert str(e) == expected
+
 # =====================================================================
 # === binascii: the C parser families base64's pure Python delegates to ===
 # =====================================================================
@@ -906,24 +1039,36 @@ try:
 except TypeError as e:
     assert str(e) == 'a2b_base64() takes exactly 1 positional argument (2 given)'
 
-# === METH_O: unhexlify rejects keywords before counting positionals ===
+# === Clinic: keyword-only calls have zero positional arguments ===
 try:
     binascii.unhexlify()
     assert False, 'unhexlify() with no args should raise'
 except TypeError as e:
-    assert str(e) == 'binascii.unhexlify() takes exactly one argument (0 given)'
+    assert str(e) == 'unhexlify() takes exactly 1 positional argument (0 given)'
 
 try:
     binascii.unhexlify(b'ab', 1)
     assert False, 'unhexlify() with 2 positionals should raise'
 except TypeError as e:
-    assert str(e) == 'binascii.unhexlify() takes exactly one argument (2 given)'
+    assert str(e) == 'unhexlify() takes exactly 1 positional argument (2 given)'
 
 try:
     binascii.unhexlify(data=b'ab')
     assert False, 'unhexlify() with a keyword should raise'
 except TypeError as e:
-    assert str(e) == 'binascii.unhexlify() takes no keyword arguments'
+    assert str(e) == 'unhexlify() takes exactly 1 positional argument (0 given)'
+
+try:
+    binascii.unhexlify(b'ab', data=b'cd')
+    assert False, 'unhexlify() with one positional and an unknown keyword should raise'
+except TypeError as e:
+    assert str(e) == "unhexlify() got an unexpected keyword argument 'data'"
+
+try:
+    binascii.a2b_hex(b'ab', b'cd', data=b'ef')
+    assert False, 'a2b_hex() should report total arity before considering the keyword'
+except TypeError as e:
+    assert str(e) == 'a2b_hex() takes at most 2 arguments (3 given)'
 
 # === unpack: crc32's `{name} expected …` arity, kwargs rejected wholesale ===
 try:
@@ -964,3 +1109,88 @@ try:
     assert False, 'isoformat(1) should raise'
 except TypeError as e:
     assert str(e) == 'date.isoformat() takes no arguments (1 given)'
+
+
+# === bisect: Clinic keyword-capable arguments and a keyword-only key ===
+for f, name in [
+    (bisect.bisect_left, 'bisect_left'),
+    (bisect.bisect_right, 'bisect_right'),
+    (bisect.insort_left, 'insort_left'),
+    (bisect.insort_right, 'insort_right'),
+]:
+    cases = [
+        ((), {}, TypeError, name + "() missing required argument 'a' (pos 1)"),
+        (([],), {}, TypeError, name + "() missing required argument 'x' (pos 2)"),
+        (([], 1, 0, None, None), {}, TypeError, name + '() takes at most 4 positional arguments (5 given)'),
+        (([], 1), {'unknown': 1}, TypeError, name + "() got an unexpected keyword argument 'unknown'"),
+        (([], 1), {'a': []}, TypeError, 'argument for ' + name + "() given by name ('a') and position (1)"),
+        (([], 1), {'lo': 0.5, 'oops': 1}, TypeError, name + "() got an unexpected keyword argument 'oops'"),
+        (([], 1, 0.5), {'lo': 2}, TypeError, 'argument for ' + name + "() given by name ('lo') and position (3)"),
+    ]
+    for args, kwargs, error, message in cases:
+        try:
+            f(*args, **kwargs)
+            assert False, 'expected failure'
+        except error as exc:
+            assert str(exc) == message
+
+# === 2-arg fast path error cleanup (refcount safety for heap-allocated objects) ===
+# 1. Error on arg 1 while arg 2 is a freshly allocated heap object:
+try:
+    'hello'.replace(123, 'a' * 100)
+    assert False, 'replace(non-str, str) should raise TypeError'
+except TypeError as exc:
+    assert str(exc) == 'replace() argument 1 must be str, not int'
+
+# 2. Error on arg 2 while arg 1 was extracted into an owning field:
+try:
+    'hello'.replace('a' * 100, 123)
+    assert False, 'replace(str, non-str) should raise TypeError'
+except TypeError as exc:
+    assert str(exc) == 'replace() argument 2 must be str, not int'
+
+# 3. Positional argument count arity checks via fast-path / fallback:
+try:
+    'hello'.replace()
+    assert False, 'replace() with 0 args should raise TypeError'
+except TypeError as exc:
+    assert str(exc) == 'replace() takes at least 2 positional arguments (0 given)'
+
+try:
+    'hello'.replace('a')
+    assert False, 'replace() with 1 arg should raise TypeError'
+except TypeError as exc:
+    assert str(exc) == 'replace() takes at least 2 positional arguments (1 given)'
+
+# 4. Overflow check for ssize_t count:
+try:
+    'a'.replace('a', 'b', 10**30)
+    assert False, 'replace with oversized count should raise OverflowError'
+except OverflowError as exc:
+    assert str(exc) == 'Python int too large to convert to C ssize_t'
+
+# 5. Invalid count type check (must keep plain __index__ integer wording):
+try:
+    'a'.replace('a', 'b', 'x')
+    assert False, 'replace with non-int count should raise TypeError'
+except TypeError as exc:
+    assert str(exc) == "'str' object cannot be interpreted as an integer"
+
+try:
+    'a'.replace('a', 'b', count='x')
+    assert False, 'replace with non-int count kwarg should raise TypeError'
+except TypeError as exc:
+    assert str(exc) == "'str' object cannot be interpreted as an integer"
+
+# 6. Type name lookup on object without __index__ (preserves exact class name):
+from collections import namedtuple
+
+Point = namedtuple('Point', ['x', 'y'])
+try:
+    'a'.replace('a', 'b', Point(1, 2))
+    assert False, 'replace with namedtuple count should raise TypeError'
+except TypeError as exc:
+    assert str(exc) == "'Point' object cannot be interpreted as an integer"
+
+# 7. 32-bit boundary: count >= 2**31 must not overflow on 32-bit targets
+assert 'a'.replace('a', 'b', 2**31) == 'b'

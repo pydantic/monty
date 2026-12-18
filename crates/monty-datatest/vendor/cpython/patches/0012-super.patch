@@ -1,0 +1,176 @@
+Adapt test_super to load under Monty while keeping native unittest discovery.
+Omit the class-body global/nonlocal probes, which Monty cannot parse.
+Keep CPython test helpers off the Monty path, running the mixed staticmethod hierarchy once on Monty.
+Use exec for an isolated global shadow and for temporary rebinding in the suite module, without unittest.mock on Monty.
+
+--- a/test/test_super.py
++++ b/test/test_super.py
+@@ -1,12 +1,9 @@
+ """Unit tests for zero-argument super() & related machinery."""
+ 
+ import copy
+-import pickle
++import sys
+ import textwrap
+-import threading
+ import unittest
+-from unittest.mock import patch
+-from test.support import import_helper, threading_helper
+ 
+ 
+ class A:
+@@ -46,12 +43,11 @@
+     pass
+ 
+ 
++def replace_super(replacement):
++    exec("global super; super = replacement", None, {"replacement": replacement})
++
++
+ class TestSuper(unittest.TestCase):
+-
+-    def tearDown(self):
+-        # This fixes the damage that test_various___class___pathologies does.
+-        nonlocal __class__
+-        __class__ = TestSuper
+ 
+     def test_basics_working(self):
+         self.assertEqual(D().f(), 'ABCD')
+@@ -104,26 +100,6 @@
+             def f():
+                 __class__
+         self.assertIs(X.x, type(self))
+-        with self.assertRaises(NameError) as e:
+-            exec("""class X:
+-                __class__
+-                def f():
+-                    __class__""", globals(), {})
+-        self.assertIs(type(e.exception), NameError) # Not UnboundLocalError
+-        class X:
+-            global __class__
+-            __class__ = 42
+-            def f():
+-                __class__
+-        self.assertEqual(globals()["__class__"], 42)
+-        del globals()["__class__"]
+-        self.assertNotIn("__class__", X.__dict__)
+-        class X:
+-            nonlocal __class__
+-            __class__ = 42
+-            def f():
+-                __class__
+-        self.assertEqual(__class__, 42)
+ 
+     def test___class___instancemethod(self):
+         # See issue #14857
+@@ -353,10 +329,9 @@
+                     return super().msg
+             """,
+         )
+-        with import_helper.ready_to_import(name="shadowed_super", source=source):
+-            import shadowed_super
+-        self.assertEqual(shadowed_super.C().method(), "truly super")
+-        import_helper.unload("shadowed_super")
++        namespace = {}
++        exec(source, namespace)
++        self.assertEqual(namespace['C']().method(), "truly super")
+ 
+     def test_shadowed_local(self):
+         class super:
+@@ -376,8 +351,12 @@
+             def method(self):
+                 return super().msg
+ 
+-        with patch(f"{__name__}.super", MySuper) as m:
++        original = super
++        replace_super(MySuper)
++        try:
+             self.assertEqual(C().method(), "super super")
++        finally:
++            replace_super(original)
+ 
+     def test_shadowed_dynamic_two_arg(self):
+         call_args = []
+@@ -390,9 +369,13 @@
+             def method(self):
+                 return super(1, 2).msg
+ 
+-        with patch(f"{__name__}.super", MySuper) as m:
++        original = super
++        replace_super(MySuper)
++        try:
+             self.assertEqual(C().method(), "super super")
+             self.assertEqual(call_args, [(1, 2)])
++        finally:
++            replace_super(original)
+ 
+     def test_attribute_error(self):
+         class C:
+@@ -455,6 +438,8 @@
+         self.assertEqual(C().method(), mysuper)
+ 
+     def test_unusual_getattro(self):
++        from test.support import import_helper
++
+         class MyType(type):
+             pass
+ 
+@@ -468,6 +453,8 @@
+             test("foo1")
+ 
+     def test_reassigned_new(self):
++        from test.support import import_helper
++
+         class A:
+             def __new__(cls):
+                 pass
+@@ -504,17 +491,22 @@
+             def some(cls):
+                 return super().some(cls)
+ 
+-        _testinternalcapi = import_helper.import_module("_testinternalcapi")
+-        for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
++        repetitions = 1
++        if sys.platform != 'monty':
++            from test.support import import_helper
++
++            _testinternalcapi = import_helper.import_module("_testinternalcapi")
++            repetitions = _testinternalcapi.SPECIALIZATION_THRESHOLD
++        for _ in range(repetitions):
+             C.some(C)
+ 
+-    @threading_helper.requires_working_threading()
+     def test___class___modification_multithreaded(self):
+         """ Note: this test isn't actually testing anything on its own.
+         It requires a sys audithook to be set to crash on older Python.
+         This should be the case anyways as our test suite sets
+         an audit hook.
+         """
++        import threading
+ 
+         class Foo:
+             pass
+@@ -554,6 +546,8 @@
+             self.assertNotHasAttr(s, '__deepcopy__')
+ 
+     def test_pickling(self):
++        import pickle
++
+         e = E()
+         e.x = 1
+         s = super(C, e)
+@@ -610,5 +604,14 @@
+         self.assertIs(u.__self_class__, E)
+ 
+ 
++if sys.platform != 'monty':
++    from test.support import threading_helper
++
++    setattr(
++        TestSuper,
++        'test___class___modification_multithreaded',
++        threading_helper.requires_working_threading()(TestSuper.test___class___modification_multithreaded),
++    )
++
+ if __name__ == "__main__":
+     unittest.main()

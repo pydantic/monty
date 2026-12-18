@@ -2,6 +2,7 @@
 # the fixture pins the MT19937 core, the seeding and the draw order of each
 # method. Nothing draws from an unseeded generator (that would need the host).
 import random
+import sys
 
 # === random() / getrandbits() / randbytes() ===
 random.seed(42)
@@ -36,6 +37,31 @@ x = list(range(20))
 assert random.shuffle(x) is None
 assert x == [12, 7, 18, 11, 14, 19, 16, 9, 6, 15, 1, 17, 3, 2, 4, 10, 13, 5, 0, 8]
 
+
+class ChangingLength:
+    def __init__(self, next_length):
+        self.calls = 0
+        self.next_length = next_length
+
+    def __len__(self):
+        self.calls += 1
+        if self.calls == 1:
+            return 1
+        if self.next_length is None:
+            raise ValueError('second length failed')
+        return self.next_length
+
+    def __getitem__(self, index):
+        return index
+
+
+assert random.Random(0).choice(ChangingLength(2)) == 1
+try:
+    random.Random(0).choice(ChangingLength(None))
+    assert False, 'expected ValueError on the second length check'
+except ValueError as exc:
+    assert str(exc) == 'second length failed'
+
 # === sample(): the pool branch (small populations) and the set branch ===
 assert random.sample(range(100), 3) == [68, 15, 48]
 assert random.sample([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 8) == [2, 9, 5, 7, 6, 8, 3, 4]
@@ -53,6 +79,15 @@ assert random.choices('abc', weights=[1, 2, 3], k=6) == ['c', 'c', 'a', 'a', 'c'
 assert random.choices([1, 2, 3], cum_weights=[1.0, 1.5, 4.0], k=4) == [3, 3, 3, 2]
 assert random.choices([1, 2], k=0) == []
 assert random.choices([1, 2], k=-3) == []
+
+
+# === Logical population lengths and sampled indices can exceed 32 bits ===
+if sys.maxsize > 2**40:
+    wide = range(2**40)
+    assert random.Random(0).choice(wide) == 849735321549
+    assert random.Random(0).sample(wide, 3) == [849735321549, 87705687125, 1067347797602]
+    assert random.Random(0).choices(wide, k=3) == [928451644499, 833379679356, 462423343435]
+    assert random.Random(0).sample(['red', 'blue'], 2, counts=[2**40, 2**40]) == ['blue', 'red']
 
 
 # === real-valued distributions: same libm on the same platform, so compare
@@ -100,9 +135,10 @@ random.seed(True)
 assert random.random() == 0.13436424411240122
 random.seed(-42)
 assert random.random() == 0.6394267984578837
-random.seed(2**64 + 5)
-assert random.random() == 0.5105783769365112
-assert random.getrandbits(40) == 626548792571
+for seed_value in (2**64 + 5, 18446744073709551621):
+    random.seed(seed_value)
+    assert random.random() == 0.5105783769365112
+    assert random.getrandbits(40) == 626548792571
 random.seed(3.25)
 assert random.random() == 0.10626827177291942
 random.seed(-1.5)
@@ -146,6 +182,17 @@ assert random.Random(x=5).random() == random.Random(5).random()
 random.seed(7)
 assert random.random() == 0.32383276483316237
 
+# Each instance method must advance its own generator independently of the module generator.
+r = random.Random(42)
+random.seed(42)
+assert r.randbytes(7) == random.randbytes(7)
+assert r.choices('abc', weights=[1, 2, 3], k=6) == random.choices('abc', weights=[1, 2, 3], k=6)
+assert r.triangular(0, 10, 3) == random.triangular(0, 10, 3)
+assert r.expovariate(2) == random.expovariate(2)
+assert r.paretovariate(2) == random.paretovariate(2)
+assert r.weibullvariate(1, 2) == random.weibullvariate(1, 2)
+assert r.getstate() == random.getstate()
+
 # === getstate() / setstate() ===
 r2 = random.Random(7)
 state = r2.getstate()
@@ -177,3 +224,22 @@ assert r3.random() == random.Random(7).random()
 # a list outer state works as well as a tuple
 r3.setstate([3, state[1], 0.5])
 assert r3.getstate()[2] == 0.5
+
+# === randrange() with arbitrary-precision bounds and steps ===
+random.seed(42)
+large_bound = 2**200
+large_step = 2**196
+first_draw = 0x723EB13B9046685257BDD640FB06671AD11C80317FA3B1799D
+assert random.randrange(large_bound) == first_draw
+assert random.randrange(large_bound, large_bound + 100) == large_bound + 17
+assert random.randrange(-large_bound, 0, large_step) == -13 * large_step
+assert random.randrange(large_bound, 0, -large_step) == 14 * large_step
+assert random.randrange(-(2**63), 2**64) == -0x13FCEE6668D57B97
+
+
+class BigIndex:
+    def __index__(self):
+        return large_bound
+
+
+assert random.Random(42).randrange(BigIndex()) == first_draw

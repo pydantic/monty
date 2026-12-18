@@ -30,6 +30,14 @@ assert repr(2.5) == '2.5'
 assert repr(100.0) == '100.0'
 assert repr(-3.14) == '-3.14'
 assert repr(0.1) == '0.1'
+# an exact tie between the two shortest candidates goes to the even digit
+assert repr(2**50 + 0.25) == '1125899906842624.2'
+assert repr(-(2**50 + 0.25)) == '-1125899906842624.2'
+assert repr(2**50 + 0.75) == '1125899906842624.8'
+assert repr(2**47 + 0.125) == '140737488355328.12'
+assert str(880050140835704.25) == '880050140835704.2'
+assert f'{2**50 + 0.25}' == '1125899906842624.2'
+assert repr([2**50 + 0.25]) == '[1125899906842624.2]'
 
 # === repr of strings (Value::InternString / HeapData::Str) ===
 assert repr('') == "''"
@@ -40,6 +48,7 @@ assert repr('it\'s "complex"') == "'it\\'s \"complex\"'"
 assert repr('a\nb') == "'a\\nb'"
 assert repr('a\tb') == "'a\\tb'"
 assert repr('a\\b') == "'a\\\\b'"
+assert repr('é\x00😀\n猫') == "'é\\x00😀\\n猫'"
 
 # === repr of bytes (Value::InternBytes) ===
 assert repr(b'') == "b''"

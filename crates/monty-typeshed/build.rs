@@ -1,9 +1,9 @@
 //! Build script to package our vendored typeshed files
-//! into a zip archive that can be included in the Ruff binary.
+//! into a zip archive that can be included in Monty binaries.
 //!
 //! This script should be automatically run at build time
 //! whenever the script itself changes, or whenever any files
-//! in `crates/ty_vendored/vendor/typeshed` change.
+//! in `crates/monty-typeshed/vendor/typeshed` change.
 #![expect(clippy::unnecessary_debug_formatting)]
 
 use std::{
@@ -15,9 +15,9 @@ use std::{
 
 use path_slash::PathExt;
 use zip::{
-    CompressionMethod,
+    CompressionMethod, DateTime,
     result::ZipResult,
-    write::{FileOptions, ZipWriter},
+    write::{SimpleFileOptions, ZipWriter},
 };
 
 const TYPESHED_SOURCE_DIR: &str = "vendor/typeshed";
@@ -47,8 +47,11 @@ fn write_zipped_typeshed_to(writer: File) -> ZipResult<File> {
         CompressionMethod::Stored
     };
 
-    let options = FileOptions::default()
+    // A fixed timestamp keeps the archive reproducible even when the `zip`
+    // dependency's clock-backed `time` feature is enabled.
+    let options = SimpleFileOptions::default()
         .compression_method(method)
+        .last_modified_time(DateTime::default())
         .unix_permissions(0o644);
 
     for entry in walkdir::WalkDir::new(TYPESHED_SOURCE_DIR) {

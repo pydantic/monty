@@ -20,49 +20,56 @@
 //! as one would there (see [`PathArgError`]).
 
 use monty_types::{GetenvArgs, MkdirCallArgs, MontyObject, MontyPath, OsFunctionCall, RenameCallArgs, UrandomArgs};
+use num_traits::Signed;
 
 use crate::{
     args::{ArgValues, FromArgs, LaxBool},
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    heap::{HeapData, HeapId},
     intern::{StaticStrings, StringId},
-    modules::{ModuleFunctions, os_path},
+    modules::ModuleFunctions,
     object_bridge::MontyObjectExt,
     os_dispatch::{PreConversionEffect, value_to_owned_string},
-    types::{Bytes, Module, Property, Type, property::ZeroArgOsProperty, str::allocate_string},
+    types::{
+        Bytes, Module, Property, PyTrait, Type, TypeRef,
+        dir_scan::{scandir_call, walk_call},
+        property::ZeroArgOsProperty,
+    },
     value::Value,
     virtual_path::posix_join,
 };
 
 /// OS module functions.
+#[monty_macros::explicit_discriminants(checksum = 0x0d2e_78c4_45c1_f709)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::Display, serde::Serialize, serde::Deserialize)]
 #[strum(serialize_all = "lowercase")]
 pub(crate) enum OsFunctions {
-    Getenv,
-    Listdir,
-    Stat,
-    Mkdir,
-    Makedirs,
-    Remove,
-    Unlink,
-    Rmdir,
-    Rename,
-    Replace,
-    Fspath,
-    Getcwd,
-    Getcwdb,
-    Chdir,
-    Urandom,
+    Getenv = 0,
+    Listdir = 1,
+    Stat = 2,
+    Mkdir = 3,
+    Makedirs = 4,
+    Remove = 5,
+    Unlink = 6,
+    Rmdir = 7,
+    Rename = 8,
+    Replace = 9,
+    Fspath = 10,
+    Getcwd = 11,
+    Getcwdb = 12,
+    Chdir = 13,
+    Urandom = 14,
+    Scandir = 15,
+    Walk = 16,
 }
 
-/// Creates the `os` module and allocates it on the heap.
+/// Creates the `os` module.
 ///
 /// Functions yield to the host via `OsFunction` callbacks (except the pure
 /// `fspath`); constants are fixed POSIX values since the sandbox path model
 /// is always POSIX.
-pub fn create_module(vm: &mut VM<'_>) -> HeapId {
+pub fn create_module(vm: &mut VM<'_>) -> Module {
     /// Shorthand for the function-attribute entries in the table below.
     fn function(f: OsFunctions) -> Value {
         Value::ModuleFunction(ModuleFunctions::Os(f))
@@ -84,14 +91,18 @@ pub fn create_module(vm: &mut VM<'_>) -> HeapId {
         (StaticStrings::Getcwdb, function(OsFunctions::Getcwdb)),
         (StaticStrings::Chdir, function(OsFunctions::Chdir)),
         (StaticStrings::Urandom, function(OsFunctions::Urandom)),
+        (StaticStrings::Scandir, function(OsFunctions::Scandir)),
+        (StaticStrings::Walk, function(OsFunctions::Walk)),
         (StaticStrings::OsFspath, function(OsFunctions::Fspath)),
         // os.environ — property that yields the host environment as a dict.
         (
             StaticStrings::Environ,
             Value::Property(Property::Os(ZeroArgOsProperty::GetEnviron)),
         ),
-        // `os.path` is its own module object, like CPython's `posixpath`.
-        (StaticStrings::Path, Value::Ref(os_path::create_module(vm))),
+        (
+            StaticStrings::Path,
+            Value::Ref(vm.import_native(StaticStrings::Posixpath).expect("posixpath is native")),
+        ),
         // POSIX path constants — the sandbox path model is POSIX on every host.
         (StaticStrings::Sep, Value::InternString(StringId::from_ascii(b'/'))),
         (StaticStrings::Pathsep, Value::InternString(StringId::from_ascii(b':'))),
@@ -121,7 +132,7 @@ pub fn create_module(vm: &mut VM<'_>) -> HeapId {
     for (attr, value) in attrs {
         module.set_attr(attr, value, vm);
     }
-    vm.heap.allocate(HeapData::Module(Box::new(module)))
+    module
 }
 
 /// Dispatches a call to an os module function.
@@ -145,7 +156,77 @@ pub(super) fn call(vm: &mut VM<'_>, functions: OsFunctions, args: ArgValues) -> 
         OsFunctions::Getcwdb => getcwdb(vm, args),
         OsFunctions::Chdir => chdir(vm, args),
         OsFunctions::Urandom => urandom(vm, args),
+        OsFunctions::Scandir => scandir(vm, args),
+        OsFunctions::Walk => walk(vm, args),
     }
+}
+
+/// `os.scandir(path=None)` argument shape — clinic-parsed with the
+/// `at_most_total` pre-count, like `os.listdir`.
+#[derive(FromArgs)]
+#[from_args(name = "scandir", at_most_total)]
+struct ScandirArgs {
+    #[from_args(default = Value::None)]
+    path: Value,
+}
+
+/// Implementation of `os.scandir(path=None)`: one depth-one host scan,
+/// answered with a `ScandirIterator` whose entries need no further host calls.
+fn scandir(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+    let ScandirArgs { path } = ScandirArgs::from_args(args, vm)?;
+    defer_drop!(path, vm);
+    let path = if matches!(path, Value::None) {
+        MontyPath::from(".")
+    } else {
+        extract_os_path(path, "scandir", "path", PathAccepts::FdOrNone, vm)?
+    };
+    // An empty path fails with ENOENT at the VM's OS-call exit, as in CPython.
+    Ok(scandir_call(path))
+}
+
+/// `os.walk(top, topdown=True, onerror=None, followlinks=False)` argument
+/// shape — a pure-Python generator in CPython, hence `style = def`.
+#[derive(FromArgs)]
+#[from_args(name = "walk", style = def)]
+struct WalkArgs {
+    top: Value,
+    #[from_args(default = LaxBool::new(true))]
+    topdown: LaxBool,
+    #[from_args(default = Value::None)]
+    onerror: Value,
+    #[from_args(default = LaxBool::new(false))]
+    followlinks: LaxBool,
+}
+
+/// Implementation of `os.walk(top, topdown=True, onerror=None, followlinks=False)`.
+///
+/// One host scan reads the whole tree; the returned iterator then walks it,
+/// honouring `dirnames` pruning and calling `onerror` as CPython's generator
+/// does. `top` is converted eagerly, so a bad type raises here rather than at
+/// the first `next()`.
+fn walk(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+    let WalkArgs {
+        top,
+        topdown,
+        onerror,
+        followlinks,
+    } = WalkArgs::from_args(args, vm)?;
+    defer_drop!(top, vm);
+    let top = match extract_path(top, vm, ExcType::type_error_fspath) {
+        Ok(top) => top,
+        Err(err) => {
+            onerror.drop_with(vm);
+            return Err(err);
+        }
+    };
+    walk_call(
+        top.into_string(),
+        false,
+        topdown.bool(),
+        onerror,
+        followlinks.bool(),
+        vm,
+    )
 }
 
 /// `os.urandom(size, /)` argument shape: clinic-parsed, positional-only.
@@ -167,11 +248,11 @@ fn urandom(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     defer_drop!(size, vm);
     let size = size.as_int_with_overflow(vm, ExcType::overflow_c_ssize_t)?;
     if size < 0 {
-        return Err(ExcType::value_error("negative argument not allowed"));
+        return Err(ExcType::value_error("size cannot be negative"));
     }
     // `ssize_t` is the platform's word, so a 32-bit target rejects here as CPython does.
     let len = usize::try_from(size).map_err(|_| ExcType::overflow_c_ssize_t())?;
-    vm.heap.tracker.check_allocation(len)?;
+    vm.heap.tracker().check_allocation(len)?;
     Ok(CallResult::OsCallWithEffect {
         call: OsFunctionCall::Urandom(UrandomArgs { size: len as u64 }),
         effect: PreConversionEffect::UrandomLength { size: len }.into(),
@@ -182,7 +263,7 @@ fn urandom(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 /// directory, held by the VM so no host round-trip is needed.
 fn getcwd(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     args.check_zero_args("getcwd", vm.heap)?;
-    Ok(CallResult::Value(allocate_string(&*vm.env.cwd, vm.heap)))
+    Ok(CallResult::Value(Value::from_str(vm.cwd.as_ref(), vm.heap)))
 }
 
 /// Implementation of `os.getcwdb()`: the working directory as bytes.
@@ -191,8 +272,7 @@ fn getcwd(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 /// filesystem encoding involved.
 fn getcwdb(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     args.check_zero_args("getcwdb", vm.heap)?;
-    let bytes = Bytes::new(vm.env.cwd.as_bytes().to_vec());
-    Ok(CallResult::Value(Value::Ref(vm.heap.allocate(HeapData::Bytes(bytes)))))
+    Ok(CallResult::Value(Bytes::allocate(vm.cwd.as_bytes().to_vec(), vm.heap)))
 }
 
 /// `os.chdir(path)` accepts a positional or keyword path, with CPython's total-count check.
@@ -222,7 +302,7 @@ fn chdir(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         return Err(ExcType::value_error("chdir: embedded null character in path"));
     }
     // Keep every component until the host validates the target; normalize on success.
-    let path = posix_join(&vm.env.cwd, &spelled);
+    let path = posix_join(vm.cwd, &spelled);
     Ok(CallResult::OsCallWithEffect {
         call: OsFunctionCall::Stat(MontyPath::new(path.clone())),
         effect: PreConversionEffect::Chdir {
@@ -243,11 +323,12 @@ fn chdir(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 /// than as a shared helper.
 fn getenv(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let (key_value, default_value) = args.get_one_two_args("os.getenv", vm.heap)?;
-    if let Some(key) = key_value.as_either_str(vm.heap) {
+    if let Some(key) = key_value.as_str(vm) {
+        let key = key.to_owned();
         key_value.drop_with(vm.heap);
         Ok(CallResult::OsCall(OsFunctionCall::Getenv(GetenvArgs {
-            key: key.into_string(vm.interns),
-            default: MontyObject::export(default_value.unwrap_or(Value::None), vm),
+            key,
+            default: MontyObject::export(default_value.unwrap_or(Value::None), vm)?,
         })))
     } else {
         let type_name = key_value.py_type_name_heap(vm.heap, vm.interns);
@@ -464,7 +545,7 @@ fn rename(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         src_dir_fd,
         dst_dir_fd,
     } = RenameArgs::from_args(args, vm)?;
-    rename_like(src, dst, src_dir_fd, dst_dir_fd, "rename", vm)
+    rename_like(src, dst, src_dir_fd, dst_dir_fd, false, vm)
 }
 
 /// `os.replace(src, dst, *, src_dir_fd=None, dst_dir_fd=None)` argument shape.
@@ -488,7 +569,7 @@ fn replace(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         src_dir_fd,
         dst_dir_fd,
     } = ReplaceArgs::from_args(args, vm)?;
-    rename_like(src, dst, src_dir_fd, dst_dir_fd, "replace", vm)
+    rename_like(src, dst, src_dir_fd, dst_dir_fd, true, vm)
 }
 
 /// Shared body of [`rename`] / [`replace`]: validate both endpoints and the
@@ -499,9 +580,10 @@ fn rename_like(
     dst: Value,
     src_dir_fd: Value,
     dst_dir_fd: Value,
-    func: &'static str,
+    replace: bool,
     vm: &mut VM<'_>,
 ) -> RunResult<CallResult> {
+    let func = if replace { "replace" } else { "rename" };
     defer_drop!(src, vm);
     defer_drop!(dst, vm);
     defer_drop!(src_dir_fd, vm);
@@ -526,15 +608,15 @@ struct FspathArgs {
 }
 
 /// Implementation of `os.fspath(path)` — pure, no host involvement: `str` and
-/// `bytes` pass through unchanged, `Path` yields its string form.
+/// `bytes` pass through unchanged, `Path` and `DirEntry` yield their string form.
 fn fspath(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let FspathArgs { path } = FspathArgs::from_args(args, vm)?;
-    match path.py_type_heap(vm.heap) {
-        Type::Str | Type::Bytes => Ok(CallResult::Value(path)),
-        Type::Path => {
-            let text = value_to_owned_string(&path, vm.heap, vm.interns).expect("Path always yields a string");
+    match path.py_type_heap(vm.heap).native() {
+        Some(Type::Str | Type::Bytes) => Ok(CallResult::Value(path)),
+        Some(Type::Path | Type::DirEntry) => {
+            let text = value_to_owned_string(&path, vm.heap, vm.interns).expect("a path-like always yields a string");
             path.drop_with(vm.heap);
-            Ok(CallResult::Value(allocate_string(text, vm.heap)))
+            Ok(CallResult::Value(Value::from_str(text, vm.heap)))
         }
         _ => {
             let type_name = path.py_type_name_heap(vm.heap, vm.interns).into_owned();
@@ -620,8 +702,8 @@ fn fd_argument(value: &Value, vm: &VM<'_>) -> Option<PathArgError> {
             Err(_) => PathArgError::FdOverflow { above: *fd > 0 },
         }),
         // Big ints (`LongInt`) are outside i64, so far outside C int.
-        _ => (value.py_type_heap(vm.heap) == Type::Int).then(|| PathArgError::FdOverflow {
-            above: !value.long_int_is_negative(vm),
+        _ => value.as_long_int(vm).map(|n| PathArgError::FdOverflow {
+            above: !n.is_negative(),
         }),
     }
 }
@@ -714,14 +796,21 @@ fn dir_fd_specified(value: &Value, vm: &VM<'_>) -> RunResult<bool> {
 /// `'{type}' object cannot be interpreted as an integer` / the C-int
 /// `OverflowError`. The value itself is ignored — Monty does not model POSIX
 /// permission bits.
-fn check_mode(value: &Value, vm: &VM<'_>) -> RunResult<()> {
+pub(crate) fn check_mode(value: &Value, vm: &mut VM<'_>) -> RunResult<()> {
     match value {
         Value::Bool(_) => Ok(()),
         Value::Int(mode) => i32::try_from(*mode).map(|_| ()).map_err(|_| ExcType::overflow_c_int()),
         _ => match value.py_type_heap(vm.heap) {
             // Big ints (`LongInt`) are outside i64, so far outside C int.
-            Type::Int => Err(ExcType::overflow_c_int()),
-            other => Err(ExcType::type_error_not_integer(&other.name(vm.heap, vm.interns))),
+            TypeRef::Native(Type::Int) => Err(ExcType::overflow_c_int()),
+            other => {
+                if let Some(index) = value.py_index_impl_sync(vm)? {
+                    defer_drop!(index, vm);
+                    check_mode(index, vm)
+                } else {
+                    Err(ExcType::type_error_not_integer(&other.name(vm.heap, vm.interns)))
+                }
+            }
         },
     }
 }

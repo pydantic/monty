@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     bytecode::VM,
-    heap::{HeapId, HeapRead},
+    heap::{HeapId, HeapReadMut},
     types::{
-        TupleVec, allocate_tuple,
+        Tuple, TupleVec,
         itertools::{
             ItertoolsIter,
             combinatoric::{Phase, pool_child_ids, pool_dec_ref_ids},
@@ -96,7 +96,7 @@ impl Product {
 }
 
 /// Steps the indices and gathers one item per slot from its pool.
-pub(super) fn next<'h>(iter: &mut HeapRead<'h, ItertoolsIter>, vm: &mut VM<'h>) -> Option<Value> {
+pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -> Option<Value> {
     let ItertoolsIter::Product(product) = iter.get_mut(vm.heap) else {
         unreachable!("dispatched on Kind::Product")
     };
@@ -113,5 +113,5 @@ pub(super) fn next<'h>(iter: &mut HeapRead<'h, ItertoolsIter>, vm: &mut VM<'h>) 
         .enumerate()
         .map(|(k, &i)| product.pools[k % width][i].clone_with_heap(vm.heap))
         .collect();
-    Some(allocate_tuple(items, vm.heap))
+    Some(Tuple::allocate(items, vm.heap))
 }

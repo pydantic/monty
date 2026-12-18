@@ -29,26 +29,28 @@ around a decoration will not catch these.
     Setting one away from its CPython default raises
     `NotImplementedError: dataclass() does not yet support the <name> option`;
     each is named individually rather than reported as an unknown keyword.
+    The default `match_args=True` does write `__match_args__` (every field, in
+    order) unless the class body defines its own, so positional class patterns
+    work; see [match.md](match.md).
     Ordering dunders therefore do not exist, and hashing is whatever `eq`/`frozen`
     imply.
 - **`InitVar[...]`** — raises
     `NotImplementedError: dataclass() does not yet support InitVar (field <name>), which would become an ordinary field`.
-    Detected textually, since annotations are never evaluated: the name need not
-    be imported to be rejected.
+    Matched by name in a string or unresolved (`ForwardRef`) annotation, Monty
+    having no `InitVar` object: the name need not be imported to be rejected.
 - **Every `field(...)` argument except `default` and `default_factory`** —
     `init`, `repr`, `hash`, `compare`, `metadata`, `kw_only` and `doc`. Setting one
     away from its CPython default raises
     `NotImplementedError: field() does not yet support the <name> argument`, at the `field()` call rather than at
-    decoration. Nothing consults the three flags when the dunders are
-    synthesized, so `init=False` would otherwise leave the field in `__init__`
-    regardless, and Monty stores no per-field docstring for `doc` to fill. They
-    therefore always read back as CPython's defaults (`f.init is True`,
-    `f.kw_only is False`, `f.doc is None`).
+    decoration. These always read back as CPython's defaults (`f.init is True`, `f.kw_only is False`,
+    `f.doc is None`).
 - **`Field.metadata` and `Field._field_type`** — raise
     `NotImplementedError: Field.metadata is not yet supported, types.MappingProxyType is not implemented` (and likewise
     `dataclasses._FIELD`), the objects behind them being unimplemented.
 - **Module helpers** — `fields`, `asdict`, `astuple` and `replace` do not exist: accessing them raises
     `AttributeError`, not `NotImplementedError`, since the module has no such attribute.
+- **`__replace__`** is never generated, so `C.__replace__` raises `AttributeError` where CPython gives a method;
+    `copy.replace` is covered in [copy.md](copy.md).
 
 Mutable defaults are rejected as CPython rejects them
 (`ValueError: mutable default <class 'list'> for field xs is not allowed: use default_factory`), and so is a non-default
@@ -57,98 +59,81 @@ field after a defaulted one
 
 ## Divergences from CPython
 
-- **Annotations are stringized.** Fields come from the class's
-    `__annotations__`, which Monty stores as never-evaluated source text (always
-    PEP 563); see [typing.md](typing.md). Field
-    discovery and the generated methods are unaffected, the field *type* being
-    inert metadata, but `C.__dataclass_fields__['x'].type` is the string `'int'`,
-    not the `int` type object.
-- **`__dataclass_fields__` holds only real fields.** CPython keeps `ClassVar`
-    (and `InitVar`) entries in the mapping, marked `_FIELD_CLASSVAR`, and filters
-    them in `fields()`. Monty has no field kinds, so the mapping *is* the field
-    list and class variables never appear in it.
-- **`Field` renders differently.** `repr(field)` follows CPython's layout but
-    writes the stringized `type`.
+- **Annotations are evaluated at decoration, synchronously.** `@dataclass` reads
+    `annotationlib.get_annotations(cls, format=Format.FORWARDREF)` as CPython does, so `Field.type` is the evaluated
+    object, a `ForwardRef` for a name not yet defined, or the string a `from __future__ import annotations` class
+    stores (see [typing.md](typing.md#annotations)). The
+    evaluation runs in the synchronous position of `default_factory` below, so an annotation that calls an external
+    function raises `NotImplementedError` where CPython evaluates it.
+- **An annotation key that is not a string literal is skipped.** A `type()` namespace whose `__annotations__`
+    has a key such as `1` is decorated without it, where CPython raises
+    `TypeError: attribute name must be string, not 'int'`; a key built at run time (`'a' + b`) is skipped too,
+    where CPython makes it a field.
+- **`__dataclass_fields__` holds only real fields.** CPython includes `ClassVar` and `InitVar` entries in the mapping.
+- **`Field` renders differently.** `repr(field)` follows CPython's layout, but
     `repr(type(field))` is `<class 'Field'>`,
     not `<class 'dataclasses.Field'>` (`Field.__name__` matches either way, so
     attribute errors read the same).
-- **Error messages name `MISSING`'s type with its module.** `MISSING | int` and
-    `MISSING.foo` say `'dataclasses._MISSING_TYPE'` where CPython says
-    `'_MISSING_TYPE'`. `type(MISSING)` and `__name__` match.
-- **`type(MISSING)()` raises** `TypeError: cannot create 'dataclasses._MISSING_TYPE' instances`, where CPython builds
-    a second, distinct object.
-- **`default_factory` and `__post_init__` cannot suspend.** Both run in a
-    synchronous position the interpreter cannot preserve and resume, so calling an
-    external function, an `os` function, or awaiting inside one raises
-    `NotImplementedError: dataclass field default_factory: external function 'f' is not yet supported in this context`
-    (and the `__post_init__` equivalent). Ordinary in-sandbox code in them runs normally.
-- **`ClassVar` / `InitVar` detection is purely textual.** Monty matches the
-    annotation text (bare, dotted, subscripted, or quoted) without checking that
-    the name is actually imported, where CPython resolves a *string* annotation
-    through the defining module's namespace. So `c: "ClassVar[int]"` without
-    `ClassVar` in scope is excluded by Monty but is an ordinary field to CPython.
-    Conversely any dotted spelling matches, so a same-named attribute on an
-    unrelated module (`mymod.ClassVar`) is treated as `typing.ClassVar`.
+- **`MISSING` differs in type and representation.** It is a `dataclasses._MISSING_TYPE` object in Monty and a `sentinel` with the representation `MISSING` in CPython 3.15.
+    Attribute errors such as `MISSING.foo` name those respective types.
+    `type(MISSING)()` raises `TypeError: cannot create 'dataclasses._MISSING_TYPE' instances` in Monty; CPython raises `TypeError: sentinel() takes exactly 1 positional argument (0 given)`.
+    CPython accepts `MISSING | int` as a union, but Monty raises `TypeError`.
+- **`repr(field())` shows empty metadata as `mappingproxy({})`**, where CPython 3.15 shows `frozendict()`.
+- **Descriptor defaults are read from the class namespace directly.** Decoration does not call
+    `descriptor.__get__(None, cls)` to determine the default value.
+- **`default_factory`, `__post_init__`, and data-descriptor setters in the synthesized initializer cannot suspend.**
+    An external function, an `os` function, or an `await` there raises `NotImplementedError`, for example:
+    `external function 'f' cannot suspend in this synchronous context`.
+- **A string or unresolved `ClassVar` / `InitVar` is matched by text.** A
+    `ClassVar` object or `ClassVar[...]` alias is recognised as in CPython. A
+    string or `ForwardRef` annotation is matched by its text (bare, dotted,
+    subscripted or quoted) without checking that the name is imported, where
+    CPython resolves a *string* annotation through the defining module's
+    namespace. So `c: "ClassVar[int]"` without `ClassVar` in scope is excluded by
+    Monty but is an ordinary field to CPython; any dotted spelling matches, so a
+    same-named attribute on an unrelated module (`mymod.ClassVar`) is treated as
+    `typing.ClassVar`; and an undefined `InitVar` is rejected where CPython would
+    make the field ordinary.
 - **A field holding a function or bound method reprs differently**, since
     Monty's own `repr` for those differs (see [classes.md](classes.md)). Only the
     text differs; the value and its equality match CPython.
-- **A class-body `__setattr__` never runs for the synthesized `__init__`**,
-    which writes fields straight into the instance `__dict__`. This is the
-    never-dispatched attribute hook described in [classes.md](classes.md) rather than
-    something dataclass-specific, so `@dataclass` does not reject it.
+- **The generated `__repr__` uses the class's bare `__name__`** (see [classes.md](classes.md)): a dataclass defined in
+    a function reprs as `Local(x=1)` where CPython gives
+    `make.<locals>.Local(x=1)`.
+- **A class-body `__setattr__` never runs for the generated `__init__`** (see [classes.md](classes.md)).
 - **`@dataclass` on a non-class** (e.g. `dataclasses.dataclass(5)`) raises
     `TypeError: dataclass() should be called on a class, not '<type>'`. CPython
-    instead raises an incidental `AttributeError` about `__module__` from its
-    implementation. The `@deco` syntax only ever targets a class, so this affects
-    only direct calls.
-- **`dataclass(...)` returns a native callable, not a Python function.** CPython
-    builds a closure, which Monty cannot: a native function has nowhere to keep
-    the bound options but its own value. Applying it to a class is identical, and
-    it reprs as `<function dataclass at 0x..>`, but `type()` says
-    `builtin_function_or_method` where CPython says `function`, and CPython's repr
-    names the closure (`dataclass.<locals>.wrap`). Having nowhere to live but the
-    value, the options *are* the value: `dataclass(frozen=True) is dataclass(frozen=True)` is `True`, where each CPython
-    call builds a fresh
-    closure. Fixable only if Monty gains closures over native functions; nothing
-    else depends on that, so it is not planned.
-- **`del obj.field` on a frozen instance never raises `cannot delete field`**,
-    because Monty's parser has no `del` statement at all. (Assignment matches
-    CPython, message included, and `dataclasses.FrozenInstanceError` is
-    importable.)
+    instead raises `AttributeError` about `__module__`.
+- **`dataclass(...)` returns a `builtin_function_or_method`**, with repr `<function dataclass at 0x..>`.
+    CPython returns a function named `dataclass.<locals>.wrap`.
+    `dataclass(frozen=True) is dataclass(frozen=True)` is `True` in Monty and `False` in CPython.
 - **`__dataclass_params__` reads back normalised.** `C.__dataclass_params__`
     exists, reprs like CPython's and answers all ten flags, but each is the `bool`
     Monty acted on: `@dataclass(frozen=1)` reports `frozen=True` where CPython
     echoes the `1` you passed.
-- **The class's metadata is read at use time, not built in at decoration.**
-    CPython's `@dataclass` generates `__init__`, `__eq__`, `__hash__`, `__repr__`
-    and `__setattr__` with the decoration's choices built in, and leaves
-    `__dataclass_fields__` and `__dataclass_params__` behind as records nothing
-    reads again. Monty generates no methods. It acts on those two namespace entries
-    and on `__post_init__` each time an instance is built, compared, hashed,
-    printed or assigned to. Changing any of them after decoration therefore changes
-    the class in Monty and nothing in CPython:
-    - **Rebinding `__dataclass_params__`** switches the `eq` and `frozen` in force.
-        `C.__dataclass_params__ = Frozen.__dataclass_params__` freezes `C` and makes
-        it hashable; borrowing an `eq=False` class's params makes `C(1) == C(1)`
-        false. Binding anything that is not a params object (`None`) puts `C` on
-        the defaults, `eq=True, frozen=False`, unfreezing a frozen class.
-    - **Overwriting `__dataclass_fields__`** with a non-dict un-marks the class:
-        `is_dataclass(C)` is false and `C(...)` constructs like a plain class.
-        Rebinding it to another dict changes the fields, defaults and factories
-        the next construction uses. Every default and factory is read out before
-        the first factory runs, so a factory that rebinds it mid-construction
-        changes nothing, as in CPython.
-    - **A `__post_init__` added to a class that had none when decorated** runs on
-        the next construction; CPython's generated `__init__` never calls it.
-        Replacing a hook the class already had matches CPython, which also looks
-        `self.__post_init__` up when it calls it.
-    - **Re-decorating rebuilds the class.** `C = dataclass(frozen=True)(C)` gives
-        Monty a fully frozen class that constructs normally. CPython keeps the
-        `__init__` its first decoration generated, which writes fields through the
-        new frozen `__setattr__` and so raises `FrozenInstanceError` on construction.
+- **The generated methods follow Monty's function conventions.** Each method
+    `@dataclass` generates (`__init__`, `__repr__`, `__eq__`, `__hash__`, and
+    `__setattr__`/`__delattr__` when frozen, as CPython's options and the class
+    body decide) reports `function` from `type()`, reprs as
+    `<function 'C.__init__' at 0x..>` where CPython gives `<function C.__init__ at 0x..>`, and has no
+    `__name__`, `__qualname__`, `__module__` or `__doc__`, which other functions have
+    (see [language.md](language.md)).
+- **Calling a generated method directly needs an instance of a sandbox class
+    as `self`.** `C.__repr__(5)` raises
+    `TypeError: C.__repr__() requires a class instance as self, not 'int'`, where
+    CPython's generated code reads the fields off whatever it is given and fails
+    on the first one (`AttributeError: 'int' object has no attribute 'x'`).
+    Argument binding and its error messages match CPython.
+- **A frozen `__setattr__` refuses every attribute on any instance.** CPython's
+    refuses only when `self` is an instance of the decorated class or the name is
+    a field, and otherwise defers to `super()`. So `F.__setattr__(other, 'w', 1)`,
+    or `Q.__setattr__ = F.__setattr__` followed by `Q().w = 1`, raises
+    `FrozenInstanceError` where CPython raises a `TypeError` from `super()`.
 
 ## Architectural gaps (cannot match)
 
-- **No inheritance**, so field inheritance across base dataclasses is
-    unsupported (Monty has no class inheritance at all).
+- **Fields are not inherited**: a dataclass deriving from another dataclass
+    gets only the fields its own body annotates, where CPython collects the
+    bases' fields first. Mixing frozen and non-frozen dataclasses raises
+    CPython's `TypeError`.
 - **`slots=True` / `weakref_slot=True`** — no `__slots__`, no weakrefs.

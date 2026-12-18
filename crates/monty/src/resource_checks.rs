@@ -3,9 +3,24 @@ use monty_types::{ExcType, LARGE_RESULT_THRESHOLD, ResourceError, ResourceTracke
 
 use crate::{
     bytecode::VM,
-    exception_private::{RunError, RunResult, SimpleException},
+    exception_private::{ExcTypeExt, RunError, RunResult, SimpleException},
     value::{VALUE_SIZE, Value},
 };
+
+/// Polls before each chunk of an ASCII scan of at least 64 KiB.
+pub(crate) fn check_ascii<E>(bytes: &[u8], check_time: impl Fn() -> Result<(), E>) -> Result<bool, E> {
+    const CHUNK: usize = 64 * 1024;
+    if bytes.len() < CHUNK {
+        return Ok(bytes.is_ascii());
+    }
+    for chunk in bytes.chunks(CHUNK) {
+        check_time()?;
+        if !chunk.is_ascii() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
 
 /// Pre-checks that an operation producing `item_len * count` bytes won't exceed resource limits.
 ///
@@ -14,6 +29,30 @@ use crate::{
 /// where the result size is a simple product of two known values.
 pub fn check_repeat_size(item_len: usize, count: usize, tracker: &ResourceTracker) -> Result<(), ResourceError> {
     check_estimated_size(item_len.saturating_mul(count), tracker)
+}
+
+/// The length of `len * count` repetitions, or CPython's message-less
+/// `MemoryError` when a buffer of `elem_size`-byte elements that long could not
+/// be addressed at all (`[1, 2] * 2**62`), instead of a capacity-overflow panic.
+pub(crate) fn repeated_len(len: usize, count: usize, elem_size: usize) -> RunResult<usize> {
+    len.checked_mul(count)
+        .filter(|total| {
+            total
+                .checked_mul(elem_size)
+                .is_some_and(|bytes| bytes <= isize::MAX.unsigned_abs())
+        })
+        .ok_or_else(ExcType::allocation_too_large)
+}
+
+/// Allocates an empty `Vec` with room for `capacity` elements, raising `MemoryError`
+/// rather than aborting when the allocator refuses; with no `max_memory` set
+/// nothing else stops an attacker-sized repetition.
+pub(crate) fn try_vec_with_capacity<T>(capacity: usize) -> RunResult<Vec<T>> {
+    let mut buffer = Vec::new();
+    buffer
+        .try_reserve_exact(capacity)
+        .map_err(|_| ExcType::allocation_too_large())?;
+    Ok(buffer)
 }
 
 /// Pre-checks that `base ** exponent` won't exceed resource limits before computing.
@@ -71,40 +110,6 @@ pub fn check_div_size(dividend_bits: u64, tracker: &ResourceTracker) -> Result<(
     check_estimated_size(estimate_bits_to_bytes(dividend_bits), tracker)
 }
 
-/// Pre-checks that a string/bytes replace won't exceed resource limits before allocating.
-///
-/// Expanding replacements use the maximum possible match count. Shrinking
-/// replacements use `input_len`, since zero matches still copies the full input.
-pub fn check_replace_size(
-    input_len: usize,
-    old_len: usize,
-    new_len: usize,
-    count: i64,
-    tracker: &ResourceTracker,
-) -> Result<(), ResourceError> {
-    let estimated = if new_len < old_len {
-        input_len
-    } else {
-        // Empty pattern (old_len == 0): inserts before each element + after the last = input_len + 1
-        let max_replacements = input_len
-            .checked_div(old_len)
-            .unwrap_or_else(|| input_len.saturating_add(1));
-
-        let replacements = if count < 0 {
-            max_replacements
-        } else {
-            max_replacements.min(usize::try_from(count).unwrap_or(usize::MAX))
-        };
-
-        // Result = input_len - (replacements * old_len) + (replacements * new_len)
-        let removed = replacements.saturating_mul(old_len);
-        let added = replacements.saturating_mul(new_len);
-        input_len.saturating_sub(removed).saturating_add(added)
-    };
-
-    check_estimated_size(estimated, tracker)
-}
-
 /// Pre-checks the reallocation a push into a full `Value` buffer causes,
 /// dropping `item` if the container cannot grow.
 ///
@@ -114,7 +119,7 @@ pub fn check_replace_size(
 /// Buffers of other element types call [`ResourceTracker::check_growth`] directly.
 #[cold]
 pub(crate) fn check_value_buffer_growth(vm: &mut VM<'_>, len: usize, capacity: usize, item: Value) -> RunResult<Value> {
-    match vm.heap.tracker.check_growth(len, capacity, VALUE_SIZE) {
+    match vm.heap.tracker().check_growth(len, capacity, VALUE_SIZE) {
         Ok(()) => Ok(item),
         Err(err) => {
             item.drop_with(vm);
@@ -137,26 +142,21 @@ pub(crate) fn check_entry_table_growth(
     indices: &HashTable<usize>,
     tracker: &ResourceTracker,
 ) -> Result<(), ResourceError> {
-    let pending =
-        ResourceTracker::growth_bytes(entries_len, entries_capacity, entry_size).saturating_add(table_growth(indices));
+    let pending = ResourceTracker::growth_bytes(entries_len, entries_capacity, entry_size).saturating_add(
+        hash_table_growth(indices.len(), indices.capacity(), indices.allocation_size()),
+    );
     tracker.check_pending_allocation(pending)
 }
 
-/// The bytes an insertion into a full index table would allocate, and zero if
-/// the table has room.
+/// Estimates the bytes an insertion would allocate for a hashbrown table.
 ///
-/// hashbrown rehashes into a table of roughly double the current allocation and
-/// keeps the old one live until the move finishes, so the increment is about
-/// twice `allocation_size()`.
-fn table_growth(indices: &HashTable<usize>) -> usize {
-    let current = indices.allocation_size();
-    // An unallocated table reports `allocation_size() == 0` with `len == capacity == 0`,
-    // so the doubling model has nothing to work from; its first table is a few dozen
-    // bytes, far below the headroom this check guards.
-    if current == 0 || indices.len() < indices.capacity() {
-        0
+/// On growth the old buckets stay live until the entries have moved. The first
+/// allocation is small enough to ignore for these checks.
+pub(crate) fn hash_table_growth(len: usize, capacity: usize, allocation_size: usize) -> usize {
+    if len == capacity {
+        allocation_size.saturating_mul(2)
     } else {
-        current.saturating_mul(2)
+        0
     }
 }
 

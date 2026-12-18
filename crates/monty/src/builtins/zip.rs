@@ -5,8 +5,8 @@ use crate::{
     bytecode::VM,
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, RunError, RunResult, SimpleException},
-    heap::{DropGuard, HeapData},
-    types::{List, PyTrait, allocate_tuple, tuple::TupleVec},
+    heap::DropGuard,
+    types::{List, PyTrait, Tuple, tuple::TupleVec},
     value::Value,
 };
 
@@ -22,19 +22,18 @@ pub fn builtin_zip(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // CPython's `strict` is truthy-checked (not strict typed), so test the raw
     // value rather than asking the macro to coerce to a strict `bool`.
     defer_drop!(strict, vm);
-    let strict = strict.py_bool(vm)?;
+    let strict = strict.py_bool_sync(vm)?;
 
     if iterables.is_empty() {
         // zip() with no arguments returns empty list
-        let heap_id = vm.heap.allocate(HeapData::List(List::new(Vec::new())));
-        return Ok(Value::Ref(heap_id));
+        return Ok(List::empty(vm.heap));
     }
 
     // Create iterators for each iterable
     let iterators: Vec<Value> = Vec::with_capacity(iterables.len());
     defer_drop_mut!(iterators, vm);
     for iterable in iterables.drain(..) {
-        iterators.push(iterable.into_py_iter(vm)?);
+        iterators.push(iterable.into_py_iter(vm)?.require_synchronous(vm)?);
     }
     let mut iterators = iterators.iter().map(|iter| iter.read(vm)).collect::<Vec<_>>();
 
@@ -75,21 +74,18 @@ pub fn builtin_zip(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
             }
         }
 
-        // Create tuple from collected items
         let (tuple_items, vm) = items_guard.into_parts();
-        let tuple_val = allocate_tuple(tuple_items, vm.heap);
-        result.push(tuple_val);
+        result.push(Tuple::allocate(tuple_items, vm.heap));
     }
 
     let (result, vm) = result_guard.into_parts();
-    let heap_id = vm.heap.allocate(HeapData::List(List::new(result)));
-    Ok(Value::Ref(heap_id))
+    Ok(List::allocate(result, vm.heap))
 }
 
 /// Argument shape for `zip(*iterables, strict=False)`.
 ///
 /// `strict` is held as a `Value` because CPython evaluates it via truthiness
-/// (`py_bool`), not strict-type equality, so accepting any value is correct.
+/// (`py_bool_sync`), not strict-type equality, so accepting any value is correct.
 #[derive(FromArgs)]
 #[from_args(name = "zip")]
 struct ZipArgs {

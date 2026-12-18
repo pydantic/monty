@@ -209,7 +209,7 @@ try:
     repr(BadRepr())
     assert False, 'expected repr to fail'
 except TypeError as exc:
-    assert str(exc) == '__repr__ returned non-string (type int)'
+    assert str(exc) == 'BadRepr.__repr__() must return a str, not int'
 
 
 class BadStr:
@@ -221,7 +221,7 @@ try:
     str(BadStr())
     assert False, 'expected str to fail'
 except TypeError as exc:
-    assert str(exc) == '__str__ returned non-string (type int)'
+    assert str(exc) == 'BadStr.__str__() must return a str, not int'
 
 
 # === type names survive argument cleanup, even for temporary classes ===

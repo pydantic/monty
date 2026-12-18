@@ -6,7 +6,10 @@
 
 use std::fs;
 
-use monty_fs::{DEFAULT_MEMORY_USAGE_LIMIT, Mount, MountCallOutcome, MountError, MountMode, MountTable, OverlayState};
+use monty_fs::{
+    DEFAULT_MEMORY_USAGE_LIMIT, DIRECTORY_WRITE_BYTES, Mount, MountCallOutcome, MountError, MountMode, MountTable,
+    OverlayState,
+};
 use monty_types::{
     ExcType, MkdirCallArgs, MontyException, MontyObject, OsFunctionCall, PathBytesDataArgs, PathStringDataArgs,
     RenameCallArgs, UnicodeErrorData, UnicodeErrorObject,
@@ -553,9 +556,10 @@ fn rw_rename() {
     let dir = create_test_dir();
     let mut mt = mount_at_mnt(&dir, MountMode::ReadWrite);
 
-    call(&mut mt, &rename("/mnt/hello.txt", "/mnt/renamed.txt"))
-        .unwrap()
-        .unwrap();
+    assert_eq!(
+        call_ok(&mut mt, &rename("/mnt/hello.txt", "/mnt/renamed.txt")),
+        MontyObject::none()
+    );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/hello.txt".into())),
         MontyObject::bool(false)
@@ -1028,6 +1032,50 @@ fn rename_of_mount_root_is_refused_in_both_modes() {
     }
 }
 
+/// A failed rename names both paths, as CPython's `OSError` does for
+/// `os.rename`, whichever end caused the failure and in every mount mode.
+#[test]
+fn rename_errors_name_source_and_destination_in_both_modes() {
+    for (mode, direct) in [
+        (MountMode::ReadWrite, true),
+        (MountMode::OverlayMemory(OverlayState::new()), false),
+    ] {
+        let dir = create_test_dir();
+        let mut mt = mount_at_mnt(&dir, mode);
+
+        let cases = [
+            // Missing source.
+            (
+                "/mnt/nope",
+                "/mnt/x",
+                ExcType::FileNotFoundError,
+                "[Errno 2] No such file or directory: '/mnt/nope' -> '/mnt/x'",
+            ),
+            // Missing destination parent.
+            (
+                "/mnt/hello.txt",
+                "/mnt/no_such_dir/file.txt",
+                ExcType::FileNotFoundError,
+                "[Errno 2] No such file or directory: '/mnt/hello.txt' -> '/mnt/no_such_dir/file.txt'",
+            ),
+            // File onto an existing directory.
+            (
+                "/mnt/hello.txt",
+                "/mnt/subdir",
+                ExcType::IsADirectoryError,
+                "[Errno 21] Is a directory: '/mnt/hello.txt' -> '/mnt/subdir'",
+            ),
+        ];
+        for (src, dst, exc_type, msg) in cases {
+            // Windows answers a file renamed onto a directory with access denied.
+            if direct && cfg!(windows) && exc_type == ExcType::IsADirectoryError {
+                continue;
+            }
+            assert_exc(&call_err(&mut mt, &rename(src, dst)), exc_type, msg);
+        }
+    }
+}
+
 /// `rmdir` of the mount root must be refused in every mode, like rename.
 ///
 /// Without the guard, overlay mode tombstoned the root in memory while writes
@@ -1097,9 +1145,10 @@ fn ovl_mem_rename() {
     let dir = create_test_dir();
     let mut mt = mount_at_mnt(&dir, MountMode::OverlayMemory(OverlayState::new()));
 
-    call(&mut mt, &rename("/mnt/hello.txt", "/mnt/moved.txt"))
-        .unwrap()
-        .unwrap();
+    assert_eq!(
+        call_ok(&mut mt, &rename("/mnt/hello.txt", "/mnt/moved.txt")),
+        MontyObject::none()
+    );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/hello.txt".into())),
         MontyObject::bool(false)
@@ -1332,9 +1381,10 @@ fn ovl_mem_rename_to_same_path() {
     let dir = create_test_dir();
     let mut mt = mount_at_mnt(&dir, MountMode::OverlayMemory(OverlayState::new()));
 
-    call(&mut mt, &rename("/mnt/hello.txt", "/mnt/hello.txt"))
-        .unwrap()
-        .unwrap();
+    assert_eq!(
+        call_ok(&mut mt, &rename("/mnt/hello.txt", "/mnt/hello.txt")),
+        MontyObject::none()
+    );
     assert_eq!(
         call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/hello.txt".into())),
         MontyObject::bool(true)
@@ -1361,7 +1411,7 @@ fn ovl_mem_rename_deleted_file_fails() {
     assert_exc(
         &err,
         ExcType::FileNotFoundError,
-        "[Errno 2] No such file or directory: '/mnt/hello.txt'",
+        "[Errno 2] No such file or directory: '/mnt/hello.txt' -> '/mnt/other.txt'",
     );
 }
 
@@ -1378,7 +1428,7 @@ fn ovl_mem_rename_nonexistent_file_fails() {
     assert_exc(
         &err,
         ExcType::FileNotFoundError,
-        "[Errno 2] No such file or directory: '/mnt/no_such_file.txt'",
+        "[Errno 2] No such file or directory: '/mnt/no_such_file.txt' -> '/mnt/other.txt'",
     );
 }
 
@@ -1395,7 +1445,7 @@ fn ovl_mem_rename_into_nonexistent_parent_fails() {
     assert_exc(
         &err,
         ExcType::FileNotFoundError,
-        "[Errno 2] No such file or directory: '/mnt/no_such_dir/file.txt'",
+        "[Errno 2] No such file or directory: '/mnt/hello.txt' -> '/mnt/no_such_dir/file.txt'",
     );
 }
 
@@ -1743,11 +1793,10 @@ fn mount_at_mnt_with_memory_limit(tmpdir: &TempDir, mode: MountMode, limit: u64)
 }
 
 #[test]
-fn mount_memory_usage_limit_defaults_to_100_mb() {
+fn mount_memory_usage_limit_defaults_to_the_constant() {
     let dir = create_test_dir();
     let mount = Mount::new("/mnt", dir.path(), MountMode::ReadOnly, None).unwrap();
 
-    assert_eq!(DEFAULT_MEMORY_USAGE_LIMIT, 100_000_000);
     assert_eq!(mount.memory_usage_limit(), DEFAULT_MEMORY_USAGE_LIMIT);
     assert_eq!(mount.memory_usage(), 0);
 }
@@ -2198,6 +2247,114 @@ fn no_limit_allows_large_writes() {
     call(&mut mt, &write_text("/mnt/big.txt", "x".repeat(100_000)))
         .unwrap()
         .unwrap();
+}
+
+/// The writable mount modes, fresh for each use.
+fn writable_modes() -> [MountMode; 2] {
+    [MountMode::ReadWrite, MountMode::OverlayMemory(OverlayState::new())]
+}
+
+/// `DIRECTORY_WRITE_BYTES` times `n`, as a write limit.
+fn dir_budget(n: usize) -> u64 {
+    u64::try_from(DIRECTORY_WRITE_BYTES * n).unwrap()
+}
+
+#[test]
+fn mkdir_loop_stops_at_write_limit() {
+    for mode in writable_modes() {
+        let dir = create_test_dir();
+        let mut mt = mount_at_mnt_with_limit(&dir, mode, dir_budget(3));
+        for i in 0..3 {
+            call_ok(&mut mt, &mkdir(&format!("/mnt/d{i}"), false, false));
+        }
+        let exc = call_err(&mut mt, &mkdir("/mnt/d3", false, false));
+        assert_exc(&exc, ExcType::OSError, "disk write limit of 12.3 KB exceeded");
+        assert_eq!(
+            call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/d3".into())),
+            MontyObject::bool(false)
+        );
+        // a write is refused the same way once directories used the budget
+        let exc = call_err(&mut mt, &write_text("/mnt/a.txt", "x"));
+        assert_exc(&exc, ExcType::OSError, "disk write limit of 12.3 KB exceeded");
+    }
+}
+
+#[test]
+fn mkdir_parents_charges_each_created_directory() {
+    for mode in writable_modes() {
+        let dir = create_test_dir();
+        fs::create_dir(dir.path().join("real")).unwrap();
+        let mut mt = mount_at_mnt_with_limit(&dir, mode, dir_budget(2));
+        // three directories to create: refused before any is made
+        let exc = call_err(&mut mt, &mkdir("/mnt/a/b/c", true, false));
+        assert_exc(&exc, ExcType::OSError, "disk write limit of 8.2 KB exceeded");
+        assert_eq!(
+            call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/a".into())),
+            MontyObject::bool(false)
+        );
+        // an existing parent is free: only `real/x` and `real/x/y` are created
+        call_ok(&mut mt, &mkdir("/mnt/real/x/y", true, false));
+        let exc = call_err(&mut mt, &mkdir("/mnt/real/x/y/z", true, false));
+        assert_exc(&exc, ExcType::OSError, "disk write limit of 8.2 KB exceeded");
+    }
+}
+
+#[test]
+fn mkdir_of_existing_directory_is_free() {
+    for mode in writable_modes() {
+        let dir = create_test_dir();
+        fs::create_dir(dir.path().join("real")).unwrap();
+        let mut mt = mount_at_mnt_with_limit(&dir, mode, 0);
+        for _ in 0..3 {
+            call_ok(&mut mt, &mkdir("/mnt/real", false, true));
+            call_ok(&mut mt, &mkdir("/mnt/real", true, true));
+        }
+        let exc = call_err(&mut mt, &mkdir("/mnt/real", false, false));
+        assert_exc(&exc, ExcType::FileExistsError, "[Errno 17] File exists: '/mnt/real'");
+    }
+}
+
+#[test]
+fn rw_mkdir_over_dangling_symlink_reports_file_exists() {
+    if !symlinks_supported() {
+        return;
+    }
+    let dir = create_test_dir();
+    symlink_file(dir.path().join("missing"), dir.path().join("dangling"));
+    // the symlink exists, so it is not charged as a new directory
+    let mut mt = mount_at_mnt_with_limit(&dir, MountMode::ReadWrite, 0);
+    let exc = call_err(&mut mt, &mkdir("/mnt/dangling", false, false));
+    assert_exc(
+        &exc,
+        ExcType::FileExistsError,
+        "[Errno 17] File exists: '/mnt/dangling'",
+    );
+}
+
+#[test]
+fn overlay_mkdir_parents_memory_limit_records_nothing() {
+    let dir = create_test_dir();
+    // room for the entries of `a` and `a/b`, not `a/b/c` as well
+    let mount = Mount::new(
+        "/mnt",
+        dir.path(),
+        MountMode::OverlayMemory(OverlayState::new()),
+        Some(dir_budget(10)),
+    )
+    .unwrap()
+    .with_memory_usage_limit(600);
+    let mut mt = MountTable::new();
+    mt.push_mount(mount).unwrap();
+    let exc = call_err(&mut mt, &mkdir("/mnt/a/b/c", true, false));
+    assert_exc(
+        &exc,
+        ExcType::MemoryError,
+        "mount memory usage limit of 600 bytes exceeded",
+    );
+    assert_eq!(
+        call_ok(&mut mt, &OsFunctionCall::Exists("/mnt/a".into())),
+        MontyObject::bool(false)
+    );
 }
 
 // =============================================================================

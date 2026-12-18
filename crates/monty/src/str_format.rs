@@ -1,4 +1,4 @@
-//! Runtime replacement-field handling for `str.format()`.
+//! Runtime replacement-field handling for `str.format()` and `str.format_map()`.
 
 use std::{borrow::Cow, fmt};
 
@@ -10,8 +10,8 @@ use crate::{
     fstring::decimal_digit_value,
     heap::{ContainsHeap, DropGuard, DropWithContext},
     string_builder::StringBuilder,
-    types::{PyTrait, str::allocate_string},
-    value::{EitherStr, Value},
+    types::{PyTrait, str::PyStr},
+    value::Value,
 };
 
 const MAX_FORMAT_RECURSION: u8 = 2;
@@ -23,12 +23,20 @@ pub(crate) fn str_format(template: &str, args: ArgValues, vm: &mut VM<'_>) -> Ru
         KwargsValues::Pairs(keywords) => keywords,
         other => other.into_iter().collect(),
     };
-    let arguments = FormatArguments { positional, keywords };
+    let arguments = FormatArguments::Call { positional, keywords };
     defer_drop!(arguments, vm);
 
     let mut numbering = Numbering::default();
     let rendered = render(template, arguments, &mut numbering, MAX_FORMAT_RECURSION, vm)?;
-    Ok(allocate_string(rendered, vm.heap))
+    Ok(Value::from_str(rendered, vm.heap))
+}
+
+/// Renders a runtime format string by indexing `mapping` directly for named fields.
+pub(crate) fn str_format_map(template: &str, mapping: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
+    let arguments = FormatArguments::Mapping(mapping);
+    let mut numbering = Numbering::default();
+    let rendered = render(template, &arguments, &mut numbering, MAX_FORMAT_RECURSION, vm)?;
+    Ok(Value::from_str(rendered, vm.heap))
 }
 
 /// Arguments accepted by `str.format()`.
@@ -41,18 +49,26 @@ struct FormatCallArgs {
     keywords: KwargsValues,
 }
 
-/// Owns call arguments until rendering and error cleanup have finished.
-struct FormatArguments {
-    positional: Vec<Value>,
-    keywords: Vec<(Value, Value)>,
+/// Owns call arguments or borrows the `format_map` mapping until rendering finishes.
+enum FormatArguments<'a> {
+    Call {
+        positional: Vec<Value>,
+        keywords: Vec<(Value, Value)>,
+    },
+    Mapping(&'a Value),
 }
 
-impl<C: ContainsHeap> DropWithContext<C> for FormatArguments {
+impl<C: ContainsHeap> DropWithContext<C> for FormatArguments<'_> {
     fn drop_with(self, ctx: &mut C) {
-        self.positional.drop_with(ctx);
-        for (key, value) in self.keywords {
-            key.drop_with(ctx);
-            value.drop_with(ctx);
+        match self {
+            Self::Call { positional, keywords } => {
+                positional.drop_with(ctx);
+                for (key, value) in keywords {
+                    key.drop_with(ctx);
+                    value.drop_with(ctx);
+                }
+            }
+            Self::Mapping(_) => {}
         }
     }
 }
@@ -76,25 +92,26 @@ enum NumberingMode {
 /// Renders one format-string level within the recursion and resource limits.
 fn render(
     template: &str,
-    arguments: &FormatArguments,
+    arguments: &FormatArguments<'_>,
     numbering: &mut Numbering,
     recursion_remaining: u8,
     vm: &mut VM<'_>,
 ) -> RunResult<String> {
     let bytes = template.as_bytes();
-    let mut output = String::new();
+    let tracker = vm.heap.tracker();
+    let mut output = StringBuilder::new(tracker);
     let mut literal_start = 0;
     let mut index = 0;
     let mut steps = 0;
 
     while index < bytes.len() {
-        vm.heap.tracker.check_time_every(steps)?;
+        tracker.check_time_every(steps)?;
         steps += 1;
         match bytes[index] {
             b'{' => {
-                output = push_tracked(output, &template[literal_start..index], vm)?;
+                output.push_str(&template[literal_start..index])?;
                 if bytes.get(index + 1) == Some(&b'{') {
-                    output = push_tracked(output, "{", vm)?;
+                    output.push('{')?;
                     index += 2;
                 } else {
                     if index + 1 == bytes.len() {
@@ -102,15 +119,15 @@ fn render(
                     }
                     let (formatted, next) =
                         render_field(template, index + 1, arguments, numbering, recursion_remaining, vm)?;
-                    output = push_tracked(output, &formatted, vm)?;
+                    output.push_str(&formatted)?;
                     index = next;
                 }
                 literal_start = index;
             }
             b'}' => {
-                output = push_tracked(output, &template[literal_start..index], vm)?;
+                output.push_str(&template[literal_start..index])?;
                 if bytes.get(index + 1) == Some(&b'}') {
-                    output = push_tracked(output, "}", vm)?;
+                    output.push('}')?;
                     index += 2;
                     literal_start = index;
                 } else {
@@ -121,14 +138,15 @@ fn render(
         }
     }
 
-    push_tracked(output, &template[literal_start..], vm)
+    output.push_str(&template[literal_start..])?;
+    output.finish_raw()
 }
 
 /// Resolves and formats one replacement field in CPython error order.
 fn render_field(
     template: &str,
     start: usize,
-    arguments: &FormatArguments,
+    arguments: &FormatArguments<'_>,
     numbering: &mut Numbering,
     recursion_remaining: u8,
     vm: &mut VM<'_>,
@@ -218,7 +236,7 @@ fn find_field_end(template: &str, start: usize, vm: &VM<'_>) -> RunResult<(usize
     let mut in_item = false;
 
     while index < bytes.len() {
-        vm.heap.tracker.check_time_every(index)?;
+        vm.heap.tracker().check_time_every(index)?;
         match bytes[index] {
             b'[' if !in_item => in_item = true,
             b']' if in_item => in_item = false,
@@ -239,7 +257,7 @@ fn find_spec_end(template: &str, start: usize, vm: &VM<'_>) -> RunResult<(usize,
     let mut needs_expansion = false;
 
     while index < bytes.len() {
-        vm.heap.tracker.check_time_every(index)?;
+        vm.heap.tracker().check_time_every(index)?;
         match bytes[index] {
             b'{' => {
                 nesting += 1;
@@ -257,7 +275,7 @@ fn find_spec_end(template: &str, start: usize, vm: &VM<'_>) -> RunResult<(usize,
 /// Resolves a root argument followed by attribute or item accesses.
 fn resolve_field(
     field: &str,
-    arguments: &FormatArguments,
+    arguments: &FormatArguments<'_>,
     numbering: &mut Numbering,
     vm: &mut VM<'_>,
 ) -> RunResult<Value> {
@@ -272,7 +290,7 @@ fn resolve_field(
     let mut access_index = 0;
 
     while cursor < field.len() {
-        value.ctx().heap.tracker.check_time_every(access_index)?;
+        value.ctx().heap.tracker().check_time_every(access_index)?;
         access_index += 1;
         match field.as_bytes()[cursor] {
             b'.' => {
@@ -317,7 +335,7 @@ fn resolve_field(
 /// Resolves the root argument and updates the field-numbering mode.
 fn resolve_first(
     field: &str,
-    arguments: &FormatArguments,
+    arguments: &FormatArguments<'_>,
     numbering: &mut Numbering,
     vm: &mut VM<'_>,
 ) -> RunResult<Value> {
@@ -340,13 +358,16 @@ fn resolve_first(
 }
 
 /// Resolves the next automatic positional field.
-fn resolve_auto(arguments: &FormatArguments, numbering: &mut Numbering, vm: &VM<'_>) -> RunResult<Value> {
+fn resolve_auto(arguments: &FormatArguments<'_>, numbering: &mut Numbering, vm: &VM<'_>) -> RunResult<Value> {
     if matches!(numbering.mode, NumberingMode::Manual) {
         return Err(value_error(
             "cannot switch from manual field specification to automatic field numbering",
         ));
     }
     numbering.mode = NumberingMode::Automatic;
+    if matches!(arguments, FormatArguments::Mapping(_)) {
+        return Err(value_error("Format string contains positional fields"));
+    }
     let index = numbering.next_auto;
     numbering.next_auto = numbering
         .next_auto
@@ -355,10 +376,12 @@ fn resolve_auto(arguments: &FormatArguments, numbering: &mut Numbering, vm: &VM<
     resolve_positional(index, arguments, vm)
 }
 
-/// Clones a positional argument or raises the replacement-index error.
-fn resolve_positional(index: usize, arguments: &FormatArguments, vm: &VM<'_>) -> RunResult<Value> {
-    arguments
-        .positional
+/// Clones a positional argument or raises the replacement-index / positional-field error.
+fn resolve_positional(index: usize, arguments: &FormatArguments<'_>, vm: &VM<'_>) -> RunResult<Value> {
+    let FormatArguments::Call { positional, .. } = arguments else {
+        return Err(value_error("Format string contains positional fields"));
+    };
+    positional
         .get(index)
         .map(|value| value.clone_with_heap(vm.heap))
         .ok_or_else(|| {
@@ -370,24 +393,40 @@ fn resolve_positional(index: usize, arguments: &FormatArguments, vm: &VM<'_>) ->
         })
 }
 
-/// Clones a keyword argument or raises `KeyError`.
-fn resolve_keyword(name: &str, arguments: &FormatArguments, vm: &mut VM<'_>) -> RunResult<Value> {
-    for (index, (key, value)) in arguments.keywords.iter().enumerate() {
-        vm.heap.tracker.check_time_every(index)?;
-        if key.to_str(vm)? == name {
-            return Ok(value.clone_with_heap(vm.heap));
+/// Clones a keyword argument, or looks up `name` in the `format_map` mapping.
+fn resolve_keyword(name: &str, arguments: &FormatArguments<'_>, vm: &mut VM<'_>) -> RunResult<Value> {
+    match arguments {
+        FormatArguments::Call { keywords, .. } => {
+            for (index, (key, value)) in keywords.iter().enumerate() {
+                vm.heap.tracker().check_time_every(index)?;
+                if key.as_str(vm).expect("keyword names are validated by the binder") == name {
+                    return Ok(value.clone_with_heap(vm.heap));
+                }
+            }
+
+            let key = Value::from_str(name, vm.heap);
+            defer_drop!(key, vm);
+            Err(ExcType::key_error(key, vm))
+        }
+        FormatArguments::Mapping(mapping) => {
+            let key = Value::from_str(name, vm.heap);
+            defer_drop!(key, vm);
+            mapping.py_getitem(key, vm)
         }
     }
-
-    let key = allocate_string(name, vm.heap);
-    defer_drop!(key, vm);
-    Err(ExcType::key_error(key, vm))
 }
 
 /// Resolves an attribute without allowing a suspending lookup.
 fn resolve_attribute(value: Value, name: &str, vm: &mut VM<'_>) -> RunResult<Value> {
     defer_drop!(value, vm);
-    match value.py_getattr(&EitherStr::from(name.to_owned()), vm)? {
+    let name = if let Some(id) = vm.interns.get_string_id_by_name(name) {
+        Value::InternString(id)
+    } else {
+        Value::from_str(name, vm.heap)
+    };
+    defer_drop!(name, vm);
+    let name = PyStr::from_value(name, vm).expect("allocated a string");
+    match value.py_getattr(&name, vm)? {
         CallResult::Value(value) => Ok(value),
         other => {
             other.drop_with(vm);
@@ -411,7 +450,7 @@ fn item_key(item: &str, vm: &VM<'_>) -> RunResult<Value> {
             i64::try_from(index).expect("index is bounded by isize::MAX"),
         ))
     } else {
-        Ok(allocate_string(item, vm.heap))
+        Ok(Value::from_str(item, vm.heap))
     }
 }
 
@@ -419,7 +458,7 @@ fn item_key(item: &str, vm: &VM<'_>) -> RunResult<Value> {
 fn decimal_index(field: &str, vm: &VM<'_>) -> RunResult<Option<usize>> {
     let mut index = 0usize;
     for (offset, character) in field.chars().enumerate() {
-        vm.heap.tracker.check_time_every(offset)?;
+        vm.heap.tracker().check_time_every(offset)?;
         let Some(digit) = decimal_digit_value(character) else {
             return Ok(None);
         };
@@ -430,13 +469,6 @@ fn decimal_index(field: &str, vm: &VM<'_>) -> RunResult<Option<usize>> {
             .ok_or_else(|| value_error("Too many decimal digits in format string"))?;
     }
     Ok(Some(index))
-}
-
-/// Appends a fragment while preserving `StringBuilder` resource accounting.
-pub(crate) fn push_tracked(output: String, text: &str, vm: &VM<'_>) -> RunResult<String> {
-    let mut builder = StringBuilder::from_existing(output, &vm.heap.tracker);
-    builder.push_str(text)?;
-    builder.finish_raw()
 }
 
 /// Builds a `ValueError` for a malformed format string.

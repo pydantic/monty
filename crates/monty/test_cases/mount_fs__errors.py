@@ -1,4 +1,6 @@
-# mount-fs
+# /// monty
+# mount-fs = true
+# ///
 import sys
 from pathlib import Path
 
@@ -14,22 +16,14 @@ is_windows = sys.platform == 'win32'
 # ============================================================================
 
 # === TypeError on mkdir with too many positional arguments ===
-# Both engines use pure-Python `def` range wording; the counts differ because
-# CPython counts the bound `self` argument (`from 1 to 4 ... 5 were given`)
-# while Monty binds only the visible parameters.
 too_many_path = root / 'mkdir_too_many_args'
 try:
     too_many_path.mkdir(0o777, False, False, 'extra')
     assert False, 'expected TypeError on mkdir too many positional args'
 except TypeError as exc:
-    if is_monty:
-        assert str(exc) == 'Path.mkdir() takes from 0 to 3 positional arguments but 4 were given', (
-            f'unexpected message: {exc}'
-        )
-    else:
-        assert str(exc) == 'Path.mkdir() takes from 1 to 4 positional arguments but 5 were given', (
-            f'unexpected message: {exc}'
-        )
+    assert str(exc) == 'Path.mkdir() takes from 1 to 4 positional arguments but 5 were given', (
+        f'unexpected message: {exc}'
+    )
 assert too_many_path.exists() == False
 
 # === TypeError on mkdir with unknown keyword argument ===
@@ -121,10 +115,10 @@ try:
     (root / 'nonexistent.txt').rename(root / 'new.txt')
     assert False, 'expected FileNotFoundError on rename nonexistent'
 except FileNotFoundError as exc:
-    if is_monty:
-        assert str(exc) == "[Errno 2] No such file or directory: '/mnt/nonexistent.txt'", f'unexpected message: {exc}'
-    elif not is_windows:
-        assert str(exc).startswith("[Errno 2] No such file or directory: '"), f'exc message: {exc}'
+    # CPython names both paths for a rename, whichever end is missing.
+    if is_monty or not is_windows:
+        src, dst = str(root / 'nonexistent.txt'), str(root / 'new.txt')
+        assert str(exc) == f'[Errno 2] No such file or directory: {src!r} -> {dst!r}', f'unexpected message: {exc}'
 
 # === Error on mkdir without parents when parent missing ===
 try:
@@ -216,9 +210,14 @@ try:
     assert False, 'expected OSError on rename dir onto non-empty dir'
 except OSError as exc:
     if is_monty:
-        assert str(exc) == "[Errno 39] Directory not empty: '/mnt/rename_dst_dir'", f'unexpected message: {exc}'
+        assert str(exc) == "[Errno 39] Directory not empty: '/mnt/rename_src_dir' -> '/mnt/rename_dst_dir'", (
+            f'unexpected message: {exc}'
+        )
     elif not is_windows:
         assert str(exc).startswith(('[Errno 66] Directory not empty:', '[Errno 39] Directory not empty:')), (
+            f'exc message: {exc}'
+        )
+        assert str(exc).endswith(f'{str(root / "rename_src_dir")!r} -> {str(root / "rename_dst_dir")!r}'), (
             f'exc message: {exc}'
         )
 

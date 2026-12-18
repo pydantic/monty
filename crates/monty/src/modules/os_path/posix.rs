@@ -7,6 +7,10 @@
 //! Nothing here touches the VM: the module layer owns argument extraction,
 //! allocation and host calls.
 
+use monty_types::ResourceTracker;
+
+use crate::{exception_private::RunResult, string_builder::BytesBuilder};
+
 /// `os.path.isabs`: a leading `/`.
 pub(super) fn isabs(path: &[u8]) -> bool {
     path.starts_with(b"/")
@@ -102,17 +106,18 @@ pub(super) fn normpath(path: &[u8]) -> Vec<u8> {
 /// `os.path.join`: an absolute part discards everything before it; a `/` is
 /// inserted between parts unless the accumulated path is empty or already
 /// ends in one.
-pub(super) fn join<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> Vec<u8> {
-    let mut path = Vec::new();
-    for part in parts {
-        if part.starts_with(b"/") || path.is_empty() {
-            path.clear();
-        } else if !path.ends_with(b"/") {
-            path.push(b'/');
+pub(super) fn join(parts: &[&[u8]], tracker: &ResourceTracker) -> RunResult<Vec<u8>> {
+    let start = parts.iter().rposition(|part| isabs(part)).unwrap_or(0);
+    let mut path = BytesBuilder::new(tracker);
+    let mut needs_separator = false;
+    for part in &parts[start..] {
+        if needs_separator {
+            path.push_slice(b"/")?;
         }
-        path.extend_from_slice(part);
+        path.push_slice(part)?;
+        needs_separator = !part.is_empty() && !part.ends_with(b"/");
     }
-    path
+    Ok(path.finish())
 }
 
 /// `os.path.abspath` against a known working directory: join then normalize.
@@ -120,7 +125,12 @@ pub(super) fn abspath(cwd: &[u8], path: &[u8]) -> Vec<u8> {
     if isabs(path) {
         normpath(path)
     } else {
-        normpath(&join([cwd, path]))
+        let separator: &[u8] = if cwd.is_empty() || cwd.ends_with(b"/") {
+            b""
+        } else {
+            b"/"
+        };
+        normpath(&[cwd, separator, path].concat())
     }
 }
 
@@ -201,35 +211,21 @@ pub(crate) fn expand_home(home: &[u8], tail: &[u8]) -> Vec<u8> {
 /// leaving unknown names and malformed references as written. `name` is an
 /// ASCII `\w+` run for the bare form and anything up to the first `}` for
 /// the braced form, which stays unexpanded when that `}` never comes.
-///
-/// Values can be far longer than the references they replace, so the result
-/// is an amplifying allocation: `reserve` is asked to approve each capacity
-/// doubling before it happens (see `ResourceTracker::check_allocation`).
-pub(crate) fn expandvars<'e, E>(
+pub(super) fn expandvars<'e>(
     path: &[u8],
     mut lookup: impl FnMut(&[u8]) -> Option<&'e [u8]>,
-    mut reserve: impl FnMut(usize) -> Result<(), E>,
-) -> Result<Vec<u8>, E> {
-    let mut out = Vec::new();
-    let mut push = |out: &mut Vec<u8>, bytes: &[u8]| {
-        let needed = out.len() + bytes.len();
-        if needed > out.capacity() {
-            let capacity = needed.max(out.capacity() * 2).max(path.len());
-            reserve(capacity - out.capacity())?;
-            out.reserve_exact(capacity - out.len());
-        }
-        out.extend_from_slice(bytes);
-        Ok(())
-    };
+    tracker: &ResourceTracker,
+) -> RunResult<Vec<u8>> {
+    let mut out = BytesBuilder::new(tracker);
     let mut rest = path;
     while let Some(dollar) = rest.iter().position(|&c| c == b'$') {
-        push(&mut out, &rest[..dollar])?;
+        out.push_slice(&rest[..dollar])?;
         let after = &rest[dollar + 1..];
         let (reference, name) = if after.starts_with(b"{") {
             let Some(close) = after.iter().position(|&c| c == b'}') else {
                 // `${` with no closing brace: the rest of the path is one unexpandable match.
-                push(&mut out, &rest[dollar..])?;
-                return Ok(out);
+                out.push_slice(&rest[dollar..])?;
+                return Ok(out.finish());
             };
             (&rest[dollar..dollar + close + 2], &after[1..close])
         } else {
@@ -241,13 +237,13 @@ pub(crate) fn expandvars<'e, E>(
         };
         if name.is_empty() && !reference.starts_with(b"${") {
             // A lone `$` matches nothing and is copied through.
-            push(&mut out, b"$")?;
+            out.push_slice(b"$")?;
             rest = after;
             continue;
         }
-        push(&mut out, lookup(name).unwrap_or(reference))?;
+        out.push_slice(lookup(name).unwrap_or(reference))?;
         rest = &rest[dollar + reference.len()..];
     }
-    push(&mut out, rest)?;
-    Ok(out)
+    out.push_slice(rest)?;
+    Ok(out.finish())
 }

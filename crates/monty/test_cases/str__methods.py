@@ -90,6 +90,14 @@ assert 'ﬗ'.casefold() == 'մխ'
 assert '\u212a\u2126\u212b'.casefold() == 'k\u03c9\u00e5'
 assert 'ǅǈǋǲ'.casefold() == 'ǆǉǌǳ'
 
+# long inputs take the resource-checked path
+assert ('ΐ' * 5000).upper() == '\u0399\u0308\u0301' * 5000
+assert ('aΣ ' * 4000).lower() == 'aς ' * 4000
+assert ('ɐß İx ' * 2000).title() == 'Ɐß İx ' * 2000
+assert ('ɐß İx ' * 2000).swapcase() == 'ⱯSS i̇X ' * 2000
+assert ('ǅx' * 6000).capitalize() == 'ǅx' + 'ǆx' * 5999
+assert ('ẞΣ ' * 4000).casefold() == 'ssσ ' * 4000
+
 # === Phase 2: Predicate methods ===
 
 # isalpha()
@@ -225,6 +233,48 @@ assert 'hello'.endswith('he') == False
 assert 'hello'.endswith('') == True
 assert 'hello'.endswith('ell', 0, 4) == True
 
+# A start past the end, or past `end`, finds nothing, not even ''
+assert 'hello'.find('', 5) == 5
+assert 'hello'.find('', 6) == -1
+assert 'hello'.find('', 3, 2) == -1
+assert 'hello'.find('', 2**63) == -1
+assert 'hello'.rfind('', 6) == -1
+assert 'hello'.count('', 5) == 1
+assert 'hello'.count('', 6) == 0
+assert 'hello'.count('', -1, -2) == 0
+assert 'hello'.startswith('', 6) == False
+assert 'hello'.endswith('', 3, 2) == False
+assert 'hello'.endswith(('x', ''), 3, 2) == False
+for search in (lambda: 'hello'.index('', 6), lambda: 'hello'.rindex('', 3, 2)):
+    try:
+        search()
+        assert False, 'expected ValueError'
+    except ValueError as e:
+        assert str(e) == 'substring not found'
+# The affix is still checked
+try:
+    'hello'.startswith(1, 6)
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == 'startswith first arg must be str or a tuple of str, not int'
+try:
+    'hello'.endswith(('', 1), 3, 2)
+    assert False, 'expected TypeError'
+except TypeError as e:
+    assert str(e) == 'tuple for endswith must only contain str, not int'
+# A bad start or end raises before anything is searched
+for search in (
+    lambda: 'hello'.rfind('l', 'x'),
+    lambda: 'hello'.index('l', None, 'x'),
+    lambda: 'hello'.rindex('l', 0, 'x'),
+    lambda: 'hello'.count('l', 'x'),
+):
+    try:
+        search()
+        assert False, 'expected TypeError'
+    except TypeError as e:
+        assert str(e) == 'slice indices must be integers or have an __index__ method'
+
 # === Phase 4: Strip/trim methods ===
 
 # strip()
@@ -262,11 +312,18 @@ assert 'a,b,c'.split(',') == ['a', 'b', 'c']
 assert 'a,b,c'.split(',', 1) == ['a', 'b,c']
 assert '  a  b  '.split() == ['a', 'b']
 assert 'hello'.split('x') == ['hello']
+assert 'aa<>bb<><>'.split('<>') == ['aa', 'bb', '', '']
+assert '　alpha beta  '.split(maxsplit=0) == ['alpha beta  ']
+assert '　alpha beta  '.split(maxsplit=1) == ['alpha', 'beta  ']
+assert '　  '.split(maxsplit=1) == []
 
 # rsplit()
 assert 'a b c'.rsplit() == ['a', 'b', 'c']
 assert 'a,b,c'.rsplit(',') == ['a', 'b', 'c']
 assert 'a,b,c'.rsplit(',', 1) == ['a,b', 'c']
+assert '<><>alpha<>beta<><>'.rsplit('<>') == ['', '', 'alpha', 'beta', '', '']
+assert '  alpha beta　'.rsplit(maxsplit=0) == ['  alpha beta']
+assert '　  '.rsplit(maxsplit=1) == []
 # Multi-byte whitespace must not panic on UTF-8 boundary (U+00A0, U+3000).
 assert 'hello world'.rsplit(maxsplit=1) == ['hello', 'world']
 assert 'a　b　c'.rsplit(maxsplit=1) == ['a　b', 'c']
@@ -282,6 +339,28 @@ assert 'a\nb\nc'.splitlines() == ['a', 'b', 'c']
 assert 'a\nb\nc'.splitlines(True) == ['a\n', 'b\n', 'c']
 assert 'a\r\nb'.splitlines() == ['a', 'b']
 assert ''.splitlines() == []
+
+# All Python line boundaries, including multi-byte Unicode separators.
+for boundary in ['\n', '\r', '\r\n', '\v', '\f', '\x1c', '\x1d', '\x1e', '\x85', '\u2028', '\u2029']:
+    for first, last in [('a', 'b'), ('é', '🐍')]:
+        text = first + boundary + last
+        assert text.splitlines() == [first, last]
+        assert text.splitlines(keepends=True) == [first + boundary, last]
+    assert boundary.splitlines() == ['']
+    assert boundary.splitlines(True) == [boundary]
+    assert (boundary * 2).splitlines() == ['', '']
+    assert (boundary * 2).splitlines(True) == [boundary, boundary]
+    assert ('a' + boundary).splitlines() == ['a']
+    assert ('a' + boundary).splitlines(True) == ['a' + boundary]
+
+mixed_lines = 'a\r\n\u2028b\x85c\vd\fe\x1cf\x1dg\x1eh\u2029'
+assert mixed_lines.splitlines() == ['a', '', 'b', 'c', 'd', 'e', 'f', 'g', 'h']
+assert mixed_lines.splitlines(True) == ['a\r\n', '\u2028', 'b\x85', 'c\v', 'd\f', 'e\x1c', 'f\x1d', 'g\x1e', 'h\u2029']
+# Whitespace and UTF-8 bytes resembling separators are not themselves line boundaries.
+assert 'a\t b\x1fc\xa0d\u2003e\u200bf\u0084g\u0086h\u2027i\u202aj'.splitlines() == [
+    'a\t b\x1fc\xa0d\u2003e\u200bf\u0084g\u0086h\u2027i\u202aj'
+]
+assert 'ą測'.splitlines() == ['ą測']
 
 # partition()
 assert 'hello world'.partition(' ') == ('hello', ' ', 'world')
@@ -301,12 +380,20 @@ assert 'hello'.replace('l', 'L', 1) == 'heLlo'
 assert 'hello'.replace('x', 'y') == 'hello'
 assert 'aaa'.replace('a', 'b') == 'bbb'
 assert ''.replace('a', 'b') == ''
+assert 'é猫'.replace('', '-') == '-é-猫-'
+assert 'é猫'.replace('', '-', 2) == '-é-猫'
+assert 'é猫'.replace('', '-', 0) == 'é猫'
 
 # center()
 assert 'hi'.center(6) == '  hi  '
 assert 'hi'.center(6, '-') == '--hi--'
 assert 'hi'.center(2) == 'hi'
 assert 'hi'.center(1) == 'hi'
+# odd padding goes on the left only when the width is also odd, as in CPython
+assert 'hi'.center(5) == '  hi '
+assert 'hi'.center(5, '*') == '**hi*'
+assert 'abc'.center(6) == ' abc  '
+assert 'a'.center(4, '-') == '-a--'
 
 # ljust()
 assert 'hi'.ljust(6) == 'hi    '
@@ -367,12 +454,12 @@ try:
     'hello'.startswith(42, 'x')
     assert False, 'expected startswith bad start to raise'
 except TypeError as exc:
-    assert str(exc) == 'slice indices must be integers or None or have an __index__ method'
+    assert str(exc) == 'slice indices must be integers or have an __index__ method'
 try:
     'hello'.endswith(('lo', 1), None, 'x')
     assert False, 'expected endswith bad end to raise'
 except TypeError as exc:
-    assert str(exc) == 'slice indices must be integers or None or have an __index__ method'
+    assert str(exc) == 'slice indices must be integers or have an __index__ method'
 
 # bool is accepted as a slice index (int subtype)
 assert 'hello'.startswith('ello', True) == True

@@ -649,7 +649,7 @@ def test_a_module_without_stubs_does_not_type_check(pool: Monty):
         with pytest.raises(MontyTypingError) as exc_info:
             session.feed_run('import tools')
         assert str(exc_info.value) == snapshot(
-            'main.py:1:8: error[unresolved-import] Cannot resolve imported module `tools`\n'
+            'main.py:1:8: error[import-not-found] Cannot resolve imported module `tools`\n'
         )
         blob = session.dump()
     # the answer is final for the session and travels in its dump: a stub supplied later is not asked for
@@ -658,7 +658,7 @@ def test_a_module_without_stubs_does_not_type_check(pool: Monty):
         with pytest.raises(MontyTypingError) as exc_info:
             session.feed_run('import tools')
         assert str(exc_info.value) == snapshot(
-            'main.py:1:8: error[unresolved-import] Cannot resolve imported module `tools`\n'
+            'main.py:1:8: error[import-not-found] Cannot resolve imported module `tools`\n'
         )
 
 
@@ -696,7 +696,7 @@ def test_a_sandbox_module_name_is_never_looked_up(pool: Monty):
         with pytest.raises(MontyTypingError) as exc_info:
             session.feed_run('import json\njson.VERSION')
         assert str(exc_info.value) == snapshot(
-            'main.py:2:1: error[unresolved-attribute] Module `json` has no member `VERSION`\n'
+            'main.py:2:1: error[missing-attribute] Module `json` has no member `VERSION`\n'
         )
         assert session.feed_run("import json\nhasattr(json, 'VERSION')", skip_type_check=True) is False
 
@@ -735,5 +735,5 @@ def test_a_module_the_type_checker_alone_provides_is_served_without_a_stub(pool:
         with pytest.raises(MontyTypingError) as exc_info:
             session.feed_run('import abc\nabc.VERSION')
         assert str(exc_info.value) == snapshot(
-            'main.py:2:1: error[unresolved-attribute] Module `abc` has no member `VERSION`\n'
+            'main.py:2:1: error[missing-attribute] Module `abc` has no member `VERSION`\n'
         )

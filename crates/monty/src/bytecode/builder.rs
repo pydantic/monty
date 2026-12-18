@@ -171,6 +171,20 @@ impl CodeBuilder {
         )
     }
 
+    /// Truth-tests before branching so the conversion can suspend.
+    pub fn emit_truth_jump(&mut self, op: Opcode) -> Result<JumpLabel, CompileError> {
+        self.emit(Opcode::ToBool)?;
+        self.emit_jump(op)
+    }
+
+    /// Preserves the original operand on the jump path, dropping it on fall-through.
+    pub fn emit_truth_jump_or_pop(&mut self, op: Opcode) -> Result<JumpLabel, CompileError> {
+        self.emit(Opcode::Dup)?;
+        let jump = self.emit_truth_jump(op)?;
+        self.emit(Opcode::Pop)?;
+        Ok(jump)
+    }
+
     /// Emits a forward jump instruction, returning a label to patch later.
     ///
     /// After `Jump` the tracker transitions to dead (it's unconditional).
@@ -455,15 +469,25 @@ impl CodeBuilder {
         )
     }
 
-    /// Records the current location in the location table if set.
+    /// Records the current location in the location table if set and not
+    /// already the last entry's.
     ///
     /// Returns a `CompileError` if the bytecode offset has grown past
     /// `u32::MAX` — the i16 jump-offset cap means this is practically
     /// unreachable, but `LocationEntry`'s offset is `u32` so we surface the
     /// limit cleanly rather than panic.
     fn record_location(&mut self) -> Result<(), CompileError> {
-        if let Some(range) = self.current_location {
-            let offset = u32::try_from(self.bytecode.len()).map_err(|_| self.bytecode_too_large())?;
+        let Some(range) = self.current_location else {
+            return Ok(());
+        };
+        // checked for every located instruction, including one that repeats the last location
+        let offset = u32::try_from(self.bytecode.len()).map_err(|_| self.bytecode_too_large())?;
+        // an entry covers every instruction up to the next one, so repeating the last location adds nothing
+        if !self
+            .location_table
+            .last()
+            .is_some_and(|last| last.has_location(range, self.current_focus))
+        {
             self.location_table
                 .push(LocationEntry::new(offset, range, self.current_focus));
         }

@@ -159,6 +159,22 @@ test('dict empty', async () => {
   t.is((result as Map<unknown, unknown>).size, 0)
 })
 
+// V8 hashes a BigInt by its low 64 bits, so these keys share one bucket on the
+// host and each insert walks every earlier key; the sandbox hashes them apart
+test.each([
+  ['dict', '{k << 64: None for k in range(1, 40001)}'],
+  ['set', '{k << 64 for k in range(1, 40001)}'],
+  ['frozenset', 'frozenset(k << 64 for k in range(1, 40001))'],
+])('%s with colliding keys exceeds the insert budget', async (_kind, code) => {
+  const error = await t.throwsAsync(() => run(code))
+  t.is(error?.message, 'dict and set keys took too long to insert on the host, likely from hash collisions')
+})
+
+test('dict with many ordinary keys stays within the insert budget', async () => {
+  const result = await run('{k: k for k in range(200_000)}')
+  t.is((result as Map<number, number>).size, 200_000)
+})
+
 // =============================================================================
 // Set tests
 // =============================================================================
@@ -431,6 +447,33 @@ test('complex input round-trips', async () => {
   t.deepEqual(await run('repr(x)', { inputs: { x: negativeZero } }), '(-0-0j)')
   const back = (await run('complex(-0.0, -0.0)')) as { real: number; imag: number }
   t.is(Object.is(back.real, -0) && Object.is(back.imag, -0), true)
+})
+
+test('decimal output from sandbox', async () => {
+  t.deepEqual(await run("import decimal\ndecimal.Decimal('19.990')"), { __monty_type__: 'Decimal', value: '19.990' })
+  t.deepEqual(await run("import decimal\ndecimal.Decimal('-1e-30')"), { __monty_type__: 'Decimal', value: '-1E-30' })
+})
+
+test('decimal input round-trips', async () => {
+  const price = { __monty_type__: 'Decimal', value: '19.99' }
+  t.deepEqual(await run('x', { inputs: { x: price } }), price)
+  t.deepEqual(await run('(str(x), x > 1)', { inputs: { x: price } }), ['19.99', true])
+  // Any numeric string `Decimal()` accepts comes back in canonical form.
+  t.deepEqual(await run('x', { inputs: { x: { __monty_type__: 'Decimal', value: 'nan' } } }), {
+    __monty_type__: 'Decimal',
+    value: 'NaN',
+  })
+})
+
+test('malformed decimal marker is rejected by the wasm encoder', () => {
+  t.deepEqual(encodeValue({ __monty_type__: 'Decimal', value: '1.5' }), {
+    root: 0,
+    nodes: [{ tag: 'decimal', val: '1.5' }],
+  })
+  t.throws(() => encodeValue({ __monty_type__: 'Decimal', value: 1.5 }), {
+    instanceOf: TypeError,
+    message: 'Decimal marker requires a string value',
+  })
 })
 
 test('malformed complex marker is rejected by the wasm encoder', () => {

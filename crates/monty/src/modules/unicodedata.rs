@@ -32,32 +32,30 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
-    heap::{DropGuard, Heap, HeapData, HeapId},
+    heap::{DropGuard, HeapReader},
     intern::StaticStrings,
     modules::ModuleFunctions,
     string_builder::StringBuilder,
-    types::{Module, str::allocate_string},
+    types::Module,
     value::Value,
 };
 
 /// The Unicode version reported by `unicodedata.unidata_version`.
 ///
-/// Hard-coded to match CPython 3.14 rather than derived from the backing
-/// crates: those crates' data tables may lag or lead this version (e.g.
-/// `unicode-normalization` currently ships Unicode 17.0 tables), so reporting
-/// their versions would diverge from CPython. See `limitations/unicodedata.md`.
-const UNIDATA_VERSION: &str = "16.0.0";
+/// The backing crates use independent tables; see `limitations/unicodedata.md`.
+const UNIDATA_VERSION: &str = "17.0.0";
 
 /// `unicodedata` module functions — each variant corresponds to a Python-visible function.
+#[monty_macros::explicit_discriminants(checksum = 0xd863_1aaf_1194_df41)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, strum::Display, serde::Serialize, serde::Deserialize)]
 #[strum(serialize_all = "snake_case")]
 pub(crate) enum UnicodedataFunctions {
-    Category,
-    Name,
-    Lookup,
-    Combining,
-    Normalize,
-    IsNormalized,
+    Category = 0,
+    Name = 1,
+    Lookup = 2,
+    Combining = 3,
+    Normalize = 4,
+    IsNormalized = 5,
 }
 
 /// Static mapping of attribute names to functions for module creation.
@@ -70,18 +68,18 @@ const UNICODEDATA_FUNCTIONS: &[(StaticStrings, UnicodedataFunctions)] = &[
     (StaticStrings::IsNormalized, UnicodedataFunctions::IsNormalized),
 ];
 
-/// Creates the `unicodedata` module on the heap.
-pub fn create_module(vm: &mut VM<'_>) -> HeapId {
+/// Creates the `unicodedata` module.
+pub fn create_module(vm: &mut VM<'_>) -> Module {
     let mut module = Module::new(StaticStrings::Unicodedata, vm.interns);
 
     for (name, func) in UNICODEDATA_FUNCTIONS {
         module.set_attr(*name, Value::ModuleFunction(ModuleFunctions::Unicodedata(*func)), vm);
     }
 
-    let version = allocate_string(UNIDATA_VERSION, vm.heap);
+    let version = Value::from_str(UNIDATA_VERSION, vm.heap);
     module.set_attr(StaticStrings::UnidataVersion, version, vm);
 
-    vm.heap.allocate(HeapData::Module(Box::new(module)))
+    module
 }
 
 /// Dispatches a call to a `unicodedata` module function.
@@ -106,7 +104,7 @@ fn uni_category(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("category", vm.heap)?;
     defer_drop!(value, vm);
     let c = single_char(value, "category", None, vm)?;
-    Ok(allocate_string(category_abbrev(get_general_category(c)), vm.heap))
+    Ok(Value::from_str(category_abbrev(get_general_category(c)), vm.heap))
 }
 
 /// `unicodedata.name(chr[, default])` — the Unicode name of a character.
@@ -124,7 +122,7 @@ fn uni_name(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let c = single_char(chr_val, "name", Some(1), vm)?;
 
     match unicode_names2::name(c) {
-        Some(name) => Ok(allocate_string(name.to_string(), vm.heap)),
+        Some(name) => Ok(Value::from_str(name.to_string(), vm.heap)),
         None => match default_guard.into_inner() {
             Some(default) => Ok(default),
             None => Err(SimpleException::new_msg(ExcType::ValueError, "no such name").into()),
@@ -139,9 +137,9 @@ fn uni_name(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 fn uni_lookup(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("lookup", vm.heap)?;
     defer_drop!(value, vm);
-    let name = value.to_str(vm)?;
+    let name = value.try_as_str(vm)?;
     match unicode_names2::character(name) {
-        Some(c) => Ok(allocate_string(c.to_string(), vm.heap)),
+        Some(c) => Ok(Value::from_str(c.to_string(), vm.heap)),
         None => Err(SimpleException::new_msg(ExcType::KeyError, format!("undefined character name '{name}'")).into()),
     }
 }
@@ -254,8 +252,8 @@ impl NormForm {
 /// The output length is not bounded by the input (decomposition can expand a
 /// single code point into several), so the result is built through
 /// [`StringBuilder`] which preflights allocator-backed usage as it grows.
-fn normalize_with(form: NormForm, text: &str, heap: &Heap) -> RunResult<Value> {
-    let mut builder = StringBuilder::new(&heap.tracker);
+fn normalize_with(form: NormForm, text: &str, heap: &HeapReader<'_>) -> RunResult<Value> {
+    let mut builder = StringBuilder::new(heap.tracker());
     match form {
         NormForm::Nfc => {
             for c in text.nfc() {
@@ -293,13 +291,12 @@ fn single_char(value: &Value, fn_name: &str, arg_num: Option<u32>, vm: &VM<'_>) 
         Some(n) => format!("argument {n}"),
         None => "argument".to_string(),
     };
-    if !value.is_str(vm.heap) {
-        return Err(ExcType::type_error(format!(
+    let s = value.as_str(vm).ok_or_else(|| {
+        ExcType::type_error(format!(
             "{fn_name}() {arg_word} must be a unicode character, not {}",
             value.py_type_name(vm)
-        )));
-    }
-    let s = value.to_str(vm)?;
+        ))
+    })?;
     let mut chars = s.chars();
     match (chars.next(), chars.next()) {
         (Some(c), None) => Ok(c),
