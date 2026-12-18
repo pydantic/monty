@@ -334,8 +334,10 @@ fn every_format_renders() {
 
     assert_snapshot!(rendered(TypeCheckingFormat::Concise), @r#"main.py:1:10: error[invalid-assignment] Object of type `Literal["nope"]` is not assignable to `int`"#);
     assert_snapshot!(rendered(TypeCheckingFormat::Pylint), @r#"main.py:1: [invalid-assignment] Object of type `Literal["nope"]` is not assignable to `int`"#);
-    assert_snapshot!(rendered(TypeCheckingFormat::Azure), @r#"##vso[task.logissue type=error;sourcepath=/main.py;linenumber=1;columnnumber=10;code=invalid-assignment;]Object of type `Literal["nope"]` is not assignable to `int`"#);
-    assert_snapshot!(rendered(TypeCheckingFormat::Github), @r#"::error title=monty (invalid-assignment),file=/main.py,line=1,col=10,endLine=1,endColumn=16::main.py:1:10: invalid-assignment: Object of type `Literal["nope"]` is not assignable to `int`%0A  main.py:1:4: Declared type"#);
+    // Ruff renders absolute filenames with the host's path separator in CI annotations.
+    let annotation = |format| rendered(format).replace(r"\main.py", "/main.py");
+    assert_snapshot!(annotation(TypeCheckingFormat::Azure), @r#"##vso[task.logissue type=error;sourcepath=/main.py;linenumber=1;columnnumber=10;code=invalid-assignment;]Object of type `Literal["nope"]` is not assignable to `int`"#);
+    assert_snapshot!(annotation(TypeCheckingFormat::Github), @r#"::error title=monty (invalid-assignment),file=/main.py,line=1,col=10,endLine=1,endColumn=16::main.py:1:10: invalid-assignment: Object of type `Literal["nope"]` is not assignable to `int`%0A  main.py:1:4: Declared type"#);
     assert!(rendered(TypeCheckingFormat::Json).starts_with('['));
     assert!(rendered(TypeCheckingFormat::JsonLines).starts_with('{'));
     assert!(rendered(TypeCheckingFormat::Rdjson).starts_with('{'));
@@ -852,4 +854,41 @@ assert_type(errorcode[EACCES], str)
 assert_type(errorcode.get(EACCES), str | None)
 ";
     assert_eq!(check_concise(code, "main.py"), None);
+}
+
+/// The bundled `pydantic` stub covers `TypeAdapter` and `ValidationError`, so
+/// code using them type-checks, and a misuse is reported.
+#[test]
+fn pydantic_stub() {
+    let code = "\
+from pydantic import PydanticSchemaGenerationError, PydanticUserError, TypeAdapter, ValidationError
+
+adapter = TypeAdapter(list[int])
+PydanticUserError('message', code=None)
+PydanticSchemaGenerationError('message')
+try:
+    values = adapter.validate_python(['1', 2], experimental_allow_partial=False)
+    adapter.validate_json('[1, 2]', experimental_allow_partial='off')
+except ValidationError as exc:
+    count = exc.error_count()
+    details = exc.errors(include_url=False)
+    text = exc.json(indent=2)
+    print(exc.title)
+    ";
+    assert!(check(code, "main.py").is_none());
+
+    let code = "\
+from pydantic import PydanticSchemaGenerationError, PydanticUserError, TypeAdapter
+
+adapter = TypeAdapter(int)
+adapter.validate(1)
+PydanticUserError('message')
+PydanticSchemaGenerationError()
+    ";
+    let error_diagnostics = check_concise(code, "main.py").expect("expected type errors");
+    assert_snapshot!(error_diagnostics, @"
+    main.py:4:1: error[missing-attribute] Object of type `TypeAdapter[int]` has no attribute `validate`
+    main.py:5:1: error[missing-argument] No argument provided for required parameter `code` of `PydanticUserError.__init__`
+    main.py:6:1: error[missing-argument] No argument provided for required parameter `message` of `PydanticSchemaGenerationError.__init__`
+    ");
 }

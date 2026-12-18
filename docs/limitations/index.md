@@ -28,10 +28,11 @@ For compilation and runtime limits, see [resource limits](../resource-limits.md)
     Custom `__prepare__`, `__new__`, `__init__`, `mro`, and `__call__` hooks and callable factory metaclasses raise
     `NotImplementedError`. See [class limitations](classes.md#inheritance).
 - Decorators on functions and classes
-- Simple classes: instance methods, `__init__`, `__repr__`/`__str__`, all six rich comparison dunders,
-    `__hash__`, `__iter__`/`__next__`, `__contains__`, `__index__`, `__int__`/`__float__`, `__abs__`, `__round__`,
-    `__floor__`/`__ceil__`/`__trunc__`, `__call__`, `__getitem__`/`__setitem__`/`__delitem__`, unary `+`/`-`/`~`,
-    binary arithmetic and reflected operators, class variables, nested classes, multiple inheritance,
+- Native descriptors on [`complex`](complex.md#members) and [`decimal.Context`](decimal.md#contexts)
+- Simple classes: instance methods, `__init__`, `__repr__`/`__str__`, all six rich comparison dunders, `__hash__`,
+    `__iter__`/`__next__`, `__contains__`, `__bool__`/`__len__`, `__index__`, `__int__`/`__float__`, `__abs__`,
+    `__round__`, `__floor__`/`__ceil__`/`__trunc__`, `__call__`, `__class_getitem__`, `__getitem__`/`__setitem__`/`__delitem__`,
+    unary `+`/`-`/`~`, binary arithmetic and reflected operators, class variables, nested classes, multiple inheritance,
     and `super()` including the zero-argument form (see [classes.md](classes.md#inheritance))
 - `@dataclass`, with the `eq=` and `frozen=` options only (every other option raises `NotImplementedError`),
     `field()` (with `default=...` / `default_factory=...`) and `__post_init__`, but no `fields()` or `asdict()`, plus host
@@ -79,12 +80,14 @@ For compilation and runtime limits, see [resource limits](../resource-limits.md)
 
 ## Standard library
 
-The following modules are present:
+The following modules are present.
+`pydantic` is not part of CPython's standard library: Monty implements a subset of it natively.
 
 | Module          | Divergences                                       |
 | --------------- | ------------------------------------------------- |
 | `_io`           | [io.md](io.md)                                    |
 | `annotationlib` | [annotationlib.md](annotationlib.md)              |
+| `ast`           | [ast.md](ast.md)                                  |
 | `asyncio`       | [asyncio.md](asyncio.md)                          |
 | `base64`        | [base64.md](base64.md)                            |
 | `binascii`      | [base64.md](base64.md)                            |
@@ -97,42 +100,50 @@ The following modules are present:
 | `dataclasses`   | [dataclasses.md](dataclasses.md)                  |
 | `datetime`      | [datetime.md](datetime.md)                        |
 | `decimal`       | [decimal.md](decimal.md)                          |
+| `difflib`       | [modules.md](modules.md#vendored-cpython-modules) |
 | `errno`         | [errno.md](errno.md)                              |
 | `fnmatch`       | [fnmatch.md](fnmatch.md)                          |
 | `functools`     | [functools.md](functools.md)                      |
 | `hashlib`       | [hashlib.md](hashlib.md)                          |
 | `heapq`         | [modules.md](modules.md#vendored-cpython-modules) |
+| `html`          | [modules.md](modules.md#vendored-cpython-modules) |
+| `html.entities` | [modules.md](modules.md#vendored-cpython-modules) |
+| `html.parser`   | [modules.md](modules.md#vendored-cpython-modules) |
 | `io`            | [io.md](io.md)                                    |
 | `itertools`     | [itertools.md](itertools.md)                      |
 | `json`          | [json.md](json.md)                                |
 | `keyword`       | [modules.md](modules.md#vendored-cpython-modules) |
 | `math`          | [math.md](math.md)                                |
+| `operator`      | [modules.md](modules.md#vendored-cpython-modules) |
 | `os`            | [os.md](os.md)                                    |
 | `os.path`       | [os.md](os.md)                                    |
 | `pathlib`       | [pathlib.md](pathlib.md)                          |
 | `posixpath`     | [os.md](os.md)                                    |
+| `pydantic`      | [pydantic.md](pydantic.md)                        |
+| `quopri`        | [modules.md](modules.md#vendored-cpython-modules) |
 | `random`        | [random.md](random.md)                            |
 | `re`            | [re.md](re.md)                                    |
 | `shlex`         | [modules.md](modules.md#vendored-cpython-modules) |
 | `stat`          | [modules.md](modules.md#vendored-cpython-modules) |
 | `statistics`    | [statistics.md](statistics.md)                    |
+| `string`        | [string.md](string.md)                            |
 | `sys`           | [sys.md](sys.md)                                  |
 | `textwrap`      | [modules.md](modules.md#vendored-cpython-modules) |
 | `this`          | [modules.md](modules.md#vendored-cpython-modules) |
 | `time`          | [time.md](time.md)                                |
 | `token`         | [modules.md](modules.md#vendored-cpython-modules) |
 | `tomllib`       | [tomllib.md](tomllib.md)                          |
+| `types`         | [types.md](types.md)                              |
 | `typing`        | [typing.md](typing.md)                            |
 | `unicodedata`   | [unicodedata.md](unicodedata.md)                  |
 
 Many of these modules implement a subset of their CPython API.
-`colorsys`, `heapq`, `io`, `keyword`, `shlex`, `stat`, `textwrap`, `this` and `token` run vendored CPython source.
+`colorsys`, `difflib`, `fnmatch`, `heapq`, `html`, `io`, `keyword`, `operator`, `quopri`, `shlex`, `stat`, `string`, `textwrap`, `this`, `token` and `types` run vendored CPython source.
 `itertools` implements every exported name, and `hashlib` implements every guaranteed algorithm.
-`tomllib` and `fnmatch` implement all their public names.
-The absent names are missing from the module namespace rather than stubbed, so they fail type checking as well as
-raising `AttributeError` at runtime.
+`tomllib` implements all its public names.
+Absent names raise `AttributeError` at runtime and generally fail type checking too.
 
-Notably absent: `enum`, `contextlib`, `string`, `struct`, `operator`,
+Notably absent: `enum`, `contextlib`, `struct`,
 `inspect`, `logging`, `traceback`, `uuid`, `urllib`.
 Some of those are absent by design — `socket`, `subprocess`, `multiprocessing`, `threading` and `ctypes` would breach
 the sandbox — and others are simply not implemented yet.
@@ -150,15 +161,12 @@ Each links to the page that owns it, which is where the full account lives:
     ([assert.md](assert.md)).
 - **`enumerate`, `zip` and `reversed` are eager**, not lazy.
     So `enumerate(itertools.count())` runs until a resource limit trips ([builtins.md](builtins.md)).
-    `map` and `filter` are lazy, but synchronous consumers such as `list()` cannot suspend in their callbacks
-    ([iter.md](iter.md)).
+    `map` and `filter` are lazy. Their callbacks can suspend when driven by `list()` or `for`.
+    `sorted()` runs those callbacks synchronously ([iter.md](iter.md)).
 - **`re` is backed by Rust's `fancy-regex`**, not CPython's engine.
     The implemented functions accept `str` and `bytes`, but `finditer` returns a list ([re.md](re.md)).
-- **Only the class dunders listed above are dispatched.** `__len__` raises
-    `TypeError` as if undefined, while in-place arithmetic dunders are skipped in favor of binary arithmetic
-    (`@=` uses the binary `@` protocol).
-    `__bool__` and the `__getattr__` family are ignored silently, so an instance is always truthy
-    ([classes.md](classes.md)).
+- **Only the class dunders listed above are dispatched.** Augmented assignment uses binary arithmetic instead of in-place dunders.
+    The `__getattr__` family is ignored silently ([classes.md](classes.md)).
 - **There is no event loop inside the sandbox.** `async` / `await` work, and `asyncio` exposes `run`, `gather`,
     `create_task`, `wait`, `sleep`, `Task`, `InvalidStateError` and the three `wait` constants; everything else
     does not exist ([asyncio.md](asyncio.md)).

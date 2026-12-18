@@ -611,6 +611,8 @@ make test-memory-model-checks Run rust tests with memory-model-checks enabled - 
 make test-ref-count-return Run rust tests with ref-count-return enabled
 make test-cases           Run Monty's test cases on both interpreters
 make test-cpython         Type-check and run the enabled upstream CPython suites
+make test-pydantic        Run the pinned upstream Pydantic cases on Monty and stock CPython pytest
+make prepare-pydantic-tests  Recreate the pristine reference and patched sandbox trees for test-pydantic
 make test-type-checking   Run rust tests on monty-type-checking
 make pytest               Run Python tests with pytest
 make test-py              Build the python package (debug profile) and run tests
@@ -1184,7 +1186,11 @@ The list of stdlib modules in `docs/limitations/index.md` must be updated if a n
     `make test-js` applies the TypeScript check.
 - `make docs` builds the site with `--strict`, which fails on a broken internal link or a
     page missing from the nav. `make docs-serve` previews it. Both first run
-    `make generate-api-docs`, which writes the gitignored `docs/api/rust/` pages; CI's
+    `make generate-api-docs`, which writes the gitignored `docs/api/rust/` pages.
+    It runs [`rustdoc-markdown`](https://github.com/pydantic/rustdoc-markdown), which
+    `.rustdoc-markdown.toml` configures. Install the tool with
+    `cargo install --locked --git https://github.com/pydantic/rustdoc-markdown`, then the nightly it
+    needs with `rustup toolchain install "$(rustdoc-markdown --toolchain)" --profile minimal`. CI's
     `publish-docs` job publishes those with `docs/` to the `docs-source` branch that
     pydantic.dev reads, and `make docs-dev` previews this checkout in a sibling
     `unified-docs` checkout.

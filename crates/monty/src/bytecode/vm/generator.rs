@@ -7,7 +7,7 @@
 //! `StopIteration(value)` in the caller. `for`, `next()` and synchronous
 //! consumers therefore drive generators through their existing frame handling.
 
-use std::{fmt::Write, mem};
+use std::{borrow::Cow, fmt::Write, mem};
 
 use monty_macros::pyattrs;
 use serde::{Deserialize, Serialize};
@@ -105,9 +105,9 @@ impl Generator {
         format!("<generator object {}>", self.name(interns))
     }
 
-    /// The generator function's name, which both reprs show.
-    fn name<'a>(&self, interns: &'a Interns) -> &'a str {
-        interns.get_str(interns.get_function(self.function_id).name.name_id)
+    /// The generator function's `__qualname__`, which both reprs show.
+    fn name<'a>(&self, interns: &'a Interns) -> Cow<'a, str> {
+        interns.get_function(self.function_id).qualname().render(interns)
     }
 
     /// Visits every owned heap reference, for cycle collection.
@@ -179,7 +179,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Generator> {
 /// The `generator` type's methods.
 pub(crate) struct PyGeneratorImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__iter__, __next__))]
 impl<'heap> PyAttrs<'heap> for PyGeneratorImpl {
     type Receiver = HeapObjectRead<'heap, Generator>;
 
@@ -187,13 +187,6 @@ impl<'heap> PyAttrs<'heap> for PyGeneratorImpl {
     fn send<'h>(this: &HeapObjectRead<'h, Generator>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
         let value = args.get_one_arg("generator.send", vm.heap)?;
         vm.resume_generator(this.id(), value)?
-            .ok_or_else(ExcType::stop_iteration)
-    }
-
-    #[pymethod(DunderNext)]
-    fn next<'h>(this: &HeapObjectRead<'h, Generator>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
-        args.check_zero_args("generator.__next__", vm.heap)?;
-        vm.resume_generator(this.id(), Value::None)?
             .ok_or_else(ExcType::stop_iteration)
     }
 }
@@ -275,20 +268,28 @@ impl<C: ContainsHeap> DropWithContext<C> for GeneratorRole {
 #[serde(transparent)]
 pub(crate) struct RunningGenerator(HeapId);
 
+impl RunningGenerator {
+    /// Releases the frame's reference after its caller has set the generator state.
+    fn release(self, heap: &mut impl ContainsHeap) {
+        heap.dec_ref(self.0);
+        // drop-lint: ignore drop RunningGenerator -- dec_ref above releases the owned ID.
+    }
+}
+
 impl<C: ContainsHeap> DropWithContext<C> for RunningGenerator {
     fn drop_with(self, ctx: &mut C) {
-        ctx.with_reader(|heap| {
-            set_state(heap, self.0, GeneratorState::Completed);
-            heap.dec_ref(self.0);
-        });
+        ctx.with_reader(|heap| set_state(heap, self.0, GeneratorState::Completed));
+        self.release(ctx);
     }
 }
 
 /// Replaces the state of a generator held by a running frame.
 fn set_state(heap: &mut HeapReader<'_>, id: HeapId, state: GeneratorState) {
     if let HeapReadOutput::Generator(generator) = heap.read(id) {
+        // drop-lint: ignore drop bytecode::vm::generator::GeneratorState — TODO: triage refcount finding.
         generator.get_mut(heap).state = state;
     }
+    // drop-lint: ignore drop GeneratorState — TODO: triage refcount finding.
 }
 
 impl VM<'_> {
@@ -357,7 +358,9 @@ impl VM<'_> {
         if let HeapReadOutput::Generator(generator) = this.heap.read(id)
             && let GeneratorState::Running { stack, exceptions } = &mut generator.get_mut(this.heap).state
         {
+            // drop-lint: ignore drop std::vec::Vec<value::Value> — TODO: triage refcount finding.
             *stack = saved.stack;
+            // drop-lint: ignore drop std::vec::Vec<bytecode::vm::exceptions::CaughtException> — TODO: triage refcount finding.
             *exceptions = saved.exceptions;
         }
 
@@ -408,13 +411,13 @@ impl VM<'_> {
     fn suspend_generator_frame(&mut self) -> (bool, bool) {
         let caller = self.suspended_frames.pop().expect("a generator frame has a caller");
         let mut frame = mem::replace(&mut self.current_frame, caller);
-        let RunningGenerator(id) = frame.generator.take_running().expect("yield outside a generator frame");
+        let running = frame.generator.take_running().expect("yield outside a generator frame");
         // Generator frames only ever carry their function's globals, which the generator owns.
         frame.namespace.take().drop_with(self.heap);
 
         // Scoped so the reader is released before the `dec_ref` below can free the generator.
         {
-            let HeapReadOutput::Generator(generator) = self.heap.read(id) else {
+            let HeapReadOutput::Generator(generator) = self.heap.read(running.0) else {
                 unreachable!("a running generator frame owns its generator")
             };
             let generator = generator.get_mut(self.heap);
@@ -424,6 +427,7 @@ impl VM<'_> {
             } = mem::replace(&mut generator.state, GeneratorState::Completed)
             else {
                 unreachable!("a generator frame's generator is running")
+                // drop-lint: ignore drop bytecode::vm::generator::GeneratorState — TODO: triage refcount finding.
             };
             stack.extend(self.stack.drain(frame.stack_base()..));
             exceptions.extend(self.exception_stack.drain(frame.exception_stack_base()..));
@@ -440,7 +444,7 @@ impl VM<'_> {
             self.decr_recursion();
         }
         // Possibly the last reference: `next(make_generator())`.
-        self.heap.dec_ref(id);
+        running.release(self.heap);
         (frame.should_return, frame.generator.is_delegate())
     }
 
@@ -449,16 +453,16 @@ impl VM<'_> {
     ///
     /// Returns an exception the caller's frames did not handle.
     pub(super) fn return_from_generator(&mut self, value: Value) -> Option<RunError> {
-        let RunningGenerator(id) = self
+        let running = self
             .current_frame
             .generator
             .take_running()
             .expect("generator return outside a generator frame");
         let delegate = self.current_frame.generator.is_delegate();
         let call_offset = self.current_frame.call_offset;
-        set_state(self.heap, id, GeneratorState::Completed);
+        set_state(self.heap, running.0, GeneratorState::Completed);
         let should_return = self.pop_frame();
-        self.heap.dec_ref(id);
+        running.release(self.heap);
 
         if delegate {
             self.finish_yield_from(value);

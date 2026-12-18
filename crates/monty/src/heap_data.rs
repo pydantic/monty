@@ -125,6 +125,8 @@ macro_rules! heap_payloads {
             DictValueIterator(inline $crate::types::DictValueIterator),
             /// A `set_iterator` object.
             SetIterator(inline $crate::types::SetIterator),
+            /// Indexes a user sequence until exhaustion.
+            SequenceIterator(inline $crate::types::iter::SequenceIterator),
             /// A `callable_iterator` object from `iter(callable, sentinel)`.
             CallableIterator(inline $crate::types::callable_iterator::CallableIterator),
             /// A lazy `map` or `filter`, retaining its callback and source iterators.
@@ -186,6 +188,8 @@ macro_rules! heap_payloads {
             Union(inline $crate::types::Union),
             /// An `annotationlib.ForwardRef`, also the stringifier a `FORWARDREF` evaluation composes.
             ForwardRef(boxed $crate::types::ForwardRef),
+            /// A `pydantic.TypeAdapter` and its validator arena.
+            TypeAdapter(boxed $crate::types::TypeAdapter),
             /// A `random.Random` generator instance.
             Random(boxed $crate::types::Random),
             /// A `functools.lru_cache` / `functools.cache` wrapper.
@@ -290,6 +294,7 @@ impl HeapData {
             | Self::DictItemIterator(_)
             | Self::DictValueIterator(_)
             | Self::SetIterator(_)
+            | Self::SequenceIterator(_)
             | Self::CallableIterator(_)
             | Self::MapFilter(_)
             | Self::Generator(_)
@@ -303,6 +308,7 @@ impl HeapData {
             | Self::GenericAlias(_)
             | Self::Union(_)
             | Self::ForwardRef(_)
+            | Self::TypeAdapter(_)
             | Self::LruCache(_)
             | Self::Csv(_) => true,
             // Leaf types, plus iterators whose heap refs only point at leaves and so
@@ -387,6 +393,7 @@ impl HeapData {
             Self::GenericAlias(_) => Type::GenericAlias,
             Self::Union(_) => Type::Union,
             Self::ForwardRef(_) => Type::ForwardRef,
+            Self::TypeAdapter(_) => Type::TypeAdapter,
             Self::LruCache(_) => Type::LruCacheWrapper,
             Self::DictKeysView(_) => Type::DictKeys,
             Self::DictItemsView(_) => Type::DictItems,
@@ -437,6 +444,7 @@ impl HeapData {
             Self::DictItemIterator(_) => Type::DictItemIterator,
             Self::DictValueIterator(_) => Type::DictValueIterator,
             Self::SetIterator(_) => Type::SetIterator,
+            Self::SequenceIterator(_) => Type::SequenceIterator,
             Self::CallableIterator(_) => Type::CallableIterator,
             Self::MapFilter(iter) => iter.py_type(),
             Self::Generator(_) => Type::WalkGenerator,
@@ -590,10 +598,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Closure> {
         Ok(Some(hash_func_id(self.get(vm.heap).func_id)))
     }
 
-    fn py_bool(&self, _: &mut VM<'h>) -> RunResult<bool> {
-        Ok(true)
-    }
-
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _: &mut LazyHeapSet) -> RunResult<()> {
         let func_id = self.get(vm.heap).func_id;
         Ok(vm.interns.get_function(func_id).py_repr_fmt(f, vm.interns, 0)?)
@@ -640,10 +644,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, FunctionDefaults> {
 
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         Ok(Some(hash_func_id(self.get(vm.heap).func_id)))
-    }
-
-    fn py_bool(&self, _: &mut VM<'h>) -> RunResult<bool> {
-        Ok(true)
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _: &mut LazyHeapSet) -> RunResult<()> {

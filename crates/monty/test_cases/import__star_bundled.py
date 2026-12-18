@@ -104,7 +104,7 @@ IMPLEMENTED = [
     ),
     ('dataclasses', dataclasses, ['FrozenInstanceError', 'MISSING', 'dataclass', 'field', 'is_dataclass']),
     ('datetime', datetime, ['date', 'datetime', 'time', 'timedelta', 'timezone']),
-    ('fnmatch', fnmatch, ['filter', 'fnmatch', 'fnmatchcase', 'translate']),
+    ('fnmatch', fnmatch, ['filter', 'filterfalse', 'fnmatch', 'fnmatchcase', 'translate']),
     ('functools', functools, ['cache', 'lru_cache', 'partial', 'reduce']),
     (
         'hashlib',

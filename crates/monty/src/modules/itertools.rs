@@ -14,7 +14,7 @@ use crate::{
     bytecode::VM,
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    heap::{DropGuard, DropWithContext, HEAP_ENTRY_SIZE, HeapRead},
+    heap::{DropGuard, DropWithContext, HEAP_ENTRY_SIZE, HeapObjectRead},
     intern::StaticStrings,
     modules::ModuleFunctions,
     py_attrs::PyAttrs,
@@ -103,9 +103,9 @@ pub(crate) fn call(vm: &mut VM<'_>, function: ItertoolsFunctions, args: ArgValue
 /// The chain namespace also exposes its factory as a callable value.
 pub(crate) struct PyChainImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__iter__, __next__))]
 impl<'h> PyAttrs<'h> for PyChainImpl {
-    type Receiver = HeapRead<'h, ItertoolsIter>;
+    type Receiver = HeapObjectRead<'h, ItertoolsIter>;
 
     #[pyvalue(FromIterable)]
     fn from_iterable(_vm: &mut VM<'_>) -> Value {

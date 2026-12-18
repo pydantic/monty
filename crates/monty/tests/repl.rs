@@ -565,6 +565,14 @@ fn repl_dump_load_preserves_heap_aliasing() {
 }
 
 #[test]
+fn mismatched_progress_accessor_discards_the_suspended_stack() {
+    let (repl, _) = init_repl("");
+    let progress = repl.feed_start("([1], ext_fn())", vec![], PrintWriter::Stdout).unwrap();
+    assert!(matches!(progress, ReplProgress::FunctionCall(_)));
+    assert!(progress.into_complete().is_none());
+}
+
+#[test]
 fn repl_start_external_call_resumes_to_updated_repl() {
     let (repl, init_output) = init_repl("");
     assert_eq!(init_output, MontyObject::none());
@@ -1911,7 +1919,7 @@ class Iterator:
 #[test]
 fn repl_native_iteration_needs_no_additional_frame() {
     let (mut repl, _) = init_repl(
-        "def consume():\n    it = iter([42])\n    assert next(it) == 42\n    assert next(it, None) is None\n    assert [x for x in map(abs, range(-2, 1))][0] == 2\n    assert list(map(abs, [-1]))[0] == 1\n    assert [x for x in filter(None, [0, 1])][0] == 1\n    assert len(list(filter(None, [[], [1]]))) == 1\n    return 42",
+        "def consume():\n    it = iter([42])\n    assert next(it) == 42\n    assert next(it, None) is None\n    assert [x for x in map(abs, range(-2, 1))][0] == 2\n    assert list(iter([1]))[0] == 1\n    assert [x for x in filter(None, [0, 1])][0] == 1\n    assert len(list(iter(range(1)))) == 1\n    return 42",
     );
     *repl.tracker_mut() = ResourceTracker::new(ResourceLimits::default().max_recursion_depth(1));
     assert_eq!(feed_run_print(&mut repl, "consume()").unwrap(), MontyObject::int(42));
@@ -2405,6 +2413,44 @@ point.boom",
         ~~~~~~~
     PermissionError: no lookups
     "#);
+}
+
+/// The argument can install an eager attribute after a lazy host method has been selected.
+#[test]
+fn argument_cannot_replace_selected_host_method() {
+    let code = "def replace():\n point.method = lambda x: 99\n return 5\npoint.method(replace())";
+    let repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    let progress = repl
+        .feed_start(code, vec![("point".to_owned(), host_point())], PrintWriter::Disabled)
+        .unwrap();
+    let call = progress.into_function_call().expect("selected the lazy host method");
+    assert_eq!(call.function_name, "method");
+    assert_eq!(call.object_id, Some(MontyUuid::from_u128(42)));
+    let (mut repl, _) = call
+        .resume(MontyObject::none(), PrintWriter::Disabled)
+        .unwrap()
+        .into_complete()
+        .unwrap();
+    assert_eq!(
+        repl.feed_run("point.method(0)", vec![], PrintWriter::Disabled).unwrap(),
+        MontyObject::int(99)
+    );
+}
+
+#[test]
+fn annotated_host_method_uses_origin_class_id() {
+    let repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+    let progress = repl
+        .feed_start(
+            "from typing import Annotated\nAnnotated[Point, 'metadata'].method(5)",
+            vec![("Point".to_owned(), host_point_type(vec![]))],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+    let call = progress.into_function_call().expect("selected the lazy class method");
+    assert_eq!(call.function_name, "method");
+    assert_eq!(call.object_id, Some(MontyUuid::from_u128(7)));
+    assert_eq!(call.args.args().collect::<Vec<_>>(), vec![MontyObject::int(5)]);
 }
 
 /// A host-defined `Point` instance with lazy attributes, for lookup tests.
@@ -3559,5 +3605,110 @@ fn resume_pending_in_turn_keeps_the_turn_clock() {
     assert!(
         second < first,
         "a new turn should restart the clock: {second:?} >= {first:?}"
+    );
+}
+
+#[test]
+fn list_iterator_survives_dumps() {
+    let (repl, _) = init_repl(SUSPENDABLE_ITERATOR);
+    let progress = repl.feed_start("list(source)", vec![], PrintWriter::Disabled).unwrap();
+    let (_, value) = resume_iteration_events(
+        progress,
+        [
+            ("iter", vec![]),
+            ("next", vec![1]),
+            ("next", vec![2]),
+            ("next", vec![3]),
+            ("next", vec![4]),
+        ],
+    );
+    assert_eq!(value, MontyObject::list([1, 2, 3].into_iter().map(MontyObject::int)));
+}
+
+#[test]
+fn tuple_iterator_survives_dumps() {
+    let (repl, _) = init_repl(SUSPENDABLE_ITERATOR);
+    let progress = repl.feed_start("tuple(source)", vec![], PrintWriter::Disabled).unwrap();
+    let (_, value) = resume_iteration_events(
+        progress,
+        [
+            ("iter", vec![]),
+            ("next", vec![1]),
+            ("next", vec![2]),
+            ("next", vec![3]),
+            ("next", vec![4]),
+        ],
+    );
+    assert_eq!(value, MontyObject::tuple([1, 2, 3].into_iter().map(MontyObject::int)));
+}
+
+#[test]
+fn collection_constructors_survive_dumps() {
+    for (expression, expected) in [
+        ("set(source)", "{1, 2, 3}"),
+        ("frozenset(source)", "frozenset({1, 2, 3})"),
+        ("bytes(source)", r"b'\x01\x02\x03'"),
+        ("collections.deque(source, 2)", "collections.deque([2, 3], 2)"),
+        ("collections.Counter(source)", "{1: 1, 2: 1, 3: 1}"),
+        ("dict((str(x), x) for x in source)", "{'1': 1, '2': 2, '3': 3}"),
+        (
+            "collections.defaultdict(int, ((str(x), x) for x in source))",
+            "{'1': 1, '2': 2, '3': 3}",
+        ),
+    ] {
+        let setup = format!("import collections\n{SUSPENDABLE_ITERATOR}");
+        let (repl, _) = init_repl(&setup);
+        let progress = repl
+            .feed_start(
+                &format!("result = {expression}\nassert result == {expected}, result"),
+                vec![],
+                PrintWriter::Disabled,
+            )
+            .unwrap();
+        resume_iteration_events(
+            progress,
+            [
+                ("iter", vec![]),
+                ("next", vec![1]),
+                ("next", vec![2]),
+                ("next", vec![3]),
+                ("next", vec![4]),
+            ],
+        );
+    }
+}
+
+#[test]
+fn native_iterable_sources_need_no_collection_frame() {
+    let (mut repl, _) = init_repl(
+        r"
+import collections
+import io
+import itertools
+mapping = {'a': 1, 'b': 2}
+assert collections.Counter(collections.Counter(a=3))['a'] == 3
+assert collections.Counter(collections.defaultdict(int, a=3))['a'] == 3
+sources = [
+    collections.Counter(mapping),
+    collections.defaultdict(int, mapping),
+    mapping.keys(),
+    mapping.values(),
+    mapping.items(),
+    io.StringIO('a\nb\n'),
+    io.BytesIO(b'a\nb\n'),
+    itertools.combinations('abc', 2),
+    itertools.combinations_with_replacement('ab', 2),
+    itertools.permutations('abc', 2),
+    itertools.product('ab', repeat=2),
+]
+",
+    );
+    assert_eq!(
+        feed_run_print(&mut repl, "[len(list(source)) for source in sources]").unwrap(),
+        MontyObject::list([2, 2, 2, 2, 2, 2, 2, 3, 3, 6, 4].into_iter().map(MontyObject::int))
+    );
+    assert_eq!(
+        to_value(&repl).unwrap()["interns"]["frozen_functions"],
+        serde_json::json!({})
     );
 }

@@ -65,9 +65,23 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
         self.py_type(vm).name(vm.heap, vm.interns)
     }
 
-    /// Returns the length, or `Ok(None)` for types without `len()`.
-    fn py_len(&self, _vm: &VM<'h>) -> RunResult<Option<usize>> {
+    /// Returns a possibly suspendable length, or `None` when unsized.
+    /// The completed result must be a validated nonnegative `Value::Int`.
+    fn py_len_impl(&self, _vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         Ok(None)
+    }
+
+    /// Resolves a length for native consumers that cannot suspend.
+    fn py_len_impl_sync(&self, vm: &mut VM<'h>) -> RunResult<Option<i64>> {
+        self.py_len_impl(vm)?
+            .map(|result| match result.require_synchronous(vm)? {
+                Value::Int(length) => Ok(length),
+                other => {
+                    other.drop_with(vm);
+                    unreachable!("length protocol returns a validated integer")
+                }
+            })
+            .transpose()
     }
 
     /// Computes the hash for this Python value, used for dict and set keys.
@@ -111,12 +125,22 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
         }
     }
 
-    /// Returns the truthiness of the value following Python semantics.
-    ///
-    /// Container types should typically report `false` when empty. Truth
-    /// testing may raise, notably for Python 3.14's `NotImplemented` singleton.
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(self.py_len(vm)? != Some(0))
+    /// Returns a possibly suspendable truth test, completing with `Value::Bool`.
+    /// Defaults to testing the synchronous length, or true if there is no length.
+    /// Types with a suspendable length must override this to resume the truth test.
+    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        Ok(CallResult::Value(Value::Bool(self.py_len_impl_sync(vm)? != Some(0))))
+    }
+
+    /// Resolves truthiness for native consumers that cannot suspend.
+    fn py_bool_sync(&self, vm: &mut VM<'h>) -> RunResult<bool> {
+        match self.py_bool(vm)?.require_synchronous(vm)? {
+            Value::Bool(truth) => Ok(truth),
+            other => {
+                other.drop_with(vm);
+                unreachable!("truth protocol returns a validated bool")
+            }
+        }
     }
 
     /// Writes Python's identity-bearing default object representation.
@@ -156,10 +180,8 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     /// Returns the Python `repr()` as a resource-tracked Rust string.
     fn py_repr_string(&self, vm: &mut VM<'h>) -> RunResult<String> {
         let mut out = StringBuilder::new(vm.heap.tracker());
-        let result = self.py_repr_fmt(&mut out, vm, &mut LazyHeapSet::default());
-        let text = out.finish_raw()?;
-        result?;
-        Ok(text)
+        out.push_with(|out| self.py_repr_fmt(out, vm, &mut LazyHeapSet::default()))?;
+        out.finish_raw()
     }
 
     /// Returns the Python `str()` string for this value.
@@ -174,12 +196,19 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     /// (`list indices must be integers`, `cannot be interpreted as an integer`,
     /// `slice indices must be...`), which is why it is not raised here.
     ///
-    /// The returned value is always a real `int` (`Int`/`InternLongInt`/heap `LongInt`),
+    /// The completed result is a real `int` (`Int`/`InternLongInt`/heap `LongInt`),
     /// with `bool` normalized to `Int`, so a caller may narrow it without
     /// re-entering the protocol. Out-of-range policy stays with the caller,
     /// since `as_int` and `as_index` disagree on it.
-    fn py_index_impl(&self, _vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+    fn py_index_impl(&self, _vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         Ok(None)
+    }
+
+    /// Resolves index conversion for native consumers that cannot suspend.
+    fn py_index_impl_sync(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        self.py_index_impl(vm)?
+            .map(|result| result.require_synchronous(vm))
+            .transpose()
     }
 
     /// Python absolute value (`__abs__`); `None` means the operation is absent.
@@ -652,6 +681,13 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     /// A type overriding `py_next` must return `true` or its instances will be rejected.
     fn py_is_iterator(&self, _vm: &VM<'h>) -> bool {
         false
+    }
+
+    /// Items an iterator has left to yield, or `0` when unbounded or unknown.
+    ///
+    /// Drives preallocation only, so it must never over-report (see `checked_preallocation_hint`).
+    fn py_length_hint(&self, _vm: &VM<'h>) -> usize {
+        0
     }
 
     /// Invokes `__iter__`; use `Value::py_iter` to also validate a user method's eventual result.

@@ -2,18 +2,19 @@
 
 use std::cmp::Ordering;
 
-use super::VM;
+use super::{CallResult, VM};
 use crate::{
     defer_drop,
     exception_private::{RunError, RunResult},
     expressions::CmpOperator,
-    types::long_int::i64_cmp_f64,
+    heap::HeapReadOutput,
+    truthiness::call_not,
+    types::{PyTrait, long_int::i64_cmp_f64},
     value::Value,
 };
 
 impl VM<'_> {
-    /// Evaluates a comparison as a boolean without consuming its operands.
-    /// Fused asserts truth-test rich results exactly as an ordinary branch does.
+    /// Evaluates a comparison as a boolean for consumers that cannot suspend.
     #[inline]
     pub(crate) fn cmp_values(&mut self, op: CmpOperator, lhs: &Value, rhs: &Value) -> RunResult<bool> {
         match op {
@@ -45,19 +46,57 @@ impl VM<'_> {
         };
         let result = compare(ordering);
 
+        // drop-lint: ignore drop value::Value — Both matched stack operands are immediate.
         self.stack[len - 2] = Value::Bool(result);
+        // drop-lint: allow Vec::truncate value::Value -- The matched right operand is an immediate int or float.
         self.stack.truncate(len - 1);
         true
     }
 
-    /// Pops two operands and preserves rich comparison results; identity and
-    /// membership are always boolean. The const operand specializes each opcode.
+    /// The truth test implied by the default `__ne__` can suspend independently of `__eq__`.
+    pub(super) fn compare_ne(&mut self) -> RunResult<CallResult> {
+        if self.compare_numeric(|ordering| ordering != Some(Ordering::Equal)) {
+            return Ok(CallResult::Value(self.pop()));
+        }
+        let this = self;
+        let rhs = this.pop();
+        defer_drop!(rhs, this);
+        let lhs = this.pop();
+        defer_drop!(lhs, this);
+        lhs.py_rich_ne_call(rhs, this)
+    }
+
+    /// Truth-tests `__contains__` after dispatch, so its result's truth hook can suspend.
+    pub(super) fn compare_membership(&mut self, invert: bool) -> RunResult<CallResult> {
+        let this = self;
+        let container = this.pop();
+        defer_drop!(container, this);
+        let item = this.pop();
+        defer_drop!(item, this);
+        let raw = if let Some(HeapReadOutput::Instance(instance)) = container.read_heap(this) {
+            instance.contains_result(item, this)?
+        } else {
+            None
+        };
+        let result = match raw {
+            Some(result) => result,
+            None => Value::Bool(container.py_contains(item, this)?),
+        };
+        if invert {
+            call_not(result, this)
+        } else {
+            defer_drop!(result, this);
+            result.py_bool(this)
+        }
+    }
+
+    /// Pops two operands and preserves rich comparison results.
+    /// The const operand specializes each opcode.
     fn compare_op<const OP: u8>(&mut self) -> Result<(), RunError> {
         const { assert!(CmpOperator::from_repr(OP).is_some(), "invalid CmpOperator operand") };
         let op = CmpOperator::from_repr(OP).expect("invalid CmpOperator operand");
         let handled = match op {
             CmpOperator::Eq => self.compare_numeric(|ordering| ordering == Some(Ordering::Equal)),
-            CmpOperator::NotEq => self.compare_numeric(|ordering| ordering != Some(Ordering::Equal)),
             CmpOperator::Lt => self.compare_numeric(|ordering| ordering.is_some_and(Ordering::is_lt)),
             CmpOperator::LtE => self.compare_numeric(|ordering| ordering.is_some_and(Ordering::is_le)),
             CmpOperator::Gt => self.compare_numeric(|ordering| ordering.is_some_and(Ordering::is_gt)),
@@ -76,7 +115,6 @@ impl VM<'_> {
 
         let result = match op {
             CmpOperator::Eq => lhs.py_rich_eq(rhs, this)?,
-            CmpOperator::NotEq => lhs.py_rich_ne(rhs, this)?,
             CmpOperator::Lt => lhs.py_rich_lt(rhs, this)?,
             CmpOperator::LtE => lhs.py_rich_le(rhs, this)?,
             CmpOperator::Gt => lhs.py_rich_gt(rhs, this)?,
@@ -103,13 +141,10 @@ macro_rules! compare_opcodes {
 
 compare_opcodes! {
     compare_eq => Eq,
-    compare_ne => NotEq,
     compare_lt => Lt,
     compare_le => LtE,
     compare_gt => Gt,
     compare_ge => GtE,
     compare_is => Is,
     compare_is_not => IsNot,
-    compare_in => In,
-    compare_not_in => NotIn,
 }

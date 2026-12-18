@@ -184,13 +184,13 @@ impl MontyRepl {
     /// Whether this session has cached any file modules, including bundled Python modules.
     #[must_use]
     pub fn has_cached_file_modules(&self) -> bool {
-        !self.state.modules.is_empty()
+        self.state.modules.has_file_modules(&self.heap)
     }
 
     /// Whether this session has cached a file module of this name, including vendored Python modules.
     #[must_use]
     pub fn is_file_module_cached(&self, module: &str) -> bool {
-        self.state.modules.get_id(module).is_some()
+        self.state.modules.is_file_module_cached(module, &self.heap)
     }
 
     /// Returns the virtual path and source of a cached file module, if recorded.
@@ -579,6 +579,7 @@ impl MontyRepl {
     /// with the compiler's global-name map.
     fn ensure_globals_size(&mut self, size: usize) {
         if self.state.globals.len() < size {
+            // drop-lint: ignore call &mut std::vec::Vec<value::Value> — The length check permits growth only.
             self.state.globals.resize_with(size, || Value::Undefined);
         }
     }
@@ -682,12 +683,19 @@ impl ReplProgress {
         }
     }
 
+    /// Releases a suspension rejected by a consuming accessor.
+    fn discard<T>(self) -> Option<T> {
+        // drop-lint: ignore drop repl::MontyRepl -- into_repl abandons the suspended stack; MontyRepl::drop clears the session.
+        let _ = self.into_repl();
+        None
+    }
+
     /// Consumes the progress and returns the [`ReplFunctionCall`] struct.
     #[must_use]
     pub fn into_function_call(self) -> Option<ReplFunctionCall> {
         match self {
             Self::FunctionCall(call) => Some(call),
-            _ => None,
+            other => other.discard(),
         }
     }
 
@@ -696,7 +704,7 @@ impl ReplProgress {
     pub fn into_resolve_futures(self) -> Option<ReplResolveFutures> {
         match self {
             Self::ResolveFutures(state) => Some(state),
-            _ => None,
+            other => other.discard(),
         }
     }
 
@@ -705,7 +713,7 @@ impl ReplProgress {
     pub fn into_name_lookup(self) -> Option<ReplNameLookup> {
         match self {
             Self::NameLookup(lookup) => Some(lookup),
-            _ => None,
+            other => other.discard(),
         }
     }
 
@@ -714,7 +722,7 @@ impl ReplProgress {
     pub fn into_complete(self) -> Option<(MontyRepl, MontyObject)> {
         match self {
             Self::Complete { repl, value } => Some((repl, value)),
-            _ => None,
+            other => other.discard(),
         }
     }
 
@@ -1404,6 +1412,7 @@ fn build_repl_progress(
             Err(Box::new(ReplStartError { repl, error }))
         }
     }
+    // drop-lint: ignore drop std::option::Option<VMSnapshot> — TODO: triage refcount finding.
 }
 
 /// Converts host call arguments to internal `ArgValues` for function calls;

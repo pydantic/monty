@@ -13,6 +13,10 @@ use std::{
 
 use jiff::SignedDuration;
 use monty_macros::pyattrs;
+use monty_types::{MontyTimeDelta, ResourceTracker};
+use num_bigint::BigInt;
+use num_integer::Integer;
+use num_traits::{Signed, ToPrimitive, Zero};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 
 use crate::{
@@ -24,7 +28,9 @@ use crate::{
     heap::{Heap, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
     intern::StaticStrings,
     py_attrs::PyAttrs,
-    types::{LazyHeapSet, PyTrait, Tuple, Type, TypeRef, date, datetime, long_int, str::PyStr},
+    types::{
+        LazyHeapSet, PyTrait, Tuple, Type, TypeRef, date, datetime, long_int, numeric::float_exact_ratio, str::PyStr,
+    },
     value::Value,
 };
 
@@ -113,16 +119,32 @@ pub(crate) fn components(delta: &TimeDelta) -> (i32, i32, i32) {
     )
 }
 
+/// The host-value form of a timedelta: CPython's normalised `days`, `seconds` and `microseconds`.
+#[must_use]
+pub(crate) fn to_monty_timedelta(delta: &TimeDelta) -> MontyTimeDelta {
+    let (days, seconds, microseconds) = components(delta);
+    MontyTimeDelta {
+        days,
+        seconds,
+        microseconds,
+    }
+}
+
 /// Returns the duration as total microseconds.
 #[must_use]
 pub(crate) fn total_microseconds(delta: &TimeDelta) -> i128 {
     delta.0.as_micros()
 }
 
-/// Returns the duration as total whole seconds plus fractional microseconds.
-#[must_use]
-pub(crate) fn total_seconds(delta: &TimeDelta) -> f64 {
-    total_microseconds(delta) as f64 / (MICROSECONDS_PER_SECOND as f64)
+/// Divides two microsecond counts with a single rounding, as CPython's integer division does.
+///
+/// The caller has checked for a zero divisor. Keep the common case allocation-free when
+/// both counts are exactly representable as floats.
+pub(crate) fn microsecond_ratio(lhs: i128, rhs: i128, tracker: &ResourceTracker) -> RunResult<f64> {
+    if lhs.unsigned_abs() <= 1 << f64::MANTISSA_DIGITS && rhs.unsigned_abs() <= 1 << f64::MANTISSA_DIGITS {
+        return Ok(lhs as f64 / rhs as f64);
+    }
+    long_int::bigint_true_divide(&BigInt::from(lhs), &BigInt::from(rhs), tracker)
 }
 
 /// Returns total seconds only when exact (no microseconds), otherwise `None`.
@@ -169,6 +191,33 @@ pub(crate) fn div_microseconds_round_ties_even(total_microseconds: i128, divisor
     };
 
     if negative { -rounded } else { rounded }
+}
+
+/// Multiplies or divides a timedelta by a float, as CPython does.
+///
+/// The microsecond total is scaled by the float's exact integer ratio and rounded half
+/// to even, so `timedelta(microseconds=5) * 0.5` is two microseconds.
+fn scale_by_float(delta: &TimeDelta, factor: f64, divide: bool) -> RunResult<TimeDelta> {
+    let (ratio_numerator, exponent) = float_exact_ratio(factor)?;
+    let ratio_denominator = BigInt::from(1u8) << exponent;
+    let microseconds = BigInt::from(total_microseconds(delta));
+    let (numerator, denominator) = if divide {
+        (microseconds * ratio_denominator, ratio_numerator)
+    } else {
+        (microseconds * ratio_numerator, ratio_denominator)
+    };
+    if denominator.is_zero() {
+        return Err(ExcType::zero_division().into());
+    }
+    // The floored remainder takes the divisor's sign, so compare magnitudes against half.
+    let (quotient, remainder) = numerator.div_mod_floor(&denominator);
+    let rounded = match (remainder.abs() << 1u8).cmp(&denominator.abs()) {
+        Ordering::Greater => quotient + 1u8,
+        Ordering::Equal if quotient.is_odd() => quotient + 1u8,
+        _ => quotient,
+    };
+    let total = rounded.to_i128().ok_or_else(ExcType::overflow_c_int)?;
+    from_total_microseconds(total)
 }
 
 /// Builds a normalized timedelta from an arbitrary microsecond count.
@@ -406,8 +455,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TimeDelta> {
         }
     }
 
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(total_microseconds(self.get(vm.heap)) != 0)
+    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        Ok(CallResult::Value(Value::Bool(
+            total_microseconds(self.get(vm.heap)) != 0,
+        )))
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -485,6 +536,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TimeDelta> {
         let multiplier = match other {
             Value::Int(value) => i128::from(*value),
             Value::Bool(value) => i128::from(*value),
+            Value::Float(factor) => {
+                let result = scale_by_float(self.get(vm.heap), *factor, false)?;
+                return Ok(Some(Value::allocate(result, vm.heap)));
+            }
             _ => return Ok(None),
         };
         let total = total_microseconds(self.get(vm.heap))
@@ -501,13 +556,17 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TimeDelta> {
     fn py_truediv_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         // `td / td` is a plain ratio, so it yields a float rather than a duration.
         if let Some(rhs) = rhs_microseconds(other, vm)? {
-            let ratio = total_microseconds(self.get(vm.heap)) as f64 / rhs as f64;
+            let ratio = microsecond_ratio(total_microseconds(self.get(vm.heap)), rhs, vm.heap.tracker())?;
             return Ok(Some(Value::Float(ratio)));
         }
         let divisor = match other {
             Value::Int(0) | Value::Bool(false) => return Err(ExcType::zero_division().into()),
             Value::Int(value) => i128::from(*value),
             Value::Bool(true) => 1,
+            Value::Float(divisor) => {
+                let result = scale_by_float(self.get(vm.heap), *divisor, true)?;
+                return Ok(Some(Value::allocate(result, vm.heap)));
+            }
             _ => return Ok(None),
         };
         let total = total_microseconds(self.get(vm.heap));
@@ -582,7 +641,8 @@ impl<'heap> PyAttrs<'heap> for PyTimeDeltaImpl {
     ) -> RunResult<Value> {
         let td = *value.get(vm.heap);
         args.check_zero_args("timedelta.total_seconds", vm.heap)?;
-        Ok(Value::Float(total_seconds(&td)))
+        let seconds = microsecond_ratio(total_microseconds(&td), MICROSECONDS_PER_SECOND, vm.heap.tracker())?;
+        Ok(Value::Float(seconds))
     }
 
     #[pyvalue(Min)]

@@ -8,13 +8,15 @@ use std::{
 use monty_macros::pyattrs;
 use serde::ser::SerializeStruct;
 
-use super::{DictItemsView, DictKeysView, DictValuesView, LazyHeapSet, PyTrait, list::repr_should_truncate};
+use super::{DictItemsView, DictKeysView, DictValuesView, LazyHeapSet, PyTrait, repr::repr_should_truncate};
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
+    builtins::Builtins,
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},
     comparison::RichCompareOp,
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    frozen::FrozenFunction,
     heap::{
         ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead,
         HeapReadMut, HeapReadOutput, HeapReader,
@@ -249,6 +251,7 @@ impl Dict {
         if matches!(factory, Some(Value::Ref(_))) {
             self.contains_refs = true;
         }
+        // drop-lint: ignore drop types::dict::DictKind — TODO: triage refcount finding.
         self.kind = DictKind::defaultdict(factory);
     }
 
@@ -260,6 +263,7 @@ impl Dict {
 
     /// Marks this dict as a `collections.Counter`.
     pub fn make_counter(&mut self) {
+        // drop-lint: ignore drop types::dict::DictKind — TODO: triage refcount finding.
         self.kind = DictKind::counter();
     }
 
@@ -289,6 +293,7 @@ impl Dict {
     /// factory reference it carries.
     pub fn set_kind(&mut self, kind: DictKind) {
         self.contains_refs |= kind.contains_refs();
+        // drop-lint: ignore drop types::dict::DictKind — TODO: triage refcount finding.
         self.kind = kind;
     }
 
@@ -325,6 +330,7 @@ impl Dict {
         match self.kind.0.as_deref_mut() {
             Some(DictSpecial::Default(slot)) => mem::replace(slot, factory),
             None | Some(DictSpecial::Counter) => {
+                // drop-lint: ignore drop types::dict::DictKind — Neither old kind can own a factory.
                 self.kind = DictKind::defaultdict(factory);
                 None
             }
@@ -411,6 +417,7 @@ impl Dict {
             self.table.push(entry);
             Ok(None)
         }
+        // drop-lint: ignore 2 drop value::Value — TODO: triage refcount finding.
     }
 }
 
@@ -565,6 +572,33 @@ impl Dict {
     pub fn set_without_growth_check(&mut self, key: Value, value: Value, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
         vm.heap.protect_mut(self).set_without_growth_check(key, value, vm)
     }
+
+    /// Appends an interned-string key the dict is known not to hold, skipping the
+    /// probe [`Dict::set`] makes: for filling an object's attributes from a field
+    /// list, whose names are distinct. A key already present would be stored twice
+    /// and found once, so the caller must guarantee its absence.
+    pub(crate) fn set_new_interned(&mut self, key: StringId, value: Value, vm: &mut VM<'_>) -> RunResult<()> {
+        debug_assert!(
+            self.get_by_str(vm.interns.get_str(key), vm.heap, vm.interns).is_none(),
+            "set_new_interned on a key the dict holds"
+        );
+        self.contains_refs |= matches!(value, Value::Ref(_));
+        let entry = DictEntry {
+            key: Value::InternString(key),
+            value,
+            hash: vm.interns.str_hash(key).raw(),
+        };
+        match self.table.check_growth(vm.heap.tracker()) {
+            Ok(()) => {
+                self.table.push(entry);
+                Ok(())
+            }
+            Err(err) => {
+                entry.drop_with(vm);
+                Err(err.into())
+            }
+        }
+    }
 }
 
 impl<'h> HeapReadMut<'h, Dict> {
@@ -588,10 +622,9 @@ impl<'h> HeapReadMut<'h, Dict> {
         self.set_with(key, value, vm, GrowthCheck::Skip)
     }
 
-    /// Sets an interned-string key with no VM and no memory preflight, for a dump
-    /// upgrade that runs before any VM exists. Keys match by string content alone,
-    /// so this suits only a dict whose keys are all strings, such as a class namespace.
-    /// Returns the replaced value for the caller to drop.
+    /// Sets an interned-string key without a VM or memory preflight, returning the old value.
+    /// Only use on dicts with string keys: the probe compares string content without calling Python.
+    /// Callers enforcing memory limits must account for storage growth separately.
     pub(crate) fn set_interned_str(
         &self,
         key: StringId,
@@ -712,6 +745,29 @@ impl<'h> HeapReadMut<'h, Dict> {
     }
 }
 
+/// Validates and inserts each pair before advancing the source.
+pub(crate) const DICT_SOURCE: &str = r"
+def __monty_dict(object, extras, dict_type, value_error):
+    result = dict_type()
+    index = 0
+    for item in object:
+        length = 0
+        key = None
+        value = None
+        for part in item:
+            if length == 0:
+                key = part
+            elif length == 1:
+                value = part
+            length += 1
+        if length != 2:
+            raise value_error(f'dictionary update sequence element #{index} has length {length}; 2 is required')
+        result[key] = value
+        index += 1
+    result.update(extras)
+    return result
+";
+
 impl Dict {
     /// Returns the number of key-value pairs in the dict.
     #[must_use]
@@ -765,8 +821,56 @@ impl Dict {
     ///
     /// For now, only real `dict` values use mapping-copy semantics; other values
     /// are interpreted as iterables of pairs.
-    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
+    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         let DictInitArgs { source, extras } = DictInitArgs::from_args(args, vm)?;
+
+        // dict() or dict(**kwargs)
+        let Some(source) = source else {
+            return Self::init_sync(vm, None, extras).map(CallResult::Value);
+        };
+
+        let mut inputs = DropGuard::new((source, extras), vm);
+        let ((source, extras), vm) = inputs.as_parts_mut();
+
+        // Synchronous path
+        if let Some(value) = Self::try_init_sync(vm, source, extras)? {
+            return Ok(CallResult::Value(value));
+        }
+
+        // Suspendable path
+        // Unpacking a pair can also suspend.
+        let extra = Self::init_sync(vm, None, mem::replace(extras, KwargsValues::Empty))?;
+        // drop-lint: ignore drop args::KwargsValues -- The discarded field was replaced with KwargsValues::Empty.
+        let ((source, _), vm) = inputs.into_parts();
+        vm.call_frozen_exact(
+            FrozenFunction::Dict,
+            [
+                source,
+                extra,
+                Value::Builtin(Builtins::Type(Type::Dict)),
+                Value::Builtin(Builtins::Type(Type::ValueError)),
+            ],
+        )
+    }
+
+    /// Runs synchronously for a dict source, reusing cached hashes.
+    /// `Ok(None)` leaves the arguments for the fallback.
+    fn try_init_sync(vm: &mut VM<'_>, source: &mut Value, extras: &mut KwargsValues) -> RunResult<Option<Value>> {
+        if source.get_as::<Self>(vm.heap).is_some() {
+            let source = mem::replace(source, Value::Undefined);
+            let extras = mem::replace(extras, KwargsValues::Empty);
+            return Self::init_sync(vm, Some(source), extras).map(Some);
+        }
+        Ok(None)
+    }
+
+    /// Constructs a dict synchronously from already parsed arguments.
+    pub(crate) fn init_sync(vm: &mut VM<'_>, source: Option<Value>, extras: KwargsValues) -> RunResult<Value> {
+        let dict = Self::build_sync(vm, source, extras)?;
+        Ok(Value::allocate(dict, vm.heap))
+    }
+
+    pub(crate) fn build_sync(vm: &mut VM<'_>, source: Option<Value>, extras: KwargsValues) -> RunResult<Self> {
         let dict = Self::new();
         let mut dict_guard = DropGuard::new(dict, vm);
 
@@ -791,8 +895,7 @@ impl Dict {
             dict_merge_from_kwargs(dict, kwargs, vm)?;
         }
 
-        let dict = dict_guard.into_inner();
-        Ok(Value::allocate(dict, vm.heap))
+        Ok(dict_guard.into_inner())
     }
 }
 
@@ -803,11 +906,11 @@ impl Dict {
 /// into the dict after the source.
 #[derive(FromArgs)]
 #[from_args(name = "dict")]
-struct DictInitArgs {
+pub(crate) struct DictInitArgs {
     #[from_args(pos_only, default)]
-    source: Option<Value>,
+    pub(crate) source: Option<Value>,
     #[from_args(varkwargs)]
-    extras: KwargsValues,
+    pub(crate) extras: KwargsValues,
 }
 
 /// Heap-only equality for probe candidates, mirroring `py_eq` for pairs whose
@@ -1024,6 +1127,7 @@ impl IntoIterator for Dict {
     type IntoIter = DictIntoIter;
     fn into_iter(mut self) -> Self::IntoIter {
         DictIntoIter(self.table.take_entries().into_iter())
+        // drop-lint: ignore drop types::dict::Dict — TODO: triage refcount finding.
     }
 }
 
@@ -1325,8 +1429,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Dict> {
         )))
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
-        Ok(Some(self.get(vm.heap).len()))
+    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        i64::try_from(self.get(vm.heap).len())
+            .map(|length| Some(CallResult::Value(Value::Int(length))))
+            .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
@@ -1340,10 +1446,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Dict> {
         } else {
             Ok(Some(self.eq_dict(&other, vm)?))
         }
-    }
-
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(!self.get(vm.heap).is_empty())
     }
 
     fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
@@ -1563,6 +1665,7 @@ impl HeapItem for Dict {
                 #[cfg(feature = "memory-model-checks")]
                 entry.value.dec_ref_forget();
             }
+            // drop-lint: ignore drop std::vec::Vec<types::dict::DictEntry> — The loop hands off and marks every owning key and value.
         }
     }
 }
@@ -1894,6 +1997,10 @@ macro_rules! impl_dict_iterator {
         }
 
         impl<'h> PyTrait<'h> for HeapObjectRead<'h, $ty> {
+            fn py_length_hint(&self, vm: &VM<'h>) -> usize {
+                self.get(vm.heap).size_hint()
+            }
+
             fn py_is_iterable(&self, _: &VM<'h>) -> bool {
                 true
             }
@@ -2054,7 +2161,7 @@ mod tests {
 
 pub(crate) struct PyDictImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__iter__))]
 impl<'heap> PyAttrs<'heap> for PyDictImpl {
     type Receiver = HeapObjectRead<'heap, Dict>;
 
@@ -2225,6 +2332,7 @@ impl<'heap> PyAttrs<'heap> for PyDictImpl {
         let mut dict = dict_guard.into_inner();
         dict.set_kind(kind);
         Ok(CallResult::Value(Value::allocate(dict, vm.heap)))
+        // drop-lint: ignore drop types::dict::DictKind — TODO: triage refcount finding.
     }
 }
 

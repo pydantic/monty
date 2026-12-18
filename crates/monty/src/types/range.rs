@@ -168,11 +168,9 @@ impl Range {
 
         let new_step_i128 = self_step * slice_step;
         let new_start_i128 = self_start + i128::from(start) * self_step;
-
-        // The guarantee on `slice.indices` is that `stop` and `start` are at most
-        // `range_len` apart, so the subtraction won't overflow.
-        let num_elements = div_ceil(i128::from(stop) - i128::from(start), slice_step);
-        let new_stop_i128 = new_start_i128 + num_elements * new_step_i128;
+        // Like CPython, the stop is the slice's stop index mapped through the range,
+        // not rounded up to the next multiple of the new step.
+        let new_stop_i128 = self_start + i128::from(stop) * self_step;
 
         let new_step = i64::try_from(new_step_i128).map_err(|_| ExcType::overflow_c_ssize_t())?;
         let new_start = i64::try_from(new_start_i128).map_err(|_| ExcType::overflow_c_ssize_t())?;
@@ -224,8 +222,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Range> {
         Ok(CallResult::Value(RangeIterator::allocate(*self.get(vm.heap), vm)))
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
-        Ok(Some(self.get(vm.heap).len()))
+    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        i64::try_from(self.get(vm.heap).len_i128())
+            .map(|length| Some(CallResult::Value(Value::Int(length))))
+            .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
     fn py_getitem(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
@@ -306,8 +306,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Range> {
         Ok(Some(HashValue::new(hasher.finish())))
     }
 
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(!self.get(vm.heap).is_empty())
+    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        // A range can be truthy even when its length overflows.
+        Ok(CallResult::Value(Value::Bool(!self.get(vm.heap).is_empty())))
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -348,7 +349,7 @@ impl HeapItem for Range {
 
 pub(crate) struct PyRangeImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__iter__))]
 impl<'heap> PyAttrs<'heap> for PyRangeImpl {
     type Receiver = HeapObjectRead<'heap, Range>;
 
@@ -460,6 +461,10 @@ impl HeapItem for RangeIterator {
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, RangeIterator> {
+    fn py_length_hint(&self, vm: &VM<'h>) -> usize {
+        self.get(vm.heap).size_hint()
+    }
+
     fn py_is_iterable(&self, _: &VM<'h>) -> bool {
         true
     }

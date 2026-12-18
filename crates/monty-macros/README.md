@@ -129,7 +129,7 @@ Projects a struct into the `CallArgs` a host callback takes, reusing the `#[from
 
 ## `#[pyattrs]`
 
-Collects Python-visible functions on a namespace implementing `PyAttrs` inside `monty`.
+Registers methods, class values and instance attributes on a namespace implementing `PyAttrs` inside `monty`.
 The macro keeps their native bodies in an inherent implementation and generates `PyAttrs::TABLE`.
 The table contains enumerable entries and a lookup function generated from the same declarations.
 `TypeDef::attrs` registers each native namespace once.
@@ -138,6 +138,7 @@ Class methods receive the accessing class as a borrowed `TypeRef`; the caller ke
 Bases with different native payloads register a `TypeDef::subtype_call` adapter for their instance methods.
 
 Use `#[pyattrs(pytrait_adapters(__len__, __getitem__, __iter__))]` to expose selected `PyTrait` operations.
+Iterator types select both `__iter__` and `__next__`.
 The macro binds positional arguments and borrows single operands. Item assignment takes ownership of its key and value.
 The sequence adapters handle length, ordering, concatenation and repetition for `list` and `str`.
 In-place operations return the mutated receiver.
@@ -150,7 +151,18 @@ The attribute annotations are:
   Inherited methods are registered only on their defining base; MRO lookup supplies the owner for receiver validation.
 - `#[pyclassmethod(Fromkeys)]` registers `(StaticStrings, TypeRef, ArgValues, &mut VM) -> RunResult<CallResult>`.
   The adapter supplies the registered key and bound class, including calls through instances.
+- `#[pystaticmethod(Maketrans)]` receives only `ArgValues` and `&mut VM`, whether called on a class or an instance.
+  It can return `RunResult<Value>` or `RunResult<CallResult>`.
+  For `__new__`, the caller supplies the class as the first positional argument.
 - `#[pyvalue(Min)]` registers `(&mut VM) -> Value`.
+- `#[pyget(Prec)]` registers a getter taking `(Receiver, &mut VM)` and returning `Value` or `RunResult<Value>`.
+  Class access returns a `getset_descriptor` by default.
+  Use `member` for a `member_descriptor` or `instance_only` to omit the class descriptor.
+- `#[pyget(Prec, set = set_prec)]` registers a writable attribute.
+  The setter takes `(Receiver, Value, &mut VM)` and returns `()` or `RunResult<()>`.
+  It must store or release the incoming value on every path.
+
+Getters and setters run synchronously.
 
 `Receiver` declares the view borrowed from `PyValue`:
 `HeapRead<'heap, T>`, `HeapReadMut<'heap, T>`, `HeapObjectRead<'heap, T>`,
@@ -160,11 +172,13 @@ Heap methods can take `&HeapRead`, `&HeapReadMut`, or `&HeapObjectRead`; existin
 String, bytes, and integer handlers take shared references to their logical views.
 In particular, integer handlers use `PyInt` to cover both small and heap integers; an `i64` receiver is unsupported.
 Immediate float and bool receivers are passed by value.
+Tables shared by native types with different payloads can use `PyValue<'heap>` as the receiver.
 An incompatible native view raises `TypeError` and releases the arguments.
 
 Rust resolves the trait path, including aliases, and checks handler signatures and receiver type arguments.
 The macro selects the receiver projection and checks duplicate attribute keys.
-Conditional registrations are rejected because a table entry and its handler must have the same availability.
+Use `#[cfg]`, not `#[cfg_attr]`, for conditional registrations.
+The setter must be available whenever the getter is compiled.
 Functions retain their visibility, lifetime parameters, documentation, and bodies.
 Unannotated helper functions are preserved without registration.
 

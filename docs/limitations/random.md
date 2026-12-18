@@ -73,6 +73,8 @@ The session's `random_start` is not restored: a restored session takes the resto
     `collections.abc.Sequence`).
     `k` and each `counts` entry must be ints, so `sample(x, 1.5)` raises
     `'float' object cannot be interpreted as an integer` instead of CPython's sequence-multiplication error.
+- **`choice`** raises `IndexError: Cannot choose from an empty sequence` if the sequence reports a positive length
+    on the first check and zero on the second; CPython's default generator loops indefinitely.
 - **`choices`** accumulates `weights` as floats, so int weights above `2**53` lose precision; `cum_weights` may be
     any iterable of numbers.
 - **`setstate`** accepts version 3 and version 2 state tuples; the third element (`gauss_next`) must be `None` or

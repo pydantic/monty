@@ -33,6 +33,18 @@ for bad in ('', '   ', 'abc', '1,5', '0x10', '1 2'):
     except ValueError as exc:
         assert str(exc) == "could not convert string to float: '" + bad + "'"
 
+# === Unicode decimal digits count as their ASCII digits ===
+assert float('\u0661.\u0665') == 1.5
+assert float('\uff11.\uff15') == 1.5
+assert float('\u0661e\u0662') == 100.0
+assert float(' -\u0663_\u0664\u3000') == -34.0
+for bad in ['\u00b2', '\u0661.\u0665x', '\uff49\uff4e\uff46', '\u0661__\u0662']:
+    try:
+        float(bad)
+        assert False, 'expected ValueError'
+    except ValueError as exc:
+        assert str(exc) == f'could not convert string to float: {bad!r}'
+
 
 # === Bytes: interned literals and dynamically allocated input ===
 def heap_bytes(value):

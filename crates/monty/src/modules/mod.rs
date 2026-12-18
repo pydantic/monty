@@ -17,6 +17,7 @@ use crate::{
 
 pub(crate) mod _io;
 pub(crate) mod annotationlib;
+pub(crate) mod ast;
 pub(crate) mod asyncio;
 pub(crate) mod base64;
 pub(crate) mod binascii;
@@ -40,6 +41,7 @@ pub(crate) mod math;
 pub(crate) mod os;
 pub(crate) mod os_path;
 pub(crate) mod pathlib;
+pub(crate) mod pydantic;
 pub(crate) mod random;
 pub(crate) mod re;
 pub(crate) mod statistics;
@@ -113,8 +115,6 @@ pub(crate) enum StandardLib {
     Tomllib,
     /// The `decimal` module: `Decimal`, `Context` and the signals.
     Decimal,
-    /// The `fnmatch` module: shell-style pattern matching.
-    Fnmatch,
     /// The `annotationlib` module: `Format`, `ForwardRef` and `get_annotations()`.
     Annotationlib,
     /// The `statistics` module: means, medians, modes, variances and quantiles.
@@ -122,6 +122,10 @@ pub(crate) enum StandardLib {
     /// The `_io` module, the native half of `io`: `StringIO`, `BytesIO`, the file classes,
     /// `open` and the io exceptions. `io` itself is CPython's vendored `io.py`.
     UnderIo,
+    /// The `pydantic` module: `TypeAdapter` and `ValidationError`.
+    Pydantic,
+    /// The `ast` module providing `literal_eval()`.
+    Ast,
     /// The `gc` module exposing a single `collect()` for tests. Only present
     /// under the `test-hooks` feature so production sandboxes never see it.
     ///
@@ -160,10 +164,11 @@ impl StandardLib {
             StaticStrings::Csv => Some(Self::Csv),
             StaticStrings::Tomllib => Some(Self::Tomllib),
             StaticStrings::DecimalMod => Some(Self::Decimal),
-            StaticStrings::Fnmatch => Some(Self::Fnmatch),
             StaticStrings::Annotationlib => Some(Self::Annotationlib),
             StaticStrings::Statistics => Some(Self::Statistics),
             StaticStrings::UnderIo => Some(Self::UnderIo),
+            StaticStrings::Pydantic => Some(Self::Pydantic),
+            StaticStrings::Ast => Some(Self::Ast),
             #[cfg(feature = "test-hooks")]
             StaticStrings::Gc => Some(Self::Gc),
             _ => None,
@@ -209,10 +214,11 @@ impl StandardLib {
             Self::Csv => csv::create_module(vm),
             Self::Tomllib => tomllib::create_module(vm),
             Self::Decimal => decimal::create_module(vm),
-            Self::Fnmatch => fnmatch::create_module(vm),
             Self::Annotationlib => annotationlib::create_module(vm),
             Self::Statistics => statistics::create_module(vm),
             Self::UnderIo => _io::create_module(vm),
+            Self::Pydantic => pydantic::create_module(vm),
+            Self::Ast => ast::create_module(vm),
             #[cfg(feature = "test-hooks")]
             Self::Gc => gc::create_module(vm),
         };
@@ -228,6 +234,7 @@ impl StandardLib {
     fn excluded_from_all(self) -> Option<&'static [StaticStrings]> {
         match self {
             Self::Builtins
+            | Self::Ast
             | Self::Sys
             | Self::Math
             | Self::Unicodedata
@@ -257,9 +264,9 @@ impl StandardLib {
             | Self::Hashlib
             | Self::Csv
             | Self::Tomllib
-            | Self::Fnmatch
             | Self::Annotationlib
-            | Self::Statistics => Some(&[]),
+            | Self::Statistics
+            | Self::Pydantic => Some(&[]),
         }
     }
 }
@@ -269,7 +276,7 @@ impl StandardLib {
 /// Every dump reaches these through `Value::ModuleFunction`, encoded by variant
 /// name, so renaming a variant needs `#[serde(alias)]` (see `DUMP_VERSION`).
 /// Explicit discriminants are permanent module identity codes; never change or reuse them.
-#[monty_macros::explicit_discriminants(checksum = 0xd95b_d548_e8bd_d94c)]
+#[monty_macros::explicit_discriminants(checksum = 0xdccb_3d66_242e_05f5)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, strum::EnumDiscriminants)]
 #[repr(u8)]
 pub(crate) enum ModuleFunctions {
@@ -296,6 +303,7 @@ pub(crate) enum ModuleFunctions {
     Csv(csv::CsvFunctions) = 19,
     Tomllib(tomllib::TomllibFunctions) = 20,
     Decimal(decimal::DecimalFunctions) = 21,
+    /// Native `fnmatch` callables from older dumps; new imports use the vendored module.
     Fnmatch(fnmatch::FnmatchFunctions) = 22,
     Typing(typing::TypingFunctions) = 23,
     Annotationlib(annotationlib::AnnotationlibFunctions) = 24,
@@ -303,7 +311,7 @@ pub(crate) enum ModuleFunctions {
     /// `_io` module functions, which the vendored `io` re-exports.
     Io(_io::IoFunctions) = 28,
     /// `gc` module functions — only present under the `test-hooks` feature.
-    /// See [`gc`] for why it is gated; test-only variants are grouped last.
+    /// See [`gc`] for why it is gated.
     #[cfg(feature = "test-hooks")]
     Gc(gc::GcFunctions) = 26,
     /// `sys` module functions — only present under the `test-hooks` feature.
@@ -313,6 +321,7 @@ pub(crate) enum ModuleFunctions {
     #[cfg(feature = "test-hooks")]
     Sys(sys::SysFunctions) = 27,
     Descriptor(DescriptorMethod) = 29,
+    Ast(ast::AstFunctions) = 30,
 }
 
 impl fmt::Display for ModuleFunctions {
@@ -346,6 +355,7 @@ impl fmt::Display for ModuleFunctions {
             Self::Annotationlib(func) => write!(f, "{func}"),
             Self::Statistics(func) => write!(f, "{func}"),
             Self::Io(func) => write!(f, "{func}"),
+            Self::Ast(func) => write!(f, "{func}"),
             #[cfg(feature = "test-hooks")]
             Self::Gc(func) => write!(f, "{func}"),
             #[cfg(feature = "test-hooks")]
@@ -387,6 +397,7 @@ impl ModuleFunctions {
             Self::Annotationlib(_) => "annotationlib",
             Self::Statistics(_) => "statistics",
             Self::Io(_) => "_io",
+            Self::Ast(_) => "ast",
             #[cfg(feature = "test-hooks")]
             Self::Gc(_) => "gc",
             #[cfg(feature = "test-hooks")]
@@ -428,6 +439,7 @@ impl ModuleFunctions {
             Self::Annotationlib(functions) => annotationlib::call(vm, functions, args),
             Self::Statistics(functions) => statistics::call(vm, functions, args).map(CallResult::Value),
             Self::Io(functions) => _io::call(vm, functions, args),
+            Self::Ast(functions) => ast::call(vm, functions, args).map(CallResult::Value),
             #[cfg(feature = "test-hooks")]
             Self::Gc(functions) => gc::call(vm, functions, args).map(CallResult::Value),
             #[cfg(feature = "test-hooks")]
@@ -438,79 +450,5 @@ impl ModuleFunctions {
     /// Writes the Python repr() string for this function to a formatter.
     pub fn py_repr_fmt<W: Write>(self, f: &mut W, py_id: impl fmt::LowerHex) -> fmt::Result {
         write!(f, "<function {self} at 0x{py_id:x}>")
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_module_functions_module_name() {
-        let cases: &[(ModuleFunctions, &str)] = &[
-            (ModuleFunctions::Asyncio(asyncio::AsyncioFunctions::Gather), "asyncio"),
-            (
-                ModuleFunctions::Collections(collections::CollectionsFunctions::Namedtuple),
-                "collections",
-            ),
-            (ModuleFunctions::Json(json::JsonFunctions::Loads), "json"),
-            (ModuleFunctions::Math(math::MathFunctions::Floor), "math"),
-            (ModuleFunctions::Os(os::OsFunctions::Getenv), "os"),
-            (ModuleFunctions::OsPath(os_path::OsPathFunctions::Abspath), "posixpath"),
-            (ModuleFunctions::Re(re::ReFunctions::Compile), "re"),
-            (
-                ModuleFunctions::Unicodedata(unicodedata::UnicodedataFunctions::Category),
-                "unicodedata",
-            ),
-            (
-                ModuleFunctions::Itertools(itertools::ItertoolsFunctions::Tee),
-                "itertools",
-            ),
-            (
-                ModuleFunctions::Dataclasses(dataclasses::DataclassesFunctions::Dataclass),
-                "dataclasses",
-            ),
-            (
-                ModuleFunctions::Functools(functools::FunctoolsFunctions::Reduce),
-                "functools",
-            ),
-            (ModuleFunctions::Base64(base64::Base64Functions::B64Encode), "base64"),
-            (
-                ModuleFunctions::Binascii(binascii::BinasciiFunctions::Hexlify),
-                "binascii",
-            ),
-            (ModuleFunctions::Random(random::RandomFunctions::Random), "random"),
-            (ModuleFunctions::Copy(copy::CopyFunctions::Copy), "copy"),
-            (ModuleFunctions::Descriptor(DescriptorMethod::Get), "builtins"),
-            (ModuleFunctions::Frozen(FrozenFunctions::AliasWith), "_frozen"),
-            (ModuleFunctions::Time(time::TimeFunctions::Time), "time"),
-            (ModuleFunctions::Hashlib(hashlib::HashlibFunctions::Md5), "hashlib"),
-            (ModuleFunctions::Bisect(bisect::BisectFunctions::BisectLeft), "bisect"),
-            (ModuleFunctions::Csv(csv::CsvFunctions::Reader), "csv"),
-            (ModuleFunctions::Tomllib(tomllib::TomllibFunctions::Loads), "tomllib"),
-            (
-                ModuleFunctions::Decimal(decimal::DecimalFunctions::Getcontext),
-                "decimal",
-            ),
-            (ModuleFunctions::Fnmatch(fnmatch::FnmatchFunctions::Fnmatch), "fnmatch"),
-            (ModuleFunctions::Typing(typing::TypingFunctions::GetTypeHints), "typing"),
-            (
-                ModuleFunctions::Annotationlib(annotationlib::AnnotationlibFunctions::GetAnnotations),
-                "annotationlib",
-            ),
-            (
-                ModuleFunctions::Statistics(statistics::StatisticsFunctions::Mean),
-                "statistics",
-            ),
-            (ModuleFunctions::Io(_io::IoFunctions::OpenCode), "_io"),
-            #[cfg(feature = "test-hooks")]
-            (ModuleFunctions::Gc(gc::GcFunctions::Collect), "gc"),
-            #[cfg(feature = "test-hooks")]
-            (ModuleFunctions::Sys(sys::SysFunctions::Setrecursionlimit), "sys"),
-        ];
-
-        for &(mf, expected_name) in cases {
-            assert_eq!(mf.module_name(), expected_name);
-        }
     }
 }

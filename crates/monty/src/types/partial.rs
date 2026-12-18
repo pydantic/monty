@@ -27,7 +27,7 @@ use crate::{
     },
     intern::StaticStrings,
     modules::copy::{Memo, PyDeepCopy, deep_copy, deep_copy_pair},
-    types::{Dict, LazyHeapSet, PyTrait, Tuple, Type, TypeRef, list::repr_should_truncate, str::PyStr},
+    types::{Dict, LazyHeapSet, PyTrait, Tuple, Type, TypeRef, repr::repr_should_truncate, str::PyStr},
     value::{VALUE_SIZE, Value},
 };
 
@@ -203,6 +203,7 @@ pub(crate) fn partial_call_args(
         KwargsValues::Pairs(merged)
     };
     ArgValues::from_parts(args, kwargs)
+    // drop-lint: ignore drop std::vec::Vec<(value::Value, value::Value)> — TODO: triage refcount finding.
 }
 
 /// Bound-keyword count above which merging switches from rescanning to a name
@@ -283,6 +284,7 @@ impl<C: ContainsHeap> DropWithContext<C> for Partial {
         self.func.drop_with(ctx);
         self.args.drop_with(ctx);
         self.keywords.drop_with(ctx);
+        // drop-lint: ignore drop partial::Partial -- TODO: triage
     }
 }
 

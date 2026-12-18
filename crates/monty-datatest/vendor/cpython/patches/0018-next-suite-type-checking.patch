@@ -1577,15 +1577,6 @@ The type checker sees CPython-only methods even when Monty excludes them.
  
      def test_isinstance(self):
          self.assertIs(isinstance(True, bool), True)
-@@ -270,7 +270,7 @@
-             self.assertIs(bool(t), True)
- 
-     def test_operator(self):
--        import operator
-+        import operator  # ty: ignore[import-not-found]
-         self.assertIs(operator.truth(0), False)
-         self.assertIs(operator.truth(1), True)
-         self.assertIs(operator.not_(1), False)
 @@ -285,19 +285,19 @@
          self.assertIs(operator.is_not(True, False), True)
  

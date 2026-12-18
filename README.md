@@ -19,9 +19,9 @@ ______________________________________________________________________
 
 Monty avoids the latency, complexity and cost of a container based sandbox for running LLM generated code.
 It comes in two forms: **OSS Monty**, the MIT licensed Python 3.15 sandbox you install as a package, and
-[**Commercial Support**](https://pydantic.dev/docs/monty/commercial-support/server/), the server that runs the same sandbox behind a gRPC stream as a service.
+[**Agent Sandboxes**](https://pydantic.dev/logfire/agent-sandboxes), the same sandbox hosted in Pydantic Logfire.
 
-A new OSS Monty sandbox takes under **1ms** from a running pool (Commercial Support: about **2ms**)
+A new OSS Monty sandbox takes under **1ms** from a running pool (Agent Sandboxes: about **20ms**, over the network)
 [compared to](https://pydantic.dev/docs/monty/reference/alternatives/) around **1500ms** for a sandbox service.
 
 Filesystem, environment variables and network do not exist inside the sandbox: it reaches the host only through the
@@ -37,8 +37,8 @@ npm install @pydantic/monty  # JavaScript / TypeScript
 cargo add monty              # Rust
 ```
 
-[Commercial Support](https://pydantic.dev/docs/monty/commercial-support/server/) runs the same workers as a container
-image.
+[Agent Sandboxes](https://pydantic.dev/logfire/agent-sandboxes) runs the same workers in Pydantic Logfire, with every run
+traced.
 
 ## Example
 

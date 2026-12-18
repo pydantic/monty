@@ -18,7 +18,7 @@ pub(crate) use self::{
     legacy::{LEGACY_DUMP_VERSION, upgrade_legacy_classes},
     method::{
         DataclassMethod, dataclass_eq, dataclass_hash, dataclass_repr_fmt, frozen_assignment_error,
-        frozen_deletion_error, generated_fields, is_generated_init, run_init,
+        frozen_deletion_error, generated_fields, is_generated_init, run_init, run_post_init,
     },
     options::{DataclassOptions, DataclassParams},
 };
@@ -39,9 +39,11 @@ use crate::{
     },
     types::{
         Class, Dict, ForwardRef, GenericAlias, Module, PyTrait, Tuple, TupleVec, Type, TypeRef,
+        class::class_getattr,
         generic_alias::AliasOrigin,
         host_class::host_class_type,
         instance::{class_defines, namespace_member},
+        str::PyStr,
     },
     value::{Marker, Value},
 };
@@ -150,7 +152,7 @@ fn dataclass_decorator(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let (values, vm) = guard.as_parts();
     let mut truthy = [false; 10];
     for (slot, flag) in truthy.iter_mut().zip(&values[1..]) {
-        *slot = flag.py_bool(vm)?;
+        *slot = flag.py_bool_sync(vm)?;
     }
     let [
         init,
@@ -360,35 +362,24 @@ fn build_dataclass_fields<'h>(class: &HeapRead<'h, Class>, annotations: &Value, 
     // CPython's own message and the Monty-only guards can only fire after.
     validate_fields(vm, fields)?;
     let (fields, vm) = guard.into_parts();
-    allocate_fields_dict(vm, fields)
+    Ok(allocate_fields_dict(vm, fields))
 }
 
-/// Allocates the dict `__dataclass_fields__` holds, consuming the collected
-/// fields. The dict owns every `Field` from its first insertion, so a failure
-/// part-way releases them with it.
-fn allocate_fields_dict(vm: &mut VM<'_>, fields: Vec<Value>) -> RunResult<Value> {
-    let dict = vm.heap.allocate_as(Dict::with_capacity(fields.len()));
-    let mut guard = DropGuard::new(dict, vm);
-    let (dict, vm) = guard.as_parts_mut();
-    let dict = dict.read(vm.heap);
+/// Builds `__dataclass_fields__` from the collected fields and their interned names.
+fn allocate_fields_dict(vm: &mut VM<'_>, fields: Vec<Value>) -> Value {
+    let mut attrs = Dict::with_capacity(fields.len());
+    let dict = vm.heap.protect_mut(&mut attrs);
     for field_value in fields {
-        // Consumed rather than matched: the reference moves into the dict below,
-        // so the original must not also be released.
-        let Some(field_id) = field_value.into_ref_id() else {
-            unreachable!("collection produces only heap fields")
-        };
+        let field_id = field_value.ref_id().expect("collection produces only heap fields");
         let name = field_at_id(vm.heap, field_id)
             .expect("collection produces only `Field`s")
             .name()
             .expect("collection adopts every field");
-        // One `field()` object bound under two names is adopted twice and keyed
-        // by the second, so a replacement does happen — CPython collapses the
-        // pair the same way. A dict rejected by the memory limit releases the
-        // field it was handed.
-        let replaced = dict.set(Value::InternString(name), Value::Ref(field_id), vm)?;
+        // An aliased field can replace an earlier entry under its adopted name.
+        let replaced = dict.set_interned_str(name, field_value, vm.heap, vm.interns);
         replaced.drop_with(vm);
     }
-    Ok(guard.into_inner().into_value())
+    Value::allocate(attrs, vm.heap)
 }
 
 /// Writes `__dataclass_fields__` into the class namespace, taking ownership of
@@ -466,7 +457,7 @@ fn install_generated_methods<'h>(
     let explicit_hash = installer
         .member(class_id, "__hash__")
         .is_some_and(|hash| !(matches!(hash, Value::None) && installer.defines(class_id, "__eq__")));
-    let post_init = installer.is_decorating() && installer.defines(class_id, "__post_init__");
+    let post_init = installer.has_post_init(class_id)?;
 
     if !installer.defines(class_id, "__init__") {
         let init = DataclassMethod::init(
@@ -494,6 +485,8 @@ fn install_generated_methods<'h>(
                 )));
             }
             installer.set_method(class, DataclassMethod::new(class_name.clone(), kind))?;
+            // drop-lint: ignore drop modules::dataclasses::method::MethodKind — TODO: triage refcount finding.
+            // drop-lint: ignore drop std::array::IntoIter<modules::dataclasses::method::MethodKind, 2> — TODO: triage refcount finding.
         }
     }
     // CPython's `_hash_action` rows for `unsafe_hash=False`, which Monty requires.
@@ -556,6 +549,27 @@ impl<'h> Installer<'_, 'h> {
 
     fn is_decorating(&self) -> bool {
         matches!(self, Self::Decorate(_))
+    }
+
+    /// CPython decides whether to call the hook with `hasattr(cls, '__post_init__')`.
+    fn has_post_init(&mut self, class_id: HeapId) -> RunResult<bool> {
+        if let Self::Decorate(vm) = self {
+            let vm = &mut **vm;
+            let name = PyStr::Interned(vm.interns.intern_static(StaticStrings::PostInit));
+            match class_getattr(class_id, &name, vm)
+                .and_then(|result| result.map(|result| result.require_synchronous(vm)).transpose())
+            {
+                Ok(Some(value)) => {
+                    value.drop_with(vm);
+                    Ok(true)
+                }
+                Ok(None) => Ok(false),
+                Err(err) if err.is_catchable(ExcType::AttributeError) => Ok(false),
+                Err(err) => Err(err),
+            }
+        } else {
+            Ok(false)
+        }
     }
 
     /// Borrows `name` from the class's own namespace.

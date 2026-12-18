@@ -5,10 +5,11 @@ use std::cmp::Ordering;
 use num_bigint::BigInt;
 
 use crate::{
-    bytecode::VM,
+    bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    heap::HeapData,
+    heap::{HeapData, HeapReadOutput},
+    truthiness::call_not,
     types::{
         PyTrait,
         long_int::{bigint_cmp_f64, bigint_cmp_i64, i64_cmp_f64},
@@ -87,43 +88,86 @@ impl RichCompareOp {
     }
 }
 
+/// A slot's owned result, before truth-testing the default `__ne__` fallback.
+pub(crate) enum RichCompareResult {
+    Value(Value),
+    Negate(Value),
+}
+
+impl RichCompareResult {
+    /// Resolves the result for native consumers that cannot suspend.
+    pub(crate) fn into_value(self, vm: &mut VM<'_>) -> RunResult<Value> {
+        match self {
+            Self::Value(value) => Ok(value),
+            Self::Negate(value) => {
+                defer_drop!(value, vm);
+                Ok(Value::Bool(!value.py_bool_sync(vm)?))
+            }
+        }
+    }
+}
+
 impl Value {
-    /// Python rich comparison, preserving arbitrary results and honoring reflected dispatch.
-    /// Identity is only the final equality fallback after both operands decline.
+    /// Python rich comparison for native consumers that cannot suspend.
     pub(crate) fn py_richcompare(&self, other: &Self, op: RichCompareOp, vm: &mut VM<'_>) -> RunResult<Self> {
+        self.py_richcompare_result(other, op, vm)?.into_value(vm)
+    }
+
+    /// An explicit `__ne__` returns its result unchanged; the default can suspend while negating `__eq__`.
+    pub(crate) fn py_rich_ne_call(&self, other: &Self, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        match self.py_richcompare_result(other, RichCompareOp::Ne, vm)? {
+            RichCompareResult::Value(value) => Ok(CallResult::Value(value)),
+            RichCompareResult::Negate(value) => call_not(value, vm),
+        }
+    }
+
+    /// Runs reflected dispatch before any truth test, with identity as the final equality fallback.
+    fn py_richcompare_result(&self, other: &Self, op: RichCompareOp, vm: &mut VM<'_>) -> RunResult<RichCompareResult> {
         if let (Self::Int(a), Self::Int(b)) = (self, other) {
-            return Ok(op.apply(Some(a.cmp(b))));
+            return Ok(RichCompareResult::Value(op.apply(Some(a.cmp(b)))));
         }
         if let (Self::Bool(a), Self::Bool(b)) = (self, other) {
-            return Ok(op.apply(Some(a.cmp(b))));
+            return Ok(RichCompareResult::Value(op.apply(Some(a.cmp(b)))));
         }
         let left_type = self.py_type(vm);
         let right_type = other.py_type(vm);
         let right_first = left_type != right_type && right_type.is_subclass_of(left_type, vm.heap);
-        if right_first {
-            let result = other.py_richcompare_impl(self, op.reflected(), vm)?;
-            if !result.is_not_implemented() {
-                return Ok(result);
-            }
-        }
-        let result = self.py_richcompare_impl(other, op, vm)?;
-        if !result.is_not_implemented() {
+        if right_first && let Some(result) = other.py_richcompare_slot(self, op.reflected(), vm)? {
             return Ok(result);
         }
-        if !right_first {
-            let result = other.py_richcompare_impl(self, op.reflected(), vm)?;
-            if !result.is_not_implemented() {
-                return Ok(result);
-            }
+        if let Some(result) = self.py_richcompare_slot(other, op, vm)? {
+            return Ok(result);
+        }
+        if !right_first && let Some(result) = other.py_richcompare_slot(self, op.reflected(), vm)? {
+            return Ok(result);
         }
         match op {
-            RichCompareOp::Eq => Ok(Self::Bool(self.is(other))),
-            RichCompareOp::Ne => Ok(Self::Bool(!self.is(other))),
+            RichCompareOp::Eq => Ok(RichCompareResult::Value(Self::Bool(self.is(other)))),
+            RichCompareOp::Ne => Ok(RichCompareResult::Value(Self::Bool(!self.is(other)))),
             _ => Err(ExcType::type_error_ordering(
                 op.symbol(),
                 &self.py_type_name(vm),
                 &other.py_type_name(vm),
             )),
+        }
+    }
+
+    /// Runs one slot. `NotImplemented` becomes `None` so dispatch can try the other operand.
+    fn py_richcompare_slot(
+        &self,
+        other: &Self,
+        op: RichCompareOp,
+        vm: &mut VM<'_>,
+    ) -> RunResult<Option<RichCompareResult>> {
+        if op == RichCompareOp::Ne
+            && let Some(HeapReadOutput::Instance(instance)) = self.read_heap(vm)
+        {
+            instance.rich_ne(other, vm)
+        } else {
+            match self.py_richcompare_impl(other, op, vm)? {
+                Self::NotImplemented => Ok(None),
+                result => Ok(Some(RichCompareResult::Value(result))),
+            }
         }
     }
 
@@ -140,7 +184,12 @@ impl Value {
     pub(crate) fn py_richcompare_bool(&self, other: &Self, op: RichCompareOp, vm: &mut VM<'_>) -> RunResult<bool> {
         let result = self.py_richcompare(other, op, vm)?;
         defer_drop!(result, vm);
-        result.py_bool(vm)
+        result.py_bool_sync(vm)
+    }
+
+    /// Truth-tested `!=` for native consumers, without an identity shortcut.
+    pub(crate) fn py_ne_operator(&self, other: &Self, vm: &mut VM<'_>) -> RunResult<bool> {
+        self.py_richcompare_bool(other, RichCompareOp::Ne, vm)
     }
 }
 
@@ -165,7 +214,6 @@ macro_rules! comparison_methods {
 
 comparison_methods! {
     py_rich_eq, py_eq_operator => Eq;
-    py_rich_ne, py_ne_operator => Ne;
     py_rich_lt, py_lt_operator => Lt;
     py_rich_le, py_le_operator => Le;
     py_rich_gt, py_gt_operator => Gt;

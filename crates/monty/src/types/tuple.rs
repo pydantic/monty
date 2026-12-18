@@ -28,10 +28,12 @@ use smallvec::{SmallVec, smallvec};
 use super::{PyTrait, iter::collect_owned_iterable};
 use crate::{
     args::ArgValues,
+    builtins::Builtins,
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},
     comparison::RichCompareOp,
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
+    frozen::FrozenFunction,
     hash::HashValue,
     heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead},
     modules::copy::{Memo, PyDeepCopy, deep_copy_slots},
@@ -40,7 +42,7 @@ use crate::{
     types::{
         LazyHeapSet, Slice, Type, TypeRef,
         key_hash::hash_or_culprit,
-        list::repr_sequence_fmt,
+        repr::repr_sequence_fmt,
         slice::{normalize_sequence_index, sequence_index_args, slice_collect_iterator},
     },
     value::{VALUE_SIZE, Value},
@@ -91,6 +93,12 @@ pub(crate) struct Tuple {
     #[serde(skip)]
     cached_hash: Cell<Option<HashValue>>,
 }
+
+/// Collects before converting to a tuple, so iteration can suspend.
+pub(crate) const TUPLE_SOURCE: &str = r"
+def __monty_tuple(object, tuple_type):
+    return tuple_type([item for item in object])
+";
 
 impl Tuple {
     /// Returns the heap's shared empty tuple.
@@ -145,21 +153,43 @@ impl Tuple {
         self.contains_refs
     }
 
-    /// Creates a tuple from the `tuple()` constructor call.
-    ///
-    /// - `tuple()` with no args returns an empty tuple (singleton)
-    /// - `tuple(iterable)` creates a tuple from any iterable (list, tuple, range, str, bytes, dict)
-    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-        let value = args.get_zero_one_arg("tuple", vm.heap)?;
-        match value {
-            None => Ok(Self::empty(vm.heap)),
-            // Named tuples still need conversion to a plain tuple.
-            Some(v @ Value::Ref(id)) if matches!(vm.heap.get(id), HeapData::Tuple(_)) => Ok(v),
-            Some(v) => {
-                let items = collect_owned_iterable(v, vm)?;
-                Ok(Self::allocate(items, vm.heap))
-            }
+    /// Returns the empty tuple singleton when called without an argument.
+    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+        // Just tuple()
+        let Some(source) = args.get_zero_one_arg("tuple", vm.heap)? else {
+            return Ok(CallResult::Value(Self::empty(vm.heap)));
+        };
+
+        let mut input = DropGuard::new(source, vm);
+        let (source, vm) = input.as_parts_mut();
+
+        // Synchronous path
+        if let Some(value) = Self::try_init_sync(vm, source)? {
+            return Ok(CallResult::Value(value));
         }
+
+        // Suspendable path
+        let (source, vm) = input.into_parts();
+        vm.call_frozen_exact(
+            FrozenFunction::Tuple,
+            [source, Value::Builtin(Builtins::Type(Type::Tuple))],
+        )
+    }
+
+    /// Runs synchronously in these cases. `Ok(None)` leaves the source for the fallback.
+    ///
+    /// - A plain tuple, returned as-is.
+    /// - An iterable that needs no Python execution or suspension.
+    fn try_init_sync(vm: &mut VM<'_>, source: &mut Value) -> RunResult<Option<Value>> {
+        if source.get_as::<Self>(vm.heap).is_some() {
+            return Ok(Some(mem::replace(source, Value::Undefined)));
+        }
+        if source.py_type(vm).is_sync_iterable() {
+            let source = mem::replace(source, Value::Undefined);
+            let items = collect_owned_iterable(source, vm)?;
+            return Ok(Some(Self::allocate(items, vm.heap)));
+        }
+        Ok(None)
     }
 }
 
@@ -345,8 +375,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
         Ok(CallResult::Value(TupleIterator::from_tuple(self.id(), vm)))
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
-        Ok(Some(self.get(vm.heap).items.len()))
+    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        i64::try_from(self.get(vm.heap).items.len())
+            .map(|length| Some(CallResult::Value(Value::Int(length))))
+            .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
     fn py_getitem(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
@@ -477,10 +509,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
         self.py_mul_impl(other, vm)
     }
 
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(!self.get(vm.heap).items.is_empty())
-    }
-
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
         let len = self.get(vm.heap).as_slice().len();
 
@@ -597,6 +625,10 @@ impl HeapItem for TupleIterator {
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, TupleIterator> {
+    fn py_length_hint(&self, vm: &VM<'h>) -> usize {
+        self.get(vm.heap).size_hint(vm.heap)
+    }
+
     fn py_is_iterable(&self, _: &VM<'h>) -> bool {
         true
     }
@@ -670,7 +702,7 @@ impl<'h> PyDeepCopy<'h> for HeapRead<'h, Tuple> {
 
 pub(crate) struct PyTupleImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__iter__))]
 impl<'heap> PyAttrs<'heap> for PyTupleImpl {
     type Receiver = HeapRead<'heap, Tuple>;
 

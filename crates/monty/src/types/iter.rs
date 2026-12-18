@@ -1,8 +1,10 @@
 //! Shared helpers for Python's iteration protocol.
 //!
-//! Concrete iterator state lives beside its iterable type. This module only
-//! provides suspendable iterator validation and synchronous collection machinery.
+//! Concrete iterator state lives beside its iterable type.
 
+use std::mem;
+
+use monty_macros::pyattrs;
 use monty_types::{ResourceError, ResourceTracker};
 
 use crate::{
@@ -10,11 +12,21 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    heap::{DropGuard, DropWithContext},
+    hash::{HashValue, identity_hash},
+    heap::{ContainsHeap, DropGuard, DropWithContext, HeapId, HeapItem, HeapObjectRead},
+    py_attrs::PyAttrs,
+    py_value::PyValue,
     resource_checks::check_estimated_size,
-    types::{Instance, PyTrait},
+    types::{Instance, PyTrait, Type, TypeRef},
     value::{VALUE_SIZE, Value, ValueRead},
 };
+
+pub(crate) struct IteratorMethods;
+
+#[pyattrs(pytrait_adapters(__iter__, __next__))]
+impl<'h> PyAttrs<'h> for IteratorMethods {
+    type Receiver = PyValue<'h>;
+}
 
 /// Validates a user `__iter__` result after any suspension in the method.
 pub(crate) const ITER_SOURCE: &str = r"
@@ -46,6 +58,105 @@ pub(crate) fn call_validate_iterator(args: ArgValues, vm: &mut VM<'_>) -> RunRes
         );
         iterator.drop_with(vm);
         Err(error)
+    }
+}
+
+/// Python's sequence fallback for instances without `__iter__`.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) enum SequenceIterator {
+    /// Owns the sequence and records the next index to request.
+    Active { source: HeapId, index: i64 },
+    /// After `IndexError` or `StopIteration`, release the sequence and never call `__getitem__` again.
+    Exhausted,
+}
+
+impl SequenceIterator {
+    /// Takes ownership of one reference to the sequence.
+    pub(crate) fn new(source: HeapId) -> Self {
+        Self::Active { source, index: 0 }
+    }
+
+    /// Returns the reference to trace while the iterator is active.
+    pub(crate) fn source_id(&self) -> Option<HeapId> {
+        match self {
+            Self::Active { source, .. } => Some(*source),
+            Self::Exhausted => None,
+        }
+    }
+}
+
+impl HeapItem for SequenceIterator {
+    fn py_dec_ref_ids(&mut self, stack: &mut Vec<HeapId>) {
+        stack.extend(self.source_id());
+    }
+}
+
+impl<C: ContainsHeap> DropWithContext<C> for SequenceIterator {
+    fn drop_with(self, ctx: &mut C) {
+        if let Self::Active { source, .. } = self {
+            Value::Ref(source).drop_with(ctx);
+        }
+        // drop-lint: ignore drop SequenceIterator -- Active's source is the only owned reference.
+    }
+}
+
+impl<'h> PyTrait<'h> for HeapObjectRead<'h, SequenceIterator> {
+    fn py_type(&self, _: &VM<'h>) -> TypeRef {
+        Type::SequenceIterator.into()
+    }
+
+    fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
+        Ok(None)
+    }
+
+    fn py_hash(&self, _: &mut VM<'h>) -> RunResult<Option<HashValue>> {
+        Ok(Some(identity_hash(self.id())))
+    }
+
+    fn py_is_iterator(&self, _: &VM<'h>) -> bool {
+        true
+    }
+
+    fn py_is_iterable(&self, _: &VM<'h>) -> bool {
+        true
+    }
+
+    fn py_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        Ok(CallResult::Value(self.clone_value(vm.heap)))
+    }
+
+    fn py_next(&mut self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        let SequenceIterator::Active { source: id, index } = *self.get(vm.heap) else {
+            return Ok(None);
+        };
+        // Match CPython's `PY_SSIZE_T_MAX` check on 64-bit platforms.
+        // At a billion items per second, we have a mere 292 years to handle this exception.
+        if index == i64::MAX {
+            return Err(ExcType::overflow_error("iter index too large"));
+        }
+
+        // Keep the source alive across `__getitem__`. A recursive `next()` can
+        // exhaust this iterator and release its reference before the call returns.
+        vm.heap.inc_ref(id);
+        let source = Value::Ref(id);
+        defer_drop!(source, vm);
+        match source.py_getitem(&Value::Int(index), vm) {
+            Ok(item) => {
+                // Advance from the original index, even if a recursive `next()` advanced it too.
+                if let SequenceIterator::Active { index: next, .. } = self.get_mut(vm.heap) {
+                    *next = index + 1;
+                }
+                Ok(Some(CallResult::Value(item)))
+            }
+            // Only `IndexError` and `StopIteration` signal exhaustion.
+            Err(error) if error.is_catchable(ExcType::IndexError) || error.is_stop_iteration() => {
+                // Only the first call to observe exhaustion owns the reference to release.
+                mem::replace(self.get_mut(vm.heap), SequenceIterator::Exhausted).drop_with(vm);
+                Ok(None)
+            }
+            // Other exceptions propagate without advancing the index.
+            Err(error) => Err(error),
+        }
     }
 }
 

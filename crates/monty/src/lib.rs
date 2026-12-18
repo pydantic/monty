@@ -43,10 +43,21 @@ mod source_nesting;
 mod str_format;
 mod string_builder;
 mod stringize;
+mod truthiness;
 mod types;
 mod value;
 mod vec_builder;
 mod virtual_path;
+
+#[cfg(all(
+    heap_reader_compile_fail_tests,
+    any(
+        heap_reader_compile_fail_test_mutable_heap_field,
+        heap_reader_compile_fail_test_mutable_heap_deref
+    )
+))]
+#[path = "../tests/heap_reader_compile_fail_cases/arena.rs"]
+mod heap_reader_arena_compile_fail_cases;
 
 #[cfg(feature = "ref-count-return")]
 pub use crate::run::RefCountOutput;

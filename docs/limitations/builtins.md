@@ -54,10 +54,10 @@ It differs from CPython's:
     CPython 3.15's specialized `str` and `bytes` repetition sometimes reports `Python int too large to convert to C ssize_t` instead.
 - **`__class__` on builtin instances** — some builtin instances, such as lists, raise `AttributeError`
     when reading `__class__`. Use `type(x)`.
-- **Call-only builtin methods.** Reading `list.__class_getitem__` or `int.bit_length` raises `AttributeError`,
-    even though `list.__class_getitem__(int)` and `(3).bit_length()` work.
+- **Call-only builtin methods.** Reading `list.__class_getitem__` raises `AttributeError`,
+    even though `list.__class_getitem__(int)` works.
     Direct calls to registered special methods include `list.__getitem__(items, 0)` and `str.__format__('x', '>5')`.
-    Counter's Python-defined methods have additional receiver restrictions (see [collections.md](collections.md#counter)).
+- **Counter methods.** Counter's Python-defined methods have additional receiver restrictions (see [collections.md](collections.md#counter)).
 - **`__contains__` exists only on `dict`, `set` and `frozenset`.** Reading it raises `AttributeError` on `list`,
     `tuple`, named tuples, `str`, `bytes`, `range`, `collections.deque` and dict key and item views, where CPython
     defines it too; use `item in x`.
@@ -126,22 +126,9 @@ It differs from CPython's:
     report mutation during iteration through these builtins.
     `zip` stops at the shortest input, so pairing an infinite iterable with a finite or empty one stays bounded.
     See [itertools.md](itertools.md).
-- **`map` and `filter` callbacks cannot suspend through synchronous consumers**, such as `list(map(f, xs))`.
-    Use a comprehension or explicit `next()` when the callback needs to call the host.
+- **`map` and `filter` callbacks cannot suspend through synchronous consumers**, such as `sorted(map(f, xs))`.
+    Use `list()`, a comprehension or explicit `next()` when the callback needs to call the host.
     Their iterator attributes have the restrictions listed in [iter.md](iter.md).
-- **Arity-error wording for some str/bytes methods** — a handful of
-    keyword-accepting methods (e.g. `str.split`, `str.rsplit` and the `bytes`
-    equivalents) report too-many-arguments as `split expected at most 2 arguments, got 3`, where CPython 3.14's Argument
-    Clinic pre-counts
-    positionals *plus* kwargs and says `split() takes at most 2 arguments (3 given)`. Methods audited against CPython
-    (`encode`, `decode`,
-    `expandtabs`, `splitlines`, `replace`, …) already match; the remainder
-    need a per-function `at_most_total` audit.
-- **`int(x, base=10)`** — string/bytes parsing accepts ASCII digits only;
-    CPython also accepts non-ASCII Unicode decimal digits (`int('١٢')` == 12),
-    which Monty rejects with `invalid literal for int() with base 10`.
-- **`float(x)`** — string parsing accepts ASCII digits only; CPython also accepts Unicode decimal digits
-    (`float('١.٥')` == 1.5), which Monty rejects with `could not convert string to float`.
 - **`slice`** — slice bounds and the `length` argument to `slice.indices(length)` are saturated to `i64::MIN`/`i64::MAX` when outside the `i64` range; sequence lengths are represented as `usize`.
 - **User-defined equality in range membership** — Monty does not iterate over the range to compare an arbitrary
     probe with its elements. CPython can fall back to that comparison for objects outside its integer fast path.

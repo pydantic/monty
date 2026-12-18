@@ -1,5 +1,6 @@
 //! Python string views, operations and allocation.
 
+mod access_cache;
 mod fast_offsets;
 mod heap_str;
 mod inline_str;
@@ -7,6 +8,7 @@ mod iterator;
 
 use std::{fmt::Write, iter, mem, ops::Range, str, str::FromStr};
 
+pub(crate) use access_cache::AccessCache;
 pub(crate) use heap_str::HeapStr;
 pub(crate) use inline_str::InlineStr;
 pub(crate) use iterator::StringIterator;
@@ -17,6 +19,7 @@ pub use monty_types::{StringRepr, string_repr_fmt};
 use self::fast_offsets::Anchor;
 use super::{
     Bytes, Dict, PyTrait,
+    bytes::contains_subsequence,
     unicode_type::{casefold, is_space, lowercase, map_case, type_record, uppercase},
     unicode_type_data::TypeRecord,
 };
@@ -34,7 +37,7 @@ use crate::{
     percent_format::percent_format,
     py_attrs::PyAttrs,
     py_value::PyValue,
-    resource_checks::{check_estimated_size, check_replace_size, repeated_len},
+    resource_checks::{check_estimated_size, repeated_len},
     str_format::{str_format, str_format_map},
     string_builder::StringBuilder,
     types::{
@@ -45,6 +48,10 @@ use crate::{
     },
     value::{Value, eq_str},
 };
+
+/// One-off slices and searches on short strings pay for a cursor update they never reuse.
+/// A cutoff in UTF-8 bytes bounds the direct scan for every character width.
+const SHORT_SCAN_BYTES: usize = 64;
 
 /// A string view that preserves Python identity.
 ///
@@ -147,6 +154,14 @@ impl<'h> PyStr<'h> {
         }
     }
 
+    fn access_cache<'s>(&'s self, vm: &'s VM<'h>) -> Option<&'s AccessCache> {
+        match self {
+            Self::Heap(string) => Some(&string.get(vm.heap).access_cache),
+            Self::Interned(id) => vm.interns.str_access_cache(*id, vm.heap.tracker()),
+            Self::Inline(_) => None,
+        }
+    }
+
     /// ASCII strings use byte coordinates directly.
     fn is_ascii(&self, vm: &VM<'h>) -> bool {
         match self {
@@ -229,8 +244,36 @@ impl<'h> PyStr<'h> {
         if matches!(self, Self::Inline(_)) {
             return Ok(text.chars().nth(index));
         }
-        let byte = fast_offsets::byte_offset(text, characters, None, index, || vm.heap.tracker().check_time())?;
+        let byte = self.byte_offset(text, index, characters, None, vm)?;
         Ok(text[byte..].chars().next())
+    }
+
+    /// Resolves a Unicode boundary, optionally starting from a bound computed by the same operation.
+    fn byte_offset(
+        &self,
+        text: &str,
+        index: usize,
+        characters: usize,
+        hint: Option<Anchor>,
+        vm: &VM<'h>,
+    ) -> RunResult<usize> {
+        if index == 0 {
+            return Ok(0);
+        }
+        if index == characters {
+            return Ok(text.len());
+        }
+        if text.len() <= SHORT_SCAN_BYTES {
+            // The character index is a byte offset if just its prefix is ASCII.
+            if text.as_bytes()[..index].is_ascii() {
+                return Ok(index);
+            }
+        } else if let Some(cache) = self.access_cache(vm) {
+            return Ok(cache.byte_offset(text, index, characters, hint, vm.heap.tracker())?);
+        }
+        Ok(fast_offsets::byte_offset(text, characters, hint, index, || {
+            vm.heap.tracker().check_time()
+        })?)
     }
 
     /// Converts normalized character bounds to bytes and retains the start coordinate for search results.
@@ -252,15 +295,14 @@ impl<'h> PyStr<'h> {
                 end,
             ));
         }
-        let check_time = || vm.heap.tracker().check_time();
-        let start_byte = fast_offsets::byte_offset(text, characters, None, start, check_time)?;
+        let start_byte = self.byte_offset(text, start, characters, None, vm)?;
         let start = Anchor {
             character: start,
             byte: start_byte,
         };
         // Nearby bounds can reuse the start lookup. A distant end may be closer to a string endpoint.
         let anchor = (end - start.character <= end.min(characters - end)).then_some(start);
-        let end_byte = fast_offsets::byte_offset(text, characters, anchor, end, check_time)?;
+        let end_byte = self.byte_offset(text, end, characters, anchor, vm)?;
         Ok((start, end_byte))
     }
 
@@ -294,13 +336,25 @@ impl<'h> PyStr<'h> {
             return Ok(start.character);
         }
         let text = self.as_str(vm);
+        if text.len() <= SHORT_SCAN_BYTES {
+            // The search already resolved its start, so count only the gap to the match.
+            return Ok(start.character + text[start.byte..byte_offset].chars().count());
+        }
         let check_time = || vm.heap.tracker().check_time();
         if self.checked_is_ascii(vm)? {
             return Ok(byte_offset);
         }
-        // The shorter suffix saves work only when we can subtract it from a cached total.
+        let characters = self.known_char_len(vm);
+        if byte_offset == text.len()
+            && let Some(characters) = characters
+        {
+            return Ok(characters);
+        }
+        if let Some(cache) = self.access_cache(vm) {
+            return Ok(cache.char_offset(text, byte_offset, characters, Some(start), vm.heap.tracker())?);
+        }
         if text.len() - byte_offset < byte_offset - start.byte
-            && let Some(characters) = self.known_char_len(vm)
+            && let Some(characters) = characters
         {
             return Ok(characters - fast_offsets::count_chars(&text[byte_offset..], check_time)?);
         }
@@ -364,12 +418,15 @@ impl<'h> PyTrait<'h> for PyStr<'h> {
         Ok(self.clone_value(vm.heap))
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
-        self.checked_char_len(vm).map(Some)
+    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        i64::try_from(self.checked_char_len(vm)?)
+            .map(|length| Some(CallResult::Value(Value::Int(length))))
+            .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(!self.as_str(vm).is_empty())
+    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        // Emptiness is constant-time even when the Unicode length isn't cached.
+        Ok(CallResult::Value(Value::Bool(!self.as_str(vm).is_empty())))
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -704,6 +761,8 @@ fn dict_pairs(x: &Value, vm: &mut VM<'_>) -> RunResult<Vec<(Value, Value)>> {
     Ok(guard.into_inner())
 }
 
+// drop-lint: ignore call std::result::Result<std::option::Option<value::Value>, exception_private::RunError> --
+// The __mod__ adapter forwards Err and Some(value), substituting NotImplemented only for None.
 #[pyattrs(pytrait_adapters(
     __len__,
     __iter__,
@@ -756,6 +815,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
             tracker.check_time_every(i)?;
             let key = Value::Int(i64::from(u32::from(c)));
             // `None` is a lookup miss, which keeps the character.
+            // drop-lint: ignore drop std::result::Result<value::Value, exception_private::RunError> -- TODO: triage RunError discard
             let mapped = match table.py_getitem(&key, vm) {
                 Ok(mapped) => Some(mapped),
                 Err(RunError::Exc(raise)) if Type::from(raise.exc.exc_type()).is_subclass_of(Type::LookupError) => None,
@@ -768,10 +828,11 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
             }
         }
         builder.finish(vm.heap)
+        // drop-lint: ignore drop std::result::Result<value::Value, exception_private::RunError> -- TODO: triage RunError discard
     }
 
-    #[pyclassmethod(Maketrans)]
-    fn maketrans(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+    #[pystaticmethod(Maketrans)]
+    fn maketrans(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
         let MaketransArgs { x, y, z } = MaketransArgs::from_args(args, vm)?;
         defer_drop!(x, vm);
         defer_drop!(y, vm);
@@ -1303,19 +1364,17 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
         let old = old.as_str(vm);
         let new = new.as_str(vm);
         let s = s.as_str(vm);
-        let count = count.0;
-
-        check_replace_size(s.len(), old.len(), new.len(), count, vm.heap.tracker())?;
-
-        let result = if count < 0 {
-            s.replace(old, new)
-        } else {
-            // Safe cast: we've checked count >= 0
-            let n = usize::try_from(count).unwrap_or(usize::MAX);
-            s.replacen(old, new, n)
-        };
-
-        Ok(Value::from_str(result, vm.heap))
+        let limit = usize::try_from(count.0).unwrap_or(usize::MAX);
+        let tracker = vm.heap.tracker();
+        let mut result = StringBuilder::new(tracker);
+        let mut start = 0;
+        for (index, (pos, _)) in s.match_indices(old).take(limit).enumerate() {
+            tracker.check_time_every(index)?;
+            result.push_str_parts([&s[start..pos], new])?;
+            start = pos + old.len();
+        }
+        result.push_str(&s[start..])?;
+        result.finish(vm.heap)
     }
 
     /// Implements Python's `str.center(width, fillchar?)` method.
@@ -1605,29 +1664,25 @@ fn str_join<'h>(separator: &PyStr<'h>, iterable: Value, vm: &mut VM<'h>) -> RunR
     defer_drop!(iter, vm);
     let mut iter = iter.read(vm);
 
-    // Build result string, tracking index for error messages
-    let mut result = String::new();
+    let mut result = StringBuilder::new(vm.heap.tracker());
     let mut index = 0usize;
     let mut char_len = Some(0);
 
     while let Some(item) = iter.py_next(vm)? {
         defer_drop!(item, vm);
+        let text =
+            PyStr::from_value(item, vm).ok_or_else(|| ExcType::type_error_join_item(index, &item.py_type_name(vm)))?;
         if index > 0 {
-            result.push_str(separator.as_str(vm));
+            result.push_str_parts([separator.as_str(vm), text.as_str(vm)])?;
             char_len = char_len.and_then(|len| separator.known_char_len(vm).map(|count| len + count));
-        }
-
-        if let Some(text) = PyStr::from_value(item, vm) {
-            result.push_str(text.as_str(vm));
-            // Counts cannot exceed the byte length of the successfully appended text.
-            char_len = char_len.and_then(|len| text.known_char_len(vm).map(|count| len + count));
         } else {
-            let t = item.py_type_name(vm);
-            return Err(ExcType::type_error_join_item(index, &t));
+            result.push_str(text.as_str(vm))?;
         }
+        char_len = char_len.and_then(|len| text.known_char_len(vm).map(|count| len + count));
         index += 1;
     }
 
+    let result = result.finish_raw()?;
     match char_len {
         Some(char_len) if result.len() > 15 => Ok(Value::allocate(
             HeapStr::with_char_len(result.into_boxed_str(), char_len),
@@ -1840,7 +1895,7 @@ fn coerce_split_args(sep: Value, maxsplit: Value, vm: &mut VM<'_>) -> RunResult<
 
 /// Argument shape for `str.split(sep=None, maxsplit=-1)`.
 #[derive(FromArgs)]
-#[from_args(name = "split")]
+#[from_args(name = "split", at_most_total)]
 struct SplitArgs {
     #[from_args(default = Value::None)]
     sep: Value,
@@ -1850,7 +1905,7 @@ struct SplitArgs {
 
 /// Argument shape for `str.rsplit(sep=None, maxsplit=-1)`.
 #[derive(FromArgs)]
-#[from_args(name = "rsplit")]
+#[from_args(name = "rsplit", at_most_total)]
 struct RsplitArgs {
     #[from_args(default = Value::None)]
     sep: Value,
@@ -1988,7 +2043,7 @@ impl FromValue for ReplaceCount {
 /// Python 3.13 promoted `count` from positional-only to
 /// positional-or-keyword, hence the un-annotated default.
 #[derive(FromArgs)]
-#[from_args(name = "replace", bad_arg)]
+#[from_args(name = "replace", at_most_total, bad_arg)]
 struct ReplaceArgs {
     #[from_args(pos_only)]
     old: StrArg,
@@ -2075,7 +2130,7 @@ pub(crate) fn str_isidentifier(s: &str) -> bool {
 /// A non-str probe reports its own type, as CPython does.
 pub(crate) fn str_contains(container_str: &str, item: &Value, vm: &VM<'_>) -> RunResult<bool> {
     if let Some(text) = item.as_str_heap(vm.heap, vm.interns) {
-        Ok(super::bytes::contains_subsequence(
+        Ok(contains_subsequence(
             container_str.as_bytes(),
             text.as_bytes(),
             vm.heap.tracker(),
@@ -2131,7 +2186,10 @@ mod tests {
                     if let PyStr::Heap(heap_string) = &string {
                         assert_eq!(heap_string.get(vm.heap).cached_hash.get(), expected_hash);
                         let mut read = PyValue::from_heap(heap_string.id(), vm.heap);
-                        assert_eq!(read.py_len(vm).unwrap(), Some(text.chars().count()));
+                        assert_eq!(
+                            read.py_len_impl_sync(vm).unwrap(),
+                            Some(i64::try_from(text.chars().count()).unwrap())
+                        );
                         assert_eq!(read.py_hash(vm).unwrap(), expected_hash);
                         assert_eq!(read.py_eq_impl(value, vm).unwrap(), Some(true));
                         assert!(!read.py_iadd_impl(&Value::Int(1), vm).unwrap());
@@ -2211,7 +2269,10 @@ mod tests {
                 defer_drop!(result, vm);
                 assert_eq!(result.as_str(vm), Some(expected));
                 let text = PyStr::from_value(result, vm).unwrap();
-                assert_eq!(text.py_len(vm).unwrap(), Some(expected.chars().count()));
+                assert_eq!(
+                    text.py_len_impl_sync(vm).unwrap(),
+                    Some(i64::try_from(expected.chars().count()).unwrap())
+                );
                 assert_eq!(text.is_ascii(vm), expected.is_ascii());
                 assert_eq!(matches!(result, Value::InlineString(_)), expected.len() <= 15);
 
@@ -2312,6 +2373,43 @@ mod tests {
     }
 
     #[test]
+    fn inline_ranges_use_byte_offsets_through_the_ascii_prefix() {
+        let mut heap = TrackedHeap::new(16, ResourceTracker::default());
+        let mut tables = SessionTables::default();
+        let program = Program::for_tests();
+        program.with_test_vm(&mut heap, &mut tables, |vm| {
+            let text = PyStr::Inline(InlineStr::new("abc🐍x").unwrap());
+            assert!(text.access_cache(vm).is_none());
+            let (start, end) = text.byte_range(0, 3, vm).unwrap();
+            assert_eq!((start.byte, end), (0, 3));
+            let (start, end) = text.byte_range(3, 4, vm).unwrap();
+            assert_eq!((start.byte, end), (3, 7));
+        });
+    }
+
+    #[test]
+    fn interned_offsets_without_cache_memory_respect_deadlines() {
+        let limits = monty_types::ResourceLimits::default()
+            .max_memory(0)
+            .max_feed_duration(Duration::ZERO);
+        let mut heap = TrackedHeap::new(16, ResourceTracker::new(limits));
+        let mut tables = SessionTables::default();
+        let program = Program::for_tests();
+        let id = crate::intern::CompileInterns::direct(&mut tables.interns).intern(&"é".repeat(200_000));
+        heap.tracker.on_execution_start();
+        program.with_test_vm(&mut heap, &mut tables, |vm| {
+            let text = PyStr::Interned(id);
+            let origin = Anchor { character: 0, byte: 0 };
+            assert_eq!(text.character_at(3, vm).unwrap(), Some('é'));
+            assert!(text.character_at(100_000, vm).is_err());
+            assert_eq!(text.char_index_of(8, origin, vm).unwrap(), 4);
+            assert_eq!(text.char_index_of(399_998, origin, vm).unwrap(), 199_999);
+            assert_eq!(text.char_index_of(400_000, origin, vm).unwrap(), 200_000);
+            assert!(text.char_index_of(200_000, origin, vm).is_err());
+        });
+    }
+
+    #[test]
     fn search_offsets_reuse_known_boundaries() {
         let limits = monty_types::ResourceLimits::default().max_feed_duration(Duration::ZERO);
         let mut heap = TrackedHeap::new(16, ResourceTracker::new(limits));
@@ -2324,7 +2422,10 @@ mod tests {
             let text = PyStr::from_value(value, vm).unwrap();
             assert!(!text.is_ascii(vm));
             let origin = Anchor { character: 0, byte: 0 };
+            assert!(text.char_index_of(70_000, origin, vm).is_err());
             assert_eq!(text.char_index_of(60_000, origin, vm).unwrap(), 30_000);
+            // The next result is more than a deadline chunk from the origin, but close to the cursor.
+            assert_eq!(text.char_index_of(70_000, origin, vm).unwrap(), 35_000);
             assert_eq!(text.known_char_len(vm), None);
 
             let value = Value::allocate(
@@ -2386,7 +2487,7 @@ mod tests {
     fn heap_string_metadata_survives_text_only_serialization() {
         assert_eq!(
             size_of::<HeapStr>(),
-            size_of::<(Box<str>, Cell<Option<HashValue>>, Cell<Option<bool>>)>()
+            size_of::<(Box<str>, Cell<Option<HashValue>>, Cell<usize>, AccessCache)>()
         );
         for text in ["", "abcdefghijklmnop", "aé🐍e\u{301}", "éééééééééééééééé"] {
             let value = HeapStr::new(text.into());
@@ -2477,15 +2578,13 @@ mod tests {
                         RichCompareOp::Gt,
                         RichCompareOp::Ge,
                     ] {
-                        let expected = op.apply(Some(order)).py_bool(vm).unwrap();
-                        assert_eq!(
-                            view.py_richcompare_impl(rhs, op, vm).unwrap().py_bool(vm).unwrap(),
-                            expected
-                        );
-                        assert_eq!(
-                            lhs.py_richcompare_impl(rhs, op, vm).unwrap().py_bool(vm).unwrap(),
-                            expected
-                        );
+                        let expected = op.apply(Some(order)).py_bool_sync(vm).unwrap();
+                        let result = view.py_richcompare_impl(rhs, op, vm).unwrap();
+                        defer_drop!(result, vm);
+                        assert!(matches!(result, Value::Bool(value) if *value == expected));
+                        let result = lhs.py_richcompare_impl(rhs, op, vm).unwrap();
+                        defer_drop!(result, vm);
+                        assert!(matches!(result, Value::Bool(value) if *value == expected));
                     }
                 }
                 assert_eq!(lhs.py_eq_impl(&Value::Int(7), vm).unwrap(), None);

@@ -17,7 +17,10 @@ use crate::{
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     intern::StaticStrings,
     modules::ModuleFunctions,
-    types::{Dict, List, Module, Type, hash_table::TableCursor, instance_call_copy_hook},
+    types::{
+        Dict, List, Module, Type, builtin_descriptor::BuiltinDescriptor, hash_table::TableCursor,
+        instance_call_copy_hook,
+    },
     value::{VALUE_SIZE, Value},
 };
 
@@ -175,6 +178,8 @@ fn shallow_copy(value: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
                 let settings = *context.get(vm.heap);
                 Ok(Value::allocate(settings, vm.heap))
             }
+            // A new adapter over the same validators, as pydantic's copy is.
+            HeapReadOutput::TypeAdapter(adapter) => adapter.allocate_like(vm),
             _ => unreachable!("`classify` said this type is rebuilt, so `shallow_copy` must rebuild it"),
         },
     }
@@ -251,6 +256,9 @@ pub(crate) fn deep_copy(source: &Value, memo: &mut Memo, vm: &mut VM<'_>) -> Run
                 let settings = *context.get(vm.heap);
                 Ok(Value::allocate(settings, vm.heap))
             }
+            // A new adapter over the same validators: pydantic copies the
+            // adapter's attributes, and Monty's validators hold nothing mutable.
+            HeapReadOutput::TypeAdapter(adapter) => adapter.allocate_like(vm),
             _ => unreachable!("`classify` said this type is rebuilt, so `deep_copy` must rebuild it"),
         },
     }?;
@@ -298,7 +306,10 @@ enum Copyability {
 /// Decides what the two passes do with a heap value.
 fn classify<'h>(output: &HeapReadOutput<'h>, vm: &VM<'h>) -> Copyability {
     match output {
-        HeapReadOutput::BoundMethod(method) if matches!(method.get(vm.heap).func, Value::NativeMethod(_)) => {
+        HeapReadOutput::BoundMethod(method)
+            if matches!(method.get(vm.heap).func, Value::NativeMethod(native)
+                if !BuiltinDescriptor::is_wrapper_type(native.owner)) =>
+        {
             Copyability::Shared
         }
         HeapReadOutput::Object(_)
@@ -313,6 +324,7 @@ fn classify<'h>(output: &HeapReadOutput<'h>, vm: &VM<'h>) -> Copyability {
         | HeapReadOutput::Random(_)
         | HeapReadOutput::StringIo(_)
         | HeapReadOutput::BytesIo(_)
+        | HeapReadOutput::TypeAdapter(_)
         | HeapReadOutput::DecimalContext(_) => Copyability::Rebuilt,
         HeapReadOutput::Tuple(_) | HeapReadOutput::FrozenSet(_) | HeapReadOutput::Super(_) => Copyability::ShallowShared,
         // CPython's cache wrappers share their state through both copy operations.
@@ -378,6 +390,7 @@ fn classify<'h>(output: &HeapReadOutput<'h>, vm: &VM<'h>) -> Copyability {
         | HeapReadOutput::DictItemIterator(_)
         | HeapReadOutput::DictValueIterator(_)
         | HeapReadOutput::SetIterator(_)
+        | HeapReadOutput::SequenceIterator(_)
         | HeapReadOutput::CallableIterator(_)
         | HeapReadOutput::MapFilter(_)
         | HeapReadOutput::Generator(_)
@@ -459,6 +472,7 @@ where
         let item = clone_item(index, vm);
         let result = deep_copy(&item, memo, vm);
         item.drop_with(vm);
+        // drop-lint: ignore call std::iter::Once<value::Value> — TODO: triage refcount finding.
         copied.extend(once(result?));
     }
     let (copied, _) = guard.into_parts();

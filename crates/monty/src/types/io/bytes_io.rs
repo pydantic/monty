@@ -22,7 +22,7 @@ use crate::{
     intern::StaticStrings,
     py_attrs::PyAttrs,
     py_value::PyValue,
-    types::{Bytes, LazyHeapSet, PyTrait, Type, TypeRef, list::ListBuilder, str::PyStr},
+    types::{Bytes, LazyHeapSet, PyTrait, Type, TypeRef, bytes::index_byte, list::ListBuilder, str::PyStr},
     value::Value,
 };
 
@@ -47,6 +47,22 @@ pub(crate) struct BytesIo {
 struct BytesIoArgs {
     #[from_args(default = Value::None)]
     initial_bytes: Value,
+}
+
+/// Writes one item from the suspendable `bytes()` constructor into its buffer.
+pub(crate) fn append_byte(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+    let (buffer, item) = args.get_two_args("append_byte", vm.heap)?;
+    defer_drop!(buffer, vm);
+    defer_drop!(item, vm);
+    let stream = buffer
+        .read_as::<BytesIo>(vm.heap)
+        .ok_or_else(|| ExcType::type_error("expected a BytesIO buffer"))?;
+    let byte = [index_byte(item, vm)?];
+    let state = stream.get(vm.heap);
+    ensure_open(state)?;
+    vm.heap.tracker().check_pending_allocation(state.write_growth(&byte)?)?;
+    stream.get_mut(vm.heap).write(&byte);
+    Ok(Value::None)
 }
 
 impl BytesIo {
@@ -147,10 +163,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BytesIo> {
         Ok(Some(identity_hash(self.id())))
     }
 
-    fn py_bool(&self, _vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(true)
-    }
-
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
         self.py_default_repr_fmt(f, vm)
     }
@@ -202,7 +214,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BytesIo> {
 /// `BytesIO`'s methods; the `closed` attribute stays in `py_getattr`.
 pub(crate) struct PyBytesIoImpl;
 
-#[pyattrs]
+#[pyattrs(pytrait_adapters(__iter__, __next__))]
 impl<'heap> PyAttrs<'heap> for PyBytesIoImpl {
     type Receiver = HeapObjectRead<'heap, BytesIo>;
 

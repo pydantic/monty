@@ -65,18 +65,12 @@ mapping), `scanner`.
 When `pos` is past `endpos` all three return `None`, while CPython's `match` can still return an empty match at `pos`
 for some patterns: `re.compile('').match('abc', 2, 1)` is `<re.Match object; span=(2, 2), match=''>`.
 
-Pattern methods report `expected string, not {type}` for unsupported subject types, rather than CPython's
-`expected string or bytes-like object, got '{type}'`.
-Mixed `str`/`bytes` patterns and subjects raise CPython's mixed-type errors.
-The module-level functions use CPython's wording for unsupported subject types.
-
 A search already running in the regex engine cannot be interrupted by a [duration check](../resource-limits.md#time).
 
 ## `re.Match` objects
 
 Attributes: `re`, `string`.
 Methods: `group`, `groups`, `groupdict`, `start`, `end`, `span`.
-`groups()` does not accept CPython's optional `default` argument; unmatched groups always produce `None`.
 
 Not implemented: `lastindex`, `lastgroup`, `expand`, `pos`, `endpos`,
 `regs`.
@@ -97,6 +91,9 @@ levels.
 
 With a [memory limit](../resource-limits.md#memory), Monty can refuse a pattern with `MemoryError` based on the estimated
 parser memory, even if the compiled pattern would be small.
+
+When the backtracking engine exceeds its limit of 1,000,000 backtracks in one search, Monty raises `re.PatternError`.
+CPython has no backtracking limit.
 
 In `str` patterns, `\s` follows Unicode's `White_Space` property, so it does not match `\x1c`–`\x1f`, which CPython's `\s` does.
 Case-insensitive backreferences in `str` patterns compare by Unicode case folding, so `(?i)(σ)\1` matches `Σς`, which CPython does not.

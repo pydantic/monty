@@ -186,15 +186,17 @@ impl ReMatch {
         }
     }
 
-    /// Returns the match for a named group.
-    ///
-    /// Looks up the group name in `named_groups` and delegates to `get_group`.
-    /// Raises `IndexError` if the name is not found.
+    /// Returns the match for a named group, raising `IndexError` if the name is not found.
     fn get_group_by_name(&self, name: &str, vm: &VM<'_>) -> RunResult<Value> {
+        self.get_group(self.group_number(name)?, vm)
+    }
+
+    /// Returns the number of a named group, raising `IndexError` if the name is not found.
+    fn group_number(&self, name: &str) -> RunResult<i64> {
         for (group_name, idx) in &self.named_groups {
             if group_name == name {
                 #[expect(clippy::cast_possible_wrap, reason = "group indices are always small")]
-                return self.get_group(*idx as i64, vm);
+                return Ok(*idx as i64);
             }
         }
         Err(ExcType::re_match_group_index_error())
@@ -224,8 +226,8 @@ impl<'h> HeapRead<'h, ReMatch> {
         Dict::allocate_from_pairs(pairs, vm)
     }
 
-    /// Returns all captures, with `None` for unmatched groups.
-    fn get_groups(&self, vm: &mut VM<'h>) -> RunResult<Value> {
+    /// Returns all captures, with `default` for unmatched groups.
+    fn get_groups(&self, default: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
         let mut elements_guard = DropGuard::new(smallvec![], vm);
         let (elements, vm) = elements_guard.as_parts_mut();
         let this = self.get(vm.heap);
@@ -233,7 +235,7 @@ impl<'h> HeapRead<'h, ReMatch> {
         for &span in &this.group_spans {
             elements.push(match span {
                 Some(span) => this.capture_value(subject, span, vm.heap)?,
-                None => Value::None,
+                None => default.clone_with_heap(vm),
             });
         }
         let (elements, vm) = elements_guard.into_parts();
@@ -317,11 +319,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ReMatch> {
         Ok(None)
     }
 
-    fn py_bool(&self, _vm: &mut VM<'h>) -> RunResult<bool> {
-        // Match objects are always truthy
-        Ok(true)
-    }
-
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
         let m = self.get(vm.heap);
         let (start, end) = m.char_span(vm);
@@ -379,23 +376,27 @@ fn resolve_group_arg(m: &ReMatch, val: &Value, vm: &VM<'_>) -> RunResult<Value> 
     }
 }
 
-/// Extracts an optional integer argument for group-related methods.
+/// Extracts the optional group argument of `start`, `end` and `span` as a group number.
 ///
-/// Many `re.Match` methods accept an optional group number that defaults to 0.
-/// This helper extracts the argument, validates it is an integer (or string for
-/// named groups), and returns the group number.
-fn extract_optional_group_arg(args: ArgValues, name: &str, default: i64, heap: &mut HeapReader<'_>) -> RunResult<i64> {
-    let opt = args.get_zero_one_arg(name, heap)?;
-    match opt {
-        None => Ok(default),
-        Some(Value::Int(n)) => Ok(n),
+/// The group is a number or a named group's name, and defaults to 0, the whole match.
+fn extract_optional_group_arg<'h>(
+    m: &HeapRead<'h, ReMatch>,
+    args: ArgValues,
+    name: &str,
+    vm: &mut VM<'h>,
+) -> RunResult<i64> {
+    let Some(group) = args.get_zero_one_arg(name, vm.heap)? else {
+        return Ok(0);
+    };
+    defer_drop!(group, vm);
+    match group {
+        Value::Int(n) => Ok(*n),
         // CPython treats bool as int subclass: True=1, False=0.
-        Some(Value::Bool(b)) => Ok(i64::from(b)),
-        // String group names are not valid for start/end/span — they take integers only
-        Some(other) => {
-            other.drop_with(heap);
-            Err(ExcType::re_match_group_index_error())
-        }
+        Value::Bool(b) => Ok(i64::from(*b)),
+        _ => match group.as_str(vm) {
+            Some(group_name) => m.get(vm.heap).group_number(group_name),
+            None => Err(ExcType::re_match_group_index_error()),
+        },
     }
 }
 
@@ -427,8 +428,16 @@ fn group_index(n: i64) -> usize {
     (n - 1) as usize
 }
 
-/// Argument shape for `re.Match.groupdict(default=None)` — one optional
+/// Argument shape for `re.Match.groups(default=None)` — one optional
 /// pos-or-keyword `default` value used to fill groups that didn't match.
+#[derive(FromArgs)]
+#[from_args(name = "groups", at_most_total)]
+struct GroupsArgs {
+    #[from_args(default)]
+    default: Option<Value>,
+}
+
+/// Argument shape for `re.Match.groupdict(default=None)`, as for [`GroupsArgs`].
 #[derive(FromArgs)]
 #[from_args(name = "groupdict", at_most_total)]
 struct GroupdictArgs {
@@ -472,8 +481,10 @@ impl<'heap> PyAttrs<'heap> for PyReMatchImpl {
 
     #[pymethod(Groups)]
     fn groups<'h>(m: &HeapRead<'h, ReMatch>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        args.check_zero_args("re.Match.groups", vm.heap)?;
-        m.get_groups(vm)
+        let GroupsArgs { default } = GroupsArgs::from_args(args, vm)?;
+        let default = default.unwrap_or(Value::None);
+        defer_drop!(default, vm);
+        m.get_groups(default, vm)
     }
 
     #[pymethod(Groupdict)]
@@ -486,19 +497,19 @@ impl<'heap> PyAttrs<'heap> for PyReMatchImpl {
 
     #[pymethod(Start)]
     fn start<'h>(m: &HeapRead<'h, ReMatch>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let n = extract_optional_group_arg(args, "re.Match.start", 0, vm.heap)?;
+        let n = extract_optional_group_arg(m, args, "re.Match.start", vm)?;
         m.get(vm.heap).get_start(n, vm)
     }
 
     #[pymethod(End)]
     fn end<'h>(m: &HeapRead<'h, ReMatch>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let n = extract_optional_group_arg(args, "re.Match.end", 0, vm.heap)?;
+        let n = extract_optional_group_arg(m, args, "re.Match.end", vm)?;
         m.get(vm.heap).get_end(n, vm)
     }
 
     #[pymethod(Span)]
     fn span<'h>(m: &HeapRead<'h, ReMatch>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let n = extract_optional_group_arg(args, "re.Match.span", 0, vm.heap)?;
+        let n = extract_optional_group_arg(m, args, "re.Match.span", vm)?;
         m.get(vm.heap).get_span(n, vm)
     }
 }

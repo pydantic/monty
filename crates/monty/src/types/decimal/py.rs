@@ -140,6 +140,14 @@ fn binary_operator(
     Ok(Some(decimal_value(result, vm)))
 }
 
+/// Borrow a native decimal without numeric coercion during validation.
+pub(crate) fn as_decimal<'a>(value: &Value, vm: &'a VM<'_>) -> Option<&'a Decimal> {
+    match vm.heap.get(value.ref_id()?) {
+        HeapData::Decimal(decimal) => Some(decimal),
+        _ => None,
+    }
+}
+
 /// The `Decimal` stored at `id`.
 fn decimal_at<'a>(vm: &'a VM<'_>, id: HeapId) -> &'a Decimal {
     match vm.heap.get(id) {
@@ -488,8 +496,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Decimal> {
         hash_decimal(self.get(vm.heap), self.id()).map(Some)
     }
 
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(self.get(vm.heap).is_truthy())
+    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        Ok(CallResult::Value(Value::Bool(self.get(vm.heap).is_truthy())))
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -860,6 +868,7 @@ impl<'h> HeapObjectRead<'h, Decimal> {
                 self.format(&spec, vm)
             }
             DecimalMethod::DunderRound => {
+                // drop-lint: ignore call std::result::Result<std::option::Option<value::Value>, exception_private::RunError> -- TODO: triage RunError discard
                 let n = args
                     .get_zero_one_arg("function", vm.heap)
                     .map_err(|_| ExcType::type_error("function takes at most 1 argument (2 given)"))?;

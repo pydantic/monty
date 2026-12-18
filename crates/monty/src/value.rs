@@ -25,7 +25,7 @@ use crate::{
     identity::Identity,
     intern::{BytesId, FunctionId, Interns, LongIntId, StaticStrings, StringId},
     modules::ModuleFunctions,
-    py_attrs::{self, NativeMethod},
+    py_attrs::{self, MethodCall, NativeMethod},
     py_value::PyValue,
     string_builder::StringBuilder,
     types::{
@@ -87,6 +87,9 @@ pub(crate) enum Value {
     /// A method descriptor read from a native class.
     #[serde(rename = "W")]
     NativeMethod(NativeMethod),
+    /// Stack-only call target. Dumps record the owner and name, never the handler address.
+    #[serde(rename = "H")]
+    PreparedMethod(PreparedMethod),
     /// A function defined in the module (not a closure, doesn't capture any variables)
     #[serde(rename = "D")]
     DefFunction(FunctionId),
@@ -110,6 +113,35 @@ pub(crate) enum Value {
     #[cfg(feature = "memory-model-checks")]
     #[serde(rename = "G")]
     Dereferenced,
+}
+
+/// Keep the descriptor and handler in 12 bytes so `Value` stays 16 bytes. Read the handler by value.
+#[repr(C, packed(4))]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PreparedMethod {
+    pub owner: Type,
+    pub name: StaticStrings,
+    pub call: MethodCall,
+}
+
+impl serde::Serialize for PreparedMethod {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // Static string IDs can change between builds that read the same dump version.
+        let name: &'static str = self.name.into();
+        (self.owner, name).serialize(serializer)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PreparedMethod {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let (owner, name) = <(Type, String)>::deserialize(deserializer)?;
+        let name = name.parse().map_err(D::Error::custom)?;
+        // Rebuild each suspended call's handler here so invocation needs no second lookup.
+        match owner.lookup_static_attr(name) {
+            Some((_, py_attrs::AttrDef::Method(call))) => Ok(Self { owner, name, call }),
+            _ => Err(D::Error::custom("unknown prepared native method")),
+        }
+    }
 }
 
 /// Scoped view of a value that keeps a referenced heap entry open for repeated operations.
@@ -149,51 +181,8 @@ impl<'h> ValueRead<'h, '_> {
     /// Returns the iterator's internal remaining-length hint when available.
     pub(crate) fn iter_size_hint(&self, vm: &VM<'h>) -> usize {
         match self {
-            Self::Heap {
-                value: PyValue::ListIterator(iter),
-                ..
-            } => iter.get(vm.heap).size_hint(vm.heap),
-            Self::Heap {
-                value: PyValue::DequeIterator(iter),
-                ..
-            } => iter.get(vm.heap).size_hint(vm.heap),
-            Self::Heap {
-                value: PyValue::TupleIterator(iter),
-                ..
-            } => iter.get(vm.heap).size_hint(vm.heap),
-            Self::Heap {
-                value: PyValue::StringIterator(iter),
-                ..
-            } => iter.get(vm.heap).size_hint(vm),
-            Self::Heap {
-                value: PyValue::BytesIterator(iter),
-                ..
-            } => iter.get(vm.heap).size_hint(vm),
-            Self::Heap {
-                value: PyValue::RangeIterator(iter),
-                ..
-            } => iter.get(vm.heap).size_hint(),
-            Self::Heap {
-                value: PyValue::DictKeyIterator(iter),
-                ..
-            } => iter.get(vm.heap).size_hint(),
-            Self::Heap {
-                value: PyValue::DictItemIterator(iter),
-                ..
-            } => iter.get(vm.heap).size_hint(),
-            Self::Heap {
-                value: PyValue::DictValueIterator(iter),
-                ..
-            } => iter.get(vm.heap).size_hint(),
-            Self::Heap {
-                value: PyValue::SetIterator(iter),
-                ..
-            } => iter.get(vm.heap).size_hint(),
-            Self::Heap {
-                value: PyValue::Itertools(iter),
-                ..
-            } => iter.get(vm.heap).size_hint(),
-            _ => 0,
+            Self::Immediate(_) => 0,
+            Self::Heap { value, .. } => value.py_length_hint(vm),
         }
     }
 }
@@ -269,7 +258,7 @@ impl<'h> PyTrait<'h> for Value {
 
     fn py_type(&self, vm: &VM<'_>) -> TypeRef {
         match self {
-            Self::Undefined => panic!("Cannot get type of undefined value"),
+            Self::Undefined | Self::PreparedMethod(..) => panic!("Cannot get type of internal stack value"),
             Self::Ellipsis => Type::Ellipsis.into(),
             Self::NotImplemented => Type::NotImplementedType.into(),
             Self::None => Type::NoneType.into(),
@@ -280,7 +269,7 @@ impl<'h> PyTrait<'h> for Value {
             Self::InlineString(_) => Type::Str.into(),
             Self::InternBytes(_) => Type::Bytes.into(),
             Self::Builtin(c) => c.py_type().into(),
-            Self::NativeMethod(_) => Type::MethodDescriptor.into(),
+            Self::NativeMethod(method) => method.kind().into(),
             Self::ModuleFunction(_) => Type::BuiltinFunction.into(),
             Self::DefFunction(_) => Type::Function.into(),
             Self::Marker(m) => m.py_type().into(),
@@ -291,14 +280,14 @@ impl<'h> PyTrait<'h> for Value {
         }
     }
 
-    fn py_len(&self, vm: &VM<'_>) -> RunResult<Option<usize>> {
-        self.py_value(vm).py_len(vm)
+    fn py_len_impl(&self, vm: &mut VM<'_>) -> RunResult<Option<CallResult>> {
+        dispatch_py_value!(self, vm, |view| view.py_len_impl(vm))
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'_>) -> RunResult<Option<bool>> {
         match self {
-            // `Undefined` is a sentinel and is never equal to anything.
-            Self::Undefined => Ok(Some(false)),
+            // Neither internal stack value participates in Python equality.
+            Self::Undefined | Self::PreparedMethod(..) => Ok(Some(false)),
 
             Self::None => Ok(matches!(other, Self::None).then_some(true)),
             Self::Ellipsis => Ok(matches!(other, Self::Ellipsis).then_some(true)),
@@ -367,10 +356,10 @@ impl<'h> PyTrait<'h> for Value {
         }
     }
 
-    fn py_bool(&self, vm: &mut VM<'_>) -> RunResult<bool> {
+    fn py_bool(&self, vm: &mut VM<'_>) -> RunResult<CallResult> {
         // Comparison results feed every conditional jump; answer them before opening a view.
         if let Self::Bool(value) = self {
-            return Ok(*value);
+            return Ok(CallResult::Value(Self::Bool(*value)));
         }
         dispatch_py_value!(self, vm, |view| view.py_bool(vm))
     }
@@ -505,7 +494,7 @@ impl<'h> PyTrait<'h> for Value {
         }
     }
 
-    fn py_index_impl(&self, vm: &mut VM<'_>) -> RunResult<Option<Self>> {
+    fn py_index_impl(&self, vm: &mut VM<'_>) -> RunResult<Option<CallResult>> {
         dispatch_py_value!(self, vm, |view| view.py_index_impl(vm))
     }
 
@@ -784,7 +773,7 @@ impl Value {
             Self::Int(value) => PyValue::Int(PyInt::Small(*value)),
             Self::InternLongInt(id) => PyValue::Int(PyInt::Interned(*id)),
             Self::Ref(id) => PyValue::from_heap(*id, vm.heap),
-            Self::Undefined => PyValue::Undefined,
+            Self::Undefined | Self::PreparedMethod(..) => PyValue::Undefined,
             Self::Ellipsis => PyValue::Ellipsis,
             Self::NotImplemented => PyValue::NotImplemented,
             Self::None => PyValue::None,
@@ -913,7 +902,7 @@ impl Value {
     #[must_use]
     pub(crate) fn py_type_shallow(&self) -> Type {
         match self {
-            Self::Undefined | Self::None => Type::NoneType,
+            Self::Undefined | Self::PreparedMethod(..) | Self::None => Type::NoneType,
             Self::Ellipsis => Type::Ellipsis,
             Self::NotImplemented => Type::NotImplementedType,
             Self::Bool(_) => Type::Bool,
@@ -923,7 +912,7 @@ impl Value {
             Self::InlineString(_) => Type::Str,
             Self::InternBytes(_) => Type::Bytes,
             Self::Builtin(_) => Type::BuiltinFunction,
-            Self::NativeMethod(_) => Type::MethodDescriptor,
+            Self::NativeMethod(method) => method.kind(),
             Self::ModuleFunction(_) | Self::DefFunction(_) => Type::Function,
             Self::Marker(m) => m.py_type(),
             Self::Property(_) => Type::Property,
@@ -958,6 +947,7 @@ impl Value {
                 #[cfg(feature = "memory-model-checks")]
                 {
                     // Mark the value as dereferenced to prevent double-free
+                    // drop-lint: allow std::mem::forget value::Value -- The caller owns the returned HeapId.
                     mem::forget(self);
                 }
                 Some(id)
@@ -971,12 +961,6 @@ impl Value {
     /// Values compare using their full immediate or arena identity.
     pub fn is(&self, other: &Self) -> bool {
         self.id() == other.id()
-    }
-
-    /// Whether this value is Python's `NotImplemented` singleton.
-    #[must_use]
-    pub(crate) fn is_not_implemented(&self) -> bool {
-        matches!(self, Self::NotImplemented)
     }
 
     /// Equality as containers perform it: identity before user equality.
@@ -1063,7 +1047,7 @@ impl Value {
             // Values with no heap identity hash by name, never by discriminant:
             // dict and set entries persist their hash, so a hash tied to an
             // enum's declaration order would break lookups in older dumps.
-            Self::Undefined => Ok(Some(hash_named("singleton", "Undefined"))),
+            Self::Undefined | Self::PreparedMethod(..) => Ok(Some(hash_named("singleton", "Undefined"))),
             Self::Ellipsis => Ok(Some(hash_named("singleton", "Ellipsis"))),
             Self::NotImplemented => Ok(Some(hash_named("singleton", "NotImplemented"))),
             Self::None => Ok(Some(hash_named("singleton", "None"))),
@@ -1132,35 +1116,11 @@ impl Value {
     /// Returns `AttributeError` for other types or unknown attributes.
     pub fn py_getattr<'h>(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<CallResult> {
         match self {
-            Self::Int(i) => match attr.static_string(vm) {
-                Some(StaticStrings::Real | StaticStrings::Numerator) => {
-                    return Ok(CallResult::Value(Self::Int(*i)));
+            Self::Int(_) | Self::InternLongInt(_) | Self::Bool(_) | Self::Float(_) => {
+                if let Some(call_result) = dispatch_py_value!(self, vm, |view| view.py_getattr(attr, vm))? {
+                    return Ok(call_result);
                 }
-                Some(StaticStrings::Imag) => return Ok(CallResult::Value(Self::Int(0))),
-                Some(StaticStrings::Denominator) => return Ok(CallResult::Value(Self::Int(1))),
-                _ => {}
-            },
-            Self::InternLongInt(id) => match attr.static_string(vm) {
-                Some(StaticStrings::Real | StaticStrings::Numerator) => {
-                    return Ok(CallResult::Value(Self::InternLongInt(*id)));
-                }
-                Some(StaticStrings::Imag) => return Ok(CallResult::Value(Self::Int(0))),
-                Some(StaticStrings::Denominator) => return Ok(CallResult::Value(Self::Int(1))),
-                _ => {}
-            },
-            Self::Bool(b) => match attr.static_string(vm) {
-                Some(StaticStrings::Real | StaticStrings::Numerator) => {
-                    return Ok(CallResult::Value(Self::Int(i64::from(*b))));
-                }
-                Some(StaticStrings::Imag) => return Ok(CallResult::Value(Self::Int(0))),
-                Some(StaticStrings::Denominator) => return Ok(CallResult::Value(Self::Int(1))),
-                _ => {}
-            },
-            Self::Float(f) => match attr.static_string(vm) {
-                Some(StaticStrings::Real) => return Ok(CallResult::Value(Self::Float(*f))),
-                Some(StaticStrings::Imag) => return Ok(CallResult::Value(Self::Float(0.0))),
-                _ => {}
-            },
+            }
             // Instances resolve attributes (instance dict → class methods/vars,
             // binding methods) in a dedicated path that has the heap id needed to
             // build bound methods.
@@ -1189,6 +1149,13 @@ impl Value {
                     .ok_or_else(|| t.attribute_error(attr, vm));
             }
             Self::Builtin(Builtins::Function(func)) => match attr.as_str(vm) {
+                // `object.__new__` keeps its builtin identity for dump compatibility.
+                // CPython reports `object` as `__self__` and no module, even though
+                // the caller still passes the class explicitly.
+                "__self__" if *func == BuiltinsFunctions::ObjectNew => {
+                    return Ok(CallResult::Value(Self::from(Type::Object)));
+                }
+                "__module__" if *func == BuiltinsFunctions::ObjectNew => return Ok(CallResult::Value(Self::None)),
                 "__name__" => {
                     let full_name: &'static str = (*func).into();
                     let name = full_name.rsplit_once('.').map_or(full_name, |(_, n)| n);
@@ -1228,9 +1195,9 @@ impl Value {
             _ => {}
         }
         if let TypeRef::Native(ty) = self.py_type(vm)
-            && let Some(method) = py_attrs::read_member(ty, attr, Some(self), vm)
+            && let Some(member) = py_attrs::read_member(ty, attr, self, vm)
         {
-            return Ok(CallResult::Value(method));
+            return member.map(CallResult::Value);
         }
         let type_name = self.py_type_name(vm);
         Err(ExcType::attribute_error(type_name, attr.as_str(vm)))
@@ -1238,30 +1205,12 @@ impl Value {
 
     /// Sets an attribute, consuming `value` on both success and error.
     pub fn py_set_attr<'h>(&self, name: &PyStr<'h>, value: Self, vm: &mut VM<'h>) -> RunResult<()> {
-        if let Self::Ref(heap_id) = self {
-            PyValue::from_heap(*heap_id, vm.heap).py_set_attr(name, value, vm)
+        if let TypeRef::Native(ty) = self.py_type(vm)
+            && let Some((owner, py_attrs::AttrDef::Accessor(accessor))) = ty.lookup_attr(name, vm)
+        {
+            accessor.write(owner, name, self, Some(value), vm)
         } else {
-            value.drop_with(vm);
-            let is_readonly = match self {
-                Self::Int(_) | Self::InternLongInt(_) | Self::Bool(_) => matches!(
-                    name.static_string(vm),
-                    Some(
-                        StaticStrings::Real
-                            | StaticStrings::Imag
-                            | StaticStrings::Numerator
-                            | StaticStrings::Denominator
-                    )
-                ),
-                Self::Float(_) => matches!(name.static_string(vm), Some(StaticStrings::Real | StaticStrings::Imag)),
-                _ => false,
-            };
-            if is_readonly {
-                let owner_type = if matches!(self, Self::Float(_)) { "float" } else { "int" };
-                Err(ExcType::attribute_error_not_writable(name.as_str(vm), owner_type))
-            } else {
-                let type_name = self.py_type_name(vm);
-                Err(ExcType::attribute_error_no_setattr(&type_name, name.as_str(vm)))
-            }
+            self.py_value(vm).py_set_attr(name, value, vm)
         }
     }
 
@@ -1285,15 +1234,32 @@ impl Value {
         self.as_int_with_overflow(vm, ExcType::overflow_c_ssize_t)
     }
 
-    /// Returns an owned integer through `__index__` without narrowing its magnitude.
-    pub(crate) fn py_index(&self, vm: &mut VM<'_>) -> RunResult<Self> {
+    /// Python length, allowing suspension and raising for unsized objects.
+    pub(crate) fn py_len(&self, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        self.py_len_impl(vm)?
+            .ok_or_else(|| ExcType::type_error_no_len(&self.py_type_name(vm)))
+    }
+
+    /// Synchronous length for native consumers, raising for unsized objects.
+    pub(crate) fn py_len_sync(&self, vm: &mut VM<'_>) -> RunResult<i64> {
+        self.py_len_impl_sync(vm)?
+            .ok_or_else(|| ExcType::type_error_no_len(&self.py_type_name(vm)))
+    }
+
+    /// Resolves `__index__` without narrowing its magnitude, allowing suspension.
+    pub(crate) fn py_index(&self, vm: &mut VM<'_>) -> RunResult<CallResult> {
         self.py_index_impl(vm)?
             .ok_or_else(|| ExcType::type_error_not_integer(&self.py_type_name(vm)))
     }
 
+    /// Synchronous index conversion for native consumers, without narrowing its magnitude.
+    pub(crate) fn py_index_sync(&self, vm: &mut VM<'_>) -> RunResult<Self> {
+        self.py_index(vm)?.require_synchronous(vm)
+    }
+
     /// Converts through `__index__` to a platform-sized integer.
     pub(crate) fn as_ssize_index(&self, vm: &mut VM<'_>) -> RunResult<isize> {
-        let index = self.py_index(vm)?;
+        let index = self.py_index_sync(vm)?;
         if let Some(size) = Self::narrow_index_to_i64(index, vm).and_then(|size| isize::try_from(size).ok()) {
             return Ok(size);
         }
@@ -1305,7 +1271,7 @@ impl Value {
 
     /// Converts an index to `i64`, saturating rather than raising on overflow.
     pub(crate) fn saturating_index(&self, vm: &mut VM<'_>) -> RunResult<i64> {
-        let index = self.py_index(vm)?;
+        let index = self.py_index_sync(vm)?;
         defer_drop!(index, vm);
         Ok(match index {
             Self::Int(n) => *n,
@@ -1323,7 +1289,7 @@ impl Value {
     pub(crate) fn py_float(&self, vm: &mut VM<'_>) -> RunResult<Option<f64>> {
         if let Some(value) = self.py_float_impl(vm)? {
             Ok(Some(value))
-        } else if let Some(index) = self.py_index_impl(vm)? {
+        } else if let Some(index) = self.py_index_impl_sync(vm)? {
             defer_drop!(index, vm);
             index.py_float_impl(vm)
         } else {
@@ -1348,7 +1314,7 @@ impl Value {
             // included, since both are ints — or a type error, and the protocol
             // answers which without this arm inspecting the heap.
             _ => {
-                if let Some(index) = self.py_index_impl(vm)? {
+                if let Some(index) = self.py_index_impl_sync(vm)? {
                     Self::narrow_index_to_i64(index, vm).ok_or_else(on_overflow)
                 } else {
                     let msg = format!("'{}' object cannot be interpreted as an integer", self.py_type_name(vm));
@@ -1375,7 +1341,7 @@ impl Value {
         match self {
             Self::Int(i) => Ok(*i),
             // Shaped like [`Self::as_int`]'s fallback, differing only in messages.
-            _ => match self.py_index_impl(vm)? {
+            _ => match self.py_index_impl_sync(vm)? {
                 Some(index) => Self::narrow_index_to_i64(index, vm)
                     .ok_or_else(|| ExcType::index_error_cannot_fit(&self.py_type_name(vm))),
                 None => Err(ExcType::type_error_indices(container_type, &self.py_type_name(vm))),
@@ -1749,6 +1715,7 @@ impl Value {
     #[inline]
     fn copy_with_ref(&self, copy_ref: impl FnOnce(HeapId) -> Self) -> Self {
         match self {
+            Self::PreparedMethod(method) => Self::PreparedMethod(*method),
             Self::Undefined => Self::Undefined,
             Self::Ellipsis => Self::Ellipsis,
             Self::NotImplemented => Self::NotImplemented,
@@ -1779,9 +1746,7 @@ impl Value {
     /// the count reaches zero. For Closure variants, this decrements ref counts on all
     /// captured cells.
     ///
-    /// Takes `ContainsHeap` to allow directly passing the `VM` in many contexts. Where
-    /// borrow checking creates conflicts, it may be preferred to pass `&mut Heap` directly
-    /// (e.g. as `vm.heap` / `self.heap` etc.).
+    /// Pass `vm.heap` instead of `vm` when cleanup must leave other VM fields borrowed.
     ///
     /// # Important
     /// This method MUST be called before overwriting a namespace slot or discarding
@@ -1803,6 +1768,7 @@ impl Value {
         let old = mem::replace(&mut self, Self::Dereferenced);
         if let Self::Ref(id) = &old {
             heap.dec_ref(*id);
+            // drop-lint: allow std::mem::forget value::Value -- The heap reference has already been decremented.
             mem::forget(old);
         }
     }
@@ -1813,6 +1779,7 @@ impl Value {
     #[cfg(feature = "memory-model-checks")]
     pub fn dec_ref_forget(&mut self) {
         let old = mem::replace(self, Self::Dereferenced);
+        // drop-lint: allow std::mem::forget value::Value -- The iterative cleanup stack owns the HeapId.
         mem::forget(old);
     }
 

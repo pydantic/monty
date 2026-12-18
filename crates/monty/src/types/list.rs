@@ -1,7 +1,7 @@
 use std::{fmt::Write, mem};
 
 use monty_macros::pyattrs;
-use monty_types::{ResourceError, ResourceTracker};
+use monty_types::ResourceTracker;
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
@@ -9,12 +9,15 @@ use super::{
     PyTrait,
     iter::{collect_owned_iterable, collect_python_iterator},
 };
+#[cfg(feature = "test-hooks")]
+use crate::intern::StaticStrings;
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},
     comparison::RichCompareOp,
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    frozen::FrozenFunction,
     heap::{
         ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead,
         HeapReadMut, HeapReadOutput, HeapReader,
@@ -26,8 +29,9 @@ use crate::{
     sorting::parse_and_sort,
     types::{
         LazyHeapSet, Slice, Type, TypeRef,
+        repr::repr_sequence_fmt,
         sequence::SequenceItems,
-        slice::{normalize_sequence_index, sequence_index_args, slice_collect_iterator},
+        slice::{normalize_sequence_index, sequence_index_args, slice_collect_iterator, slice_len},
     },
     value::{VALUE_SIZE, Value},
     vec_builder::VecBuilder,
@@ -52,6 +56,8 @@ impl<'h> ListBuilder<'h> {
     /// Checks growth after producing the item, so the check includes its allocations.
     pub(crate) fn push(&mut self, value: Value, heap: &mut HeapReader<'h>) -> RunResult<()> {
         let value = DropGuard::new(value, heap);
+        // drop-lint: ignore transfer heap_traits::DropGuard<'_, heap::HeapReader<'_>, value::Value> --
+        // Reservation failure drops the closure and its guard; on success the vector takes the value.
         self.items.push_with(|| Ok(value.into_inner()))
     }
 
@@ -189,6 +195,7 @@ impl<'h> HeapReadMut<'h, List> {
             Some(HeapReadOutput::List(list)) => list.clone_all_items(vm)?,
             Some(HeapReadOutput::Tuple(tuple)) => tuple.cloned_items(vm)?,
             _ => {
+                // drop-lint: ignore call std::result::Result<value::Value, exception_private::RunError> -- TODO: triage RunError discard
                 let iterator = value
                     .py_iter(vm)
                     .and_then(|call| call.require_synchronous(vm))
@@ -206,14 +213,7 @@ impl<'h> HeapReadMut<'h, List> {
 
         // Iteration may have changed the target list's length.
         let (start, stop, step) = slice.indices(self.get(vm.heap).len())?;
-        let count = if step > 0 && start < stop {
-            usize::try_from((stop - start - 1) / step + 1).expect("slice length fits usize")
-        } else if step < 0 && start > stop {
-            usize::try_from((start - stop - 1).unsigned_abs() / step.unsigned_abs() + 1)
-                .expect("slice length fits usize")
-        } else {
-            0
-        };
+        let count = slice_len(start, stop, step);
 
         // Only step 1 permits resizing; other steps require one value per selected position.
         if step != 1 && items.len() != count {
@@ -248,6 +248,8 @@ impl<'h> HeapReadMut<'h, List> {
             let list = self.get_mut(vm.heap);
             list.contains_refs |= items.iter().any(|item| matches!(item, Value::Ref(_)));
             let start = usize::try_from(start).expect("positive slice start is non-negative");
+            // drop-lint: ignore call &mut std::vec::Vec<value::Value> — TODO: triage refcount finding.
+            // drop-lint: ignore call std::vec::Drain<'_, value::Value> — TODO: triage refcount finding.
             let removed: Vec<Value> = list.items.splice(start..start + count, items.drain(..)).collect();
             removed.drop_with(vm);
         }
@@ -273,6 +275,8 @@ impl<'h> HeapReadMut<'h, List> {
             if step.unsigned_abs() == 1 {
                 let end = if step > 0 { stop } else { start + 1 };
                 let end = usize::try_from(end).expect("slice end is non-negative");
+                // drop-lint: allow std::mem::drop std::vec::Drain<'_, value::Value> --
+                // The removed values have been released and replaced with Undefined.
                 drop(items.drain(first..end));
             } else {
                 let mut write = first;
@@ -282,6 +286,7 @@ impl<'h> HeapReadMut<'h, List> {
                         write += 1;
                     }
                 }
+                // drop-lint: allow Vec::truncate value::Value -- Compaction leaves only Undefined in the suffix.
                 items.truncate(write);
             }
         }
@@ -354,20 +359,49 @@ impl<'h> HeapReadMut<'h, List> {
     }
 }
 
+/// Collects an iterable without synchronous re-entry into its methods.
+pub(crate) const LIST_SOURCE: &str = r"
+def __monty_list(object):
+    return [item for item in object]
+";
+
 impl List {
     /// Creates a list from the `list()` constructor call.
     ///
     /// - `list()` with no args returns an empty list
     /// - `list(iterable)` creates a list from any iterable (list, tuple, range, str, bytes, dict)
-    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-        let value = args.get_zero_one_arg("list", vm.heap)?;
-        match value {
-            None => Ok(Self::empty(vm.heap)),
-            Some(v) => {
-                let items = collect_owned_iterable(v, vm)?;
-                Ok(Self::allocate(items, vm.heap))
-            }
+    pub fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
+        // Just list()
+        let Some(source) = args.get_zero_one_arg("list", vm.heap)? else {
+            return Ok(CallResult::Value(Self::empty(vm.heap)));
+        };
+
+        let mut input = DropGuard::new(source, vm);
+        let (source, vm) = input.as_parts_mut();
+
+        // Synchronous path
+        if let Some(value) = Self::try_init_sync(vm, source)? {
+            return Ok(CallResult::Value(value));
         }
+
+        // Suspendable path
+        let (source, vm) = input.into_parts();
+        vm.call_frozen_exact(FrozenFunction::List, [source])
+    }
+
+    /// Runs synchronously when iteration needs no Python execution or suspension.
+    /// `Ok(None)` leaves the source for the fallback.
+    fn try_init_sync(vm: &mut VM<'_>, source: &mut Value) -> RunResult<Option<Value>> {
+        if source.py_type(vm).is_sync_iterable() {
+            let source = mem::replace(source, Value::Undefined);
+            return Self::init_sync(vm, source).map(Some);
+        }
+        Ok(None)
+    }
+
+    fn init_sync(vm: &mut VM<'_>, iterable: Value) -> RunResult<Value> {
+        let items = collect_owned_iterable(iterable, vm)?;
+        Ok(Self::allocate(items, vm.heap))
     }
 }
 
@@ -562,8 +596,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
         Type::List.into()
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
-        Ok(Some(self.get(vm.heap).items.len()))
+    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        i64::try_from(self.get(vm.heap).items.len())
+            .map(|length| Some(CallResult::Value(Value::Int(length))))
+            .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
     fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
@@ -683,10 +719,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
         // `__eq__` can leave them different lengths, which CPython reports as
         // not equal.
         Ok(Some(self.get(vm.heap).items.len() == other.get(vm.heap).items.len()))
-    }
-
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(!self.get(vm.heap).items.is_empty())
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -860,100 +892,6 @@ impl HeapItem for List {
     }
 }
 
-/// Writes a formatted sequence of values to a formatter.
-///
-/// This helper function is used to implement `__repr__` for sequence types like
-/// lists and tuples. It writes items as comma-separated repr interns.
-///
-/// There is no length parameter: `get_item` is asked for indices from 0 until
-/// it returns `None`. For an immutable sequence (tuple) that is simply its
-/// fixed end; for a mutable one (list) it means a user `__repr__` growing or
-/// shrinking the sequence mid-format is observed rather than panicking on a
-/// stale bound — CPython's list repr re-checks the live length the same way.
-///
-/// # Arguments
-/// * `start` - The opening character (e.g., '[' for lists, '(' for tuples)
-/// * `end` - The closing character (e.g., ']' for lists, ')' for tuples)
-/// * `get_item` - Returns an owned clone of the i-th value via brief heap access,
-///   or `None` once `i` is out of range. The clone keeps the item alive across
-///   user `__repr__` calls that may remove it from the container.
-/// * `f` - The formatter to write to
-/// * `vm` - The VM for resolving value references and looking up interned strings
-/// * `heap_ids` - Set of heap IDs being repr'd (for cycle detection)
-pub(crate) fn repr_sequence_fmt<'h>(
-    start: char,
-    end: char,
-    get_item: impl Fn(&HeapReader<'h>, usize) -> Option<Value>,
-    f: &mut impl Write,
-    vm: &mut VM<'h>,
-    heap_ids: &mut LazyHeapSet,
-) -> RunResult<()> {
-    // Check depth limit before recursing
-    let Ok(mut guard) = vm.recursion_guard() else {
-        return Ok(f.write_str("...")?);
-    };
-    let vm = &mut *guard;
-
-    f.write_char(start)?;
-    // The item is fetched before the separator is written so nothing is emitted
-    // for an index that turned out to be out of range. `repr_should_truncate` bounds
-    // reprs that keep growing the sequence from inside a user `__repr__`.
-    for i in 0.. {
-        let Some(item) = get_item(vm.heap, i) else { break };
-        defer_drop!(item, vm);
-        if i > 0 {
-            if repr_should_truncate(i, vm)? {
-                f.write_str(", ...[timeout]")?;
-                break;
-            }
-            f.write_str(", ")?;
-        }
-        item.py_repr_fmt(f, vm, heap_ids)?;
-    }
-    f.write_char(end)?;
-
-    Ok(())
-}
-
-/// Writes the comma-separated reprs of an already-snapshotted item slice.
-///
-/// The slice is a refcount-bumped snapshot owned by the caller (deque, set),
-/// so items are formatted by reference with no per-item clone; the caller owns
-/// the recursion guard and any surrounding brackets. Live containers must go
-/// through [`repr_sequence_fmt`] instead, which re-fetches (and clones) each
-/// item so a mutating user `__repr__` is observed safely.
-pub(crate) fn repr_items_fmt(
-    items: &[Value],
-    f: &mut impl Write,
-    vm: &mut VM<'_>,
-    heap_ids: &mut LazyHeapSet,
-) -> RunResult<()> {
-    for (i, item) in items.iter().enumerate() {
-        if i > 0 {
-            if repr_should_truncate(i, vm)? {
-                f.write_str(", ...[timeout]")?;
-                break;
-            }
-            f.write_str(", ")?;
-        }
-        item.py_repr_fmt(f, vm, heap_ids)?;
-    }
-    Ok(())
-}
-
-/// Polls the time and memory soft limits every 64th item of a container repr.
-///
-/// `Ok(true)` means the time limit ran out, so the caller writes `", ...[timeout]"`
-/// and stops (tested in `resource_limits.rs`). A memory error propagates instead,
-/// since a truncated repr would let the feed carry on past `max_memory`.
-pub(crate) fn repr_should_truncate(i: usize, vm: &VM<'_>) -> RunResult<bool> {
-    match vm.heap.tracker().check_memory_time_every(i) {
-        Ok(()) => Ok(false),
-        Err(ResourceError::Time { .. }) => Ok(true),
-        Err(err) => Err(err.into()),
-    }
-}
-
 /// Iterates over a list while observing changes to its current contents.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct ListIterator {
@@ -990,6 +928,10 @@ impl HeapItem for ListIterator {
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, ListIterator> {
+    fn py_length_hint(&self, vm: &VM<'h>) -> usize {
+        self.get(vm.heap).size_hint(vm.heap)
+    }
+
     fn py_is_iterator(&self, _: &VM<'h>) -> bool {
         true
     }
@@ -1094,6 +1036,13 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
             list.py_iadd_impl(iterable, vm)?;
         }
         Ok(Value::None)
+    }
+
+    #[cfg(feature = "test-hooks")]
+    #[pyclassmethod(ListSync)]
+    fn sync(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        let iterable = args.get_one_arg("list._sync", vm.heap)?;
+        List::init_sync(vm, iterable).map(CallResult::Value)
     }
 
     #[pymethod(Append)]

@@ -110,6 +110,10 @@ impl HeapItem for StringIterator {
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, StringIterator> {
+    fn py_length_hint(&self, vm: &VM<'h>) -> usize {
+        self.get(vm.heap).size_hint(vm)
+    }
+
     fn py_is_iterable(&self, _: &VM<'h>) -> bool {
         true
     }
@@ -178,7 +182,7 @@ mod tests {
                 for iterator in iterators {
                     let mut read = vm.heap.read_as::<StringIterator>(iterator.ref_id().unwrap()).unwrap();
                     assert!(read.py_is_iterable(vm));
-                    assert_eq!(read.py_len(vm).unwrap(), None);
+                    assert_eq!(read.py_len_impl_sync(vm).unwrap(), None);
                     assert_eq!(read.py_eq_impl(&Value::None, vm).unwrap(), None);
                     let same = read.py_iter(vm).unwrap().require_synchronous(vm).unwrap();
                     defer_drop!(same, vm);

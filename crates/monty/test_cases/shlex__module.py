@@ -180,11 +180,5 @@ if is_monty:
     except AttributeError as exc:
         assert str(exc) == "'NoneType' object has no attribute 'read'"
 
-    with open(inc_path) as f:
-        try:
-            split(f)
-            assert False, 'expected NotImplementedError'
-        except NotImplementedError as exc:
-            assert str(exc) == "OS function 'Path.read_text' cannot suspend in this synchronous context"
-    with open(inc_path) as f:
-        assert split(f.read()) == ['inc_one', 'inc_two']
+with open(inc_path) as f:
+    assert split(f) == ['inc_one', 'inc_two']

@@ -166,6 +166,26 @@ fn external_function_as_init_raises_not_implemented() {
     "#);
 }
 
+#[test]
+fn mismatched_progress_accessor_discards_the_suspended_stack() {
+    let runner = MontyRun::new(
+        "([1], ext_fn())".to_owned(),
+        "test.py",
+        vec!["ext_fn".to_owned()],
+        CompileOptions::default(),
+    )
+    .unwrap();
+    let progress = runner
+        .start(
+            vec![MontyObject::function("ext_fn".to_owned(), None)],
+            ResourceTracker::default(),
+            PrintWriter::Stdout,
+        )
+        .unwrap();
+    assert!(matches!(progress, RunProgress::FunctionCall(_)));
+    assert!(progress.into_complete().is_none());
+}
+
 /// `functools.reduce` runs its callback from a frozen Python frame, allowing
 /// every reduction step to suspend and round-trip through a VM snapshot.
 #[test]
@@ -359,6 +379,51 @@ fn external_function_in_next_suspends() {
     "#);
 }
 
+/// Native length and truthiness consumers impose a synchronous boundary;
+/// handlers inside the hook and around its caller can both catch the error.
+#[test]
+fn native_truthiness_consumers_cannot_suspend() {
+    for (slot, invocation, fallback) in [
+        ("__len__", "random.Random(0).choices(obj, k=0)", "0"),
+        ("__len__", "any([obj])", "0"),
+        ("__bool__", "all([obj])", "False"),
+    ] {
+        let code = format!(
+            "\
+import random
+
+class Subject:
+    def {slot}(self):
+        if self.catch_inside:
+            try:
+                ext_fn()
+            except NotImplementedError as exc:
+                messages.append(str(exc))
+                return {fallback}
+        return ext_fn()
+messages = []
+obj = Subject()
+obj.catch_inside = True
+{invocation}
+obj.catch_inside = False
+try:
+    {invocation}
+except NotImplementedError as exc:
+    messages.append(str(exc))
+messages"
+        );
+        let mut runner = MontyRun::new(code, "test.py", vec!["ext_fn".to_owned()], CompileOptions::default()).unwrap();
+        let result = runner
+            .run_no_limits(vec![MontyObject::function("ext_fn".to_owned(), None)])
+            .unwrap();
+        let message = "external function 'ext_fn' cannot suspend in this synchronous context".to_owned();
+        assert_eq!(
+            result,
+            MontyObject::list([MontyObject::string(message.clone()), MontyObject::string(message)])
+        );
+    }
+}
+
 /// Iterator acquisition reports both the synchronous consumer and the suspended method in its traceback.
 #[test]
 fn synchronous_sum_acquisition_has_traceback() {
@@ -387,6 +452,7 @@ fn synchronous_sum_acquisition_has_traceback() {
 
 /// Synchronous consumers reject both direct host calls and calls inside Python frames, without
 /// consuming an outer handler or retaining pending arguments after the rejection.
+#[cfg(feature = "test-hooks")]
 #[test]
 fn synchronous_iteration_rejection_restores_state() {
     let code = r#"
@@ -419,15 +485,15 @@ class DirectNext:
     __next__ = functools.partial(ext_fn, ['owned'])
 
 for _ in range(3):
-    assert list(RecoverIter()) == [1, 2]
-    assert list(RecoverNext()) == []
+    assert list._sync(RecoverIter()) == [1, 2]
+    assert list._sync(RecoverNext()) == []
     try:
-        list(FailIter())
+        list._sync(FailIter())
         assert False, 'expected synchronous acquisition to fail'
     except NotImplementedError as exc:
         assert str(exc) == "external function 'ext_fn' cannot suspend in this synchronous context"
     try:
-        list(DirectNext())
+        list._sync(DirectNext())
         assert False, 'expected synchronous advancement to fail'
     except NotImplementedError as exc:
         assert str(exc) == "external function 'ext_fn' cannot suspend in this synchronous context"
@@ -436,12 +502,12 @@ for _ in range(3):
             source = iter([['owned'], ['remaining']])
             adapted = constructor(callback, source)
             try:
-                list(adapted)
+                list._sync(adapted)
                 assert False, 'expected synchronous callback to fail'
             except NotImplementedError as exc:
                 assert str(exc) == "external function 'ext_fn' cannot suspend in this synchronous context"
             assert next(source) == ['remaining']
-    assert list(RecoverIter()) == [1, 2]
+    assert list._sync(RecoverIter()) == [1, 2]
 42
 "#;
     let mut runner = MontyRun::new(
@@ -460,12 +526,13 @@ for _ in range(3):
 }
 
 /// Rejecting native re-entry after dispatch must pop the unexecuted frame and release its budget.
+#[cfg(feature = "test-hooks")]
 #[test]
 fn synchronous_iteration_reentry_limit_restores_state() {
     let code = r"
 class Recursive:
     def __iter__(self):
-        list(self)
+        list._sync(self)
         return iter([])
 
 class Ordinary:
@@ -474,11 +541,11 @@ class Ordinary:
 
 for _ in range(3):
     try:
-        list(Recursive())
+        list._sync(Recursive())
         assert False, 'expected the native re-entry limit'
     except RecursionError as exc:
         assert str(exc) == 'maximum recursion depth exceeded'
-    assert list(Ordinary()) == [1, 2]
+    assert list._sync(Ordinary()) == [1, 2]
 42
 ";
     let mut runner = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
@@ -1030,5 +1097,8 @@ c = C()
 ";
     let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
     let res = ex.run_no_limits(vec![]).unwrap();
-    assert_eq!(res.py_repr(), "('inner', 'inner', None, '__main__', 'meth', 'meth')");
+    assert_eq!(
+        res.py_repr(),
+        "('inner', 'outer.<locals>.inner', None, '__main__', 'meth', 'C.meth')"
+    );
 }

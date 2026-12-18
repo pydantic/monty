@@ -142,6 +142,20 @@ impl Module {
         &self.attrs
     }
 
+    /// Read the current namespace, leaving property evaluation to the caller.
+    pub(crate) fn attr_value(&self, name: &str, vm: &VM<'_>) -> Option<Value> {
+        let attrs = match self.namespace() {
+            Some(namespace) => match vm.heap.get(namespace) {
+                HeapData::Dict(dict) => dict,
+                _ => return None,
+            },
+            None => &self.attrs,
+        };
+        attrs
+            .get_by_str(name, vm.heap, vm.interns)
+            .map(|value| value.clone_with_heap(vm.heap))
+    }
+
     /// Sets an attribute in the module's dictionary.
     ///
     /// Attribute names are interned lazily when the module materializes them.
@@ -152,7 +166,8 @@ impl Module {
         // the growth preflight leaves hashing, and `InternString` always hashes.
         self.attrs
             .set_without_growth_check(key, value, vm)
-            .expect("module attribute keys are interned, so hashing cannot fail");
+            .expect("module attribute keys are interned, so hashing cannot fail")
+            .drop_with(vm);
     }
 
     /// Sets an attribute whose name has no `StaticStrings` variant, interning it at runtime.
@@ -163,7 +178,8 @@ impl Module {
         // Infallible for the same reason as `set_attr`: the key is interned.
         self.attrs
             .set_without_growth_check(key, value, vm)
-            .expect("module attribute keys are interned, so hashing cannot fail");
+            .expect("module attribute keys are interned, so hashing cannot fail")
+            .drop_with(vm);
     }
 
     /// Sets `__all__` to the module's public attribute names in the order they
@@ -218,7 +234,7 @@ impl<'h> HeapRead<'h, Module> {
     /// For `Property` values, invokes the property getter rather than returning
     /// the Property itself - this implements Python's descriptor protocol.
     pub fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<CallResult> {
-        let value = self.attr_value(attr.as_str(vm), vm)?;
+        let value = self.get(vm.heap).attr_value(attr.as_str(vm), vm)?;
         // If the value is a Property, invoke its getter to compute the actual value
         if let Value::Property(prop) = value {
             Some(prop.get())
@@ -238,7 +254,7 @@ impl<'h> HeapRead<'h, Module> {
         let mut args_guard = DropGuard::new(args, vm);
         let vm = args_guard.ctx();
 
-        match self.attr_value(attr.as_str(vm), vm) {
+        match self.get(vm.heap).attr_value(attr.as_str(vm), vm) {
             Some(value) => {
                 let (args, vm) = args_guard.into_parts();
                 defer_drop!(value, vm);
@@ -268,21 +284,6 @@ impl<'h> HeapRead<'h, Module> {
         old.drop_with(vm);
         Ok(())
     }
-
-    /// An owned copy of the attribute `name`, from the file namespace or `attrs`.
-    fn attr_value(&self, name: &str, vm: &VM<'h>) -> Option<Value> {
-        let module = self.get(vm.heap);
-        let attrs = match module.namespace() {
-            Some(namespace) => match vm.heap.get(namespace) {
-                HeapData::Dict(dict) => dict,
-                _ => return None,
-            },
-            None => &module.attrs,
-        };
-        attrs
-            .get_by_str(name, vm.heap, vm.interns)
-            .map(|value| value.clone_with_heap(vm.heap))
-    }
 }
 
 impl HeapItem for Module {
@@ -290,3 +291,7 @@ impl HeapItem for Module {
         Self::py_dec_ref_ids(self, stack);
     }
 }
+
+#[cfg(all(test, feature = "ref-count-return"))]
+#[path = "../../tests/unit/module.rs"]
+mod tests;

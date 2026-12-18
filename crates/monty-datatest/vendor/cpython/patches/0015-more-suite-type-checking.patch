@@ -60,8 +60,8 @@ Ignore specific diagnostics from CPython-only features, deliberate runtime probe
  
 --- a/test/test_contains.py
 +++ b/test/test_contains.py
-@@ -23,9 +23,9 @@
-         self.assertNotIn(0, b)
+@@ -26,9 +26,9 @@
+         self.assertNotIn(0, c)
          msg = "argument of type 'base_set' is not a container or iterable"
          with self.assertRaisesRegex(TypeError, msg):
 -            1 in a
@@ -72,16 +72,16 @@ Ignore specific diagnostics from CPython-only features, deliberate runtime probe
  
          # test char in string
          self.assertIn('c', 'abc')
-@@ -34,7 +34,7 @@
+@@ -37,7 +37,7 @@
          self.assertIn('', '')
          self.assertIn('', 'abc')
  
 -        self.assertRaises(TypeError, lambda: None in 'abc')
 +        self.assertRaises(TypeError, lambda: None in 'abc')  # ty: ignore[unsupported-operator]
  
-     def test_getitem_fallback(self):
-         c = seq(1)
-@@ -108,7 +108,7 @@
+     def test_builtin_sequence_types(self):
+         # a collection of tests on builtin sequence types
+@@ -106,7 +106,7 @@
          bc = BlockContains()
          self.assertFalse(0 in c)
          self.assertFalse(0 in list(bc))

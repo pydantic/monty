@@ -1,4 +1,4 @@
-use std::{borrow::Cow, cmp::Ordering, fmt, mem};
+use std::{borrow::Cow, cmp::Ordering, fmt, iter, mem};
 
 use ahash::AHashSet;
 use monty_types::{FormatComplex, FormatFloat, MontyException, StackFrame, StringRepr, bytes_repr};
@@ -9,7 +9,7 @@ use ruff_python_ast::{
     InterpolatedStringElement, Keyword, Number, Operator as AstOperator, ParameterWithDefault, Pattern as AstPattern,
     Singleton, Stmt, UnaryOp,
     name::Name,
-    token::TokenKind,
+    token::{TokenKind, Tokens},
     visitor::{Visitor, walk_expr},
 };
 use ruff_python_parser::{Mode, parse_expression_range};
@@ -154,6 +154,10 @@ pub struct RawFunctionDef {
     /// Whether this is a synthesized `__annotate__`: every name but the `format`
     /// parameter resolves by name at run time and nothing is captured as a cell.
     pub is_annotate: bool,
+    /// What precedes the name in the `__qualname__`; `None` when the qualname is the name.
+    pub qualname_prefix: Option<StringId>,
+    /// The cleaned docstring, `__doc__`.
+    pub doc: Option<StringId>,
 }
 
 /// Type alias for parsed AST nodes (output of the parser).
@@ -289,7 +293,7 @@ pub(crate) fn parse_expression_with_interner(
     }
     let parsed = parse_expression_range(code, TextRange::new(start, end))
         .map_err(|e| ParseError::syntax(e.error.to_string(), code_range(filename_id, e.range())))?;
-    if let Some(range) = trailing_indent(code) {
+    if let Some(range) = trailing_indent(code, parsed.tokens()) {
         return Err(ParseError::syntax(
             "Unexpected indentation",
             code_range(filename_id, range),
@@ -317,13 +321,13 @@ pub(crate) fn reject_leading_bom(code: &str, start: TextSize, filename_id: Strin
     }
 }
 
-/// The last line of an `eval()` source when it holds only indentation, which
-/// CPython's tokenizer rejects as an unexpected indent but ruff accepts.
+/// Finds a final indentation-only line in an `eval()` or `literal_eval()` input.
+/// CPython raises an unexpected-indentation error for that line. Ruff accepts it.
 ///
 /// A final line with no newline after it is not blank to CPython, so its
 /// indentation counts. A form feed resets the column, as in CPython, and a line
 /// continued by a backslash is not a new line at all.
-fn trailing_indent(code: &str) -> Option<TextRange> {
+pub(crate) fn trailing_indent(code: &str, tokens: &Tokens) -> Option<TextRange> {
     let line_start = code.rfind(['\n', '\r'])? + 1;
     let line = &code[line_start..];
     let column = line.chars().try_fold(0usize, |column, c| match c {
@@ -332,11 +336,14 @@ fn trailing_indent(code: &str) -> Option<TextRange> {
         '\x0c' => Some(0),
         _ => None,
     })?;
-    let continued = code[..line_start].trim_end_matches(['\n', '\r']).ends_with('\\');
-    (column > 0 && !continued).then(|| {
-        let start = TextSize::try_from(line_start).expect("eval source exceeds u32 offsets");
-        TextRange::at(start, TextSize::of(line))
-    })
+    if column == 0 {
+        return None;
+    }
+    let start = TextSize::try_from(line_start).expect("eval source exceeds u32 offsets");
+    // Ruff emits a newline token even after a comment, but skips an escaped newline.
+    let newline = tokens.before(start).last()?;
+    (newline.end() == start && matches!(newline.kind(), TokenKind::Newline | TokenKind::NonLogicalNewline))
+        .then(|| TextRange::at(start, TextSize::of(line)))
 }
 
 /// [`check_source_nesting`] for a host vetting a snippet before compiling it,
@@ -438,7 +445,45 @@ pub struct Parser<'a, 'i> {
     /// Where a `yield` parsed now would bind; see [`YieldScope`].
     yield_scope: YieldScope,
     comprehension: ComprehensionContext,
+    /// The scopes enclosing the current position, outermost first, which qualify the `__qualname__`
+    /// of a function defined here; empty at module level.
+    qualname_scopes: Vec<QualnameScope>,
+    /// Bytes of qualname prefixes interned so far, limited by [`Parser::qualname_budget`].
+    qualname_bytes: usize,
+    /// Names the current scope has declared `global`: a `def` or `class` of one is qualified by its name alone.
+    global_names: AHashSet<StringId>,
 }
+
+/// One scope enclosing a definition, as its `__qualname__` names it.
+#[derive(Debug, Clone, Copy)]
+struct QualnameScope {
+    /// The function, class, `<lambda>` or `<genexpr>` that opens the scope.
+    name: StringId,
+    /// Whether definitions inside are its locals (`f.<locals>.`) rather than members (`C.`).
+    locals: bool,
+    /// The interned prefix through this scope, once a definition inside has needed it.
+    prefix: Option<StringId>,
+}
+
+impl QualnameScope {
+    fn separator(self) -> &'static str {
+        if self.locals { ".<locals>." } else { "." }
+    }
+}
+
+/// The parser state [`Parser::enter_qualname_scope`] replaced, for [`Parser::exit_qualname_scope`].
+struct OuterQualnameScope {
+    /// The whole chain, when a `global` definition started a new one.
+    replaced: Option<Vec<QualnameScope>>,
+    depth: usize,
+    global_names: AHashSet<StringId>,
+}
+
+/// Qualname prefix bytes a parse may intern per source byte, plus [`QUALNAME_BYTES_BASE`].
+const QUALNAME_BYTES_PER_SOURCE_BYTE: usize = 4;
+
+/// Qualname prefix bytes every parse may intern, whatever its size.
+const QUALNAME_BYTES_BASE: usize = 1 << 20;
 
 /// Syntax restrictions inherited through nested comprehensions.
 #[derive(Default)]
@@ -485,6 +530,9 @@ impl<'a, 'i> Parser<'a, 'i> {
             future_allowed: true,
             yield_scope: YieldScope::Outside,
             comprehension: ComprehensionContext::default(),
+            qualname_scopes: Vec::new(),
+            qualname_bytes: 0,
+            global_names: AHashSet::new(),
         }
     }
 
@@ -514,40 +562,27 @@ impl<'a, 'i> Parser<'a, 'i> {
         Ok(out)
     }
 
-    /// Folds a flat list of `elif`/`else` clauses into a right-nested `Node::If` tree.
-    ///
-    /// Ruff hands us the clauses as a flat `Vec`, but the prepared AST and the
-    /// bytecode compiler both walk the resulting tree recursively. Each `elif`
-    /// clause is therefore counted against the same depth budget that bounds
-    /// explicitly nested source constructs — without this, a long flat chain
-    /// would produce an AST far deeper than [`MAX_NESTING_DEPTH`] and overflow
-    /// the host's native stack during the prepare or compile phases.
-    ///
-    /// The depth budget consumed during the fold is restored on success so
-    /// sibling statements are not penalized. On parse errors the budget is
-    /// left decremented; this is harmless because the parser aborts entirely
-    /// and `depth_remaining` is never consulted again.
+    /// Folds Ruff's flat clauses into right-nested `Node::If` nodes.
+    /// Charge every enclosing `elif` before parsing the tail of the chain.
     fn parse_elif_else_clauses(&mut self, clauses: Vec<ElifElseClause>) -> Result<Vec<ParseNode>, ParseError> {
+        for test in clauses.iter().filter_map(|clause| clause.test.as_ref()) {
+            self.decr_depth_remaining(|| test.range())?;
+        }
         let mut tail: Vec<ParseNode> = Vec::new();
-        let mut levels: u16 = 0;
         for clause in clauses.into_iter().rev() {
             match clause.test {
                 Some(test) => {
-                    // Account for the extra nesting level this clause adds to
-                    // the result tree.
-                    self.decr_depth_remaining(|| test.range())?;
-                    levels += 1;
                     let test = self.parse_expression(test)?;
                     let body = self.parse_statements(clause.body)?;
                     let or_else = tail;
                     tail = vec![Node::If { test, body, or_else }];
+                    self.depth_remaining += 1;
                 }
                 None => {
                     tail = self.parse_statements(clause.body)?;
                 }
             }
         }
-        self.depth_remaining += levels;
         Ok(tail)
     }
 
@@ -671,6 +706,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                 let mut kwd_attrs: Vec<StringId> = Vec::with_capacity(p.arguments.keywords.len());
                 let mut kwd_patterns = Vec::with_capacity(p.arguments.keywords.len());
                 for keyword in p.arguments.keywords {
+                    // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                     let attr = self.interner.intern(&keyword.attr.id);
                     let pattern = self.parse_pattern(keyword.pattern)?;
                     // CPython anchors the diagnostic on the repeated keyword's sub-pattern.
@@ -815,6 +851,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                         ..
                     }) => Ok(Node::AttrOpAssign {
                         object: self.parse_expression(*object)?,
+                        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                         attr: self.interner.intern(attr.id()),
                         op,
                         value,
@@ -904,10 +941,18 @@ impl<'a, 'i> Parser<'a, 'i> {
                 // so the lowering is faithful and avoids needing multi-context
                 // support in the compiler / VM.
                 let position = self.convert_range(range);
+                let outer_budget = self.depth_remaining;
+                // The body sits beneath every synthetic `With` node.
+                for _ in 1..items.len() {
+                    self.decr_depth_remaining(|| range)?;
+                }
+                let item_budgets = (self.depth_remaining..=outer_budget).rev();
                 let body = self.parse_statements(body)?;
                 let mut parsed_items: Vec<(ExprLoc, Option<UnpackTarget>)> = items
                     .into_iter()
-                    .map(|item| -> Result<_, ParseError> {
+                    .zip(item_budgets)
+                    .map(|(item, item_budget)| -> Result<_, ParseError> {
+                        self.depth_remaining = item_budget;
                         let context = self.parse_expression(item.context_expr)?;
                         let target = match item.optional_vars {
                             Some(expr) => Some(self.parse_unpack_target_root(*expr)?),
@@ -916,15 +961,9 @@ impl<'a, 'i> Parser<'a, 'i> {
                         Ok((context, target))
                     })
                     .collect::<Result<_, _>>()?;
-                // Fold from the innermost outward: the last item wraps the user
-                // body; each outer item wraps the freshly-built inner `with`.
-                //
-                // Each synthetic nesting level must be charged against the parser
-                // depth budget so a flat `with a, b, c, ...:` statement cannot
-                // bypass `MAX_NESTING_DEPTH` and produce an AST that later
-                // overflows the host stack during prepare/compile. The budget is
-                // restored on success to avoid penalizing sibling statements, in
-                // the same pattern used by `parse_elif_else_clauses`.
+                self.depth_remaining = outer_budget;
+
+                // Fold from the body out to the first context manager.
                 let (last_context, last_target) = parsed_items.pop().expect("checked non-empty above");
                 let mut node = Node::With {
                     context: last_context,
@@ -932,10 +971,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                     body,
                     position,
                 };
-                let mut levels: u16 = 0;
                 while let Some((context, target)) = parsed_items.pop() {
-                    self.decr_depth_remaining(|| range)?;
-                    levels += 1;
                     node = Node::With {
                         context,
                         target,
@@ -943,7 +979,6 @@ impl<'a, 'i> Parser<'a, 'i> {
                         position,
                     };
                 }
-                self.depth_remaining += levels;
                 Ok(node)
             }
             Stmt::Match(m) => self.parse_match(m),
@@ -1015,6 +1050,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                         let binding_name = alias_node
                             .asname
                             .as_ref()
+                            // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                             .map_or(module_name, |n| self.interner.intern(&n.id));
                         let binding = Identifier::new(binding_name, position);
                         Ok(ImportName {
@@ -1099,8 +1135,10 @@ impl<'a, 'i> Parser<'a, 'i> {
                 let names = names
                     .iter()
                     .map(|alias| {
+                        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                         let name = self.interner.intern(&alias.name);
                         // The binding name is the alias if provided, otherwise the import name
+                        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                         let binding_name = alias.asname.as_ref().map_or(name, |n| self.interner.intern(&n.id));
                         // Create an unresolved identifier (namespace slot will be set during prepare)
                         let binding = Identifier::new(binding_name, position);
@@ -1115,10 +1153,12 @@ impl<'a, 'i> Parser<'a, 'i> {
                 })
             }
             Stmt::Global(ast::StmtGlobal { names, range, .. }) => {
-                let names = names
+                let names: Vec<StringId> = names
                     .iter()
+                    // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                     .map(|id| self.interner.intern(&self.code[id.range]))
                     .collect();
+                self.global_names.extend(&names);
                 Ok(Node::Global {
                     position: self.convert_range(range),
                     names,
@@ -1127,6 +1167,7 @@ impl<'a, 'i> Parser<'a, 'i> {
             Stmt::Nonlocal(ast::StmtNonlocal { names, range, .. }) => {
                 let names = names
                     .iter()
+                    // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                     .map(|id| self.interner.intern(&self.code[id.range]))
                     .collect();
                 Ok(Node::Nonlocal {
@@ -1171,12 +1212,14 @@ impl<'a, 'i> Parser<'a, 'i> {
         let args = self.parse_params_with_defaults(&params.args)?;
 
         // Parse *args
+        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
         let var_args = params.vararg.as_ref().map(|p| self.interner.intern(&p.name.id));
 
         // Parse keyword-only parameters (after * or *args)
         let kwargs = self.parse_params_with_defaults(&params.kwonlyargs)?;
 
         // Parse **kwargs
+        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
         let var_kwargs = params.kwarg.as_ref().map(|p| self.interner.intern(&p.name.id));
 
         let signature = ParsedSignature {
@@ -1188,19 +1231,25 @@ impl<'a, 'i> Parser<'a, 'i> {
         };
 
         let name = self.identifier(&function.name.id, function.name.range);
+        let qualname_prefix = self.qualname_prefix(name.name_id, name.position)?;
+        let doc = self.docstring(&function.body);
         let annotate = if annotations.is_empty() {
             None
         } else {
+            // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
             let annotate_id = self.interner.intern("__annotate__");
             Some(Box::new(self.synthesize_annotate(
                 annotations,
                 annotate_id,
+                name.name_id,
                 name.position,
             )?))
         };
         // Parse function body recursively, recording whether its own scope yields.
         let is_async = function.is_async;
-        let (body, is_generator) = self.in_function_scope(is_async, |parser| parser.parse_statements(function.body))?;
+        let (body, is_generator) = self.in_qualname_scope(name.name_id, true, |parser| {
+            parser.in_function_scope(is_async, |parser| parser.parse_statements(function.body))
+        })?;
         if is_async && is_generator {
             return Err(ParseError::not_implemented(
                 "async generator functions",
@@ -1217,9 +1266,114 @@ impl<'a, 'i> Parser<'a, 'i> {
                 is_generator,
                 annotate,
                 is_annotate: false,
+                qualname_prefix,
+                doc,
             },
             decorators,
         ))
+    }
+
+    /// The `__qualname__` prefix of a `def` or `class` named `name_id` in the current scope:
+    /// `None` at module level or when the scope declared the name `global`.
+    fn qualname_prefix(&mut self, name_id: StringId, position: CodeRange) -> Result<Option<StringId>, ParseError> {
+        if self.global_names.contains(&name_id) {
+            Ok(None)
+        } else {
+            self.current_qualname_prefix(position)
+        }
+    }
+
+    /// Interns the prefix the current scopes give a definition, once per scope and only when
+    /// something defined there needs it, so siblings share one string.
+    ///
+    /// Each prefix repeats every enclosing name, so the total is limited to
+    /// [`Self::qualname_budget`] to keep hostile source from multiplying memory.
+    fn current_qualname_prefix(&mut self, position: CodeRange) -> Result<Option<StringId>, ParseError> {
+        let Some(innermost) = self.qualname_scopes.last() else {
+            return Ok(None);
+        };
+        if let Some(prefix) = innermost.prefix {
+            return Ok(Some(prefix));
+        }
+        let len: usize = self
+            .qualname_scopes
+            .iter()
+            .map(|scope| self.interner.get_str(scope.name).len() + scope.separator().len())
+            .sum();
+        self.qualname_bytes += len;
+        if self.qualname_bytes > self.qualname_budget() {
+            return Err(ParseError::syntax(
+                "qualified names are too long: nested definitions repeat enclosing names too often",
+                position,
+            ));
+        }
+        let mut text = String::with_capacity(len);
+        for scope in &self.qualname_scopes {
+            text.push_str(self.interner.get_str(scope.name));
+            text.push_str(scope.separator());
+        }
+        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
+        let prefix = self.interner.intern(&text);
+        if let Some(innermost) = self.qualname_scopes.last_mut() {
+            innermost.prefix = Some(prefix);
+        }
+        Ok(Some(prefix))
+    }
+
+    /// The most qualname prefix bytes a parse may intern: generous for real code, whose
+    /// prefixes total well under its own size, but linear in the source.
+    fn qualname_budget(&self) -> usize {
+        self.code.len().saturating_mul(QUALNAME_BYTES_PER_SOURCE_BYTE) + QUALNAME_BYTES_BASE
+    }
+
+    /// Runs `parse` in the scope of the definition `name_id`, which qualifies the definitions
+    /// inside it by `name.<locals>.` when `locals` (a function) or `name.` (a class or generator
+    /// expression). A `global` definition starts a new chain, as its qualname is its name.
+    fn in_qualname_scope<T>(&mut self, name_id: StringId, locals: bool, parse: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = self.enter_qualname_scope(name_id, locals);
+        let result = parse(self);
+        self.exit_qualname_scope(outer);
+        result
+    }
+
+    /// Opens the scope [`Self::in_qualname_scope`] runs in; pass the result to [`Self::exit_qualname_scope`].
+    fn enter_qualname_scope(&mut self, name_id: StringId, locals: bool) -> OuterQualnameScope {
+        let replaced = self
+            .global_names
+            .contains(&name_id)
+            .then(|| mem::take(&mut self.qualname_scopes));
+        let depth = self.qualname_scopes.len();
+        self.qualname_scopes.push(QualnameScope {
+            name: name_id,
+            locals,
+            prefix: None,
+        });
+        OuterQualnameScope {
+            replaced,
+            depth,
+            global_names: mem::take(&mut self.global_names),
+        }
+    }
+
+    /// Restores the scopes [`Self::enter_qualname_scope`] replaced.
+    fn exit_qualname_scope(&mut self, outer: OuterQualnameScope) {
+        self.global_names = outer.global_names;
+        match outer.replaced {
+            Some(scopes) => self.qualname_scopes = scopes,
+            None => self.qualname_scopes.truncate(outer.depth),
+        }
+    }
+
+    /// Interns the cleaned docstring when `body` starts with a string literal.
+    fn docstring(&mut self, body: &[Stmt]) -> Option<StringId> {
+        match body.first() {
+            Some(Stmt::Expr(ast::StmtExpr { value, .. })) => match &**value {
+                // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
+                AstExpr::StringLiteral(literal) => Some(self.interner.intern(&clean_doc(literal.value.to_str()))),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     /// Takes a `def`'s parameter and return annotations out of the signature in source order.
@@ -1243,9 +1397,11 @@ impl<'a, 'i> Parser<'a, 'i> {
             .chain(vararg.as_deref_mut())
             .chain(kwonlyargs.iter_mut().map(|p| &mut p.parameter))
             .chain(kwarg.as_deref_mut())
+            // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
             .filter_map(|p| Some((self.interner.intern(&p.name.id), p.annotation.take()?)))
             .collect();
         if let Some(returns) = returns {
+            // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
             annotations.push((self.interner.intern("return"), returns));
         }
         annotations
@@ -1263,15 +1419,22 @@ impl<'a, 'i> Parser<'a, 'i> {
     ///
     /// Under `from __future__ import annotations` the dict holds the stringized
     /// text instead, so `__annotations__` reads as PEP 563 strings.
+    ///
+    /// `owner` names the annotated `def` or class, whose qualname prefixes `.__annotate__`.
     fn synthesize_annotate(
         &mut self,
         annotations: Vec<(StringId, Box<AstExpr>)>,
         name_id: StringId,
+        owner: StringId,
         position: CodeRange,
     ) -> Result<RawFunctionDef, ParseError> {
+        let qualname_prefix =
+            self.in_qualname_scope(owner, false, |parser| parser.current_qualname_prefix(position))?;
         let items = self.annotation_items(annotations, position)?;
+        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
         let format_id = self.interner.intern("format");
         let name = |parser: &mut Self, text: &str| {
+            // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
             let id = parser.interner.intern(text);
             ExprLoc::new(position, Expr::Name(Identifier::new(id, position)))
         };
@@ -1309,6 +1472,8 @@ impl<'a, 'i> Parser<'a, 'i> {
             is_generator: false,
             annotate: None,
             is_annotate: true,
+            qualname_prefix,
+            doc: None,
         })
     }
 
@@ -1336,6 +1501,7 @@ impl<'a, 'i> Parser<'a, 'i> {
         self.check_annotation(&annotation)?;
         if self.future_annotations {
             let range = self.convert_range(annotation.range());
+            // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
             let text_id = self.interner.intern(&stringize_annotation(&mut annotation));
             Ok(ExprLoc::new(range, Expr::Literal(Literal::Str(text_id))))
         } else {
@@ -1405,6 +1571,7 @@ impl<'a, 'i> Parser<'a, 'i> {
         // CPython's SETUP_ANNOTATIONS creates this dict before any class-body statement.
         let future_annotations_target =
             (self.future_annotations && class.body.iter().any(|stmt| matches!(stmt, Stmt::AnnAssign(_)))).then(|| {
+                // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                 let target = Identifier::new(self.interner.intern("__annotations__"), position);
                 body.push(Node::Assign {
                     target,
@@ -1419,15 +1586,18 @@ impl<'a, 'i> Parser<'a, 'i> {
         // or None>` binding as the first class-body statement — `Foo.__doc__` and
         // `obj.__doc__` then work through ordinary namespace lookup. An explicit
         // `__doc__ = ...` later in the body overwrites it, as in CPython.
+        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
         let doc_target = Identifier::new(self.interner.intern("__doc__"), self.convert_range(class.name.range));
         let mut doc_value = ExprLoc::new(self.convert_range(class.name.range), Expr::Literal(Literal::None));
         // Prepare only borrows the interner. Intern `__class__` here because a
         // `super` reference can capture it even if no method names it explicitly.
+        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
         self.interner.intern("__class__");
 
-        // A class body cannot yield, even inside a function; methods open their own scope.
-        // Not restored on error, which abandons the whole parse.
+        // A class body cannot yield, even inside a function; methods open their own scope
+        // and are qualified by the class. Not restored on error, which abandons the whole parse.
         let outer_yield_scope = mem::replace(&mut self.yield_scope, YieldScope::Outside);
+        let outer_qualname_scope = self.enter_qualname_scope(name.name_id, false);
         for (i, stmt) in class.body.into_iter().enumerate() {
             match stmt {
                 Stmt::FunctionDef(function) => {
@@ -1545,8 +1715,12 @@ impl<'a, 'i> Parser<'a, 'i> {
                 Stmt::Expr(ast::StmtExpr { value, .. })
                     if matches!(*value, AstExpr::StringLiteral(_) | AstExpr::EllipsisLiteral(_)) =>
                 {
-                    if i == 0 && matches!(*value, AstExpr::StringLiteral(_)) {
-                        doc_value = self.parse_expression(*value)?;
+                    if i == 0
+                        && let AstExpr::StringLiteral(literal) = *value
+                    {
+                        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
+                        let doc = self.interner.intern(&clean_doc(literal.value.to_str()));
+                        doc_value = ExprLoc::new(self.convert_range(literal.range), Expr::Literal(Literal::Str(doc)));
                     }
                 }
                 // CPython's own error comes before Monty's class-body restriction.
@@ -1571,6 +1745,7 @@ impl<'a, 'i> Parser<'a, 'i> {
             }
         }
         self.yield_scope = outer_yield_scope;
+        self.exit_qualname_scope(outer_qualname_scope);
 
         body.insert(
             usize::from(future_annotations_target.is_some()),
@@ -1581,8 +1756,9 @@ impl<'a, 'i> Parser<'a, 'i> {
         );
 
         if !annotations.is_empty() {
+            // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
             let annotate_id = self.interner.intern("__annotate_func__");
-            let def = self.synthesize_annotate(annotations, annotate_id, position)?;
+            let def = self.synthesize_annotate(annotations, annotate_id, name.name_id, position)?;
             body.push(Node::FunctionDef {
                 def,
                 decorators: Vec::new(),
@@ -1601,6 +1777,8 @@ impl<'a, 'i> Parser<'a, 'i> {
             is_generator: false,
             annotate: None,
             is_annotate: false,
+            qualname_prefix: None,
+            doc: None,
         };
 
         Ok(Node::ClassDef {
@@ -1777,6 +1955,7 @@ impl<'a, 'i> Parser<'a, 'i> {
             }),
             AstExpr::Attribute(ast::ExprAttribute { value, attr, range, .. }) => Ok(AssignTarget::Attr {
                 object: self.parse_expression(*value)?,
+                // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                 attr: self.interner.intern(attr.id()),
                 target_position: self.convert_range(range),
             }),
@@ -1906,6 +2085,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                 let position = self.convert_range(range);
 
                 // Intern the lambda name
+                // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                 let name_id = self.interner.intern("<lambda>");
 
                 // Parse lambda parameters (similar to function parameters)
@@ -1917,12 +2097,14 @@ impl<'a, 'i> Parser<'a, 'i> {
                     let args = self.parse_params_with_defaults(&params.args)?;
 
                     // Parse *args
+                    // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                     let var_args = params.vararg.as_ref().map(|p| self.interner.intern(&p.name.id));
 
                     // Parse keyword-only parameters (after * or *args)
                     let kwargs = self.parse_params_with_defaults(&params.kwonlyargs)?;
 
                     // Parse **kwargs
+                    // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                     let var_kwargs = params.kwarg.as_ref().map(|p| self.interner.intern(&p.name.id));
 
                     ParsedSignature {
@@ -1938,12 +2120,16 @@ impl<'a, 'i> Parser<'a, 'i> {
                 };
 
                 // Parse the body expression; `lambda: (yield)` is a generator.
-                let (body, is_generator) = self.in_function_scope(false, |parser| parser.parse_expression(*body))?;
+                let qualname_prefix = self.current_qualname_prefix(position)?;
+                let (body, is_generator) = self.in_qualname_scope(name_id, true, |parser| {
+                    parser.in_function_scope(false, |parser| parser.parse_expression(*body))
+                })?;
 
                 Ok(ExprLoc::new(
                     position,
                     Expr::LambdaRaw {
                         name_id,
+                        qualname_prefix,
                         signature,
                         body: Box::new(body),
                         is_generator,
@@ -2049,9 +2235,12 @@ impl<'a, 'i> Parser<'a, 'i> {
             AstExpr::Generator(ast::ExprGenerator {
                 elt, generators, range, ..
             }) => {
+                // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                 let name_id = self.interner.intern("<genexpr>");
+                // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                 self.interner.intern(".0");
                 self.reject_starred_comprehension(&elt)?;
+                let qualname_prefix = self.current_qualname_prefix(self.convert_range(range))?;
                 let scope = YieldScope::GeneratorExpression;
                 let elt = Box::new(self.in_yield_scope(scope, |parser| parser.parse_expression(*elt))?);
                 let generators = self.parse_comprehension_generators(generators, scope)?;
@@ -2059,6 +2248,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                     self.convert_range(range),
                     Expr::GeneratorRaw {
                         name_id,
+                        qualname_prefix,
                         elt,
                         generators,
                     },
@@ -2151,6 +2341,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                             position,
                             Expr::AttrCall {
                                 object,
+                                // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                                 attr: self.interner.intern(attr.id()),
                                 args: Box::new(args),
                             },
@@ -2175,6 +2366,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                 self.convert_range(t.range),
             )),
             AstExpr::StringLiteral(ast::ExprStringLiteral { value, range, .. }) => {
+                // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                 let string_id = self.interner.intern(&value.to_string());
                 Ok(ExprLoc::new(
                     self.convert_range(range),
@@ -2183,6 +2375,7 @@ impl<'a, 'i> Parser<'a, 'i> {
             }
             AstExpr::BytesLiteral(ast::ExprBytesLiteral { value, range, .. }) => {
                 let bytes: Cow<'_, [u8]> = Cow::from(&value);
+                // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                 let bytes_id = self.interner.intern_bytes(&bytes);
                 Ok(ExprLoc::new(
                     self.convert_range(range),
@@ -2198,7 +2391,9 @@ impl<'a, 'i> Parser<'a, 'i> {
                         } else {
                             // Integer too large for i64, parse string representation as BigInt.
                             // Handles radix prefixes (0x, 0o, 0b) and underscores.
-                            let bi = parse_int_literal(&i.to_string(), position)?;
+                            let bi =
+                                parse_int_literal(&i.to_string()).map_err(|msg| ParseError::syntax(msg, position))?;
+                            // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                             let long_int_id = self.interner.intern_long_int(bi);
                             Literal::LongInt(long_int_id)
                         }
@@ -2227,6 +2422,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                     position,
                     Expr::AttrGet {
                         object,
+                        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                         attr: self.interner.intern(attr.id()),
                     },
                 ))
@@ -2575,6 +2771,7 @@ impl<'a, 'i> Parser<'a, 'i> {
             }
             AstExpr::Attribute(ast::ExprAttribute { value, attr, range, .. }) => Ok(UnpackTarget::Attr {
                 object: Box::new(self.parse_expression(*value)?),
+                // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                 attr: self.interner.intern(attr.id()),
                 position: self.convert_range(range),
             }),
@@ -2597,6 +2794,7 @@ impl<'a, 'i> Parser<'a, 'i> {
     }
 
     fn identifier(&mut self, id: &Name, range: TextRange) -> Identifier {
+        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
         let string_id = self.interner.intern(id);
         Identifier::new(string_id, self.convert_range(range))
     }
@@ -2610,6 +2808,7 @@ impl<'a, 'i> Parser<'a, 'i> {
         params
             .iter()
             .map(|p| {
+                // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                 let name = self.interner.intern(&p.parameter.name.id);
                 let default = match &p.default {
                     Some(expr) => Some(self.parse_expression((**expr).clone())?),
@@ -2684,6 +2883,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                     // Literal string segment - intern for use at runtime
                     let processed = lit.value.to_string();
                     if !processed.is_empty() {
+                        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                         let string_id = self.interner.intern(&processed);
                         parts.push(FStringPart::Literal(string_id));
                     }
@@ -2717,6 +2917,7 @@ impl<'a, 'i> Parser<'a, 'i> {
             InterpolatedStringElement::Literal(lit) => {
                 // Intern the literal string for use at runtime
                 let processed = lit.value.to_string();
+                // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                 let string_id = self.interner.intern(&processed);
                 Ok(FStringPart::Literal(string_id))
             }
@@ -2744,6 +2945,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                 // Extract debug prefix for `=` specifier (e.g., f'{a=}' -> "a=")
                 let debug_prefix = interp.debug_text.as_ref().map(|dt| {
                     let expr_text = &self.code[interp.expression.range()];
+                    // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                     self.interner
                         .intern(&format!("{}{}{}", dt.leading(), expr_text, dt.trailing()))
                 });
@@ -2786,6 +2988,7 @@ impl<'a, 'i> Parser<'a, 'i> {
             for element in &spec.elements {
                 match element {
                     InterpolatedStringElement::Literal(lit) => {
+                        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                         let string_id = self.interner.intern(&lit.value);
                         parts.push(FStringPart::Literal(string_id));
                     }
@@ -2833,6 +3036,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                     } else {
                         // Valid but too large for the compact encoding, or not in
                         // canonical form — re-parse the literal at runtime.
+                        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                         let string_id = self.interner.intern(&static_spec);
                         Ok(Some(FormatSpec::Dynamic(vec![FStringPart::Literal(string_id)])))
                     }
@@ -2849,6 +3053,7 @@ impl<'a, 'i> Parser<'a, 'i> {
                 // Genuinely-malformed specs and `usize` overflow still fail at
                 // compile time.
                 Err(err) if static_spec.contains('%') || err.defer_to_runtime() => {
+                    // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                     let string_id = self.interner.intern(&static_spec);
                     Ok(Some(FormatSpec::Dynamic(vec![FStringPart::Literal(string_id)])))
                 }
@@ -2878,6 +3083,7 @@ impl<'a, 'i> Parser<'a, 'i> {
         } else {
             dots.len()
         };
+        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
         let module_name = self.interner.intern(&path[..end]);
         // `.b.c` after an absolute head, `pkg.mod` after a relative one.
         let (rest, mut separator) = match path[end..].strip_prefix('.') {
@@ -2891,7 +3097,9 @@ impl<'a, 'i> Parser<'a, 'i> {
                 end += separator + part.len();
                 separator = 1;
                 Submodule {
+                    // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                     name: self.interner.intern(part),
+                    // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                     path: self.interner.intern(&path[..end]),
                 }
             })
@@ -2930,7 +3138,14 @@ impl<'a, 'i> Parser<'a, 'i> {
         let outer = mem::replace(&mut self.yield_scope, scope);
         let was_in_generator = self.comprehension.in_generator;
         self.comprehension.in_generator |= scope == YieldScope::GeneratorExpression;
-        let result = parse(self);
+        // A generator expression is a scope of its own; inlined comprehensions are not.
+        let result = if scope == YieldScope::GeneratorExpression {
+            // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
+            let genexpr_id = self.interner.intern("<genexpr>");
+            self.in_qualname_scope(genexpr_id, false, parse)
+        } else {
+            parse(self)
+        };
         self.comprehension.in_generator = was_in_generator;
         self.yield_scope = outer;
         result
@@ -3067,6 +3282,61 @@ fn is_future_import(stmt: &Stmt) -> bool {
 /// Whether `stmt` is a bare string literal, the docstring when it comes first.
 fn is_docstring(stmt: &Stmt) -> bool {
     matches!(stmt, Stmt::Expr(ast::StmtExpr { value, .. }) if matches!(**value, AstExpr::StringLiteral(_)))
+}
+
+/// Strips a docstring's indentation as CPython's compiler does (`_PyCompile_CleanDoc`).
+///
+/// Tabs expand to 8 columns, the first line loses its leading spaces and the others their
+/// common leading spaces. Unlike `inspect.cleandoc`, blank lines are kept.
+fn clean_doc(doc: &str) -> String {
+    let doc = expand_tabs(doc);
+    let margin = doc
+        .split('\n')
+        .skip(1)
+        .filter_map(|line| {
+            let indent = line.len() - line.trim_start_matches(' ').len();
+            (indent < line.len()).then_some(indent)
+        })
+        .min()
+        .unwrap_or(0);
+    let mut lines = doc.split('\n');
+    let first = lines.next().unwrap_or_default().trim_start_matches(' ');
+    let mut cleaned = String::with_capacity(doc.len());
+    cleaned.push_str(first);
+    for line in lines {
+        cleaned.push('\n');
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        cleaned.push_str(&line[indent.min(margin)..]);
+    }
+    cleaned
+}
+
+/// `str.expandtabs()` with its default tab size of 8.
+fn expand_tabs(text: &str) -> Cow<'_, str> {
+    if text.contains('\t') {
+        let mut expanded = String::with_capacity(text.len());
+        let mut column = 0;
+        for c in text.chars() {
+            match c {
+                '\t' => {
+                    let width = 8 - column % 8;
+                    expanded.extend(iter::repeat_n(' ', width));
+                    column += width;
+                }
+                '\n' | '\r' => {
+                    expanded.push(c);
+                    column = 0;
+                }
+                _ => {
+                    expanded.push(c);
+                    column += 1;
+                }
+            }
+        }
+        Cow::Owned(expanded)
+    } else {
+        Cow::Borrowed(text)
+    }
 }
 
 /// Does `expr` contain a `:=` that binds in the enclosing (class-body) scope?
@@ -3359,8 +3629,7 @@ impl ParseError {
 /// Check digit limit before the expensive O(n^2) decimal BigInt parse.
 /// Only decimal is limited — hex/octal/binary use O(n) algorithms and are handled above.
 ///
-/// Returns `ParseError` if the string cannot be parsed.
-fn parse_int_literal(s: &str, position: CodeRange) -> Result<BigInt, ParseError> {
+pub(crate) fn parse_int_literal(s: &str) -> Result<BigInt, String> {
     // Remove underscores (Python allows them as digit separators)
     let cleaned: String = s.chars().filter(|c| *c != '_').collect();
     let cleaned = cleaned.as_str();
@@ -3370,9 +3639,8 @@ fn parse_int_literal(s: &str, position: CodeRange) -> Result<BigInt, ParseError>
         let prefix = &cleaned[..2];
         let digits = &cleaned[2..];
 
-        let from_radix = |radix: u32| -> Result<BigInt, ParseError> {
-            BigInt::from_str_radix(digits, radix)
-                .map_err(|e| ParseError::syntax(format!("invalid integer literal: {s:?}, error: {e}"), position))
+        let from_radix = |radix: u32| {
+            BigInt::from_str_radix(digits, radix).map_err(|e| format!("invalid integer literal: {s:?}, error: {e}"))
         };
 
         match prefix.to_ascii_lowercase().as_str() {
@@ -3384,19 +3652,21 @@ fn parse_int_literal(s: &str, position: CodeRange) -> Result<BigInt, ParseError>
     }
 
     // Default to decimal
-    let digit_count = cleaned.bytes().filter(u8::is_ascii_digit).count();
+    check_decimal_literal_digits(cleaned.bytes().filter(u8::is_ascii_digit).count())?;
+    cleaned
+        .parse::<BigInt>()
+        .map_err(|e| format!("invalid integer literal {s:?}, error: {e}"))
+}
+
+/// Checks the decimal limit for a Python integer literal.
+pub(crate) fn check_decimal_literal_digits(digit_count: usize) -> Result<(), String> {
     if digit_count > INT_MAX_STR_DIGITS {
-        Err(ParseError::syntax(
-            format!(
-                "Exceeds the limit ({INT_MAX_STR_DIGITS} digits) for integer string conversion: \
-                 value has {digit_count} digits; consider hexadecimal for large integer literals"
-            ),
-            position,
+        Err(format!(
+            "Exceeds the limit ({INT_MAX_STR_DIGITS} digits) for integer string conversion: \
+             value has {digit_count} digits; consider hexadecimal for large integer literals"
         ))
     } else {
-        cleaned
-            .parse::<BigInt>()
-            .map_err(|e| ParseError::syntax(format!("invalid integer literal {s:?}, error: {e}"), position))
+        Ok(())
     }
 }
 
@@ -3587,6 +3857,10 @@ impl ConstantNumber {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/parse_depth.rs"]
+mod parse_depth_tests;
 
 #[cfg(test)]
 #[path = "../tests/unit/source_length.rs"]

@@ -22,7 +22,9 @@ These names are absent from the module namespace rather than stubbed, so they ar
 
 ## Behavioural divergences
 
-- Native iterator adaptors used by `reduce()` retain their [synchronous callback restrictions](iter.md).
+- `reduce()` can suspend while advancing `map()` and `filter()`.
+    An adaptor such as `itertools.starmap()` still runs its callback synchronously when used with `reduce()`.
+    See [iterator suspension](iter.md#suspension).
 
 - **Chains of bound `partial` methods hit [a separate recursion limit](../resource-limits.md#recursion).**
     Repeatedly wrapping the previous method in a `partial`, storing it on a class, and reading it from an instance
@@ -52,6 +54,7 @@ These names are absent from the module namespace rather than stubbed, so they ar
 - Explicit `__call__` and `__get__` attribute access is unsupported.
 - `lru_cache(maxsize=...)` returns a configured wrapper rather than CPython's decorating closure, so its type and
     `repr()` differ.
+    For an integer or `None` maxsize, Monty truth-tests `typed` when creating the decorator; CPython waits until the decorator is applied.
     The module does not expose CPython's private `_lru_cache_wrapper` constructor or `_CacheInfo` class.
 - Integer `maxsize` values outside the signed 64-bit range are rejected with `TypeError`.
     CPython accepts arbitrarily negative sizes as zero and raises `OverflowError` when decorating with an oversized

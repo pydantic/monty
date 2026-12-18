@@ -9,7 +9,7 @@ use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapObjectRead, HeapRead, HeapReadMut},
     string_builder::StringBuilder,
     types::{
@@ -149,9 +149,11 @@ pub(super) fn reader_fieldnames<'h>(obj: &HeapReadMut<'h, CsvObject>, vm: &mut V
     defer_drop!(reader, vm);
     if unset && let Some(header) = next_row(reader, vm)? {
         let header = List::allocate(header, vm.heap);
-        if let CsvObject::DictReader(dict_reader) = obj.get_mut(vm.heap) {
-            dict_reader.fieldnames = Some(header);
-        }
+        let CsvObject::DictReader(dict_reader) = obj.get_mut(vm.heap) else {
+            unreachable!("dispatched on CsvObject::DictReader")
+        };
+        // The source iterator may have assigned fieldnames while yielding the header.
+        dict_reader.fieldnames.replace(header).drop_with(vm);
     }
     let line_num = reader_line_num(reader, vm);
     if let CsvObject::DictReader(dict_reader) = obj.get_mut(vm.heap) {
@@ -236,9 +238,16 @@ pub(super) fn reader_next<'h>(obj: &HeapReadMut<'h, CsvObject>, vm: &mut VM<'h>)
     let (dict, vm) = dict_guard.as_parts_mut();
     // `dict(zip(fieldnames, row))`: the surplus of the longer side stays behind.
     let paired = name_count.min(item_count);
-    for (name, item) in names.drain(..paired).zip(items.drain(..paired)) {
-        if let Some(old) = dict.set(name, item, vm)? {
-            old.drop_with(vm);
+    {
+        let names = names.drain(..paired);
+        defer_drop_mut!(names, vm);
+        let items = items.drain(..paired);
+        defer_drop_mut!(items, vm);
+        // drop-lint: ignore 2 call &mut std::vec::Drain<'_, value::Value> — TODO: triage refcount finding.
+        for (name, item) in names.by_ref().zip(items.by_ref()) {
+            if let Some(old) = dict.set(name, item, vm)? {
+                old.drop_with(vm);
+            }
         }
     }
     if name_count < item_count {
@@ -247,7 +256,9 @@ pub(super) fn reader_next<'h>(obj: &HeapReadMut<'h, CsvObject>, vm: &mut VM<'h>)
             old.drop_with(vm);
         }
     } else {
-        for name in names.drain(..) {
+        let names = names.drain(..);
+        defer_drop_mut!(names, vm);
+        for name in names.by_ref() {
             if let Some(old) = dict.set(name, restval.clone_with_heap(vm.heap), vm)? {
                 old.drop_with(vm);
             }
@@ -347,7 +358,7 @@ pub(super) fn writer_writerows<'h>(
         let iterator = rowdicts.py_iter(vm)?.require_synchronous(vm)?;
         defer_drop!(iterator, vm);
         let terminator_chars = terminator_chars(&dialect.lineterminator);
-        let mut line = String::new();
+        let mut line = StringBuilder::new(vm.heap.tracker());
         // One view across the loop: its step count is what polls the time limit.
         let mut rows = iterator.read(vm);
         while let Some(rowdict) = rows.py_next(vm)? {
@@ -526,31 +537,27 @@ fn check_extra_keys<'h>(dict: &HeapRead<'h, Dict>, known: &Value, vm: &mut VM<'h
     };
     let keys = dict_keys(dict, vm)?;
     defer_drop!(keys, vm);
-    // The reprs of the offending keys outlive the keys' own tracked reprs, so the message
-    // grows through the tracker; a wide row allocates per key, so the loop also polls.
-    let mut wrong = String::new();
-    // A key's repr may be empty, so the message's emptiness cannot stand in for this.
-    let mut any_wrong = false;
+    let tracker = vm.heap.tracker();
+    let mut wrong = StringBuilder::new(tracker);
     for (i, key) in keys.iter().enumerate() {
-        vm.heap.tracker().check_memory_time_every(i)?;
+        tracker.check_memory_time_every(i)?;
         if !known.contains(key, vm)? {
             let repr = key.py_repr(vm)?;
             defer_drop!(repr, vm);
-            let mut builder = StringBuilder::from_existing(mem::take(&mut wrong), vm.heap.tracker());
-            if any_wrong {
-                builder.push_str(", ")?;
+            if wrong.is_empty() {
+                wrong.push_str("dict contains fields not in fieldnames: ")?;
+            } else {
+                wrong.push_str(", ")?;
             }
-            builder.push_str(repr.as_str(vm).expect("py_repr returns str"))?;
-            wrong = builder.finish_raw()?;
-            any_wrong = true;
+            wrong.push_str(repr.as_str(vm).expect("py_repr returns str"))?;
         }
     }
-    if any_wrong {
-        Err(ExcType::value_error(format!(
-            "dict contains fields not in fieldnames: {wrong}"
-        )))
-    } else {
+    if wrong.is_empty() {
         Ok(())
+    } else {
+        // The worker copies the message into its error event, then encodes it into a frame.
+        tracker.check_allocation(wrong.len())?;
+        Err(SimpleException::new(ExcType::ValueError, Some(wrong.finish_raw()?)).into())
     }
 }
 

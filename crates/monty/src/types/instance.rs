@@ -2,12 +2,12 @@ use std::{borrow::Cow, fmt::Write, mem};
 
 use monty_types::MontyUuid;
 
-use super::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, descriptor};
+use super::{Dict, LazyHeapSet, PyTrait, Type, TypeRef, descriptor, iter::SequenceIterator};
 use crate::{
     args::{ArgValues, KwargsValues},
     boundary_uuid::create_uuid,
     bytecode::{CallResult, RunReentryGuard, VM},
-    comparison::RichCompareOp,
+    comparison::{RichCompareOp, RichCompareResult},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
@@ -58,7 +58,7 @@ impl Instance {
 
     /// Boundary identity of the instance, generated and stored on first use
     /// so repeated crossings (and dump/restore) observe the same id. Only
-    /// `Heap::boundary_uuid` may call this: it also indexes the new id.
+    /// `HeapReader::boundary_uuid` may call this: it also indexes the new id.
     pub(crate) fn boundary_uuid(&mut self) -> MontyUuid {
         *self.uuid.get_or_insert_with(create_uuid)
     }
@@ -83,6 +83,29 @@ impl Instance {
 }
 
 impl<'h> HeapObjectRead<'h, Instance> {
+    /// Explicit `__ne__` is independent of `__eq__`. Only the default truth-tests and negates equality.
+    pub(crate) fn rich_ne(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<RichCompareResult>> {
+        match call_comparison_dunder(self.id(), "__ne__", other, vm)? {
+            Some(Value::NotImplemented) => Ok(None),
+            Some(result) => Ok(Some(RichCompareResult::Value(result))),
+            None => match self.py_richcompare_impl(other, RichCompareOp::Eq, vm)? {
+                Value::NotImplemented => Ok(None),
+                result => Ok(Some(RichCompareResult::Negate(result))),
+            },
+        }
+    }
+
+    /// Returns a synchronous containment hook's raw result so its truth test can suspend separately.
+    pub(crate) fn contains_result(&self, item: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+        let class_id = self.get(vm.heap).class();
+        if matches!(class_dunder(class_id, "__contains__", vm), Some(Value::None)) {
+            Err(ExcType::type_error_object_not_container(&self.py_type_name(vm)))
+        } else {
+            let item = item.clone_with_heap(vm.heap);
+            instance_call_dunder_sync(self.id(), "__contains__", Some(item), vm)
+        }
+    }
+
     /// Dispatches class-only `__iter__` for the frozen wrapper to validate after any suspension.
     pub(crate) fn call_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
         let class_id = self.get(vm.heap).class();
@@ -93,6 +116,10 @@ impl<'h> HeapObjectRead<'h, Instance> {
             } else {
                 call_member_bound(member, self.id(), ArgValues::Empty, vm)
             }
+        } else if class_defines(class_id, "__getitem__", vm) {
+            let iterator = SequenceIterator::new(self.id());
+            vm.heap.inc_ref(self.id());
+            Ok(CallResult::Value(Value::allocate(iterator, vm.heap)))
         } else {
             Err(ExcType::type_error_not_iterable(&self.py_type_name(vm)))
         }
@@ -356,25 +383,13 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
     ///
     /// `None` leaves the caller to fall back to iteration. An explicit
     /// `__contains__ = None` instead reports that the object is not a container.
-    /// Results use `py_bool`, whose handling of user objects is documented in
-    /// `limitations/classes.md`.
+    /// Results use `py_bool_sync`, including a returned instance's truthiness hooks.
     fn py_contains_impl(&self, item: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        let class_id = self.get(vm.heap).class();
-        if matches!(class_dunder(class_id, "__contains__", vm), Some(Value::None)) {
-            Err(ExcType::type_error_object_not_container(&class_name(
-                class_id, vm.heap, vm.interns,
-            )))
+        if let Some(result) = self.contains_result(item, vm)? {
+            defer_drop!(result, vm);
+            result.py_bool_sync(vm).map(Some)
         } else {
-            // The callee owns its argument, so the borrowed `item` is cloned;
-            // `instance_call_dunder_sync` drops it again if there is no `__contains__`.
-            let item = item.clone_with_heap(vm.heap);
-            match instance_call_dunder_sync(self.id(), "__contains__", Some(item), vm)? {
-                Some(result) => {
-                    defer_drop!(result, vm);
-                    Ok(Some(result.py_bool(vm)?))
-                }
-                None => Ok(None),
-            }
+            Ok(None)
         }
     }
 
@@ -384,15 +399,28 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
     /// check and what stops a class whose `__index__` returns another such
     /// instance from recursing — the caller converts a real int without
     /// re-entering the protocol.
-    ///
-    /// Runs synchronously like the other dunders here, so an `__index__` that
-    /// calls an external/OS function raises rather than suspending.
-    fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        call_int_dunder(self.id(), "__index__", vm)
+    fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        if class_defines(self.get(vm.heap).class(), "__index__", vm) {
+            self.call_index(vm).map(Some)
+        } else {
+            Ok(None)
+        }
     }
 
     fn py_type(&self, vm: &VM<'h>) -> TypeRef {
         TypeRef::Class(self.get(vm.heap).class)
+    }
+
+    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        if class_defines(self.get(vm.heap).class(), "__len__", vm) {
+            self.call_len(vm).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        self.call_bool(vm)
     }
 
     fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
@@ -419,6 +447,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
     }
 
     fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        if op == RichCompareOp::Ne {
+            return match self.rich_ne(other, vm)? {
+                Some(result) => result.into_value(vm),
+                None => Ok(Value::NotImplemented),
+            };
+        }
         let result = if op == RichCompareOp::Eq {
             instance_user_eq(self.id(), other, vm)?
         } else {
@@ -426,15 +460,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
         };
         if let Some(result) = result {
             Ok(result)
-        } else if op == RichCompareOp::Ne {
-            // object.__ne__ delegates to __eq__, but must preserve NotImplemented.
-            let equal = self.py_richcompare_impl(other, RichCompareOp::Eq, vm)?;
-            defer_drop!(equal, vm);
-            if equal.is_not_implemented() {
-                Ok(Value::NotImplemented)
-            } else {
-                Ok(Value::Bool(!equal.py_bool(vm)?))
-            }
         } else if op == RichCompareOp::Eq {
             if matches!(other, Value::Ref(id) if *id == self.id()) {
                 Ok(Value::Bool(true))
@@ -489,9 +514,13 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
     }
 
     fn py_is_iterable(&self, vm: &VM<'h>) -> bool {
-        // CPython also accepts a `__getitem__`-only class here; Monty has no
-        // such fallback, so it reports not-iterable (see limitations/classes.md).
-        class_defines_not_none(self.get(vm.heap).class, "__iter__", vm)
+        // Mirror `call_iter` without running user code. Only a missing `__iter__`
+        // allows the `__getitem__` fallback. An explicit `__iter__ = None` disables iteration.
+        let class = self.get(vm.heap).class;
+        match class_dunder(class, "__iter__", vm) {
+            Some(member) => !matches!(member, Value::None),
+            None => class_defines(class, "__getitem__", vm),
+        }
     }
 
     fn py_is_iterator(&self, vm: &VM<'h>) -> bool {
@@ -617,16 +646,36 @@ fn instance_call_attr<'h>(id: HeapId, attr: &PyStr<'h>, args: ArgValues, vm: &mu
 
 /// Read the shared resolver's selection; getters run through ordinary suspendable frames.
 pub(crate) fn instance_getattr<'h>(id: HeapId, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<CallResult> {
-    match descriptor::resolve_instance(id, attr.as_str(vm), vm) {
+    resolve_attribute(id, attr, false, vm).map(|(_, result)| result)
+}
+
+/// In call position, borrow the implicit argument from the instance instead of allocating a bound method.
+/// Only a method returns an ID, and selecting it never runs Python.
+#[expect(
+    clippy::inline_always,
+    reason = "specializing ordinary reads and calls separately speeds up Barnes-Hut"
+)]
+#[inline(always)]
+pub(crate) fn resolve_attribute<'h>(
+    id: HeapId,
+    attr: &PyStr<'h>,
+    for_call: bool,
+    vm: &mut VM<'h>,
+) -> RunResult<(Option<HeapId>, CallResult)> {
+    let result = match descriptor::resolve_instance(id, attr.as_str(vm), vm) {
+        descriptor::AttributeResolution::Method(member, receiver) if for_call => {
+            return Ok((Some(receiver), CallResult::Value(member.clone_with_heap(vm.heap))));
+        }
         descriptor::AttributeResolution::Getter(member) => {
             let member = member.clone_with_heap(vm.heap);
             defer_drop!(member, vm);
-            descriptor::get(member, Some(id), instance_class(id, vm), vm)
+            descriptor::get(member, Some(id), instance_class(id, vm), vm)?
         }
         resolution => resolution.into_value(vm).map(CallResult::Value).ok_or_else(|| {
             ExcType::attribute_error(class_name(instance_class(id, vm), vm.heap, vm.interns), attr.as_str(vm))
-        }),
-    }
+        })?,
+    };
+    Ok((None, result))
 }
 
 /// Result of a read that runs no Python; getters and other object types require general dispatch.
@@ -737,24 +786,26 @@ pub(crate) fn instance_call_dunder_sync(
 
 /// Validates integer conversion results, normalizing the permitted bool subclass.
 fn call_int_dunder(self_id: HeapId, dunder: &'static str, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
-    match instance_call_dunder_sync(self_id, dunder, None, vm)? {
-        None => Ok(None),
-        Some(Value::Bool(b)) => Ok(Some(Value::Int(i64::from(b)))),
-        Some(result) => {
-            if matches!(result, Value::Int(_) | Value::InternLongInt(_))
-                || matches!(&result, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::LongInt(_)))
-            {
-                Ok(Some(result))
-            } else {
-                defer_drop!(result, vm);
-                Err(ExcType::type_error_bad_dunder_return(
-                    class_name(instance_class(self_id, vm), vm.heap, vm.interns),
-                    dunder,
-                    "an int",
-                    result.py_type_name(vm),
-                ))
-            }
-        }
+    instance_call_dunder_sync(self_id, dunder, None, vm)?
+        .map(|result| {
+            let owner = class_name(instance_class(self_id, vm), vm.heap, vm.interns);
+            validate_int_result(result, dunder, &owner, vm)
+        })
+        .transpose()
+}
+
+/// Validates integer protocol results without invoking another conversion hook.
+pub(crate) fn validate_int_result(result: Value, dunder: &str, owner: &str, vm: &mut VM<'_>) -> RunResult<Value> {
+    if let Value::Bool(b) = result {
+        Ok(Value::Int(i64::from(b)))
+    } else if matches!(result, Value::Int(_) | Value::InternLongInt(_))
+        || matches!(&result, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::LongInt(_)))
+    {
+        Ok(result)
+    } else {
+        defer_drop!(result, vm);
+        let got = result.py_type_name(vm);
+        Err(ExcType::type_error_bad_dunder_return(owner, dunder, "an int", got))
     }
 }
 

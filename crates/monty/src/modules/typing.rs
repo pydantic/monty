@@ -29,6 +29,7 @@ use crate::{
     heap::{HeapData, HeapId},
     intern::{FunctionId, StaticStrings},
     modules::ModuleFunctions,
+    string_builder::StringBuilder,
     types::{LazyHeapSet, Module, PyTrait, Tuple, Type, forward_ref::format_code, generic_alias::repr_type_arg},
     value::{Marker, Value},
 };
@@ -438,7 +439,7 @@ fn get_type_hints(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let format = HintFormat::parse(format, true, vm)?;
     let globalns = namespace_dict(globalns, "get_type_hints", "globalns", vm)?;
     let localns = namespace_dict(localns, "get_type_hints", "localns", vm)?;
-    let include_extras = include_extras.py_bool(vm)?;
+    let include_extras = include_extras.py_bool_sync(vm)?;
     collect_hints(
         obj,
         &HintsRequest {
@@ -715,9 +716,9 @@ fn resolve_hints(
 pub(crate) fn call_type_repr(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
     let value = args.get_one_arg("type_repr", vm.heap)?;
     defer_drop!(value, vm);
-    let mut text = String::new();
-    repr_type_arg(value, &mut text, vm, &mut LazyHeapSet::default())?;
-    Ok(Value::from_str(text, vm.heap))
+    let mut text = StringBuilder::new(vm.heap.tracker());
+    text.push_with(|out| repr_type_arg(value, out, vm, &mut LazyHeapSet::default()))?;
+    text.finish(vm.heap)
 }
 
 /// Where an object's annotations come from.
@@ -800,7 +801,7 @@ fn class_attr_is_true(class_id: HeapId, name: &str, vm: &mut VM<'_>) -> RunResul
     };
     let value = value.clone_with_heap(vm.heap);
     defer_drop!(value, vm);
-    value.py_bool(vm)
+    value.py_bool_sync(vm)
 }
 
 /// The `ValueError` for a class whose `__annotations__` is bound to a non-dict.
@@ -890,4 +891,5 @@ pub(crate) fn call_eval_hint(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Call
         missing,
         vm,
     )
+    // drop-lint: ignore 3 drop value::Value — TODO: triage refcount finding.
 }

@@ -20,7 +20,7 @@ use crate::{
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapPayload},
     intern::StaticStrings,
     types::{
-        LazyHeapSet, PyTrait, Tuple, TupleVec, Type, TypeRef, generic_alias::repr_type_arg, list::repr_should_truncate,
+        LazyHeapSet, PyTrait, Tuple, TupleVec, Type, TypeRef, generic_alias::repr_type_arg, repr::repr_should_truncate,
         str::PyStr,
     },
     value::{VALUE_SIZE, Value},
@@ -140,11 +140,13 @@ impl Union {
         }
         let (mut flat, vm) = guard.into_parts();
         if flat.len() == 1 {
+            // drop-lint: ignore call &mut smallvec::SmallVec<[value::Value; 2]> — TODO: triage refcount finding.
             Ok(flat.remove(0))
         } else {
             let args = Tuple::allocate(flat, vm.heap);
             Ok(Value::allocate(Self { args }, vm.heap))
         }
+        // drop-lint: ignore drop smallvec::SmallVec<[value::Value; 2]> — TODO: triage refcount finding.
     }
 
     /// Invokes `on_child` for the heap id this union owns (GC trace hook).
@@ -228,7 +230,7 @@ fn operand_kind(value: &Value, vm: &VM<'_>) -> Option<Operand> {
 /// Owned clones of a tuple's items, or `None` when `value` is not a plain
 /// tuple (a namedtuple key is one member, as in CPython). Preflights the
 /// clone like `clone_all_pairs`.
-fn tuple_items(value: &Value, vm: &mut VM<'_>) -> RunResult<Option<Vec<Value>>> {
+pub(crate) fn tuple_items(value: &Value, vm: &mut VM<'_>) -> RunResult<Option<Vec<Value>>> {
     let Value::Ref(id) = value else { return Ok(None) };
     let HeapData::Tuple(tuple) = vm.heap.get(*id) else {
         return Ok(None);

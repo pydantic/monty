@@ -73,12 +73,13 @@ not supported; passing more than one argument raises an internal error.
     `asyncio.exceptions.InvalidStateError` — repr under their qualified name:
     `binascii.Error('bad')` where CPython gives `Error('bad')`.
     `type(exc).__name__` and `str(type(exc))` match CPython.
+    The `pydantic` exceptions are covered in [pydantic.md](pydantic.md).
 
 - `exc.__cause__`, `exc.__context__` and `exc.__suppress_context__` are read-only: `exc.__cause__ = other` raises
     `AttributeError`, where CPython accepts an exception or `None`.
 
 - An exception rebuilt from a copy loses its chain: one that escapes a nested synchronous call (a `sorted()` key,
-    `json.dumps(default=...)`, a `__repr__`, a generator driven by `list()`) reaches the outer handler with `__cause__` reset to `None`,
+    `json.dumps(default=...)`, a `__repr__`, a generator driven by `sorted()`) reaches the outer handler with `__cause__` reset to `None`,
     `__suppress_context__` to `False`, and `__context__` set to the exception the *caller* was handling, if any,
     rather than the one the callee was handling.
 

@@ -117,7 +117,10 @@ impl Builtins {
     pub fn py_repr_fmt<W: Write>(self, f: &mut W) -> fmt::Result {
         match self {
             Self::Function(b) => write!(f, "<built-in function {b}>"),
-            Self::Type(t) => write!(f, "<class '{t}'>"),
+            Self::Type(t) => match t.module() {
+                Some(module) => write!(f, "<class '{module}.{t}'>"),
+                None => write!(f, "<class '{t}'>"),
+            },
         }
     }
 
@@ -177,7 +180,7 @@ impl BuiltinsFunctionsExt for BuiltinsFunctions {
             Self::Id => id::builtin_id(vm, args),
             Self::Isinstance => isinstance::builtin_isinstance(vm, args),
             Self::Issubclass => issubclass::builtin_issubclass(vm, args),
-            Self::Len => len::builtin_len(vm, args),
+            Self::Len => return len::builtin_len(vm, args),
             Self::Max => min_max::builtin_max(vm, args),
             Self::Min => min_max::builtin_min(vm, args),
             // `next()` on an unread file yields the read that loads it.

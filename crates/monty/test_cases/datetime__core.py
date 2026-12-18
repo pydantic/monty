@@ -1,6 +1,7 @@
 # /// monty
 # call-external = true
 # ///
+
 import datetime
 import sys
 
@@ -575,6 +576,20 @@ assert datetime.datetime(2024, 6, 15, 10, 30).date() == datetime.date(2024, 6, 1
 
 assert datetime.datetime(2024, 6, 15, 10, 30, 0, tzinfo=datetime.timezone.utc).timestamp() == 1718447400.0
 
+# Aware timestamps use the exact difference from the UTC epoch, even across an offset.
+_east = datetime.timezone(datetime.timedelta(hours=1))
+assert datetime.datetime(1969, 12, 31, 23, 59, 59, 999999, tzinfo=datetime.timezone.utc).timestamp() == -0.000001
+assert datetime.datetime(1970, 1, 1, 0, 59, 59, 999999, tzinfo=_east).timestamp() == -0.000001
+
+# Beyond 2**53 microseconds, converting either operand to float before division can lose a microsecond.
+_far = datetime.datetime(2300, 1, 1, microsecond=1, tzinfo=datetime.timezone.utc)
+_elapsed = _far - datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+_second = datetime.timedelta(seconds=1)
+assert _far.timestamp() == 10413792000.000002
+assert _elapsed.total_seconds() == 10413792000.000002
+assert _elapsed / _second == 10413792000.000002
+assert _second / _elapsed == 1_000_000 / 10413792000000001
+
 # === timedelta * int ===
 
 assert datetime.timedelta(days=1) * 7 == datetime.timedelta(days=7)
@@ -592,6 +607,57 @@ assert abs(datetime.timedelta(days=5)) == datetime.timedelta(days=5)
 assert datetime.timedelta(days=1) // 2 == datetime.timedelta(hours=12)
 assert datetime.timedelta(days=1) / 2 == datetime.timedelta(hours=12)
 assert datetime.timedelta(microseconds=3) / 2 == datetime.timedelta(microseconds=2)
+
+# === timedelta * float and timedelta / float ===
+# The microsecond total is scaled by the float's exact ratio and rounded half to even.
+assert datetime.timedelta(hours=1) * 1.5 == datetime.timedelta(minutes=90)
+assert 1.5 * datetime.timedelta(hours=1) == datetime.timedelta(minutes=90)
+assert datetime.timedelta(hours=1) / 1.5 == datetime.timedelta(minutes=40)
+assert datetime.timedelta(seconds=1) / 3.0 == datetime.timedelta(microseconds=333333)
+assert datetime.timedelta(days=1) * 1e-6 == datetime.timedelta(microseconds=86400)
+assert datetime.timedelta(microseconds=3) * 0.5 == datetime.timedelta(microseconds=2)
+assert datetime.timedelta(microseconds=5) * 0.5 == datetime.timedelta(microseconds=2)
+assert datetime.timedelta(microseconds=-5) * 0.5 == datetime.timedelta(microseconds=-2)
+assert datetime.timedelta(microseconds=-7) / 2.0 == datetime.timedelta(microseconds=-4)
+assert datetime.timedelta(seconds=-1) * 0.3333333 == datetime.timedelta(microseconds=-333333)
+assert datetime.timedelta(hours=1) * -2.0 == datetime.timedelta(hours=-2)
+assert datetime.timedelta(days=1) * -0.0 == datetime.timedelta(0)
+assert datetime.timedelta(seconds=1) * 1e-7 == datetime.timedelta(0)
+assert datetime.timedelta(microseconds=1) * 5e-324 == datetime.timedelta(0)
+assert datetime.timedelta.max * 1.0 == datetime.timedelta.max
+assert datetime.timedelta.min / 1.0 == datetime.timedelta.min
+for compute, exc_type, message in [
+    (lambda: datetime.timedelta(hours=1) * float('inf'), OverflowError, 'cannot convert Infinity to integer ratio'),
+    (lambda: datetime.timedelta(0) * float('-inf'), OverflowError, 'cannot convert Infinity to integer ratio'),
+    (lambda: datetime.timedelta(hours=1) * float('nan'), ValueError, 'cannot convert NaN to integer ratio'),
+    (lambda: datetime.timedelta(hours=1) / float('nan'), ValueError, 'cannot convert NaN to integer ratio'),
+    (lambda: datetime.timedelta(hours=1) / 0.0, ZeroDivisionError, 'division by zero'),
+    (lambda: datetime.timedelta(0) / -0.0, ZeroDivisionError, 'division by zero'),
+    (lambda: datetime.timedelta.max / 0.5, OverflowError, 'days=1999999999; must have magnitude <= 999999999'),
+    (
+        lambda: datetime.timedelta.min * 1.0000000001,
+        OverflowError,
+        'days=-1000000000; must have magnitude <= 999999999',
+    ),
+    (lambda: datetime.timedelta(days=1) * 1e300, OverflowError, 'Python int too large to convert to C int'),
+    (lambda: datetime.timedelta(days=1) / 5e-324, OverflowError, 'Python int too large to convert to C int'),
+]:
+    try:
+        compute()
+        assert False, 'expected an exception'
+    except exc_type as e:
+        assert str(e) == message
+# Floor division and modulo by a float are not defined.
+for compute, message in [
+    (lambda: datetime.timedelta(days=1) // 2.0, "unsupported operand type(s) for //: 'datetime.timedelta' and 'float'"),
+    (lambda: datetime.timedelta(days=1) % 2.0, "unsupported operand type(s) for %: 'datetime.timedelta' and 'float'"),
+    (lambda: 2.0 / datetime.timedelta(days=1), "unsupported operand type(s) for /: 'float' and 'datetime.timedelta'"),
+]:
+    try:
+        compute()
+        assert False, 'expected TypeError'
+    except TypeError as e:
+        assert str(e) == message
 
 # === date.fromisoformat ===
 
@@ -1285,10 +1351,68 @@ try:
 except TypeError as e:
     assert str(e) == "'str' object cannot be interpreted as an integer", f'dt.replace bad type: {e}'
 
-# NOTE: CPython's datetime.replace() accepts positional args (year, month,
-# day, ...). Monty's existing implementation rejects all positional args for
-# replace(); that divergence pre-dates the FromArgs migration and is not
-# regression-tested here because it is CPython-incompatible.
+# datetime.replace: positional and mixed positional/keyword arguments
+pos_dt = datetime.datetime(2024, 6, 15, 10, 30, 45, 123456)
+assert pos_dt.replace(2025) == datetime.datetime(2025, 6, 15, 10, 30, 45, 123456)
+assert pos_dt.replace(2025, 3, 20) == datetime.datetime(2025, 3, 20, 10, 30, 45, 123456)
+assert pos_dt.replace(2025, 3, hour=8) == datetime.datetime(2025, 3, 15, 8, 30, 45, 123456)
+assert pos_dt.replace(2025, 2, 3, 4, 5, 6, 7, datetime.timezone.utc) == datetime.datetime(
+    2025, 2, 3, 4, 5, 6, 7, tzinfo=datetime.timezone.utc
+)
+assert pos_dt.replace(tzinfo=datetime.timezone.utc).replace(2025, 2, 3, 4, 5, 6, 7, None) == datetime.datetime(
+    2025, 2, 3, 4, 5, 6, 7
+)
+assert pos_dt.replace(2025, fold=1) == datetime.datetime(2025, 6, 15, 10, 30, 45, 123456)
+
+try:
+    pos_dt.replace(fold=2)
+    assert False, 'datetime.replace(fold=2) should raise ValueError'
+except ValueError as e:
+    assert str(e) == 'fold must be either 0 or 1, not 2'
+
+try:
+    pos_dt.replace(2025, 2, 3, 4, 5, 6, 7, None, 1)
+    assert False, 'datetime.replace with 9 positional args should raise TypeError'
+except TypeError as e:
+    assert str(e) == 'replace() takes at most 8 positional arguments (9 given)'
+
+try:
+    pos_dt.replace(2025, 2, 3, 4, 5, 6, 7, None, fold=0, badkw=1)
+    assert False, 'datetime.replace with 10 total args should raise TypeError'
+except TypeError as e:
+    assert str(e) == 'replace() takes at most 9 arguments (10 given)'
+
+try:
+    pos_dt.replace(2025, year=2026)
+    assert False, 'datetime.replace with duplicate year should raise TypeError'
+except TypeError as e:
+    assert str(e) == "argument for replace() given by name ('year') and position (1)"
+
+# time.replace: positional and mixed positional/keyword arguments
+pos_t = datetime.time(1, 2, 3, 4)
+assert pos_t.replace(5) == datetime.time(5, 2, 3, 4)
+assert pos_t.replace(5, 6, fold=1) == datetime.time(5, 6, 3, 4, fold=1)
+assert pos_t.replace(5, 6, fold=1).fold == 1
+assert pos_t.replace(5, 6, 7, 8, datetime.timezone.utc) == datetime.time(5, 6, 7, 8, tzinfo=datetime.timezone.utc)
+assert pos_t.replace(tzinfo=datetime.timezone.utc).replace(5, 6, 7, 8, None) == datetime.time(5, 6, 7, 8)
+
+try:
+    pos_t.replace(5, 6, 7, 8, None, 1)
+    assert False, 'time.replace with 6 positional args should raise TypeError'
+except TypeError as e:
+    assert str(e) == 'replace() takes at most 5 positional arguments (6 given)'
+
+try:
+    pos_t.replace(5, 6, 7, 8, None, fold=0, badkw=1)
+    assert False, 'time.replace with 7 total args should raise TypeError'
+except TypeError as e:
+    assert str(e) == 'replace() takes at most 6 arguments (7 given)'
+
+try:
+    pos_t.replace(5, hour=6)
+    assert False, 'time.replace with duplicate hour should raise TypeError'
+except TypeError as e:
+    assert str(e) == "argument for replace() given by name ('hour') and position (1)"
 
 # date.replace: day as wrong type
 base_date = datetime.date(2024, 6, 15)
@@ -1297,6 +1421,21 @@ try:
     assert False, 'date.replace(day=str) should raise TypeError'
 except TypeError as e:
     assert str(e) == "'str' object cannot be interpreted as an integer", f'date.replace bad type: {e}'
+
+# date.replace and datetime.replace read each field as a C int, like their constructors
+for replace, kwargs in [
+    (base_date.replace, {'year': 2**31}),
+    (base_date.replace, {'month': -(2**31) - 1}),
+    (base_date.replace, {'day': 2**100}),
+    (base_dt.replace, {'hour': 2**31}),
+    (base_dt.replace, {'microsecond': -(2**63)}),
+    (base_dt.replace, {'year': 2**100}),
+]:
+    try:
+        replace(**kwargs)
+        assert False, 'expected OverflowError'
+    except OverflowError as e:
+        assert str(e) == 'Python int too large to convert to C int'
 
 # datetime constructor: missing required positional (yields a precise message,
 # shared with CPython's `PyArg_ParseTupleAndKeywords`)
@@ -1924,3 +2063,27 @@ try:
     assert False
 except TypeError as e:
     assert str(e) == 'date.toordinal() takes no arguments (1 given)'
+
+# === isocalendar ===
+_iso_calendar = datetime.date(2024, 5, 6).isocalendar()
+assert _iso_calendar == (2024, 19, 1)
+assert (_iso_calendar.year, _iso_calendar.week, _iso_calendar.weekday) == (2024, 19, 1)
+assert repr(_iso_calendar) == 'datetime.IsoCalendarDate(year=2024, week=19, weekday=1)'
+assert datetime.datetime(2024, 5, 6, 12, 30).isocalendar() == _iso_calendar
+
+# ISO week years can differ from the calendar year.
+assert datetime.date(2020, 12, 31).isocalendar() == (2020, 53, 4)
+assert datetime.date(2021, 1, 1).isocalendar() == (2020, 53, 5)
+assert datetime.date(2019, 12, 30).isocalendar() == (2020, 1, 1)
+assert datetime.date(1, 1, 1).isocalendar() == (1, 1, 1)
+assert datetime.date(9999, 12, 31).isocalendar() == (9999, 52, 5)
+
+for _date in (
+    datetime.date(2024, 5, 6),
+    datetime.datetime(2024, 5, 6, 23, 59),
+):
+    try:
+        _date.isocalendar(1)
+        assert False, 'expected TypeError'
+    except TypeError as e:
+        assert str(e) == 'date.isocalendar() takes no arguments (1 given)'

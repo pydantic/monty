@@ -12,17 +12,17 @@ use std::{
 
 use jiff::{
     SignedDuration,
-    civil::{self, Date as CivilDate},
+    civil::{self, Date as CivilDate, ISOWeekDate, Weekday},
     fmt::{
         StdFmtWrite,
         strtime::{BrokenDownTime, Config, PosixCustom},
     },
 };
 use monty_macros::pyattrs;
-use monty_types::{OsFunctionCall, ResourceTracker};
+use monty_types::{MontyDate, OsFunctionCall, ResourceTracker};
 
 use crate::{
-    args::{ArgValues, FromArgs, StrArg},
+    args::{ArgValues, CInt, FromArgs, StrArg},
     bytecode::{CallResult, VM},
     comparison::RichCompareOp,
     defer_drop,
@@ -35,12 +35,12 @@ use crate::{
     py_value::PyValue,
     string_builder::StringBuilder,
     types::{
-        LazyHeapSet, PyTrait, TimeDelta, Type, TypeRef, datetime,
+        LazyHeapSet, NamedTuple, PyTrait, TimeDelta, Type, TypeRef, datetime,
         str::PyStr,
         timedelta,
         timezone::{format_offset_compact, format_offset_hms, tzname_string},
     },
-    value::Value,
+    value::{EitherStr, Value},
 };
 
 const MICROSECONDS_PER_DAY: i128 = 86_400_000_000;
@@ -185,6 +185,38 @@ pub(crate) fn to_ymd(date: Date) -> (i32, u32, u32) {
     )
 }
 
+/// The host-value form of a date.
+#[must_use]
+pub(crate) fn to_monty_date(date: Date) -> MontyDate {
+    let (year, month, day) = to_ymd(date);
+    MontyDate {
+        year,
+        month: u8::try_from(month).expect("month is always 1..=12"),
+        day: u8::try_from(day).expect("day is always 1..=31"),
+    }
+}
+
+/// The `datetime.IsoCalendarDate` that `isocalendar()` returns.
+///
+/// A tuple subclass in CPython; here an internal named tuple, so it has no
+/// class object (see `limitations/datetime.md`).
+pub(crate) fn isocalendar_value(date: Date, vm: &mut VM<'_>) -> Value {
+    let iso = date.0.iso_week_date();
+    let named_tuple = NamedTuple::new(
+        EitherStr::Interned(vm.interns.intern_static(StaticStrings::IsoCalendarDate)),
+        [StaticStrings::Year, StaticStrings::Week, StaticStrings::Weekday]
+            .into_iter()
+            .map(|name| EitherStr::Interned(vm.interns.intern_static(name)))
+            .collect(),
+        vec![
+            Value::Int(i64::from(iso.year())),
+            Value::Int(i64::from(iso.week())),
+            Value::Int(i64::from(iso.weekday().to_monday_one_offset())),
+        ],
+    );
+    Value::allocate(named_tuple, vm.heap)
+}
+
 /// Constructor for `date(year, month, day)`.
 pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let DateInitArgs { year, month, day } = DateInitArgs::from_args(args, vm)?;
@@ -202,6 +234,15 @@ struct DateInitArgs {
     year: Value,
     month: Value,
     day: Value,
+}
+
+/// ISO week date components for `date.fromisocalendar()`.
+#[derive(FromArgs)]
+#[from_args(name = "fromisocalendar", style = c_named, at_most_total)]
+struct FromIsoCalendarArgs {
+    year: CInt,
+    week: CInt,
+    day: CInt,
 }
 
 /// Constructs a `Date` from a proleptic Gregorian day ordinal.
@@ -277,10 +318,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Date> {
         }
     }
 
-    fn py_bool(&self, _vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(true)
-    }
-
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
         let (year, month, day) = to_ymd(*self.get(vm.heap));
         write!(f, "datetime.date({year}, {month}, {day})")?;
@@ -321,21 +358,21 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Date> {
 }
 
 /// `date - date` returns a timedelta with the difference in days.
-pub(crate) fn py_sub_date(a: Date, b: Date, heap: &mut Heap) -> Option<Value> {
+pub(crate) fn py_sub_date(a: Date, b: Date, heap: &Heap) -> Option<Value> {
     let diff_days = i64::from(to_ordinal(a)) - i64::from(to_ordinal(b));
     let delta = timedelta::from_total_microseconds(i128::from(diff_days) * MICROSECONDS_PER_DAY).ok()?;
     Some(Value::allocate(delta, heap))
 }
 
 /// `date + timedelta` helper.
-pub(crate) fn py_add(date: Date, delta: TimeDelta, heap: &mut Heap) -> RunResult<Value> {
+pub(crate) fn py_add(date: Date, delta: TimeDelta, heap: &Heap) -> RunResult<Value> {
     let (days, _, _) = timedelta::components(&delta);
     let value = offset_days(date, days)?;
     Ok(Value::allocate(value, heap))
 }
 
 /// `date - timedelta` helper.
-pub(crate) fn py_sub_timedelta(date: Date, delta: TimeDelta, heap: &mut Heap) -> RunResult<Value> {
+pub(crate) fn py_sub_timedelta(date: Date, delta: TimeDelta, heap: &Heap) -> RunResult<Value> {
     let (days, _, _) = timedelta::components(&delta);
     let value = offset_days(date, -days)?;
     Ok(Value::allocate(value, heap))
@@ -529,11 +566,11 @@ pub(crate) struct StrftimeArgs {
 #[from_args(name = "replace", style = c_named, at_most_total)]
 struct DateReplaceArgs {
     #[from_args(default)]
-    year: Option<i32>,
+    year: Option<CInt>,
     #[from_args(default)]
-    month: Option<i32>,
+    month: Option<CInt>,
     #[from_args(default)]
-    day: Option<i32>,
+    day: Option<CInt>,
 }
 
 /// Adapts date descriptors to the datetime payload while preserving method-specific results.
@@ -638,9 +675,9 @@ impl<'heap> PyAttrs<'heap> for PyDateImpl {
             day: new_day,
         } = DateReplaceArgs::from_args(args, vm)?;
         let new_date = from_ymd(
-            new_year.unwrap_or(year),
-            new_month.unwrap_or(i32::try_from(month).expect("month in 1..=12")),
-            new_day.unwrap_or(i32::try_from(day).expect("day in 1..=31")),
+            new_year.map_or(year, |CInt(new)| new),
+            new_month.map_or(i32::try_from(month).expect("month in 1..=12"), |CInt(new)| new),
+            new_day.map_or(i32::try_from(day).expect("day in 1..=31"), |CInt(new)| new),
         )?;
         Ok(Value::allocate(new_date, vm.heap))
     }
@@ -655,6 +692,12 @@ impl<'heap> PyAttrs<'heap> for PyDateImpl {
         value.get(vm.heap).isoweekday(args, vm.heap)
     }
 
+    #[pymethod(Isocalendar)]
+    fn isocalendar<'h>(value: &mut HeapObjectRead<'h, Date>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
+        args.check_zero_args("date.isocalendar", vm.heap)?;
+        Ok(isocalendar_value(*value.get(vm.heap), vm))
+    }
+
     #[pymethod(Toordinal)]
     fn toordinal<'h>(value: &mut HeapObjectRead<'h, Date>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         ordinal_value(*value.get(vm.heap), args, vm)
@@ -665,6 +708,35 @@ impl<'heap> PyAttrs<'heap> for PyDateImpl {
         args.check_zero_args("date.timetuple", vm.heap)?;
         let midnight = value.get(vm.heap).0.to_datetime(civil::Time::midnight());
         Ok(time::naive_struct_time(midnight, vm))
+    }
+
+    #[pyclassmethod(Fromisocalendar)]
+    fn fromisocalendar(_: StaticStrings, class: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
+        let FromIsoCalendarArgs {
+            year: CInt(year),
+            week: CInt(week),
+            day: CInt(day),
+        } = FromIsoCalendarArgs::from_args(args, vm)?;
+        if !(1..=9999).contains(&year) {
+            return Err(year_out_of_range(year));
+        }
+        let year = i16::try_from(year).expect("validated year");
+        // December 28 always belongs to the last ISO week of its year.
+        if !(1..=i32::from(civil::date(year, 12, 28).iso_week_date().week())).contains(&week) {
+            return Err(ExcType::value_error(format!("Invalid week: {week}")));
+        }
+        let weekday = i8::try_from(day)
+            .ok()
+            .and_then(|day| Weekday::from_monday_one_offset(day).ok())
+            .ok_or_else(|| ExcType::value_error(format!("Invalid weekday: {day} (range is [1, 7])")))?;
+        let date = ISOWeekDate::new(year, i8::try_from(week).expect("validated week"), weekday)
+            .map_err(|_| year_out_of_range(10_000))?
+            .date();
+        if class == Type::DateTime {
+            datetime::naive_value(date.at(0, 0, 0, 0), vm).map(CallResult::Value)
+        } else {
+            Ok(CallResult::Value(Value::allocate(Date(date), vm.heap)))
+        }
     }
 
     #[pyclassmethod(Fromordinal)]
