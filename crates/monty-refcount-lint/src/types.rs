@@ -407,47 +407,53 @@ pub(super) fn aggregate_owners<'a>(
     inferred.into_iter().collect()
 }
 
-/// Classify abbreviated signatures like qualified locals only when MIR has
-/// no conflicting path for the lifetime-only aggregate.
+/// Require a return signature and its `_0` declaration to witness the alias.
+/// A short name in a local declaration may belong to a distinct type.
 fn qualify_lifetime_aggregates(mir: &Mir<'_>, known: &mut Owners) {
-    let fields: HashSet<_> = mir
-        .locals
+    let local_types: HashSet<_> = mir.locals.iter().map(|local| local.ty).collect();
+    let signature_types: HashSet<_> = mir
+        .bodies
         .iter()
-        .map(|local| local.ty)
-        .chain(
-            mir.bodies
-                .iter()
-                .filter_map(signature)
-                .flat_map(|(args, result)| [args, result]),
-        )
+        .filter_map(signature)
+        .flat_map(|(args, result)| [args, result])
         .collect();
-    let mut names: HashMap<_, Option<&str>> = HashMap::new();
-    for name in fields
+    let mut names: HashMap<_, HashSet<_>> = HashMap::new();
+    // Opaque locals print their source bounds, not the concrete types in those bounds.
+    for name in local_types
         .into_iter()
+        .filter(|ty| !ty.starts_with("impl "))
         .flat_map(type_tokens)
-        .filter(|name| name.contains("::"))
+        .chain(
+            signature_types
+                .into_iter()
+                .flat_map(type_tokens)
+                .filter(|name| name.contains("::")),
+        )
     {
-        names
-            .entry(basename(name))
-            .and_modify(|known| {
-                *known = known
-                    .filter(|old| same_spelling(old, name))
-                    .map(|old| if old.len() >= name.len() { old } else { name });
-            })
-            .or_insert(Some(name));
+        names.entry(basename(name)).or_default().insert(name);
     }
-    let aliases: Vec<_> = known
-        .compound
+    let aliases: HashSet<_> = mir
+        .bodies
         .iter()
-        .filter_map(|ty| {
-            let (path, args) = generic(ty)?;
-            let short = basename(path);
-            (LIFETIMES.is_match(args) && names.get(short) == Some(&Some(path))).then_some((path, args))
-        })
-        .flat_map(|(path, args)| {
-            qualified_suffixes(path)
-                .chain(iter::once(basename(path)))
-                .map(move |suffix| format!("{suffix}<{args}>"))
+        .filter_map(|body| {
+            let (_, result) = signature(body)?;
+            let (short, args) = generic(result)?;
+            if !LIFETIMES.is_match(args) || !TYPE_PATH.is_match(short) {
+                return None;
+            }
+            let local = mir.locals[body.locals.clone()]
+                .iter()
+                .find(|local| local.name == "_0")?;
+            let (full, full_args) = generic(local.ty)?;
+            (args == full_args
+                && known.compound.contains(local.ty)
+                && full.strip_suffix(short).is_some_and(|prefix| prefix.ends_with("::"))
+                && names.get(basename(short)).is_some_and(|paths| {
+                    paths
+                        .iter()
+                        .all(|path| path.contains("::") && same_spelling(path, full))
+                }))
+            .then(|| result.to_owned())
         })
         .collect();
     known.qualified.extend(aliases.iter().cloned());

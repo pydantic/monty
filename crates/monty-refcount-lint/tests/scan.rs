@@ -453,7 +453,7 @@ fn discard(_1: Owner, _2: &Owner, _3: other::Wrapper<'_, '_>) -> () {
 #[test]
 fn lifetime_aggregate_formals_inherit_unambiguous_qualified_ownership() {
     let text = r"
-fn wrap(_1: Owner) -> state::Wrapper<'_> {
+fn wrap(_1: Owner) -> Wrapper<'_> {
     let mut _0: state::Wrapper<'_>;
     bb0: {
         _0 = Wrapper::<'_> { owned: move _1 };
@@ -497,13 +497,28 @@ fn caller(_1: Owner) -> () {
     assert_eq!(check(text), drop_in_callee);
     let partial = text
         .replace("state::Wrapper", "compiler::state::Wrapper")
+        .replace("-> Wrapper<'_>", "-> state::Wrapper<'_>")
         .replace("fn consume(_1: Wrapper", "fn consume(_1: state::Wrapper");
     assert_eq!(check(&partial), drop_in_callee);
 
-    let other_type = "fn unrelated(_1: other::Wrapper<'_>) -> () {\n    bb0: {\n        return;\n    }\n}";
+    let unchecked_handoff = [("caller".into(), "unmodeled call consume".into())];
+    let other_type = r"
+fn unrelated(_1: &()) -> () {
+    let _2: Wrapper<'_>;
+    bb0: {
+        _2 = Wrapper::<'_>(copy _1);
+        drop(_2) -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        return;
+    }
+}";
+    assert_eq!(check(&format!("{text}\n{other_type}")), unchecked_handoff);
+    let qualified = other_type.replace("Wrapper", "other::Wrapper");
+    assert_eq!(check(&format!("{text}\n{qualified}")), unchecked_handoff);
     assert_eq!(
-        check(&format!("{text}\n{other_type}")),
-        [("caller".into(), "unmodeled call consume".into())]
+        check(&text.replace("-> Wrapper<'_>", "-> state::Wrapper<'_>")),
+        unchecked_handoff,
     );
 }
 
@@ -1345,13 +1360,22 @@ fn concrete(_1: Owner) -> () {
         return;
     }
 }
+fn with_loan(_1: &'a mut Owner, _2: Owner) -> () {
+    let mut _0: ();
+    bb0: {
+        drop(_2) -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        return;
+    }
+}
 fn generic(_1: T) -> () {
     let mut _0: ();
     bb0: {
         return;
     }
 }
-fn handoff(_1: Owner, _2: Owner, _3: Owner) -> () {
+fn handoff(_1: Owner, _2: Owner, _3: Owner, _4: &'a mut Owner, _5: Owner) -> () {
     let mut _0: ();
     bb0: {
         _0 = concrete(move _1) -> [return: bb1, unwind continue];
@@ -1363,6 +1387,9 @@ fn handoff(_1: Owner, _2: Owner, _3: Owner) -> () {
         _0 = unknown(move _3) -> [return: bb3, unwind continue];
     }
     bb3: {
+        _0 = with_loan(move _4, move _5) -> [return: bb4, unwind continue];
+    }
+    bb4: {
         return;
     }
 }";
@@ -1377,6 +1404,7 @@ fn handoff(_1: Owner, _2: Owner, _3: Owner) -> () {
         [
             ("Owner::drop_with", "abandon"),
             ("concrete", "drop"),
+            ("with_loan", "drop"),
             ("handoff", "unmodeled call generic::<Owner>"),
             ("handoff", "unmodeled call unknown"),
         ]
