@@ -140,7 +140,6 @@ impl Union {
         }
         let (mut flat, vm) = guard.into_parts();
         if flat.len() == 1 {
-            // drop-lint: ignore call &mut smallvec::SmallVec<[value::Value; 2]> — TODO: triage refcount finding.
             Ok(flat.remove(0))
         } else {
             let args = Tuple::allocate(flat, vm.heap);

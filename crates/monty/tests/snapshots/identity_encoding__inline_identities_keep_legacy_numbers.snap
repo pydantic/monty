@@ -79,6 +79,7 @@ PermissionError: 2106282
 io.UnsupportedOperation: 2106314
 TimeoutError: 2106346
 BlockingIOError: 2107178
+BufferError: 2107338
 AssertionError: 2106378
 MemoryError: 2106410
 StopIteration: 2106442

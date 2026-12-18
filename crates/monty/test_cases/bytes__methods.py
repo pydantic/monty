@@ -302,8 +302,12 @@ for name in ['center', 'ljust', 'rjust']:
     check_error(TypeError, f'bytes.{name}() takes no keyword arguments', pad, width=7)
     check_error(TypeError, "'str' object cannot be interpreted as an integer", pad, 'x', 32)
     check_error(TypeError, f'{name}() argument 2 must be a byte string of length 1, not int', pad, 7, 32)
-    for fill in [b'', b'xx']:
-        message = f'{name}(): argument 2 must be a byte string of length 1, not a bytes object of length {len(fill)}'
+    for factory in [bytes, bytearray]:
+        padded = getattr(factory(data), name)(7, bytearray(b'-'))
+        assert padded == pad(7, b'-')
+        assert type(padded) is factory
+    for fill in [b'', b'xx', bytearray(), bytearray(b'xx')]:
+        message = f'{name}(): argument 2 must be a byte string of length 1, not a {type(fill).__name__} object of length {len(fill)}'
         check_error(TypeError, message, pad, 7, fill)
 
 # === bytes.center() ===
@@ -398,21 +402,25 @@ class GroupSize:
         return -2
 
 
-for source in [b'', b'ab', b'abc']:
-    value = bytes(list(source))
-    assert value.hex(':', 0) == value.hex()
-    assert value.hex(b':', 1) == ':'.join(source[i : i + 1].hex() for i in range(len(source)))
-    for args in [(None,), (None, 0), (None, 2), (':', None), (b':', None)]:
-        try:
-            value.hex(*args)
-        except TypeError:
-            pass
-        else:
-            assert False, args
-assert b'abc'.hex(':', GroupSize()) == '6162:63'
-assert b'abc'.hex(bytes_per_sep=2) == '616263'
-assert b'abc'.hex(sep=':', bytes_per_sep=2) == '61:6263'
-check_error(TypeError, "'NoneType' object cannot be interpreted as an integer", b'abc'.hex, bytes_per_sep=None)
+for factory in [bytes, bytearray]:
+    for source in [b'', b'ab', b'abc']:
+        data = factory(list(source))
+        assert data.hex() == source.hex()
+        assert data.hex(':', 0) == data.hex()
+        assert data.hex(b':', 1) == ':'.join(source[i : i + 1].hex() for i in range(len(source)))
+        for args in [(None,), (None, 0), (None, 2), (':', None), (b':', None), (bytearray(b':'), 1)]:
+            try:
+                data.hex(*args)
+            except TypeError:
+                pass
+            else:
+                assert False, args
+    assert factory(b'abc').hex(':', GroupSize()) == '6162:63'
+    assert factory(b'abc').hex(bytes_per_sep=2) == '616263'
+    assert factory(b'abc').hex(sep=':', bytes_per_sep=2) == '61:6263'
+    check_error(
+        TypeError, "'NoneType' object cannot be interpreted as an integer", factory(b'abc').hex, bytes_per_sep=None
+    )
 
 # === bytes.fromhex() ===
 assert bytes.fromhex('deadbeef') == b'\xde\xad\xbe\xef'
@@ -490,38 +498,55 @@ assert b'abcdef'.endswith((b'de', b'cd'), 0, 5)
 
 # Adapted from CPython's BaseBytesTest.test_none_arguments and prefix/suffix tests.
 # https://github.com/python/cpython/blob/3.14/Lib/test/test_bytes.py
-data = b'abcabc'
-assert data.startswith(b'ab')
-assert data.endswith(b'bc')
-assert not data.startswith(b'bc')
-assert not data.endswith(b'ab')
-assert data.startswith((b'x', b'bc'), 1, 3)
-assert data.endswith((b'x', b'ab'), -6, -4)
-assert data.startswith(bytes(), None, None)
-assert data.endswith(bytes(), 6)
-assert not data.startswith(bytes(), 7)
-assert not data.endswith(bytes(), 2, 1)
-assert not data.startswith(())
-assert not data.endswith(())
-# A matching entry prevents inspection of later invalid tuple entries.
-assert data.startswith((b'a', None))
-assert data.endswith((b'c', 42))
 Pair = namedtuple('Pair', ['first', 'second'])
-assert data.startswith(Pair(b'x', b'ab'))
-assert data.endswith(Pair(b'x', b'bc'))
-assert data.startswith(Pair(b'a', None))
-assert data.endswith(Pair(b'c', None))
-for method in [data.startswith, data.endswith]:
-    for candidates in [(b'x', 97), Pair(b'x', 97)]:
-        check_error(TypeError, "a bytes-like object is required, not 'int'", method, candidates)
-    for candidate in [None, 97, 'a', [b'abc'], (None, b'a'), (b'x', (b'a',))]:
-        for end in [0, 6]:
-            try:
-                method(candidate, 0, end)
-            except TypeError:
-                pass
-            else:
-                assert False, (method, candidate, end)
+for factory in [bytes, bytearray]:
+    data = factory(b'abcabc')
+    assert data.startswith(bytearray(b'ab'))
+    assert data.endswith(bytearray(b'bc'))
+    assert not data.startswith(bytearray(b'bc'))
+    assert not data.endswith(bytearray(b'ab'))
+    assert data.startswith((b'x', bytearray(b'bc')), 1, 3)
+    assert data.endswith((bytearray(b'x'), b'ab'), -6, -4)
+    assert data.startswith(bytearray(), None, None)
+    assert data.endswith(bytearray(), 6)
+    assert not data.startswith(bytearray(), 7)
+    assert not data.endswith(bytearray(), 2, 1)
+    assert not data.startswith(())
+    assert not data.endswith(())
+    # A matching entry prevents inspection of later invalid tuple entries.
+    assert data.startswith((bytearray(b'a'), None))
+    assert data.endswith((bytearray(b'c'), 42))
+    assert data.startswith(Pair(b'x', b'ab'))
+    assert data.endswith(Pair(b'x', b'bc'))
+    assert data.startswith(Pair(b'a', None))
+    assert data.endswith(Pair(b'c', None))
+    for method in [data.startswith, data.endswith]:
+        for candidates in [(b'x', 97), Pair(b'x', 97)]:
+            check_error(TypeError, "a bytes-like object is required, not 'int'", method, candidates)
+        for candidate in [None, 97, 'a', [b'abc'], (None, b'a'), (b'x', (b'a',))]:
+            for end in [0, 6]:
+                try:
+                    method(candidate, 0, end)
+                except TypeError:
+                    pass
+                else:
+                    assert False, (method, candidate, end)
+
+data = bytearray(b'ab')
+prefix = bytearray(b'x')
+
+
+class PrefixBound:
+    def __index__(self):
+        data.extend(b'cd')
+        prefix[:] = b'cd'
+        return 2
+
+
+assert data.startswith(prefix, PrefixBound())
+assert data.endswith((b'x', prefix))
+assert data.startswith(data)
+assert data.endswith((data, None))
 
 # === Integer and bytes-like search arguments ===
 # Adapted from CPython 3.14 Lib/test/test_bytes.py, BaseBytesTest search methods.
@@ -546,40 +571,70 @@ class RaisingIndex:
         raise ZeroDivisionError('index failed')
 
 
-data = b'mississippi'
-for method, expected, bounded in [
-    ('find', 1, 7),
-    ('rfind', 10, 7),
-    ('count', 4, 1),
-    ('index', 1, 7),
-    ('rindex', 10, 7),
-]:
-    search = getattr(data, method)
-    check_error(TypeError, f'{method} expected at least 1 argument, got 0', search)
-    check_error(TypeError, f'bytes.{method}() takes no keyword arguments', search, 105, start=0)
-    for needle in [105, Index(105), b'i', bytes([105])]:
-        assert search(needle) == expected
-        assert search(needle, -5, -1) == bounded
-    for absent in [119, Index(119)]:
-        if method in ['index', 'rindex']:
-            check_error(ValueError, 'subsection not found', search, absent)
-        else:
-            assert search(absent) == (0 if method == 'count' else -1)
-    for value in [-1, 256, 2**100, -(2**100)]:
-        for needle in [value, Index(value)]:
-            check_error(ValueError, 'byte must be in range(0, 256)', search, needle, 100, 0)
-    for needle in [1.5, 'i', None, IntOnly()]:
-        message = f"argument should be integer or bytes-like object, not '{type(needle).__name__}'"
-        check_error(TypeError, message, search, needle)
-    check_error(TypeError, 'Index.__index__() must return an int, not str', search, Index('i'))
-    check_error(ZeroDivisionError, 'index failed', search, RaisingIndex())
+for factory in [bytes, bytearray]:
+    data = factory(b'mississippi')
+    for method, expected, bounded in [
+        ('find', 1, 7),
+        ('rfind', 10, 7),
+        ('count', 4, 1),
+        ('index', 1, 7),
+        ('rindex', 10, 7),
+    ]:
+        search = getattr(data, method)
+        check_error(TypeError, f'{method} expected at least 1 argument, got 0', search)
+        check_error(TypeError, f'{factory.__name__}.{method}() takes no keyword arguments', search, 105, start=0)
+        for needle in [105, Index(105), b'i', bytes([105]), bytearray(b'i')]:
+            assert search(needle) == expected
+            assert search(needle, -5, -1) == bounded
+        for absent in [119, Index(119)]:
+            if method in ['index', 'rindex']:
+                check_error(ValueError, 'subsection not found', search, absent)
+            else:
+                assert search(absent) == (0 if method == 'count' else -1)
+        for value in [-1, 256, 2**100, -(2**100)]:
+            for needle in [value, Index(value)]:
+                check_error(ValueError, 'byte must be in range(0, 256)', search, needle, 100, 0)
+        for needle in [1.5, 'i', None, IntOnly()]:
+            message = f"argument should be integer or bytes-like object, not '{type(needle).__name__}'"
+            check_error(TypeError, message, search, needle)
+        check_error(TypeError, 'Index.__index__() must return an int, not str', search, Index('i'))
+        check_error(ZeroDivisionError, 'index failed', search, RaisingIndex())
 
-data = b'\x00\x01\xff\x01'
-assert data.find(False) == 0
-assert data.rfind(True) == 3
-assert data.count(True) == 2
-assert data.index(255) == 2
-assert data.rindex(Index(255)) == 2
+    data = factory(b'\x00\x01\xff\x01')
+    assert data.find(False) == 0
+    assert data.rfind(True) == 3
+    assert data.count(True) == 2
+    assert data.index(255) == 2
+    assert data.rindex(Index(255)) == 2
+
+# Bounds convert before the needle; same-size mutations during conversion remain visible.
+calls = []
+data = bytearray(b'abc')
+
+
+class Bound:
+    def __init__(self, name, value):
+        self.name = name
+        self.value = value
+
+    def __index__(self):
+        calls.append(self.name)
+        if self.name == 'start':
+            data.extend(b'abc')
+        return self.value
+
+
+class Needle:
+    def __index__(self):
+        calls.append('needle')
+        data[3] = 120
+        return 120
+
+
+assert data.find(Needle(), Bound('start', 3), Bound('end', 6)) == 3
+assert calls == ['start', 'end', 'needle']
+data.append(33)
+assert data == b'abcxbc!'
 
 # === Empty-substring edge cases ===
 # Edge case: start == len (boundary) - this works
