@@ -71,6 +71,29 @@ fn positional_only_name_retains_heap_keyword_identity() {
     });
 }
 
+#[test]
+fn guarded_dynamic_name_skips_handler_on_binding_error() {
+    #[derive(FromArgs)]
+    #[from_args(name = dynamic, guarded)]
+    struct ItemArgs {
+        #[from_args(pos_only)]
+        item: Value,
+    }
+
+    with_test_vm(|vm| {
+        let result: RunResult<()> = ItemArgs::bind(ArgValues::Empty, vm, "get_item", |_, _| {
+            panic!("binding should reject the missing argument")
+        });
+        assert!(result.is_err());
+        let item = ItemArgs::bind_mut(ArgValues::One(Value::Int(42)), vm, "get_item", |args, _| {
+            Ok(args.item.take())
+        })
+        .unwrap();
+        defer_drop!(item, vm);
+        assert!(matches!(item, Value::Int(42)));
+    });
+}
+
 #[cfg(feature = "ref-count-return")]
 #[test]
 fn bound_args_release_remaining_fields_on_error() {
@@ -82,11 +105,10 @@ fn bound_args_release_remaining_fields_on_error() {
             KwargsValues::Pairs(vec![(value.clone_with_heap(vm.heap), value)]),
         );
         let mut taken = Value::Undefined;
-        let result: RunResult<()> =
-            DropGuard::new(HeapKeywordArgs::from_args(args, vm).unwrap(), vm).with_mut(|args, _| {
-                taken = args.as_integer_ratio.take();
-                Err(ExcType::value_error("handler failed"))
-            });
+        let result: RunResult<()> = HeapKeywordArgs::bind_mut(args, vm, |args, _| {
+            taken = args.as_integer_ratio.take();
+            Err(ExcType::value_error("handler failed"))
+        });
         defer_drop!(taken, vm);
         assert!(result.is_err());
         assert_eq!(taken.ref_id(), Some(id));

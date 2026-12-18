@@ -154,13 +154,13 @@ impl<'a> Callees<'a> {
             let BodyKind::Function { name, ctfe } = body.kind else {
                 continue;
             };
-            let Some((parameters, result)) = signature(body) else {
+            let Some((inputs, result)) = signature(body) else {
                 continue;
             };
-            let parameters: Vec<_> = fields(parameters, ",")
+            let parameters: Vec<_> = fields(inputs, ",")
                 .filter_map(|parameter| parameter.split_once(": ").map(|(_, ty)| ty))
                 .collect();
-            let (receiver, trait_name, mut vars) =
+            let (mut receiver, trait_name, mut vars) =
                 impl_identity(name, parameters.first().copied().unwrap_or(""), &mut sources);
             let method = name.rsplit("::").next().unwrap_or(name);
             if !ctfe
@@ -198,6 +198,25 @@ impl<'a> Callees<'a> {
                     GenericParam::Const(p) => Some(p.ident.to_string()),
                     GenericParam::Lifetime(_) => None,
                 }));
+            }
+            // The derive span has no source signature. Its sibling from_args at the same
+            // span identifies Self, while bind and bind_mut return the callback's result.
+            if from_impl
+                && receiver.is_empty()
+                && matches!(method, "bind" | "bind_mut")
+                && vars.is_empty()
+                && parameters.first().is_some_and(|ty| same_spelling(ty, "ArgValues"))
+                && parameters.last() == Some(&"F")
+                && let Some(("R", error)) = result_args(result)
+                && let Some((scope, _)) = name.rsplit_once("::")
+                && let Some(Some(extractor)) = bodies.get(format!("{scope}::from_args").as_str())
+                && let Some((args, output)) = signature(extractor)
+                && inputs.rsplit_once(", ").is_some_and(|(prefix, _)| prefix == args)
+                && let Some((ty, err)) = result_args(output)
+                && err == error
+            {
+                ty.clone_into(&mut receiver);
+                vars.extend(["R".to_owned(), "F".to_owned()]);
             }
             let method_vars = vars.len() - impl_vars;
             let signature = Signature {

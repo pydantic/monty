@@ -7,7 +7,6 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, RunResult, SimpleException},
-    heap::DropGuard,
     intern::StaticStrings,
     py_value::PyValue,
     types::{PyTrait, io::is_memory_stream},
@@ -25,7 +24,7 @@ use crate::{
 /// - `flush`: whether to flush the stream (accepted but ignored — Monty
 ///   doesn't buffer stdout)
 pub fn builtin_print(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    DropGuard::new(PrintArgs::from_args(args, vm)?, vm).with(|args, vm| {
+    PrintArgs::bind(args, vm, |args, vm| {
         // `sep` and `end` are checked before `file` because CPython reports them in
         // that order: `print(x, sep=1, file=3)` raises about `sep`, not the file.
         let sep_str = extract_string_kwarg(&args.sep, "sep", vm)?;

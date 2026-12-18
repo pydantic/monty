@@ -7,7 +7,6 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    heap::DropGuard,
     py_value::PyValue,
     types::{Complex, PyTrait, Type},
     value::Value,
@@ -32,7 +31,7 @@ struct SumArgs {
 /// The default start value is 0. Str and bytes start values are explicitly
 /// rejected, pointing at `''.join(seq)` / `b''.join(seq)` instead.
 pub fn builtin_sum(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    DropGuard::new(SumArgs::from_args(args, vm)?, vm).with_mut(|args, vm| {
+    SumArgs::bind_mut(args, vm, |args, vm| {
         let iter = args.iterable.take().into_py_iter(vm)?.require_synchronous(vm)?;
         defer_drop!(iter, vm);
         let mut iter = iter.read(vm);

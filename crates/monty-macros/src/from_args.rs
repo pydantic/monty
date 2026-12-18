@@ -487,6 +487,32 @@ impl Signature {
             }
         });
 
+        let bind_methods = self.guarded.map(|_| {
+            let name = self.func_name.is_none().then(|| quote!(__func_name,));
+            let methods = [("bind", "with", quote!()), ("bind_mut", "with_mut", quote!(mut))].map(
+                |(method, access, mutable)| {
+                    let method = format_ident!("{method}");
+                    let access = format_ident!("{access}");
+                    quote! {
+                        #[inline]
+                        pub(crate) fn #method<'h, R, F>(
+                            args: crate::args::ArgValues,
+                            vm: &mut crate::bytecode::VM<'h>,
+                            #name_arg
+                            f: F,
+                        ) -> crate::exception_private::RunResult<R>
+                        where
+                            F: FnOnce(&#mutable Self, &mut crate::bytecode::VM<'h>) -> crate::exception_private::RunResult<R>,
+                        {
+                            let bound = Self::from_args(args, vm, #name)?;
+                            crate::heap::DropGuard::new(bound, vm).#access(f)
+                        }
+                    }
+                },
+            );
+            quote! { #(#methods)* }
+        });
+
         let drop_impl = self.guarded.is_some().then(|| {
             quote! {
                 #[automatically_derived]
@@ -524,6 +550,8 @@ impl Signature {
 
             #[automatically_derived]
             impl #struct_ident {
+                #bind_methods
+
                 /// Extract arguments into `Self`. Binding (dispatch, arity,
                 /// kwargs, cleanup) happens in `crate::args::bind`; this body
                 /// only converts each raw slot in declaration order. On any
