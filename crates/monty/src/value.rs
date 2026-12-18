@@ -187,51 +187,8 @@ impl<'h> ValueRead<'h, '_> {
     /// Returns the iterator's internal remaining-length hint when available.
     pub(crate) fn iter_size_hint(&self, vm: &VM<'h>) -> usize {
         match self {
-            Self::Heap {
-                value: PyValue::ListIterator(iter),
-                ..
-            } => iter.get(vm.heap).size_hint(vm.heap),
-            Self::Heap {
-                value: PyValue::DequeIterator(iter),
-                ..
-            } => iter.get(vm.heap).size_hint(vm.heap),
-            Self::Heap {
-                value: PyValue::TupleIterator(iter),
-                ..
-            } => iter.get(vm.heap).size_hint(vm.heap),
-            Self::Heap {
-                value: PyValue::StringIterator(iter),
-                ..
-            } => iter.get(vm.heap).size_hint(vm),
-            Self::Heap {
-                value: PyValue::BytesIterator(iter),
-                ..
-            } => iter.get(vm.heap).size_hint(vm),
-            Self::Heap {
-                value: PyValue::RangeIterator(iter),
-                ..
-            } => iter.get(vm.heap).size_hint(),
-            Self::Heap {
-                value: PyValue::DictKeyIterator(iter),
-                ..
-            } => iter.get(vm.heap).size_hint(),
-            Self::Heap {
-                value: PyValue::DictItemIterator(iter),
-                ..
-            } => iter.get(vm.heap).size_hint(),
-            Self::Heap {
-                value: PyValue::DictValueIterator(iter),
-                ..
-            } => iter.get(vm.heap).size_hint(),
-            Self::Heap {
-                value: PyValue::SetIterator(iter),
-                ..
-            } => iter.get(vm.heap).size_hint(),
-            Self::Heap {
-                value: PyValue::Itertools(iter),
-                ..
-            } => iter.get(vm.heap).size_hint(),
-            _ => 0,
+            Self::Immediate(_) => 0,
+            Self::Heap { value, .. } => value.py_length_hint(vm),
         }
     }
 }
@@ -1370,35 +1327,11 @@ impl Value {
     /// Returns `AttributeError` for other types or unknown attributes.
     pub fn py_getattr<'h>(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<CallResult> {
         match self {
-            Self::Int(i) => match attr.static_string(vm) {
-                Some(StaticStrings::Real | StaticStrings::Numerator) => {
-                    return Ok(CallResult::Value(Self::Int(*i)));
+            Self::Int(_) | Self::InternLongInt(_) | Self::Bool(_) | Self::Float(_) => {
+                if let Some(call_result) = dispatch_py_value!(self, vm, |view| view.py_getattr(attr, vm))? {
+                    return Ok(call_result);
                 }
-                Some(StaticStrings::Imag) => return Ok(CallResult::Value(Self::Int(0))),
-                Some(StaticStrings::Denominator) => return Ok(CallResult::Value(Self::Int(1))),
-                _ => {}
-            },
-            Self::InternLongInt(id) => match attr.static_string(vm) {
-                Some(StaticStrings::Real | StaticStrings::Numerator) => {
-                    return Ok(CallResult::Value(Self::InternLongInt(*id)));
-                }
-                Some(StaticStrings::Imag) => return Ok(CallResult::Value(Self::Int(0))),
-                Some(StaticStrings::Denominator) => return Ok(CallResult::Value(Self::Int(1))),
-                _ => {}
-            },
-            Self::Bool(b) => match attr.static_string(vm) {
-                Some(StaticStrings::Real | StaticStrings::Numerator) => {
-                    return Ok(CallResult::Value(Self::Int(i64::from(*b))));
-                }
-                Some(StaticStrings::Imag) => return Ok(CallResult::Value(Self::Int(0))),
-                Some(StaticStrings::Denominator) => return Ok(CallResult::Value(Self::Int(1))),
-                _ => {}
-            },
-            Self::Float(f) => match attr.static_string(vm) {
-                Some(StaticStrings::Real) => return Ok(CallResult::Value(Self::Float(*f))),
-                Some(StaticStrings::Imag) => return Ok(CallResult::Value(Self::Float(0.0))),
-                _ => {}
-            },
+            }
             // Instances resolve attributes (instance dict → class methods/vars,
             // binding methods) in a dedicated path that has the heap id needed to
             // build bound methods.
@@ -1487,30 +1420,8 @@ impl Value {
             && let Some((owner, py_attrs::AttrDef::Accessor(accessor))) = ty.lookup_attr(name, vm)
         {
             accessor.write(owner, name, self, Some(value), vm)
-        } else if let Self::Ref(heap_id) = self {
-            PyValue::from_heap(*heap_id, vm.heap).py_set_attr(name, value, vm)
         } else {
-            value.drop_with(vm);
-            let is_readonly = match self {
-                Self::Int(_) | Self::InternLongInt(_) | Self::Bool(_) => matches!(
-                    name.static_string(vm),
-                    Some(
-                        StaticStrings::Real
-                            | StaticStrings::Imag
-                            | StaticStrings::Numerator
-                            | StaticStrings::Denominator
-                    )
-                ),
-                Self::Float(_) => matches!(name.static_string(vm), Some(StaticStrings::Real | StaticStrings::Imag)),
-                _ => false,
-            };
-            if is_readonly {
-                let owner_type = if matches!(self, Self::Float(_)) { "float" } else { "int" };
-                Err(ExcType::attribute_error_not_writable(name.as_str(vm), owner_type))
-            } else {
-                let type_name = self.py_type_name(vm);
-                Err(ExcType::attribute_error_no_setattr(&type_name, name.as_str(vm)))
-            }
+            self.py_value(vm).py_set_attr(name, value, vm)
         }
     }
 
