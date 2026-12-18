@@ -151,7 +151,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, SequenceIterator> {
             // Other exceptions propagate without advancing the index.
             Err(error) => Err(error),
         }
-        // drop-lint: ignore drop types::iter::SequenceIterator -- TODO triage
+        // drop-lint: ignore drop types::iter::SequenceIterator -- `Active`'s source is released above; `Exhausted` owns nothing.
     }
 }
 
