@@ -10,6 +10,7 @@ use regex::Regex;
 use super::{
     BodyKind, Mir, StatementKind,
     flow::local_mentions,
+    places::ReceiverEffects,
     scan::IMMEDIATE,
     syntax::{copied_local, fields, split_top_level},
     types::{generic, option_arg, regex, result_args, same_spelling, signature},
@@ -37,7 +38,7 @@ pub(super) struct RuntimeTags<'a> {
     pub(super) rejects_ref: HashSet<String>,
     pub(super) unit_enums: HashMap<String, EnumLayout>,
     pub(super) heap_id_newtypes: HashSet<&'a str>,
-    pub(super) cleared_fields: HashMap<&'a str, (&'a str, HashSet<String>)>,
+    pub(super) receiver_effects: HashMap<&'a str, ReceiverEffects>,
     pub(super) immediate_successes: HashSet<&'a str>,
     pub(super) products: Products,
     pub(super) empty_execution_constructor: bool,

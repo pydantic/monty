@@ -20,11 +20,6 @@ static INTO_VALUE: LazyLock<Regex> = LazyLock::new(|| regex(r"\Avalue::<impl at 
 static ALLOCATION: LazyLock<Regex> = LazyLock::new(|| regex(r"\Aheap::<impl at [^>]+>::(?:into_id|drop_with)\z"));
 static READER_BORROW: LazyLock<Regex> =
     LazyLock::new(|| regex(r"\A_\d+ = &mut \(_1\.2: std::option::Option<heap::HeapObjectRead<'_, T>>\);\z"));
-static NEXT: LazyLock<Regex> = LazyLock::new(|| {
-    regex(
-        r"\A<(?:(?:std::vec|std::collections::vec_deque|std::array)::(?:IntoIter|Drain)<.+>|(?:std::iter::)?Rev<std::vec::(?:IntoIter|Drain)<.+>>) as (?:std::iter::)?Iterator>::next\z",
-    )
-});
 
 pub(super) fn raw_heap_handoffs(
     view: BodyView<'_, '_>,
@@ -287,67 +282,6 @@ pub(super) fn checked_option_overwrites(
             }
             previous = current;
             current = *next;
-        }
-    }
-}
-
-pub(super) fn exhausted_iterator_drops(mir: &Mir<'_>, graph: &NormalGraph<'_, '_>, drops: &mut HashSet<usize>) {
-    for (label, statements) in graph.blocks() {
-        let [tag, switch] = statements else {
-            continue;
-        };
-        let StatementKind::Assign { place, value } = tag.kind else {
-            continue;
-        };
-        if !is_local(place) {
-            continue;
-        }
-        let Some(result) = value
-            .strip_prefix("discriminant(")
-            .and_then(|stage| stage.strip_suffix(')'))
-        else {
-            continue;
-        };
-        let StatementKind::Terminator { operation, edges, .. } = &switch.kind else {
-            continue;
-        };
-        if switch_place(operation) != Some(place) {
-            continue;
-        }
-        let Some((first, rest)) = mir.edges[edges.clone()].split_first() else {
-            continue;
-        };
-        let Some(target) = first.target.filter(|target| *target != 0) else {
-            continue;
-        };
-        if first.kind != EdgeKind::Case("0")
-            || rest.iter().any(|edge| edge.target == Some(target))
-            || graph.only_predecessor(target) != Some(label)
-        {
-            continue;
-        }
-        let Some([drop]) = graph.rows(target) else {
-            continue;
-        };
-        let Some(owner) = drop.dropped().filter(|owner| is_local(owner)) else {
-            continue;
-        };
-        let Some(previous) = graph.only_predecessor(label).filter(|_| label != 0) else {
-            continue;
-        };
-        let Some([.., borrow, invoke]) = graph.rows(previous) else {
-            continue;
-        };
-        let Some((reference, true, source)) = local_lend(borrow.text) else {
-            continue;
-        };
-        if source != owner {
-            continue;
-        }
-        if mir.call(invoke).is_some_and(|call| {
-            call.destination == result && NEXT.is_match(call.callee) && single_local_argument(mir, call, reference)
-        }) {
-            drops.insert(drop.line);
         }
     }
 }

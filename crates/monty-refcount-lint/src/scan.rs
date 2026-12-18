@@ -15,7 +15,7 @@ use super::{
     flow::local_mentions,
     instances::Instance,
     obligations,
-    ownership::reachable_blocks,
+    ownership::{ObserveReturn, reachable_blocks},
     places::Facts,
     policy::explicit_discard,
     predicates::{proven_sites, read_reference_tag, then_some_type},
@@ -433,7 +433,7 @@ impl<'m> Verifier<'m> {
                     && callbacks.invoked_captures.contains(&finding.line))
         });
         if let Some((tags, factories)) = tags.zip(self.factories.as_ref())
-            && let Some(flow) = reachable_blocks(mir, body, locals, tags, factories, Facts::new(), false)
+            && let Some(flow) = reachable_blocks(mir, body, locals, tags, factories, Facts::new(), ObserveReturn::No)
         {
             findings.retain(|finding| {
                 if explicit_discard(&finding.operation) {

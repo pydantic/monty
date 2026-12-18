@@ -6,15 +6,19 @@ use std::{
 use regex::Regex;
 
 use super::{
-    Body, BodyKind, Mir, StatementKind,
+    Body, BodyKind, Mir, Operand, StatementKind,
     callees::{Callees, call_stem},
     flow::local_mentions,
-    ownership::reachable_blocks,
-    places::{DIRECT_DEREF, Facts},
+    ownership::{ObserveReturn, reachable_blocks},
+    places::{Facts, ReceiverEffects},
     snapshot::Factories,
     storage::local_lend,
+    syntax::fields,
     tags::RuntimeTags,
-    types::{first_field, locals, regex, result_args, same_spelling, signature},
+    types::{
+        basename, first_field, generic, is_local, locals, mutable_borrow, option_arg, regex, result_args,
+        same_spelling, signature,
+    },
 };
 
 static EXECUTION: LazyLock<Regex> = LazyLock::new(|| {
@@ -40,7 +44,7 @@ pub(super) fn summarize<'a>(
         tags.borrowed_clones
             .insert("<types::datetime::DateTime as Clone>::clone");
     }
-    tags.cleared_fields = cleared_receiver_places(mir, tags.value_ref, callees, defaults);
+    summarize_receivers(mir, tags, callees, defaults);
     tags.empty_execution_constructor = mir
         .bodies
         .iter()
@@ -54,79 +58,149 @@ pub(super) fn summarize<'a>(
     tags.immediate_successes = immediate_success_results(mir, tags, callees, defaults);
 }
 
-fn cleared_receiver_places<'a>(
-    mir: &Mir<'a>,
-    ref_tag: Option<u32>,
-    callees: &Callees<'a>,
-    defaults: &Factories<'_>,
-) -> HashMap<&'a str, (&'a str, HashSet<String>)> {
-    let mut bodies = HashMap::new();
-    let mut methods = HashSet::new();
-    for body in &mir.bodies {
-        if let BodyKind::Function { name, .. } = body.kind
-            && let Some((args, "()")) = signature(body)
-            && let Some(receiver) = first_field(args, ",").strip_prefix("_1: &mut ")
-        {
-            methods.insert(name.rsplit("::").next().unwrap_or(name));
-            bodies
-                .entry(name)
-                .and_modify(|entry| *entry = None)
-                .or_insert(Some((body, receiver)));
-        }
-    }
-    let mut results = HashMap::new();
-    let tags = RuntimeTags {
-        value_ref: ref_tag,
-        ..RuntimeTags::default()
-    };
-    for callee in mir.calls.iter().map(|call| call.callee).collect::<HashSet<_>>() {
-        let stem = call_stem(callee);
-        let Some((scope, method)) = stem.rsplit_once("::") else {
-            continue;
-        };
-        if !methods.contains(method) {
-            continue;
-        }
-        let Some((body, receiver)) = callees
-            .resolved_name(callee)
-            .and_then(|name| bodies.get(name).copied().flatten())
-        else {
-            continue;
-        };
-        if scope.replace("::<", "<") != receiver
-            || mir
+struct Receiver<'m, 'a> {
+    body: &'m Body<'a>,
+    ty: &'a str,
+    tagged: bool,
+}
+
+fn summarize_receivers<'a>(mir: &Mir<'a>, tags: &mut RuntimeTags<'a>, callees: &Callees<'a>, defaults: &Factories<'a>) {
+    let bodies: HashMap<_, _> = mir
+        .runtime_functions()
+        .into_iter()
+        .filter_map(|(name, body)| {
+            let body = body?;
+            let (params, result) = signature(body)?;
+            let ty = mutable_borrow(first_field(params, ",").strip_prefix("_1: ")?)?;
+            if mir
                 .view(body)
                 .normal_statements()
-                .any(|row| row.text.starts_with("_1 = "))
-        {
-            continue;
+                .any(|stmt| stmt.text.starts_with("_1 = "))
+            {
+                return None;
+            }
+            let tagged = option_arg(result).is_some() || result_args(result).is_some();
+            Some((
+                name,
+                Receiver {
+                    body,
+                    ty: type_head(ty),
+                    tagged,
+                },
+            ))
+        })
+        .collect();
+    let methods: HashSet<_> = bodies.keys().map(|name| basename(name)).collect();
+    let candidates: HashMap<_, _> = mir
+        .calls
+        .iter()
+        .map(|call| call.callee)
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .filter_map(|callee| {
+            methods.contains(basename(call_stem(callee))).then_some(())?;
+            Some((callee, bodies.get(callees.resolved_name(callee)?)?))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return;
+    }
+    let shapes = receiver_shapes(mir, &candidates);
+    // A caller can gain facts after a callee has been summarized. Keep only proven effects.
+    loop {
+        let mut changed = false;
+        let mut analyzed = HashMap::new();
+        for (&callee, &product_arity) in &shapes {
+            let receiver = candidates[callee];
+            let effects = analyzed
+                .entry((receiver.body.header, product_arity))
+                .or_insert_with(|| {
+                    let locals = locals(mir, receiver.body)?;
+                    let observation = ObserveReturn::Receiver {
+                        product_arity,
+                        tagged: receiver.tagged,
+                    };
+                    let analysis =
+                        reachable_blocks(mir, receiver.body, &locals, tags, defaults, Facts::new(), observation)?;
+                    (analysis.receiver_effects != ReceiverEffects::default()).then_some(analysis.receiver_effects)
+                });
+            if let Some(effects) = effects {
+                changed |= tags.receiver_effects.entry(callee).or_default().merge(effects);
+            }
         }
-        let Some(locals) = locals(mir, body) else { continue };
-        let Some(analysis) = reachable_blocks(mir, body, &locals, &tags, defaults, Facts::new(), true) else {
-            continue;
-        };
-        if !analysis.local_receiver {
-            continue;
-        }
-        let fields: HashSet<_> = analysis
-            .returns
-            .into_iter()
-            .filter_map(|(key, value)| {
-                let place = if value == "yes" {
-                    key.strip_prefix("immediate:")?
-                } else if value == "0" {
-                    key.strip_prefix("tag:size:")?
-                } else {
-                    return None;
-                };
-                (DIRECT_DEREF.is_match(place) && local_mentions(place).next() == Some("_1")).then(|| place.to_owned())
-            })
-            .collect();
-        if !fields.is_empty() {
-            results.insert(callee, (receiver, fields));
+        if !changed {
+            break;
         }
     }
-    results
+}
+
+/// For each unambiguous receiver, recover its field count from a complete MIR aggregate if present.
+fn receiver_shapes<'a>(
+    mir: &Mir<'a>,
+    candidates: &HashMap<&'a str, &Receiver<'_, 'a>>,
+) -> HashMap<&'a str, Option<usize>> {
+    let names: HashSet<_> = candidates.values().map(|receiver| basename(receiver.ty)).collect();
+    let mut receivers = HashMap::new();
+    let mut products = HashMap::new();
+    for body in &mir.bodies {
+        let mut local_types = None;
+        for stmt in mir.view(body).statements() {
+            if let Some(call) = mir.call(stmt) {
+                let Some(receiver) = candidates.get(call.callee) else {
+                    continue;
+                };
+                let Some(locals) = local_types.get_or_insert_with(|| locals(mir, body)) else {
+                    continue;
+                };
+                let ty = mir
+                    .arguments(call)
+                    .first()
+                    .and_then(Operand::local)
+                    .and_then(|arg| locals.get(arg))
+                    .and_then(|ty| mutable_borrow(ty))
+                    .map(type_head)
+                    .filter(|ty| same_spelling(ty, receiver.ty));
+                insert_consistent(&mut receivers, call.callee, ty);
+            } else if let StatementKind::Assign { place, value } = stmt.kind
+                && is_local(place)
+                && let Some((head, contents)) = aggregate(value)
+                && names.contains(basename(head))
+                && let Some(locals) = local_types.get_or_insert_with(|| locals(mir, body))
+                && let Some(ty) = locals.get(place).map(|ty| type_head(ty))
+                && same_spelling(head, ty)
+            {
+                insert_consistent(&mut products, ty, Some(fields(contents, ",").count()));
+            }
+        }
+    }
+    receivers
+        .into_iter()
+        .filter_map(|(callee, ty)| Some((callee, products.get(ty?).copied().flatten())))
+        .collect()
+}
+
+fn aggregate(value: &str) -> Option<(&str, &str)> {
+    let (head, rest) = value.split_once(['(', ' '])?;
+    let contents = if let Some(named) = rest.strip_prefix("{ ") {
+        named.strip_suffix(" }")?
+    } else {
+        rest.strip_suffix(')')?
+    };
+    Some((type_head(head), contents))
+}
+
+fn insert_consistent<'a, T: Copy + Eq>(map: &mut HashMap<&'a str, Option<T>>, key: &'a str, value: Option<T>) {
+    map.entry(key)
+        .and_modify(|old| {
+            if *old != value {
+                *old = None;
+            }
+        })
+        .or_insert(value);
+}
+
+fn type_head(ty: &str) -> &str {
+    generic(ty).map_or(ty, |(name, _)| name.trim_end_matches("::"))
 }
 
 fn inline_sequence_generators<'a>(mir: &Mir<'a>, tags: &RuntimeTags<'a>, defaults: &Factories<'a>) -> HashSet<&'a str> {
@@ -255,5 +329,16 @@ fn return_facts<'a>(
     defaults: &Factories<'a>,
     entry: Facts,
 ) -> Option<Facts> {
-    Some(reachable_blocks(mir, body, &locals(mir, body)?, tags, defaults, entry, true)?.returns)
+    Some(
+        reachable_blocks(
+            mir,
+            body,
+            &locals(mir, body)?,
+            tags,
+            defaults,
+            entry,
+            ObserveReturn::All,
+        )?
+        .returns,
+    )
 }
