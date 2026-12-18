@@ -16,7 +16,7 @@ use super::{
     projections::{Projections, can_change_heap_payload, invalidate_index_projections, normalize},
     snapshot::Factories,
     storage::{SMALLVEC_INLINE_SIZE, Storage, bool_tag, local_lend, storage_effects, storage_return},
-    syntax::{fields, split_top_level},
+    syntax::{aggregate_fields, fields, split_top_level},
     tags::{OPTION_NONE, RuntimeTags},
     types::{
         Locals, is_local, locals as body_locals, operands, option_arg, place_type, regex, result_args, same_spelling,
@@ -519,21 +519,20 @@ impl<'a> Context<'a, '_> {
         let Some(product) = self.tags.products.get(ty) else {
             return false;
         };
-        let Some((head, body)) = value
-            .split_once(" { ")
-            .and_then(|(head, body)| Some((head, body.strip_suffix(" }")?)))
-        else {
-            return false;
-        };
-        if !same_spelling(head, ty) {
+        if !value
+            .split_once(['(', ' '])
+            .is_some_and(|(head, _)| same_spelling(head, ty))
+        {
             return false;
         }
-        let named: HashMap<_, _> = fields(body, ",").filter_map(|field| field.split_once(": ")).collect();
-        product.iter().all(|(field, _, _)| {
-            named
-                .get(field)
-                .and_then(|value| operand(value))
-                .is_some_and(|place| is_local(place) && self.nonowning_place(place, facts))
+        let Some(fields) = aggregate_fields(value) else {
+            return false;
+        };
+        product.iter().all(|(field, index, _)| {
+            fields.get(*index).is_some_and(|(name, value)| {
+                field == name
+                    && operand(value).is_some_and(|place| is_local(place) && self.nonowning_place(place, facts))
+            })
         })
     }
 

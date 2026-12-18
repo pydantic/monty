@@ -2,6 +2,7 @@ use std::{
     borrow::Cow,
     cell::RefCell,
     collections::{BTreeSet, HashMap, HashSet},
+    path::Path,
     sync::LazyLock,
 };
 
@@ -193,6 +194,17 @@ pub fn scan_checked(
     mode: ScanMode,
     include_unwind: bool,
 ) -> Result<(Vec<Finding>, Vec<String>), String> {
+    scan_checked_in(mir, policy, mode, include_unwind, Path::new("crates/monty/src"))
+}
+
+/// Scan MIR against the type declarations in the crate that emitted it.
+pub fn scan_checked_in(
+    mir: &Mir<'_>,
+    policy: &str,
+    mode: ScanMode,
+    include_unwind: bool,
+    source_root: &Path,
+) -> Result<(Vec<Finding>, Vec<String>), String> {
     let transfers = mode != ScanMode::Drops;
     let policy: Policy = toml::from_str(policy).map_err(|error| error.to_string())?;
     let mut missing: BTreeSet<_> = policy.owned.iter().map(String::as_str).collect();
@@ -224,9 +236,9 @@ pub fn scan_checked(
         }
         owners.guards.clone_from(&policy.guards);
     }
-    let ref_tag = read_reference_tag();
+    let ref_tag = read_reference_tag(source_root);
     let (proven_sites, rejects_ref) = proven_sites(mir, ref_tag);
-    let mut tags = whole_crate.then(|| RuntimeTags::collect(mir, ref_tag, rejects_ref));
+    let mut tags = whole_crate.then(|| RuntimeTags::collect(mir, &owners, ref_tag, rejects_ref, source_root));
     if let Some(tags) = &tags {
         owners.fieldless.extend(
             tags.unit_enums
