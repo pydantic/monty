@@ -7,6 +7,7 @@ use crate::{
     args::{ArgValues, KwargsValues},
     boundary_uuid::create_uuid,
     bytecode::{CallResult, RunReentryGuard, VM},
+    comparison::{RichCompareOp, RichCompareResult},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
@@ -82,6 +83,18 @@ impl Instance {
 }
 
 impl<'h> HeapObjectRead<'h, Instance> {
+    /// Explicit `__ne__` is independent of `__eq__`. Only the default truth-tests and negates equality.
+    pub(crate) fn rich_ne(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<RichCompareResult>> {
+        match call_comparison_dunder(self.id(), "__ne__", other, vm)? {
+            Some(Value::NotImplemented) => Ok(None),
+            Some(result) => Ok(Some(RichCompareResult::Value(result))),
+            None => match self.py_richcompare_impl(other, RichCompareOp::Eq, vm)? {
+                Value::NotImplemented => Ok(None),
+                result => Ok(Some(RichCompareResult::Negate(result))),
+            },
+        }
+    }
+
     /// Returns a synchronous containment hook's raw result so its truth test can suspend separately.
     pub(crate) fn contains_result(&self, item: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
         let class_id = self.get(vm.heap).class();
@@ -426,6 +439,31 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
         let old_value = self.set_attr(name, value, vm)?;
         old_value.drop_with(vm);
         Ok(())
+    }
+
+    fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        if op == RichCompareOp::Ne {
+            return match self.rich_ne(other, vm)? {
+                Some(result) => result.into_value(vm),
+                None => Ok(Value::NotImplemented),
+            };
+        }
+        let result = if op == RichCompareOp::Eq {
+            instance_user_eq(self.id(), other, vm)?
+        } else {
+            call_comparison_dunder(self.id(), op.dunder(), other, vm)?
+        };
+        if let Some(result) = result {
+            Ok(result)
+        } else if op == RichCompareOp::Eq {
+            if matches!(other, Value::Ref(id) if *id == self.id()) {
+                Ok(Value::Bool(true))
+            } else {
+                Ok(Value::NotImplemented)
+            }
+        } else {
+            Ok(Value::NotImplemented)
+        }
     }
 
     /// Hashes an instance, following CPython's precedence: the class's
@@ -959,17 +997,32 @@ fn instance_class(self_id: HeapId, vm: &VM<'_>) -> HeapId {
 /// The user's value is preserved so direct equality can return it unchanged;
 /// callers interpret `NotImplemented` according to their comparison mode. A
 /// `@dataclass`-generated `__eq__` runs natively rather than through a call.
-pub(crate) fn instance_user_eq(self_id: HeapId, other: &Value, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
-    if !matches!(vm.heap.get(self_id), HeapData::Instance(_)) {
-        return Ok(None);
-    }
+fn instance_user_eq(self_id: HeapId, other: &Value, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
     let class_id = instance_class(self_id, vm);
     if let Some(field_names) = dataclasses::generated_fields(class_id, "__eq__", vm) {
         let equal = dataclasses::dataclass_eq(self_id, &field_names, other, vm)?;
         Ok(Some(equal.map_or(Value::NotImplemented, Value::Bool)))
-    } else if class_defines(class_id, "__eq__", vm) {
-        let other = other.clone_with_heap(vm.heap);
-        instance_call_dunder_sync(self_id, "__eq__", Some(other), vm)
+    } else {
+        call_comparison_dunder(self_id, "__eq__", other, vm)
+    }
+}
+
+/// Calls a comparison slot under a stack guard even if its callable never pushes a frame.
+fn call_comparison_dunder(
+    self_id: HeapId,
+    dunder: &'static str,
+    other: &Value,
+    vm: &mut VM<'_>,
+) -> RunResult<Option<Value>> {
+    let class_id = instance_class(self_id, vm);
+    if let Some(member) = class_member(class_id, dunder, vm) {
+        defer_drop!(member, vm);
+        vm.heap.tracker().check_time()?;
+        vm.evaluate_call(|vm| {
+            let args = ArgValues::One(other.clone_with_heap(vm.heap));
+            call_member_bound(member, self_id, args, vm)
+        })
+        .map(Some)
     } else {
         Ok(None)
     }
@@ -1126,6 +1179,6 @@ mod tests {
                     .is_err()
             );
         });
-        state.clear_heap_values(&mut heap);
+        state.drop_with(&mut heap);
     }
 }

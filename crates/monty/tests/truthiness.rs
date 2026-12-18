@@ -71,6 +71,11 @@ fn truth_consumers_suspend_exactly_once() {
         ("assert truth, 'message must not run'", true),
         ("assert Equal() == 1, 'comparison detail'", true),
         ("assert (Equal() != 1) is True", false),
+        ("assert (1 != Equal()) is True", false),
+        (
+            "class Ordered:\n    def __lt__(self, other):\n        return truth\nassert Ordered() < 1",
+            true,
+        ),
         ("result = Equal() == 1 == 2\nassert result is truth", false),
         ("assert (1 in Container()) is True", true),
         ("assert (1 not in Container()) is True", false),

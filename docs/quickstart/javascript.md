@@ -339,7 +339,7 @@ await using session = await pool.checkout({
 console.log(await session.feedRun(code)) // 2026-01-01 09:30 0.6394
 ```
 
-See [the clock](../security.md#the-clock).
+See [the clock](../security/architecture.md#the-clock).
 
 ## Filesystem mounts
 
@@ -411,7 +411,7 @@ the main task is blocked on (see [where execution stopped](../snapshots.md#where
 `snapshot.dump()` serializes a paused worker and `session.loadSnapshot(blob)` restores it; `session.dump()` and
 `session.loadSession(blob)` do the same for an idle session between feeds.
 Only restore unmodified snapshots from a trusted, compatible producer; the caller must establish provenance and integrity.
-See [snapshot security](../security.md#deserializing-snapshots) before accepting bytes through an untrusted channel.
+See [snapshot security](../security/architecture.md#deserializing-snapshots) before accepting bytes through an untrusted channel.
 
 See [snapshots](../snapshots.md) for manual handlers, restoration and OpenTelemetry context propagation.
 
@@ -456,7 +456,7 @@ the stored state: `loadSession` for an idle session, `loadSnapshot` for one susp
 When such a server drains, the pool resumes the session on a new connection instead of raising `MontyShutdown`,
 unless `autoResume: false` is passed to `MontyRemote.create()`.
 These behave as in the Python client; see [stored sessions](../api/python/remote.md#stored-sessions).
-The transport adds no isolation of its own: see [remote workers](../security.md#remote-workers).
+The transport adds no isolation of its own: see [remote workers](../security/architecture.md#remote-workers).
 `MontyRemote` is native-only; `@pydantic/monty/wasm` does not export it.
 `MontyWebsocket` is the same class under its deprecated former name, and still accepts `ws://`/`wss://` URLs.
 
@@ -518,7 +518,7 @@ Differences from the native path:
 - **Filesystem mounts are unsupported** — a non-empty `mount` list is rejected, because there is no host filesystem.
 - **`bytes` arrive as `Uint8Array`** wherever there is no `Buffer` global, which is every browser.
     Under Node the wasm build still hands back a `Buffer`.
-- **Workers are required.** There is no in-process fallback; see [isolation guarantees](../security.md#crash-isolation).
+- **Workers are required.** There is no in-process fallback; see [isolation guarantees](../security/architecture.md#crash-isolation).
     Startup has a separate 30-second deadline; request deadlines start after the worker is ready.
 - **Browser `maxProcesses` defaults to `navigator.hardwareConcurrency`**, or 4 when unavailable; Node uses its CPU count.
 - **`minProcesses` only prewarms.** A worker that is recycled, crashes or is discarded is replaced only when a checkout

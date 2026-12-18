@@ -90,6 +90,9 @@ extend-exclude = [
     "crates/monty/test_cases/decorator__class_body_traceback.py",
 ]
 
+[tool.ruff.per-file-target-version]
+"crates/monty/test_cases/import__lazy.py" = "py315"
+
 [tool.uv]
 # this is a monorepo without a root package
 package = false
@@ -222,6 +225,8 @@ exclude = [
     "crates/monty/test_cases/async__control_flow.py",
     "crates/monty/test_cases/refcount__finally_swallow.py",
     "crates/monty/test_cases/try_finally__control_flow.py",
+    # basedpyright does not yet parse the Python 3.15 `lazy` keyword
+    "crates/monty/test_cases/import__lazy.py",
     # `import *` in a function is the SyntaxError under test
     "crates/monty/test_cases/import__star_function.py",
     # break/continue outside loop tests intentionally test error handling

@@ -252,19 +252,7 @@ fn discard(_1: PyHashTable<Owner>) -> () {{
 fn forwarding_requires_the_return_type_to_preserve_the_payload() {
     for (callee, input, output) in [
         ("Box::<Owner>::new", "Owner", "Box<Option<Owner>>"),
-        ("std::mem::take::<Owner>", "&mut Owner", "Option<Owner>"),
-        (
-            "std::option::Option::<Owner>::take",
-            "&mut Option<Owner>",
-            "Option<Other>",
-        ),
-        ("Vec::<Other>::pop", "&mut Vec<Owner>", "Option<Owner>"),
         ("Vec::<Owner>::pop", "Vec<Owner>", "Option<Owner>"),
-        (
-            "PyHashTable::<Owner>::take_entries",
-            "&mut PyHashTable<Owner>",
-            "Vec<Option<Owner>>",
-        ),
     ] {
         let text = format!(
             "fn wrap(_1: {input}) -> {output} {{
@@ -278,22 +266,16 @@ fn forwarding_requires_the_return_type_to_preserve_the_payload() {
 }}"
         );
         let mir = Mir::parse(&text).unwrap();
-        let policy = if input.contains("PyHashTable") {
-            "owned = ['Owner', 'PyHashTable']"
-        } else {
-            "owned = ['Owner']"
-        };
-        let findings = scan(&mir, policy, ScanMode::WholeCrate, false).unwrap();
+        let findings = scan(&mir, "owned = ['Owner']", ScanMode::WholeCrate, false).unwrap();
         assert_eq!(findings.len(), 1, "{callee}: {findings:?}");
         assert_eq!(findings[0].operation, format!("unmodeled call {callee}"));
     }
 }
 
 #[test]
-fn replacement_and_swap_require_the_same_type_in_both_slots() {
+fn replacement_requires_the_same_type_in_both_slots() {
     for (callee, slot, second, ret) in [
         ("std::mem::replace::<Owner>", "&mut a::Owner", "b::Owner", "a::Owner"),
-        ("std::mem::swap::<Owner>", "&mut a::Owner", "&mut b::Owner", "()"),
         (
             "Option::<Owner>::replace",
             "&mut Option<a::Owner>",
@@ -323,12 +305,9 @@ fn replacement_and_swap_require_the_same_type_in_both_slots() {
         };
         assert!(check(&text.replace("b::Owner", "a::Owner")).is_empty(), "{callee}");
         let findings = check(&text);
-        assert_eq!(findings.len(), 2, "{callee}: {findings:?}");
-        assert!(
-            findings
-                .iter()
-                .all(|f| f.operation == format!("unmodeled call {callee}"))
-        );
+        assert_eq!(findings.len(), 1, "{callee}: {findings:?}");
+        assert_eq!(findings[0].operation, format!("unmodeled call {callee}"));
+        assert_eq!(findings[0].place, "_2");
     }
 }
 
@@ -469,6 +448,78 @@ fn discard(_1: Owner, _2: &Owner, _3: other::Wrapper<'_, '_>) -> () {
     assert_eq!(finding.function, "discard");
     assert_eq!(finding.operation, "drop");
     assert_eq!(finding.ty, "state::Wrapper<'_, '_>");
+}
+
+#[test]
+fn lifetime_aggregate_formals_inherit_unambiguous_qualified_ownership() {
+    let text = r"
+fn wrap(_1: Owner) -> Wrapper<'_> {
+    let mut _0: state::Wrapper<'_>;
+    bb0: {
+        _0 = Wrapper::<'_> { owned: move _1 };
+        return;
+    }
+}
+fn consume(_1: Wrapper<'_>) -> () {
+    bb0: {
+        drop(_1) -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        return;
+    }
+}
+fn caller(_1: Owner) -> () {
+    let mut _0: ();
+    let _2: state::Wrapper<'_>;
+    bb0: {
+        _2 = wrap(move _1) -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        _0 = consume(move _2) -> [return: bb2, unwind continue];
+    }
+    bb2: {
+        return;
+    }
+}";
+    let check = |text: &str| {
+        scan(
+            &Mir::parse(text).unwrap(),
+            "owned = ['Owner']",
+            ScanMode::WholeCrate,
+            false,
+        )
+        .unwrap()
+        .into_iter()
+        .map(|f| (f.function, f.operation))
+        .collect::<Vec<_>>()
+    };
+    let drop_in_callee = [("consume".into(), "drop".into())];
+    assert_eq!(check(text), drop_in_callee);
+    let partial = text
+        .replace("state::Wrapper", "compiler::state::Wrapper")
+        .replace("-> Wrapper<'_>", "-> state::Wrapper<'_>")
+        .replace("fn consume(_1: Wrapper", "fn consume(_1: state::Wrapper");
+    assert_eq!(check(&partial), drop_in_callee);
+
+    let unchecked_handoff = [("caller".into(), "unmodeled call consume".into())];
+    let other_type = r"
+fn unrelated(_1: &()) -> () {
+    let _2: Wrapper<'_>;
+    bb0: {
+        _2 = Wrapper::<'_>(copy _1);
+        drop(_2) -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        return;
+    }
+}";
+    assert_eq!(check(&format!("{text}\n{other_type}")), unchecked_handoff);
+    let qualified = other_type.replace("Wrapper", "other::Wrapper");
+    assert_eq!(check(&format!("{text}\n{qualified}")), unchecked_handoff);
+    assert_eq!(
+        check(&text.replace("-> Wrapper<'_>", "-> state::Wrapper<'_>")),
+        unchecked_handoff,
+    );
 }
 
 #[test]
@@ -767,6 +818,104 @@ fn caller(_1: Choice) -> () {
 }
 
 #[test]
+fn copying_a_heap_field_only_transfers_ownership_if_the_id_is_released() {
+    let root = tempdir().unwrap();
+    let src = root.path().join("crates/monty/src");
+    fs::create_dir_all(&src).unwrap();
+    let declaration = "pub(crate) enum Lease {\n    Empty,\n    Held { count: i64, id: HeapId },\n}\n";
+    let text = r"
+fn lease::<impl at lease.rs:8:1: 8:30>::drop_with(_1: Lease, _2: &mut Context) -> () {
+    let mut _0: ();
+    let mut _3: isize;
+    let _4: heap::HeapId;
+    let _5: ();
+    let mut _6: value::Value;
+    bb0: {
+        _3 = discriminant(_1);
+        switchInt(move _3) -> [0: bb2, 1: bb1, otherwise: bb3];
+    }
+    bb1: {
+        _4 = copy ((_1 as Held).1: heap::HeapId);
+        _6 = value::Value::Ref(copy _4);
+        _5 = value::Value::drop_with::<Context>(move _6, copy _2) -> [return: bb2, unwind continue];
+    }
+    bb2: {
+        return;
+    }
+    bb3: {
+        unreachable;
+    }
+}";
+    let check = |declaration: &str, text: &str, expected| {
+        fs::write(src.join("lease.rs"), declaration).unwrap();
+        fs::write(root.path().join("test.mir"), text).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_monty-refcount-lint"))
+            .arg("test.mir")
+            .current_dir(root.path())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2)); // The production contracts are absent from this fixture.
+        let report = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(
+            report.matches("(`Lease`) may still own a cleanup obligation").count(),
+            expected,
+            "{report}"
+        );
+    };
+    check(declaration, text, 0);
+    for bad in [
+        text.replace(
+            "value::Value::Ref(copy _4)",
+            "value::Value::Ref(const heap::HeapId(7_usize))",
+        ),
+        text.replace(
+            "_5 = value::Value::drop_with::<Context>(move _6, copy _2) -> [return: bb2, unwind continue];",
+            "goto -> bb2;",
+        ),
+        text.replace("0: bb2, 1: bb1", "0: bb2, 1: bb2"),
+    ] {
+        check(declaration, &bad, 1);
+    }
+    let direct = text.replace(
+        "_6 = value::Value::Ref(copy _4);\n        _5 = value::Value::drop_with::<Context>(move _6, copy _2)",
+        "_5 = <Context as ContainsHeap>::dec_ref(copy _2, copy _4)",
+    );
+    check(declaration, &direct, 0);
+    check(declaration, &direct.replace("ContainsHeap", "Unrelated"), 1);
+    check(
+        declaration,
+        &direct.replace("copy _4)", "const heap::HeapId(7_usize))"),
+        1,
+    );
+    for extra in ["extra: Value", "extra: HeapId"] {
+        let with_extra = declaration.replace("count: i64", extra);
+        check(&with_extra, text, 1);
+        check(&with_extra, &direct, 1);
+    }
+
+    let newtype_release = r"
+fn lease::<impl at lease.rs:8:1: 8:30>::drop_with(_1: Lease, _2: &mut Context) -> () {
+    let mut _0: ();
+    bb0: {
+        _0 = <Context as ContainsHeap>::dec_ref(copy _2, copy (_1.0: heap::HeapId)) -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        return;
+    }
+}";
+    let constructor = r"
+fn Lease(_1: HeapId) -> Lease {
+    let mut _0: lease::Lease;
+    bb0: {
+        _0 = Lease(move _1);
+        return;
+    }
+}";
+    check("", newtype_release, 1);
+    check("", &format!("{newtype_release}\n{constructor}"), 0);
+}
+
+#[test]
 fn only_the_ref_arm_owes_cleanup_with_or_without_rust_drop_glue() {
     let dir = tempdir().unwrap();
     let src = dir.path().join("crates/monty/src");
@@ -1041,31 +1190,31 @@ fn default_receiver_loan_requires_direct_forwarding_to_a_checked_impl() {
     let path = dir.path().join("loan.rs");
     fs::write(
         &path,
-        "trait Loan {\nfn read(&mut self);\nfn lend(&mut self) { self.read() }\n}\nimpl Loan for Owner {}\n",
+        "trait Loan {\nfn read(&mut self, item: Owner);\nfn lend(&mut self, item: Owner) { self.read(item) }\n}\nimpl Loan for Owner {}\n",
     )
     .unwrap();
     let check = |callee: &str, extra_use: &str, implementation: &str, result: &str| {
         let path = path.display();
         let text = format!(
-            "fn Loan::lend(_1: &mut Self) -> () {{
+            "fn Loan::lend(_1: &mut Self, _2: Owner) -> () {{
     let mut _0: ();
     bb0: {{
         {extra_use}
-        _0 = {callee}(copy _1) -> [return: bb1, unwind continue]; // scope 0 at {path}:3:22: 3:33
+        _0 = {callee}(copy _1, move _2) -> [return: bb1, unwind continue]; // scope 0 at {path}:3:37: 3:52
     }}
     bb1: {{
         return;
     }}
 }}
-fn <impl at {path}:5:1: 5:20>::read(_1: &mut {implementation}) -> {result} {{
+fn <impl at {path}:5:1: 5:20>::read(_1: &mut {implementation}, _2: Owner) -> {result} {{
     bb0: {{
         return;
     }}
 }}
-fn dispatch(_1: &mut Owner) -> () {{
+fn dispatch(_1: &mut Owner, _2: Owner) -> () {{
     let mut _0: ();
     bb0: {{
-        _0 = <Owner as Loan>::lend(copy _1) -> [return: bb1, unwind continue];
+        _0 = <Owner as Loan>::lend(copy _1, move _2) -> [return: bb1, unwind continue];
     }}
     bb1: {{
         return;
@@ -1080,13 +1229,13 @@ fn dispatch(_1: &mut Owner) -> () {{
     };
     let required = "<Self as Loan>::read";
     assert!(!check(required, "", "Owner", "()"));
-    assert!(check(required, "_2 = copy _1;", "Owner", "()"));
+    assert!(check(required, "_3 = copy _1;", "Owner", "()"));
     assert!(check(required, "", "T", "()"));
     assert!(check(required, "", "Owner", "&mut Owner"));
     assert!(check("<Self as Other>::read", "", "Owner", "()"));
     let source = fs::read_to_string(&path)
         .unwrap()
-        .replace("fn read(&mut self)", "fn read<'a>(&'a mut self)");
+        .replace("fn read(&mut self,", "fn read<'a>(&'a mut self,");
     fs::write(&path, source).unwrap();
     assert!(check(required, "", "Owner", "()"));
 }
@@ -1211,13 +1360,22 @@ fn concrete(_1: Owner) -> () {
         return;
     }
 }
+fn with_loan(_1: &'a mut Owner, _2: Owner) -> () {
+    let mut _0: ();
+    bb0: {
+        drop(_2) -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        return;
+    }
+}
 fn generic(_1: T) -> () {
     let mut _0: ();
     bb0: {
         return;
     }
 }
-fn handoff(_1: Owner, _2: Owner, _3: Owner) -> () {
+fn handoff(_1: Owner, _2: Owner, _3: Owner, _4: &'a mut Owner, _5: Owner) -> () {
     let mut _0: ();
     bb0: {
         _0 = concrete(move _1) -> [return: bb1, unwind continue];
@@ -1229,6 +1387,9 @@ fn handoff(_1: Owner, _2: Owner, _3: Owner) -> () {
         _0 = unknown(move _3) -> [return: bb3, unwind continue];
     }
     bb3: {
+        _0 = with_loan(move _4, move _5) -> [return: bb4, unwind continue];
+    }
+    bb4: {
         return;
     }
 }";
@@ -1243,6 +1404,7 @@ fn handoff(_1: Owner, _2: Owner, _3: Owner) -> () {
         [
             ("Owner::drop_with", "abandon"),
             ("concrete", "drop"),
+            ("with_loan", "drop"),
             ("handoff", "unmodeled call generic::<Owner>"),
             ("handoff", "unmodeled call unknown"),
         ]

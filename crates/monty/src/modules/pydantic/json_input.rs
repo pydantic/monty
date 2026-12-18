@@ -441,7 +441,6 @@ impl<'j, 'a> Input for JsonInput<'j, 'a> {
             SeqKind::Set => ErrorType::SetType {},
             SeqKind::FrozenSet => ErrorType::FrozenSetType {},
         };
-        // drop-lint: ignore call &mut JsonInput<'_, '_> -- TODO: triage
         let seq = self.container(Peek::Array, error_type, JsonSequence::new, vm)?;
         Ok(if kind == SeqKind::List {
             Match::exact(seq)
@@ -451,7 +450,6 @@ impl<'j, 'a> Input for JsonInput<'j, 'a> {
     }
 
     fn validate_dict(&mut self, _strict: bool, vm: &mut VM<'_>) -> ValResult<Match<JsonMapping<'j, 'a>>> {
-        // drop-lint: ignore call &mut JsonInput<'_, '_> -- TODO: triage
         self.container(Peek::Object, ErrorType::DictType {}, JsonMapping::new, vm)
             .map(Match::exact)
     }
@@ -460,7 +458,6 @@ impl<'j, 'a> Input for JsonInput<'j, 'a> {
         let error_type = ErrorType::DataclassType {
             class_name: class_name.to_owned(),
         };
-        // drop-lint: ignore call &mut JsonInput<'_, '_> -- TODO: triage
         self.container(Peek::Object, error_type, JsonMapping::new, vm)
     }
 
