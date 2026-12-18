@@ -2428,8 +2428,13 @@ Path('/a/b/c/d/e/f/g/h/i/j/file.txt').read_text()
 
 
 def test_special_characters_in_content(monty_run: RunMonty):
-    """Special characters in file content are handled correctly."""
-    content = 'line1\nline2\ttab\r\nwindows'
+    """Text reads normalize line endings; byte reads preserve them."""
+    content = 'line1\nline2\ttab\r\nwindows\rclassic'
     fs = OSAccess([MemoryFile('/special.txt', content=content)])
-    result = monty_run('from pathlib import Path; Path("/special.txt").read_text()', os=fs)
-    assert result == snapshot('line1\nline2\ttab\r\nwindows')
+    code = """
+from pathlib import Path
+path = Path('/special.txt')
+(path.read_text(), path.read_bytes())
+"""
+    result = monty_run(code, os=fs)
+    assert result == snapshot(('line1\nline2\ttab\nwindows\nclassic', b'line1\nline2\ttab\r\nwindows\rclassic'))

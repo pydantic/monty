@@ -66,6 +66,10 @@ These yield an `OsCall` for the host to resolve:
 - `resolve()`, `absolute()`
 - `open(...)` — see [open.md](open.md) for the supported file API and divergences
 
+`Path.read_text()` applies universal-newline translation like CPython's default
+`newline=None`: `\r\n` and lone `\r` become `\n`. It takes no arguments, so
+`encoding`, `errors` and `newline` cannot be passed.
+
 `Path.mkdir()` validates `mode` as a C integer, but mounts do not model POSIX permission bits.
 `Path.stat()` accepts `follow_symlinks=True`; `False` raises `NotImplementedError`, as with `os.stat()`.
 `Path.unlink(missing_ok=True)` suppresses `FileNotFoundError` from mounts and custom callbacks.
