@@ -5,8 +5,8 @@ use monty_types::ExcType;
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcTypeExt, RunError, RunResult, SimpleException},
+    guard,
     heap::DropWithContext,
     types::{Instance, descriptor, str::PyStr},
     value::Value,
@@ -27,7 +27,7 @@ pub fn builtin_object_setattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Cal
     // CPython reaches this as a slot wrapper bound to `obj`, so its messages
     // name the wrapper and count `obj` as the receiver rather than an argument.
     let positional = args.into_pos_only("wrapper __setattr__", vm.heap)?;
-    defer_drop!(positional, vm);
+    guard!(positional, vm);
 
     let (object, name, value) = match positional.as_slice() {
         [object, name, value] => (object, name, value),
@@ -57,7 +57,7 @@ pub fn builtin_object_setattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Cal
     };
 
     if let Some(member) = descriptor::data_member(instance.get(vm.heap).class(), name.as_str(vm), vm) {
-        defer_drop!(member, vm);
+        guard!(member, vm);
         return descriptor::mutate(member, object, Some(value.clone_with_heap(vm.heap)), vm);
     }
 

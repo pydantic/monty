@@ -33,8 +33,8 @@ use num_traits::{One, Signed, ToPrimitive, Zero};
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::VM,
-    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    guard, guard_mut,
     intern::StaticStrings,
     modules::ModuleFunctions,
     resource_checks::{check_mult_size, check_product_size},
@@ -363,7 +363,7 @@ pub(super) fn call(vm: &mut VM<'_>, function: MathFunctions, args: ArgValues) ->
 /// Raises `OverflowError` for infinity, `ValueError` for NaN.
 fn math_floor(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.floor", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     if let Some(result) = value.py_floor_impl(vm)? {
         Ok(result)
@@ -379,7 +379,7 @@ fn math_floor(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// Raises `OverflowError` for infinity, `ValueError` for NaN.
 fn math_ceil(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.ceil", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     if let Some(result) = value.py_ceil_impl(vm)? {
         Ok(result)
@@ -394,7 +394,7 @@ fn math_ceil(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// Uses `__trunc__` without falling back to integer or float conversion.
 fn math_trunc(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.trunc", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     value
         .py_trunc_impl(vm)?
@@ -418,7 +418,7 @@ fn rounding_float(value: &Value, vm: &mut VM<'_>) -> RunResult<f64> {
 /// descriptive message matching CPython 3.14: "expected a nonnegative input, got <x>".
 fn math_sqrt(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.sqrt", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     let f = value_to_float(value, vm)?;
     if f < 0.0 {
@@ -434,7 +434,7 @@ fn math_sqrt(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// Only accepts non-negative integers (and bools).
 fn math_isqrt(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.isqrt", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     let n = value_to_bigint(value, vm)?;
     if n.is_negative() {
@@ -477,7 +477,7 @@ fn isqrt_i64(n: i64) -> i64 {
 /// Always returns a float. Unlike `sqrt`, works for negative inputs.
 fn math_cbrt(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.cbrt", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     let f = value_to_float(value, vm)?;
     Ok(Value::Float(f.cbrt()))
@@ -490,8 +490,8 @@ fn math_cbrt(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// negative base with non-integer exponent.
 fn math_pow(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let (x_val, y_val) = args.get_two_args("math.pow", vm.heap)?;
-    defer_drop!(x_val, vm);
-    defer_drop!(y_val, vm);
+    guard!(x_val, vm);
+    guard!(y_val, vm);
 
     let x = value_to_float(x_val, vm)?;
     let y = value_to_float(y_val, vm)?;
@@ -513,7 +513,7 @@ fn math_pow(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `math.exp(x)` — returns e raised to the power x.
 fn math_exp(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.exp", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     let f = value_to_float(value, vm)?;
     let result = f.exp();
@@ -524,7 +524,7 @@ fn math_exp(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `math.exp2(x)` — returns 2 raised to the power x.
 fn math_exp2(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.exp2", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     let f = value_to_float(value, vm)?;
     let result = f.exp2();
@@ -537,7 +537,7 @@ fn math_exp2(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// More accurate than `exp(x) - 1` for small values of x.
 fn math_expm1(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.expm1", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     let f = value_to_float(value, vm)?;
     let result = f.exp_m1();
@@ -556,8 +556,8 @@ fn math_expm1(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 fn math_log(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // CPython's arity errors name the bare function: `log expected at most 2 arguments, got 3`.
     let (x_val, base_val) = args.get_one_two_args("log", vm.heap)?;
-    defer_drop!(x_val, vm);
-    defer_drop!(base_val, vm);
+    guard!(x_val, vm);
+    guard!(base_val, vm);
 
     let numerator = log_arg(x_val, f64::ln, vm)?;
     match base_val {
@@ -643,7 +643,7 @@ fn bigint_frexp(n: &BigInt) -> (f64, i64) {
 /// CPython 3.14 raises ValueError with "expected argument value > -1, got <x>".
 fn math_log1p(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.log1p", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     let f = value_to_float(value, vm)?;
     if f <= -1.0 {
@@ -660,7 +660,7 @@ fn math_log1p(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// Raises `ValueError` for non-positive finite inputs.
 fn math_log2(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.log2", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     Ok(Value::Float(log_arg(value, f64::log2, vm)?))
 }
@@ -671,7 +671,7 @@ fn math_log2(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// Raises `ValueError` for non-positive finite inputs.
 fn math_log10(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.log10", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     Ok(Value::Float(log_arg(value, f64::log10, vm)?))
 }
@@ -685,7 +685,7 @@ fn math_log10(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// Unlike the builtin `abs()`, always returns a float.
 fn math_fabs(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.fabs", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     let f = value_to_float(value, vm)?;
     Ok(Value::Float(f.abs()))
@@ -694,7 +694,7 @@ fn math_fabs(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `math.isnan(x)` — returns True if x is NaN.
 fn math_isnan(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.isnan", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     let f = value_to_float(value, vm)?;
     Ok(Value::Bool(f.is_nan()))
@@ -703,7 +703,7 @@ fn math_isnan(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `math.isinf(x)` — returns True if x is positive or negative infinity.
 fn math_isinf(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.isinf", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     let f = value_to_float(value, vm)?;
     Ok(Value::Bool(f.is_infinite()))
@@ -712,7 +712,7 @@ fn math_isinf(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `math.isfinite(x)` — returns True if x is neither infinity nor NaN.
 fn math_isfinite(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.isfinite", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     let f = value_to_float(value, vm)?;
     Ok(Value::Bool(f.is_finite()))
@@ -723,8 +723,8 @@ fn math_isfinite(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// Always returns a float.
 fn math_copysign(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let (x_val, y_val) = args.get_two_args("math.copysign", vm.heap)?;
-    defer_drop!(x_val, vm);
-    defer_drop!(y_val, vm);
+    guard!(x_val, vm);
+    guard!(y_val, vm);
 
     let x = value_to_float(x_val, vm)?;
     let y = value_to_float(y_val, vm)?;
@@ -737,10 +737,10 @@ fn math_copysign(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// Raises `ValueError` if either tolerance is negative.
 fn math_isclose(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let IscloseArgs { a, b, rel_tol, abs_tol } = IscloseArgs::from_args(args, vm)?;
-    defer_drop!(a, vm);
-    defer_drop!(b, vm);
-    defer_drop!(rel_tol, vm);
-    defer_drop!(abs_tol, vm);
+    guard!(a, vm);
+    guard!(b, vm);
+    guard!(rel_tol, vm);
+    guard!(abs_tol, vm);
 
     let a = value_to_float(a, vm)?;
     let b = value_to_float(b, vm)?;
@@ -796,9 +796,9 @@ struct IscloseArgs {
 /// larger than any float distance stops at `y`, as in CPython.
 fn math_nextafter(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let NextafterArgs { x, y, steps } = NextafterArgs::from_args(args, vm)?;
-    defer_drop!(x, vm);
-    defer_drop!(y, vm);
-    defer_drop!(steps, vm);
+    guard!(x, vm);
+    guard!(y, vm);
+    guard!(steps, vm);
 
     let x = value_to_float(x, vm)?;
     let y = value_to_float(y, vm)?;
@@ -807,7 +807,7 @@ fn math_nextafter(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     }
 
     let index = steps.py_index_sync(vm)?;
-    defer_drop!(index, vm);
+    guard!(index, vm);
     // Read a long int by reference rather than cloning it, and saturate:
     // any count beyond `u64` already covers every float between `x` and `y`.
     let steps = match index {
@@ -889,7 +889,7 @@ fn nextafter_steps(x: f64, y: f64, steps: u64) -> f64 {
 /// Special cases: `ulp(nan)` returns nan, `ulp(inf)` returns inf.
 fn math_ulp(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.ulp", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     let f = value_to_float(value, vm)?;
     if f.is_nan() {
@@ -917,7 +917,7 @@ fn math_ulp(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// CPython 3.14 raises ValueError for infinity: "expected a finite input, got inf".
 fn math_sin(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.sin", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     let f = value_to_float(value, vm)?;
     require_finite(f)?;
@@ -927,7 +927,7 @@ fn math_sin(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `math.cos(x)` — returns the cosine of x (in radians).
 fn math_cos(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.cos", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     let f = value_to_float(value, vm)?;
     require_finite(f)?;
@@ -937,7 +937,7 @@ fn math_cos(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `math.tan(x)` — returns the tangent of x (in radians).
 fn math_tan(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.tan", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     let f = value_to_float(value, vm)?;
     require_finite(f)?;
@@ -949,7 +949,7 @@ fn math_tan(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// CPython 3.14: "expected a number in range from -1 up to 1, got <x>".
 fn math_asin(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.asin", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     let f = value_to_float(value, vm)?;
     require_unit_range(f)?;
@@ -961,7 +961,7 @@ fn math_asin(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// CPython 3.14: "expected a number in range from -1 up to 1, got <x>".
 fn math_acos(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.acos", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     let f = value_to_float(value, vm)?;
     require_unit_range(f)?;
@@ -971,7 +971,7 @@ fn math_acos(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `math.atan(x)` — returns the arc tangent of x (in radians).
 fn math_atan(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.atan", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     let f = value_to_float(value, vm)?;
     Ok(Value::Float(f.atan()))
@@ -981,8 +981,8 @@ fn math_atan(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// to determine the correct quadrant.
 fn math_atan2(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let (y_val, x_val) = args.get_two_args("math.atan2", vm.heap)?;
-    defer_drop!(y_val, vm);
-    defer_drop!(x_val, vm);
+    guard!(y_val, vm);
+    guard!(x_val, vm);
 
     let y = value_to_float(y_val, vm)?;
     let x = value_to_float(x_val, vm)?;
@@ -996,7 +996,7 @@ fn math_atan2(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `math.sinh(x)` — returns the hyperbolic sine of x.
 fn math_sinh(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.sinh", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     let f = value_to_float(value, vm)?;
     let result = f.sinh();
@@ -1007,7 +1007,7 @@ fn math_sinh(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `math.cosh(x)` — returns the hyperbolic cosine of x.
 fn math_cosh(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.cosh", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     let f = value_to_float(value, vm)?;
     let result = f.cosh();
@@ -1018,7 +1018,7 @@ fn math_cosh(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `math.tanh(x)` — returns the hyperbolic tangent of x.
 fn math_tanh(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.tanh", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     let f = value_to_float(value, vm)?;
     Ok(Value::Float(f.tanh()))
@@ -1027,7 +1027,7 @@ fn math_tanh(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `math.asinh(x)` — returns the inverse hyperbolic sine of x.
 fn math_asinh(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.asinh", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     let f = value_to_float(value, vm)?;
     Ok(Value::Float(f.asinh()))
@@ -1038,7 +1038,7 @@ fn math_asinh(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// CPython 3.14: "expected argument value not less than 1, got <x>".
 fn math_acosh(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.acosh", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     let f = value_to_float(value, vm)?;
     if f < 1.0 {
@@ -1056,7 +1056,7 @@ fn math_acosh(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// CPython 3.14: "expected a number between -1 and 1, got <x>".
 fn math_atanh(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.atanh", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     let f = value_to_float(value, vm)?;
     if f <= -1.0 || f >= 1.0 {
@@ -1077,7 +1077,7 @@ fn math_atanh(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `math.degrees(x)` — converts angle x from radians to degrees.
 fn math_degrees(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.degrees", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     let f = value_to_float(value, vm)?;
     Ok(Value::Float(f.to_degrees()))
@@ -1086,7 +1086,7 @@ fn math_degrees(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `math.radians(x)` — converts angle x from degrees to radians.
 fn math_radians(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.radians", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     let f = value_to_float(value, vm)?;
     Ok(Value::Float(f.to_radians()))
@@ -1102,7 +1102,7 @@ fn math_radians(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// negative values, `TypeError` for non-integer types.
 fn math_factorial(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.factorial", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     let n = value_to_bigint(value, vm)?;
     Ok(LongInt::new(factorial(&n, vm.heap.tracker())?).into_value(vm.heap))
@@ -1157,11 +1157,11 @@ fn product_range(lo: u64, hi: u64, polls: &mut usize, tracker: &ResourceTracker)
 /// The result is always non-negative.
 fn math_gcd(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let positional = args.into_pos_only("math.gcd", vm.heap)?;
-    defer_drop_mut!(positional, vm);
+    guard_mut!(positional, vm);
 
     let mut result = BigInt::ZERO;
     for arg in positional.by_ref() {
-        defer_drop!(arg, vm);
+        guard!(arg, vm);
         result = result.gcd(&value_to_bigint(arg, vm)?);
     }
     Ok(LongInt::new(result).into_value(vm.heap))
@@ -1174,11 +1174,11 @@ fn math_gcd(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// The result is always non-negative. Returns 0 if any argument is 0.
 fn math_lcm(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let positional = args.into_pos_only("math.lcm", vm.heap)?;
-    defer_drop_mut!(positional, vm);
+    guard_mut!(positional, vm);
 
     let mut result = BigInt::one();
     for arg in positional.by_ref() {
-        defer_drop!(arg, vm);
+        guard!(arg, vm);
         let n = value_to_bigint(arg, vm)?;
         // A zero anywhere makes the result zero, but every argument is still type-checked.
         if !result.is_zero() && !n.is_zero() {
@@ -1198,8 +1198,8 @@ fn math_lcm(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// Both arguments must be non-negative integers.
 fn math_comb(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let (n_val, k_val) = args.get_two_args("math.comb", vm.heap)?;
-    defer_drop!(n_val, vm);
-    defer_drop!(k_val, vm);
+    guard!(n_val, vm);
+    guard!(k_val, vm);
 
     let n = value_to_bigint(n_val, vm)?;
     let k = value_to_bigint(k_val, vm)?;
@@ -1256,8 +1256,8 @@ fn falling_product(n: &BigInt, k: u64, binomial: bool, tracker: &ResourceTracker
 fn math_perm(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // CPython's arity errors name the bare function: `perm expected at most 2 arguments, got 3`.
     let (n_val, k_val) = args.get_one_two_args("perm", vm.heap)?;
-    defer_drop!(n_val, vm);
-    defer_drop!(k_val, vm);
+    guard!(n_val, vm);
+    guard!(k_val, vm);
 
     let n = value_to_bigint(n_val, vm)?;
     // `perm(n)` is `n!`, argument errors included.
@@ -1292,8 +1292,8 @@ fn math_perm(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// when y is zero (CPython: "math domain error").
 fn math_fmod(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let (x_val, y_val) = args.get_two_args("math.fmod", vm.heap)?;
-    defer_drop!(x_val, vm);
-    defer_drop!(y_val, vm);
+    guard!(x_val, vm);
+    guard!(y_val, vm);
 
     let x = value_to_float(x_val, vm)?;
     let y = value_to_float(y_val, vm)?;
@@ -1313,8 +1313,8 @@ fn math_fmod(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// The result is `x - n*y` where n is the closest integer to `x/y`.
 fn math_remainder(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let (x_val, y_val) = args.get_two_args("math.remainder", vm.heap)?;
-    defer_drop!(x_val, vm);
-    defer_drop!(y_val, vm);
+    guard!(x_val, vm);
+    guard!(y_val, vm);
 
     let x = value_to_float(x_val, vm)?;
     let y = value_to_float(y_val, vm)?;
@@ -1341,7 +1341,7 @@ fn math_remainder(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// Both values carry the sign of x. Returns `(fractional, integer)`.
 fn math_modf(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.modf", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     let f = value_to_float(value, vm)?;
     let (fractional, integer) = libm::modf(f);
@@ -1354,7 +1354,7 @@ fn math_modf(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// Returns a tuple `(float, int)`.
 fn math_frexp(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.frexp", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     let f = value_to_float(value, vm)?;
     let (m, exp) = libm::frexp(f);
@@ -1368,8 +1368,8 @@ fn math_frexp(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `i32` range would trivially overflow or underflow anyway.
 fn math_ldexp(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let (x_val, i_val) = args.get_two_args("math.ldexp", vm.heap)?;
-    defer_drop!(x_val, vm);
-    defer_drop!(i_val, vm);
+    guard!(x_val, vm);
+    guard!(i_val, vm);
 
     let x = value_to_float(x_val, vm)?;
     // An exponent beyond `i64` saturates: the result overflows or underflows either way.
@@ -1409,7 +1409,7 @@ fn math_ldexp(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// "expected a noninteger or positive integer, got <x>".
 fn math_gamma(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.gamma", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     let f = value_to_float(value, vm)?;
     // CPython also rejects -inf for gamma (but not lgamma, where lgamma(-inf) = inf)
@@ -1430,7 +1430,7 @@ fn math_gamma(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `math.lgamma(x)` — returns the natural log of the absolute value of Gamma(x).
 fn math_lgamma(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.lgamma", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     let f = value_to_float(value, vm)?;
     check_gamma_pole(f)?;
@@ -1443,7 +1443,7 @@ fn math_lgamma(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `math.erf(x)` — returns the error function at x.
 fn math_erf(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.erf", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     let f = value_to_float(value, vm)?;
     Ok(Value::Float(libm::erf(f)))
@@ -1454,7 +1454,7 @@ fn math_erf(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// More accurate than `1 - erf(x)` for large x.
 fn math_erfc(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("math.erfc", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
 
     let f = value_to_float(value, vm)?;
     Ok(Value::Float(libm::erfc(f)))

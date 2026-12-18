@@ -30,8 +30,8 @@ use unicode_normalization::{UnicodeNormalization, char::canonical_combining_clas
 use crate::{
     args::{ArgValues, FromArgs, StrArg},
     bytecode::VM,
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
+    guard,
     heap::HeapReader,
     intern::StaticStrings,
     modules::ModuleFunctions,
@@ -102,7 +102,7 @@ pub(super) fn call(vm: &mut VM<'_>, function: UnicodedataFunctions, args: ArgVal
 /// for unassigned code points.
 fn uni_category(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("category", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
     let c = single_char(value, "category", None, vm)?;
     Ok(Value::from_str(category_abbrev(get_general_category(c)), vm.heap))
 }
@@ -129,7 +129,7 @@ fn uni_name(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// that name. Unlike CPython, named sequences are not resolved.
 fn uni_lookup(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("lookup", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
     let name = value.try_as_str(vm)?;
     match unicode_names2::character(name) {
         Some(c) => Ok(Value::from_str(c.to_string(), vm.heap)),
@@ -142,7 +142,7 @@ fn uni_lookup(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// Returns `0` for characters with no combining class (the common case).
 fn uni_combining(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("combining", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
     let c = single_char(value, "combining", None, vm)?;
     Ok(Value::Int(i64::from(canonical_combining_class(c))))
 }

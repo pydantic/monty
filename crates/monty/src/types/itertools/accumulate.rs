@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     args::ArgValues,
     bytecode::VM,
-    defer_drop,
     exception_private::RunResult,
+    guard,
     heap::{DropWithContext, HeapId, HeapReadMut},
     types::itertools::{ItertoolsIter, step::next_item},
     value::Value,
@@ -87,7 +87,7 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
 
     let func = accumulate.func.clone_with_heap(vm.heap);
     let source = accumulate.source.clone_with_heap(vm.heap);
-    defer_drop!(func, vm);
+    guard!(func, vm);
 
     let Some(item) = next_item(source, vm)? else {
         return Ok(None);
@@ -100,14 +100,14 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
         unreachable!("dispatched on Kind::Accumulate")
     };
     let total = accumulate.total.as_ref().map(|total| total.clone_with_heap(vm.heap));
-    defer_drop!(total, vm);
+    guard!(total, vm);
     let combined = match total {
         // The first item becomes the total untouched — never `func(item)`.
         None => item,
         Some(total) => {
             // Guarded: combining re-enters the VM through `func` or a user
             // `__add__`, either of which may raise while the item is held.
-            defer_drop!(item, vm);
+            guard!(item, vm);
             combine(total, item, func, vm)?
         }
     };

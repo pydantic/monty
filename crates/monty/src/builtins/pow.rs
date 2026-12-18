@@ -3,8 +3,8 @@
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::VM,
-    defer_drop,
     exception_private::RunResult,
+    guard,
     value::Value,
 };
 
@@ -14,9 +14,9 @@ use crate::{
 /// Builtin numeric types accept a modulus only for integer operands.
 pub fn builtin_pow(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let PowArgs { base, exp, modulus } = PowArgs::from_args(args, vm)?;
-    defer_drop!(base, vm);
-    defer_drop!(exp, vm);
-    defer_drop!(modulus, vm);
+    guard!(base, vm);
+    guard!(exp, vm);
+    guard!(modulus, vm);
     base.py_pow(exp, Some(modulus), vm)
 }
 

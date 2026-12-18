@@ -1,7 +1,7 @@
 //! Implementation of the hash() builtin function.
 
 use crate::{
-    args::ArgValues, bytecode::VM, defer_drop, exception_private::RunResult, types::key_hash::plain_hash, value::Value,
+    args::ArgValues, bytecode::VM, exception_private::RunResult, guard, types::key_hash::plain_hash, value::Value,
 };
 
 /// Implementation of the hash() builtin function.
@@ -10,7 +10,7 @@ use crate::{
 /// Raises TypeError for unhashable types like lists and dicts.
 pub fn builtin_hash(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("hash", vm.heap)?;
-    defer_drop!(value, vm);
+    guard!(value, vm);
     // Python's hash() returns a signed integer; reinterpret bits for large values
     Ok(Value::Int(plain_hash(value, vm)?.raw().cast_signed()))
 }

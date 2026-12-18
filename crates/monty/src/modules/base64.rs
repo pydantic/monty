@@ -21,8 +21,8 @@ use num_traits::{Signed, ToPrimitive};
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::VM,
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    guard,
     intern::StaticStrings,
     modules::{ModuleFunctions, binascii::hex_decode},
     py_value::PyValue,
@@ -185,8 +185,8 @@ pub(super) fn call(vm: &mut VM<'_>, function: Base64Functions, args: ArgValues) 
 /// substitutes for the `+` and `/` characters.
 fn call_b64encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let B64EncodeArgs { s, altchars } = B64EncodeArgs::from_args(args, vm)?;
-    defer_drop!(s, vm);
-    defer_drop!(altchars, vm);
+    guard!(s, vm);
+    guard!(altchars, vm);
 
     let alt = if matches!(altchars, Value::None) {
         None
@@ -211,9 +211,9 @@ fn call_b64encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// discarded before the quads are assembled; `validate=True` rejects it.
 fn call_b64decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let B64DecodeArgs { s, altchars, validate } = B64DecodeArgs::from_args(args, vm)?;
-    defer_drop!(s, vm);
-    defer_drop!(altchars, vm);
-    defer_drop!(validate, vm);
+    guard!(s, vm);
+    guard!(altchars, vm);
+    guard!(validate, vm);
 
     let input = DecoderInput::new(s, vm)?;
     let alt = if matches!(altchars, Value::None) {
@@ -234,7 +234,7 @@ fn call_b64decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `base64.standard_b64encode(s)` — `b64encode` without `altchars`.
 fn call_standard_b64encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let StandardB64EncodeArgs { s } = StandardB64EncodeArgs::from_args(args, vm)?;
-    defer_drop!(s, vm);
+    guard!(s, vm);
     let encoded = b64_encode(s.try_as_bytes(vm)?, vm.heap.tracker())?;
     Ok(Bytes::allocate(encoded, vm.heap))
 }
@@ -242,7 +242,7 @@ fn call_standard_b64encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value>
 /// `base64.standard_b64decode(s)` — `b64decode` without `altchars`.
 fn call_standard_b64decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let StandardB64DecodeArgs { s } = StandardB64DecodeArgs::from_args(args, vm)?;
-    defer_drop!(s, vm);
+    guard!(s, vm);
     let decoded = b64_decode(decode_input(s, vm)?, false, None)?;
     Ok(Bytes::allocate(decoded, vm.heap))
 }
@@ -251,8 +251,8 @@ fn call_standard_b64decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value>
 /// of `+` and `/`.
 fn call_urlsafe_b64encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let UrlsafeB64EncodeArgs { s, padded } = UrlsafeB64EncodeArgs::from_args(args, vm)?;
-    defer_drop!(s, vm);
-    defer_drop!(padded, vm);
+    guard!(s, vm);
+    guard!(padded, vm);
     let len = s.try_as_bytes(vm)?.len();
     let padded = padded.py_bool_sync(vm)?;
     let mut encoded = b64_encode(s.try_as_bytes(vm)?, vm.heap.tracker())?;
@@ -266,8 +266,8 @@ fn call_urlsafe_b64encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> 
 /// `base64.urlsafe_b64decode(s)` — the inverse of [`call_urlsafe_b64encode`].
 fn call_urlsafe_b64decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let UrlsafeB64DecodeArgs { s, padded } = UrlsafeB64DecodeArgs::from_args(args, vm)?;
-    defer_drop!(s, vm);
-    defer_drop!(padded, vm);
+    guard!(s, vm);
+    guard!(padded, vm);
     let input = DecoderInput::new(s, vm)?;
     let padded = padded.py_bool_sync(vm)?;
     let decoded = b64_decode_with_padding(input.as_slice(vm), false, Some(*b"-_"), padded)?;
@@ -277,7 +277,7 @@ fn call_urlsafe_b64decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> 
 /// `base64.b32encode(s)` — RFC 4648 base32.
 fn call_b32encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let B32EncodeArgs { s } = B32EncodeArgs::from_args(args, vm)?;
-    defer_drop!(s, vm);
+    guard!(s, vm);
     let encoded = b32_encode(s.try_as_bytes(vm)?, B32_ALPHABET, vm.heap.tracker())?;
     Ok(Bytes::allocate(encoded, vm.heap))
 }
@@ -288,9 +288,9 @@ fn call_b32encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `O`. Both translations happen before the optional case folding.
 fn call_b32decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let B32DecodeArgs { s, casefold, map01 } = B32DecodeArgs::from_args(args, vm)?;
-    defer_drop!(s, vm);
-    defer_drop!(casefold, vm);
-    defer_drop!(map01, vm);
+    guard!(s, vm);
+    guard!(casefold, vm);
+    guard!(map01, vm);
 
     let input = DecoderInput::new(s, vm)?;
     let map01 = if matches!(map01, Value::None) {
@@ -309,7 +309,7 @@ fn call_b32decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `base64.b32hexencode(s)` — base32 over the extended-hex alphabet.
 fn call_b32hexencode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let B32HexEncodeArgs { s } = B32HexEncodeArgs::from_args(args, vm)?;
-    defer_drop!(s, vm);
+    guard!(s, vm);
     let encoded = b32_encode(s.try_as_bytes(vm)?, B32HEX_ALPHABET, vm.heap.tracker())?;
     Ok(Bytes::allocate(encoded, vm.heap))
 }
@@ -318,8 +318,8 @@ fn call_b32hexencode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// are themselves digits in the extended-hex alphabet.
 fn call_b32hexdecode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let B32HexDecodeArgs { s, casefold } = B32HexDecodeArgs::from_args(args, vm)?;
-    defer_drop!(s, vm);
-    defer_drop!(casefold, vm);
+    guard!(s, vm);
+    guard!(casefold, vm);
 
     let input = DecoderInput::new(s, vm)?;
     let fold = casefold.py_bool_sync(vm)?;
@@ -330,7 +330,7 @@ fn call_b32hexdecode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `base64.b16encode(s)` — uppercase hex.
 fn call_b16encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let B16EncodeArgs { s } = B16EncodeArgs::from_args(args, vm)?;
-    defer_drop!(s, vm);
+    guard!(s, vm);
     let encoded = b16_encode(s.try_as_bytes(vm)?, vm.heap.tracker())?;
     Ok(Bytes::allocate(encoded, vm.heap))
 }
@@ -339,8 +339,8 @@ fn call_b16encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `casefold` is set, as CPython does.
 fn call_b16decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let B16DecodeArgs { s, casefold } = B16DecodeArgs::from_args(args, vm)?;
-    defer_drop!(s, vm);
-    defer_drop!(casefold, vm);
+    guard!(s, vm);
+    guard!(casefold, vm);
 
     let fold = casefold.py_bool_sync(vm)?;
     let input = if fold {
@@ -356,7 +356,7 @@ fn call_b16decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// terminated by a newline (the MIME convention).
 fn call_encodebytes(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let EncodebytesArgs { s } = EncodebytesArgs::from_args(args, vm)?;
-    defer_drop!(s, vm);
+    guard!(s, vm);
 
     let data = input_type_check(s, vm)?;
     // Each `MAX_BIN_SIZE` chunk becomes `MAX_LINE_SIZE` characters plus a
@@ -379,7 +379,7 @@ fn call_encodebytes(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `b64decode` it takes bytes only, never a `str`.
 fn call_decodebytes(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let DecodebytesArgs { s } = DecodebytesArgs::from_args(args, vm)?;
-    defer_drop!(s, vm);
+    guard!(s, vm);
     let decoded = b64_decode(input_type_check(s, vm)?, false, None)?;
     Ok(Bytes::allocate(decoded, vm.heap))
 }
@@ -390,8 +390,8 @@ fn call_decodebytes(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// group, so the output length is always a multiple of five.
 fn call_b85encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let B85EncodeArgs { b, pad } = B85EncodeArgs::from_args(args, vm)?;
-    defer_drop!(b, vm);
-    defer_drop!(pad, vm);
+    guard!(b, vm);
+    guard!(pad, vm);
 
     let input = PyBytes::from_value(b, vm).ok_or_else(|| ExcType::type_error_bytes_like(b.py_type_name(vm)))?;
     let pad = pad.py_bool_sync(vm)?;
@@ -402,7 +402,7 @@ fn call_b85encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `base64.b85decode(b)` — the inverse of [`call_b85encode`].
 fn call_b85decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let B85DecodeArgs { b } = B85DecodeArgs::from_args(args, vm)?;
-    defer_drop!(b, vm);
+    guard!(b, vm);
 
     let decoded = b85_decode(
         decode_input_described(b, vm, "bytes, buffer or ASCII string")?,
@@ -414,7 +414,7 @@ fn call_b85decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `base64.z85encode(s)` — base85 over the shell-safe Z85 alphabet.
 fn call_z85encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let Z85EncodeArgs { s } = Z85EncodeArgs::from_args(args, vm)?;
-    defer_drop!(s, vm);
+    guard!(s, vm);
 
     let encoded = b85_encode(s.try_as_bytes(vm)?, Z85_ALPHABET, false, vm.heap.tracker())?;
     Ok(Bytes::allocate(encoded, vm.heap))
@@ -423,7 +423,7 @@ fn call_z85encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `base64.z85decode(s)` — the inverse of [`call_z85encode`].
 fn call_z85decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let Z85DecodeArgs { s } = Z85DecodeArgs::from_args(args, vm)?;
-    defer_drop!(s, vm);
+    guard!(s, vm);
 
     let decoded = b85_decode(
         decode_input_described(s, vm, "bytes, buffer or ASCII string")?,
@@ -445,11 +445,11 @@ fn call_a85encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         pad,
         adobe,
     } = A85EncodeArgs::from_args(args, vm)?;
-    defer_drop!(b, vm);
-    defer_drop!(foldspaces, vm);
-    defer_drop!(wrapcol, vm);
-    defer_drop!(pad, vm);
-    defer_drop!(adobe, vm);
+    guard!(b, vm);
+    guard!(foldspaces, vm);
+    guard!(wrapcol, vm);
+    guard!(pad, vm);
+    guard!(adobe, vm);
 
     let input = PyBytes::from_value(b, vm).ok_or_else(|| ExcType::type_error_bytes_like(b.py_type_name(vm)))?;
     let fold = foldspaces.py_bool_sync(vm)?;
@@ -487,10 +487,10 @@ fn call_a85decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         adobe,
         ignorechars,
     } = A85DecodeArgs::from_args(args, vm)?;
-    defer_drop!(b, vm);
-    defer_drop!(foldspaces, vm);
-    defer_drop!(adobe, vm);
-    defer_drop!(ignorechars, vm);
+    guard!(b, vm);
+    guard!(foldspaces, vm);
+    guard!(adobe, vm);
+    guard!(ignorechars, vm);
 
     let input = DecoderInput::new_described(b, vm, "bytes, buffer or ASCII string")?;
     let fold = foldspaces.py_bool_sync(vm)?;
@@ -1071,7 +1071,7 @@ fn a85_wrap(result: &[u8], width: usize, adobe: bool, tracker: &ResourceTracker)
 /// Converts `wrapcol` to a nonnegative line length.
 fn a85_width(wrapcol: &Value, vm: &mut VM<'_>) -> RunResult<usize> {
     let width = wrapcol.py_index_sync(vm)?;
-    defer_drop!(width, vm);
+    guard!(width, vm);
     match width {
         Value::Bool(width) => Ok(usize::from(*width)),
         Value::Int(width) if *width < 0 => Err(ExcType::value_error_negative_int()),
@@ -1284,7 +1284,7 @@ fn check_altchars_len(value: &Value, vm: &mut VM<'_>) -> RunResult<()> {
         Ok(())
     } else {
         let repr = value.py_repr(vm)?;
-        defer_drop!(repr, vm);
+        guard!(repr, vm);
         let repr = repr.as_str(vm).expect("py_repr returns str");
         Err(ExcType::value_error(format!("invalid altchars: {repr}")))
     }

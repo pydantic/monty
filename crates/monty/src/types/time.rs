@@ -26,8 +26,8 @@ use crate::{
     args::{ArgValues, CInt, FromArgs, StrArg},
     bytecode::{CallResult, VM},
     comparison::RichCompareOp,
-    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
+    guard, guard_mut,
     hash::HashValue,
     heap::{Heap, HeapId, HeapItem, HeapObjectRead, HeapReadOutput, HeapReader},
     intern::StaticStrings,
@@ -179,7 +179,7 @@ pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     } = TimeInitArgs::from_args(args, vm)?;
     // `tzinfo` owns the input ref; hold it until `attach_tzinfo` has taken its
     // own reference, or the TimeZone could be freed out from under us.
-    defer_drop_mut!(tzinfo, vm);
+    guard_mut!(tzinfo, vm);
 
     allocate(vm, hour, minute, second, microsecond, fold, tzinfo)
 }
@@ -618,7 +618,7 @@ impl<'h> HeapObjectRead<'h, Time> {
                 Ok(allocate_with_tz(vm, replaced, current_tz_ref))
             }
             Some(tzinfo) => {
-                defer_drop!(tzinfo, vm);
+                guard!(tzinfo, vm);
                 allocate(vm, hour, minute, second, microsecond, fold, tzinfo)
             }
         }
@@ -657,7 +657,7 @@ impl<'heap> PyAttrs<'heap> for PyTimeImpl {
     #[pymethod(Isoformat)]
     fn isoformat<'h>(value: &mut HeapObjectRead<'h, Time>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let IsoformatArgs { timespec } = IsoformatArgs::from_args(args, vm)?;
-        defer_drop!(timespec, vm);
+        guard!(timespec, vm);
         let spec = match timespec {
             Some(timespec) => TimeSpec::parse(timespec.as_str(vm))?,
             None => TimeSpec::Auto,
@@ -670,7 +670,7 @@ impl<'heap> PyAttrs<'heap> for PyTimeImpl {
     #[pymethod(Strftime)]
     fn strftime<'h>(value: &mut HeapObjectRead<'h, Time>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let StrftimeArgs { format } = StrftimeArgs::from_args(args, vm)?;
-        defer_drop!(format, vm);
+        guard!(format, vm);
         let time = value.get(vm.heap).clone();
         let tz = attached_timezone(&time, vm.heap);
         let formatted = format_time_strftime(&time, tz.as_ref(), format.as_str(vm), vm.heap.tracker())?;

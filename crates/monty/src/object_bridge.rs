@@ -19,8 +19,8 @@ use monty_types::{
 use crate::{
     builtins::Builtins,
     bytecode::VM,
-    defer_drop,
     exception_private::{ExceptionValue, RunError, RunResult, SimpleException},
+    guard,
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput, HeapReader},
     intern::StringId,
     modules::dataclasses,
@@ -243,7 +243,7 @@ impl GraphExporter {
             // contents directly without a wrapper node.
             HeapReadOutput::Cell(cell) => {
                 let inner = cell.get(vm.heap).0.clone_with_heap(vm.heap);
-                defer_drop!(inner, vm);
+                guard!(inner, vm);
                 self.push(inner, vm)
             }
             output => {
@@ -288,7 +288,7 @@ impl GraphExporter {
             HeapReadOutput::List(list) => {
                 // Snapshot before recursing: a nested `__repr__` may mutate this list.
                 let children: Vec<Value> = list.get(vm.heap).items().cloned(vm.heap).collect();
-                defer_drop!(children, vm);
+                guard!(children, vm);
                 MontyNode::List(self.push_all(children, vm))
             }
             // A deque exports as a host list: there is no host-side deque
@@ -304,7 +304,7 @@ impl GraphExporter {
                     .iter()
                     .map(|item| item.clone_with_heap(vm.heap))
                     .collect();
-                defer_drop!(children, vm);
+                guard!(children, vm);
                 MontyNode::List(self.push_all(children, vm))
             }
             HeapReadOutput::Tuple(tuple) => {
@@ -312,7 +312,7 @@ impl GraphExporter {
                 let mut items = Vec::with_capacity(len);
                 for i in 0..len {
                     let item = tuple.get(vm.heap).as_slice()[i].clone_with_heap(vm.heap);
-                    defer_drop!(item, vm);
+                    guard!(item, vm);
                     items.push(self.push(item, vm));
                 }
                 MontyNode::Tuple(items)
@@ -329,7 +329,7 @@ impl GraphExporter {
                 let mut values = Vec::with_capacity(len);
                 for i in 0..len {
                     let item = nt.get(vm.heap).as_vec()[i].clone_with_heap(vm.heap);
-                    defer_drop!(item, vm);
+                    guard!(item, vm);
                     values.push(self.push(item, vm));
                 }
                 MontyNode::NamedTuple {
@@ -341,7 +341,7 @@ impl GraphExporter {
             HeapReadOutput::Dict(dict) => {
                 // Snapshot before recursing: a nested `__repr__` may mutate this dict.
                 let children = snapshot_dict_pairs(dict.get(vm.heap), vm.heap);
-                defer_drop!(children, vm);
+                guard!(children, vm);
                 MontyNode::Dict(self.push_pairs(children, vm))
             }
             HeapReadOutput::Set(set) => {
@@ -350,7 +350,7 @@ impl GraphExporter {
                     let set_ref = set.get(vm.heap);
                     set_ref.iter().map(|v| v.clone_with_heap(vm.heap)).collect()
                 };
-                defer_drop!(children, vm);
+                guard!(children, vm);
                 MontyNode::Set(self.push_all(children, vm))
             }
             HeapReadOutput::FrozenSet(fs) => {
@@ -359,7 +359,7 @@ impl GraphExporter {
                     let storage = fs.get(vm.heap).storage();
                     storage.iter().map(|v| v.clone_with_heap(vm.heap)).collect()
                 };
-                defer_drop!(children, vm);
+                guard!(children, vm);
                 MontyNode::FrozenSet(self.push_all(children, vm))
             }
             HeapReadOutput::BuiltinDescriptor(_) => self.repr_node(value, vm),
@@ -398,7 +398,7 @@ impl GraphExporter {
                 let class_type = self.host_class_node(class_id, vm);
                 // Snapshot before recursing: attrs are mutable via `setattr`.
                 let children = snapshot_dict_pairs(hc.get(vm.heap).attrs(), vm.heap);
-                defer_drop!(children, vm);
+                guard!(children, vm);
                 MontyNode::ClassInstance {
                     class_type,
                     instance_id,
@@ -415,7 +415,7 @@ impl GraphExporter {
                 let class_type = self.sandbox_class_node(class_id, vm);
                 // Snapshot before recursing: attrs are mutable via `setattr`.
                 let children = snapshot_dict_pairs(inst.get(vm.heap).attrs(), vm.heap);
-                defer_drop!(children, vm);
+                guard!(children, vm);
                 MontyNode::ClassInstance {
                     class_type,
                     instance_id,
@@ -463,7 +463,7 @@ impl GraphExporter {
                 if let Some(id) = m.get(vm.heap).id() {
                     let name = m.get(vm.heap).name_str(vm.interns).to_owned();
                     let children = snapshot_dict_pairs(m.get(vm.heap).attrs(), vm.heap);
-                    defer_drop!(children, vm);
+                    guard!(children, vm);
                     MontyNode::Module {
                         name,
                         id,
@@ -518,7 +518,7 @@ impl GraphExporter {
             match value.py_repr(vm) {
                 Ok(s) => {
                     // `py_repr` yields a heap `str` `Value`; extract its text and drop it.
-                    defer_drop!(s, vm);
+                    guard!(s, vm);
                     MontyNode::Repr(s.try_as_str(vm).map_or_default(str::to_owned))
                 }
                 Err(err @ RunError::UncatchableExc(_)) => {
@@ -580,7 +580,7 @@ impl GraphExporter {
         let class_type = ty.get(vm.heap).class_type(vm.heap, vm.interns);
         let attrs = if self.in_progress.insert(type_id) {
             let children = snapshot_dict_pairs(ty.get(vm.heap).attrs(), vm.heap);
-            defer_drop!(children, vm);
+            guard!(children, vm);
             let attrs = self.push_pairs(children, vm);
             self.in_progress.remove(&type_id);
             attrs

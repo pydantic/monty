@@ -25,8 +25,8 @@ use smallvec::SmallVec;
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    guard,
     heap::{HEAP_ENTRY_SIZE, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReader},
     intern::StaticStrings,
     modules::re::{ASCII, DOTALL, IGNORECASE, MULTILINE, SubStep, VERBOSE, finish_sub, is_callable_repl},
@@ -775,9 +775,9 @@ fn find_with_args<'h>(
     endpos: Value,
     vm: &mut VM<'h>,
 ) -> RunResult<Value> {
-    defer_drop!(string, vm);
-    defer_drop!(pos, vm);
-    defer_drop!(endpos, vm);
+    guard!(string, vm);
+    guard!(pos, vm);
+    guard!(endpos, vm);
     let pos = pos.as_int(vm)?;
     let endpos = endpos.as_int(vm)?;
     let pattern = pattern.get(vm.heap);
@@ -952,7 +952,7 @@ impl<'heap> PyAttrs<'heap> for PyRePatternImpl {
     #[pymethod(Findall)]
     fn findall<'h>(value: &HeapRead<'h, RePattern>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let PatternFindallArgs { string: arg } = PatternFindallArgs::from_args(args, vm)?;
-        defer_drop!(arg, vm);
+        guard!(arg, vm);
         let pattern = value.get(vm.heap);
         pattern.findall(pattern.subject_input(arg, vm)?, vm.heap)
     }
@@ -967,8 +967,8 @@ impl<'heap> PyAttrs<'heap> for PyRePatternImpl {
             string: string_val,
             count: count_val,
         } = PatternSubArgs::from_args(args, vm)?;
-        defer_drop!(repl_val, vm);
-        defer_drop!(string_val, vm);
+        guard!(repl_val, vm);
+        guard!(string_val, vm);
 
         let count = extract_count(count_val, vm)?;
         let pattern = pattern.get(vm.heap);
@@ -985,7 +985,7 @@ impl<'heap> PyAttrs<'heap> for PyRePatternImpl {
             string: string_val,
             maxsplit: maxsplit_val,
         } = PatternSplitArgs::from_args(args, vm)?;
-        defer_drop!(string_val, vm);
+        guard!(string_val, vm);
 
         let maxsplit = extract_maxsplit(maxsplit_val, vm)?;
         let pattern = pattern.get(vm.heap);
@@ -995,7 +995,7 @@ impl<'heap> PyAttrs<'heap> for PyRePatternImpl {
     #[pymethod(Finditer)]
     fn finditer<'h>(value: &HeapRead<'h, RePattern>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let PatternFinditerArgs { string: arg } = PatternFinditerArgs::from_args(args, vm)?;
-        defer_drop!(arg, vm);
+        guard!(arg, vm);
         let pattern = value.get(vm.heap);
         pattern.finditer(arg, pattern.subject_input(arg, vm)?, vm.heap)
     }

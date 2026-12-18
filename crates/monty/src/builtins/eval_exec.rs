@@ -11,10 +11,10 @@ use ruff_text_size::TextSize;
 use crate::{
     args::{ArgValues, FromArgs, Signature},
     bytecode::{CallResult, Compiler, FrameGlobals, FrameNamespace, MissingNames, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     expressions::{Identifier, Node},
     function::Function,
+    guard,
     heap::{DropGuard, HeapData, HeapId},
     intern::{CompileInterns, FunctionId, StaticStrings},
     name_map::NameMap,
@@ -63,9 +63,9 @@ pub fn builtin_eval(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         globals,
         locals,
     } = EvalArgs::from_args(args, vm)?;
-    defer_drop!(source, vm);
-    defer_drop!(globals, vm);
-    defer_drop!(locals, vm);
+    guard!(source, vm);
+    guard!(globals, vm);
+    guard!(locals, vm);
 
     let text = snippet_source("eval", source, vm)?;
     let globals = globals_dict(globals, Builtin::Eval, vm)?;
@@ -84,10 +84,10 @@ pub fn builtin_exec(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
         locals,
         closure,
     } = ExecArgs::from_args(args, vm)?;
-    defer_drop!(source, vm);
-    defer_drop!(globals, vm);
-    defer_drop!(locals, vm);
-    defer_drop!(closure, vm);
+    guard!(source, vm);
+    guard!(globals, vm);
+    guard!(locals, vm);
+    guard!(closure, vm);
 
     if !matches!(closure, Value::None) {
         return Err(ExcType::type_error(

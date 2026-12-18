@@ -6,8 +6,8 @@ use super::{LazyHeapSet, PyTrait, Type, TypeRef, str::PyStr};
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, RunReentryGuard, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
+    guard,
     hash::{HashValue, hash_one, identity_hash},
     heap::{DropGuard, DropWithContext, Heap, HeapId, HeapItem, HeapObjectRead, HeapRead},
     identity::Identity,
@@ -76,7 +76,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BoundMethod> {
         }
         let instance = bound.instance.clone_with_heap(vm);
         let func = bound.func.clone_with_heap(vm);
-        defer_drop!(func, vm);
+        guard!(func, vm);
         vm.call_function(func, args.prepend(instance))
     }
 
@@ -142,7 +142,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BoundMethod> {
             _ => return Ok(None),
         }
         let func = bound.func.clone_with_heap(vm.heap);
-        defer_drop!(func, vm);
+        guard!(func, vm);
         func.py_getattr(attr, vm).map(Some)
     }
 
@@ -153,7 +153,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BoundMethod> {
             let bound = self.get(vm.heap);
             if !matches!(bound.func, Value::NativeMethod(_)) {
                 let function = bound.func.clone_with_heap(vm.heap);
-                defer_drop!(function, vm);
+                guard!(function, vm);
                 return function.py_value(vm).py_call_attr(vm, attr, args);
             }
         }
@@ -164,7 +164,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BoundMethod> {
             .ok_or_else(|| ExcType::attribute_error(self.py_type_name(vm), attr.as_str(vm)))?
             .require_synchronous(vm)?;
         let (args, vm) = pending.into_parts();
-        defer_drop!(callable, vm);
+        guard!(callable, vm);
         vm.call_function(callable, args)
     }
 }

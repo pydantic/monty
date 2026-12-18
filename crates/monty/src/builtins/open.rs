@@ -15,8 +15,8 @@ use monty_types::{MontyPath, OpenCallArgs, OsFunctionCall};
 use crate::{
     args::{ArgValues, FromArgs, StrArg},
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    guard,
     os_dispatch::{PostConversionEffect, value_as_path_str},
     py_value::PyValue,
     types::{
@@ -45,14 +45,14 @@ pub(crate) fn builtin_open(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallRe
 
     // `file` and the unsupported kwargs are raw `Value`s; `mode` holds a
     // borrowed str — all need cleanup on every path.
-    defer_drop!(file, vm);
-    defer_drop!(mode, vm);
-    defer_drop!(buffering, vm);
-    defer_drop!(encoding, vm);
-    defer_drop!(errors, vm);
-    defer_drop!(newline, vm);
-    defer_drop!(closefd, vm);
-    defer_drop!(opener, vm);
+    guard!(file, vm);
+    guard!(mode, vm);
+    guard!(buffering, vm);
+    guard!(encoding, vm);
+    guard!(errors, vm);
+    guard!(newline, vm);
+    guard!(closefd, vm);
+    guard!(opener, vm);
 
     // Reject non-default values for ignored kwargs so caller code can't
     // silently rely on (e.g.) `buffering=0` semantics Monty doesn't model.

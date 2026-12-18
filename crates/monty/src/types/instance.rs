@@ -8,9 +8,9 @@ use crate::{
     boundary_uuid::create_uuid,
     bytecode::{CallResult, RunReentryGuard, VM},
     comparison::{RichCompareOp, RichCompareResult},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
+    guard,
     hash::{HashValue, identity_hash},
     heap::{
         BorrowedHeapReadMut, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead,
@@ -110,7 +110,7 @@ impl<'h> HeapObjectRead<'h, Instance> {
     pub(crate) fn call_iter(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
         let class_id = self.get(vm.heap).class();
         if let Some(member) = class_member(class_id, "__iter__", vm) {
-            defer_drop!(member, vm);
+            guard!(member, vm);
             if matches!(member, Value::None) {
                 Err(ExcType::type_error_not_iterable(&self.py_type_name(vm)))
             } else {
@@ -129,7 +129,7 @@ impl<'h> HeapObjectRead<'h, Instance> {
     pub(crate) fn call_next(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
         let class_id = self.get(vm.heap).class();
         if let Some(member) = class_member(class_id, "__next__", vm) {
-            defer_drop!(member, vm);
+            guard!(member, vm);
             call_member_bound(member, self.id(), ArgValues::Empty, vm)
         } else {
             Err(ExcType::type_error_not_iterator(&self.py_type_name(vm)))
@@ -206,7 +206,7 @@ impl<'h> HeapReadMut<'h, Instance> {
                 Ok(())
             }
             other => {
-                defer_drop!(other, vm);
+                guard!(other, vm);
                 Err(match TypeRef::from_value(other, vm.heap) {
                     Some(TypeRef::Native(_)) => ExcType::type_error(
                         "__class__ assignment only supported for mutable types or ModuleType subclasses",
@@ -260,7 +260,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
 
     fn py_float_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<f64>> {
         if let Some(result) = instance_call_dunder_sync(self.id(), "__float__", None, vm)? {
-            defer_drop!(result, vm);
+            guard!(result, vm);
             if let Value::Float(value) = result {
                 Ok(Some(*value))
             } else {
@@ -371,7 +371,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
         let vm = &mut *guard;
         let class_id = self.get(vm.heap).class();
         if let Some(member) = class_member(class_id, "__call__", vm) {
-            defer_drop!(member, vm);
+            guard!(member, vm);
             call_member_bound(member, self.id(), args, vm)
         } else {
             args.drop_with(vm);
@@ -386,7 +386,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
     /// Results use `py_bool_sync`, including a returned instance's truthiness hooks.
     fn py_contains_impl(&self, item: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         if let Some(result) = self.contains_result(item, vm)? {
-            defer_drop!(result, vm);
+            guard!(result, vm);
             result.py_bool_sync(vm).map(Some)
         } else {
             Ok(None)
@@ -425,10 +425,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
 
     fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         if let Some(member) = descriptor::data_member(self.get(vm.heap).class(), name.as_str(vm), vm) {
-            defer_drop!(member, vm);
+            guard!(member, vm);
             vm.heap.inc_ref(self.id());
             let object = Value::Ref(self.id());
-            defer_drop!(object, vm);
+            guard!(object, vm);
             let result = descriptor::mutate(member, object, Some(value), vm)?.require_synchronous(vm)?;
             result.drop_with(vm);
             return Ok(());
@@ -502,7 +502,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
         if let Some(field_names) = dataclasses::generated_fields(class_id, "__repr__", vm) {
             dataclasses::dataclass_repr_fmt(self_id, &field_names, f, vm, heap_ids)
         } else if let Some(s) = instance_call_str_dunder(self_id, "__repr__", vm)? {
-            defer_drop!(s, vm);
+            guard!(s, vm);
             Ok(f.write_str(s.as_str(vm).expect("__repr__ result is validated"))?)
         } else {
             self.py_default_repr_fmt(f, vm)
@@ -562,7 +562,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
                 "__enter__",
             ));
         };
-        defer_drop!(enter, vm);
+        guard!(enter, vm);
         // A plain-function `__enter__` runs as a real pushed frame
         // (`CallResult::FramePushed`), so — unlike `__repr__`/`__str__` — it
         // can suspend on external/OS calls; the frame's return value becomes
@@ -579,7 +579,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
                 "__exit__",
             ));
         };
-        defer_drop!(exit, vm);
+        guard!(exit, vm);
         // Build CPython's `(exc_type, exc_value, traceback)` triple. The type
         // is the same value the bare exception name resolves to, so the
         // idiomatic `if typ is ValueError:`
@@ -620,18 +620,18 @@ fn instance_call_attr<'h>(id: HeapId, attr: &PyStr<'h>, args: ArgValues, vm: &mu
     match descriptor::resolve_instance(id, name, vm) {
         descriptor::AttributeResolution::Getter(member) => {
             let member = member.clone_with_heap(vm.heap);
-            defer_drop!(member, vm);
+            guard!(member, vm);
             descriptor::call_member(member, id, args, vm)
         }
         descriptor::AttributeResolution::Method(member, receiver) => {
             let member = member.clone_with_heap(vm.heap);
-            defer_drop!(member, vm);
+            guard!(member, vm);
             vm.heap.inc_ref(receiver);
             vm.call_function(member, args.prepend(Value::Ref(receiver)))
         }
         resolution => {
             if let Some(callable) = resolution.into_value(vm) {
-                defer_drop!(callable, vm);
+                guard!(callable, vm);
                 vm.call_function(callable, args)
             } else {
                 args.drop_with(vm);
@@ -668,7 +668,7 @@ pub(crate) fn resolve_attribute<'h>(
         }
         descriptor::AttributeResolution::Getter(member) => {
             let member = member.clone_with_heap(vm.heap);
-            defer_drop!(member, vm);
+            guard!(member, vm);
             descriptor::get(member, Some(id), instance_class(id, vm), vm)?
         }
         resolution => resolution.into_value(vm).map(CallResult::Value).ok_or_else(|| {
@@ -714,7 +714,7 @@ pub(crate) fn instance_attr(id: HeapId, name: &str, vm: &mut VM<'_>) -> RunResul
     match descriptor::resolve_instance(id, name, vm) {
         descriptor::AttributeResolution::Getter(member) => {
             let member = member.clone_with_heap(vm.heap);
-            defer_drop!(member, vm);
+            guard!(member, vm);
             descriptor::get(member, Some(id), instance_class(id, vm), vm)?
                 .require_synchronous(vm)
                 .map(Some)
@@ -760,7 +760,7 @@ fn instance_call_str_dunder(self_id: HeapId, dunder: &'static str, vm: &mut VM<'
     if result.is_str(vm.heap) {
         Ok(Some(result))
     } else {
-        defer_drop!(result, vm);
+        guard!(result, vm);
         Err(ExcType::type_error_bad_dunder_return(
             class_name(instance_class(self_id, vm), vm.heap, vm.interns),
             dunder,
@@ -803,7 +803,7 @@ pub(crate) fn validate_int_result(result: Value, dunder: &str, owner: &str, vm: 
     {
         Ok(result)
     } else {
-        defer_drop!(result, vm);
+        guard!(result, vm);
         let got = result.py_type_name(vm);
         Err(ExcType::type_error_bad_dunder_return(owner, dunder, "an int", got))
     }
@@ -880,7 +880,7 @@ pub(crate) fn instance_call_copy_hook(
 
 /// Invokes an already-looked-up dunder member, whose reference it takes.
 fn call_dunder_member(self_id: HeapId, func: Value, args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
-    defer_drop!(func, vm);
+    guard!(func, vm);
     call_member_bound(func, self_id, args, vm)?.require_synchronous(vm)
 }
 
@@ -1021,7 +1021,7 @@ fn call_comparison_dunder(
 ) -> RunResult<Option<Value>> {
     let class_id = instance_class(self_id, vm);
     if let Some(member) = class_member(class_id, dunder, vm) {
-        defer_drop!(member, vm);
+        guard!(member, vm);
         vm.heap.tracker().check_time()?;
         vm.evaluate_call(|vm| {
             let args = ArgValues::One(other.clone_with_heap(vm.heap));
@@ -1042,7 +1042,7 @@ fn instance_user_hash(self_id: HeapId, vm: &mut VM<'_>) -> RunResult<Option<Hash
             "instance_user_hash: __hash__ vanished from the class",
         ));
     };
-    defer_drop!(result, vm);
+    guard!(result, vm);
     // CPython accepts any int (bool included, as an int subclass) and rejects
     // everything else before the value is ever used as a hash.
     if matches!(result.py_type(vm).native(), Some(Type::Int | Type::Bool)) {
@@ -1177,7 +1177,7 @@ mod tests {
             let FrameExit::Return(value) = vm.run_external().unwrap() else {
                 unreachable!("the program returns its instance")
             };
-            defer_drop!(value, vm);
+            guard!(value, vm);
             assert!(
                 value
                     .py_repr_fmt(&mut FailingWriter, vm, &mut LazyHeapSet::default())

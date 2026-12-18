@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     args::ArgValues,
     bytecode::VM,
-    defer_drop,
     exception_private::RunResult,
+    guard,
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapObjectRead, HeapRead, HeapReadMut},
     types::{
         Tuple,
@@ -131,8 +131,8 @@ pub(super) fn next<'h>(iter: &mut HeapObjectRead<'h, ItertoolsIter>, vm: &mut VM
         let groupby = groupby_ref(iter, vm);
         let current = groupby.current_key.as_ref().map(|key| key.clone_with_heap(vm.heap));
         let target = groupby.target_key.as_ref().map(|key| key.clone_with_heap(vm.heap));
-        defer_drop!(current, vm);
-        defer_drop!(target, vm);
+        guard!(current, vm);
+        guard!(target, vm);
         let same_group = match (current, target) {
             // Nothing read ahead: take the first item of whatever comes next.
             (None, _) => true,
@@ -190,8 +190,8 @@ pub(super) fn grouper_next<'h>(
     let own_id = iter.id();
     let parent = grouper.parent.clone_with_heap(vm.heap);
     let target = grouper.target_key.clone_with_heap(vm.heap);
-    defer_drop!(parent, vm);
-    defer_drop!(target, vm);
+    guard!(parent, vm);
+    guard!(target, vm);
     let Some(parent) = parent.read_as::<ItertoolsIter>(vm.heap) else {
         unreachable!("a grouper's parent is always a groupby")
     };
@@ -212,7 +212,7 @@ pub(super) fn grouper_next<'h>(
         .as_ref()
         .expect("step stores a key with every value")
         .clone_with_heap(vm.heap);
-    defer_drop!(current, vm);
+    guard!(current, vm);
     if !target.py_eq(current, vm)? {
         return Ok(None);
     }
@@ -233,7 +233,7 @@ fn step<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -> RunResult
     let groupby = groupby_ref(iter, vm);
     let source = groupby.source.clone_with_heap(vm.heap);
     let keyfunc = groupby.keyfunc.clone_with_heap(vm.heap);
-    defer_drop!(keyfunc, vm);
+    guard!(keyfunc, vm);
     let Some(item) = next_item(source, vm)? else {
         return Ok(false);
     };

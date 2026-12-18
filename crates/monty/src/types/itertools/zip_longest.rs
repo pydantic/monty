@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     bytecode::VM,
-    defer_drop,
     exception_private::RunResult,
+    guard,
     heap::{DropGuard, DropWithContext, HeapId, HeapReadMut},
     types::{
         Tuple, TupleVec,
@@ -72,7 +72,7 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
     let slots = zip.sources.len();
     let fillvalue = zip.fillvalue.clone_with_heap(vm.heap);
     let mut active = zip.active;
-    defer_drop!(fillvalue, vm);
+    guard!(fillvalue, vm);
 
     let mut row_guard = DropGuard::new(TupleVec::with_capacity(slots), vm);
     let (row, vm) = row_guard.as_parts_mut();
@@ -86,7 +86,7 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
         let item = match source {
             None => None,
             Some(source) => {
-                defer_drop!(source, vm);
+                guard!(source, vm);
                 next_source(source, vm)?
             }
         };

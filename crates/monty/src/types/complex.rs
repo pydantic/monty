@@ -15,8 +15,8 @@ use monty_types::FormatComplex;
 use crate::{
     args::{ArgValues, FromArgs, FromValue, FromValueFail},
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
+    guard,
     hash::{HashValue, hash_f64},
     heap::{Heap, HeapData, HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
@@ -378,7 +378,7 @@ fn init_single(value: Value, vm: &mut VM<'_>) -> RunResult<Value> {
     {
         return Ok(value);
     }
-    defer_drop!(value, vm);
+    guard!(value, vm);
     let parsed = match value.as_str(vm) {
         Some(text) => Some(parse(text)?),
         // `Decimal.__complex__`; Decimals take no part in complex arithmetic.
@@ -763,7 +763,7 @@ impl<'heap> PyAttrs<'heap> for PyComplexImpl {
         {
             return Ok(CallResult::Value(value));
         }
-        defer_drop!(value, vm);
+        guard!(value, vm);
         match operand(value, vm)? {
             Some(op) => Ok(CallResult::Value(widen(op).into_value(vm.heap))),
             None => Err(ExcType::type_error(format!(

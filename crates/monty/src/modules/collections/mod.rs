@@ -29,9 +29,9 @@ use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
     builtins::Builtins,
     bytecode::{CallResult, VM},
-    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::FrozenFunction,
+    guard, guard_mut,
     heap::{DropGuard, DropWithContext},
     intern::StaticStrings,
     types::{
@@ -284,17 +284,17 @@ fn namedtuple(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         defaults,
         module,
     } = NamedtupleArgs::from_args(args, vm)?;
-    defer_drop!(typename, vm);
-    defer_drop!(field_names, vm);
-    defer_drop!(rename, vm);
-    defer_drop!(defaults, vm);
-    defer_drop!(module, vm);
+    guard!(typename, vm);
+    guard!(field_names, vm);
+    guard!(rename, vm);
+    guard!(defaults, vm);
+    guard!(module, vm);
 
     // CPython applies `str(typename)` before validating, so any object whose
     // `__str__` yields a valid identifier is accepted. `validate_names` below
     // then rejects the non-identifier cases with CPython's own message.
     let type_name = typename.py_str(vm)?;
-    defer_drop!(type_name, vm);
+    guard!(type_name, vm);
 
     // CPython tests `if rename:`, so any truthy value enables it — not just `True`.
     let rename = rename.py_bool_sync(vm)?;
@@ -350,11 +350,11 @@ fn parse_field_names(field_names: &Value, vm: &mut VM<'_>) -> RunResult<Vec<Eith
         // current item *and* the un-iterated remainder; the guards cover both.
         {
             let iter = items.into_iter();
-            defer_drop_mut!(iter, vm);
+            guard_mut!(iter, vm);
             for item in iter.by_ref() {
-                defer_drop!(item, vm);
+                guard!(item, vm);
                 let as_str = item.py_str(vm)?;
-                defer_drop!(as_str, vm);
+                guard!(as_str, vm);
                 names.push(as_str.clone_either_str(vm.heap).expect("py_str returns a string"));
             }
         }
@@ -379,7 +379,7 @@ fn collect_defaults(defaults: &Value, vm: &mut VM<'_>) -> RunResult<Vec<Value>> 
 /// the original names, so `['x', 'x']` becomes `['x', '_1']`.
 fn apply_rename(names: &mut [EitherStr], vm: &mut VM<'_>) {
     let original: Vec<EitherStr> = names.iter().map(|name| name.clone_with_heap(vm.heap)).collect();
-    defer_drop!(original, vm);
+    guard!(original, vm);
     for (index, name) in names.iter_mut().enumerate() {
         let text = name.as_str(vm.heap, vm.interns);
         let invalid = !str_isidentifier(text)

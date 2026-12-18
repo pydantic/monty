@@ -13,9 +13,9 @@ use crate::{
     boundary_uuid::create_uuid,
     builtins::{BuiltinsFunctions, type_},
     bytecode::{CallResult, VM},
-    defer_drop,
     dump_upgrade::names::StoredNames,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    guard,
     hash::{HashValue, identity_hash},
     heap::{
         BorrowedHeapReadMut, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadMut,
@@ -338,7 +338,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
         let callable = if let Some(meta) = self.get(vm.heap).metaclass
             && let Some(slot) = class_member(meta, "__getitem__", vm)
         {
-            defer_drop!(slot, vm);
+            guard!(slot, vm);
             descriptor::get(slot, Some(self.id()), meta, vm)?.require_synchronous(vm)?
         } else {
             // An absent hook or an explicit None disables subscription. Only
@@ -356,7 +356,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
                 ExcType::type_error_type_not_subscriptable(self.get(vm.heap).name.as_str(vm.heap, vm.interns))
             })?
         };
-        defer_drop!(callable, vm);
+        guard!(callable, vm);
         let args = ArgValues::One(key.clone_with_heap(vm.heap));
         vm.call_function(callable, args)?.require_synchronous(vm)
         // drop-lint: ignore drop std::result::Result<std::option::Option<value::Value>, exception_private::RunError> -- TODO: triage RunError discard
@@ -437,7 +437,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
                 .expect("class read returns a result or raises");
             let callable = result.require_synchronous(vm)?;
             let (args, vm) = guard.into_parts();
-            defer_drop!(callable, vm);
+            guard!(callable, vm);
             vm.call_function(callable, args)
         }
     }
@@ -469,7 +469,7 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
             if let Some(member) = class.namespace.get_by_str("__module__", vm.heap, vm.interns) {
                 let member = member.clone_with_heap(vm.heap);
                 if descriptor::has_get(&member, vm) {
-                    defer_drop!(member, vm);
+                    guard!(member, vm);
                     return descriptor::get(member, None, class_id, vm).map(Some);
                 }
                 member
@@ -488,7 +488,7 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
             if let Some((member, meta)) = class.lookup_attr(attr_str, vm) {
                 let member = member.clone_with_heap(vm.heap);
                 if meta.is_some() || descriptor::has_get(&member, vm) {
-                    defer_drop!(member, vm);
+                    guard!(member, vm);
                     let instance = meta.map(|_| class_id);
                     return descriptor::get(member, instance, meta.unwrap_or(class_id), vm).map(Some);
                 }

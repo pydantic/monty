@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     bytecode::VM,
-    defer_drop,
     exception_private::RunResult,
+    guard,
     heap::{DropWithContext, HeapId, HeapReadMut},
     types::itertools::{ItertoolsIter, step::next_source},
     value::Value,
@@ -66,7 +66,7 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
     };
 
     if let Some(source) = cycle.source.as_ref().map(|s| s.clone_with_heap(vm.heap)) {
-        defer_drop!(source, vm);
+        guard!(source, vm);
         if let Some(item) = next_source(source, vm)? {
             // Saved AND yielded, so the buffer holds its own reference.
             let retained = item.clone_with_heap(vm.heap);

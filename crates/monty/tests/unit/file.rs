@@ -2,7 +2,7 @@ use monty_types::ResourceTracker;
 
 use super::*;
 use crate::{
-    defer_drop_mut,
+    guard_mut,
     heap::TrackedHeap,
     intern::CompileInterns,
     run::{Program, SessionTables},
@@ -18,11 +18,11 @@ fn binary_file_reads_interned_bytes_from_buffer() {
         let file = vm
             .heap
             .allocate_as(OpenFile::with_state("/data".to_owned(), FileMode::Read(true), 0));
-        defer_drop_mut!(file, vm);
+        guard_mut!(file, vm);
         let file = file.read(vm.heap);
         install_buffer(file, Value::InternBytes(id), vm).unwrap();
         let line = next_line(file, vm).unwrap().unwrap();
-        defer_drop!(line, vm);
+        guard!(line, vm);
         assert_eq!(
             line.read_as::<Bytes>(vm.heap).unwrap().get(vm.heap).as_slice(),
             b"\xff\n"

@@ -1,6 +1,6 @@
 # Tests reference counting on the divmod() operand paths.
 #
-# builtin_divmod guards both operands with defer_drop! and hands them to
+# builtin_divmod guards both operands with guard! and hands them to
 # Value::py_divmod, which may allocate a result tuple, dispatch through the
 # heap to LongInt/timedelta, or raise. Every one of those exits has to leave
 # the operands' counts where it found them.

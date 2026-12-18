@@ -19,8 +19,8 @@ use num_traits::{One, Signed, Zero};
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::VM,
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    guard,
     heap::{DropGuard, HeapReadOutput},
     intern::StaticStrings,
     modules::{ModuleFunctions, collections::counter_init, math},
@@ -98,7 +98,7 @@ pub(super) fn call(vm: &mut VM<'_>, function: StatisticsFunctions, args: ArgValu
 fn mean(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let MeanArgs { data } = MeanArgs::from_args(args, vm)?;
     let items: Vec<Value> = collect_owned_iterable(data, vm)?;
-    defer_drop!(items, vm);
+    guard!(items, vm);
     let (total, has_float, n) = exact_sum(items, vm)?;
     match total {
         _ if n == 0 => Err(ExcType::statistics_error("mean requires at least one data point")),
@@ -176,7 +176,7 @@ fn weighted_fmean(data: Value, weights: Value, vm: &mut VM<'_>) -> RunResult<Val
         list_value(weights, vm)
     };
     let (data, vm) = data_guard.into_parts();
-    defer_drop!(weights, vm);
+    guard!(weights, vm);
     let weights_for_sum = weights.clone_with_heap(vm.heap);
     // drop-lint: ignore call std::result::Result<value::Value, exception_private::RunError> -- TODO: triage RunError discard
     let num = math::sumprod(vm, ArgValues::Two(data, weights_for_sum)).map_err(|err| match err {
@@ -186,7 +186,7 @@ fn weighted_fmean(data: Value, weights: Value, vm: &mut VM<'_>) -> RunResult<Val
         }
         err => err,
     })?;
-    defer_drop!(num, vm);
+    guard!(num, vm);
     let weights_for_den = weights.clone_with_heap(vm.heap);
     match math::fsum(vm, ArgValues::One(weights_for_den))? {
         // A float pattern compares with `==`, so this also catches `-0.0`, as CPython's `not den` does.
@@ -246,9 +246,9 @@ fn spread(vm: &mut VM<'_>, args: ArgValues, kind: Spread) -> RunResult<Value> {
             (data, mu)
         }
     };
-    defer_drop!(center, vm);
+    guard!(center, vm);
     let items: Vec<Value> = collect_owned_iterable(data, vm)?;
-    defer_drop!(items, vm);
+    guard!(items, vm);
     spread_of(items, center, kind, vm)
 }
 
@@ -355,9 +355,9 @@ fn sum_squares_about(items: &[Value], center: &Value, vm: &mut VM<'_>) -> RunRes
     for (i, item) in items.iter().enumerate() {
         vm.heap.tracker().check_memory_time_every(i)?;
         let deviation = item.py_sub(center, vm)?;
-        defer_drop!(deviation, vm);
+        guard!(deviation, vm);
         let square = deviation.py_mul(deviation, vm)?;
-        defer_drop!(square, vm);
+        guard!(square, vm);
         sum.add(square, vm)?;
     }
     Ok(sum.finish())
@@ -408,7 +408,7 @@ fn median(vm: &mut VM<'_>, args: ArgValues, kind: Median) -> RunResult<Value> {
         Median::High => MedianHighArgs::from_args(args, vm)?.data,
     };
     let items = sorted_items(data, vm)?;
-    defer_drop!(items, vm);
+    guard!(items, vm);
     let n = items.len();
     let i = n / 2;
     match kind {
@@ -418,7 +418,7 @@ fn median(vm: &mut VM<'_>, args: ArgValues, kind: Median) -> RunResult<Value> {
         Median::Low => Ok(items[i - 1].clone_with_heap(vm.heap)),
         Median::Average => {
             let sum = items[i - 1].py_add(&items[i], vm)?;
-            defer_drop!(sum, vm);
+            guard!(sum, vm);
             sum.py_truediv(&Value::Int(2), vm)
         }
     }
@@ -444,8 +444,8 @@ fn sorted_items(data: Value, vm: &mut VM<'_>) -> RunResult<Vec<Value>> {
 /// is checked before `n` bounds the loop, so each bad argument raises what CPython raises.
 fn quantiles(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let QuantilesArgs { data, n, method } = QuantilesArgs::from_args(args, vm)?;
-    defer_drop!(n, vm);
-    defer_drop!(method, vm);
+    guard!(n, vm);
+    guard!(method, vm);
     let mut data_guard = DropGuard::new(data, vm);
     let (_, vm) = data_guard.as_parts_mut();
     if py_lt(n, &Value::Int(1), vm)? {
@@ -453,7 +453,7 @@ fn quantiles(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     } else {
         let (data, vm) = data_guard.into_parts();
         let items = sorted_items(data, vm)?;
-        defer_drop!(items, vm);
+        guard!(items, vm);
         quantile_values(items, n, method, vm)
     }
 }
@@ -476,9 +476,9 @@ fn quantile_values(items: &[Value], n: &Value, method: &Value, vm: &mut VM<'_>) 
         // CPython returns `data * (n - 1)`, so `n` is used exactly as a sequence repeat count.
         [only] => {
             let repeat = n.py_sub(&Value::Int(1), vm)?;
-            defer_drop!(repeat, vm);
+            guard!(repeat, vm);
             let single = list_value(vec![only.clone_with_heap(vm.heap)], vm);
-            defer_drop!(single, vm);
+            guard!(single, vm);
             single.py_mul(repeat, vm)
         }
         _ => {
@@ -499,7 +499,7 @@ fn inclusive_method(method: &Value, vm: &mut VM<'_>) -> RunResult<bool> {
             Some("inclusive") => Ok(true),
             _ => {
                 let repr = other.py_repr(vm)?;
-                defer_drop!(repr, vm);
+                guard!(repr, vm);
                 let text = repr.as_str(vm).expect("py_repr returns a str");
                 Err(ExcType::value_error(format!("Unknown method: {text}")))
             }
@@ -539,15 +539,15 @@ fn cut_points(items: &[Value], n: i64, inclusive: bool, vm: &mut VM<'_>) -> RunR
 /// `(lo * (n - delta) + hi * delta) / n`, computed with the data's own operators as CPython's `quantiles` does.
 fn interpolate(lo: &Value, hi: &Value, n: i64, delta: i128, vm: &mut VM<'_>) -> RunResult<Value> {
     let lo_weight = int_value(i128::from(n) - delta, vm);
-    defer_drop!(lo_weight, vm);
+    guard!(lo_weight, vm);
     let hi_weight = int_value(delta, vm);
-    defer_drop!(hi_weight, vm);
+    guard!(hi_weight, vm);
     let left = lo.py_mul(lo_weight, vm)?;
-    defer_drop!(left, vm);
+    guard!(left, vm);
     let right = hi.py_mul(hi_weight, vm)?;
-    defer_drop!(right, vm);
+    guard!(right, vm);
     let sum = left.py_add(right, vm)?;
-    defer_drop!(sum, vm);
+    guard!(sum, vm);
     sum.py_truediv(&Value::Int(n), vm)
 }
 
@@ -566,7 +566,7 @@ fn mode(vm: &mut VM<'_>, args: ArgValues, all: bool) -> RunResult<Value> {
     // CPython counts `iter(data)`, so a mapping contributes its keys rather than being read as counts.
     let iterator = data.into_py_iter(vm)?.require_synchronous(vm)?;
     let counter = counter_init(vm, ArgValues::One(iterator))?.require_synchronous(vm)?;
-    defer_drop!(counter, vm);
+    guard!(counter, vm);
     let Value::Ref(id) = counter else {
         unreachable!("Counter is a heap value");
     };
@@ -576,7 +576,7 @@ fn mode(vm: &mut VM<'_>, args: ArgValues, all: bool) -> RunResult<Value> {
         };
         dict.clone_all_pairs(vm)
     }?;
-    defer_drop!(pairs, vm);
+    guard!(pairs, vm);
     let count_of = |count: &Value| if let Value::Int(count) = count { *count } else { 0 };
     let max = pairs.iter().map(|(_, count)| count_of(count)).max();
     match max {

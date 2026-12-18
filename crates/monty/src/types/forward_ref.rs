@@ -23,9 +23,9 @@ use crate::{
     args::{ArgValues, FromArgs},
     builtins::BuiltinsFunctions,
     bytecode::{CallResult, FrameGlobals, VM},
-    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     frozen::{FrozenFunction, FrozenFunctions},
+    guard, guard_mut,
     hash::{HashValue, identity_hash},
     heap::{ContainsHeap, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
@@ -170,14 +170,14 @@ impl ForwardRef {
             is_argument,
             is_class,
         } = ForwardRefArgs::from_args(args, vm)?;
-        defer_drop!(is_argument, vm);
-        defer_drop!(is_class, vm);
-        defer_drop!(arg, vm);
-        defer_drop!(module, vm);
-        defer_drop!(owner, vm);
+        guard!(is_argument, vm);
+        guard!(is_class, vm);
+        guard!(arg, vm);
+        guard!(module, vm);
+        guard!(owner, vm);
         let Some(text) = arg.as_str(vm) else {
             let repr = arg.py_repr(vm)?;
-            defer_drop!(repr, vm);
+            guard!(repr, vm);
             return Err(ExcType::type_error(format!(
                 "Forward reference must be a string -- got {}",
                 repr.as_str(vm).unwrap_or_default()
@@ -383,11 +383,11 @@ impl<'h> HeapObjectRead<'h, ForwardRef> {
             owner,
             format,
         } = EvaluateArgs::from_args(args, vm)?;
-        defer_drop!(globals, vm);
-        defer_drop!(locals, vm);
-        defer_drop!(type_params, vm);
-        defer_drop!(owner, vm);
-        defer_drop!(format, vm);
+        guard!(globals, vm);
+        guard!(locals, vm);
+        guard!(type_params, vm);
+        guard!(owner, vm);
+        guard!(format, vm);
         let (arg, module, own_owner, is_class, own_globals) = {
             let this = self.get(vm.heap);
             (
@@ -398,16 +398,16 @@ impl<'h> HeapObjectRead<'h, ForwardRef> {
                 this.globals,
             )
         };
-        defer_drop!(arg, vm);
-        defer_drop!(module, vm);
-        defer_drop!(own_owner, vm);
+        guard!(arg, vm);
+        guard!(module, vm);
+        guard!(own_owner, vm);
         let forwardref = match format_code(format) {
             Some(4) => return Ok(CallResult::Value(arg.clone_with_heap(vm))),
             Some(1) => false,
             Some(3) => true,
             _ => {
                 let repr = format.py_repr(vm)?;
-                defer_drop!(repr, vm);
+                guard!(repr, vm);
                 return Err(SimpleException::new_msg(
                     ExcType::NotImplementedError,
                     repr.as_str(vm).unwrap_or_default(),
@@ -435,7 +435,7 @@ impl<'h> HeapObjectRead<'h, ForwardRef> {
                 None => typing::owner_globals(owner, vm),
             }
         };
-        defer_drop!(globals, vm);
+        guard!(globals, vm);
         let locals = match locals {
             Some(id) => {
                 vm.heap.inc_ref(id);
@@ -443,7 +443,7 @@ impl<'h> HeapObjectRead<'h, ForwardRef> {
             }
             None => typing::owner_locals(owner, vm)?,
         };
-        defer_drop!(locals, vm);
+        guard!(locals, vm);
         vm.call_frozen_exact(
             FrozenFunction::ForwardRefEvaluate,
             [
@@ -494,7 +494,7 @@ fn module_globals(module: &Value, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
 /// A copy of a native module's attributes for annotation evaluation.
 fn bundled_module_dict(module_id: HeapId, vm: &mut VM<'_>) -> RunResult<Value> {
     let module = Value::Ref(module_id);
-    defer_drop!(module, vm);
+    guard!(module, vm);
     let HeapData::Module(module) = vm.heap.get(module_id) else {
         unreachable!("import_native returns a module");
     };
@@ -539,8 +539,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ForwardRef> {
                 ],
             )
         };
-        defer_drop!(mine, vm);
-        defer_drop!(theirs, vm);
+        guard!(mine, vm);
+        guard!(theirs, vm);
         for (a, b) in mine.iter().zip(theirs) {
             if !a.py_eq(b, vm)? {
                 return Ok(Some(false));
@@ -566,7 +566,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ForwardRef> {
                 this.globals,
             )
         };
-        defer_drop!(parts, vm);
+        guard!(parts, vm);
         let mut hasher = AHasher::default();
         is_class.hash(&mut hasher);
         // A dict's identity is its heap id, which the hash must not persist across dumps
@@ -603,8 +603,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ForwardRef> {
                 this.is_class,
             )
         };
-        defer_drop!(module, vm);
-        defer_drop!(owner, vm);
+        guard!(module, vm);
+        guard!(owner, vm);
         write!(f, "ForwardRef({}", StringRepr(&text))?;
         if !matches!(module, Value::None) {
             f.write_str(", module=")?;
@@ -699,7 +699,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ForwardRef> {
             // keeping the `()` and trailing comma that make `Later[()]` and `Later[int,]` tuples.
             Value::Ref(id) if let HeapData::Tuple(tuple) = vm.heap.get(*id) => {
                 let items = SequenceItems::from_slice(tuple.as_slice()).to_vec(vm.heap)?;
-                defer_drop!(items, vm);
+                guard!(items, vm);
                 if items.is_empty() {
                     text.push_str("()")?;
                 } else {
@@ -802,14 +802,14 @@ fn write_call<'h>(
     write_callee: impl FnOnce(&mut StringBuilder<'_>, &mut VM<'h>) -> RunResult<()>,
 ) -> RunResult<()> {
     let (positional, keywords) = args.into_parts();
-    defer_drop!(positional, vm);
+    guard!(positional, vm);
     let keywords = keywords.into_iter();
-    defer_drop_mut!(keywords, vm);
+    guard_mut!(keywords, vm);
     write_callee(text, vm)?;
     text.push('(')?;
     render_items(positional.as_slice(), vm, text)?;
     for (index, pair) in keywords.enumerate() {
-        defer_drop!(pair, vm);
+        guard!(pair, vm);
         let (name, value) = pair;
         vm.heap.tracker().check_memory_time_every(index)?;
         if index > 0 || !positional.as_slice().is_empty() {
@@ -872,7 +872,7 @@ fn render_operand(value: &Value, demanded: Precedence, vm: &mut VM<'_>, text: &m
         },
         _ => return text.push_with(|out| repr_type_arg(value, out, vm, &mut LazyHeapSet::default())),
     };
-    defer_drop!(container, vm);
+    guard!(container, vm);
     match container {
         Container::Tuple(items) => {
             text.push('(')?;

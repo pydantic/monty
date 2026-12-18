@@ -2,9 +2,8 @@
 
 use super::VM;
 use crate::{
-    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    function,
+    function, guard, guard_mut,
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     intern::{FunctionId, StringId},
     resource_checks::check_estimated_size,
@@ -42,7 +41,7 @@ impl VM<'_> {
     pub(super) fn build_dict(&mut self, count: usize) -> Result<(), RunError> {
         let this = self;
         let items = this.pop_n(count * 2).into_iter();
-        defer_drop_mut!(items, this);
+        guard_mut!(items, this);
 
         // Estimate keys, values, hashes and index storage, including unused buckets.
         let entry_bytes = 2 * VALUE_SIZE + size_of::<u64>() + 3 * size_of::<usize>();
@@ -75,7 +74,7 @@ impl VM<'_> {
     pub(super) fn build_set(&mut self, count: usize) -> Result<(), RunError> {
         let this = self;
         let items = this.pop_n(count).into_iter();
-        defer_drop_mut!(items, this);
+        guard_mut!(items, this);
         let mut set_guard = DropGuard::new(Set::new(), this);
         loop {
             let (set, this) = set_guard.as_parts_mut();
@@ -97,11 +96,11 @@ impl VM<'_> {
         let this = self;
 
         let step_val = this.pop();
-        defer_drop!(step_val, this);
+        guard!(step_val, this);
         let stop_val = this.pop();
-        defer_drop!(stop_val, this);
+        guard!(stop_val, this);
         let start_val = this.pop();
-        defer_drop!(start_val, this);
+        guard!(start_val, this);
 
         let start = value_to_option_i64(start_val, this)?;
         let stop = value_to_option_i64(stop_val, this)?;
@@ -121,12 +120,12 @@ impl VM<'_> {
     /// matching CPython's message for list/tuple literal unpacking (`[*x]`, `(*x,)`).
     ///
     /// Uses `DropGuard` for `list_ref` because it is pushed back on success,
-    /// and `defer_drop!` for `iterable` because it is always dropped.
+    /// and `guard!` for `iterable` because it is always dropped.
     pub(super) fn list_extend(&mut self) -> Result<(), RunError> {
         let this = self;
 
         let iterable = this.pop();
-        defer_drop!(iterable, this);
+        guard!(iterable, this);
         // DropGuard for list_ref: pushed back on success via into_parts, dropped on error
         let mut list_ref_guard = DropGuard::new(this.pop(), this);
         let (list_ref, this) = list_ref_guard.as_parts();
@@ -162,7 +161,7 @@ impl VM<'_> {
         let this = self;
 
         let list_ref = this.pop();
-        defer_drop!(list_ref, this);
+        guard!(list_ref, this);
 
         let Some(list) = list_ref.get_as::<List>(this.heap) else {
             return Err(RunError::internal("ListToTuple: expected list"));
@@ -177,7 +176,7 @@ impl VM<'_> {
     /// Stack: [dict, mapping] -> [dict]
     /// Validates that mapping is a dict and that keys are strings.
     ///
-    /// Uses `defer_drop!` for `mapping` (always dropped) and `DropGuard` for
+    /// Uses `guard!` for `mapping` (always dropped) and `DropGuard` for
     /// `dict_ref` (pushed back on success, dropped on error).
     pub(super) fn dict_merge(&mut self, func_name_id: u16) -> Result<(), RunError> {
         // CPython names the function object being called, not the expression that called it:
@@ -232,7 +231,7 @@ impl VM<'_> {
         let this = self;
 
         let mapping = this.pop();
-        defer_drop!(mapping, this);
+        guard!(mapping, this);
         // DropGuard for dict_ref: pushed back on success via into_parts, dropped on error
         let mut dict_ref_guard = DropGuard::new(this.pop(), this);
         let (dict_ref, this) = dict_ref_guard.as_parts();
@@ -256,7 +255,7 @@ impl VM<'_> {
 
         {
             let copied_items = copied_items.into_iter();
-            defer_drop_mut!(copied_items, this);
+            guard_mut!(copied_items, this);
             for (key, value) in copied_items {
                 let mut pair_guard = DropGuard::new((key, value), this);
                 let (pair, this) = pair_guard.as_parts();
@@ -305,7 +304,7 @@ impl VM<'_> {
         let this = self;
 
         let mapping = this.pop();
-        defer_drop!(mapping, this);
+        guard!(mapping, this);
 
         // Clone all key/value pairs out of the mapping before mutating the target dict
         let copied_items: Vec<(Value, Value)> = if let Some(dict) = mapping.get_as::<Dict>(this.heap) {
@@ -328,7 +327,7 @@ impl VM<'_> {
         };
 
         let copied_items = copied_items.into_iter();
-        defer_drop_mut!(copied_items, this);
+        guard_mut!(copied_items, this);
         for (key, value) in copied_items {
             let HeapReadOutput::Dict(dict) = this.heap.read(dict_id) else {
                 unreachable!("DictUpdate: heap entry is always a Dict — compiler invariant")
@@ -357,7 +356,7 @@ impl VM<'_> {
         let this = self;
 
         let iterable = this.pop();
-        defer_drop!(iterable, this);
+        guard!(iterable, this);
 
         // See `list_extend`: drained generically, with only the message differing.
         if !iterable.py_is_iterable(this) {
@@ -367,7 +366,7 @@ impl VM<'_> {
         let copied_items: Vec<Value> = collect_iterable(iterable, this)?;
 
         let copied_items = copied_items.into_iter();
-        defer_drop_mut!(copied_items, this);
+        guard_mut!(copied_items, this);
 
         // BuildSet leaves the target `depth` slots below the new stack top.
         let set_pos = this.stack.len() - 1 - depth;
@@ -462,7 +461,7 @@ impl VM<'_> {
         let this = self;
 
         let value = this.pop();
-        defer_drop!(value, this);
+        guard!(value, this);
 
         // Push built-in sequence items onto the stack without a temporary vector.
         if let Some(items) = SequenceItems::from_value(value, this.heap) {
@@ -498,7 +497,7 @@ impl VM<'_> {
         let this = self;
 
         let value = this.pop();
-        defer_drop_mut!(value, this);
+        guard_mut!(value, this);
 
         let min_items = before + after;
 
@@ -525,7 +524,7 @@ impl VM<'_> {
     fn push_unpack_ex_results(&mut self, items: Vec<Value>, before: usize, after: usize) {
         let this = self;
 
-        defer_drop_mut!(items, this);
+        guard_mut!(items, this);
 
         // Items get pushed onto the stack backwards, so a lot of .rev() calls
 

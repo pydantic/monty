@@ -22,8 +22,8 @@ use crate::{
     args::{ArgValues, CInt, FromArgs, StrArg},
     bytecode::{CallResult, VM},
     comparison::RichCompareOp,
-    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    guard, guard_mut,
     hash::HashValue,
     heap::{Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadOutput, HeapReader},
     intern::{Interns, StaticStrings},
@@ -281,7 +281,7 @@ pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         fold,
     } = DatetimeInitArgs::from_args(args, vm)?;
     let fields = [year, month, day, hour, minute, second, microsecond, tzinfo, fold];
-    defer_drop!(fields, vm);
+    guard!(fields, vm);
     let [year, month, day, hour, minute, second, microsecond, tzinfo, fold] = fields;
     let year = date::c_int(year, vm)?;
     let month = date::c_int(month, vm)?;
@@ -336,7 +336,7 @@ struct DatetimeInitArgs {
 /// with a validated [`Option<MontyTimeZone>`] for the host to answer.
 pub(crate) fn class_now(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let NowArgs { tz } = NowArgs::from_args(args, vm)?;
-    defer_drop!(tz, vm);
+    guard!(tz, vm);
     let (tz, tz_ref) = tzinfo_from_value(tz, vm.heap, vm.interns)?;
     // Invalid fixed instants raise; only CallHost falls back to the host's clock.
     let Some(utc) = sandbox_instant(vm)? else {
@@ -449,7 +449,7 @@ pub(crate) fn timestamp_parts(
         PyValue::Float(f) => split_float_timestamp(f, rounding).map(Some),
         _ => match value.py_index_impl_sync(vm)? {
             Some(index) => {
-                defer_drop!(index, vm);
+                guard!(index, vm);
                 timestamp_parts(index, rounding, vm)
             }
             None => value
@@ -510,7 +510,7 @@ pub(crate) fn epoch_duration(datetime: CivilDateTime) -> SignedDuration {
 /// wall time, as CPython reads it in the host's zone.
 fn astimezone(dt: &DateTime, vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let AstimezoneArgs { tz } = AstimezoneArgs::from_args(args, vm)?;
-    defer_drop!(tz, vm);
+    guard!(tz, vm);
     let (tz, tz_ref) = tzinfo_from_value(tz, vm.heap, vm.interns)?;
     let zone = &vm.env.os_policy.timezone;
     // CPython forms `self - utcoffset()` as a datetime, so the UTC intermediate
@@ -820,7 +820,7 @@ pub(crate) fn allocate_tzinfo_ref(
 ) -> HeapId {
     if offset_seconds == 0 && timezone_name.is_none() {
         let utc = heap.get_timezone_utc();
-        defer_drop!(utc, heap);
+        guard!(utc, heap);
         let Value::Ref(id) = utc else {
             unreachable!("timezone.utc must be heap-allocated");
         };
@@ -1209,7 +1209,7 @@ impl<'h> HeapObjectRead<'h, DateTime> {
         // existing tzinfo. The guard has to span `datetime_with_zone`, which is where
         // the new datetime takes its own reference: an argument built in the call,
         // `replace(tzinfo=timezone(...))`, has no other holder until then.
-        defer_drop_mut!(tzinfo, vm);
+        guard_mut!(tzinfo, vm);
         let new_naive = civil_datetime(
             year.map_or_else(|| i32::from(naive.date().year()), |CInt(new)| new),
             month.map_or_else(|| i32::from(naive.month()), |CInt(new)| new),
@@ -1268,8 +1268,8 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
     #[pymethod(Isoformat)]
     fn isoformat<'h>(this: &mut HeapObjectRead<'h, DateTime>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let IsoformatArgs { sep, timespec } = IsoformatArgs::from_args(args, vm)?;
-        defer_drop!(sep, vm);
-        defer_drop!(timespec, vm);
+        guard!(sep, vm);
+        guard!(timespec, vm);
         let separator = isoformat_separator(sep.as_ref(), vm)?;
         let spec = match timespec {
             Some(timespec) => TimeSpec::parse(timespec.as_str(vm))?,
@@ -1286,7 +1286,7 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
         vm: &mut VM<'h>,
     ) -> RunResult<Value> {
         let StrftimeArgs { format } = StrftimeArgs::from_args(args, vm)?;
-        defer_drop!(format, vm);
+        guard!(format, vm);
         let dt = this.get(vm.heap);
         let formatted = format_datetime_strftime(dt, format.as_str(vm), vm.heap.tracker())?;
         Ok(Value::from_str(formatted, vm.heap))
@@ -1384,7 +1384,7 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
         args.check_zero_args(if keep_tz { "datetime.timetz" } else { "datetime.time" }, vm.heap)?;
         // Owned, so it must be released whether or not the time attaches it.
         let tzinfo = if keep_tz { this.tzinfo_value(vm) } else { Value::None };
-        defer_drop!(tzinfo, vm);
+        guard!(tzinfo, vm);
         let naive = datetime.time();
         let micros = datetime.subsec_nanosecond() / 1_000;
         time::allocate(
@@ -1431,8 +1431,8 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
     #[pyclassmethod(Fromtimestamp)]
     fn fromtimestamp(_name: StaticStrings, _class: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
         let FromtimestampArgs { timestamp, tz } = FromtimestampArgs::from_args(args, vm)?;
-        defer_drop!(timestamp, vm);
-        defer_drop!(tz, vm);
+        guard!(timestamp, vm);
+        guard!(tz, vm);
         let (tz, tz_ref) = tzinfo_from_value(tz, vm.heap, vm.interns)?;
         let (seconds, micros) = timestamp_parts(timestamp, TimestampRounding::HalfEven, vm)?
             .ok_or_else(|| ExcType::type_error_not_real_number(&timestamp.py_type_name(vm)))?;
@@ -1467,7 +1467,7 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
     #[pyclassmethod(Utcfromtimestamp)]
     fn utcfromtimestamp(_: StaticStrings, _: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
         let timestamp = args.get_one_arg("datetime.utcfromtimestamp", vm.heap)?;
-        defer_drop!(timestamp, vm);
+        guard!(timestamp, vm);
         let (seconds, micros) = timestamp_parts(timestamp, TimestampRounding::HalfEven, vm)?
             .ok_or_else(|| ExcType::type_error_not_real_number(&timestamp.py_type_name(vm)))?;
         naive_value(timestamp_wall_clock(seconds, micros, 0)?, vm).map(CallResult::Value)
@@ -1545,11 +1545,11 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
     #[pyclassmethod(Combine)]
     fn combine(_name: StaticStrings, _class: TypeRef, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
         let CombineArgs { date, time, tzinfo } = CombineArgs::from_args(args, vm)?;
-        defer_drop!(date, vm);
-        defer_drop!(time, vm);
+        guard!(date, vm);
+        guard!(time, vm);
         // Guarded before the two type checks below, since both can fail while
         // holding the caller's `tzinfo` reference.
-        defer_drop!(tzinfo, vm);
+        guard!(tzinfo, vm);
 
         let date_part = combine_date_part(date, vm)?;
         let time_part = combine_time_part(time, vm)?;

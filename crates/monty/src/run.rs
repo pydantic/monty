@@ -13,8 +13,8 @@ use ruff_python_stdlib::identifiers::is_identifier;
 
 use crate::{
     bytecode::{Code, CodeBuilder, Compiler, ExecutionState, FrameExit, Opcode, SuspendedExecution, VM},
-    defer_drop_mut,
     exception_private::{ExcTypeExt, RunError, RunResult},
+    guard_mut,
     heap::{DropGuard, DropWithContext, TrackedHeap},
     intern::{CompileInterns, Interns, StringId},
     name_map::NameMap,
@@ -570,7 +570,7 @@ impl Executor {
         let result = {
             let state = self.execution_state();
             let heap = &mut heap;
-            defer_drop_mut!(state, heap);
+            guard_mut!(state, heap);
             heap.with(&mut (&mut *self, state, print), |reader, (executor, state, print)| {
                 let mut vm = VM::new(state, &mut executor.tables, &executor.program, reader, print.reborrow());
                 populate_inputs(inputs, &mut vm)?;
@@ -613,7 +613,7 @@ impl Executor {
         let mut heap = TrackedHeap::new(self.namespace_size(), resource_tracker);
         let state = self.execution_state();
         let heap = &mut heap;
-        defer_drop_mut!(state, heap);
+        guard_mut!(state, heap);
         heap.with(&mut (self, state), |reader, (executor, state)| {
             // Create VM, populate inputs, and run
             let mut vm = VM::new(
@@ -699,7 +699,7 @@ impl Program {
         test: impl for<'h> FnOnce(&mut VM<'h>) -> R,
     ) -> R {
         let state = ExecutionState::new(Vec::new(), Arc::clone(&self.cwd));
-        defer_drop_mut!(state, heap);
+        guard_mut!(state, heap);
         heap.with(&mut (self, tables, state), |reader, (program, tables, state)| {
             let mut vm = VM::new(state, tables, program, reader, PrintWriter::Disabled);
             test(&mut vm)

@@ -14,8 +14,8 @@ use crate::{
     args::{ArgValues, KwargsValues},
     bytecode::{CallResult, VM},
     comparison::RichCompareOp,
-    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
+    guard, guard_mut,
     heap::{DropGuard, DropWithContext, HeapData, HeapObjectRead},
     intern::StaticStrings,
     py_attrs::{self, MethodCall},
@@ -66,12 +66,12 @@ pub(crate) fn call_unbound<'h>(
     let receiver_type = receiver.py_type(vm);
     if name == Some(StaticStrings::Copy) {
         let ((receiver, args), vm) = pending.into_parts();
-        defer_drop!(receiver, vm);
+        guard!(receiver, vm);
         args.check_zero_args("Counter.copy", vm.heap)?;
         // copy() constructs self.__class__(self), even for a native non-mapping receiver.
         let copy = receiver.clone_with_heap(vm);
         let class = receiver_type.to_value(vm.heap);
-        defer_drop!(class, vm);
+        guard!(class, vm);
         return vm.call_function(class, ArgValues::One(copy));
     }
     if !receiver_type.is_subclass_of(Type::Dict.into(), vm.heap) {
@@ -89,7 +89,7 @@ pub(crate) fn call_unbound<'h>(
         return Err(ExcType::attribute_error(receiver.py_type_name(vm), missing));
     }
     let ((receiver, args), vm) = pending.into_parts();
-    defer_drop!(receiver, vm);
+    guard!(receiver, vm);
     call(&mut receiver.py_value(vm), args, vm)
 }
 
@@ -196,7 +196,7 @@ pub(crate) fn counter_update<'h>(
     {
         let is_mapping = matches!(&source, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Dict(_)));
         if is_mapping {
-            defer_drop!(source, vm);
+            guard!(source, vm);
             let Value::Ref(src_id) = source else {
                 unreachable!("mapping is a ref");
             };
@@ -224,7 +224,7 @@ pub(crate) fn counter_update<'h>(
             let items = collect_owned_iterable::<Vec<Value>>(source, vm)?.into_iter();
             // A bump can fail on an unhashable item; the guard releases the
             // items it never reached.
-            defer_drop_mut!(items, vm);
+            guard_mut!(items, vm);
             for item in items.by_ref() {
                 // `subtract` is pure Python (`self.get(elem, 0) - 1`), keeping the dict key error.
                 if subtract {
@@ -281,7 +281,7 @@ fn counter_merge_mapping<'h>(
     // A merge can fail on an unhashable key or a non-numeric count; the guard
     // releases the pairs it never reached.
     let pairs = pairs.into_iter();
-    defer_drop_mut!(pairs, vm);
+    guard_mut!(pairs, vm);
     for (key, count) in pairs.by_ref() {
         // The fast path stores `count` itself, while a bump only reads it — so
         // that branch owns the release.
@@ -382,7 +382,7 @@ pub(crate) fn counter_total<'h>(counter: &HeapObjectRead<'h, Dict>, vm: &mut VM<
         .into_iter();
     // A count that cannot be added raises mid-fold, so both the counts not yet
     // folded in and the running total are held by guards that release them.
-    defer_drop_mut!(counts, vm);
+    guard_mut!(counts, vm);
     let mut sum_guard = DropGuard::new(Value::Int(0), vm);
     for count in counts.by_ref() {
         let (sum, vm) = sum_guard.as_parts_mut();
@@ -402,7 +402,7 @@ pub(crate) fn counter_total<'h>(counter: &HeapObjectRead<'h, Dict>, vm: &mut VM<
 /// live on the heap), which callers cannot hold alongside a `Dict` borrow.
 /// Consumes `counts`.
 pub(crate) fn counter_order(counts: Vec<Value>, vm: &mut VM<'_>) -> RunResult<Vec<usize>> {
-    defer_drop!(counts, vm);
+    guard!(counts, vm);
     sort_counts(counts, vm)
 }
 
@@ -424,7 +424,7 @@ pub(crate) fn counter_most_common<'h>(
     // Huge positive limits return every item; negative limits return none.
     let limit = {
         let n_arg = args.get_zero_one_arg("most_common", vm.heap)?;
-        defer_drop!(n_arg, vm);
+        guard!(n_arg, vm);
         match n_arg.as_ref().map(|value| value.py_value(vm)) {
             None | Some(PyValue::None) => None,
             Some(PyValue::Int(integer)) => Some(integer.collection_limit(vm)),
@@ -441,9 +441,9 @@ pub(crate) fn counter_most_common<'h>(
     // `__eq__` that mutates the Counter, so the ordered indices must refer to
     // the snapshot. CPython's `sorted(self.items(), ...)` snapshots the same way.
     let pairs = counter.clone_all_pairs(vm)?;
-    defer_drop!(pairs, vm);
+    guard!(pairs, vm);
     let counts: Vec<Value> = pairs.iter().map(|(_, count)| count.clone_with_heap(vm.heap)).collect();
-    defer_drop!(counts, vm);
+    guard!(counts, vm);
     let order = match limit {
         None => sort_counts(counts, vm)?,
         Some(n) => nlargest(n, counts, vm)?,
@@ -715,7 +715,7 @@ fn counter_binary_extreme<'h>(
     // Two guards cover every failure below, so each one is a plain `?`: the outer
     // releases the entries the loop never reached, the inner the one in flight.
     let l_pairs = lhs.clone_all_pairs(vm)?.into_iter();
-    defer_drop_mut!(l_pairs, vm);
+    guard_mut!(l_pairs, vm);
     for entry in l_pairs.by_ref() {
         let mut entry = DropGuard::new(entry, vm);
         let ((key, count), vm) = entry.as_parts_mut();
@@ -745,7 +745,7 @@ fn counter_binary_extreme<'h>(
 
     if matches!(op, ExtremeOp::Max) {
         let r_pairs = rhs.clone_all_pairs(vm)?.into_iter();
-        defer_drop_mut!(r_pairs, vm);
+        guard_mut!(r_pairs, vm);
         for entry in r_pairs.by_ref() {
             let mut entry = DropGuard::new(entry, vm);
             let ((key, _), vm) = entry.as_parts_mut();
@@ -783,12 +783,12 @@ pub(crate) fn counter_compare<'h>(
     };
     for keys in [lhs, rhs] {
         let iter = keys.iter(vm)?;
-        defer_drop_mut!(iter, vm);
+        guard_mut!(iter, vm);
         while let Some((key, _)) = iter.next(vm)? {
             let left = lhs.dict_get(key, vm)?.unwrap_or(Value::Int(0));
-            defer_drop!(left, vm);
+            guard!(left, vm);
             let right = rhs.dict_get(key, vm)?.unwrap_or(Value::Int(0));
-            defer_drop!(right, vm);
+            guard!(right, vm);
             if !left.py_richcompare_bool(right, op, vm)? {
                 return Ok(false);
             }
@@ -833,7 +833,7 @@ pub(crate) fn counter_inplace_op<'h>(
         CounterOp::Or => {
             let rhs = counter_require_mapping(rhs, vm)?;
             let r_pairs = rhs.clone_all_pairs(vm)?.into_iter();
-            defer_drop_mut!(r_pairs, vm);
+            guard_mut!(r_pairs, vm);
             for entry in r_pairs.by_ref() {
                 let mut entry = DropGuard::new(entry, vm);
                 let ((key, other_count), vm) = entry.as_parts_mut();
@@ -856,7 +856,7 @@ pub(crate) fn counter_inplace_op<'h>(
         //     self[elem] = other[elem]` — walks *self*, subscripting `other`.
         CounterOp::And => {
             let pairs = counter.clone_all_pairs(vm)?.into_iter();
-            defer_drop_mut!(pairs, vm);
+            guard_mut!(pairs, vm);
             for entry in pairs.by_ref() {
                 let mut entry = DropGuard::new(entry, vm);
                 let ((key, count), vm) = entry.as_parts_mut();
@@ -908,7 +908,7 @@ pub(crate) fn counter_unary_op<'h>(
     // the result is handed back.
     {
         let pairs = counter.clone_all_pairs(vm)?.into_iter();
-        defer_drop_mut!(pairs, vm);
+        guard_mut!(pairs, vm);
         for entry in pairs.by_ref() {
             let mut entry = DropGuard::new(entry, vm);
             let ((_, count), vm) = entry.as_parts_mut();
@@ -950,7 +950,7 @@ fn counter_bump_all<'h>(
     vm: &mut VM<'h>,
 ) -> RunResult<()> {
     let pairs = pairs.into_iter();
-    defer_drop_mut!(pairs, vm);
+    guard_mut!(pairs, vm);
     for (key, delta) in pairs.by_ref() {
         // `counter_bump` borrows the delta, so each one is released here.
         let outcome = counter_bump(counter, key, &delta, subtract, false, vm);
@@ -977,9 +977,9 @@ fn counter_retain_positive<'h>(counter: &mut HeapObjectRead<'h, Dict>, vm: &mut 
     {
         let (remove, vm) = remove.as_parts_mut();
         let entries = counter.clone_all_pairs(vm)?.into_iter();
-        defer_drop_mut!(entries, vm);
+        guard_mut!(entries, vm);
         for (key, count) in entries {
-            defer_drop_mut!(count, vm);
+            guard_mut!(count, vm);
             let mut key_guard = DropGuard::new(key, vm);
             if !count_is_positive(count, key_guard.ctx())? {
                 let key = key_guard.into_inner();
@@ -989,9 +989,9 @@ fn counter_retain_positive<'h>(counter: &mut HeapObjectRead<'h, Dict>, vm: &mut 
     }
     let (remove, vm) = remove.into_parts();
     let remove = remove.into_iter();
-    defer_drop_mut!(remove, vm);
+    guard_mut!(remove, vm);
     for key in remove.by_ref() {
-        defer_drop!(key, vm);
+        guard!(key, vm);
         if let Some(old) = counter.pop(key, vm)? {
             old.drop_with(vm);
         }

@@ -3,8 +3,8 @@
 use crate::{
     args::{ArgValues, FromArgs, StrArg},
     bytecode::VM,
-    defer_drop,
     exception_private::RunResult,
+    guard,
     value::Value,
 };
 
@@ -30,8 +30,8 @@ struct FormatArgs {
 /// same across all three entry points.
 pub fn builtin_format(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let FormatArgs { value, format_spec } = FormatArgs::from_args(args, vm)?;
-    defer_drop!(value, vm);
-    defer_drop!(format_spec, vm);
+    guard!(value, vm);
+    guard!(format_spec, vm);
     // The spec borrows `vm`, which the formatter needs mutably; it is already
     // tracked so copying it out is bounded.
     let spec = format_spec.as_ref().map(|spec| spec.as_str(vm).to_owned());

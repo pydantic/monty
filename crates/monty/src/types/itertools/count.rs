@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     bytecode::VM,
-    defer_drop,
     exception_private::RunResult,
+    guard,
     heap::{DropGuard, HeapId, HeapRead, HeapReadMut},
     types::{LazyHeapSet, PyTrait, itertools::ItertoolsIter},
     value::Value,
@@ -67,8 +67,8 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
             count.step.clone_with_heap(vm.heap),
         )
     };
-    defer_drop!(step, vm);
-    // `item` needs a guard rather than `defer_drop!`: a failed `py_add` must
+    guard!(step, vm);
+    // Use `DropGuard` for `item` because a failed `py_add` must
     // release it, but the success path hands it back to the caller.
     let mut item_guard = DropGuard::new(item, vm);
     let (item, vm) = item_guard.as_parts();
@@ -99,8 +99,8 @@ pub(super) fn repr_fmt<'h>(
             count.step.clone_with_heap(vm.heap),
         )
     };
-    defer_drop!(current, vm);
-    defer_drop!(step, vm);
+    guard!(current, vm);
+    guard!(step, vm);
     f.write_str("count(")?;
     current.py_repr_fmt(f, vm, heap_ids)?;
     // `Float(1.0)` is deliberately absent: CPython's check is

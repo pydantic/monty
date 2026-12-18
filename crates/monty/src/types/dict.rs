@@ -14,9 +14,9 @@ use crate::{
     builtins::Builtins,
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},
     comparison::RichCompareOp,
-    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     frozen::FrozenFunction,
+    guard, guard_mut,
     heap::{
         ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead,
         HeapReadMut, HeapReadOutput, HeapReader,
@@ -366,7 +366,7 @@ impl Dict {
     /// Returns Err if any key is unhashable (e.g., list, dict).
     pub fn from_pairs(pairs: Vec<(Value, Value)>, vm: &mut VM<'_>) -> RunResult<Self> {
         let pairs_iter = pairs.into_iter();
-        defer_drop_mut!(pairs_iter, vm);
+        guard_mut!(pairs_iter, vm);
         let dict = Self::with_capacity(pairs_iter.len());
         let mut dict_guard = DropGuard::new(dict, vm);
         let (dict, vm) = dict_guard.as_parts_mut();
@@ -501,12 +501,12 @@ impl<'h> HeapRead<'h, Dict> {
             return Ok(false);
         }
         let iter = self.iter(vm)?;
-        defer_drop_mut!(iter, vm);
+        guard_mut!(iter, vm);
         while let Some((key, value)) = iter.next(vm)? {
             let Some(other_value) = other.dict_get(key, vm)? else {
                 return Ok(false);
             };
-            defer_drop!(other_value, vm);
+            guard!(other_value, vm);
             if !value.py_eq(other_value, vm)? {
                 return Ok(false);
             }
@@ -1049,7 +1049,7 @@ impl<'h> HeapReadMut<'h, Dict> {
                 }
 
                 let iter = src.iter(vm)?;
-                defer_drop_mut!(iter, vm);
+                guard_mut!(iter, vm);
                 while let Some((key, value)) = iter.next_owned(vm)? {
                     let old_value = self.set(key, value, vm)?;
                     old_value.drop_with(vm);
@@ -1068,7 +1068,7 @@ impl<'h> HeapReadMut<'h, Dict> {
     /// Merges key-value pairs from an iterable of 2-item pairs.
     fn merge_from_iterable_pairs(&self, iterable: Value, vm: &mut VM<'h>) -> RunResult<()> {
         let iter = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
-        defer_drop!(iter, vm);
+        guard!(iter, vm);
         let mut iter = iter.read(vm);
 
         let mut index = 0;
@@ -1086,7 +1086,7 @@ impl<'h> HeapReadMut<'h, Dict> {
     /// Merges kwargs into self.
     fn merge_from_kwargs(&self, kwargs: KwargsValues, vm: &mut VM<'h>) -> RunResult<()> {
         let kwargs_iter = kwargs.into_iter();
-        defer_drop_mut!(kwargs_iter, vm);
+        guard_mut!(kwargs_iter, vm);
         for (key, value) in kwargs_iter {
             let old_value = self.set(key, value, vm)?;
             old_value.drop_with(vm);
@@ -1173,7 +1173,7 @@ impl IntoIterator for Dict {
 ///   owns the most-recently-yielded pair (using [`Value::Undefined`] as the
 ///   empty sentinel) and drops the previous pair at the start of each call,
 ///   so "use and discard" call sites do **not** need a per-item
-///   `defer_drop!`.
+///   `guard!`.
 /// - [`next_value`](Self::next_value) returns only a borrowed value, avoiding
 ///   key refcount churn for value-only operations.
 /// - [`next_owned`](Self::next_owned) returns `Option<(Value, Value)>` and
@@ -1187,7 +1187,7 @@ impl IntoIterator for Dict {
 ///
 /// **Recursion guard.** Acquires a [`RecursionToken`] at construction and
 /// releases it via [`DropWithContext`]. The iterator MUST be wrapped in
-/// [`defer_drop_mut!`] so the token (and any in-flight pair) is released on
+/// [`guard_mut!`] so the token (and any in-flight pair) is released on
 /// every exit path — dict iteration almost always calls back into
 /// `py_eq` / `py_hash` (membership lookups, comparison) which recurse on
 /// cyclic structures.
@@ -1326,7 +1326,7 @@ impl<'h> HeapRead<'h, Dict> {
         let mut printed = 0;
         while let Some((key, value)) = self.get(vm.heap).scan_next(&mut scan) {
             let pair = (key.clone_with_heap(vm.heap), value.clone_with_heap(vm.heap));
-            defer_drop!(pair, vm);
+            guard!(pair, vm);
             let (key, value) = pair;
             if printed > 0 {
                 if repr_should_truncate(printed, vm)? {
@@ -1357,7 +1357,7 @@ impl<'h> HeapRead<'h, Dict> {
         // user `__repr__` code that can mutate the Counter, so the ordered
         // indices must refer to the snapshot, not live entries.
         let pairs = self.clone_all_pairs(vm)?;
-        defer_drop!(pairs, vm);
+        guard!(pairs, vm);
         // The counts clone and the order indices live alongside the pair
         // snapshot — preflight them too so an over-budget Counter raises a
         // graceful `MemoryError` instead of hitting the allocator hard limit.
@@ -1550,7 +1550,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Dict> {
             let factory = self.get(vm.heap).default_factory().map(|v| v.clone_with_heap(vm.heap));
             match factory {
                 Some(factory) => {
-                    defer_drop!(factory, vm);
+                    guard!(factory, vm);
                     factory.py_repr_fmt(f, vm, heap_ids)?;
                 }
                 None => f.write_str("None")?,
@@ -1606,7 +1606,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Dict> {
     }
 
     fn py_delitem(&self, key: Value, vm: &mut VM<'h>) -> RunResult<()> {
-        defer_drop!(key, vm);
+        guard!(key, vm);
         if let Some((stored_key, value)) = self.pop(key, vm)? {
             [stored_key, value].drop_with(vm);
             Ok(())
@@ -1818,7 +1818,7 @@ fn dict_merge_from_value(dict: &mut Dict, other_value: Value, vm: &mut VM<'_>) -
             // Apply pairs into the target dict. A key whose `__hash__` raises
             // fails `set` midway, so the guard releases the pairs not yet applied.
             let pairs_iter = pairs.into_iter();
-            defer_drop_mut!(pairs_iter, vm);
+            guard_mut!(pairs_iter, vm);
             for (key, value) in pairs_iter {
                 let old_value = dict.set(key, value, vm)?;
                 old_value.drop_with(vm);
@@ -1861,7 +1861,7 @@ pub(crate) fn pairs_into_fresh_dict_bytes(len: usize) -> usize {
 /// [`unpack_update_pair`] for the errors a malformed item raises.
 fn dict_merge_from_iterable_pairs(dict: &mut Dict, iterable: Value, vm: &mut VM<'_>) -> RunResult<()> {
     let iter = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
-    defer_drop!(iter, vm);
+    guard!(iter, vm);
     let mut iter = iter.read(vm);
 
     let mut index = 0;
@@ -1884,7 +1884,7 @@ fn dict_merge_from_iterable_pairs(dict: &mut Dict, iterable: Value, vm: &mut VM<
 /// polling the time limit as it goes.
 fn unpack_update_pair(item: Value, index: usize, vm: &mut VM<'_>) -> RunResult<(Value, Value)> {
     let pair_iter = item.into_py_iter(vm)?.require_synchronous(vm)?;
-    defer_drop!(pair_iter, vm);
+    guard!(pair_iter, vm);
     let mut pair_iter = pair_iter.read(vm);
 
     let Some(key) = pair_iter.py_next(vm)? else {
@@ -1918,7 +1918,7 @@ fn unpack_update_pair(item: Value, index: usize, vm: &mut VM<'_>) -> RunResult<(
 /// correctly, then inserts each key-value pair into `dict`.
 fn dict_merge_from_kwargs(dict: &mut Dict, kwargs: KwargsValues, vm: &mut VM<'_>) -> RunResult<()> {
     let kwargs_iter = kwargs.into_iter();
-    defer_drop_mut!(kwargs_iter, vm);
+    guard_mut!(kwargs_iter, vm);
     for (key, value) in kwargs_iter {
         let old_value = dict.set(key, value, vm)?;
         old_value.drop_with(vm);
@@ -2199,7 +2199,7 @@ impl<'heap> PyAttrs<'heap> for PyDictImpl {
     #[pymethod(DunderContains)]
     fn __contains__<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let key = args.get_one_arg("dict.__contains__", vm.heap)?;
-        defer_drop!(key, vm);
+        guard!(key, vm);
         Ok(Value::Bool(this.contains_key(key, vm)?))
     }
 
@@ -2318,10 +2318,10 @@ impl<'heap> PyAttrs<'heap> for PyDictImpl {
         // for both `dict` and the inherited `defaultdict.fromkeys`.
         let (iterable, default) = args.get_one_two_args("fromkeys", vm.heap)?;
         let default = default.unwrap_or(Value::None);
-        defer_drop!(default, vm);
+        guard!(default, vm);
 
         let iter = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
-        defer_drop!(iter, vm);
+        guard!(iter, vm);
         let mut iter = iter.read(vm);
 
         let dict = Dict::new();
@@ -2359,7 +2359,7 @@ impl<'heap> PyAttrs<'heap> for PyDefaultDictImpl {
     #[pymethod(DunderMissing)]
     fn __missing__<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let key = args.get_one_arg("__missing__", vm.heap)?;
-        defer_drop!(key, vm);
+        guard!(key, vm);
         defaultdict_missing(this, key, vm)
     }
 }

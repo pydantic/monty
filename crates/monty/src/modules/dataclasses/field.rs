@@ -8,8 +8,8 @@ use std::fmt::Write;
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    guard,
     hash::{HashValue, identity_hash},
     heap::{ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead},
     intern::{StaticStrings, StringId},
@@ -293,9 +293,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DataclassField> {
                 this.name.is_some(),
             )
         };
-        defer_drop!(annotation, vm);
-        defer_drop!(default, vm);
-        defer_drop!(factory, vm);
+        guard!(annotation, vm);
+        guard!(default, vm);
+        guard!(factory, vm);
         f.write_str("Field(name=")?;
         name.as_ref().unwrap_or(&Value::None).py_repr_fmt(f, vm, heap_ids)?;
         f.write_str(",type=")?;

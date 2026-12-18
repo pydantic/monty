@@ -18,8 +18,8 @@ use sha2::{Digest, Sha512};
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
-    defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
+    guard,
     hash::{HashValue, hash_python_bytes, hash_python_str, identity_hash},
     heap::{HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput},
     intern::StaticStrings,
@@ -144,7 +144,7 @@ impl Random {
     /// leaves the instance unseeded until its first draw.
     pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         let RandomInitArgs { x } = RandomInitArgs::from_args(args, vm)?;
-        defer_drop!(x, vm);
+        guard!(x, vm);
         let random = if matches!(x, Value::None) {
             Self::default()
         } else {

@@ -15,9 +15,9 @@ use super::{Dict, LazyHeapSet, PyTrait, repr::repr_should_truncate};
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
-    defer_drop,
     dump_upgrade::names::StoredNames,
     exception_private::{ExcType, ExcTypeExt, RunResult},
+    guard,
     hash::HashValue,
     heap::{
         BorrowedHeapRead, BorrowedHeapReadMut, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem,
@@ -182,14 +182,14 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClass> {
                 return Ok((String::new(), None));
             };
             let key = key.clone_with_heap(vm.heap);
-            defer_drop!(key, vm);
+            guard!(key, vm);
             // Keys are strings in practice; render a non-string key (possible
             // in host-built attrs) via repr rather than fail.
             let key_str = if let Some(s) = key.as_str(vm) {
                 s.to_owned()
             } else {
                 let repr = key.py_repr(vm)?;
-                defer_drop!(repr, vm);
+                guard!(repr, vm);
                 repr.as_str(vm).expect("py_repr returns str").to_owned()
             };
             // The value is cloned only after the fallible key formatting, so a
@@ -253,7 +253,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClass> {
                 .get_by_str(method_name, vm.heap, vm.interns)
                 .map(|v| v.clone_with_heap(vm.heap))
             {
-                defer_drop!(callable, vm);
+                guard!(callable, vm);
                 vm.call_function(callable, args)
             } else {
                 // Attribute doesn't exist — use the class name (e.g., "Point") not "HostClass"
@@ -337,7 +337,7 @@ pub(crate) fn write_dataclass_repr<'h>(
         // Guarded before anything is written, so a formatter error on the name
         // cannot strand the value the callback just cloned.
         let (field_name, value) = field(i, &mut *vm)?;
-        defer_drop!(value, vm);
+        guard!(value, vm);
         f.write_str(&field_name)?;
         f.write_char('=')?;
         match value {
@@ -577,7 +577,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClassType> {
         {
             // An eager class attr is called as-is; `call_function` raises
             // `TypeError` if it is not callable.
-            defer_drop!(callable, vm);
+            guard!(callable, vm);
             vm.call_function(callable, args)
         } else {
             let error = ExcType::attribute_error_type(self.get(vm.heap).name(vm.heap, vm.interns), attr_str);

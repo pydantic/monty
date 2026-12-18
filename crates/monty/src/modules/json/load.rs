@@ -12,8 +12,8 @@ use super::{JsonStringCache, fp::FileTarget};
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
-    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    guard, guard_mut,
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput, HeapReader},
     intern::StaticStrings,
     os_dispatch::PostConversionEffect,
@@ -70,8 +70,8 @@ pub(super) fn call_loads(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         parse_constant,
     } = JsonLoadsArgs::from_args(args, vm)?;
     let hooks = [parse_float, parse_int, parse_constant];
-    defer_drop!(hooks, vm);
-    defer_drop_mut!(s, vm);
+    guard!(hooks, vm);
+    guard_mut!(s, vm);
     let bytes = json_input_bytes(s, vm)?;
     let [parse_float, parse_int, parse_constant] = hooks;
     let hooks = NumberHooks {
@@ -118,7 +118,7 @@ struct JsonLoadsArgs {
 /// its `read` attribute called synchronously.
 pub(super) fn call_load(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let JsonLoadArgs { fp } = JsonLoadArgs::from_args(args, vm)?;
-    defer_drop!(fp, vm);
+    guard!(fp, vm);
     match FileTarget::reader(fp, vm)? {
         FileTarget::OpenFile(file_id) => {
             let HeapReadOutput::OpenFile(mut file) = vm.heap.read(file_id) else {
@@ -134,7 +134,7 @@ pub(super) fn call_load(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResul
             parse_owned(text, vm).map(CallResult::Value)
         }
         FileTarget::Method(read) => {
-            defer_drop!(read, vm);
+            guard!(read, vm);
             let text = vm.evaluate_function(read, ArgValues::Empty)?;
             parse_owned(text, vm).map(CallResult::Value)
         }
@@ -150,7 +150,7 @@ pub(crate) fn apply_json_load(file_id: HeapId, result: Value, vm: &mut VM<'_>) -
 
 /// Parses what `fp.read()` returned, releasing it afterwards.
 fn parse_owned(text: Value, vm: &mut VM<'_>) -> RunResult<Value> {
-    defer_drop!(text, vm);
+    guard!(text, vm);
     let bytes = json_input_bytes(text, vm)?;
     parse_json_bytes(&bytes, &NumberHooks::default(), vm)
 }

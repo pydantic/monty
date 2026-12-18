@@ -11,9 +11,9 @@ use super::fp::FileTarget;
 use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, ContainsVM, VM},
-    defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     fstring::FormatFloat,
+    guard, guard_mut,
     heap::{ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapRead, HeapReader},
     py_value::PyValue,
     sorting::{apply_permutation, sort_indices},
@@ -158,7 +158,7 @@ impl EncoderChecks {
 
 /// The encoder keyword arguments as bound by [`JsonDumpsArgs`] / [`JsonDumpArgs`],
 /// before [`JsonDumpsConfig::from_kwargs`] coerces them. Callers hold it under
-/// `defer_drop!` so a coercion error part-way through releases every field.
+/// `guard!` so a coercion error part-way through releases every field.
 struct EncoderKwargs {
     indent: Value,
     sort_keys: Value,
@@ -202,7 +202,7 @@ pub(super) fn call_dumps(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         default_fn,
     } = JsonDumpsArgs::from_args(args, vm)?;
     // `obj` outlives kwarg processing: an early error below must not leak it.
-    defer_drop!(obj, vm);
+    guard!(obj, vm);
     let kwargs = EncoderKwargs {
         indent,
         sort_keys,
@@ -212,7 +212,7 @@ pub(super) fn call_dumps(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         skipkeys,
         default_fn,
     };
-    defer_drop!(kwargs, vm);
+    guard!(kwargs, vm);
     let config = JsonDumpsConfig::from_kwargs(kwargs, obj, false, vm)?;
     let output = encode(obj, &config, kwargs, vm)?;
     Ok(Value::from_str(output, vm.heap))
@@ -239,8 +239,8 @@ pub(super) fn call_dump(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResul
         skipkeys,
         default_fn,
     } = JsonDumpArgs::from_args(args, vm)?;
-    defer_drop!(obj, vm);
-    defer_drop!(fp, vm);
+    guard!(obj, vm);
+    guard!(fp, vm);
     let kwargs = EncoderKwargs {
         indent,
         sort_keys,
@@ -250,7 +250,7 @@ pub(super) fn call_dump(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResul
         skipkeys,
         default_fn,
     };
-    defer_drop!(kwargs, vm);
+    guard!(kwargs, vm);
     let config = JsonDumpsConfig::from_kwargs(kwargs, obj, true, vm)?;
 
     let early_target = if is_container(obj, vm) {
@@ -468,7 +468,7 @@ struct Encoder<'a, 'h> {
     vm: &'a mut VM<'h>,
 }
 
-/// Lets the encoder participate in the `DropGuard` / [`defer_drop_mut!`]
+/// Lets the encoder participate in the `DropGuard` / [`guard_mut!`]
 /// pattern: passing the encoder as the "heap" argument re-borrows the whole
 /// encoder (including its `vm`) into the guard, which is exactly what we need
 /// so the rebound iter and the rebound encoder share a lifetime.
@@ -487,7 +487,7 @@ impl ContainsHeap for Encoder<'_, '_> {
 }
 
 /// Lets a [`RecursionToken`](crate::bytecode::RecursionToken) (and the container
-/// iterators that hold one) be released through the encoder via `defer_drop!`,
+/// iterators that hold one) be released through the encoder via `guard!`,
 /// reaching the VM-side recursion counter while the encoder itself stays borrowable.
 impl<'h> ContainsVM<'h> for Encoder<'_, 'h> {
     fn vm(&mut self) -> &mut VM<'h> {
@@ -513,7 +513,7 @@ impl<'h> Encoder<'_, 'h> {
             }
             PyValue::List(list) => self.with_entered_container(list.id(), |enc| {
                 let iter = list.iter(enc.vm)?;
-                defer_drop_mut!(iter, enc);
+                guard_mut!(iter, enc);
                 enc.serialize_array(depth, |enc, depth, index| {
                     if let Some(item) = iter.next(enc.vm)? {
                         enc.serialize_array_item(item, depth, index)?;
@@ -525,7 +525,7 @@ impl<'h> Encoder<'_, 'h> {
             }),
             PyValue::Tuple(tuple) => self.with_entered_container(tuple.id(), |enc| {
                 let iter = tuple.iter(enc.vm)?;
-                defer_drop_mut!(iter, enc);
+                guard_mut!(iter, enc);
                 enc.serialize_array(depth, |enc, depth, index| {
                     if let Some(item) = iter.next(enc.vm)? {
                         enc.serialize_array_item(item, depth, index)?;
@@ -543,11 +543,11 @@ impl<'h> Encoder<'_, 'h> {
                 };
                 let entries = self.collect_dict_entries(&dict);
                 let this = self;
-                defer_drop_mut!(entries, this);
+                guard_mut!(entries, this);
                 // Need to explicitly acquire a recursion token for the dict as we don't go
                 // via the default dict iterator.
                 let token = this.vm.recursion_token()?;
-                defer_drop!(token, this);
+                guard!(token, this);
                 this.with_entered_container(dict.id(), |enc| enc.serialize_dict(entries, depth, sort_keys))
             }
             _ => self.serialize_fallback(value, depth),
@@ -574,11 +574,11 @@ impl<'h> Encoder<'_, 'h> {
             .vm
             .evaluate_function(&self.kwargs.default_fn, ArgValues::One(argument))?;
         let this = self;
-        defer_drop!(replacement, this);
+        guard!(replacement, this);
         // A `default` that keeps returning fresh unserializable values recurses
         // without ever repeating a container, so the recursion limit bounds it.
         let token = this.vm.recursion_token()?;
-        defer_drop!(token, this);
+        guard!(token, this);
         this.serialize_value(replacement, depth)
     }
 
@@ -771,7 +771,7 @@ fn not_serializable(value: &Value, vm: &VM<'_>) -> RunError {
 fn sort_dict_entries(entries: &mut Vec<(Value, Value)>, vm: &mut VM<'_>) -> RunResult<()> {
     let mut indices: Vec<usize> = (0..entries.len()).collect();
     let compare_values: Vec<Value> = entries.iter().map(|(key, _)| key.clone_with_heap(vm)).collect();
-    defer_drop!(compare_values, vm);
+    guard!(compare_values, vm);
     sort_indices(&mut indices, compare_values.as_slice(), false, vm)?;
     apply_permutation(entries.as_mut_slice(), &mut indices);
     Ok(())

@@ -5,8 +5,8 @@ use monty_types::ExcType;
 use crate::{
     args::ArgValues,
     bytecode::VM,
-    defer_drop,
     exception_private::{ExcTypeExt, RunResult},
+    guard,
     value::Value,
 };
 
@@ -19,7 +19,7 @@ use crate::{
 /// Signature: `callable(obj, /)`
 pub fn builtin_callable(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let positional = args.into_pos_only("callable", vm.heap)?;
-    defer_drop!(positional, vm);
+    guard!(positional, vm);
 
     let object = match positional.as_slice() {
         [object] => object,
