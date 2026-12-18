@@ -357,8 +357,6 @@ mod tests {
         }
     }
 
-    // Thousands of scans over strings up to 128 KiB take about two hours under miri.
-    // The code under test has no `unsafe`, so miri has nothing to check here.
     #[test]
     #[cfg_attr(miri, ignore = "too slow under miri and exercises no unsafe code")]
     fn random_backward_and_inverse_offsets() {
