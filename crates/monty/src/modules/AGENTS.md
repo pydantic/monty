@@ -113,9 +113,11 @@ normalize_with(form, args.unistr.as_str(vm), vm.heap)
 - Field names that aren't single ASCII chars need a `StaticStrings` variant
     (in `crate::intern`) for kwarg matching — add one, or point
     `static_string = "ExistingVariant"` at an existing one.
-- `Value` / `StrArg` / `Option<Value>` fields hold heap references: bind
-    them with `guard!` in the body, or otherwise guarantee
-    `drop_with` on every path.
+- `Value`, `StrArg` and `Option<Value>` fields hold heap references. Use
+    `guard!` for shared access and `guard_mut!` to mutate fields or transfer
+    ownership with `.take()`. The caller must transfer or release the taken
+    value on every path. Without a guard, ensure `drop_with` runs on every
+    path for each field the handler still owns.
 - `varargs` fields must be `Vec<Value>`; convert elements in the body.
 
 ### 4. Tests and docs

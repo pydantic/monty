@@ -24,8 +24,8 @@ use crate::{
     types::{ExtFunction, HostClassType, TimeZone, Tuple, TypeRef, decimal::py_context::DecimalSlot},
     value::Value,
 };
-// Re-export items moved to `heap_traits` so that `crate::heap::DropGuard` etc. continue
-// to resolve (used by the `defer_drop!` macros and throughout the codebase).
+// Re-export the heap traits and `DropGuard` here so `guard!` and `guard_mut!`
+// can refer to `crate::heap::DropGuard`.
 pub(crate) use crate::{
     heap_data::HeapData,
     heap_traits::{ContainsHeap, DropGuard, DropWithContext, HeapItem},
@@ -146,9 +146,9 @@ impl<'a> HeapReader<'a> {
     ///
     /// This is the low-level release operation for an owned raw `HeapId`. Ordinary
     /// control flow should instead keep local ownership in `Value::Ref` and use
-    /// `defer_drop!` or `DropGuard`. Heap-stored owners declare child references in
-    /// `HeapItem::py_dec_ref_ids`; direct calls are appropriate in cleanup for other
-    /// structures that own raw IDs.
+    /// `guard!`, `guard_mut!` or `DropGuard`. Heap-stored owners declare child
+    /// references in `HeapItem::py_dec_ref_ids`. Other structures that own raw IDs
+    /// can call this method directly during cleanup.
     ///
     /// Uses an iterative work stack instead of recursion to avoid Rust stack overflow
     /// when freeing deeply nested containers (e.g., a list nested 10,000 levels deep).
