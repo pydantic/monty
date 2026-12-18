@@ -19,7 +19,7 @@
 (root / 'lazy_pkg' / '__init__.py').write_text("from events import log\nlog.append('pkg')\nlazy from . import child\n")
 (root / 'lazy_pkg' / 'first.py').write_text("from events import log\nlog.append('first')\nvalue = 41\n")
 (root / 'lazy_pkg' / 'second.py').write_text("from events import log\nlog.append('second')\nvalue = 42\n")
-(root / 'lazy_pkg' / 'relative.py').write_text('lazy from .relative_target import value\n')
+(root / 'lazy_pkg' / 'relative.py').write_text('lazy from .relative_target import value\nlazy from .missing import x\n')
 (root / 'lazy_pkg' / 'relative_target.py').write_text("from events import log\nlog.append('relative')\nvalue = 44\n")
 (root / 'lazy_pkg' / 'child.py').write_text("from events import log\nlog.append('child')\nvalue = 43\n")
 (root / 'lazy_attrs.py').write_text('lazy from lazy_tools import read, add, combine\nlazy from unused import fail\n')
@@ -165,9 +165,12 @@ assert events.log == ['pkg', 'first', 'second']
 lazy import lazy_pkg.first as leaf
 
 assert leaf is first
+import lazy_pkg as pkg
 from lazy_pkg import relative
 
 assert events.log.count('relative') == 0
+assert getattr(pkg, 'missing', None) is None
+assert pkg.relative_target.value == 44
 assert relative.value == 44
 assert events.log == ['pkg', 'first', 'second', 'relative']
 

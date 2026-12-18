@@ -5,6 +5,8 @@ use std::{
     iter, mem,
 };
 
+use monty_types::is_identifier;
+
 use super::{CallFrame, CallResult, FrameGlobals, FrameNamespace, FrameResult, Opcode, VM, function_namespace};
 use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
@@ -20,6 +22,9 @@ use crate::{
 pub(crate) struct LazyImports {
     /// Dotted imports require these children to be modules.
     children: BTreeMap<(StringId, StringId), StringId>,
+    /// Module paths implied by `from` imports; a finder miss is an attribute miss.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    from_children: BTreeSet<(StringId, StringId)>,
     targets: BTreeMap<String, PendingTargets>,
 }
 
@@ -37,6 +42,11 @@ impl PendingTargets {
 }
 
 impl LazyImports {
+    /// Whether a module read can skip all lazy import bookkeeping.
+    fn has_no_targets(&self) -> bool {
+        self.children.is_empty() && self.from_children.is_empty() && self.targets.is_empty()
+    }
+
     /// Clears one target without disturbing other declarations for the same module.
     fn remove_target(&mut self, module: &str, attribute: Option<StringId>) {
         if let Some(targets) = self.targets.get_mut(module) {
@@ -88,9 +98,7 @@ impl<'h> VM<'h> {
     /// Probes for a pending child only after ordinary module attribute lookup misses.
     pub(crate) fn resolve_lazy_child(&mut self, id: HeapId, attr: &PyStr<'h>) -> RunResult<Option<CallResult>> {
         // `LoadAttrImport` has its own eager submodule fallback and error handling.
-        if (self.lazy_imports.children.is_empty() && self.lazy_imports.targets.is_empty())
-            || self.suspended_import_from().is_some()
-        {
+        if self.lazy_imports.has_no_targets() || self.suspended_import_from().is_some() {
             return Ok(None);
         }
         let HeapData::Module(parent) = self.heap.get(id) else {
@@ -100,12 +108,12 @@ impl<'h> VM<'h> {
         let Some(child_id) = self.interns.get_string_id_by_name(attr.as_str(self)) else {
             return Ok(None);
         };
-        let path = self
+        let key = self
             .interns
             .get_string_id_by_name(name)
-            .and_then(|parent| self.lazy_imports.children.get(&(parent, child_id)).copied());
-        if let Some(path) = path {
-            let path = self.interns.get_str(path);
+            .map(|parent| (parent, child_id));
+        if let Some(path) = key.and_then(|key| self.lazy_imports.children.get(&key)) {
+            let path = self.interns.get_str(*path);
             let native = parent.id().is_none();
             self.import_lazy_submodule(id, path)
                 .unwrap_or_else(|| {
@@ -114,11 +122,12 @@ impl<'h> VM<'h> {
                 })
                 .map(Some)
         } else if parent.namespace().is_some()
-            && self
-                .lazy_imports
-                .targets
-                .get(name)
-                .is_some_and(|targets| targets.attributes.contains(&child_id))
+            && (key.is_some_and(|key| self.lazy_imports.from_children.contains(&key))
+                || self
+                    .lazy_imports
+                    .targets
+                    .get(name)
+                    .is_some_and(|targets| targets.attributes.contains(&child_id)))
         {
             self.probe_lazy_submodule(id, self.interns.get_str(child_id))
         } else {
@@ -128,8 +137,10 @@ impl<'h> VM<'h> {
 
     /// Whether this module still has a deferred attribute on its parent package.
     pub(super) fn is_pending_lazy_child(&self, name: &str) -> bool {
-        !self.lazy_imports.children.is_empty()
-            && child_key(name, self.interns).is_some_and(|key| self.lazy_imports.children.contains_key(&key))
+        (!self.lazy_imports.children.is_empty() || !self.lazy_imports.from_children.is_empty())
+            && child_key(name, self.interns).is_some_and(|key| {
+                self.lazy_imports.children.contains_key(&key) || self.lazy_imports.from_children.contains(&key)
+            })
     }
 
     /// A non-package loaded through a deferred attribute cannot in turn defer a descendant.
@@ -153,7 +164,7 @@ impl<'h> VM<'h> {
 
     /// A loaded child satisfies both `import pkg.child` and `from pkg import child` targets.
     pub(super) fn finish_lazy_module(&mut self, name: &str) {
-        if self.lazy_imports.children.is_empty() && self.lazy_imports.targets.is_empty() {
+        if self.lazy_imports.has_no_targets() {
             return;
         }
         self.lazy_imports.remove_target(name, None);
@@ -161,10 +172,9 @@ impl<'h> VM<'h> {
             && let Some(child_id) = self.interns.get_string_id_by_name(child)
         {
             self.lazy_imports.remove_target(parent, Some(child_id));
-            if !self.lazy_imports.children.is_empty()
-                && let Some(parent_id) = self.interns.get_string_id_by_name(parent)
-            {
+            if let Some(parent_id) = self.interns.get_string_id_by_name(parent) {
                 self.lazy_imports.children.remove(&(parent_id, child_id));
+                self.lazy_imports.from_children.remove(&(parent_id, child_id));
             }
         }
     }
@@ -233,27 +243,7 @@ impl<'h> VM<'h> {
         let Some(module) = self.lazy_target_module(spec)? else {
             return Ok(());
         };
-        if !self.interns.get_str(spec.module).starts_with('.') {
-            let path = module.as_str();
-            for prefix in path
-                .match_indices('.')
-                .skip(1)
-                .map(|(end, _)| &path[..end])
-                .chain(iter::once(path))
-            {
-                if self.loaded_lazy_module(prefix).is_none()
-                    && let Some(key) = child_key(prefix, self.interns)
-                    && !self.lazy_imports.children.contains_key(&key)
-                {
-                    self.heap.tracker().check_allocation(64)?;
-                    let id = self
-                        .interns
-                        .get_string_id_by_name(prefix)
-                        .expect("compiled submodule path");
-                    self.lazy_imports.children.insert(key, id);
-                }
-            }
-        }
+        self.register_lazy_children(spec, &module)?;
         if !self.lazy_target_loaded(&module, spec.attribute) {
             self.heap.tracker().check_allocation(128)?;
             let targets = self.lazy_imports.targets.entry(module).or_default();
@@ -264,6 +254,52 @@ impl<'h> VM<'h> {
             }
         }
         Ok(())
+    }
+
+    /// Indexes each unloaded prefix on its parent. Relative paths may need new string IDs.
+    fn register_lazy_children(&mut self, spec: &LazyImportSpec, module: &str) -> RunResult<()> {
+        let relative = self.interns.get_str(spec.module).starts_with('.');
+        if relative && !module.split('.').all(is_identifier) {
+            // A dynamic __package__ can be invalid. Leave its error to the resolver.
+            return Ok(());
+        }
+        let mut path = module;
+        for i in 0.. {
+            let Some((parent, child)) = path.rsplit_once('.') else {
+                break;
+            };
+            self.heap.tracker().check_time_every(i)?;
+            if self.loaded_lazy_module(path).is_none() {
+                if spec.attribute.is_some() {
+                    let key = (self.lazy_name_id(parent)?, self.lazy_name_id(child)?);
+                    if !self.lazy_imports.from_children.contains(&key) {
+                        self.heap.tracker().check_allocation(64)?;
+                        self.lazy_imports.from_children.insert(key);
+                    }
+                } else if let Some(key) = child_key(path, self.interns)
+                    && !self.lazy_imports.children.contains_key(&key)
+                {
+                    self.heap.tracker().check_allocation(64)?;
+                    let id = self
+                        .interns
+                        .get_string_id_by_name(path)
+                        .expect("compiled submodule path");
+                    self.lazy_imports.children.insert(key, id);
+                }
+            }
+            path = parent;
+        }
+        Ok(())
+    }
+
+    /// Interns a resolved package component that may not appear in the source.
+    fn lazy_name_id(&self, name: &str) -> RunResult<StringId> {
+        if let Some(id) = self.interns.get_string_id_by_name(name) {
+            Ok(id)
+        } else {
+            self.heap.tracker().check_allocation(name.len().saturating_add(64))?;
+            Ok(self.interns.intern_runtime(name))
+        }
     }
 
     /// A relative target may have no package. Leave its error for the first use.

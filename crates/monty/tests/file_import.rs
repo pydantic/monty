@@ -197,7 +197,8 @@ fn a_lazy_binding_survives_idle_and_suspended_dumps_and_retries() {
 fn lazy_dotted_children_survive_dumps_and_resolve_separately() {
     let files = &[
         ("/proj/tree/__init__.py", ""),
-        ("/proj/tree/left.py", "value = 42\n"),
+        ("/proj/tree/left.py", "from dependency import value\n"),
+        ("/proj/dependency.py", "value = 42\n"),
         ("/proj/tree/right.py", "value = 43\n"),
         ("/proj/tree/third.py", "value = 44\n"),
     ];
@@ -219,7 +220,11 @@ fn lazy_dotted_children_survive_dumps_and_resolve_separately() {
     assert_eq!(left.unwrap(), MontyObject::int(42));
     assert_eq!(
         asked(&imports),
-        [("tree", vec!["/proj"]), ("tree.left", vec!["/proj/tree"])]
+        [
+            ("tree", vec!["/proj"]),
+            ("tree.left", vec!["/proj/tree"]),
+            ("dependency", vec!["/proj"]),
+        ]
     );
 
     imports.clear();
@@ -241,6 +246,37 @@ fn lazy_dotted_children_survive_dumps_and_resolve_separately() {
     );
     assert_eq!(third.unwrap(), MontyObject::int(44));
     assert_eq!(asked(&imports), [("tree.third", vec!["/proj/tree"])]);
+}
+
+#[test]
+fn a_host_answer_is_bound_on_the_parent_of_a_deferred_child() {
+    for declaration in [
+        "lazy import tree.child as deferred",
+        "lazy from tree import child as deferred",
+    ] {
+        let code = format!(
+            "{declaration}\nimport sys\nimport tree\nassert 'tree.child' in sys.lazy_modules\n\
+             child = tree.child\nassert 'tree.child' not in sys.lazy_modules\n\
+             assert 'tree.child' not in sys.modules\nchild is tree.child"
+        );
+        let parent = first_import(&code);
+        let ReplProgress::OsCall(child) = parent
+            .resume(module_file("/proj/tree/__init__.py", ""), PrintWriter::Stdout)
+            .unwrap()
+        else {
+            panic!("expected a child import");
+        };
+        assert!(matches!(&child.function_call, OsFunctionCall::Import(args) if args.module == "tree.child"));
+        let ReplProgress::OsCall(child) = round_trip(ReplProgress::OsCall(child)) else {
+            unreachable!("a dump restores the same suspension");
+        };
+        let value = MontyObject::module("tree.child", MontyUuid::from_u128(100), []);
+        let progress = child.resume(value, PrintWriter::Stdout).unwrap();
+        assert_eq!(
+            progress.into_complete().map(|(_, value)| value),
+            Some(MontyObject::bool(true))
+        );
+    }
 }
 
 #[test]

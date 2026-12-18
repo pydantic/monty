@@ -28,7 +28,7 @@ use crate::{
     builtins::eval_exec::{SnippetSource, compile_and_push},
     bytecode::CallResult,
     exception_private::{ExcTypeExt, ExceptionRaise, RunError, RunResult, SimpleException},
-    heap::{DropWithContext, HeapData, HeapId, HeapReadOutput},
+    heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     intern::{StaticStrings, StringId},
     modules::{
         StandardLib,
@@ -88,6 +88,11 @@ impl PendingImport {
             name,
             on_miss: OnMiss::ModuleNotFound,
         }
+    }
+
+    /// Whether the result must become an attribute on the file package.
+    fn binds_lazy_child(&self) -> bool {
+        matches!(self.on_miss, OnMiss::LazySubmodule | OnMiss::AttributeError)
     }
 
     /// Suspends with the `import` call for this module, searching `search_path`.
@@ -279,7 +284,7 @@ impl VM<'_> {
                     self.check_lazy_descendant(&name, id)?;
                 }
                 // A failed descendant check can leave a cached module not yet bound on its parent.
-                self.publish_submodule(&name, id)?;
+                self.publish_file_submodule(&name, id)?;
             }
             self.heap.inc_ref(id);
             Ok(CallResult::Value(Value::Ref(id)))
@@ -317,7 +322,13 @@ impl VM<'_> {
         eager_call_id: Option<u32>,
     ) -> Result<FrameExit, RunError> {
         match (result, eager_call_id) {
-            (ExtFunctionResult::Return(obj), None) => self.resume(obj),
+            (ExtFunctionResult::Return(obj), None) => {
+                if pending.binds_lazy_child() {
+                    // drop-lint: ignore drop std::option::Option<os_dispatch::PendingEffect> -- take_pending_import emptied the slot.
+                    self.pending_effect = Some(PendingEffect::Import(pending));
+                }
+                self.resume(obj)
+            }
             (ExtFunctionResult::ModuleFile(file), None) => {
                 self.resume_import_file(&pending.name, file, matches!(pending.on_miss, OnMiss::LazySubmodule))
             }
@@ -364,11 +375,32 @@ impl VM<'_> {
         if lazy_child {
             self.check_lazy_descendant(&name, module)?;
         }
-        self.publish_submodule(&name, module)
+        self.publish_file_submodule(&name, module)
+    }
+
+    /// Binds a host answer on the parent without adding it to the module cache.
+    pub(super) fn finish_host_import(&mut self, pending: &PendingImport, value: Value) -> RunResult<Value> {
+        let mut guard = DropGuard::new(value, self);
+        let (value, vm) = guard.as_parts_mut();
+        if matches!(pending.on_miss, OnMiss::LazySubmodule)
+            && let Some(id) = value.ref_id()
+        {
+            vm.check_lazy_descendant(&pending.name, id)?;
+        }
+        vm.publish_submodule(&pending.name, |vm| value.clone_with_heap(vm.heap))?;
+        Ok(guard.into_inner())
+    }
+
+    /// Publishes a cached file module without taking its cache reference.
+    fn publish_file_submodule(&mut self, name: &str, module: HeapId) -> RunResult<()> {
+        self.publish_submodule(name, |vm| {
+            vm.heap.inc_ref(module);
+            Value::Ref(module)
+        })
     }
 
     /// Publishes a loaded child on its parent and clears its pending targets.
-    fn publish_submodule(&mut self, name: &str, module: HeapId) -> RunResult<()> {
+    fn publish_submodule(&mut self, name: &str, value: impl FnOnce(&Self) -> Value) -> RunResult<()> {
         self.finish_lazy_module(name);
         let Some((parent_name, leaf)) = name.rsplit_once('.') else {
             return Ok(());
@@ -381,11 +413,11 @@ impl VM<'_> {
             return Ok(());
         };
         let key = Value::from_str(leaf, self.heap);
-        self.heap.inc_ref(module);
+        let value = value(self);
         let HeapReadOutput::Dict(dict) = self.heap.read(namespace) else {
             unreachable!("a file module's namespace is a dict")
         };
-        let old = dict.set(key, Value::Ref(module), self)?;
+        let old = dict.set(key, value, self)?;
         old.drop_with(self);
         Ok(())
     }

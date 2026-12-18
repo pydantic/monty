@@ -2367,12 +2367,17 @@ impl<'h> VM<'h> {
             Some(PendingEffect::Post(PostConversionEffect::ClockReading { reading })) => {
                 apply_clock_reading(reading, value, self)
             }
+            Some(PendingEffect::Import(pending)) => {
+                self.heap.tracker().on_execution_start();
+                let result = self.finish_host_import(&pending, value);
+                self.heap.tracker().on_execution_stop();
+                result
+            }
             // The sleeps were answered above; any pre-conversion effect was consumed.
             Some(
                 PendingEffect::Post(PostConversionEffect::DiscardResult | PostConversionEffect::SleepResult { .. })
                 | PendingEffect::Pre(_)
-                | PendingEffect::Scan(_)
-                | PendingEffect::Import(_),
+                | PendingEffect::Scan(_),
             )
             | None => Ok(value),
             // drop-lint: ignore drop os_dispatch::PendingEffect — TODO: triage refcount finding.
