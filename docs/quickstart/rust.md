@@ -155,7 +155,7 @@ A suspension the server named a span for carries it as `traceparent` on the `Tur
 
 [`Checkout::dump`](../api/rust/monty-pool.md#checkout) and [`Checkout::restore`](../api/rust/monty-pool.md#checkout) snapshot and restore a session, including onto a different worker or machine.
 Restore only unmodified snapshots whose provenance and integrity the caller has established;
-see [snapshot security](../security.md#deserializing-snapshots).
+see [snapshot security](../security/architecture.md#deserializing-snapshots).
 
 ### What the pool adds over in-process execution
 
@@ -216,7 +216,7 @@ finds none dials for itself.
 The pool calls `pre_warm_metadata` for each one it dials, and a checkout takes one only if it was dialed with that
 checkout's `CheckoutOptions::metadata`; otherwise it closes the ready sessions unused and dials for itself.
 Leave `pre_warm` at 0 when one pool's checkouts send different metadata, such as per-user credentials.
-See [the security model](../security.md#remote-workers) before using it.
+See [the security model](../security/architecture.md#remote-workers) before using it.
 
 ### Host decode budget
 
@@ -337,7 +337,7 @@ let result = runner.run(vec![], ResourceTracker::default(), PrintWriter::Stdout)
 assert_eq!(result, MontyObject::tuple([MontyObject::int(2023), MontyObject::float(0.6394267984578837)]));
 ```
 
-Every pool session takes the same struct as `ReplConfig::os_policy` (see [the clock](../security.md#the-clock)).
+Every pool session takes the same struct as `ReplConfig::os_policy` (see [the clock](../security/architecture.md#the-clock)).
 A loaded dump keeps the policy it was taken under; call `MontyRepl::set_os_policy`, or `ReplProgress::set_os_policy`
 for a suspended dump, to apply your own, as pool workers do with the restoring checkout's policy.
 `os.urandom()` is the one call with no in-process answer: under `run` it raises `NotImplementedError`, under `start`
@@ -432,7 +432,7 @@ The free function `monty::dump` serializes a session — idle between feeds ([`S
 [`Dump::load`](../api/rust/monty.md#dump) restores it, in the same process or a different one.
 Both this method and direct serde deserialization require unmodified bytes from a trusted, compatible Monty producer.
 The caller must establish provenance and integrity; invalid snapshots have no correctness or availability guarantees.
-See [snapshot security](../security.md#deserializing-snapshots).
+See [snapshot security](../security/architecture.md#deserializing-snapshots).
 
 ```rust
 use monty::{Dump, MontyRepl, Session, SessionRef, dump};

@@ -131,7 +131,7 @@ classes defined in Python and `object` (see [classes.md](classes.md#inheritance)
 
 ## Reading the clock
 
-The [session clock](../security.md#the-clock) has separate `datetime` and `timezone` settings.
+The [session clock](../security/architecture.md#the-clock) has separate `datetime` and `timezone` settings.
 The `time` module's wall clocks share the `datetime` source, and its conversion functions the `timezone`
 (see [time.md](time.md)).
 
