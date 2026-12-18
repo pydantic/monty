@@ -7,6 +7,7 @@ use monty_macros::pyattrs;
 use crate::{
     args::{ArgValues, FromArgs, StrArg},
     bytecode::{CallResult, VM},
+    comparison::{RichCompareOp, compare_bytes},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     heap::{
@@ -18,7 +19,7 @@ use crate::{
     py_attrs::PyAttrs,
     py_value::PyValue,
     types::{
-        BytesIterator, CmpOrder, LazyHeapSet, PyTrait, Slice, Type, TypeRef,
+        BytesIterator, LazyHeapSet, PyTrait, Slice, Type, TypeRef,
         bytes::{
             ByteSequence, byte_value, bytes_fromhex, bytes_maketrans, bytes_repr_fmt, collect_iterator, copy_buffer,
             encode_text, fill_repeated, try_bytes_from_size,
@@ -280,10 +281,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ByteArray> {
         Ok(eq_bytes(self.get(vm.heap).as_slice(), other, vm))
     }
 
-    fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
-        Ok(CmpOrder::Ordered(
-            self.get(vm.heap).as_slice().cmp(other.get(vm.heap).as_slice()),
-        ))
+    fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        Ok(compare_bytes(self.get(vm.heap).as_slice(), other, op, vm))
     }
 
     fn py_mod_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {

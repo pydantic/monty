@@ -22,14 +22,14 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 use crate::{
     args::{ArgValues, FromArgs, FromValue, FromValueFail},
     bytecode::{CallResult, VM},
+    comparison::RichCompareOp,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     hash::HashValue,
     heap::{Heap, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
     intern::StaticStrings,
     py_attrs::PyAttrs,
     types::{
-        CmpOrder, LazyHeapSet, PyTrait, Tuple, Type, TypeRef, date, datetime, long_int, numeric::float_exact_ratio,
-        str::PyStr,
+        LazyHeapSet, PyTrait, Tuple, Type, TypeRef, date, datetime, long_int, numeric::float_exact_ratio, str::PyStr,
     },
     value::Value,
 };
@@ -445,10 +445,14 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TimeDelta> {
         Ok(Some(HashValue::new(hasher.finish())))
     }
 
-    fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
-        Ok(CmpOrder::Ordered(
-            total_microseconds(self.get(vm.heap)).cmp(&total_microseconds(other.get(vm.heap))),
-        ))
+    fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        if let Some(HeapReadOutput::TimeDelta(other)) = other.read_heap(vm) {
+            Ok(op.apply(Some(
+                total_microseconds(self.get(vm.heap)).cmp(&total_microseconds(other.get(vm.heap))),
+            )))
+        } else {
+            Ok(Value::NotImplemented)
+        }
     }
 
     fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {

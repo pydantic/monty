@@ -15,15 +15,14 @@ mod timsort;
 use std::cmp::Ordering;
 
 use smallvec::SmallVec;
-use timsort::{SortAborted, sort_short, timsort};
+use timsort::{SortAborted, SortContext, sort_short, timsort};
 
 use crate::{
     args::{ArgValues, FromArgs, LaxBool},
     bytecode::VM,
     defer_drop, defer_drop_mut,
-    exception_private::{RunError, RunResult},
-    expressions::CmpOperator,
-    types::{CmpOrder, PyTrait, long_int::i64_cmp_f64},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    types::long_int::i64_cmp_f64,
     value::Value,
 };
 
@@ -74,7 +73,7 @@ pub fn sort_values(values: &mut [Value], key_fn: Option<&Value>, reverse: bool, 
             let item = item.clone_with_heap(vm);
             keys.push(vm.evaluate_function(f, ArgValues::One(item))?);
         }
-        let mut indices = identity_permutation(values.len());
+        let mut indices = identity_permutation(values.len(), vm)?;
         let result = sort_indices(&mut indices, keys, reverse, vm);
         apply_permutation(values, &mut indices);
         result
@@ -92,7 +91,7 @@ pub fn sort_values(values: &mut [Value], key_fn: Option<&Value>, reverse: bool, 
             cmp.finish(sorted)
         })
     } else {
-        let mut indices = identity_permutation(values.len());
+        let mut indices = identity_permutation(values.len(), vm)?;
         let result = sort_indices(&mut indices, values, reverse, vm);
         apply_permutation(values, &mut indices);
         result
@@ -122,12 +121,15 @@ pub fn sort_indices_by<'h>(
     indices: &mut [usize],
     reverse: bool,
     vm: &mut VM<'h>,
-    mut lt: impl FnMut(usize, usize, &mut VM<'h>) -> RunResult<bool>,
+    lt: impl FnMut(usize, usize, &mut VM<'h>) -> RunResult<bool>,
 ) -> RunResult<()> {
     with_reversal(indices, reverse, |indices| {
-        let mut cmp = Comparer::new(vm);
-        let sorted = timsort(indices, |a, b| cmp.lt(|vm| lt(a, b, vm)));
-        cmp.finish(sorted)
+        let mut context = IndexSort {
+            cmp: Comparer::new(vm),
+            lt,
+        };
+        let sorted = timsort(indices, &mut context);
+        context.cmp.finish(sorted)
     })
 }
 
@@ -135,8 +137,15 @@ pub fn sort_indices_by<'h>(
 const SHORT_SORT_LEN: usize = 64;
 
 /// The ids `0..len` in order, the starting point of an index sort; inline for the short lists most sorts see.
-fn identity_permutation(len: usize) -> SmallVec<[usize; 32]> {
-    (0..len).collect()
+fn identity_permutation(len: usize, vm: &VM<'_>) -> RunResult<SmallVec<[usize; 32]>> {
+    if len > 32 {
+        vm.heap
+            .tracker()
+            .check_allocation(len.saturating_mul(size_of::<usize>()))?;
+    }
+    let mut indices = SmallVec::with_capacity(len);
+    indices.extend(0..len);
+    Ok(indices)
 }
 
 /// Runs `sort` with `items` reversed before and after when `reverse` is set, which is how CPython sorts in reverse
@@ -197,6 +206,37 @@ impl TotalOrder {
     }
 }
 
+/// The VM state shared by index comparisons and merge scratch growth.
+struct IndexSort<'v, 'h, F> {
+    cmp: Comparer<'v, 'h>,
+    lt: F,
+}
+
+impl<'h, F: FnMut(usize, usize, &mut VM<'h>) -> RunResult<bool>> SortContext for IndexSort<'_, 'h, F> {
+    fn lt(&mut self, a: usize, b: usize) -> Result<bool, SortAborted> {
+        self.cmp.lt(|vm| (self.lt)(a, b, vm))
+    }
+
+    fn grow_scratch(&mut self, scratch: &mut Vec<usize>, len: usize) -> Result<(), SortAborted> {
+        let cap = scratch.capacity();
+        let target = len.max(cap.saturating_mul(2));
+        let bytes = (target - cap).saturating_mul(size_of::<usize>());
+        let result = self
+            .cmp
+            .vm
+            .heap
+            .tracker()
+            .check_allocation(bytes)
+            .map_err(Into::into)
+            .and_then(|()| {
+                scratch
+                    .try_reserve_exact(target - scratch.len())
+                    .map_err(|_| ExcType::allocation_too_large())
+            });
+        self.cmp.record(result)
+    }
+}
+
 /// The comparison a sort makes, Python's `<`, with the sort's time checks.
 ///
 /// A failed comparison is kept here and the sort told only to stop, which keeps each comparison's result small.
@@ -228,7 +268,12 @@ impl<'v, 'h> Comparer<'v, 'h> {
             Ok(()) => lt(self.vm),
             Err(e) => Err(e.into()),
         };
-        lt.map_err(|e| {
+        self.record(lt)
+    }
+
+    /// Saves the VM error without passing it through the sort's hot path.
+    fn record<T>(&mut self, result: RunResult<T>) -> Result<T, SortAborted> {
+        result.map_err(|e| {
             self.error = Some(e);
             SortAborted
         })
@@ -236,17 +281,13 @@ impl<'v, 'h> Comparer<'v, 'h> {
 
     /// Turns the sort's outcome back into the error that stopped it, if any.
     fn finish(self, sorted: Result<(), SortAborted>) -> RunResult<()> {
-        sorted.map_err(|SortAborted| {
-            self.error
-                .expect("only `Comparer::lt` aborts a sort, and it stashes its error first")
-        })
+        sorted.map_err(|SortAborted| self.error.expect("a sort abort stashes its error first"))
     }
 }
 
 /// Python's `a < b`, the only comparison the sort makes.
 ///
-/// Only heap values other than `str` can answer `<` themselves (sets, `Counter`, `Decimal`), so the rest skip
-/// [`VM::cmp_values`]'s rich-comparison hooks; the common pairs are answered inline.
+/// Common scalar pairs are answered inline; other operands use reflected rich comparison.
 #[expect(
     clippy::inline_always,
     reason = "runs once per comparison; inlining it measurably speeds up sorts"
@@ -259,25 +300,15 @@ pub(crate) fn py_lt(a: &Value, b: &Value, vm: &mut VM<'_>) -> RunResult<bool> {
         // A `NaN` operand is unordered, so `<` is `False`.
         _ if let (Some(a), Some(b)) = (Number::of(a), Number::of(b)) => Ok(a.partial_cmp(b) == Some(Ordering::Less)),
         _ if let (Some(a), Some(b)) = (a.as_str(vm), b.as_str(vm)) => Ok(a < b),
-        (Value::Ref(_), _) | (_, Value::Ref(_)) => vm.cmp_values(CmpOperator::Lt, a, b),
-        _ => match a.py_cmp(b, vm)? {
-            CmpOrder::Ordered(ordering) => Ok(ordering.is_lt()),
-            CmpOrder::Unordered => Ok(false),
-            // Raises CPython's `TypeError`.
-            CmpOrder::Incomparable => vm.cmp_values(CmpOperator::Lt, a, b),
-        },
+        _ => a.py_lt_operator(b, vm),
     }
 }
 
 /// Equality as CPython's tuple comparison asks it of an element pair, identity first.
 ///
-/// Numbers compare by value: Monty's immediate floats have no identity, so a `NaN` is never equal to another
-/// (see `limitations/language.md`), where [`Value::py_eq`] would call two `NaN`s with the same bits identical.
+/// Immediate floats retain Monty's [value-derived identity](Value::is), including NaNs.
 pub(crate) fn py_eq_item(a: &Value, b: &Value, vm: &mut VM<'_>) -> RunResult<bool> {
-    match (Number::of(a), Number::of(b)) {
-        (Some(a), Some(b)) => Ok(a.partial_cmp(b) == Some(Ordering::Equal)),
-        _ => a.py_eq(b, vm),
-    }
+    a.py_eq(b, vm)
 }
 
 /// A number whose order needs no VM: an `int` that fits in `i64`, a `bool`, or a `float`.
