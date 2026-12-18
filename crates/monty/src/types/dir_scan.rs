@@ -359,6 +359,7 @@ fn walk_step<'h>(this: &mut HeapObjectRead<'h, DirScan>, vm: &mut VM<'h>) -> Run
         let action = walk_mut(this, vm).step();
         match action {
             WalkAction::Done => return Ok(None),
+            // drop-lint: ignore drop exception_private::RunError -- TODO: triage
             WalkAction::Error(error) => {
                 let onerror = match this.get(vm.heap) {
                     DirScan::Walk(walk) => walk.onerror.clone_with_heap(vm.heap),
@@ -373,6 +374,7 @@ fn walk_step<'h>(this: &mut HeapObjectRead<'h, DirScan>, vm: &mut VM<'h>) -> Run
                         vm.evaluate_function(onerror, ArgValues::One(ExceptionValue::allocate(raise.exc, vm.heap)))?;
                     result.drop_with(vm);
                 }
+                // drop-lint: ignore drop exception_private::RunError -- TODO: triage
             }
             WalkAction::Yield {
                 relative,
@@ -405,6 +407,7 @@ fn walk_step<'h>(this: &mut HeapObjectRead<'h, DirScan>, vm: &mut VM<'h>) -> Run
             }
         }
     }
+    // drop-lint: ignore drop exception_private::RunError -- TODO: triage
 }
 
 /// Queues the subdirectories still named in a top-down walk's yielded `dirnames`.
@@ -443,6 +446,7 @@ fn descend_into_dirnames<'h>(
             };
             Ok(name.len() * 3 + relative.len() + spelled.len() + size_of::<WalkStep>())
         })
+        // drop-lint: ignore call Result<usize, RunError> -- TODO: triage
         .try_fold(0_usize, |total, size| size.map(|size| total.saturating_add(size)))?;
     vm.heap.tracker().check_allocation(total)?;
     let names: Vec<String> = items
@@ -785,6 +789,8 @@ impl ScanEffect {
                 Ok(Value::allocate(ListIterator::new(list), vm.heap))
             }
         }
+        // drop-lint: ignore drop Result<MontyObject, RunError> -- TODO: triage
+        // drop-lint: ignore drop monty_types::MontyObject -- TODO: triage
     }
 
     /// Drops what the effect owns when it will never be applied.

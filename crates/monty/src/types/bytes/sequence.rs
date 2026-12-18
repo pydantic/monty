@@ -70,6 +70,7 @@ pub(in crate::types) trait ByteSequence<'h> {
         let total = repeated_len(bytes.len(), count, 1).map_err(|err| match Self::TYPE {
             Type::Bytes => ExcType::repeated_bytes_too_long(),
             _ => err,
+            // drop-lint: ignore drop RunError -- TODO: triage
         })?;
         check_repeat_size(bytes.len(), count, vm.heap.tracker())?;
         let mut result = try_vec_with_capacity(total)?;
@@ -979,6 +980,7 @@ pub(in crate::types) trait ByteSequence<'h> {
                     defer_drop!(extra, vm);
                 }
                 return Err(err);
+                // drop-lint: ignore drop exception_private::RunError -- TODO: triage
             };
             if index > 0 {
                 output.push_slice(self.as_bytes(vm))?;

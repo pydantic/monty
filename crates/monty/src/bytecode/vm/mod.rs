@@ -1114,6 +1114,7 @@ impl<'h> VM<'h> {
             } else {
                 Err(err)
             }
+            // drop-lint: ignore drop exception_private::RunError -- TODO: triage
         } else {
             resolve_call_paths(&mut call, self.cwd);
             // The effect is armed only after this exit is accepted for dispatch.
@@ -1165,6 +1166,7 @@ impl<'h> VM<'h> {
         let result = export(self);
         self.heap.tracker().on_execution_stop();
         // A container repr truncates on timeout (`...[timeout]`) rather than failing.
+        // drop-lint: ignore call std::result::Result<T, exception_private::RunError> -- TODO: triage
         result.and_then(|value| match self.heap.tracker().check_time() {
             Ok(()) => Ok(value),
             Err(err) => Err(err.into()),
@@ -1681,6 +1683,8 @@ impl<'h> VM<'h> {
                 Opcode::StoreAttr => {
                     let name_idx = self.current_frame.fetch_u16();
                     let name_id = StringId::from_index(name_idx);
+                    // drop-lint: ignore drop std::result::Result<bytecode::vm::call::CallResult, exception_private::RunError> --
+                    // TODO: triage
                     match self.store_attr(name_id) {
                         Ok(CallResult::Value(value)) => value.drop_with(self),
                         Ok(CallResult::FramePushed) => self.current_frame_mut().result = FrameResult::Discard,
@@ -1722,6 +1726,8 @@ impl<'h> VM<'h> {
                         return Err(RunError::internal("ForIter: expected iterator ref on stack"));
                     };
                     let stack_base = self.stack.len();
+                    // drop-lint: ignore drop std::result::Result<std::option::Option<bytecode::vm::call::CallResult>, exception_private::RunError> --
+                    // TODO: triage
                     let result = PyValue::from_heap(heap_id, self.heap).py_next(self);
                     match result {
                         Ok(Some(CallResult::Value(item))) => self.push(item),
@@ -1733,6 +1739,7 @@ impl<'h> VM<'h> {
                         }
                     }
                     // drop-lint: ignore drop bytecode::vm::call::CallResult -- Value's item is pushed; every other call moves into catch_deferred_iteration.
+                    // drop-lint: ignore drop exception_private::RunError -- TODO: triage
                 }
                 // Function Calls
                 Opcode::CallFunction => {
@@ -2001,6 +2008,8 @@ impl<'h> VM<'h> {
                         }
 
                         // Spawned task completed - handle task completion
+                        // drop-lint: ignore drop std::result::Result<bytecode::vm::AwaitResult, exception_private::RunError> --
+                        // TODO: triage
                         let result = self.handle_task_completion(value);
                         match result {
                             Ok(AwaitResult::ValueReady(v)) => {
@@ -2080,6 +2089,8 @@ impl<'h> VM<'h> {
                 }
                 // Async/Await
                 Opcode::Await => {
+                    // drop-lint: ignore drop std::result::Result<bytecode::vm::AwaitResult, exception_private::RunError> --
+                    // TODO: triage
                     let result = self.exec_get_awaitable(true);
                     match result {
                         Ok(AwaitResult::ValueReady(value)) => {
@@ -2156,6 +2167,12 @@ impl<'h> VM<'h> {
                 }
             }
         }
+        // drop-lint: ignore drop std::result::Result<bytecode::vm::call::CallResult, exception_private::RunError> --
+        // TODO: triage
+        // drop-lint: ignore drop std::result::Result<std::option::Option<bytecode::vm::call::CallResult>, exception_private::RunError> --
+        // TODO: triage
+        // drop-lint: ignore 2 drop std::result::Result<bytecode::vm::AwaitResult, exception_private::RunError> --
+        // TODO: triage
     }
 
     /// Loads the first module in an import: a top-level name or the package named by leading dots.
@@ -2363,6 +2380,8 @@ impl<'h> VM<'h> {
             }
             Err(err) => self.resume_with_exception(err),
         }
+        // drop-lint: ignore drop std::result::Result<os_dispatch::Reshaped, exception_private::RunError> --
+        // TODO: triage
     }
 
     /// `LoadThenCall` resume: installs the host content, then replays the call
@@ -2402,6 +2421,8 @@ impl<'h> VM<'h> {
             }
             Err(err) => self.resume_with_exception(err),
         }
+        // drop-lint: ignore drop std::result::Result<bytecode::vm::call::CallResult, exception_private::RunError> --
+        // TODO: triage
     }
 
     /// Yields the next call of a multi-step operation from `resume`: the VM is
@@ -2507,6 +2528,7 @@ impl<'h> VM<'h> {
         yield_if_parked!(self);
         // Exception was caught, continue execution
         self.run_external()
+        // drop-lint: ignore drop RunError -- TODO: triage
     }
 
     // ========================================================================

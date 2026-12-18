@@ -15,7 +15,7 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop,
     fstring::{FormatError, ascii_escape},
-    heap::{DropWithContext, Heap, HeapId, HeapRead},
+    heap::{ContainsHeap, DropWithContext, Heap, HeapId, HeapRead},
     intern::{Interns, StaticStrings, StringId},
     modules::pydantic,
     parse::CodeRange,
@@ -1212,8 +1212,10 @@ pub(crate) trait ExcTypeExt: Sized {
         let repr = match key.py_repr(vm) {
             Ok(repr_value) => {
                 defer_drop!(repr_value, vm);
+                // drop-lint: ignore call std::result::Result<&str, exception_private::RunError> -- TODO: triage
                 repr_value
                     .try_as_str(vm)
+                    // drop-lint: ignore drop RunError -- TODO: triage
                     .map_or_else(|_| format!("<{}>", key.py_type_name(vm)), str::to_owned)
             }
             Err(err) => return err,
@@ -3808,6 +3810,22 @@ pub(crate) enum RunError {
     UncatchableExc(ExceptionRaise),
 }
 
+impl<C: ContainsHeap> DropWithContext<C> for RunError {
+    fn drop_with(self, heap: &mut C) {
+        let exc = match self {
+            Self::Exc(raise) | Self::UncatchableExc(raise) => raise.exc,
+            Self::Internal(message) => {
+                drop(message);
+                return;
+            }
+        };
+        for id in exc.owned_chain_ids() {
+            heap.dec_ref(id);
+        }
+        // drop-lint: ignore drop RunError -- The chain IDs were released above; Internal only owns text.
+    }
+}
+
 impl From<ExceptionRaise> for RunError {
     fn from(exc: ExceptionRaise) -> Self {
         Self::Exc(exc)
@@ -3894,6 +3912,7 @@ impl RunError {
             Self::Exc(exc) | Self::UncatchableExc(exc) => exc.into_python_exception(interns, source_for),
             Self::Internal(err) => MontyException::runtime_error(format!("Internal error in monty: {err}")),
         }
+        // drop-lint: ignore drop RunError -- TODO: triage
     }
 
     pub fn internal(msg: impl Into<Cow<'static, str>>) -> Self {

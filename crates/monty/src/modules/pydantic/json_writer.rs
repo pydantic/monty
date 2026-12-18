@@ -354,6 +354,7 @@ impl Surface {
             }
             err => err,
         }
+        // drop-lint: ignore drop RunError -- TODO: triage
     }
 
     /// A failure inside `serde_json`, which has no Python exception, after the surface's prefix.

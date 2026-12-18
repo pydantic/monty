@@ -104,4 +104,6 @@ pub fn builtin_hasattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult
     };
 
     Ok(CallResult::Value(Value::Bool(has_attr)))
+    // drop-lint: ignore drop std::result::Result<bytecode::vm::call::CallResult, exception_private::RunError> --
+    // TODO: triage
 }

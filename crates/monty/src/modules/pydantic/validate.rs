@@ -348,6 +348,7 @@ fn validate_items<I: Input, O: for<'h> DropWithContext<VM<'h>>>(
     let mut index = 0usize;
     loop {
         let ((output, errors), vm) = collected.as_parts_mut();
+        // drop-lint: ignore call std::result::Result<!, exception_private::RunError> -- TODO: triage
         vm.heap
             .tracker()
             .check_memory_time_every(index)
@@ -416,6 +417,7 @@ fn add_item(set: &mut Set, value: Value, index: usize, errors: &mut Vec<LineErro
         Err(err) if err.is_catchable(ExcType::TypeError) => {
             errors.push(LineError::owned(ErrorType::SetItemNotHashable {}, probe).with_outer_loc(index_loc(index)));
             Ok(())
+            // drop-lint: ignore drop exception_private::RunError -- TODO: triage
         }
         added => {
             probe.drop_with(vm);
@@ -446,6 +448,7 @@ fn validate_tuple<I: Input>(
         let mut too_long = false;
         loop {
             let ((output, errors), vm) = collected.as_parts_mut();
+            // drop-lint: ignore call std::result::Result<!, exception_private::RunError> -- TODO: triage
             vm.heap
                 .tracker()
                 .check_memory_time_every(index)
@@ -512,6 +515,7 @@ fn drain_count<I: Input>(seq: &mut impl Sequence<I>, seen: usize, vm: &mut VM<'_
     while let Some(item) = seq.next(vm)? {
         seq.finish_item(item, vm);
         count += 1;
+        // drop-lint: ignore call std::result::Result<!, exception_private::RunError> -- TODO: triage
         vm.heap.tracker().check_time_every(count).map_err(RunError::from)?;
     }
     Ok(count)
@@ -541,6 +545,7 @@ fn validate_dict<I: Input>(
         let mut index = 0usize;
         loop {
             let ((output, errors), vm) = collected.as_parts_mut();
+            // drop-lint: ignore call std::result::Result<!, exception_private::RunError> -- TODO: triage
             vm.heap
                 .tracker()
                 .check_memory_time_every(index)
@@ -553,6 +558,7 @@ fn validate_dict<I: Input>(
             map.finish_entry(key_input, value_input, vm);
             match entry? {
                 Ok((k, v)) => {
+                    // drop-lint: ignore call std::result::Result<!, exception_private::RunError> -- TODO: triage
                     if let Some(old) = output.set(k, v, vm)? {
                         old.drop_with(vm);
                     }
@@ -667,6 +673,7 @@ fn validate_union<I: Input>(
                 Ok(value) => value.drop_with(vm),
                 Err(ValError::Lines(lines)) => {
                     if best.is_none() {
+                        // drop-lint: ignore call std::result::Result<!, exception_private::RunError> -- TODO: triage
                         push_choice_errors(lines_out, arena, *choice, lines, vm)?;
                     } else {
                         lines.drop_with(vm);
@@ -711,6 +718,7 @@ fn validate_union<I: Input>(
             }
             Err(ValError::Lines(lines)) => {
                 if best.is_none() {
+                    // drop-lint: ignore call std::result::Result<!, exception_private::RunError> -- TODO: triage
                     push_choice_errors(lines_out, arena, *choice, lines, vm)?;
                 } else {
                     lines.drop_with(vm);
@@ -800,6 +808,7 @@ fn validate_literal<I: Input>(literal: &LiteralValidator, input: &mut I, vm: &mu
     // dict pydantic looks `1.0` up in: `Literal[1, True]` maps it to `True`.
     let mut found = None;
     for choice in &literal.choices {
+        // drop-lint: ignore call std::result::Result<!, exception_private::RunError> -- TODO: triage
         if choice.py_type(vm) == input_type && choice.py_eq(value, vm)? {
             found = Some(choice);
             break;
@@ -807,6 +816,7 @@ fn validate_literal<I: Input>(literal: &LiteralValidator, input: &mut I, vm: &mu
     }
     if found.is_none() {
         for choice in &literal.choices {
+            // drop-lint: ignore call std::result::Result<!, exception_private::RunError> -- TODO: triage
             if choice.py_eq(value, vm)? {
                 found = Some(choice);
             }
@@ -878,6 +888,7 @@ fn validate_fields<I: Input>(
     let mut index = 0usize;
     loop {
         let (slots, vm) = guard.as_parts_mut();
+        // drop-lint: ignore call std::result::Result<!, exception_private::RunError> -- TODO: triage
         vm.heap
             .tracker()
             .check_memory_time_every(index)

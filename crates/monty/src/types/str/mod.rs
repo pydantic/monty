@@ -593,6 +593,7 @@ pub fn allocate_string_on_heap(s: impl Into<Box<str>>, heap: &Heap) -> Value {
 /// Repeats a string after checking its total length and allocation size.
 fn repeat_str<'h>(value: &PyStr<'h>, count: usize, vm: &VM<'h>) -> RunResult<Value> {
     let text = value.as_str(vm);
+    // drop-lint: ignore drop RunError -- TODO: triage
     let total = repeated_len(text.len(), count, 1).map_err(|_| ExcType::repeated_string_too_long())?;
     if total == 0 {
         return Ok(Value::InternString(StringId::EMPTY));

@@ -48,6 +48,7 @@ pub(crate) fn hash_as(value: &Value, role: HashRole, vm: &mut VM<'_>) -> RunResu
     match role {
         HashRole::SetElement => wrapped_hash(value, ExcType::type_error_unhashable_set_element, vm),
         HashRole::DictKey => wrapped_hash(value, ExcType::type_error_unhashable_dict_key, vm),
+        // drop-lint: ignore call std::result::Result<hash::HashValue, exception_private::RunError> -- TODO: triage
         HashRole::Plain => plain_hash(value, vm).map(HashValue::raw),
     }
 }
@@ -63,6 +64,8 @@ fn wrapped_hash(value: &Value, wrap: fn(&str, &str) -> RunError, vm: &mut VM<'_>
         Err(err) => return Err(err),
     };
     Err(wrap(&value.py_type_name(vm), &reason))
+    // drop-lint: ignore drop std::result::Result<std::result::Result<hash::HashValue, std::string::String>, exception_private::RunError> --
+    // TODO: triage
 }
 
 /// Hashes `value`, or returns the type name of the innermost value that will

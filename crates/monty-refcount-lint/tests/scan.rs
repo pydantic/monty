@@ -1,7 +1,19 @@
 use std::{fs, path::Path, process::Command};
 
-use monty_refcount_lint::{Finding, Mir, ScanMode, discover_context_owners, scan, scan_checked};
+use monty_refcount_lint::{
+    AdapterProbes, Finding, Mir, ScanMode, discover_context_owners, scan, scan_checked, scan_with_probes,
+};
 use tempfile::tempdir;
+
+// Emitted from probes.rs by the pinned nightly, using the Makefile flags.
+const ADAPTER_MIR: &str = include_str!("fixtures/std_adapters.mir");
+
+fn scan_probed(mir: &Mir<'_>, policy: &str, probe_mir: &str) -> Vec<Finding> {
+    let probes = AdapterProbes::from_mir(&Mir::parse(probe_mir).unwrap()).unwrap();
+    scan_with_probes(mir, policy, ScanMode::WholeCrate, false, &probes)
+        .unwrap()
+        .0
+}
 
 #[test]
 fn scans_rustc_emitted_context_owners_and_discards() {
@@ -665,8 +677,8 @@ fn direct(_1: Owner) -> () {
         return;
     }
 }
-fn mapped(_1: Result<Owner, ()>) -> Result<pkg::parcel::Parcel<Owner>, ()> {
-    let mut _0: Result<pkg::parcel::Parcel<Owner>, ()>;
+fn mapped(_1: std::result::Result<Owner, ()>) -> std::result::Result<pkg::parcel::Parcel<Owner>, ()> {
+    let mut _0: std::result::Result<pkg::parcel::Parcel<Owner>, ()>;
     bb0: {
         _0 = Result::<Owner, ()>::map::<parcel::Parcel<Owner>, fn(Owner) -> parcel::Parcel<Owner> {parcel::Parcel::<Owner>::pack}>(move _1, parcel::Parcel::<Owner>::pack) -> [return: bb1, unwind continue];
     }
@@ -676,22 +688,16 @@ fn mapped(_1: Result<Owner, ()>) -> Result<pkg::parcel::Parcel<Owner>, ()> {
 }";
     let text = text.replace("SPAN", &format!("{}:1:1: 1:{}", source.display(), header.len() + 1));
     let findings = |text: &str| {
-        scan(
-            &Mir::parse(text).unwrap(),
-            "owned = ['Owner']",
-            ScanMode::WholeCrate,
-            false,
-        )
-        .unwrap()
-        .into_iter()
-        .map(|f| (f.function, f.operation))
-        .collect::<Vec<_>>()
+        scan_probed(&Mir::parse(text).unwrap(), "owned = ['Owner']", ADAPTER_MIR)
+            .into_iter()
+            .map(|f| (f.function, f.operation))
+            .collect::<Vec<_>>()
     };
     assert_eq!(findings(&text), [("direct".to_owned(), "drop".to_owned())]);
     let tuple = text.replace("parcel::Parcel::<T> { item: move _1 }", "parcel::Parcel::<T>(move _1)");
     assert_eq!(findings(&tuple), findings(&text));
     let option = tuple
-        .replace("Result<", "Option<")
+        .replace("std::result::Result<", "std::option::Option<")
         .replace("Result::<", "Option::<")
         .replace(", ()>", ">");
     assert_eq!(findings(&option), findings(&text));
@@ -714,6 +720,141 @@ fn mapped(_1: Result<Owner, ()>) -> Result<pkg::parcel::Parcel<Owner>, ()> {
 }
 
 #[test]
+fn probed_adapters_forward_only_the_untouched_arm() {
+    for (method, input, output, mapper_output) in [
+        ("map", "i64, Owner", "bool, Owner", "bool"),
+        ("map_err", "Owner, i64", "Owner, bool", "bool"),
+        ("and_then", "i64, Owner", "bool, Owner", "Result<bool, Owner>"),
+        ("or_else", "Owner, i64", "Owner, bool", "Result<Owner, bool>"),
+        ("custom", "i64, Owner", "bool, Owner", "bool"),
+    ] {
+        let probes = ADAPTER_MIR.replace(">::map::<", ">::custom::<");
+        let probes = if method == "custom" { &probes } else { ADAPTER_MIR };
+        let text = format!("\
+fn adapt(_1: std::result::Result<{input}>) -> Result<{output}> {{
+    let mut _0: std::result::Result<{output}>;
+    bb0: {{
+        _0 = Result::<{input}>::{method}::<bool, fn(i64) -> {mapper_output} {{convert}}>(move _1, convert) -> [return: bb1, unwind continue];
+    }}
+    bb1: {{
+        return;
+    }}
+}}");
+        let check = |text: &str| scan_probed(&Mir::parse(text).unwrap(), "owned = ['Owner']", probes);
+        assert_eq!(check(&text), []);
+        let unknown = check(&text.replace("i64", "Opaque"));
+        assert_eq!(unknown.len(), 1);
+        assert_eq!(unknown[0].unknown_type.as_deref(), Some("Opaque"));
+        let owning = check(&text.replace("i64", "Owner"));
+        assert_eq!(owning.len(), 1);
+        let changed = text.replace(
+            &format!("Result<{output}>"),
+            &format!("Result<{}>", output.replace("Owner", "Other")),
+        );
+        assert_eq!(check(&changed).len(), 1);
+        let unproven_callback = text
+            .replacen(") -> Result<", ", _2: {closure@somewhere}) -> Result<", 1)
+            .replace(
+                &format!("fn(i64) -> {mapper_output} {{convert}}"),
+                "{closure@somewhere}",
+            )
+            .replace("move _1, convert)", "move _1, move _2)");
+        assert_eq!(check(&unproven_callback).len(), 1);
+        let capturing_callback = unproven_callback
+            .replace("_2: {closure@somewhere})", "_3: Owner)")
+            .replace(
+                "    bb0: {",
+                "    let _2: {closure@somewhere};\n    bb0: {\n        _2 = {closure@somewhere} { capture: move _3 };",
+            );
+        assert!(check(&capturing_callback).iter().any(|finding| finding.place == "_1"));
+        assert_eq!(check(&capturing_callback.replace("_3: Owner", "_3: &Owner")), []);
+    }
+}
+
+#[test]
+fn option_probes_return_a_variant_or_the_whole_callback_result() {
+    for (method, output, body) in [
+        ("map", "Owner", "_0 = move _1;"),
+        (
+            "and_then",
+            "std::option::Option<Owner>",
+            "_0 = Option::<Owner>::Some(move _1);",
+        ),
+    ] {
+        let text = format!("\
+fn pass(_1: Owner) -> {output} {{
+    let mut _0: {output};
+    bb0: {{
+        {body}
+        return;
+    }}
+}}
+fn adapt(_1: std::option::Option<Owner>) -> std::option::Option<Owner> {{
+    let mut _0: std::option::Option<Owner>;
+    bb0: {{
+        _0 = Option::<Owner>::{method}::<Owner, fn(Owner) -> {output} {{pass}}>(move _1, pass) -> [return: bb1, unwind continue];
+    }}
+    bb1: {{
+        return;
+    }}
+}}");
+        let policy = "owned = ['Owner']";
+        let mir = Mir::parse(&text).unwrap();
+        assert_eq!(scan(&mir, policy, ScanMode::WholeCrate, false).unwrap().len(), 1);
+        assert_eq!(scan_probed(&mir, policy, ADAPTER_MIR), []);
+        let lost = text.replace(body, "drop(_1) -> [return: bb1, unwind continue];\n    }\n    bb1: {");
+        let findings = scan_probed(&Mir::parse(&lost).unwrap(), policy, ADAPTER_MIR);
+        assert_eq!(findings.len(), 1);
+        assert_eq!((&*findings[0].function, &*findings[0].operation), ("pass", "drop"));
+    }
+}
+
+#[test]
+fn probed_drops_of_callback_results_still_require_cleanup() {
+    // An otherwise identical probe explicitly drops the callback result and returns None.
+    let probe = ADAPTER_MIR.replace(
+        "_0 = Option::<U>::Some(move _6);\n        goto -> bb1;",
+        "_0 = Option::<U>::None;\n        drop(_6) -> [return: bb1, unwind continue];",
+    );
+    assert_ne!(probe, ADAPTER_MIR);
+    let text = "fn adapt(_1: std::option::Option<Owner>) -> Option<Owner> {
+    let mut _0: std::option::Option<Owner>;
+    bb0: {
+        _0 = Option::<Owner>::map::<Owner, fn(Owner) -> Owner {pass}>(move _1, pass) -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        return;
+    }
+}
+fn pass(_1: Owner) -> Owner {
+    let mut _0: Owner;
+    bb0: {
+        _0 = move _1;
+        return;
+    }
+}";
+    let mir = Mir::parse(text).unwrap();
+    let policy = "owned = ['Owner']";
+    assert_eq!(scan_probed(&mir, policy, ADAPTER_MIR), []);
+    assert_eq!(scan_probed(&mir, policy, &probe).len(), 1);
+}
+
+#[test]
+fn rejects_adapters_with_unproved_effects() {
+    for mir in [
+        ADAPTER_MIR.replace(" (inlined Result::<T, E>::map::<U, F>)", ""),
+        ADAPTER_MIR.replace("drop(_3) -> [return: bb1, unwind continue];", "goto -> bb1;"),
+        ADAPTER_MIR.replace("move _7, move _8)", "move _7, move _3)"),
+        ADAPTER_MIR.replace(
+            "_0 = Result::<U, E>::Err(copy _9);",
+            "_0 = Result::<U, E>::Err(const E);",
+        ),
+    ] {
+        assert!(AdapterProbes::from_mir(&Mir::parse(&mir).unwrap()).is_err());
+    }
+}
+
+#[test]
 fn map_err_moves_an_opaque_error_into_the_returned_variant() {
     let text = r"
 fn Wrapped::Source(_1: Opaque) -> Wrapped {
@@ -733,13 +874,11 @@ fn adapt(_1: std::result::Result<Owner, Opaque>) -> std::result::Result<Owner, e
     }
 }";
     let scan_ops = |text: &str| {
-        scan(
+        scan_probed(
             &Mir::parse(text).unwrap(),
             "owned = ['Owner', 'errors::Wrapped']",
-            ScanMode::WholeCrate,
-            false,
+            ADAPTER_MIR,
         )
-        .unwrap()
         .into_iter()
         .map(|f| (f.function, f.operation))
         .collect::<Vec<_>>()
@@ -762,12 +901,8 @@ fn adapt(_1: std::result::Result<Owner, Opaque>) -> std::result::Result<Owner, e
         "_0 = Wrapped::Source(move _1);",
         "drop(_1) -> [return: bb1, unwind continue];\n    }\n    bb1: {\n        _0 = Wrapped::Empty;",
     );
-    let ops = scan_ops(&bad_mapper);
-    assert!(ops.contains(&("Wrapped::Source".into(), "drop".into())));
-    assert!(
-        ops.iter()
-            .any(|(f, op)| f == "adapt" && op.starts_with("unmodeled call "))
-    );
+    // The concrete mapper accepts an owner, so its body reports the discard.
+    assert_eq!(scan_ops(&bad_mapper), [("Wrapped::Source".into(), "drop".into())]);
 }
 
 #[test]
@@ -1300,8 +1435,7 @@ fn normally_discarded_errors_need_an_exact_plain_proof() {
     }
 }";
     let audit = "owned = ['Owner']\n[plain]\n'dep::Error' = 'Only a host string.'";
-    let check =
-        |text: &str, policy: &str| scan(&Mir::parse(text).unwrap(), policy, ScanMode::WholeCrate, false).unwrap();
+    let check = |text: &str, policy: &str| scan_probed(&Mir::parse(text).unwrap(), policy, ADAPTER_MIR);
     for text in [
         text.to_owned(),
         text.replace("std::result::Result<Owner, ()>", "std::option::Option<Owner>")

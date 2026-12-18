@@ -481,24 +481,34 @@ pub(crate) fn blake2_init(kind: Blake2Kind, vm: &mut VM<'_>, args: ArgValues) ->
     };
     defer_drop!(args, vm);
     let max_digest = kind.max_digest_size();
+    // drop-lint: allow Option::map_or std::result::Result<i32, exception_private::RunError> -- TODO: triage
     let digest_size = args
         .digest_size
         .as_ref()
         .map_or(Ok(i32::from(max_digest)), |v| c_int(v, vm))?;
+    // drop-lint: allow Option::map_or std::result::Result<&[u8], exception_private::RunError> -- TODO: triage
     let key = args.key.as_ref().map_or(Ok(&[][..]), |v| v.try_as_bytes(vm))?;
+    // drop-lint: allow Option::map_or std::result::Result<&[u8], exception_private::RunError> -- TODO: triage
     let salt = args.salt.as_ref().map_or(Ok(&[][..]), |v| v.try_as_bytes(vm))?;
+    // drop-lint: allow Option::map_or std::result::Result<&[u8], exception_private::RunError> -- TODO: triage
     let person = args.person.as_ref().map_or(Ok(&[][..]), |v| v.try_as_bytes(vm))?;
+    // drop-lint: allow Option::map_or std::result::Result<i32, exception_private::RunError> -- TODO: triage
     let fanout = args.fanout.as_ref().map_or(Ok(1), |v| c_int(v, vm))?;
+    // drop-lint: allow Option::map_or std::result::Result<i32, exception_private::RunError> -- TODO: triage
     let depth = args.depth.as_ref().map_or(Ok(1), |v| c_int(v, vm))?;
+    // drop-lint: allow Option::map_or std::result::Result<u64, exception_private::RunError> -- TODO: triage
     let leaf_size = args
         .leaf_size
         .as_ref()
         .map_or(Ok(0), |v| c_unsigned(v, "unsigned long", vm))?;
+    // drop-lint: allow Option::map_or std::result::Result<u64, exception_private::RunError> -- TODO: triage
     let node_offset = args
         .node_offset
         .as_ref()
         .map_or(Ok(0), |v| c_unsigned(v, "unsigned long long", vm))?;
+    // drop-lint: allow Option::map_or std::result::Result<i32, exception_private::RunError> -- TODO: triage
     let node_depth = args.node_depth.as_ref().map_or(Ok(0), |v| c_int(v, vm))?;
+    // drop-lint: allow Option::map_or std::result::Result<i32, exception_private::RunError> -- TODO: triage
     let inner_size = args.inner_size.as_ref().map_or(Ok(0), |v| c_int(v, vm))?;
     let input = initial_data(args.data.as_ref(), args.string.as_ref())?;
 

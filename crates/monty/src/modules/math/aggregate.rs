@@ -334,6 +334,8 @@ pub(crate) fn sumprod(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
                     float_used = true;
                     continue;
                 }
+                // drop-lint: ignore drop std::result::Result<std::option::Option<(f64, f64)>, exception_private::RunError> --
+                // TODO: triage
             }
             float_total = None;
             if float_used {

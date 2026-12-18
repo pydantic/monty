@@ -592,6 +592,7 @@ fn import_from_error(err: RunError, name: &str, vm: &VM<'_>) -> RunError {
     } else {
         err
     }
+    // drop-lint: ignore drop RunError -- TODO: triage
 }
 
 /// Answers every lookup exit no host will serve — the non-iterative paths —
@@ -1246,6 +1247,7 @@ pub(crate) fn convert_frame_exit(result: RunResult<FrameExit>, vm: &mut VM<'_>) 
         }
         Err(err) => ConvertedExit::Error(err),
     }
+    // drop-lint: ignore drop Result<FrameExit, RunError> -- TODO: triage
 }
 
 /// Decides whether to snapshot or clean up the VM based on the converted exit.

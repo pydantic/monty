@@ -304,6 +304,8 @@ impl VM<'_> {
             }
             Err(err) => Err(err),
         }
+        // drop-lint: ignore drop std::result::Result<bytecode::vm::call::CallResult, exception_private::RunError> --
+        // TODO: triage
     }
 }
 

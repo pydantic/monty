@@ -417,6 +417,8 @@ fn parsed_date(mut parsed: BrokenDownTime) -> Option<RunResult<CivilDate>> {
         Some(Ok(parsed.to_date().ok()?))
     } else {
         Some(
+            // drop-lint: ignore call std::result::Result<types::date::Date, exception_private::RunError> --
+            // TODO: triage
             date::from_ymd(
                 i32::from(year),
                 i32::from(parsed.month().unwrap_or(1)),

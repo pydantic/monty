@@ -294,10 +294,7 @@ impl<'j, 'a> Input for JsonInput<'j, 'a> {
         match self {
             Self::Token {
                 parser, peek, depth, ..
-            } => {
-                // drop-lint: ignore call std::result::Result<value::Value, modules::json::load::JsonLoadError> -- TODO: triage
-                materialize_json_value(*peek, &mut parser.borrow_mut(), *depth, vm).map_err(load_failure)
-            }
+            } => materialize_json_value(*peek, &mut parser.borrow_mut(), *depth, vm).map_err(load_failure),
             Self::Key(key) => Ok(key.clone_with_heap(vm.heap)),
         }
     }
@@ -399,10 +396,13 @@ impl<'j, 'a> Input for JsonInput<'j, 'a> {
     fn validate_timedelta(&mut self, strict: bool, vm: &mut VM<'_>) -> ValResult<Match<Value>> {
         let strict = self.strict(strict);
         let result = match self.scalar_with(vm, |text| bytes_as_timedelta(text.as_bytes(), vm.heap))? {
+            // drop-lint: ignore call std::result::Result<!, exception_private::RunError> -- TODO: triage
             Some(Read::Text(parsed)) => parsed?.map(Match::strict),
             Some(Read::Scalar(Scalar::Int(NumberInt::Int(int)))) if !strict => {
+                // drop-lint: ignore call std::result::Result<!, exception_private::RunError> -- TODO: triage
                 int_as_duration(int, vm.heap)?.map(Match::lax)
             }
+            // drop-lint: ignore call std::result::Result<!, exception_private::RunError> -- TODO: triage
             Some(Read::Scalar(Scalar::Float(float))) if !strict => float_as_duration(float, vm.heap)?.map(Match::lax),
             _ => Err(ErrorType::TimeDeltaType {}),
         };

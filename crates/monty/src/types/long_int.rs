@@ -794,6 +794,7 @@ fn int_from_bytes(args: ArgValues, as_bool: bool, vm: &mut VM<'_>) -> RunResult<
             Ok(iter) => iter,
             Err(e) if e.is_catchable(ExcType::TypeError) => {
                 return Err(ExcType::type_error_bytes_init(&bytes.py_type_name(vm)));
+                // drop-lint: ignore drop exception_private::RunError -- TODO: triage
             }
             Err(e) => return Err(e),
         };

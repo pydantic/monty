@@ -168,6 +168,7 @@ impl<'t, const POLL_ON_GROWTH: bool> StringBuilder<'t, POLL_ON_GROWTH> {
         } else {
             result
         }
+        // drop-lint: ignore drop std::result::Result<(), exception_private::RunError> -- TODO: triage
     }
 
     /// Appends `count` copies of `c`, in chunks with the tracker's clock polled

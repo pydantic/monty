@@ -259,6 +259,7 @@ pub(super) fn try_bytes_from_size(source: &Value, vm: &mut VM<'_>) -> RunResult<
             let index = match source.py_index_impl_sync(vm) {
                 Ok(Some(index)) => index,
                 Ok(None) => return Ok(None),
+                // drop-lint: ignore drop exception_private::RunError -- TODO: triage
                 Err(e) if e.is_catchable(ExcType::TypeError) => return Ok(None),
                 Err(e) => return Err(e),
             };

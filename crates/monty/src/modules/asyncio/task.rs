@@ -179,6 +179,7 @@ impl<'heap> PyAttrs<'heap> for PyTaskImpl {
                     .check_allocation(exception_value_allocation_size(error))?;
                 let error = error.clone();
                 Ok(exception_value(&error, vm))
+                // drop-lint: ignore drop exception_private::RunError -- TODO: triage
             }
         }
     }

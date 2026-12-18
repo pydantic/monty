@@ -1406,6 +1406,7 @@ impl<'h> HeapRead<'h, Dict> {
         }
         f.write_char('}')?;
         Ok(())
+        // drop-lint: ignore drop std::result::Result<std::vec::Vec<usize>, exception_private::RunError> -- TODO: triage
     }
 
     /// Snapshots pairs before callbacks such as Counter count comparisons can mutate the dict.

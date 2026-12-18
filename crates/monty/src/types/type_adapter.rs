@@ -487,7 +487,6 @@ impl<'heap> PyAttrs<'heap> for PyTypeAdapterImpl {
         let strict = strict_flag(strict, vm)?;
         let (arena, root, title) = adapter.arena_handle(vm);
         let mut state = State::new(strict);
-        // drop-lint: ignore call std::result::Result<value::Value, modules::pydantic::errors::ValError> -- TODO: triage
         validate(&arena, root, input, &mut state, vm)
             .map_err(|err| into_run_error(err, &title, ValidationInputType::Python, vm))
     }
@@ -542,7 +541,6 @@ impl<'heap> PyAttrs<'heap> for PyTypeAdapterImpl {
             finish_document(result, &mut input, vm)
             // drop-lint: ignore drop JsonInput<'_, '_> -- TODO: triage
         });
-        // drop-lint: ignore call std::result::Result<value::Value, modules::pydantic::errors::ValError> -- TODO: triage
         result.map_err(|err| match err {
             ValError::Json(err) => {
                 let description = err.description(&parser.borrow());

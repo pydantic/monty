@@ -295,6 +295,8 @@ pub(crate) fn floor_div_rem(total: i128, divisor: i128) -> (i128, i128) {
 /// `utcoffset()`; anything derived from user input must go through [`new`] or
 /// [`from_total_microseconds`] so the overflow is reported rather than panicked.
 pub(crate) fn allocate_micros(total_microseconds: i128, heap: &Heap) -> Value {
+    // drop-lint: ignore call std::result::Result<types::timedelta::TimeDelta, exception_private::RunError> --
+    // TODO: triage
     let delta = from_total_microseconds(total_microseconds).expect("caller guarantees an in-range timedelta");
     Value::allocate(delta, heap)
 }

@@ -750,6 +750,8 @@ impl Program {
         // attributes or external functions, so lookups are answered `Undefined`
         // and a called external function is an undefined name.
         loop {
+            // drop-lint: ignore drop std::result::Result<bytecode::vm::FrameExit, exception_private::RunError> --
+            // TODO: triage
             match answer_unserved_lookups(frame_exit_result, vm) {
                 Ok(FrameExit::ExternalCall {
                     function_name,

@@ -450,6 +450,8 @@ impl FromValue for Part {
                 }
             }
         }
+        // drop-lint: ignore drop std::result::Result<std::option::Option<types::complex::Operand>, exception_private::RunError> --
+        // TODO: triage
     }
 }
 

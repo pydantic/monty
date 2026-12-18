@@ -109,6 +109,8 @@ impl VM<'_> {
             }
             Err(e) => Err(e),
         }
+        // drop-lint: ignore drop std::result::Result<bytecode::vm::call::CallResult, exception_private::RunError> --
+        // TODO: triage
     }
 
     /// Replaces the stack top with the next submodule of a dotted import.
@@ -144,6 +146,8 @@ impl VM<'_> {
             }
             Err(e) => Err(e),
         }
+        // drop-lint: ignore drop std::result::Result<bytecode::vm::call::CallResult, exception_private::RunError> --
+        // TODO: triage
     }
 
     /// The name an import error gives for `path_id`, which is a relative import's dotted

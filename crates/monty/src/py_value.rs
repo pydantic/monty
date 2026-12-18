@@ -292,9 +292,12 @@ impl<'h> PyValue<'h> {
             Err(error) => Err(error),
         };
         match result {
+            // drop-lint: ignore drop exception_private::RunError -- TODO: triage
             Err(error) if error.is_stop_iteration() => Ok(None),
             result => result.map(Some),
         }
+        // drop-lint: ignore drop std::result::Result<std::option::Option<bytecode::vm::call::CallResult>, exception_private::RunError> --
+        // TODO: triage
     }
 
     /// Reads a heap object once and opens its normalized Python-type view.

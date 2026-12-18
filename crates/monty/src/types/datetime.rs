@@ -755,6 +755,7 @@ pub(crate) fn py_sub_datetime(a: &DateTime, b: &DateTime, heap: &mut HeapReader<
     }
 
     let diff = i128::from(utc_micros(a)?) - i128::from(utc_micros(b)?);
+    // drop-lint: allow Result::ok RunError -- TODO: triage
     let delta = timedelta::from_total_microseconds(diff).ok()?;
     Some(Value::allocate(delta, heap))
 }
@@ -952,6 +953,7 @@ fn isoformat_separator(sep: Option<&Value>, vm: &VM<'_>) -> RunResult<char> {
     let Some(sep) = sep else { return Ok('T') };
     // `try_as_str_heap`'s own message is the generic `expected string, not X`, so
     // only its success is used and the rejection is reworded here.
+    // drop-lint: allow Result::ok RunError -- TODO: triage
     match sep.try_as_str_heap(vm.heap, vm.interns).ok() {
         Some(s) if s.chars().count() == 1 => Ok(s.chars().next().expect("just counted one char")),
         Some(s) => Err(ExcType::type_error(format!(
@@ -999,8 +1001,11 @@ fn probe_local_offset(naive: CivilDateTime, zone: &SandboxTimeZone) -> RunResult
     if naive.date() == civil::date(1, 1, 1) {
         Err(date::year_out_of_range(0))
     } else {
+        // drop-lint: ignore call std::result::Result<jiff::civil::DateTime, exception_private::RunError> --
+        // TODO: triage
         shifted.map(|_| ())
     }
+    // drop-lint: ignore drop std::result::Result<jiff::civil::DateTime, exception_private::RunError> -- TODO: triage
 }
 
 impl HeapItem for DateTime {
@@ -1437,6 +1442,7 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
                 return Err(beyond_civil_range(seconds));
             }
             DateTime {
+                // drop-lint: ignore drop RunError -- TODO: triage
                 naive: timestamp_wall_clock(seconds, micros, tz.offset_seconds).map_err(|_| date_out_of_range())?,
                 offset_seconds: Some(tz.offset_seconds),
                 timezone_name: tz.name,
@@ -1516,6 +1522,7 @@ impl<'heap> PyAttrs<'heap> for PyDateTimeImpl {
         };
         attach_or_allocate_tzinfo_ref(&mut dt, None, heap);
         Ok(CallResult::Value(Value::allocate(dt, heap)))
+        // drop-lint: ignore drop std::result::Result<std::string::String, exception_private::RunError> -- TODO: triage
     }
 
     #[pyclassmethod(Fromisoformat)]

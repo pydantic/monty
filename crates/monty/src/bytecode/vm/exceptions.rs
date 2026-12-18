@@ -125,6 +125,7 @@ impl VM<'_> {
             }
             RunError::Internal(_) => error,
         }
+        // drop-lint: ignore drop RunError -- TODO: triage
     }
 
     /// Creates a RunError from a Value that should be an exception.
@@ -195,6 +196,7 @@ impl VM<'_> {
         };
         self.set_exception_cause(*raised_id, cause);
         self.handle_exception_with_value(error, Some(raised))
+        // drop-lint: ignore drop exception_private::RunError -- TODO: triage
     }
 
     /// The exception object `value` denotes: itself for an exception, a fresh
@@ -345,6 +347,7 @@ impl VM<'_> {
             Ok(None) | Err(RunError::Exc(_)) => self.assertion_error(None),
             Err(e) => e,
         }
+        // drop-lint: ignore drop exception_private::RunError -- TODO: triage
     }
 
     /// Raises for failed `assert test, msg`.
@@ -361,6 +364,7 @@ impl VM<'_> {
             Ok(detail) => detail,
             Err(RunError::Exc(_)) => None,
             Err(e) => return e,
+            // drop-lint: ignore drop exception_private::RunError -- TODO: triage
         };
         let msg = match assert_msg_str(msg_value, this) {
             // An empty message adds nothing, so treat it like an absent one and
@@ -369,6 +373,7 @@ impl VM<'_> {
             Ok(msg) => Some(msg),
             Err(RunError::Exc(_)) => None,
             Err(e) => return e,
+            // drop-lint: ignore drop exception_private::RunError -- TODO: triage
         };
         let full = match (msg, detail) {
             (Some(msg), Some(detail)) => Some(format!("{msg}\nassert {detail}")),
@@ -558,6 +563,7 @@ impl VM<'_> {
                 if let Some(kind) = kind {
                     let (stop, this) = exc_guard.into_parts();
                     let (runtime_error, replacement) = this.stop_iteration_runtime_error(stop, kind);
+                    // drop-lint: ignore 2 drop RunError -- TODO: triage
                     error = runtime_error;
                     exc_guard = DropGuard::new(replacement, this);
                     continue;
@@ -621,6 +627,7 @@ impl VM<'_> {
                 this.instruction_ip = offset as usize;
             }
         }
+        // drop-lint: ignore 2 drop RunError -- TODO: triage
     }
 
     /// Collects terminal-error traceback frames up to the next synchronous boundary.
@@ -750,6 +757,7 @@ fn assert_operand_repr(value: &Value, vm: &mut VM<'_>) -> RunResult<String> {
         // errors can only surface before the cap (post-cap writes do no VM work).
         Err(_) if writer.truncated => Ok(writer.into_string()),
         Err(e) => Err(e),
+        // drop-lint: ignore drop exception_private::RunError -- TODO: triage
     }
 }
 

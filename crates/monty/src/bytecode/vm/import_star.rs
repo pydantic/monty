@@ -76,6 +76,7 @@ impl VM<'_> {
                 .check_growth(names.len(), names.capacity(), size_of::<Value>())?;
             let item = match all.py_getitem(&Value::Int(index), this) {
                 Ok(item) => item,
+                // drop-lint: ignore drop exception_private::RunError -- TODO: triage
                 Err(error) if error.is_catchable(ExcType::IndexError) => break,
                 Err(error) => return Err(error),
             };

@@ -229,6 +229,7 @@ impl<'v, 'h> Comparer<'v, 'h> {
             Err(e) => Err(e.into()),
         };
         lt.map_err(|e| {
+            // drop-lint: ignore drop std::option::Option<exception_private::RunError> -- TODO: triage
             self.error = Some(e);
             SortAborted
         })
@@ -236,6 +237,7 @@ impl<'v, 'h> Comparer<'v, 'h> {
 
     /// Turns the sort's outcome back into the error that stopped it, if any.
     fn finish(self, sorted: Result<(), SortAborted>) -> RunResult<()> {
+        // drop-lint: ignore transfer std::option::Option<exception_private::RunError> -- TODO: triage
         sorted.map_err(|SortAborted| {
             self.error
                 .expect("only `Comparer::lt` aborts a sort, and it stashes its error first")

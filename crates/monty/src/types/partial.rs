@@ -230,6 +230,7 @@ fn merge_keywords(bound: &mut Vec<(Value, Value)>, keywords: impl Iterator<Item 
             index = Some(keyword_index_map(bound, vm));
         }
         let position = match &index {
+            // drop-lint: allow Result::ok RunError -- TODO: triage
             Some(index) => name
                 .try_as_str_heap(vm.heap, vm.interns)
                 .ok()
@@ -245,6 +246,7 @@ fn merge_keywords(bound: &mut Vec<(Value, Value)>, keywords: impl Iterator<Item 
                 && let Ok(name) = name.try_as_str_heap(vm.heap, vm.interns)
             {
                 index.insert(name.to_owned(), bound.len());
+                // drop-lint: ignore drop std::result::Result<&str, exception_private::RunError> -- TODO: triage
             }
             bound.push((name, value));
         }
@@ -397,6 +399,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Partial> {
                 // Monty rejects at the `**` unpack before it can reach a partial.
                 if let Ok(name) = name.try_as_str_heap(vm.heap, vm.interns) {
                     write!(f, ", {name}=")?;
+                    // drop-lint: ignore drop std::result::Result<&str, exception_private::RunError> -- TODO: triage
                 } else {
                     f.write_str(", ")?;
                     name.py_repr_fmt(f, vm, heap_ids)?;

@@ -3,6 +3,7 @@ use std::{
     fs,
     path::Path,
     process::{Command, ExitCode},
+    slice,
 };
 
 use monty_refcount_lint::{Finding, Mir, ScanMode, report_findings, scan, scan_checked};
@@ -44,6 +45,59 @@ fn report(text: &str, findings: &[Finding], root: &Path) -> (String, ExitCode) {
     let mut out = Vec::new();
     let result = report_findings(&mir, findings, &[], Path::new("input.mir"), root, &mut out, false);
     (String::from_utf8(out).unwrap(), result.unwrap())
+}
+
+#[test]
+fn macro_spanned_closure_parameter_drop_uses_the_parameter_span() {
+    let root = tempdir().unwrap();
+    let source = root.path().join("owner.rs");
+    let closure = "    let _ = |_: Value| format!(\"{name}\");\n";
+    fs::write(&source, format!("\n{closure}")).unwrap();
+    let text = format!(
+        "fn owner::{{closure#0}}(_1: {{closure@{0}:2:13: 2:23}}, _2: Value) -> String {{
+    bb0: {{
+        drop(_2) -> [return: bb1, unwind continue]; // scope 0 at /rustc/hash/library/alloc/src/macros.rs:117:10: 117:11
+    }}
+    bb1: {{
+        return;
+    }}
+}}",
+        source.display()
+    );
+    let drop_parameter = Finding {
+        place: "_2".into(),
+        ..finding("drop")
+    };
+    let (output, status) = report(&text, slice::from_ref(&drop_parameter), root.path());
+    assert_eq!(status, ExitCode::FAILURE);
+    assert_eq!(
+        output.lines().nth(1).unwrap(),
+        format!("  --> {}:2:13", source.display())
+    );
+    assert_eq!(output.lines().last(), Some("1 error; 0 ignored; 0 allowed"));
+
+    fs::write(
+        &source,
+        format!("    // drop-lint: ignore drop Value -- audited\n{closure}"),
+    )
+    .unwrap();
+    assert_eq!(report(&text, &[drop_parameter], root.path()).1, ExitCode::SUCCESS);
+
+    let text = text
+        .replace("    bb0:", "    let _3: Value;\n    bb0:")
+        .replace("drop(_2)", "drop(_3)");
+    let drop_temporary = Finding {
+        line: 4,
+        place: "_3".into(),
+        ..finding("drop")
+    };
+    let (output, status) = report(&text, &[drop_temporary], root.path());
+    assert_eq!(status, ExitCode::from(2));
+    assert_eq!(
+        output.lines().nth(1),
+        Some("  --> /rustc/hash/library/alloc/src/macros.rs:117:10")
+    );
+    assert_eq!(output.lines().last(), Some("2 errors; 0 ignored; 0 allowed"));
 }
 
 #[test]

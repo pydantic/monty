@@ -11,6 +11,7 @@ mod ownership_proofs;
 mod places;
 mod policy;
 mod predicates;
+mod probes;
 mod projections;
 mod return_summaries;
 mod scan;
@@ -21,7 +22,8 @@ mod tags;
 mod types;
 
 pub use policy::{Finding, report_findings};
-pub use scan::{ScanMode, scan, scan_checked};
+pub use probes::AdapterProbes;
+pub use scan::{ScanMode, scan, scan_checked, scan_with_probes};
 use syntax::{Invocation, parse_edges};
 pub use syntax::{Operand, OperandKind};
 pub use types::discover_context_owners;
