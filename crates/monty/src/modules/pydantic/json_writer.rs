@@ -92,6 +92,7 @@ impl<'t> JsonDocument<'t> {
             tracker: self.tracker,
             key_steps: 0,
             inf_nan,
+            unopened: None,
         };
         let result = fill(&mut writer);
         each_layout!(writer.layout, writer => writer.finish());
@@ -127,18 +128,30 @@ pub(crate) struct JsonWriter<'a, 't> {
     tracker: &'t ResourceTracker,
     key_steps: usize,
     inf_nan: InfNan,
+    /// The container begun last, while nothing has been written inside it.
+    unopened: Option<Container>,
+}
+
+/// Which bracket a container that has been begun is waiting to write.
+#[derive(Clone, Copy)]
+enum Container {
+    Array,
+    Object,
 }
 
 impl JsonWriter<'_, '_> {
     pub(crate) fn null(&mut self) -> RunResult<()> {
+        self.open()?;
         each_layout!(&mut self.layout, writer => writer.write_null())
     }
 
     pub(crate) fn bool(&mut self, value: bool) -> RunResult<()> {
+        self.open()?;
         each_layout!(&mut self.layout, writer => writer.write_bool(value))
     }
 
     pub(crate) fn int(&mut self, value: i64) -> RunResult<()> {
+        self.open()?;
         each_layout!(&mut self.layout, writer => writer.write_i64(value))
     }
 
@@ -157,6 +170,7 @@ impl JsonWriter<'_, '_> {
     /// A float in `serde_json`'s form; a non-finite one follows [`InfNan`].
     pub(crate) fn float(&mut self, value: f64) -> RunResult<()> {
         if value.is_finite() {
+            self.open()?;
             each_layout!(&mut self.layout, writer => writer.write_f64(value))
         } else if self.inf_nan == InfNan::Null {
             self.null()
@@ -170,27 +184,52 @@ impl JsonWriter<'_, '_> {
     }
 
     pub(crate) fn string(&mut self, value: &str) -> RunResult<()> {
+        self.open()?;
         each_layout!(&mut self.layout, writer => writer.write_str(value))
     }
 
     pub(crate) fn begin_array(&mut self) -> RunResult<()> {
-        each_layout!(&mut self.layout, writer => writer.start_array())
+        self.open()?;
+        self.unopened = Some(Container::Array);
+        Ok(())
     }
 
     pub(crate) fn end_array(&mut self) -> RunResult<()> {
-        each_layout!(&mut self.layout, writer => writer.end_array())
+        if self.unopened.take().is_some() {
+            self.raw("[]")
+        } else {
+            each_layout!(&mut self.layout, writer => writer.end_array())
+        }
     }
 
     pub(crate) fn begin_object(&mut self) -> RunResult<()> {
-        each_layout!(&mut self.layout, writer => writer.start_object())
+        self.open()?;
+        self.unopened = Some(Container::Object);
+        Ok(())
     }
 
     pub(crate) fn end_object(&mut self) -> RunResult<()> {
-        each_layout!(&mut self.layout, writer => writer.end_object())
+        if self.unopened.take().is_some() {
+            self.raw("{}")
+        } else {
+            each_layout!(&mut self.layout, writer => writer.end_object())
+        }
+    }
+
+    /// Writes the bracket of a container that has just been begun, now that
+    /// it has a first member. jiter follows an opening bracket with the first
+    /// member's indentation, which an empty container must not pay for.
+    fn open(&mut self) -> RunResult<()> {
+        match self.unopened.take() {
+            Some(Container::Array) => each_layout!(&mut self.layout, writer => writer.start_array()),
+            Some(Container::Object) => each_layout!(&mut self.layout, writer => writer.start_object()),
+            None => Ok(()),
+        }
     }
 
     /// Writes an object key and its separator, leaving the value to the caller.
     pub(crate) fn key(&mut self, key: &str) -> RunResult<()> {
+        self.open()?;
         each_layout!(&mut self.layout, writer => writer.write_key(key))
     }
 
@@ -204,6 +243,7 @@ impl JsonWriter<'_, '_> {
 
     /// Writes ASCII text that is already a JSON value.
     fn raw(&mut self, json: &str) -> RunResult<()> {
+        self.open()?;
         each_layout!(&mut self.layout, writer => writer.write_raw_ascii(json.as_bytes()))
     }
 

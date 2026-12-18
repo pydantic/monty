@@ -535,16 +535,22 @@ impl<'h> Encoder<'_, 'h> {
             PyValue::List(list) => self.with_entered_container(list.id(), |enc| {
                 let iter = list.iter(enc.vm)?;
                 defer_drop_mut!(iter, enc);
-                enc.serialize_array(|enc| match iter.next(enc.vm)? {
-                    Some(item) => enc.serialize_value(item).map(|()| true),
+                enc.serialize_array(|enc, empty| match iter.next(enc.vm)? {
+                    Some(item) => {
+                        enc.open_array(empty)?;
+                        enc.serialize_value(item).map(|()| true)
+                    }
                     None => Ok(false),
                 })
             }),
             PyValue::Tuple(tuple) => self.with_entered_container(tuple.id(), |enc| {
                 let iter = tuple.iter(enc.vm)?;
                 defer_drop_mut!(iter, enc);
-                enc.serialize_array(|enc| match iter.next(enc.vm)? {
-                    Some(item) => enc.serialize_value(item).map(|()| true),
+                enc.serialize_array(|enc, empty| match iter.next(enc.vm)? {
+                    Some(item) => {
+                        enc.open_array(empty)?;
+                        enc.serialize_value(item).map(|()| true)
+                    }
                     None => Ok(false),
                 })
             }),
@@ -608,14 +614,30 @@ impl<'h> Encoder<'_, 'h> {
     /// [`with_entered_container`](Self::with_entered_container)) before this
     /// helper is called; the recursion-depth bound is enforced by the
     /// iterator's `RecursionToken`.
-    fn serialize_array(&mut self, mut write_next: impl FnMut(&mut Self) -> RunResult<bool>) -> RunResult<()> {
-        self.writer.start_array()?;
+    fn serialize_array(
+        &mut self,
+        mut write_next: impl FnMut(&mut Self, &mut bool) -> RunResult<bool>,
+    ) -> RunResult<()> {
         let mut empty = true;
-        while write_next(self)? {
-            empty = false;
+        while write_next(self, &mut empty)? {}
+        if empty {
+            self.writer.write_raw_ascii(b"[]")
+        } else {
+            // The writer would otherwise look for the bracket, which a separator can end with.
+            self.writer.end_array_of(false)
         }
-        // The writer would otherwise look for the bracket, which a separator can end with.
-        self.writer.end_array_of(empty)
+    }
+
+    /// Opens an array before its first item. The writer follows an opening
+    /// bracket with the indentation of the first item, which an empty array
+    /// must not pay for.
+    fn open_array(&mut self, empty: &mut bool) -> RunResult<()> {
+        if *empty {
+            *empty = false;
+            self.writer.start_array()
+        } else {
+            Ok(())
+        }
     }
 
     /// Copies a dict's `(key, value)` pairs into an owned `Vec` via
@@ -648,7 +670,7 @@ impl<'h> Encoder<'_, 'h> {
             sort_dict_entries(entries, self.vm)?;
         }
 
-        self.writer.start_object()?;
+        // Opened before its first member, as an array is.
         let mut empty = true;
         for (key, value) in entries.iter() {
             if self.config.deferred_flags
@@ -657,11 +679,18 @@ impl<'h> Encoder<'_, 'h> {
             {
                 continue;
             }
+            if empty {
+                empty = false;
+                self.writer.start_object()?;
+            }
             self.write_json_key(key)?;
             self.serialize_value(value)?;
-            empty = false;
         }
-        self.writer.end_object_of(empty)
+        if empty {
+            self.writer.write_raw_ascii(b"{}")
+        } else {
+            self.writer.end_object_of(false)
+        }
     }
 
     /// Serializes a dict key by applying CPython's JSON key coercions.

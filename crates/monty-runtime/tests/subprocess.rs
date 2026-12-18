@@ -1566,7 +1566,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
             1_245_188,
         ),
         // The JSON encoder preflights each doubling of its output buffer.
-        ("import json\njson.dumps(['x' * 1000] * 2000)", 1_106_404),
+        ("import json\njson.dumps(['x' * 1000] * 2000)", 1_107_568),
         // A validated JSON array is far larger than its text: the output list
         // preflights each doubling like `List.append`.
         (
