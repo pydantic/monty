@@ -1992,7 +1992,7 @@ fn parse_splitlines_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<bool> {
     let Some(keepends) = keepends else {
         return Ok(false);
     };
-    let result = keepends.py_bool(vm);
+    let result = keepends.py_bool_sync(vm);
     keepends.drop_with(vm.heap);
     result
 }
