@@ -273,6 +273,11 @@ assert capture_error(b'%c', b'') == (
     'TypeError',
     'format argument: %c requires an integer in range(256) or a single byte, not a bytes object of length 0',
 )
+for template in [b'%c', bytearray(b'%c')]:
+    assert capture_error(template, bytearray(b'AB')) == (
+        'TypeError',
+        'format argument: %c requires an integer in range(256) or a single byte, not a bytearray object of length 2',
+    )
 assert capture_error(b'%c', 'A') == (
     'TypeError',
     'format argument: %c requires an integer in range(256) or a single byte, not str',

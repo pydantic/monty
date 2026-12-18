@@ -10,6 +10,12 @@ for base, value in [(0, b'0xff'), (2, b'101'), (16, b'face')]:
     assert int(bytearray(value), base) == int(value, base)
 for value in [b'1.5', b' -1.2e3 ', b'1_234.5', b'inf']:
     assert float(bytearray(value)) == float(value)
+for invalid in [bytearray(b'x'), bytearray(b'\xff')]:
+    try:
+        float(invalid)
+        assert False, 'expected ValueError'
+    except ValueError as exc:
+        assert str(exc) == f'could not convert string to float: {invalid!r}'
 assert str(bytearray('café', 'utf-8'), 'utf-8') == 'café'
 assert str(bytearray(b'\xffok'), 'ascii', 'ignore') == 'ok'
 assert int.from_bytes(bytearray(b'\x01\x02'), 'big') == 258

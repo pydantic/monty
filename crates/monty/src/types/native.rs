@@ -1401,6 +1401,7 @@ native_types! {
     ByteArray("bytearray")
         .attrs(<ByteArray as PyAttrs<'static>>::TABLE)
         .builtin()
+        .basetype()
         .sequence_repeat()
         .sync_iterable()
         .ctor(Constructor::Value(ByteArray::init)),

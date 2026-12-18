@@ -1072,8 +1072,7 @@ fn char_from_code(code: i64) -> Option<String> {
         .map(|c| c.to_string())
 }
 
-/// Renders a `bytes` `%c`: a one-byte `bytes` as itself, otherwise an
-/// integer in `range(256)`.
+/// Renders `%c` from a one-byte buffer or an integer in `range(256)`.
 fn byte_char(value: &Value, argument: &FormatArgument, vm: &mut VM<'_>) -> RunResult<u8> {
     match value.py_value(vm) {
         PyValue::Int(integer) => integer
@@ -1086,7 +1085,8 @@ fn byte_char(value: &Value, argument: &FormatArgument, vm: &mut VM<'_>) -> RunRe
             bytes => Err(argument.error(
                 ExcType::TypeError,
                 format_args!(
-                    "%c requires an integer in range(256) or a single byte, not a bytes object of length {}",
+                    "%c requires an integer in range(256) or a single byte, not a {} object of length {}",
+                    value.py_type_name(vm),
                     bytes.len()
                 ),
                 vm,
