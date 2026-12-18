@@ -13,6 +13,7 @@ from ._monty import (
     AsyncMonty,
     AsyncMontyRemote,
     AsyncMontySession,
+    # MAINTAIN-UNTIL(api 1): see MAINTAIN_UNTIL.md
     AsyncMontyWebsocket,  # pyright: ignore[reportDeprecated]
     AsyncNameLookupSnapshot,
     CollectStreams,
@@ -86,6 +87,7 @@ __all__ = (
     'AsyncMonty',
     'AsyncMontySession',
     'AsyncMontyRemote',
+    # MAINTAIN-UNTIL(api 1): see MAINTAIN_UNTIL.md
     'AsyncMontyWebsocket',
     'CollectStreams',
     'CollectString',

@@ -642,6 +642,9 @@ Use the /python-playground skill to check cpython and monty behavior.
 
 See [RELEASING.md](RELEASING.md) for the release process.
 
+[MAINTAIN_UNTIL.md](MAINTAIN_UNTIL.md) lists the code and public names kept only for compatibility.
+Add an entry and a `MAINTAIN-UNTIL` comment when you deprecate a public name or add a dump or protocol shim.
+
 ## Exception
 
 It's important that exceptions raised/returned by this library match those raised by Python.

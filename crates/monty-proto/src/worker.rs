@@ -49,6 +49,7 @@ use crate::{
     wire::uuid_to_pb,
 };
 
+// MAINTAIN-UNTIL(protocol 8): see MAINTAIN_UNTIL.md
 /// First client protocol version that can service `OsCall.write_bytes_at`.
 ///
 /// Older clients still get sequential `wb` writes through the original write/append calls.
@@ -269,6 +270,7 @@ pub struct Worker {
     print_flush_interval: Duration,
     /// The session's `OsPolicy` from `Configure`, applied when creating the REPL or restoring one by `Load`.
     os_policy: OsPolicy,
+    // MAINTAIN-UNTIL(protocol 8): see MAINTAIN_UNTIL.md
     /// Set for clients below [`POSITIONAL_WRITES_PROTOCOL_VERSION`], which cannot handle positional binary writes.
     legacy_binary_writes: bool,
     /// Host module stubs received through `import_stubs` or restored by `Load`.
@@ -602,6 +604,7 @@ impl Worker {
                 return session_refused("invalid type_check_stubs: Source is too deeply nested");
             }
             let clock = configure.execution_clock.unwrap_or(pb::ExecutionClock::Wall as i32);
+            // MAINTAIN-UNTIL(protocol 8): see MAINTAIN_UNTIL.md
             self.legacy_binary_writes = configure.protocol_version < POSITIONAL_WRITES_PROTOCOL_VERSION;
             self.state = SessionState::Configured(Some(Box::new(configure)));
             let mut event = ok_event();
@@ -1285,6 +1288,7 @@ impl Worker {
         if tracker.is_some_and(|tracker| tracker.execution_clock() != clock) {
             return protocol_violation("snapshot execution clock differs from Configure");
         }
+        // MAINTAIN-UNTIL(protocol 8): see MAINTAIN_UNTIL.md
         if self.legacy_binary_writes
             && let Session::Suspended(progress) = &state
             && let ReplProgress::OsCall(call) = progress.as_ref()

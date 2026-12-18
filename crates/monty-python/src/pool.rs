@@ -742,6 +742,7 @@ impl PyAsyncMontyRemote {
         // the keyword's former name, kept for one release
         let metadata = match (metadata, connect_headers) {
             (Some(_), Some(_)) => {
+                // MAINTAIN-UNTIL(api 1): see MAINTAIN_UNTIL.md
                 return Err(PyTypeError::new_err("pass metadata, not connect_headers as well"));
             }
             (None, Some(callback)) => {
@@ -1179,6 +1180,7 @@ impl PyAsyncMontySession {
         })
     }
 
+    // MAINTAIN-UNTIL(api 1): see MAINTAIN_UNTIL.md
     /// Deprecated: `None` until the session's first request opens it, so it
     /// races that request. Use `get_session_id()`, which waits.
     ///

@@ -141,6 +141,7 @@ pub(crate) enum AttributeResolution<'a> {
     Getter(&'a Value),
     /// The synthesized instance __class__ attribute.
     Class(HeapId),
+    // MAINTAIN-UNTIL(dump 17): see MAINTAIN_UNTIL.md
     /// The `'__main__'` fallback for `__module__` on classes loaded from older dumps.
     DefaultModule,
     /// Neither storage nor the class provides this name.

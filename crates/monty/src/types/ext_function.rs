@@ -56,6 +56,7 @@ impl ExtFunction {
     }
 }
 
+// MAINTAIN-UNTIL(dump 15): see MAINTAIN_UNTIL.md
 /// An [`ExtFunction`] as a dump stores it: a bare name before host functions
 /// could be async, the two-field map since.
 #[derive(serde::Deserialize)]

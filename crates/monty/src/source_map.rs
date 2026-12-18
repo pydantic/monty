@@ -141,6 +141,7 @@ impl<'s> SourceMap<'s> {
         let line_idx = self.line_starts.partition_point(|&s| s <= byte).saturating_sub(1);
         let line_start = self.line_starts[line_idx];
         let slice_start = line_start as usize;
+        // MAINTAIN-UNTIL(dump 14): see MAINTAIN_UNTIL.md
         // Positions from an older dump can be misaligned with their source
         // (see `dump_upgrade`), so an offset inside a character rounds down.
         let slice_end = self.source.floor_char_boundary(byte as usize);

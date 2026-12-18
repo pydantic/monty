@@ -182,6 +182,7 @@ impl Clone for Code {
 ///
 /// Dumps write the table through [`location_table`]; the derived `Deserialize`
 /// only reads the per-entry maps that older dumps hold.
+// MAINTAIN-UNTIL(dump 15): see MAINTAIN_UNTIL.md
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct LocationEntry {
     /// Bytecode offset this entry applies to.

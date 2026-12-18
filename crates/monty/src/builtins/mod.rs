@@ -69,6 +69,7 @@ pub(crate) enum Builtins {
     Type(Type),
 }
 
+// MAINTAIN-UNTIL(dump 15): see MAINTAIN_UNTIL.md
 /// Every shape a stored [`Builtins`] has had: exception classes were a separate
 /// `ExcType` variant, and `type` was a builtin function, before both joined the
 /// native type table.

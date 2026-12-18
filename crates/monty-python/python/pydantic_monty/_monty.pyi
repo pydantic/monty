@@ -1233,6 +1233,7 @@ class AsyncMontyRemote:
         turn_duration_limit_grace: float | None = 1.0,
         auto_resume: bool = True,
         max_decode_bytes: int | None = None,
+        # MAINTAIN-UNTIL(api 1): see MAINTAIN_UNTIL.md
         connect_headers: Callable[[], Mapping[str, str]] | None = None,
         stream_async_calls: bool = True,
         pre_warm: int = 0,
@@ -1365,6 +1366,7 @@ class AsyncMontyRemote:
                 `monty` worker itself ignores it.
         """
 
+# MAINTAIN-UNTIL(api 1): see MAINTAIN_UNTIL.md
 @deprecated('`AsyncMontyWebsocket` is the former name of `AsyncMontyRemote`; use that instead.')
 @final
 class AsyncMontyWebsocket(AsyncMontyRemote):  # type: ignore[misc]
@@ -1590,6 +1592,7 @@ class AsyncMontySession:
         """
 
     @property
+    # MAINTAIN-UNTIL(api 1): see MAINTAIN_UNTIL.md
     @deprecated('`session_id` is `None` until the first request opens the session; use `await get_session_id()`.')
     def session_id(self) -> bytes | None:
         """Deprecated: use `get_session_id()`.

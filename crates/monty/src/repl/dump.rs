@@ -26,12 +26,15 @@ pub(super) struct DumpedRepl {
     sources: AHashMap<String, Arc<str>>,
     options: CompileOptions,
     os_policy: Arc<OsPolicy>,
+    // MAINTAIN-UNTIL(dump 15): see MAINTAIN_UNTIL.md
     #[serde(default)]
     legacy_binary_writes: bool,
     cwd: Arc<str>,
     random: SessionRandom,
+    // MAINTAIN-UNTIL(dump 14): see MAINTAIN_UNTIL.md
     #[serde(default)]
     modules: ModuleCache,
+    // MAINTAIN-UNTIL(dump 14): see MAINTAIN_UNTIL.md
     #[serde(default)]
     future_annotations: bool,
     #[serde(deserialize_with = "crate::dump_upgrade::names::deserialize_heap")]

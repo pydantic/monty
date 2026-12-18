@@ -30,6 +30,7 @@ pub(crate) mod dataclasses;
 pub(crate) mod datetime;
 pub(crate) mod decimal;
 pub(crate) mod errno;
+// MAINTAIN-UNTIL(dump 17): see MAINTAIN_UNTIL.md
 pub(crate) mod fnmatch;
 pub(crate) mod functools;
 #[cfg(feature = "test-hooks")]
@@ -303,6 +304,7 @@ pub(crate) enum ModuleFunctions {
     Csv(csv::CsvFunctions) = 19,
     Tomllib(tomllib::TomllibFunctions) = 20,
     Decimal(decimal::DecimalFunctions) = 21,
+    // MAINTAIN-UNTIL(dump 17): see MAINTAIN_UNTIL.md
     /// Native `fnmatch` callables from older dumps; new imports use the vendored module.
     Fnmatch(fnmatch::FnmatchFunctions) = 22,
     Typing(typing::TypingFunctions) = 23,

@@ -368,6 +368,7 @@ pub enum Opcode {
     /// New code emits this only for calls without arguments (`obj.method()`), where the
     /// lookup order cannot be observed; dumps before version 19 use it for positional calls too.
     CallAttr = 84,
+    // MAINTAIN-UNTIL(dump 18): see MAINTAIN_UNTIL.md
     /// Legacy call from dumps before version 19; new code emits `CallPreparedAttr`.
     /// Operands: u16 name_id, u8 pos_count, u8 kw_count, then kw_count u16 name indices.
     ///
@@ -388,6 +389,7 @@ pub enum Opcode {
     ///
     /// Used for calls with `*args` and/or `**kwargs` unpacking.
     CallFunctionExtended = 86,
+    // MAINTAIN-UNTIL(dump 18): see MAINTAIN_UNTIL.md
     /// Legacy call from dumps before version 19; new code emits `CallPreparedAttrExtended`.
     /// Looks the attribute up after the arguments have run. Operands: u16 name_id, u8 flags.
     ///

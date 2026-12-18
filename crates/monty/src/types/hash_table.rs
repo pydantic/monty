@@ -925,6 +925,7 @@ pub(crate) struct TableCursor {
     size_changed: bool,
 }
 
+// MAINTAIN-UNTIL(dump 13): see MAINTAIN_UNTIL.md
 /// A [`TableCursor`] as any supported dump stores it.
 ///
 /// Dumps from before tombstones have no `remaining`, and a set iterator's no

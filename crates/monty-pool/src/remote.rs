@@ -883,6 +883,7 @@ fn dial_url(url: &str) -> Result<String, PoolError> {
     let (scheme, rest) = url
         .split_once("://")
         .ok_or_else(|| connection_failure(url, "invalid URI"))?;
+    // MAINTAIN-UNTIL(api 1): see MAINTAIN_UNTIL.md
     let normalised = if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("ws") {
         "http"
     } else if scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("wss") {

@@ -128,6 +128,7 @@ fn unzigzag(value: u32) -> u32 {
     (value >> 1) ^ (value & 1).wrapping_neg()
 }
 
+// MAINTAIN-UNTIL(dump 15): see MAINTAIN_UNTIL.md
 /// Accepts the byte string this module writes or the sequence of entry maps older dumps hold.
 struct TableVisitor;
 

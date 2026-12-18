@@ -27,6 +27,7 @@ telemetry = [
     "dep:tracing",
     "dep:tracing-opentelemetry",
 ]
+# MAINTAIN-UNTIL(api 1): see MAINTAIN_UNTIL.md
 # Former name of `telemetry`, kept so consumers pinning this crate by git rev
 # or version keep building across the rename. Remove once they have moved.
 telemetry-adapter = ["telemetry"]

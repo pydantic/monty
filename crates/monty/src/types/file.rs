@@ -192,6 +192,7 @@ pub(crate) struct OpenFile {
     /// Filename passed to `open()`; host-injected handles default to their path.
     name: Option<FileName>,
     mode: FileMode,
+    // MAINTAIN-UNTIL(dump 13): see MAINTAIN_UNTIL.md
     /// The `newline` argument to `open()`. Binary files keep the default and
     /// ignore it (their lines end at `\n`), as do host-injected handles.
     #[serde(default)]
@@ -242,6 +243,7 @@ pub(crate) struct OpenFile {
     /// buffer. For read-capable files, the loaded buffer metadata remains the
     /// source of truth for `SEEK_END`.
     file_length: u64,
+    // MAINTAIN-UNTIL(dump 15): see MAINTAIN_UNTIL.md
     /// A failed binary write may have extended the file without returning a count.
     #[serde(default)]
     length_state: FileLengthState,
@@ -733,6 +735,7 @@ impl<'h> HeapObjectRead<'h, OpenFile> {
             )
         };
 
+        // MAINTAIN-UNTIL(protocol 8): see MAINTAIN_UNTIL.md
         if positional && vm.env.legacy_binary_writes {
             if self.get(vm.heap).mode.readable() {
                 return Err(

@@ -99,6 +99,7 @@ impl ImportArgs {
     }
 }
 
+// MAINTAIN-UNTIL(dump 14): see MAINTAIN_UNTIL.md
 /// The two forms an `import` call's arguments take in a dump.
 #[derive(serde::Deserialize)]
 #[serde(untagged)]

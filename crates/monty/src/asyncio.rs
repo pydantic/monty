@@ -148,6 +148,7 @@ pub(crate) struct ExternalFuture {
     /// the host's, which is only the wake-up signal. Owned; taken on
     /// resolution and released on failure or when the entry is freed.
     pub sleep_result: Option<Value>,
+    // MAINTAIN-UNTIL(dump 16): see MAINTAIN_UNTIL.md
     /// Whether this is an `asyncio.sleep` awaitable. Awaiting one lets the
     /// other ready tasks run first even once it has settled, as a CPython
     /// sleep always gives up the event loop.

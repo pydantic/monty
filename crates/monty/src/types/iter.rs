@@ -46,6 +46,7 @@ pub(crate) fn call_get_iter(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallR
 
 /// Returns an owned iterator unchanged, rejecting invalid user `__iter__` results.
 pub(crate) fn call_validate_iterator(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
+    // MAINTAIN-UNTIL(dump 17): see MAINTAIN_UNTIL.md
     // Older dumps can retain the one-argument call in their frozen helper.
     let (iterator, iterable) = args.get_one_two_args("validate_iterator", vm.heap)?;
     defer_drop!(iterable, vm);

@@ -152,6 +152,7 @@ impl MontyRepl {
         self
     }
 
+    // MAINTAIN-UNTIL(protocol 8): see MAINTAIN_UNTIL.md
     /// Selects write/append-only file I/O for a host without positional writes.
     pub fn set_legacy_binary_writes(&mut self, legacy: bool) {
         self.legacy_binary_writes = legacy;
@@ -770,6 +771,7 @@ impl ReplProgress {
         }
     }
 
+    // MAINTAIN-UNTIL(protocol 8): see MAINTAIN_UNTIL.md
     /// Applies the restoring host's binary-write capability to every resumed execution path.
     pub fn set_legacy_binary_writes(&mut self, legacy: bool) {
         match self {
@@ -820,6 +822,7 @@ pub struct ReplFunctionCall {
     pub object_id: Option<MontyUuid>,
     /// The host may await a coroutine and answer with [`Self::resume_eager`].
     pub allow_eager_await: bool,
+    // MAINTAIN-UNTIL(dump 15): see MAINTAIN_UNTIL.md
     /// The callee is an async host function: the host may answer with
     /// [`Self::resume_pending`] without running it first.
     #[serde(default)]

@@ -134,6 +134,7 @@ pub struct Dump {
     pub script_name: String,
     /// `Some` when the session was created with type checking enabled.
     pub type_check: Option<TypeCheckState>,
+    // MAINTAIN-UNTIL(dump 13): see MAINTAIN_UNTIL.md
     /// The stubs of the session's host-provided modules, whether or not it
     /// type-checks, so a restored session checks against the same ones.
     #[serde(default)]

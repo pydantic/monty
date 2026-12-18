@@ -44,6 +44,7 @@ export interface MontyRemoteOptions {
    * for each session the pool opens ahead of a checkout.
    */
   metadata?: () => Record<string, string> | Promise<Record<string, string>>
+  // MAINTAIN-UNTIL(api 1): see MAINTAIN_UNTIL.md
   /**
    * The former name of `metadata`, accepted for one release; passing both
    * throws a `TypeError`.
@@ -129,6 +130,7 @@ export class MontyRemote {
    * dialed until the first checkout, unless `preWarm` opens sessions here.
    */
   static async create(url: string, options: MontyRemoteOptions = {}): Promise<MontyRemote> {
+    // MAINTAIN-UNTIL(api 1): see MAINTAIN_UNTIL.md
     if (options.connectHeaders !== undefined && options.metadata !== undefined) {
       throw new TypeError('pass metadata, not connectHeaders as well')
     }
@@ -213,6 +215,7 @@ function headerList(headers: unknown): { name: string; value: string }[] {
   })
 }
 
+// MAINTAIN-UNTIL(api 1): see MAINTAIN_UNTIL.md
 /** @deprecated `MontyWebsocket` is the former name of `MontyRemote`; use that instead. */
 export const MontyWebsocket = MontyRemote
 /** @deprecated `MontyWebsocket` is the former name of `MontyRemote`; use that instead. */

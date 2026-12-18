@@ -89,6 +89,7 @@ pub(crate) struct Function {
     /// and starts execution only when awaited.
     #[serde(rename = "A")]
     pub is_async: bool,
+    // MAINTAIN-UNTIL(dump 17): see MAINTAIN_UNTIL.md
     /// Whether the body yields: calling it binds the arguments into a `Generator`
     /// whose frame runs only when advanced. Never set together with `is_async`.
     #[serde(rename = "Y", default)]

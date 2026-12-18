@@ -319,6 +319,7 @@ impl ResourceLimits {
 /// that budget rather than restarting from zero.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct ResourceTracker {
+    // MAINTAIN-UNTIL(dump 14): see MAINTAIN_UNTIL.md
     /// Clock paired with the accumulated execution time. Legacy dumps use wall time.
     #[serde(default)]
     execution_clock: ExecutionClock,

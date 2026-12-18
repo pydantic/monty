@@ -26,6 +26,7 @@ pub(crate) fn deserialize_heap<'de, D: Deserializer<'de>>(deserializer: D) -> Re
     Ok(heap)
 }
 
+// MAINTAIN-UNTIL(dump 17): see MAINTAIN_UNTIL.md
 /// Replaces legacy text with owned string identities before exposing the restored session.
 fn upgrade(heap: &mut TrackedHeap) {
     let ids = heap.heap.ids_where(|data| {

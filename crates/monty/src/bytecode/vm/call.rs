@@ -543,6 +543,7 @@ impl<'h> VM<'h> {
         self.call_function_extended(callable, args_tuple, kwargs)
     }
 
+    // MAINTAIN-UNTIL(dump 18): see MAINTAIN_UNTIL.md
     /// Unpack `*args` and `**kwargs` for `CallPreparedAttrExtended` or the older `CallAttrExtended`.
     /// Older dumps have only the receiver below the arguments.
     pub(super) fn exec_call_attr_extended(
