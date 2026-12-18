@@ -5,7 +5,15 @@ use monty_types::{CompileOptions, PrintWriter, ResourceTracker};
 fn bytearray_snapshot_retains_aliases_and_iterator_position() {
     let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
     repl.feed_run(
-        "a = bytearray(b'abc')\nb = a\npush = getattr(a, 'append')\nit = iter(a)\nassert next(it) == 97",
+        r"
+a = bytearray(b'abc')
+b = a
+push = getattr(a, 'append')
+it = iter(a)
+assert next(it) == 97
+done = iter(a)
+assert list(done) == [97, 98, 99]
+",
         vec![],
         PrintWriter::Stdout,
     )
@@ -16,7 +24,16 @@ fn bytearray_snapshot_retains_aliases_and_iterator_position() {
     };
     restored
         .feed_run(
-            "a[1] = 90\nassert b is a\nassert next(it) == 90\nassert list(it) == [99]\npush(1)\nassert b == b'aZc\\x01'\nassert list(it) == []",
+            r"
+a[1] = 90
+assert b is a
+assert next(it) == 90
+assert list(it) == [99]
+push(1)
+assert b == b'aZc\x01'
+assert list(it) == []
+assert next(done, None) is None
+",
             vec![],
             PrintWriter::Stdout,
         )

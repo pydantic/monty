@@ -23,6 +23,9 @@ pub(crate) struct BytesIterator {
     index: usize,
     #[serde(default)]
     bytearray: bool,
+    /// Once the source runs out, later appends must not revive the iterator.
+    #[serde(default)]
+    exhausted: bool,
 }
 
 impl BytesIterator {
@@ -54,7 +57,11 @@ impl BytesIterator {
 
     /// Returns the number of bytes not yet yielded.
     pub(crate) fn size_hint(&self, vm: &VM<'_>) -> usize {
-        self.as_slice(vm).len().saturating_sub(self.index)
+        if self.exhausted {
+            0
+        } else {
+            self.as_slice(vm).len().saturating_sub(self.index)
+        }
     }
 
     /// Borrows the source bytes.
@@ -81,6 +88,7 @@ impl BytesIterator {
                 source,
                 index: 0,
                 bytearray,
+                exhausted: false,
             },
             vm.heap,
         );
@@ -121,17 +129,16 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BytesIterator> {
     }
 
     fn py_next(&mut self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
-        let byte = {
-            let iter = self.get(vm.heap);
-            iter.as_slice(vm).get(iter.index).copied()
-        };
-        if let Some(byte) = byte {
+        let iter = self.get(vm.heap);
+        if iter.exhausted {
+            return Ok(None);
+        }
+        if let Some(&byte) = iter.as_slice(vm).get(iter.index) {
             self.get_mut(vm.heap).index += 1;
             Ok(Some(CallResult::Value(Value::Int(i64::from(byte)))))
         } else {
-            // Only a mutable source can grow after exhaustion.
-            if self.get(vm.heap).bytearray {
-                self.get_mut(vm.heap).index = usize::MAX;
+            if iter.bytearray {
+                self.get_mut(vm.heap).exhausted = true;
             }
             Ok(None)
         }
