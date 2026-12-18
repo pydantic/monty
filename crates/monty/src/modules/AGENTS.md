@@ -88,14 +88,13 @@ struct NormalizeArgs {
 }
 ```
 
-The `guarded` option generates `bind` and `bind_mut` and implements `DropWithContext` for `NormalizeArgs`.
+The `guarded` option implements `DropWithContext` for `NormalizeArgs`.
 The guard releases both strings if parsing the form raises.
 
 ```rust
-NormalizeArgs::bind(args, vm, |args, vm| {
-    let form = NormForm::parse(args.form.as_str(vm))?;
-    normalize_with(form, args.unistr.as_str(vm), vm.heap)
-})
+crate::guard!(let args = NormalizeArgs::from_args(args, vm)?, vm);
+let form = NormForm::parse(args.form.as_str(vm))?;
+normalize_with(form, args.unistr.as_str(vm), vm.heap)
 ```
 
 ### 3. Field rules

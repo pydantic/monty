@@ -31,36 +31,35 @@ struct SumArgs {
 /// The default start value is 0. Str and bytes start values are explicitly
 /// rejected, pointing at `''.join(seq)` / `b''.join(seq)` instead.
 pub fn builtin_sum(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    SumArgs::bind_mut(args, vm, |args, vm| {
-        let iter = args.iterable.take().into_py_iter(vm)?.require_synchronous(vm)?;
-        defer_drop!(iter, vm);
-        let mut iter = iter.read(vm);
+    crate::guard_mut!(let args = SumArgs::from_args(args, vm)?, vm);
+    let iter = args.iterable.take().into_py_iter(vm)?.require_synchronous(vm)?;
+    defer_drop!(iter, vm);
+    let mut iter = iter.read(vm);
 
-        // Reject str/bytes start values - Python explicitly forbids these
-        let accumulator = &mut args.start;
-        match accumulator.py_type(vm).native() {
-            Some(Type::Str) => return Err(ExcType::type_error_sum_start("strings", "''")),
-            Some(Type::Bytes) => return Err(ExcType::type_error_sum_start("bytes", "b''")),
-            Some(Type::ByteArray) => return Err(ExcType::type_error_sum_start("bytearray", "b''")),
-            _ => {}
+    // Reject str/bytes start values - Python explicitly forbids these
+    let accumulator = &mut args.start;
+    match accumulator.py_type(vm).native() {
+        Some(Type::Str) => return Err(ExcType::type_error_sum_start("strings", "''")),
+        Some(Type::Bytes) => return Err(ExcType::type_error_sum_start("bytes", "b''")),
+        Some(Type::ByteArray) => return Err(ExcType::type_error_sum_start("bytearray", "b''")),
+        _ => {}
+    }
+    let mut phase = Phase::start(accumulator, vm);
+    while let Some(item) = iter.py_next(vm)? {
+        defer_drop!(item, vm);
+        if phase.add(item, vm)? {
+            continue;
         }
-        let mut phase = Phase::start(accumulator, vm);
-        while let Some(item) = iter.py_next(vm)? {
-            defer_drop!(item, vm);
-            if phase.add(item, vm)? {
-                continue;
-            }
 
-            phase.store(accumulator, vm);
-            let new_value = accumulator.py_add(item, vm)?;
-            let old = mem::replace(accumulator, new_value);
-            old.drop_with(vm);
-            phase = phase.next(item, accumulator, vm);
-        }
         phase.store(accumulator, vm);
+        let new_value = accumulator.py_add(item, vm)?;
+        let old = mem::replace(accumulator, new_value);
+        old.drop_with(vm);
+        phase = phase.next(item, accumulator, vm);
+    }
+    phase.store(accumulator, vm);
 
-        Ok(accumulator.take())
-    })
+    Ok(accumulator.take())
 }
 
 /// CPython's fast paths through `sum()`, in the order it tries them.

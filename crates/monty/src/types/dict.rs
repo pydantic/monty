@@ -2202,11 +2202,10 @@ impl<'heap> PyAttrs<'heap> for PyDictImpl {
 
     #[pymethod(Get)]
     fn get<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        DropGuard::new(args.get_one_two_args("get", vm.heap)?, vm).with_mut(|(key, default), vm| {
-            Ok(this
-                .dict_get(key, vm)?
-                .unwrap_or_else(|| default.take().unwrap_or(Value::None)))
-        })
+        crate::guard_mut!(let (key, default) = args.get_one_two_args("get", vm.heap)?, vm);
+        Ok(this
+            .dict_get(key, vm)?
+            .unwrap_or_else(|| default.take().unwrap_or(Value::None)))
     }
 
     #[pymethod(Keys)]
@@ -2235,17 +2234,16 @@ impl<'heap> PyAttrs<'heap> for PyDictImpl {
 
     #[pymethod(Pop)]
     fn pop<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        DropGuard::new(args.get_one_two_args("pop", vm.heap)?, vm).with_mut(|(key, default), vm| {
-            // CPython skips hashing the key when popping from an empty dict.
-            if !this.get(vm.heap).is_empty()
-                && let Some((stored_key, value)) = this.pop(key, vm)?
-            {
-                stored_key.drop_with(vm);
-                Ok(value)
-            } else {
-                default.take().ok_or_else(|| ExcType::key_error(key, vm))
-            }
-        })
+        crate::guard_mut!(let (key, default) = args.get_one_two_args("pop", vm.heap)?, vm);
+        // CPython skips hashing the key when popping from an empty dict.
+        if !this.get(vm.heap).is_empty()
+            && let Some((stored_key, value)) = this.pop(key, vm)?
+        {
+            stored_key.drop_with(vm);
+            Ok(value)
+        } else {
+            default.take().ok_or_else(|| ExcType::key_error(key, vm))
+        }
     }
 
     #[pymethod(Clear)]
@@ -2269,26 +2267,25 @@ impl<'heap> PyAttrs<'heap> for PyDictImpl {
 
     #[pymethod(Setdefault)]
     fn setdefault<'h>(this: &mut HeapObjectRead<'h, Dict>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        DropGuard::new(args.get_one_two_args("setdefault", vm.heap)?, vm).with_mut(|(key, default), vm| {
-            let (found, hash) = this.find_index_hash(key, vm)?;
-            if let Some(slot) = found {
-                Ok(this.get(vm.heap).table.entry(&slot).value.clone_with_heap(vm.heap))
-            } else {
-                // No Python code runs after the probe, so insertion can reuse its hash without another lookup.
-                this.get(vm.heap).table.check_growth(vm.heap.tracker())?;
-                let key = key.take();
-                let default = default.take().unwrap_or(Value::None);
-                let result = default.clone_with_heap(vm.heap);
-                let dict = this.get_mut(vm.heap);
-                dict.contains_refs |= matches!(key, Value::Ref(_)) || matches!(default, Value::Ref(_));
-                dict.table.push(DictEntry {
-                    key,
-                    value: default,
-                    hash,
-                });
-                Ok(result)
-            }
-        })
+        crate::guard_mut!(let (key, default) = args.get_one_two_args("setdefault", vm.heap)?, vm);
+        let (found, hash) = this.find_index_hash(key, vm)?;
+        if let Some(slot) = found {
+            Ok(this.get(vm.heap).table.entry(&slot).value.clone_with_heap(vm.heap))
+        } else {
+            // No Python code runs after the probe, so insertion can reuse its hash without another lookup.
+            this.get(vm.heap).table.check_growth(vm.heap.tracker())?;
+            let key = key.take();
+            let default = default.take().unwrap_or(Value::None);
+            let result = default.clone_with_heap(vm.heap);
+            let dict = this.get_mut(vm.heap);
+            dict.contains_refs |= matches!(key, Value::Ref(_)) || matches!(default, Value::Ref(_));
+            dict.table.push(DictEntry {
+                key,
+                value: default,
+                hash,
+            });
+            Ok(result)
+        }
     }
 
     #[pymethod(Popitem)]

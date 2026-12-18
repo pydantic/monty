@@ -414,25 +414,24 @@ struct DictWriterArgs {
 
 /// Builds a `csv.DictWriter`; the wrapped `_csv.writer` gets `f`, `dialect` and the extras.
 pub(crate) fn dict_writer_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    DictWriterArgs::bind_mut(args, vm, |args, vm| {
-        materialize_fieldnames(&mut args.fieldnames, vm)?;
-        let lowered = check_extrasaction(&args.extrasaction, vm)?;
-        mem::replace(&mut args.extrasaction, lowered).drop_with(vm);
-        let writer_args = forwarded_args(
-            args.f.take(),
-            args.dialect.take(),
-            mem::take(&mut args.args),
-            mem::replace(&mut args.kwds, KwargsValues::Empty),
-        );
-        let writer = call_writer(vm, writer_args)?;
-        let dict_writer = DictWriter::new(
-            writer,
-            args.fieldnames.take(),
-            args.restval.take(),
-            args.extrasaction.take(),
-        );
-        Ok(CsvObject::DictWriter(dict_writer).allocate(vm))
-    })
+    crate::guard_mut!(let args = DictWriterArgs::from_args(args, vm)?, vm);
+    materialize_fieldnames(&mut args.fieldnames, vm)?;
+    let lowered = check_extrasaction(&args.extrasaction, vm)?;
+    mem::replace(&mut args.extrasaction, lowered).drop_with(vm);
+    let writer_args = forwarded_args(
+        args.f.take(),
+        args.dialect.take(),
+        mem::take(&mut args.args),
+        mem::replace(&mut args.kwds, KwargsValues::Empty),
+    );
+    let writer = call_writer(vm, writer_args)?;
+    let dict_writer = DictWriter::new(
+        writer,
+        args.fieldnames.take(),
+        args.restval.take(),
+        args.extrasaction.take(),
+    );
+    Ok(CsvObject::DictWriter(dict_writer).allocate(vm))
 }
 
 /// `if fieldnames is not None and iter(fieldnames) is fieldnames: fieldnames = list(fieldnames)`,
