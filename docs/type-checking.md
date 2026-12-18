@@ -171,7 +171,10 @@ A module name that is not an identifier, or that the sandbox provides itself (`j
 build), raises `ValueError` (throws in JavaScript), since an import of it never reaches the host.
 Hosts can supply modules such as `abc` and `enum` that the checker resolves but the runtime does not.
 The checker retains its own stubs and never requests host stubs for vendored typeshed modules, including `__future__`
-and `__main__`, or for `ty_extensions`.
+and `__main__`, or for `ty_extensions` and `__builtins__`.
+In a session with [implicit imports](limitations/modules.md#implicit-imports) the checker resolves a listed name such as
+`json` to its module, unless the stubs or the snippet declare the name.
+It keeps those declarations in `/__builtins__.pyi`, so a script cannot use that path.
 See [modules](limitations/modules.md#modules-the-type-checker-resolves-but-the-runtime-does-not).
 The runtime side of a host module is the entry's `module`; see
 [importing host modules](host-functions.md#importing-host-modules).

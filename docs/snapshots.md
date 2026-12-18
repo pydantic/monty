@@ -345,8 +345,9 @@ Calling a loader after a feed or a previous load is rejected before restoration,
 
 ## What restoring does and does not carry
 
-- **The dump carries its own configuration.** `script_name` and type-check state come from the dump, not from the
-    `checkout()` that restored it.
+- **The dump carries its own configuration.** `script_name`, type-check state and the
+    [implicit imports](limitations/modules.md#implicit-imports) setting come from the dump, not from the `checkout()`
+    that restored it.
     The worker caps each restored resource limit at the restoring `checkout()` limit; stricter dump limits remain in
     effect.
     The execution clock must match the snapshot; a mismatched load fails. Snapshots without a clock use wall time.

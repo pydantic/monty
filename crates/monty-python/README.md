@@ -93,6 +93,11 @@ Resolve the pending calls manually with `await snapshot.resume({call_id: {'retur
 
 Host objects and classes cross the boundary through the `ClassInstance` / `ClassType` wrappers; see the
 `pydantic-monty` README.
+
+By default a session [implicitly imports](https://pydantic.dev/docs/monty/limitations/modules/#implicit-imports) modules such as
+`json` on first use of their bare name, after `inputs` and `external_lookup` have had the name.
+Pass `checkout(implicit_imports=False)` to require explicit imports.
+
 `external_modules` on `checkout()` maps import names to entries for every feed of the session, each either an
 `ExternalModule` or a zero-argument factory returning one; the mapping is read live and each entry validated at its
 first import, and a factory runs once, when a feed first needs it, and may be async under `AsyncMonty`.

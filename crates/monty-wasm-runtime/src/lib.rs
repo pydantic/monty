@@ -382,6 +382,7 @@ fn configure_from_component(request: ConfigureRequest) -> pb::Configure {
             max_total_sleep_micros: limits.max_total_sleep_micros,
         }),
         type_check: request.type_check,
+        implicit_imports: request.implicit_imports,
         type_check_stubs: request.type_check_stubs,
         monty_version: MONTY_VERSION.to_owned(),
         assert_message_annotations: request.assert_message_annotations,

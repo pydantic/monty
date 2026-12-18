@@ -143,15 +143,19 @@ fn run_cli(cli: Cli) -> ExitCode {
         }
     };
 
+    let options = CompileOptions {
+        implicit_imports: cli.implicit_imports,
+        ..CompileOptions::default()
+    };
     if let Some(cmd) = cli.command {
         if cli.file.is_some() {
             eprintln!("{BOLD_RED}error{BOLD_RED:#}: cannot specify both -c and a file");
             return ExitCode::FAILURE;
         }
         return if cli.interactive {
-            dispatch_repl("<string>", &cmd, limits, host, &cwd)
+            dispatch_repl("<string>", &cmd, limits, host, &cwd, options)
         } else {
-            dispatch_script("<string>", cmd, type_check, limits, host, &cwd)
+            dispatch_script("<string>", cmd, type_check, limits, host, &cwd, options)
         };
     }
 
@@ -164,13 +168,13 @@ fn run_cli(cli: Cli) -> ExitCode {
             }
         };
         return if cli.interactive {
-            dispatch_repl(file_path, &code, limits, host, &cwd)
+            dispatch_repl(file_path, &code, limits, host, &cwd, options)
         } else {
-            dispatch_script(file_path, code, type_check, limits, host, &cwd)
+            dispatch_script(file_path, code, type_check, limits, host, &cwd, options)
         };
     }
 
-    dispatch_repl("repl.py", "", limits, host, &cwd)
+    dispatch_repl("repl.py", "", limits, host, &cwd, options)
 }
 
 /// Resolves the sandbox working directory: `--cwd`, else the first `--mount`
@@ -190,13 +194,29 @@ fn dispatch_script(
     limits: ResourceLimits,
     host: HostOs,
     cwd: &str,
+    options: CompileOptions,
 ) -> ExitCode {
-    run_script(file_path, code, type_check, ResourceTracker::new(limits), host, cwd)
+    run_script(
+        file_path,
+        code,
+        type_check,
+        ResourceTracker::new(limits),
+        host,
+        cwd,
+        options,
+    )
 }
 
 /// REPL analog of [`dispatch_script`].
-fn dispatch_repl(file_path: &str, code: &str, limits: ResourceLimits, host: HostOs, cwd: &str) -> ExitCode {
-    run_repl(file_path, code, ResourceTracker::new(limits), host, cwd)
+fn dispatch_repl(
+    file_path: &str,
+    code: &str,
+    limits: ResourceLimits,
+    host: HostOs,
+    cwd: &str,
+    options: CompileOptions,
+) -> ExitCode {
+    run_repl(file_path, code, ResourceTracker::new(limits), host, cwd, options)
 }
 
 /// Executes a Python file in one-shot CLI mode.
@@ -215,6 +235,7 @@ fn run_script(
     tracker: ResourceTracker,
     mut host: HostOs,
     cwd: &str,
+    options: CompileOptions,
 ) -> ExitCode {
     // ty recurses through the AST unguarded, so a source nested too deeply is rejected before it.
     if let Some(config) = type_check {
@@ -231,6 +252,12 @@ fn run_script(
             }
         };
         let mut checker = TypeChecker::default();
+        if options.implicit_imports
+            && let Err(err) = checker.enable_implicit_imports()
+        {
+            eprintln!("{BOLD_RED}error{BOLD_RED:#}: {err}");
+            return ExitCode::FAILURE;
+        }
         let checked = checker.run_with_imports(
             &SourceFile::new(&code, file_path),
             &TypeCheckContext::default(),
@@ -260,7 +287,7 @@ fn run_script(
     let input_names = vec![];
     let inputs = vec![];
 
-    let mut runner = match MontyRun::new(code, file_path, input_names, CompileOptions::default()) {
+    let mut runner = match MontyRun::new(code, file_path, input_names, options) {
         Ok(ex) => ex.with_os_policy(host.os_policy()),
         Err(err) => {
             eprintln!("{BOLD_RED}error{BOLD_RED:#}:\n{err}");
@@ -336,9 +363,16 @@ fn run_script(
 ///
 /// Returns `ExitCode::SUCCESS` on EOF or `exit`, and `ExitCode::FAILURE` on
 /// initialization or I/O errors.
-fn run_repl(file_path: &str, code: &str, tracker: ResourceTracker, mut host: HostOs, cwd: &str) -> ExitCode {
+fn run_repl(
+    file_path: &str,
+    code: &str,
+    tracker: ResourceTracker,
+    mut host: HostOs,
+    cwd: &str,
+    options: CompileOptions,
+) -> ExitCode {
     let mut suspensions = SuspensionBudget::new(&tracker);
-    let mut repl = MontyRepl::new(file_path, tracker, CompileOptions::default()).with_os_policy(host.os_policy());
+    let mut repl = MontyRepl::new(file_path, tracker, options).with_os_policy(host.os_policy());
     repl.set_cwd(cwd);
     let mut repl = Some(repl);
 

@@ -83,6 +83,8 @@ For compilation and runtime limits, see [resource limits](../resource-limits.md)
 
 ## Standard library
 
+Pool sessions import some of these modules on first use without an `import` statement; see
+[implicit imports](modules.md#implicit-imports).
 The following modules are present.
 `pydantic` is not part of CPython's standard library: Monty implements a subset of it natively.
 

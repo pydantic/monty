@@ -720,6 +720,9 @@ message Configure {
   // protocol version change is needed. A forwarder that cannot pass
   // `StreamedCalls` on must clear it before forwarding.
   bool accepts_streamed_calls = 17;
+  // Import a listed stdlib module for an unbound global the host leaves undefined.
+  // Omitted or false disables it; pool clients send true by default.
+  bool implicit_imports = 18;
 }
 
 // How a serving relay treats the session's state; workers ignore it.

@@ -872,6 +872,10 @@ pub struct Configure {
     /// `StreamedCalls` on must clear it before forwarding.
     #[prost(bool, tag = "17")]
     pub accepts_streamed_calls: bool,
+    /// Import a listed stdlib module for an unbound global the host leaves undefined.
+    /// Omitted or false disables it; pool clients send true by default.
+    #[prost(bool, tag = "18")]
+    pub implicit_imports: bool,
     /// The session's first request, so that one round trip opens the session and
     /// runs it. If the `Configure` is refused, the request does not run and the
     /// reply is `SessionRefused`; otherwise the reply is the request's own,

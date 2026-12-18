@@ -195,6 +195,8 @@ pub struct NativeCheckoutOptions {
     pub limits: Option<JsResourceLimits>,
     /// Type-check each fed snippet before executing it.
     pub type_check: bool,
+    /// Import a listed stdlib module for an unbound global the host leaves undefined.
+    pub implicit_imports: bool,
     /// Stub declarations made available to type checking.
     pub type_check_stubs: Option<String>,
     /// How typing diagnostics are rendered, e.g. `'full'` or `'concise'`.
@@ -446,6 +448,7 @@ impl NativePool {
                 script_name: options.script_name,
                 limits,
                 type_check: options.type_check,
+                implicit_imports: options.implicit_imports,
                 type_check_stubs: options.type_check_stubs,
                 type_check_config: TypeCheckingConfig {
                     format: match options.type_check_format {

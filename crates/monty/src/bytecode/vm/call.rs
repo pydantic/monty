@@ -168,7 +168,12 @@ impl CallResult {
                             vm.push(value);
                         }
                         exit => {
-                            let error = vm.unsupported_frame_exit(exit);
+                            // No host answers here, so an undefined global goes straight to its implicit import.
+                            let error = match vm.load_implicit_import_for(&exit) {
+                                Ok(true) => continue,
+                                Ok(false) => vm.unsupported_frame_exit(exit),
+                                Err(error) => error,
+                            };
                             if let Some(error) = vm.handle_exception(error) {
                                 return Err(error);
                             }

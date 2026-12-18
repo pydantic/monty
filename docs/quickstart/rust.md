@@ -68,6 +68,9 @@ takes the whole process down.
 That is the entire reason `monty-pool` exists: the crash kills a worker, the pool notices and replaces it, and your
 process is untouched.
 
+[Implicit imports](../limitations/modules.md#implicit-imports) load common modules such as `json` on first use.
+They are on by default in a pool's `ReplConfig` and off in the in-process interpreter's `CompileOptions`.
+
 ## Running untrusted code with `monty-pool`
 
 ```rust,no_run

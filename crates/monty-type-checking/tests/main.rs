@@ -892,3 +892,46 @@ PydanticSchemaGenerationError()
     main.py:6:1: error[missing-argument] No argument provided for required parameter `message` of `PydanticSchemaGenerationError.__init__`
     ");
 }
+
+/// Implicit-import modules are fallback names: stubs and the snippet's own bindings shadow them.
+#[test]
+fn implicit_import_names_resolve_unless_declared() {
+    let code = "math.sqrt(json.loads('81'))\ntime.sleep('x')\npathlib.Path('a')";
+    let run = |checker: &mut TypeChecker, code: &str, stubs: Option<&str>| {
+        let stubs = stubs.map(|source| SourceFile::new(source, "type_stubs.pyi"));
+        checker
+            .run(&SourceFile::new(code, "main.py"), stubs.as_ref(), concise())
+            .unwrap()
+            .map(|diagnostics| diagnostics.to_string())
+    };
+
+    let mut checker = TypeChecker::default();
+    assert_snapshot!(run(&mut checker, code, None).unwrap(), @"
+    main.py:1:1: error[unresolved-reference] Name `math` used when not defined
+    main.py:1:11: error[unresolved-reference] Name `json` used when not defined
+    main.py:2:1: error[unresolved-reference] Name `time` used when not defined
+    main.py:3:1: error[unresolved-reference] Name `pathlib` used when not defined
+    ");
+
+    checker.enable_implicit_imports().unwrap();
+    checker.enable_implicit_imports().unwrap();
+    assert_snapshot!(run(&mut checker, code, None).unwrap(), @r#"
+    main.py:2:12: error[invalid-argument-type] Argument to function `sleep` is incorrect: Expected `SupportsFloat | SupportsIndex`, found `Literal["x"]`
+    main.py:3:1: error[unresolved-reference] Name `pathlib` used when not defined
+    "#);
+
+    // A host function named `time` wins, as the host's name lookup does at runtime.
+    let stubs = "def time() -> float: ...";
+    assert_eq!(run(&mut checker, "x: float = time()", Some(stubs)), None);
+    assert_snapshot!(run(&mut checker, "time.sleep(1)", Some(stubs)).unwrap(), @"main.py:1:1: error[missing-attribute] Function `time` has no attribute `sleep`");
+    assert_eq!(
+        run(&mut checker, "json = 1\nx: int = json\ndel json\njson.loads('1')", None),
+        None
+    );
+
+    let error = checker
+        .run(&SourceFile::new("x = 1", "__builtins__.pyi"), None, concise())
+        .err()
+        .expect("implicit imports own this path");
+    assert_snapshot!(error, @"path `/__builtins__.pyi` is reserved for implicit imports");
+}

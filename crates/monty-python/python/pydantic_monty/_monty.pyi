@@ -814,6 +814,7 @@ class Monty:
         self,
         *,
         script_name: str = 'main.py',
+        implicit_imports: bool = True,
         limits: ResourceLimits | None = None,
         type_check: bool = False,
         type_check_stubs: str | None = None,
@@ -835,6 +836,12 @@ class Monty:
                 basis of the sandbox's `__file__`: its final path component
                 placed under the working directory the feed starts in
                 (`/main.py` by default).
+            implicit_imports: Import [common standard library modules](https://pydantic.dev/docs/monty/limitations/modules/#implicit-imports)
+                such as `json` and `math` on first use of their bare name. Assignments,
+                `inputs` and `external_lookup` all take precedence, so the
+                module is imported only for a name the host leaves undefined.
+                Set to `False` to require explicit imports. Restored sessions
+                keep their saved setting.
             limits: Resource limits enforced inside the worker, plus `max_suspensions`,
                 which the pool enforces itself.
             type_check: Type-check each fed snippet before executing it; each
@@ -1164,6 +1171,7 @@ class AsyncMonty:
         self,
         *,
         script_name: str = 'main.py',
+        implicit_imports: bool = True,
         limits: ResourceLimits | None = None,
         type_check: bool = False,
         type_check_stubs: str | None = None,
@@ -1334,6 +1342,7 @@ class AsyncMontyRemote:
         self,
         *,
         script_name: str = 'main.py',
+        implicit_imports: bool = True,
         limits: ResourceLimits | None = None,
         type_check: bool = False,
         type_check_stubs: str | None = None,

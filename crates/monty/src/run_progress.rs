@@ -568,6 +568,18 @@ fn resume_lookup(
             value
         }
         (LookupAnswer::Undefined, None) => {
+            // The host had first refusal on the name; an implicit import is the fallback.
+            if let LookupScope::Namespace {
+                namespace_slot,
+                is_global: true,
+            } = scope
+            {
+                match vm.export_on_clock(|vm| vm.load_implicit_import(*namespace_slot, name)) {
+                    Ok(true) => return vm.run_external(),
+                    Ok(false) => {}
+                    Err(err) => return vm.resume_with_exception(err),
+                }
+            }
             return vm.resume_with_exception(import_from_error(undefined_lookup_error(scope, name), name, vm));
         }
     };

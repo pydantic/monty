@@ -606,3 +606,22 @@ test('get_type_hints of a host function is empty and never reaches os', async ()
   t.deepEqual(hints, new Map())
   t.deepEqual(osCalls, [])
 })
+
+// =============================================================================
+// Implicit imports
+// =============================================================================
+
+test('an implicit import serves a module name the host leaves undefined', async () => {
+  t.is(await run("math.sqrt(json.loads('81'))", { typeCheck: true }), 9)
+  t.is(await run('type(json).__name__', { externalLookup: { time: () => 42 } }), 'module')
+  const error = await t.throwsAsync(() => run('math.sqrt(9)', { implicitImports: false }), {
+    instanceOf: MontyRuntimeError,
+  })
+  t.is(error.message, "NameError: name 'math' is not defined")
+})
+
+test('externalLookup and inputs take precedence over implicit imports', async () => {
+  t.is(await run('time()', { externalLookup: { time: () => 42 } }), 42)
+  t.is(await run('time', { externalLookup: { time: 7 } }), 7)
+  t.is(await run('time', { inputs: { time: 7 } }), 7)
+})
