@@ -272,7 +272,6 @@ impl RunningGenerator {
     /// Releases the frame's reference after its caller has set the generator state.
     fn release(self, heap: &mut impl ContainsHeap) {
         heap.dec_ref(self.0);
-        // drop-lint: ignore drop RunningGenerator -- dec_ref above releases the owned ID.
     }
 }
 
