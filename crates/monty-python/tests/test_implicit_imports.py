@@ -113,12 +113,15 @@ async def test_implicit_imports_async():
 
 
 def test_file_modules_get_no_implicit_imports(pool: Monty, tmp_path: Path):
-    (tmp_path / 'helpers.py').write_text(
-        "def parse(s):\n    return json.loads(s)\n\nroot = math.sqrt(9) if False else 'ok'\n"
-    )
+    (tmp_path / 'helpers.py').write_text("def parse(s):\n    return json.loads(s)\n\nroot = 'ok'\n")
+    (tmp_path / 'eager.py').write_text('root = math.sqrt(9)\n')
     with MountDir(host_path=str(tmp_path), virtual_path='/proj', mode='read-only') as mount:
         with pool.checkout() as session:
             assert session.feed_run('import helpers\nhelpers.root', mount=mount) == snapshot('ok')
+            # a read that runs at import fails the import
+            with pytest.raises(MontyRuntimeError) as exc_info:
+                session.feed_run('import eager', mount=mount)
+            assert str(exc_info.value) == snapshot("NameError: name 'math' is not defined")
             with pytest.raises(MontyRuntimeError) as exc_info:
                 session.feed_run("helpers.parse('1')", mount=mount)
             assert str(exc_info.value) == snapshot(

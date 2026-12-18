@@ -175,6 +175,8 @@ and `__main__`, or for `ty_extensions` and `__builtins__`.
 In a session with [implicit imports](limitations/modules.md#implicit-imports) the checker resolves a listed name such as
 `json` to its module, unless the stubs or the snippet declare the name.
 It keeps those declarations in `/__builtins__.pyi`, so a script cannot use that path.
+The bodies of imported file modules are not checked, so a listed name read there without an `import` is not reported
+and raises `NameError` at runtime.
 See [modules](limitations/modules.md#modules-the-type-checker-resolves-but-the-runtime-does-not).
 The runtime side of a host module is the entry's `module`; see
 [importing host modules](host-functions.md#importing-host-modules).

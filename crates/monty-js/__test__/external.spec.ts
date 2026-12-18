@@ -1,7 +1,7 @@
 import { test } from 'vitest'
 import { t } from './assertions.js'
 
-import { MontyRuntimeError, NOT_HANDLED } from '@pydantic/monty'
+import { MontyRuntimeError, MontyTypingError, NOT_HANDLED } from '@pydantic/monty'
 import { setupPool } from './helpers.js'
 
 const { run, pool } = setupPool()
@@ -618,6 +618,10 @@ test('an implicit import serves a module name the host leaves undefined', async 
     instanceOf: MontyRuntimeError,
   })
   t.is(error.message, "NameError: name 'math' is not defined")
+  const typingError = await t.throwsAsync(() => run('math.sqrt(9)', { implicitImports: false, typeCheck: true }), {
+    instanceOf: MontyTypingError,
+  })
+  t.true(typingError.message.includes('Name `math` used when not defined'), typingError.message)
 })
 
 test('externalLookup and inputs take precedence over implicit imports', async () => {
