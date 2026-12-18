@@ -10,7 +10,7 @@
 //! bad values in. Decode failures raise [`ExcType::BinasciiError`]
 //! (`binascii.Error`, a `ValueError` subclass) with `binascii`'s wording.
 //!
-//! Encoders take bytes-like objects. Decoders also take ASCII `str` (CPython's
+//! Encoders take `bytes` and `bytearray`. Decoders also take ASCII `str` (CPython's
 //! `_bytes_from_decode_data`).
 
 use std::ops::Range;

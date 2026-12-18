@@ -30,7 +30,8 @@ and `io` is CPython's `Lib/io.py`, which re-exports them and adds `SEEK_SET` / `
     CPython's instances have a `__dict__`.
 - **Missing methods:** `BytesIO.getbuffer()`, `readinto()`, `readinto1()`, `__getstate__()` and `__setstate__()`.
     `copy.copy()` and `copy.deepcopy()` work without the state methods.
-- **`BytesIO` buffers.** The constructor, `write()` and `writelines()` accept `bytes` and `bytearray`.
+- **`BytesIO` buffer arguments.** The constructor, `write()` and `writelines()` accept only `bytes` and `bytearray`
+    as binary input. CPython also accepts other buffer objects, including `memoryview` and `array.array`.
 
 ## Streams as file arguments
 

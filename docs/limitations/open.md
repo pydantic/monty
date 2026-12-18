@@ -152,7 +152,9 @@ Everything else raises `AttributeError`, including: `truncate()`,
 - `readline(size)` and `readlines(hint)` are zero-argument only; passing
     a size/hint argument raises `TypeError`. CPython accepts both and uses
     them to cap the returned bytes/chars.
-- Binary writes accept `bytes` and `bytearray`; other buffer providers are not implemented.
+- In binary mode, `write()` accepts only `bytes` and `bytearray`. Other arguments raise
+    `TypeError: a bytes-like object is required, not '<type>'`. CPython also accepts other buffer objects,
+    including `memoryview` and `array.array`.
 - Text reads decode the whole file as UTF-8 with no error handlers; newline handling
     follows the `newline` argument (see above).
 - `io.UnsupportedOperation` (raised by `read()` on `'w'` files, `write()`
