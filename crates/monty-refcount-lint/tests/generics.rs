@@ -493,3 +493,61 @@ fn caller(_1: std::option::Option<NewOwner>) -> () {{
     let broken = checked.replace("_0 = release(move _1)", "drop(_1)");
     assert!(operations(&broken).contains(&(owner, "drop".into())));
 }
+
+#[test]
+fn guarded_binders_require_the_matching_extractor() {
+    let scope = "module::<impl at module.rs:1:10: 1:18>";
+    let source = format!(
+        "fn {scope}::from_args(_1: ArgValues, _2: &mut VM) -> Result<ItemArgs, Error> {{
+    let mut _0: Result<ItemArgs, Error>;
+    bb0: {{
+        return;
+    }}
+}}
+fn {scope}::bind_mut(_1: ArgValues, _2: &mut VM, _3: F) -> Result<R, Error> {{
+    let mut _0: Result<R, Error>;
+    bb0: {{
+        drop(_1) -> [return: bb1, unwind continue];
+    }}
+    bb1: {{
+        return;
+    }}
+}}
+fn caller(_1: ArgValues, _2: &mut VM, _3: Callback) -> Result<u8, Error> {{
+    let mut _0: Result<u8, Error>;
+    bb0: {{
+        _0 = ItemArgs::bind_mut::<u8, Callback>(move _1, copy _2, move _3) -> [return: bb1, unwind continue];
+    }}
+    bb1: {{
+        return;
+    }}
+}}"
+    );
+    let findings = |text: &str| {
+        scan(
+            &Mir::parse(text).unwrap(),
+            "owned = ['ArgValues']",
+            ScanMode::WholeCrate,
+            false,
+        )
+        .unwrap()
+    };
+    for method in ["bind", "bind_mut"] {
+        let text = source.replace("bind_mut", method);
+        let errors = findings(&text);
+        assert!(
+            errors
+                .iter()
+                .any(|f| f.function == format!("{scope}::{method}") && f.operation == "drop")
+        );
+        assert!(!errors.iter().any(|f| f.function == "caller"));
+        for mismatch in [
+            text.replacen("1:10", "2:10", 1),
+            text.replace("Result<ItemArgs,", "Result<OtherArgs,"),
+            text.replacen("&mut VM", "&mut OtherVM", 1),
+            text.replace("::<u8, Callback>", "::<u16, Callback>"),
+        ] {
+            assert!(findings(&mismatch).iter().any(|f| f.function == "caller"));
+        }
+    }
+}

@@ -31,14 +31,15 @@ struct DatetimeArgs {
     tzinfo: Value,
 }
 
-let year = DropGuard::new(DatetimeArgs::from_args(args, vm)?, vm).with(|args, _| args.year);
+let year = DatetimeArgs::bind(args, vm, |args, _| Ok(args.year))?;
 ```
 
-Add `guarded` when the handler needs to guard the whole struct.
-It generates a `DropWithContext` implementation that releases each field through the same cleanup code used on conversion errors.
-Use `with_mut` to transfer a field to a result or container.
-`Value::take()` leaves `Value::Undefined` in the guard.
-The caller owns the returned value and must transfer or release it, including on error.
+Add `guarded` to generate `bind`, `bind_mut` and a `DropWithContext` implementation for the whole struct.
+Both methods call `from_args` and skip the handler if binding fails.
+`bind` lends the handler `&Self` and `bind_mut` lends it `&mut Self`.
+The guard releases the remaining fields when the handler returns, including on error.
+Use `bind_mut` to transfer a field to a result or container.
+`Value::take()` leaves `Value::Undefined` in the guard and transfers responsibility for cleanup to the handler.
 
 Fields must appear in Python signature order:
 `[pos_only…] [pos_or_keyword…] [varargs] [kw_only…] [varkwargs]`, with
@@ -92,6 +93,7 @@ are all incompatible.
 
 - `name = dynamic` — pass the function name as a third `&'static str` argument to
   `from_args(args, vm, name)` when several functions share a signature.
+  For `bind` and `bind_mut`, pass the name just before the closure.
 - `at_most_total` — pre-count positionals + kwargs against all named parameters,
   including keyword-only parameters, before dispatch (`{name}() takes at most N arguments (M given)`).
   This is a per-function empirical fact, not derivable from the fields or
