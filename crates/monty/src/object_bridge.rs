@@ -275,6 +275,8 @@ impl GraphExporter {
             HeapReadOutput::Bytes(b) => MontyNode::Bytes(b.get(vm.heap).as_slice().to_owned()),
             HeapReadOutput::ByteArray(b) => {
                 let bytes = b.get(vm.heap).as_slice();
+                // As with bytes(a), budget the immutable snapshot while the mutable source is still live.
+                // Exporting an existing bytes object keeps its historical soft-limit behavior.
                 if let Err(err) = vm.heap.tracker().check_allocation(bytes.len()) {
                     // Export errors are returned by `finish`, after releasing its pinned references.
                     self.error = Some(err.into());

@@ -51,7 +51,8 @@ for constructor in [bytes, bytearray]:
             assert str(exc) == 'Existing exports of data: object cannot be re-sized'
         else:
             assert False, mutation
-        assert old == b'a' and new == b'X'
+        assert old == b'a'
+        assert new == b'X'
         old.append(98)
         new.append(89)
 
@@ -69,7 +70,7 @@ try:
 except BufferError:
     pass
 else:
-    assert False
+    assert False, 'expected BufferError'
 receiver.append(33)
 assert receiver == b'abc!'
 
@@ -85,4 +86,4 @@ for old, new in [('a', b'b'), (b'a', 'b')]:
     except TypeError:
         pass
     else:
-        assert False
+        assert False, 'expected TypeError'

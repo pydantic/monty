@@ -1579,29 +1579,31 @@ fn bytearray_percent_operands_respect_memory_limits() {
 }
 
 #[test]
-fn bytearray_decoding_respects_memory_limits() {
-    for operation in ["a.decode()", "str(a, 'utf-8')", "a.decode('ascii')"] {
-        assert_memory_error(
-            &format!("a = bytearray(16 * 1024 * 1024)\n{operation}"),
-            BYTEARRAY_LIMIT,
-        );
-    }
+fn bytes_decoding_respects_memory_limits() {
+    for constructor in ["bytes", "bytearray"] {
+        for operation in ["a.decode()", "str(a, 'utf-8')", "a.decode('ascii')"] {
+            assert_memory_error(
+                &format!("a = {constructor}(16 * 1024 * 1024)\n{operation}"),
+                BYTEARRAY_LIMIT,
+            );
+        }
 
-    // The source and initial reservation fit together. Substituting invalid units
-    // grows the result beyond the budget while the original buffer is still live.
-    let mut child = ChildProc::with_memory_limit(4 * 1024 * 1024);
-    child.feed_complete("a = bytearray(b'\\xff') * 1_200_000");
-    for code in [
-        "a.decode(errors='replace')",
-        "str(a, 'ascii', 'backslashreplace')",
-        "a.decode('utf-32-le', 'backslashreplace')",
-        "a = bytearray(b'\\x00\\xdc') * 600_000\na.decode('utf-16-le', 'backslashreplace')",
-    ] {
-        let (_, event) = child.feed(code);
-        assert_eq!(expect_error(event).exc_type, "MemoryError", "{code}");
-        assert_eq!(child.feed_complete("len(a)"), MontyObject::int(1_200_000));
+        // The source and initial reservation fit together. Substituting invalid units
+        // grows the result beyond the budget while the original buffer is still live.
+        let mut child = ChildProc::with_memory_limit(4 * 1024 * 1024);
+        child.feed_complete(&format!("a = {constructor}(b'\\xff') * 1_200_000"));
+        for code in [
+            "a.decode(errors='replace')",
+            "str(a, 'ascii', 'backslashreplace')",
+            "a.decode('utf-32-le', 'backslashreplace')",
+            &format!("a = {constructor}(b'\\x00\\xdc') * 600_000\na.decode('utf-16-le', 'backslashreplace')"),
+        ] {
+            let (_, event) = child.feed(code);
+            assert_eq!(expect_error(event).exc_type, "MemoryError", "{constructor}: {code}");
+            assert_eq!(child.feed_complete("len(a)"), MontyObject::int(1_200_000));
+        }
+        child.shutdown();
     }
-    child.shutdown();
 }
 
 #[test]
