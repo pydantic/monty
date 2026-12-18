@@ -32,24 +32,11 @@ jobs:
         with:
           persist-credentials: false
 
-      # nightly is only used for `cargo +nightly fmt` (make format-rs); clippy must
-      # run on stable. Install both toolchains, then explicitly set stable as the
-      # default so bare `cargo clippy` (make lint-rs) resolves to stable — dtolnay's
-      # install order alone does not reliably control which toolchain is the default.
-      # no release versioning, see https://github.com/dtolnay/rust-toolchain/issues/180
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: nightly
-          components: rustfmt
-
       # no release versioning, see https://github.com/dtolnay/rust-toolchain/issues/180
       - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: stable
           components: clippy
-
-      - name: Set stable as the default toolchain (clippy on stable; fmt pins +nightly)
-        run: rustup default stable
 
       - uses: Swatinem/rust-cache@v2.9.3
         with:
@@ -57,6 +44,10 @@ jobs:
           cache-on-failure: true
           save-if: ${{ env.SAVE_CI_CACHE }}
           prefix-key: 'v1-rust'
+
+      # rust-cache hashes installed toolchains. Only formatting uses nightly.
+      - name: Install nightly rustfmt after restoring the Rust cache
+        run: rustup toolchain install nightly --profile minimal --component rustfmt --no-self-update
 
       - uses: actions/setup-python@v7.1.0
         with:
