@@ -49,7 +49,9 @@ use crate::{
     builtins::{Builtins, type_},
     bytecode::{
         code::{Code, LocationEntry},
-        op::{ASSERT_CHECKED, IMPORT_STAR_BIND, MATCH_KEYS_REST, Opcode, YIELD_FROM, decode_assert_flags},
+        op::{
+            ASSERT_CHECKED, IMPORT_STAR_BIND, MATCH_KEYS_REST, NAME_CALLABLE, Opcode, YIELD_FROM, decode_assert_flags,
+        },
     },
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
@@ -1444,10 +1446,19 @@ impl<'h> VM<'h> {
                     let slot = self.current_frame.fetch_u16();
                     try_catch!(self, self.delete_global(slot));
                 }
-                // Variables - runtime name resolution (eval/exec snippets)
+                // Variables - runtime name resolution (eval/exec snippets, implicit-import candidates)
                 Opcode::LoadName => {
                     let (slot, name_idx, flags) = self.current_frame.fetch_u16_u16_u8();
-                    handle_load_result!(self, self.load_name(slot, StringId::from_index(name_idx), flags));
+                    // An ordinary frame's bound global needs none of `load_name`'s namespace checks.
+                    if self.current_frame.namespace.is_none()
+                        && flags & NAME_CALLABLE == 0
+                        && !matches!(self.globals[usize::from(slot)], Value::Undefined)
+                    {
+                        let value = self.globals[usize::from(slot)].clone_with_heap(self.heap);
+                        self.push(value);
+                    } else {
+                        handle_load_result!(self, self.load_name(slot, StringId::from_index(name_idx), flags));
+                    }
                 }
                 Opcode::StoreName => {
                     let (slot, name_idx, flags) = self.current_frame.fetch_u16_u16_u8();

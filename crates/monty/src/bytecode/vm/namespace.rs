@@ -13,7 +13,7 @@ use ahash::{AHashMap, AHashSet};
 
 use super::{CallFrame, VM};
 use crate::{
-    bytecode::{FrameExit, NAME_CALLABLE, NAME_GLOBAL_ONLY, NAME_REQUIRE_BINDING},
+    bytecode::{FrameExit, NAME_CALLABLE, NAME_GLOBAL_ONLY, NAME_IMPLICIT_IMPORT, NAME_REQUIRE_BINDING},
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     heap_data::CellValue,
@@ -392,6 +392,9 @@ impl<'h> VM<'h> {
                 Some(FrameExit::NameLookup { .. }) if without_host => {
                     Err(ExcType::name_error(self.interns.get_str(name_id)).into())
                 }
+                Some(FrameExit::NameLookup { .. }) if flags & NAME_IMPLICIT_IMPORT != 0 => {
+                    self.implicit_import(name_id)
+                }
                 exit => Ok(exit),
             },
             FrameGlobals::Dict(dict) => {
@@ -404,12 +407,22 @@ impl<'h> VM<'h> {
                 } else if stringify.is_some() {
                     let stringifier = self.stringifier(name_id);
                     self.push(stringifier);
+                } else if flags & NAME_IMPLICIT_IMPORT != 0 && !without_host {
+                    return self.implicit_import(name_id);
                 } else {
                     return Err(ExcType::name_error(self.interns.get_str(name_id)).into());
                 }
                 Ok(None)
             }
         }
+    }
+
+    /// Imports the module an unbound name in an allowlisted `module.attr` names, pushing it
+    /// without binding the name (see `bytecode/implicit_import.rs`).
+    fn implicit_import(&mut self, name_id: StringId) -> RunResult<Option<FrameExit>> {
+        let name = self.interns.get_str(name_id);
+        let result = self.import_absolute(name, self.interns.static_string(name_id))?;
+        self.suspend_call_result(result)
     }
 
     /// Whether the running code was compiled under `from __future__ import

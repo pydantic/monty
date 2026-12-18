@@ -118,6 +118,8 @@ Both put host values in front of the sandbox, but they differ in *when*:
 
 A name present in both is served by the eager `inputs` binding.
 Lookup only runs for undefined names; it does not override builtins.
+Nor does it see an undefined module name such as `json` in `json.loads(...)`: Monty imports the module instead
+(see [implicit imports](limitations/modules.md#implicit-imports)).
 See [host-function proxies](limitations/host-values.md#host-function-proxies) for caching and rebinding rules.
 
 Pass host functions through `external_lookup`.

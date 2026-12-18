@@ -36,6 +36,7 @@ The snippet can call host functions and raise into the caller; top-level `await`
     global; see [name lookups](../host-functions.md).
     A snippet run under a `globals` dict never asks the host: only the dict and the builtins are consulted, which is what
     CPython does with `exec(source, {})`.
+    The exception is an [implicit import](modules.md#implicit-imports): `exec('json.loads("1")', {})` imports `json`.
 
 ## Errors
 

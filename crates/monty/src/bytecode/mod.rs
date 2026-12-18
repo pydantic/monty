@@ -10,11 +10,13 @@
 //! - `code` - Code object containing bytecode and metadata
 //! - `builder` - CodeBuilder for emitting bytecode during compilation
 //! - `compiler` - AST to bytecode compiler
+//! - `implicit_import` - `module.attr` pairs that import an unbound `module`
 //! - `vm` - Virtual machine for bytecode execution
 
 mod builder;
 mod code;
 mod compiler;
+mod implicit_import;
 mod op;
 mod pattern;
 mod vm;
@@ -25,7 +27,8 @@ pub use compiler::Compiler;
 #[cfg(test)]
 pub(crate) use op::opcode_operand_shapes_fingerprint;
 pub(crate) use op::{
-    IMPORT_STAR_LOAD, IMPORT_STAR_NAMES, NAME_CALLABLE, NAME_GLOBAL_ONLY, NAME_REQUIRE_BINDING, Opcode,
+    IMPORT_STAR_LOAD, IMPORT_STAR_NAMES, NAME_CALLABLE, NAME_GLOBAL_ONLY, NAME_IMPLICIT_IMPORT, NAME_REQUIRE_BINDING,
+    Opcode,
 };
 pub(crate) use vm::{
     CallResult, ContainsVM, ExecutionState, FrameGlobals, FrameNamespace, Generator, MissingNames, ModuleCache,

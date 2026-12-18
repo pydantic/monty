@@ -226,6 +226,32 @@ host and file modules alike, with these differences from CPython:
 - At module level, each new name takes a global slot; the 65537th distinct global name raises
     `SyntaxError: too many distinct names in scope; maximum is 65536 per scope`.
 
+## Implicit imports
+
+An unbound name used as `module.attr` imports `module` when the pair is on a fixed list, where CPython raises
+`NameError`: `json.loads(s)` works with no `import json`.
+The list (`IMPLICIT_IMPORTS` in `crates/monty/src/bytecode/implicit_import.rs`) covers common functions, classes and
+constants of `json`, `re`, `math`, `random`, `itertools`, `functools`, `collections`, `copy`, `statistics`, `heapq`,
+`bisect`, `base64`, `hashlib`, `textwrap`, `os`, `time`, `datetime`, `decimal`, `csv`, `io`, `dataclasses`, `typing`
+and `asyncio`.
+
+- The import does not bind the name, so a later `json.JSONEncoder` that is not on the list still raises `NameError`.
+- `datetime.now()`, `datetime.strptime()` and other calls of a `datetime.datetime` class method on the bare name
+    raise `NameError`: they are not on the list, since code calling them meant `from datetime import datetime`.
+    The qualified `datetime.datetime.now()` works, through the listed `datetime.datetime`.
+- It applies only to an unbound global name: never bound, or deleted (`import json; del json; json.loads('2')`
+    returns `2`).
+    A bound name, or a function local (`UnboundLocalError`), is used as in CPython.
+- It also applies in `eval()` and `exec()`, including under an explicit `globals` dict: `exec('json.loads("1")', {})`
+    works.
+- The import happens instead of a host name lookup, as a builtin's fallback does, so a host never sees a lookup for
+    these names in this position.
+- Annotations evaluated in the `VALUE` format import: `f.__annotations__` for `def f(x: json.JSONDecodeError)`
+    returns the class, where CPython raises `NameError`.
+    Annotations evaluated by `annotationlib` in the `FORWARDREF` and `STRING` formats do not import.
+- The [type checker](../type-checking.md) does not know about implicit imports and reports the name as an
+    unresolved reference.
+
 ## Host modules
 
 Unknown imports request the top-level name through the `import` OS call; `__import__` is undefined.
