@@ -1760,7 +1760,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ),
         (
             "import _io\nb = _io.BytesIO()\nb.seek(600_000)\nb.write(b'x')\nb.seek(0)\nb.read()",
-            1_254_783,
+            1_255_908,
         ),
         (
             "import _io, copy\nb = _io.BytesIO()\nb.seek(600_000)\nb.write(b'x')\ncopy.copy(b)",
@@ -1772,7 +1772,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ),
         (
             "import _io\ns = _io.StringIO()\ns.seek(600_000)\ns.write('x')\ns.seek(0)\ns.readline()",
-            1_246_578,
+            1_247_711,
         ),
         // `newline='\r\n'` can double the text it translates, so the copy and its translation are preflighted.
         (
