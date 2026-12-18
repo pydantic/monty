@@ -10,7 +10,7 @@ Do not open a public issue for a security problem. Report it privately: open thi
 
 Include the affected version, your configuration, a minimal reproduction and the impact of the vulnerability.
 
-Monty has a continuous bounty program for reported security vulnerabilities.
+Monty has done and intends to do more bounty programs for reported security vulnerabilities. More details to follow.
 
 ## What we treat as a vulnerability
 
