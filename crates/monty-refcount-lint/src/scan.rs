@@ -221,7 +221,7 @@ pub fn scan_checked(
         if mode == ScanMode::WholeCrate {
             let native = native_arg_owners(mir, &owners);
             add(&mut owners, native);
-            missing.extend(aggregate_owners(mir, &mut owners));
+            missing.extend(aggregate_owners(mir, &mut owners, &policy.aggregate_storage));
         }
         owners.guards.clone_from(&policy.guards);
     }

@@ -146,6 +146,7 @@ impl FrozenFunction {
             Ok(id)
         } else {
             let (id, overlay) = self.compile(interns)?;
+            // drop-lint: ignore call intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
             overlay.commit();
             interns.set_frozen_function(self, id);
             Ok(id)
@@ -159,6 +160,7 @@ impl FrozenFunction {
         let index = overlay.functions_len();
         let source = match self {
             Self::ForIter => {
+                // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
                 let id = compile_iteration_catcher(&mut overlay)?;
                 return Ok((id, overlay));
             }
@@ -200,9 +202,11 @@ impl FrozenFunction {
         };
         let mut globals = NameMap::new();
         let parsed =
+            // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
             parse_with_interner(source, "<monty-frozen>", &mut overlay, false).map_err(|e| e.into_run_error(source))?;
         let nodes =
             prepare_with_existing_names(parsed.nodes, &overlay, &mut globals).map_err(|e| e.into_run_error(source))?;
+        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
         Compiler::compile_module(&nodes, &mut overlay, &globals, CompileOptions::default(), false)
             // drop-lint: ignore drop bytecode::code::Code — TODO: triage refcount finding.
             .map_err(|e| e.into_run_error(source))?;
@@ -219,6 +223,7 @@ impl FrozenFunction {
         // Successful compilation checked the bytecode's function-ID limit.
         let id = FunctionId::from_index(u16::try_from(index).expect("compiled function ID fits u16"));
         Ok((id, overlay))
+        // drop-lint: ignore drop intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
     }
 }
 

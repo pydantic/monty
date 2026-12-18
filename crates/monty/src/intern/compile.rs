@@ -37,7 +37,6 @@ impl<'i> CompileInterns<'i> {
     /// Reserves the next IDs without modifying the committed tables.
     pub(crate) fn new(base: &'i Interns) -> Self {
         assert!(!base.compiling.replace(true), "overlapping compilations");
-        // drop-lint: ignore transfer std::option::Option<intern::compile::PendingInterns> — TODO: triage refcount finding.
         Self {
             base,
             pending: Some(PendingInterns::default()),

@@ -430,6 +430,48 @@ fn <impl at example.rs:1:1: 1:1>::drop_with(_1: Owner, _2: &mut ()) -> () {
 }
 
 #[test]
+fn lifetime_struct_transfers_its_owned_field_but_not_its_borrow() {
+    let text = r"
+fn wrap(_1: Owner, _2: &Owner) -> state::Wrapper<'_, '_> {
+    let mut _0: state::Wrapper<'_, '_>;
+    bb0: {
+        _0 = Wrapper::<'_, '_> { owned: move _1, borrowed: copy _2 };
+        return;
+    }
+}
+fn borrow(_1: &Owner) -> other::Wrapper<'_, '_> {
+    let mut _0: other::Wrapper<'_, '_>;
+    bb0: {
+        _0 = Wrapper::<'_, '_> { borrowed: copy _1 };
+        return;
+    }
+}
+fn discard(_1: Owner, _2: &Owner, _3: other::Wrapper<'_, '_>) -> () {
+    let mut _4: state::Wrapper<'_, '_>;
+    bb0: {
+        _4 = wrap(move _1, copy _2) -> [return: bb1, unwind continue];
+    }
+    bb1: {
+        drop(_4) -> [return: bb2, unwind continue];
+    }
+    bb2: {
+        drop(_3) -> [return: bb3, unwind continue];
+    }
+    bb3: {
+        return;
+    }
+}";
+    let mir = Mir::parse(text).unwrap();
+    let findings = scan(&mir, "owned = ['Owner']", ScanMode::WholeCrate, false).unwrap();
+    let [finding] = findings.as_slice() else {
+        panic!("{findings:?}")
+    };
+    assert_eq!(finding.function, "discard");
+    assert_eq!(finding.operation, "drop");
+    assert_eq!(finding.ty, "state::Wrapper<'_, '_>");
+}
+
+#[test]
 fn return_places_qualify_only_their_scoped_owner_receiver() {
     let text = r"
 fn slots::<impl at src/slots.rs:1:1: 1:20>::wrap(_1: Owner) -> slots::Record<'_, 7> {

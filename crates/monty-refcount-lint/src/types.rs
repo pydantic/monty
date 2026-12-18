@@ -15,6 +15,7 @@ use super::{
 };
 
 static TYPE_PATH: LazyLock<Regex> = LazyLock::new(|| regex(r"\A(?:(?:r#)?\w+::)*(?:r#)?\w+\z"));
+static LIFETIMES: LazyLock<Regex> = LazyLock::new(|| regex(r"\A'\w+(?:, '\w+)*\z"));
 static TYPE_TOKEN: LazyLock<Regex> = LazyLock::new(|| regex(r"\b(?:(?:r#)?\w+::)*(?:r#)?\w+\b"));
 static LOCAL: LazyLock<Regex> = LazyLock::new(|| regex(r"\A_\d+\z"));
 pub(super) static USIZE_CONST: LazyLock<Regex> = LazyLock::new(|| regex(r"\A[0-9]+_usize\z"));
@@ -304,7 +305,11 @@ pub(super) fn enum_owners<'a>(mir: &Mir<'a>, known: &Owners) -> BTreeSet<&'a str
 }
 
 /// Infer concrete struct and enum owners from the typed operands of MIR constructors.
-pub(super) fn aggregate_owners<'a>(mir: &Mir<'a>, known: &mut Owners) -> Vec<&'a str> {
+pub(super) fn aggregate_owners<'a>(
+    mir: &Mir<'a>,
+    known: &mut Owners,
+    storage: &HashMap<String, HashMap<String, Vec<String>>>,
+) -> Vec<&'a str> {
     let mut edges = HashSet::new();
     for body in &mir.bodies {
         let Some(locals) = locals(mir, body) else {
@@ -318,20 +323,35 @@ pub(super) fn aggregate_owners<'a>(mir: &Mir<'a>, known: &mut Owners) -> Vec<&'a
                 let Some((head, _)) = value.split_once(" { ").or_else(|| value.split_once('(')) else {
                     continue;
                 };
-                if !TYPE_PATH.is_match(head) {
+                let lifetime_struct = head.contains("::<'") && value.ends_with(" }");
+                if !lifetime_struct && !TYPE_PATH.is_match(head) {
                     continue;
                 }
                 let Cow::Borrowed(ty) = place_type(place, &locals) else {
                     continue;
                 };
-                if !TYPE_PATH.is_match(ty) || container(ty) {
-                    continue;
-                }
-                if !same_spelling(head, ty)
-                    && !head
-                        .rsplit_once("::")
-                        .is_some_and(|(outer, _)| same_spelling(outer, ty))
-                {
+                let matches = if lifetime_struct {
+                    generic(head)
+                        .zip(generic(ty))
+                        .is_some_and(|((ctor, args), (path, params))| {
+                            // Keep explicit storage contracts field-specific.
+                            !storage.contains_key(path)
+                                && args == params
+                                && LIFETIMES.is_match(args)
+                                && TYPE_PATH.is_match(path)
+                                && ctor
+                                    .strip_suffix("::")
+                                    .is_some_and(|ctor| TYPE_PATH.is_match(ctor) && same_spelling(ctor, path))
+                        })
+                } else {
+                    TYPE_PATH.is_match(ty)
+                        && !container(ty)
+                        && (same_spelling(head, ty)
+                            || head
+                                .rsplit_once("::")
+                                .is_some_and(|(outer, _)| same_spelling(outer, ty)))
+                };
+                if !matches {
                     continue;
                 }
                 edges.extend(
@@ -348,8 +368,12 @@ pub(super) fn aggregate_owners<'a>(mir: &Mir<'a>, known: &mut Owners) -> Vec<&'a
             if known.may_own(field, false) {
                 known.compound.insert((*target).to_owned());
                 if !known.may_own(target, false) {
-                    known.insert((*target).to_owned());
-                    inferred.insert(*target);
+                    if target.contains('<') {
+                        known.qualified.insert((*target).to_owned());
+                    } else {
+                        known.insert((*target).to_owned());
+                        inferred.insert(*target);
+                    }
                     changed = true;
                 }
                 false
