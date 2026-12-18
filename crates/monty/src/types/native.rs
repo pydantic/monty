@@ -31,8 +31,8 @@ use crate::{
     modules::{asyncio, collections, csv, hashlib, itertools, pydantic},
     py_attrs::{AttrTable, NativeMethod, PyAttrs, SubtypeCall},
     types::{
-        Bytes, Deque, Dict, ForwardRef, FrozenSet, List, Partial, Path, Random, Range, Set, Slice, TimeZone, Tuple,
-        TypeAdapter, builtin_descriptor, complex, date, datetime, decimal,
+        ByteArray, Bytes, Deque, Dict, ForwardRef, FrozenSet, List, Partial, Path, Random, Range, Set, Slice, TimeZone,
+        Tuple, TypeAdapter, builtin_descriptor, complex, date, datetime, decimal,
         io::{BytesIo, PyBytesIoImpl, PyStringIoImpl, StringIo},
         iter::IteratorMethods,
         long_int, numeric,
@@ -482,6 +482,9 @@ impl Type {
             Self::MemberDescriptor => 179,
             Self::GetSetDescriptor => 180,
             Self::SequenceIterator => 181,
+            Self::ByteArray => 182,
+            Self::ByteArrayIterator => 183,
+            Self::BufferError => 184,
         }
     }
 
@@ -1395,6 +1398,18 @@ native_types! {
         .attrs(<builtin_descriptor::PyAccessorDescriptorImpl as PyAttrs<'static>>::TABLE),
     GetSetDescriptor("getset_descriptor")
         .attrs(<builtin_descriptor::PyAccessorDescriptorImpl as PyAttrs<'static>>::TABLE),
+    ByteArray("bytearray")
+        .attrs(<ByteArray as PyAttrs<'static>>::TABLE)
+        .builtin()
+        .basetype()
+        .sequence_repeat()
+        .sync_iterable()
+        .ctor(Constructor::Value(ByteArray::init)),
+    ByteArrayIterator("bytearray_iterator")
+        .iterator()
+        .sync_iterable()
+        .attrs(IteratorMethods::TABLE),
+    BufferError("BufferError", Exception).builtin().exc(ExcType::BufferError),
 }
 
 #[cfg(test)]
@@ -1527,6 +1542,7 @@ mod tests {
                 assert_eq!(Type::callable_from_u8(operand), Some(ty));
             }
         }
-        assert_eq!(Type::callable_from_u8(17), None);
+        assert_eq!(Type::callable_from_u8(17), Some(Type::ByteArray));
+        assert_eq!(Type::callable_from_u8(18), None);
     }
 }
