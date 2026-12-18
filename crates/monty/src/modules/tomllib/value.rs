@@ -24,13 +24,17 @@ use crate::{
 };
 
 /// Converts the document's root table into the dict `tomllib.loads()` returns.
-pub(super) fn table_into_value(table: TomlTable, vm: &mut VM<'_>) -> RunResult<Value> {
+pub(super) fn table_into_value(
+    table: TomlTable,
+    custom_floats: &mut [Option<Value>],
+    vm: &mut VM<'_>,
+) -> RunResult<Value> {
     let stack: Vec<Frame> = Vec::new();
     defer_drop_mut!(stack, vm);
     let mut next = Step::Convert(TomlValue::Table(table));
     loop {
         let value = match next {
-            Step::Convert(node) => match Frame::open(node, vm)? {
+            Step::Convert(node) => match Frame::open(node, custom_floats, vm)? {
                 Ok(frame) => {
                     stack.push(frame);
                     next = Step::Descend;
@@ -96,7 +100,7 @@ enum Frame {
 
 impl Frame {
     /// Opens a frame for a container node, or converts a scalar in place.
-    fn open(node: TomlValue, vm: &mut VM<'_>) -> RunResult<Result<Self, Value>> {
+    fn open(node: TomlValue, custom_floats: &mut [Option<Value>], vm: &mut VM<'_>) -> RunResult<Result<Self, Value>> {
         let scalar = match node {
             TomlValue::Array(items) => {
                 vm.heap.tracker().check_allocation(items.len() * VALUE_SIZE)?;
@@ -121,6 +125,9 @@ impl Frame {
             TomlValue::Int(TomlInt::Small(value)) => Value::Int(value),
             TomlValue::Int(TomlInt::Big(value)) => LongInt::new(value).into_value(vm.heap),
             TomlValue::Float(value) => Value::Float(value),
+            TomlValue::CustomFloat(idx) => custom_floats[idx]
+                .take()
+                .expect("each CustomFloat index is consumed once"),
             TomlValue::Bool(value) => Value::Bool(value),
             TomlValue::Date(date) => date::allocate_ymd(date.year, date.month, date.day, vm.heap),
             TomlValue::Time(time) => {

@@ -31,7 +31,7 @@ bad_types.py:141:1: error[missing-attribute] Module `hashlib` has no member `fil
 bad_types.py:142:16: error[invalid-argument-type] Argument to function `sha256` is incorrect: Expected `bytes`, found `Literal["text"]`
 bad_types.py:143:15: error[invalid-argument-type] Argument to function `loads` is incorrect: Expected `str`, found `Literal[b"a = 1"]`
 bad_types.py:144:14: error[invalid-argument-type] Argument to function `load` is incorrect: Expected `BinaryIO`, found `Literal["pyproject.toml"]`
-bad_types.py:145:24: error[unknown-argument] Argument `parse_float` does not match any known parameter of function `loads`
+bad_types.py:145:24: error[invalid-argument-type] Argument to function `loads` is incorrect: Expected `(str, /) -> Any`, found `Literal[123]`
 bad_types.py:150:7: error[missing-attribute] Module `functools` has no member `CacheInfo`
 bad_types.py:160:18: error[invalid-argument-type] Argument to bound method `_lru_cache_wrapper.__call__` is incorrect: Expected `int`, found `Literal["nope"]`
 bad_types.py:161:21: error[too-many-positional-arguments] Too many positional arguments to bound method `_lru_cache_wrapper.__call__`: expected 2, got 3
