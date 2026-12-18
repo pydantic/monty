@@ -330,6 +330,8 @@ pub(crate) enum FrameResult {
     MatchAttr,
     /// Replace the unresolved binding, then push its result.
     LazyImport(LazyBinding),
+    /// Check for pending descendants before publishing a lazily loaded submodule.
+    LazySubmodule,
 }
 
 /// A single function activation record.
@@ -2058,7 +2060,10 @@ impl<'h> VM<'h> {
                         }
                         // Instance (or imported module) already on the caller's
                         // stack — push nothing.
-                        try_catch!(self, self.finish_module_init());
+                        try_catch!(
+                            self,
+                            self.finish_module_init(matches!(result, FrameResult::LazySubmodule))
+                        );
                     } else if matches!(result, FrameResult::MatchAttr) && !stop {
                         let Value::Ref(id) = &value else {
                             unreachable!("match continuation returns a tuple")

@@ -227,9 +227,6 @@ impl<'h> HeapObjectRead<'h, Module> {
     /// Reads the attribute, resolving lazy imports and native properties before returning it.
     pub fn py_getattr(&self, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
         let name = attr.as_str(vm);
-        if let Some(path) = self.lazy_child(name, vm) {
-            return vm.resolve_lazy_child(self.id(), path).map(Some);
-        }
         match self.attr_value(name, vm) {
             Some(Value::Property(prop)) => prop.get(vm).map(Some),
             Some(Value::LazyImport(resolver)) => {
@@ -246,7 +243,7 @@ impl<'h> HeapObjectRead<'h, Module> {
                 vm.resolve_lazy_attribute(resolver, namespace, name_id)
             }
             Some(value) => Ok(Some(CallResult::Value(value))),
-            None => Ok(None),
+            None => vm.resolve_lazy_child(self.id(), attr),
         }
     }
 
@@ -255,20 +252,13 @@ impl<'h> HeapObjectRead<'h, Module> {
         let mut args_guard = DropGuard::new(args, vm);
         let vm = args_guard.ctx();
 
-        if self.lazy_child(attr.as_str(vm), vm).is_some() {
-            return self.call_deferred_attr(attr, args_guard);
-        }
         match self.attr_value(attr.as_str(vm), vm) {
-            Some(Value::LazyImport(_)) => self.call_deferred_attr(attr, args_guard),
+            Some(Value::LazyImport(_)) | None => self.call_deferred_attr(attr, args_guard),
             Some(value) => {
                 let (args, vm) = args_guard.into_parts();
                 defer_drop!(value, vm);
                 vm.call_function(value, args)
             }
-            None => Err(ExcType::attribute_error_module(
-                self.get(vm.heap).error_name(vm).ok(),
-                attr.as_str(vm),
-            )),
         }
     }
 
@@ -299,21 +289,6 @@ impl<'h> HeapObjectRead<'h, Module> {
         let (args, vm) = args_guard.into_parts();
         vm.heap.inc_ref(self.id());
         descriptor::call_attr(Value::Ref(self.id()), attr, args, vm)
-    }
-
-    fn lazy_child(&self, attr: &str, vm: &VM<'h>) -> Option<StringId> {
-        let module = self.get(vm.heap);
-        let path = vm.lazy_child_path(module, attr)?;
-        match module.peek_attr(attr, vm) {
-            None => Some(path),
-            Some(value)
-                if (module.namespace().is_none() || module.peek_attr("__path__", vm).is_none())
-                    && (module.namespace().is_some() || value.get_as::<Module>(vm.heap).is_none()) =>
-            {
-                Some(path)
-            }
-            Some(_) => None,
-        }
     }
 
     /// An owned copy of the stored attribute.

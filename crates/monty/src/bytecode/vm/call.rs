@@ -309,9 +309,7 @@ impl<'h> VM<'h> {
                     let Some(target) = module.peek_attr(name, self) else {
                         return false;
                     };
-                    if matches!(target, Value::Property(_) | Value::LazyImport(_))
-                        || self.lazy_child_path(module, name).is_some()
-                    {
+                    if matches!(target, Value::Property(_) | Value::LazyImport(_)) {
                         return false;
                     }
                     let target = target.clone_with_heap(self.heap);

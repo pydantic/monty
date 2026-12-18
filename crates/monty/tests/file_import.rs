@@ -199,9 +199,15 @@ fn lazy_dotted_children_survive_dumps_and_resolve_separately() {
         ("/proj/tree/__init__.py", ""),
         ("/proj/tree/left.py", "value = 42\n"),
         ("/proj/tree/right.py", "value = 43\n"),
+        ("/proj/tree/third.py", "value = 44\n"),
     ];
     let mut imports = Vec::new();
-    let (repl, declared) = feed_logged(repl(), "lazy import tree.left, tree.right", files, &mut imports);
+    let (repl, declared) = feed_logged(
+        repl(),
+        "lazy import tree.left\nlazy import tree.right as right\nlazy from tree import third as third_binding",
+        files,
+        &mut imports,
+    );
     assert_eq!(declared.unwrap(), MontyObject::none());
     assert_eq!(imports, []);
 
@@ -217,9 +223,24 @@ fn lazy_dotted_children_survive_dumps_and_resolve_separately() {
     );
 
     imports.clear();
-    let (_, right) = feed_logged(repl, "tree.right.value", files, &mut imports);
+    let (repl, right) = feed_logged(
+        repl,
+        "assert tree.right is right\ntree.right.value",
+        files,
+        &mut imports,
+    );
     assert_eq!(right.unwrap(), MontyObject::int(43));
     assert_eq!(asked(&imports), [("tree.right", vec!["/proj/tree"])]);
+
+    imports.clear();
+    let (_, third) = feed_logged(
+        repl,
+        "import sys\nassert 'tree.third' in sys.lazy_modules\nresult = tree.third.value\nassert 'tree.third' not in sys.lazy_modules\nassert third_binding is tree.third\nresult",
+        files,
+        &mut imports,
+    );
+    assert_eq!(third.unwrap(), MontyObject::int(44));
+    assert_eq!(asked(&imports), [("tree.third", vec!["/proj/tree"])]);
 }
 
 #[test]

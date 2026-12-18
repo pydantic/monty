@@ -21,7 +21,7 @@ use monty_types::{
 };
 
 use super::{
-    FrameExit, FrameNamespace, VM,
+    FrameExit, FrameNamespace, FrameResult, VM,
     namespace::{FrameGlobals, MissingNames},
 };
 use crate::{
@@ -58,6 +58,10 @@ const SEARCH_PATH: &[SearchEntry] = &[SearchEntry::Cwd];
 enum OnMiss {
     /// `import name` and `import pkg.sub` raise `ModuleNotFoundError`.
     ModuleNotFound,
+    /// A deferred dotted child must also be checked for pending descendants.
+    LazySubmodule,
+    /// An attribute read probing for a submodule named by a lazy `from` declaration.
+    AttributeError,
     /// `from pkg import sub` raises `ImportError` naming `pkg`'s file.
     CannotImport {
         /// The parent package's file, for the message.
@@ -212,13 +216,34 @@ impl VM<'_> {
     /// host's `import` call searching the package's `__path__`. `None` when
     /// `parent` is not a file module.
     pub(super) fn import_file_submodule(&mut self, parent: HeapId, name: &str) -> Option<RunResult<CallResult>> {
+        self.find_file_submodule(parent, name, OnMiss::ModuleNotFound)
+    }
+
+    /// Resolves a deferred dotted child, validating any further deferred component.
+    pub(super) fn import_lazy_submodule(&mut self, parent: HeapId, name: &str) -> Option<RunResult<CallResult>> {
+        self.find_file_submodule(parent, name, OnMiss::LazySubmodule)
+    }
+
+    fn find_file_submodule(&mut self, parent: HeapId, name: &str, on_miss: OnMiss) -> Option<RunResult<CallResult>> {
         let parent = self.file_parent(parent)?;
         Some(match parent.search_path {
             None => Err(ExcType::module_not_found_error(name, Some(&parent.name))),
-            Some(dirs) => self.find_module(name.to_owned(), OnMiss::ModuleNotFound, |_| {
-                (!parent.vendored).then_some(dirs)
-            }),
+            Some(dirs) => self.find_module(name.to_owned(), on_miss, |_| (!parent.vendored).then_some(dirs)),
         })
+    }
+
+    /// An ordinary attribute read can find a submodule proposed by a lazy `from` declaration.
+    /// A finder miss stays an attribute miss; an exception in the submodule body propagates.
+    pub(super) fn probe_lazy_submodule(&mut self, id: HeapId, child: &str) -> RunResult<Option<CallResult>> {
+        let Some(parent) = self.file_parent(id) else {
+            return Ok(None);
+        };
+        let Some(dirs) = parent.search_path else {
+            return Ok(None);
+        };
+        let name = self.copy_lazy_path(&parent.name, child)?;
+        self.find_module(name, OnMiss::AttributeError, |_| (!parent.vendored).then_some(dirs))
+            .map(Some)
     }
 
     /// `from pkg import name` where `pkg` has no attribute `name`: for a file
@@ -247,11 +272,20 @@ impl VM<'_> {
         on_miss: OnMiss,
         search_path: impl FnOnce(&Self) -> Option<Vec<String>>,
     ) -> RunResult<CallResult> {
-        if let Some(module) = self.modules.get(&name, self.heap) {
-            Ok(CallResult::Value(module))
+        let lazy_child = matches!(on_miss, OnMiss::LazySubmodule);
+        if let Some(id) = self.modules.get_id(&name) {
+            if self.is_pending_lazy_child(&name) && !self.modules.is_initializing(&name, id) {
+                if lazy_child {
+                    self.check_lazy_descendant(&name, id)?;
+                }
+                // A failed descendant check can leave a cached module not yet bound on its parent.
+                self.publish_submodule(&name, id)?;
+            }
+            self.heap.inc_ref(id);
+            Ok(CallResult::Value(Value::Ref(id)))
         } else if let Some(vendored) = VendoredSource::find(&name) {
             // TODO(#1275): compile vendored modules once rather than in every session.
-            self.run_file_module(&name, &vendored.path(), &Arc::from(vendored.source()))?;
+            self.run_file_module(&name, &vendored.path(), &Arc::from(vendored.source()), lazy_child)?;
             Ok(CallResult::FramePushed)
         } else if !SANDBOX_MODULE_NAMES.contains(&name.as_str())
             && let Some(dirs) = search_path(self)
@@ -284,7 +318,9 @@ impl VM<'_> {
     ) -> Result<FrameExit, RunError> {
         match (result, eager_call_id) {
             (ExtFunctionResult::Return(obj), None) => self.resume(obj),
-            (ExtFunctionResult::ModuleFile(file), None) => self.resume_import_file(&pending.name, file),
+            (ExtFunctionResult::ModuleFile(file), None) => {
+                self.resume_import_file(&pending.name, file, matches!(pending.on_miss, OnMiss::LazySubmodule))
+            }
             (ExtFunctionResult::Error(exc), None) => {
                 let mut raise = ExceptionRaise::from(exc);
                 raise.hide_caret = true;
@@ -301,7 +337,7 @@ impl VM<'_> {
     }
 
     /// Runs the file the host found as the module `name`.
-    fn resume_import_file(&mut self, name: &str, file: ModuleFile) -> Result<FrameExit, RunError> {
+    fn resume_import_file(&mut self, name: &str, file: ModuleFile, lazy_child: bool) -> Result<FrameExit, RunError> {
         if file.is_stub() {
             let message = format!("import of '{name}' cannot execute a type stub");
             return self.resume_with_exception(SimpleException::new_msg(ExcType::RuntimeError, message).into());
@@ -309,7 +345,7 @@ impl VM<'_> {
         let source = Arc::from(file.source);
         // Compiling is execution: it counts against the time limits.
         self.heap.tracker().on_execution_start();
-        let result = self.run_file_module(name, &file.path, &source);
+        let result = self.run_file_module(name, &file.path, &source, lazy_child);
         self.heap.tracker().on_execution_stop();
         match result {
             Ok(()) => self.run_external(),
@@ -320,12 +356,20 @@ impl VM<'_> {
     /// After a module body returns: marks it initialised and binds a submodule
     /// on its parent package, as CPython does once the import succeeds. A no-op
     /// for an `__init__` frame.
-    pub(super) fn finish_module_init(&mut self) -> RunResult<()> {
+    pub(super) fn finish_module_init(&mut self, lazy_child: bool) -> RunResult<()> {
         let Some((module, name)) = self.file_module_on_stack() else {
             return Ok(());
         };
         self.modules.finish(&name, module);
-        self.finish_lazy_module(&name);
+        if lazy_child {
+            self.check_lazy_descendant(&name, module)?;
+        }
+        self.publish_submodule(&name, module)
+    }
+
+    /// Publishes a loaded child on its parent and clears its pending targets.
+    fn publish_submodule(&mut self, name: &str, module: HeapId) -> RunResult<()> {
+        self.finish_lazy_module(name);
         let Some((parent_name, leaf)) = name.rsplit_once('.') else {
             return Ok(());
         };
@@ -362,7 +406,7 @@ impl VM<'_> {
     /// Runs `source`, read from `path`, as the module `name`: caches the module,
     /// pushes it as the import's result, then pushes its body's frame, which
     /// leaves it there on return (see `CallFrame::is_initializer`).
-    fn run_file_module(&mut self, name: &str, path: &str, source: &Arc<str>) -> RunResult<()> {
+    fn run_file_module(&mut self, name: &str, path: &str, source: &Arc<str>, lazy_child: bool) -> RunResult<()> {
         let namespace = self.module_namespace(name, path);
         let module = Module::file(name.to_owned(), namespace, path.to_owned());
         let module_id = self.heap.allocate(HeapData::Module(Box::new(module)));
@@ -384,7 +428,11 @@ impl VM<'_> {
             Ok(function) => {
                 self.modules
                     .set_source(name, self.interns.get_function(function).name.position.filename);
-                self.current_frame_mut().is_initializer = true;
+                let frame = self.current_frame_mut();
+                frame.is_initializer = true;
+                if lazy_child {
+                    frame.result = FrameResult::LazySubmodule;
+                }
                 Ok(())
             }
             Err(err) => {
@@ -481,7 +529,11 @@ impl VM<'_> {
 /// The error for an import the host has no module for.
 fn missed_import(name: &str, on_miss: OnMiss) -> RunError {
     match on_miss {
-        OnMiss::ModuleNotFound => ExcType::module_not_found_error(name, None),
+        OnMiss::ModuleNotFound | OnMiss::LazySubmodule => ExcType::module_not_found_error(name, None),
+        OnMiss::AttributeError => {
+            let (parent, child) = name.rsplit_once('.').expect("submodule name");
+            ExcType::attribute_error_module(Some(parent), child)
+        }
         OnMiss::CannotImport { origin, partial } => {
             let (parent, attr) = name.rsplit_once('.').expect("a submodule name is dotted");
             cannot_import(attr, parent, &origin, partial)
