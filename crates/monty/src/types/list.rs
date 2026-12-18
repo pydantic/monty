@@ -1058,24 +1058,23 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
     /// Implements Python's `list.insert(index, item)` method.
     #[pymethod(Insert)]
     fn insert<'h>(list: &HeapReadMut<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        DropGuard::new(args.get_two_args("insert", vm.heap)?, vm).with_mut(|(index_obj, item), vm| {
-            // Python's insert() handles negative indices by adding len
-            // If still negative after adding len, clamps to 0
-            // If >= len, appends to end
-            let index_i64 = index_obj.as_int(vm)?;
-            let len = list.get(vm.heap).items.len();
-            let len_i64 = i64::try_from(len).expect("list length exceeds i64::MAX");
-            let index = if index_i64 < 0 {
-                // Negative index: add length, clamp to 0 if still negative
-                let adjusted = index_i64 + len_i64;
-                usize::try_from(adjusted).unwrap_or(0)
-            } else {
-                // Positive index: clamp to len if too large
-                usize::try_from(index_i64).unwrap_or(len)
-            };
-            list.insert(vm, index, item.take())?;
-            Ok(Value::None)
-        })
+        crate::guard_mut!(let (index_obj, item) = args.get_two_args("insert", vm.heap)?, vm);
+        // Python's insert() handles negative indices by adding len
+        // If still negative after adding len, clamps to 0
+        // If >= len, appends to end
+        let index_i64 = index_obj.as_int(vm)?;
+        let len = list.get(vm.heap).items.len();
+        let len_i64 = i64::try_from(len).expect("list length exceeds i64::MAX");
+        let index = if index_i64 < 0 {
+            // Negative index: add length, clamp to 0 if still negative
+            let adjusted = index_i64 + len_i64;
+            usize::try_from(adjusted).unwrap_or(0)
+        } else {
+            // Positive index: clamp to len if too large
+            usize::try_from(index_i64).unwrap_or(len)
+        };
+        list.insert(vm, index, item.take())?;
+        Ok(Value::None)
     }
 
     /// Implements Python's `list.pop([index])` method.
@@ -1085,11 +1084,11 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
     #[pymethod(Pop)]
     fn pop<'h>(list: &HeapReadMut<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         // Validate the index type before checking whether the list is empty.
-        let index_i64 =
-            DropGuard::new(args.get_zero_one_arg("list.pop", vm.heap)?, vm).with(|index, vm| match index {
-                Some(index) => index.as_int(vm),
-                None => Ok(-1),
-            })?;
+        crate::guard!(let index = args.get_zero_one_arg("list.pop", vm.heap)?, vm);
+        let index_i64 = match index.as_ref() {
+            Some(index) => index.as_int(vm)?,
+            None => -1,
+        };
 
         if list.get(vm.heap).items.is_empty() {
             return Err(ExcType::index_error_pop_empty_list());
@@ -1115,34 +1114,33 @@ impl<'heap> PyAttrs<'heap> for PyListImpl {
     /// Removes the first occurrence of value. Raises ValueError if not found.
     #[pymethod(Remove)]
     fn remove<'h>(list: &HeapReadMut<'h, List>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        DropGuard::new(args.get_one_arg("list.remove", vm.heap)?, vm).with(|value, vm| {
-            let mut found_idx = None;
-            {
-                let iter = list.iter(vm)?;
-                defer_drop_mut!(iter, vm);
-                while let Some((i, item)) = iter.next_with_index(vm)? {
-                    if value.py_eq(item, vm)? {
-                        found_idx = Some(i);
-                        break;
-                    }
+        crate::guard!(let value = args.get_one_arg("list.remove", vm.heap)?, vm);
+        let mut found_idx = None;
+        {
+            let iter = list.iter(vm)?;
+            defer_drop_mut!(iter, vm);
+            while let Some((i, item)) = iter.next_with_index(vm)? {
+                if value.py_eq(item, vm)? {
+                    found_idx = Some(i);
+                    break;
                 }
             }
+        }
 
-            match found_idx {
-                Some(idx) => {
-                    // A matching user `__eq__` may itself have shrunk the list, leaving
-                    // `idx` stale; CPython clamps the deletion (`list_ass_slice`), so a
-                    // gone index removes nothing rather than panicking.
-                    let this = list.get_mut(vm.heap);
-                    if idx < this.items.len() {
-                        let removed = this.items.remove(idx);
-                        removed.drop_with(vm.heap);
-                    }
-                    Ok(Value::None)
+        match found_idx {
+            Some(idx) => {
+                // A matching user `__eq__` may itself have shrunk the list, leaving
+                // `idx` stale; CPython clamps the deletion (`list_ass_slice`), so a
+                // gone index removes nothing rather than panicking.
+                let this = list.get_mut(vm.heap);
+                if idx < this.items.len() {
+                    let removed = this.items.remove(idx);
+                    removed.drop_with(vm.heap);
                 }
-                None => Err(ExcType::value_error_remove_not_in_list()),
+                Ok(Value::None)
             }
-        })
+            None => Err(ExcType::value_error_remove_not_in_list()),
+        }
     }
 
     /// Implements Python's `list.clear()` method.

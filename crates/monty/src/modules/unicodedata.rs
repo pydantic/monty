@@ -112,16 +112,15 @@ fn uni_category(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// Raises `ValueError("no such name")` when the character has no name and no
 /// `default` is supplied; otherwise returns `default`.
 fn uni_name(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    NameArgs::bind_mut(args, vm, |args, vm| {
-        let c = single_char(&args.chr, "name", Some(1), vm)?;
-        match unicode_names2::name(c) {
-            Some(name) => Ok(Value::from_str(name.to_string(), vm.heap)),
-            None => args
-                .default
-                .take()
-                .ok_or_else(|| SimpleException::new_msg(ExcType::ValueError, "no such name").into()),
-        }
-    })
+    crate::guard_mut!(let args = NameArgs::from_args(args, vm)?, vm);
+    let c = single_char(&args.chr, "name", Some(1), vm)?;
+    match unicode_names2::name(c) {
+        Some(name) => Ok(Value::from_str(name.to_string(), vm.heap)),
+        None => args
+            .default
+            .take()
+            .ok_or_else(|| SimpleException::new_msg(ExcType::ValueError, "no such name").into()),
+    }
 }
 
 /// `unicodedata.lookup(name)` — the character with a given Unicode name.
@@ -150,25 +149,23 @@ fn uni_combining(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 
 /// `unicodedata.normalize(form, unistr)` — normalize a string to NFC/NFD/NFKC/NFKD.
 fn uni_normalize(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    NormalizeArgs::bind(args, vm, |args, vm| {
-        let form = NormForm::parse(args.form.as_str(vm))?;
-        normalize_with(form, args.unistr.as_str(vm), vm.heap)
-    })
+    crate::guard!(let args = NormalizeArgs::from_args(args, vm)?, vm);
+    let form = NormForm::parse(args.form.as_str(vm))?;
+    normalize_with(form, args.unistr.as_str(vm), vm.heap)
 }
 
 /// `unicodedata.is_normalized(form, unistr)` — whether a string is already normalized.
 fn uni_is_normalized(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    IsNormalizedArgs::bind(args, vm, |args, vm| {
-        let form = NormForm::parse(args.form.as_str(vm))?;
-        let text = args.unistr.as_str(vm);
-        let normalized = match form {
-            NormForm::Nfc => unicode_normalization::is_nfc(text),
-            NormForm::Nfd => unicode_normalization::is_nfd(text),
-            NormForm::Nfkc => unicode_normalization::is_nfkc(text),
-            NormForm::Nfkd => unicode_normalization::is_nfkd(text),
-        };
-        Ok(Value::Bool(normalized))
-    })
+    crate::guard!(let args = IsNormalizedArgs::from_args(args, vm)?, vm);
+    let form = NormForm::parse(args.form.as_str(vm))?;
+    let text = args.unistr.as_str(vm);
+    let normalized = match form {
+        NormForm::Nfc => unicode_normalization::is_nfc(text),
+        NormForm::Nfd => unicode_normalization::is_nfd(text),
+        NormForm::Nfkc => unicode_normalization::is_nfkc(text),
+        NormForm::Nfkd => unicode_normalization::is_nfkd(text),
+    };
+    Ok(Value::Bool(normalized))
 }
 
 /// Argument shape for `name(chr, default=..., /)`.

@@ -2,8 +2,6 @@ use monty_types::ResourceTracker;
 use num_bigint::BigInt;
 
 use super::*;
-#[cfg(feature = "ref-count-return")]
-use crate::heap::DropGuard;
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
     bytecode::VM,
@@ -71,8 +69,9 @@ fn positional_only_name_retains_heap_keyword_identity() {
     });
 }
 
+#[cfg(feature = "ref-count-return")]
 #[test]
-fn guarded_dynamic_name_skips_handler_on_binding_error() {
+fn nested_guards_release_values_in_reverse_order() {
     #[derive(FromArgs)]
     #[from_args(name = dynamic, guarded)]
     struct ItemArgs {
@@ -81,22 +80,35 @@ fn guarded_dynamic_name_skips_handler_on_binding_error() {
     }
 
     with_test_vm(|vm| {
-        let result: RunResult<()> = ItemArgs::bind(ArgValues::Empty, vm, "get_item", |_, _| {
-            panic!("binding should reject the missing argument")
-        });
-        assert!(result.is_err());
-        let item = ItemArgs::bind_mut(ArgValues::One(Value::Int(42)), vm, "get_item", |args, _| {
-            Ok(args.item.take())
-        })
-        .unwrap();
+        let item = Value::from_str("as_integer_ratio", vm.heap);
+        let id = item.ref_id().unwrap();
         defer_drop!(item, vm);
-        assert!(matches!(item, Value::Int(42)));
+        {
+            let input = ArgValues::One(item.clone_with_heap(vm.heap));
+            crate::guard!(let args = ItemArgs::from_args(input, vm, "get_item").unwrap(), vm);
+            assert_eq!(args.item.ref_id(), Some(id));
+            {
+                let input = (args.item.clone_with_heap(vm.heap), Some(Value::Int(42)));
+                crate::guard_mut!(let (key, default) = input, vm);
+                assert_eq!(key.ref_id(), Some(id));
+                assert_eq!(vm.heap.get_refcount(id), 3);
+                default.take().drop_with(vm);
+            }
+            assert_eq!(vm.heap.get_refcount(id), 2);
+        }
+        assert_eq!(vm.heap.get_refcount(id), 1);
     });
 }
 
 #[cfg(feature = "ref-count-return")]
 #[test]
 fn bound_args_release_remaining_fields_on_error() {
+    fn fail(args: ArgValues, vm: &mut VM<'_>, taken: &mut Value) -> RunResult<()> {
+        crate::guard_mut!(let args = HeapKeywordArgs::from_args(args, vm)?, vm);
+        *taken = args.as_integer_ratio.take();
+        Err(ExcType::value_error("handler failed"))
+    }
+
     with_test_vm(|vm| {
         let value = Value::from_str("as_integer_ratio", vm.heap);
         let id = value.ref_id().unwrap();
@@ -105,10 +117,7 @@ fn bound_args_release_remaining_fields_on_error() {
             KwargsValues::Pairs(vec![(value.clone_with_heap(vm.heap), value)]),
         );
         let mut taken = Value::Undefined;
-        let result: RunResult<()> = HeapKeywordArgs::bind_mut(args, vm, |args, _| {
-            taken = args.as_integer_ratio.take();
-            Err(ExcType::value_error("handler failed"))
-        });
+        let result = fail(args, vm, &mut taken);
         defer_drop!(taken, vm);
         assert!(result.is_err());
         assert_eq!(taken.ref_id(), Some(id));
@@ -119,6 +128,12 @@ fn bound_args_release_remaining_fields_on_error() {
 #[cfg(feature = "ref-count-return")]
 #[test]
 fn positional_guard_drops_unconsumed_values_on_error() {
+    fn fail(args: ArgValues, vm: &mut VM<'_>, taken: &mut Value) -> RunResult<()> {
+        crate::guard_mut!(let args = args.into_pos_only("variadic", vm.heap)?, vm);
+        *taken = args.next().expect("first argument");
+        Err(ExcType::value_error("handler failed"))
+    }
+
     with_test_vm(|vm| {
         let value = Value::from_str("as_integer_ratio", vm.heap);
         let id = value.ref_id().unwrap();
@@ -127,11 +142,7 @@ fn positional_guard_drops_unconsumed_values_on_error() {
             KwargsValues::Empty,
         );
         let mut taken = Value::Undefined;
-        let result: RunResult<()> =
-            DropGuard::new(args.into_pos_only("variadic", vm.heap).unwrap(), vm).with_mut(|args, _| {
-                taken = args.next().expect("first argument");
-                Err(ExcType::value_error("handler failed"))
-            });
+        let result = fail(args, vm, &mut taken);
         defer_drop!(taken, vm);
         assert!(result.is_err());
         assert_eq!(taken.ref_id(), Some(id));
