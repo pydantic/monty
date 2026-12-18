@@ -144,6 +144,7 @@ impl From<DumpedReplSnapshot<MontyRepl, Executor, SuspendedExecution>> for ReplS
             executor,
             vm_state,
         } = dump;
+        // drop-lint: ignore drop bytecode::vm::execution_state::ExecutionState — TODO: triage refcount finding.
         repl.state = vm_state.state;
         Self {
             repl,
@@ -185,6 +186,8 @@ impl Serialize for ReplResolveFutures {
 impl From<DumpedReplFutures<MontyRepl, Executor, SuspendedExecution, Vec<u32>, SourceRange>> for ReplResolveFutures {
     fn from(dump: DumpedReplFutures<MontyRepl, Executor, SuspendedExecution, Vec<u32>, SourceRange>) -> Self {
         Self {
+            // drop-lint: ignore transfer bytecode::vm::snapshot_dump::SuspendedExecution — TODO: triage refcount finding.
+            // drop-lint: ignore transfer repl::MontyRepl — TODO: triage refcount finding.
             snapshot: DumpedReplSnapshot {
                 repl: dump.repl,
                 executor: dump.executor,

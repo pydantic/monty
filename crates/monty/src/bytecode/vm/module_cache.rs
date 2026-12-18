@@ -134,5 +134,6 @@ impl<C: ContainsHeap> DropWithContext<C> for ModuleCache {
         for cached in self.0.into_values() {
             ctx.dec_ref(cached.module);
         }
+        // drop-lint: ignore drop ModuleCache -- TODO: triage
     }
 }

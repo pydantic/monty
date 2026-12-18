@@ -29,7 +29,6 @@ env:
 jobs:
   lint:
     runs-on: ubuntu-latest
-
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -102,6 +101,15 @@ jobs:
 
       - name: Test the vendoring tools
         run: uv run pytest scripts/test_vendor_*.py
+
+      - name: Install the nightly pinned for refcount MIR
+        run: rustup toolchain install "$(make -s refcount-nightly)" --profile minimal
+
+      - name: Test the refcount checker
+        run: cargo +"$(make -s refcount-nightly)" test -p monty-refcount-lint
+
+      - name: Enforce refcount policy
+        run: make lint-refcounts
 
       - name: Check vendored typeshed stubs are in sync
         run: make check-typeshed

@@ -178,6 +178,7 @@ fn weighted_fmean(data: Value, weights: Value, vm: &mut VM<'_>) -> RunResult<Val
     let (data, vm) = data_guard.into_parts();
     defer_drop!(weights, vm);
     let weights_for_sum = weights.clone_with_heap(vm.heap);
+    // drop-lint: ignore call std::result::Result<value::Value, exception_private::RunError> -- TODO: triage RunError discard
     let num = math::sumprod(vm, ArgValues::Two(data, weights_for_sum)).map_err(|err| match err {
         // CPython turns any `ValueError` from `sumprod` into this message, not only the length check.
         RunError::Exc(raise) if Type::from(raise.exc.exc_type()).is_subclass_of(Type::ValueError) => {

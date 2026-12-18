@@ -140,11 +140,13 @@ impl Union {
         }
         let (mut flat, vm) = guard.into_parts();
         if flat.len() == 1 {
+            // drop-lint: ignore call &mut smallvec::SmallVec<[value::Value; 2]> — TODO: triage refcount finding.
             Ok(flat.remove(0))
         } else {
             let args = Tuple::allocate(flat, vm.heap);
             Ok(Value::allocate(Self { args }, vm.heap))
         }
+        // drop-lint: ignore drop smallvec::SmallVec<[value::Value; 2]> — TODO: triage refcount finding.
     }
 
     /// Invokes `on_child` for the heap id this union owns (GC trace hook).

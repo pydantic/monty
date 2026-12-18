@@ -111,6 +111,7 @@ impl Accessor {
         vm: &mut VM<'h>,
     ) -> RunResult<()> {
         match (self.set, value) {
+            // drop-lint: ignore call value::Value — TODO: triage refcount finding.
             (Some(set), Some(value)) => set(&mut instance.py_value(vm), value, vm),
             (_, value) => {
                 value.drop_with(vm);
@@ -121,6 +122,8 @@ impl Accessor {
                 })
             }
         }
+        // drop-lint: ignore drop (std::option::Option<for<'a, 'b, 'c> fn(&'a mut py_value::PyValue<'b>, value::Value, &'c mut bytecode::vm::VM<'b>) -> std::result::Result<(), exception_private::RunError>>, std::option::Option<value::Value>) —
+        // TODO: triage refcount finding.
     }
 }
 

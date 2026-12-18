@@ -223,6 +223,7 @@ impl Type {
                     BoundMethod::allocate(Value::from(self), mro, vm.heap)
                 }
             }
+            // drop-lint: ignore drop value::Value — TODO: triage refcount finding.
             "__init_subclass__" => bind_init_subclass(Value::from(self), self.class_constant(attr, vm)?, vm.heap),
             _ => py_attrs::read_class_member(self, attr, vm)?,
         })
