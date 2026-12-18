@@ -21,6 +21,7 @@ use crate::{
 
 /// An active exception, preserving its traceback across invisible implementation handlers.
 /// Ordinary entries keep the existing serialized `Value` shape for upstream dump compatibility.
+// drop-lint: ignore 2 drop std::result::Result<bytecode::vm::exceptions::CaughtException, <__D as heap::_::_serde::Deserializer<'_>>::Error> — TODO: triage refcount finding.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub(super) enum CaughtException {

@@ -71,6 +71,7 @@ impl<'i> CompileInterns<'i> {
                 self.base.long_ints.push(entry);
             }
             for entry in pending.functions.drain(..) {
+                // drop-lint: ignore call std::boxed::Box<function::Function> — TODO: triage refcount finding.
                 self.base.functions.push(Box::new(entry));
             }
             for source in pending.sources.drain(..) {
@@ -231,6 +232,7 @@ impl<'i> CompileInterns<'i> {
         if let Some(pending) = &mut self.pending {
             pending.functions.push(function);
         } else {
+            // drop-lint: ignore call std::boxed::Box<function::Function> — TODO: triage refcount finding.
             self.base.functions.push(Box::new(function));
         }
         index

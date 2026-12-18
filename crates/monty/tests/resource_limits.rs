@@ -1695,6 +1695,25 @@ s.splitlines()
     assert_timeout_in_builtin(code, "bytes.splitlines()");
 }
 
+/// A single long line must poll even when no line break triggers a per-line check.
+#[test]
+fn timeout_in_bytes_splitlines_single_line() {
+    let code = "data = b'a' * 131_072\nprint('start')\ndata.splitlines()\nprint('done')";
+    let mut run = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();
+    let budget = Duration::from_millis(50);
+    let tracker = ResourceTracker::new(ResourceLimits::default().max_feed_duration(budget));
+    let mut printed = CpuConsumingOutput {
+        output: String::new(),
+        burn: Some(budget * 2),
+    };
+    let exc = run
+        .run(vec![], tracker, PrintWriter::Callback(&mut printed))
+        .unwrap_err();
+    assert_eq!(exc.exc_type(), ExcType::TimeoutError);
+    // The final budget check would also raise, but only after printing "done".
+    assert_eq!(printed.output, "start\n");
+}
+
 /// Test that `bytes.translate()` on large bytes respects the time limit even on the no-op path.
 #[test]
 fn timeout_in_bytes_translate() {
@@ -2980,6 +2999,19 @@ fn bytes_expandtabs_respects_max_memory() {
     assert_eq!(err.exc_type(), ExcType::MemoryError);
 }
 
+/// Padding must report an allocation failure even when no memory limit is configured.
+#[test]
+fn bytes_padding_unaddressable_width_is_a_memory_error() {
+    for source in ["b'x'", "bytearray(b'x')"] {
+        for method in ["center", "ljust", "rjust", "zfill"] {
+            let code = format!("{source}.{method}(2**62)");
+            let mut ex = MontyRun::new(code.clone(), "test.py", vec![], CompileOptions::default()).unwrap();
+            let exc = ex.run_no_limits(vec![]).unwrap_err();
+            assert_eq!(exc.exc_type(), ExcType::MemoryError, "{code}");
+        }
+    }
+}
+
 /// An oversized `to_bytes` length raises `MemoryError` instead of aborting on allocation.
 #[test]
 fn to_bytes_unaddressable_length_is_a_memory_error() {
@@ -3032,5 +3064,40 @@ fn timeout_in_to_bytes_and_bool_from_bytes() {
             .feed_run(expr, vec![], PrintWriter::Stdout)
             .expect_err("byte conversion loop must poll the time limit");
         assert_eq!(exc.exc_type(), ExcType::TimeoutError, "{expr}");
+    }
+}
+
+#[test]
+fn timeout_in_bytearray_native_scans() {
+    for (setup, operation) in [
+        ("a = b' ' * (4 * 1024 * 1024)", "bytearray.fromhex(a)"),
+        ("a = bytearray(b'x' * (16 * 1024 * 1024))", "a.expandtabs()"),
+        ("a = bytearray(b'\\t')", "a.expandtabs(64 * 1024 * 1024)"),
+        ("a = bytearray(b'x' * (16 * 1024 * 1024))", "a.translate(None)"),
+        ("a = bytearray(b'x' * (16 * 1024 * 1024))", "a.translate(None, a)"),
+        ("a = bytearray(b'x' * (4 * 1024 * 1024))", "a.maketrans(a, a)"),
+    ] {
+        let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+        repl.feed_run(setup, vec![], PrintWriter::Stdout).unwrap();
+        // Windows thread CPU time can round a full translate(None) scan down to zero.
+        // Measure the same wall clock as the feed deadline, taking the fastest run to limit scheduling noise.
+        let full_scan = fastest_of_attempts(|| {
+            let start = Instant::now();
+            repl.feed_run(operation, vec![], PrintWriter::Stdout).unwrap();
+            start.elapsed()
+        });
+        let elapsed = fastest_of_attempts(|| {
+            repl.tracker_mut().set_max_feed_duration(full_scan / 10);
+            let start = Instant::now();
+            let exc = repl
+                .feed_run(operation, vec![], PrintWriter::Stdout)
+                .expect_err("the native byte loop must observe the time limit");
+            assert_eq!(exc.exc_type(), ExcType::TimeoutError, "{operation}");
+            start.elapsed()
+        });
+        assert!(
+            elapsed < full_scan / 2,
+            "{operation} must stop during native work: full {full_scan:?}, timed {elapsed:?}"
+        );
     }
 }

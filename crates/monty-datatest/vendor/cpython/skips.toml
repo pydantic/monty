@@ -331,9 +331,6 @@
 "test.test_bool.BoolTest.test_pickle" = "Monty does not provide pickle."
 "test.test_bool.BoolTest.test_picklevalues" = "Monty does not provide pickle."
 
-[suites."test_contains.py".exclude]
-"test.test_contains.TestContains.test_getitem_fallback" = "Monty does not fall back to a user-defined __getitem__ for membership."
-
 [suites."test_copy.py".exclude]
 "test.test_copy.MiscTestCase.test__all__" = "The CPython export checker needs copy.__name__ and copy.__dict__."
 "test.test_copy.TestCopy.test_copy_bytearray" = "Monty does not provide bytearray."
@@ -433,7 +430,6 @@
 "test.test_heapq.TestErrorHandlingPython.test_comparison_operator_modifying_heap_two_heaps" = "Monty cannot subclass int (see limitations/classes.md)."
 "test.test_heapq.TestErrorHandlingPython.test_heappop_mutating_heap" = "User comparison dunders are not dispatched (see limitations/classes.md)."
 "test.test_heapq.TestErrorHandlingPython.test_heappush_mutating_heap" = "User comparison dunders are not dispatched (see limitations/classes.md)."
-"test.test_heapq.TestErrorHandlingPython.test_iterable_args" = "Monty does not iterate a class that defines only __getitem__ (see limitations/classes.md)."
 "test.test_heapq.TestHeapPython.test_comparison_operator" = "User comparison dunders are not dispatched (see limitations/classes.md)."
 "test.test_heapq.TestHeapPython.test_merge_stability" = "Monty cannot subclass int (see limitations/classes.md)."
 

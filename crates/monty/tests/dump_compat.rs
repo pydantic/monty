@@ -188,7 +188,8 @@ class Pending:
 
 /// The host call the fixture is suspended on, from inside an `exec()` frame with a
 /// globals dict, a `finally` block, an `except` handler and an `__init__`.
-const FIXTURE_CALL: &str = "Pending(xs, d, b).result + 1";
+// Suspend with the prepared list.append handler on the stack.
+const FIXTURE_CALL: &str = "results = []\nresults.append(Pending(xs, d, b).result)\nresults[0] + 1";
 
 /// Fed after restoring and resuming the fixture: every value must have survived.
 const FIXTURE_CHECK: &str = r"
@@ -353,6 +354,38 @@ fn check_fixture(bytes: &[u8]) {
         checked,
         MontyObject::tuple(vec![MontyObject::int(42), MontyObject::int(13)])
     );
+}
+
+/// v1.8.0-beta.2 compiled `legacy` with the three original attribute call opcodes.
+/// Its bytecode looks up the method after `arg()` replaces it, unlike newly compiled calls.
+#[test]
+fn legacy_attribute_calls_keep_their_evaluation_order() {
+    let loaded = Dump::load(include_bytes!("fixtures/calls_v18.bin")).unwrap();
+    let Session::Idle(mut repl) = loaded.state else {
+        panic!("expected idle session");
+    };
+    repl.feed_run(
+        r"
+class C:
+    pass
+
+obj = C()
+def replace():
+    obj.method = lambda x, n=obj.method(0) + 1: n
+    return 0
+
+def current(obj, arg):
+    return obj.method(arg()), obj.method(x=arg()), obj.method(**{'x': arg()})
+
+obj.method = lambda x: 0
+assert legacy(obj, replace) == (1, 2, 3)
+obj.method = lambda x: 0
+assert current(obj, replace) == (0, 1, 2)
+",
+        vec![],
+        PrintWriter::Disabled,
+    )
+    .unwrap();
 }
 
 /// Older fixtures, including the independent upstream v16, retain usable namedtuple names.
@@ -811,6 +844,36 @@ fn types_fixture_loads_and_resumes() {
     let mut repl = err.repl;
     let checked = repl.feed_run(TYPES_FIXTURE_CHECK, vec![], PrintWriter::Stdout).unwrap();
     assert_eq!(checked, MontyObject::string("done"));
+}
+
+/// A partially consumed sequence iterator keeps its index and identity as a dict key.
+#[test]
+fn sequence_iterator_round_trip() {
+    let mut repl = MontyRepl::new("sequence.py", ResourceTracker::default(), CompileOptions::default());
+    let setup = r"
+class Sequence:
+    def __getitem__(self, index):
+        return (10, 20)[index]
+
+
+seq_it = iter(Sequence())
+seq_keys = {seq_it: type(seq_it)}
+next(seq_it)
+spent = iter(Sequence())
+list(spent)
+";
+    repl.feed_run(setup, vec![], PrintWriter::Disabled).unwrap();
+    let bytes = dump("sequence.py", None, &[], SessionRef::Idle(&repl)).unwrap();
+    let Session::Idle(mut restored) = Dump::load(&bytes).unwrap().state else {
+        panic!("dump was idle");
+    };
+    let checks = r"
+assert seq_keys[seq_it] is type(seq_it)
+assert type(seq_it) is not iter
+assert list(seq_it) == [20]
+assert next(spent, None) is None
+";
+    restored.feed_run(checks, vec![], PrintWriter::Disabled).unwrap();
 }
 
 /// Dict and set entries persist their hash, so the hash of every kind of key

@@ -461,6 +461,10 @@ impl HeapItem for RangeIterator {
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, RangeIterator> {
+    fn py_length_hint(&self, vm: &VM<'h>) -> usize {
+        self.get(vm.heap).size_hint()
+    }
+
     fn py_is_iterable(&self, _: &VM<'h>) -> bool {
         true
     }

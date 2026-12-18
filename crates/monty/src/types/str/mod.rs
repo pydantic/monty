@@ -19,6 +19,7 @@ pub use monty_types::{StringRepr, string_repr_fmt};
 use self::fast_offsets::Anchor;
 use super::{
     Bytes, CmpOrder, Dict, PyTrait,
+    bytes::contains_subsequence,
     unicode_type::{casefold, is_space, lowercase, map_case, type_record, uppercase},
     unicode_type_data::TypeRecord,
 };
@@ -94,7 +95,7 @@ impl<'h> PyStr<'h> {
             return Err(ExcType::type_error_decoding_str_not_supported());
         }
         let bytes = object
-            .as_bytes(vm)
+            .as_buffer(vm)
             .ok_or_else(|| ExcType::type_error_decoding_need_bytes(object.py_type_name(vm)))?;
         let encoding = ctor_str_arg(encoding.as_ref(), "utf-8", vm)?;
         let errors = ctor_str_arg(errors.as_ref(), "strict", vm)?;
@@ -759,6 +760,8 @@ fn dict_pairs(x: &Value, vm: &mut VM<'_>) -> RunResult<Vec<(Value, Value)>> {
     Ok(guard.into_inner())
 }
 
+// drop-lint: ignore call std::result::Result<std::option::Option<value::Value>, exception_private::RunError> --
+// The __mod__ adapter forwards Err and Some(value), substituting NotImplemented only for None.
 #[pyattrs(pytrait_adapters(
     __len__,
     __iter__,
@@ -811,6 +814,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
             tracker.check_time_every(i)?;
             let key = Value::Int(i64::from(u32::from(c)));
             // `None` is a lookup miss, which keeps the character.
+            // drop-lint: ignore drop std::result::Result<value::Value, exception_private::RunError> -- TODO: triage RunError discard
             let mapped = match table.py_getitem(&key, vm) {
                 Ok(mapped) => Some(mapped),
                 Err(RunError::Exc(raise)) if Type::from(raise.exc.exc_type()).is_subclass_of(Type::LookupError) => None,
@@ -823,6 +827,7 @@ impl<'h> PyAttrs<'h> for PyStr<'h> {
             }
         }
         builder.finish(vm.heap)
+        // drop-lint: ignore drop std::result::Result<value::Value, exception_private::RunError> -- TODO: triage RunError discard
     }
 
     #[pystaticmethod(Maketrans)]
@@ -2124,7 +2129,7 @@ pub(crate) fn str_isidentifier(s: &str) -> bool {
 /// A non-str probe reports its own type, as CPython does.
 pub(crate) fn str_contains(container_str: &str, item: &Value, vm: &VM<'_>) -> RunResult<bool> {
     if let Some(text) = item.as_str_heap(vm.heap, vm.interns) {
-        Ok(super::bytes::contains_subsequence(
+        Ok(contains_subsequence(
             container_str.as_bytes(),
             text.as_bytes(),
             vm.heap.tracker(),

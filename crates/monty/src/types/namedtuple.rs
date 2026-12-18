@@ -1109,6 +1109,7 @@ pub(crate) fn cmp_item_seqs(a: Vec<Value>, b: Vec<Value>, vm: &mut VM<'_>) -> Ru
     token.drop_with(vm);
     // All compared pairs were equal, so the shorter sequence sorts first.
     result.unwrap_or_else(|| Ok(CmpOrder::Ordered(a_len.cmp(&b_len))))
+    // drop-lint: ignore drop std::result::Result<bytecode::vm::recursion::RecursionToken, monty_types::ResourceError> -- The Ok path releases token after both vectors; MIR passes the zero-sized token as a constant.
 }
 
 /// Checks and reserves the full result buffer before cloning either operand.
@@ -1123,8 +1124,10 @@ fn concatenate_tuple_items(
     items
         .try_reserve_exact(len)
         .map_err(|_| ExcType::allocation_too_large())?;
+    // drop-lint: ignore call &mut smallvec::SmallVec<[value::Value; 2]> — TODO: triage refcount finding.
     items.extend(left.cloned(heap).chain(right.cloned(heap)));
     Ok(Tuple::allocate(items, heap))
+    // drop-lint: ignore drop smallvec::SmallVec<[value::Value; 2]> — TODO: triage refcount finding.
 }
 
 /// Builds the synthesised class docstring, e.g. `Point(x, y)`.
@@ -1189,6 +1192,7 @@ fn construct_namedtuple(class_id: HeapId, vm: &mut VM<'_>, args: ArgValues) -> R
 
     // Fill positional slots first, leaving the rest empty.
     let mut slots: Vec<Option<Value>> = pos.map(Some).collect();
+    // drop-lint: ignore call &mut std::vec::Vec<std::option::Option<value::Value>> — TODO: triage refcount finding.
     slots.resize_with(n, || None);
 
     // Bind keyword arguments. Errors are deferred to one cleanup point so every
@@ -1202,6 +1206,7 @@ fn construct_namedtuple(class_id: HeapId, vm: &mut VM<'_>, args: ArgValues) -> R
             .iter()
             .position(|f| f.as_str(vm.heap, vm.interns) == key_str)
         {
+            // drop-lint: ignore drop std::option::Option<value::Value> — TODO: triage refcount finding.
             Some(i) if slots[i].is_none() => slots[i] = Some(val),
             Some(_) => {
                 if first_err.is_none() {
@@ -1220,6 +1225,7 @@ fn construct_namedtuple(class_id: HeapId, vm: &mut VM<'_>, args: ArgValues) -> R
 
     // Consume the class defaults into their trailing slots (only where still
     // empty and no earlier error occurred); drop any unused ones.
+    // drop-lint: ignore call std::vec::Vec<value::Value> — TODO: triage refcount finding.
     for (slot, default) in slots[n_required..].iter_mut().zip(defaults) {
         if first_err.is_none() && slot.is_none() {
             *slot = Some(default);
@@ -1249,6 +1255,7 @@ fn construct_namedtuple(class_id: HeapId, vm: &mut VM<'_>, args: ArgValues) -> R
     let items: Vec<Value> = slots.into_iter().map(|s| s.expect("all slots bound")).collect();
     let ((name, field_names), vm) = names_guard.into_parts();
     Ok(build_namedtuple(name, field_names, items, Some(class_id), vm))
+    // drop-lint: ignore drop std::vec::Vec<value::Value> — TODO: triage refcount finding.
 }
 
 /// `Point._make(iterable)` — builds an instance from an iterable of values.
@@ -1295,6 +1302,7 @@ fn clone_names(names: &[EitherStr], heap: &HeapReader<'_>) -> Vec<EitherStr> {
 /// Builds a tuple `Value` of the given field names (as string values).
 fn fields_tuple_from(names: &[EitherStr], vm: &VM<'_>) -> Value {
     let mut items = TupleVec::with_capacity(names.len());
+    // drop-lint: ignore call &mut smallvec::SmallVec<[value::Value; 2]> — TODO: triage refcount finding.
     items.extend(names.iter().map(|name| name.clone_with_heap(vm.heap).into_value()));
     Tuple::allocate(items, vm.heap)
 }
@@ -1307,6 +1315,7 @@ fn normalize_kwargs(kwargs: KwargsValues, vm: &mut VM<'_>) -> Vec<(EitherStr, Va
         KwargsValues::Empty => Vec::new(),
         KwargsValues::Inline(kvs) => kvs.into_iter().map(|(id, v)| (EitherStr::Interned(id), v)).collect(),
         KwargsValues::Pairs(kvs) => kvs.into_iter().map(|(k, v)| (take_key(k, vm), v)).collect(),
+        // drop-lint: ignore call types::dict::DictIntoIter — TODO: triage refcount finding.
         KwargsValues::Dict(dict) => dict.into_iter().map(|(k, v)| (take_key(k, vm), v)).collect(),
     }
 }

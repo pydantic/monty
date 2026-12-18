@@ -322,6 +322,10 @@ impl HeapItem for ItertoolsIter {
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, ItertoolsIter> {
+    fn py_length_hint(&self, vm: &VM<'h>) -> usize {
+        self.get(vm.heap).size_hint()
+    }
+
     fn py_is_iterator(&self, _: &VM<'h>) -> bool {
         true
     }

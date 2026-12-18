@@ -23,27 +23,14 @@ env:
   LLVM_COV_IGNORE_FILENAME_REGEX: '(tests/|test_cases/|/tests\.rs$$)'
   # PR-scoped caches share the repository quota and can evict main's reusable caches.
   SAVE_CI_CACHE: ${{ github.ref == 'refs/heads/main' || contains(github.event.pull_request.labels.*.name, 'Save CI cache') }}
-  # the commit of pydantic/rustdoc-markdown which writes the Rust API reference in docs/api/rust
-  RUSTDOC_MARKDOWN_REV: 7beb003baffce80438b095b0d9a284dd0a175621
 
 jobs:
   lint:
     runs-on: ubuntu-latest
-
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-
-      # nightly is only used for `cargo +nightly fmt` (make format-rs); clippy must
-      # run on stable. Install both toolchains, then explicitly set stable as the
-      # default so bare `cargo clippy` (make lint-rs) resolves to stable — dtolnay's
-      # install order alone does not reliably control which toolchain is the default.
-      # no release versioning, see https://github.com/dtolnay/rust-toolchain/issues/180
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: nightly
-          components: rustfmt
 
       # no release versioning, see https://github.com/dtolnay/rust-toolchain/issues/180
       - uses: dtolnay/rust-toolchain@v1
@@ -51,15 +38,16 @@ jobs:
           toolchain: stable
           components: clippy
 
-      - name: Set stable as the default toolchain (clippy on stable; fmt pins +nightly)
-        run: rustup default stable
-
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           lookup-only: false # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
           cache-on-failure: true
           save-if: ${{ env.SAVE_CI_CACHE }}
           prefix-key: 'v1-rust'
+
+      # rust-cache hashes installed toolchains. Only formatting uses nightly.
+      - name: Install nightly rustfmt after restoring the Rust cache
+        run: rustup toolchain install nightly --profile minimal --component rustfmt --no-self-update
 
       - uses: actions/setup-python@v7.1.0
         with:
@@ -109,12 +97,6 @@ jobs:
       - name: Check vendored CPython stdlib sources are in sync
         run: make check-stdlib
 
-      # packaging resolves every crate's dependencies against crates.io, which
-      # catches manifests that only break at release time (e.g. a versioned
-      # path dependency on a crate that is not published yet)
-      - name: Check the workspace packages for crates.io
-        run: make check-publish
-
       # the str character-property tables are generated from the pinned CPython
       - name: Check generated str Unicode tables are in sync
         run: make check-unicode-type
@@ -123,17 +105,101 @@ jobs:
       - name: Check the type checker warm-up snippet is in sync
         run: make check-type-check-warm-up
 
-      # rustdoc JSON is nightly-only and format-unstable, so each commit of
-      # rustdoc-markdown reads the output of one nightly, which it names
-      - name: Install rustdoc-markdown and the nightly it reads rustdoc JSON from
+  rust-api-docs:
+    runs-on: ubuntu-latest
+    env:
+      RUSTDOC_MARKDOWN_REV: 7beb003baffce80438b095b0d9a284dd0a175621
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      # no release versioning, see https://github.com/dtolnay/rust-toolchain/issues/180
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          lookup-only: false # zizmor: ignore[cache-poisoning] -- Only generates Markdown and has no write permissions
+          cache-on-failure: true
+          save-if: ${{ env.SAVE_CI_CACHE }}
+
+      # rustdoc-markdown pins the nightly whose rustdoc JSON format it reads.
+      - name: Install rustdoc-markdown and its nightly
         run: |
           cargo install --locked --git https://github.com/pydantic/rustdoc-markdown --rev "$RUSTDOC_MARKDOWN_REV"
           rustup toolchain install "$(rustdoc-markdown --toolchain)" --profile minimal
 
-      # the pages are not checked in (publish-docs below pushes them to the
-      # `docs-source` branch); this only proves generation still succeeds
       - name: Generate the Rust API reference
         run: make generate-api-docs
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: github.ref == 'refs/heads/main'
+        with:
+          name: rust-api-docs
+          path: docs/api/rust/
+          if-no-files-found: error
+          overwrite: true
+
+  lint-refcounts:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_INCREMENTAL: '0'
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the nightly pinned for refcount MIR
+        run: rustup toolchain install "$(make -s refcount-nightly)" --profile minimal
+
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          lookup-only: false # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
+          cache-on-failure: true
+          save-if: ${{ env.SAVE_CI_CACHE }}
+
+      - name: Test the refcount checker
+        run: cargo +"$(make -s refcount-nightly)" test -p monty-refcount-lint
+
+      - name: Enforce refcount policy
+        run: make lint-refcounts
+
+  check-publish:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      # no release versioning, see https://github.com/dtolnay/rust-toolchain/issues/180
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          lookup-only: false # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts and does not have sensitive permissions
+          cache-on-failure: true
+          save-if: ${{ env.SAVE_CI_CACHE }}
+
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version-file: .python-version
+
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          enable-cache: false
+
+      # Verify the packaged crates build with dependencies resolved against crates.io.
+      - name: Check the workspace packages for crates.io
+        env:
+          UV_NO_SYNC: '1' # The licence checker only uses the standard library.
+        run: make check-publish
 
   # Keep the interpreter's feature builds separate from the default-feature crate tests.
   test-rust:
@@ -654,6 +720,9 @@ jobs:
     if: always()
     needs:
       - lint
+      - rust-api-docs
+      - lint-refcounts
+      - check-publish
       - test-rust
       - test-rust-crates
       - test-python-coverage
@@ -684,7 +753,7 @@ jobs:
   # pages never need committing here. The docs-update dispatch then rebuilds
   # the site; with no source pin it resolves monty to the branch tip.
   publish-docs:
-    needs: [check, inspect-python-assets]
+    needs: [check, inspect-python-assets, rust-api-docs]
     if: success() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
 
@@ -702,31 +771,10 @@ jobs:
         with:
           persist-credentials: false
 
-      # no release versioning, see https://github.com/dtolnay/rust-toolchain/issues/180
-      - uses: dtolnay/rust-toolchain@v1
+      - uses: actions/download-artifact@v8.0.2
         with:
-          toolchain: stable
-
-      - uses: Swatinem/rust-cache@v2.9.3
-        with:
-          lookup-only: false # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts; it pushes generated markdown only
-          cache-on-failure: true
-          save-if: ${{ env.SAVE_CI_CACHE }}
-          prefix-key: 'v1-rust'
-
-      - uses: astral-sh/setup-uv@v10.4.0
-        with:
-          enable-cache: true # zizmor: ignore[cache-poisoning] -- Job does not produce release artifacts; it pushes generated markdown only
-          save-cache: ${{ env.SAVE_CI_CACHE }}
-
-      # see the lint job
-      - name: Install rustdoc-markdown and the nightly it reads rustdoc JSON from
-        run: |
-          cargo install --locked --git https://github.com/pydantic/rustdoc-markdown --rev "$RUSTDOC_MARKDOWN_REV"
-          rustup toolchain install "$(rustdoc-markdown --toolchain)" --profile minimal
-
-      - name: Generate the Rust API reference
-        run: make generate-api-docs
+          name: rust-api-docs
+          path: docs/api/rust/
 
       - name: Push the docs-source branch
         env:
@@ -1600,7 +1648,18 @@ jobs:
             echo "Publishing pre-release with 'next' tag"
             TAG_ARG=(--tag next)
           fi
+          # npm rejects a version that already exists, so a retry after a partial
+          # publish must skip the packages that the earlier attempt published.
+          publish() {
+            local spec
+            spec=$(tar -xOzf "$1" package/package.json | jq -r '.name + "@" + .version')
+            if [[ -n "$(npm view "$spec" version 2>/dev/null)" ]]; then
+              echo "Skipping $spec: already on npm"
+              return
+            fi
+            npm publish "$1" --provenance --access public "${TAG_ARG[@]}"
+          }
           for tarball in ./package-tarballs/monty-{darwin,linux,win32}-*.tgz; do
-            npm publish "$tarball" --provenance --access public "${TAG_ARG[@]}"
+            publish "$tarball"
           done
-          npm publish ./package-tarballs/monty-main.tgz --provenance --access public "${TAG_ARG[@]}"
+          publish ./package-tarballs/monty-main.tgz

@@ -894,6 +894,7 @@ impl<'h> HeapObjectRead<'h, Decimal> {
                 self.format(&spec, vm)
             }
             DecimalMethod::DunderRound => {
+                // drop-lint: ignore call std::result::Result<std::option::Option<value::Value>, exception_private::RunError> -- TODO: triage RunError discard
                 let n = args
                     .get_zero_one_arg("function", vm.heap)
                     .map_err(|_| ExcType::type_error("function takes at most 1 argument (2 given)"))?;

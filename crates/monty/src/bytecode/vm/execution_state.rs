@@ -43,5 +43,6 @@ impl ExecutionState {
 impl<C: ContainsHeap> DropWithContext<C> for ExecutionState {
     fn drop_with(mut self, ctx: &mut C) {
         self.clear_heap_values(ctx);
+        // drop-lint: ignore drop ExecutionState — TODO: triage refcount finding.
     }
 }

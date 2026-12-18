@@ -166,6 +166,26 @@ fn external_function_as_init_raises_not_implemented() {
     "#);
 }
 
+#[test]
+fn mismatched_progress_accessor_discards_the_suspended_stack() {
+    let runner = MontyRun::new(
+        "([1], ext_fn())".to_owned(),
+        "test.py",
+        vec!["ext_fn".to_owned()],
+        CompileOptions::default(),
+    )
+    .unwrap();
+    let progress = runner
+        .start(
+            vec![MontyObject::function("ext_fn".to_owned(), None)],
+            ResourceTracker::default(),
+            PrintWriter::Stdout,
+        )
+        .unwrap();
+    assert!(matches!(progress, RunProgress::FunctionCall(_)));
+    assert!(progress.into_complete().is_none());
+}
+
 /// `functools.reduce` runs its callback from a frozen Python frame, allowing
 /// every reduction step to suspend and round-trip through a VM snapshot.
 #[test]
@@ -693,6 +713,7 @@ fn external_function_as_itertools_callable_raises_not_implemented() {
 fn class_with_native_base_raises_type_error() {
     for (code, base) in [
         ("type('A', (int,), {})", "int"),
+        ("class B(bytearray):\n    pass", "bytearray"),
         ("class E(ValueError):\n    pass", "ValueError"),
     ] {
         let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();

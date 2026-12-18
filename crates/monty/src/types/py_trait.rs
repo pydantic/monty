@@ -2,7 +2,7 @@ use std::{borrow::Cow, cmp::Ordering, fmt::Write, str};
 
 use ahash::AHashSet;
 
-use super::{Type, TypeRef};
+use super::{Type, TypeRef, repr::repr_string};
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, VM},
@@ -11,7 +11,6 @@ use crate::{
     hash::HashValue,
     heap::{DropWithContext, HeapId, HeapObjectRead, HeapReadOutput},
     identity::Identity,
-    string_builder::StringBuilder,
     types::str::PyStr,
     value::Value,
 };
@@ -139,11 +138,12 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     /// Resolves a length for native consumers that cannot suspend.
     fn py_len_impl_sync(&self, vm: &mut VM<'h>) -> RunResult<Option<i64>> {
         self.py_len_impl(vm)?
-            .map(|result| {
-                let Value::Int(length) = result.require_synchronous(vm)? else {
+            .map(|result| match result.require_synchronous(vm)? {
+                Value::Int(length) => Ok(length),
+                other => {
+                    other.drop_with(vm);
                     unreachable!("length protocol returns a validated integer")
-                };
-                Ok(length)
+                }
             })
             .transpose()
     }
@@ -232,10 +232,13 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
 
     /// Resolves truthiness for native consumers that cannot suspend.
     fn py_bool_sync(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        let Value::Bool(truth) = self.py_bool(vm)?.require_synchronous(vm)? else {
-            unreachable!("truth protocol returns a validated bool")
-        };
-        Ok(truth)
+        match self.py_bool(vm)?.require_synchronous(vm)? {
+            Value::Bool(truth) => Ok(truth),
+            other => {
+                other.drop_with(vm);
+                unreachable!("truth protocol returns a validated bool")
+            }
+        }
     }
 
     /// Writes Python's identity-bearing default object representation.
@@ -274,9 +277,7 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
 
     /// Returns the Python `repr()` as a resource-tracked Rust string.
     fn py_repr_string(&self, vm: &mut VM<'h>) -> RunResult<String> {
-        let mut out = StringBuilder::new(vm.heap.tracker());
-        out.push_with(|out| self.py_repr_fmt(out, vm, &mut LazyHeapSet::default()))?;
-        out.finish_raw()
+        repr_string(self, vm)
     }
 
     /// Returns the Python `str()` string for this value.
@@ -776,6 +777,13 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     /// A type overriding `py_next` must return `true` or its instances will be rejected.
     fn py_is_iterator(&self, _vm: &VM<'h>) -> bool {
         false
+    }
+
+    /// Items an iterator has left to yield, or `0` when unbounded or unknown.
+    ///
+    /// Drives preallocation only, so it must never over-report (see `checked_preallocation_hint`).
+    fn py_length_hint(&self, _vm: &VM<'h>) -> usize {
+        0
     }
 
     /// Invokes `__iter__`; use `Value::py_iter` to also validate a user method's eventual result.

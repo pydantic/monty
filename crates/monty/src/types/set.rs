@@ -404,6 +404,7 @@ impl SetStorage {
                 #[cfg(feature = "memory-model-checks")]
                 entry.value.dec_ref_forget();
             }
+            // drop-lint: ignore drop std::vec::Vec<types::set::SetEntry> — Each entry hands off and marks its ref before the buffer drops.
         }
     }
 }
@@ -1755,6 +1756,10 @@ impl HeapItem for SetIterator {
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, SetIterator> {
+    fn py_length_hint(&self, vm: &VM<'h>) -> usize {
+        self.get(vm.heap).size_hint()
+    }
+
     fn py_is_iterable(&self, _: &VM<'h>) -> bool {
         true
     }

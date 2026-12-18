@@ -30,7 +30,7 @@ use crate::{
         LazyHeapSet, Slice, Type, TypeRef,
         repr::repr_sequence_fmt,
         sequence::SequenceItems,
-        slice::{normalize_sequence_index, sequence_index_args, slice_collect_iterator},
+        slice::{normalize_sequence_index, sequence_index_args, slice_collect_iterator, slice_len},
     },
     value::{VALUE_SIZE, Value},
     vec_builder::VecBuilder,
@@ -55,6 +55,8 @@ impl<'h> ListBuilder<'h> {
     /// Checks growth after producing the item, so the check includes its allocations.
     pub(crate) fn push(&mut self, value: Value, heap: &mut HeapReader<'h>) -> RunResult<()> {
         let value = DropGuard::new(value, heap);
+        // drop-lint: ignore transfer heap_traits::DropGuard<'_, heap::HeapReader<'_>, value::Value> --
+        // Reservation failure drops the closure and its guard; on success the vector takes the value.
         self.items.push_with(|| Ok(value.into_inner()))
     }
 
@@ -67,8 +69,12 @@ impl<'h> ListBuilder<'h> {
         self.items.as_mut_slice().reverse();
     }
 
+    pub(crate) fn into_vec(self) -> Vec<Value> {
+        self.items.into_vec()
+    }
+
     pub(crate) fn finish(self, heap: &HeapReader<'h>) -> Value {
-        List::allocate(self.items.into_vec(), heap)
+        List::allocate(self.into_vec(), heap)
     }
 }
 
@@ -192,6 +198,7 @@ impl<'h> HeapReadMut<'h, List> {
             Some(HeapReadOutput::List(list)) => list.clone_all_items(vm)?,
             Some(HeapReadOutput::Tuple(tuple)) => tuple.cloned_items(vm)?,
             _ => {
+                // drop-lint: ignore call std::result::Result<value::Value, exception_private::RunError> -- TODO: triage RunError discard
                 let iterator = value
                     .py_iter(vm)
                     .and_then(|call| call.require_synchronous(vm))
@@ -209,14 +216,7 @@ impl<'h> HeapReadMut<'h, List> {
 
         // Iteration may have changed the target list's length.
         let (start, stop, step) = slice.indices(self.get(vm.heap).len())?;
-        let count = if step > 0 && start < stop {
-            usize::try_from((stop - start - 1) / step + 1).expect("slice length fits usize")
-        } else if step < 0 && start > stop {
-            usize::try_from((start - stop - 1).unsigned_abs() / step.unsigned_abs() + 1)
-                .expect("slice length fits usize")
-        } else {
-            0
-        };
+        let count = slice_len(start, stop, step);
 
         // Only step 1 permits resizing; other steps require one value per selected position.
         if step != 1 && items.len() != count {
@@ -251,6 +251,8 @@ impl<'h> HeapReadMut<'h, List> {
             let list = self.get_mut(vm.heap);
             list.contains_refs |= items.iter().any(|item| matches!(item, Value::Ref(_)));
             let start = usize::try_from(start).expect("positive slice start is non-negative");
+            // drop-lint: ignore call &mut std::vec::Vec<value::Value> — TODO: triage refcount finding.
+            // drop-lint: ignore call std::vec::Drain<'_, value::Value> — TODO: triage refcount finding.
             let removed: Vec<Value> = list.items.splice(start..start + count, items.drain(..)).collect();
             removed.drop_with(vm);
         }
@@ -276,6 +278,8 @@ impl<'h> HeapReadMut<'h, List> {
             if step.unsigned_abs() == 1 {
                 let end = if step > 0 { stop } else { start + 1 };
                 let end = usize::try_from(end).expect("slice end is non-negative");
+                // drop-lint: allow std::mem::drop std::vec::Drain<'_, value::Value> --
+                // The removed values have been released and replaced with Undefined.
                 drop(items.drain(first..end));
             } else {
                 let mut write = first;
@@ -285,6 +289,7 @@ impl<'h> HeapReadMut<'h, List> {
                         write += 1;
                     }
                 }
+                // drop-lint: allow Vec::truncate value::Value -- Compaction leaves only Undefined in the suffix.
                 items.truncate(write);
             }
         }
@@ -944,6 +949,10 @@ impl HeapItem for ListIterator {
 }
 
 impl<'h> PyTrait<'h> for HeapObjectRead<'h, ListIterator> {
+    fn py_length_hint(&self, vm: &VM<'h>) -> usize {
+        self.get(vm.heap).size_hint(vm.heap)
+    }
+
     fn py_is_iterator(&self, _: &VM<'h>) -> bool {
         true
     }

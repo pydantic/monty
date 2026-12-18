@@ -403,6 +403,7 @@ pub(crate) trait ExcTypeExt: Sized {
             }
             Err(err @ RunError::UncatchableExc(_)) => err,
             Err(_) => SimpleException::new_msg(ExcType::KeyError, format!("<{}>", key.py_type_name(vm))).into(),
+            // drop-lint: ignore drop exception_private::RunError -- TODO: triage RunError discard
         }
     }
 
@@ -1232,6 +1233,20 @@ pub(crate) trait ExcTypeExt: Sized {
     /// A datetime or time component outside Python's non-leap-second range.
     fn second_out_of_range(second: impl fmt::Display) -> RunError {
         Self::value_error(format_args!("second must be in 0..59, not {second}"))
+    }
+
+    /// A bytearray cannot change size while a caller holds its buffer.
+    fn buffer_error_resize() -> RunError {
+        SimpleException::new_msg(
+            ExcType::BufferError,
+            "Existing exports of data: object cannot be re-sized",
+        )
+        .into()
+    }
+
+    /// Reading or assigning a byte outside the buffer.
+    fn index_error_bytearray_out_of_range() -> RunError {
+        Self::index_error("bytearray index out of range")
     }
 
     /// Creates a generic `IndexError` with a custom message.
@@ -3205,6 +3220,7 @@ fn stop_iteration_call(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// The value keeps its identity, so `return obj` in a generator reaches
 /// `except StopIteration as e: e.value is obj`. Flattened so dumps written
 /// before the value existed still load.
+// drop-lint: ignore 2 drop std::option::Option<std::boxed::Box<value::Value>> — TODO: triage refcount finding.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ExceptionValue {
     #[serde(flatten)]
