@@ -465,11 +465,7 @@ impl<'h> VM<'h> {
     /// the way a coroutine body would. A terminal error (a resource limit, say)
     /// cannot be cached, so it propagates from `create_task` instead of letting
     /// the program continue past it.
-    pub(crate) fn start_wait_task(&mut self, wait_id: HeapId, handle: HeapId) -> RunResult<()> {
-        let HeapReadOutput::WaitFuture(wait) = self.heap.read(wait_id) else {
-            panic!("create_task's wait future disappeared")
-        };
-
+    pub(crate) fn start_wait_task(&mut self, wait: HeapObjectRead<'h, WaitFuture>, handle: HeapId) -> RunResult<()> {
         let result = self.await_wait_future(&wait, Awaiter::user_task(handle, self.heap));
         drop(wait);
         match result {
@@ -2038,30 +2034,21 @@ impl<'h> HeapReadMut<'h, GatherFuture> {
     /// Returns `None` if already settled. Children keep running and retain their references
     /// to this gather, so none can free it while the caller holds this heap reader.
     pub(crate) fn fail(&self, heap: &mut HeapReader<'h>, error: &RunError) -> Option<Awaiter> {
-        // Take the Awaited bookkeeping. The state stays `Awaited` (with
-        // placeholder fields) until the state replace below commits the
-        // transition. The extracted `awaiter` is transferred to the caller
-        // — it owns any `GatherSlot` inc_ref it carried. Already settled means
-        // a chain that ends here: an earlier failure cached its error and
-        // handed the waiter on.
-        let (waiter, results) = {
-            let awaited = self.get_mut(heap).as_awaited_mut()?;
-            (
-                mem::replace(&mut awaited.awaiter, Awaiter::Task(TaskId::default())),
-                mem::take(&mut awaited.results),
-            )
+        let state @ GatherState::Awaited(_) = &mut self.get_mut(heap).state else {
+            return None;
+        };
+        let previous = mem::replace(state, GatherState::Failed(error.clone()));
+        let GatherState::Awaited(AwaitedGather {
+            results,
+            awaiter,
+            pending_children: _,
+        }) = previous
+        else {
+            unreachable!("only an awaited gather was replaced");
         };
 
-        // Cache a clone so re-awaits replay the same exception.
-        // drop-lint: ignore drop asyncio::GatherState — TODO: triage refcount finding.
-        self.get_mut(heap).state = GatherState::Failed(error.clone());
-
-        // Drop fanned-out result Values that won't reach the waiter. The
-        // `pending_children` map goes with the `Awaited` payload; its keys are
-        // borrowed ids, owned by `items`.
         results.drop_with(heap);
-
-        Some(waiter)
+        Some(awaiter)
     }
 }
 
