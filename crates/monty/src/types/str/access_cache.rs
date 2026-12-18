@@ -358,6 +358,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "too slow under miri and exercises no unsafe code")]
     fn random_backward_and_inverse_offsets() {
         for text in [
             String::new(),
