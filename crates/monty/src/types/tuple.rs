@@ -252,8 +252,7 @@ impl<'h> HeapRead<'h, Tuple> {
             return Ok(Ok(cached));
         }
         let mut hasher = DefaultHasher::new();
-        let iter = self.iter(vm)?;
-        guard_mut!(iter, vm);
+        guard_mut!(let iter = self.iter(vm)?, vm);
         while let Some(item) = iter.next(vm)? {
             match hash_or_culprit(item, vm)? {
                 Ok(hash) => hash.hash(&mut hasher),
@@ -357,8 +356,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
     /// `tuplecontains` does. `TupleIter` owns each yielded item, so a user
     /// `__eq__` re-entering the VM cannot invalidate the walk.
     fn py_contains_impl(&self, item: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        let iter = self.iter(vm)?;
-        guard_mut!(iter, vm);
+        guard_mut!(let iter = self.iter(vm)?, vm);
         while let Some(el) = iter.next(vm)? {
             if el.py_eq(item, vm)? {
                 return Ok(Some(true));
@@ -413,11 +411,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
             return Ok(Some(false));
         }
         vm.heap.tracker().check_time()?;
-        let iter = self.iter(vm)?;
-        guard_mut!(iter, vm);
+        guard_mut!(let iter = self.iter(vm)?, vm);
         while let Some((i, a)) = iter.next_with_index(vm)? {
-            let b = other.clone_item(i, vm);
-            guard!(b, vm);
+            guard!(let b = other.clone_item(i, vm), vm);
             if !a.py_eq(b, vm)? {
                 return Ok(Some(false));
             }
@@ -448,16 +444,14 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
         let b_len = other.get(vm.heap).items.len();
         let min_len = a_len.min(b_len);
         vm.heap.tracker().check_time()?;
-        let iter = self.iter(vm)?;
-        guard_mut!(iter, vm);
+        guard_mut!(let iter = self.iter(vm)?, vm);
         while let Some((i, av)) = iter.next_with_index(vm)? {
             if i >= min_len {
                 // `self` was longer than `other`; remaining items don't
                 // participate in element-wise comparison.
                 break;
             }
-            let bv = other.clone_item(i, vm);
-            guard!(bv, vm);
+            guard!(let bv = other.clone_item(i, vm), vm);
             if !av.py_eq_for_ordering(bv, vm)? {
                 return av.py_richcompare(bv, op, vm);
             }
@@ -522,8 +516,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
             };
             let vm = &mut *guard;
             write!(f, "(")?;
-            let item = self.clone_item(0, vm);
-            guard!(item, vm);
+            guard!(let item = self.clone_item(0, vm), vm);
             item.py_repr_fmt(f, vm, heap_ids)?;
             write!(f, ",)")?;
             return Ok(());
@@ -737,12 +730,10 @@ impl<'heap> PyAttrs<'heap> for PyTupleImpl {
     /// Returns the number of occurrences of value in the tuple.
     #[pymethod(Count)]
     fn count<'h>(tuple: &HeapRead<'h, Tuple>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let value = args.get_one_arg("tuple.count", vm.heap)?;
-        guard!(value, vm);
+        guard!(let value = args.get_one_arg("tuple.count", vm.heap)?, vm);
 
         let mut count = 0usize;
-        let iter = tuple.iter(vm)?;
-        guard_mut!(iter, vm);
+        guard_mut!(let iter = tuple.iter(vm)?, vm);
         while let Some(item) = iter.next(vm)? {
             if value.py_eq(item, vm)? {
                 count += 1;

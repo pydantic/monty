@@ -124,7 +124,7 @@ struct StaticMethodArgs {
 
 /// Receiver and replacement callable after the accessor-specific arity check.
 #[derive(FromArgs)]
-#[from_args(name = "property accessor")]
+#[from_args(name = "property accessor", guarded)]
 struct AccessorArgs {
     #[from_args(pos_only)]
     receiver: Value,
@@ -187,8 +187,7 @@ pub(crate) fn get(id: HeapId, instance: Option<HeapId>, owner: HeapId, vm: &mut 
     });
     guard!(instance, vm);
     vm.heap.inc_ref(owner);
-    let owner = Value::Ref(owner);
-    guard!(owner, vm);
+    guard!(let owner = Value::Ref(owner), vm);
     protocol_get(id, instance, Some(owner), vm)
 }
 
@@ -219,8 +218,7 @@ fn protocol_get(id: HeapId, instance: &Value, owner: Option<&Value>, vm: &mut VM
             (accessor.get)(&mut instance.py_value(vm), vm).map(CallResult::Value)
         }
         BuiltinDescriptor::Property { fget, .. } => {
-            let function = fget.clone_with_heap(vm);
-            guard!(function, vm);
+            guard!(let function = fget.clone_with_heap(vm), vm);
             if matches!(function, Value::None) {
                 Err(missing_accessor(id, instance, "getter", vm)?)
             } else {
@@ -255,8 +253,7 @@ pub(crate) fn mutate(id: HeapId, object: &Value, value: Option<Value>, vm: &mut 
     } else {
         (fdel, "deleter")
     };
-    let function = function.clone_with_heap(vm.heap);
-    guard!(function, vm);
+    guard!(let function = function.clone_with_heap(vm.heap), vm);
     if matches!(function, Value::None) {
         Err(missing_accessor(id, object, accessor, vm)?)
     } else {
@@ -280,8 +277,7 @@ fn missing_accessor(id: HeapId, object: &Value, accessor: &str, vm: &mut VM<'_>)
     let name = name
         .as_ref()
         .map(|name| {
-            let repr = name.py_repr(vm)?;
-            guard!(repr, vm);
+            guard!(let repr = name.py_repr(vm)?, vm);
             Ok::<_, RunError>(repr.as_str(vm).expect("repr is a string").to_owned())
         })
         .transpose()?;
@@ -333,9 +329,7 @@ impl DescriptorMethod {
                 return Err(ExcType::type_error_arg_count(&method, 1, given));
             }
             let (args, vm) = guard.into_parts();
-            let AccessorArgs { receiver, function } = AccessorArgs::from_args(args, vm)?;
-            guard!(receiver, vm);
-            guard!(function, vm);
+            guard!(let AccessorArgs { receiver, function } = AccessorArgs::from_args(args, vm)?, vm);
             if let Value::Ref(id) = receiver
                 && let HeapData::BuiltinDescriptor(descriptor) = vm.heap.get(*id)
                 && let BuiltinDescriptor::Property {
@@ -367,8 +361,7 @@ impl DescriptorMethod {
         } else {
             "descriptor"
         };
-        let args = args.into_pos_only(keyword_name, vm.heap)?;
-        guard!(args, vm);
+        guard!(let args = args.into_pos_only(keyword_name, vm.heap)?, vm);
         let Some(Value::Ref(id)) = args.as_slice().first() else {
             return Err(ExcType::type_error("invalid descriptor receiver"));
         };

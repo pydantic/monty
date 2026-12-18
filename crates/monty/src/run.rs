@@ -698,8 +698,7 @@ impl Program {
         tables: &mut SessionTables,
         test: impl for<'h> FnOnce(&mut VM<'h>) -> R,
     ) -> R {
-        let state = ExecutionState::new(Vec::new(), Arc::clone(&self.cwd));
-        guard_mut!(state, heap);
+        guard_mut!(let state = ExecutionState::new(Vec::new(), Arc::clone(&self.cwd)), heap);
         heap.with(&mut (self, tables, state), |reader, (program, tables, state)| {
             let mut vm = VM::new(state, tables, program, reader, PrintWriter::Disabled);
             test(&mut vm)

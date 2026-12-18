@@ -24,8 +24,7 @@ fn with_test_vm<R>(f: impl for<'h> FnOnce(&mut VM<'h>) -> R) -> R {
 #[test]
 fn native_attr_lookup_borrows_heap_strings() {
     with_test_vm(|vm| {
-        let name = Value::from_str("symmetric_difference", vm.heap);
-        guard!(name, vm);
+        guard!(let name = Value::from_str("symmetric_difference", vm.heap), vm);
         let attr = PyStr::from_value(name, vm).unwrap();
         assert!(matches!(
             Type::Set.lookup_attr(&attr, vm),
@@ -46,8 +45,7 @@ struct HeapKeywordArgs {
 #[test]
 fn positional_only_name_retains_heap_keyword_identity() {
     with_test_vm(|vm| {
-        let key = Value::from_str("as_integer_ratio", vm.heap);
-        guard!(key, vm);
+        guard!(let key = Value::from_str("as_integer_ratio", vm.heap), vm);
         let key_id = key.ref_id().unwrap();
         let args = ArgValues::from_parts(
             vec![Value::Int(1)],
@@ -57,8 +55,7 @@ fn positional_only_name_retains_heap_keyword_identity() {
             as_integer_ratio,
             kwargs,
         } = HeapKeywordArgs::from_args(args, vm).unwrap();
-        let parsed = (as_integer_ratio, kwargs);
-        guard!(parsed, vm);
+        guard!(let parsed = (as_integer_ratio, kwargs), vm);
         assert!(matches!(parsed.0, Value::Int(1)));
         let KwargsValues::Pairs(pairs) = &parsed.1 else {
             panic!("expected retained keyword pairs")

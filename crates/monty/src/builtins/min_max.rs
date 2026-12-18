@@ -71,8 +71,7 @@ fn run_min_max(
 
     if args.is_empty() {
         // Single argument: iterate over it
-        let iter = first_arg.into_py_iter(vm)?.require_synchronous(vm)?;
-        guard!(iter, vm);
+        guard!(let iter = first_arg.into_py_iter(vm)?.require_synchronous(vm)?, vm);
         let mut iter = iter.read(vm);
 
         let Some(result) = iter.py_next(vm)? else {
@@ -90,13 +89,11 @@ fn run_min_max(
             let mut result_guard = DropGuard::new(result, vm);
             {
                 let (result, vm) = result_guard.as_parts_mut();
-                let result_key = evaluate_key(result.clone_with_heap(vm), key_fn, vm)?;
-                guard_mut!(result_key, vm);
+                guard_mut!(let result_key = evaluate_key(result.clone_with_heap(vm), key_fn, vm)?, vm);
 
                 while let Some(item) = iter.py_next(vm)? {
                     guard_mut!(item, vm);
-                    let item_key = evaluate_key(item.clone_with_heap(vm), key_fn, vm)?;
-                    guard_mut!(item_key, vm);
+                    guard_mut!(let item_key = evaluate_key(item.clone_with_heap(vm), key_fn, vm)?, vm);
 
                     if candidate_wins(result_key, item_key, is_min, vm)? {
                         mem::swap(result, item);
@@ -127,18 +124,15 @@ fn run_min_max(
             return Err(default_with_multiple_args(func_name));
         }
 
-        let remaining = args.drain(..);
-        guard_mut!(remaining, vm);
+        guard_mut!(let remaining = args.drain(..), vm);
         let mut result_guard = DropGuard::new(first_arg, vm);
         let (result, vm) = result_guard.as_parts_mut();
         if let Some(key_fn) = key_fn {
-            let result_key = evaluate_key(result.clone_with_heap(vm), key_fn, vm)?;
-            guard_mut!(result_key, vm);
+            guard_mut!(let result_key = evaluate_key(result.clone_with_heap(vm), key_fn, vm)?, vm);
 
             for item in remaining {
                 guard_mut!(item, vm);
-                let item_key = evaluate_key(item.clone_with_heap(vm), key_fn, vm)?;
-                guard_mut!(item_key, vm);
+                guard_mut!(let item_key = evaluate_key(item.clone_with_heap(vm), key_fn, vm)?, vm);
 
                 if candidate_wins(result_key, item_key, is_min, vm)? {
                     mem::swap(result, item);

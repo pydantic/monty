@@ -47,7 +47,7 @@ pub(crate) struct BytesIo {
 
 /// `BytesIO(initial_bytes=b'')`.
 #[derive(FromArgs)]
-#[from_args(name = "BytesIO", style = c_named, at_most_total)]
+#[from_args(name = "BytesIO", style = c_named, at_most_total, guarded)]
 struct BytesIoArgs {
     #[from_args(default = Value::None)]
     initial_bytes: Value,
@@ -55,9 +55,7 @@ struct BytesIoArgs {
 
 /// Writes one item from the suspendable `bytes()` constructor into its buffer.
 pub(crate) fn append_byte(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> {
-    let (buffer, item) = args.get_two_args("append_byte", vm.heap)?;
-    guard!(buffer, vm);
-    guard!(item, vm);
+    guard!(let (buffer, item) = args.get_two_args("append_byte", vm.heap)?, vm);
     let stream = buffer
         .read_as::<BytesIo>(vm.heap)
         .ok_or_else(|| ExcType::type_error("expected a BytesIO buffer"))?;
@@ -72,8 +70,7 @@ pub(crate) fn append_byte(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Value> 
 impl BytesIo {
     /// The `io.BytesIO(initial_bytes=b'')` constructor; the position starts at 0.
     pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-        let BytesIoArgs { initial_bytes } = BytesIoArgs::from_args(args, vm)?;
-        guard!(initial_bytes, vm);
+        guard!(let BytesIoArgs { initial_bytes } = BytesIoArgs::from_args(args, vm)?, vm);
         let buf = initial_payload(initial_bytes, vm)?;
         let stream = Self { buf, ..Self::default() };
         Ok(Value::Ref(vm.heap.allocate(HeapData::BytesIo(Box::new(stream)))))
@@ -222,8 +219,7 @@ impl<'heap> PyAttrs<'heap> for PyBytesIoImpl {
     /// before checking the payload, so a rejected payload leaves it empty.
     #[pymethod(DunderInit)]
     fn __init__<'h>(this: &mut HeapObjectRead<'h, BytesIo>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let BytesIoArgs { initial_bytes } = BytesIoArgs::from_args(args, vm)?;
-        guard!(initial_bytes, vm);
+        guard!(let BytesIoArgs { initial_bytes } = BytesIoArgs::from_args(args, vm)?, vm);
         *this.get_mut(vm.heap) = BytesIo::default();
         this.get_mut(vm.heap).buf = initial_payload(initial_bytes, vm)?;
         Ok(Value::None)
@@ -256,10 +252,7 @@ impl<'heap> PyAttrs<'heap> for PyBytesIoImpl {
 
     #[pymethod(Write)]
     fn write<'h>(this: &mut HeapObjectRead<'h, BytesIo>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let data = args
-            .reject_kwargs("BytesIO.write", vm.heap)?
-            .get_one_arg("BytesIO.write", vm.heap)?;
-        guard!(data, vm);
+        guard!(let data = args.reject_kwargs("BytesIO.write", vm.heap)?.get_one_arg("BytesIO.write", vm.heap)?, vm);
         this.write_value(data, vm)
     }
 
@@ -365,8 +358,7 @@ impl<'h> HeapObjectRead<'h, BytesIo> {
     /// accepts only real `int`s, not `__index__` objects.
     fn readlines(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let hint = args.reject_kwargs("BytesIO.readlines", vm.heap)?;
-        let hint = hint.get_zero_one_arg("readlines", vm.heap)?;
-        guard!(hint, vm);
+        guard!(let hint = hint.get_zero_one_arg("readlines", vm.heap)?, vm);
         ensure_open(self.get(vm.heap))?;
         let hint = match hint {
             None | Some(Value::None) => None,
@@ -416,8 +408,7 @@ impl<'h> HeapObjectRead<'h, BytesIo> {
             lines.drop_with(vm);
             return Err(err);
         }
-        let iter = lines.into_py_iter(vm)?.require_synchronous(vm)?;
-        guard!(iter, vm);
+        guard!(let iter = lines.into_py_iter(vm)?.require_synchronous(vm)?, vm);
         let mut iter = iter.read(vm);
         while let Some(line) = iter.py_next(vm)? {
             guard!(line, vm);
@@ -454,8 +445,7 @@ impl<'h> HeapObjectRead<'h, BytesIo> {
     /// `truncate(size=None, /)`: `None` truncates at the position, which is unchanged.
     fn truncate(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let size = args.reject_kwargs("BytesIO.truncate", vm.heap)?;
-        let size = size.get_zero_one_arg("truncate", vm.heap)?;
-        guard!(size, vm);
+        guard!(let size = size.get_zero_one_arg("truncate", vm.heap)?, vm);
         ensure_open(self.get(vm.heap))?;
         let size = match size {
             None | Some(Value::None) => self.get(vm.heap).pos,

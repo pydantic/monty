@@ -23,7 +23,8 @@ use crate::{
     args::{ArgValues, FromArgs},
     bytecode::{CallResult, VM},
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    heap::{DropWithContext, HeapReadOutput},
+    guard,
+    heap::HeapReadOutput,
     intern::StaticStrings,
     modules::ModuleFunctions,
     os_dispatch::PostConversionEffect,
@@ -160,42 +161,25 @@ fn clock(vm: &mut VM<'_>, args: ArgValues, caller: TimeCaller, reading: Option<C
 /// `gmtime`/`localtime`/`ctime`, which take an optional `secs` and fall back to
 /// the session clock — the one path where a conversion function can suspend.
 fn convert_clock(vm: &mut VM<'_>, args: ArgValues, caller: TimeCaller, reading: ClockReading) -> RunResult<CallResult> {
-    // One struct per function because `FromArgs` bakes the name into the
-    // binding errors, and CPython reports each function's own.
-    let seconds = match caller {
-        TimeCaller::Gmtime => GmtimeArgs::from_args(args, vm)?.seconds,
-        TimeCaller::Localtime => LocaltimeArgs::from_args(args, vm)?.seconds,
-        _ => CtimeArgs::from_args(args, vm)?.seconds,
+    let instant = {
+        let name = match caller {
+            TimeCaller::Gmtime => "gmtime",
+            TimeCaller::Localtime => "localtime",
+            _ => "ctime",
+        };
+        guard!(let ClockArgs { seconds } = ClockArgs::from_args(args, vm, name)?, vm);
+        optional_instant(seconds, vm)?
     };
-    let instant = optional_instant(&seconds, vm);
-    seconds.drop_with(vm.heap);
-    match instant? {
+    match instant {
         Some(utc) => reading.apply(utc, vm).map(CallResult::Value),
         None => Ok(suspend_for_clock(caller, Some(reading))),
     }
 }
 
-/// `time.gmtime(secs=None)`; `PyArg_ParseTuple` in CPython, hence `parse_tuple`.
-/// [`LocaltimeArgs`] and [`CtimeArgs`] are the same shape under their own names.
+/// `gmtime`, `localtime` and `ctime` all parse one optional timestamp.
 #[derive(FromArgs)]
-#[from_args(name = "gmtime", style = parse_tuple)]
-struct GmtimeArgs {
-    #[from_args(pos_only, default = Value::None)]
-    seconds: Value,
-}
-
-/// `time.localtime(secs=None)`; see [`GmtimeArgs`].
-#[derive(FromArgs)]
-#[from_args(name = "localtime", style = parse_tuple)]
-struct LocaltimeArgs {
-    #[from_args(pos_only, default = Value::None)]
-    seconds: Value,
-}
-
-/// `time.ctime(secs=None)`; see [`GmtimeArgs`].
-#[derive(FromArgs)]
-#[from_args(name = "ctime", style = parse_tuple)]
-struct CtimeArgs {
+#[from_args(name = dynamic, style = parse_tuple, guarded)]
+struct ClockArgs {
     #[from_args(pos_only, default = Value::None)]
     seconds: Value,
 }
@@ -414,24 +398,7 @@ fn asctime(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 
 /// `time.strftime(format, t=None)`, formatting `t` or the clock.
 fn strftime(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let StrftimeArgs { format, t } = StrftimeArgs::from_args(args, vm)?;
-    let result = strftime_result(&format, &t, vm);
-    (format, t).drop_with(vm.heap);
-    result
-}
-
-/// `time.strftime(format, t=None)`; `PyArg_ParseTuple` in CPython.
-#[derive(FromArgs)]
-#[from_args(name = "strftime", style = parse_tuple)]
-struct StrftimeArgs {
-    #[from_args(pos_only)]
-    format: Value,
-    #[from_args(pos_only, default = Value::None)]
-    t: Value,
-}
-
-/// [`strftime`] without the argument cleanup, so every exit releases both.
-fn strftime_result(format: &Value, t: &Value, vm: &mut VM<'_>) -> RunResult<CallResult> {
+    guard!(let TimeStrftimeArgs { format, t } = TimeStrftimeArgs::from_args(args, vm)?, vm);
     let format = string_arg(format, "strftime", 1, vm)?;
     if matches!(t, Value::None) {
         suspend_or_apply(vm, TimeCaller::Strftime, ClockReading::Strftime(format.into()))
@@ -441,28 +408,22 @@ fn strftime_result(format: &Value, t: &Value, vm: &mut VM<'_>) -> RunResult<Call
     }
 }
 
+/// `time.strftime(format, t=None)`; `PyArg_ParseTuple` in CPython.
+#[derive(FromArgs)]
+#[from_args(name = "strftime", style = parse_tuple, guarded)]
+struct TimeStrftimeArgs {
+    #[from_args(pos_only)]
+    format: Value,
+    #[from_args(pos_only, default = Value::None)]
+    t: Value,
+}
+
 /// `time.strptime(string, format='%a %b %d %H:%M:%S %Y')`.
 ///
 /// CPython's is the pure-Python `_strptime_time`, which is why the binding
 /// errors name that function rather than `strptime`.
 fn strptime(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let StrptimeArgs { data_string, format } = StrptimeArgs::from_args(args, vm)?;
-    let result = strptime_result(&data_string, &format, vm);
-    (data_string, format).drop_with(vm.heap);
-    result.map(CallResult::Value)
-}
-
-/// `time.strptime(data_string, format)` — the pure-Python `_strptime_time`.
-#[derive(FromArgs)]
-#[from_args(name = "_strptime_time", style = def)]
-struct StrptimeArgs {
-    data_string: Value,
-    #[from_args(default = Value::None)]
-    format: Value,
-}
-
-/// [`strptime`] without the argument cleanup.
-fn strptime_result(data_string: &Value, format: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
+    guard!(let StrptimeArgs { data_string, format } = StrptimeArgs::from_args(args, vm)?, vm);
     let text = string_arg(data_string, "strptime", 1, vm)?;
     let format = match format {
         Value::None => DEFAULT_STRPTIME_FORMAT.to_owned(),
@@ -476,7 +437,16 @@ fn strptime_result(data_string: &Value, format: &Value, vm: &mut VM<'_>) -> RunR
         fields.weekday = i64::from(weekday.to_monday_zero_offset());
     }
     fields.second = i64::from(parsed.second);
-    Ok(struct_time_value(&fields, vm))
+    Ok(CallResult::Value(struct_time_value(&fields, vm)))
+}
+
+/// `time.strptime(data_string, format)` — the pure-Python `_strptime_time`.
+#[derive(FromArgs)]
+#[from_args(name = "_strptime_time", style = def, guarded)]
+struct StrptimeArgs {
+    data_string: Value,
+    #[from_args(default = Value::None)]
+    format: Value,
 }
 
 /// `time.strptime`'s format when the caller gives none: `asctime`'s form.

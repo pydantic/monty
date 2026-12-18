@@ -26,7 +26,7 @@ use crate::{
     args::{ArgValues, FromArgs, LaxBool},
     bytecode::{CallResult, VM},
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    guard,
+    guard, guard_mut,
     intern::{StaticStrings, StringId},
     modules::ModuleFunctions,
     object_bridge::MontyObjectExt,
@@ -164,7 +164,7 @@ pub(super) fn call(vm: &mut VM<'_>, functions: OsFunctions, args: ArgValues) -> 
 /// `os.scandir(path=None)` argument shape — clinic-parsed with the
 /// `at_most_total` pre-count, like `os.listdir`.
 #[derive(FromArgs)]
-#[from_args(name = "scandir", at_most_total)]
+#[from_args(name = "scandir", at_most_total, guarded)]
 struct ScandirArgs {
     #[from_args(default = Value::None)]
     path: Value,
@@ -173,8 +173,7 @@ struct ScandirArgs {
 /// Implementation of `os.scandir(path=None)`: one depth-one host scan,
 /// answered with a `ScandirIterator` whose entries need no further host calls.
 fn scandir(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let ScandirArgs { path } = ScandirArgs::from_args(args, vm)?;
-    guard!(path, vm);
+    guard!(let ScandirArgs { path } = ScandirArgs::from_args(args, vm)?, vm);
     let path = if matches!(path, Value::None) {
         MontyPath::from(".")
     } else {
@@ -187,7 +186,7 @@ fn scandir(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 /// `os.walk(top, topdown=True, onerror=None, followlinks=False)` argument
 /// shape — a pure-Python generator in CPython, hence `style = def`.
 #[derive(FromArgs)]
-#[from_args(name = "walk", style = def)]
+#[from_args(name = "walk", style = def, guarded)]
 struct WalkArgs {
     top: Value,
     #[from_args(default = LaxBool::new(true))]
@@ -205,33 +204,21 @@ struct WalkArgs {
 /// does. `top` is converted eagerly, so a bad type raises here rather than at
 /// the first `next()`.
 fn walk(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let WalkArgs {
-        top,
-        topdown,
-        onerror,
-        followlinks,
-    } = WalkArgs::from_args(args, vm)?;
-    guard!(top, vm);
-    let top = match extract_path(top, vm, ExcType::type_error_fspath) {
-        Ok(top) => top,
-        Err(err) => {
-            onerror.drop_with(vm);
-            return Err(err);
-        }
-    };
+    guard_mut!(let args = WalkArgs::from_args(args, vm)?, vm);
+    let top = extract_path(&args.top, vm, ExcType::type_error_fspath)?;
     walk_call(
         top.into_string(),
         false,
-        topdown.bool(),
-        onerror,
-        followlinks.bool(),
+        args.topdown.bool(),
+        args.onerror.take(),
+        args.followlinks.bool(),
         vm,
     )
 }
 
 /// `os.urandom(size, /)` argument shape: clinic-parsed, positional-only.
 #[derive(FromArgs)]
-#[from_args(name = "urandom")]
+#[from_args(name = "urandom", guarded)]
 struct UrandomFnArgs {
     #[from_args(pos_only)]
     size: Value,
@@ -244,8 +231,7 @@ struct UrandomFnArgs {
 /// still cap it themselves). The reply must be exactly `size` bytes,
 /// enforced by [`PreConversionEffect::UrandomLength`] before it is converted.
 fn urandom(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let UrandomFnArgs { size } = UrandomFnArgs::from_args(args, vm)?;
-    guard!(size, vm);
+    guard!(let UrandomFnArgs { size } = UrandomFnArgs::from_args(args, vm)?, vm);
     let size = size.as_int_with_overflow(vm, ExcType::overflow_c_ssize_t)?;
     if size < 0 {
         return Err(ExcType::value_error("size cannot be negative"));
@@ -277,7 +263,7 @@ fn getcwdb(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 
 /// `os.chdir(path)` accepts a positional or keyword path, with CPython's total-count check.
 #[derive(FromArgs)]
-#[from_args(name = "chdir", style = c_named, at_most_total)]
+#[from_args(name = "chdir", style = c_named, at_most_total, guarded)]
 struct ChdirArgs {
     path: Value,
 }
@@ -290,8 +276,7 @@ struct ChdirArgs {
 /// `FileNotFoundError` therefore comes from the host, `NotADirectoryError`
 /// from the resume side.
 fn chdir(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let ChdirArgs { path } = ChdirArgs::from_args(args, vm)?;
-    guard!(path, vm);
+    guard!(let ChdirArgs { path } = ChdirArgs::from_args(args, vm)?, vm);
     let spelled = extract_os_path(path, "chdir", "path", PathAccepts::Fd, vm)?;
     if spelled.is_empty() {
         // CPython's `chdir("")` fails with ENOENT; the host would otherwise stat the root.
@@ -344,7 +329,7 @@ fn getenv(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 /// `os.listdir(path=None)` argument shape — clinic-parsed with the
 /// `at_most_total` pre-count (`listdir() takes at most 1 argument (2 given)`).
 #[derive(FromArgs)]
-#[from_args(name = "listdir", at_most_total)]
+#[from_args(name = "listdir", at_most_total, guarded)]
 struct ListdirArgs {
     #[from_args(default = Value::None)]
     path: Value,
@@ -357,8 +342,7 @@ struct ListdirArgs {
 /// resume reduces them to bare entry names. `None` maps to `'.'` like
 /// CPython, which the VM resolves to the working directory on its way out.
 fn listdir(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let ListdirArgs { path } = ListdirArgs::from_args(args, vm)?;
-    guard!(path, vm);
+    guard!(let ListdirArgs { path } = ListdirArgs::from_args(args, vm)?, vm);
     let path = if matches!(path, Value::None) {
         MontyPath::from(".")
     } else {
@@ -374,7 +358,7 @@ fn listdir(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 /// `follow_symlinks` uses [`LaxBool`] — CPython truth-tests it, so any value
 /// is accepted.
 #[derive(FromArgs)]
-#[from_args(name = "stat", style = c_named)]
+#[from_args(name = "stat", style = c_named, guarded)]
 struct StatArgs {
     path: Value,
     #[from_args(kw_only, default = Value::None)]
@@ -386,13 +370,7 @@ struct StatArgs {
 /// Implementation of `os.stat(path)` — yields the same `Stat` OS call as
 /// `Path.stat()`. `follow_symlinks=False` (lstat) is not supported.
 fn stat(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let StatArgs {
-        path,
-        dir_fd,
-        follow_symlinks,
-    } = StatArgs::from_args(args, vm)?;
-    guard!(path, vm);
-    guard!(dir_fd, vm);
+    guard!(let StatArgs { path, dir_fd, follow_symlinks } = StatArgs::from_args(args, vm)?, vm);
     let path = extract_os_path(path, "stat", "path", PathAccepts::Fd, vm)?;
     check_dir_fd(dir_fd, vm)?;
     if follow_symlinks.bool() {
@@ -404,7 +382,7 @@ fn stat(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 
 /// `os.mkdir(path, mode=0o777, *, dir_fd=None)` argument shape.
 #[derive(FromArgs)]
-#[from_args(name = "mkdir", style = c_named)]
+#[from_args(name = "mkdir", style = c_named, guarded)]
 struct MkdirArgs {
     path: Value,
     #[from_args(default = Value::Int(0o777))]
@@ -417,10 +395,7 @@ struct MkdirArgs {
 /// exist-tolerance. `mode` is validated but ignored: Monty's filesystem
 /// backends do not model POSIX permission bits.
 fn mkdir(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let MkdirArgs { path, mode, dir_fd } = MkdirArgs::from_args(args, vm)?;
-    guard!(path, vm);
-    guard!(mode, vm);
-    guard!(dir_fd, vm);
+    guard!(let MkdirArgs { path, mode, dir_fd } = MkdirArgs::from_args(args, vm)?, vm);
     let path = extract_os_path(path, "mkdir", "path", PathAccepts::NoFd, vm)?;
     check_mode(mode, vm)?;
     check_dir_fd(dir_fd, vm)?;
@@ -435,7 +410,7 @@ fn mkdir(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 /// Python `def` in CPython, hence `style = def`. `exist_ok` uses [`LaxBool`]
 /// (truth-tested, never type-checked) like the sibling `PathMkdirArgs`.
 #[derive(FromArgs)]
-#[from_args(name = "makedirs", style = def)]
+#[from_args(name = "makedirs", style = def, guarded)]
 struct MakedirsArgs {
     name: Value,
     #[from_args(default = Value::Int(0o777))]
@@ -447,9 +422,7 @@ struct MakedirsArgs {
 /// Implementation of `os.makedirs(name, mode=0o777, exist_ok=False)` —
 /// recursive `mkdir` via the `parents=True` flag on the `Mkdir` OS call.
 fn makedirs(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let MakedirsArgs { name, mode, exist_ok } = MakedirsArgs::from_args(args, vm)?;
-    guard!(name, vm);
-    guard!(mode, vm);
+    guard!(let MakedirsArgs { name, mode, exist_ok } = MakedirsArgs::from_args(args, vm)?, vm);
     // CPython's `makedirs` body starts with `path.split(name)`, whose
     // `fspath` call produces this wording (not the `mkdir` converter's).
     let path = extract_path(name, vm, ExcType::type_error_fspath)?;
@@ -527,7 +500,7 @@ fn rmdir(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
 
 /// `os.rename(src, dst, *, src_dir_fd=None, dst_dir_fd=None)` argument shape.
 #[derive(FromArgs)]
-#[from_args(name = "rename", style = c_named)]
+#[from_args(name = dynamic, style = c_named, guarded)]
 struct RenameArgs {
     src: Value,
     dst: Value,
@@ -539,60 +512,24 @@ struct RenameArgs {
 
 /// Implementation of `os.rename(src, dst)`.
 fn rename(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let RenameArgs {
-        src,
-        dst,
-        src_dir_fd,
-        dst_dir_fd,
-    } = RenameArgs::from_args(args, vm)?;
-    rename_like(src, dst, src_dir_fd, dst_dir_fd, false, vm)
+    rename_like(vm, args, "rename")
 }
 
-/// `os.replace(src, dst, *, src_dir_fd=None, dst_dir_fd=None)` argument shape.
-#[derive(FromArgs)]
-#[from_args(name = "replace", style = c_named)]
-struct ReplaceArgs {
-    src: Value,
-    dst: Value,
-    #[from_args(kw_only, default = Value::None)]
-    src_dir_fd: Value,
-    #[from_args(kw_only, default = Value::None)]
-    dst_dir_fd: Value,
-}
-
-/// Implementation of `os.replace(src, dst)` — same `Rename` OS call as
-/// [`rename`]; overwrite behavior is whatever the host backend does.
+/// `os.replace` uses the same host operation as `os.rename`.
 fn replace(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let ReplaceArgs {
-        src,
-        dst,
-        src_dir_fd,
-        dst_dir_fd,
-    } = ReplaceArgs::from_args(args, vm)?;
-    rename_like(src, dst, src_dir_fd, dst_dir_fd, true, vm)
+    rename_like(vm, args, "replace")
 }
 
 /// Shared body of [`rename`] / [`replace`]: validate both endpoints and the
 /// fd keywords (type errors per-fd first, then the combined
 /// `NotImplementedError`, matching CPython's `internal_rename` ordering).
-fn rename_like(
-    src: Value,
-    dst: Value,
-    src_dir_fd: Value,
-    dst_dir_fd: Value,
-    replace: bool,
-    vm: &mut VM<'_>,
-) -> RunResult<CallResult> {
-    let func = if replace { "replace" } else { "rename" };
-    guard!(src, vm);
-    guard!(dst, vm);
-    guard!(src_dir_fd, vm);
-    guard!(dst_dir_fd, vm);
-    let src = extract_os_path(src, func, "src", PathAccepts::NoFd, vm)?;
-    let dst = extract_os_path(dst, func, "dst", PathAccepts::NoFd, vm)?;
+fn rename_like(vm: &mut VM<'_>, args: ArgValues, func: &'static str) -> RunResult<CallResult> {
+    guard!(let args = RenameArgs::from_args(args, vm, func)?, vm);
+    let src = extract_os_path(&args.src, func, "src", PathAccepts::NoFd, vm)?;
+    let dst = extract_os_path(&args.dst, func, "dst", PathAccepts::NoFd, vm)?;
     // Non-short-circuiting `|`: both fds are type-checked before either is
     // rejected as unsupported, matching CPython's converter ordering.
-    if dir_fd_specified(src_dir_fd, vm)? | dir_fd_specified(dst_dir_fd, vm)? {
+    if dir_fd_specified(&args.src_dir_fd, vm)? | dir_fd_specified(&args.dst_dir_fd, vm)? {
         Err(ExcType::not_implemented_os_arg(Some(func), "src_dir_fd and dst_dir_fd"))
     } else {
         Ok(CallResult::OsCall(OsFunctionCall::Rename(RenameCallArgs { src, dst })))

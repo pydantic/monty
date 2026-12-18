@@ -103,8 +103,7 @@ impl Union {
         // CPython rejects a tuple as a whole, naming it in the error.
         if matches!(&key, Value::Ref(id) if matches!(vm.heap.get(*id), HeapData::Tuple(_))) {
             guard!(key, vm);
-            let repr = key.py_repr(vm)?;
-            guard!(repr, vm);
+            guard!(let repr = key.py_repr(vm)?, vm);
             Err(ExcType::optional_requires_single_type(
                 repr.as_str(vm).expect("py_repr returns str"),
             ))
@@ -126,8 +125,7 @@ impl Union {
         let (flat, vm) = guard.as_parts_mut();
         for (index, member) in members.iter().enumerate() {
             vm.heap.tracker().check_memory_time_every(index)?;
-            let member = member.clone_with_heap(vm);
-            guard!(member, vm);
+            guard!(let member = member.clone_with_heap(vm), vm);
             match tuple_items_of_union(member, vm)? {
                 Some(nested) => {
                     guard!(nested, vm);
@@ -168,8 +166,7 @@ impl Union {
         other: &Value,
         vm: &mut VM<'h>,
     ) -> RunResult<Option<Value>> {
-        let this = this.clone_value(vm.heap);
-        guard!(this, vm);
+        guard!(let this = this.clone_value(vm.heap), vm);
         Self::try_or(this, other, vm)
     }
 
@@ -180,8 +177,7 @@ impl Union {
         other: &Value,
         vm: &mut VM<'h>,
     ) -> RunResult<Option<Value>> {
-        let this = this.clone_value(vm.heap);
-        guard!(this, vm);
+        guard!(let this = this.clone_value(vm.heap), vm);
         Self::try_or(other, this, vm)
     }
 }
@@ -247,8 +243,7 @@ fn tuple_items_of_union(value: &Value, vm: &mut VM<'_>) -> RunResult<Option<Vec<
     let HeapData::Union(union) = vm.heap.get(*id) else {
         return Ok(None);
     };
-    let args = union.args(vm.heap);
-    guard!(args, vm);
+    guard!(let args = union.args(vm.heap), vm);
     tuple_items(args, vm)
 }
 
@@ -276,10 +271,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Union> {
         let Some(other) = other.read_as::<Union>(vm.heap) else {
             return Ok(None);
         };
-        let args = self.get(vm.heap).args(vm.heap);
-        guard!(args, vm);
-        let other_args = other.get(vm.heap).args(vm.heap);
-        guard!(other_args, vm);
+        guard!(let args = self.get(vm.heap).args(vm.heap), vm);
+        guard!(let other_args = other.get(vm.heap).args(vm.heap), vm);
         let Some(mine) = tuple_items(args, vm)? else {
             unreachable!("Union::args is always a tuple")
         };
@@ -312,8 +305,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Union> {
     /// Order-independent, so it agrees with `py_eq_impl`; an unhashable
     /// member (`int | list[[1]]`) makes the union unhashable.
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
-        let args = self.get(vm.heap).args(vm.heap);
-        guard!(args, vm);
+        guard!(let args = self.get(vm.heap).args(vm.heap), vm);
         let Some(members) = tuple_items(args, vm)? else {
             unreachable!("Union::args is always a tuple")
         };
@@ -338,8 +330,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Union> {
             return Ok(f.write_str("...")?);
         };
         let vm = &mut *guard;
-        let args = self.get(vm.heap).args(vm.heap);
-        guard!(args, vm);
+        guard!(let args = self.get(vm.heap).args(vm.heap), vm);
         let Some(args) = args.read_as::<Tuple>(vm.heap) else {
             unreachable!("Union::args is always a tuple")
         };
@@ -352,8 +343,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Union> {
                 }
                 f.write_str(" | ")?;
             }
-            let member = args.clone_item(index, vm);
-            guard!(member, vm);
+            guard!(let member = args.clone_item(index, vm), vm);
             if matches!(member, Value::Builtin(Builtins::Type(Type::NoneType))) {
                 f.write_str("None")?;
             } else {

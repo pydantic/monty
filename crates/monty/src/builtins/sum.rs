@@ -32,8 +32,7 @@ struct SumArgs {
 /// rejected, pointing at `''.join(seq)` / `b''.join(seq)` instead.
 pub fn builtin_sum(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     crate::guard_mut!(let args = SumArgs::from_args(args, vm)?, vm);
-    let iter = args.iterable.take().into_py_iter(vm)?.require_synchronous(vm)?;
-    guard!(iter, vm);
+    guard!(let iter = args.iterable.take().into_py_iter(vm)?.require_synchronous(vm)?, vm);
     let mut iter = iter.read(vm);
 
     // Reject str/bytes start values - Python explicitly forbids these

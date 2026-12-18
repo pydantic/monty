@@ -219,17 +219,14 @@ pub(crate) fn isocalendar_value(date: Date, vm: &mut VM<'_>) -> Value {
 
 /// Constructor for `date(year, month, day)`.
 pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let DateInitArgs { year, month, day } = DateInitArgs::from_args(args, vm)?;
-    let fields = [year, month, day];
-    guard!(fields, vm);
-    let [year, month, day] = fields;
+    guard!(let DateInitArgs { year, month, day } = DateInitArgs::from_args(args, vm)?, vm);
     let date = from_ymd(c_int(year, vm)?, c_int(month, vm)?, c_int(day, vm)?)?;
     Ok(Value::allocate(date, vm.heap))
 }
 
 /// Arguments to `date(year, month, day)`.
 #[derive(FromArgs)]
-#[from_args(name = "date", style = c_named, at_most_total)]
+#[from_args(name = "date", style = c_named, at_most_total, guarded)]
 struct DateInitArgs {
     year: Value,
     month: Value,
@@ -608,7 +605,7 @@ pub(crate) fn invalid_strftime_error() -> RunError {
 /// `strftime() takes at most 1 argument (2 given)`.
 ///
 #[derive(FromArgs)]
-#[from_args(name = "strftime", style = c_named, at_most_total, bad_arg_named)]
+#[from_args(name = "strftime", style = c_named, at_most_total, bad_arg_named, guarded)]
 pub(crate) struct StrftimeArgs {
     pub(crate) format: StrArg,
 }
@@ -658,8 +655,7 @@ fn call_datetime_descriptor<'h>(
         Some(StaticStrings::Toordinal) => return ordinal_value(date, args, vm).map(CallResult::Value),
         _ => {}
     }
-    let receiver = Value::allocate(date, vm.heap);
-    guard!(receiver, vm);
+    guard!(let receiver = Value::allocate(date, vm.heap), vm);
     let result = call(&mut receiver.py_value(vm), args, vm)?;
     if name != Some(StaticStrings::Replace) {
         return Ok(result);
@@ -705,8 +701,7 @@ impl<'heap> PyAttrs<'heap> for PyDateImpl {
     #[pymethod(Strftime)]
     fn strftime<'h>(value: &mut HeapObjectRead<'h, Date>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let date = *value.get(vm.heap);
-        let StrftimeArgs { format } = StrftimeArgs::from_args(args, vm)?;
-        guard!(format, vm);
+        guard!(let StrftimeArgs { format } = StrftimeArgs::from_args(args, vm)?, vm);
         let formatted = format_date_strftime(date, format.as_str(vm), vm.heap.tracker())?;
         Ok(Value::from_str(formatted, vm.heap))
     }
@@ -860,8 +855,7 @@ impl<'heap> PyAttrs<'heap> for PyDateImpl {
 
 /// Reads the single positional ordinal accepted by `date` and `datetime`.
 pub(crate) fn ordinal(args: ArgValues, name: &str, vm: &mut VM<'_>) -> RunResult<i32> {
-    let value = args.reject_kwargs(name, vm.heap)?.get_one_arg(name, vm.heap)?;
-    guard!(value, vm);
+    guard!(let value = args.reject_kwargs(name, vm.heap)?.get_one_arg(name, vm.heap)?, vm);
     c_int(value, vm)
 }
 

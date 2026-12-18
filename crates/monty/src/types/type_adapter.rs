@@ -58,7 +58,7 @@ pub(crate) struct TypeAdapter {
 /// `this` is a placeholder the constructor prepends, so arity errors count
 /// `self` as pydantic's do (`takes 2 positional arguments but 3 were given`).
 #[derive(FromArgs)]
-#[from_args(name = "TypeAdapter.__init__", style = def)]
+#[from_args(name = "TypeAdapter.__init__", style = def, guarded)]
 struct TypeAdapterArgs {
     #[from_args(pos_only)]
     this: Value,
@@ -76,38 +76,25 @@ impl TypeAdapter {
     /// `TypeAdapter(type)`: builds the arena, raising
     /// `PydanticSchemaGenerationError` for a hint with no validator.
     pub(crate) fn init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-        let TypeAdapterArgs {
-            this,
-            r#type: hint,
-            config,
-            parent_depth,
-            module,
-        } = TypeAdapterArgs::from_args(args.prepend(Value::None), vm)?;
-        debug_assert!(matches!(this, Value::None), "the placeholder `self` is `None`");
-        guard!(config, vm);
-        guard!(parent_depth, vm);
-        guard!(module, vm);
-        // Use `DropGuard` so the adapter can take ownership on success.
-        let mut hint = DropGuard::new(hint, vm);
-        if !matches!(config, Value::None) {
+        guard_mut!(let args = TypeAdapterArgs::from_args(args.prepend(Value::None), vm)?, vm);
+        debug_assert!(matches!(args.this, Value::None), "the placeholder `self` is `None`");
+        if !matches!(args.config, Value::None) {
             return Err(unsupported_argument("TypeAdapter.__init__", "config"));
         }
-        if !matches!(module, Value::None) {
+        if !matches!(args.module, Value::None) {
             return Err(unsupported_argument("TypeAdapter.__init__", "module"));
         }
-        let (hint_value, vm) = hint.as_parts_mut();
         let mut arena = DropGuard::new(Arena::default(), vm);
         let (arena_mut, vm) = arena.as_parts_mut();
-        let root = build::build(hint_value, arena_mut, vm)?;
+        let root = build::build(&args.r#type, arena_mut, vm)?;
         let title = Rc::new(arena_mut.name(root, vm.heap.tracker())?);
-        let (arena, _) = arena.into_parts();
-        let (hint, vm) = hint.into_parts();
+        let (arena, vm) = arena.into_parts();
         let adapter = Self {
             // drop-lint: ignore call modules::pydantic::arena::Arena -- TODO: triage
             arena: Rc::new(arena),
             root,
             title,
-            hint,
+            hint: args.r#type.take(),
         };
         Ok(Value::Ref(vm.heap.allocate(HeapData::TypeAdapter(Box::new(adapter)))))
     }
@@ -156,7 +143,7 @@ pub(crate) fn class_attr<'h>(attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<Value>
 /// Arguments of `validate_python(object, /, *, strict=None, ...)`; the
 /// options pydantic has and Monty does not are refused when set.
 #[derive(FromArgs)]
-#[from_args(name = "TypeAdapter.validate_python", style = def)]
+#[from_args(name = "TypeAdapter.validate_python", style = def, guarded)]
 struct ValidatePythonArgs {
     #[from_args(pos_only)]
     object: Value,
@@ -203,7 +190,7 @@ impl<'h> HeapObjectRead<'h, TypeAdapter> {
 
 /// Arguments of `validate_json(data, /, *, strict=None, ...)`.
 #[derive(FromArgs)]
-#[from_args(name = "TypeAdapter.validate_json", style = def)]
+#[from_args(name = "TypeAdapter.validate_json", style = def, guarded)]
 struct ValidateJsonArgs {
     #[from_args(pos_only)]
     data: Value,
@@ -257,7 +244,7 @@ fn finish_document(result: ValResult<Value>, input: &mut JsonInput<'_, '_>, vm: 
 
 /// Arguments of `dump_python(instance, /, *, mode=, exclude_none=, ...)`.
 #[derive(FromArgs)]
-#[from_args(name = "TypeAdapter.dump_python", style = def)]
+#[from_args(name = "TypeAdapter.dump_python", style = def, guarded)]
 struct DumpPythonArgs {
     #[from_args(pos_only)]
     instance: Value,
@@ -293,7 +280,7 @@ struct DumpPythonArgs {
 
 /// Arguments of `dump_json(instance, /, *, indent=None, ensure_ascii=False, ...)`.
 #[derive(FromArgs)]
-#[from_args(name = "TypeAdapter.dump_json", style = def)]
+#[from_args(name = "TypeAdapter.dump_json", style = def, guarded)]
 struct DumpJsonArgs {
     #[from_args(pos_only)]
     instance: Value,
@@ -330,62 +317,26 @@ struct DumpJsonArgs {
 }
 
 /// The dump options shared by both methods, checked in pydantic's order.
-struct DumpCommon {
-    include: Value,
-    exclude: Value,
-    by_alias: Value,
-    exclude_unset: Value,
-    exclude_defaults: Value,
-    exclude_none: Value,
-    exclude_computed_fields: Value,
-    round_trip: Value,
-    warnings: Value,
-    fallback: Value,
-    serialize_as_any: Value,
-    polymorphic_serialization: Value,
-    context: Value,
+struct DumpCommon<'a> {
+    include: &'a Value,
+    exclude: &'a Value,
+    by_alias: &'a Value,
+    exclude_unset: &'a Value,
+    exclude_defaults: &'a Value,
+    exclude_none: &'a Value,
+    exclude_computed_fields: &'a Value,
+    round_trip: &'a Value,
+    warnings: &'a Value,
+    fallback: &'a Value,
+    serialize_as_any: &'a Value,
+    polymorphic_serialization: &'a Value,
+    context: &'a Value,
 }
 
-impl<C: ContainsHeap> DropWithContext<C> for DumpCommon {
-    fn drop_with(self, ctx: &mut C) {
-        let Self {
-            include,
-            exclude,
-            by_alias,
-            exclude_unset,
-            exclude_defaults,
-            exclude_none,
-            exclude_computed_fields,
-            round_trip,
-            warnings,
-            fallback,
-            serialize_as_any,
-            polymorphic_serialization,
-            context,
-        } = self;
-        [
-            include,
-            exclude,
-            by_alias,
-            exclude_unset,
-            exclude_defaults,
-            exclude_none,
-            exclude_computed_fields,
-            round_trip,
-            warnings,
-            fallback,
-            serialize_as_any,
-            polymorphic_serialization,
-            context,
-        ]
-        .drop_with(ctx);
-    }
-}
-
-impl DumpCommon {
+impl DumpCommon<'_> {
     /// Validates the options, yielding the serializer's `exclude_none`; the
     /// bool options must be `bool`, and the rest are refused when set.
-    fn check(&self, function: &str, mode: Mode, vm: &mut VM<'_>) -> RunResult<Options> {
+    fn check(self, function: &str, mode: Mode, vm: &mut VM<'_>) -> RunResult<Options> {
         let Self {
             include,
             exclude,
@@ -451,40 +402,22 @@ impl<'heap> PyAttrs<'heap> for PyTypeAdapterImpl {
         args: ArgValues,
         vm: &mut VM<'h>,
     ) -> RunResult<Value> {
-        let ValidatePythonArgs {
-            object,
-            strict,
-            extra,
-            from_attributes,
-            context,
-            experimental_allow_partial,
-            by_alias,
-            by_name,
-        } = ValidatePythonArgs::from_args(args, vm)?;
-        // The input owns `object` from here; every argument error below releases it.
-        let input = PyInput::new(object);
-        guard_mut!(input, vm);
-        guard!(strict, vm);
-        guard!(extra, vm);
-        guard!(from_attributes, vm);
-        guard!(context, vm);
-        guard!(experimental_allow_partial, vm);
-        guard!(by_alias, vm);
-        guard!(by_name, vm);
+        guard_mut!(let args = ValidatePythonArgs::from_args(args, vm)?, vm);
+        guard_mut!(let input = PyInput::new(args.object.take()), vm);
         let unsupported = [
-            ("extra", extra),
-            ("from_attributes", from_attributes),
-            ("context", context),
-            ("by_alias", by_alias),
-            ("by_name", by_name),
+            ("extra", &args.extra),
+            ("from_attributes", &args.from_attributes),
+            ("context", &args.context),
+            ("by_alias", &args.by_alias),
+            ("by_name", &args.by_name),
         ];
         for (name, value) in unsupported {
             if !matches!(value, Value::None) {
                 return Err(unsupported_argument("TypeAdapter.validate_python", name));
             }
         }
-        allow_partial("TypeAdapter.validate_python", experimental_allow_partial, vm)?;
-        let strict = strict_flag(strict, vm)?;
+        allow_partial("TypeAdapter.validate_python", &args.experimental_allow_partial, vm)?;
+        let strict = strict_flag(&args.strict, vm)?;
         let (arena, root, title) = adapter.arena_handle(vm);
         let mut state = State::new(strict);
         validate(&arena, root, input, &mut state, vm)
@@ -499,6 +432,7 @@ impl<'heap> PyAttrs<'heap> for PyTypeAdapterImpl {
         args: ArgValues,
         vm: &mut VM<'h>,
     ) -> RunResult<Value> {
+        guard!(let args = ValidateJsonArgs::from_args(args, vm)?, vm);
         let ValidateJsonArgs {
             data,
             strict,
@@ -507,14 +441,7 @@ impl<'heap> PyAttrs<'heap> for PyTypeAdapterImpl {
             experimental_allow_partial,
             by_alias,
             by_name,
-        } = ValidateJsonArgs::from_args(args, vm)?;
-        guard!(data, vm);
-        guard!(strict, vm);
-        guard!(extra, vm);
-        guard!(context, vm);
-        guard!(experimental_allow_partial, vm);
-        guard!(by_alias, vm);
-        guard!(by_name, vm);
+        } = args;
         for (name, value) in [
             ("extra", extra),
             ("context", context),
@@ -556,91 +483,51 @@ impl<'heap> PyAttrs<'heap> for PyTypeAdapterImpl {
         args: ArgValues,
         vm: &mut VM<'h>,
     ) -> RunResult<Value> {
-        let DumpPythonArgs {
-            instance,
-            mode,
-            include,
-            exclude,
-            by_alias,
-            exclude_unset,
-            exclude_defaults,
-            exclude_none,
-            exclude_computed_fields,
-            round_trip,
-            warnings,
-            fallback,
-            serialize_as_any,
-            polymorphic_serialization,
-            context,
-        } = DumpPythonArgs::from_args(args, vm)?;
-        guard!(instance, vm);
-        guard!(mode, vm);
+        guard!(let args = DumpPythonArgs::from_args(args, vm)?, vm);
         let common = DumpCommon {
-            include,
-            exclude,
-            by_alias,
-            exclude_unset,
-            exclude_defaults,
-            exclude_none,
-            exclude_computed_fields,
-            round_trip,
-            warnings,
-            fallback,
-            serialize_as_any,
-            polymorphic_serialization,
-            context,
+            include: &args.include,
+            exclude: &args.exclude,
+            by_alias: &args.by_alias,
+            exclude_unset: &args.exclude_unset,
+            exclude_defaults: &args.exclude_defaults,
+            exclude_none: &args.exclude_none,
+            exclude_computed_fields: &args.exclude_computed_fields,
+            round_trip: &args.round_trip,
+            warnings: &args.warnings,
+            fallback: &args.fallback,
+            serialize_as_any: &args.serialize_as_any,
+            polymorphic_serialization: &args.polymorphic_serialization,
+            context: &args.context,
         };
-        guard!(common, vm);
-        let mode = dump_mode(mode, vm)?;
+        let mode = dump_mode(&args.mode, vm)?;
         let options = common.check("TypeAdapter.dump_python", mode, vm)?;
         let (arena, root, _) = adapter.arena_handle(vm);
-        serialize::dump_python(&arena, root, instance, options, vm)
+        serialize::dump_python(&arena, root, &args.instance, options, vm)
     }
 
     #[pymethod(DumpJson)]
     fn dump_json<'h>(adapter: &HeapObjectRead<'h, TypeAdapter>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let DumpJsonArgs {
-            instance,
-            indent,
-            ensure_ascii,
-            include,
-            exclude,
-            by_alias,
-            exclude_unset,
-            exclude_defaults,
-            exclude_none,
-            exclude_computed_fields,
-            round_trip,
-            warnings,
-            fallback,
-            serialize_as_any,
-            polymorphic_serialization,
-            context,
-        } = DumpJsonArgs::from_args(args, vm)?;
-        guard!(instance, vm);
-        guard!(indent, vm);
-        guard!(ensure_ascii, vm);
+        guard!(let args = DumpJsonArgs::from_args(args, vm)?, vm);
         let common = DumpCommon {
-            include,
-            exclude,
-            by_alias,
-            exclude_unset,
-            exclude_defaults,
-            exclude_none,
-            exclude_computed_fields,
-            round_trip,
-            warnings,
-            fallback,
-            serialize_as_any,
-            polymorphic_serialization,
-            context,
+            include: &args.include,
+            exclude: &args.exclude,
+            by_alias: &args.by_alias,
+            exclude_unset: &args.exclude_unset,
+            exclude_defaults: &args.exclude_defaults,
+            exclude_none: &args.exclude_none,
+            exclude_computed_fields: &args.exclude_computed_fields,
+            round_trip: &args.round_trip,
+            warnings: &args.warnings,
+            fallback: &args.fallback,
+            serialize_as_any: &args.serialize_as_any,
+            polymorphic_serialization: &args.polymorphic_serialization,
+            context: &args.context,
         };
-        guard!(common, vm);
-        let indent = json_indent(indent, vm)?;
-        let ensure_ascii = bool_arg(ensure_ascii, vm)?;
+        let indent = json_indent(&args.indent, vm)?;
+        let ensure_ascii = bool_arg(&args.ensure_ascii, vm)?;
         let options = common.check("TypeAdapter.dump_json", Mode::Json, vm)?;
         let (arena, root, _) = adapter.arena_handle(vm);
-        serialize::dump_json(&arena, root, instance, options, indent, ensure_ascii, vm)
+        serialize::dump_json(&arena, root, &args.instance, options, indent, ensure_ascii, vm)
     }
 
     #[pymethod(ValidateStrings)]
@@ -706,8 +593,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TypeAdapter> {
 
     /// `TypeAdapter(list[int])`, as pydantic's `__repr__` shows the type.
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
-        let hint = self.get(vm.heap).hint.clone_with_heap(vm.heap);
-        guard!(hint, vm);
+        guard!(let hint = self.get(vm.heap).hint.clone_with_heap(vm.heap), vm);
         f.write_str("TypeAdapter(")?;
         build::display_as_type(hint, f, vm, heap_ids)?;
         Ok(f.write_char(')')?)

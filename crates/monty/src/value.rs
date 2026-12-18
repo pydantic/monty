@@ -1111,8 +1111,7 @@ impl Value {
     /// Only called for values already known to be iterable, so it does not
     /// re-check. An endless iterable runs until a resource limit fires.
     fn contains_by_iteration(&self, item: &Self, vm: &mut VM<'_>) -> RunResult<bool> {
-        let iter = self.py_iter(vm)?.require_synchronous(vm)?;
-        guard!(iter, vm);
+        guard!(let iter = self.py_iter(vm)?.require_synchronous(vm)?, vm);
         let mut iter = iter.read(vm);
         loop {
             let Some(el) = iter.py_next(vm)? else {
@@ -1289,8 +1288,7 @@ impl Value {
 
     /// Converts an index to `i64`, saturating rather than raising on overflow.
     pub(crate) fn saturating_index(&self, vm: &mut VM<'_>) -> RunResult<i64> {
-        let index = self.py_index_sync(vm)?;
-        guard!(index, vm);
+        guard!(let index = self.py_index_sync(vm)?, vm);
         Ok(match index {
             Self::Int(n) => *n,
             Self::Bool(b) => i64::from(*b),
@@ -2375,16 +2373,14 @@ mod tests {
         let program = Program::for_tests();
         program.with_test_vm(&mut heap, &mut tables, |vm| {
             let start = vm.interns.intern_static(StaticStrings::Start);
-            let value = Value::from_str("start", vm.heap);
-            guard!(value, vm);
+            guard!(let value = Value::from_str("start", vm.heap), vm);
             let name = PyStr::from_value(value, vm).unwrap();
             assert!(name.matches(start, vm));
             assert!(matches!(name, PyStr::Inline(_)));
             assert_eq!(name.static_string(vm), vm.interns.static_string(start));
             assert!(matches!(name.resolve_interned(vm), PyStr::Interned(id) if id == start));
 
-            let value = Value::from_str("zzq", vm.heap);
-            guard!(value, vm);
+            guard!(let value = Value::from_str("zzq", vm.heap), vm);
             let name = PyStr::from_value(value, vm).unwrap().resolve_interned(vm);
             assert!(matches!(name, PyStr::Inline(_)));
             assert!(!name.matches(start, vm));
@@ -2394,8 +2390,7 @@ mod tests {
             drop(name);
 
             for text in ["start", "a_name_longer_than_inline"] {
-                let value = allocate_string_on_heap(text, vm.heap);
-                guard!(value, vm);
+                guard!(let value = allocate_string_on_heap(text, vm.heap), vm);
                 let name = PyStr::from_value(value, vm).unwrap().resolve_interned(vm);
                 assert_eq!(name.as_str(vm), text);
                 assert_eq!(matches!(name, PyStr::Interned(_)), text == "start");

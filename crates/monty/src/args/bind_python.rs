@@ -307,8 +307,7 @@ impl Signature {
         // Full binding algorithm for complex signatures or kwargs. Convert
         // kwargs to an iterator and guard it so remaining items are cleaned up
         // on any error path.
-        let keyword_args = keyword_args.into_iter();
-        guard_mut!(keyword_args, vm);
+        guard_mut!(let keyword_args = keyword_args.into_iter(), vm);
 
         // Keep unconsumed positional values guarded throughout binding.
         guard_mut!(pos_iter, vm);

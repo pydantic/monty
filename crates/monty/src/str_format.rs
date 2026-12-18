@@ -23,8 +23,7 @@ pub(crate) fn str_format(template: &str, args: ArgValues, vm: &mut VM<'_>) -> Ru
         KwargsValues::Pairs(keywords) => keywords,
         other => other.into_iter().collect(),
     };
-    let arguments = FormatArguments::Call { positional, keywords };
-    guard!(arguments, vm);
+    guard!(let arguments = FormatArguments::Call { positional, keywords }, vm);
 
     let mut numbering = Numbering::default();
     let rendered = render(template, arguments, &mut numbering, MAX_FORMAT_RECURSION, vm)?;
@@ -184,8 +183,7 @@ fn render_field(
         _ => return Err(value_error("expected '}' before end of string")),
     };
 
-    let value = resolve_field(&template[start..field_end], arguments, numbering, vm)?;
-    guard!(value, vm);
+    guard!(let value = resolve_field(&template[start..field_end], arguments, numbering, vm)?, vm);
     let conversion = match conversion {
         None | Some('\0') => None,
         Some('s') => Some(1),
@@ -405,13 +403,11 @@ fn resolve_keyword(name: &str, arguments: &FormatArguments<'_>, vm: &mut VM<'_>)
                 }
             }
 
-            let key = Value::from_str(name, vm.heap);
-            guard!(key, vm);
+            guard!(let key = Value::from_str(name, vm.heap), vm);
             Err(ExcType::key_error(key, vm))
         }
         FormatArguments::Mapping(mapping) => {
-            let key = Value::from_str(name, vm.heap);
-            guard!(key, vm);
+            guard!(let key = Value::from_str(name, vm.heap), vm);
             mapping.py_getitem(key, vm)
         }
     }
@@ -439,8 +435,7 @@ fn resolve_attribute(value: Value, name: &str, vm: &mut VM<'_>) -> RunResult<Val
 /// Resolves an integer or string item lookup.
 fn resolve_item(value: Value, item: &str, vm: &mut VM<'_>) -> RunResult<Value> {
     guard!(value, vm);
-    let key = item_key(item, vm)?;
-    guard!(key, vm);
+    guard!(let key = item_key(item, vm)?, vm);
     value.py_getitem(key, vm)
 }
 

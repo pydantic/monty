@@ -8,7 +8,6 @@ use crate::{args::ArgValues, bytecode::VM, exception_private::RunResult, guard, 
 /// `py_repr` already yields a heap `str` `Value`, so it is returned as-is
 /// without an intermediate `String` round-trip.
 pub fn builtin_repr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let value = args.get_one_arg("repr", vm.heap)?;
-    guard!(value, vm);
+    guard!(let value = args.get_one_arg("repr", vm.heap)?, vm);
     value.py_repr(vm)
 }

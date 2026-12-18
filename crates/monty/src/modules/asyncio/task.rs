@@ -39,8 +39,7 @@ pub(crate) fn create_task(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> 
             Some(HeapReadOutput::ExternalFuture(future)) => TaskStart::ExternalFuture(future),
             Some(HeapReadOutput::WaitFuture(wait)) => TaskStart::WaitFuture(wait),
             _ => {
-                let rendered = coro.py_repr(vm)?;
-                guard!(rendered, vm);
+                guard!(let rendered = coro.py_repr(vm)?, vm);
 
                 let text = value_to_string(rendered, vm)?;
                 return Err(ExcType::type_error(format!("a coroutine was expected, got {text}")));
@@ -132,8 +131,7 @@ impl<'heap> PyAttrs<'heap> for PyTaskImpl {
 
     #[pymethod(SetName)]
     fn set_name<'h>(task: &HeapObjectRead<'h, TaskFuture>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let name = args.get_one_arg("Task.set_name", vm.heap)?;
-        guard!(name, vm);
+        guard!(let name = args.get_one_arg("Task.set_name", vm.heap)?, vm);
 
         let name = value_to_string(name, vm)?;
         task.get_mut(vm.heap).name = name;
@@ -256,8 +254,7 @@ fn exception_value(error: &RunError, vm: &mut VM<'_>) -> Value {
 
 /// Renders a value with `str()` and extracts the resulting text.
 fn value_to_string(value: &Value, vm: &mut VM<'_>) -> RunResult<String> {
-    let rendered = value.py_str(vm)?;
-    guard!(rendered, vm);
+    guard!(let rendered = value.py_str(vm)?, vm);
     let text = rendered.as_str(vm).unwrap_or_default();
     vm.heap.tracker().check_allocation(text.len())?;
     Ok(text.to_owned())

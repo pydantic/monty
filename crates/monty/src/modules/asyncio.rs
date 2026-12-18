@@ -216,8 +216,7 @@ pub(crate) fn gather(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // kwarg is rejected up front by the macro's `kwargs_not_supported_yet`
     // flag with a `NotImplementedError: gather() does not yet support keyword
     // arguments` (CPython would have given a TypeError naming the bad kwarg).
-    let GatherArgs { awaitables } = GatherArgs::from_args(args, vm)?;
-    guard_mut!(awaitables, vm);
+    guard_mut!(let GatherArgs { awaitables } = GatherArgs::from_args(args, vm)?, vm);
 
     // Validate every argument before transferring any references to the gather,
     // so an invalid later argument needs no raw-HeapId rollback.
@@ -256,7 +255,7 @@ pub(crate) fn gather(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// When CPython's `return_exceptions=False` is wired up this becomes a
 /// regular `kw_only` slot and the flag goes away.
 #[derive(FromArgs)]
-#[from_args(name = "gather", kwargs_not_supported_yet)]
+#[from_args(name = "gather", kwargs_not_supported_yet, guarded)]
 struct GatherArgs {
     #[from_args(varargs)]
     awaitables: Vec<Value>,

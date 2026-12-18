@@ -21,8 +21,7 @@ use crate::{
 /// setattr(obj, 'name', 'foo') # Set obj.name = 'foo'
 /// ```
 pub fn builtin_setattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let positional = args.into_pos_only("setattr", vm.heap)?;
-    guard!(positional, vm);
+    guard!(let positional = args.into_pos_only("setattr", vm.heap)?, vm);
 
     let (object, name, value) = match positional.as_slice() {
         [object, name, value] => (object, name, value),

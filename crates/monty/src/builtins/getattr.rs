@@ -38,8 +38,7 @@ use crate::{
 /// getattr(module, 'function')   # Get module.function
 /// ```
 pub fn builtin_getattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let positional = args.into_pos_only("getattr", vm.heap)?;
-    guard!(positional, vm);
+    guard!(let positional = args.into_pos_only("getattr", vm.heap)?, vm);
 
     let (object, name, default) = match positional.as_slice() {
         too_few @ ([] | [_]) => return Err(ExcType::type_error_at_least("getattr", 2, too_few.len())),

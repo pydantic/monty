@@ -88,7 +88,7 @@ impl JsonDumpsConfig {
     /// keywords. This translates the raw values into encoder options, raising in
     /// CPython's order, starting with the default-encoder predicate.
     /// `dump()` defers the remaining flags to the encoder's use sites.
-    fn from_kwargs(kwargs: &EncoderKwargs, obj: &Value, dump: bool, vm: &mut VM<'_>) -> RunResult<Self> {
+    fn from_kwargs(kwargs: &EncoderKwargs<'_>, obj: &Value, dump: bool, vm: &mut VM<'_>) -> RunResult<Self> {
         let mut config = Self::default();
         if !kwargs.skipkeys.py_bool_sync(vm)?
             && kwargs.ensure_ascii.py_bool_sync(vm)?
@@ -102,14 +102,14 @@ impl JsonDumpsConfig {
         }
 
         let checks = EncoderChecks::for_call(obj, dump, vm);
-        let separators_were_set = check_separators_shape(&kwargs.separators, vm)?;
-        config.flags = apply_bool_flag(config.flags, Self::ENSURE_ASCII, &kwargs.ensure_ascii, vm)?;
+        let separators_were_set = check_separators_shape(kwargs.separators, vm)?;
+        config.flags = apply_bool_flag(config.flags, Self::ENSURE_ASCII, kwargs.ensure_ascii, vm)?;
         if checks != EncoderChecks::Unpack {
-            config.indent = parse_indent_value(&kwargs.indent, vm)?;
+            config.indent = parse_indent_value(kwargs.indent, vm)?;
         }
         // `separators=None` means the indent-aware defaults below.
         if checks == EncoderChecks::All
-            && let Some((item, key)) = parse_separators_value(&kwargs.separators, vm)?
+            && let Some((item, key)) = parse_separators_value(kwargs.separators, vm)?
         {
             config.item_separator = item;
             config.key_separator = key;
@@ -118,9 +118,9 @@ impl JsonDumpsConfig {
         if dump {
             config.deferred_flags = true;
         } else if checks == EncoderChecks::All {
-            config.flags = apply_bool_flag(config.flags, Self::SORT_KEYS, &kwargs.sort_keys, vm)?;
-            config.flags = apply_bool_flag(config.flags, Self::SKIPKEYS, &kwargs.skipkeys, vm)?;
-            config.flags = apply_bool_flag(config.flags, Self::ALLOW_NAN, &kwargs.allow_nan, vm)?;
+            config.flags = apply_bool_flag(config.flags, Self::SORT_KEYS, kwargs.sort_keys, vm)?;
+            config.flags = apply_bool_flag(config.flags, Self::SKIPKEYS, kwargs.skipkeys, vm)?;
+            config.flags = apply_bool_flag(config.flags, Self::ALLOW_NAN, kwargs.allow_nan, vm)?;
         }
 
         if config.indent.is_some() && !separators_were_set {
@@ -156,30 +156,16 @@ impl EncoderChecks {
     }
 }
 
-/// The encoder keyword arguments as bound by [`JsonDumpsArgs`] / [`JsonDumpArgs`],
-/// before [`JsonDumpsConfig::from_kwargs`] coerces them. Callers hold it under
-/// `guard!` so a coercion error part-way through releases every field.
-struct EncoderKwargs {
-    indent: Value,
-    sort_keys: Value,
-    ensure_ascii: Value,
-    allow_nan: Value,
-    separators: Value,
-    skipkeys: Value,
+/// Shared options borrowed from the guarded `dump` or `dumps` arguments.
+struct EncoderKwargs<'a> {
+    indent: &'a Value,
+    sort_keys: &'a Value,
+    ensure_ascii: &'a Value,
+    allow_nan: &'a Value,
+    separators: &'a Value,
+    skipkeys: &'a Value,
     /// The `default` callable, or `None`; it is called, never validated, as in CPython.
-    default_fn: Value,
-}
-
-impl<C: ContainsHeap> DropWithContext<C> for EncoderKwargs {
-    fn drop_with(self, ctx: &mut C) {
-        self.indent.drop_with(ctx);
-        self.sort_keys.drop_with(ctx);
-        self.ensure_ascii.drop_with(ctx);
-        self.allow_nan.drop_with(ctx);
-        self.separators.drop_with(ctx);
-        self.skipkeys.drop_with(ctx);
-        self.default_fn.drop_with(ctx);
-    }
+    default_fn: &'a Value,
 }
 
 /// Implements `json.dumps(obj, **kwargs)`.
@@ -191,30 +177,18 @@ impl<C: ContainsHeap> DropWithContext<C> for EncoderKwargs {
 /// CPython kwargs `cls` and `check_circular` are intentionally unsupported and
 /// will raise `TypeError` if passed.
 pub(super) fn call_dumps(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
-    let JsonDumpsArgs {
-        obj,
-        indent,
-        sort_keys,
-        ensure_ascii,
-        allow_nan,
-        separators,
-        skipkeys,
-        default_fn,
-    } = JsonDumpsArgs::from_args(args, vm)?;
-    // `obj` outlives kwarg processing: an early error below must not leak it.
-    guard!(obj, vm);
+    guard!(let args = JsonDumpsArgs::from_args(args, vm)?, vm);
     let kwargs = EncoderKwargs {
-        indent,
-        sort_keys,
-        ensure_ascii,
-        allow_nan,
-        separators,
-        skipkeys,
-        default_fn,
+        indent: &args.indent,
+        sort_keys: &args.sort_keys,
+        ensure_ascii: &args.ensure_ascii,
+        allow_nan: &args.allow_nan,
+        separators: &args.separators,
+        skipkeys: &args.skipkeys,
+        default_fn: &args.default_fn,
     };
-    guard!(kwargs, vm);
-    let config = JsonDumpsConfig::from_kwargs(kwargs, obj, false, vm)?;
-    let output = encode(obj, &config, kwargs, vm)?;
+    let config = JsonDumpsConfig::from_kwargs(&kwargs, &args.obj, false, vm)?;
+    let output = encode(&args.obj, &config, &kwargs, vm)?;
     Ok(Value::from_str(output, vm.heap))
 }
 
@@ -228,50 +202,37 @@ pub(super) fn call_dumps(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// before a bad element deep in a container raises, but after a scalar that
 /// cannot be encoded; the file object is checked first or last to match.
 pub(super) fn call_dump(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let JsonDumpArgs {
-        obj,
-        fp,
-        indent,
-        sort_keys,
-        ensure_ascii,
-        allow_nan,
-        separators,
-        skipkeys,
-        default_fn,
-    } = JsonDumpArgs::from_args(args, vm)?;
-    guard!(obj, vm);
-    guard!(fp, vm);
+    guard!(let args = JsonDumpArgs::from_args(args, vm)?, vm);
     let kwargs = EncoderKwargs {
-        indent,
-        sort_keys,
-        ensure_ascii,
-        allow_nan,
-        separators,
-        skipkeys,
-        default_fn,
+        indent: &args.indent,
+        sort_keys: &args.sort_keys,
+        ensure_ascii: &args.ensure_ascii,
+        allow_nan: &args.allow_nan,
+        separators: &args.separators,
+        skipkeys: &args.skipkeys,
+        default_fn: &args.default_fn,
     };
-    guard!(kwargs, vm);
-    let config = JsonDumpsConfig::from_kwargs(kwargs, obj, true, vm)?;
+    let config = JsonDumpsConfig::from_kwargs(&kwargs, &args.obj, true, vm)?;
 
-    let early_target = if is_container(obj, vm) {
-        Some(FileTarget::writer(fp, vm)?)
+    let early_target = if is_container(&args.obj, vm) {
+        Some(FileTarget::writer(&args.fp, vm)?)
     } else {
         None
     };
     // Released if encoding fails, otherwise taken back to write to.
     let mut early_target = DropGuard::new(early_target, vm);
-    let output = encode(obj, &config, kwargs, early_target.ctx())?;
+    let output = encode(&args.obj, &config, &kwargs, early_target.ctx())?;
     let (early_target, vm) = early_target.into_parts();
     let target = match early_target {
         Some(target) => target,
-        None => FileTarget::writer(fp, vm)?,
+        None => FileTarget::writer(&args.fp, vm)?,
     };
     target.write(output, vm)
 }
 
 /// Serializes `obj` to JSON text under `config`, calling `default` (when not
 /// `None`) for values no JSON type covers.
-fn encode(obj: &Value, config: &JsonDumpsConfig, kwargs: &EncoderKwargs, vm: &mut VM<'_>) -> RunResult<String> {
+fn encode(obj: &Value, config: &JsonDumpsConfig, kwargs: &EncoderKwargs<'_>, vm: &mut VM<'_>) -> RunResult<String> {
     let mut encoder = Encoder {
         out: StringBuilder::new(vm.heap.tracker()),
         config,
@@ -311,7 +272,7 @@ fn is_container(value: &Value, vm: &VM<'_>) -> bool {
 /// (`py_bool_sync`) or shape coercion (`parse_indent_value` /
 /// `parse_separators_value`) on the way through.
 #[derive(FromArgs)]
-#[from_args(name = "dumps", style = def, kwarg_error_name = "JSONEncoder.__init__")]
+#[from_args(name = "dumps", style = def, kwarg_error_name = "JSONEncoder.__init__", guarded)]
 struct JsonDumpsArgs {
     obj: Value,
     #[from_args(kw_only, default = Value::None)]
@@ -333,7 +294,7 @@ struct JsonDumpsArgs {
 /// Argument shape for `json.dump(obj, fp, *, …)`: [`JsonDumpsArgs`] with the
 /// file object as second positional, under the `dump()` descriptor.
 #[derive(FromArgs)]
-#[from_args(name = "dump", style = def, kwarg_error_name = "JSONEncoder.__init__")]
+#[from_args(name = "dump", style = def, kwarg_error_name = "JSONEncoder.__init__", guarded)]
 struct JsonDumpArgs {
     obj: Value,
     fp: Value,
@@ -465,7 +426,7 @@ fn json_separator_to_string(value: &Value, role: &str, vm: &VM<'_>) -> RunResult
 struct Encoder<'a, 'h> {
     out: StringBuilder<'h>,
     config: &'a JsonDumpsConfig,
-    kwargs: &'a EncoderKwargs,
+    kwargs: &'a EncoderKwargs<'a>,
     active_containers: Vec<HeapId>,
     vm: &'a mut VM<'h>,
 }
@@ -514,8 +475,7 @@ impl<'h> Encoder<'_, 'h> {
                 write_json_string(string.as_str(self.vm), &mut self.out, self.config.ensure_ascii())
             }
             PyValue::List(list) => self.with_entered_container(list.id(), |enc| {
-                let iter = list.iter(enc.vm)?;
-                guard_mut!(iter, enc);
+                guard_mut!(let iter = list.iter(enc.vm)?, enc);
                 enc.serialize_array(depth, |enc, depth, index| {
                     if let Some(item) = iter.next(enc.vm)? {
                         enc.serialize_array_item(item, depth, index)?;
@@ -526,8 +486,7 @@ impl<'h> Encoder<'_, 'h> {
                 })
             }),
             PyValue::Tuple(tuple) => self.with_entered_container(tuple.id(), |enc| {
-                let iter = tuple.iter(enc.vm)?;
-                guard_mut!(iter, enc);
+                guard_mut!(let iter = tuple.iter(enc.vm)?, enc);
                 enc.serialize_array(depth, |enc, depth, index| {
                     if let Some(item) = iter.next(enc.vm)? {
                         enc.serialize_array_item(item, depth, index)?;
@@ -548,8 +507,7 @@ impl<'h> Encoder<'_, 'h> {
                 guard_mut!(entries, this);
                 // Need to explicitly acquire a recursion token for the dict as we don't go
                 // via the default dict iterator.
-                let token = this.vm.recursion_token()?;
-                guard!(token, this);
+                guard!(let token = this.vm.recursion_token()?, this);
                 this.with_entered_container(dict.id(), |enc| enc.serialize_dict(entries, depth, sort_keys))
             }
             _ => self.serialize_fallback(value, depth),
@@ -561,7 +519,7 @@ impl<'h> Encoder<'_, 'h> {
     /// before `default` runs and stays marked while its replacement encodes, so a
     /// revisit raises `Circular reference detected` without calling `default` again.
     fn serialize_fallback(&mut self, value: &Value, depth: usize) -> RunResult<()> {
-        match (&self.kwargs.default_fn, value) {
+        match (self.kwargs.default_fn, value) {
             (Value::None, _) => Err(not_serializable(value, self.vm)),
             (_, Value::Ref(id)) => self.with_entered_container(*id, |enc| enc.serialize_default(value, depth)),
             // Immediates (a builtin function, say) have no heap identity to mark.
@@ -574,13 +532,12 @@ impl<'h> Encoder<'_, 'h> {
         let argument = value.clone_with_heap(self.vm);
         let replacement = self
             .vm
-            .evaluate_function(&self.kwargs.default_fn, ArgValues::One(argument))?;
+            .evaluate_function(self.kwargs.default_fn, ArgValues::One(argument))?;
         let this = self;
         guard!(replacement, this);
         // A `default` that keeps returning fresh unserializable values recurses
         // without ever repeating a container, so the recursion limit bounds it.
-        let token = this.vm.recursion_token()?;
-        guard!(token, this);
+        guard!(let token = this.vm.recursion_token()?, this);
         this.serialize_value(replacement, depth)
     }
 

@@ -36,8 +36,7 @@ use crate::{
 /// hasattr(42, 'nonexistent')    # False - int has no such attribute
 /// ```
 pub fn builtin_hasattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
-    let positional = args.into_pos_only("hasattr", vm.heap)?;
-    guard!(positional, vm);
+    guard!(let positional = args.into_pos_only("hasattr", vm.heap)?, vm);
 
     let (object, name) = match positional.as_slice() {
         [object, name] => (object, name),

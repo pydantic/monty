@@ -48,7 +48,7 @@ struct DequeArgs {
 /// `deque.rotate([n])` — `PyArg_UnpackTuple`, so the arity error is
 /// `rotate expected at most 1 argument, got 2` (no type name).
 #[derive(FromArgs)]
-#[from_args(name = "rotate", style = unpack)]
+#[from_args(name = "rotate", style = unpack, guarded)]
 struct RotateArgs {
     #[from_args(pos_only, default = Value::Int(1))]
     n: Value,
@@ -57,7 +57,7 @@ struct RotateArgs {
 /// `deque.insert(i, x)` — `PyArg_UnpackTuple` with a fixed arity, so the error is
 /// `insert expected 2 arguments, got 1`.
 #[derive(FromArgs)]
-#[from_args(name = "insert", style = unpack)]
+#[from_args(name = "insert", style = unpack, guarded)]
 struct InsertArgs {
     #[from_args(pos_only)]
     index: Value,
@@ -68,7 +68,7 @@ struct InsertArgs {
 /// `deque.index(x[, start[, stop]])` — `PyArg_UnpackTuple` with `min < max`, so a
 /// missing `x` reports `index expected at least 1 argument, got 0`.
 #[derive(FromArgs)]
-#[from_args(name = "index", style = unpack)]
+#[from_args(name = "index", style = unpack, guarded)]
 struct IndexArgs {
     #[from_args(pos_only)]
     value: Value,
@@ -497,8 +497,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Deque> {
         let other_state = other.get(vm.heap).state();
         while let Some((i, a)) = iter.next(self.get(vm.heap), vm)? {
             guard!(a, vm);
-            let b = other.get(vm.heap).items[i].clone_with_heap(vm.heap);
-            guard!(b, vm);
+            guard!(let b = other.get(vm.heap).items[i].clone_with_heap(vm.heap), vm);
             if !a.py_eq(b, vm)? {
                 return Ok(Some(false));
             }
@@ -523,8 +522,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Deque> {
         let other_state = other.get(vm.heap).state();
         while let Some((i, a)) = iter.next(self.get(vm.heap), vm)? {
             guard!(a, vm);
-            let b = other.get(vm.heap).items[i].clone_with_heap(vm.heap);
-            guard!(b, vm);
+            guard!(let b = other.get(vm.heap).items[i].clone_with_heap(vm.heap), vm);
             if !a.py_eq_for_ordering(b, vm)? {
                 // Unlike list and tuple, deque truth-tests its element's result.
                 return Ok(Value::Bool(a.py_richcompare_bool(b, op, vm)?));
@@ -543,8 +541,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Deque> {
             // allows a body at all): CPython's deque repr copies to a list
             // first, so a user `__repr__` mutating the deque mid-format
             // changes nothing (and can't invalidate indices here).
-            let items = self.clone_all_items(vm)?;
-            guard!(items, vm);
+            guard!(let items = self.clone_all_items(vm)?, vm);
             f.write_char('[')?;
             repr_items_fmt(items, f, vm, heap_ids)?;
             f.write_char(']')?;
@@ -860,8 +857,7 @@ pub(crate) fn deque_extend<'h>(
         }
         Ok(())
     } else {
-        let iter = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
-        guard!(iter, vm);
+        guard!(let iter = iterable.into_py_iter(vm)?.require_synchronous(vm)?, vm);
         let mut iter = iter.read(vm);
         // One-shot preflight from the size hint: exact-hint iterators (e.g.
         // `range`) reject oversized extends with a graceful `MemoryError`,
@@ -1063,8 +1059,7 @@ impl<'heap> PyAttrs<'heap> for PyDequeImpl {
     #[pymethod(Rotate)]
     /// `deque.rotate([n=1])` — rotates right by `n` (left if negative), wrapping.
     fn rotate<'h>(deque: &HeapReadMut<'h, Deque>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let RotateArgs { n } = RotateArgs::from_args(args, vm)?;
-        guard!(n, vm);
+        guard!(let RotateArgs { n } = RotateArgs::from_args(args, vm)?, vm);
         // A big int is a valid rotation count; only one out of `i64` range is an
         // `OverflowError`, matching CPython's `PyNumber_AsSsize_t`.
         let n = match read_ssize(n, vm, ExcType::overflow_c_ssize_t) {
@@ -1090,15 +1085,7 @@ impl<'heap> PyAttrs<'heap> for PyDequeImpl {
     #[pymethod(Insert)]
     /// `deque.insert(i, x)` — raises if the deque is already at `maxlen`.
     fn insert<'h>(deque: &HeapReadMut<'h, Deque>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let InsertArgs {
-            index: index_value,
-            item,
-        } = InsertArgs::from_args(args, vm)?;
-        guard!(index_value, vm);
-        // Every failing branch below releases `item` through the guard. The insert
-        // at the end takes it back out.
-        let mut item_guard = DropGuard::new(item, vm);
-        let vm = item_guard.ctx();
+        guard_mut!(let InsertArgs { index, item } = InsertArgs::from_args(args, vm)?, vm);
 
         // CPython checks fullness before touching the index.
         let this = deque.get(vm.heap);
@@ -1110,10 +1097,10 @@ impl<'heap> PyAttrs<'heap> for PyDequeImpl {
 
         // A big int is a valid insert position; one out of `i64` range is an
         // `OverflowError` (CPython's `PyNumber_AsSsize_t`), not a type error.
-        let raw = match read_ssize(index_value, vm, ExcType::overflow_c_ssize_t) {
+        let raw = match read_ssize(index, vm, ExcType::overflow_c_ssize_t) {
             Some(Ok(i)) => i,
             Some(Err(e)) => return Err(e),
-            None => return Err(ExcType::type_error_not_an_integer(&index_value.py_type_name(vm))),
+            None => return Err(ExcType::type_error_not_an_integer(&index.py_type_name(vm))),
         };
 
         // insert() clamps rather than raising, like list.insert.
@@ -1121,12 +1108,11 @@ impl<'heap> PyAttrs<'heap> for PyDequeImpl {
         let normalized = if raw < 0 { (raw + len).max(0) } else { raw.min(len) };
         let idx = usize::try_from(normalized).expect("index clamped non-negative");
 
-        let (item, vm) = item_guard.into_parts();
         if matches!(item, Value::Ref(_)) {
             deque.get_mut(vm.heap).contains_refs = true;
         }
         let this = deque.get_mut(vm.heap);
-        this.items.insert(idx, item);
+        this.items.insert(idx, item.take());
         this.bump_state();
         Ok(Value::None)
     }
@@ -1134,8 +1120,7 @@ impl<'heap> PyAttrs<'heap> for PyDequeImpl {
     #[pymethod(Remove)]
     /// `deque.remove(x)` — removes the first item equal to `x`.
     fn remove<'h>(deque: &HeapReadMut<'h, Deque>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let target = args.get_one_arg("deque.remove", vm.heap)?;
-        guard!(target, vm);
+        guard!(let target = args.get_one_arg("deque.remove", vm.heap)?, vm);
 
         let this = deque.get(vm.heap);
         let mut iter = DequeIter::new(this, 0..this.len());
@@ -1163,14 +1148,7 @@ impl<'heap> PyAttrs<'heap> for PyDequeImpl {
     #[pymethod(Index)]
     /// `deque.index(x[, start[, stop]])` — index of the first item equal to `x`.
     fn index<'h>(deque: &HeapRead<'h, Deque>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let IndexArgs {
-            value: target,
-            start,
-            stop,
-        } = IndexArgs::from_args(args, vm)?;
-        guard!(target, vm);
-        guard!(start, vm);
-        guard!(stop, vm);
+        guard!(let IndexArgs { value: target, start, stop } = IndexArgs::from_args(args, vm)?, vm);
 
         // Both bounds are coerced before the length is read, because coercion can run a
         // user `__index__` that mutates this deque. Reading the length first would
@@ -1196,8 +1174,7 @@ impl<'heap> PyAttrs<'heap> for PyDequeImpl {
     #[pymethod(Count)]
     /// `deque.count(x)` — number of items equal to `x`.
     fn count<'h>(deque: &HeapRead<'h, Deque>, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
-        let target = args.get_one_arg("deque.count", vm.heap)?;
-        guard!(target, vm);
+        guard!(let target = args.get_one_arg("deque.count", vm.heap)?, vm);
 
         let this = deque.get(vm.heap);
         let mut iter = DequeIter::new(this, 0..this.len());

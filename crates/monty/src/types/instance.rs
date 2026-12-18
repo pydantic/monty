@@ -427,8 +427,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
         if let Some(member) = descriptor::data_member(self.get(vm.heap).class(), name.as_str(vm), vm) {
             guard!(member, vm);
             vm.heap.inc_ref(self.id());
-            let object = Value::Ref(self.id());
-            guard!(object, vm);
+            guard!(let object = Value::Ref(self.id()), vm);
             let result = descriptor::mutate(member, object, Some(value), vm)?.require_synchronous(vm)?;
             result.drop_with(vm);
             return Ok(());
@@ -614,13 +613,11 @@ fn instance_call_attr<'h>(id: HeapId, attr: &PyStr<'h>, args: ArgValues, vm: &mu
     let name = attr.as_str(vm);
     match descriptor::resolve_instance(id, name, vm) {
         descriptor::AttributeResolution::Getter(member) => {
-            let member = member.clone_with_heap(vm.heap);
-            guard!(member, vm);
+            guard!(let member = member.clone_with_heap(vm.heap), vm);
             descriptor::call_member(member, id, args, vm)
         }
         descriptor::AttributeResolution::Method(member, receiver) => {
-            let member = member.clone_with_heap(vm.heap);
-            guard!(member, vm);
+            guard!(let member = member.clone_with_heap(vm.heap), vm);
             vm.heap.inc_ref(receiver);
             vm.call_function(member, args.prepend(Value::Ref(receiver)))
         }
@@ -662,8 +659,7 @@ pub(crate) fn resolve_attribute<'h>(
             return Ok((Some(receiver), CallResult::Value(member.clone_with_heap(vm.heap))));
         }
         descriptor::AttributeResolution::Getter(member) => {
-            let member = member.clone_with_heap(vm.heap);
-            guard!(member, vm);
+            guard!(let member = member.clone_with_heap(vm.heap), vm);
             descriptor::get(member, Some(id), instance_class(id, vm), vm)?
         }
         resolution => resolution.into_value(vm).map(CallResult::Value).ok_or_else(|| {
@@ -708,8 +704,7 @@ pub(crate) fn lookup_attribute_fast<'h>(object: &Value, attr: &PyStr<'h>, vm: &V
 pub(crate) fn instance_attr(id: HeapId, name: &str, vm: &mut VM<'_>) -> RunResult<Option<Value>> {
     match descriptor::resolve_instance(id, name, vm) {
         descriptor::AttributeResolution::Getter(member) => {
-            let member = member.clone_with_heap(vm.heap);
-            guard!(member, vm);
+            guard!(let member = member.clone_with_heap(vm.heap), vm);
             descriptor::get(member, Some(id), instance_class(id, vm), vm)?
                 .require_synchronous(vm)
                 .map(Some)
