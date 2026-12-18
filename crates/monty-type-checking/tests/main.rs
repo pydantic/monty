@@ -224,6 +224,7 @@ import base64
 import binascii
 import hashlib
 import random
+import re
 
 data = bytearray()
 data = bytearray(b'abc')
@@ -232,6 +233,14 @@ data = bytearray('abc', 'utf-8')
 data = bytearray(source=b'abc')
 assert_type(data < bytearray(), bool)
 assert_type(data.center(4, bytearray(b' ')), bytearray)
+assert_type(b'cat'.center(4, bytearray(b'c')), bytes)
+binary = re.search(b'a', data)
+assert binary is not None
+assert_type(binary.string, bytes | bytearray)
+assert_type(binary.group(), bytes)
+text = re.search('a', 'abc')
+assert text is not None
+assert_type(text.string, str)
 assert_type(base64.b64encode(data), bytes)
 assert_type(base64.b64encode(data, altchars=bytearray(b'-_')), bytes)
 assert_type(base64.b64decode(data), bytes)

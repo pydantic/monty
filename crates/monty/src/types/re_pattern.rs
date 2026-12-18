@@ -12,7 +12,7 @@
 //! Custom serde serializes only the pattern source and flags, recompiling the regex
 //! on deserialization. This supports Monty's snapshot/restore feature.
 
-use std::{cell::OnceCell, cmp::Ordering, fmt::Write, iter, ops::Range, rc::Rc};
+use std::{borrow::Cow, cell::OnceCell, cmp::Ordering, fmt::Write, iter, ops::Range, rc::Rc};
 
 use fancy_regex::{
     BytesMode, Captures, CompileError, Error as RegexError, Expr, Input, Regex, RegexInput, RegexOptionsBuilder,
@@ -29,7 +29,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{HEAP_ENTRY_SIZE, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReader},
     intern::StaticStrings,
-    modules::re::{ASCII, DOTALL, IGNORECASE, MULTILINE, SubStep, VERBOSE, finish_sub, is_callable_repl},
+    modules::re::{ASCII, DOTALL, IGNORECASE, MULTILINE, SubStep, VERBOSE, finish_sub},
     py_attrs::PyAttrs,
     string_builder::{BytesBuilder, StringBuilder},
     types::{
@@ -278,7 +278,7 @@ impl RePattern {
         count: Option<usize>,
         vm: &VM<'_>,
     ) -> RunResult<SubStep> {
-        if is_callable_repl(repl, vm) {
+        if repl.is_callable(vm) {
             self.sub_parts(subject, count, vm)
         } else {
             self.sub(repl, subject, count, vm).map(SubStep::Done)
@@ -286,9 +286,9 @@ impl RePattern {
     }
 
     /// Validates the template before the subject, even for a negative count.
-    fn sub(&self, repl: &Value, subject: &Value, count: Option<usize>, vm: &VM<'_>) -> RunResult<Value> {
-        let repl = ReInput::from_subject(repl, vm)
-            .ok_or_else(|| ExcType::type_error_decoding_need_bytes(repl.py_type_name(vm)))?;
+    fn sub(&self, template: &Value, subject: &Value, count: Option<usize>, vm: &VM<'_>) -> RunResult<Value> {
+        let repl = ReInput::from_subject(template, vm)
+            .ok_or_else(|| ExcType::type_error_decoding_need_bytes(template.py_type_name(vm)))?;
         let heap = &*vm.heap;
         let tracker = heap.tracker();
         let replacement = Replacement::parse(repl, &self.compiled, tracker)?;
@@ -316,7 +316,12 @@ impl RePattern {
             last_end = end;
         }
         if let Some(index) = mixed_at {
-            Err(sub_join_error(text.is_bytes(), index))
+            // The join sees the original literal, but escape expansion always produces str or bytes.
+            if !text.is_bytes() && matches!(replacement.literals, Cow::Borrowed(_)) {
+                Err(ExcType::type_error_join_item(index, template.py_type_name_ref(vm)))
+            } else {
+                Err(sub_join_error(text.is_bytes(), index))
+            }
         } else if last_end == 0 && output.is_empty() {
             text.unchanged_result(subject, heap)
         } else {
@@ -388,6 +393,9 @@ impl RePattern {
         let per_segment = VALUE_SIZE + HEAP_ENTRY_SIZE;
         // The text between matches is copied once in total, plus the trailing segment.
         let spans = self.scan_matches(text, limit, per_segment, text.len().saturating_add(per_segment), heap)?;
+        if spans.is_empty() {
+            return text.unchanged_result(subject, heap).map(SubStep::Done);
+        }
         let byte_offsets = text.byte_offsets();
         let stride = self.compiled.captures_len();
         // `spans` holds `stride` entries per match; `parts` holds two values per match plus the tail.
@@ -428,6 +436,9 @@ impl RePattern {
             spans.extend(caps.iter());
         }
 
+        if spans.is_empty() {
+            return Ok(spans);
+        }
         let count = spans.len() / stride;
         let (name_count, names_len) = self
             .compiled

@@ -148,6 +148,14 @@ impl<'h> DropWithContext<VM<'h>> for BufferExport<'h> {
     }
 }
 
+impl Value {
+    /// Validate the buffer before a callback and prevent mutable storage from resizing until the guard drops.
+    pub(crate) fn export_buffer<'h>(&self, vm: &mut VM<'h>) -> RunResult<Option<BufferExport<'h>>> {
+        self.try_as_buffer(vm)?;
+        Ok(self.ref_id().and_then(|id| export_buffer(id, vm)))
+    }
+}
+
 /// Pins mutable buffer storage across callbacks; immutable bytes need no export count.
 pub(crate) fn export_buffer<'h>(id: HeapId, vm: &mut VM<'h>) -> Option<BufferExport<'h>> {
     let HeapReadOutput::ByteArray(buffer) = vm.heap.read(id) else {

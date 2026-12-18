@@ -266,6 +266,36 @@ assert hashlib.blake2s(leaf_size=2**32 - 1).hexdigest()[:8] == '55276ea8'
 assert hashlib.blake2b(last_node='x').hexdigest() == hashlib.blake2b(last_node=True).hexdigest()
 assert hashlib.blake2b(last_node=[]).hexdigest() == hashlib.blake2b().hexdigest()
 
+
+# BLAKE2 exports its keyword buffers before converting flags, but reads data afterwards.
+class Grow:
+    def __bool__(self):
+        buf.append(65)
+        return False
+
+
+class Rewrite:
+    def __bool__(self):
+        buf[0] = 65
+        return False
+
+
+for blake in (hashlib.blake2b, hashlib.blake2s):
+    for param in ('key', 'salt', 'person'):
+        for flag in ('last_node', 'usedforsecurity'):
+            buf = bytearray(b'x')
+            try:
+                blake(**{param: buf, flag: Grow()})
+                assert False, 'expected BufferError'
+            except BufferError as exc:
+                assert str(exc) == 'Existing exports of data: object cannot be re-sized'
+            assert buf == b'x'
+            buf.clear()
+
+    buf = bytearray(b'x')
+    assert blake(key=buf, last_node=Rewrite()).digest() == blake(key=b'A').digest()
+    assert blake(buf, last_node=Grow()).digest() == blake(b'AA').digest()
+
 # === new() ===
 assert hashlib.new('sha256', b'abc').hexdigest() == hashlib.sha256(b'abc').hexdigest()
 assert hashlib.new('SHA256', b'abc').hexdigest() == hashlib.sha256(b'abc').hexdigest()

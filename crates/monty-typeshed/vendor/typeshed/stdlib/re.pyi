@@ -54,6 +54,13 @@ class error(Exception):
 if sys.version_info >= (3, 13):
     PatternError = error
 
+# Monty preserves a mutable subject on the match, but its captured groups are always str or bytes.
+class _MatchString:
+    @overload
+    def __get__(self, instance: Match[str], owner: type, /) -> str: ...
+    @overload
+    def __get__(self, instance: Match[bytes], owner: type, /) -> ReadableBuffer: ...
+
 @final
 class Match(Generic[AnyStr]):
     @property
@@ -64,8 +71,7 @@ class Match(Generic[AnyStr]):
     def lastindex(self) -> int | None: ...
     @property
     def lastgroup(self) -> str | None: ...
-    @property
-    def string(self) -> AnyStr: ...
+    string: _MatchString
 
     # The regular expression object whose match() or search() method produced
     # this match instance.

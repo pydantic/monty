@@ -292,11 +292,6 @@ fn call_sub(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     finish_sub(step, repl, vm)
 }
 
-/// Whether `re.sub` calls `repl` on each match rather than expanding it as a template.
-pub(crate) fn is_callable_repl(repl: &Value, vm: &VM<'_>) -> bool {
-    ReInput::from_value(repl, vm).is_none() && repl.is_callable(vm)
-}
-
 /// What [`RePattern::sub_step`] leaves for [`finish_sub`].
 pub(crate) enum SubStep {
     /// A completed substitution, including a negative count.

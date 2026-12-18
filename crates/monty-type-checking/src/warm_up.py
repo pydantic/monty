@@ -78,9 +78,9 @@ IOError
 ArithmeticError
 AssertionError
 AttributeError
+BufferError
 ImportError
 LookupError
-BufferError
 MemoryError
 NameError
 RuntimeError

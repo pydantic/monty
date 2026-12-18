@@ -233,11 +233,7 @@ fn call_b64decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         };
         Some(pair)
     };
-    let input = if alt.is_some() {
-        input.snapshot_mutable(vm)?
-    } else {
-        input
-    };
+    let input = input.snapshot_if_translated(alt.is_some(), validate, vm)?;
     // binascii holds a buffer export while converting strict_mode.
     let export = input.export(vm);
     defer_drop!(export, vm);
@@ -285,7 +281,7 @@ fn call_urlsafe_b64decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> 
     let UrlsafeB64DecodeArgs { s, padded } = UrlsafeB64DecodeArgs::from_args(args, vm)?;
     defer_drop!(s, vm);
     defer_drop!(padded, vm);
-    let input = DecoderInput::new(s, vm)?.snapshot_mutable(vm)?;
+    let input = DecoderInput::new(s, vm)?.snapshot_if_translated(true, padded, vm)?;
     let padded = padded.py_bool_sync(vm)?;
     let decoded = b64_decode_with_padding(input.as_slice(vm), false, Some(*b"-_"), padded)?;
     Ok(Bytes::allocate(decoded, vm.heap))
@@ -318,11 +314,7 @@ fn call_b32decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         };
         Some(*digit)
     };
-    let input = if map01.is_some() {
-        input.snapshot_mutable(vm)?
-    } else {
-        input
-    };
+    let input = input.snapshot_if_translated(map01.is_some(), casefold, vm)?;
     let fold = casefold.py_bool_sync(vm)?;
     let decoded = b32_decode(input.as_slice(vm), B32_ALPHABET, fold, map01)?;
     Ok(Bytes::allocate(decoded, vm.heap))
@@ -1259,9 +1251,12 @@ impl<'h> DecoderInput<'h> {
         }
     }
 
-    /// CPython's translation or slicing step takes a copy before later flag conversions.
-    fn snapshot_mutable(self, vm: &VM<'h>) -> RunResult<Self> {
-        if let Self::Mutable(bytes) = self {
+    /// CPython translates before testing the flag. Only a callback can change the input in between.
+    fn snapshot_if_translated(self, translated: bool, flag: &Value, vm: &VM<'h>) -> RunResult<Self> {
+        if translated
+            && !matches!(flag, Value::Bool(_))
+            && let Self::Mutable(bytes) = self
+        {
             Ok(Self::Copied(copy_buffer(bytes.get(vm.heap).as_slice(), vm.heap)?))
         } else {
             Ok(self)
