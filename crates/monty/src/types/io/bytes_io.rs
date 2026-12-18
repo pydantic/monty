@@ -21,7 +21,12 @@ use crate::{
     heap::{DropGuard, HeapData, HeapId, HeapItem, HeapObjectRead},
     intern::StaticStrings,
     py_attrs::PyAttrs,
-    types::{Bytes, LazyHeapSet, PyTrait, Type, TypeRef, bytes::index_byte, list::ListBuilder, str::PyStr},
+    types::{
+        Bytes, LazyHeapSet, PyTrait, Type, TypeRef,
+        bytes::{copy_buffer, index_byte},
+        list::ListBuilder,
+        str::PyStr,
+    },
     value::Value,
 };
 
@@ -395,9 +400,9 @@ impl<'h> HeapObjectRead<'h, BytesIo> {
 
     /// Returns the number of bytes written. Checks the buffer type before testing whether the stream is open.
     fn write_value(&self, data: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
-        let bytes = data.try_as_bytes(vm)?;
+        let bytes = data.try_as_buffer(vm)?;
         ensure_open(self.get(vm.heap))?;
-        let data = copy_payload(bytes, vm)?;
+        let data = copy_buffer(bytes, vm.heap)?;
         let stream = self.get(vm.heap);
         vm.heap
             .tracker()
@@ -473,14 +478,8 @@ impl<'h> HeapObjectRead<'h, BytesIo> {
 fn initial_payload(initial_bytes: &Value, vm: &VM<'_>) -> RunResult<Vec<u8>> {
     match initial_bytes {
         Value::None => Ok(Vec::new()),
-        value => copy_payload(value.try_as_bytes(vm)?, vm),
+        value => copy_buffer(value.try_as_buffer(vm)?, vm.heap),
     }
-}
-
-/// A copy of `data`, preflighted since a payload can be most of the budget.
-fn copy_payload(data: &[u8], vm: &VM<'_>) -> RunResult<Vec<u8>> {
-    vm.heap.tracker().check_allocation(data.len())?;
-    Ok(data.to_vec())
 }
 
 /// The `ValueError` every `BytesIO` method raises once it is closed.

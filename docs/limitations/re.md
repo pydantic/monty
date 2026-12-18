@@ -21,9 +21,12 @@ internal is not exposed.
 - The result can be iterated more than once, where CPython's iterator is empty the second time.
 - A `bytearray` subject can resize while the result is live. CPython holds a buffer export until its iterator finishes.
 
-`re.sub` collects matches before running replacement callbacks.
-If a callback resizes a `bytearray` subject, Monty allows the resize and keeps the original match offsets.
-CPython raises `BufferError`.
+`re.sub` and `Pattern.sub` find the matches and copy the bytes between them before running replacement callbacks.
+If a callback edits a `bytearray` in place, CPython searches the updated bytes for later matches.
+For example, suppose a callback replaces `b'a'` with `b'X'` and changes the middle byte of `bytearray(b'aba')` to `b'a'`.
+Monty returns `b'XbX'` and CPython returns `b'XXX'`.
+Monty also lets a callback resize the subject and keeps the original match offsets.
+CPython raises `BufferError` on resize.
 
 The module-level functions accept the same positional-or-keyword arguments
 as CPython (including compiled `re.Pattern` objects as the first argument,

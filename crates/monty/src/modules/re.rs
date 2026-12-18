@@ -47,7 +47,7 @@ use crate::{
     modules::ModuleFunctions,
     string_builder::BytesBuilder,
     types::{
-        BoundedCompileError, ByteArray, Module, RePattern, Type,
+        BoundedCompileError, Module, RePattern, Type,
         re_pattern::{extract_count, extract_maxsplit},
         re_text::{ReInput, ReText},
     },
@@ -289,7 +289,7 @@ fn call_sub(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let count = extract_count(count.take(), vm)?;
     let pattern = resolved.get(vm.heap);
     let step = pattern.sub_step(repl, string, count, vm)?;
-    finish_sub(step, repl, string, vm)
+    finish_sub(step, repl, vm)
 }
 
 /// Whether `re.sub` calls `repl` on each match rather than expanding it as a template.
@@ -299,21 +299,17 @@ pub(crate) fn is_callable_repl(repl: &Value, vm: &VM<'_>) -> bool {
 
 /// What [`RePattern::sub_step`] leaves for [`finish_sub`].
 pub(crate) enum SubStep {
-    /// The result of expanding a template `repl`.
+    /// A completed substitution, including a negative count.
     Done(Value),
-    /// The parts from `RePattern::sub_parts` for a callable `repl`, or `None` for a negative count.
-    CallRepl(Option<Value>),
+    /// Alternating subject segments and matches for the replacement callback.
+    CallRepl(Value),
 }
 
-/// Ends `re.sub` or `Pattern.sub`, calling a callable `repl` on each match in a frozen frame so it can suspend;
-/// a negative count returns `subject` unchanged without calling `repl`.
-pub(crate) fn finish_sub(step: SubStep, repl: &Value, subject: &Value, vm: &mut VM<'_>) -> RunResult<CallResult> {
+/// Run callable replacements in a frozen frame so they can suspend.
+pub(crate) fn finish_sub(step: SubStep, repl: &Value, vm: &mut VM<'_>) -> RunResult<CallResult> {
     match step {
         SubStep::Done(result) => Ok(CallResult::Value(result)),
-        SubStep::CallRepl(Some(parts)) => {
-            vm.call_frozen_exact(FrozenFunction::ReSub, [repl.clone_with_heap(vm.heap), parts])
-        }
-        SubStep::CallRepl(None) => Ok(CallResult::Value(subject.clone_with_heap(vm.heap))),
+        SubStep::CallRepl(parts) => vm.call_frozen_exact(FrozenFunction::ReSub, [repl.clone_with_heap(vm.heap), parts]),
     }
 }
 
@@ -727,8 +723,8 @@ fn call_escape(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         .ok_or_else(|| ExcType::type_error_decoding_need_bytes(pattern.py_type_name(vm)))?;
     let bytes = input.as_bytes();
     let escapes = bytes.iter().filter(|&&b| should_escape(b)).count();
-    if escapes == 0 && pattern.get_as::<ByteArray>(vm.heap).is_none() {
-        return Ok(pattern.clone_with_heap(vm.heap));
+    if escapes == 0 {
+        return input.unchanged_result(pattern, vm.heap);
     }
     let mut result = BytesBuilder::with_capacity(bytes.len().saturating_add(escapes), vm.heap.tracker())?;
     for &b in bytes {

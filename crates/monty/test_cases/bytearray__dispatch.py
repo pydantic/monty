@@ -1,6 +1,3 @@
-import random
-
-
 class Decline:
     calls = 0
 
@@ -67,8 +64,6 @@ match data:
     case _:
         assert False
 
-assert random.sample(data, 1) == [65]
-assert random.Random(7).sample(data, 1) == [65]
 assert b'%c' % data == b'A'
 assert bytearray(b'%c') % data == bytearray(b'A')
 

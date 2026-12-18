@@ -8,6 +8,30 @@ m = re.match(p, b'\x80\xff\n')
 assert m.span() == (0, 2)
 assert m.groups() == (b'\x80\xff',)
 
+# === Mutable subjects and immutable results ===
+data = bytearray(b'abc')
+match = re.search(b'(bc)', data)
+assert match is not None and match.string is data
+assert re.findall(b'[ab]', data) == [b'a', b'b']
+assert re.sub(b'b', bytearray(b'x'), data) == b'axc'
+unchanged = [
+    re.sub(b'x', b'y', data),
+    re.sub(b'a', b'z', data, count=-1),
+    re.compile(b'a').sub(lambda _: b'z', data, count=-1),
+    re.escape(data),
+    re.fullmatch(b'.+', data).group(),
+]
+data[1] = 68
+assert all(type(result) is bytes and result == b'abc' for result in unchanged)
+assert match.group() == b'Dc'
+data.clear()
+assert match.span() == (1, 3)
+assert match.groups() == (b'',)
+assert match.group() == b''
+assert "match=b''" in repr(match)
+data.extend(b'xyz')
+assert match.group() == b'yz'
+
 # === findall ===
 # Plain bytes cases from CPython Lib/test/test_re.py::ReTests.test_re_findall.
 subject = b'a:b::c:::d'

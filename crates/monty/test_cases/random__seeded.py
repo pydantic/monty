@@ -148,6 +148,9 @@ assert random.random() == 0.3537754404730722
 assert random.getrandbits(40) == 836072071631
 random.seed(b'bytes')
 assert random.random() == 0.37075677971469856
+assert random.Random(bytearray(b'abc')).random() == random.Random(b'abc').random()
+assert random.sample(bytearray(b'A'), 1) == [65]
+assert random.Random(7).sample(bytearray(b'A'), 1) == [65]
 random.seed('')
 assert random.random() == 0.9602256525641875
 random.seed('hello', version=1)

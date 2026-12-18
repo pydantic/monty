@@ -10,7 +10,7 @@ use crate::{
     exception_private::RunResult,
     heap::{Heap, HeapReader},
     types::{
-        Bytes,
+        ByteArray, Bytes,
         bytes::bytes_repr_fmt,
         str::{InlineStr, string_repr_fmt},
     },
@@ -82,6 +82,16 @@ impl<'a> ReInput<'a> {
         match self {
             Self::Str(s) => Self::Str(&s[start..end]),
             Self::Bytes(b) => Self::Bytes(&b[start..end]),
+        }
+    }
+
+    /// A result spanning the original subject can reuse immutable storage.
+    /// A bytearray must produce an independent bytes object.
+    pub(crate) fn unchanged_result(self, subject: &Value, heap: &HeapReader<'_>) -> RunResult<Value> {
+        if subject.get_as::<ByteArray>(heap).is_some() {
+            self.to_value(heap)
+        } else {
+            Ok(subject.clone_with_heap(heap))
         }
     }
 

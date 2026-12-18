@@ -11,7 +11,7 @@ use monty_macros::pyattrs;
 pub use monty_types::{bytes_repr, bytes_repr_fmt};
 use num_traits::ToPrimitive;
 pub(super) use search::contains_subsequence;
-pub(super) use sequence::{ByteSequence, byte_value, copy_buffer, fill_repeated};
+pub(super) use sequence::{ByteSequence, byte_value, fill_repeated};
 
 use super::{LazyHeapSet, PyTrait, Type, TypeRef};
 use crate::{
@@ -23,7 +23,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
     hash::{HashValue, hash_python_bytes},
-    heap::{DropGuard, Heap, HeapId, HeapItem, HeapObjectRead, heap_read_ref_as_field},
+    heap::{DropGuard, Heap, HeapId, HeapItem, HeapObjectRead, HeapReader, heap_read_ref_as_field},
     identity::Identity,
     intern::{BytesId, StaticStrings},
     modules::ModuleFunctions,
@@ -38,6 +38,12 @@ use crate::{
 
 /// Bytes scanned between `check_time()` polls.
 const SCAN_CHUNK: usize = 64 * 1024;
+
+/// Budgets a copy while its source is still live.
+pub(crate) fn copy_buffer(bytes: &[u8], heap: &HeapReader<'_>) -> RunResult<Vec<u8>> {
+    heap.tracker().check_allocation(bytes.len())?;
+    Ok(bytes.to_vec())
+}
 
 /// Heap bytes cache their hash only for the lifetime of the running interpreter.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -743,8 +749,8 @@ pub(super) fn bytes_maketrans(args: ArgValues, vm: &mut VM<'_>) -> RunResult<Cal
     defer_drop!(frm_val, vm);
     defer_drop!(to_val, vm);
 
-    let frm = frm_val.try_as_bytes(vm)?;
-    let to = to_val.try_as_bytes(vm)?;
+    let frm = frm_val.try_as_buffer(vm)?;
+    let to = to_val.try_as_buffer(vm)?;
 
     if frm.len() != to.len() {
         return Err(ExcType::value_error("maketrans arguments must have same length"));

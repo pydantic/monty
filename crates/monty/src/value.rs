@@ -32,6 +32,7 @@ use crate::{
     types::{
         ByteArray, Bytes, BytesIterator, CmpOrder, Complex, HeapStr, LazyHeapSet, LongInt, Property, PyTrait, Tuple,
         Type, TypeRef,
+        bytearray::{self, BufferExport},
         bytes::PyBytes,
         decimal,
         instance::{class_defines, instance_getattr, instance_str, instance_user_eq, subclass_overrides},
@@ -2056,10 +2057,16 @@ impl Value {
         }
     }
 
-    /// Borrows a bytes argument or raises the buffer protocol's type error.
-    pub(crate) fn try_as_bytes<'a>(&self, vm: &'a VM<'_>) -> RunResult<&'a [u8]> {
+    /// Borrows a bytes-like argument or raises the buffer protocol's type error.
+    pub(crate) fn try_as_buffer<'a>(&self, vm: &'a VM<'_>) -> RunResult<&'a [u8]> {
         self.as_buffer(vm)
             .ok_or_else(|| ExcType::type_error_bytes_like(self.py_type_name(vm)))
+    }
+
+    /// Validate the buffer before a callback and prevent mutable storage from resizing until the guard drops.
+    pub(crate) fn export_buffer<'h>(&self, vm: &mut VM<'h>) -> RunResult<Option<BufferExport<'h>>> {
+        self.try_as_buffer(vm)?;
+        Ok(self.ref_id().and_then(|id| bytearray::export_buffer(id, vm)))
     }
 
     /// Borrows string contents without allocating, or returns `None` for non-strings.

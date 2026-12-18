@@ -21,9 +21,7 @@ use crate::{
     intern::StaticStrings,
     modules::{
         ModuleFunctions,
-        base64::{
-            DecoderInput, b64_decode, b64_encode_reserving, binascii_error, decode_input_described, export_binary_input,
-        },
+        base64::{DecoderInput, b64_decode, b64_encode_reserving, binascii_error, decode_input_described},
     },
     py_value::PyValue,
     resource_checks::check_estimated_size,
@@ -137,13 +135,12 @@ fn call_hexlify(vm: &mut VM<'_>, args: ArgValues, name: &str) -> RunResult<Value
     };
     defer_drop!(data, vm);
     defer_drop!(sep, vm);
-
     defer_drop!(bytes_per_sep, vm);
-    let export = export_binary_input(data, vm)?;
+    let export = data.export_buffer(vm)?;
     defer_drop!(export, vm);
     let bytes_per_sep = bytes_per_sep.as_int_with_overflow(vm, ExcType::overflow_c_ssize_t)?;
     let separator = hex_separator(sep.as_ref(), vm)?;
-    let encoded = hex_encode(data.try_as_bytes(vm)?, separator, bytes_per_sep, vm.heap.tracker())?;
+    let encoded = hex_encode(data.try_as_buffer(vm)?, separator, bytes_per_sep, vm.heap.tracker())?;
     Ok(Bytes::allocate(encoded, vm.heap))
 }
 
@@ -172,10 +169,10 @@ fn call_b2a_base64(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(data, vm);
     defer_drop!(newline, vm);
 
-    let export = export_binary_input(data, vm)?;
+    let export = data.export_buffer(vm)?;
     defer_drop!(export, vm);
     let newline = newline.py_bool_sync(vm)?;
-    let mut encoded = b64_encode_reserving(data.try_as_bytes(vm)?, usize::from(newline), vm.heap.tracker())?;
+    let mut encoded = b64_encode_reserving(data.try_as_buffer(vm)?, usize::from(newline), vm.heap.tracker())?;
     if newline {
         encoded.push(b'\n');
     }
@@ -203,7 +200,7 @@ fn call_crc32(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let Crc32Args { data, crc } = Crc32Args::from_args(args, vm)?;
     defer_drop!(data, vm);
     defer_drop!(crc, vm);
-    let export = export_binary_input(data, vm)?;
+    let export = data.export_buffer(vm)?;
     defer_drop!(export, vm);
 
     // CPython converts `crc` with the `I` format, which takes any int modulo
@@ -212,7 +209,7 @@ fn call_crc32(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         None => 0,
         Some(value) => wrapping_u32(value, vm)?,
     };
-    let checksum = crc32(data.try_as_bytes(vm)?, seed);
+    let checksum = crc32(data.try_as_buffer(vm)?, seed);
     Ok(Value::Int(i64::from(checksum)))
 }
 
@@ -222,13 +219,13 @@ fn call_crc_hqx(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let CrcHqxArgs { data, crc } = CrcHqxArgs::from_args(args, vm)?;
     defer_drop!(data, vm);
     defer_drop!(crc, vm);
-    let export = export_binary_input(data, vm)?;
+    let export = data.export_buffer(vm)?;
     defer_drop!(export, vm);
 
     // The `I` format takes the seed modulo 2**32, then the body narrows it to
     // the 16 bits the register holds — so `-1` and `0xffff` seed alike.
     let seed = u16::try_from(wrapping_u32(crc, vm)? & 0xffff).expect("masked below 2**16");
-    let checksum = crc_hqx(data.try_as_bytes(vm)?, seed);
+    let checksum = crc_hqx(data.try_as_buffer(vm)?, seed);
     Ok(Value::Int(i64::from(checksum)))
 }
 
@@ -239,10 +236,10 @@ fn call_b2a_uu(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(data, vm);
     defer_drop!(backtick, vm);
 
-    let export = export_binary_input(data, vm)?;
+    let export = data.export_buffer(vm)?;
     defer_drop!(export, vm);
     let backtick = backtick.py_bool_sync(vm)?;
-    let encoded = uu_encode(data.try_as_bytes(vm)?, backtick)?;
+    let encoded = uu_encode(data.try_as_buffer(vm)?, backtick)?;
     Ok(Bytes::allocate(encoded, vm.heap))
 }
 
@@ -272,14 +269,14 @@ fn call_b2a_qp(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(istext, vm);
     defer_drop!(header, vm);
 
-    let export = export_binary_input(data, vm)?;
+    let export = data.export_buffer(vm)?;
     defer_drop!(export, vm);
     let options = QpOptions {
         quotetabs: quotetabs.py_bool_sync(vm)?,
         istext: istext.py_bool_sync(vm)?,
         header: header.py_bool_sync(vm)?,
     };
-    let encoded = qp_encode(data.try_as_bytes(vm)?, options, vm.heap.tracker())?;
+    let encoded = qp_encode(data.try_as_buffer(vm)?, options, vm.heap.tracker())?;
     Ok(Bytes::allocate(encoded, vm.heap))
 }
 

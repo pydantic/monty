@@ -31,7 +31,7 @@ use crate::{
     types::{
         ByteArray, Bytes, Module, PyTrait,
         bytearray::{BufferExport, export_buffer},
-        bytes::{PyBytes, bytes_repr},
+        bytes::{PyBytes, bytes_repr, copy_buffer},
         str::PyStr,
     },
     value::Value,
@@ -200,7 +200,7 @@ fn call_b64encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
                 .ok_or_else(|| ExcType::type_error(format!("can't concat {} to bytes", altchars.py_type_name(vm))))?,
         )
     };
-    let mut encoded = b64_encode(s.try_as_bytes(vm)?, vm.heap.tracker())?;
+    let mut encoded = b64_encode(s.try_as_buffer(vm)?, vm.heap.tracker())?;
     if let Some(alt) = alt {
         translate(&mut encoded, b"+/", alt);
     }
@@ -222,11 +222,16 @@ fn call_b64decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         None
     } else {
         let bytes = decode_input(altchars, vm)?;
-        Some(
-            bytes
-                .try_into()
-                .map_err(|_| ExcType::value_error(format!("invalid altchars: {}", bytes_repr(bytes))))?,
-        )
+        let Ok(pair) = bytes.try_into() else {
+            // CPython converts ASCII strings to bytes but keeps bytearray arguments intact.
+            let repr = if altchars.is_str(vm.heap) {
+                bytes_repr(bytes)
+            } else {
+                altchars.py_repr_string(vm)?
+            };
+            return Err(ExcType::value_error(format!("invalid altchars: {repr}")));
+        };
+        Some(pair)
     };
     let input = if alt.is_some() {
         input.snapshot_mutable(vm)?
@@ -245,7 +250,7 @@ fn call_b64decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 fn call_standard_b64encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let StandardB64EncodeArgs { s } = StandardB64EncodeArgs::from_args(args, vm)?;
     defer_drop!(s, vm);
-    let encoded = b64_encode(s.try_as_bytes(vm)?, vm.heap.tracker())?;
+    let encoded = b64_encode(s.try_as_buffer(vm)?, vm.heap.tracker())?;
     Ok(Bytes::allocate(encoded, vm.heap))
 }
 
@@ -263,10 +268,10 @@ fn call_urlsafe_b64encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> 
     let UrlsafeB64EncodeArgs { s, padded } = UrlsafeB64EncodeArgs::from_args(args, vm)?;
     defer_drop!(s, vm);
     defer_drop!(padded, vm);
-    let export = export_binary_input(s, vm)?;
+    let export = s.export_buffer(vm)?;
     defer_drop!(export, vm);
     let padded = padded.py_bool_sync(vm)?;
-    let data = s.try_as_bytes(vm)?;
+    let data = s.try_as_buffer(vm)?;
     let mut encoded = b64_encode(data, vm.heap.tracker())?;
     if !padded && data.len() % 3 != 0 {
         encoded.truncate(encoded.len() - (3 - data.len() % 3));
@@ -290,7 +295,7 @@ fn call_urlsafe_b64decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> 
 fn call_b32encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let B32EncodeArgs { s } = B32EncodeArgs::from_args(args, vm)?;
     defer_drop!(s, vm);
-    let encoded = b32_encode(s.try_as_bytes(vm)?, B32_ALPHABET, vm.heap.tracker())?;
+    let encoded = b32_encode(s.try_as_buffer(vm)?, B32_ALPHABET, vm.heap.tracker())?;
     Ok(Bytes::allocate(encoded, vm.heap))
 }
 
@@ -327,7 +332,7 @@ fn call_b32decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 fn call_b32hexencode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let B32HexEncodeArgs { s } = B32HexEncodeArgs::from_args(args, vm)?;
     defer_drop!(s, vm);
-    let encoded = b32_encode(s.try_as_bytes(vm)?, B32HEX_ALPHABET, vm.heap.tracker())?;
+    let encoded = b32_encode(s.try_as_buffer(vm)?, B32HEX_ALPHABET, vm.heap.tracker())?;
     Ok(Bytes::allocate(encoded, vm.heap))
 }
 
@@ -348,7 +353,7 @@ fn call_b32hexdecode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 fn call_b16encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let B16EncodeArgs { s } = B16EncodeArgs::from_args(args, vm)?;
     defer_drop!(s, vm);
-    let encoded = b16_encode(s.try_as_bytes(vm)?, vm.heap.tracker())?;
+    let encoded = b16_encode(s.try_as_buffer(vm)?, vm.heap.tracker())?;
     Ok(Bytes::allocate(encoded, vm.heap))
 }
 
@@ -410,10 +415,10 @@ fn call_b85encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(b, vm);
     defer_drop!(pad, vm);
 
-    let export = export_binary_input(b, vm)?;
+    let export = b.export_buffer(vm)?;
     defer_drop!(export, vm);
     let pad = pad.py_bool_sync(vm)?;
-    let encoded = b85_encode(b.try_as_bytes(vm)?, B85_ALPHABET, pad, vm.heap.tracker())?;
+    let encoded = b85_encode(b.try_as_buffer(vm)?, B85_ALPHABET, pad, vm.heap.tracker())?;
     Ok(Bytes::allocate(encoded, vm.heap))
 }
 
@@ -434,7 +439,7 @@ fn call_z85encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let Z85EncodeArgs { s } = Z85EncodeArgs::from_args(args, vm)?;
     defer_drop!(s, vm);
 
-    let encoded = b85_encode(s.try_as_bytes(vm)?, Z85_ALPHABET, false, vm.heap.tracker())?;
+    let encoded = b85_encode(s.try_as_buffer(vm)?, Z85_ALPHABET, false, vm.heap.tracker())?;
     Ok(Bytes::allocate(encoded, vm.heap))
 }
 
@@ -469,7 +474,7 @@ fn call_a85encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(pad, vm);
     defer_drop!(adobe, vm);
 
-    let export = export_binary_input(b, vm)?;
+    let export = b.export_buffer(vm)?;
     defer_drop!(export, vm);
     let fold = foldspaces.py_bool_sync(vm)?;
     let width = a85_width(wrapcol, vm)?;
@@ -480,7 +485,7 @@ fn call_a85encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     } else {
         0
     };
-    let mut encoded = a85_encode(b.try_as_bytes(vm)?, keep_padding, fold, framing, vm.heap.tracker())?;
+    let mut encoded = a85_encode(b.try_as_buffer(vm)?, keep_padding, fold, framing, vm.heap.tracker())?;
 
     if adobe {
         encoded.splice(0..0, *A85_ADOBE_START);
@@ -518,7 +523,7 @@ fn call_a85decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let adobe = adobe.py_bool_sync(vm)?;
     let ignorechars = ignorechars
         .as_ref()
-        .map_or(Ok(&b" \t\n\r\x0b"[..]), |value| value.try_as_bytes(vm))?;
+        .map_or(Ok(&b" \t\n\r\x0b"[..]), |value| value.try_as_buffer(vm))?;
     let data = input.as_slice(vm);
     let data = &data[a85_body_range(data, adobe)?];
     let capacity = a85_decoded_size(data, fold);
@@ -1221,12 +1226,6 @@ fn translate(data: &mut [u8], from: &[u8], to: &[u8]) {
     }
 }
 
-/// Validate before converting other arguments, blocking resizes but allowing in-place writes.
-pub(super) fn export_binary_input<'h>(value: &Value, vm: &mut VM<'h>) -> RunResult<Option<BufferExport<'h>>> {
-    value.try_as_bytes(vm)?;
-    Ok(value.ref_id().and_then(|id| export_buffer(id, vm)))
-}
-
 /// Keeps the input available across conversions that can call Python.
 pub(super) enum DecoderInput<'h> {
     Bytes(PyBytes<'h>),
@@ -1263,9 +1262,7 @@ impl<'h> DecoderInput<'h> {
     /// CPython's translation or slicing step takes a copy before later flag conversions.
     fn snapshot_mutable(self, vm: &VM<'h>) -> RunResult<Self> {
         if let Self::Mutable(bytes) = self {
-            let bytes = bytes.get(vm.heap).as_slice();
-            vm.heap.tracker().check_allocation(bytes.len())?;
-            Ok(Self::Copied(bytes.to_vec()))
+            Ok(Self::Copied(copy_buffer(bytes.get(vm.heap).as_slice(), vm.heap)?))
         } else {
             Ok(self)
         }

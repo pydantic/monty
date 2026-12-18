@@ -279,10 +279,7 @@ impl RePattern {
         vm: &VM<'_>,
     ) -> RunResult<SubStep> {
         if is_callable_repl(repl, vm) {
-            if count.is_none() && subject.get_as::<super::ByteArray>(vm.heap).is_some() {
-                return self.subject_input(subject, vm)?.to_value(vm.heap).map(SubStep::Done);
-            }
-            self.sub_parts(subject, count, vm).map(SubStep::CallRepl)
+            self.sub_parts(subject, count, vm)
         } else {
             self.sub(repl, subject, count, vm).map(SubStep::Done)
         }
@@ -297,11 +294,7 @@ impl RePattern {
         let replacement = Replacement::parse(repl, &self.compiled, tracker)?;
         let text = self.subject_input(subject, vm)?;
         let Some(count) = count else {
-            return if subject.get_as::<super::ByteArray>(heap).is_some() {
-                text.to_value(heap)
-            } else {
-                Ok(subject.clone_with_heap(heap))
-            };
+            return text.unchanged_result(subject, heap);
         };
         let limit = if count == 0 { usize::MAX } else { count };
         let bytes = text.as_bytes();
@@ -324,8 +317,8 @@ impl RePattern {
         }
         if let Some(index) = mixed_at {
             Err(sub_join_error(text.is_bytes(), index))
-        } else if last_end == 0 && output.is_empty() && subject.get_as::<super::ByteArray>(heap).is_none() {
-            Ok(subject.clone_with_heap(heap))
+        } else if last_end == 0 && output.is_empty() {
+            text.unchanged_result(subject, heap)
         } else {
             output.push_slice(&bytes[last_end..])?;
             Ok(text.output_value(output.finish(), heap))
@@ -383,15 +376,12 @@ impl RePattern {
         Ok(List::allocate(results, heap))
     }
 
-    /// The matches `sub` with a callable `repl` replaces, at most `count` (0 for all), as the list
-    /// `[text, match, text, ..., match, text]`: the subject's text between them alternating with
-    /// the matches, for the frozen loop in `modules::re` to call `repl` on each match.
-    ///
-    /// Returns `None` for a negative count, after checking the subject's type.
-    fn sub_parts(&self, subject: &Value, count: Option<usize>, vm: &VM<'_>) -> RunResult<Option<Value>> {
+    /// Build alternating text and match objects for the frozen replacement loop.
+    /// A negative count still validates the subject but skips the callback.
+    fn sub_parts(&self, subject: &Value, count: Option<usize>, vm: &VM<'_>) -> RunResult<SubStep> {
         let text = self.subject_input(subject, vm)?;
         let Some(count) = count else {
-            return Ok(None);
+            return text.unchanged_result(subject, vm.heap).map(SubStep::Done);
         };
         let heap = &*vm.heap;
         let limit = if count == 0 { usize::MAX } else { count };
@@ -410,7 +400,7 @@ impl RePattern {
             last_end = end;
         }
         parts.push(text.slice(last_end, text.len()).copy_value(heap));
-        Ok(Some(List::allocate(parts, heap)))
+        Ok(SubStep::CallRepl(List::allocate(parts, heap)))
     }
 
     /// Finds up to `limit` matches, returning each one's capture spans in one flat buffer.
@@ -981,7 +971,7 @@ impl<'heap> PyAttrs<'heap> for PyRePatternImpl {
         let count = extract_count(count_val, vm)?;
         let pattern = pattern.get(vm.heap);
         let step = pattern.sub_step(repl_val, string_val, count, vm)?;
-        finish_sub(step, repl_val, string_val, vm)
+        finish_sub(step, repl_val, vm)
     }
 
     /// Handles `pattern.split(string, maxsplit=0)` argument extraction and dispatch.

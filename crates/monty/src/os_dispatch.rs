@@ -44,7 +44,7 @@ use crate::{
         random::RandomRetry,
         time::ClockReading,
     },
-    types::{Path, Type, dir_scan::ScanEffect, file::FileName, random::RandomTarget},
+    types::{Path, Type, bytes::copy_buffer, dir_scan::ScanEffect, file::FileName, random::RandomTarget},
     value::Value,
     virtual_path::posix_join,
 };
@@ -733,19 +733,16 @@ fn extract_bytes_data(
 ) -> RunResult<PathBytesDataArgs> {
     let data = arg_or_missing_data(method, args, vm.heap)?;
     defer_drop!(data, vm);
-    match data.as_buffer(vm) {
-        Some(bytes) => {
-            vm.heap.tracker().check_allocation(bytes.len())?;
-            Ok(PathBytesDataArgs {
-                path,
-                data: bytes.to_vec(),
-            })
-        }
-        None => Err(ExcType::type_error(format!(
+    let bytes = data.as_buffer(vm).ok_or_else(|| {
+        ExcType::type_error(format!(
             "memoryview: a bytes-like object is required, not '{}'",
             data.py_type_name(vm)
-        ))),
-    }
+        ))
+    })?;
+    Ok(PathBytesDataArgs {
+        path,
+        data: copy_buffer(bytes, vm.heap)?,
+    })
 }
 
 /// Path.mkdir binds a receiver slot so arity errors include self.

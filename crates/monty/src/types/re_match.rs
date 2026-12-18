@@ -164,8 +164,8 @@ impl ReMatch {
         (start, end): (usize, usize),
         heap: &HeapReader<'_>,
     ) -> RunResult<Value> {
-        if start == 0 && end == subject.len() && self.subject.get_as::<super::ByteArray>(heap).is_none() {
-            Ok(self.subject.clone_with_heap(heap))
+        if start == 0 && end == subject.len() {
+            subject.unchanged_result(&self.subject, heap)
         } else {
             Self::capture_slice(subject, start, end).to_value(heap)
         }

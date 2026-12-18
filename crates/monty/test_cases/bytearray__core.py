@@ -1,7 +1,3 @@
-import base64
-import hashlib
-import json
-import random
 from copy import copy, deepcopy
 
 # === Mixed operations and result types ===
@@ -18,11 +14,7 @@ assert bytearray('é', 'latin-1') == b'\xe9'
 assert repr(bytearray(b"'")) == 'bytearray(b"\'")'
 assert type(iter(a)).__name__ == 'bytearray_iterator'
 
-# === Standard library and formatting ===
-assert base64.b64encode(bytearray(b'abc')) == b'YWJj'
-assert hashlib.sha256(bytearray(b'abc')).hexdigest() == hashlib.sha256(b'abc').hexdigest()
-assert json.loads(bytearray(b'{"x":1}')) == {'x': 1}
-assert random.Random(bytearray(b'abc')).random() == random.Random(b'abc').random()
+# === Formatting ===
 assert b'%b' % bytearray(b'ok') == b'ok'
 assert bytearray(b'%b') % b'ok' == bytearray(b'ok')
 
@@ -54,6 +46,14 @@ assert data == b'abc'
 assert append.__name__ == 'append' and append.__self__ is data
 assert list(map(data.count, [97, 98, 120])) == [1, 1, 0]
 assert getattr(data, 'upper')() == b'ABC'
+for decode in [bytearray.fromhex, bytearray().fromhex]:
+    result = list(map(decode, ['61', '62']))
+    assert result == [b'a', b'b']
+    assert all(type(item) is bytearray for item in result)
+table = bytearray.maketrans
+assert table is bytearray().maketrans
+assert table.__self__ is None
+assert table(b'a', b'b')[97] == 98
 try:
     bytearray.append([], 1)
 except TypeError:

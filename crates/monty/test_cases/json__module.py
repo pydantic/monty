@@ -13,6 +13,7 @@ assert json.loads('{"a": 1, "b": [true, null]}') == {
 }
 
 # === loads bytes and unicode ===
+assert json.loads(bytearray(b'{"x":1}')) == {'x': 1}
 assert json.loads(b'{"a":[1,true,null]}') == {'a': [1, True, None]}
 assert json.loads(b'1.5') == 1.5
 assert json.loads(b'"hello"') == 'hello'
