@@ -46,20 +46,22 @@ fn resolve_name_lookups(mut progress: RunProgress) -> Result<RunProgress, MontyE
 /// An exhausted iterator dumped on a 64-bit host must still fit a wasm32 index.
 #[test]
 fn exhausted_bytes_iterator_keeps_its_position() {
-    let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
-    repl.feed_run(
-        "it = iter(b'abc')\nlist(it)\nassert next(it, None) is None",
-        vec![],
-        PrintWriter::Disabled,
-    )
-    .unwrap();
-    let state = to_value(&repl).unwrap();
-    let index = state["heap"]["entries"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find_map(|entry| entry["D"]["BytesIterator"]["index"].as_u64());
-    assert_eq!(index, Some(3));
+    for source in ["b'abc'", "bytearray(b'abc')"] {
+        let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+        repl.feed_run(
+            &format!("a = {source}\nit = iter(a)\nassert list(it) == [97, 98, 99]\nassert next(it, None) is None"),
+            vec![],
+            PrintWriter::Disabled,
+        )
+        .unwrap();
+        let state = to_value(&repl).unwrap();
+        let index = state["heap"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|entry| entry["D"]["BytesIterator"]["index"].as_u64());
+        assert_eq!(index, Some(3), "{source}");
+    }
 }
 
 // === MontyRun round-trip tests ===

@@ -713,6 +713,7 @@ fn external_function_as_itertools_callable_raises_not_implemented() {
 fn class_with_native_base_raises_type_error() {
     for (code, base) in [
         ("type('A', (int,), {})", "int"),
+        ("class B(bytearray):\n    pass", "bytearray"),
         ("class E(ValueError):\n    pass", "ValueError"),
     ] {
         let mut ex = MontyRun::new(code.to_owned(), "test.py", vec![], CompileOptions::default()).unwrap();

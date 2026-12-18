@@ -671,7 +671,7 @@ impl<'h> HeapReadMut<'h, Dict> {
             let value = value.clone_with_heap(vm.heap);
             let dict = self.get_mut(vm.heap);
             dict.contains_refs |= matches!(value, Value::Ref(_));
-            std::mem::replace(&mut dict.table.entry_mut(slot).value, value).drop_with(vm);
+            mem::replace(&mut dict.table.entry_mut(slot).value, value).drop_with(vm);
         }
         Ok(())
     }

@@ -579,7 +579,6 @@ impl MontyRepl {
     /// with the compiler's global-name map.
     fn ensure_globals_size(&mut self, size: usize) {
         if self.state.globals.len() < size {
-            // drop-lint: ignore call &mut std::vec::Vec<value::Value> — The length check permits growth only.
             self.state.globals.resize_with(size, || Value::Undefined);
         }
     }

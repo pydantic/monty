@@ -398,7 +398,7 @@ mod tests {
             .collect();
         assert_eq!(
             variant_name_fingerprint(&type_names),
-            0x8f86_e645_ddee_ae2d,
+            0x47df_c1b5_bd8d_bf46,
             "Type variants changed for dump version {DUMP_VERSION}, actual: {}",
             grouped_hex(variant_name_fingerprint(&type_names))
         );

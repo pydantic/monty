@@ -13,7 +13,7 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     hash::{HashValue, identity_hash},
-    heap::{DropGuard, DropWithContext, HeapId, HeapItem, HeapObjectRead},
+    heap::{ContainsHeap, DropGuard, DropWithContext, HeapId, HeapItem, HeapObjectRead},
     py_attrs::PyAttrs,
     py_value::PyValue,
     resource_checks::check_estimated_size,
@@ -68,6 +68,14 @@ pub(crate) enum SequenceIterator {
     Active { source: HeapId, index: i64 },
     /// After `IndexError` or `StopIteration`, release the sequence and never call `__getitem__` again.
     Exhausted,
+}
+
+impl<C: ContainsHeap> DropWithContext<C> for SequenceIterator {
+    fn drop_with(self, ctx: &mut C) {
+        if let Self::Active { source, .. } = self {
+            ctx.dec_ref(source);
+        }
+    }
 }
 
 impl SequenceIterator {
@@ -143,15 +151,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, SequenceIterator> {
             Err(error) if error.is_catchable(ExcType::IndexError) || error.is_stop_iteration() => {
                 // Only the first call to observe exhaustion owns the reference to release.
                 let previous = mem::replace(self.get_mut(vm.heap), SequenceIterator::Exhausted);
-                if let SequenceIterator::Active { source, .. } = previous {
-                    Value::Ref(source).drop_with(vm);
-                }
+                previous.drop_with(vm);
                 Ok(None)
             }
             // Other exceptions propagate without advancing the index.
             Err(error) => Err(error),
         }
-        // drop-lint: ignore drop types::iter::SequenceIterator -- TODO triage
     }
 }
 

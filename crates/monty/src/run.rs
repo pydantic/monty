@@ -373,7 +373,6 @@ impl Executor {
         source_nesting_exception(&code, script_name, options.source_scan_threshold)?;
         let mut interns = Interns::new(&code);
         let mut globals = NameMap::new();
-        // drop-lint: ignore call intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
         let (module_code, _) = compile_module_source(
             &code,
             script_name,
@@ -429,7 +428,6 @@ impl Executor {
 
         // Preparation assigns provisional global slots alongside the private intern IDs.
         let globals_len = globals.len();
-        // drop-lint: ignore call intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
         let compiled = compile_module_source(
             &code,
             script_name,
@@ -496,14 +494,12 @@ impl Executor {
             format!("{name}(...)")
         };
         let mut overlay = CompileInterns::new(interns);
-        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
         let filename = overlay.intern(script_name);
         let range = CodeRange {
             filename,
             start_byte: 0,
             end_byte: u32::try_from(code.len()).unwrap_or(u32::MAX),
         };
-        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
         let args_name_id = overlay.intern(CALL_ARGS_NAME);
         let args_slot = existing_globals
             .ensure_slot(args_name_id, range)
@@ -527,7 +523,6 @@ impl Executor {
 
         // A callable bound to `exec` / `eval` inherits the session's `__future__` state from this frame.
         let module_code = builder.build().with_future_annotations(session.future_annotations);
-        // drop-lint: ignore call intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
         overlay.commit();
         let tables = SessionTables {
             global_names: existing_globals,
@@ -894,24 +889,21 @@ fn compile_module_source(
     let input_names = input_names.into_iter();
     let mut input_slots = Vec::with_capacity(input_names.size_hint().0);
     for name in input_names {
-        // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
         let name_id = interns.intern(name.as_ref());
         let slot = globals
             .ensure_slot(name_id, CodeRange::default())
             .map_err(|e| e.into_python_exc(script_name, code))?;
         input_slots.push(slot);
     }
-    // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
     let parsed = parse_with_interner(code, script_name, &mut interns, future_annotations)
         .map_err(|e| e.into_python_exc(script_name, code))?;
     let nodes = prepare_with_existing_names(parsed.nodes, &interns, globals)
         .map_err(|e| e.into_python_exc(script_name, code))?;
-    // drop-lint: ignore call &mut intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
     let module_code = Compiler::compile_module(&nodes, &mut interns, globals, options, parsed.future_annotations)
         .map_err(|e| e.into_python_exc(script_name, code))?;
-    // drop-lint: ignore call intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
     interns.commit();
     Ok((module_code, input_slots))
+    // drop-lint: ignore drop CompileInterns<'_> — Rejected code has only immediate constants.
 }
 
 /// Check if input names are valid Python identifiers.

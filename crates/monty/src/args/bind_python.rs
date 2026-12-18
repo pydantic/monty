@@ -327,7 +327,6 @@ impl Signature {
         // `Undefined` is internal-only, so each namespace slot also records whether
         // its parameter was bound. Layout: [pos_args][args][*args?][kwargs][**kwargs?]
         let var_args_offset = usize::from(self.var_args.is_some());
-        // drop-lint: ignore call &mut std::vec::Vec<value::Value> — TODO: triage refcount finding.
         namespace.resize_with(namespace.len() + self.total_slots(), || Value::Undefined);
 
         // 1. Bind positional args to pos_args, then args

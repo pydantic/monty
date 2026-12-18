@@ -69,8 +69,12 @@ impl<'h> ListBuilder<'h> {
         self.items.as_mut_slice().reverse();
     }
 
+    pub(crate) fn into_vec(self) -> Vec<Value> {
+        self.items.into_vec()
+    }
+
     pub(crate) fn finish(self, heap: &HeapReader<'h>) -> Value {
-        List::allocate(self.items.into_vec(), heap)
+        List::allocate(self.into_vec(), heap)
     }
 }
 
@@ -247,7 +251,6 @@ impl<'h> HeapReadMut<'h, List> {
             let list = self.get_mut(vm.heap);
             list.contains_refs |= items.iter().any(|item| matches!(item, Value::Ref(_)));
             let start = usize::try_from(start).expect("positive slice start is non-negative");
-            // drop-lint: ignore call &mut std::vec::Vec<value::Value> — TODO: triage refcount finding.
             // drop-lint: ignore call std::vec::Drain<'_, value::Value> — TODO: triage refcount finding.
             let removed: Vec<Value> = list.items.splice(start..start + count, items.drain(..)).collect();
             removed.drop_with(vm);
@@ -1374,7 +1377,7 @@ items";
             assert!(matches!(list.items.as_slice(), [Value::Int(1), Value::Int(2)]));
             assert!(!list.contains_refs);
         });
-        state.clear_heap_values(&mut heap);
+        state.drop_with(&mut heap);
     }
 
     /// Creates a heap with a list and a LongInt index, bypassing into_value() demotion.

@@ -991,7 +991,6 @@ impl<'h> VM<'h> {
 
         let callable = self.stack.remove(callable_index);
         debug_assert_exact_callable(&callable, func_id);
-        // drop-lint: ignore call &mut std::vec::Vec<value::Value> — TODO: triage refcount finding.
         self.stack
             .resize_with(callable_index + namespace_size, || Value::Undefined);
 
@@ -1045,7 +1044,6 @@ impl<'h> VM<'h> {
         assert!(namespace_size >= N, "frozen function has too few local slots");
         let stack_base = vm.stack.len();
         vm.stack.extend(args);
-        // drop-lint: ignore call &mut std::vec::Vec<value::Value> — The N appended arguments fit in namespace_size.
         vm.stack.resize_with(stack_base + namespace_size, || Value::Undefined);
         let frame = CallFrame::new_function(
             &func.code,
@@ -1245,7 +1243,6 @@ impl<'h> VM<'h> {
     /// (which always passes an empty `cells` slice, since it only applies when
     /// `cell_var_slots`/`free_var_slots` are both empty).
     fn install_closure_cells(&mut self, func: &Function, cells: &[HeapId], namespace: &mut Vec<Value>) {
-        // drop-lint: ignore call &mut std::vec::Vec<value::Value> — TODO: triage refcount finding.
         namespace.resize_with(func.namespace_size, || Value::Undefined);
 
         for (i, &slot) in func.cell_var_slots.iter().enumerate() {

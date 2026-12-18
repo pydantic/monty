@@ -1422,7 +1422,7 @@ fn assert_memory_error(code: &str, max_memory: u64) {
 }
 
 // Enough for one 16 MiB buffer or two 8 MiB buffers, but no extra copy.
-const BYTES_LIMIT: u64 = 24 * 1024 * 1024;
+const BYTEARRAY_LIMIT: u64 = 24 * 1024 * 1024;
 
 /// A resource failure in __index__ must propagate through membership's buffer fallback.
 #[test]
@@ -1454,30 +1454,160 @@ fn bytes_join_streams_iterators() {
 }
 
 #[test]
-fn bytes_decoding_respects_memory_limits() {
-    for operation in ["a.decode()", "str(a, 'utf-8')", "a.decode('ascii')"] {
-        assert_memory_error(&format!("a = bytes(16 * 1024 * 1024)\n{operation}"), BYTES_LIMIT);
+fn bytearray_hex_respects_memory_limits() {
+    for constructor in ["bytes", "bytearray"] {
+        let mut child = ChildProc::with_memory_limit(BYTEARRAY_LIMIT);
+        assert_eq!(
+            child.feed_complete(&format!("a = {constructor}(4 * 1024 * 1024)\nlen(a.hex())")),
+            MontyObject::int(8 * 1024 * 1024),
+        );
+        assert_eq!(
+            child.feed_complete("len(a.hex('-'))"),
+            MontyObject::int(12 * 1024 * 1024 - 1),
+        );
+        let (_, event) = child.feed(&format!("a = None\na = {constructor}(9 * 1024 * 1024)\na.hex()"));
+        assert_eq!(expect_error(event).exc_type, "MemoryError");
+        assert_eq!(child.feed_complete("1 + 1"), MontyObject::int(2));
+        child.shutdown();
     }
+}
 
-    // The source and initial reservation fit together. Substituting invalid units
-    // grows the result beyond the budget while the original buffer is still live.
-    let mut child = ChildProc::with_memory_limit(4 * 1024 * 1024);
-    child.feed_complete("a = bytes(b'\\xff') * 1_200_000");
-    for code in [
-        "a.decode(errors='replace')",
-        "str(a, 'ascii', 'backslashreplace')",
-        "a.decode('utf-32-le', 'backslashreplace')",
-        "a = bytes(b'\\x00\\xdc') * 600_000\na.decode('utf-16-le', 'backslashreplace')",
-    ] {
-        let (_, event) = child.feed(code);
-        assert_eq!(expect_error(event).exc_type, "MemoryError", "{code}");
-        assert_eq!(child.feed_complete("len(a)"), MontyObject::int(1_200_000));
-    }
+#[test]
+fn bytearray_mutation_with_spare_capacity_needs_no_memory() {
+    let mut child = ChildProc::with_memory_limit(BYTEARRAY_LIMIT);
+    assert_eq!(
+        child.feed_complete(
+            "a = bytearray(16 * 1024 * 1024)\nb = a\na *= 1\na += b''\na.extend(b'')\n\
+             a.resize(len(a))\na[0:1] = b'x'\na[-1:] = b''\na.resize(15 * 1024 * 1024)\n\
+             a.resize(16 * 1024 * 1024)\nassert a is b\nassert a[0] == 120\nlen(a)"
+        ),
+        MontyObject::int(16 * 1024 * 1024),
+    );
     child.shutdown();
 }
 
 #[test]
-fn bytes_encoded_text_respects_memory_limits() {
+fn bytes_methods_borrow_bytearray_arguments() {
+    let mut child = ChildProc::with_memory_limit(BYTEARRAY_LIMIT);
+    child.feed_complete("a = bytearray(16 * 1024 * 1024)");
+    // The argument fits once but cannot be copied, even for an empty haystack.
+    for code in [
+        "b''.find(a) == -1",
+        "b''.rfind(a) == -1",
+        "b''.count(a) == 0",
+        "b''.split(a) == [b'']",
+        "b''.rsplit(a) == [b'']",
+    ] {
+        assert_eq!(child.feed_complete(code), MontyObject::bool(true), "{code}");
+    }
+    for code in ["b''.replace(a, b'x')", "b''.replace(b'x', a)"] {
+        assert_eq!(child.feed_complete(code), MontyObject::bytes(vec![]), "{code}");
+    }
+    // A match requires a separate result buffer while the replacement is still live.
+    let (_, event) = child.feed("b'x'.replace(b'x', a)");
+    assert_eq!(expect_error(event).exc_type, "MemoryError");
+    assert_eq!(child.feed_complete("a.clear()\nlen(a)"), MontyObject::int(0));
+    child.shutdown();
+}
+
+#[test]
+fn bytearray_results_allocate_one_buffer() {
+    for operation in [
+        "a.lower()",
+        "a.upper()",
+        "a[:]",
+        "a[::-1]",
+        "a.strip(b'!')",
+        "a.split(b'!')[0]",
+        "a.rsplit(b'!')[0]",
+        "a.splitlines()[0]",
+        "a.partition(b'!')[0]",
+        "a.rpartition(b'!')[2]",
+        "a.replace(b'!', b'?')",
+        "a.ljust(0)",
+        "a.rjust(0)",
+        "a.center(0)",
+        "a.zfill(0)",
+        "bytearray().join([a])",
+        "bytearray(b'%b') % a",
+    ] {
+        let mut child = ChildProc::with_memory_limit(BYTEARRAY_LIMIT);
+        assert_eq!(
+            child.feed_complete(&format!(
+                "a = bytearray(8 * 1024 * 1024)\nb = {operation}\n\
+                 assert isinstance(b, bytearray)\nb[0] = 1\nassert a[0] == 0\nlen(b)"
+            )),
+            MontyObject::int(8 * 1024 * 1024),
+            "{operation}",
+        );
+        child.shutdown();
+    }
+
+    let mut child = ChildProc::with_memory_limit(BYTEARRAY_LIMIT);
+    assert_eq!(
+        child.feed_complete("text = '00' * (6 * 1024 * 1024)\nlen(bytearray.fromhex(text))"),
+        MontyObject::int(6 * 1024 * 1024),
+    );
+    child.feed_complete("padding = bytearray(7 * 1024 * 1024)");
+    let (_, event) = child.feed("bytearray.fromhex(text)");
+    assert_eq!(expect_error(event).exc_type, "MemoryError");
+    assert_eq!(child.feed_complete("1 + 1"), MontyObject::int(2));
+    child.shutdown();
+}
+
+#[test]
+fn bytearray_percent_operands_respect_memory_limits() {
+    for constructor in ["bytearray", "bytes"] {
+        for template in ["b'%b'", "b'%s'", "bytearray(b'%b')", "bytearray(b'%s')"] {
+            let mut child = ChildProc::with_memory_limit(BYTEARRAY_LIMIT);
+            let (_, event) = child.feed(&format!("a = {constructor}(b'x') * (16 * 1024 * 1024)\n{template} % a"));
+            assert_eq!(expect_error(event).exc_type, "MemoryError", "{constructor}: {template}");
+            assert_eq!(child.feed_complete("1 + 1"), MontyObject::int(2));
+
+            // Precision limits the copied operand even when the full buffer cannot fit twice.
+            for precision in [0, 4] {
+                let template = template.replace('%', &format!("%.{precision}"));
+                assert_eq!(
+                    child.feed_complete(&format!("{template} % a")),
+                    MontyObject::bytes(vec![b'x'; precision]),
+                    "{constructor}: {template}"
+                );
+            }
+            child.shutdown();
+        }
+    }
+}
+
+#[test]
+fn bytes_decoding_respects_memory_limits() {
+    for constructor in ["bytes", "bytearray"] {
+        for operation in ["a.decode()", "str(a, 'utf-8')", "a.decode('ascii')"] {
+            assert_memory_error(
+                &format!("a = {constructor}(16 * 1024 * 1024)\n{operation}"),
+                BYTEARRAY_LIMIT,
+            );
+        }
+
+        // The source and initial reservation fit together. Substituting invalid units
+        // grows the result beyond the budget while the original buffer is still live.
+        let mut child = ChildProc::with_memory_limit(4 * 1024 * 1024);
+        child.feed_complete(&format!("a = {constructor}(b'\\xff') * 1_200_000"));
+        for code in [
+            "a.decode(errors='replace')",
+            "str(a, 'ascii', 'backslashreplace')",
+            "a.decode('utf-32-le', 'backslashreplace')",
+            &format!("a = {constructor}(b'\\x00\\xdc') * 600_000\na.decode('utf-16-le', 'backslashreplace')"),
+        ] {
+            let (_, event) = child.feed(code);
+            assert_eq!(expect_error(event).exc_type, "MemoryError", "{constructor}: {code}");
+            assert_eq!(child.feed_complete("len(a)"), MontyObject::int(1_200_000));
+        }
+        child.shutdown();
+    }
+}
+
+#[test]
+fn bytearray_encoded_text_respects_memory_limits() {
     for (encoding, source_mib) in [
         ("utf-8", 16),
         ("ascii", 16),
@@ -1488,28 +1618,136 @@ fn bytes_encoded_text_respects_memory_limits() {
         ("utf-32-le", 6),
         ("utf-32-be", 6),
     ] {
-        for operation in [format!("bytes(s, '{encoding}')"), format!("s.encode('{encoding}')")] {
+        for operation in [
+            format!("bytearray(s, '{encoding}')"),
+            format!("bytes(s, '{encoding}')"),
+            format!("s.encode('{encoding}')"),
+        ] {
             assert_memory_error(
                 &format!("s = 'x' * ({source_mib} * 1024 * 1024)\n{operation}"),
-                BYTES_LIMIT,
+                BYTEARRAY_LIMIT,
             );
         }
     }
 
     // These characters use two bytes in UTF-16 and three in UTF-8; budget the exact output.
-    let mut child = ChildProc::with_memory_limit(BYTES_LIMIT);
+    let mut child = ChildProc::with_memory_limit(BYTEARRAY_LIMIT);
     assert_eq!(
-        child.feed_complete("s = '€' * (4 * 1024 * 1024)\nlen(bytes(s, 'utf-16'))"),
+        child.feed_complete("s = '€' * (4 * 1024 * 1024)\nlen(bytearray(s, 'utf-16'))"),
         MontyObject::int(8 * 1024 * 1024 + 2),
     );
     child.shutdown();
 }
 
 #[test]
+fn bytearray_join_releases_export_after_memory_error() {
+    let mut child = ChildProc::with_memory_limit(BYTEARRAY_LIMIT);
+    let (_, event) = child.feed("sep = bytearray(b',')\na = bytearray(16 * 1024 * 1024)\nsep.join([a])");
+    assert_eq!(expect_error(event).exc_type, "MemoryError");
+    assert_eq!(
+        child.feed_complete("sep.append(120)\nbytes(sep)"),
+        MontyObject::bytes(b",x".to_vec())
+    );
+    child.shutdown();
+}
+
+#[test]
+fn bytearray_growth_and_copies_preserve_the_session() {
+    for operation in [
+        "a.lower()",
+        "a.upper()",
+        "a.capitalize()",
+        "a.title()",
+        "a.swapcase()",
+        "b = bytearray()\nb += a",
+        "bytes(a)",
+        "a.translate(None)",
+        "a.append(0)",
+        "a.insert(0, 0)",
+        "a.split()",
+        "a.split(b'!')",
+        "a.rsplit(b'!')",
+        "a.splitlines()",
+        "a.partition(b'!')",
+        "a.rpartition(b'!')",
+        "a[:]",
+        "a[::-1]",
+        "a.ljust(0)",
+        "a.rjust(0)",
+        "a.center(0)",
+        "a.zfill(0)",
+        "a.strip()",
+        "a.lstrip()",
+        "a.rstrip()",
+        "a.removeprefix(b'!')",
+        "a.removesuffix(b'!')",
+        "b''.join([a])",
+        "bytearray().join([a])",
+        "a",
+        "[a, a]",
+    ] {
+        assert_memory_error(
+            &format!("a = bytearray(16 * 1024 * 1024)\n{operation}"),
+            BYTEARRAY_LIMIT,
+        );
+    }
+
+    for code in [
+        "bytearray(b'x').ljust(16 * 1024 * 1024)",
+        "padding = bytearray(8 * 1024 * 1024)\na = bytearray(9 * 1024 * 1024)\na[:2] = b'x!'\na.split(b'!')",
+        "padding = bytearray(8 * 1024 * 1024)\na = bytearray(9 * 1024 * 1024)\na[:2] = b'x!'\na.partition(b'!')",
+        "import itertools\nbytearray(itertools.chain(itertools.repeat(0, 16 * 1024 * 1024 + 1)))",
+    ] {
+        assert_memory_error(code, BYTEARRAY_LIMIT);
+    }
+
+    // Budget only the selected bytes, so a small slice of a large buffer still succeeds.
+    let mut child = ChildProc::with_memory_limit(BYTEARRAY_LIMIT);
+    assert_eq!(
+        child.feed_complete("a = bytearray(16 * 1024 * 1024)\nlen(a[::8])"),
+        MontyObject::int(2 * 1024 * 1024),
+    );
+    child.shutdown();
+}
+
+#[test]
+fn bytearray_split_tables_respect_memory_limits() {
+    for operation in [
+        "a.split()",
+        "a.split(b' ')",
+        "a.rsplit(b' ', 2_000_000)",
+        "a.splitlines()",
+    ] {
+        assert_memory_error(
+            &format!("a = bytearray(b'x \\n') * (2 * 1024 * 1024)\n{operation}"),
+            BYTEARRAY_LIMIT,
+        );
+    }
+}
+
+#[test]
+fn bytearray_append_avoids_doubling_capacity() {
+    // A one-byte suffix must reserve the logical result, not double the eight-MiB prefix.
+    for code in [
+        "padding = bytearray(7 * 1024 * 1024)\na = bytearray(8 * 1024 * 1024)\nlen(a + b'x')",
+        "padding = bytearray(7 * 1024 * 1024)\na = bytearray(8 * 1024 * 1024)\na += b'x'\nlen(a)",
+    ] {
+        let mut child = ChildProc::with_memory_limit(BYTEARRAY_LIMIT);
+        assert_eq!(
+            child.feed_complete(code),
+            MontyObject::int(8 * 1024 * 1024 + 1),
+            "{code}"
+        );
+        assert_eq!(child.feed_complete("1 + 1"), MontyObject::int(2), "{code}");
+        child.shutdown();
+    }
+}
+
+#[test]
 fn lazy_import_names_respect_the_memory_limit() {
     let declaration = "exec('lazy from .suffix import value', {'__package__': pkg})";
     for code in [declaration, "sys.lazy_modules"] {
-        let mut child = ChildProc::with_memory_limit(1_000_000);
+        let mut child = ChildProc::with_memory_limit(1_200_000);
         child.feed_complete("import sys\npkg = 'p' * 300_000");
         child.feed_complete(declaration);
         child.feed_complete("padding = 'p' * 120_000");
@@ -2168,13 +2406,7 @@ asyncio.run(main())",
             1024 * 1024,
         ),
     ] {
-        let mut child = ChildProc::spawn();
-        child.create_repl_with(configure_with_max_memory(max_memory));
-        let (_, event) = child.feed(code);
-        let error = expect_error(event);
-        assert_eq!(error.exc_type, "MemoryError", "{code}");
-        assert_eq!(child.feed_complete("1 + 1"), MontyObject::int(2), "{code}");
-        child.shutdown();
+        assert_memory_error(code, max_memory);
     }
 
     // A failed task fans its exception out to every waiter in one batch, so the
@@ -2610,7 +2842,7 @@ fn iterdir_joins_are_preflighted() {
     let error = expect_error(event);
     assert_eq!(error.exc_type, "MemoryError");
     let message = error.message.expect("MemoryError should have a message");
-    assert_reported_usage(&message, 2_247_025, code);
+    assert_reported_usage(&message, 2_248_059, code);
     assert_eq!(child.feed_complete("1 + 1"), MontyObject::int(2));
     child.shutdown();
 }

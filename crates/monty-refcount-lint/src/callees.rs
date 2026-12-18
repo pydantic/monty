@@ -69,7 +69,7 @@ impl Signature<'_> {
                         && n.bytes().all(|b| b.is_ascii_digit())
                         && same_spelling(element, ty)
                 });
-        tracked && owners.may_own(formal.strip_prefix("&mut ").unwrap_or(formal), true)
+        tracked && owners.may_own(mutable_borrow(formal).unwrap_or(formal), true)
     }
 
     fn bindings<'s>(&'s self, callee: &'s str, target: Option<&'s str>) -> Option<Bindings<'s>> {

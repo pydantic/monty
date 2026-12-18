@@ -10,6 +10,7 @@ use crate::{
     callees::borrowing_closure,
     flow::{NormalGraph, local_mentions},
     ownership::switch_place,
+    ownership_proofs::released_heap_field,
     scan::is_aggregate,
     snapshot::Origins,
     syntax::{aggregate_fields, fields},
@@ -305,6 +306,13 @@ fn block_events<'a>(
         {
             events.push(Event::Write(p.slots, row.line, vec![(p.slots, Source::Unknown)]));
         }
+    }
+    if let Some(field) = released_heap_field(view.mir, view.mir.rows(block))
+        && let Some(root) = local_mentions(field).next()
+        && let Some(node) = layout.get(root)
+        && tags.is_sole_heap_field(node.ty, root, field)
+    {
+        events.push(Event::Transfer(node.slots));
     }
     events
 }
