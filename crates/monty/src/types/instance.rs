@@ -601,16 +601,36 @@ fn instance_call_attr<'h>(id: HeapId, attr: &PyStr<'h>, args: ArgValues, vm: &mu
 
 /// Read the shared resolver's selection; getters run through ordinary suspendable frames.
 pub(crate) fn instance_getattr<'h>(id: HeapId, attr: &PyStr<'h>, vm: &mut VM<'h>) -> RunResult<CallResult> {
-    match descriptor::resolve_instance(id, attr.as_str(vm), vm) {
+    resolve_attribute(id, attr, false, vm).map(|(_, result)| result)
+}
+
+/// In call position, borrow the implicit argument from the instance instead of allocating a bound method.
+/// Only a method returns an ID, and selecting it never runs Python.
+#[expect(
+    clippy::inline_always,
+    reason = "specializing ordinary reads and calls separately speeds up Barnes-Hut"
+)]
+#[inline(always)]
+pub(crate) fn resolve_attribute<'h>(
+    id: HeapId,
+    attr: &PyStr<'h>,
+    for_call: bool,
+    vm: &mut VM<'h>,
+) -> RunResult<(Option<HeapId>, CallResult)> {
+    let result = match descriptor::resolve_instance(id, attr.as_str(vm), vm) {
+        descriptor::AttributeResolution::Method(member, receiver) if for_call => {
+            return Ok((Some(receiver), CallResult::Value(member.clone_with_heap(vm.heap))));
+        }
         descriptor::AttributeResolution::Getter(member) => {
             let member = member.clone_with_heap(vm.heap);
             defer_drop!(member, vm);
-            descriptor::get(member, Some(id), instance_class(id, vm), vm)
+            descriptor::get(member, Some(id), instance_class(id, vm), vm)?
         }
         resolution => resolution.into_value(vm).map(CallResult::Value).ok_or_else(|| {
             ExcType::attribute_error(class_name(instance_class(id, vm), vm.heap, vm.interns), attr.as_str(vm))
-        }),
-    }
+        })?,
+    };
+    Ok((None, result))
 }
 
 /// Result of a read that runs no Python; getters and other object types require general dispatch.

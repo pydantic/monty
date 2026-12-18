@@ -1618,7 +1618,7 @@ fn large_allocations_are_rejected_before_the_hard_limit() {
         ),
         (
             "import functools\ns = 'x' * 400\np = functools.partial(print, **{f'k{i}': s for i in range(2_500)})\nlen(repr(p))",
-            1_097_607,
+            1_098_680,
         ),
         ("s = 'x' * 200\ng = list[(s,) * 5_000]\nlen(repr(g))", 1_813_070),
         // The suspendable tuple constructor retains its compiled helper in the session.

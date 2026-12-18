@@ -290,7 +290,7 @@ getattr(reexport, name) is value
 }
 
 #[test]
-fn a_lazy_module_attribute_call_resumes_with_its_arguments() {
+fn a_lazy_module_attribute_call_resolves_before_evaluating_its_arguments() {
     let files = &[
         ("/proj/reexport.py", "lazy from foo import add\n"),
         ("/proj/foo.py", "def add(a, *, b):\n    return a + b\n"),
@@ -301,7 +301,12 @@ fn a_lazy_module_attribute_call_resumes_with_its_arguments() {
     assert_eq!(asked(&imports), [("reexport", vec!["/proj"])]);
 
     imports.clear();
-    let (_, result) = feed_logged(repl, "reexport.add(40, b=2)", files, &mut imports);
+    let (_, result) = feed_logged(
+        repl,
+        "import sys\ndef arg():\n    assert 'foo' in sys.modules\n    return 40\nreexport.add(arg(), b=2)",
+        files,
+        &mut imports,
+    );
     assert_eq!(result.unwrap(), MontyObject::int(42));
     assert_eq!(asked(&imports), [("foo", vec!["/proj"])]);
 }

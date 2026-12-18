@@ -193,10 +193,15 @@ fn a_host_object_answer_looks_up_missing_submodules_lazily() {
 
 #[test]
 fn a_lazy_dotted_host_import_rejects_a_non_module_attribute() {
-    insta::assert_snapshot!(
-        import_error("lazy import tools.value\ntools.value", "tools", host_module("tools", 1, vec![("value", MontyObject::int(41))])),
-        @"ModuleNotFoundError: No module named 'tools.value'"
-    );
+    insta::allow_duplicates! {
+        for read in ["tools.value", "tools.value(1 / 0)"] {
+            let module = host_module("tools", 1, vec![("value", MontyObject::int(41))]);
+            assert_snapshot!(
+                import_error(&format!("lazy import tools.value\n{read}"), "tools", module),
+                @"ModuleNotFoundError: No module named 'tools.value'"
+            );
+        }
+    }
 }
 
 #[test]

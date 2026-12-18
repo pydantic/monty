@@ -69,7 +69,7 @@ impl Identity {
     /// Builds the structural identity used by both `is` and `id()`.
     pub(crate) fn new(value: &Value) -> Self {
         match value {
-            Value::Undefined => Self::Undefined,
+            Value::Undefined | Value::PreparedMethod(..) => Self::Undefined,
             Value::Ellipsis => Self::Ellipsis,
             Value::NotImplemented => Self::NotImplemented,
             Value::None => Self::None,

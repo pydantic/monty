@@ -129,7 +129,6 @@ Invalid targets such as `del *x` raise `SyntaxError: Invalid delete target`, whe
 - An unresolved binding read from a namespace dict is opaque: it does not provide `types.LazyImportType` or `resolve()`.
 - `lazy from m import x` defers reading `m.x` even if `m` is already initialized.
     Reassigning `m.x` before the first read can therefore change the value Monty binds.
-- A direct call such as `m.f(arg())` evaluates its arguments before resolving the lazy `m.f`.
 - Re-entering the same unresolved binding raises `ImportError` rather than `ImportCycleError`.
     Exceptions do not carry a note pointing back to the lazy import statement.
 - `from m import *` cannot use a lazily imported `m.__all__`.

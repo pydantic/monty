@@ -104,7 +104,7 @@ pub fn decode_assert_flags(flags: u8) -> Option<Option<CmpOperator>> {
 /// Opcode bytes are part of Monty's serialized `Code` format. Explicit
 /// discriminants prevent source reordering or removal from changing that format
 /// accidentally; intentional renumbering requires a dump-format version bump.
-#[monty_macros::explicit_discriminants(checksum = 0xac1d_94fb_6f8c_8173)]
+#[monty_macros::explicit_discriminants(checksum = 0xbb59_2d7f_05fa_66da)]
 #[repr(u8)]
 #[cfg_attr(test, derive(strum::EnumIter))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
@@ -365,12 +365,13 @@ pub enum Opcode {
     CallFunctionKw = 83,
     /// Call attribute on object. Operands: u16 name_id, u8 arg_count.
     ///
-    /// This is used for both method calls (`obj.method(args)`) and module
-    /// attribute calls (`module.func(args)`). The attribute is looked up
-    /// on the object and called with the given arguments.
+    /// New code emits this only for calls without arguments (`obj.method()`), where the
+    /// lookup order cannot be observed; dumps before version 19 use it for positional calls too.
     CallAttr = 84,
-    /// Call attribute with keyword args. Operands: u16 name_id, u8 pos_count, u8 kw_count, then kw_count u16 name indices.
+    /// Legacy call from dumps before version 19; new code emits `CallPreparedAttr`.
+    /// Operands: u16 name_id, u8 pos_count, u8 kw_count, then kw_count u16 name indices.
     ///
+    /// Looks the attribute up after the arguments have run.
     /// Stack: [obj, pos_args..., kw_values...]
     /// After the operands, there are kw_count little-endian u16 values,
     /// each being a StringId index for the corresponding keyword argument name.
@@ -387,7 +388,8 @@ pub enum Opcode {
     ///
     /// Used for calls with `*args` and/or `**kwargs` unpacking.
     CallFunctionExtended = 86,
-    /// Call attribute with *args tuple and **kwargs dict. Operands: u16 name_id, u8 flags.
+    /// Legacy call from dumps before version 19; new code emits `CallPreparedAttrExtended`.
+    /// Looks the attribute up after the arguments have run. Operands: u16 name_id, u8 flags.
     ///
     /// Flags:
     /// - bit 0: has kwargs dict on stack
@@ -641,8 +643,15 @@ pub enum Opcode {
     SelectMetaclass = 135,
     /// Replace TOS with its validated truth value, suspending in user hooks if needed.
     ToBool = 136,
+    /// Stack: receiver -> implicit argument, target. Undefined means no implicit argument,
+    /// or, in the target slot, dispatch by name on the saved receiver.
+    PrepareCallAttr = 137,
+    /// Calls the selected target with positional and inline keyword arguments.
+    CallPreparedAttr = 138,
+    /// Calls with an args tuple and optional kwargs. MethodDictMerge uses the original receiver above the target.
+    CallPreparedAttrExtended = 139,
     /// Push an unresolved import without running it. Operand: u16 resolver function ID.
-    LoadLazyImport = 137,
+    LoadLazyImport = 140,
 }
 
 /// `LoadName` flag: the load is in call position, so an unresolved name under
@@ -795,6 +804,7 @@ impl Opcode {
             | Self::BuildFString
             | Self::DictMerge
             | Self::LoadAttr
+            | Self::PrepareCallAttr
             | Self::LoadAttrImport
             | Self::StoreAttr
             | Self::DeleteGlobal
@@ -807,14 +817,17 @@ impl Opcode {
             | Self::JumpIfFalseOrPop
             | Self::ForIter => OperandShape::Offset,
             Self::CallBuiltinFunction | Self::CallBuiltinType | Self::UnpackEx => OperandShape::U8U8,
-            Self::CallAttr | Self::CallAttrExtended | Self::MakeFunction | Self::MatchShape | Self::DeleteLocalW => {
-                OperandShape::U16U8
-            }
+            Self::CallAttr
+            | Self::CallAttrExtended
+            | Self::CallPreparedAttrExtended
+            | Self::MakeFunction
+            | Self::MatchShape
+            | Self::DeleteLocalW => OperandShape::U16U8,
             Self::LoadGlobalCallable | Self::LoadSubmodule => OperandShape::U16U16,
             Self::MakeClosure => OperandShape::U16U8U8,
             Self::LoadName | Self::StoreName | Self::DeleteName => OperandShape::U16U16U8,
             Self::CallFunctionKw => OperandShape::CallKw,
-            Self::CallAttrKw => OperandShape::CallAttrKw,
+            Self::CallAttrKw | Self::CallPreparedAttr => OperandShape::CallAttrKw,
         }
     }
 }
@@ -958,6 +971,8 @@ impl Opcode {
             (MakeFunction, Operand::U16U8(_, defaults)) => 1 - i32::from(defaults),
             // `MatchShape` pushes the test result above the subject it inspects.
             (MatchShape, Operand::U16U8(..)) => 1,
+            (PrepareCallAttr, Operand::U16(_)) => 1,
+            (CallPreparedAttrExtended, Operand::U16U8(_, flags)) => -(3 + i32::from(flags & 1)),
             (CallAttr, Operand::U16U8(_, arg_count)) => -i32::from(arg_count),
             (CallAttrExtended, Operand::U16U8(_, flags)) => -(1 + i32::from(flags & 0x01)),
 
@@ -973,13 +988,13 @@ impl Opcode {
                 -(i32::from(pos_count) + kw_count)
             }
             (
-                CallAttrKw,
+                CallAttrKw | CallPreparedAttr,
                 Operand::CallAttrKw {
                     pos_count, kwname_ids, ..
                 },
             ) => {
                 let kw_count = i32::try_from(kwname_ids.len()).expect("keyword count exceeds i32");
-                -(i32::from(pos_count) + kw_count)
+                -(i32::from(pos_count) + kw_count + i32::from(self == CallPreparedAttr))
             }
 
             // === Fixed-effect, no operand ===

@@ -9,11 +9,15 @@ use crate::{
     builtins::BuiltinsFunctions,
     bytecode::{CallResult, VM},
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunResult},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{DropGuard, DropWithContext},
     intern::{StaticStrings, StringId},
     py_value::PyValue,
-    types::{BoundMethod, PyTrait, Type, TypeRef, builtin_descriptor::BuiltinDescriptor, str::PyStr},
+    types::{
+        BoundMethod, PyTrait, Type, TypeRef,
+        builtin_descriptor::{self, BuiltinDescriptor},
+        str::PyStr,
+    },
     value::Value,
 };
 
@@ -21,6 +25,27 @@ use crate::{
 pub(crate) type ClassMethodCall = for<'h> fn(TypeRef, ArgValues, &mut VM<'h>) -> RunResult<CallResult>;
 /// A generated handler that borrows the concrete payload from a receiver view.
 pub(crate) type MethodCall = for<'h> fn(&mut PyValue<'h>, ArgValues, &mut VM<'h>) -> RunResult<CallResult>;
+/// Reads an instance attribute synchronously and returns an owned value.
+pub(crate) type Getter = for<'h> fn(&mut PyValue<'h>, &mut VM<'h>) -> RunResult<Value>;
+/// Consumes the assigned value on both success and error.
+pub(crate) type Setter = for<'h> fn(&mut PyValue<'h>, Value, &mut VM<'h>) -> RunResult<()>;
+
+/// Adapts both infallible and fallible native accessors to the table signature.
+pub(crate) trait IntoAttrResult<T> {
+    fn into_attr_result(self) -> RunResult<T>;
+}
+
+impl<T> IntoAttrResult<T> for T {
+    fn into_attr_result(self) -> RunResult<T> {
+        Ok(self)
+    }
+}
+
+impl<T> IntoAttrResult<T> for RunResult<T> {
+    fn into_attr_result(self) -> Self {
+        self
+    }
+}
 
 /// Python attribute definitions and the native view passed to their methods.
 pub(crate) trait PyAttrs<'h> {
@@ -35,6 +60,16 @@ pub(crate) struct AttrTable {
     pub lookup: fn(StaticStrings) -> Option<AttrDef>,
 }
 
+/// The Python descriptor type exposed by a class read. Neither kind implies a writable attribute.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub(crate) enum DescriptorKind {
+    /// `getset_descriptor`, as in `decimal.Context.prec`.
+    GetSet,
+    /// `member_descriptor`, as in `complex.real`. Read-only writes raise `AttributeError: readonly attribute`.
+    Member,
+}
+
+/// One entry in a native type's attribute table, shared by class and instance lookup.
 #[derive(Clone, Copy)]
 pub(crate) enum AttrDef {
     Method(MethodCall),
@@ -42,6 +77,51 @@ pub(crate) enum AttrDef {
     /// Receives exactly the arguments supplied by the caller.
     StaticMethod(fn(ArgValues, &mut VM<'_>) -> RunResult<CallResult>),
     Value(fn(&mut VM<'_>) -> Value),
+    Accessor(Accessor),
+}
+
+/// The getter, optional setter and class visibility for a single instance attribute.
+#[derive(Clone, Copy)]
+pub(crate) struct Accessor {
+    pub get: Getter,
+    pub set: Option<Setter>,
+    /// `None` keeps the getter and setter available on instances without exposing a class descriptor.
+    pub descriptor: Option<DescriptorKind>,
+}
+
+impl Accessor {
+    /// Class lookup creates a descriptor without running the getter.
+    pub(crate) fn class_descriptor(self, owner: Type, key: StaticStrings, vm: &VM<'_>) -> Option<Value> {
+        let kind = self.descriptor?;
+        Some(builtin_descriptor::accessor(
+            owner,
+            vm.interns.intern_static(key),
+            kind,
+            vm,
+        ))
+    }
+
+    /// `None` requests deletion, which no native accessor supports. `Some(Value::None)` assigns Python `None`.
+    pub(crate) fn write<'h>(
+        self,
+        owner: Type,
+        attr: &PyStr<'h>,
+        instance: &Value,
+        value: Option<Value>,
+        vm: &mut VM<'h>,
+    ) -> RunResult<()> {
+        match (self.set, value) {
+            (Some(set), Some(value)) => set(&mut instance.py_value(vm), value, vm),
+            (_, value) => {
+                value.drop_with(vm);
+                Err(if matches!(self.descriptor, Some(DescriptorKind::Member)) {
+                    ExcType::attribute_error_readonly()
+                } else {
+                    ExcType::attribute_error_not_writable(attr.as_str(vm), owner.name())
+                })
+            }
+        }
+    }
 }
 
 /// A native callable identified by its defining type and Python name.
@@ -180,20 +260,37 @@ impl PyAttrs<'_> for NativeMethod {
     }
 }
 
-/// Resolves an attribute read through the native MRO.
-/// A class read leaves instance methods unbound. An instance read binds the original receiver.
-/// Class methods bind the accessing class even when lookup found the method on a base.
-/// Static methods return the same function through the class and its instances.
-pub(crate) fn read_member<'h>(ty: Type, attr: &PyStr<'h>, instance: Option<&Value>, vm: &mut VM<'h>) -> Option<Value> {
+/// Class reads expose descriptors without running their getters.
+pub(crate) fn read_class_member<'h>(ty: Type, attr: &PyStr<'h>, vm: &mut VM<'h>) -> Option<Value> {
     let key = attr.static_string(vm)?;
     let (owner, definition) = ty.lookup_static_attr(key)?;
     let receiver = match definition {
         AttrDef::StaticMethod(_) => return Some(NativeMethod::static_method(owner, key, vm)),
-        AttrDef::Value(get) => return instance.is_none().then(|| get(vm)),
-        AttrDef::ClassMethod(_) => Some(instance.map_or(Value::from(ty), |value| value.py_class(vm).to_value(vm.heap))),
-        AttrDef::Method(_) => instance.map(|value| value.clone_with_heap(vm)),
+        AttrDef::Value(get) => return Some(get(vm)),
+        AttrDef::Accessor(accessor) => return accessor.class_descriptor(owner, key, vm),
+        AttrDef::ClassMethod(_) => Some(Value::from(ty)),
+        AttrDef::Method(_) => None,
     };
     Some(NativeMethod::descriptor(owner, key, receiver, vm))
+}
+
+/// Bind methods to the original receiver and run accessors on its native payload.
+pub(crate) fn read_member<'h>(
+    ty: Type,
+    attr: &PyStr<'h>,
+    instance: &Value,
+    vm: &mut VM<'h>,
+) -> Option<RunResult<Value>> {
+    let key = attr.static_string(vm)?;
+    let (owner, definition) = ty.lookup_static_attr(key)?;
+    let receiver = match definition {
+        AttrDef::StaticMethod(_) => return Some(Ok(NativeMethod::static_method(owner, key, vm))),
+        AttrDef::Value(_) => return None,
+        AttrDef::Accessor(accessor) => return Some((accessor.get)(&mut instance.py_value(vm), vm)),
+        AttrDef::ClassMethod(_) => instance.py_class(vm).to_value(vm.heap),
+        AttrDef::Method(_) => instance.clone_with_heap(vm),
+    };
+    Some(Ok(NativeMethod::descriptor(owner, key, Some(receiver), vm)))
 }
 
 /// Invokes a native instance descriptor with its first positional argument as the receiver.
@@ -235,7 +332,8 @@ pub(crate) fn call_unbound<'h>(
     }
 }
 
-fn check_receiver<'h>(
+/// Explicit descriptor calls require an instance of the defining type or a subclass.
+pub(crate) fn check_receiver<'h>(
     owner: Type,
     attr: &PyStr<'h>,
     receiver_type: TypeRef,
@@ -285,8 +383,12 @@ pub(crate) type SubtypeCall =
 /// Releases the arguments because the handler never took ownership of them.
 pub(crate) fn invalid_receiver(name: StaticStrings, args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
     args.drop_with(vm);
+    Err(invalid_receiver_error(name))
+}
+
+pub(crate) fn invalid_receiver_error(name: StaticStrings) -> RunError {
     let name: &str = name.into();
-    Err(ExcType::type_error(format!("unsupported native receiver for '{name}'")))
+    ExcType::type_error(format!("unsupported native receiver for '{name}'"))
 }
 
 /// Splits off the first positional argument as the descriptor receiver.
