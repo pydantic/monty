@@ -41,7 +41,6 @@ pub(super) struct RuntimeTags<'a> {
     pub(super) receiver_effects: HashMap<&'a str, ReceiverEffects>,
     pub(super) immediate_successes: HashSet<&'a str>,
     pub(super) products: Products,
-    pub(super) empty_execution_constructor: bool,
     pub(super) raw_handoffs: bool,
     pub(super) inline_generators: HashSet<&'a str>,
 }
@@ -354,21 +353,6 @@ fn verified_detached_fields(root: &Path) -> HashMap<&'static str, &'static str> 
 
 fn verified_products(root: &Path) -> Products {
     let mut result = HashMap::new();
-    if declaration_matches(
-        root,
-        "bytecode/vm/execution_state.rs",
-        "pub(crate) struct ExecutionState { pub(crate) globals: Vec<Value>, pub(crate) cwd: Arc<str>, pub(crate) random: SessionRandom, pub(crate) modules: ModuleCache, }",
-    ) {
-        for name in ["ExecutionState", "bytecode::vm::execution_state::ExecutionState"] {
-            result.insert(
-                name,
-                vec![
-                    ("globals", 0, "std::vec::Vec<value::Value>"),
-                    ("modules", 3, "bytecode::vm::module_cache::ModuleCache"),
-                ],
-            );
-        }
-    }
     if declaration_matches(root, "types/set.rs", "pub(crate) struct Set(SetStorage);")
         && declaration_matches(
             root,

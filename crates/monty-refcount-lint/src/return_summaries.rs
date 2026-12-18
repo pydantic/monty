@@ -21,11 +21,6 @@ use super::{
     },
 };
 
-static EXECUTION: LazyLock<Regex> = LazyLock::new(|| {
-    regex(
-        r"\Afn execution_state::<impl at [^>]+>::new\(_1: std::vec::Vec<value::Value>, _2: Arc<str>\) -> ExecutionState \{\z",
-    )
-});
 static COPY_IMMEDIATE: LazyLock<Regex> =
     LazyLock::new(|| regex(r"\Afn value::<impl at [^>]+>::copy_immediate\(_1: &value::Value\) -> value::Value \{\z"));
 static OPTION_GENERATOR: LazyLock<Regex> = LazyLock::new(|| {
@@ -45,15 +40,6 @@ pub(super) fn summarize<'a>(
             .insert("<types::datetime::DateTime as Clone>::clone");
     }
     summarize_receivers(mir, tags, callees, defaults);
-    tags.empty_execution_constructor = mir
-        .bodies
-        .iter()
-        .find(|body| EXECUTION.is_match(body.header))
-        .is_some_and(|body| {
-            let initial = Facts::from([("tag:size:_1".to_owned(), "0".to_owned())]);
-            return_facts(mir, body, tags, defaults, initial)
-                .is_some_and(|facts| facts.get("immediate:_0").is_some_and(|fact| fact == "yes"))
-        });
     tags.inline_generators = inline_sequence_generators(mir, tags, defaults);
     tags.immediate_successes = immediate_success_results(mir, tags, callees, defaults);
 }
@@ -120,8 +106,7 @@ fn summarize_receivers<'a>(mir: &Mir<'a>, tags: &mut RuntimeTags<'a>, callees: &
                         product_arity,
                         tagged: receiver.tagged,
                     };
-                    let analysis =
-                        reachable_blocks(mir, receiver.body, &locals, tags, defaults, Facts::new(), observation)?;
+                    let analysis = reachable_blocks(mir, receiver.body, &locals, tags, defaults, observation)?;
                     (analysis.receiver_effects != ReceiverEffects::default()).then_some(analysis.receiver_effects)
                 });
             if let Some(effects) = effects {
@@ -213,7 +198,7 @@ fn inline_sequence_generators<'a>(mir: &Mir<'a>, tags: &RuntimeTags<'a>, default
             (
                 "value::Value::copy_immediate",
                 tags.value_ref.is_some()
-                    && return_facts(mir, body, tags, defaults, Facts::new())
+                    && return_facts(mir, body, tags, defaults)
                         .is_some_and(|facts| facts.get("immediate:_0").is_some_and(|fact| fact == "yes")),
             )
         } else if name.contains("::{closure#")
@@ -256,7 +241,7 @@ fn immediate_success_results<'a>(
         if !matches!(ok, "Value" | "value::Value") {
             continue;
         }
-        let safe = return_facts(mir, body, tags, defaults, Facts::new())
+        let safe = return_facts(mir, body, tags, defaults)
             .is_some_and(|facts| facts.get("ok_immediate:_0").is_some_and(|fact| fact == "yes"));
         verdicts.entry(name).and_modify(|old| *old &= safe).or_insert(safe);
     }
@@ -322,23 +307,6 @@ fn datetime_clone_is_borrowed(mir: &Mir<'_>) -> bool {
     cloned.values().copied().collect::<HashSet<_>>() == types.into_iter().collect()
 }
 
-fn return_facts<'a>(
-    mir: &Mir<'a>,
-    body: &Body<'a>,
-    tags: &RuntimeTags<'a>,
-    defaults: &Factories<'a>,
-    entry: Facts,
-) -> Option<Facts> {
-    Some(
-        reachable_blocks(
-            mir,
-            body,
-            &locals(mir, body)?,
-            tags,
-            defaults,
-            entry,
-            ObserveReturn::All,
-        )?
-        .returns,
-    )
+fn return_facts<'a>(mir: &Mir<'a>, body: &Body<'a>, tags: &RuntimeTags<'a>, defaults: &Factories<'a>) -> Option<Facts> {
+    Some(reachable_blocks(mir, body, &locals(mir, body)?, tags, defaults, ObserveReturn::All)?.returns)
 }

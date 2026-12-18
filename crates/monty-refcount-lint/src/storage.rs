@@ -596,10 +596,6 @@ pub(super) fn storage_return<'a>(
             if old_value(0).is_some_and(|old| before.get(&format!("tag:size:{old}")).is_some_and(|size| size == "0")) {
                 state.insert(format!("tag:guard_empty:{destination}"), "yes".to_owned());
             }
-        } else if tags.empty_execution_constructor && callee == "ExecutionState::new" && args.len() == 2 {
-            if old_value(0).is_some_and(|old| before.get(&format!("tag:size:{old}")).is_some_and(|size| size == "0")) {
-                state.insert(format!("immediate:{destination}"), "yes".to_owned());
-            }
         } else if tags.immediate_successes.contains(callee) || RESULT_RESIDUAL.is_match(callee) {
             state.insert(format!("ok_immediate:{destination}"), "yes".to_owned());
         } else if RESULT_BRANCH.is_match(callee) && args.len() == 1 {

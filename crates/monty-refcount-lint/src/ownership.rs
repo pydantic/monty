@@ -77,7 +77,6 @@ pub(super) fn reachable_blocks<'a>(
     locals: &Locals<'a>,
     tags: &RuntimeTags<'a>,
     defaults: &Factories<'a>,
-    entry_facts: Facts,
     observation: ObserveReturn,
 ) -> Option<Analysis> {
     let rewritten;
@@ -92,7 +91,7 @@ pub(super) fn reachable_blocks<'a>(
     } else {
         (view, locals, &Projections::default())
     };
-    analyze(view, locals, tags, defaults, projections, entry_facts, observation)
+    analyze(view, locals, tags, defaults, projections, observation)
 }
 
 fn analyze<'a>(
@@ -101,7 +100,6 @@ fn analyze<'a>(
     tags: &RuntimeTags<'a>,
     defaults: &Factories<'a>,
     projections: &Projections,
-    entry_facts: Facts,
     observation: ObserveReturn,
 ) -> Option<Analysis> {
     let observe_return = !matches!(observation, ObserveReturn::No);
@@ -126,7 +124,7 @@ fn analyze<'a>(
     let live = live_at_entry(&graph, all, observe_return)?;
     let mut inputs: Vec<_> = (0..all.len()).map(|_| Inputs::default()).collect();
     let entry = graph.index(0)?;
-    let mut pending = VecDeque::from([(entry, inputs[entry].admit(entry_facts)?)]);
+    let mut pending = VecDeque::from([(entry, inputs[entry].admit(Facts::new())?)]);
     while let Some((index, incoming)) = pending.pop_front() {
         if !inputs[index].states.contains(&incoming) {
             continue;

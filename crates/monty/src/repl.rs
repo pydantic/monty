@@ -24,7 +24,7 @@ use ruff_python_parser::{InterpolatedStringErrorType, LexicalErrorType, Mode, Pa
 
 use crate::{
     args::{ArgValues, KwargsValues},
-    bytecode::{ExecutionState, FrameExit, SuspendedExecution, VM, VMSnapshot},
+    bytecode::{ExecutionState, FrameExit, VM, VMSnapshot},
     defer_drop,
     exception_private::{ExcTypeExt, RunError, RunResult},
     heap::{DropWithContext, Heap, HeapData, TrackedHeap},
@@ -1037,7 +1037,7 @@ impl ReplNameLookup {
 ///
 /// This is the REPL-aware counterpart to [`ResolveFutures`](crate::ResolveFutures).
 #[derive(Debug, serde::Deserialize)]
-#[serde(from = "dump::DumpedReplFutures<MontyRepl, Executor, SuspendedExecution, Vec<u32>, SourceRange>")]
+#[serde(from = "dump::LoadReplFutures")]
 pub struct ReplResolveFutures {
     snapshot: ReplSnapshot,
     /// Pending call IDs expected by this snapshot.
@@ -1213,7 +1213,7 @@ enum Turn {
 ///
 /// This is the internal REPL-aware counterpart to `Snapshot`.
 #[derive(Debug, serde::Deserialize)]
-#[serde(from = "dump::DumpedReplSnapshot<MontyRepl, Executor, SuspendedExecution>")]
+#[serde(from = "dump::LoadReplSnapshot")]
 pub(crate) struct ReplSnapshot {
     /// Persistent REPL session state while this snippet is suspended.
     repl: MontyRepl,

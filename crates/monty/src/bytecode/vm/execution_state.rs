@@ -41,7 +41,8 @@ impl ExecutionState {
 }
 
 impl<C: ContainsHeap> DropWithContext<C> for ExecutionState {
-    fn drop_with(mut self, ctx: &mut C) {
-        self.clear_heap_values(ctx);
+    fn drop_with(self, ctx: &mut C) {
+        self.globals.drop_with(ctx);
+        self.modules.drop_with(ctx);
     }
 }
