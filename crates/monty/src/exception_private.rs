@@ -3324,8 +3324,13 @@ impl fmt::Display for SimpleException {
 }
 impl From<MontyException> for SimpleException {
     fn from(mut exc: MontyException) -> Self {
+        // Python has no builtin for a JavaScript error class (a JavaScript host's plain `Error`)
+        let exc_type = match exc.exc_type() {
+            exc_type if exc_type.is_javascript() => ExcType::RuntimeError,
+            exc_type => exc_type,
+        };
         Self {
-            exc_type: exc.exc_type(),
+            exc_type,
             data: exc.take_data(),
             arg: exc.into_message(),
             chain: None,

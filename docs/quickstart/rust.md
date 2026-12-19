@@ -30,7 +30,7 @@ cargo add monty monty-types --features monty-types/tzdb
 | [`monty-typeshed`](https://crates.io/crates/monty-typeshed)           | Trimmed typeshed stubs for Monty's stdlib subset            |
 
 Host-side crates depend on `monty-types`, not on `monty`, so the interpreter is not linked into your parent process
-at all; `monty-proto` links it only with its `worker` feature, which the workers enable.
+at all; `monty-proto` links it only with its `worker-python` feature, which the workers enable.
 The [Rust API](../api/rust/monty.md) pages document `monty`, `monty-pool`, `monty-types`, `monty-fs`, `monty-proto` and
 `monty-type-checking`.
 

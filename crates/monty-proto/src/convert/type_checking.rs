@@ -4,7 +4,7 @@
 //! cross the wire (ty's structured diagnostics borrow the checker's database).
 //! The client therefore chooses the rendering up front, on `Configure`.
 
-#[cfg(feature = "worker")]
+#[cfg(feature = "worker-python")]
 use std::collections::BTreeSet;
 
 use monty_types::{
@@ -80,7 +80,7 @@ pub fn import_stubs_from_answer(answer: &MontyObject, asked: &[String]) -> Resul
 }
 
 /// Distinguishes a host module with no stub from a name the host doesn't serve.
-#[cfg(feature = "worker")]
+#[cfg(feature = "worker-python")]
 pub(crate) fn import_stub_offers(
     answer: &MontyObject,
     asked: &[String],
