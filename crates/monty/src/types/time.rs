@@ -25,6 +25,7 @@ use monty_types::{MontyTime, ResourceTracker};
 use crate::{
     args::{ArgValues, CInt, FromArgs, StrArg},
     bytecode::{CallResult, VM},
+    comparison::RichCompareOp,
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     hash::HashValue,
@@ -32,7 +33,7 @@ use crate::{
     intern::StaticStrings,
     py_attrs::PyAttrs,
     types::{
-        CmpOrder, LazyHeapSet, PyTrait, TimeZone, Type, TypeRef,
+        LazyHeapSet, PyTrait, TimeZone, Type, TypeRef,
         date::{self, StrftimeArgs},
         datetime::{allocate_tzinfo_ref, tzinfo_from_value},
         str::{PyStr, StringRepr},
@@ -153,7 +154,7 @@ impl Time {
     ///
     /// The offset is passed in rather than read here because it lives on the
     /// referenced `timezone`; this is why `Time` has no `PartialEq`/`Hash` of its
-    /// own, and `py_eq_impl`, `py_hash` and `py_cmp` share this instead.
+    /// own, and equality, hashing and rich comparison share this instead.
     fn adjusted_micros(&self, offset_seconds: Option<i32>) -> i64 {
         let local = i64::from(self.hour) * 3_600_000_000
             + i64::from(self.minute) * 60_000_000
@@ -206,6 +207,7 @@ pub(crate) fn allocate(
     // and name, so `tzinfo_from_value`'s decoded copy is used for validation only.
     let (_, tz_ref) = tzinfo_from_value(tzinfo, vm.heap, vm.interns)?;
     Ok(allocate_with_tz(vm, time, tz_ref))
+    // drop-lint: ignore drop types::time::Time -- TODO: triage
 }
 
 /// Attaches an already-resolved timezone to a validated `Time` and allocates it.
@@ -218,6 +220,7 @@ pub(crate) fn allocate(
 fn allocate_with_tz(vm: &mut VM<'_>, mut time: Time, tz_ref: Option<HeapId>) -> Value {
     if let Some(tz_ref) = tz_ref {
         vm.heap.inc_ref(tz_ref);
+        // drop-lint: ignore drop types::time::Time -- TODO: triage
         time.tzinfo = Some(tz_ref);
     }
     Value::allocate(time, vm.heap)
@@ -235,6 +238,7 @@ pub(crate) fn allocate_parsed(
 ) -> Value {
     let mut time = from_components(hour, minute, second, microsecond, 0).expect("the parser validated the components");
     // An owned reference, stored directly rather than through `allocate_with_tz`'s extra one.
+    // drop-lint: ignore drop types::time::Time -- TODO: triage
     time.tzinfo = offset_seconds.map(|offset| allocate_tzinfo_ref(offset, None, vm.heap));
     Value::allocate(time, vm.heap)
 }
@@ -332,6 +336,7 @@ pub(crate) fn from_boundary_components(
 ) -> RunResult<Time> {
     let mut time = from_components(hour, minute, second, microsecond, fold)?;
     if let Some(tz) = tzinfo {
+        // drop-lint: ignore drop types::time::Time -- TODO: triage
         time.tzinfo = Some(allocate_tzinfo_ref(tz.offset_seconds, tz.name, heap));
     }
     Ok(time)
@@ -473,7 +478,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Time> {
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        let Some(other) = other.read_as::<Time>(vm.heap) else {
+        let Some(other) = other.read_exact::<Time>(vm.heap) else {
             return Ok(None);
         };
         let (a, b) = (self.get(vm.heap), other.get(vm.heap));
@@ -494,22 +499,21 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Time> {
         Ok(Some(HashValue::new(hasher.finish())))
     }
 
-    fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
-        let (a, b) = (self.get(vm.heap), other.get(vm.heap));
-        if a.tzinfo.is_some() != b.tzinfo.is_some() {
-            // CPython raises `TypeError` rather than ordering aware against naive.
-            return Ok(CmpOrder::Incomparable);
+    fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        if op.is_equality() {
+            return Ok(op.equality_result(self.py_eq_impl(other, vm)?));
         }
-        let (a_micros, b_micros) = (
-            a.adjusted_micros(attached_offset(a, vm.heap)),
-            b.adjusted_micros(attached_offset(b, vm.heap)),
-        );
-        Ok(CmpOrder::Ordered(a_micros.cmp(&b_micros)))
-    }
-
-    fn py_bool(&self, _vm: &mut VM<'h>) -> RunResult<bool> {
-        // Every `time` is truthy, midnight included; only `timedelta(0)` is falsy.
-        Ok(true)
+        let Some(HeapReadOutput::Time(other)) = other.read_heap(vm) else {
+            return Ok(Value::NotImplemented);
+        };
+        let (a, b) = (self.get(vm.heap), other.get(vm.heap));
+        if a.tzinfo.is_some() == b.tzinfo.is_some() {
+            let a_micros = a.adjusted_micros(attached_offset(a, vm.heap));
+            let b_micros = b.adjusted_micros(attached_offset(b, vm.heap));
+            Ok(op.apply(Some(a_micros.cmp(&b_micros))))
+        } else {
+            Err(ExcType::type_error("can't compare offset-naive and offset-aware times"))
+        }
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -671,6 +675,7 @@ impl<'heap> PyAttrs<'heap> for PyTimeImpl {
         let tz = attached_timezone(&time, vm.heap);
         let formatted = format_time_strftime(&time, tz.as_ref(), format.as_str(vm), vm.heap.tracker())?;
         Ok(Value::from_str(formatted, vm.heap))
+        // drop-lint: ignore drop types::time::Time -- TODO: triage
     }
 
     #[pymethod(Replace)]
@@ -725,10 +730,12 @@ impl<'heap> PyAttrs<'heap> for PyTimeImpl {
             // an aware time; `allocate_tzinfo_ref` then hands back an owned
             // reference (the `timezone.utc` singleton for a `Z`/`+00:00` suffix).
             TimeZone::new(offset_seconds, None)?;
+            // drop-lint: ignore drop types::time::Time -- TODO: triage
             time.tzinfo = Some(allocate_tzinfo_ref(offset_seconds, None, vm.heap));
         }
 
         Ok(CallResult::Value(Value::allocate(time, vm.heap)))
+        // drop-lint: ignore drop types::time::Time -- TODO: triage
     }
 
     #[pyvalue(Min)]

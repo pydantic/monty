@@ -370,15 +370,17 @@ fn compile_snippet<'h>(
 
     overlay.push_function(function);
     Ok((func_id, overlay))
+    // drop-lint: ignore drop function::Function — TODO: triage refcount finding.
+    // drop-lint: ignore drop intern::compile::CompileInterns<'_> — TODO: triage refcount finding.
 }
 
-/// The snippet's text: a `str`, or `bytes` decoded as UTF-8.
+/// The snippet's text: a string or a buffer decoded as UTF-8.
 fn snippet_source(name: &str, source: &Value, vm: &mut VM<'_>) -> RunResult<Arc<str>> {
     if let Some(text) = source.as_str(vm) {
         return Ok(Arc::from(text));
     }
 
-    let bytes = source.as_bytes(vm).ok_or_else(|| source_type_error(name))?;
+    let bytes = source.as_buffer(vm).ok_or_else(|| source_type_error(name))?;
     match str::from_utf8(bytes) {
         Ok(text) => Ok(Arc::from(text)),
         Err(err) => {

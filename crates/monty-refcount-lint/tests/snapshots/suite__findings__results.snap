@@ -1,0 +1,7 @@
+---
+source: crates/monty-refcount-lint/tests/suite/findings.rs
+expression: fixture.findings(policy)
+---
+lib.rs:28:5 different_error: Result::ok (other::Error); unknown other::Error
+lib.rs:37:1 lose_success: drop (Owner)
+lib.rs:43:5 discard_opaque_arm: drop (std::result::Result<Owner, other::Error>); unknown other::Error

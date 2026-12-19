@@ -149,9 +149,11 @@ pub(super) fn reader_fieldnames<'h>(obj: &HeapReadMut<'h, CsvObject>, vm: &mut V
     defer_drop!(reader, vm);
     if unset && let Some(header) = next_row(reader, vm)? {
         let header = List::allocate(header, vm.heap);
-        if let CsvObject::DictReader(dict_reader) = obj.get_mut(vm.heap) {
-            dict_reader.fieldnames = Some(header);
-        }
+        let CsvObject::DictReader(dict_reader) = obj.get_mut(vm.heap) else {
+            unreachable!("dispatched on CsvObject::DictReader")
+        };
+        // The source iterator may have assigned fieldnames while yielding the header.
+        dict_reader.fieldnames.replace(header).drop_with(vm);
     }
     let line_num = reader_line_num(reader, vm);
     if let CsvObject::DictReader(dict_reader) = obj.get_mut(vm.heap) {
@@ -236,9 +238,15 @@ pub(super) fn reader_next<'h>(obj: &HeapReadMut<'h, CsvObject>, vm: &mut VM<'h>)
     let (dict, vm) = dict_guard.as_parts_mut();
     // `dict(zip(fieldnames, row))`: the surplus of the longer side stays behind.
     let paired = name_count.min(item_count);
-    for (name, item) in names.drain(..paired).zip(items.drain(..paired)) {
-        if let Some(old) = dict.set(name, item, vm)? {
-            old.drop_with(vm);
+    {
+        let names = names.drain(..paired);
+        defer_drop_mut!(names, vm);
+        let items = items.drain(..paired);
+        defer_drop_mut!(items, vm);
+        for (name, item) in names.by_ref().zip(items.by_ref()) {
+            if let Some(old) = dict.set(name, item, vm)? {
+                old.drop_with(vm);
+            }
         }
     }
     if name_count < item_count {
@@ -247,7 +255,9 @@ pub(super) fn reader_next<'h>(obj: &HeapReadMut<'h, CsvObject>, vm: &mut VM<'h>)
             old.drop_with(vm);
         }
     } else {
-        for name in names.drain(..) {
+        let names = names.drain(..);
+        defer_drop_mut!(names, vm);
+        for name in names.by_ref() {
             if let Some(old) = dict.set(name, restval.clone_with_heap(vm.heap), vm)? {
                 old.drop_with(vm);
             }
@@ -508,7 +518,7 @@ fn dict_to_list<'h>(
 
 /// The row as a dict, or `None` when it is anything else (see [`dict_method_missing`]).
 fn row_dict<'h>(rowdict: &Value, vm: &VM<'h>) -> Option<HeapObjectRead<'h, Dict>> {
-    rowdict.read_as::<Dict>(vm.heap)
+    rowdict.read_exact::<Dict>(vm.heap)
 }
 
 /// The `AttributeError` CPython raises for a row that is not a mapping: `.keys()` is
@@ -521,7 +531,7 @@ fn dict_method_missing(rowdict: &Value, raise_on_extra: bool, vm: &VM<'_>) -> Ru
 /// `rowdict.keys() - self.fieldnames`: the `ValueError` for keys outside `known`, the set
 /// [`known_names`] built.
 fn check_extra_keys<'h>(dict: &HeapRead<'h, Dict>, known: &Value, vm: &mut VM<'h>) -> RunResult<()> {
-    let Some(known) = known.read_as::<Set>(vm.heap) else {
+    let Some(known) = known.read_exact::<Set>(vm.heap) else {
         unreachable!("known_names allocates a set")
     };
     let keys = dict_keys(dict, vm)?;
@@ -575,7 +585,7 @@ fn with_writer<'h, T>(
     vm: &mut VM<'h>,
     call: impl FnOnce(&HeapRead<'h, CsvObject>, &mut VM<'h>) -> RunResult<T>,
 ) -> RunResult<T> {
-    let Some(mut writer_obj) = writer.read_as::<CsvObject>(vm.heap) else {
+    let Some(mut writer_obj) = writer.read_exact::<CsvObject>(vm.heap) else {
         return Err(RunError::internal("DictWriter: writer is not a _csv.writer"));
     };
     call(&mut writer_obj, vm)
@@ -602,7 +612,7 @@ fn dict_writer_part<'h, T>(obj: &HeapRead<'h, CsvObject>, vm: &VM<'h>, part: imp
 /// The next record's fields from the wrapped `_csv.reader`, taken as a vector rather than
 /// through `next()` so no list is built and discarded per row.
 fn next_row(reader: &Value, vm: &mut VM<'_>) -> RunResult<Option<Vec<Value>>> {
-    let Some(reader_obj) = reader.read_as::<CsvObject>(vm.heap) else {
+    let Some(reader_obj) = reader.read_exact::<CsvObject>(vm.heap) else {
         return Err(RunError::internal("DictReader: reader is not a _csv.reader"));
     };
     super::reader::next_fields(&reader_obj, vm)

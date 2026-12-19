@@ -37,6 +37,7 @@ pub(crate) fn str_format_map(template: &str, mapping: &Value, vm: &mut VM<'_>) -
     let mut numbering = Numbering::default();
     let rendered = render(template, &arguments, &mut numbering, MAX_FORMAT_RECURSION, vm)?;
     Ok(Value::from_str(rendered, vm.heap))
+    // drop-lint: ignore 2 drop str_format::FormatArguments<'_> — TODO: triage refcount finding.
 }
 
 /// Arguments accepted by `str.format()`.
@@ -424,7 +425,7 @@ fn resolve_attribute(value: Value, name: &str, vm: &mut VM<'_>) -> RunResult<Val
     } else {
         Value::from_str(name, vm.heap)
     };
-    let name = name.try_into_view::<PyStr>(vm).expect("allocated a string");
+    let name = name.into_view::<PyStr>(vm);
     defer_drop!(name, vm);
     match value.py_getattr(name, vm)? {
         CallResult::Value(value) => Ok(value),

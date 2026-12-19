@@ -164,7 +164,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, MapFilter> {
                 iterators,
                 strict,
             } => {
-                let Some(sources) = iterators.read_as::<List>(vm.heap) else {
+                let Some(sources) = iterators.read_exact::<List>(vm.heap) else {
                     unreachable!("map owns a private list of source iterators")
                 };
                 let sources = sources.get(vm.heap).items();
@@ -251,7 +251,7 @@ fn filter_truthy<'h>(iterator: &mut HeapReadOutput<'h>, vm: &mut VM<'h>) -> RunR
         let (value, vm) = item.as_parts_mut();
         seen += 1;
         vm.heap.tracker().check_memory_time_every(seen)?;
-        if value.py_bool(vm)? {
+        if value.py_bool_sync(vm)? {
             return Ok(Some(item.into_inner()));
         }
     }

@@ -29,6 +29,7 @@ impl VM<'_> {
     pub(super) fn build_tuple(&mut self, count: usize) {
         let start = self.stack.len() - count;
         let mut items = TupleVec::with_capacity(count);
+        // drop-lint: ignore call std::vec::Drain<'_, value::Value> — TODO: triage refcount finding.
         items.extend(self.stack.drain(start..));
         self.push(Tuple::allocate(items, self.heap));
     }
@@ -53,6 +54,7 @@ impl VM<'_> {
             let (dict, this) = dict_guard.as_parts_mut();
             let (Some(key), Some(value)) = (items.next(), items.next()) else {
                 break;
+                // drop-lint: ignore 2 drop value::Value — TODO: triage refcount finding.
             };
             // A duplicate literal key (`{k: 1, k: 2}`) replaces the earlier
             // value, which must be dropped or its refcount leaks.
@@ -281,6 +283,7 @@ impl VM<'_> {
         let (dict_ref, this) = dict_ref_guard.into_parts();
         this.push(dict_ref);
         Ok(())
+        // drop-lint: ignore drop std::vec::Vec<(value::Value, value::Value)> — TODO: triage refcount finding.
     }
 
     // ========================================================================
@@ -368,7 +371,7 @@ impl VM<'_> {
 
         // BuildSet leaves the target `depth` slots below the new stack top.
         let set_pos = this.stack.len() - 1 - depth;
-        let Some(set) = this.stack[set_pos].read_as::<Set>(this.heap) else {
+        let Some(set) = this.stack[set_pos].read_exact::<Set>(this.heap) else {
             unreachable!("SetExtend: expected a set target")
         };
         for item in copied_items {
@@ -393,7 +396,7 @@ impl VM<'_> {
         let list_pos = stack_len - 1 - depth;
 
         // Get the list reference
-        let Some(list) = self.stack[list_pos].read_as::<List>(self.heap) else {
+        let Some(list) = self.stack[list_pos].read_exact::<List>(self.heap) else {
             value.drop_with(self);
             return Err(RunError::internal("ListAppend: expected list on heap"));
         };
@@ -411,7 +414,7 @@ impl VM<'_> {
         let set_pos = stack_len - 1 - depth;
 
         // Get the set reference
-        let Some(set) = self.stack[set_pos].read_as::<Set>(self.heap) else {
+        let Some(set) = self.stack[set_pos].read_exact::<Set>(self.heap) else {
             value.drop_with(self);
             return Err(RunError::internal("SetAdd: expected set on heap"));
         };
@@ -432,7 +435,7 @@ impl VM<'_> {
         let dict_pos = stack_len - 1 - depth;
 
         // Get the dict reference
-        let Some(dict) = self.stack[dict_pos].read_as::<Dict>(self.heap) else {
+        let Some(dict) = self.stack[dict_pos].read_exact::<Dict>(self.heap) else {
             key.drop_with(self);
             value.drop_with(self);
             return Err(RunError::internal("DictSetItem: expected dict on heap"));

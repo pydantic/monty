@@ -36,8 +36,6 @@ The messages, `errors()` output and `str()` format are copied from pydantic-core
     and name positional-only arguments passed as keywords. `TypeAdapter.__init__` counts it, as in pydantic.
 - **`TypeAdapter[int]` raises `TypeError: type 'TypeAdapter' is not subscriptable`**; pydantic's
     `TypeAdapter` is `Generic`.
-- **Methods cannot be read as bound methods.** `ta.validate_python` without a call, and
-    `TypeAdapter.validate_python(ta, x)`, raise `AttributeError`.
 - **`copy.copy` / `copy.deepcopy` of an adapter** build a new adapter that shares the hint's values
     (literal choices, defaults) rather than deep-copying them.
 - `Annotated[T, ...]` validates as `T`: the metadata is ignored until `Field` exists.
@@ -155,9 +153,6 @@ Divergences:
 - **An input's `__repr__` runs when the error is raised**, not when `str(exc)` is first read, because the
     exception stores a snapshot. A `__repr__` that raises gives `<unprintable X object>` in `str()`, `errors()`
     and `json()`; pydantic re-raises from `errors()` and writes `<Unserializable X object>` in `json()`.
-- **The instance methods are call-only.** `exc.errors`, `exc.json` and `exc.error_count`
-    work only when called directly; reading one without calling it
-    raises `AttributeError`, and `hasattr` returns `False` (see [builtins.md](builtins.md)).
 - **An empty `ctx` is dropped**: `'ctx': {}` on a type that takes no context is left out of `errors()`, where
     pydantic reports `'ctx': {}`.
 - **Argument extraction errors omit PyO3's exception notes**, such as `while processing 'line_errors'`.

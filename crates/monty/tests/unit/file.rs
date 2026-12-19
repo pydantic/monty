@@ -24,7 +24,7 @@ fn binary_file_reads_interned_bytes_from_buffer() {
         let line = next_line(file, vm).unwrap().unwrap();
         defer_drop!(line, vm);
         assert_eq!(
-            line.read_as::<Bytes>(vm.heap).unwrap().get(vm.heap).as_slice(),
+            line.read_exact::<Bytes>(vm.heap).unwrap().get(vm.heap).as_slice(),
             b"\xff\n"
         );
         assert!(next_line(file, vm).unwrap().is_none());

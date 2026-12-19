@@ -262,6 +262,7 @@ for _zone in ['ARBITRARY', 'UT', '']:
 # === strptime missing fields default to 1900-01-01 at midnight ===
 for _text, _format, _expected in [
     ('12:30', '%H:%M', datetime.datetime(1900, 1, 1, 12, 30)),
+    ('1234', '%H%M%S', datetime.datetime(1900, 1, 1, 12, 3, 4)),
     ('2024', '%Y', datetime.datetime(2024, 1, 1)),
     ('02', '%m', datetime.datetime(1900, 2, 1)),
     ('15', '%e', datetime.datetime(1900, 1, 15)),
@@ -310,6 +311,7 @@ for _text, _format, _remaining in [
     ('2024-06-15 ', '%Y-%m-%d', ' '),
     ('extra', '', 'extra'),
     ('120x', '%H20', 'x'),
+    ('60', '%M', '0'),
     ('122020', '%H20', '20'),
     (' 12', '%H', '2'),
     ('2024-01-01 UTCextra', '%Y-%m-%d %Z', 'extra'),

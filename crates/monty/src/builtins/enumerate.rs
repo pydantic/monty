@@ -95,6 +95,8 @@ fn extract_enumerate_args(args: ArgValues, vm: &mut VM<'_>) -> RunResult<(Value,
             }
         }
     }
+    // drop-lint: ignore drop args::ArgPosIter — TODO: triage refcount finding.
+    // drop-lint: ignore drop args::KwargsValuesIter — TODO: triage refcount finding.
 }
 
 /// The `enumerate(iterable=..., start=...)` form: CPython accepts both

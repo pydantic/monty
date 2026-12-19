@@ -1,0 +1,42 @@
+Run the explicit-import slice without CPython-only imports or global import settings. Monty runs each selected method in a fresh sandbox.
+
+--- a/test/test_lazy_import/__init__.py
++++ b/test/test_lazy_import/__init__.py
+@@ -1,33 +1,20 @@
+ """Tests for PEP 810 lazy imports."""
+ 
+-import io
+-import dis
+-import subprocess
+ import sys
+-import textwrap
+-import threading
+-import types
+ import unittest
+-import tempfile
+-import os
+-import contextlib
+-
+-from test import support
+-from test.support.script_helper import assert_python_ok, assert_python_failure
+-
+-try:
+-    import _testcapi
+-except ImportError:
+-    _testcapi = None
+ 
+ 
+ class LazyImportTestCase(unittest.TestCase):
+     def setUp(self):
++        if sys.platform == 'monty':
++            return  # Each test gets a fresh sandbox.
+         self.lazy_imports_filter = sys.get_lazy_imports_filter()
+         self.lazy_imports = sys.get_lazy_imports()
+ 
+     def tearDown(self):
+         """Clean up any test modules from sys.modules."""
++        if sys.platform == 'monty':
++            return
+         for key in list(sys.modules.keys()):
+             if key.startswith('test.test_lazy_import.data'):
+                 del sys.modules[key]

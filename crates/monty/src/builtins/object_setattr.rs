@@ -52,7 +52,7 @@ pub fn builtin_object_setattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Cal
     // Only an instance has a `__dict__` to write into. Everything else gets the
     // error CPython's own `object.__setattr__` produces for a type whose
     // instances have no attribute storage.
-    let Some(instance) = object.read_as::<Instance>(vm.heap) else {
+    let Some(instance) = object.read_exact::<Instance>(vm.heap) else {
         return Err(no_dict_error(object, &name, vm));
     };
 

@@ -251,7 +251,7 @@ fn key_hash(key: &Value, vm: &mut VM<'_>) -> RunResult<u64> {
 fn store_result(cache: &Value, key: Value, value: &Value, vm: &mut VM<'_>) -> RunResult<()> {
     let mut key_guard = DropGuard::new(key, vm);
     let (key, vm) = key_guard.as_parts_mut();
-    let Some(mut cache) = cache.read_as::<LruCache>(vm.heap) else {
+    let Some(mut cache) = cache.read_exact::<LruCache>(vm.heap) else {
         return Err(ExcType::type_error("store() requires a cache wrapper"));
     };
     if cache.get(vm.heap).maxsize == Some(0) {
@@ -359,6 +359,7 @@ impl HeapItem for LruCache {
         for mut entry in self.cache.take_entries() {
             entry.key.py_dec_ref_ids(stack);
             entry.value.py_dec_ref_ids(stack);
+            // drop-lint: ignore drop types::lru_cache::CacheEntry — Both fields hand off and mark their refs before entry drops.
         }
     }
 }

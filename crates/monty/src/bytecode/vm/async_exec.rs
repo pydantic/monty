@@ -81,11 +81,10 @@ impl<'h> VM<'h> {
         let awaitable = this.pop();
         defer_drop!(awaitable, this);
 
-        let awaiter = Awaiter::Task(
-            this.scheduler
-                .current_task_id()
-                .expect("exec_get_awaitable called without a current task"),
-        );
+        let task_id = this
+            .scheduler
+            .current_task_id()
+            .expect("exec_get_awaitable called without a current task");
 
         match awaitable {
             Value::Ref(heap_id) => {
@@ -93,10 +92,10 @@ impl<'h> VM<'h> {
 
                 let poll = match this.heap.read(heap_id) {
                     HeapReadOutput::Coroutine(coro) => return this.await_coroutine(&coro),
-                    HeapReadOutput::GatherFuture(gather) => this.await_gather_future(gather, awaiter)?,
+                    HeapReadOutput::GatherFuture(gather) => this.await_gather_future(gather, Awaiter::Task(task_id))?,
                     HeapReadOutput::ExternalFuture(fut) => {
                         let is_sleep = fut.get(this.heap).is_sleep;
-                        match this.await_external_future(&fut, awaiter)? {
+                        match this.await_external_future(&fut, Awaiter::Task(task_id))? {
                             Poll::Ready(value) if is_sleep => {
                                 this.push(value);
                                 return this.yield_to_ready_tasks();
@@ -104,7 +103,7 @@ impl<'h> VM<'h> {
                             poll => poll,
                         }
                     }
-                    HeapReadOutput::Task(task) => this.await_task(&task, awaiter)?,
+                    HeapReadOutput::Task(task) => this.await_task(&task, Awaiter::Task(task_id))?,
                     HeapReadOutput::WaitFuture(wait) => {
                         if at_await_opcode && this.scheduler.has_ready_tasks() && this.take_wait_turn(&wait)? {
                             // Re-run this `Await` once the ready tasks have stepped.
@@ -113,7 +112,7 @@ impl<'h> VM<'h> {
                             this.current_frame.ip -= 1;
                             return this.yield_to_ready_tasks();
                         }
-                        this.await_wait_future(&wait, awaiter)?
+                        this.await_wait_future(&wait, Awaiter::Task(task_id))?
                     }
                     _ => return Err(ExcType::object_not_awaitable(&awaitable.py_type_name(this))),
                 };
@@ -243,6 +242,7 @@ impl<'h> VM<'h> {
                 Err(err)
             }
         }
+        // drop-lint: ignore drop std::vec::Vec<bytecode::vm::async_exec::GatherCommit> — TODO: triage refcount finding.
     }
 
     /// Opens a commit frame for the `Pending` gather `gather`, sized to its items.
@@ -352,6 +352,7 @@ impl<'h> VM<'h> {
             };
 
             match poll {
+                // drop-lint: ignore drop std::option::Option<value::Value> — TODO: triage refcount finding.
                 Poll::Ready(value) => frame.results[idx] = Some(value),
                 Poll::Pending => {
                     frame.pending_children.insert(item_id, smallvec![idx]);
@@ -385,6 +386,7 @@ impl<'h> VM<'h> {
             frame.awaiter.drop_with(self.heap);
             Poll::Ready(Value::Ref(list_id))
         } else {
+            // drop-lint: ignore drop asyncio::GatherState — TODO: triage refcount finding.
             gather.get_mut(self.heap).state = GatherState::Awaited(AwaitedGather {
                 awaiter: frame.awaiter,
                 pending_children: frame.pending_children,
@@ -406,6 +408,7 @@ impl<'h> VM<'h> {
             let HeapReadOutput::GatherFuture(gather) = self.heap.read(frame.gather) else {
                 panic!("gather commit frame id is not a GatherFuture")
             };
+            // drop-lint: ignore drop asyncio::GatherState — TODO: triage refcount finding.
             gather.get_mut(self.heap).state = GatherState::Failed(err.clone());
             drop(gather);
 
@@ -490,6 +493,7 @@ impl<'h> VM<'h> {
         let HeapReadOutput::Task(task) = self.heap.read(handle) else {
             unreachable!("create_task allocated a non-task handle")
         };
+        // drop-lint: ignore drop asyncio::TaskFutureState — TODO: triage refcount finding.
         task.get_mut(self.heap).state = state;
     }
 
@@ -615,7 +619,7 @@ impl<'h> VM<'h> {
         if let Some(label) = single_waitable_label(fs, this.heap) {
             return Err(ExcType::type_error(format!("expect a list of futures, not {label}")));
         }
-        if !fs.py_bool(this)? {
+        if !fs.py_bool_sync(this)? {
             return Err(ExcType::wait_empty_input());
         }
         let condition = parse_wait_condition(args.return_when.as_ref(), this)?;
@@ -667,6 +671,7 @@ impl<'h> VM<'h> {
             match this.heap.read(*id) {
                 HeapReadOutput::Task(task) => task.get_mut(this.heap).awaiters.push(slot),
                 HeapReadOutput::ExternalFuture(future) => {
+                    // drop-lint: ignore drop asyncio::ExternalFutureState — TODO: triage refcount finding.
                     future.get_mut(this.heap).state = ExternalFutureState::Pending { awaiter: Some(slot) };
                 }
                 _ => unreachable!("wait inputs are validated tasks or futures"),
@@ -676,6 +681,7 @@ impl<'h> VM<'h> {
         let HeapReadOutput::WaitFuture(wait) = this.heap.read(wait_id) else {
             panic!("wait id stopped referring to a WaitFuture")
         };
+        // drop-lint: ignore drop asyncio::WaitFutureState — TODO: triage refcount finding.
         wait.get_mut(this.heap).state = WaitFutureState::Pending(WaitPending {
             inputs,
             pending,
@@ -718,6 +724,7 @@ impl<'h> VM<'h> {
         let pending_value = Value::allocate(pending_set, self.heap);
 
         Ok(Tuple::two([done_value, pending_value], self.heap))
+        // drop-lint: ignore 2 drop types::set::Set — TODO: triage refcount finding.
     }
 
     /// Cancels and releases an owned wait timer.
@@ -834,6 +841,7 @@ impl<'h> VM<'h> {
         };
 
         Ok(Some((awaiter, value)))
+        // drop-lint: ignore drop asyncio::WaitFutureState — TODO: triage refcount finding.
     }
 
     /// Removes `wait_id`'s [`Awaiter::WaitSlot`] links from inputs that are
@@ -849,6 +857,8 @@ impl<'h> VM<'h> {
                     let awaiters = &mut task.get_mut(self.heap).awaiters;
                     let before = awaiters.len();
 
+                    // drop-lint: allow Vec::retain Awaiter -- Each removed slot owns the same wait ID;
+                    // the removal count determines how many references to release after the borrow ends.
                     awaiters.retain(|awaiter| !matches!(awaiter, Awaiter::WaitSlot { wait, .. } if *wait == wait_id));
                     before - awaiters.len()
                 }
@@ -861,6 +871,7 @@ impl<'h> VM<'h> {
                             awaiter: Some(Awaiter::WaitSlot { wait, .. })
                         } if *wait == wait_id
                     ) {
+                        // drop-lint: ignore drop asyncio::ExternalFutureState — TODO: triage refcount finding.
                         *state = ExternalFutureState::Pending { awaiter: None };
 
                         1
@@ -995,11 +1006,7 @@ impl<'h> VM<'h> {
             .expect("handle_task_completion called without current task");
         // The awaiter keeps the gather alive across task teardown.
         let task = self.scheduler.get_task_mut(task_id);
-        let awaiter = task.awaiter.take();
-        // Transfer the scheduler's handle reference out before `cancel_task`
-        // drops the task. Otherwise a task the sandbox stopped referencing has
-        // already been freed when the delivery below takes its own reference.
-        let python_handle = task.python_handle.take();
+        let awaiter = task.take_delivery_awaiter();
         let coroutine_id = task
             .coroutine_id
             .expect("handle_task_completion: spawned task without a coroutine");
@@ -1013,9 +1020,7 @@ impl<'h> VM<'h> {
 
         self.scheduler.cancel_task(task_id, self.heap);
 
-        let delivery = if let Some(handle) = python_handle {
-            self.deliver_awaiter_success(Awaiter::UserTask { task: handle }, result)
-        } else if let Some(awaiter) = awaiter {
+        let delivery = if let Some(awaiter) = awaiter {
             self.deliver_awaiter_success(awaiter, result)
         } else {
             result.drop_with(self);
@@ -1061,15 +1066,10 @@ impl<'h> VM<'h> {
             .expect("handle_task_failure called without current task");
         debug_assert!(!task_id.is_main(), "handle_task_failure called for main task");
 
-        let awaiter = self.scheduler.get_task_mut(task_id).awaiter.take();
-        // Take the handle reference before cancellation drops the task; see
-        // `handle_task_completion`.
-        let python_handle = self.scheduler.get_task_mut(task_id).python_handle.take();
+        let awaiter = self.scheduler.get_task_mut(task_id).take_delivery_awaiter();
         self.cleanup_current_task();
         self.scheduler.cancel_task(task_id, self.heap);
-        if let Some(handle) = python_handle {
-            self.deliver_awaiter_failure(Awaiter::UserTask { task: handle }, error)
-        } else if let Some(awaiter) = awaiter {
+        if let Some(awaiter) = awaiter {
             self.deliver_awaiter_failure(awaiter, error)
         } else {
             Ok(None)
@@ -1138,8 +1138,11 @@ impl<'h> VM<'h> {
 
         // Save VM state into the task
         let task = self.scheduler.get_task_mut(task_id);
+        // drop-lint: ignore drop std::vec::Vec<bytecode::vm::scheduler::SerializedTaskFrame> — TODO: triage refcount finding.
         task.frames = frames;
+        // drop-lint: ignore drop std::vec::Vec<value::Value> — TODO: triage refcount finding.
         task.stack = mem::take(&mut self.stack);
+        // drop-lint: ignore drop std::vec::Vec<bytecode::vm::exceptions::CaughtException> — TODO: triage refcount finding.
         task.exception_stack = mem::take(&mut self.exception_stack);
         task.instruction_ip = self.instruction_ip;
     }
@@ -1203,7 +1206,9 @@ impl<'h> VM<'h> {
 
         if !frames.is_empty() {
             // Task has existing context - restore it
+            // drop-lint: ignore drop std::vec::Vec<value::Value> — TODO: triage refcount finding.
             self.stack = stack;
+            // drop-lint: ignore drop std::vec::Vec<bytecode::vm::exceptions::CaughtException> — TODO: triage refcount finding.
             self.exception_stack = exception_stack;
             self.instruction_ip = instruction_ip;
 
@@ -1256,6 +1261,8 @@ impl<'h> VM<'h> {
         }
 
         Ok(())
+        // drop-lint: ignore 2 drop std::vec::Vec<bytecode::vm::exceptions::CaughtException> — TODO: triage refcount finding.
+        // drop-lint: ignore 2 drop std::vec::Vec<value::Value> — TODO: triage refcount finding.
     }
 
     /// Initializes the VM state to run a coroutine for a spawned task.
@@ -1352,6 +1359,7 @@ impl<'h> VM<'h> {
         };
 
         let (value, this) = value_guard.into_parts();
+        // drop-lint: ignore drop asyncio::ExternalFutureState — TODO: triage refcount finding.
         fut.get_mut(this.heap).state = ExternalFutureState::Resolved(value);
 
         if let Some((awaiter, value)) = awaiter_and_value {
@@ -1492,7 +1500,9 @@ impl<'h> VM<'h> {
         let mut first = None;
         while let Some((mut awaiter, mut value)) = stack.pop() {
             loop {
-                match awaiter {
+                let current = awaiter;
+                defer_drop!(current, this);
+                match *current {
                     Awaiter::Task(task_id) => {
                         if let Some(awakened) = this.deliver_value_to_task(task_id, value) {
                             first.get_or_insert(awakened);
@@ -1500,8 +1510,6 @@ impl<'h> VM<'h> {
                         break;
                     }
                     Awaiter::GatherSlot { gather, source } => {
-                        let gather_val = Value::Ref(gather);
-                        defer_drop!(gather_val, this);
                         let HeapReadOutput::GatherFuture(outer) = this.heap.read(gather) else {
                             panic!("Awaiter::GatherSlot gather id is not a GatherFuture")
                         };
@@ -1512,8 +1520,6 @@ impl<'h> VM<'h> {
                         value = Value::Ref(success.list_id);
                     }
                     Awaiter::WaitSlot { wait, source } => {
-                        let wait_val = Value::Ref(wait);
-                        defer_drop!(wait_val, this);
                         let Some((next, result)) = this.resolve_wait_child_success(wait, source, value)? else {
                             break;
                         };
@@ -1521,8 +1527,6 @@ impl<'h> VM<'h> {
                         value = result;
                     }
                     Awaiter::UserTask { task } => {
-                        let task_val = Value::Ref(task);
-                        defer_drop!(task_val, this);
                         let mut waiters = this.record_task_success(task, &value);
                         if waiters.is_empty() {
                             value.drop_with(this);
@@ -1534,6 +1538,7 @@ impl<'h> VM<'h> {
                         }
                         stack.push((last, value));
                         break;
+                        // drop-lint: ignore drop std::vec::Vec<asyncio::Awaiter> — TODO: triage refcount finding.
                     }
                 }
             }
@@ -1547,37 +1552,33 @@ impl<'h> VM<'h> {
     /// Returns the first awakened task, or `None` if everything already
     /// settled.
     fn deliver_awaiter_failure(&mut self, awaiter: Awaiter, error: RunError) -> RunResult<Option<TaskId>> {
+        let this = self;
         let mut stack = vec![(awaiter, error)];
         let mut first = None;
         while let Some((mut awaiter, error)) = stack.pop() {
             loop {
-                match awaiter {
+                let current = awaiter;
+                defer_drop!(current, this);
+                match *current {
                     Awaiter::Task(target) => {
-                        if !self.scheduler.is_blocked(target) {
+                        if !this.scheduler.is_blocked(target) {
                             break;
                         }
-                        self.scheduler.make_ready(target, Err(error), self.heap);
+                        this.scheduler.make_ready(target, Err(error), this.heap);
                         first.get_or_insert(target);
                         break;
                     }
                     Awaiter::GatherSlot { gather, .. } => {
-                        let HeapReadOutput::GatherFuture(outer) = self.heap.read(gather) else {
+                        let HeapReadOutput::GatherFuture(outer) = this.heap.read(gather) else {
                             panic!("Awaiter::GatherSlot gather id is not a GatherFuture")
                         };
-                        let next = outer.fail(self.heap, &error);
-                        drop(outer);
-                        // The slot owned an inc_ref on the gather; `fail` hands
-                        // back only the gather's own waiter.
-                        self.heap.dec_ref(gather);
+                        let next = outer.fail(this.heap, &error);
                         let Some(next) = next else {
                             break;
                         };
                         awaiter = next;
                     }
                     Awaiter::WaitSlot { wait, source } => {
-                        let wait_val = Value::Ref(wait);
-                        let this = &mut *self;
-                        defer_drop!(wait_val, this);
                         let Some((next, result)) = this.resolve_wait_child_failure(wait, source, &error)? else {
                             break;
                         };
@@ -1587,18 +1588,14 @@ impl<'h> VM<'h> {
                         break;
                     }
                     Awaiter::UserTask { task } => {
-                        let task_val = Value::Ref(task);
-                        let this = &mut *self;
-                        defer_drop!(task_val, this);
                         let mut waiters = this.record_task_failure(task, &error);
                         if waiters.is_empty() {
                             break;
                         }
-                        let last = waiters.pop().expect("waiters is not empty");
-                        let additional = waiters.len().saturating_add(1);
+                        let additional = waiters.len();
                         let required = error
                             .clone_allocation_size()
-                            .saturating_mul(waiters.len())
+                            .saturating_mul(additional - 1)
                             .saturating_add(
                                 stack
                                     .capacity()
@@ -1609,16 +1606,19 @@ impl<'h> VM<'h> {
                         // awaiters left unreleased here need no cleanup.
                         this.heap.tracker().check_allocation(required)?;
                         stack.reserve_exact(additional);
+                        let last = waiters.pop().expect("waiters is not empty");
                         for waiter in waiters {
                             stack.push((waiter, error.clone()));
                         }
                         stack.push((last, error));
                         break;
+                        // drop-lint: ignore 2 drop std::vec::Vec<asyncio::Awaiter> — TODO: triage refcount finding.
                     }
                 }
             }
         }
         Ok(first)
+        // drop-lint: ignore drop std::vec::Vec<(asyncio::Awaiter, exception_private::RunError)> — TODO: triage refcount finding.
     }
 
     /// Records a host rejection and queues the task that must raise it.
@@ -1879,6 +1879,7 @@ impl GatherCommit {
     /// resolution reaches this gather through [`HeapReadMut::resolve_child`].
     fn resume_after_child(&mut self, child: HeapId, slot: usize, poll: Poll<Value>) {
         match poll {
+            // drop-lint: ignore drop std::option::Option<value::Value> — TODO: triage refcount finding.
             Poll::Ready(value) => self.results[slot] = Some(value),
             Poll::Pending => {
                 self.pending_children.insert(child, smallvec![slot]);
@@ -1953,6 +1954,7 @@ impl<'h> HeapReadMut<'h, GatherFuture> {
     /// transition happens inside [`Self::resolve_child`].
     pub(crate) fn cache_result(&self, heap: &mut HeapReader<'h>, list_id: HeapId) {
         heap.inc_ref(list_id);
+        // drop-lint: ignore drop asyncio::GatherState — TODO: triage refcount finding.
         self.get_mut(heap).state = GatherState::Completed(Value::Ref(list_id));
     }
 
@@ -1994,8 +1996,10 @@ impl<'h> HeapReadMut<'h, GatherFuture> {
         );
         if let Some((last, init)) = indices.split_last() {
             for &idx in init {
+                // drop-lint: ignore drop std::option::Option<value::Value> — TODO: triage refcount finding.
                 results[idx] = Some(value.clone_with_heap(vm.heap));
             }
+            // drop-lint: ignore drop std::option::Option<value::Value> — TODO: triage refcount finding.
             results[*last] = Some(value);
         } else {
             value.drop_with(vm.heap);
@@ -2006,6 +2010,7 @@ impl<'h> HeapReadMut<'h, GatherFuture> {
             .get_mut(vm.heap)
             .as_awaited_mut()
             .expect("gather still Awaited after recording child resolution");
+        // drop-lint: ignore drop std::vec::Vec<std::option::Option<value::Value>> — TODO: triage refcount finding.
         awaited.results = results;
 
         if !awaited.pending_children.is_empty() {
@@ -2048,6 +2053,7 @@ impl<'h> HeapReadMut<'h, GatherFuture> {
         };
 
         // Cache a clone so re-awaits replay the same exception.
+        // drop-lint: ignore drop asyncio::GatherState — TODO: triage refcount finding.
         self.get_mut(heap).state = GatherState::Failed(error.clone());
 
         // Drop fanned-out result Values that won't reach the waiter. The

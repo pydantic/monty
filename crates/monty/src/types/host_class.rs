@@ -155,7 +155,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClass> {
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        let Some(other) = other.read_as::<HostClass>(vm.heap) else {
+        let Some(other) = other.read_exact::<HostClass>(vm.heap) else {
             return Ok(None);
         };
         // Equal only for the same class (one type entry per class uuid, so the
@@ -171,11 +171,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClass> {
     /// compares class id + attrs, and attrs are mutable).
     fn py_hash(&self, _vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         Ok(None)
-    }
-
-    fn py_bool(&self, _vm: &mut VM<'h>) -> RunResult<bool> {
-        // Host class instances are always truthy (like Python objects)
-        Ok(true)
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -506,7 +501,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClassType> {
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        let Some(other) = other.read_as::<HostClassType>(vm.heap) else {
+        let Some(other) = other.read_exact::<HostClassType>(vm.heap) else {
             return Ok(None);
         };
         // Same class identity — uuids are collision-free, so no name gate
@@ -520,10 +515,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClassType> {
         let mut hasher = DefaultHasher::new();
         self.get(vm.heap).type_id.hash(&mut hasher);
         Ok(Some(HashValue::new(hasher.finish())))
-    }
-
-    fn py_bool(&self, _vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(true)
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {

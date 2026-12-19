@@ -11,7 +11,7 @@ use std::{iter, ops::Not};
 
 use ahash::{AHashMap, AHashSet};
 
-use super::{CallFrame, VM};
+use super::{CallFrame, LazyBinding, VM};
 use crate::{
     bytecode::{FrameExit, NAME_CALLABLE, NAME_GLOBAL_ONLY, NAME_REQUIRE_BINDING},
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
@@ -286,6 +286,7 @@ impl<'h> VM<'h> {
         );
         vm.push_admitted_frame(frame);
         Ok(())
+        // drop-lint: ignore drop std::option::Option<CompileInterns<'_>> — Rejected code has only immediate constants.
     }
 
     /// The dict `locals()` returns in the current frame.
@@ -360,11 +361,11 @@ impl<'h> VM<'h> {
                 && !matches!(self.globals[usize::from(slot)], Value::Undefined)
             {
                 let value = self.globals[usize::from(slot)].clone_with_heap(self.heap);
-                self.push(value);
+                self.push_import_binding(value, LazyBinding::Slot(slot), None)?;
                 return Ok(None);
             }
             if let Some(value) = self.namespace_get(locals, name_id)? {
-                self.push(value);
+                self.push_import_binding(value, LazyBinding::Name(name_id), Some(locals))?;
                 return Ok(None);
             }
         }
@@ -374,12 +375,12 @@ impl<'h> VM<'h> {
                 if matches!(value, Value::Undefined) {
                     Err(self.name_error(slot, Some(name_id)))
                 } else {
-                    self.push(value.clone_with_heap(self.heap));
+                    self.push_import_binding(value.clone_with_heap(self.heap), LazyBinding::Slot(slot), None)?;
                     Ok(None)
                 }
             }
             FrameGlobals::Slots if flags & NAME_CALLABLE != 0 && stringify.is_none() && !without_host => {
-                self.load_global_callable(slot, name_id);
+                self.load_global_callable(slot, name_id)?;
                 Ok(None)
             }
             // An unresolved name stringifies, or raises, rather than asking the host.
@@ -396,7 +397,7 @@ impl<'h> VM<'h> {
             },
             FrameGlobals::Dict(dict) => {
                 if let Some(value) = self.namespace_get(dict, name_id)? {
-                    self.push(value);
+                    self.push_import_binding(value, LazyBinding::Name(name_id), Some(dict))?;
                 } else if flags & NAME_REQUIRE_BINDING != 0 {
                     return Err(self.name_error(slot, Some(name_id)));
                 } else if let Some(builtin) = self.builtin_for_name(name_id) {

@@ -12,10 +12,9 @@ use crate::{
     asyncio::TaskFutureState,
     bytecode::{CallResult, VM},
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    expressions::CmpOperator,
     hash::{HashValue, identity_hash},
     heap::{DropWithContext, Heap, HeapId, HeapReadOutput},
-    modules::{asyncio::task_call_method, collections::defaultdict::defaultdict_missing},
+    modules::collections::defaultdict::defaultdict_missing,
     types::{
         LazyHeapSet, LongInt, PyTrait, Type, TypeRef,
         bytes::PyBytes,
@@ -109,14 +108,6 @@ impl<'h> HeapReadOutput<'h> {
         })
     }
 
-    pub(super) fn py_matmul_impl(self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        dispatch_heap!(self, |value| value.py_matmul_impl(other, vm), else Ok(None))
-    }
-
-    pub(super) fn py_rmatmul_impl(self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        dispatch_heap!(self, |value| value.py_rmatmul_impl(other, vm), else Ok(None))
-    }
-
     pub(crate) fn py_call(&mut self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<CallResult> {
         heap_objects!(
             self,
@@ -138,10 +129,6 @@ impl<'h> HeapReadOutput<'h> {
         }
     }
 
-    pub(super) fn py_is_iterable(self, vm: &VM<'h>) -> bool {
-        dispatch_heap!(self, |value| value.py_is_iterable(vm), else false)
-    }
-
     pub(crate) fn py_is_context_manager(&self, vm: &VM<'h>) -> bool {
         // A real __enter__ may raise AttributeError; check protocol support before calling it.
         heap_objects!(self, |value| value.py_is_context_manager(vm), else false)
@@ -161,34 +148,6 @@ impl<'h> HeapReadOutput<'h> {
             |value| value.py_exit(vm, exc),
             else { Err(ExcType::attribute_error(self.py_type_name(vm), "__exit__")) }
         )
-    }
-
-    pub(super) fn py_iadd_impl(self, other: &Value, vm: &mut VM<'h>) -> RunResult<bool> {
-        dispatch_heap!(self, |value| value.py_iadd_impl(other, vm), else Ok(false))
-    }
-
-    pub(super) fn py_imul_impl(self, other: &Value, vm: &mut VM<'h>) -> RunResult<bool> {
-        dispatch_heap!(self, |value| value.py_imul_impl(other, vm), else Ok(false))
-    }
-
-    pub(super) fn py_ixor_impl(self, other: &Value, vm: &mut VM<'h>) -> RunResult<bool> {
-        dispatch_heap!(self, |value| value.py_ixor_impl(other, vm), else Ok(false))
-    }
-
-    pub(super) fn py_isub_impl(self, other: &Value, vm: &mut VM<'h>) -> RunResult<bool> {
-        dispatch_heap!(self, |value| value.py_isub_impl(other, vm), else Ok(false))
-    }
-
-    pub(super) fn py_iand_impl(self, other: &Value, vm: &mut VM<'h>) -> RunResult<bool> {
-        dispatch_heap!(self, |value| value.py_iand_impl(other, vm), else Ok(false))
-    }
-
-    pub(super) fn py_ior_impl(self, other: &Value, vm: &mut VM<'h>) -> RunResult<bool> {
-        dispatch_heap!(self, |value| value.py_ior_impl(other, vm), else Ok(false))
-    }
-
-    pub(super) fn py_cmp_op(self, other: &Value, op: CmpOperator, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        dispatch_heap!(self, |value| value.py_cmp_op(other, op, vm), else Ok(None))
     }
 
     pub(super) fn py_setitem(self, key: Value, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
@@ -240,7 +199,7 @@ impl<'h> HeapReadOutput<'h> {
             |value| value.py_getattr(attr, vm),
             else {
                 match self {
-                    Self::Module(m) => Ok(m.py_getattr(attr, vm)),
+                    Self::Module(m) => m.py_getattr(attr, vm),
                     Self::Exception(e) => Ok(e.py_getattr(attr, vm)),
                     _ => Ok(None),
                 }
@@ -287,8 +246,8 @@ impl<'h> HeapReadOutput<'h> {
         heap_objects!(self, |value| value.py_type_name(vm), else self.py_type(vm).name(vm.heap, vm.interns))
     }
 
-    pub(super) fn py_bool(self, vm: &mut VM<'h>) -> RunResult<bool> {
-        dispatch_heap!(self, |obj| obj.py_bool(vm), {_ => Ok(true)})
+    pub(super) fn py_length_hint(&self, vm: &VM<'h>) -> usize {
+        heap_objects!(self,|obj| obj.py_length_hint(vm), else 0)
     }
 
     pub(super) fn py_repr_fmt(self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -324,18 +283,12 @@ impl<'h> HeapReadOutput<'h> {
     pub(super) fn call_dynamic_attr(self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
         dispatch_heap!(self, |obj| obj.py_call_attr(vm, attr, args), {
             Self::Module(value) => value.py_call_attr(vm, attr, args),
-            Self::Exception(value) => value.py_call_attr(vm, attr, args),
-            Self::Task(value) => task_call_method(&value, attr, args, vm),
+
+
             _ => {
                 args.drop_with(vm);
                 Err(ExcType::attribute_error(self.py_type_name(vm), attr.as_str(vm)))
             }
-        })
-    }
-
-    pub(super) fn py_eq_impl(self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        dispatch_heap!(self, |value| value.py_eq_impl(other, vm), {
-            _ => Ok(None),
         })
     }
 }

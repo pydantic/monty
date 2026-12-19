@@ -4,7 +4,8 @@ use monty_types::MontyUuid;
 use smallvec::smallvec;
 
 use super::{
-    BoundMethod, Dict, LazyHeapSet, OwnedTypeRef, PyTrait, Type, TypeRef, descriptor, instance::is_method_value,
+    BoundMethod, Dict, LazyHeapSet, OwnedTypeRef, PyTrait, Type, TypeRef, descriptor,
+    instance::{class_dunder, class_member, is_method_value},
 };
 use crate::{
     annotations,
@@ -14,7 +15,7 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop,
     dump_upgrade::names::StoredNames,
-    exception_private::{ExcType, ExcTypeExt, RunResult},
+    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     hash::{HashValue, identity_hash},
     heap::{
         BorrowedHeapReadMut, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadMut,
@@ -170,6 +171,20 @@ impl Class {
             .unwrap_or_else(|never: Infallible| match never {})
     }
 
+    /// Select the same member for attribute reads and direct calls. A metaclass
+    /// member binds to the class as its instance, so return its owner too.
+    fn lookup_attr<'a>(&'a self, name: &str, vm: &'a VM<'_>) -> Option<(&'a Value, Option<HeapId>)> {
+        let member = self.lookup(name, vm.heap, vm.interns);
+        if name == "__class_getitem__"
+            && let Some(meta) = self.metaclass
+            && let Some(hook) = class_dunder(meta, name, vm)
+            && (member.is_none() || (descriptor::has_get(hook, vm) && descriptor::is_data(hook, vm)))
+        {
+            return Some((hook, Some(meta)));
+        }
+        member.map(|value| (value, None))
+    }
+
     /// Looks up `name` in MRO order and calls `poll` before visiting each ancestor.
     pub(crate) fn try_lookup<'h, E>(
         &'h self,
@@ -318,12 +333,33 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
         Union::heap_ror(self, other, vm)
     }
 
-    /// `Foo[int]`: a class's `__class_getitem__` is never looked up, so the
-    /// wording is CPython's for a type without one.
-    fn py_getitem(&self, _key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
-        Err(ExcType::type_error_type_not_subscriptable(
-            self.get(vm.heap).name.as_str(vm.heap, vm.interns),
-        ))
+    /// A metaclass subscription slot takes precedence over the class hook.
+    fn py_getitem(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
+        let callable = if let Some(meta) = self.get(vm.heap).metaclass
+            && let Some(slot) = class_member(meta, "__getitem__", vm)
+        {
+            defer_drop!(slot, vm);
+            descriptor::get(slot, Some(self.id()), meta, vm)?.require_synchronous(vm)?
+        } else {
+            // An absent hook or an explicit None disables subscription. Only
+            // AttributeError during lookup counts as absence, never one from the call.
+            let attr = PyStr::Interned(vm.interns.intern_static(StaticStrings::ClassGetitem));
+            let lookup = class_getattr(self.id(), &attr, vm)
+                .and_then(|result| result.map(|call| call.require_synchronous(vm)).transpose());
+            let hook = match lookup {
+                Err(RunError::Exc(raise)) if Type::from(raise.exc.exc_type()).is_subclass_of(Type::AttributeError) => {
+                    None
+                }
+                result => result?,
+            };
+            hook.filter(|value| !matches!(value, Value::None)).ok_or_else(|| {
+                ExcType::type_error_type_not_subscriptable(self.get(vm.heap).name.as_str(vm.heap, vm.interns))
+            })?
+        };
+        defer_drop!(callable, vm);
+        let args = ArgValues::One(key.clone_with_heap(vm.heap));
+        vm.call_function(callable, args)?.require_synchronous(vm)
+        // drop-lint: ignore drop std::result::Result<std::option::Option<value::Value>, exception_private::RunError> -- TODO: triage RunError discard
     }
 
     fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
@@ -389,10 +425,9 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Class> {
                 | "__annotate__"
                 | "__annotate_func__"
                 | "__annotations__"
-        ) && matches!(
-            descriptor::resolve_class(self.id(), attr.as_str(vm), vm),
-            descriptor::AttributeResolution::Getter(_)
-        ) {
+        ) && let Some((member, _)) = self.get(vm.heap).lookup_attr(attr.as_str(vm), vm)
+            && descriptor::has_get(member, vm)
+        {
             let (args, vm) = guard.into_parts();
             vm.heap.inc_ref(self.id());
             descriptor::call_attr(Value::Ref(self.id()), attr, args, vm)
@@ -450,11 +485,12 @@ pub(crate) fn class_getattr<'h>(class_id: HeapId, attr: &PyStr<'h>, vm: &mut VM<
             .get_by_str(attr_str, vm.heap, vm.interns)
             .map_or(Value::None, |value| value.clone_with_heap(vm.heap)),
         _ => {
-            if let Some(member) = class.lookup(attr_str, vm.heap, vm.interns) {
+            if let Some((member, meta)) = class.lookup_attr(attr_str, vm) {
                 let member = member.clone_with_heap(vm.heap);
-                if descriptor::has_get(&member, vm) {
+                if meta.is_some() || descriptor::has_get(&member, vm) {
                     defer_drop!(member, vm);
-                    return descriptor::get(member, None, class_id, vm).map(Some);
+                    let instance = meta.map(|_| class_id);
+                    return descriptor::get(member, instance, meta.unwrap_or(class_id), vm).map(Some);
                 }
                 if attr_str == "__init_subclass__" && is_method_value(&member, vm) {
                     vm.heap.inc_ref(class_id);

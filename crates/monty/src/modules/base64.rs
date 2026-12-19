@@ -225,7 +225,7 @@ fn call_b64decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
                 .map_err(|_| ExcType::value_error(format!("invalid altchars: {}", bytes_repr(bytes))))?,
         )
     };
-    let strict = validate.py_bool(vm)?;
+    let strict = validate.py_bool_sync(vm)?;
     let decoded = b64_decode(input.as_slice(vm), strict, alt)?;
     Ok(Bytes::allocate(decoded, vm.heap))
 }
@@ -253,7 +253,7 @@ fn call_urlsafe_b64encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> 
     defer_drop!(s, vm);
     defer_drop!(padded, vm);
     let len = s.try_as_bytes(vm)?.len();
-    let padded = padded.py_bool(vm)?;
+    let padded = padded.py_bool_sync(vm)?;
     let mut encoded = b64_encode(s.try_as_bytes(vm)?, vm.heap.tracker())?;
     if !padded && len % 3 != 0 {
         encoded.truncate(encoded.len() - (3 - len % 3));
@@ -268,7 +268,7 @@ fn call_urlsafe_b64decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> 
     defer_drop!(s, vm);
     defer_drop!(padded, vm);
     let input = DecoderInput::new(s, vm)?;
-    let padded = padded.py_bool(vm)?;
+    let padded = padded.py_bool_sync(vm)?;
     let decoded = b64_decode_with_padding(input.as_slice(vm), false, Some(*b"-_"), padded)?;
     Ok(Bytes::allocate(decoded, vm.heap))
 }
@@ -300,7 +300,7 @@ fn call_b32decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         };
         Some(*digit)
     };
-    let fold = casefold.py_bool(vm)?;
+    let fold = casefold.py_bool_sync(vm)?;
     let decoded = b32_decode(input.as_slice(vm), B32_ALPHABET, fold, map01)?;
     Ok(Bytes::allocate(decoded, vm.heap))
 }
@@ -321,7 +321,7 @@ fn call_b32hexdecode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(casefold, vm);
 
     let input = DecoderInput::new(s, vm)?;
-    let fold = casefold.py_bool(vm)?;
+    let fold = casefold.py_bool_sync(vm)?;
     let decoded = b32_decode(input.as_slice(vm), B32HEX_ALPHABET, fold, None)?;
     Ok(Bytes::allocate(decoded, vm.heap))
 }
@@ -341,8 +341,12 @@ fn call_b16decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(s, vm);
     defer_drop!(casefold, vm);
 
-    let input = DecoderInput::new(s, vm)?;
-    let fold = casefold.py_bool(vm)?;
+    let fold = casefold.py_bool_sync(vm)?;
+    let input = if fold {
+        DecoderInput::new_described(s, vm, "bytes, buffer or ASCII string")?
+    } else {
+        DecoderInput::new(s, vm)?
+    };
     let decoded = b16_decode(input.as_slice(vm), fold)?;
     Ok(Bytes::allocate(decoded, vm.heap))
 }
@@ -385,11 +389,18 @@ fn call_decodebytes(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// group, so the output length is always a multiple of five.
 fn call_b85encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let B85EncodeArgs { b, pad } = B85EncodeArgs::from_args(args, vm)?;
-    defer_drop!(b, vm);
     defer_drop!(pad, vm);
 
-    let pad = pad.py_bool(vm)?;
-    let encoded = b85_encode(b.try_as_bytes(vm)?, B85_ALPHABET, pad, vm.heap.tracker())?;
+    let input = match b.try_into_view::<PyBytes>(vm) {
+        Ok(input) => input,
+        Err(value) => {
+            defer_drop!(value, vm);
+            return Err(ExcType::type_error_bytes_like(value.py_type_name(vm)));
+        }
+    };
+    defer_drop!(input, vm);
+    let pad = pad.py_bool_sync(vm)?;
+    let encoded = b85_encode(input.as_slice(vm), B85_ALPHABET, pad, vm.heap.tracker())?;
     Ok(Bytes::allocate(encoded, vm.heap))
 }
 
@@ -444,15 +455,18 @@ fn call_a85encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(pad, vm);
     defer_drop!(adobe, vm);
 
-    // Coerce the input before testing flags. CPython only tests `pad` for a partial group.
-    let input = b.try_into_view::<PyBytes>(vm).map_err(|value| {
-        defer_drop!(value, vm);
-        ExcType::type_error_bytes_like(value.py_type_name(vm))
-    })?;
+    let input = match b.try_into_view::<PyBytes>(vm) {
+        Ok(input) => input,
+        Err(value) => {
+            defer_drop!(value, vm);
+            return Err(ExcType::type_error_bytes_like(value.py_type_name(vm)));
+        }
+    };
     defer_drop!(input, vm);
-    let fold = foldspaces.py_bool(vm)?;
-    let keep_padding = input.as_slice(vm).len() % 4 != 0 && pad.py_bool(vm)?;
-    let adobe = adobe.py_bool(vm)?;
+    let fold = foldspaces.py_bool_sync(vm)?;
+    let width = a85_width(wrapcol, vm)?;
+    let keep_padding = pad.py_bool_sync(vm)?;
+    let adobe = adobe.py_bool_sync(vm)?;
     let framing = if adobe {
         A85_ADOBE_START.len() + A85_ADOBE_END.len()
     } else {
@@ -463,7 +477,6 @@ fn call_a85encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     if adobe {
         encoded.splice(0..0, *A85_ADOBE_START);
     }
-    let width = a85_width(wrapcol, vm)?;
     if width != 0 {
         encoded = a85_wrap(&encoded, width.max(if adobe { 2 } else { 1 }), adobe, vm.heap.tracker())?;
     }
@@ -490,12 +503,13 @@ fn call_a85decode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     defer_drop!(adobe, vm);
     defer_drop!(ignorechars, vm);
 
-    let adobe = adobe.py_bool(vm)?;
-    let fold = foldspaces.py_bool(vm)?;
-    let data = decode_input_described(b, vm, "bytes, buffer or ASCII string")?;
+    let input = DecoderInput::new_described(b, vm, "bytes, buffer or ASCII string")?;
+    let fold = foldspaces.py_bool_sync(vm)?;
+    let adobe = adobe.py_bool_sync(vm)?;
     let ignorechars = ignorechars
         .as_ref()
         .map_or(Ok(&b" \t\n\r\x0b"[..]), |value| value.try_as_bytes(vm))?;
+    let data = input.as_slice(vm);
     let data = &data[a85_body_range(data, adobe)?];
     let capacity = a85_decoded_size(data, fold);
     check_estimated_size(capacity, vm.heap.tracker())?;
@@ -1067,7 +1081,7 @@ fn a85_wrap(result: &[u8], width: usize, adobe: bool, tracker: &ResourceTracker)
 
 /// Converts `wrapcol` to a nonnegative line length.
 fn a85_width(wrapcol: &Value, vm: &mut VM<'_>) -> RunResult<usize> {
-    let width = wrapcol.py_index(vm)?;
+    let width = wrapcol.py_index_sync(vm)?;
     defer_drop!(width, vm);
     let (negative, width) = width.with_value(vm, |n| (n < 0, n.to_usize()), |n| (n.is_negative(), n.to_usize()));
     if negative {
@@ -1191,24 +1205,28 @@ fn translate(data: &mut [u8], from: &[u8], to: &[u8]) {
 }
 
 /// Holds immutable input across Python calls without borrowing the VM.
-enum DecoderInput<'h> {
+pub(super) enum DecoderInput<'h> {
     Bytes(PyBytes<'h>),
     Ascii(PyStr<'h>),
 }
 
 impl<'h> DecoderInput<'h> {
     fn new(value: &Value, vm: &VM<'h>) -> RunResult<Self> {
+        Self::new_described(value, vm, DECODE_INPUT_TYPES)
+    }
+
+    pub(super) fn new_described(value: &Value, vm: &VM<'h>, expected: &str) -> RunResult<Self> {
         if let Some(bytes) = PyBytes::from_value(value, vm) {
             Ok(Self::Bytes(bytes))
         } else if let Some(text) = PyStr::from_value(value, vm) {
             ascii_bytes(text.as_str(vm))?;
             Ok(Self::Ascii(text))
         } else {
-            Err(decode_type_error(value, vm, DECODE_INPUT_TYPES))
+            Err(decode_type_error(value, vm, expected))
         }
     }
 
-    fn as_slice<'a>(&'a self, vm: &'a VM<'h>) -> &'a [u8] {
+    pub(super) fn as_slice<'a>(&'a self, vm: &'a VM<'h>) -> &'a [u8] {
         match self {
             Self::Bytes(bytes) => bytes.as_slice(vm),
             Self::Ascii(text) => text.as_str(vm).as_bytes(),
@@ -1266,13 +1284,7 @@ fn input_type_check<'a>(value: &Value, vm: &'a VM<'_>) -> RunResult<&'a [u8]> {
 
 /// Checks the length of the encoder's alternate alphabet before it checks the type.
 fn check_altchars_len(value: &Value, vm: &mut VM<'_>) -> RunResult<()> {
-    let Some(len) = value.py_len(vm)? else {
-        return Err(ExcType::type_error(format!(
-            "object of type '{}' has no len()",
-            value.py_type_name(vm)
-        )));
-    };
-    if len == 2 {
+    if value.py_len_sync(vm)? == 2 {
         Ok(())
     } else {
         let repr = value.py_repr(vm)?;

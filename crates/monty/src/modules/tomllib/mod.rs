@@ -121,7 +121,7 @@ struct TomlLoadArgs {
 fn call_load(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult> {
     let TomlLoadArgs { fp } = TomlLoadArgs::from_args(args, vm)?;
     defer_drop!(fp, vm);
-    let Some(mut file) = fp.read_as::<OpenFile>(vm.heap) else {
+    let Some(mut file) = fp.read_exact::<OpenFile>(vm.heap) else {
         return Err(ExcType::attribute_error(fp.py_type_name(vm), "read"));
     };
     file.check_readable(vm)?;

@@ -20,6 +20,7 @@ use crate::{
     args::{ArgValues, FromArgs, LaxBool},
     builtins::open::builtin_open,
     bytecode::{CallResult, VM},
+    comparison::RichCompareOp,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
     hash::HashValue,
@@ -29,7 +30,7 @@ use crate::{
     py_attrs::PyAttrs,
     string_builder::StringBuilder,
     types::{
-        CmpOrder, LazyHeapSet, List, PyTrait, Tuple, Type, TypeRef,
+        LazyHeapSet, List, PyTrait, Tuple, Type, TypeRef,
         dir_scan::{glob_call, walk_call},
         str::{PyStr, StringRepr},
     },
@@ -554,7 +555,7 @@ fn path_glob(
     };
     let case_sensitive = match case_sensitive {
         Value::None => None,
-        value => Some(value.py_bool(vm)?),
+        value => Some(value.py_bool_sync(vm)?),
     };
     let pattern_text = if recursive && !pattern_text.starts_with('/') {
         format!("**/{pattern_text}")
@@ -699,16 +700,22 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Path> {
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        let Some(other) = other.read_as::<Path>(vm.heap) else {
+        let Some(other) = other.read_exact::<Path>(vm.heap) else {
             return Ok(None);
         };
         Ok(Some(self.get(vm.heap).path == other.get(vm.heap).path))
     }
 
     /// Orders by `/`-separated parts, as CPython does, so `/a/b` sorts before `/a-b`.
-    fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
-        let (a, b) = (self.get(vm.heap).as_str(), other.get(vm.heap).as_str());
-        Ok(CmpOrder::Ordered(a.split('/').cmp(b.split('/'))))
+    fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        if op.is_equality() {
+            Ok(op.equality_result(self.py_eq_impl(other, vm)?))
+        } else if let Some(other) = other.get_as::<Path>(vm.heap) {
+            let (a, b) = (self.get(vm.heap).as_str(), other.as_str());
+            Ok(op.apply(Some(a.split('/').cmp(b.split('/')))))
+        } else {
+            Ok(Value::NotImplemented)
+        }
     }
 
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
@@ -721,11 +728,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Path> {
         let hash = HashValue::new(hasher.finish());
         p.cached_hash.set(Some(hash));
         Ok(Some(hash))
-    }
-
-    fn py_bool(&self, _vm: &mut VM<'h>) -> RunResult<bool> {
-        // Paths are always truthy (even empty paths)
-        Ok(true)
     }
 
     fn py_truediv_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -816,7 +818,7 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
         defer_drop!(case_sensitive, vm);
         let case_sensitive = match case_sensitive {
             Value::None => true,
-            value => value.py_bool(vm)?,
+            value => value.py_bool_sync(vm)?,
         };
         let pattern_text = extract_pure_path_str(path_pattern, vm)?;
         let matched = this.get(vm.heap).match_pattern(pattern_text, case_sensitive)?;
@@ -840,7 +842,7 @@ impl<'heap> PyAttrs<'heap> for PyPathImpl {
         let relative = if let Some(subpath) = this.get(vm.heap).subpath_of(&other_path) {
             subpath.to_owned()
         } else {
-            let allow_walk_up = walk_up.py_bool(vm)?;
+            let allow_walk_up = walk_up.py_bool_sync(vm)?;
             this.get(vm.heap)
                 .relative_to_walk(&other_path, allow_walk_up, vm.heap.tracker())?
         };

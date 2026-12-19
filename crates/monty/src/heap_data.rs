@@ -45,6 +45,7 @@ macro_rules! heap_payloads {
             Str(inline $crate::types::HeapStr),
             #[serde(rename = "B")]
             Bytes(inline $crate::types::Bytes),
+            ByteArray(inline $crate::types::ByteArray),
             #[serde(rename = "L")]
             List(inline $crate::types::List),
             /// `collections.deque` — a double-ended queue with an optional `maxlen`.
@@ -125,6 +126,8 @@ macro_rules! heap_payloads {
             DictValueIterator(inline $crate::types::DictValueIterator),
             /// A `set_iterator` object.
             SetIterator(inline $crate::types::SetIterator),
+            /// Indexes a user sequence until exhaustion.
+            SequenceIterator(inline $crate::types::iter::SequenceIterator),
             /// A `callable_iterator` object from `iter(callable, sentinel)`.
             CallableIterator(inline $crate::types::callable_iterator::CallableIterator),
             /// A lazy `map` or `filter`, retaining its callback and source iterators.
@@ -219,6 +222,16 @@ macro_rules! define_heap_data {
         $(#[$meta:meta])*
         $variant:ident($storage:ident $payload:ty)
     ),* $(,)?) => {
+        /// Physical storage, independent of Python class or descriptor lookup.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub(crate) enum HeapKind { $($variant,)* }
+
+        impl HeapData {
+            pub(crate) fn kind(&self) -> HeapKind {
+                match self { $(Self::$variant(_) => HeapKind::$variant,)* }
+            }
+        }
+
         /// Every runtime value that can be stored in the heap arena.
         #[derive(Debug, serde::Serialize, serde::Deserialize)]
         pub(crate) enum HeapData {
@@ -292,6 +305,7 @@ impl HeapData {
             | Self::DictItemIterator(_)
             | Self::DictValueIterator(_)
             | Self::SetIterator(_)
+            | Self::SequenceIterator(_)
             | Self::CallableIterator(_)
             | Self::MapFilter(_)
             | Self::Generator(_)
@@ -311,6 +325,7 @@ impl HeapData {
             // Leaf types, plus iterators whose heap refs only point at leaves and so
             // cannot close a cycle. Move one up if it gains a container-valued field.
             Self::Str(_)
+            | Self::ByteArray(_)
             | Self::Bytes(_)
             | Self::Range(_)
             | Self::Slice(_)
@@ -379,6 +394,7 @@ impl HeapData {
         TypeRef::Native(match self {
             Self::Str(_) => Type::Str,
             Self::Bytes(_) => Type::Bytes,
+            Self::ByteArray(_) => Type::ByteArray,
             Self::List(_) => Type::List,
             Self::Deque(_) => Type::Deque,
             Self::Tuple(_) | Self::NamedTuple(_) => Type::Tuple,
@@ -435,12 +451,13 @@ impl HeapData {
             Self::DequeIterator(_) => Type::DequeIterator,
             Self::TupleIterator(_) => Type::TupleIterator,
             Self::StringIterator(iter) => iter.py_type(),
-            Self::BytesIterator(_) => Type::BytesIterator,
+            Self::BytesIterator(iterator) => iterator.py_type(),
             Self::RangeIterator(_) => Type::RangeIterator,
             Self::DictKeyIterator(_) => Type::DictKeyIterator,
             Self::DictItemIterator(_) => Type::DictItemIterator,
             Self::DictValueIterator(_) => Type::DictValueIterator,
             Self::SetIterator(_) => Type::SetIterator,
+            Self::SequenceIterator(_) => Type::SequenceIterator,
             Self::CallableIterator(_) => Type::CallableIterator,
             Self::MapFilter(iter) => iter.py_type(),
             Self::Generator(_) => Type::WalkGenerator,
@@ -579,7 +596,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Closure> {
     /// Two closures over the same `def` are equal only if they captured the
     /// same cells; the defaults play no part, as in CPython.
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(match other.read_as::<Closure>(vm.heap) {
+        Ok(match other.read_exact::<Closure>(vm.heap) {
             Some(other) => {
                 let this = self.get(vm.heap);
                 let other = other.get(vm.heap);
@@ -592,10 +609,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Closure> {
     /// Hashes by `def`, so a closure and its equal share a bucket.
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         Ok(Some(hash_func_id(self.get(vm.heap).func_id)))
-    }
-
-    fn py_bool(&self, _: &mut VM<'h>) -> RunResult<bool> {
-        Ok(true)
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _: &mut LazyHeapSet) -> RunResult<()> {
@@ -636,7 +649,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, FunctionDefaults> {
     /// Equal when they decorate the same `def`: with no captured scope, the
     /// defaults are all that could differ and CPython ignores those too.
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(match other.read_as::<FunctionDefaults>(vm.heap) {
+        Ok(match other.read_exact::<FunctionDefaults>(vm.heap) {
             Some(other) => Some(self.get(vm.heap).func_id == other.get(vm.heap).func_id),
             _ => None,
         })
@@ -644,10 +657,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, FunctionDefaults> {
 
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         Ok(Some(hash_func_id(self.get(vm.heap).func_id)))
-    }
-
-    fn py_bool(&self, _: &mut VM<'h>) -> RunResult<bool> {
-        Ok(true)
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _: &mut LazyHeapSet) -> RunResult<()> {

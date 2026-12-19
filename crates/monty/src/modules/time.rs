@@ -352,7 +352,7 @@ pub(crate) fn host_sleep(vm: &VM<'_>, delay: Duration) -> Option<HostSleep> {
 fn sleep_seconds(value: &Value, vm: &mut VM<'_>) -> RunResult<f64> {
     match value {
         Value::Float(f) => Ok(*f),
-        _ => match value.py_index_impl(vm)? {
+        _ => match value.py_index_impl_sync(vm)? {
             Some(index) => {
                 let seconds = index.with_value(vm, |n| n as f64, |n| n.to_f64().unwrap_or(f64::INFINITY));
                 index.drop_with(vm);

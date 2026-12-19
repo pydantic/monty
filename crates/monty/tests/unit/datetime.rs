@@ -23,7 +23,7 @@ fn tzinfo_from_datetime_dump_without_retained_reference() {
         defer_drop_mut!(dt, vm);
         let tz = dt.read(vm.heap).tzinfo_value(vm);
         defer_drop!(tz, vm);
-        let tz = tz.read_as::<TimeZone>(vm.heap).unwrap();
+        let tz = tz.read_exact::<TimeZone>(vm.heap).unwrap();
         let tz = tz.get(vm.heap);
         assert_eq!(tz.offset_seconds, 5400);
         assert_eq!(tz.name.as_deref(), Some("East"));

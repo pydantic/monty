@@ -79,11 +79,11 @@ fn access_allocated_payload_by_type() {
         );
 
         assert_eq!(
-            bytes.read_as::<Bytes>(vm.heap).unwrap().get(vm.heap).as_slice(),
+            bytes.read_exact::<Bytes>(vm.heap).unwrap().get(vm.heap).as_slice(),
             &[1, 2]
         );
-        assert!(bytes.read_as::<List>(vm.heap).is_none());
-        assert!(Value::None.read_as::<Bytes>(vm.heap).is_none());
+        assert!(bytes.read_exact::<List>(vm.heap).is_none());
+        assert!(Value::None.read_exact::<Bytes>(vm.heap).is_none());
 
         assert_eq!(bytes.get_as::<Bytes>(vm.heap).unwrap().as_slice(), &[1, 2]);
         assert_eq!(

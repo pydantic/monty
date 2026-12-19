@@ -134,6 +134,21 @@ lint-rs:  ## Lint Rust code with clippy and import checks
 	cargo clippy --workspace --tests --all-features -- -D warnings
 	./scripts/check_imports.py
 
+REFCOUNT_NIGHTLY := nightly-2026-08-31
+
+.PHONY: refcount-nightly
+refcount-nightly:
+	@echo $(REFCOUNT_NIGHTLY)
+
+.PHONY: lint-refcounts
+lint-refcounts: ## Check Monty's reference-count ownership against MIR (requires nightly-2026-08-31)
+	@set -eu; \
+		mir_dir=$$(mktemp -d); \
+		trap 'rm -rf "$$mir_dir"' EXIT; \
+		mir="$$mir_dir/monty.mir"; \
+		cargo +$(REFCOUNT_NIGHTLY) rustc -p monty --lib --features memory-model-checks -- -Zmir-include-spans=yes --emit=mir="$$mir"; \
+		cargo +$(REFCOUNT_NIGHTLY) run --quiet --release -p monty-refcount-lint -- "$$mir"
+
 .PHONY: clippy-fix
 clippy-fix: ## Fix Rust code with clippy
 	cargo clippy --workspace --tests -p monty-bench --benches --all-features --fix --allow-dirty
@@ -149,7 +164,10 @@ check-proto: generate-proto ## Verify monty-proto's checked-in code matches the 
 
 .PHONY: generate-api-docs
 generate-api-docs: ## Generate the Rust API reference into docs/api/rust/ (gitignored) from rustdoc JSON
-	cargo run -p monty-apidoc
+	@rustdoc-markdown --toolchain > /dev/null || (echo 'Please install rustdoc-markdown and the nightly it needs:'; \
+		echo '  cargo install --locked --git https://github.com/pydantic/rustdoc-markdown'; \
+		echo '  rustup toolchain install "$$(rustdoc-markdown --toolchain)" --profile minimal'; exit 1)
+	rustdoc-markdown --config .rustdoc-markdown.toml
 
 .PHONY: lint-py
 lint-py: dev-py-bindings ## Lint Python code with ruff

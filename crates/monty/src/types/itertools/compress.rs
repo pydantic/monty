@@ -83,7 +83,7 @@ pub(super) fn next<'h>(iter: &HeapReadMut<'h, ItertoolsIter>, vm: &mut VM<'h>) -
         };
         let keep = {
             defer_drop!(selector, vm);
-            selector.py_bool(vm)?
+            selector.py_bool_sync(vm)?
         };
         if keep {
             let (datum, _) = datum_guard.into_parts();

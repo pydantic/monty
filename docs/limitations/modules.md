@@ -6,9 +6,9 @@ Other imports ask the host, which answers with a [host module](#host-modules) or
 [`.py` file](#modules-from-files) from the working directory, and raise `ModuleNotFoundError` if it has neither.
 There is no `sys.path` or site-packages.
 
-`os.path` (also importable as `posixpath`) is the only submodule.
+`os.path` (also importable as `posixpath`) is the only native submodule.
 
-Native, vendored and file modules are cached for the session, but Python code cannot access or modify that cache as `sys.modules`.
+Native, vendored and file modules are cached for the session; [`sys.modules`](sys.md#attributes) exposes a copy of the cache.
 Assigning a native module's attributes raises `AttributeError`, as in `sys.x = 1`.
 [Host modules](#host-modules) are not cached.
 
@@ -18,6 +18,7 @@ Assigning a native module's attributes raises `AttributeError`, as in `sys.x = 1
 | --------------- | ------------------------------------- |
 | `_io`           | [io.md](io.md)                        |
 | `annotationlib` | [annotationlib.md](annotationlib.md)  |
+| `ast`           | [ast.md](ast.md)                      |
 | `asyncio`       | [asyncio.md](asyncio.md)              |
 | `base64`        | [base64.md](base64.md)                |
 | `binascii`      | [base64.md](base64.md)                |
@@ -174,8 +175,7 @@ raises `ModuleNotFoundError` without consulting the host.
     `ValueError: __length_hint__() should return >= 0` (CPython: `Hint.__length_hint__() must return a non-negative int`).
 - `operator.indexOf()` uses `enumerate`, which is eager (see [builtins.md](builtins.md)), so it consumes the whole
     iterator before returning and runs until a resource limit on an infinite one.
-- Functions that apply an operator dispatch user dunders as the operator does (see [classes.md](classes.md)):
-    `operator.iadd()` never calls `__iadd__`, and `operator.truth()` and `operator.not_()` ignore `__bool__`.
+- `operator.iadd()` does not call a user-defined `__iadd__`, just like `+=` (see [classes.md](classes.md)).
 
 Monty patches `operator` because its native types do not expose dunder methods such as `__index__` and `__getitem__`
 as attributes:
@@ -197,15 +197,16 @@ Monty ignores `re.ASCII`, so inside `<script>`, `<style>`, `<title>` and the oth
 name differs only by a non-ASCII case variant is not kept as text: `<style>a</ſtyle>b</style>` reports the data `a`
 and `b` and drops `</ſtyle>`, where CPython reports `a</ſtyle>b`.
 
-`difflib` is patched because Monty has no `_colorize` module and no lazy imports.
+`difflib` is patched because Monty has no `_colorize` module.
 
-- `SequenceMatcher[str]` raises `TypeError: type 'SequenceMatcher' is not subscriptable`, since Monty does not look up
-    `__class_getitem__` on a class (see [typing.md](typing.md)); the type checker still accepts it.
+- The type checker accepts `SequenceMatcher[str]`, but it raises `TypeError` at runtime.
+    Its `__class_getitem__` calls [`types.GenericAlias`](typing.md#runtime-generic-aliases) directly, which Monty does not
+    support.
 - `unified_diff(..., color=True)` never adds colour codes, even where CPython would (for example with `FORCE_COLOR`
     set).
 - `diff_bytes` raises `NotImplementedError` when an argument holds a non-ASCII byte, because it decodes with the
     `surrogateescape` handler (see [encoding.md](encoding.md)).
-- `HtmlDiff.make_file(charset=...)` raises `LookupError` for a charset Monty has no codec for, such as `iso-8859-1`
+- `HtmlDiff.make_file(charset=...)` raises `LookupError` for a charset Monty has no codec for, such as `cp1252`
     (see [encoding.md](encoding.md)).
 
 ## Star imports
@@ -273,7 +274,7 @@ Differences from CPython:
     [`max_suspensions`](../resource-limits.md#suspensions), however many files the host reads.
 - A worker or binding from a release before file imports leaves the search out, so a mixed pairing raises
     `ModuleNotFoundError` for every module file.
-- A file module is cached for the session by its dotted name, but there is no `sys.modules` or `importlib`, so nothing
+- A file module is cached for the session by its dotted name, but `sys.modules` is a snapshot and there is no `importlib`, so nothing
     clears the cache: a file edited after its first import is not read again, even in later feeds or after `os.chdir`,
     and later imports of the name bind the cached module without asking the host.
     A module whose body raises is dropped from the cache, so the next import runs it again.

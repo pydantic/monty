@@ -14,7 +14,7 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    heap::{ContainsHeap, DropGuard, HeapData, HeapId, HeapReadOutput, HeapReader},
+    heap::{ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput, HeapReader},
     intern::StaticStrings,
     os_dispatch::PostConversionEffect,
     types::{
@@ -75,9 +75,9 @@ pub(super) fn call_loads(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let bytes = json_input_bytes(s, vm)?;
     let [parse_float, parse_int, parse_constant] = hooks;
     let hooks = NumberHooks {
-        float: parse_float.py_bool(vm)?.then_some(parse_float),
-        int: parse_int.py_bool(vm)?.then_some(parse_int),
-        constant: parse_constant.py_bool(vm)?.then_some(parse_constant),
+        float: parse_float.py_bool_sync(vm)?.then_some(parse_float),
+        int: parse_int.py_bool_sync(vm)?.then_some(parse_int),
+        constant: parse_constant.py_bool_sync(vm)?.then_some(parse_constant),
     };
     parse_json_bytes(&bytes, &hooks, vm)
 }
@@ -207,8 +207,9 @@ fn parse_json_bytes(bytes: &[u8], hooks: &NumberHooks<'_>, vm: &mut VM<'_>) -> R
     // without conflicting borrows. `mem::take` leaves `Default` in its place.
     let mut cache = mem::take(&mut vm.json_string_cache);
     let result = parse_json_value(&mut jiter, 0, &mut cache, hooks, vm);
-    // Always restore the cache before returning, regardless of success/failure.
-    vm.json_string_cache = cache;
+    // A numeric hook can re-enter `json.loads` and populate the VM's cache.
+    mem::replace(&mut vm.json_string_cache, cache).drop_with(vm.heap);
+    // drop-lint: ignore call std::result::Result<value::Value, modules::json::load::JsonLoadError> -- TODO: triage
     let value = result.map_err(|error| match error {
         JsonLoadError::Parse(error) => json_number_out_of_range_to_run_error(&error, bytes)
             .unwrap_or_else(|| json_error_to_run_error(&error, bytes)),
@@ -237,7 +238,7 @@ pub(crate) fn materialize_json_value(
     let hooks = NumberHooks::default();
     let mut cache = mem::take(&mut vm.json_string_cache);
     let result = parse_json_value_from_peek(peek, jiter, depth, &mut cache, &hooks, vm);
-    vm.json_string_cache = cache;
+    mem::replace(&mut vm.json_string_cache, cache).drop_with(vm.heap);
     result
 }
 
@@ -273,6 +274,7 @@ fn parse_json_value_from_peek(
             jiter.known_null()?;
             Ok(Value::None)
         }
+        // drop-lint: ignore call std::result::Result<value::Value, jiter::JiterError> -- TODO: triage
         Peek::True | Peek::False => jiter.known_bool(peek).map(Value::Bool).map_err(Into::into),
         Peek::String => Ok(allocate_cached_string(parse_json_string(jiter)?, cache, vm.heap)),
         Peek::Array => parse_json_array(jiter, depth, cache, hooks, vm),

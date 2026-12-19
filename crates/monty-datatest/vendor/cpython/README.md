@@ -33,12 +33,15 @@ The runner does not implement class or module fixtures, `skipTest()`, or expecte
 Under `[suites."<file>".exclude]`, list exact `unittest` IDs with reasons.
 Patch import-time blockers so every enabled suite loads and runs at least one method on Monty.
 Stale IDs and enabled suites with no runnable methods are errors.
+Set `isolated = true` under a suite's table when methods need separate Monty sessions, such as for an empty module cache.
 Use `--nocapture` to see manifest exclusions and skipped tests on both interpreters.
 
 ## Type checking
 
 Each suite's type check runs separately from its runtime tests and fails on any diagnostic, including unused ignores.
-It checks the full suite source, including methods excluded from runtime, using Monty's normal stdlib stubs and resolving file imports from the same read-only `Lib` mount used at runtime.
+It checks the prepared suite source, including methods excluded from runtime by `skips.toml`, using Monty's normal stdlib stubs.
+For a suite enabled only as a slice, methods outside that slice are not checked.
+File imports resolve from the same read-only `Lib` mount used at runtime.
 The checker reads the patched `unittest` source, which declares `main()` under `TYPE_CHECKING` so the suites' guarded entry points can stay unchanged without exposing a runner in Monty.
 The JSON suites use a [test-only `test.test_json` stub](test_json.pyi) for their helper classes.
 Use rule-specific `# ty: ignore[...]` comments for deliberate runtime probes outside the stubs or for missing APIs in excluded methods.
@@ -48,6 +51,9 @@ Keep those comments in a separate patch, and remove them when the relevant stub 
 
 Add the suite path relative to `Lib/test` to `[tests].suites` in `vendor.toml`.
 List any additional files outside `Lib/test`, or helper files that need patches, in `[tests].support` relative to `Lib`.
+Use `[tests.slices.<file>]` for an intentionally partial suite: list the selected methods by class, with an empty list for helper base classes.
+The preparation step retains the selected methods verbatim and applies patches to that slice.
+List namespace-package fixture directories under `[tests].fixture_packages` to give them empty `__init__.py` files.
 Run `make prepare-cpython-tests`, then edit the generated files and save the changes with `scripts/vendor_stdlib.py --test --make-patch … --reason '…'`.
 Preparing the tree again overwrites local edits, so save the patch first.
 Keep upstream imports, inputs, and assertions where possible.

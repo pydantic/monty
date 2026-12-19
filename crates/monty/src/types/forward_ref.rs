@@ -191,8 +191,8 @@ impl ForwardRef {
             Precedence::Tuple
         };
         // Converted before any field is cloned, so a failing `__bool__` leaks nothing.
-        let is_argument = is_argument.py_bool(vm)?;
-        let is_class = is_class.py_bool(vm)?;
+        let is_argument = is_argument.py_bool_sync(vm)?;
+        let is_class = is_class.py_bool_sync(vm)?;
         let forward_ref = Self {
             arg: arg.clone_with_heap(vm),
             module: module.clone_with_heap(vm),
@@ -515,7 +515,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ForwardRef> {
     /// owner, composed against the same globals (so a reference an evaluation
     /// made never equals a constructed one); `is_argument` is not compared, as in CPython.
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        let Some(other) = other.read_as::<ForwardRef>(vm.heap) else {
+        let Some(other) = other.read_exact::<ForwardRef>(vm.heap) else {
             return Ok(None);
         };
         // The owner may itself be a reference, so a deep chain recurses.
@@ -808,7 +808,7 @@ fn write_call<'h>(
     write_callee(text, vm)?;
     text.push('(')?;
     render_items(positional.as_slice(), vm, text)?;
-    for (index, pair) in keywords.by_ref().enumerate() {
+    for (index, pair) in keywords.enumerate() {
         defer_drop!(pair, vm);
         let (name, value) = pair;
         vm.heap.tracker().check_memory_time_every(index)?;

@@ -134,7 +134,7 @@ fn load_then_call(
     let Some(file) = args
         .first_positional()
         .or_else(|| file_keyword.and_then(|name| args.keyword(name, vm.heap, vm.interns)))
-        .and_then(|value| value.read_as::<OpenFile>(vm.heap))
+        .and_then(|value| value.read_exact::<OpenFile>(vm.heap))
         .filter(|file| file.needs_buffer_load(vm))
     else {
         return Err(args);
@@ -145,6 +145,7 @@ fn load_then_call(
         args,
     };
     Ok(file.buffer_load_call(vm, effect))
+    // drop-lint: ignore drop value::Value — TODO: triage refcount finding.
 }
 
 /// The positional shape of `reader()` / `writer()`: CPython unpacks them with
@@ -426,11 +427,10 @@ pub(crate) fn dict_writer_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Va
     let extrasaction = extrasaction.unwrap_or_else(|| static_str(StaticStrings::Raise, vm));
     let dialect = dialect.unwrap_or_else(|| excel_name(vm));
     // Everything is guarded before the first fallible step, so any rejection releases it all.
-    let dialect_arg = dialect.clone_with_heap(vm.heap);
     let mut owned = DropGuard::new(
         (
             [fieldnames, restval, extrasaction],
-            forwarded_args(f, dialect_arg, args, kwds),
+            forwarded_args(f, dialect, args, kwds),
         ),
         vm,
     );

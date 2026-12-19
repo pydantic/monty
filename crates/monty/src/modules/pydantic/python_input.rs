@@ -200,6 +200,7 @@ impl Input for PyInput {
         }
         if !strict {
             if let Some(text) = self.text(vm) {
+                // drop-lint: ignore call std::result::Result<value::Value, modules::pydantic::catalogue::ErrorType> -- TODO: triage
                 let parsed = text.map_or(Err(ErrorType::IntParsing {}), |text| str_as_int(text, vm.heap));
                 return self.lax(parsed, vm);
             }

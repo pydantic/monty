@@ -1,7 +1,7 @@
 Type-check test_operator against the stdlib stubs.
 Under TYPE_CHECKING, base the mixins on TestCase with the module attributes their subclasses set.
-Suppress attributes set on instances of empty classes and `sys.modules`, which the stubs do not declare,
-and `vars` and `dir`, which Monty does not provide (their tests are excluded on Monty).
+Suppress attributes set on instances of empty classes and `vars` and `dir`, which Monty does not provide
+(their tests are excluded on Monty).
 
 --- a/test/test_operator.py
 +++ b/test/test_operator.py
@@ -110,21 +110,15 @@ and `vars` and `dir`, which Monty does not provide (their tests are excluded on 
          for name in names:
              orig = getattr(operator, name)
              dunder = getattr(operator, '__' + name.strip('_') + '__', None)
-@@ -692,11 +705,11 @@
+@@ -692,7 +705,7 @@
  
  
  @support.thread_unsafe("swaps global operator module")
 -class OperatorPickleTestCase:
 +class OperatorPickleTestCase(_OperatorPickleTestCase):
      def copy(self, obj, proto):
--        with support.swap_item(sys.modules, 'operator', self.module):
-+        with support.swap_item(sys.modules, 'operator', self.module):  # ty: ignore[missing-attribute]
+         with support.swap_item(sys.modules, 'operator', self.module):
              pickled = pickle.dumps(obj, proto)
--        with support.swap_item(sys.modules, 'operator', self.module2):
-+        with support.swap_item(sys.modules, 'operator', self.module2):  # ty: ignore[missing-attribute]
-             return pickle.loads(pickled)
- 
-     def test_attrgetter(self):
 @@ -704,12 +717,12 @@
          class A:
              pass

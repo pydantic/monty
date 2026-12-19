@@ -29,6 +29,7 @@ use self::arithmetic::IntArithmetic;
 use crate::{
     args::{ArgValues, FromArgs, FromValue, FromValueFail, LaxBool, StrArg},
     bytecode::{CallResult, VM},
+    comparison::{Number, RichCompareOp},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::{HashValue, hash_python_long_int},
@@ -41,7 +42,7 @@ use crate::{
     },
     types::{
         Bytes, LazyHeapSet, PyTrait, Tuple, Type, TypeRef,
-        bytes::{PyBytes, collect_bytes_from_iterator},
+        bytes::{collect_iterator, index_byte},
         numeric::{round_bigint, round_digits, round_int},
         py_trait::PyObjectIdentity,
         str::PyStr,
@@ -415,14 +416,23 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
         }
     }
 
+    fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        Ok(self.with_value(
+            vm,
+            |value| Number::Int(value).richcompare(other, op, vm),
+            |value| Number::BigInt(value).richcompare(other, op, vm),
+        ))
+    }
+
     #[inline(always)]
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(match self {
+    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        let truth = match self {
             Self::Small(value) => *value != 0,
             // Interned big integers cannot be zero: zero is stored inline.
             Self::Interned(_) => true,
             Self::Heap(value) => !value.get(vm.heap).is_zero(),
-        })
+        };
+        Ok(CallResult::Value(Value::Bool(truth)))
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -438,8 +448,8 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
     }
 
     #[inline(always)]
-    fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Owned<Self>>> {
-        Ok(Some(self.to_value(vm.heap).try_into_view(vm).expect("integer view")))
+    fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        self.py_pos_impl(vm).map(|result| result.map(CallResult::Value))
     }
 
     fn py_abs_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
@@ -466,7 +476,7 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
     }
 
     fn py_int_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Owned<Self>>> {
-        self.py_index_impl(vm)
+        self.py_index_impl_sync(vm)
     }
 
     fn py_float_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<f64>> {
@@ -611,13 +621,20 @@ impl<'h> PyTrait<'h> for PyInt<'h> {
 
     fn py_set_attr(&mut self, name: &PyStr<'h>, value: Value, vm: &mut VM<'h>) -> RunResult<()> {
         value.drop_with(vm);
-        Err(match name.static_string(vm) {
-            Some(StaticStrings::Real | StaticStrings::Imag | StaticStrings::Numerator | StaticStrings::Denominator) => {
-                ExcType::attribute_error_not_writable(name.as_str(vm), "int")
-            }
-            _ => ExcType::attribute_error_no_setattr("int", name.as_str(vm)),
+        Err(if is_int_numeric_member(name.static_string(vm)) {
+            ExcType::attribute_error_not_writable(name.as_str(vm), "int")
+        } else {
+            ExcType::attribute_error_no_setattr("int", name.as_str(vm))
         })
     }
+}
+
+/// Whether `name` is one of `int`'s read-only numeric members, which `bool` inherits.
+pub(crate) fn is_int_numeric_member(name: Option<StaticStrings>) -> bool {
+    matches!(
+        name,
+        Some(StaticStrings::Real | StaticStrings::Imag | StaticStrings::Numerator | StaticStrings::Denominator)
+    )
 }
 
 /// Bytes processed per execution-budget poll in integer byte conversions.
@@ -722,7 +739,7 @@ struct SsizeArg(isize);
 
 impl FromValue for SsizeArg {
     fn from_value(value: Value, vm: &mut VM<'_>) -> Result<Self, FromValueFail> {
-        let index = match value.py_index_impl(vm) {
+        let index = match value.py_index_impl_sync(vm) {
             Ok(Some(idx)) => {
                 value.drop_with(vm);
                 idx
@@ -792,10 +809,9 @@ fn int_from_bytes(args: ArgValues, as_bool: bool, vm: &mut VM<'_>) -> RunResult<
     // CPython validates `byteorder` BEFORE inspecting/converting `bytes`.
     let order = parse_byteorder(byteorder.as_ref(), vm)?;
 
-    let (borrowed_bytes, owned_bytes);
-    let slice: &[u8] = if let Some(py_bytes) = PyBytes::from_value(bytes, vm) {
-        borrowed_bytes = py_bytes;
-        borrowed_bytes.as_slice(vm)
+    let owned_bytes;
+    let slice: &[u8] = if let Some(buffer) = bytes.as_buffer(vm) {
+        buffer
     } else if bytes.as_str(vm).is_some() {
         return Err(ExcType::type_error_bytes_init(&bytes.py_type_name(vm)));
     } else {
@@ -806,7 +822,7 @@ fn int_from_bytes(args: ArgValues, as_bool: bool, vm: &mut VM<'_>) -> RunResult<
             }
             Err(e) => return Err(e),
         };
-        owned_bytes = collect_bytes_from_iterator(iterator, vm)?;
+        owned_bytes = collect_iterator(iterator, vm, index_byte)?;
         &owned_bytes
     };
 
@@ -1236,14 +1252,18 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, LongInt> {
         Type::Int.into()
     }
 
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(!self.get(vm.heap).is_zero())
+    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<CallResult> {
+        Ok(CallResult::Value(Value::Bool(!self.get(vm.heap).is_zero())))
     }
 
     /// A `LongInt` *is* an int, so it indexes as itself — the caller narrows it
     /// (or reports the overflow its own way).
-    fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Owned<PyInt<'h>>>> {
-        Ok(Some(self.clone_value(vm.heap).try_into_view(vm).expect("long integer")))
+    fn py_index_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        Ok(Some(CallResult::Value(self.clone_value(vm.heap))))
+    }
+
+    fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        Ok(Number::BigInt(self.get(vm.heap).inner()).richcompare(other, op, vm))
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
@@ -1290,7 +1310,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, LongInt> {
     }
 
     fn py_int_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Owned<PyInt<'h>>>> {
-        self.py_index_impl(vm)
+        self.py_index_impl_sync(vm)
     }
 
     fn py_float_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<f64>> {

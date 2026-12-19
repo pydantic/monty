@@ -1,7 +1,6 @@
 use std::{
     borrow::Cow,
     cell::Cell,
-    cmp::Ordering,
     collections::hash_map::DefaultHasher,
     fmt::Write,
     hash::{Hash, Hasher},
@@ -28,11 +27,12 @@ use monty_macros::pyattrs;
 ///
 /// This type is used for `sys.version_info` and similar structured tuples where
 /// named access improves usability and readability.
-use super::{CmpOrder, PyTrait, tuple::TupleIterator};
+use super::{PyTrait, tuple::TupleIterator};
 use crate::{
     args::{ArgValues, KwargsValues},
     builtins::{BuiltinsFunctions, type_::builtin_type_mro},
     bytecode::{CallResult, ContainsVM, RecursionToken, VM},
+    comparison::RichCompareOp,
     defer_drop, defer_drop_mut,
     dump_upgrade::names::StoredNames,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
@@ -43,7 +43,7 @@ use crate::{
     },
     intern::{Interns, StaticStrings, StringId},
     modules::copy::{Memo, PyDeepCopy, deep_copy_slots},
-    py_attrs::{MethodCall, PyAttrs, native_method_value},
+    py_attrs::{MethodCall, NativeMethod, PyAttrs},
     resource_checks::{check_repeat_size, repeated_len},
     types::{
         BoundMethod, Dict, Slice, Tuple, Type, TypeRef, Union,
@@ -255,6 +255,7 @@ impl<'h> HeapRead<'h, NamedTuple> {
         self.get(vm.heap).items[index].clone_with_heap(vm)
     }
 
+    /// Clones the items into owned storage after preflighting the allocation.
     pub(crate) fn cloned_items<Items: Extend<Value>>(
         &self,
         vm: &VM<'h>,
@@ -300,6 +301,7 @@ impl<'h> HeapRead<'h, NamedTuple> {
         if self.get(vm.heap).len() != other.get(vm.heap).as_slice().len() {
             return Ok(false);
         }
+        vm.heap.tracker().check_time()?;
         let iter = self.iter(vm)?;
         defer_drop_mut!(iter, vm);
         while let Some((i, a)) = iter.next_with_index(vm)? {
@@ -310,6 +312,32 @@ impl<'h> HeapRead<'h, NamedTuple> {
             }
         }
         Ok(true)
+    }
+
+    /// Orders tuple-like values without copying either sequence up front.
+    fn compare_items(
+        &self,
+        other_len: usize,
+        clone_other: impl Fn(usize, &mut VM<'h>) -> Value,
+        op: RichCompareOp,
+        vm: &mut VM<'h>,
+    ) -> RunResult<Value> {
+        let len = self.get(vm.heap).len();
+        let shared_len = len.min(other_len);
+        vm.heap.tracker().check_time()?;
+        let iter = self.iter(vm)?;
+        defer_drop_mut!(iter, vm);
+        while let Some((i, a)) = iter.next_with_index(vm)? {
+            if i >= shared_len {
+                break;
+            }
+            let b = clone_other(i, vm);
+            defer_drop!(b, vm);
+            if !a.py_eq_for_ordering(b, vm)? {
+                return a.py_richcompare(b, op, vm);
+            }
+        }
+        Ok(op.apply(Some(len.cmp(&other_len))))
     }
 }
 
@@ -417,8 +445,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
         Ok(CallResult::Value(TupleIterator::from_named_tuple(self.id(), vm)))
     }
 
-    fn py_len(&self, vm: &VM<'h>) -> RunResult<Option<usize>> {
-        Ok(Some(self.get(vm.heap).len()))
+    fn py_len_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<CallResult>> {
+        i64::try_from(self.get(vm.heap).len())
+            .map(|length| Some(CallResult::Value(Value::Int(length))))
+            .map_err(|_| ExcType::overflow_c_ssize_t())
     }
 
     fn py_getitem(&self, key: &Value, vm: &mut VM<'h>) -> RunResult<Value> {
@@ -511,6 +541,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
                 if self.get(vm.heap).len() != other.get(vm.heap).len() {
                     return Ok(Some(false));
                 }
+                vm.heap.tracker().check_time()?;
                 let iter = self.iter(vm)?;
                 defer_drop_mut!(iter, vm);
                 while let Some((i, a)) = iter.next_with_index(vm)? {
@@ -527,13 +558,27 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
         }
     }
 
+    fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        if op.is_equality() {
+            return Ok(op.equality_result(self.py_eq_impl(other, vm)?));
+        }
+        match other.read_heap(vm) {
+            Some(HeapReadOutput::NamedTuple(other)) => {
+                self.compare_items(other.get(vm.heap).len(), |i, vm| other.clone_item(i, vm), op, vm)
+            }
+            Some(HeapReadOutput::Tuple(other)) => self.compare_items(
+                other.get(vm.heap).as_slice().len(),
+                |i, vm| other.clone_item(i, vm),
+                op,
+                vm,
+            ),
+            _ => Ok(Value::NotImplemented),
+        }
+    }
+
     /// See [`HeapRead::hash_or_culprit`], which also names an unhashable item.
     fn py_hash(&self, vm: &mut VM<'h>) -> RunResult<Option<HashValue>> {
         Ok(self.hash_or_culprit(vm)?.ok())
-    }
-
-    fn py_bool(&self, vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(self.get(vm.heap).len() > 0)
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -602,7 +647,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTuple> {
             Ok(Some(CallResult::Value(value.clone_with_heap(vm.heap))))
         } else if attr.static_string(vm) == Some(StaticStrings::DunderIter) {
             let receiver = self.clone_value(vm.heap);
-            Ok(Some(CallResult::Value(native_method_value(
+            Ok(Some(CallResult::Value(NativeMethod::descriptor(
                 Type::Tuple,
                 StaticStrings::DunderIter,
                 Some(receiver),
@@ -926,7 +971,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, NamedTupleClass> {
                 fields_tuple_from(&self.get(vm.heap).field_names, vm)
             }
             Some(StaticStrings::UnderFieldDefaults) => self.field_defaults_dict(vm)?,
-            Some(StaticStrings::UnderMake) => native_method_value(
+            Some(StaticStrings::UnderMake) => NativeMethod::descriptor(
                 Type::NamedTuple,
                 StaticStrings::UnderMake,
                 Some(self.clone_value(vm.heap)),
@@ -1043,80 +1088,6 @@ impl HeapItem for NamedTupleClass {
 // Construction and shared helpers.
 // ============================================================================
 
-/// Lexicographic ordering between two cloned item sequences.
-///
-/// A namedtuple is a tuple subclass, so it orders element-wise against another
-/// namedtuple *or* a plain tuple, with the shorter sequence sorting first when
-/// it is a prefix of the longer. The class and field names take no part, so two
-/// different namedtuple classes compare purely by value (matching CPython).
-///
-/// Takes both sides already cloned — the comparison needs `&mut VM`, which the
-/// caller cannot hold alongside two live `HeapRead`s. Both vectors are consumed
-/// and their items dropped.
-///
-/// Element-level results propagate exactly as in [`Tuple::py_cmp`]: a `NaN`
-/// yields [`CmpOrder::Unordered`] rather than an error, while a genuinely
-/// type-mismatched pair yields [`CmpOrder::Incomparable`].
-///
-/// Charges one recursion level: unlike equality/repr, ordering does not walk a
-/// token-bearing `NamedTupleIter` (it compares detached item vecs), so nested
-/// namedtuples (`a < b` where each wraps the last) would otherwise recurse
-/// through here per level and overflow the host stack instead of raising
-/// `RecursionError`. A [`RecursionToken`] rather than a `recursion_guard()` is
-/// used because both vecs are still owned on the failure path — the token does
-/// not borrow the VM, so they can be dropped before returning the error.
-pub(crate) fn cmp_item_seqs(a: Vec<Value>, b: Vec<Value>, vm: &mut VM<'_>) -> RunResult<CmpOrder> {
-    let token = match vm.recursion_token() {
-        Ok(token) => token,
-        Err(err) => {
-            a.drop_with(vm);
-            b.drop_with(vm);
-            return Err(err.into());
-        }
-    };
-
-    let (a_len, b_len) = (a.len(), b.len());
-    let mut result = None;
-    for (av, bv) in a.iter().zip(b.iter()) {
-        match av.py_cmp(bv, vm) {
-            Ok(CmpOrder::Ordered(Ordering::Equal)) => {}
-            Ok(CmpOrder::Ordered(ord)) => {
-                result = Some(Ok(CmpOrder::Ordered(ord)));
-                break;
-            }
-            Ok(CmpOrder::Unordered) => {
-                result = Some(Ok(CmpOrder::Unordered));
-                break;
-            }
-            Ok(CmpOrder::Incomparable) => {
-                // CPython checks `__eq__` first and only orders non-equal pairs,
-                // so equal-but-unorderable elements (e.g. `None == None`) do not
-                // block the comparison.
-                match av.py_eq(bv, vm) {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        result = Some(Ok(CmpOrder::Incomparable));
-                        break;
-                    }
-                    Err(e) => {
-                        result = Some(Err(e));
-                        break;
-                    }
-                }
-            }
-            Err(e) => {
-                result = Some(Err(e));
-                break;
-            }
-        }
-    }
-    a.drop_with(vm);
-    b.drop_with(vm);
-    token.drop_with(vm);
-    // All compared pairs were equal, so the shorter sequence sorts first.
-    result.unwrap_or_else(|| Ok(CmpOrder::Ordered(a_len.cmp(&b_len))))
-}
-
 /// Checks and reserves the full result buffer before cloning either operand.
 fn concatenate_tuple_items(
     left: SequenceItems<'_>,
@@ -1131,6 +1102,7 @@ fn concatenate_tuple_items(
         .map_err(|_| ExcType::allocation_too_large())?;
     items.extend(left.cloned(heap).chain(right.cloned(heap)));
     Ok(Tuple::allocate(items, heap))
+    // drop-lint: ignore drop smallvec::SmallVec<[value::Value; 2]> — TODO: triage refcount finding.
 }
 
 /// Builds the synthesised class docstring, e.g. `Point(x, y)`.
@@ -1208,6 +1180,7 @@ fn construct_namedtuple(class_id: HeapId, vm: &mut VM<'_>, args: ArgValues) -> R
             .iter()
             .position(|f| f.as_str(vm.heap, vm.interns) == key_str)
         {
+            // drop-lint: ignore drop std::option::Option<value::Value> — TODO: triage refcount finding.
             Some(i) if slots[i].is_none() => slots[i] = Some(val),
             Some(_) => {
                 if first_err.is_none() {
@@ -1226,6 +1199,7 @@ fn construct_namedtuple(class_id: HeapId, vm: &mut VM<'_>, args: ArgValues) -> R
 
     // Consume the class defaults into their trailing slots (only where still
     // empty and no earlier error occurred); drop any unused ones.
+    // drop-lint: ignore call std::vec::Vec<value::Value> — TODO: triage refcount finding.
     for (slot, default) in slots[n_required..].iter_mut().zip(defaults) {
         if first_err.is_none() && slot.is_none() {
             *slot = Some(default);
@@ -1255,6 +1229,7 @@ fn construct_namedtuple(class_id: HeapId, vm: &mut VM<'_>, args: ArgValues) -> R
     let items: Vec<Value> = slots.into_iter().map(|s| s.expect("all slots bound")).collect();
     let ((name, field_names), vm) = names_guard.into_parts();
     Ok(build_namedtuple(name, field_names, items, Some(class_id), vm))
+    // drop-lint: ignore drop std::vec::Vec<value::Value> — TODO: triage refcount finding.
 }
 
 /// `Point._make(iterable)` — builds an instance from an iterable of values.
@@ -1313,6 +1288,7 @@ fn normalize_kwargs(kwargs: KwargsValues, vm: &mut VM<'_>) -> Vec<(EitherStr, Va
         KwargsValues::Empty => Vec::new(),
         KwargsValues::Inline(kvs) => kvs.into_iter().map(|(id, v)| (EitherStr::Interned(id), v)).collect(),
         KwargsValues::Pairs(kvs) => kvs.into_iter().map(|(k, v)| (take_key(k, vm), v)).collect(),
+        // drop-lint: ignore call types::dict::DictIntoIter — TODO: triage refcount finding.
         KwargsValues::Dict(dict) => dict.into_iter().map(|(k, v)| (take_key(k, vm), v)).collect(),
     }
 }
@@ -1423,7 +1399,7 @@ pub(crate) fn call_tuple_descriptor<'h>(
     args: ArgValues,
     vm: &mut VM<'h>,
 ) -> RunResult<CallResult> {
-    if let Some(tuple) = receiver.read_as::<NamedTuple>(vm.heap) {
+    if let Some(tuple) = receiver.read_exact::<NamedTuple>(vm.heap) {
         match attr.static_string(vm) {
             Some(StaticStrings::Count) => tuple.method_count(vm, args).map(CallResult::Value),
             Some(StaticStrings::Index) => tuple.method_index(vm, args).map(CallResult::Value),

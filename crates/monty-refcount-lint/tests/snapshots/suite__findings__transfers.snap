@@ -1,0 +1,18 @@
+---
+source: crates/monty-refcount-lint/tests/suite/findings.rs
+expression: fixture.findings(policy)
+---
+lib.rs:5:2 release: abandon (Owner)
+lib.rs:16:5 Wrapper: unmodeled ownership transfer (Owner)
+lib.rs:16:5 Wrapper: unmodeled ownership transfer (Owner)
+lib.rs:23:5 save: unmodeled ownership transfer (Owner)
+lib.rs:31:5 wrap: unmodeled ownership transfer (Owner)
+lib.rs:45:1 drop_nested: drop (Outer)
+lib.rs:49:5 relay_concrete: unmodeled call copy _3 (Owner)
+lib.rs:53:27 drop_inside: drop (Owner)
+lib.rs:54:27 drop_generic: drop (T)
+lib.rs:77:9 forget_mapper::{closure#0}: std::mem::drop (Owner)
+lib.rs:104:1 table_take: drop (std::vec::Vec<Owner>)
+lib.rs:108:1 table_pop: drop (PyHashTable<Owner>)
+lib.rs:108:1 table_pop: drop (std::option::Option<Owner>)
+lib.rs:126:1 replace_and_discard: drop (Owner)

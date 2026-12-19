@@ -45,10 +45,21 @@ impl<T> Deref for Owned<T> {
 /// Kept in this private module so callers cannot supply arbitrary projections.
 pub(crate) trait ValueView<'h>: Sized {
     fn project(value: &Value, vm: &VM<'h>) -> Option<Self>;
-    fn restore(owner: Owned<Self>) -> Value;
+    fn restore(self) -> Value;
 }
 
 impl Value {
+    /// Transfer a value whose type the caller has already established.
+    pub(crate) fn into_view<'h, T: ValueView<'h>>(self, vm: &mut VM<'h>) -> Owned<T> {
+        match self.try_into_view(vm) {
+            Ok(view) => view,
+            Err(value) => {
+                value.drop_with(vm);
+                unreachable!("value does not match the requested view")
+            }
+        }
+    }
+
     /// Transfer the original reference on success. A mismatch returns it untouched.
     pub(crate) fn try_into_view<'h, T: ValueView<'h>>(self, vm: &VM<'h>) -> Result<Owned<T>, Self> {
         let Some(view) = T::project(&self, vm) else {
@@ -68,18 +79,14 @@ impl<T> Owned<T> {
             CheckDrop,
         )
     }
-
-    fn into_inner(self) -> T {
-        #[cfg(feature = "memory-model-checks")]
-        mem::forget(self.1);
-        self.0
-    }
 }
 
 impl<'h, T: ValueView<'h>> Owned<T> {
     /// Releases the reader and transfers the existing reference without an incref.
     pub(crate) fn into_value(self) -> Value {
-        T::restore(self)
+        #[cfg(feature = "memory-model-checks")]
+        mem::forget(self.1);
+        self.0.restore()
     }
 }
 
@@ -111,8 +118,8 @@ impl<'h> ValueView<'h> for PyInt<'h> {
         Self::from_value(value, vm)
     }
 
-    fn restore(owner: Owned<Self>) -> Value {
-        match owner.into_inner() {
+    fn restore(self) -> Value {
+        match self {
             Self::Small(n) => Value::Int(n),
             Self::Interned(id) => Value::InternLongInt(id),
             Self::Heap(reader) => Value::Ref(reader.id()),
@@ -125,8 +132,8 @@ impl<'h> ValueView<'h> for PyStr<'h> {
         Self::from_value(value, vm)
     }
 
-    fn restore(owner: Owned<Self>) -> Value {
-        match owner.into_inner() {
+    fn restore(self) -> Value {
+        match self {
             Self::Inline(text) => Value::InlineString(text),
             Self::Interned(id) => Value::InternString(id),
             Self::Heap(reader) => Value::Ref(reader.id()),
@@ -139,8 +146,8 @@ impl<'h> ValueView<'h> for PyBytes<'h> {
         Self::from_value(value, vm)
     }
 
-    fn restore(owner: Owned<Self>) -> Value {
-        match owner.into_inner() {
+    fn restore(self) -> Value {
+        match self {
             Self::Interned(id) => Value::InternBytes(id),
             Self::Heap(reader) => Value::Ref(reader.id()),
         }

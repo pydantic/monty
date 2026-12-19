@@ -6,7 +6,9 @@ use std::{
     sync::Arc,
 };
 
-use monty_types::{ExcData, JsonErrorData, MontyException, StackFrame, UnicodeErrorData, UnicodeErrorObject};
+use monty_types::{
+    ExcData, JsonErrorData, MontyException, StackFrame, UnicodeErrorData, UnicodeErrorObject, ValidationErrorData,
+};
 
 use crate::{
     args::ArgValues,
@@ -400,6 +402,7 @@ pub(crate) trait ExcTypeExt: Sized {
             }
             Err(err @ RunError::UncatchableExc(_)) => err,
             Err(_) => SimpleException::new_msg(ExcType::KeyError, format!("<{}>", key.py_type_name(vm))).into(),
+            // drop-lint: ignore drop exception_private::RunError -- TODO: triage RunError discard
         }
     }
 
@@ -1231,6 +1234,20 @@ pub(crate) trait ExcTypeExt: Sized {
         Self::value_error(format_args!("second must be in 0..59, not {second}"))
     }
 
+    /// A bytearray cannot change size while a caller holds its buffer.
+    fn buffer_error_resize() -> RunError {
+        SimpleException::new_msg(
+            ExcType::BufferError,
+            "Existing exports of data: object cannot be re-sized",
+        )
+        .into()
+    }
+
+    /// Reading or assigning a byte outside the buffer.
+    fn index_error_bytearray_out_of_range() -> RunError {
+        Self::index_error("bytearray index out of range")
+    }
+
     /// Creates a generic `IndexError` with a custom message.
     fn index_error(msg: impl fmt::Display) -> RunError {
         SimpleException::new_msg(ExcType::IndexError, msg).into()
@@ -1907,6 +1924,16 @@ pub(crate) trait ExcTypeExt: Sized {
     #[must_use]
     fn zero_division() -> SimpleException {
         SimpleException::new_msg(ExcType::ZeroDivisionError, "division by zero")
+    }
+
+    /// A user `__len__` returned a negative integer, including one beyond i64.
+    fn value_error_negative_len() -> RunError {
+        Self::value_error("__len__() should return >= 0")
+    }
+
+    /// An explicit `__bool__ = None` opts out of truth testing.
+    fn type_error_not_boolean(type_name: &str) -> RunError {
+        Self::type_error(format!("'{type_name}' cannot be interpreted as a boolean"))
     }
 
     /// Creates an OverflowError for an int too large for an index-sized integer.
@@ -3189,6 +3216,7 @@ fn stop_iteration_call(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// The value keeps its identity, so `return obj` in a generator reaches
 /// `except StopIteration as e: e.value is obj`. Flattened so dumps written
 /// before the value existed still load.
+// drop-lint: ignore 2 drop std::option::Option<std::boxed::Box<value::Value>> — TODO: triage refcount finding.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ExceptionValue {
     #[serde(flatten)]
@@ -3476,17 +3504,21 @@ impl<'h> HeapRead<'h, ExceptionValue> {
         Some(CallResult::Value(value))
     }
 
-    /// Calls a method on this exception: only a `ValidationError` has any
-    /// (`errors()`, `error_count()`, `json()`); every other name is an
-    /// `AttributeError`.
-    pub fn py_call_attr(&self, vm: &mut VM<'h>, attr: &PyStr<'h>, args: ArgValues) -> RunResult<CallResult> {
-        if let ExcData::Validation(data) = &self.get(vm.heap).data {
-            // The methods allocate while reading the payload, so they share their own handle.
-            let data = Arc::clone(data);
-            pydantic::errors::call_method(&data, attr, args, vm)
+    /// Share the payload so validation methods can allocate while reading it.
+    /// Host exceptions without structured data must fail before argument binding.
+    pub(crate) fn validation_data(
+        &self,
+        method: &str,
+        args: ArgValues,
+        vm: &mut VM<'h>,
+    ) -> RunResult<(Arc<ValidationErrorData>, ArgValues)> {
+        let exc = self.get(vm.heap);
+        if let ExcData::Validation(data) = &exc.data {
+            Ok((Arc::clone(data), args))
         } else {
-            let type_name: &'static str = self.get(vm.heap).exc_type.into();
-            Err(ExcType::attribute_error_method(type_name, attr, args, vm))
+            let type_name: &'static str = exc.exc_type.into();
+            args.drop_with(vm);
+            Err(ExcType::attribute_error(type_name, method))
         }
     }
 

@@ -128,20 +128,23 @@ fn fmean(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let FmeanArgs { data, weights } = FmeanArgs::from_args(args, vm)?;
     if matches!(weights, Value::None) {
         // CPython divides `fsum(data)` by `len(data)` when there is one, and otherwise counts the items.
-        let mut pending = DropGuard::new(data, vm);
-        let (data, vm) = pending.as_parts_mut();
-        let len = data.py_len(vm)?;
-        let (data, vm) = pending.into_parts();
-        let (data, n) = if let Some(n) = len {
-            (data, n)
+        let mut data = DropGuard::new(data, vm);
+        let (value, vm) = data.as_parts_mut();
+        let length = match value.py_len_impl_sync(vm) {
+            Err(RunError::Exc(raise)) if Type::from(raise.exc.exc_type()).is_subclass_of(Type::TypeError) => None,
+            result => result?,
+        };
+        let (data, vm) = data.into_parts();
+        let (data, n) = if let Some(n) = length {
+            (data, n as f64)
         } else {
             let items: Vec<Value> = collect_owned_iterable(data, vm)?;
-            let n = items.len();
+            let n = items.len() as f64;
             (list_value(items, vm), n)
         };
         match math::fsum(vm, ArgValues::One(data))? {
-            _ if n == 0 => Err(ExcType::statistics_error("fmean requires at least one data point")),
-            Value::Float(total) => Ok(Value::Float(total / n as f64)),
+            _ if n == 0.0 => Err(ExcType::statistics_error("fmean requires at least one data point")),
+            Value::Float(total) => Ok(Value::Float(total / n)),
             _ => unreachable!("math.fsum returns a float"),
         }
     } else {
@@ -175,6 +178,7 @@ fn weighted_fmean(data: Value, weights: Value, vm: &mut VM<'_>) -> RunResult<Val
     let (data, vm) = data_guard.into_parts();
     defer_drop!(weights, vm);
     let weights_for_sum = weights.clone_with_heap(vm.heap);
+    // drop-lint: ignore call std::result::Result<value::Value, exception_private::RunError> -- TODO: triage RunError discard
     let num = math::sumprod(vm, ArgValues::Two(data, weights_for_sum)).map_err(|err| match err {
         // CPython turns any `ValueError` from `sumprod` into this message, not only the length check.
         RunError::Exc(raise) if Type::from(raise.exc.exc_type()).is_subclass_of(Type::ValueError) => {

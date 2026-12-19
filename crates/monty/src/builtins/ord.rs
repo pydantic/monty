@@ -21,7 +21,7 @@ pub fn builtin_ord(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
             (Some(c), None) => Ok(Value::Int(i64::from(u32::from(c)))),
             _ => Err(length_error(text.chars().count())),
         }
-    } else if let Some(bytes) = value.as_bytes(vm) {
+    } else if let Some(bytes) = value.as_buffer(vm) {
         match bytes {
             [byte] => Ok(Value::Int(i64::from(*byte))),
             other => Err(length_error(other.len())),

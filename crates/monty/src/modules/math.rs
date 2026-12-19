@@ -806,7 +806,7 @@ fn math_nextafter(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         return Ok(Value::Float(libm::nextafter(x, y)));
     }
 
-    let index = steps.py_index(vm)?;
+    let index = steps.py_index_sync(vm)?;
     defer_drop!(index, vm);
     // Read a long int by reference rather than cloning it, and saturate:
     // any count beyond `u64` already covers every float between `x` and `y`.
@@ -1248,19 +1248,19 @@ fn falling_product(n: &BigInt, k: u64, binomial: bool, tracker: &ResourceTracker
 
 /// `math.perm(n, k=None)` — returns the number of k-length permutations from n items.
 ///
-/// Both arguments must be non-negative integers. When `k` is omitted, defaults to `n`
+/// Both arguments must be non-negative integers. When `k` is omitted or `None`, defaults to `n`
 /// (i.e., `perm(n)` returns `n!`), matching CPython behavior.
 fn math_perm(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     // CPython's arity errors name the bare function: `perm expected at most 2 arguments, got 3`.
     let (n_val, k_val) = args.get_one_two_args("perm", vm.heap)?;
     defer_drop!(n_val, vm);
+    defer_drop!(k_val, vm);
 
     let n = value_to_bigint(n_val, vm)?;
-    // `perm(n)` is `n!`, argument errors included.
-    let Some(k_val) = k_val else {
+    // `perm(n)` and `perm(n, None)` are `n!`, argument errors included.
+    let Some(k_val) = k_val.as_ref().filter(|k| !matches!(k, Value::None)) else {
         return Ok(LongInt::new(factorial(&n, vm.heap.tracker())?).into_value(vm.heap));
     };
-    defer_drop!(k_val, vm);
     let k = value_to_bigint(k_val, vm)?;
 
     if n.is_negative() {

@@ -10,7 +10,10 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput},
     intern::StaticStrings,
-    types::{Class, Dict, List, PyTrait, Tuple, Type, TypeRef, bind_method, descriptor, type_ref::c3_merge},
+    types::{
+        Class, Dict, List, PyTrait, Tuple, Type, TypeRef, bind_method, builtin_descriptor, descriptor,
+        type_ref::c3_merge,
+    },
     value::Value,
 };
 
@@ -163,11 +166,18 @@ fn create_class(
     // Copy the namespace (CPython semantics: the class owns an independent
     // dict). `clone_with_heap` takes `&Heap`, so the pairs can be cloned
     // while `source` still borrows the heap immutably.
-    let mut pairs: Vec<(Value, Value)> = source
-        .iter()
-        .filter(|(k, _)| k.as_str(vm).is_none_or(|k| k != "__classcell__"))
-        .map(|(k, v)| (k.clone_with_heap(vm.heap), v.clone_with_heap(vm.heap)))
-        .collect();
+    let mut pairs = Vec::with_capacity(source.len() + 3); // Room for __doc__, __module__ and __hash__.
+    let mut class_getitem = None;
+    for (key, value) in source {
+        match key.as_str(vm) {
+            Some("__classcell__") => continue,
+            Some("__class_getitem__") if builtin_descriptor::def_function(value, vm).is_some() => {
+                class_getitem = Some(pairs.len());
+            }
+            _ => {}
+        }
+        pairs.push((key.clone_with_heap(vm.heap), value.clone_with_heap(vm.heap)));
+    }
     if source.get_by_str("__doc__", vm.heap, vm.interns).is_none() {
         pairs.push((
             Value::InternString(vm.interns.intern_static(StaticStrings::DunderDoc)),
@@ -187,6 +197,12 @@ fn create_class(
             Value::InternString(vm.interns.intern_static(StaticStrings::DunderHash)),
             Value::None,
         ));
+    }
+    // Allocate the implicit classmethod once the source namespace borrow ends.
+    if let Some(index) = class_getitem {
+        let slot = &mut pairs[index].1;
+        let function = mem::replace(slot, Value::None);
+        *slot = builtin_descriptor::classmethod(function, vm);
     }
     let namespace_dict = Dict::from_pairs(pairs, vm)?;
 
@@ -368,6 +384,7 @@ pub(crate) fn run_init_subclass(class_id: HeapId, kwargs: KwargsValues, vm: &mut
     let Some(hook) = hook.map(|v| v.clone_with_heap(vm.heap)) else {
         vm.heap.inc_ref(class_id);
         let args = ArgValues::from_parts(vec![Value::Ref(class_id)], kwargs);
+        // drop-lint: ignore drop value::Value — The builtin only returns Value::None on success.
         return builtin_object_init_subclass(vm, args).map(|_| ());
     };
     defer_drop!(hook, vm);

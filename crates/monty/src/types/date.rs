@@ -24,6 +24,7 @@ use monty_types::{MontyDate, OsFunctionCall, ResourceTracker};
 use crate::{
     args::{ArgValues, CInt, FromArgs, StrArg},
     bytecode::{CallResult, VM},
+    comparison::RichCompareOp,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     hash::HashValue,
@@ -33,7 +34,7 @@ use crate::{
     py_attrs::{MethodCall, PyAttrs},
     string_builder::StringBuilder,
     types::{
-        CmpOrder, LazyHeapSet, NamedTuple, PyTrait, TimeDelta, Type, TypeRef, datetime,
+        LazyHeapSet, NamedTuple, PyTrait, TimeDelta, Type, TypeRef, datetime,
         str::PyStr,
         timedelta,
         timezone::{format_offset_compact, format_offset_hms, tzname_string},
@@ -296,7 +297,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Date> {
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        let Some(other) = other.read_as::<Date>(vm.heap) else {
+        let Some(other) = other.read_exact::<Date>(vm.heap) else {
             return Ok(None);
         };
         Ok(Some(*self.get(vm.heap) == *other.get(vm.heap)))
@@ -308,12 +309,12 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Date> {
         Ok(Some(HashValue::new(hasher.finish())))
     }
 
-    fn py_cmp(&self, other: &Self, vm: &mut VM<'h>) -> RunResult<CmpOrder> {
-        Ok(CmpOrder::from_total(self.get(vm.heap).partial_cmp(other.get(vm.heap))))
-    }
-
-    fn py_bool(&self, _vm: &mut VM<'h>) -> RunResult<bool> {
-        Ok(true)
+    fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        if let Some(HeapReadOutput::Date(other)) = other.read_heap(vm) {
+            Ok(op.apply(self.get(vm.heap).partial_cmp(other.get(vm.heap))))
+        } else {
+            Ok(Value::NotImplemented)
+        }
     }
 
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
@@ -328,7 +329,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Date> {
     }
 
     fn py_add_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let Some(other) = other.read_as::<TimeDelta>(vm.heap) else {
+        let Some(other) = other.read_exact::<TimeDelta>(vm.heap) else {
             return Ok(None);
         };
         py_add(*self.get(vm.heap), *other.get(vm.heap), vm.heap).map(Some)
@@ -579,7 +580,7 @@ pub(crate) fn call_subtype_descriptor<'h>(
     args: ArgValues,
     vm: &mut VM<'h>,
 ) -> RunResult<CallResult> {
-    match receiver.read_as::<datetime::DateTime>(vm.heap) {
+    match receiver.read_exact::<datetime::DateTime>(vm.heap) {
         Some(mut datetime) => call_datetime_descriptor(&mut datetime, attr, call, args, vm),
         _ => call(receiver, args, vm),
     }
@@ -613,7 +614,7 @@ fn call_datetime_descriptor<'h>(
     let CallResult::Value(value) = &result else {
         return Ok(result);
     };
-    let Some((year, month, day)) = value.read_as::<Date>(vm.heap).map(|date| to_ymd(*date.get(vm.heap))) else {
+    let Some((year, month, day)) = value.read_exact::<Date>(vm.heap).map(|date| to_ymd(*date.get(vm.heap))) else {
         return Ok(result);
     };
     result.drop_with(vm);

@@ -14,6 +14,16 @@ def make_list():
     return []
 
 
+# === Bound and unbound methods ===
+validate = TypeAdapter(int).validate_python
+assert validate('42') == 42
+adapter = TypeAdapter(list[int])
+assert TypeAdapter.validate_python(adapter, ['1']) == [1]
+validate_json = adapter.validate_json
+dump_json = adapter.dump_json
+assert validate_json(dump_json([2])) == [2]
+assert getattr(adapter, 'dump_python')([3]) == [3]
+
 # === repr ===
 assert repr(TypeAdapter(int)) == 'TypeAdapter(int)'
 assert repr(TypeAdapter(list[int])) == 'TypeAdapter(list[int])'

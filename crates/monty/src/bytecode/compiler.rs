@@ -17,12 +17,13 @@ use super::{
     builder::{CodeBuilder, JumpLabel, JumpTarget, Offset},
     code::{Code, HandlerKind},
     op::{
-        FORMAT_VALUE_HAS_SPEC, FORMAT_VALUE_STATIC_SPEC, IMPORT_STAR_BIND, IMPORT_STAR_LOAD, IMPORT_STAR_NAMES,
-        NAME_CALLABLE, NAME_GLOBAL_ONLY, NAME_REQUIRE_BINDING, Opcode, YIELD_FROM, YIELD_VALUE, assert_flags,
+        ASSERT_CHECKED, FORMAT_VALUE_HAS_SPEC, FORMAT_VALUE_STATIC_SPEC, IMPORT_STAR_BIND, IMPORT_STAR_LOAD,
+        IMPORT_STAR_NAMES, NAME_CALLABLE, NAME_GLOBAL_ONLY, NAME_REQUIRE_BINDING, Opcode, YIELD_FROM, YIELD_VALUE,
+        assert_flags,
     },
 };
 use crate::{
-    args::{ArgExprs, CallArg, CallKwarg, Kwarg},
+    args::{ArgExprs, CallArg, CallKwarg, Kwarg, Signature},
     builtins::{Builtins, BuiltinsFunctions},
     exception_private::{ExcType, ExceptionRaise, RunError, SimpleException},
     expressions::{
@@ -31,7 +32,7 @@ use crate::{
         SequenceItem, Submodule, UnpackTarget,
     },
     fstring::{ConversionFlag, FStringPart, FormatSpec},
-    function::Function,
+    function::{Function, LazyImportSpec},
     intern::{CompileInterns, FunctionId, StaticStrings, StringId},
     name_map::NameMap,
     namespace::NamespaceId,
@@ -41,6 +42,23 @@ use crate::{
     types::Type,
     value::Value,
 };
+
+/// The stack result requested from a short-circuiting expression.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ExprResult {
+    Value,
+    Truth,
+    ValueAndTruth,
+    /// In a value-producing `and`/`or`, fuse nested boolean operators only.
+    ShortCircuitValueAndTruth,
+}
+
+impl ExprResult {
+    /// Whether to keep the original operand below the computed truth value.
+    fn retains_operand(self) -> bool {
+        matches!(self, Self::ValueAndTruth | Self::ShortCircuitValueAndTruth)
+    }
+}
 
 /// Maximum number of arguments allowed in a function call.
 ///
@@ -621,6 +639,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         compiler.code.emit(Opcode::ReturnValue)?;
 
         Ok(compiler.finish())
+        // drop-lint: ignore drop bytecode::compiler::Compiler<'_, '_> — TODO: triage refcount finding.
     }
 
     /// Builds the compiled `Code`, stamped with the unit's `__future__` state.
@@ -669,6 +688,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         compiler.code.emit(Opcode::ReturnValue)?;
 
         Ok(compiler.finish())
+        // drop-lint: ignore drop bytecode::compiler::Compiler<'_, '_> — TODO: triage refcount finding.
     }
 
     /// Compiles statements, retaining `finally` bodies for inline cleanup.
@@ -835,17 +855,36 @@ impl<'a, 'i> Compiler<'a, 'i> {
             Node::With {
                 context, target, body, ..
             } => self.compile_with(context, target.as_ref(), body)?,
-            Node::Import { names } => {
-                for import_name in names {
-                    self.compile_import(import_name)?;
+            Node::Import { names, lazy } => {
+                for import in names {
+                    if *lazy {
+                        self.compile_lazy_import(
+                            import.module_name,
+                            &import.submodules,
+                            None,
+                            &import.binding,
+                            import.binds_top_level,
+                        )?;
+                    } else {
+                        self.compile_import(import)?;
+                    }
                 }
             }
             Node::ImportFrom {
                 module_name,
                 submodules,
                 names,
+                lazy,
                 position,
-            } => self.compile_import_from(*module_name, submodules, names, *position)?,
+            } => {
+                if *lazy {
+                    for (name, binding) in names {
+                        self.compile_lazy_import(*module_name, submodules, Some(*name), binding, false)?;
+                    }
+                } else {
+                    self.compile_import_from(*module_name, submodules, names, *position)?;
+                }
+            }
             Node::ImportStar {
                 module_name,
                 submodules,
@@ -1274,6 +1313,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         compiler.code.emit(Opcode::ReturnValue)?;
 
         Ok(compiler.finish())
+        // drop-lint: ignore drop bytecode::compiler::Compiler<'_, '_> — TODO: triage refcount finding.
     }
 
     /// Compiles an import, resolving the module only when execution reaches it.
@@ -1291,6 +1331,57 @@ impl<'a, 'i> Compiler<'a, 'i> {
             self.code.emit(Opcode::Pop)?;
         }
         self.compile_store(&import.binding)
+    }
+
+    /// Compiles an independent resolver for one binding, using the same import opcodes as an eager import.
+    fn compile_lazy_import(
+        &mut self,
+        module_name: StringId,
+        submodules: &[Submodule],
+        attribute: Option<StringId>,
+        binding: &Identifier,
+        binds_root: bool,
+    ) -> Result<(), CompileError> {
+        let position = binding.position;
+        let mut resolver = Compiler::new(self.interns, false, 0, self.flags);
+        resolver.code.set_location(position, None);
+        resolver
+            .code
+            .emit_u16(Opcode::LoadModule, check_name_index_u16(module_name, position)?)?;
+        if !binds_root {
+            resolver.compile_submodules(submodules, position)?;
+        }
+        if let Some(name) = attribute {
+            resolver
+                .code
+                .emit_u16(Opcode::LoadAttrImport, check_name_index_u16(name, position)?)?;
+        }
+        resolver.code.emit(Opcode::ReturnValue)?;
+        let code = resolver.finish();
+        let mut function = Function::new(
+            *binding,
+            Signature::default(),
+            0,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            0,
+            false,
+            code,
+        );
+        function.lazy_import = Some(Box::new(LazyImportSpec {
+            module: submodules.last().map_or(module_name, |submodule| submodule.path),
+            attribute,
+            binds_root,
+        }));
+        let id = self.interns.push_function(function);
+
+        self.code.set_location(position, None);
+        self.code
+            .emit_u16(Opcode::LoadLazyImport, check_function_count_u16(id, position)?)?;
+        self.compile_store(binding)
+        // drop-lint: ignore drop bytecode::compiler::Compiler<'_, '_> -- The resolver's constant pool is empty even on error.
     }
 
     /// Replaces the stack top with each successive submodule of a dotted import.
@@ -1397,13 +1488,14 @@ impl<'a, 'i> Compiler<'a, 'i> {
             }
 
             Expr::ChainCmp { left, comparisons } => {
-                self.compile_chain_comparison(left, comparisons, expr_loc.position)?;
+                self.compile_chain_comparison(left, comparisons, expr_loc.position, ExprResult::Value)?;
             }
 
             Expr::Not(operand) => {
                 self.compile_expr(operand)?;
                 // Restore the full expression's position for traceback caret range
                 self.code.set_location(expr_loc.position, None);
+                self.code.emit(Opcode::ToBool)?;
                 self.code.emit(Opcode::UnaryNot)?;
             }
 
@@ -1535,7 +1627,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
             }
 
             Expr::IfElse { test, body, orelse } => {
-                self.compile_if_else_expr(test, body, orelse)?;
+                self.compile_if_else_expr(test, body, orelse, ExprResult::Value)?;
             }
 
             Expr::AttrGet { object, attr } => {
@@ -1897,31 +1989,85 @@ impl<'a, 'i> Compiler<'a, 'i> {
         right: &ExprLoc,
         parent_pos: CodeRange,
     ) -> Result<(), CompileError> {
-        match op {
-            // Short-circuit AND: evaluate left, jump if falsy
-            Operator::And => {
-                self.compile_expr(left)?;
-                let end_jump = self.code.emit_jump(Opcode::JumpIfFalseOrPop)?;
-                self.compile_expr(right)?;
-                self.code.patch_jump(end_jump)?;
-            }
+        if matches!(op, Operator::And | Operator::Or) {
+            self.compile_bool_op(left, op, right, ExprResult::Value)
+        } else {
+            self.compile_expr(left)?;
+            self.compile_expr(right)?;
+            self.code.set_location(parent_pos, None);
+            self.code.emit(operator_to_opcode(op))
+        }
+    }
 
-            // Short-circuit OR: evaluate left, jump if truthy
-            Operator::Or => {
-                self.compile_expr(left)?;
-                let end_jump = self.code.emit_jump(Opcode::JumpIfTrueOrPop)?;
-                self.compile_expr(right)?;
-                self.code.patch_jump(end_jump)?;
-            }
+    /// Passes the left operand's already-computed truth to the caller on short circuit.
+    fn compile_bool_op(
+        &mut self,
+        left: &ExprLoc,
+        op: &Operator,
+        right: &ExprLoc,
+        result: ExprResult,
+    ) -> Result<(), CompileError> {
+        let left_result = if result == ExprResult::Value {
+            ExprResult::ShortCircuitValueAndTruth
+        } else {
+            result
+        };
+        self.compile_expr_result(left, left_result)?;
+        let jump = match (op, result) {
+            (Operator::And, ExprResult::Value) => Opcode::JumpIfFalse,
+            (Operator::Or, ExprResult::Value) => Opcode::JumpIfTrue,
+            (Operator::And, _) => Opcode::JumpIfFalseOrPop,
+            (Operator::Or, _) => Opcode::JumpIfTrueOrPop,
+            _ => unreachable!("not a boolean operator"),
+        };
+        let end = self.code.emit_jump(jump)?;
+        if left_result.retains_operand() {
+            self.code.emit(Opcode::Pop)?;
+        }
+        self.compile_expr_result(right, result)?;
+        self.code.patch_jump(end)
+    }
 
-            // Regular binary operators
+    /// Compiles a truth context without re-testing a short-circuited operand.
+    pub(super) fn compile_expr_result(&mut self, expr: &ExprLoc, result: ExprResult) -> Result<(), CompileError> {
+        if result == ExprResult::Value {
+            return self.compile_expr(expr);
+        }
+        match &expr.expr {
+            Expr::Op {
+                left,
+                op: op @ (Operator::And | Operator::Or),
+                right,
+            } => self.compile_bool_op(left, op, right, result),
+            Expr::ChainCmp { left, comparisons } if result != ExprResult::ShortCircuitValueAndTruth => {
+                self.compile_chain_comparison(left, comparisons, expr.position, result)
+            }
+            Expr::IfElse { test, body, orelse } if result != ExprResult::ShortCircuitValueAndTruth => {
+                self.compile_if_else_expr(test, body, orelse, result)
+            }
+            Expr::Not(operand) if result != ExprResult::ShortCircuitValueAndTruth => {
+                self.compile_expr_result(operand, ExprResult::Truth)?;
+                self.code.set_location(expr.position, None);
+                self.code.emit(Opcode::UnaryNot)?;
+                if result == ExprResult::ValueAndTruth {
+                    self.code.emit(Opcode::Dup)?;
+                }
+                Ok(())
+            }
             _ => {
-                self.compile_expr(left)?;
-                self.compile_expr(right)?;
-                // Restore the full expression's position for traceback caret range
-                self.code.set_location(parent_pos, None);
-                self.code.emit(operator_to_opcode(op))?;
+                self.compile_expr(expr)?;
+                self.emit_expr_truth(result)
             }
+        }
+    }
+
+    /// Converts the stack-top value to truth when requested, preserving it for failure details.
+    fn emit_expr_truth(&mut self, result: ExprResult) -> Result<(), CompileError> {
+        if result.retains_operand() {
+            self.code.emit(Opcode::Dup)?;
+        }
+        if result != ExprResult::Value {
+            self.code.emit(Opcode::ToBool)?;
         }
         Ok(())
     }
@@ -1938,13 +2084,15 @@ impl<'a, 'i> Compiler<'a, 'i> {
     /// Dup                 # Stack: [a, b, b]
     /// Rot3                # Stack: [b, a, b]
     /// CompareLt           # Stack: [b, result1]
-    /// JumpIfFalseOrPop    # if false: jump to cleanup; if true: pop, stack=[b]
+    /// Dup; ToBool         # Stack: [b, result1, bool(result1)]
+    /// JumpIfFalse @cleanup
+    /// Pop                 # Stack: [b]
     /// eval c              # Stack: [b, c]
     /// CompareLt           # Stack: [result2]
     /// Jump @end
-    /// @cleanup:           # Stack: [b, False]
-    /// Rot2                # Stack: [False, b]
-    /// Pop                 # Stack: [False]
+    /// @cleanup:           # Stack: [b, result1]
+    /// Rot2                # Stack: [result1, b]
+    /// Pop                 # Stack: [result1]
     /// @end:
     /// ```
     fn compile_chain_comparison(
@@ -1952,6 +2100,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         left: &ExprLoc,
         comparisons: &[(CmpOperator, ExprLoc)],
         position: CodeRange,
+        result: ExprResult,
     ) -> Result<(), CompileError> {
         let n = comparisons.len();
 
@@ -1980,20 +2129,29 @@ impl<'a, 'i> Compiler<'a, 'i> {
 
             if !is_last {
                 // Short-circuit: if false, jump to cleanup
-                let jump = self.code.emit_jump(Opcode::JumpIfFalseOrPop)?;
+                let jump = if result == ExprResult::Truth {
+                    self.code.emit_truth_jump(Opcode::JumpIfFalse)?
+                } else {
+                    self.code.emit_truth_jump_or_pop(Opcode::JumpIfFalse)?
+                };
                 cleanup_jumps.push(jump);
             }
         }
+        self.emit_expr_truth(result)?;
 
         // Jump past cleanup (result already on stack).
         let end_jump = self.code.emit_jump(Opcode::Jump)?;
 
-        // Cleanup: remove the saved intermediate value, keep False result.
         for jump in cleanup_jumps {
             self.code.patch_jump(jump)?;
         }
-        self.code.emit(Opcode::Rot2)?; // [False, intermediate]
-        self.code.emit(Opcode::Pop)?; // [False]
+        if result != ExprResult::Truth {
+            self.code.emit(Opcode::Rot2)?;
+        }
+        self.code.emit(Opcode::Pop)?;
+        if result != ExprResult::Value {
+            self.code.emit(Opcode::LoadFalse)?;
+        }
 
         self.code.patch_jump(end_jump)?;
         Ok(())
@@ -2010,7 +2168,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         body: &'a [PreparedNode],
         or_else: &'a [PreparedNode],
     ) -> Result<(), CompileError> {
-        self.compile_expr(test)?;
+        self.compile_expr_result(test, ExprResult::Truth)?;
 
         if or_else.is_empty() {
             // Simple if without else
@@ -2030,15 +2188,20 @@ impl<'a, 'i> Compiler<'a, 'i> {
     }
 
     /// Compiles a ternary conditional expression.
-    fn compile_if_else_expr(&mut self, test: &ExprLoc, body: &ExprLoc, orelse: &ExprLoc) -> Result<(), CompileError> {
-        self.compile_expr(test)?;
+    fn compile_if_else_expr(
+        &mut self,
+        test: &ExprLoc,
+        body: &ExprLoc,
+        orelse: &ExprLoc,
+        result: ExprResult,
+    ) -> Result<(), CompileError> {
+        self.compile_expr_result(test, ExprResult::Truth)?;
         let else_jump = self.code.emit_jump(Opcode::JumpIfFalse)?;
-        self.compile_expr(body)?;
+        self.compile_expr_result(body, result)?;
         let end_jump = self.code.emit_jump(Opcode::Jump)?;
         self.code.patch_jump(else_jump)?;
-        self.compile_expr(orelse)?;
-        self.code.patch_jump(end_jump)?;
-        Ok(())
+        self.compile_expr_result(orelse, result)?;
+        self.code.patch_jump(end_jump)
     }
 
     /// Compiles a function call expression.
@@ -2538,7 +2701,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
     /// Compiles an attribute call on an object.
     ///
     /// The object should already be on the stack. This compiles the arguments
-    /// and emits a CallAttr opcode with the attribute name and arg count.
+    /// and emits the call with the selected target below its arguments.
     fn compile_method_call(
         &mut self,
         attr: StringId,
@@ -2549,22 +2712,43 @@ impl<'a, 'i> Compiler<'a, 'i> {
         // happens once per method call rather than at every emit-site below.
         let name_idx = check_name_index_u16(attr, call_pos)?;
 
-        // Compile arguments based on the argument type
+        // Lookup can raise before any argument runs. Attribute the error to the call, not the receiver.
+        self.code.set_location(call_pos, None);
+        let unpacking = matches!(
+            args,
+            ArgExprs::GeneralizedCall { .. }
+                | ArgExprs::ArgsKargs { var_args: Some(_), .. }
+                | ArgExprs::ArgsKargs {
+                    var_kwargs: Some(_),
+                    ..
+                }
+        );
+        if unpacking {
+            // MethodDictMerge needs the original receiver even when the target takes no implicit argument.
+            self.code.emit(Opcode::Dup)?;
+        }
+        if !matches!(args, ArgExprs::Empty) {
+            self.code.emit_u16(Opcode::PrepareCallAttr, name_idx)?;
+        }
+        if unpacking {
+            // Keep the receiver directly below the unpacked arguments, where MethodDictMerge expects it.
+            // [original, implicit, target] -> [implicit, target, original]
+            self.code.emit(Opcode::Rot3)?;
+            self.code.emit(Opcode::Rot3)?;
+        }
         match args {
-            ArgExprs::Empty => {
-                self.code.set_location(call_pos, None);
-                self.code.emit_u16_u8(Opcode::CallAttr, name_idx, 0)?;
-            }
+            // An empty call has no intervening argument code.
+            ArgExprs::Empty => self.code.emit_u16_u8(Opcode::CallAttr, name_idx, 0)?,
             ArgExprs::One(arg) => {
                 self.compile_expr(arg)?;
                 self.code.set_location(call_pos, None);
-                self.code.emit_u16_u8(Opcode::CallAttr, name_idx, 1)?;
+                self.code.emit_call_prepared_attr(name_idx, 1, &[])?;
             }
             ArgExprs::Two(arg1, arg2) => {
                 self.compile_expr(arg1)?;
                 self.compile_expr(arg2)?;
                 self.code.set_location(call_pos, None);
-                self.code.emit_u16_u8(Opcode::CallAttr, name_idx, 2)?;
+                self.code.emit_call_prepared_attr(name_idx, 2, &[])?;
             }
             ArgExprs::Args(args) => {
                 // Check argument count limit
@@ -2579,7 +2763,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 }
                 let arg_count = u8::try_from(args.len()).expect("argument count exceeds u8");
                 self.code.set_location(call_pos, None);
-                self.code.emit_u16_u8(Opcode::CallAttr, name_idx, arg_count)?;
+                self.code.emit_call_prepared_attr(name_idx, arg_count, &[])?;
             }
             ArgExprs::Kwargs(kwargs) => {
                 // Keyword-only method call
@@ -2596,7 +2780,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                     kwname_ids.push(check_name_index_u16(kwarg.key.name_id, call_pos)?);
                 }
                 self.code.set_location(call_pos, None);
-                self.code.emit_call_attr_kw(name_idx, 0, &kwname_ids)?;
+                self.code.emit_call_prepared_attr(name_idx, 0, &kwname_ids)?;
             }
             ArgExprs::ArgsKargs {
                 args,
@@ -2604,7 +2788,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 var_args,
                 var_kwargs,
             } => {
-                // Check if there's unpacking - use CallAttrExtended
+                // Check if there's unpacking - use CallPreparedAttrExtended
                 if var_args.is_some() || var_kwargs.is_some() {
                     return self.compile_method_call_with_unpacking(
                         attr,
@@ -2616,7 +2800,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                     );
                 }
 
-                // No unpacking - use CallAttrKw for efficiency
+                // No unpacking - use CallPreparedAttr for efficiency
                 let pos_count = args.as_ref().map_or(0, Vec::len);
                 let kw_count = kwargs.as_ref().map_or(0, Vec::len);
 
@@ -2650,7 +2834,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 }
 
                 self.code.set_location(call_pos, None);
-                self.code.emit_call_attr_kw(
+                self.code.emit_call_prepared_attr(
                     name_idx,
                     u8::try_from(pos_count).expect("positional arg count exceeds u8"),
                     &kwname_ids,
@@ -2659,7 +2843,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
             ArgExprs::GeneralizedCall { args, kwargs } => {
                 // PEP 448: generalized unpacking on a method call.
                 // Receiver is already on the stack; build args tuple and kwargs dict,
-                // then emit CallAttrExtended.
+                // then emit CallPreparedAttrExtended.
                 let func_name_id = name_idx;
                 let has_kwargs = !kwargs.is_empty();
 
@@ -2699,10 +2883,11 @@ impl<'a, 'i> Compiler<'a, 'i> {
                     }
                 }
 
-                // 3. Emit CallAttrExtended
+                // 3. Emit CallPreparedAttrExtended
                 self.code.set_location(call_pos, None);
                 let flags = u8::from(has_kwargs);
-                self.code.emit_u16_u8(Opcode::CallAttrExtended, func_name_id, flags)?;
+                self.code
+                    .emit_u16_u8(Opcode::CallPreparedAttrExtended, func_name_id, flags)?;
             }
         }
         Ok(())
@@ -2711,7 +2896,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
     /// Compiles a method call with `*args` and/or `**kwargs` unpacking.
     ///
     /// The receiver object should already be on the stack. This builds the args tuple
-    /// and optional kwargs dict, then emits `CallAttrExtended`.
+    /// and optional kwargs dict, then emits `CallPreparedAttrExtended`.
     fn compile_method_call_with_unpacking(
         &mut self,
         name_id: StringId,
@@ -2722,7 +2907,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         call_pos: CodeRange,
     ) -> Result<(), CompileError> {
         // Convert the attribute name id up front so the overflow check happens
-        // once and both `DictMerge` (for error messages) and `CallAttrExtended`
+        // once and both `DictMerge` (for error messages) and `CallPreparedAttrExtended`
         // can reuse the converted value.
         let name_idx = check_name_index_u16(name_id, call_pos)?;
         // 1. Build args tuple
@@ -2771,10 +2956,11 @@ impl<'a, 'i> Compiler<'a, 'i> {
             }
         }
 
-        // 3. Call the method with CallAttrExtended
+        // 3. Call the method with CallPreparedAttrExtended
         self.code.set_location(call_pos, None);
         let flags = u8::from(has_kwargs);
-        self.code.emit_u16_u8(Opcode::CallAttrExtended, name_idx, flags)?;
+        self.code
+            .emit_u16_u8(Opcode::CallPreparedAttrExtended, name_idx, flags)?;
         Ok(())
     }
 
@@ -2931,7 +3117,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
             break_jumps: Vec::new(),
         }));
 
-        self.compile_expr(test)?;
+        self.compile_expr_result(test, ExprResult::Truth)?;
         let end_jump = self.code.emit_jump(Opcode::JumpIfFalse)?;
 
         self.compile_block(body)?;
@@ -3174,6 +3360,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
             body.code.emit(Opcode::LoadNone)?;
             body.code.emit(Opcode::ReturnValue)?;
             Ok(body.finish())
+            // drop-lint: ignore drop bytecode::compiler::Compiler<'_, '_> — TODO: triage refcount finding.
         })?;
         self.compile_expr(&generators[0].iter)?;
         self.code.emit(Opcode::GetIter)?;
@@ -3405,7 +3592,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         // (both are `loop_start + K`).
         let mut filter_skip_jumps = Vec::with_capacity(generator.ifs.len());
         for cond in &generator.ifs {
-            self.compile_expr(cond)?;
+            self.compile_expr_result(cond, ExprResult::Truth)?;
             filter_skip_jumps.push(self.code.emit_jump(Opcode::JumpIfFalse)?);
         }
 
@@ -3728,7 +3915,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
         // Without annotations, compile the ordinary `AssertionError` path.
 
         // Compile test
-        self.compile_expr(test)?;
+        self.compile_expr_result(test, ExprResult::Truth)?;
         // Jump over raise if truthy
         let skip_jump = self.code.emit_jump(Opcode::JumpIfTrue)?;
 
@@ -3752,8 +3939,8 @@ impl<'a, 'i> Compiler<'a, 'i> {
 
     /// Compiles an assert with Monty's introspected failure messages.
     ///
-    /// Bare asserts use fused opcodes. Explicit-message comparisons duplicate
-    /// operands so failures can format them without eagerly evaluating `msg`.
+    /// Retains operands for failure detail while comparison and truth testing can suspend.
+    /// Explicit messages are evaluated only after the test fails.
     fn compile_assert_with_message(&mut self, test: &ExprLoc, msg: Option<&ExprLoc>) -> Result<(), CompileError> {
         if let Expr::CmpOp { left, op, right } = &test.expr {
             self.compile_expr(left)?;
@@ -3763,7 +3950,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
             if let Some(msg_expr) = msg {
                 self.code.emit(Opcode::Dup2)?;
                 self.code.emit(cmp_operator_to_opcode(*op))?;
-                let pass = self.code.emit_jump(Opcode::JumpIfTrue)?;
+                let pass = self.code.emit_truth_jump(Opcode::JumpIfTrue)?;
                 // Failure: [lhs, rhs] retained for the message.
                 self.compile_expr(msg_expr)?;
                 self.code.set_location(test.position, None);
@@ -3773,14 +3960,19 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 self.code.emit(Opcode::Pop)?;
                 self.code.emit(Opcode::Pop)?;
             } else {
-                self.code.emit_u8(Opcode::Assert, assert_flags(Some(*op)))?;
+                self.code.emit(Opcode::Dup2)?;
+                self.code.emit(cmp_operator_to_opcode(*op))?;
+                self.code.emit(Opcode::ToBool)?;
+                self.code
+                    .emit_u8(Opcode::Assert, assert_flags(Some(*op)) | ASSERT_CHECKED)?;
             }
         } else {
-            self.compile_expr(test)?;
+            self.compile_expr_result(test, ExprResult::ValueAndTruth)?;
             self.code.set_location(test.position, None);
             if let Some(msg_expr) = msg {
                 // Keep the falsy test value for the failure message.
-                let fail = self.code.emit_jump(Opcode::JumpIfFalseOrPop)?;
+                let fail = self.code.emit_jump(Opcode::JumpIfFalse)?;
+                self.code.emit(Opcode::Pop)?;
                 let end = self.code.emit_jump(Opcode::Jump)?;
                 self.code.patch_jump(fail)?;
                 self.compile_expr(msg_expr)?;
@@ -3788,7 +3980,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 self.code.emit_u8(Opcode::AssertFailed, assert_flags(None))?;
                 self.code.patch_jump(end)?;
             } else {
-                self.code.emit_u8(Opcode::Assert, assert_flags(None))?;
+                self.code.emit_u8(Opcode::Assert, ASSERT_CHECKED)?;
             }
         }
         Ok(())
@@ -4071,7 +4263,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
 
         self.code.emit(Opcode::WithExceptStart)?;
         // Stack: [ctx, exc, suppress]
-        let swallow_jump = self.code.emit_jump(Opcode::JumpIfTrue)?;
+        let swallow_jump = self.code.emit_truth_jump(Opcode::JumpIfTrue)?;
         // Falsy path: stack = [ctx, exc]. Drop both and re-raise.
         self.code.emit(Opcode::Pop)?;
         self.code.emit(Opcode::Pop)?;
@@ -4117,7 +4309,7 @@ impl<'a, 'i> Compiler<'a, 'i> {
                 // stack across the check on both match and no-match paths.
                 self.compile_expr(exc_type)?;
                 self.code.emit(Opcode::CheckExcMatch)?;
-                Some(self.code.emit_jump(Opcode::JumpIfFalse)?)
+                Some(self.code.emit_truth_jump(Opcode::JumpIfFalse)?)
             } else {
                 // Bare `except:` (must be the last handler per Python rules).
                 None

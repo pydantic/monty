@@ -6,7 +6,7 @@ use crate::{args::ArgValues, bytecode::VM, defer_drop, exception_private::RunRes
 pub fn builtin_bin(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let value = args.get_one_arg("bin", vm.heap)?;
     defer_drop!(value, vm);
-    let integer = value.py_index(vm)?;
+    let integer = value.py_index_sync(vm)?;
     defer_drop!(integer, vm);
     Ok(Value::from_str(integer.radix_repr(2, vm), vm.heap))
 }
