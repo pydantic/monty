@@ -256,20 +256,7 @@ impl Vm<'_> {
         lhs.drop_with(&mut self.session.heap);
         let x = x?;
         let y = self.coerce_number_owned(rhs)?;
-        Ok(JsValue::Number(match op {
-            Opcode::Sub => x - y,
-            Opcode::Mul => x * y,
-            Opcode::Div => x / y,
-            Opcode::Mod => js_remainder(x, y),
-            Opcode::Exp => js_pow(x, y),
-            Opcode::BitAnd => f64::from(number::to_int32(x) & number::to_int32(y)),
-            Opcode::BitOr => f64::from(number::to_int32(x) | number::to_int32(y)),
-            Opcode::BitXor => f64::from(number::to_int32(x) ^ number::to_int32(y)),
-            Opcode::Shl => f64::from(number::to_int32(x).wrapping_shl(number::to_uint32(y) & 31)),
-            Opcode::Shr => f64::from(number::to_int32(x) >> (number::to_uint32(y) & 31)),
-            Opcode::UShr => f64::from(number::to_uint32(x) >> (number::to_uint32(y) & 31)),
-            _ => unreachable!("not a binary arithmetic opcode"),
-        }))
+        Ok(JsValue::Number(arithmetic(op, x, y)))
     }
 
     /// `+`: string concatenation when either primitive is a string.
@@ -369,7 +356,7 @@ impl Vm<'_> {
         let frame = self.frames.last().expect("a frame is running");
         let bytecode = &frame.function.code.bytecode;
         let mut ip = frame.ip;
-        if bytecode.get(ip).copied().and_then(Opcode::from_repr) == Some(Opcode::Dup) {
+        if bytecode.get(ip).copied().and_then(Opcode::decode) == Some(Opcode::Dup) {
             ip += 1;
         }
         let (Some(op), Some(&[low, high])) = (
@@ -495,8 +482,51 @@ impl Vm<'_> {
     }
 }
 
+/// A binary arithmetic operator on two numbers (`+` included, for numbers).
+#[inline]
+pub(crate) fn arithmetic(op: Opcode, x: f64, y: f64) -> f64 {
+    match op {
+        Opcode::Add => x + y,
+        Opcode::Sub => x - y,
+        Opcode::Mul => x * y,
+        Opcode::Div => x / y,
+        Opcode::Mod => js_remainder(x, y),
+        Opcode::Exp => js_pow(x, y),
+        Opcode::BitAnd => f64::from(number::to_int32(x) & number::to_int32(y)),
+        Opcode::BitOr => f64::from(number::to_int32(x) | number::to_int32(y)),
+        Opcode::BitXor => f64::from(number::to_int32(x) ^ number::to_int32(y)),
+        Opcode::Shl => f64::from(number::to_int32(x).wrapping_shl(number::to_uint32(y) & 31)),
+        Opcode::Shr => f64::from(number::to_int32(x) >> (number::to_uint32(y) & 31)),
+        Opcode::UShr => f64::from(number::to_uint32(x) >> (number::to_uint32(y) & 31)),
+        _ => unreachable!("not a binary arithmetic opcode"),
+    }
+}
+
+/// `<`, `<=`, `>`, `>=` on two numbers.
+#[inline]
+pub(crate) fn compare_numbers(op: Opcode, x: f64, y: f64) -> bool {
+    match op {
+        Opcode::Lt => x < y,
+        Opcode::Le => x <= y,
+        Opcode::Gt => x > y,
+        _ => x >= y,
+    }
+}
+
 /// `%` with JavaScript's sign rules (the result takes the dividend's sign).
 pub(crate) fn js_remainder(x: f64, y: f64) -> f64 {
+    // integral operands within 2^53 take an exact integer remainder, far cheaper than `fmod`
+    const EXACT: f64 = 9_007_199_254_740_992.0;
+    if x.fract() == 0.0 && y.fract() == 0.0 && y != 0.0 && x.abs() <= EXACT && y.abs() <= EXACT {
+        #[expect(clippy::cast_possible_truncation, reason = "both are integers within 2^53")]
+        let remainder = (x as i64 % y as i64) as f64;
+        // `-4 % 2` and `-0 % 5` are `-0`
+        return if remainder == 0.0 && x.is_sign_negative() {
+            -0.0
+        } else {
+            remainder
+        };
+    }
     if y == 0.0 || x.is_infinite() || x.is_nan() || y.is_nan() {
         f64::NAN
     } else if y.is_infinite() {
