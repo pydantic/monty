@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     fs,
+    path::Path,
     sync::LazyLock,
 };
 
@@ -22,8 +23,8 @@ static WRAPPED: LazyLock<Regex> =
     LazyLock::new(|| regex(r"\A(?:bytecode::vm::call::)?CallResult::Value\((?:copy|move) (_\d+)\)\z"));
 static SCALAR: LazyLock<Regex> = LazyLock::new(|| regex(r"\Aconst (?:true|false|\d+(?:_\w+)?)\z"));
 
-pub(super) fn read_reference_tag() -> Option<u32> {
-    fs::read_to_string("crates/monty/src/value.rs")
+pub(super) fn read_reference_tag(source_root: &Path) -> Option<u32> {
+    fs::read_to_string(source_root.join("value.rs"))
         .ok()
         .and_then(|text| reference_tag(&text))
 }
