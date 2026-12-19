@@ -132,3 +132,24 @@ let evaluated = 0;
 const value = (evaluated++, false) || (evaluated++, 0) || (evaluated++, 'third');
 console.log(value, evaluated);
 console.log(null ?? 'default', 0 ?? 'default', undefined?.x, null?.a.b.c);
+
+// === finally: every exit runs it once, and its own completion wins ===
+const finallyLog = [];
+function fin_a() { try { return 1 } finally { finallyLog.push('a') } }
+function fin_b() { try { return 1 } finally { return 2 } }
+function fin_c() { try { throw new Error('x') } finally { finallyLog.push('c') } }
+function fin_d() { for (const x of [1, 2, 3]) { try { if (x === 2) continue; if (x === 3) break; finallyLog.push('d' + x) } finally { finallyLog.push('fd' + x) } } return 'd' }
+function fin_e() { outer: for (let i = 0; i < 3; i++) { for (let j = 0; j < 3; j++) { try { try { if (j === 1) continue outer; if (i === 2) break outer } finally { finallyLog.push('in' + i + j) } } finally { finallyLog.push('out' + i + j) } } } return 'e' }
+function fin_f() { try { return 1 } finally { console.log('fin'); throw new Error('F') } }
+function fin_g() { try { return 1 } finally { try { try { throw 2 } finally { finallyLog.push('g') } } catch {} } }
+function fin_h() { let n = 0; while (true) { try { n++; if (n > 2) return n } finally { if (n < 5) continue } } }
+function fin_i() { try { try { throw 1 } catch (e) { return 'c' + e } finally { finallyLog.push('i1') } } finally { finallyLog.push('i2') } }
+function* finGen() { try { yield 1; yield 2 } finally { finallyLog.push('gen') } }
+function fin_j() { const it = finGen(); it.next(); return it.return(9) }
+function fin_k() { switch (1) { case 1: try { break } finally { finallyLog.push('k') } } return 'k' }
+function fin_l() { try { return [1, 2, 3].map(x => { try { return x * 2 } finally { finallyLog.push('l' + x) } }) } finally { finallyLog.push('l') } }
+console.log(fin_a(), fin_b(), fin_d(), fin_e(), fin_g(), fin_h(), fin_i(), JSON.stringify(fin_j()), fin_k(), fin_l());
+try { fin_c() } catch (err) { console.log('c caught', err.message) }
+try { fin_f() } catch (err) { console.log('f caught', err.message) }
+async function fin_m() { try { await null; return 'm' } finally { finallyLog.push('m') } }
+fin_m().then(v => { console.log(v); console.log(finallyLog.join(' ')) });

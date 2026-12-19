@@ -31,6 +31,7 @@ use oxc_syntax::{
     symbol::{SymbolFlags, SymbolId},
 };
 
+use self::stmt::Exit;
 use crate::{
     bytecode::{CodeBuilder, JumpLabel, Opcode},
     error::CompileError,
@@ -159,8 +160,6 @@ struct FunctionState<'c> {
     has_rest: bool,
     /// Enclosing breakable statements and `finally` blocks, innermost last.
     controls: Vec<Control<'c>>,
-    /// A scratch slot for values that must survive an inlined `finally`.
-    scratch: Option<u16>,
     /// The slot a named function expression's own name reads.
     self_slot: Option<u16>,
     /// Parameters written as patterns: the slot holding the argument and the
@@ -240,9 +239,20 @@ enum Control<'c> {
         label: &'c str,
         breaks: Vec<JumpLabel>,
     },
-    /// A `try` whose `finally` must run on the way out.
+    /// A `try` whose `finally` must run on the way out. Every exit stores a
+    /// completion kind (`FINALLY_*`, or an index into `exits`) and jumps to
+    /// the body, compiled once; a dispatch after it resumes the exit.
     Finally {
         body: &'c BlockStatement<'c>,
+        /// Slots holding the completion kind and the thrown or returned value.
+        kind: u16,
+        value: u16,
+        /// Jumps to the body.
+        entries: Vec<JumpLabel>,
+        /// `break`/`continue` exits crossing the `finally`, by target.
+        exits: Vec<(Exit, usize)>,
+        /// Whether a `return` crosses the `finally`.
+        returns: bool,
     },
 }
 
@@ -292,7 +302,6 @@ impl<'c> Compiler<'c> {
             formal_count: 0,
             has_rest: false,
             controls: Vec::new(),
-            scratch: None,
             self_slot: None,
             pattern_params: Vec::new(),
             chains: Vec::new(),
@@ -506,17 +515,6 @@ impl<'c> Compiler<'c> {
         let slot = state.next_slot;
         state.next_slot = slot.checked_add(1).ok_or(CompileError::TooManyLocals)?;
         Ok(slot)
-    }
-
-    /// The function's scratch slot, allocated on first use.
-    fn scratch_slot(&mut self) -> Result<u16, CompileError> {
-        if let Some(slot) = self.func().scratch {
-            Ok(slot)
-        } else {
-            let slot = self.alloc_slot()?;
-            self.func().scratch = Some(slot);
-            Ok(slot)
-        }
     }
 
     /// Gives `symbol` a slot in the current function, a cell when captured.

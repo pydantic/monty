@@ -1,8 +1,9 @@
 //! Statement emission: control flow, declarations, loops and exceptions.
 //!
-//! `finally` blocks are inlined on every exit path (normal completion,
-//! `break`/`continue`/`return` crossing them, and a catch-all handler that
-//! rethrows), so the VM needs no completion records.
+//! A `finally` body is compiled once. Each way out of its `try` (normal
+//! completion, a throw, a `return`, a `break`/`continue` crossing it) stores a
+//! completion kind in a frame slot and jumps to the body; a dispatch after
+//! the body resumes that exit.
 
 use std::mem;
 
@@ -19,9 +20,16 @@ use crate::{
     error::CompileError,
 };
 
+/// Completion kinds of a `finally`; a `break`/`continue` is `FINALLY_EXITS`
+/// plus its index in the control's `exits`.
+const FINALLY_NORMAL: i8 = 0;
+const FINALLY_THROW: i8 = 1;
+const FINALLY_RETURN: i8 = 2;
+const FINALLY_EXITS: i8 = 3;
+
 /// Which statement a `break` or `continue` leaves.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Exit {
+pub(super) enum Exit {
     Break,
     Continue,
 }
@@ -399,10 +407,25 @@ impl<'c> Compiler<'c> {
             let what = if exit == Exit::Break { "break" } else { "continue" };
             CompileError::syntax(format!("Illegal {what} statement"), (span.start, span.end))
         })?;
-        // unwind what lies between here and the target, innermost first
+        self.emit_exit(exit, target)
+    }
+
+    /// Jumps to the control at `target`, unwinding what lies between, innermost
+    /// first; a `finally` on the way takes over the rest of the exit.
+    fn emit_exit(&mut self, exit: Exit, target: usize) -> Result<(), CompileError> {
         for index in (target + 1..self.func().controls.len()).rev() {
-            match &self.func().controls[index] {
-                Control::Finally { .. } => self.inline_finally(index)?,
+            match &mut self.func().controls[index] {
+                Control::Finally { exits, .. } => {
+                    let position = exits.iter().position(|e| *e == (exit, target)).unwrap_or_else(|| {
+                        exits.push((exit, target));
+                        exits.len() - 1
+                    });
+                    let kind = i8::try_from(position)
+                        .ok()
+                        .and_then(|position| FINALLY_EXITS.checked_add(position))
+                        .ok_or(CompileError::CodeTooLarge)?;
+                    return self.enter_finally(index, kind);
+                }
                 Control::Loop { iterator: true, .. } => self.builder().emit(Opcode::IteratorClose)?,
                 Control::Switch { .. } => self.builder().emit(Opcode::Pop)?,
                 Control::Loop { .. } | Control::Label { .. } => {}
@@ -442,28 +465,30 @@ impl<'c> Compiler<'c> {
         self.funcs.last().expect("a function is being compiled")
     }
 
-    /// Compiles the `finally` body at `index` here, as code outside the
-    /// contexts it protects.
-    fn inline_finally(&mut self, index: usize) -> Result<(), CompileError> {
-        let saved = self.func().controls.split_off(index);
-        let Some(Control::Finally { body }) = saved.first() else {
-            return Err(CompileError::internal("inlining a non-finally context"));
+    /// Records completion `kind` and jumps to the `finally` body at `index`.
+    fn enter_finally(&mut self, index: usize, kind: i8) -> Result<(), CompileError> {
+        let Control::Finally { kind: slot, .. } = self.func().controls[index] else {
+            return Err(CompileError::internal("entering a non-finally context"));
         };
-        let body = *body;
-        let result = self.compile_block(body);
-        self.func().controls.extend(saved);
-        result
+        self.builder().emit_i8(Opcode::LoadInt, kind)?;
+        self.builder().emit_u16(Opcode::StoreLocal, slot)?;
+        let jump = self.builder().emit_jump(Opcode::Jump)?;
+        let Control::Finally { entries, .. } = &mut self.func().controls[index] else {
+            unreachable!("checked above");
+        };
+        entries.push(jump);
+        Ok(())
     }
 
     /// Returns the top value, running enclosing `finally` blocks first.
     pub(super) fn emit_return(&mut self) -> Result<(), CompileError> {
         for index in (0..self.func().controls.len()).rev() {
-            match &self.func().controls[index] {
-                Control::Finally { .. } => {
-                    let scratch = self.scratch_slot()?;
-                    self.builder().emit_u16(Opcode::StoreLocal, scratch)?;
-                    self.inline_finally(index)?;
-                    self.builder().emit_u16(Opcode::LoadLocal, scratch)?;
+            match &mut self.func().controls[index] {
+                Control::Finally { value, returns, .. } => {
+                    *returns = true;
+                    let value = *value;
+                    self.builder().emit_u16(Opcode::StoreLocal, value)?;
+                    return self.enter_finally(index, FINALLY_RETURN);
                 }
                 Control::Loop { iterator: true, .. } => {
                     self.builder().emit(Opcode::Swap)?;
@@ -487,7 +512,16 @@ impl<'c> Compiler<'c> {
             .depth()
             .ok_or(CompileError::internal("try in unreachable code"))?;
         if let Some(finalizer) = &statement.finalizer {
-            self.func().controls.push(Control::Finally { body: finalizer });
+            let kind = self.alloc_slot()?;
+            let value = self.alloc_slot()?;
+            self.func().controls.push(Control::Finally {
+                body: finalizer,
+                kind,
+                value,
+                entries: Vec::new(),
+                exits: Vec::new(),
+                returns: false,
+            });
         }
         let try_start = self.builder().offset();
         self.compile_block(&statement.block)?;
@@ -496,9 +530,10 @@ impl<'c> Compiler<'c> {
         if !self.builder().is_dead() {
             if statement.finalizer.is_some() {
                 let index = self.func().controls.len() - 1;
-                self.inline_finally(index)?;
+                self.enter_finally(index, FINALLY_NORMAL)?;
+            } else {
+                to_end.push(self.builder().emit_jump(Opcode::Jump)?);
             }
-            to_end.push(self.builder().emit_jump(Opcode::Jump)?);
         }
         let mut protected = vec![(try_start, try_end)];
         if let Some(handler) = &statement.handler {
@@ -524,16 +559,25 @@ impl<'c> Compiler<'c> {
             if !self.builder().is_dead() {
                 if statement.finalizer.is_some() {
                     let index = self.func().controls.len() - 1;
-                    self.inline_finally(index)?;
+                    self.enter_finally(index, FINALLY_NORMAL)?;
+                } else {
+                    to_end.push(self.builder().emit_jump(Opcode::Jump)?);
                 }
-                to_end.push(self.builder().emit_jump(Opcode::Jump)?);
             }
         }
         if statement.finalizer.is_some() {
-            let Some(Control::Finally { body }) = self.func().controls.pop() else {
+            let Some(Control::Finally {
+                body,
+                kind,
+                value,
+                entries,
+                exits,
+                returns,
+            }) = self.func().controls.pop()
+            else {
                 return Err(CompileError::internal("finally context mismatch"));
             };
-            // anything thrown in the try or catch: run the finally, then rethrow
+            // anything thrown in the try or catch enters with the exception
             let handler = self.builder().offset();
             self.builder().resume_at(depth);
             for (start, end) in protected {
@@ -541,17 +585,61 @@ impl<'c> Compiler<'c> {
                     self.builder().add_handler(start, end, handler, depth)?;
                 }
             }
-            let scratch = self.scratch_slot()?;
             self.builder().emit(Opcode::PushException)?;
-            self.builder().emit_u16(Opcode::StoreLocal, scratch)?;
+            self.builder().emit_u16(Opcode::StoreLocal, value)?;
+            self.builder().emit_i8(Opcode::LoadInt, FINALLY_THROW)?;
+            self.builder().emit_u16(Opcode::StoreLocal, kind)?;
+            for entry in entries {
+                self.builder().patch_jump(entry)?;
+            }
             self.compile_block(body)?;
             if !self.builder().is_dead() {
-                self.builder().emit_u16(Opcode::LoadLocal, scratch)?;
-                self.builder().emit(Opcode::Throw)?;
+                self.emit_finally_dispatch(kind, value, &exits, returns)?;
             }
         }
         for jump in to_end {
             self.builder().patch_jump(jump)?;
+        }
+        Ok(())
+    }
+
+    /// After a `finally` body: rethrows, returns or resumes the `break`/`continue`
+    /// that entered it, or falls through on normal completion.
+    fn emit_finally_dispatch(
+        &mut self,
+        kind: u16,
+        value: u16,
+        exits: &[(Exit, usize)],
+        returns: bool,
+    ) -> Result<(), CompileError> {
+        let mut branches = vec![FINALLY_THROW];
+        if returns {
+            branches.push(FINALLY_RETURN);
+        }
+        for index in 0..exits.len() {
+            // `emit_exit` checked these fit
+            branches.push(FINALLY_EXITS + i8::try_from(index).map_err(|_| CompileError::CodeTooLarge)?);
+        }
+        for branch in branches {
+            self.builder().emit_u16(Opcode::LoadLocal, kind)?;
+            self.builder().emit_i8(Opcode::LoadInt, branch)?;
+            self.builder().emit(Opcode::StrictEq)?;
+            let next = self.builder().emit_jump(Opcode::JumpIfFalse)?;
+            match branch {
+                FINALLY_THROW => {
+                    self.builder().emit_u16(Opcode::LoadLocal, value)?;
+                    self.builder().emit(Opcode::Throw)?;
+                }
+                FINALLY_RETURN => {
+                    self.builder().emit_u16(Opcode::LoadLocal, value)?;
+                    self.emit_return()?;
+                }
+                _ => {
+                    let (exit, target) = exits[usize::from(branch.unsigned_abs() - FINALLY_EXITS.unsigned_abs())];
+                    self.emit_exit(exit, target)?;
+                }
+            }
+            self.builder().patch_jump(next)?;
         }
         Ok(())
     }
