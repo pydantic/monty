@@ -7,8 +7,9 @@ name = "pydantic-monty-js-runtime"
 description = "The monty-js CLI binary — the JavaScript sandbox worker spawned by pydantic-monty"
 readme = "README.md"
 requires-python = ">=3.11"
-# monty-js links quickjs-oxide-regexp, whose Unicode tables are under Unicode-3.0
+# monty-js links quickjs-oxide-regexp, whose Unicode tables are under Unicode-3.0; LICENSE bundles its notices
 license = "MIT AND Unicode-3.0"
+license-files = ["LICENSE"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Programming Language :: Rust",

@@ -20,6 +20,7 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const artifacts = resolve(process.argv[2] ?? join(root, 'artifacts'))
 const output = resolve(process.argv[3] ?? join(root, 'package-tarballs'))
 const workerLicense = join(root, '../monty-runtime/LICENSE')
+const jsWorkerLicense = join(root, '../monty-js-runtime/LICENSE')
 const runtimeArtifacts = {
   'darwin-x64': 'pypi_files-runtime-macos-x86_64-manylinux',
   'darwin-arm64': 'pypi_files-runtime-macos-aarch64-manylinux',
@@ -108,7 +109,11 @@ for (const triple of triples) {
     extractRuntime(triple, installedBinary, binary, artifactPrefix)
     if (!triple.startsWith('win32')) chmodSync(installedBinary, 0o755)
   }
-  cpSync(workerLicense, join(platformDirectory, 'LICENSE'))
+  // the platform packages ship both workers, so both licence bundles
+  writeFileSync(
+    join(platformDirectory, 'LICENSE'),
+    Buffer.concat([readFileSync(workerLicense), Buffer.from('\n'), readFileSync(jsWorkerLicense)]),
+  )
   packAndValidate(platformDirectory, `monty-${triple}.tgz`, [
     'package.json',
     `monty.${triple}.node`,
