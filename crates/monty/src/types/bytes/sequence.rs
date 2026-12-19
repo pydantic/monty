@@ -5,7 +5,7 @@ use std::str;
 use monty_types::ResourceTracker;
 
 use super::{
-    SCAN_CHUNK, is_py_whitespace,
+    SCAN_CHUNK, copy_buffer, is_py_whitespace,
     search::{
         contains_subsequence, count_non_overlapping, find_subsequence, find_with, finder_for, rfind_subsequence,
         rfind_with, rfinder_for,
@@ -22,7 +22,7 @@ use crate::{
     string_builder::{BytesBuilder, StringBuilder},
     types::{
         ByteArray, PyTrait, Slice, Tuple, Type,
-        bytearray::{BufferExport, export_buffer},
+        bytearray::BufferExport,
         list::ListBuilder,
         sequence::SequenceItems,
         slice::{SearchRange, search_range_with_len, slice_len},
@@ -732,11 +732,9 @@ pub(in crate::types) trait ByteSequence<'h> {
         defer_drop!(new, vm);
         defer_drop!(count, vm);
         // The count callback may overwrite either buffer but cannot resize it.
-        old.try_as_buffer(vm)?;
-        let old_export = old.ref_id().and_then(|id| export_buffer(id, vm));
+        let old_export = old.export_buffer(vm)?;
         defer_drop!(old_export, vm);
-        new.try_as_buffer(vm)?;
-        let new_export = new.ref_id().and_then(|id| export_buffer(id, vm));
+        let new_export = new.export_buffer(vm)?;
         defer_drop!(new_export, vm);
         let limit = usize::try_from(count.as_int(vm)?).unwrap_or(usize::MAX);
         let old = old.try_as_buffer(vm)?;
@@ -1158,12 +1156,6 @@ struct BytesSearchArgs {
     start: Option<Value>,
     #[from_args(pos_only, default)]
     end: Option<Value>,
-}
-
-/// Budgets a copy while its source is still live.
-pub(in crate::types) fn copy_buffer(bytes: &[u8], heap: &HeapReader<'_>) -> RunResult<Vec<u8>> {
-    heap.tracker().check_allocation(bytes.len())?;
-    Ok(bytes.to_vec())
 }
 
 /// Strips bytes in `chars` from both ends of the byte slice.

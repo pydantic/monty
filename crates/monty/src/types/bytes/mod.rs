@@ -11,7 +11,7 @@ use monty_macros::pyattrs;
 pub use monty_types::{bytes_repr, bytes_repr_fmt};
 use num_traits::ToPrimitive;
 pub(super) use search::contains_subsequence;
-pub(super) use sequence::{ByteSequence, byte_value, copy_buffer, fill_repeated};
+pub(super) use sequence::{ByteSequence, byte_value, fill_repeated};
 
 use super::{LazyHeapSet, PyTrait, Type, TypeRef};
 use crate::{
@@ -24,7 +24,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
     hash::{HashValue, hash_python_bytes},
-    heap::{DropGuard, Heap, HeapId, HeapItem, HeapObjectRead, heap_read_ref_as_field},
+    heap::{DropGuard, Heap, HeapId, HeapItem, HeapObjectRead, HeapReader, heap_read_ref_as_field},
     identity::Identity,
     intern::{BytesId, StaticStrings},
     modules::ModuleFunctions,
@@ -39,6 +39,12 @@ use crate::{
 
 /// Bytes scanned between `check_time()` polls.
 const SCAN_CHUNK: usize = 64 * 1024;
+
+/// Budgets a copy while its source is still live.
+pub(crate) fn copy_buffer(bytes: &[u8], heap: &HeapReader<'_>) -> RunResult<Vec<u8>> {
+    heap.tracker().check_allocation(bytes.len())?;
+    Ok(bytes.to_vec())
+}
 
 /// Heap bytes cache their hash only for the lifetime of the running interpreter.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -310,15 +316,6 @@ pub(crate) enum PyBytes<'h> {
 }
 
 impl<'h> PyBytes<'h> {
-    /// Extracts bytes without copying their contents.
-    pub(crate) fn from_value(value: &Value, vm: &VM<'h>) -> Option<Self> {
-        match value {
-            Value::InternBytes(id) => Some(Self::Interned(*id)),
-            Value::Ref(id) => vm.heap.read_as(*id).map(Self::Heap),
-            _ => None,
-        }
-    }
-
     /// Borrows the buffer only for the duration of the heap borrow.
     pub(crate) fn as_slice<'a>(&'a self, vm: &'a VM<'h>) -> &'a [u8] {
         match self {

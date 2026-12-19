@@ -187,7 +187,11 @@ fn path_append_methods_forward_the_path_and_data() {
 
     let (func, args) = run_to_oscall("from pathlib import Path; Path.append_bytes(Path('/log'), b'more')");
     assert_eq!(func, "Path.append_bytes");
-    assert_eq!(args, vec![path, MontyObject::bytes(b"more".to_vec())]);
+    assert_eq!(args, vec![path.clone(), MontyObject::bytes(b"more".to_vec())]);
+
+    let (func, args) = run_to_oscall(r"from pathlib import Path; Path('/log').append_bytes(bytearray(b'\x00\xff'))");
+    assert_eq!(func, "Path.append_bytes");
+    assert_eq!(args, vec![path, MontyObject::bytes(vec![0, 255])]);
 }
 
 #[test]

@@ -19,6 +19,7 @@ use crate::{
     os_dispatch::PostConversionEffect,
     types::{
         Dict, List, LongInt, PyTrait,
+        bytes::copy_buffer,
         file::apply_buffer_store,
         list::ListBuilder,
         long_int::{check_decimal_digit_count, decimal_digit_count_ascii},
@@ -170,8 +171,9 @@ fn json_input_bytes<'a, 'h: 'a>(value: &'a Value, vm: &VM<'h>) -> RunResult<Cow<
         Value::InlineString(text) => (Cow::Borrowed(text.as_str().as_bytes()), true),
         Value::InternBytes(bytes_id) => (Cow::Borrowed(vm.interns.get_bytes(*bytes_id)), false),
         Value::Ref(heap_id) => match vm.heap.get(*heap_id) {
-            HeapData::Str(s) => (Cow::Owned(s.as_str().as_bytes().to_vec()), true),
-            HeapData::Bytes(b) => (Cow::Owned(b.as_slice().to_vec()), false),
+            HeapData::Str(s) => (Cow::Owned(copy_buffer(s.as_str().as_bytes(), vm.heap)?), true),
+            HeapData::Bytes(b) => (Cow::Owned(copy_buffer(b.as_slice(), vm.heap)?), false),
+            HeapData::ByteArray(b) => (Cow::Owned(copy_buffer(b.as_slice(), vm.heap)?), false),
             _ => return Err(ExcType::json_loads_type_error(&value.py_type_name(vm))),
         },
         _ => return Err(ExcType::json_loads_type_error(&value.py_type_name(vm))),
