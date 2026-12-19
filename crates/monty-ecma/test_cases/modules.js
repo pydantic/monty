@@ -66,7 +66,9 @@ for (const specifier of ['./modules/missing.mjs', 'some-package', './modules/thr
   } catch (err) {
     const message = err.message.split(' imported from')[0];
     // oxc words syntax errors differently from V8
-    const shown = err instanceof SyntaxError ? '' : message.slice(message.lastIndexOf('/') + 1);
+    // the file name alone, from a POSIX or a Windows path
+    const name = message.slice(Math.max(message.lastIndexOf('/'), message.lastIndexOf('\\')) + 1);
+    const shown = err instanceof SyntaxError ? '' : name;
     console.log(err.constructor.name, err.code, shown);
   }
 }
