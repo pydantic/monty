@@ -101,3 +101,18 @@ fn rejects_unclosed_block() {
 fn rejects_non_comment_body_line() {
     assert_snapshot!(parse_error("# /// monty\n#run-async = true\n# ///\n"), @"line 2: `#run-async = true` inside the header is not a `# ` comment");
 }
+
+#[test]
+fn slash_comments_carry_the_header() {
+    let header =
+        Header::parse_with_prefix("// /// monty\n// run-async = true\n// ///\nconsole.log(1);\n", "//").unwrap();
+    assert!(header.run_async);
+    assert_snapshot!(
+        Header::parse_with_prefix("// /// monty\n//run-async = true\n// ///\n", "//").unwrap_err().to_string(),
+        @"line 2: `//run-async = true` inside the header is not a `// ` comment"
+    );
+    assert_eq!(
+        Header::parse_with_prefix("# /// monty\n# ///\n", "//").unwrap(),
+        Header::default()
+    );
+}

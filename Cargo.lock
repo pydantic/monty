@@ -2603,6 +2603,7 @@ dependencies = [
  "jiff",
  "minicbor-serde",
  "monty-heap",
+ "monty-macros",
  "monty-types",
  "oxc_allocator",
  "oxc_ast",

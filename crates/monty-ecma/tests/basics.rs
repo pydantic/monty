@@ -233,3 +233,39 @@ fn bytes_cross_as_uint8_array() {
         MontyObject::list([MontyObject::int(-1), MontyObject::int(2)])
     );
 }
+
+#[test]
+fn a_mismatched_answer_ends_the_feed_instead_of_panicking() {
+    let repl = JsRepl::new("main.js", ResourceLimits::default()).expect("session");
+    let JsProgress::Suspended(suspension) = repl.feed("fetch(1)", &NamedValues::new(), PrintWriter::Disabled) else {
+        panic!("expected a host call");
+    };
+    let JsProgress::Failed { error, repl } = suspension.resume_futures(Vec::new(), PrintWriter::Disabled) else {
+        panic!("expected the feed to fail");
+    };
+    assert_snapshot!(error.summary(), @"RuntimeError: protocol misuse: future results for another suspension");
+    let JsProgress::Complete { value, .. } = repl.feed("1 + 1", &NamedValues::new(), PrintWriter::Disabled) else {
+        panic!("the session should survive");
+    };
+    assert_eq!(value, MontyObject::int(2));
+}
+
+#[test]
+fn futures_for_unknown_calls_end_the_feed() {
+    let repl = JsRepl::new("main.js", ResourceLimits::default()).expect("session");
+    let code = "const p = fetch(1); await p";
+    let JsProgress::Suspended(suspension) = repl.feed(code, &NamedValues::new(), PrintWriter::Disabled) else {
+        panic!("expected a host call");
+    };
+    let JsProgress::Suspended(mut suspension) =
+        suspension.resume_call(ExtFunctionResult::Future(7), PrintWriter::Disabled)
+    else {
+        panic!("expected to wait on the future");
+    };
+    assert!(matches!(suspension.kind(), JsSuspensionKind::ResolveFutures { .. }));
+    let results = vec![(8, ExtFunctionResult::Return(MontyObject::int(1)))];
+    let JsProgress::Failed { error, .. } = suspension.resume_futures(results, PrintWriter::Disabled) else {
+        panic!("expected the feed to fail");
+    };
+    assert_snapshot!(error.summary(), @"RuntimeError: unknown call_id 8, expected one of: [7]");
+}

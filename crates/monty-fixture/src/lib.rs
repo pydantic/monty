@@ -191,7 +191,7 @@ fn read_block_body<'a>(
                 HeaderError(format!(
                     "line {}: `{line}` inside the header is not a `{}` comment",
                     index + 1,
-                    markers.body.trim_end()
+                    markers.body
                 ))
             })?
         };

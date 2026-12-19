@@ -131,13 +131,14 @@ function renderToString(tree) {
     if (typeof type !== 'string') {
       throw new TypeError(`Element type is invalid: expected a string or a function but got: ${typeName(type)}`);
     }
+    if (!VALID_TAG.test(type)) throw new Error(`Invalid tag: ${type}`);
     out.push('<', type);
     let innerHtml;
     const props = node.props;
     if (props !== null && (typeof props === 'object' || typeof props === 'function')) {
       for (const name of Object.keys(props)) {
         const value = props[name];
-        if (name === 'key' || name === 'ref' || name === 'children') continue;
+        if (name === 'key' || name === 'ref' || name === 'children' || !VALID_ATTRIBUTE.test(name)) continue;
         if (name === 'dangerouslySetInnerHTML') {
           innerHtml = innerHtmlOf(value);
           continue;
@@ -169,5 +170,9 @@ function renderToString(tree) {
   render(tree, 0);
   return out.join('');
 }
+
+// React's checks on names, so a tag or attribute name cannot break out of the markup
+const VALID_TAG = /^[a-zA-Z][a-zA-Z:_.\-\d]*$/;
+const VALID_ATTRIBUTE = /^[:A-Z_a-z\u{C0}-\u{10FFFF}][:A-Z_a-z\u{C0}-\u{10FFFF}\-.0-9\u{B7}]*$/u;
 
 const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#x27;' };

@@ -185,7 +185,7 @@ lint: lint-rs lint-py lint-md ## Lint the code with ruff, clippy and mdformat
 
 .PHONY: test-no-features
 test-no-features: ## Run rust tests without any features enabled
-	cargo test -p monty -p monty-heap -p monty-fs -p monty-types
+	cargo test -p monty -p monty-heap -p monty-fs -p monty-types -p monty-fixture
 	cargo run -p monty-datatest
 
 .PHONY: test-memory-model-checks

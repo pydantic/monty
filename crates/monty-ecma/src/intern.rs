@@ -65,110 +65,113 @@ pub(crate) struct SymbolInfo {
 
 /// Strings the engine itself names, interned at fixed ids when the table is
 /// created so builtins and the compiler can refer to them without a lookup.
+/// The codes are persisted ids: never change or reuse one.
+#[monty_macros::explicit_discriminants(checksum = 0xcd00_7d5c_abb8_372d)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, strum::EnumIter, strum::IntoStaticStr)]
 #[repr(u32)]
 #[strum(serialize_all = "camelCase")]
 pub(crate) enum StaticAtom {
     #[strum(serialize = "")]
-    Empty,
-    Length,
-    Prototype,
-    Constructor,
-    Name,
-    Message,
-    Stack,
-    Cause,
-    ToString,
-    ValueOf,
-    Undefined,
-    Null,
-    True,
-    False,
+    Empty = 0,
+    Length = 1,
+    Prototype = 2,
+    Constructor = 3,
+    Name = 4,
+    Message = 5,
+    Stack = 6,
+    Cause = 7,
+    ToString = 8,
+    ValueOf = 9,
+    Undefined = 10,
+    Null = 11,
+    True = 12,
+    False = 13,
     #[strum(serialize = "NaN")]
-    NaN,
+    NaN = 14,
     #[strum(serialize = "Infinity")]
-    Infinity,
+    Infinity = 15,
     #[strum(serialize = "Object")]
-    Object,
+    Object = 16,
     #[strum(serialize = "Array")]
-    Array,
+    Array = 17,
     #[strum(serialize = "Function")]
-    Function,
+    Function = 18,
     #[strum(serialize = "String")]
-    String,
+    String = 19,
     #[strum(serialize = "Number")]
-    Number,
+    Number = 20,
     #[strum(serialize = "Boolean")]
-    Boolean,
+    Boolean = 21,
     #[strum(serialize = "Symbol")]
-    Symbol,
+    Symbol = 22,
     #[strum(serialize = "Error")]
-    Error,
+    Error = 23,
     #[strum(serialize = "TypeError")]
-    TypeError,
+    TypeError = 24,
     #[strum(serialize = "RangeError")]
-    RangeError,
+    RangeError = 25,
     #[strum(serialize = "ReferenceError")]
-    ReferenceError,
+    ReferenceError = 26,
     #[strum(serialize = "SyntaxError")]
-    SyntaxError,
+    SyntaxError = 27,
     #[strum(serialize = "EvalError")]
-    EvalError,
+    EvalError = 28,
     #[strum(serialize = "URIError")]
-    UriError,
+    UriError = 29,
     #[strum(serialize = "AggregateError")]
-    AggregateError,
-    Console,
-    Log,
-    Warn,
-    Info,
-    Debug,
+    AggregateError = 30,
+    Console = 31,
+    Log = 32,
+    Warn = 33,
+    Info = 34,
+    Debug = 35,
     #[strum(serialize = "error")]
-    ErrorMethod,
-    GlobalThis,
-    Arguments,
-    Callee,
-    Default,
-    Next,
-    Done,
-    Value,
-    Return,
-    Throw,
-    Get,
-    Set,
-    Writable,
-    Enumerable,
-    Configurable,
-    Push,
-    Join,
-    Keys,
-    Values,
-    Entries,
-    Then,
-    Catch,
-    Finally,
-    Anonymous,
-    Errors,
+    ErrorMethod = 36,
+    GlobalThis = 37,
+    Arguments = 38,
+    Callee = 39,
+    Default = 40,
+    Next = 41,
+    Done = 42,
+    Value = 43,
+    Return = 44,
+    Throw = 45,
+    Get = 46,
+    Set = 47,
+    Writable = 48,
+    Enumerable = 49,
+    Configurable = 50,
+    Push = 51,
+    Join = 52,
+    Keys = 53,
+    Values = 54,
+    Entries = 55,
+    Then = 56,
+    Catch = 57,
+    Finally = 58,
+    Anonymous = 59,
+    Errors = 60,
 }
 
-/// The well-known symbols, at fixed ids.
+/// The well-known symbols, at fixed ids: never change or reuse a code.
+#[monty_macros::explicit_discriminants(checksum = 0xd6af_b06a_927a_6278)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, strum::EnumIter, strum::IntoStaticStr)]
 #[repr(u32)]
 #[strum(serialize_all = "camelCase")]
 pub(crate) enum WellKnownSymbol {
-    Iterator,
-    AsyncIterator,
-    HasInstance,
-    ToPrimitive,
-    ToStringTag,
-    Species,
-    Unscopables,
-    IsConcatSpreadable,
-    Match,
-    MatchAll,
-    Replace,
-    Search,
-    Split,
+    Iterator = 0,
+    AsyncIterator = 1,
+    HasInstance = 2,
+    ToPrimitive = 3,
+    ToStringTag = 4,
+    Species = 5,
+    Unscopables = 6,
+    IsConcatSpreadable = 7,
+    Match = 8,
+    MatchAll = 9,
+    Replace = 10,
+    Search = 11,
+    Split = 12,
 }
 
 impl WellKnownSymbol {

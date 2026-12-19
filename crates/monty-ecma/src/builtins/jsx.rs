@@ -21,6 +21,7 @@ use crate::{
     error::RunResult,
     heap::{FunctionObject, Handler, HeapId, PropFlags, PropertyKey, Target},
     intern::StaticAtom,
+    realm::ErrorKind,
     string::JsString,
     value::JsValue,
     vm::{Vm, number::number_to_string},
@@ -447,6 +448,9 @@ impl Renderer {
             return Err(vm.type_error(&message));
         };
         let tag_text = tag.to_string_lossy();
+        if !is_valid_tag(&tag_text) {
+            return Err(vm.throw_error(ErrorKind::Error, &format!("Invalid tag: {tag_text}")));
+        }
         self.push_str(vm, "<")?;
         self.push_units(vm, tag.len(), tag.units())?;
         let props_key = key(vm, "props");
@@ -487,7 +491,9 @@ impl Renderer {
             };
             let value = vm.get(props, prop)?;
             let written = match name.as_str() {
+                // React skips a name that could break out of the tag
                 "key" | "ref" | "children" => Ok(()),
+                _ if !is_valid_attribute_name(&name) => Ok(()),
                 "dangerouslySetInnerHTML" => inner_html_of(vm, &value).map(|html| inner_html = html),
                 _ => self.attribute(vm, &name, &value),
             };
@@ -641,4 +647,19 @@ fn css_property_name(name: &str) -> String {
         }
     }
     out
+}
+
+/// React's check on a host element's tag: a letter, then letters, digits and `:_.-`.
+fn is_valid_tag(tag: &str) -> bool {
+    let mut chars = tag.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '.' | '-'))
+}
+
+/// React's `isAttributeNameSafe`: no whitespace, quotes, `=`, `<`, `>`, `/` or controls.
+fn is_valid_attribute_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let start = |c: char| c == ':' || c == '_' || c.is_ascii_alphabetic() || u32::from(c) >= 0xC0;
+    chars.next().is_some_and(start)
+        && chars.all(|c| start(c) || c.is_ascii_digit() || matches!(c, '-' | '.') || c == '\u{B7}')
 }

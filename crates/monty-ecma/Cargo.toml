@@ -13,6 +13,7 @@ readme = "README.md"
 
 [dependencies]
 monty-heap = { workspace = true }
+monty-macros = { workspace = true }
 quickjs-oxide-regexp = { workspace = true }
 monty-types = { workspace = true }
 # The JavaScript front end: parser and AST (the same role ruff's parser plays for Python).

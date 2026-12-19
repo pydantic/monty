@@ -83,3 +83,8 @@ failing(() => renderToString({ type: 7, props: {}, children: [] }));
 failing(() => renderToString({ type: Card, props: {}, children: [] }));
 failing(() => renderToString(<div>{Symbol('s') as unknown as string}</div>));
 failing(() => renderToString(<div id={Symbol('s') as unknown as string} />));
+failing(() => renderToString({ type: 'div onclick="x"', props: {}, children: [] }));
+
+// === Names that could break out of the markup are skipped ===
+const unsafeName = { 'x onmouseover="alert(1)" y': 'v', 'data-ok': 'yes', 'a>b': 1, 'é-ok': 2 };
+console.log(renderToString(<div {...unsafeName} />));

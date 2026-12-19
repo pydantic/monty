@@ -152,7 +152,8 @@ impl JsSuspension {
     pub fn resume_call(self, result: ExtFunctionResult, print: PrintWriter<'_>) -> JsProgress {
         let os_answer = match &self.request {
             HostRequest::OsCall { answer, .. } => Some(answer.clone()),
-            _ => None,
+            HostRequest::FunctionCall { .. } => None,
+            _ => return self.abort(&protocol_misuse("a call result for another suspension"), print),
         };
         self.resume(print, |vm| match os_answer {
             Some(answer) => vm.apply_os_result(result, answer),
@@ -171,6 +172,14 @@ impl JsSuspension {
 
     /// Delivers settled host futures to a `ResolveFutures` suspension.
     pub fn resume_futures(self, results: Vec<(u32, ExtFunctionResult)>, print: PrintWriter<'_>) -> JsProgress {
+        let HostRequest::ResolveFutures { pending_call_ids, .. } = &self.request else {
+            return self.abort(&protocol_misuse("future results for another suspension"), print);
+        };
+        if let Some((call_id, _)) = results.iter().find(|(id, _)| !pending_call_ids.contains(id)) {
+            let message = format!("unknown call_id {call_id}, expected one of: {pending_call_ids:?}");
+            let exc = MontyException::new(ExcType::RuntimeError, Some(message));
+            return self.abort(&exc, print);
+        }
         self.resume(print, |vm| vm.apply_futures(results))
     }
 
