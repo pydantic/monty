@@ -281,6 +281,30 @@ pub(crate) enum Opcode {
     /// yield `result` as is), or `value mode` with a jump once the inner
     /// iterator is done.
     DelegateStep = 153,
+
+    // === Modules ===
+    /// Push the namespace of the module a specifier names, reading and
+    /// running the module first if it is new. Operand: u16 specifier constant.
+    ImportModule = 160,
+    /// Pop a namespace and push one of its exports. Operand: u16 export name atom.
+    ImportGet = 161,
+    /// Throw `SyntaxError` unless the namespace on top exports a name.
+    /// Operands: u16 export name atom, u16 specifier constant.
+    ImportCheck = 162,
+    /// Export a cell slot of the module body under a name.
+    /// Operands: u16 slot, u16 export name atom.
+    ExportCell = 163,
+    /// Pop a value into the module's own cell for an export name (`export default`).
+    /// Operand: u16 export name atom.
+    ExportValue = 164,
+    /// Pop a namespace and re-export one of its names.
+    /// Operands: u16 name in that module, u16 export name atom.
+    ExportFrom = 165,
+    /// Pop a namespace and re-export all its names (`export * from`).
+    ExportStar = 166,
+    /// `import(specifier)`: pop the specifier and push a promise of the
+    /// module's namespace, reading and running the module if it is new.
+    ImportDynamic = 167,
 }
 
 /// How many operand bytes follow an opcode.
@@ -367,6 +391,8 @@ impl Opcode {
             | Self::ToString
             | Self::ToPropertyKey
             | Self::InitialYield
+            | Self::ExportStar
+            | Self::ImportDynamic
             | Self::Nop => OperandShape::None,
             Self::LoadInt | Self::IncDec => OperandShape::I8,
             Self::DefineAccessor | Self::TemplateConcat | Self::Call | Self::New | Self::Yield => OperandShape::U8,
@@ -399,7 +425,10 @@ impl Opcode {
             | Self::GetIterator
             | Self::LoadGlobalCallable
             | Self::LoadGlobalTypeof
-            | Self::RequireObjectCoercible => OperandShape::U16,
+            | Self::RequireObjectCoercible
+            | Self::ImportModule
+            | Self::ImportGet
+            | Self::ExportValue => OperandShape::U16,
             Self::Jump
             | Self::JumpIfFalse
             | Self::JumpIfTrue
@@ -411,9 +440,13 @@ impl Opcode {
             | Self::IteratorNext
             | Self::ResumeGenerator
             | Self::DelegateStep => OperandShape::I16,
-            Self::LoadLocalChecked | Self::LoadCellChecked | Self::LoadScript | Self::MakeRegExp => {
-                OperandShape::U16U16
-            }
+            Self::LoadLocalChecked
+            | Self::LoadCellChecked
+            | Self::LoadScript
+            | Self::MakeRegExp
+            | Self::ImportCheck
+            | Self::ExportCell
+            | Self::ExportFrom => OperandShape::U16U16,
             Self::ThrowError => OperandShape::U8U16,
         }
     }

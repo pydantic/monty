@@ -94,6 +94,18 @@ impl Vm<'_> {
             let Some(object) = self.object(current) else {
                 return Ok(JsValue::Undefined);
             };
+            if let (ObjectClass::Module(_), PropertyKey::Atom(name)) = (&object.class, key)
+                && let Some(value) = self.module_export(current, name)
+            {
+                return if value == JsValue::Hole {
+                    Err(self.tdz_error(name))
+                } else {
+                    Ok(value)
+                };
+            }
+            let Some(object) = self.object(current) else {
+                return Ok(JsValue::Undefined);
+            };
             if let Some(value) = self.virtual_property(object, key) {
                 return Ok(value);
             }
@@ -171,6 +183,11 @@ impl Vm<'_> {
         if let (ObjectClass::TypedArray(view), PropertyKey::Index(index)) = (&object.class, key) {
             return (index as usize) < view.length;
         }
+        if let (ObjectClass::Module(record), PropertyKey::Atom(name)) = (&object.class, key)
+            && self.export_cell(record, name, 0).is_some()
+        {
+            return true;
+        }
         self.virtual_property(object, key).is_some()
             || object.props.contains_key(&key)
             || matches!((&object.class, key), (ObjectClass::Array | ObjectClass::Arguments | ObjectClass::BoxedString(_), PropertyKey::Atom(a)) if a == StaticAtom::Length.id())
@@ -208,6 +225,18 @@ impl Vm<'_> {
             };
         };
         let id = *id;
+        // a namespace is frozen: its exports change only through their own modules
+        if let Some(ObjectClass::Module(record)) = self.object(id).map(|o| &o.class) {
+            let exported = matches!(key, PropertyKey::Atom(name) if self.export_cell(record, name, 0).is_some());
+            value.drop_with(&mut self.session.heap);
+            let shown = self.key_display(key);
+            let message = if exported {
+                format!("Cannot assign to read only property '{shown}' of object '[object Module]'")
+            } else {
+                format!("Cannot add property {shown}, object is not extensible")
+            };
+            return Err(self.type_error(&message));
+        }
         // a typed array's elements take numbers; a write past its end is dropped
         if let (Some(view), PropertyKey::Index(index)) = (self.typed_view(id), key) {
             let number = self.coerce_number_owned(value)?;
@@ -437,6 +466,12 @@ impl Vm<'_> {
         let Some(object) = self.object(id) else {
             return Ok(true);
         };
+        if let (ObjectClass::Module(record), PropertyKey::Atom(name)) = (&object.class, key)
+            && self.export_cell(record, name, 0).is_some()
+        {
+            let shown = self.key_display(key);
+            return Err(self.type_error(&format!("Cannot delete property '{shown}' of [object Module]")));
+        }
         if let (ObjectClass::Array | ObjectClass::Arguments, PropertyKey::Index(index)) = (&object.class, key) {
             let index = index as usize;
             let object = self.object_mut(id).expect("array");
@@ -539,6 +574,7 @@ impl Vm<'_> {
             }
             ObjectClass::BoxedString(string) => indices.extend(0..index_u32(string.len())),
             ObjectClass::TypedArray(view) => indices.extend(0..index_u32(view.length)),
+            ObjectClass::Module(record) => strings.extend(self.export_names(record).into_iter().map(PropertyKey::Atom)),
             _ => {}
         }
         for (key, slot) in &object.props {

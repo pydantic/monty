@@ -1,5 +1,7 @@
 //! The realm: the intrinsic objects a session's code runs against.
 
+use std::collections::BTreeMap;
+
 use ahash::AHashMap;
 use serde::{Deserialize, Serialize};
 
@@ -257,6 +259,10 @@ pub(crate) struct ScriptScope {
     pub values: Vec<JsValue>,
     /// The name of each binding and whether it is a `const`, parallel to `values`.
     names: Vec<(AtomId, bool)>,
+    /// Bindings an `import` declared: the binding holds the namespace and
+    /// a read takes this export from it.
+    #[serde(default)]
+    imports: BTreeMap<u32, AtomId>,
     #[serde(skip)]
     index: AHashMap<AtomId, u32>,
 }
@@ -277,6 +283,7 @@ impl ScriptScope {
     pub fn declare(&mut self, name: AtomId, is_const: bool) -> u32 {
         if let Some(index) = self.index.get(&name) {
             self.names[*index as usize].1 = is_const;
+            self.imports.remove(index);
             *index
         } else {
             let index = u32::try_from(self.values.len()).expect("more than 2**32 script bindings");
@@ -287,10 +294,22 @@ impl ScriptScope {
         }
     }
 
+    /// Declares a constant binding for `import { export as name }`.
+    pub fn declare_import(&mut self, name: AtomId, export: AtomId) -> u32 {
+        let index = self.declare(name, true);
+        self.imports.insert(index, export);
+        index
+    }
+
     /// An existing binding's index and constness, for a later feed's reference to it.
     pub fn lookup(&self, name: AtomId) -> Option<(u32, bool)> {
         self.index
             .get(&name)
             .map(|index| (*index, self.names[*index as usize].1))
+    }
+
+    /// The export an import binding reads.
+    pub fn import_of(&self, index: u32) -> Option<AtomId> {
+        self.imports.get(&index).copied()
     }
 }

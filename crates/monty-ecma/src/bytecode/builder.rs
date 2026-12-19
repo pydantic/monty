@@ -356,7 +356,8 @@ impl Opcode {
             | Self::MakeMethod
             | Self::LoadThis
             | Self::LoadSuperBase
-            | Self::PushException => 1,
+            | Self::PushException
+            | Self::ImportModule => 1,
             Self::StoreLocal
             | Self::StoreCell
             | Self::StoreGlobal
@@ -374,7 +375,15 @@ impl Opcode {
             | Self::Throw
             | Self::Return
             | Self::IteratorClose => -1,
-            Self::BuildCell | Self::CopyCell | Self::ThrowConstAssign | Self::CreateArguments => 0,
+            Self::BuildCell
+            | Self::CopyCell
+            | Self::ThrowConstAssign
+            | Self::CreateArguments
+            | Self::ImportGet
+            | Self::ImportCheck
+            | Self::ImportDynamic
+            | Self::ExportCell => 0,
+            Self::ExportValue | Self::ExportFrom | Self::ExportStar => -1,
             Self::Add
             | Self::Sub
             | Self::Mul

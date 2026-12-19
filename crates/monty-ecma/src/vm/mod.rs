@@ -13,6 +13,7 @@ pub(crate) mod feed;
 pub(crate) mod generator;
 pub(crate) mod host;
 pub(crate) mod inspect;
+pub(crate) mod module;
 pub(crate) mod number;
 pub(crate) mod ops;
 pub(crate) mod promise;
@@ -41,7 +42,7 @@ use crate::{
     intern::{AtomId, FunctionId, Interns, StaticAtom},
     realm::{ErrorKind, Intrinsic, Realm, ScriptScope},
     string::JsString,
-    value::JsValue,
+    value::{Constant, JsValue},
 };
 
 /// Instructions between resource checkpoints (time, memory, GC).
@@ -70,6 +71,9 @@ pub(crate) struct Session {
     pub next_call_id: u32,
     /// Where the clock, the zone and the entropy come from.
     pub os_policy: OsPolicy,
+    /// The ES modules imported so far, by path (each namespace owned).
+    #[serde(default)]
+    pub modules: module::ModuleRegistry,
 }
 
 impl Session {
@@ -582,7 +586,11 @@ impl<'p> Vm<'p> {
             .map_or_default(ToString::to_string);
         let name = self.session.interns.atom(function.name);
         let frame_name = (!name.is_empty()).then(|| name.to_string_lossy());
-        let script_name = self.session.script_name.clone();
+        let script_name = self
+            .session
+            .interns
+            .source_name(function.span.feed as usize)
+            .map_or_else(|| self.session.script_name.clone(), str::to_owned);
         self.traceback
             .push(stack_frame(&script_name, &source, start, end, frame_name));
     }
@@ -1233,6 +1241,41 @@ impl<'p> Vm<'p> {
                     None => return Err(self.internal_error("bad resume mode")),
                 }
             }
+            Opcode::ImportModule => {
+                let index = self.operand_u16();
+                let Constant::Atom(specifier) = self.code().constants[usize::from(index)] else {
+                    return Err(self.internal_error("ImportModule without a specifier"));
+                };
+                return self.import_module(specifier);
+            }
+            Opcode::ImportGet => {
+                let name = AtomId::from_u16(self.operand_u16());
+                self.import_get(name)?;
+            }
+            Opcode::ImportCheck => {
+                let name = AtomId::from_u16(self.operand_u16());
+                let index = self.operand_u16();
+                let Constant::Atom(specifier) = self.code().constants[usize::from(index)] else {
+                    return Err(self.internal_error("ImportCheck without a specifier"));
+                };
+                self.import_check(name, specifier)?;
+            }
+            Opcode::ExportCell => {
+                let slot = self.operand_u16();
+                let name = AtomId::from_u16(self.operand_u16());
+                self.export_slot(slot, name)?;
+            }
+            Opcode::ExportValue => {
+                let name = AtomId::from_u16(self.operand_u16());
+                self.export_value(name)?;
+            }
+            Opcode::ExportFrom => {
+                let name = AtomId::from_u16(self.operand_u16());
+                let exported = AtomId::from_u16(self.operand_u16());
+                self.export_from(name, exported)?;
+            }
+            Opcode::ExportStar => self.export_star()?,
+            Opcode::ImportDynamic => return self.import_dynamic(),
             Opcode::DelegateStep => {
                 let offset = self.operand_i16();
                 if self.delegate_step()? {

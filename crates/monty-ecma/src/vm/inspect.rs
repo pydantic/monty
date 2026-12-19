@@ -196,6 +196,7 @@ impl Vm<'_> {
                 true,
                 false,
             ),
+            ObjectClass::Module(_) => ("[Module: null prototype]".to_owned(), ["{", "}"], false, false),
             ObjectClass::Ordinary => (self.ordinary_prefix(id), ["{", "}"], false, false),
         };
         // a regexp or date without extra properties prints whole at any depth, like a primitive
@@ -226,6 +227,7 @@ impl Vm<'_> {
         self.format_collection(ctx, id, depth, &mut output)?;
         self.format_promise_state(ctx, id, depth, &mut output)?;
         self.format_buffer(id, &mut output);
+        self.format_module(ctx, id, depth, &mut output)?;
         if let Some((_, entries)) = self.object(id).and_then(|o| text::inspect_entries(&o.class)) {
             output.extend(entries);
         }
@@ -568,6 +570,35 @@ impl Vm<'_> {
         output.push(format!("[byteLength]: {}", data.bytes.len()));
     }
 
+    /// A namespace's exports, an export in its dead zone as `<uninitialized>`.
+    fn format_module(
+        &mut self,
+        ctx: &mut Context,
+        id: HeapId,
+        depth: usize,
+        output: &mut Vec<String>,
+    ) -> RunResult<()> {
+        let names = match self.object(id).map(|o| &o.class) {
+            Some(ObjectClass::Module(record)) => self.export_names(record),
+            _ => return Ok(()),
+        };
+        for name in names {
+            let value = self.module_export(id, name).unwrap_or(JsValue::Undefined);
+            let entry = if value == JsValue::Hole {
+                "<uninitialized>".to_owned()
+            } else {
+                ctx.indentation += 2;
+                let text = self.format_value(ctx, &value, depth + 1, false);
+                ctx.indentation -= 2;
+                value.drop_with(&mut self.session.heap);
+                text?
+            };
+            let key = self.format_key(PropertyKey::Atom(name));
+            output.push(format!("{key}: {entry}"));
+        }
+        Ok(())
+    }
+
     fn nothing_to_show(&self, id: HeapId, is_array: bool, show_hidden: bool) -> bool {
         let Some(object) = self.object(id) else {
             return true;
@@ -576,6 +607,7 @@ impl Vm<'_> {
             ObjectClass::Map(data) | ObjectClass::Set(data) => data.live,
             ObjectClass::TypedArray(view) => view.length,
             ObjectClass::ArrayBuffer(_) | ObjectClass::TextEncoder | ObjectClass::TextDecoder { .. } => 1,
+            ObjectClass::Module(record) => self.export_names(record).len(),
             _ if is_array => object.elements.len(),
             _ => 0,
         };

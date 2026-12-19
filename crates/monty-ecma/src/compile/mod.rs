@@ -13,14 +13,16 @@
 
 mod class;
 mod expr;
+mod module;
 mod pattern;
 mod stmt;
 
 use std::{cell, mem};
 
-use ahash::AHashMap;
+use ahash::{AHashMap, AHashSet};
 use oxc_ast::ast::{
-    BindingIdentifier, BindingPattern, BlockStatement, Expression, FormalParameters, Program, Statement,
+    BindingIdentifier, BindingPattern, BlockStatement, Declaration, ExportDefaultDeclarationKind, Expression,
+    FormalParameters, Program, Statement,
 };
 use oxc_semantic::Scoping;
 use oxc_span::{GetSpan, Span};
@@ -47,6 +49,16 @@ pub(crate) struct CompiledFeed {
     pub functions: Vec<Function>,
 }
 
+/// What a program is compiled as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CompileTarget {
+    /// A REPL feed: top-level bindings join the session's script scope.
+    Feed,
+    /// An imported module: top-level bindings belong to the body, which takes
+    /// the module's namespace as its one argument and returns it.
+    Module,
+}
+
 /// Compiles an analysed program.
 ///
 /// Atoms the snippet names and script-scope bindings it declares are
@@ -56,6 +68,7 @@ pub(crate) fn compile(
     program: &Program<'_>,
     analysis: &Analysis,
     feed: u32,
+    target: CompileTarget,
     interns: &mut Interns,
     script: &mut ScriptScope,
 ) -> Result<CompiledFeed, CompileError> {
@@ -63,12 +76,22 @@ pub(crate) fn compile(
     let mut compiler = Compiler {
         analysis,
         feed,
+        target,
         interns,
         script,
         functions: Vec::new(),
         function_base,
         funcs: Vec::new(),
+        imports: AHashMap::new(),
+        forced_cells: AHashSet::new(),
     };
+    if target == CompileTarget::Module && analysis.top_level_await {
+        return Err(CompileError::unsupported(
+            "top-level await in an imported module",
+            (program.span.start, program.span.start),
+        ));
+    }
+    compiler.collect_module_items(program)?;
     let module_scope = scope_of(&program.scope_id)?;
     // a feed with a top-level `await` runs as an async body whose promise is the feed's result
     let module_kind = if analysis.top_level_await {
@@ -80,6 +103,12 @@ pub(crate) fn compile(
         FunctionKind::Normal
     };
     compiler.push_function(module_kind, module_scope, StaticAtom::Empty.id(), program.span);
+    if target == CompileTarget::Module {
+        // slot 0: the namespace the body exports into and returns
+        compiler.alloc_slot()?;
+        compiler.func().formal_count = 1;
+        compiler.func().param_count = 1;
+    }
     compiler.compile_module_statements(program)?;
     let module = compiler.pop_function();
     Ok(CompiledFeed {
@@ -91,8 +120,9 @@ pub(crate) fn compile(
 /// Compilation state for one feed.
 struct Compiler<'c> {
     analysis: &'c Analysis,
-    /// The feed's index in the session, recorded in function spans.
+    /// The source's index in the session, recorded in function spans.
     feed: u32,
+    target: CompileTarget,
     interns: &'c mut Interns,
     script: &'c mut ScriptScope,
     /// Finished nested functions, in id order from `function_base`.
@@ -100,6 +130,10 @@ struct Compiler<'c> {
     function_base: u32,
     /// Functions being compiled, the innermost last; never empty while compiling.
     funcs: Vec<FunctionState<'c>>,
+    /// The import bindings, each with the name it imports (`None` for a namespace).
+    imports: AHashMap<SymbolId, Option<AtomId>>,
+    /// A module's exported bindings, kept in cells for its namespace.
+    forced_cells: AHashSet<SymbolId>,
 }
 
 /// The emission state of one function.
@@ -183,6 +217,9 @@ struct Resolved {
     /// Reads must throw in the temporal dead zone.
     lexical: bool,
     is_const: bool,
+    /// An import binding in a module: the slot holds the namespace, and a
+    /// read takes this export from it.
+    import: Option<AtomId>,
 }
 
 /// A statement that `break`/`continue`/`return` may cross or target.
@@ -489,7 +526,7 @@ impl<'c> Compiler<'c> {
         }
         let slot = Slot {
             index: self.alloc_slot()?,
-            cell: self.analysis.is_captured(symbol),
+            cell: self.analysis.is_captured(symbol) || self.forced_cells.contains(&symbol),
         };
         self.func().slots.insert(symbol, slot);
         if slot.cell {
@@ -505,7 +542,7 @@ impl<'c> Compiler<'c> {
     /// a captured one is wrapped into a cell at call time instead. Module
     /// scope bindings live outside the frame and need nothing here.
     fn declare_scope(&mut self, scope: ScopeId, function_entry: bool) -> Result<(), CompileError> {
-        if scope == self.module_scope() {
+        if self.target == CompileTarget::Feed && scope == self.module_scope() {
             for symbol in self.scope_symbols(scope) {
                 let flags = self.scoping().symbol_flags(symbol);
                 let name = self.intern_symbol_name(symbol);
@@ -575,18 +612,36 @@ impl<'c> Compiler<'c> {
     /// before anything else runs (function hoisting).
     fn hoist_functions(&mut self, statements: &'c [Statement<'c>]) -> Result<(), CompileError> {
         for statement in statements {
-            if let Statement::FunctionDeclaration(function) = statement {
-                let ident = function
-                    .id
-                    .as_ref()
-                    .ok_or(CompileError::internal("unnamed declaration"))?;
-                let name = self.intern_str(ident.name.as_str());
-                let id = self.compile_function_node(function, name)?;
+            let function = match statement {
+                Statement::FunctionDeclaration(function) => function,
+                Statement::ExportDeclaration(export) => match &export.declaration {
+                    Declaration::FunctionDeclaration(function) => function,
+                    _ => continue,
+                },
+                Statement::ExportDefaultDeclaration(export) => match &export.declaration {
+                    ExportDefaultDeclarationKind::FunctionDeclaration(function) => function,
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            let Some(ident) = &function.id else {
+                // `export default function () {}`: named `default`, exported as it is created
+                let default = StaticAtom::Default.id();
+                let id = self.compile_function_node(function, default)?;
                 self.locate(function.span);
                 self.emit_make_closure(id)?;
-                let resolved = self.resolve_symbol(symbol_of(ident)?)?;
-                self.emit_initialize(resolved)?;
-            }
+                match self.target {
+                    CompileTarget::Module => self.builder().emit_u16(Opcode::ExportValue, atom_operand(default)?)?,
+                    CompileTarget::Feed => self.builder().emit(Opcode::Pop)?,
+                }
+                continue;
+            };
+            let name = self.intern_str(ident.name.as_str());
+            let id = self.compile_function_node(function, name)?;
+            self.locate(function.span);
+            self.emit_make_closure(id)?;
+            let resolved = self.resolve_symbol(symbol_of(ident)?)?;
+            self.emit_initialize(resolved)?;
         }
         Ok(())
     }
@@ -598,21 +653,24 @@ impl<'c> Compiler<'c> {
     fn resolve_symbol(&mut self, symbol: SymbolId) -> Result<Resolved, CompileError> {
         let scoping = self.scoping();
         let flags = scoping.symbol_flags(symbol);
+        let is_import = self.imports.contains_key(&symbol);
         let lexical = flags.is_block_scoped() || flags.is_class();
-        let is_const = flags.is_const_variable();
+        let is_const = flags.is_const_variable() || is_import;
         let name = self.intern_symbol_name(symbol);
         let declaring_scope = scoping.symbol_scope_id(symbol);
-        if declaring_scope == self.module_scope() {
-            let place = if lexical {
-                Place::Script(self.script.declare(name, is_const))
-            } else {
-                Place::Global
+        let import = self.imports.get(&symbol).copied().flatten();
+        if self.target == CompileTarget::Feed && declaring_scope == self.module_scope() {
+            let place = match import {
+                Some(export) => Place::Script(self.script.declare_import(name, export)),
+                None if lexical || is_import => Place::Script(self.script.declare(name, is_const)),
+                None => Place::Global,
             };
             return Ok(Resolved {
                 place,
                 name,
-                lexical,
+                lexical: lexical || is_import,
                 is_const,
+                import,
             });
         }
         let owner_function = self.analysis.function_scope(declaring_scope);
@@ -643,6 +701,7 @@ impl<'c> Compiler<'c> {
             name,
             lexical,
             is_const,
+            import,
         })
     }
 
@@ -656,12 +715,14 @@ impl<'c> Compiler<'c> {
                 name,
                 lexical: true,
                 is_const,
+                import: self.script.import_of(index),
             },
             None => Resolved {
                 place: Place::Global,
                 name,
                 lexical: false,
                 is_const: false,
+                import: None,
             },
         }
     }
@@ -763,6 +824,10 @@ impl<'c> Compiler<'c> {
                 .builder()
                 .emit_u16_u16(Opcode::LoadScript, index_operand(index)?, name),
             Place::Global => self.builder().emit_u16(Opcode::LoadGlobal, name),
+        }?;
+        match resolved.import {
+            Some(export) => self.builder().emit_u16(Opcode::ImportGet, atom_operand(export)?),
+            None => Ok(()),
         }
     }
 

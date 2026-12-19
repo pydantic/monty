@@ -225,6 +225,9 @@ pub(crate) struct Interns {
     /// Every fed snippet, by feed index, for error previews and (later) a
     /// type checker's view of the session as one program. TODO(ts-typecheck)
     sources: Vec<Arc<str>>,
+    /// The name each source runs under: a feed's script name or a module's path.
+    #[serde(default)]
+    source_names: Vec<String>,
 }
 
 impl Interns {
@@ -257,6 +260,7 @@ impl Interns {
             registry: AHashMap::new(),
             functions: Vec::new(),
             sources: Vec::new(),
+            source_names: Vec::new(),
         };
         for atom in <StaticAtom as strum::IntoEnumIterator>::iter() {
             let id = this.intern_untracked(JsString::from(atom.text()));
@@ -352,10 +356,17 @@ impl Interns {
         self.functions.len()
     }
 
-    /// Records a fed snippet; its index is the feed number used in frame names.
-    pub fn add_source(&mut self, source: &str) -> usize {
+    /// Records a fed snippet or module and the name it runs under; its index
+    /// is the source number function spans carry.
+    pub fn add_source(&mut self, source: &str, name: &str) -> usize {
         self.sources.push(Arc::from(source));
+        self.source_names.push(name.to_owned());
         self.sources.len() - 1
+    }
+
+    /// The name a source runs under.
+    pub fn source_name(&self, index: usize) -> Option<&str> {
+        self.source_names.get(index).map(String::as_str)
     }
 
     /// A fed snippet's text.

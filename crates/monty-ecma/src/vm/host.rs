@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Completion, Construct, Delivery, Frame, Session, Step, Vm,
+    module::ModuleLoad,
     promise::{Job, Timer},
 };
 use crate::{
@@ -64,9 +65,9 @@ pub(crate) enum HostRequest {
     },
 }
 
-/// How a host clock answer (seconds since the epoch) becomes the suspended
-/// builtin's result.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+/// What the suspended instruction makes of an OS answer: a clock reading
+/// (seconds since the epoch) or a module's source.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) enum OsAnswer {
     /// `Date.now()`: milliseconds.
     ClockMillis,
@@ -74,6 +75,8 @@ pub(crate) enum OsAnswer {
     NewDate,
     /// `Date()`: the date's string.
     DateString,
+    /// An `import`: the module's text.
+    Module(Box<ModuleLoad>),
 }
 
 /// The interpreter without its print sink, as a suspended feed keeps it
@@ -318,14 +321,19 @@ impl Vm<'_> {
     /// A builtin's request for an OS operation: the throw that suspends the
     /// feed when the builtin was called from the dispatch loop.
     pub(crate) fn os_call(&mut self, call: OsFunctionCall, answer: OsAnswer) -> Throw {
+        Throw::Suspend(Box::new(self.os_request(call, answer)))
+    }
+
+    /// The request for an OS operation, under a fresh call id.
+    pub(crate) fn os_request(&mut self, call: OsFunctionCall, answer: OsAnswer) -> HostRequest {
         let call_id = self.session.next_call_id;
         self.session.next_call_id += 1;
-        Throw::Suspend(Box::new(HostRequest::OsCall {
+        HostRequest::OsCall {
             call,
             call_id,
             position: self.current_position(),
             answer,
-        }))
+        }
     }
 
     /// The `TypeError` for a request made where nothing can suspend.
@@ -334,6 +342,10 @@ impl Vm<'_> {
             HostRequest::FunctionCall { name, .. } => {
                 format!("Host function '{name}' cannot be called from a callback run by a builtin")
             }
+            HostRequest::OsCall {
+                answer: OsAnswer::Module(_),
+                ..
+            } => "A module cannot be imported from a callback run by a builtin".to_owned(),
             HostRequest::OsCall { .. } => "The host clock cannot be read from a callback run by a builtin".to_owned(),
             HostRequest::NameLookup { name, .. } => {
                 format!("'{name}' cannot be looked up on the host from a callback run by a builtin")
@@ -363,7 +375,7 @@ impl Vm<'_> {
             .and_then(|frame| frame.function.code.location(frame.op_start))
             .unwrap_or((0, 0));
         SourceRange {
-            filename: self.session.script_name.clone(),
+            filename: self.current_source_name(),
             start,
             end,
         }
@@ -405,12 +417,15 @@ impl Vm<'_> {
     /// Delivers the host's answer to an OS call: the clock's seconds become
     /// the value the suspended builtin would have produced.
     pub(crate) fn apply_os_result(&mut self, result: ExtFunctionResult, answer: OsAnswer) -> RunResult<()> {
+        if let OsAnswer::Module(load) = answer {
+            return self.apply_module_source(result, *load);
+        }
         match result {
             ExtFunctionResult::Return(value) => {
                 let value = self.import_value(&value)?;
                 let seconds = self.coerce_number(&value);
                 value.drop_with(&mut self.session.heap);
-                let produced = date::from_host_seconds(self, seconds?, answer)?;
+                let produced = date::from_host_seconds(self, seconds?, &answer)?;
                 self.stack.push(produced);
                 Ok(())
             }

@@ -179,7 +179,16 @@ impl<'c> Compiler<'c> {
                 "'super' keyword unexpected here",
                 Self::span_of(expr),
             )),
-            Expression::ImportExpression(_) => Err(CompileError::unsupported("dynamic import", Self::span_of(expr))),
+            Expression::ImportExpression(import) => {
+                self.compile_expression(&import.source)?;
+                if let Some(options) = &import.options {
+                    // import attributes change nothing for a module read as source
+                    self.compile_expression(options)?;
+                    self.builder().emit(Opcode::Pop)?;
+                }
+                self.locate(import.span);
+                self.builder().emit(Opcode::ImportDynamic)
+            }
             Expression::ImportMeta(_) => Err(CompileError::unsupported("import.meta", Self::span_of(expr))),
             Expression::PrivateInExpression(_) => Err(CompileError::unsupported("private fields", Self::span_of(expr))),
             // a JSX dialect lowers elements to `JSX_FACTORY` calls before compilation

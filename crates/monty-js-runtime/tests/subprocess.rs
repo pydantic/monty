@@ -450,6 +450,25 @@ fn host_clock_suspends_with_an_os_call() {
     );
 }
 
+#[test]
+fn an_import_reads_the_module_from_the_host() {
+    let mut child = ChildProc::spawn();
+    child.create_repl();
+    let (_, event) = child.feed("import { answer } from './lib/answer.ts'; answer + 1");
+    let pb::worker_event::Kind::OsCall(call) = event else {
+        panic!("expected OsCall, got {event:?}");
+    };
+    assert_eq!(call.call, Some(pb::os_call::Call::ReadText("/lib/answer.ts".into())));
+    let source = MontyObject::string("export const answer: number = 41;");
+    let (_, event) = child.resume_call(call.call_id, ExtFunctionResult::Return(source));
+    assert_eq!(expect_complete(event), MontyObject::int(42));
+    // the module stays loaded for later feeds
+    assert_eq!(
+        child.feed_complete("import * as lib from '/lib/answer.ts'; lib.answer"),
+        MontyObject::int(41)
+    );
+}
+
 // =============================================================================
 // Dumps
 // =============================================================================

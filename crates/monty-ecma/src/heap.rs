@@ -313,6 +313,36 @@ pub(crate) enum ObjectClass {
         fatal: bool,
         ignore_bom: bool,
     },
+    /// An ES module's namespace object.
+    Module(Box<ModuleRecord>),
+}
+
+/// A module's exports, each read through to the binding it names, so an
+/// importer sees later assignments (live bindings).
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct ModuleRecord {
+    /// The resolved path the module was read from.
+    pub path: String,
+    pub exports: IndexMap<AtomId, ExportBinding>,
+    /// The namespaces of `export * from` declarations (owned).
+    pub stars: Vec<HeapId>,
+}
+
+/// Where one export's value lives.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub(crate) enum ExportBinding {
+    /// A cell of the module's own (owned).
+    Cell(HeapId),
+    /// Another module's export: `export { name } from` (the namespace is owned).
+    Indirect { module: HeapId, name: AtomId },
+}
+
+impl ExportBinding {
+    pub fn heap_id(self) -> HeapId {
+        match self {
+            Self::Cell(id) | Self::Indirect { module: id, .. } => id,
+        }
+    }
 }
 
 /// An encoding `TextDecoder` decodes.
@@ -697,6 +727,14 @@ impl ObjectClass {
             Self::Function(function) => function.for_each_child(on_child),
             Self::ArrayIterator { array, .. } => on_child(*array),
             Self::TypedArray(view) => on_child(view.buffer),
+            Self::Module(record) => {
+                for binding in record.exports.values() {
+                    on_child(binding.heap_id());
+                }
+                for star in &record.stars {
+                    on_child(*star);
+                }
+            }
             Self::MapIterator { map, .. } => on_child(*map),
             Self::RegExpStringIterator { regexp, .. } => on_child(*regexp),
             Self::Generator(state) => state.for_each_child(on_child),
@@ -717,6 +755,10 @@ impl ObjectClass {
             Self::Function(function) => function.dec_ref_ids(stack),
             Self::ArrayIterator { array, .. } => stack.push(*array),
             Self::TypedArray(view) => stack.push(view.buffer),
+            Self::Module(record) => {
+                stack.extend(record.exports.drain(..).map(|(_, binding)| binding.heap_id()));
+                stack.append(&mut record.stars);
+            }
             Self::MapIterator { map, .. } => stack.push(*map),
             Self::RegExpStringIterator { regexp, .. } => stack.push(*regexp),
             Self::Generator(state) => state.dec_ref_ids(stack),

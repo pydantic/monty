@@ -13,7 +13,7 @@ use oxc_ast::ast::{
 use oxc_span::GetSpan;
 use oxc_syntax::scope::ScopeId;
 
-use super::{Compiler, Control, atom_operand, scope_of, symbol_of};
+use super::{CompileTarget, Compiler, Control, atom_operand, scope_of, symbol_of};
 use crate::{
     bytecode::{Opcode, Target},
     error::CompileError,
@@ -33,7 +33,10 @@ impl<'c> Compiler<'c> {
         let completion = self.alloc_slot()?;
         let scope = self.module_scope();
         self.declare_scope(scope, true)?;
+        self.declare_imports()?;
+        self.emit_local_exports(program)?;
         self.hoist_functions(&program.body)?;
+        self.emit_imports(program)?;
         for statement in &program.body {
             if self.builder().is_dead() {
                 break;
@@ -46,7 +49,12 @@ impl<'c> Compiler<'c> {
             }
         }
         if !self.builder().is_dead() {
-            self.builder().emit_u16(Opcode::LoadLocal, completion)?;
+            // a module's value is its namespace, in slot 0
+            let result = match self.target {
+                CompileTarget::Feed => completion,
+                CompileTarget::Module => 0,
+            };
+            self.builder().emit_u16(Opcode::LoadLocal, result)?;
             self.builder().emit(Opcode::Return)?;
         }
         Ok(())
@@ -184,18 +192,14 @@ impl<'c> Compiler<'c> {
                 "'with' statements are not allowed in strict mode",
                 Self::span_of(&**statement),
             )),
-            // the TypeScript transform leaves an empty `export {}` where it
-            // erased every import and export, to keep the file a module
-            Statement::ExportNamedDeclaration(export) if export.specifiers.is_empty() => Ok(()),
+            // imports and re-exports run before the body (`emit_imports`),
+            // and `export { … }` was registered when the body started
             Statement::ImportDeclaration(_)
             | Statement::ExportAllDeclaration(_)
-            | Statement::ExportDefaultDeclaration(_)
-            | Statement::ExportDeclaration(_)
             | Statement::ExportNamedDeclaration(_)
-            | Statement::ExportFromDeclaration(_) => Err(CompileError::unsupported(
-                "module declarations",
-                Self::span_of(statement),
-            )),
+            | Statement::ExportFromDeclaration(_) => Ok(()),
+            Statement::ExportDeclaration(export) => self.compile_exported_declaration(&export.declaration),
+            Statement::ExportDefaultDeclaration(export) => self.compile_export_default(&export.declaration),
             // the TypeScript transform erases type-only declarations, and
             // `typescript.rs` rejects the rest before it runs
             Statement::TSTypeAliasDeclaration(_)
@@ -220,7 +224,10 @@ impl<'c> Compiler<'c> {
         self.compile_statements(&block.body)
     }
 
-    fn compile_variable_declaration(&mut self, declaration: &'c VariableDeclaration<'c>) -> Result<(), CompileError> {
+    pub(super) fn compile_variable_declaration(
+        &mut self,
+        declaration: &'c VariableDeclaration<'c>,
+    ) -> Result<(), CompileError> {
         if matches!(
             declaration.kind,
             VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing

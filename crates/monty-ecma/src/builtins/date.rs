@@ -634,7 +634,7 @@ pub(super) fn utc(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> Ru
 
 /// Turns a host clock answer (seconds since the epoch) into what the
 /// suspended call wanted.
-pub(crate) fn from_host_seconds(vm: &mut Vm<'_>, seconds: f64, answer: OsAnswer) -> RunResult<JsValue> {
+pub(crate) fn from_host_seconds(vm: &mut Vm<'_>, seconds: f64, answer: &OsAnswer) -> RunResult<JsValue> {
     let t = (seconds * 1000.0).floor();
     Ok(match answer {
         OsAnswer::ClockMillis => JsValue::Number(t),
@@ -643,6 +643,7 @@ pub(crate) fn from_host_seconds(vm: &mut Vm<'_>, seconds: f64, answer: OsAnswer)
             let text = to_string_value(vm, t);
             vm.alloc_string(text)?
         }
+        OsAnswer::Module(_) => return Err(vm.internal_error("a clock answer for a module read")),
     })
 }
 

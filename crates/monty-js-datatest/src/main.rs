@@ -25,8 +25,8 @@ use std::{
 use monty_ecma::{JsProgress, JsRepl, JsSuspensionKind};
 use monty_fixture::Header;
 use monty_types::{
-    CollectedStreams, ExcType, ExtFunctionResult, MontyException, NameLookupResult, NamedValues, PrintStream,
-    PrintWriter, ResourceLimits,
+    CollectedStreams, ExcType, ExtFunctionResult, MontyException, MontyObject, NameLookupResult, NamedValues,
+    OsFunctionCall, PrintStream, PrintWriter, ResourceLimits,
 };
 use oxc_allocator::Allocator;
 use oxc_codegen::Codegen;
@@ -135,9 +135,9 @@ fn run_monty(path: &Path, code: &str) -> Outcome {
                 }
                 JsSuspensionKind::NameLookup { .. } => suspension
                     .resume_name_lookup(NameLookupResult::Undefined, PrintWriter::collect_streams(&mut streams)),
-                JsSuspensionKind::OsCall { .. } => {
-                    let exc = MontyException::new(ExcType::Error, Some("no host services OS calls".to_owned()));
-                    suspension.abort(&exc, PrintWriter::collect_streams(&mut streams))
+                JsSuspensionKind::OsCall { call, .. } => {
+                    let result = read_case_file(call);
+                    suspension.resume_call(result, PrintWriter::collect_streams(&mut streams))
                 }
                 JsSuspensionKind::ResolveFutures { .. } => {
                     let exc = MontyException::new(ExcType::Error, Some("no host to resolve futures".to_owned()));
@@ -157,6 +157,27 @@ fn run_monty(path: &Path, code: &str) -> Outcome {
         stdout,
         error,
         leaks: leaked_entries(&mut repl),
+    }
+}
+
+/// Serves a module read from the test cases directory, as a host serves one
+/// from a mount at `/`; Node runs each case from that directory too.
+fn read_case_file(call: &OsFunctionCall) -> ExtFunctionResult {
+    let OsFunctionCall::ReadText(path) = call else {
+        let message = "the harness only serves module reads".to_owned();
+        return ExtFunctionResult::Error(MontyException::new(ExcType::Error, Some(message)));
+    };
+    let missing = || {
+        let message = format!("No such file or directory: '{}'", path.as_str());
+        ExtFunctionResult::Error(MontyException::new(ExcType::FileNotFoundError, Some(message)))
+    };
+    let relative = path.as_str().trim_start_matches('/');
+    if relative.split('/').any(|part| part == "..") {
+        return missing();
+    }
+    match fs::read_to_string(Path::new(TEST_CASES_DIR).join(relative)) {
+        Ok(text) => ExtFunctionResult::Return(MontyObject::string(text)),
+        Err(_) => missing(),
     }
 }
 
@@ -187,6 +208,7 @@ fn run_node(path: &Path, code: &str) -> Result<Outcome, Box<dyn Error>> {
     };
     let mut child = Command::new("node")
         .args(["--no-warnings", input_type, "-"])
+        .current_dir(TEST_CASES_DIR)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .env("TZ", "UTC")

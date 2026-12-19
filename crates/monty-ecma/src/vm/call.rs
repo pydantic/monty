@@ -868,7 +868,12 @@ impl Vm<'_> {
                 .source(function.span.feed as usize)
                 .map_or((1, 1), |source| line_column(source, start));
             let fn_name = self.session.interns.atom(function.name).to_string_lossy();
-            let location = format!("{}:{line}:{column}", self.session.script_name);
+            let file = self
+                .session
+                .interns
+                .source_name(function.span.feed as usize)
+                .unwrap_or(&self.session.script_name);
+            let location = format!("{file}:{line}:{column}");
             let _ = if fn_name.is_empty() {
                 write!(text, "\n    at {location}")
             } else {

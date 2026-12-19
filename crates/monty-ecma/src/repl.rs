@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::heap::JsHeapData;
 use crate::{
     builtins,
-    compile::compile,
+    compile::{CompileTarget, compile},
     dialect::Dialect,
     error::Throw,
     heap::{Heap, HeapId, ObjectClass},
@@ -28,6 +28,7 @@ use crate::{
         Session, Vm,
         feed::FeedEnd,
         host::{HostRequest, ParkedVm},
+        module::ModuleRegistry,
     },
 };
 
@@ -150,7 +151,7 @@ impl JsSuspension {
     /// Answers a `FunctionCall` or an `OsCall`.
     pub fn resume_call(self, result: ExtFunctionResult, print: PrintWriter<'_>) -> JsProgress {
         let os_answer = match &self.request {
-            HostRequest::OsCall { answer, .. } => Some(*answer),
+            HostRequest::OsCall { answer, .. } => Some(answer.clone()),
             _ => None,
         };
         self.resume(print, |vm| match os_answer {
@@ -192,7 +193,11 @@ impl JsSuspension {
     fn resume(self, print: PrintWriter<'_>, apply: impl FnOnce(&mut Vm<'_>) -> Result<(), Throw>) -> JsProgress {
         let mut vm = self.vm.wake(print);
         vm.tracker().on_execution_start();
-        let outcome = apply(&mut vm).and_then(|()| vm.continue_feed());
+        // an answer may lead straight to another request (the next file a module import tries)
+        let outcome = match apply(&mut vm) {
+            Err(Throw::Suspend(request)) => Ok(FeedEnd::Suspended(*request)),
+            applied => applied.and_then(|()| vm.continue_feed()),
+        };
         settle(vm, outcome)
     }
 }
@@ -229,7 +234,8 @@ impl JsRepl {
         let session = &mut self.session;
         session.heap.collect_cycles();
         let bindings = session.script.values.iter().filter_map(JsValue::heap_id);
-        let roots: Vec<HeapId> = session.realm.ids().chain(bindings).collect();
+        let modules = session.modules.values().copied();
+        let roots: Vec<HeapId> = session.realm.ids().chain(bindings).chain(modules).collect();
         let unreachable = session.heap.with(|heap| heap.unreachable_ids(roots));
         unreachable
             .into_iter()
@@ -259,6 +265,7 @@ impl JsRepl {
             random_state: 0,
             next_call_id: 1,
             os_policy: OsPolicy::default(),
+            modules: ModuleRegistry::new(),
         };
         let mut vm = Vm::new(session, PrintWriter::Disabled);
         builtins::create_realm(&mut vm);
@@ -348,9 +355,11 @@ impl JsRepl {
     /// Compiles and runs `code`, with `inputs` defined on `globalThis` first.
     pub fn feed(mut self, code: &str, inputs: &NamedValues, print: PrintWriter<'_>) -> JsProgress {
         let script_name = self.next_script_name();
-        let feed = self.session.feed_count;
         self.session.feed_count += 1;
-        self.session.interns.add_source(code);
+        let Ok(feed) = u32::try_from(self.session.interns.add_source(code, &script_name)) else {
+            let error = MontyException::new(ExcType::SyntaxError, Some("too many sources".to_owned()));
+            return JsProgress::Failed { repl: self, error };
+        };
         let allocator = Allocator::default();
         let compiled = match parse(&allocator, code, self.session.dialect, &script_name) {
             Ok((program, scoping)) => {
@@ -359,6 +368,7 @@ impl JsRepl {
                     &program,
                     &analysis,
                     feed,
+                    CompileTarget::Feed,
                     &mut self.session.interns,
                     &mut self.session.script,
                 )
