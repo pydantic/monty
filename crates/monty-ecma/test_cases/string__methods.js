@@ -54,3 +54,58 @@ try {
 } catch (err) {
   console.log(err.constructor.name + ': ' + err.message);
 }
+
+// === Appending in a loop ===
+// `s += x` on an unshared string appends in place; every alias must keep its value
+let built = '';
+for (let i = 0; i < 100000; i++) built += 'ab';
+console.log(built.length, built.slice(0, 6), built.slice(-4));
+let script = 'x';
+const before = script;
+script += 'y';
+script = script + 'z';
+console.log(script, before);
+let looped = '';
+const snapshots = [];
+for (let i = 0; i < 4; i++) {
+  looped += i;
+  snapshots.push(looped);
+}
+console.log(snapshots.join(','), looped);
+let doubled = 'ab';
+doubled += doubled;
+doubled += doubled;
+console.log(doubled);
+let chained = 'c';
+let other = (chained += 'd');
+chained += 'e';
+console.log(chained, other);
+let wide = 'caf' + 'é';
+wide += '€';
+wide += 'x';
+console.log(wide, wide.length, wide.charCodeAt(3), wide.charCodeAt(4));
+let mixed = 'n' + 1;
+mixed += 2;
+mixed += true;
+mixed += null;
+mixed += undefined;
+mixed += { toString: () => '!' };
+console.log(mixed);
+function append(times) {
+  let local = '' + times;
+  for (let i = 0; i < times; i++) local += '.';
+  return local;
+}
+console.log(append(5));
+function closure() {
+  let captured = 'k';
+  const read = () => captured;
+  captured += 'l';
+  const seen = read();
+  captured += 'm';
+  return seen + '/' + read();
+}
+console.log(closure());
+const holder = { s: 'p' };
+holder.s += 'q';
+console.log(holder.s);
