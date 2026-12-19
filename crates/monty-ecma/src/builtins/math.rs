@@ -92,25 +92,25 @@ unary! {
     trunc => f64::trunc,
     sign => |x| if x.is_nan() || x == 0.0 { x } else { x.signum() },
     sqrt => f64::sqrt,
-    cbrt => f64::cbrt,
-    log => f64::ln,
-    log2 => f64::log2,
-    log10 => f64::log10,
-    exp => f64::exp,
-    sin => f64::sin,
-    cos => f64::cos,
-    tan => f64::tan,
-    asin => f64::asin,
-    acos => f64::acos,
-    atan => f64::atan,
-    sinh => f64::sinh,
-    cosh => f64::cosh,
-    tanh => f64::tanh,
-    asinh => f64::asinh,
-    acosh => f64::acosh,
-    atanh => f64::atanh,
-    log1p => f64::ln_1p,
-    expm1 => f64::exp_m1,
+    cbrt => libm::cbrt,
+    log => libm::log,
+    log2 => libm::log2,
+    log10 => libm::log10,
+    exp => libm::exp,
+    sin => libm::sin,
+    cos => libm::cos,
+    tan => libm::tan,
+    asin => libm::asin,
+    acos => libm::acos,
+    atan => libm::atan,
+    sinh => libm::sinh,
+    cosh => libm::cosh,
+    tanh => libm::tanh,
+    asinh => libm::asinh,
+    acosh => libm::acosh,
+    atanh => libm::atanh,
+    log1p => libm::log1p,
+    expm1 => libm::expm1,
     fround => single,
     clz32 => leading_zeros,
 }
@@ -154,7 +154,7 @@ pub(super) fn pow(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> Ru
 pub(super) fn atan2(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
     let y = vm.coerce_number(arg(args, 0))?;
     let x = vm.coerce_number(arg(args, 1))?;
-    Ok(JsValue::Number(y.atan2(x)))
+    Ok(JsValue::Number(libm::atan2(y, x)))
 }
 
 /// `Math.hypot`: an infinity wins over NaN, and the sum is scaled so large

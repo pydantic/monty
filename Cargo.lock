@@ -2601,6 +2601,7 @@ dependencies = [
  "indexmap",
  "insta",
  "jiff",
+ "libm",
  "minicbor-serde",
  "monty-heap",
  "monty-macros",

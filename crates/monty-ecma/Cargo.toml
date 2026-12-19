@@ -30,6 +30,8 @@ oxc_transformer = { workspace = true }
 ahash = { workspace = true }
 jiff = { workspace = true }
 getrandom = "0.3"
+# fdlibm in Rust, as V8 uses, so `Math` results do not depend on the platform's libm
+libm = "0.2"
 indexmap = { workspace = true, features = ["serde"] }
 minicbor-serde = { workspace = true }
 serde = { workspace = true }
