@@ -307,6 +307,20 @@ pub(crate) enum ObjectClass {
     ArrayBuffer(Box<ByteBuffer>),
     /// A typed array: a view of a buffer.
     TypedArray(TypedArrayView),
+    TextEncoder,
+    TextDecoder {
+        encoding: TextEncoding,
+        fatal: bool,
+        ignore_bom: bool,
+    },
+}
+
+/// An encoding `TextDecoder` decodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum TextEncoding {
+    Utf8,
+    Utf16Le,
+    Windows1252,
 }
 
 /// The storage of an `ArrayBuffer`.

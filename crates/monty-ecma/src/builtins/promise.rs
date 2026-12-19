@@ -4,7 +4,7 @@
 
 use super::{
     NativeFn, arg, install_constructor, install_function, install_hidden_constructor, install_symbol_function,
-    install_tag, key, plain_object, raw_object, require_callable,
+    install_tag, key, plain_object, raw_object, received, require_callable,
 };
 use crate::{
     error::{RunResult, Throw},
@@ -466,20 +466,7 @@ fn chain(vm: &mut Vm<'_>, promise: HeapId, on_fulfilled: Handler, on_rejected: H
 
 /// Node's `ERR_INVALID_ARG_TYPE` wording for a non-function callback.
 fn callback_error(vm: &mut Vm<'_>, value: &JsValue) -> RunResult<Throw> {
-    let received = match value {
-        JsValue::Undefined | JsValue::Hole => "undefined".to_owned(),
-        JsValue::Null => "null".to_owned(),
-        JsValue::Bool(b) => format!("type boolean ({b})"),
-        JsValue::Number(_) => format!("type number ({})", vm.inspect(value)?),
-        JsValue::Atom(_) | JsValue::Str(_) => format!("type string ('{}')", vm.inspect(value)?),
-        JsValue::Symbol(_) => format!("type symbol ({})", vm.inspect(value)?),
-        JsValue::BigInt(_) => "type bigint".to_owned(),
-        JsValue::Ref(_) => {
-            let shown = vm.inspect_short(value)?;
-            let name = shown.trim_start_matches("#<").trim_end_matches('>').to_owned();
-            format!("an instance of {name}")
-        }
-    };
+    let received = received(vm, value)?;
     Ok(vm.type_error(&format!(
         "The \"callback\" argument must be of type function. Received {received}"
     )))

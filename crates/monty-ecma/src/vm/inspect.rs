@@ -7,7 +7,7 @@ use std::fmt::Write;
 
 use super::{Vm, number::number_to_string};
 use crate::{
-    builtins::{date, regexp},
+    builtins::{date, regexp, text},
     error::RunResult,
     heap::{FunctionObject, HeapId, IterKind, JsObject, ObjectClass, PromiseState, PropertyKey, Slot},
     intern::{StaticAtom, WellKnownSymbol},
@@ -186,6 +186,10 @@ impl Vm<'_> {
             ObjectClass::Promise(_) => (self.ordinary_prefix(id), ["{", "}"], false, false),
             ObjectClass::Date(t) => (date::inspect_value(*t), ["{", "}"], false, false),
             ObjectClass::ArrayBuffer(_) => (self.ordinary_prefix(id), ["{", "}"], false, false),
+            ObjectClass::TextEncoder | ObjectClass::TextDecoder { .. } => {
+                let (base, _) = text::inspect_entries(&object.class).expect("a text class");
+                (base.to_owned(), ["{", "}"], false, false)
+            }
             ObjectClass::TypedArray(view) => (
                 format!("{}({})", view.kind.name(), view.length),
                 ["[", "]"],
@@ -222,6 +226,9 @@ impl Vm<'_> {
         self.format_collection(ctx, id, depth, &mut output)?;
         self.format_promise_state(ctx, id, depth, &mut output)?;
         self.format_buffer(id, &mut output);
+        if let Some((_, entries)) = self.object(id).and_then(|o| text::inspect_entries(&o.class)) {
+            output.extend(entries);
+        }
         if is_array {
             let view = self.typed_view(id);
             let len = view.map_or_else(|| self.object(id).map_or(0, |o| o.elements.len()), |v| v.length);
@@ -568,7 +575,7 @@ impl Vm<'_> {
         let entries = match &object.class {
             ObjectClass::Map(data) | ObjectClass::Set(data) => data.live,
             ObjectClass::TypedArray(view) => view.length,
-            ObjectClass::ArrayBuffer(_) => 1,
+            ObjectClass::ArrayBuffer(_) | ObjectClass::TextEncoder | ObjectClass::TextDecoder { .. } => 1,
             _ if is_array => object.elements.len(),
             _ => 0,
         };
@@ -601,7 +608,7 @@ impl Vm<'_> {
     /// property included) that is a function with a non-empty name. Node keeps
     /// looking past a `constructor` that is not a function (`skip_non_functions`);
     /// V8's error messages stop at the first one.
-    fn constructor_name(&self, id: HeapId, skip_non_functions: bool) -> Option<String> {
+    pub(crate) fn constructor_name(&self, id: HeapId, skip_non_functions: bool) -> Option<String> {
         let mut current = Some(id);
         while let Some(current_id) = current {
             let object = self.object(current_id)?;

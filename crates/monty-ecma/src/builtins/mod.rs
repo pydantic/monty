@@ -23,6 +23,7 @@ mod object;
 mod promise;
 pub(crate) mod regexp;
 mod string;
+pub(crate) mod text;
 pub(crate) mod typed_array;
 
 pub(crate) use regexp::regexp_error_message;
@@ -252,6 +253,16 @@ natives! {
     TypedArrayProtoSubarray => ("subarray", 2, false, typed_array::subarray),
     TypedArrayProtoToString => ("toString", 0, false, typed_array::to_string),
     TypedArrayProtoValues => ("values", 0, false, typed_array::values),
+    // TextEncoder and TextDecoder
+    TextEncoder => ("TextEncoder", 0, true, text::text_encoder),
+    TextEncoderProtoEncoding => ("encoding", 0, false, text::encoder_encoding),
+    TextEncoderProtoEncode => ("encode", 0, false, text::encode),
+    TextEncoderProtoEncodeInto => ("encodeInto", 2, false, text::encode_into),
+    TextDecoder => ("TextDecoder", 0, true, text::text_decoder),
+    TextDecoderProtoDecode => ("decode", 0, false, text::decode),
+    TextDecoderProtoEncoding => ("encoding", 0, false, text::decoder_encoding),
+    TextDecoderProtoFatal => ("fatal", 0, false, text::decoder_fatal),
+    TextDecoderProtoIgnoreBom => ("ignoreBOM", 0, false, text::decoder_ignore_bom),
     SymbolFor => ("for", 1, false, number::symbol_for),
     SymbolKeyFor => ("keyFor", 1, false, number::symbol_key_for),
     SymbolProtoToString => ("toString", 0, false, number::symbol_to_string),
@@ -477,6 +488,7 @@ pub(crate) fn create_realm(vm: &mut Vm<'_>) {
     promise::install(vm, global);
     date::install(vm, global);
     typed_array::install(vm, global);
+    text::install(vm, global);
     math::install(vm, global);
     json::install(vm, global);
     console::install(vm, global);
@@ -611,6 +623,28 @@ pub(crate) fn relative_index(index: f64, len: usize) -> usize {
         index.min(len_f)
     };
     to_usize(resolved)
+}
+
+/// What Node's `ERR_INVALID_ARG_TYPE` messages say they received: `type number (1)`,
+/// `an instance of Array`.
+pub(crate) fn received(vm: &mut Vm<'_>, value: &JsValue) -> RunResult<String> {
+    Ok(match value {
+        JsValue::Undefined | JsValue::Hole => "undefined".to_owned(),
+        JsValue::Null => "null".to_owned(),
+        JsValue::Bool(b) => format!("type boolean ({b})"),
+        JsValue::Number(_) => format!("type number ({})", vm.inspect(value)?),
+        JsValue::Atom(_) | JsValue::Str(_) => format!("type string ('{}')", vm.inspect(value)?),
+        JsValue::Symbol(_) => format!("type symbol ({})", vm.inspect(value)?),
+        JsValue::BigInt(_) => "type bigint".to_owned(),
+        JsValue::Ref(id) => match vm.constructor_name(*id, false) {
+            Some(name) if !vm.is_callable(value) => format!("an instance of {name}"),
+            _ => {
+                let shown = vm.inspect_short(value)?;
+                let name = shown.trim_start_matches("#<").trim_end_matches('>').to_owned();
+                format!("an instance of {name}")
+            }
+        },
+    })
 }
 
 /// Throws when `value` is not callable, naming it as V8 does for a builtin's
