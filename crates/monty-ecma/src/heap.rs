@@ -73,6 +73,9 @@ pub(crate) struct JsObject {
     /// `[[Extensible]]`: whether properties may still be added.
     #[serde(rename = "X")]
     pub extensible: bool,
+    /// A frozen array's `elements` and length are read-only.
+    #[serde(rename = "Z", default)]
+    pub frozen_elements: bool,
 }
 
 impl JsObject {
@@ -89,6 +92,7 @@ impl JsObject {
             elements: Vec::new(),
             class,
             extensible: true,
+            frozen_elements: false,
         }
     }
 

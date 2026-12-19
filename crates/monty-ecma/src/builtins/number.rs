@@ -26,6 +26,7 @@ pub(super) fn install(vm: &mut Vm<'_>, global: HeapId) {
         NativeFn::NumberProtoToString,
         NativeFn::NumberProtoToFixed,
         NativeFn::NumberProtoToPrecision,
+        NativeFn::NumberProtoToExponential,
         NativeFn::NumberProtoValueOf,
     ] {
         install_function(vm, number_prototype, native);
@@ -155,6 +156,22 @@ pub(super) fn to_precision(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], _:
         return Err(vm.range_error("toPrecision() argument must be between 1 and 100"));
     }
     let text = number::to_precision(value, to_usize(precision));
+    vm.alloc_string(JsString::from(text.as_str()))
+}
+
+pub(super) fn to_exponential(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
+    let value = this_number(vm, this, "toExponential")?;
+    let fraction = match arg(args, 0) {
+        JsValue::Undefined => None,
+        digits => Some(vm.coerce_integer(digits)?),
+    };
+    if let Some(digits) = fraction
+        && value.is_finite()
+        && !(0.0..=100.0).contains(&digits)
+    {
+        return Err(vm.range_error("toExponential() argument must be between 0 and 100"));
+    }
+    let text = number::to_exponential(value, fraction.map(to_usize));
     vm.alloc_string(JsString::from(text.as_str()))
 }
 

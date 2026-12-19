@@ -172,6 +172,16 @@ fn this_array(vm: &mut Vm<'_>, this: &JsValue, method: &str) -> RunResult<HeapId
     }
 }
 
+/// The receiver of a method that rewrites elements in place; a frozen array refuses.
+fn this_mutable_array(vm: &mut Vm<'_>, this: &JsValue, method: &str) -> RunResult<HeapId> {
+    let array = this_array(vm, this, method)?;
+    if vm.object(array).is_some_and(|o| o.frozen_elements) {
+        Err(vm.read_only_element_error(0))
+    } else {
+        Ok(array)
+    }
+}
+
 fn len(vm: &Vm<'_>, array: HeapId) -> usize {
     vm.object(array).map_or(0, |o| o.elements.len())
 }
@@ -213,7 +223,7 @@ pub(super) fn push(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], _: bool) -
 }
 
 pub(super) fn pop(vm: &mut Vm<'_>, this: &JsValue, _: &[JsValue], _: bool) -> RunResult<JsValue> {
-    let array = this_array(vm, this, "pop")?;
+    let array = this_mutable_array(vm, this, "pop")?;
     let popped = vm.object_mut(array).and_then(|o| o.elements.pop());
     Ok(match popped {
         Some(JsValue::Hole) | None => JsValue::Undefined,
@@ -222,7 +232,7 @@ pub(super) fn pop(vm: &mut Vm<'_>, this: &JsValue, _: &[JsValue], _: bool) -> Ru
 }
 
 pub(super) fn shift(vm: &mut Vm<'_>, this: &JsValue, _: &[JsValue], _: bool) -> RunResult<JsValue> {
-    let array = this_array(vm, this, "shift")?;
+    let array = this_mutable_array(vm, this, "shift")?;
     let object = vm.object_mut(array).expect("array");
     if object.elements.is_empty() {
         return Ok(JsValue::Undefined);
@@ -236,7 +246,11 @@ pub(super) fn shift(vm: &mut Vm<'_>, this: &JsValue, _: &[JsValue], _: bool) -> 
 }
 
 pub(super) fn unshift(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
-    let array = this_array(vm, this, "unshift")?;
+    let array = this_mutable_array(vm, this, "unshift")?;
+    if !args.is_empty() && vm.object(array).is_some_and(|o| !o.extensible) {
+        let index = len(vm, array);
+        return Err(vm.type_error(&format!("Cannot add property {index}, object is not extensible")));
+    }
     vm.tracker().check_allocation(args.len() * 16)?;
     let items: Vec<JsValue> = args.iter().map(|a| a.clone_with_heap(&vm.session.heap)).collect();
     let object = vm.object_mut(array).expect("array");
@@ -261,7 +275,7 @@ fn raw_element(vm: &Vm<'_>, array: HeapId, index: usize) -> JsValue {
 }
 
 pub(super) fn splice(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
-    let array = this_array(vm, this, "splice")?;
+    let array = this_mutable_array(vm, this, "splice")?;
     let length = len(vm, array);
     let start = relative_index(integer_arg(vm, args, 0, 0.0)?, length);
     let delete_count = match args.len() {
@@ -614,7 +628,7 @@ pub(super) fn concat(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], _: bool)
 }
 
 pub(super) fn reverse(vm: &mut Vm<'_>, this: &JsValue, _: &[JsValue], _: bool) -> RunResult<JsValue> {
-    let array = this_array(vm, this, "reverse")?;
+    let array = this_mutable_array(vm, this, "reverse")?;
     vm.object_mut(array).expect("array").elements.reverse();
     Ok(this.clone_with_heap(&vm.session.heap))
 }
@@ -622,10 +636,18 @@ pub(super) fn reverse(vm: &mut Vm<'_>, this: &JsValue, _: &[JsValue], _: bool) -
 /// `sort`: stable merge sort with the comparator or the string order
 /// default; `undefined`s and holes sort last.
 pub(super) fn sort(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
-    let array = this_array(vm, this, "sort")?;
+    let array = this_mutable_array(vm, this, "sort")?;
     let comparator = arg(args, 0);
     require_comparator(vm, comparator)?;
-    let elements: Vec<JsValue> = mem::take(&mut vm.object_mut(array).expect("array").elements);
+    // sort copies so a throwing comparator leaves the array as it was
+    vm.tracker().check_allocation(len(vm, array) * 16)?;
+    let elements: Vec<JsValue> = vm
+        .object(array)
+        .expect("array")
+        .elements
+        .iter()
+        .map(|value| value.clone_with_heap(&vm.session.heap))
+        .collect();
     let mut holes = 0;
     let mut undefineds = 0;
     let mut items = Vec::with_capacity(elements.len());
@@ -658,7 +680,10 @@ pub(super) fn sort(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], _: bool) -
     let mut sorted = result?;
     sorted.extend(iter::repeat_with(|| JsValue::Undefined).take(undefineds));
     sorted.extend(iter::repeat_with(|| JsValue::Hole).take(holes));
-    vm.object_mut(array).expect("array").elements = sorted;
+    let replaced = mem::replace(&mut vm.object_mut(array).expect("array").elements, sorted);
+    for value in replaced {
+        value.drop_with(&mut vm.session.heap);
+    }
     Ok(this.clone_with_heap(&vm.session.heap))
 }
 
@@ -818,7 +843,7 @@ pub(super) fn flat_map(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], _: boo
 }
 
 pub(super) fn fill(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
-    let array = this_array(vm, this, "fill")?;
+    let array = this_mutable_array(vm, this, "fill")?;
     let length = len(vm, array);
     let start = relative_index(integer_arg(vm, args, 1, 0.0)?, length);
     let end = relative_index(integer_arg(vm, args, 2, length as f64)?, length);
@@ -839,7 +864,7 @@ pub(super) fn fill(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], _: bool) -
 
 /// `copyWithin(target, start, end)`: moves a slice within the array in place.
 pub(super) fn copy_within(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
-    let array = this_array(vm, this, "copyWithin")?;
+    let array = this_mutable_array(vm, this, "copyWithin")?;
     let length = len(vm, array);
     let target = relative_index(integer_arg(vm, args, 0, 0.0)?, length);
     let start = relative_index(integer_arg(vm, args, 1, 0.0)?, length);

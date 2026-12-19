@@ -96,7 +96,7 @@ pub(crate) struct ParkedVm {
     timers: Vec<Timer>,
     timer_clock: f64,
     timer_seq: u32,
-    unhandled: Vec<HeapId>,
+    unhandled: Vec<(HeapId, Vec<StackFrame>)>,
     module_async: bool,
     feed_result: Option<JsValue>,
     host_futures: Vec<(u32, HeapId)>,

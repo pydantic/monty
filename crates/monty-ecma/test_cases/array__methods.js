@@ -97,3 +97,8 @@ const withed = [1, 2, 3, 4, 5];
 console.log(withed.with(shrinking(withed), 9));
 const toSpliced = [1, 2, 3, 4, 5];
 console.log(toSpliced.toSpliced(shrinking(toSpliced), 2, 'x'));
+
+// === a throwing comparator leaves the array as it was ===
+const unsorted = [3, 1, 2];
+try { unsorted.sort(() => { throw new Error('x') }) } catch {}
+console.log(unsorted);

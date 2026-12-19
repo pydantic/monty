@@ -27,3 +27,12 @@ try { wm.set(1, 1); } catch (e) { console.log(e.constructor.name, e.message); }
 const iter = m.entries(); console.log(iter, iter[Symbol.iterator]() === iter, Object.prototype.toString.call(iter), iter.next());
 const grouped = Map.groupBy ? 'has groupBy' : 'no'; console.log(grouped, Object.groupBy ? 'has' : 'no');
 console.log(new Map([[1,2]]).set(3,4).get(3), new Set([1]).add(2).size, m.clear(), m.size, s.clear(), s.size);
+
+// === forEach sees entries added and deleted during the loop ===
+const growing = new Map([[1, 1]]);
+let visits = 0;
+growing.forEach((v, k) => { if (k < 4) growing.set(k + 1, 1); visits++ });
+const growingSet = new Set([1, 2, 3]);
+const seen = [];
+growingSet.forEach(v => { seen.push(v); if (v === 1) { growingSet.delete(2); growingSet.add(9) } });
+console.log(visits, seen);

@@ -322,7 +322,17 @@ impl Vm<'_> {
 
     /// Writes an array element, growing the array (with holes) as needed.
     fn set_element(&mut self, array: HeapId, index: usize, value: JsValue) -> RunResult<()> {
-        let len = self.object(array).map_or(0, |o| o.elements.len());
+        let (len, extensible, frozen) = self.object(array).map_or((0, false, false), |o| {
+            (o.elements.len(), o.extensible, o.frozen_elements)
+        });
+        if frozen || (index >= len && !extensible) {
+            value.drop_with(&mut self.session.heap);
+            return Err(if frozen {
+                self.read_only_element_error(index)
+            } else {
+                self.type_error(&format!("Cannot add property {index}, object is not extensible"))
+            });
+        }
         if index >= len {
             if index - len > MAX_HOLE_RUN {
                 value.drop_with(&mut self.session.heap);
@@ -338,8 +348,18 @@ impl Vm<'_> {
         Ok(())
     }
 
+    /// The error writing element `index` of a frozen array raises.
+    pub fn read_only_element_error(&mut self, index: usize) -> Throw {
+        self.type_error(&format!(
+            "Cannot assign to read only property '{index}' of object '[object Array]'"
+        ))
+    }
+
     /// `array.length = n`: truncates, or extends with holes.
     pub fn set_array_length(&mut self, array: HeapId, length: f64) -> RunResult<()> {
+        if self.object(array).is_some_and(|o| o.frozen_elements) {
+            return Err(self.type_error("Cannot assign to read only property 'length' of object '[object Array]'"));
+        }
         if length < 0.0 || length.fract() != 0.0 || length > f64::from(u32::MAX - 1) {
             return Err(self.range_error("Invalid array length"));
         }
@@ -368,6 +388,11 @@ impl Vm<'_> {
             value.drop_with(&mut self.session.heap);
             return Err(self.internal_error("push on a non-array"));
         };
+        if !object.extensible {
+            let index = object.elements.len();
+            value.drop_with(&mut self.session.heap);
+            return Err(self.type_error(&format!("Cannot add property {index}, object is not extensible")));
+        }
         self.tracker()
             .check_growth(object.elements.len(), object.elements.capacity(), 16)?;
         self.object_mut(array).expect("array").elements.push(value);
@@ -476,6 +501,9 @@ impl Vm<'_> {
         }
         if let (ObjectClass::Array | ObjectClass::Arguments, PropertyKey::Index(index)) = (&object.class, key) {
             let index = index as usize;
+            if object.frozen_elements && index < object.elements.len() {
+                return Err(self.type_error(&format!("Cannot delete property '{index}' of [object Array]")));
+            }
             let object = self.object_mut(id).expect("array");
             if index < object.elements.len() {
                 let old = mem::replace(&mut object.elements[index], JsValue::Hole);

@@ -4,8 +4,8 @@ use oxc_ast::ast::{
     Argument, ArrayExpressionElement, ArrowFunctionBody, ArrowFunctionExpression, AssignmentExpression,
     AssignmentOperator, AssignmentTarget, BinaryOperator, CallExpression, ChainElement, ChainExpression, Expression,
     Function, IdentifierReference, LogicalOperator, MemberExpression, NewExpression, ObjectExpression,
-    ObjectPropertyKind, PropertyKey, PropertyKind, RegExpFlags, RegExpLiteral, SimpleAssignmentTarget, TemplateLiteral,
-    UnaryOperator, UpdateExpression, UpdateOperator, YieldExpression,
+    ObjectPropertyKind, PropertyKey, PropertyKind, RegExpFlags, RegExpLiteral, SimpleAssignmentTarget,
+    TaggedTemplateExpression, TemplateLiteral, UnaryOperator, UpdateExpression, UpdateOperator, YieldExpression,
 };
 use oxc_span::GetSpan;
 use oxc_syntax::symbol::{SymbolFlags, SymbolId};
@@ -173,9 +173,7 @@ impl<'c> Compiler<'c> {
             Expression::YieldExpression(yield_expr) => self.compile_yield(yield_expr),
             Expression::RegExpLiteral(lit) => self.compile_regexp(lit),
             Expression::BigIntLiteral(_) => Err(CompileError::unsupported("BigInt", Self::span_of(expr))),
-            Expression::TaggedTemplateExpression(_) => {
-                Err(CompileError::unsupported("tagged templates", Self::span_of(expr)))
-            }
+            Expression::TaggedTemplateExpression(tagged) => self.compile_tagged_template(tagged),
             Expression::Super(_) => Err(CompileError::syntax(
                 "'super' keyword unexpected here",
                 Self::span_of(expr),
@@ -417,8 +415,27 @@ impl<'c> Compiler<'c> {
             let children = u8::try_from(call.arguments.len() - 2).expect("checked by is_jsx_factory_call");
             return self.builder().emit_u8(Opcode::JsxElement, children);
         }
+        if matches!(call.callee.without_parentheses(), Expression::Super(_)) {
+            return self.compile_super_call(call);
+        }
+        self.compile_callee(&call.callee, call.optional)?;
+        self.locate(call.span);
+        let callee = self.callee_text(&call.callee);
+        if has_spread(&call.arguments) {
+            self.compile_spread_arguments(&call.arguments)?;
+            self.builder().set_callee(callee);
+            self.builder().emit(Opcode::CallSpread)
+        } else {
+            let count = self.compile_arguments(&call.arguments)?;
+            self.builder().set_callee(callee);
+            self.builder().emit_u8(Opcode::Call, count)
+        }
+    }
+
+    /// Pushes `callee this` for a call, with the receiver of a method call.
+    fn compile_callee(&mut self, callee: &'c Expression<'c>, optional: bool) -> Result<(), CompileError> {
         // `(o.f)()` still calls with `o` as `this`
-        match call.callee.without_parentheses() {
+        match callee.without_parentheses() {
             callee @ (Expression::StaticMemberExpression(_)
             | Expression::ComputedMemberExpression(_)
             | Expression::PrivateFieldExpression(_)) => {
@@ -437,7 +454,7 @@ impl<'c> Compiler<'c> {
                     Member::Static(_) => 2,
                     Member::Computed => 3,
                 };
-                self.emit_optional_link(call.optional, kept)?;
+                self.emit_optional_link(optional, kept)?;
                 if on_super {
                     // `super.m(...)` runs with the current `this`
                     self.emit_this()?;
@@ -450,37 +467,71 @@ impl<'c> Compiler<'c> {
                     self.builder().emit(Opcode::Swap)?;
                 }
             }
-            Expression::Super(_) => return self.compile_super_call(call),
+            Expression::Super(_) => unreachable!("super calls compile separately"),
             Expression::Identifier(ident) if ident.name.as_str() == JSX_FACTORY && self.is_unbound_global(ident) => {
                 // a lowered JSX element: the realm's `jsx`, whatever `jsx` the script declares
                 self.builder().emit_u8(Opcode::LoadIntrinsic, Intrinsic::Jsx as u8)?;
-                self.emit_optional_link(call.optional, 1)?;
+                self.emit_optional_link(optional, 1)?;
                 self.builder().emit(Opcode::LoadUndefined)?;
             }
             Expression::Identifier(ident) if self.is_unbound_global(ident) => {
                 // an undeclared name that is called becomes a host function
                 let resolved = self.resolve_unbound(ident.name.as_str());
                 self.builder().emit_atom(Opcode::LoadGlobalCallable, resolved.name)?;
-                self.emit_optional_link(call.optional, 1)?;
+                self.emit_optional_link(optional, 1)?;
                 self.builder().emit(Opcode::LoadUndefined)?;
             }
             callee => {
                 self.compile_expression(callee)?;
-                self.emit_optional_link(call.optional, 1)?;
+                self.emit_optional_link(optional, 1)?;
                 self.builder().emit(Opcode::LoadUndefined)?;
             }
         }
-        self.locate(call.span);
-        let callee = self.callee_text(&call.callee);
-        if has_spread(&call.arguments) {
-            self.compile_spread_arguments(&call.arguments)?;
-            self.builder().set_callee(callee);
-            self.builder().emit(Opcode::CallSpread)
-        } else {
-            let count = self.compile_arguments(&call.arguments)?;
-            self.builder().set_callee(callee);
-            self.builder().emit_u8(Opcode::Call, count)
+        Ok(())
+    }
+
+    /// `tag`a${x}b``: calls `tag(strings, x)`, where `strings` is a frozen
+    /// array of the cooked parts with their raw text as `strings.raw`.
+    fn compile_tagged_template(&mut self, tagged: &'c TaggedTemplateExpression<'c>) -> Result<(), CompileError> {
+        let span = Self::span_of(tagged);
+        let quasis = &tagged.quasi.quasis;
+        let parts = u16::try_from(quasis.len()).map_err(|_| CompileError::unsupported("a template this long", span))?;
+        let count = u8::try_from(tagged.quasi.expressions.len() + 1)
+            .ok()
+            .filter(|count| *count < u8::MAX)
+            .ok_or_else(|| CompileError::unsupported("more than 253 template substitutions", span))?;
+        self.compile_callee(&tagged.tag, false)?;
+        self.builder()
+            .emit_u8(Opcode::LoadIntrinsic, Intrinsic::TemplateObject as u8)?;
+        self.builder().emit(Opcode::LoadUndefined)?;
+        for quasi in quasis {
+            match quasi.value.cooked {
+                Some(cooked) => {
+                    let atom = self.intern_units(cooked.encode_utf16());
+                    self.emit_atom(atom)?;
+                }
+                // an invalid escape is allowed in a tagged template and cooks to `undefined`
+                None => self.builder().emit(Opcode::LoadUndefined)?,
+            }
         }
+        self.builder().emit_u16(Opcode::NewArray, parts)?;
+        for quasi in quasis {
+            let atom = self.intern_units(quasi.value.raw.encode_utf16());
+            self.emit_atom(atom)?;
+        }
+        self.builder().emit_u16(Opcode::NewArray, parts)?;
+        // the site: the feed and the template's offset in it
+        #[expect(clippy::cast_precision_loss, reason = "exact below 2^53, ~2 million feeds")]
+        let site = (u64::from(self.feed) << 32 | u64::from(tagged.span.start)) as f64;
+        self.emit_number(site)?;
+        self.builder().emit_u8(Opcode::Call, 3)?;
+        for expr in &tagged.quasi.expressions {
+            self.compile_expression(expr)?;
+        }
+        self.locate(tagged.span);
+        let callee = self.callee_text(&tagged.tag);
+        self.builder().set_callee(callee);
+        self.builder().emit_u8(Opcode::Call, count)
     }
 
     /// Whether a call is the JSX lowering's `__monty_jsx(type, props, ...children)`

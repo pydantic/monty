@@ -1,15 +1,15 @@
 //! `Object` and `Object.prototype`.
 
-use std::mem;
+use std::slice;
 
 use super::{NativeFn, arg, install_constructor, install_function, plain_object, this_object};
 use crate::{
     error::RunResult,
-    heap::{HeapId, ObjectClass, PropFlags, PropertyKey, Slot},
+    heap::{FunctionObject, HeapId, ObjectClass, PropFlags, PropertyKey, Slot},
     intern::{StaticAtom, WellKnownSymbol},
     string::JsString,
     value::JsValue,
-    vm::{Vm, number::index_u32},
+    vm::Vm,
 };
 
 pub(super) fn install(vm: &mut Vm<'_>, global: HeapId, prototype: HeapId) {
@@ -21,6 +21,15 @@ pub(super) fn install(vm: &mut Vm<'_>, global: HeapId, prototype: HeapId) {
         NativeFn::ObjectProtoPropertyIsEnumerable,
     ] {
         install_function(vm, prototype, native);
+    }
+    let proto_key = PropertyKey::Atom(vm.session.interns.intern_str("__proto__"));
+    for (native, is_setter) in [
+        (NativeFn::ObjectProtoProtoGetter, false),
+        (NativeFn::ObjectProtoProtoSetter, true),
+    ] {
+        let name = vm.session.interns.intern_str(native.name());
+        let function = vm.new_function_object(FunctionObject::Native(native), name, native.length());
+        vm.define_accessor(prototype, proto_key, JsValue::Ref(function), is_setter, false);
     }
     let constructor = install_constructor(vm, global, NativeFn::Object, prototype);
     for native in [
@@ -173,32 +182,7 @@ pub(super) fn freeze(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) ->
                 Slot::Accessor { flags, .. } => *flags = flags.sealed(),
             }
         }
-        // array elements become read-only by moving them into named slots
-        if matches!(object.class, ObjectClass::Array) {
-            let elements = mem::take(&mut object.elements);
-            object.class = ObjectClass::Ordinary;
-            let proto = object.proto;
-            let _ = proto;
-            let count = elements.len();
-            for (index, element) in elements.into_iter().enumerate() {
-                if element == JsValue::Hole {
-                    continue;
-                }
-                vm.define_with_flags(*id, PropertyKey::Index(index_u32(index)), element, PropFlags::NONE);
-            }
-            vm.define_with_flags(
-                *id,
-                PropertyKey::Atom(StaticAtom::Length.id()),
-                JsValue::Number(count as f64),
-                PropFlags::NONE,
-            );
-            let frozen = vm.object_mut(*id).expect("object");
-            frozen.class = ObjectClass::Array;
-            // keep it an array for `Array.isArray`; its elements now live in named slots
-            frozen.elements = Vec::new();
-            let _ = frozen;
-            return Ok(value.clone_with_heap(&vm.session.heap));
-        }
+        object.frozen_elements = true;
     }
     Ok(value.clone_with_heap(&vm.session.heap))
 }
@@ -211,7 +195,7 @@ pub(super) fn is_frozen(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool)
                     Slot::Data { flags, .. } => !flags.writable() && !flags.configurable(),
                     Slot::Accessor { flags, .. } => !flags.configurable(),
                 })
-                && object.elements.is_empty()
+                && (object.frozen_elements || object.elements.is_empty())
         }),
         _ => true,
     };
@@ -227,7 +211,30 @@ pub(super) fn create(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) ->
             return Err(vm.type_error(&format!("Object prototype may only be an Object or null: {shown}")));
         }
     };
-    Ok(vm.new_object_with_proto(proto))
+    let object = vm.new_object_with_proto(proto);
+    match arg(args, 1) {
+        JsValue::Undefined => Ok(object),
+        properties => {
+            let call_args = [
+                object.clone_with_heap(&vm.session.heap),
+                properties.clone_with_heap(&vm.session.heap),
+            ];
+            let outcome = define_properties(vm, &JsValue::Undefined, &call_args, false);
+            for value in call_args {
+                value.drop_with(&mut vm.session.heap);
+            }
+            match outcome {
+                Ok(defined) => {
+                    defined.drop_with(&mut vm.session.heap);
+                    Ok(object)
+                }
+                Err(err) => {
+                    object.drop_with(&mut vm.session.heap);
+                    Err(err)
+                }
+            }
+        }
+    }
 }
 
 pub(super) fn get_prototype_of(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
@@ -255,9 +262,48 @@ pub(super) fn set_prototype_of(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _
         }
     };
     if let JsValue::Ref(id) = target {
-        vm.set_prototype(*id, proto);
+        change_prototype(vm, *id, proto)?;
     }
     Ok(target.clone_with_heap(&vm.session.heap))
+}
+
+/// `[[SetPrototypeOf]]` that throws as V8 does on a cycle or a fixed object.
+fn change_prototype(vm: &mut Vm<'_>, id: HeapId, proto: Option<HeapId>) -> RunResult<()> {
+    let mut current = proto;
+    while let Some(ancestor) = current {
+        if ancestor == id {
+            return Err(vm.type_error("Cyclic __proto__ value"));
+        }
+        current = vm.get_prototype(ancestor);
+    }
+    let fixed = vm.object(id).is_some_and(|o| !o.extensible && o.proto != proto);
+    if fixed {
+        let shown = vm.inspect_short(&JsValue::Ref(id))?;
+        return Err(vm.type_error(&format!("{shown} is not extensible")));
+    }
+    vm.set_prototype(id, proto);
+    Ok(())
+}
+
+/// The `Object.prototype.__proto__` getter.
+pub(super) fn proto_getter(vm: &mut Vm<'_>, this: &JsValue, _: &[JsValue], c: bool) -> RunResult<JsValue> {
+    get_prototype_of(vm, &JsValue::Undefined, slice::from_ref(this), c)
+}
+
+/// The `Object.prototype.__proto__` setter: ignored for primitives and non-object values.
+pub(super) fn proto_setter(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
+    if this.is_nullish() {
+        return Err(vm.type_error("Object.prototype.__proto__ called on null or undefined"));
+    }
+    let proto = match arg(args, 0) {
+        JsValue::Ref(id) => Some(*id),
+        JsValue::Null => None,
+        _ => return Ok(JsValue::Undefined),
+    };
+    if let JsValue::Ref(id) = this {
+        change_prototype(vm, *id, proto)?;
+    }
+    Ok(JsValue::Undefined)
 }
 
 pub(super) fn define_property(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
@@ -290,6 +336,13 @@ pub(super) fn define_property(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _:
     let writable = truthy_field(vm, writable);
     // attributes default to false for a new property and are kept for an existing one
     let existing = vm.object(id).and_then(|o| o.props.get(&key)).map(Slot::flags);
+    let accessor = getter.is_some() || setter.is_some();
+    if let Some(message) = refused_definition(vm, id, key, existing, accessor, [enumerable, configurable, writable]) {
+        for value in [getter, setter].into_iter().flatten() {
+            value.drop_with(&mut vm.session.heap);
+        }
+        return Err(vm.type_error(&message));
+    }
     let mut flags = existing.unwrap_or(PropFlags::NONE);
     let mut bits = 0u8;
     if enumerable.unwrap_or(flags.enumerable()) {
@@ -331,6 +384,41 @@ pub(super) fn define_property(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _:
         vm.define_with_flags(id, key, value, PropFlags::from_bits(bits));
     }
     Ok(target.clone_with_heap(&vm.session.heap))
+}
+
+/// Why `defineProperty` must refuse a definition: a new property on a
+/// non-extensible object, or a change to a non-configurable one.
+fn refused_definition(
+    vm: &Vm<'_>,
+    id: HeapId,
+    key: PropertyKey,
+    existing: Option<PropFlags>,
+    accessor: bool,
+    [enumerable, configurable, writable]: [Option<bool>; 3],
+) -> Option<String> {
+    let object = vm.object(id)?;
+    let element = match key {
+        PropertyKey::Index(index) => object
+            .elements
+            .get(index as usize)
+            .is_some_and(|value| *value != JsValue::Hole),
+        _ => false,
+    };
+    let shown = vm.key_display(key);
+    let changes_fixed = existing.is_some_and(|flags| {
+        !flags.configurable()
+            && (accessor
+                || configurable == Some(true)
+                || enumerable.is_some_and(|e| e != flags.enumerable())
+                || (!flags.writable() && writable == Some(true)))
+    });
+    if changes_fixed || (element && object.frozen_elements) {
+        Some(format!("Cannot redefine property: {shown}"))
+    } else if existing.is_none() && !element && !object.extensible {
+        Some(format!("Cannot define property {shown}, object is not extensible"))
+    } else {
+        None
+    }
 }
 
 /// A descriptor attribute's truthiness, `None` when the field is absent.
@@ -464,15 +552,25 @@ pub(super) fn define_properties(
         unreachable!()
     };
     for key in vm.own_keys(*descriptors_id, true) {
-        let descriptor = vm.get(&descriptors, key)?;
-        let key_value = vm.key_to_value(key);
-        let outcome = define_property(
-            vm,
-            this,
-            &[target.clone_with_heap(&vm.session.heap), key_value, descriptor],
-            construct,
-        );
-        outcome?.drop_with(&mut vm.session.heap);
+        let outcome = vm.get(&descriptors, key).and_then(|descriptor| {
+            let call_args = [
+                target.clone_with_heap(&vm.session.heap),
+                vm.key_to_value(key),
+                descriptor,
+            ];
+            let outcome = define_property(vm, this, &call_args, construct);
+            for value in call_args {
+                value.drop_with(&mut vm.session.heap);
+            }
+            outcome
+        });
+        match outcome {
+            Ok(defined) => defined.drop_with(&mut vm.session.heap),
+            Err(err) => {
+                descriptors.drop_with(&mut vm.session.heap);
+                return Err(err);
+            }
+        }
     }
     descriptors.drop_with(&mut vm.session.heap);
     Ok(target.clone_with_heap(&vm.session.heap))

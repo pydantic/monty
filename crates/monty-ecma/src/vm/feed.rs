@@ -101,8 +101,9 @@ impl Vm<'_> {
             other => other,
         };
         match self.take_unhandled_rejection() {
-            Some(reason) => {
+            Some((reason, traceback)) => {
                 value.drop_with(&mut self.session.heap);
+                self.traceback = traceback;
                 Err(Throw::Value(reason))
             }
             None => Ok(value),

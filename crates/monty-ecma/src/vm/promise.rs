@@ -5,6 +5,7 @@
 
 use std::mem;
 
+use monty_types::StackFrame;
 use serde::{Deserialize, Serialize};
 
 use super::{Completion, Vm, generator::ResumeMode};
@@ -143,7 +144,7 @@ impl Vm<'_> {
         data.state = stored;
         if unhandled {
             self.session.heap.inc_ref(promise);
-            self.unhandled.push(promise);
+            self.unhandled.push((promise, Vec::new()));
         }
         for reaction in reactions {
             let settled = match &settled {
@@ -377,23 +378,24 @@ impl Vm<'_> {
         for timer in mem::take(&mut self.timers) {
             self.drop_all(timer.callback, timer.args);
         }
-        for promise in mem::take(&mut self.unhandled) {
+        for (promise, _) in mem::take(&mut self.unhandled) {
             self.session.heap.dec_ref(promise);
         }
     }
 
     /// The reason of the first rejected promise that never got a handler,
-    /// which fails the feed as an uncaught error. Clears the record.
-    pub(crate) fn take_unhandled_rejection(&mut self) -> Option<JsValue> {
+    /// which fails the feed as an uncaught error, with the frames its throw
+    /// unwound (innermost first). Clears the record.
+    pub(crate) fn take_unhandled_rejection(&mut self) -> Option<(JsValue, Vec<StackFrame>)> {
         let promises = mem::take(&mut self.unhandled);
         let mut reason = None;
-        for promise in promises {
+        for (promise, traceback) in promises {
             if reason.is_none()
                 && let Some(ObjectClass::Promise(data)) = self.object(promise).map(|o| &o.class)
                 && !data.handled
                 && let PromiseState::Rejected(value) = &data.state
             {
-                reason = Some(value.clone_with_heap(&self.session.heap));
+                reason = Some((value.clone_with_heap(&self.session.heap), traceback));
             }
             self.session.heap.dec_ref(promise);
         }

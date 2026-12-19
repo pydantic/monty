@@ -225,6 +225,22 @@ fn syntax_error_names_the_feed() {
 }
 
 #[test]
+fn an_unhandled_rejection_keeps_its_frames_and_name() {
+    let mut child = ChildProc::spawn();
+    child.create_repl();
+    let (_, event) = child.feed(
+        "class V extends Error { constructor(m) { super(m); this.name = 'ValidationError' } }\n\
+         async function check() { await 0; throw new V('name is required') }\n\
+         check()",
+    );
+    let exception = expect_error(event);
+    assert_eq!(exception.exc_type, "Error");
+    assert_eq!(exception.message.as_deref(), Some("ValidationError: name is required"));
+    let frames: Vec<_> = exception.traceback.iter().map(|f| f.frame_name.as_deref()).collect();
+    assert_eq!(frames, [Some("check")]);
+}
+
+#[test]
 fn a_rejected_feed_declares_nothing() {
     let mut child = ChildProc::spawn();
     child.create_repl();

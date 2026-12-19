@@ -32,10 +32,16 @@ pub(super) fn stringify(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool)
         _ => String::new(),
     };
     let replacer = arg(args, 1);
+    let allow = if vm.is_array(replacer) {
+        Some(property_list(vm, replacer)?)
+    } else {
+        None
+    };
     let replacer = if vm.is_callable(replacer) { Some(replacer) } else { None };
     let mut serializer = Serializer {
         indent,
         replacer,
+        allow,
         stack: Vec::new(),
         out: String::new(),
         visited: 0,
@@ -57,6 +63,42 @@ pub(super) fn stringify(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool)
     }
 }
 
+/// An array replacer's names: its strings and numbers (boxed or not), once each.
+fn property_list(vm: &mut Vm<'_>, replacer: &JsValue) -> RunResult<Vec<PropertyKey>> {
+    let items = vm.array_to_vec(replacer.clone_with_heap(&vm.session.heap))?;
+    let mut keys = Vec::new();
+    let mut outcome = Ok(());
+    for item in items {
+        let named = match &item {
+            JsValue::Atom(_) | JsValue::Str(_) | JsValue::Number(_) => true,
+            JsValue::Ref(id) => matches!(
+                vm.object(*id).map(|o| &o.class),
+                Some(ObjectClass::BoxedString(_) | ObjectClass::BoxedNumber(_))
+            ),
+            _ => false,
+        };
+        if !named || outcome.is_err() {
+            item.drop_with(&mut vm.session.heap);
+            continue;
+        }
+        match vm.coerce_string(&item) {
+            Ok(name) => {
+                item.drop_with(&mut vm.session.heap);
+                match vm.alloc_string(name).and_then(|name| vm.coerce_key(name)) {
+                    Ok(key) if !keys.contains(&key) => keys.push(key),
+                    Ok(_) => {}
+                    Err(err) => outcome = Err(err),
+                }
+            }
+            Err(err) => {
+                item.drop_with(&mut vm.session.heap);
+                outcome = Err(err);
+            }
+        }
+    }
+    outcome.map(|()| keys)
+}
+
 /// `JSON.stringify(value)` as Rust text, `None` for `undefined`.
 pub(crate) fn stringify_to_string(vm: &mut Vm<'_>, value: &JsValue) -> RunResult<Option<String>> {
     let result = stringify(vm, &JsValue::Undefined, slice::from_ref(value), false)?;
@@ -70,6 +112,8 @@ pub(crate) fn stringify_to_string(vm: &mut Vm<'_>, value: &JsValue) -> RunResult
 struct Serializer<'a> {
     indent: String,
     replacer: Option<&'a JsValue>,
+    /// An array replacer's property names, which replace each object's own keys.
+    allow: Option<Vec<PropertyKey>>,
     /// The objects being serialized and the key each was reached through.
     stack: Vec<(HeapId, String)>,
     out: String,
@@ -102,28 +146,9 @@ impl Serializer<'_> {
             key.drop_with(&mut vm.session.heap);
             return Err(err.into());
         }
-        let property_key = vm.coerce_key(key.clone_with_heap(&vm.session.heap))?;
-        let key_name = vm.key_display(property_key);
-        let mut value = vm.get(holder, property_key)?;
-        if value.is_object() {
-            let to_json_name = vm.session.interns.intern_str("toJSON");
-            let to_json = vm.get_atom(&value, to_json_name)?;
-            if vm.is_callable(&to_json) {
-                let key_value = key.clone_with_heap(&vm.session.heap);
-                value = vm.call(to_json, value, vec![key_value])?;
-            } else {
-                to_json.drop_with(&mut vm.session.heap);
-            }
-        }
-        if let Some(replacer) = self.replacer {
-            let key_value = key.clone_with_heap(&vm.session.heap);
-            value = vm.call(
-                replacer.clone_with_heap(&vm.session.heap),
-                holder.clone_with_heap(&vm.session.heap),
-                vec![key_value, value],
-            )?;
-        }
+        let resolved = self.resolve(vm, holder, &key);
         key.drop_with(&mut vm.session.heap);
+        let (key_name, mut value) = resolved?;
         // unwrap boxed primitives
         if let JsValue::Ref(id) = &value {
             let unboxed = match vm.object(*id).map(|o| &o.class) {
@@ -191,6 +216,44 @@ impl Serializer<'_> {
         Ok(written)
     }
 
+    /// `holder[key]` after `toJSON` and the replacer, with the key's display name.
+    fn resolve(&self, vm: &mut Vm<'_>, holder: &JsValue, key: &JsValue) -> RunResult<(String, JsValue)> {
+        let property_key = vm.coerce_key(key.clone_with_heap(&vm.session.heap))?;
+        let key_name = vm.key_display(property_key);
+        let mut value = vm.get(holder, property_key)?;
+        if value.is_object() {
+            let to_json_name = vm.session.interns.intern_str("toJSON");
+            let to_json = match vm.get_atom(&value, to_json_name) {
+                Ok(to_json) => to_json,
+                Err(err) => {
+                    value.drop_with(&mut vm.session.heap);
+                    return Err(err);
+                }
+            };
+            if vm.is_callable(&to_json) {
+                let key_value = key_argument(vm, key)?;
+                value = vm.call(to_json, value, vec![key_value])?;
+            } else {
+                to_json.drop_with(&mut vm.session.heap);
+            }
+        }
+        if let Some(replacer) = self.replacer {
+            let key_value = match key_argument(vm, key) {
+                Ok(key_value) => key_value,
+                Err(err) => {
+                    value.drop_with(&mut vm.session.heap);
+                    return Err(err);
+                }
+            };
+            value = vm.call(
+                replacer.clone_with_heap(&vm.session.heap),
+                holder.clone_with_heap(&vm.session.heap),
+                vec![key_value, value],
+            )?;
+        }
+        Ok((key_name, value))
+    }
+
     /// V8's description of the cycle: where it starts, the path down, and
     /// the property that closes it.
     fn circular_message(&self, vm: &mut Vm<'_>, start: usize, closing: &str) -> String {
@@ -227,8 +290,7 @@ impl Serializer<'_> {
                 self.out.push(',');
             }
             self.newline(depth + 1);
-            let key = vm.atom_value(&index.to_string());
-            if !self.value(vm, array, key, depth + 1)? {
+            if !self.value(vm, array, JsValue::Number(index as f64), depth + 1)? {
                 self.out.push_str("null");
             }
         }
@@ -238,7 +300,10 @@ impl Serializer<'_> {
     }
 
     fn object(&mut self, vm: &mut Vm<'_>, object: &JsValue, id: HeapId, depth: usize) -> RunResult<()> {
-        let keys = vm.own_keys(id, true);
+        let keys = match &self.allow {
+            Some(allow) => allow.clone(),
+            None => vm.own_keys(id, true),
+        };
         self.out.push('{');
         let mut first = true;
         for key in keys {
@@ -273,6 +338,15 @@ impl Serializer<'_> {
             self.out.push('}');
         }
         Ok(())
+    }
+}
+
+/// The key `toJSON` and a replacer receive: always a string, though array
+/// elements are walked with number keys so serializing interns nothing.
+fn key_argument(vm: &mut Vm<'_>, key: &JsValue) -> RunResult<JsValue> {
+    match key {
+        JsValue::Number(n) => vm.alloc_string(JsString::from(number_to_string(*n).as_str())),
+        other => Ok(other.clone_with_heap(&vm.session.heap)),
     }
 }
 

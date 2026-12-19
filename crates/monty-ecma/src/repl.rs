@@ -466,15 +466,14 @@ fn throw_to_exception(vm: &mut Vm<'_>, throw: Throw) -> MontyException {
         Throw::Value(value) => {
             let (exc_type, message) = match &value {
                 JsValue::Ref(id) if matches!(vm.object(*id).map(|o| &o.class), Some(ObjectClass::Error)) => {
-                    let message = vm.get_atom(&value, StaticAtom::Message.id()).ok();
-                    let text = message
-                        .as_ref()
-                        .and_then(|m| vm.string_of(m))
-                        .map(|s| s.to_string_lossy());
-                    if let Some(message) = message {
-                        message.drop_with(&mut vm.session.heap);
-                    }
-                    (error_exc_type(vm, *id), text.unwrap_or_default())
+                    let exc_type = error_exc_type(vm, *id);
+                    let message = error_text(vm, &value, StaticAtom::Message).unwrap_or_default();
+                    // a custom `name` the host's exception type cannot carry leads the message
+                    let message = match error_text(vm, &value, StaticAtom::Name) {
+                        Some(name) if !name.is_empty() && name != exc_type.to_string() => format!("{name}: {message}"),
+                        _ => message,
+                    };
+                    (exc_type, message)
                 }
                 other => {
                     let shown = vm.inspect(other).unwrap_or_else(|_| "<value>".to_owned());
@@ -485,6 +484,14 @@ fn throw_to_exception(vm: &mut Vm<'_>, throw: Throw) -> MontyException {
             MontyException::with_traceback(exc_type, Some(message), traceback)
         }
     }
+}
+
+/// An error's property as text, `None` when it is not a string.
+fn error_text(vm: &mut Vm<'_>, error: &JsValue, name: StaticAtom) -> Option<String> {
+    let value = vm.get_atom(error, name.id()).ok()?;
+    let text = vm.string_of(&value).map(|s| s.to_string_lossy());
+    value.drop_with(&mut vm.session.heap);
+    text
 }
 
 /// The host-visible exception type of an error object: its nearest builtin

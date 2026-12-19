@@ -259,42 +259,143 @@ pub(crate) fn to_uint32(value: f64) -> u32 {
     modulo as u32
 }
 
-/// `Number.prototype.toFixed(digits)`.
+/// `Number.prototype.toFixed(digits)`: ties round up, on the exact value.
 pub(crate) fn to_fixed(value: f64, digits: usize) -> String {
     if !value.is_finite() || value.abs() >= 1e21 {
-        number_to_string(value)
+        return number_to_string(value);
+    }
+    // `-0 < 0` is false, so only negative zero prints unsigned
+    let sign = if value < 0.0 { "-" } else { "" };
+    let all = fixed_digits(value.abs(), digits);
+    let (int, frac) = all.split_at(all.len() - digits);
+    if digits == 0 {
+        format!("{sign}{int}")
     } else {
-        let text = format!("{value:.digits$}");
-        // Rust prints `-0.00` for a negative value rounding to zero; the spec keeps the sign only for x < 0
-        if value == 0.0 && text.starts_with('-') {
-            text[1..].to_owned()
-        } else {
-            text
-        }
+        format!("{sign}{int}.{frac}")
     }
 }
 
 /// `Number.prototype.toPrecision(precision)`.
 pub(crate) fn to_precision(value: f64, precision: usize) -> String {
-    if !value.is_finite() || value == 0.0 {
-        return if value == 0.0 && precision > 1 {
-            format!("0.{}", "0".repeat(precision - 1))
-        } else {
-            number_to_string(value)
-        };
+    if !value.is_finite() {
+        return number_to_string(value);
     }
-    let exponent = value.abs().log10().floor();
-    let formatted = format!("{:.*e}", precision - 1, value);
-    let (mantissa, exp) = formatted.split_once('e').expect("exponential format");
-    let exp: i32 = exp.parse().expect("integer exponent");
-    let _ = exponent;
+    let sign = if value < 0.0 { "-" } else { "" };
+    let (digits, exp) = significant_digits(value.abs(), precision);
     if exp < -6 || exp >= i32::try_from(precision).unwrap_or(i32::MAX) {
-        let sign = if exp >= 0 { "+" } else { "-" };
-        format!("{mantissa}e{sign}{}", exp.abs())
+        format!("{sign}{}", exponential(&digits, exp))
+    } else if exp < 0 {
+        let zeros = "0".repeat(usize::try_from(-exp - 1).unwrap_or(0));
+        format!("{sign}0.{zeros}{digits}")
     } else {
-        format!(
-            "{value:.*}",
-            usize::try_from(i32::try_from(precision).unwrap_or(0) - 1 - exp).unwrap_or(0)
-        )
+        let point = usize::try_from(exp).unwrap_or(0) + 1;
+        let (int, frac) = digits.split_at(point.min(digits.len()));
+        if frac.is_empty() {
+            format!("{sign}{int}")
+        } else {
+            format!("{sign}{int}.{frac}")
+        }
     }
+}
+
+/// `Number.prototype.toExponential(fraction)`: `None` for as many digits as
+/// the value needs.
+pub(crate) fn to_exponential(value: f64, fraction: Option<usize>) -> String {
+    if !value.is_finite() {
+        return number_to_string(value);
+    }
+    let sign = if value < 0.0 { "-" } else { "" };
+    let (digits, exp) = match fraction {
+        Some(fraction) => significant_digits(value.abs(), fraction + 1),
+        None => shortest_digits(value.abs()),
+    };
+    format!("{sign}{}", exponential(&digits, exp))
+}
+
+/// `d.ddde+x` from significant digits and a decimal exponent.
+fn exponential(digits: &str, exp: i32) -> String {
+    let (first, rest) = digits.split_at(1);
+    let sign = if exp < 0 { '-' } else { '+' };
+    if rest.is_empty() {
+        format!("{first}e{sign}{}", exp.abs())
+    } else {
+        format!("{first}.{rest}e{sign}{}", exp.abs())
+    }
+}
+
+/// The digits of `value` (non-negative) to `digits` places after the point,
+/// without the point. Rust rounds an exact tie to even; JS takes the larger.
+fn fixed_digits(value: f64, digits: usize) -> String {
+    let rounded = format!("{value:.digits$}").replace('.', "");
+    if !exact_tie(&format!("{value:.*}", digits + 1)) {
+        return rounded;
+    }
+    let exact = format!("{value:.*}", digits + EXACT_PLACES);
+    let cut = exact.len() - EXACT_PLACES;
+    if is_tie(&exact[cut..]) {
+        let mut kept: Vec<u8> = exact.as_bytes()[..cut].iter().copied().filter(|b| *b != b'.').collect();
+        increment_digits(&mut kept);
+        String::from_utf8(kept).expect("ASCII digits")
+    } else {
+        rounded
+    }
+}
+
+/// `count` significant digits of `value` (non-negative) and the decimal
+/// exponent of the first, rounding an exact tie up.
+fn significant_digits(value: f64, count: usize) -> (String, i32) {
+    if value == 0.0 {
+        return ("0".repeat(count), 0);
+    }
+    let split = |text: &str| -> (Vec<u8>, i32) {
+        let (mantissa, exp) = text.split_once('e').expect("exponent");
+        (
+            mantissa.bytes().filter(|b| *b != b'.').collect(),
+            exp.parse().expect("integer exponent"),
+        )
+    };
+    let (mut kept, mut exp) = split(&format!("{value:.*e}", count - 1));
+    let (wider, _) = split(&format!("{value:.count$e}"));
+    if exact_tie(str::from_utf8(&wider).expect("ASCII digits")) {
+        let (exact, exact_exp) = split(&format!("{value:.*e}", count - 1 + EXACT_PLACES));
+        if is_tie(str::from_utf8(&exact[count..]).expect("ASCII digits")) {
+            kept = exact[..count].to_vec();
+            exp = exact_exp;
+            if increment_digits(&mut kept) {
+                kept.truncate(count);
+                exp += 1;
+            }
+        }
+    }
+    (String::from_utf8(kept).expect("ASCII digits"), exp)
+}
+
+/// Places past the rounding position that hold a double's whole exact
+/// decimal expansion (at most 1074 fractional digits).
+const EXACT_PLACES: usize = 1100;
+
+/// Whether a value formatted one place past the rounding position could be a
+/// tie, which only the exact expansion can confirm.
+fn exact_tie(one_more: &str) -> bool {
+    one_more.ends_with('5')
+}
+
+/// Whether exact digits past the rounding position read `5000…`.
+fn is_tie(tail: &str) -> bool {
+    tail.starts_with('5') && tail[1..].bytes().all(|b| b == b'0')
+}
+
+/// Adds one to a decimal digit string; `true` when it carried out of the
+/// first digit (a `1` is then prepended).
+fn increment_digits(digits: &mut Vec<u8>) -> bool {
+    for digit in digits.iter_mut().rev() {
+        if *digit == b'9' {
+            *digit = b'0';
+        } else {
+            *digit += 1;
+            return false;
+        }
+    }
+    digits.insert(0, b'1');
+    true
 }

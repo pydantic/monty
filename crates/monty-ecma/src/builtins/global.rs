@@ -58,19 +58,13 @@ pub(crate) fn parse_int_text(text: &str, radix: f64) -> f64 {
         _ => (1.0, trimmed),
     };
     #[expect(clippy::cast_possible_truncation, reason = "out-of-range radixes are rejected below")]
-    let mut radix = if radix == 0.0 { 10 } else { radix as i64 };
+    let explicit_radix = radix as i64;
+    let mut radix = if explicit_radix == 0 { 10 } else { explicit_radix };
     if !(2..=36).contains(&radix) {
         return f64::NAN;
     }
     let mut rest = rest;
-    if (radix == 16
-        || text
-            .trim_start_matches(is_js_whitespace)
-            .trim_start_matches(['-', '+'])
-            .starts_with("0x"))
-        && (rest.starts_with("0x") || rest.starts_with("0X"))
-        && (radix == 16 || radix == 10 && !is_explicit_radix(text, radix))
-    {
+    if (explicit_radix == 0 || radix == 16) && (rest.starts_with("0x") || rest.starts_with("0X")) {
         rest = &rest[2..];
         radix = 16;
     }
@@ -87,11 +81,6 @@ pub(crate) fn parse_int_text(text: &str, radix: f64) -> f64 {
         }
     }
     if any { sign * value } else { f64::NAN }
-}
-
-/// Whether the caller passed a radix (so `0x` is only honoured for 16).
-fn is_explicit_radix(_: &str, radix: i64) -> bool {
-    radix != 10
 }
 
 pub(super) fn parse_float(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {

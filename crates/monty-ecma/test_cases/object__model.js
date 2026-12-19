@@ -92,3 +92,31 @@ console.log([...iterable], Array.from(iterable));
 for (const v of iterable) console.log(v);
 const money = { valueOf: () => 5, toString: () => 'five' };
 console.log(money + 1, `${money}`, money * 2, String(money), money == 5, money < 6);
+
+// === frozen and sealed arrays, defineProperty on fixed objects, Object.create props ===
+const frozenArr = Object.freeze([1, 2, 3]);
+console.log(frozenArr.length, frozenArr.map(x => x * 2), [...frozenArr], JSON.stringify(frozenArr), Object.isFrozen(frozenArr), Array.isArray(frozenArr));
+for (const f of [() => frozenArr.push(4), () => { frozenArr[0] = 9 }, () => frozenArr.pop(), () => frozenArr.sort(), () => { frozenArr.length = 0 }, () => { delete frozenArr[0] }, () => Object.defineProperty(frozenArr, 0, { value: 5 })]) {
+  try { f(); console.log('no throw') } catch (e) { console.log(e.constructor.name) }
+}
+console.log(frozenArr);
+const sealedArr = Object.seal([1, 2]);
+sealedArr[0] = 5;
+try { sealedArr.push(3) } catch (e) { console.log(e.constructor.name) }
+console.log(sealedArr);
+const fixedObj = Object.freeze({ a: 1 });
+try { Object.defineProperty(fixedObj, 'b', { value: 1 }); console.log('no throw') } catch (e) { console.log(e.constructor.name) }
+try { Object.defineProperty(fixedObj, 'a', { value: 2, writable: true }); console.log('no throw') } catch (e) { console.log(e.constructor.name) }
+const created = Object.create({}, { x: { value: 1, enumerable: true } });
+console.log(created.x, Object.keys(created));
+
+// === __proto__ accessor and prototype cycles ===
+console.log(({}).__proto__ === Object.prototype, (5).__proto__ === Number.prototype);
+const protoParent = { z: 1 };
+const protoChild = {};
+protoChild.__proto__ = protoParent;
+protoChild.__proto__ = 5;
+console.log(Object.keys(protoChild), protoChild.z, Object.getPrototypeOf(protoChild) === protoParent);
+try { protoParent.__proto__ = protoChild } catch (e) { console.log(e.constructor.name, e.message) }
+try { Object.setPrototypeOf(Object.prototype.__proto__ ?? protoParent, protoChild) } catch (e) { console.log(e.constructor.name, e.message) }
+try { Object.setPrototypeOf(Object.preventExtensions({}), protoParent) } catch (e) { console.log(e.constructor.name, e.message) }

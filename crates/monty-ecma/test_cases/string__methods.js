@@ -109,3 +109,23 @@ console.log(closure());
 const holder = { s: 'p' };
 holder.s += 'q';
 console.log(holder.s);
+
+// === fromCodePoint, String.raw, Annex B aliases ===
+console.log(String.fromCodePoint(65, 0x1f600, 0xd800).length, String.fromCodePoint(0x1f600), String.raw({ raw: ['x', 'y', 'z'] }, 1, 2, 3));
+try { String.fromCodePoint(1.5) } catch (e) { console.log(e.constructor.name, e.message) }
+console.log(' a '.trimLeft() + '|', ' a '.trimRight() + '|', String.prototype.trimLeft === String.prototype.trimStart, String.prototype.trimLeft.name, 'abc'.toLocaleUpperCase(), 'ABC'.toLocaleLowerCase());
+
+// === tagged templates ===
+function tagShow(strings, ...values) { return JSON.stringify({ strings, raw: strings.raw, values, frozen: Object.isFrozen(strings) && Object.isFrozen(strings.raw) }) }
+console.log(tagShow`a${1}b${2 + 2}c`);
+console.log(tagShow``, tagShow`x`, tagShow`\n${'y'}\x41`);
+console.log(String.raw`a\n${1 + 1}b\\`);
+const fmtObj = { prefix: '>', fmt(s, v) { return this.prefix + s[0] + v + s[1] } };
+console.log(fmtObj.fmt`hello ${'world'}!`);
+console.log(tagShow`\unicode ${1}`);
+function siteOf(s) { return s }
+const sites = [1, 2].map(() => siteOf`same`); console.log(sites[0] === sites[1], sites[0].length, Object.keys(sites[0]));
+
+// === case mapping keeps lone surrogates and final sigma ===
+const lone = String.fromCharCode(0xd800);
+console.log((lone + 'a').toUpperCase().charCodeAt(0), ('A' + lone).toLowerCase().length, 'ΟΔΟΣ'.toLowerCase(), 'straße'.toUpperCase());

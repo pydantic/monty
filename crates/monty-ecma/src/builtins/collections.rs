@@ -300,19 +300,20 @@ fn clear(vm: &mut Vm<'_>, id: HeapId) {
     }
 }
 
-/// Snapshots the live entries for `forEach`, which may mutate the collection.
-fn live_entries(vm: &Vm<'_>, id: HeapId) -> Vec<(JsValue, JsValue)> {
-    data(vm, id)
-        .entries
-        .iter()
-        .flatten()
-        .map(|entry| {
-            (
+/// The next live entry at or after `index`, advancing past it: `forEach`
+/// visits entries added during the loop and skips ones deleted before their turn.
+fn next_entry(vm: &Vm<'_>, id: HeapId, index: &mut usize) -> Option<(JsValue, JsValue)> {
+    let entries = &data(vm, id).entries;
+    while let Some(slot) = entries.get(*index) {
+        *index += 1;
+        if let Some(entry) = slot {
+            return Some((
                 entry.key.clone_with_heap(&vm.session.heap),
                 entry.value.clone_with_heap(&vm.session.heap),
-            )
-        })
-        .collect()
+            ));
+        }
+    }
+    None
 }
 
 /// An iterator object over a collection.
@@ -386,12 +387,13 @@ pub(super) fn map_for_each(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], _:
     for_each(vm, this, id, args)
 }
 
-/// `forEach(callback(value, key, collection), thisArg)` over a live snapshot.
+/// `forEach(callback(value, key, collection), thisArg)` over the live entries.
 fn for_each(vm: &mut Vm<'_>, this: &JsValue, id: HeapId, args: &[JsValue]) -> RunResult<JsValue> {
     let callback = arg(args, 0);
     require_callable(vm, callback)?;
     let this_arg = arg(args, 1);
-    for (key, value) in live_entries(vm, id) {
+    let mut index = 0;
+    while let Some((key, value)) = next_entry(vm, id, &mut index) {
         let result = vm.call(
             callback.clone_with_heap(&vm.session.heap),
             this_arg.clone_with_heap(&vm.session.heap),
@@ -533,7 +535,8 @@ pub(super) fn set_for_each(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], _:
     let callback = arg(args, 0);
     require_callable(vm, callback)?;
     let this_arg = arg(args, 1);
-    for (key, value) in live_entries(vm, id) {
+    let mut index = 0;
+    while let Some((key, value)) = next_entry(vm, id, &mut index) {
         value.drop_with(&mut vm.session.heap);
         let result = vm.call(
             callback.clone_with_heap(&vm.session.heap),

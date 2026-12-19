@@ -12,7 +12,7 @@ use crate::{
     error::RunResult,
     heap::{HeapId, PropFlags},
     value::JsValue,
-    vm::{Vm, ops::js_pow},
+    vm::{Vm, number::to_uint32, ops::js_pow},
 };
 
 pub(super) fn install(vm: &mut Vm<'_>, global: HeapId) {
@@ -42,6 +42,17 @@ pub(super) fn install(vm: &mut Vm<'_>, global: HeapId) {
         NativeFn::MathAtan,
         NativeFn::MathAtan2,
         NativeFn::MathHypot,
+        NativeFn::MathImul,
+        NativeFn::MathClz32,
+        NativeFn::MathFround,
+        NativeFn::MathSinh,
+        NativeFn::MathCosh,
+        NativeFn::MathTanh,
+        NativeFn::MathAsinh,
+        NativeFn::MathAcosh,
+        NativeFn::MathAtanh,
+        NativeFn::MathLog1p,
+        NativeFn::MathExpm1,
     ] {
         install_function(vm, math, native);
     }
@@ -92,6 +103,16 @@ unary! {
     asin => f64::asin,
     acos => f64::acos,
     atan => f64::atan,
+    sinh => f64::sinh,
+    cosh => f64::cosh,
+    tanh => f64::tanh,
+    asinh => f64::asinh,
+    acosh => f64::acosh,
+    atanh => f64::atanh,
+    log1p => f64::ln_1p,
+    expm1 => f64::exp_m1,
+    fround => single,
+    clz32 => leading_zeros,
 }
 
 /// `Math.round`: halves round toward +∞, and `-0.4` rounds to `-0`.
@@ -101,8 +122,27 @@ fn js_round(x: f64) -> f64 {
     } else if (-0.5..0.0).contains(&x) {
         -0.0
     } else {
-        (x + 0.5).floor()
+        // `x - floor` is exact here, where `x + 0.5` can round up
+        let floor = x.floor();
+        if x - floor >= 0.5 { floor + 1.0 } else { floor }
     }
+}
+
+/// `Math.fround`: the nearest single-precision value.
+#[expect(clippy::cast_possible_truncation, reason = "rounding to f32 is the operation")]
+fn single(x: f64) -> f64 {
+    f64::from(x as f32)
+}
+
+/// `Math.clz32`: leading zero bits of the value as a uint32.
+fn leading_zeros(x: f64) -> f64 {
+    f64::from(to_uint32(x).leading_zeros())
+}
+
+pub(super) fn imul(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
+    let a = to_uint32(vm.coerce_number(arg(args, 0))?);
+    let b = to_uint32(vm.coerce_number(arg(args, 1))?);
+    Ok(JsValue::Number(f64::from(a.wrapping_mul(b).cast_signed())))
 }
 
 pub(super) fn pow(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
@@ -117,13 +157,23 @@ pub(super) fn atan2(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> 
     Ok(JsValue::Number(y.atan2(x)))
 }
 
+/// `Math.hypot`: an infinity wins over NaN, and the sum is scaled so large
+/// arguments do not overflow.
 pub(super) fn hypot(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
-    let mut sum = 0.0f64;
+    let mut numbers = Vec::with_capacity(args.len());
     for value in args {
-        let n = vm.coerce_number(value)?;
-        sum += n * n;
+        numbers.push(vm.coerce_number(value)?.abs());
     }
-    Ok(JsValue::Number(sum.sqrt()))
+    let largest = numbers.iter().copied().fold(0.0, f64::max);
+    Ok(JsValue::Number(if numbers.iter().any(|n| n.is_infinite()) {
+        f64::INFINITY
+    } else if numbers.iter().any(|n| n.is_nan()) {
+        f64::NAN
+    } else if largest == 0.0 {
+        0.0
+    } else {
+        largest * numbers.iter().map(|n| (n / largest).powi(2)).sum::<f64>().sqrt()
+    }))
 }
 
 pub(super) fn min(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {

@@ -117,7 +117,7 @@ pub(crate) struct Vm<'p> {
     timer_seq: u32,
     /// Rejected promises that had no handler when they were rejected
     /// (owned references); the first still unhandled at the end fails the feed.
-    unhandled: Vec<HeapId>,
+    unhandled: Vec<(HeapId, Vec<StackFrame>)>,
     /// Whether the module body ran as an async function (top-level `await`).
     module_async: bool,
     /// The module body's completion value, kept while the queues drain.
@@ -326,7 +326,13 @@ impl<'p> Vm<'p> {
             Settled::Fulfilled(value) => self.resolve_promise(promise, value)?,
             Settled::Rejected(reason) => {
                 self.reject_promise(promise, reason);
-                self.traceback.clear();
+                // an unhandled rejection reports the frames the throw unwound
+                let traceback = mem::take(&mut self.traceback);
+                if let Some((last, kept)) = self.unhandled.last_mut()
+                    && *last == promise
+                {
+                    *kept = traceback;
+                }
             }
         }
         Ok(promise)

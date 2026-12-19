@@ -59,12 +59,17 @@ pub(crate) struct Realm {
     pub jsx_function: HeapId,
     /// `Fragment`: the element type of `<>…</>`.
     pub jsx_fragment: HeapId,
+    /// The function a tagged template calls to freeze its strings array.
+    pub template_object: HeapId,
+    /// Each tagged template site's strings array (owned), so a site passes the same one every time.
+    #[serde(default)]
+    pub template_cache: BTreeMap<u64, HeapId>,
 }
 
 impl Realm {
     /// Every intrinsic the realm holds, as roots for the leak detector.
     #[cfg(feature = "ref-count-return")]
-    pub fn ids(&self) -> impl Iterator<Item = HeapId> {
+    pub fn ids(&self) -> impl Iterator<Item = HeapId> + '_ {
         [
             self.global,
             self.array_values,
@@ -100,6 +105,7 @@ impl Realm {
             self.date_prototype,
             self.jsx_function,
             self.jsx_fragment,
+            self.template_object,
             self.array_buffer_prototype,
             self.typed_array_prototype,
             self.text_encoder_prototype,
@@ -107,6 +113,7 @@ impl Realm {
         ]
         .into_iter()
         .chain(self.typed_array_prototypes)
+        .chain(self.template_cache.values().copied())
     }
 
     /// A realm whose every id is entry zero, for a session under construction:
@@ -148,6 +155,8 @@ impl Realm {
             date_prototype: zero,
             jsx_function: zero,
             jsx_fragment: zero,
+            template_object: zero,
+            template_cache: BTreeMap::new(),
             array_buffer_prototype: zero,
             typed_array_prototype: zero,
             typed_array_prototypes: [zero; 9],
@@ -189,6 +198,7 @@ impl Realm {
 pub(crate) enum Intrinsic {
     Jsx = 0,
     Fragment = 1,
+    TemplateObject = 2,
 }
 
 impl Intrinsic {
@@ -196,7 +206,8 @@ impl Intrinsic {
     pub fn from_operand(operand: u8) -> Self {
         match operand {
             0 => Self::Jsx,
-            _ => Self::Fragment,
+            1 => Self::Fragment,
+            _ => Self::TemplateObject,
         }
     }
 
@@ -205,6 +216,7 @@ impl Intrinsic {
         match self {
             Self::Jsx => realm.jsx_function,
             Self::Fragment => realm.jsx_fragment,
+            Self::TemplateObject => realm.template_object,
         }
     }
 }

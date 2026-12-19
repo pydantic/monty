@@ -10,13 +10,13 @@ use super::{
 };
 use crate::{
     error::RunResult,
-    heap::{HeapId, ObjectClass, PropFlags, PropertyKey},
+    heap::{FunctionObject, HeapId, ObjectClass, PropFlags, PropertyKey},
     intern::WellKnownSymbol,
     string::JsString,
     value::JsValue,
     vm::{
         Vm,
-        number::{is_js_whitespace, number_to_string, to_uint32, to_usize},
+        number::{index_u32, is_js_whitespace, number_to_string, to_uint32, to_usize},
     },
 };
 
@@ -64,9 +64,58 @@ pub(super) fn install(vm: &mut Vm<'_>, global: HeapId) {
     if let Ok(function) = vm.get(&JsValue::Ref(prototype), PropertyKey::Atom(to_string)) {
         vm.define_with_flags(prototype, PropertyKey::Atom(value_of), function, PropFlags::HIDDEN);
     }
+    // Annex B names: the same functions under a second key
+    for (alias, original) in [
+        ("trimLeft", "trimStart"),
+        ("trimRight", "trimEnd"),
+        ("toLocaleUpperCase", "toUpperCase"),
+        ("toLocaleLowerCase", "toLowerCase"),
+    ] {
+        let alias = vm.session.interns.intern_str(alias);
+        let original = vm.session.interns.intern_str(original);
+        if let Ok(function) = vm.get(&JsValue::Ref(prototype), PropertyKey::Atom(original)) {
+            vm.define_with_flags(prototype, PropertyKey::Atom(alias), function, PropFlags::HIDDEN);
+        }
+    }
     install_symbol_function(vm, prototype, WellKnownSymbol::Iterator, NativeFn::StringProtoIterator);
     let constructor = install_constructor(vm, global, NativeFn::String, prototype);
     install_function(vm, constructor, NativeFn::StringFromCharCode);
+    install_function(vm, constructor, NativeFn::StringFromCodePoint);
+    install_function(vm, constructor, NativeFn::StringRaw);
+    let name = vm.session.interns.intern_str("templateObject");
+    let template_object = vm.new_function_object(FunctionObject::Native(NativeFn::TemplateObject), name, 3);
+    vm.session.realm.template_object = template_object;
+}
+
+/// `templateObject(cooked, raw, site)`, which tagged templates call: freezes
+/// both arrays, hangs `raw` off `cooked` and caches it for the site.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the compiler emits an exact u64"
+)]
+pub(super) fn template_object(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
+    let (JsValue::Ref(cooked), JsValue::Ref(raw), JsValue::Number(site)) = (arg(args, 0), arg(args, 1), arg(args, 2))
+    else {
+        return Err(vm.internal_error("templateObject takes two arrays and a site"));
+    };
+    let site = *site as u64;
+    if let Some(&cached) = vm.session.realm.template_cache.get(&site) {
+        vm.session.heap.inc_ref(cached);
+        return Ok(JsValue::Ref(cached));
+    }
+    vm.session.heap.inc_ref(*cooked);
+    vm.session.realm.template_cache.insert(site, *cooked);
+    vm.session.heap.inc_ref(*raw);
+    let raw_key = key(vm, "raw");
+    vm.define_with_flags(*cooked, raw_key, JsValue::Ref(*raw), PropFlags::NONE);
+    for id in [*cooked, *raw] {
+        if let Some(object) = vm.object_mut(id) {
+            object.extensible = false;
+            object.frozen_elements = true;
+        }
+    }
+    Ok(arg(args, 0).clone_with_heap(&vm.session.heap))
 }
 
 pub(super) fn constructor(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], construct: bool) -> RunResult<JsValue> {
@@ -95,6 +144,76 @@ pub(super) fn from_char_code(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: 
         units.push(to_uint32(n) as u16);
     }
     vm.alloc_string(JsString::from_units(&units))
+}
+
+pub(super) fn from_code_point(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
+    let mut units = Vec::with_capacity(args.len());
+    for value in args {
+        let n = vm.coerce_number(value)?;
+        let code = if n.fract() == 0.0 && (0.0..=1_114_111.0).contains(&n) {
+            Some(to_uint32(n))
+        } else {
+            None
+        };
+        let Some(code) = code else {
+            let shown = vm.inspect_short(value)?;
+            return Err(vm.range_error(&format!("Invalid code point {shown}")));
+        };
+        match char::from_u32(code) {
+            Some(c) => units.extend_from_slice(c.encode_utf16(&mut [0; 2])),
+            // a lone surrogate stays one unit
+            #[expect(clippy::cast_possible_truncation, reason = "surrogates fit in 16 bits")]
+            None => units.push(code as u16),
+        }
+    }
+    vm.alloc_string(JsString::from_units(&units))
+}
+
+/// `String.raw(strings, ...subs)`: the raw template parts with the
+/// substitutions between them.
+pub(super) fn raw(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
+    let strings = arg(args, 0);
+    if !strings.is_object() {
+        return Err(vm.type_error("Cannot convert undefined or null to object"));
+    }
+    let raw_key = key(vm, "raw");
+    let raw_parts = vm.get(strings, raw_key)?;
+    let result = raw_join(vm, &raw_parts, &args[1.min(args.len())..]);
+    raw_parts.drop_with(&mut vm.session.heap);
+    vm.alloc_string(result?)
+}
+
+/// Joins `raw[0], subs[0], raw[1], …` for `String.raw`.
+fn raw_join(vm: &mut Vm<'_>, raw_parts: &JsValue, subs: &[JsValue]) -> RunResult<JsString> {
+    if !raw_parts.is_object() {
+        return Err(vm.type_error("Cannot convert undefined or null to object"));
+    }
+    let length_key = key(vm, "length");
+    let length = vm.get(raw_parts, length_key)?;
+    let length = vm.coerce_number_owned(length)?;
+    let length = if length.is_nan() || length <= 0.0 {
+        0
+    } else {
+        to_usize(length)
+    };
+    let mut out = Vec::new();
+    for index in 0..length {
+        vm.tracker().check_time_every(index)?;
+        let part = vm.get(raw_parts, PropertyKey::Index(index_u32(index)))?;
+        let text = vm.coerce_string(&part);
+        part.drop_with(&mut vm.session.heap);
+        let part = text?;
+        vm.reserve_units(&mut out, part.len())?;
+        out.extend(part.units());
+        if index + 1 < length
+            && let Some(sub) = subs.get(index)
+        {
+            let sub = vm.coerce_string(sub)?;
+            vm.reserve_units(&mut out, sub.len())?;
+            out.extend(sub.units());
+        }
+    }
+    Ok(JsString::from_units(&out))
 }
 
 /// The string a method was called on (`RequireObjectCoercible` + `ToString`).
@@ -266,14 +385,33 @@ pub(super) fn substring(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], _: bo
 
 pub(super) fn to_upper_case(vm: &mut Vm<'_>, this: &JsValue, _: &[JsValue], _: bool) -> RunResult<JsValue> {
     let string = this_string(vm, this, "toUpperCase")?;
-    let text = string.to_string_lossy().to_uppercase();
-    string_result(vm, JsString::from(text.as_str()))
+    let mapped = map_case(&string, str::to_uppercase);
+    string_result(vm, mapped)
 }
 
 pub(super) fn to_lower_case(vm: &mut Vm<'_>, this: &JsValue, _: &[JsValue], _: bool) -> RunResult<JsValue> {
     let string = this_string(vm, this, "toLowerCase")?;
-    let text = string.to_string_lossy().to_lowercase();
-    string_result(vm, JsString::from(text.as_str()))
+    let mapped = map_case(&string, str::to_lowercase);
+    string_result(vm, mapped)
+}
+
+/// Maps the case of each run of valid text (so final sigma sees its context),
+/// keeping lone surrogates as they are.
+fn map_case(string: &JsString, map: impl Fn(&str) -> String) -> JsString {
+    let mut units = Vec::with_capacity(string.len());
+    let mut run = String::new();
+    for decoded in char::decode_utf16(string.units()) {
+        match decoded {
+            Ok(c) => run.push(c),
+            Err(lone) => {
+                units.extend(map(&run).encode_utf16());
+                run.clear();
+                units.push(lone.unpaired_surrogate());
+            }
+        }
+    }
+    units.extend(map(&run).encode_utf16());
+    JsString::from_units(&units)
 }
 
 /// Trims JavaScript whitespace from the chosen ends.

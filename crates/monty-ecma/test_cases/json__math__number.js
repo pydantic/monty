@@ -57,3 +57,16 @@ console.log(-1e-7, 1e21 - 1, 999999999999999900000, 0.1 * 3, 4.35 * 100, 1.1 + 2
 
 // lone surrogates are escaped; pairs pass through
 console.log(JSON.stringify(['a' + String.fromCharCode(0xd800) + 'b', String.fromCharCode(0xd83d, 0xde00)]));
+
+// === toFixed/toPrecision/toExponential ties, parseInt prefixes, Math.round/hypot, extra Math functions ===
+console.log((2.5).toFixed(0), (1.25).toFixed(1), (0.5).toFixed(0), (1.005).toFixed(2), (-1.5).toFixed(0), (-0.0000001).toFixed(2), (123.456).toFixed(10), (1e20).toFixed(2), (0.000001).toFixed(7));
+console.log((2.5).toPrecision(1), (1.25).toPrecision(2), (123456).toPrecision(2), (0.00001234).toPrecision(2), (99.99).toPrecision(3), (0).toPrecision(3), (-1.5).toPrecision(1), (1e-7).toPrecision(3), (123.456).toPrecision(4));
+console.log((123.456).toExponential(), (123.456).toExponential(2), (0).toExponential(), (0).toExponential(2), (2.5).toExponential(0), (-1e-10).toExponential(3), (1e21).toExponential(), (Infinity).toExponential(), (9.995).toExponential(2));
+console.log(parseInt('0X1F'), parseInt('0x1f', 10), parseInt('0x1f', 16), parseInt('0x1f', 0), parseInt('-0x10'), parseInt('0x'), parseInt('  12px'));
+console.log(Math.round(0.49999999999999994), Math.round(-2.5), Math.round(2.5), Math.round(-0.2), Math.round(4503599627370495.5));
+console.log(Math.hypot(Infinity, NaN), Math.hypot(1e200, 1e200), Math.hypot(3, 4), Math.hypot(), Math.hypot(NaN, 1));
+console.log(Math.imul(3, 4), Math.imul(0xffffffff, 5), Math.clz32(1), Math.clz32(0), Math.fround(5.5), Math.fround(5.05), Math.sinh(1), Math.cosh(0), Math.tanh(1), Math.asinh(1), Math.acosh(2), Math.log1p(1e-10), Math.expm1(1e-10));
+
+// === array replacers keep only the listed names ===
+console.log(JSON.stringify({ a: 1, b: 2, c: 3 }, ['a', 'c']), JSON.stringify({ 1: 'x', b: { 1: 'y', z: 2 } }, [1, 'b']), JSON.stringify([{ a: 1, b: 2 }], ['b', 'b']));
+console.log(JSON.stringify(['a', 'b'], (key, value) => (typeof key === 'string' ? value : 'number key')));
