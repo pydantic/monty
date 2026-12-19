@@ -35,7 +35,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::FrozenFunction,
     hash::HashValue,
-    heap::{DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead},
+    heap::{DropGuard, DropWithContext, Heap, HeapData, HeapExt, HeapId, HeapItem, HeapObjectRead, HeapRead},
     modules::copy::{Memo, PyDeepCopy, deep_copy_slots},
     py_attrs::PyAttrs,
     resource_checks::{check_repeat_size, repeated_len},

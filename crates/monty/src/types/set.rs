@@ -15,7 +15,7 @@ use crate::{
     hash::HashValue,
     heap::{
         BorrowedHeapRead, BorrowedHeapReadMut, ContainsHeap, DropGuard, DropWithContext, HeapData, HeapId, HeapItem,
-        HeapObjectRead, HeapRead, HeapReadMut, HeapReadOutput, HeapReader, heap_read_ref_as_field,
+        HeapObjectRead, HeapRead, HeapReadMut, HeapReadOutput, HeapReader, HeapReaderExt, heap_read_ref_as_field,
         heap_read_ref_as_field_mut,
     },
     modules::copy::{Memo, PyDeepCopy, deep_copy},

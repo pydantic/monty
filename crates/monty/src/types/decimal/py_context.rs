@@ -23,7 +23,7 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::{HashValue, identity_hash},
-    heap::{DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReadMut},
+    heap::{DropWithContext, HeapData, HeapExt, HeapId, HeapItem, HeapObjectRead, HeapReadMut, HeapReaderExt},
     py_attrs::PyAttrs,
     types::{Dict, LazyHeapSet, List, PyTrait, Tuple, Type, TypeRef, iter::collect_iterable, str::PyStr},
     value::Value,

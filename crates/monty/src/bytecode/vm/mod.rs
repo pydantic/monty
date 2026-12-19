@@ -56,7 +56,9 @@ use crate::{
     },
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
-    heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapId, HeapReadOutput, HeapReader, TrackedHeap},
+    heap::{
+        ContainsHeap, DropWithContext, Heap, HeapData, HeapId, HeapReadOutput, HeapReader, HeapReaderExt, TrackedHeap,
+    },
     heap_data::{CellValue, Closure, FunctionDefaults},
     intern::{FunctionId, Interns, StaticStrings, StringId},
     modules::{

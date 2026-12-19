@@ -105,12 +105,12 @@ impl<'a> RuntimeTags<'a> {
     /// Check that a projected ID accounts for the entire obligation of a tracked carrier.
     pub(super) fn is_sole_heap_field(&self, ty: &str, root: &str, field: &str) -> bool {
         if self.heap_id_newtypes.contains(ty) {
-            return field == format!("({root}.0: heap::HeapId)");
+            return field == format!("({root}.0: monty_heap::HeapId)");
         }
         self.unit_enums.get(ty).is_some_and(|layout| {
             layout.sole_heap_field.is_some_and(|(tag, slot)| {
                 let (variant, _) = &layout.payloads[tag];
-                field == format!("(({root} as {variant}).{slot}: heap::HeapId)")
+                field == format!("(({root} as {variant}).{slot}: monty_heap::HeapId)")
             })
         })
     }
@@ -161,7 +161,7 @@ fn heap_id_newtypes<'a>(mir: &Mir<'a>) -> HashSet<&'a str> {
         if !seen.insert(ty) {
             ambiguous.insert(ty);
         }
-        if !matches!(parameters, "_1: HeapId" | "_1: heap::HeapId") {
+        if !matches!(parameters, "_1: HeapId" | "_1: monty_heap::HeapId") {
             continue;
         }
         let [block] = &mir.blocks[body.blocks.clone()] else {
@@ -298,7 +298,7 @@ fn unit_variants(body: &str, qualified: String) -> Option<EnumLayout> {
                     part
                 };
                 all_detached &= DETACHED_FIELDS.is_match(ty);
-                if matches!(ty, "HeapId" | "heap::HeapId") && layout.sole_heap_field.is_none() {
+                if matches!(ty, "HeapId" | "monty_heap::HeapId") && layout.sole_heap_field.is_none() {
                     layout.sole_heap_field = Some((tag, slot));
                 } else {
                     other_fields_are_primitive &= PRIMITIVE_FIELD.is_match(ty);

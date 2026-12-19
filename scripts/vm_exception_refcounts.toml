@@ -7,7 +7,8 @@ calls = [
     '''heap_traits::DropGuard::<.+>::(?:new|as_parts|as_parts_mut|ctx|into_inner|into_parts)''',
     # Allocation moves the payload into owning heap storage.
     '''value::Value::allocate::<.+>''',
-    '''(?:heap::stable_heap::)?StableHeap::<heap::HeapEntry>::allocate(?:_with_slot)?''',
+    '''monty_heap::(?:Heap|HeapReader)::<(?:'_, )?HeapData>::allocate(?:_with_ptr)?''',
+    '''<monty_heap::HeapReader<'_, HeapData> as HeapReaderExt<'_>>::allocate_host_type''',
     # The iterators transfer their next element, or are exhausted into Vec.
     '''<(?:(?:args::)?ArgPosIter|(?:args::)?KwargsValuesIter) as (?:std::iter::)?Iterator>::collect::<std::vec::Vec<.+>>''',
     '''<&mut (?:(?:args::)?ArgPosIter|(?:args::)?KwargsValuesIter) as (?:std::iter::)?IntoIterator>::into_iter''',
@@ -18,8 +19,8 @@ calls = [
     # The allocation handle retains ownership while a read borrows it, or transfers it as a Value.
     '''(?:heap::)?HeapAllocation::<'_, .+>::(?:read|into_value)''',
     # Allocation moves the payload into the heap; protect_mut only lends existing storage.
-    '''(?:heap::)?HeapReader::<'_>::allocate_as::<(?:types::dict::)?Dict>''',
-    '''(?:heap::)?HeapReader::<'_>::protect_mut::<(?:(?:types::dict::)?Dict|SetStorage)>''',
+    '''<monty_heap::HeapReader<'_, HeapData> as HeapReaderExt<'_>>::allocate_as::<(?:types::dict::)?Dict>''',
+    '''<monty_heap::HeapReader<'_, HeapData> as HeapReaderExt<'_>>::protect_mut::<(?:(?:types::dict::)?Dict|SetStorage)>''',
     # These standard collections exhaust the positional iterator into the result.
     '''<&?(?:mut )?(?:args::)?ArgPosIter as (?:std::iter::)?Iterator>::collect::<(?:smallvec::)?SmallVec<\[value::Value; 2\]>>''',
 ]
