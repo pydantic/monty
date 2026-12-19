@@ -7,6 +7,8 @@
 //! and `Dict`, integral numbers become `Int`, functions and other exotic
 //! objects become `Repr`.
 
+use std::mem;
+
 use ahash::AHashMap;
 use monty_types::{
     MontyDateTime, MontyObject, NamedValues,
@@ -36,15 +38,21 @@ impl Vm<'_> {
         object_from_graph(exporter.graph, root).map_err(|err| self.internal_error(&err.to_string()))
     }
 
-    /// Imports a feed's named inputs as `globalThis` properties.
+    /// Imports a feed's named inputs into the script bindings the feed's
+    /// compile declared for them.
     pub fn import_inputs(&mut self, inputs: &NamedValues) -> RunResult<()> {
         let (graph, names) = named_values_parts(inputs);
         let mut importer = Importer::new(graph);
-        let global = self.session.realm.global;
         for (name, id) in names {
             let value = importer.value(self, *id)?;
-            let key = PropertyKey::Atom(self.session.interns.intern_str(name));
-            self.define_data(global, key, value);
+            let atom = self.session.interns.intern_str(name);
+            let (index, _) = self
+                .session
+                .script
+                .lookup(atom)
+                .expect("inputs are declared at compile");
+            let old = mem::replace(&mut self.session.script.values[index as usize], value);
+            old.drop_with(&mut self.session.heap);
         }
         Ok(())
     }

@@ -200,14 +200,25 @@ fn syntax_error() {
 }
 
 #[test]
-fn inputs_are_globals() {
+fn inputs_are_script_bindings() {
     let repl = JsRepl::new("main.js", ResourceLimits::default()).expect("session");
     let mut inputs = NamedValues::new();
     inputs.push(
         "data",
         MontyObject::list([MontyObject::int(1), MontyObject::string("x")]),
     );
-    let JsProgress::Complete { value, .. } = repl.feed("data.length + data[0]", &inputs, PrintWriter::Disabled) else {
+    inputs.push("Math", MontyObject::int(7));
+    let code = "`${data.length + data[0] + Math} ${'data' in globalThis} ${typeof globalThis.Math}`";
+    let JsProgress::Complete { repl, value } = repl.feed(code, &inputs, PrintWriter::Disabled) else {
+        panic!("feed failed");
+    };
+    assert_eq!(value, MontyObject::string("10 false object".to_owned()));
+    // they persist, can be reassigned, and a later feed's input replaces them
+    let mut inputs = NamedValues::new();
+    inputs.push("Math", MontyObject::int(1));
+    let JsProgress::Complete { value, .. } =
+        repl.feed("data = data.length; data + Math", &inputs, PrintWriter::Disabled)
+    else {
         panic!("feed failed");
     };
     assert_eq!(value, MontyObject::int(3));

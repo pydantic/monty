@@ -359,7 +359,7 @@ impl JsRepl {
         Ok(())
     }
 
-    /// Compiles and runs `code`, with `inputs` defined on `globalThis` first.
+    /// Compiles and runs `code`, with `inputs` bound first as script-scope `let`s.
     pub fn feed(mut self, code: &str, inputs: &NamedValues, print: PrintWriter<'_>) -> JsProgress {
         let script_name = self.next_script_name();
         self.session.feed_count += 1;
@@ -370,7 +370,7 @@ impl JsRepl {
         // parsing and compiling count against the feed's limits like running does
         self.session.heap.tracker.on_feed_start();
         self.session.heap.tracker.on_execution_start();
-        let compiled = match self.compile_feed(code, feed, &script_name) {
+        let compiled = match self.compile_feed(code, feed, &script_name, inputs) {
             Ok(compiled) => compiled,
             Err(error) => {
                 self.session.heap.tracker.on_execution_stop();
@@ -390,7 +390,13 @@ impl JsRepl {
 
     /// Parses and compiles one feed, checking the limits after each pass. A
     /// rejected feed leaves the script scope as it was.
-    fn compile_feed(&mut self, code: &str, feed: u32, script_name: &str) -> Result<CompiledFeed, MontyException> {
+    fn compile_feed(
+        &mut self,
+        code: &str,
+        feed: u32,
+        script_name: &str,
+        inputs: &NamedValues,
+    ) -> Result<CompiledFeed, MontyException> {
         let tracker = &self.session.heap.tracker;
         let allocator = Allocator::default();
         let (program, scoping) = parse(&allocator, code, self.session.dialect, script_name)
@@ -400,6 +406,11 @@ impl JsRepl {
             .map_err(|err| resource_exception(&err, Vec::new()))?;
         let analysis = Analysis::new(&program, scoping);
         let checkpoint = self.session.script.checkpoint();
+        // declared before compiling so the feed's references resolve to them
+        for (name, _) in inputs.iter() {
+            let atom = self.session.interns.intern_str(name);
+            self.session.script.declare(atom, false);
+        }
         let compiled = compile(
             &program,
             &analysis,
