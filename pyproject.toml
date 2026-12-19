@@ -5,6 +5,8 @@ requires-python = ">=3.11"
 
 [tool.uv.workspace]
 members = ["crates/monty-python", "crates/monty-runtime", "packages/pydantic-monty"]
+# standalone, with its own dependencies: see its pyproject.toml
+exclude = ["packages/python-version-survey"]
 
 [dependency-groups]
 dev = [
