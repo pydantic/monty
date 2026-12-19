@@ -2,4 +2,3 @@
 source: crates/monty-refcount-lint/tests/suite/findings.rs
 expression: "fixture.describe(&text, \"owned = ['Owner']\", ScanMode::WholeCrate, false)"
 ---
-
