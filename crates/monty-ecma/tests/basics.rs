@@ -212,3 +212,24 @@ fn inputs_are_globals() {
     };
     assert_eq!(value, MontyObject::int(3));
 }
+
+#[test]
+fn bytes_cross_as_uint8_array() {
+    let repl = JsRepl::new("main.js", ResourceLimits::default()).expect("session");
+    let mut inputs = NamedValues::new();
+    inputs.push("data", MontyObject::bytes(vec![1, 2, 255]));
+    let code = "[data instanceof Uint8Array, data[2], data.length].join() + ':' + data.reverse().join()";
+    let JsProgress::Complete { value, .. } = repl.feed(code, &inputs, PrintWriter::Disabled) else {
+        panic!("feed failed");
+    };
+    assert_eq!(value, MontyObject::string("true,255,3:255,2,1".to_owned()));
+    assert_eq!(eval("new Uint8Array([1, 300])"), MontyObject::bytes(vec![1, 44]));
+    assert_eq!(
+        eval("new Uint8Array([7, 8, 9]).subarray(1).buffer"),
+        MontyObject::bytes(vec![7, 8, 9])
+    );
+    assert_eq!(
+        eval("new Int16Array([-1, 2])"),
+        MontyObject::list([MontyObject::int(-1), MontyObject::int(2)])
+    );
+}

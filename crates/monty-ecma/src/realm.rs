@@ -46,6 +46,11 @@ pub(crate) struct Realm {
     /// `%AsyncFunction.prototype%`: the prototype of every async function object.
     pub async_function_prototype: HeapId,
     pub date_prototype: HeapId,
+    pub array_buffer_prototype: HeapId,
+    /// `%TypedArray%.prototype`, which every kind's prototype inherits from.
+    pub typed_array_prototype: HeapId,
+    /// Each typed array kind's prototype, in `typed_array::KINDS` order.
+    pub typed_array_prototypes: [HeapId; 9],
     /// The `jsx` function JSX elements lower to (`Opcode::LoadIntrinsic`).
     pub jsx_function: HeapId,
     /// `Fragment`: the element type of `<>…</>`.
@@ -91,8 +96,11 @@ impl Realm {
             self.date_prototype,
             self.jsx_function,
             self.jsx_fragment,
+            self.array_buffer_prototype,
+            self.typed_array_prototype,
         ]
         .into_iter()
+        .chain(self.typed_array_prototypes)
     }
 
     /// A realm whose every id is entry zero, for a session under construction:
@@ -134,6 +142,9 @@ impl Realm {
             date_prototype: zero,
             jsx_function: zero,
             jsx_fragment: zero,
+            array_buffer_prototype: zero,
+            typed_array_prototype: zero,
+            typed_array_prototypes: [zero; 9],
         }
     }
 

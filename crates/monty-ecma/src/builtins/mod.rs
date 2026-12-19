@@ -23,6 +23,7 @@ mod object;
 mod promise;
 pub(crate) mod regexp;
 mod string;
+pub(crate) mod typed_array;
 
 pub(crate) use regexp::regexp_error_message;
 use serde::{Deserialize, Serialize};
@@ -207,6 +208,50 @@ natives! {
     BooleanProtoToString => ("toString", 0, false, number::boolean_to_string),
     BooleanProtoValueOf => ("valueOf", 0, false, number::boolean_value_of),
     Symbol => ("Symbol", 0, false, number::symbol_constructor),
+    // ArrayBuffer and typed arrays
+    ArrayBuffer => ("ArrayBuffer", 1, true, typed_array::array_buffer),
+    ArrayBufferIsView => ("isView", 1, false, typed_array::array_buffer_is_view),
+    ArrayBufferProtoByteLength => ("byteLength", 0, false, typed_array::array_buffer_byte_length),
+    ArrayBufferProtoSlice => ("slice", 2, false, typed_array::array_buffer_slice),
+    Int8Array => ("Int8Array", 3, true, typed_array::int8_array),
+    Uint8Array => ("Uint8Array", 3, true, typed_array::uint8_array),
+    Uint8ClampedArray => ("Uint8ClampedArray", 3, true, typed_array::uint8_clamped_array),
+    Int16Array => ("Int16Array", 3, true, typed_array::int16_array),
+    Uint16Array => ("Uint16Array", 3, true, typed_array::uint16_array),
+    Int32Array => ("Int32Array", 3, true, typed_array::int32_array),
+    Uint32Array => ("Uint32Array", 3, true, typed_array::uint32_array),
+    Float32Array => ("Float32Array", 3, true, typed_array::float32_array),
+    Float64Array => ("Float64Array", 3, true, typed_array::float64_array),
+    TypedArrayFrom => ("from", 1, false, typed_array::from),
+    TypedArrayOf => ("of", 0, false, typed_array::of),
+    TypedArrayProtoLength => ("length", 0, false, typed_array::length),
+    TypedArrayProtoByteLength => ("byteLength", 0, false, typed_array::byte_length),
+    TypedArrayProtoByteOffset => ("byteOffset", 0, false, typed_array::byte_offset),
+    TypedArrayProtoBuffer => ("buffer", 0, false, typed_array::buffer),
+    TypedArrayProtoAt => ("at", 1, false, typed_array::at),
+    TypedArrayProtoCopyWithin => ("copyWithin", 2, false, typed_array::copy_within),
+    TypedArrayProtoEntries => ("entries", 0, false, typed_array::entries),
+    TypedArrayProtoEvery => ("every", 1, false, typed_array::every),
+    TypedArrayProtoFill => ("fill", 1, false, typed_array::fill),
+    TypedArrayProtoFilter => ("filter", 1, false, typed_array::filter),
+    TypedArrayProtoFind => ("find", 1, false, typed_array::find),
+    TypedArrayProtoFindIndex => ("findIndex", 1, false, typed_array::find_index),
+    TypedArrayProtoForEach => ("forEach", 1, false, typed_array::for_each),
+    TypedArrayProtoIncludes => ("includes", 1, false, typed_array::includes),
+    TypedArrayProtoIndexOf => ("indexOf", 1, false, typed_array::index_of),
+    TypedArrayProtoJoin => ("join", 1, false, typed_array::join),
+    TypedArrayProtoKeys => ("keys", 0, false, typed_array::keys),
+    TypedArrayProtoLastIndexOf => ("lastIndexOf", 1, false, typed_array::last_index_of),
+    TypedArrayProtoMap => ("map", 1, false, typed_array::map),
+    TypedArrayProtoReduce => ("reduce", 1, false, typed_array::reduce),
+    TypedArrayProtoReverse => ("reverse", 0, false, typed_array::reverse),
+    TypedArrayProtoSet => ("set", 1, false, typed_array::set),
+    TypedArrayProtoSlice => ("slice", 2, false, typed_array::slice),
+    TypedArrayProtoSome => ("some", 1, false, typed_array::some),
+    TypedArrayProtoSort => ("sort", 1, false, typed_array::sort),
+    TypedArrayProtoSubarray => ("subarray", 2, false, typed_array::subarray),
+    TypedArrayProtoToString => ("toString", 0, false, typed_array::to_string),
+    TypedArrayProtoValues => ("values", 0, false, typed_array::values),
     SymbolFor => ("for", 1, false, number::symbol_for),
     SymbolKeyFor => ("keyFor", 1, false, number::symbol_key_for),
     SymbolProtoToString => ("toString", 0, false, number::symbol_to_string),
@@ -431,6 +476,7 @@ pub(crate) fn create_realm(vm: &mut Vm<'_>) {
     generator::install(vm, global);
     promise::install(vm, global);
     date::install(vm, global);
+    typed_array::install(vm, global);
     math::install(vm, global);
     json::install(vm, global);
     console::install(vm, global);

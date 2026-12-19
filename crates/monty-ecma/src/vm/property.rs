@@ -132,6 +132,11 @@ impl Vm<'_> {
             (ObjectClass::BoxedString(string), PropertyKey::Atom(atom)) if *atom == StaticAtom::Length.id() => {
                 Some(JsValue::Number(string.len() as f64))
             }
+            // an index past a typed array's end reads `undefined` without consulting the prototype
+            (ObjectClass::TypedArray(view), PropertyKey::Index(index)) => Some(
+                self.typed_get(view, *index as usize)
+                    .map_or(JsValue::Undefined, JsValue::Number),
+            ),
             _ => None,
         }
     }
@@ -163,6 +168,9 @@ impl Vm<'_> {
 
     /// Whether `object` has `key` as an own property (virtual ones included).
     pub fn has_own(&self, object: &JsObject, key: PropertyKey) -> bool {
+        if let (ObjectClass::TypedArray(view), PropertyKey::Index(index)) = (&object.class, key) {
+            return (index as usize) < view.length;
+        }
         self.virtual_property(object, key).is_some()
             || object.props.contains_key(&key)
             || matches!((&object.class, key), (ObjectClass::Array | ObjectClass::Arguments | ObjectClass::BoxedString(_), PropertyKey::Atom(a)) if a == StaticAtom::Length.id())
@@ -200,6 +208,12 @@ impl Vm<'_> {
             };
         };
         let id = *id;
+        // a typed array's elements take numbers; a write past its end is dropped
+        if let (Some(view), PropertyKey::Index(index)) = (self.typed_view(id), key) {
+            let number = self.coerce_number_owned(value)?;
+            self.typed_set(&view, index as usize, number);
+            return Ok(());
+        }
         // find the property along the chain: an own data slot is written, a
         // setter anywhere is called, a read-only slot anywhere throws
         let mut current = id;
@@ -524,6 +538,7 @@ impl Vm<'_> {
                 );
             }
             ObjectClass::BoxedString(string) => indices.extend(0..index_u32(string.len())),
+            ObjectClass::TypedArray(view) => indices.extend(0..index_u32(view.length)),
             _ => {}
         }
         for (key, slot) in &object.props {
@@ -895,17 +910,23 @@ impl Vm<'_> {
         let step = match self.object(id).map(|o| &o.class) {
             Some(ObjectClass::ArrayIterator { array, index, kind }) => {
                 let (array, index, kind) = (*array, *index, *kind);
-                let len = self.object(array).map_or(0, |o| o.elements.len());
+                let view = self.typed_view(array);
+                let len = view.map_or_else(|| self.object(array).map_or(0, |o| o.elements.len()), |v| v.length);
                 if index as usize >= len {
                     None
                 } else {
-                    let element = self.object(array).and_then(|o| o.elements.get(index as usize)).map_or(
-                        JsValue::Undefined,
-                        |v| match v {
-                            JsValue::Hole => JsValue::Undefined,
-                            other => other.clone_with_heap(&self.session.heap),
-                        },
-                    );
+                    let element = match &view {
+                        Some(view) => self
+                            .typed_get(view, index as usize)
+                            .map_or(JsValue::Undefined, JsValue::Number),
+                        None => self.object(array).and_then(|o| o.elements.get(index as usize)).map_or(
+                            JsValue::Undefined,
+                            |v| match v {
+                                JsValue::Hole => JsValue::Undefined,
+                                other => other.clone_with_heap(&self.session.heap),
+                            },
+                        ),
+                    };
                     let value = match kind {
                         IterKind::Values => element,
                         IterKind::Keys => {

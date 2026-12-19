@@ -468,7 +468,7 @@ fn idle_session_survives_a_dump_and_load() {
     child.create_repl();
     child.feed_complete("let total = 40; const re = /a(b)/; class Pt { constructor(x) { this.x = x; } } const pts = [new Pt(1), new Pt(2)];");
     child.feed_complete("function* gen() { yield total; } const g = gen(); const m = new Map([[1, 'one']]);");
-    child.feed_complete("const tag = Symbol.for('app.tag');");
+    child.feed_complete("const tag = Symbol.for('app.tag'); const u8 = new Uint8Array([1, 2, 3, 4]); const u16 = new Uint16Array(u8.buffer, 2);");
     let state = dump(&mut child);
     drop(child);
 
@@ -480,6 +480,11 @@ fn idle_session_survives_a_dump_and_load() {
     assert_eq!(
         fresh.feed_complete("re.exec('xab')[1] + pts.map((p) => p.x).join() + g.next().value + m.get(1)"),
         MontyObject::string("b1,242one".to_owned())
+    );
+    // views still share their buffer after a load
+    assert_eq!(
+        fresh.feed_complete("u8[2] = 0; u8[3] = 1; u16[0]"),
+        MontyObject::int(256)
     );
     // the registry is rebuilt from the loaded symbols
     assert_eq!(

@@ -303,6 +303,42 @@ pub(crate) enum ObjectClass {
     Coroutine(Box<Coroutine>),
     /// A `Date`: milliseconds since the epoch, `NaN` when invalid.
     Date(f64),
+    /// An `ArrayBuffer`'s bytes.
+    ArrayBuffer(Box<ByteBuffer>),
+    /// A typed array: a view of a buffer.
+    TypedArray(TypedArrayView),
+}
+
+/// The storage of an `ArrayBuffer`.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct ByteBuffer {
+    #[serde(with = "serde_bytes")]
+    pub bytes: Vec<u8>,
+}
+
+/// A typed array's window onto its buffer (an owned reference).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub(crate) struct TypedArrayView {
+    pub kind: ElementKind,
+    pub buffer: HeapId,
+    /// Byte offset of element 0 in the buffer.
+    pub offset: usize,
+    /// Length in elements.
+    pub length: usize,
+}
+
+/// The element type of a typed array.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum ElementKind {
+    Int8,
+    Uint8,
+    Uint8Clamped,
+    Int16,
+    Uint16,
+    Int32,
+    Uint32,
+    Float32,
+    Float64,
 }
 
 /// A promise's settlement state and whether a rejection has a handler.
@@ -646,6 +682,7 @@ impl ObjectClass {
         match self {
             Self::Function(function) => function.for_each_child(on_child),
             Self::ArrayIterator { array, .. } => on_child(*array),
+            Self::TypedArray(view) => on_child(view.buffer),
             Self::MapIterator { map, .. } => on_child(*map),
             Self::RegExpStringIterator { regexp, .. } => on_child(*regexp),
             Self::Generator(state) => state.for_each_child(on_child),
@@ -665,6 +702,7 @@ impl ObjectClass {
         match self {
             Self::Function(function) => function.dec_ref_ids(stack),
             Self::ArrayIterator { array, .. } => stack.push(*array),
+            Self::TypedArray(view) => stack.push(view.buffer),
             Self::MapIterator { map, .. } => stack.push(*map),
             Self::RegExpStringIterator { regexp, .. } => stack.push(*regexp),
             Self::Generator(state) => state.dec_ref_ids(stack),

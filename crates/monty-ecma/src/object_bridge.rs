@@ -16,7 +16,7 @@ use monty_types::{
 use crate::{
     builtins::date,
     error::RunResult,
-    heap::{HeapId, ObjectClass, PropertyKey},
+    heap::{ElementKind, HeapId, ObjectClass, PropertyKey},
     intern::StaticAtom,
     repl::{error_exc_type, exc_type_to_kind},
     string::JsString,
@@ -105,6 +105,13 @@ impl Exporter {
             ObjectClass::Map(_) => Kind::Map,
             ObjectClass::Set(_) => Kind::Set,
             ObjectClass::Date(t) => Kind::Date(*t),
+            ObjectClass::ArrayBuffer(data) => Kind::Bytes(data.bytes.clone()),
+            ObjectClass::TypedArray(view) if matches!(view.kind, ElementKind::Uint8 | ElementKind::Uint8Clamped) => {
+                Kind::Bytes(vm.typed_bytes(view))
+            }
+            ObjectClass::TypedArray(view) => {
+                Kind::Numbers((0..view.length).filter_map(|i| vm.typed_get(view, i)).collect())
+            }
             _ => Kind::Other,
         });
         let node = match class_kind {
@@ -192,6 +199,11 @@ impl Exporter {
                 Some(datetime) => MontyNode::DateTime(datetime),
                 None => MontyNode::Repr(date::inspect_value(t)),
             },
+            Some(Kind::Bytes(bytes)) => MontyNode::Bytes(bytes),
+            Some(Kind::Numbers(numbers)) => {
+                let items = numbers.into_iter().map(|n| self.graph.push(number_node(n))).collect();
+                MontyNode::List(items)
+            }
             Some(Kind::Other) | None => MontyNode::Repr(vm.inspect_short(&JsValue::Ref(id))?),
         };
         let node_id = self.graph.push(node);
@@ -212,6 +224,10 @@ enum Kind {
     BoxedString(JsString),
     /// A `Date`, exported as a UTC datetime.
     Date(f64),
+    /// An `ArrayBuffer`, `Uint8Array` or `Uint8ClampedArray`, exported as bytes.
+    Bytes(Vec<u8>),
+    /// Any other typed array, exported as a list of numbers.
+    Numbers(Vec<f64>),
     Other,
 }
 
@@ -273,8 +289,8 @@ impl<'g> Importer<'g> {
             MontyNode::Float(f) => JsValue::Number(*f),
             MontyNode::String(s) | MontyNode::Path(s) => vm.alloc_string(JsString::from(s.as_str()))?,
             MontyNode::Bytes(bytes) => {
-                let items = bytes.iter().map(|b| JsValue::Number(f64::from(*b))).collect();
-                let array = vm.new_array(items)?;
+                vm.tracker().check_allocation(bytes.len())?;
+                let array = vm.new_typed_array(ElementKind::Uint8, bytes.clone());
                 self.remember(id, array)
             }
             MontyNode::List(items)

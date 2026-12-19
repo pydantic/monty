@@ -185,6 +185,13 @@ impl Vm<'_> {
             }
             ObjectClass::Promise(_) => (self.ordinary_prefix(id), ["{", "}"], false, false),
             ObjectClass::Date(t) => (date::inspect_value(*t), ["{", "}"], false, false),
+            ObjectClass::ArrayBuffer(_) => (self.ordinary_prefix(id), ["{", "}"], false, false),
+            ObjectClass::TypedArray(view) => (
+                format!("{}({})", view.kind.name(), view.length),
+                ["[", "]"],
+                true,
+                false,
+            ),
             ObjectClass::Ordinary => (self.ordinary_prefix(id), ["{", "}"], false, false),
         };
         // a regexp or date without extra properties prints whole at any depth, like a primitive
@@ -214,16 +221,21 @@ impl Vm<'_> {
         let mut shown_keys: Vec<PropertyKey> = Vec::new();
         self.format_collection(ctx, id, depth, &mut output)?;
         self.format_promise_state(ctx, id, depth, &mut output)?;
+        self.format_buffer(id, &mut output);
         if is_array {
-            let len = self.object(id).map_or(0, |o| o.elements.len());
+            let view = self.typed_view(id);
+            let len = view.map_or_else(|| self.object(id).map_or(0, |o| o.elements.len()), |v| v.length);
             let shown = len.min(MAX_ARRAY_LENGTH);
             let mut holes = 0usize;
             for index in 0..shown {
                 self.tracker().check_memory_time_every(index)?;
-                let element = self
-                    .object(id)
-                    .and_then(|o| o.elements.get(index))
-                    .map_or(JsValue::Hole, |v| v.clone_with_heap(&self.session.heap));
+                let element = match &view {
+                    Some(view) => self.typed_get(view, index).map_or(JsValue::Hole, JsValue::Number),
+                    None => self
+                        .object(id)
+                        .and_then(|o| o.elements.get(index))
+                        .map_or(JsValue::Hole, |v| v.clone_with_heap(&self.session.heap)),
+                };
                 if element == JsValue::Hole {
                     holes += 1;
                     continue;
@@ -528,12 +540,35 @@ impl Vm<'_> {
     /// constructor's name: `Foo { … }` or `[Object: null prototype] { … }`.
     /// Whether formatting `id` would print no entries: no shown property, no
     /// element and no collection entry.
+    /// An `ArrayBuffer`'s contents and length, as Node shows them.
+    fn format_buffer(&self, id: HeapId, output: &mut Vec<String>) {
+        let Some(ObjectClass::ArrayBuffer(data)) = self.object(id).map(|o| &o.class) else {
+            return;
+        };
+        let shown: Vec<String> = data
+            .bytes
+            .iter()
+            .take(MAX_ARRAY_LENGTH)
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let more = data.bytes.len().saturating_sub(MAX_ARRAY_LENGTH);
+        let rest = if more > 0 {
+            format!(" ... {more} more byte{}", if more == 1 { "" } else { "s" })
+        } else {
+            String::new()
+        };
+        output.push(format!("[Uint8Contents]: <{}{rest}>", shown.join(" ")));
+        output.push(format!("[byteLength]: {}", data.bytes.len()));
+    }
+
     fn nothing_to_show(&self, id: HeapId, is_array: bool, show_hidden: bool) -> bool {
         let Some(object) = self.object(id) else {
             return true;
         };
         let entries = match &object.class {
             ObjectClass::Map(data) | ObjectClass::Set(data) => data.live,
+            ObjectClass::TypedArray(view) => view.length,
+            ObjectClass::ArrayBuffer(_) => 1,
             _ if is_array => object.elements.len(),
             _ => 0,
         };

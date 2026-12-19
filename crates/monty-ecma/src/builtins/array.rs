@@ -674,7 +674,7 @@ fn require_comparator(vm: &mut Vm<'_>, comparator: &JsValue) -> RunResult<()> {
 
 /// A stable sort that tolerates a comparator that throws (the items are
 /// returned to the array either way).
-fn merge_sort(vm: &mut Vm<'_>, items: Vec<JsValue>, comparator: &JsValue) -> RunResult<Vec<JsValue>> {
+pub(crate) fn merge_sort(vm: &mut Vm<'_>, items: Vec<JsValue>, comparator: &JsValue) -> RunResult<Vec<JsValue>> {
     if items.len() <= 1 {
         return Ok(items);
     }
