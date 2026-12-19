@@ -12,7 +12,7 @@ The engine is young: the subset it runs and every divergence from Node are liste
 
 ## Running JavaScript
 
-Pick the language when creating the pool.
+Pick the language when creating the [`Monty`][pydantic_monty.Monty] pool.
 Every session of that pool feeds JavaScript, and its default script name is `main.js`.
 
 === "Python"
@@ -47,8 +47,9 @@ explicitly.
 
 ## Host functions and values
 
-An undeclared name that the snippet calls is a host function: the feed suspends with a `FunctionCall`, and the
-host's return value becomes the call's result, exactly as for Python (see [Host Functions](host-functions.md)).
+An undeclared name that the snippet calls is a host function, given in
+[`feed_run()`][pydantic_monty.MontySession.feed_run]'s `external_lookup`: the feed suspends with a `FunctionCall`,
+and the host's return value becomes the call's result, exactly as for Python (see [Host Functions](host-functions.md)).
 A host function's return value is the call's result; one that returns a future (a coroutine under
 [`AsyncMonty`][pydantic_monty.AsyncMonty], a promise in TypeScript) gives the snippet a promise instead, so
 `await load("users")` works whether the host answers now or later.
@@ -90,7 +91,7 @@ The mapping, and what it loses, is in [the limitations page](limitations/javascr
 
 A pool created with `language='typescript'` runs the same worker on TypeScript source: types are erased before the
 code runs, with no type checking.
-Sessions default to the script name `main.ts`, and it is the script name's extension that selects the dialect, so a
+Sessions default to the script name `main.ts` (set another with [`checkout()`][pydantic_monty.Monty.checkout]'s `script_name`), and it is the script name's extension that selects the dialect, so a
 JavaScript pool runs a `.ts` session too.
 The engine accepts the erasable syntax Node's own type stripping accepts (annotations, interfaces, type aliases,
 generics, `as`, `satisfies`, `!`, `declare`, type-only imports) and rejects, with Node's messages, the constructs that
@@ -251,8 +252,7 @@ Bare package specifiers are not resolved, so a dependency has to be bundled or c
 
 ## Limits, clocks and snapshots
 
-[Resource limits](resource-limits.md) apply unchanged: memory, feed and turn durations, recursion depth and
-suspensions.
+[Resource limits](resource-limits.md) apply: memory, feed and turn durations, recursion depth and suspensions, on the wall clock only.
 A `Date` reads the session's `OsPolicy` clock and zone, and `Math.random` its entropy policy, so a fixed clock or
 seed makes a JavaScript session reproducible in the same way as a Python one.
 [Snapshots](snapshots.md) capture idle and suspended JavaScript sessions too.

@@ -16,6 +16,7 @@ matters is in the interpreter's own heap.
 
 Both come from `dump()` and are opaque bytes.
 Using the wrong loader for a dump's kind raises, and both loaders are valid only on a fresh session, before any feed.
+A dump from a [JavaScript session](javascript-sandbox.md) loads only into a JavaScript pool, and a Python dump only into a Python pool.
 
 ## Snapshot trust
 

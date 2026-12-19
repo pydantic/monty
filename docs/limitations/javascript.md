@@ -1,9 +1,7 @@
 # JavaScript sandbox
 
-The `monty-js` worker runs JavaScript on Monty's own engine (`monty-ecma`), behind the same protocol as the Python
-worker.
-Its reference is Node 25 running the same code as an ES module; this page records where the engine behaves
-differently.
+The `monty-js` worker runs JavaScript on Monty's own engine (`monty-ecma`), behind the same protocol as the Python worker.
+Its reference is the current Node release, which CI runs, executing the same code as an ES module; this page records where the engine behaves differently.
 The engine is at an early stage, so most entries are features that are not implemented at all.
 
 ## Execution model
@@ -14,21 +12,41 @@ The engine is at an early stage, so most entries are features that are not imple
 - Top-level `var` and function declarations become `globalThis` properties, and top-level `let`, `const` and `class`
     bindings persist across feeds in a session-wide scope; a later feed may redeclare one, which replaces the binding
     instead of raising the `SyntaxError` a module would.
+- A feed's inputs are bound as `let` bindings in that scope, not as `globalThis` properties, so later feeds see them
+    and the snippet may assign to them.
+- `eval` is not defined (`ReferenceError`), and `Function()` and `new Function` throw an `EvalError`.
 - The completion value of the last top-level expression statement is the feed's result, as a REPL would report it.
 - Syntax errors carry oxc's wording (`Unexpected token`) rather than V8's, and the `SyntaxError` names the whole
     feed.
-- A feed whose estimated nesting (brackets, prefix and binary operator chains, arrows, conditionals, `else if`
-    chains, template holes, member chains) exceeds 500 levels is rejected with `SyntaxError: Source is too deeply nested` before parsing, since the parser and compiler recurse on the native stack; the estimate overcounts, so a
-    convoluted source can be rejected well under that. `JsRepl::check_source` applies the same test for hosts.
+- A feed whose estimated nesting (brackets, prefix and binary operator chains, arrows, conditionals, template holes,
+    member chains) exceeds 500 levels is rejected with `SyntaxError: Source is too deeply nested` before parsing,
+    since the parser and compiler recurse on the native stack. `JsRepl::check_source` applies the same test for hosts.
+    The estimate is lexical, so some deep sources pass it (very long `else if` chains, long runs of unary operators,
+    nesting inside what looks like a regex literal) and overflow the worker's stack: the worker ends and the pool
+    replaces it.
+- Compiler limits, each a `SyntaxError` with no source position: a loop or `if` body over 32 KiB of bytecode (about
+    2,500 simple statements, `jump offset out of range`), more than 255 arguments in one call or children in one JSX
+    element (`too many arguments (at most 255)`), more than 253 substitutions in a tagged template, and more than
+    65,536 constants or variables in one function.
+- Strings used as property keys at run time (`o['k' + i]`, `JSON.parse` of an object, a host `dict`'s keys) are
+    interned for the rest of the session and never freed; they count against `max_memory`.
 - Builtins that walk a structure recursively stop with `RangeError: Maximum call stack size exceeded` instead of
     overflowing: `JSON.stringify` and `JSON.parse` beyond 512 levels, and chains of builtins calling each other
     (`String` of arrays nested 200 deep, a `toString` that stringifies its own object); a value nested more than 1000
     levels cannot be sent to the host (`RangeError: value is nested too deeply to send to the host`), and a host
     value nested more than 1000 levels is refused the same way (`RangeError: value from the host is nested too deeply`).
     `Array.prototype.flat` walks any depth.
+    Some paths still recurse without a limit and overflow the worker's stack, ending the worker: calling a chain of
+    tens of thousands of `bind` results, a `JSON.parse` reviver that grafts a deeply nested value into the result,
+    and a `toJSON` or replacer that calls `JSON.stringify` (or `renderToString`) on deep values from inside one.
+- The memory and time limits end the feed with `MemoryError` or `TimeoutError`, the Python names, and the snippet
+    cannot catch them; only the recursion limit is a catchable `RangeError: Maximum call stack size exceeded`.
 - An uncaught throw ends the feed with the thrown error's nearest builtin class (`Error`, `TypeError`, `RangeError`,
     `ReferenceError`, `SyntaxError`, `EvalError`, `URIError`, `AggregateError`) and its `message`; a thrown non-error
     value is reported as `Error` with the message `Uncaught <value>`.
+    An error whose `name` is not its class's (`class MyError extends Error { name = 'MyError' }`) reports that name
+    at the start of the message: `Error: MyError: boom`.
+- A synchronous uncaught throw ends the feed at once; Node first runs the microtasks already queued.
 - Stack traces (`Error.prototype.stack`) use V8's `    at name (file:line:column)` shape with the feed's script name
     (or the module's path) as the file, and show at most ten frames.
 
@@ -58,14 +76,13 @@ mounts, so modules live under a [mount](../filesystem.md); there is no other mod
 
 ## Language features not implemented
 
-Each of these is a `SyntaxError` at compile time naming the feature (`generators is not supported`):
+Each of these is a `SyntaxError` at compile time naming the feature (`private fields is not supported`):
 
 - Private fields and methods (`#x`), `accessor` properties, decorators
 - `super()` inside an arrow function in a derived constructor
 - A computed key before a rest element in an object pattern (`const { [k]: a, ...rest } = o`)
 - `for await` and async generators (`async function*`)
 - `BigInt` literals; the `BigInt` global exists so feature checks work, but calling it throws a `TypeError`
-- Tagged templates
 - `using` declarations
 
 Generators (`function*`, `yield`, `yield*`, generator methods) and async functions (`async function`, async
@@ -88,11 +105,8 @@ Within classes:
 
 - A computed field key (`[expr] = value`) is evaluated when each instance is initialized rather than once when
     the class is defined.
-- `super.x` reads a getter with the home object's prototype as its receiver rather than the current `this`;
-    `super.x = v` is not supported.
+- `super.x` reads a getter with the home object's prototype as its receiver rather than the current `this`.
 - `Symbol.hasInstance` is not consulted by `instanceof`.
-
-`eval` and `new Function` are not available (`Function()` throws an `EvalError`).
 
 ## TypeScript and JSX
 
@@ -111,7 +125,8 @@ under Node.
 - `export as namespace X` is reported as `SyntaxError: Unexpected token 'export'`, as Node does.
 - Decorators and `accessor` fields are unsupported in both dialects; Node reports them as a plain `SyntaxError`.
 - JSX elements lower to calls of the realm's `jsx` function with the classic shape `jsx(type, props, ...children)`;
-    the `jsx`, `Fragment` and `renderToString` globals are also callable directly. A script-level `jsx` binding does
+    the `jsx`, `Fragment` and `renderToString` globals are also callable directly. They exist in every dialect,
+    plain JavaScript included, so a host function with one of those names is never asked for. A script-level `jsx` binding does
     not change how elements compile, and `/** @jsx */` pragma comments are ignored. `jsx` is not a constructor.
 - JSX text follows the usual whitespace rules (lines trimmed and joined with a space, blank lines dropped) and
     decodes HTML entities; spread children (`{...xs}`) are not supported.
@@ -135,11 +150,11 @@ Available: `globalThis`, `undefined`, `NaN`, `Infinity`, `parseInt`, `parseFloat
 (`log`, `info`, `debug` to stdout; `error`, `warn` to stderr), `Object`, `Function.prototype` (`call`, `apply`,
 `bind`, `toString`), `Array`, `String`, `Number`, `Boolean`, `Symbol` (with the well-known symbols), `Map`, `Set`,
 `WeakMap`, `WeakSet`, `RegExp`, `Promise`, `queueMicrotask`, `setTimeout`/`setInterval`/`setImmediate` and their
-`clear*` counterparts, `Date`, `Math`, `JSON`, the `Error` family, `ArrayBuffer`, the typed arrays (`Int8Array`,
+`clear*` counterparts, `Date`, `Math`, `JSON`, `Iterator` (with the iterator helpers), the `Error` family, `ArrayBuffer`, the typed arrays (`Int8Array`,
 `Uint8Array`, `Uint8ClampedArray`, `Int16Array`, `Uint16Array`, `Int32Array`, `Uint32Array`, `Float32Array`,
 `Float64Array`), `TextEncoder` and `TextDecoder`.
 
-Not available: `WeakRef`, `FinalizationRegistry`, `Proxy`, `Reflect`, `DataView`, `SharedArrayBuffer`,
+Not available: `eval`, `WeakRef`, `FinalizationRegistry`, `Proxy`, `Reflect`, `DataView`, `SharedArrayBuffer`,
 `BigInt64Array`/`BigUint64Array`, `Float16Array`, `structuredClone`, `encodeURIComponent` and its relatives, `atob`/`btoa`,
 `URL`, `Intl`, `Atomics`, `MessageChannel`, `globalThis.process` and every Node module.
 
@@ -178,9 +193,6 @@ Differences within the available builtins:
 - A `Map` or `Set` keeps a tombstone for each deleted entry until it is cleared, so a collection with heavy
     insert/delete churn uses memory proportional to the insertions, within the memory limit.
 
-- `Object.freeze` on an array moves its elements into named properties to make them read-only; the array keeps
-    reporting `Array.isArray(a) === true` and `a.length`, but later `push` calls append to a separate element store.
-
 - Arrays are always dense: assigning an index more than 1 048 576 past the end throws a `RangeError`
     ("Array index too sparse") instead of creating a sparse array, and `length` can grow by at most that much at once.
 
@@ -194,8 +206,20 @@ Differences within the available builtins:
     (`{}`, `null`, an identifier) and falls back to `(intermediate value)` for other expressions; V8 prints the full
     source text.
 
-- `Symbol.toPrimitive` is consulted, but `Symbol.toStringTag`, `Symbol.hasInstance`, `Symbol.species`,
-    `Symbol.isConcatSpreadable` and `Symbol.unscopables` have no effect.
+- `Symbol.hasInstance` and `Symbol.species` are not consulted; `Iterator.prototype` has no `Symbol.toStringTag`, and
+    its `constructor` cannot be assigned.
+
+- Array methods called on an array-like (`Array.prototype.map.call({ length: 2, 0: 'a', 1: 'b' }, f)`) work on a copy,
+    so the callback's third argument is that copy rather than the object.
+
+- `Number.prototype.toLocaleString` ignores its locale and options: it always groups by three with a comma and
+    rounds to three fraction digits, as `en-US` does.
+
+- `Error.captureStackTrace(target)` sets `target.stack` to `name: message` with no frames.
+
+- `Math` functions computed in Rust (`Math.atanh` and others) can differ from V8 in the last bit.
+
+- `Array.prototype.shift` and `delete` of an object property take time proportional to the size of the array or object.
 
 - `Math.random()` is a session-local xorshift generator seeded on the first draw from `OsPolicy.random_start`: OS
     entropy for `System`, and for `CallHost` too (the sandbox does not ask the host for entropy); a `Seed` gives a
@@ -218,9 +242,8 @@ Differences within the available builtins:
     computed-key position is the empty string.
 
 - `console.log` follows Node's `util.inspect` with its defaults (depth 2, 100 array items, 10 000 string
-    characters, 80-column line breaking) and `%s %d %i %f %j %o %O %c %%` directives; colours, `Map`/`Set`/class
-    instances (which do not exist), `Proxy` and `WeakMap` output are not reproduced, and a boxed `Symbol` prints as
-    `[Symbol: Symbol(x)]`.
+    characters, 80-column line breaking) and `%s %d %i %f %j %o %O %c %%` directives; colours are not reproduced, and a
+    boxed `Symbol` prints as `[Symbol: Symbol(x)]`.
 
 - `JSON.parse` reports V8's messages and positions; a quoted preview of the input shows the whole text up to 40
     characters, else a 20-character window around the error.
@@ -243,6 +266,8 @@ both directions:
 | `ArrayBuffer`, `Uint8Array`, `Uint8ClampedArray` | `bytes` (a view's own bytes)                                        |
 | other typed arrays                               | `list` of numbers                                                   |
 | plain object                                     | `dict` with `str` keys, own enumerable properties, insertion order  |
+| `Map`                                            | `dict`                                                              |
+| `Set`                                            | `set`                                                               |
 | `Error`                                          | exception of the nearest builtin class with its `message`           |
 | boxed primitive                                  | the primitive                                                       |
 | `Date`                                           | an aware `datetime` in UTC (`Invalid Date` becomes a `repr` string) |
@@ -272,6 +297,19 @@ Differences from the Python worker:
     suspend while the builtin is on the native stack. Promise reactions, `await` continuations and timer callbacks
     run from the dispatch loop and can suspend. Prefer `await` on host functions that return futures.
 - Host objects (`object_id` on a call or lookup) and eager awaits are not produced.
+
+## Pools and options
+
+- The script name's extension picks the dialect, not the pool's `language`: `Monty(language='typescript')` with
+    `script_name='job-123'` runs JavaScript. The language only picks the worker binary and the default script name, so
+    a `language='javascript'` pool pointed at a `monty` binary runs the snippet as Python.
+- Remote and WASM pools run Python only: a remote server picks its own worker, and the WASM worker has no
+    JavaScript engine.
+- A JavaScript session ignores `external_modules`, `type_check_stubs`, `skip_type_check` and `cwd`, and its OS
+    handler is asked only for the clock and module reads; `type_check=True` and the CPU execution clock are refused.
+- Timers run on a virtual clock, so `max_total_sleep_secs` has nothing to limit.
+
+## Snapshots
 
 Dumps (`Dump`/`Load`) capture an idle session or a feed suspended on the host, including parked generators,
 promises and timers; the format is the sandbox's own (`MONTYJS` magic, a CBOR body) and is not readable by the

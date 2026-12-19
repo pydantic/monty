@@ -114,8 +114,9 @@ A request arriving mid-build waits for it.
 
 `monty-js` is the [JavaScript sandbox](javascript-sandbox.md)'s binary, from the `pydantic-monty-js-runtime` wheel
 (the `pydantic-monty[js]` extra) or the npm platform packages.
-It runs a file or a snippet the way `node` does, with the same limit flags as `monty`; the extension picks the
-dialect (`.js`, `.jsx`, `.ts`, `.tsx`) and `--language typescript` strips types from a snippet:
+It runs a file or a snippet the way `node` does.
+The extension picks the dialect (`.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts`, `.tsx`), and `--language typescript` strips types from a snippet.
+Its limit flags are `--max-memory` (in bytes), `--max-feed-duration` (in seconds) and `--max-recursion-depth`:
 
 ```bash
 monty-js main.js

@@ -1195,6 +1195,11 @@ where they are. Change one and you must change all of them:
     `crates/monty-js/ts/pool.ts`, the `monty-pool` README, `docs/resource-limits.md`, `docs/security/architecture.md` and `docs/quickstart/`.
 - **Mount modes and their defaults** — `limitations/filesystem.md`, `docs/filesystem.md`,
     the `MountDir` docstrings in `_monty.pyi` and `crates/monty-js/ts/mount.ts`.
+- **The JavaScript dialect each extension selects** — `Language::from_extension` and `monty-ecma`'s `dialect.rs`
+    (authoritative), `limitations/javascript.md`, `docs/javascript-sandbox.md` and `docs/cli.md`.
+- **`MONTY_JS_BIN`** — `_binary.py`, `crates/monty-js/ts/binary.ts`, `docs/javascript-sandbox.md` and `docs/cli.md`.
+- **The JavaScript engine's structural caps** (500 levels of source nesting, 512 of `JSON`, 200 nested native calls,
+    1,048,576 sparse array slots) — `limitations/javascript.md` (authoritative) and `docs/resource-limits.md`.
 
 ### Reviewer Notes
 

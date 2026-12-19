@@ -37,9 +37,7 @@ npm install @pydantic/monty  # JavaScript / TypeScript
 cargo add monty              # Rust
 ```
 
-Monty runs Python by default, and JavaScript or TypeScript with `Monty(language='javascript')` / `Monty.create({ language: 'typescript' })`
-(Python needs the `pydantic-monty[js]` extra); see the
-[JavaScript sandbox](https://pydantic.dev/docs/monty/javascript-sandbox/) page.
+Monty runs Python by default, and JavaScript or TypeScript with `Monty(language='javascript')` / `Monty.create({ language: 'typescript' })` (Python needs the `pydantic-monty[js]` extra); see the [JavaScript sandbox](https://pydantic.dev/docs/monty/javascript-sandbox/) page.
 
 [Agent Sandboxes](https://pydantic.dev/logfire/agent-sandboxes) runs the same workers in Pydantic Logfire, with every run
 traced.
