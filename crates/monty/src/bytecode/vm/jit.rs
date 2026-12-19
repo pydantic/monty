@@ -3,6 +3,8 @@
 //! See [`crate::jit`] for the design. This is the only code that moves values between the
 //! interpreter's boxed [`Value`]s and the scratch array native code works on.
 
+#![expect(unsafe_code)]
+
 use std::{mem, ptr};
 
 use monty_types::{BuiltinsFunctions, ResourceError, ResourceTracker};
@@ -17,7 +19,7 @@ use crate::{
         self, Compiled, FUEL, Iterating, Kind, MAX_NATIVE_DEPTH, Materialize, Observed, POLL_INTERVAL, Query, Region,
         Request, SlotKind, SlotRef, Ty, type_tag,
     },
-    types::{Range, RangeIterator, Tuple, Type, sequence::SequenceItems, tuple::TupleVec},
+    types::{HeapStr, Range, RangeIterator, Tuple, Type, sequence::SequenceItems, tuple::TupleVec},
     value::Value,
 };
 
@@ -74,8 +76,7 @@ impl VM<'_> {
             return;
         }
         let exit = compiled.run(&mut scratch);
-        self.apply_scratch(&compiled, &scratch);
-        self.push_exit_stack(&compiled.exits[exit].stack, &scratch);
+        self.apply_scratch(&compiled, exit, &scratch);
         self.current_frame.ip = compiled.exits[exit].resume;
 
         let back_edges = FUEL - scratch[Compiled::FUEL];
@@ -99,6 +100,7 @@ impl VM<'_> {
                 Some(Value::Float(_)) => Observed::Typed(Ty::Float),
                 Some(Value::Bool(_)) => Observed::Typed(Ty::Bool),
                 Some(Value::None) => Observed::Typed(Ty::None),
+                Some(value) if self.ascii_str(value).is_some() => Observed::Typed(Ty::Str),
                 Some(Value::Ref(id)) => match self.sequence_items(*id) {
                     Some(items) => Observed::Sequence(items.first().and_then(value_type)),
                     None => Observed::Other,
@@ -110,6 +112,7 @@ impl VM<'_> {
                 Some(Value::Undefined) => match self.builtin_for_name(name) {
                     Some(Value::Builtin(Builtins::Type(Type::Range))) => Observed::BuiltinRange,
                     Some(Value::Builtin(Builtins::Function(BuiltinsFunctions::Len))) => Observed::BuiltinLen,
+                    Some(Value::Builtin(Builtins::Function(BuiltinsFunctions::Ord))) => Observed::BuiltinOrd,
                     _ => Observed::Other,
                 },
                 _ => Observed::Other,
@@ -121,7 +124,22 @@ impl VM<'_> {
         match slot {
             SlotRef::Local(slot) => self.stack.get(self.current_frame.stack_base() + usize::from(slot)),
             SlotRef::Global(slot) => self.globals.get(usize::from(slot)),
+            SlotRef::Const(function, index) => {
+                let code = function.map_or(self.current_frame.code, |id| &self.interns.get_function(id).code);
+                code.constants().get(usize::from(index))
+            }
         }
+    }
+
+    /// The contents of an ASCII string value; each representation caches whether it is ASCII.
+    fn ascii_str<'a>(&'a self, value: &'a Value) -> Option<&'a str> {
+        let ascii = match value {
+            Value::InternString(id) => self.interns.str_is_ascii(*id),
+            Value::InlineString(text) => text.is_ascii(),
+            Value::Ref(_) => value.get_as::<HeapStr>(self.heap).is_some_and(HeapStr::is_ascii),
+            _ => false,
+        };
+        if ascii { value.as_str(self) } else { None }
     }
 
     /// Returns what the iterator on top of the operand stack iterates, with the three
@@ -144,6 +162,15 @@ impl VM<'_> {
                 (iter.list_id(), iter.native_index())
             }
             HeapReadOutput::TupleIterator(iter) => iter.get(self.heap).native_state(),
+            HeapReadOutput::StringIterator(iter) => {
+                return match iter.get(self.heap).native_suffix(self) {
+                    Some(text) => {
+                        let (address, len) = slice_words(text.as_bytes());
+                        (Iterating::Str, [0, len, address])
+                    }
+                    None => other,
+                };
+            }
             _ => return other,
         };
         match (self.sequence_items(sequence), i64::try_from(index)) {
@@ -188,6 +215,11 @@ impl VM<'_> {
                     return false;
                 };
                 (scratch[word], scratch[word + 1]) = slice_words(items);
+            } else if let (SlotKind::Typed(Ty::Str), true) = (info.kind, info.live_in) {
+                let Some(text) = self.slot_value(info.slot).and_then(|value| self.ascii_str(value)) else {
+                    return false;
+                };
+                (scratch[word], scratch[word + 2]) = slice_words(text.as_bytes());
             } else if info.live_in {
                 scratch[word] = match (self.slot_value(info.slot), info.kind) {
                     (Some(Value::Int(value)), SlotKind::Typed(Ty::Int)) => *value,
@@ -217,24 +249,44 @@ impl VM<'_> {
         true
     }
 
-    /// Copies what native code changed back into the frame, the globals and the range iterator.
-    fn apply_scratch(&mut self, compiled: &Compiled, scratch: &[i64]) {
+    /// Copies what native code changed back into the frame, the globals and the iterator, then
+    /// pushes the operand-stack values of the exit taken.
+    ///
+    /// Every new value is built before any slot is replaced: a string native code holds may
+    /// borrow from the old value of a slot this writes.
+    fn apply_scratch(&mut self, compiled: &Compiled, exit: usize, scratch: &[i64]) {
+        let mut stored: SmallVec<[(SlotRef, Value); 8]> = SmallVec::new();
         for (index, info) in compiled.slots.iter().enumerate() {
             let word = Compiled::slot_word(index);
             if let (true, SlotKind::Typed(ty)) = (info.stored, info.kind)
                 && (info.live_in || scratch[word + 1] != 0)
             {
-                let value = scratch_value(ty, scratch[word]);
-                let target = match info.slot {
-                    SlotRef::Local(slot) => {
-                        let index = self.current_frame.stack_base() + usize::from(slot);
-                        &mut self.stack[index]
-                    }
-                    SlotRef::Global(slot) => &mut self.globals[usize::from(slot)],
+                let value = if ty == Ty::Str {
+                    self.copy_str(scratch[word], scratch[word + 2])
+                } else {
+                    scratch_value(ty, scratch[word])
                 };
-                let old = mem::replace(target, value);
-                old.drop_with(self);
+                stored.push((info.slot, value));
             }
+        }
+        let mut words = scratch[Compiled::EXIT_STACK..].iter().copied();
+        let pushed: SmallVec<[Value; 8]> = compiled.exits[exit]
+            .stack
+            .iter()
+            .map(|shape| self.materialize(shape, &mut words))
+            .collect();
+
+        for (slot, value) in stored {
+            let target = match slot {
+                SlotRef::Local(slot) => {
+                    let index = self.current_frame.stack_base() + usize::from(slot);
+                    &mut self.stack[index]
+                }
+                SlotRef::Global(slot) => &mut self.globals[usize::from(slot)],
+                SlotRef::Const(..) => unreachable!("native code never stores to a constant"),
+            };
+            let old = mem::replace(target, value);
+            old.drop_with(self);
         }
         if compiled.iterator != Iterating::Other
             && let Some(Value::Ref(id)) = self.stack.last()
@@ -248,18 +300,26 @@ impl VM<'_> {
                 }
                 HeapReadOutput::ListIterator(iter) => iter.get_mut(self.heap).set_native_index(index),
                 HeapReadOutput::TupleIterator(iter) => iter.get_mut(self.heap).set_native_index(index),
+                HeapReadOutput::StringIterator(iter) => iter.get_mut(self.heap).native_advance(index),
                 _ => {}
             }
         }
-    }
-
-    /// Pushes the operand-stack values native code held in registers when it left.
-    fn push_exit_stack(&mut self, stack: &[Materialize], scratch: &[i64]) {
-        let mut words = scratch[Compiled::EXIT_STACK..].iter().copied();
-        for shape in stack {
-            let value = self.materialize(shape, &mut words);
+        for value in pushed {
             self.push(value);
         }
+    }
+
+    /// Copies ASCII bytes native code borrowed into a new string.
+    fn copy_str(&self, address: i64, len: i64) -> Value {
+        // SAFETY: native code only produces sub-ranges of strings this VM lent it for the call
+        // that has just returned, and nothing has touched the heap or the frame since.
+        let bytes = unsafe {
+            jit::borrowed_bytes(
+                ptr::with_exposed_provenance(usize::try_from(address.cast_unsigned()).unwrap_or_default()),
+                len,
+            )
+        };
+        Value::from_str(str::from_utf8(bytes).unwrap_or_default(), self.heap)
     }
 
     /// Builds one value from its description, taking its words from `words`.
@@ -283,6 +343,11 @@ impl VM<'_> {
             Materialize::Global(slot) => self.globals[usize::from(*slot)].clone_with_heap(self),
             Materialize::BuiltinRange => Value::Builtin(Builtins::Type(Type::Range)),
             Materialize::BuiltinLen => Value::Builtin(Builtins::Function(BuiltinsFunctions::Len)),
+            Materialize::BuiltinOrd => Value::Builtin(Builtins::Function(BuiltinsFunctions::Ord)),
+            Materialize::Str => {
+                let (address, len) = (word(), word());
+                self.copy_str(address, len)
+            }
             Materialize::Dynamic => {
                 let (tag, bits) = (word(), word());
                 let ty = [Ty::Int, Ty::Float, Ty::Bool, Ty::None]
@@ -299,6 +364,12 @@ impl VM<'_> {
     }
 }
 
+/// The address and length of a slice as the scratch words native code holds for it.
+fn slice_words<T>(items: &[T]) -> (i64, i64) {
+    let address = items.as_ptr().expose_provenance().cast_signed() as i64;
+    (address, i64::try_from(items.len()).unwrap_or(0))
+}
+
 /// The unboxed type of a value, if native code has one for it.
 fn value_type(value: &Value) -> Option<Ty> {
     match value {
@@ -310,19 +381,13 @@ fn value_type(value: &Value) -> Option<Ty> {
     }
 }
 
-/// The address and length of a sequence's items as the scratch words native code passes to
-/// `jit::translate::seq_item`, which only reads them while the VM leaves the heap alone.
-fn slice_words(items: &[Value]) -> (i64, i64) {
-    let address = items.as_ptr().addr().cast_signed() as i64;
-    (address, i64::try_from(items.len()).unwrap_or(0))
-}
-
 /// Boxes a scratch word native code wrote for a value of type `ty`.
 fn scratch_value(ty: Ty, word: i64) -> Value {
     match ty {
         Ty::Int => Value::Int(word),
         Ty::Float => Value::Float(f64::from_bits(word.cast_unsigned())),
         Ty::Bool => Value::Bool(word != 0),
-        Ty::None => Value::None,
+        // Strings take two words and are copied by `VM::copy_str`.
+        Ty::None | Ty::Str => Value::None,
     }
 }
