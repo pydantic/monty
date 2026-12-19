@@ -6,12 +6,14 @@ use std::{
 
 use regex::Regex;
 
-use super::{Bindings, Callees, call_stem, constructors::Variant, lookup, matches_name};
+use super::{Bindings, Callees, INTO, call_stem, constructors::Variant, lookup, matches_name};
 use crate::{
     Block, Body, Call, EdgeKind, Mir, Operand, OperandKind, Statement, StatementKind,
     flow::{local_mentions, normal_targets},
+    probes::{Mapper, Requirement},
+    scan::Handoff,
     syntax::{copied_local, fields, split_top_level},
-    types::{Locals, Owners, generic, locals, option_arg, place_type, regex, result_args, same_spelling},
+    types::{Locals, Owners, Ownership, generic, locals, option_arg, place_type, regex, result_args, same_spelling},
 };
 
 static FN_ONCE: LazyLock<Regex> = LazyLock::new(|| regex(r"\Aimpl (?:for<[^>]+> )?FnOnce\("));
@@ -20,11 +22,8 @@ static CLOSURE: LazyLock<Regex> = LazyLock::new(|| regex(r"\A(\{closure@[^}]+\})
 static CLOSURE_TYPE: LazyLock<Regex> = LazyLock::new(|| regex(r"\A\{closure@[^}]+\}\z"));
 static OPTIONAL_CALLBACK: LazyLock<Regex> =
     LazyLock::new(|| regex(r"\A(?:std::option::)?Option::<.+>::(?:map|unwrap_or_else)::<.+>\z"));
-static PAYLOAD_ADAPTER: LazyLock<Regex> = LazyLock::new(|| {
-    regex(
-        r"\A(?:(?:std::result::)?Result|(?:std::option::)?Option)::<.+>::(map|map_err|and_then|unwrap_or_else)::<.+>\z",
-    )
-});
+static RESULT_UNWRAP_OR_ELSE: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"\A(?:std::result::)?Result::<.+>::unwrap_or_else::<.+>\z"));
 static BOX_NEW: LazyLock<Regex> = LazyLock::new(|| regex(r"\A(?:std::boxed::)?Box::<.+>::new\z"));
 static OPTION_SOME: LazyLock<Regex> = LazyLock::new(|| regex(r"\A(?:std::option::)?Option::<.+>::Some\z"));
 static ITERATOR_MAP: LazyLock<Regex> = LazyLock::new(|| {
@@ -366,51 +365,96 @@ impl<'a> Callees<'a> {
             && candidates.next().is_none()
     }
 
-    /// The mapper is the enum variant's function item. Its MIR moves the whole error
-    /// into the returned variant; the source error need not be known plain.
-    fn maps_error_to_variant(
-        &self,
-        call: &Call<'_>,
-        item: &str,
-        source: &str,
-        destination: &str,
-        owners: &Owners,
-    ) -> bool {
-        let Some(&Variant {
-            parameter: param,
-            result,
-            qualified,
-        }) = self.variants.get(item)
-        else {
-            return false;
-        };
-        let Some((ok, err)) = result_args(source) else {
-            return false;
-        };
-        let Some((next_ok, next_err)) = result_args(destination) else {
-            return false;
-        };
-        let Some((head, args)) = call.callee.split_once("::<") else {
-            return false;
-        };
-        let Some((receiver, method)) = split_top_level(args, ">") else {
-            return false;
-        };
-        let Some((call_ok, call_err)) = split_top_level(receiver, ",") else {
-            return false;
-        };
-        matches!(head, "Result" | "std::result::Result")
-            && call_err == param
-            && same_spelling(err, param)
-            && method == format!("::map_err::<{result}, fn({param}) -> {result} {{{item}}}>")
-            && same_spelling(call_ok, ok)
-            && same_spelling(call_ok, next_ok)
-            && same_spelling(ok, next_ok)
-            && same_spelling(next_err, qualified)
-            && owners.may_own(next_err, false)
+    /// A variant constructor can transfer an opaque input into a known owning result.
+    fn variant_mapper(&self, item: &str, mapper: &Mapper<'_>, owners: &Owners) -> bool {
+        self.variants.get(item).is_some_and(
+            |&Variant {
+                 parameter,
+                 result,
+                 qualified,
+             }| {
+                mapper.ty == format!("fn({parameter}) -> {result} {{{item}}}")
+                    && same_spelling(mapper.input, parameter)
+                    && same_spelling(mapper.output, qualified)
+                    && owners.may_own(mapper.output, false)
+            },
+        )
     }
 
-    pub(crate) fn follows_mapper(
+    /// Discharge the requirements of every normal probe path at this call site.
+    pub(crate) fn check_probe<'p>(
+        &self,
+        requirements: &[Requirement<'p>],
+        arguments: &[Operand<'_>],
+        owners: &Owners,
+        borrowing: &HashMap<&str, &str>,
+    ) -> Option<Handoff<'p>> {
+        let mut verdict = Handoff::Verified;
+        for requirement in requirements {
+            let checked = match *requirement {
+                Requirement::Invoke(index, mapper) => {
+                    self.probed_invocation(mapper, arguments.get(index)?, owners, borrowing)?
+                }
+                Requirement::Drop(index, ty) => {
+                    if index.and_then(|index| arguments.get(index)).is_some_and(|operand| {
+                        nonowning_closure(operand, borrowing) == Some(ty) || callback_item(operand, ty).is_some()
+                    }) {
+                        Handoff::Verified
+                    } else {
+                        match owners.classify(ty, true) {
+                            Ownership::Plain => Handoff::Verified,
+                            Ownership::Unknown => Handoff::Unknown(ty),
+                            Ownership::Owner => return None,
+                        }
+                    }
+                }
+            };
+            if matches!(checked, Handoff::Unknown(_)) {
+                verdict = checked;
+            }
+        }
+        Some(verdict)
+    }
+
+    /// Verify a callback with the concrete argument and result types from the probe.
+    fn probed_invocation<'p>(
+        &self,
+        mapper: Mapper<'p>,
+        callback: &Operand<'_>,
+        owners: &Owners,
+        borrowing: &HashMap<&str, &str>,
+    ) -> Option<Handoff<'p>> {
+        let closure = nonowning_closure(callback, borrowing).filter(|closure| *closure == mapper.ty);
+        let item = callback_item(callback, mapper.ty);
+        if closure.is_none() && item.is_none() {
+            return None;
+        }
+        if item.is_some_and(|item| {
+            self.variant_mapper(item, &mapper, owners)
+                || OPTION_SOME.is_match(item)
+                    && option_arg(mapper.output).is_some_and(|inner| same_spelling(inner, mapper.input))
+                    && item
+                        .rsplit_once("::")
+                        .and_then(|(scope, _)| generic(scope))
+                        .is_some_and(|(_, inner)| same_spelling(inner, mapper.input))
+        }) {
+            return Some(Handoff::Verified);
+        }
+        match owners.classify(mapper.input, true) {
+            Ownership::Plain => Some(Handoff::Verified),
+            Ownership::Unknown => Some(Handoff::Unknown(mapper.input)),
+            Ownership::Owner => {
+                let Mapper { input, output, .. } = mapper;
+                (closure.is_some_and(|closure| self.closure_mapper(closure, input, output, owners))
+                    || item.is_some_and(|item| {
+                        self.wraps_payload(item, input, output) || self.item_mapper(item, input, output, owners)
+                    }))
+                .then_some(Handoff::Verified)
+            }
+        }
+    }
+
+    pub(crate) fn follows_unwrap_or_else(
         &self,
         mir: &Mir<'a>,
         invoke: &Call<'a>,
@@ -422,60 +466,20 @@ impl<'a> Callees<'a> {
         let [(place, ty)] = moves else {
             return false;
         };
-        let Some(adapter) = PAYLOAD_ADAPTER.captures(invoke.callee) else {
+        if !RESULT_UNWRAP_OR_ELSE.is_match(invoke.callee) {
             return false;
-        };
+        }
         let [source, mapper] = mir.arguments(invoke) else {
             return false;
         };
-        if source.text != *place {
+        let Some((ok, payload)) = result_args(ty) else {
+            return false;
+        };
+        if source.text != *place || !same_spelling(ok, destination) || !owners.may_own(payload, false) {
             return false;
         }
-        let method = &adapter[1];
-        if method == "map_err" {
-            return self.maps_error_to_variant(invoke, mapper.text, ty, destination, owners);
-        }
-        let (payload, output) =
-            if invoke.callee.starts_with("Option::") || invoke.callee.starts_with("std::option::Option::") {
-                if method == "unwrap_or_else" {
-                    return false;
-                }
-                let Some(parts) = option_arg(ty).zip(option_arg(destination)) else {
-                    return false;
-                };
-                parts
-            } else {
-                let Some((ok, err)) = result_args(ty) else {
-                    return false;
-                };
-                if method == "unwrap_or_else" {
-                    if !same_spelling(ok, destination) {
-                        return false;
-                    }
-                    (err, destination)
-                } else {
-                    let Some((next_ok, next_err)) = result_args(destination) else {
-                        return false;
-                    };
-                    if !same_spelling(err, next_err) {
-                        return false;
-                    }
-                    (ok, next_ok)
-                }
-            };
-        if payload.is_empty() || output.is_empty() || !owners.may_own(payload, false) {
-            return false;
-        }
-        let output = if method == "and_then" { destination } else { output };
-        if let Some(closure) =
-            zero_sized(mapper).or_else(|| mapper.local().and_then(|place| borrowing.get(place).copied()))
-        {
-            let candidates = lookup(&self.closures, closure);
-            return !candidates.is_empty() && candidates.iter().all(|&id| {
-                let body = &self.signatures[id];
-                matches!(body.parameters.as_slice(), [first, second] if *first == closure && same_spelling(second, payload) && owners.may_own(second, false))
-                    && Bindings::new(&body.vars).matches(body.result, output)
-            });
+        if let Some(closure) = nonowning_closure(mapper, borrowing) {
+            return self.closure_mapper(closure, payload, destination, owners);
         }
         let item = mapper.text;
         if !invoke
@@ -485,23 +489,55 @@ impl<'a> Callees<'a> {
         {
             return false;
         }
-        if method == "map" && self.wraps_payload(item, payload, output) {
-            return true;
-        }
+        self.item_mapper(item, payload, destination, owners)
+    }
+
+    /// Check that the closure body is scanned with the owning argument from the call site.
+    fn closure_mapper(&self, closure: &str, payload: &str, output: &str, owners: &Owners) -> bool {
+        let candidates = lookup(&self.closures, closure);
+        !candidates.is_empty() && candidates.iter().all(|&id| {
+            let body = &self.signatures[id];
+            matches!(body.parameters.as_slice(), [first, second] if *first == closure && same_spelling(second, payload) && owners.may_own(second, true))
+                && Bindings::new(&body.vars).matches(body.result, output)
+        })
+    }
+
+    /// Match a function item with a scanned owning parameter or a boxing constructor.
+    fn item_mapper(&self, item: &str, payload: &str, output: &str, owners: &Owners) -> bool {
         if BOX_NEW.is_match(item) {
             return owners.may_own(output, false)
                 && (output == format!("Box<{payload}>") || output == format!("std::boxed::Box<{payload}>"));
         }
+        let converted;
+        let item = if let Some(conversion) = INTO.captures(item) {
+            if !same_spelling(&conversion[1], payload) || !same_spelling(&conversion[2], output) {
+                return false;
+            }
+            if conversion[1] == conversion[2] {
+                return true;
+            }
+            converted = format!("<{} as From<{}>>::from", &conversion[2], &conversion[1]);
+            &converted
+        } else {
+            item
+        };
         let stem = call_stem(item);
         let first = lookup(&self.direct, stem);
         let second = lookup(&self.methods, stem.rsplit("::").next().unwrap_or(stem));
         first.iter().chain(second.iter().filter(|id| !first.contains(id))).filter(|&&id| {
             let body = &self.signatures[id];
             let Some(mut bindings) = body.bindings(item, None) else { return false };
-            matches!(body.parameters.as_slice(), [formal] if same_spelling(formal, payload) && owners.may_own(formal, false) && bindings.matches(formal, payload))
+            matches!(body.parameters.as_slice(), [formal] if same_spelling(formal, payload) && owners.may_own(formal, true) && bindings.matches(formal, payload))
                 && bindings.matches(body.result, output) && matches_name(stem, body)
         }).take(2).count() == 1
     }
+}
+
+/// Only a zero-sized closure or one proven to capture borrows can be discarded by the adapter.
+fn nonowning_closure<'a>(operand: &Operand<'a>, borrowing: &HashMap<&str, &'a str>) -> Option<&'a str> {
+    zero_sized(operand)
+        .filter(|ty| CLOSURE_TYPE.is_match(ty))
+        .or_else(|| operand.local().and_then(|place| borrowing.get(place).copied()))
 }
 
 pub(crate) fn borrowing_closure(value: &str) -> Option<(&str, &str)> {
@@ -544,6 +580,18 @@ fn borrow_only_mapper<'a>(
 
 fn iterator_payload(iterator: &str) -> Option<&str> {
     fields(generic(iterator)?.1, ",").last()
+}
+
+/// Function items, including ones with higher-ranked lifetimes, hold no captures.
+fn callback_item<'a>(operand: &Operand<'a>, ty: &str) -> Option<&'a str> {
+    let signature = ty
+        .strip_prefix("for<")
+        .and_then(|bound| split_top_level(bound, ">"))
+        .map_or(ty, |(_, ty)| ty);
+    (operand.kind == OperandKind::Other
+        && signature.starts_with("fn(")
+        && item_signature_ends_with(signature, operand.text))
+    .then_some(operand.text)
 }
 
 fn item_signature_ends_with(signature: &str, item: &str) -> bool {

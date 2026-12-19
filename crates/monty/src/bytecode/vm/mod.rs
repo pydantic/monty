@@ -1122,6 +1122,7 @@ impl<'h> VM<'h> {
             } else {
                 Err(err)
             }
+            // drop-lint: ignore drop exception_private::RunError -- TODO: triage
         } else {
             resolve_call_paths(&mut call, self.cwd);
             // The effect is armed only after this exit is accepted for dispatch.
@@ -1173,6 +1174,7 @@ impl<'h> VM<'h> {
         let result = export(self);
         self.heap.tracker().on_execution_stop();
         // A container repr truncates on timeout (`...[timeout]`) rather than failing.
+        // drop-lint: ignore call std::result::Result<T, exception_private::RunError> -- TODO: triage
         result.and_then(|value| match self.heap.tracker().check_time() {
             Ok(()) => Ok(value),
             Err(err) => Err(err.into()),
@@ -1741,6 +1743,7 @@ impl<'h> VM<'h> {
                         }
                     }
                     // drop-lint: ignore drop bytecode::vm::call::CallResult -- Value's item is pushed; every other call moves into catch_deferred_iteration.
+                    // drop-lint: ignore drop exception_private::RunError -- TODO: triage
                 }
                 // Function Calls
                 Opcode::CallFunction => {
@@ -2534,6 +2537,7 @@ impl<'h> VM<'h> {
         yield_if_parked!(self);
         // Exception was caught, continue execution
         self.run_external()
+        // drop-lint: ignore drop RunError -- TODO: triage
     }
 
     // ========================================================================

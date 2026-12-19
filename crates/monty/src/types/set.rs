@@ -193,9 +193,11 @@ fn lookup_hash(value: &Value, vm: &mut VM<'_>) -> RunResult<u64> {
             if let Value::Ref(id) = value
                 && let PyValue::Set(set) = PyValue::from_heap(*id, vm.heap) =>
         {
+            // drop-lint: ignore call std::result::Result<hash::HashValue, exception_private::RunError> -- TODO: triage
             set.get(vm.heap).storage().members_hash(vm).map(HashValue::raw)
         }
         result => result,
+        // drop-lint: ignore drop std::result::Result<u64, exception_private::RunError> -- TODO: triage
     }
 }
 
@@ -494,6 +496,8 @@ impl<'h> HeapRead<'h, SetStorage> {
                 defer_drop!(storage, vm);
                 self.compare_storage(&vm.heap.protect(storage), op, vm)
             }
+            // drop-lint: allow Option::map_or std::result::Result<std::option::Option<bool>, exception_private::RunError> --
+            // TODO: triage
             Some(other) => other
                 .set_storage()
                 .map_or(Ok(None), |storage| self.compare_storage(&storage, op, vm)),

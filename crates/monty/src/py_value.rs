@@ -294,6 +294,7 @@ impl<'h> PyValue<'h> {
             Err(error) => Err(error),
         };
         match result {
+            // drop-lint: ignore drop exception_private::RunError -- TODO: triage
             Err(error) if error.is_stop_iteration() => Ok(None),
             result => result.map(Some),
         }

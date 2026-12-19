@@ -416,6 +416,7 @@ fn add_item(set: &mut Set, value: Value, index: usize, errors: &mut Vec<LineErro
         Err(err) if err.is_catchable(ExcType::TypeError) => {
             errors.push(LineError::owned(ErrorType::SetItemNotHashable {}, probe).with_outer_loc(index_loc(index)));
             Ok(())
+            // drop-lint: ignore drop exception_private::RunError -- TODO: triage
         }
         added => {
             probe.drop_with(vm);

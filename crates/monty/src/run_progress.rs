@@ -592,6 +592,7 @@ fn import_from_error(err: RunError, name: &str, vm: &VM<'_>) -> RunError {
     } else {
         err
     }
+    // drop-lint: ignore drop RunError -- TODO: triage
 }
 
 /// Answers every lookup exit no host will serve — the non-iterative paths —

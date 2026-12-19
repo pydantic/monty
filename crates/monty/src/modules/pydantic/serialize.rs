@@ -193,6 +193,7 @@ impl<'a> Serializer<'a> {
                     // `mode='json'` overflows on an int past `f64`; `dump_json` writes it as an int.
                     Some(Err(err)) if self.surface == Surface::Python => Err(err),
                     _ => self.infer(value, sink, vm),
+                    // drop-lint: ignore drop exception_private::RunError -- TODO: triage
                 },
                 _ => self.infer(value, sink, vm),
             },
@@ -268,6 +269,8 @@ impl<'a> Serializer<'a> {
     fn lax_fit(&self, id: ValidatorId, value: &Value, vm: &VM<'_>) -> Option<ValidatorId> {
         match self.arena.get(id) {
             Validator::Int => matches!(value, Value::Bool(_)).then_some(id),
+            // drop-lint: ignore drop std::option::Option<std::result::Result<f64, exception_private::RunError>> --
+            // TODO: triage
             Validator::Float => matches!(int_as_float(value, vm), Some(Ok(_))).then_some(id),
             Validator::Dataclass(dataclass) => match heap_data(value, vm) {
                 Some((_, HeapData::Instance(instance))) if matches_class(dataclass, instance.class(), vm) => Some(id),

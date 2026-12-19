@@ -470,6 +470,15 @@ pub(crate) struct GatherFuture {
     pub state: GatherState,
 }
 
+impl<C: ContainsHeap> DropWithContext<C> for GatherFuture {
+    fn drop_with(self, heap: &mut C) {
+        for id in self.items {
+            heap.dec_ref(id);
+        }
+        self.state.drop_with(heap);
+    }
+}
+
 /// Lifecycle phase of a [`GatherFuture`].
 ///
 /// See the `GatherFuture` docs for the transition rules.
@@ -486,6 +495,17 @@ pub(crate) enum GatherState {
     /// is cached so subsequent awaits re-raise it. `RunError` implements
     /// `Clone`; clone the error when transitioning into this state.
     Failed(RunError),
+}
+
+impl<C: ContainsHeap> DropWithContext<C> for GatherState {
+    fn drop_with(self, heap: &mut C) {
+        match self {
+            Self::Pending => {}
+            Self::Completed(value) => value.drop_with(heap),
+            Self::Failed(err) => err.drop_with(heap),
+            Self::Awaited(awaited) => awaited.drop_with(heap),
+        }
+    }
 }
 
 /// Children of a gather that are still in flight → the slots each fills in the
@@ -522,6 +542,13 @@ pub(crate) struct AwaitedGather {
     /// Results from each gather item, in order. Indices align with
     /// `GatherFuture::items`. Filled as tasks complete and externals resolve.
     pub results: Vec<Option<Value>>,
+}
+
+impl<C: ContainsHeap> DropWithContext<C> for AwaitedGather {
+    fn drop_with(self, heap: &mut C) {
+        self.awaiter.drop_with(heap);
+        self.results.drop_with(heap);
+    }
 }
 
 impl GatherFuture {

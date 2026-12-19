@@ -8,7 +8,7 @@ use std::{
     process::ExitCode,
 };
 
-use super::Mir;
+use super::{Body, Mir, syntax::fields, types::signature};
 
 /// An unfiltered ownership finding, identified by its original MIR coordinates.
 #[derive(Debug, PartialEq, Eq, Hash)]
@@ -67,17 +67,21 @@ pub fn report_findings(
         .iter()
         .filter(|f| !(f.snapshot && f.detached) || explicit_discard(&f.operation))
         .collect();
-    let sites: Vec<_> = findings
+    let locations: Vec<_> = findings
         .iter()
-        .map(|finding| AnnotationSite::new(mir, finding))
+        .map(|finding| {
+            let span = finding_span(mir, finding);
+            let site = span.as_ref().and_then(|span| AnnotationSite::new(span, finding));
+            (span, site)
+        })
         .collect();
     let mut counts = HashMap::new();
-    for site in sites.iter().flatten() {
+    for site in locations.iter().filter_map(|(_, site)| site.as_ref()) {
         *counts.entry(site).or_insert(0) += 1;
     }
     let (mut blocking, mut ignored, mut allowed) = (0, 0, 0);
     let mut sources = HashMap::new();
-    for (finding, site) in findings.into_iter().zip(&sites) {
+    for (finding, (span, site)) in findings.into_iter().zip(&locations) {
         if site.as_ref().is_some_and(|site| policy.suppresses(site, counts[site])) {
             if explicit_discard(&finding.operation) {
                 allowed += 1;
@@ -87,7 +91,6 @@ pub fn report_findings(
             continue;
         }
         blocking += 1;
-        let span = mir.source_span(finding.line).and_then(SourceSpan::parse);
         let location = span.as_ref().map_or_else(
             || {
                 format!(
@@ -201,6 +204,42 @@ fn style(text: &str, code: &str, color: bool) -> String {
     }
 }
 
+/// rustc can give an implicit argument drop the span of the closure body's tail macro.
+/// Use the closure parameter span from the MIR signature for that drop, not for
+/// operations or temporaries inside the expansion.
+fn finding_span(mir: &Mir<'_>, finding: &Finding) -> Option<SourceSpan> {
+    let span = SourceSpan::parse(mir.source_span(finding.line)?)?;
+    if finding.operation == "drop"
+        && span.path.starts_with("/rustc/")
+        && let Some(local) = body_at(mir, finding.line).and_then(|body| closure_parameter_span(body, &finding.place))
+    {
+        Some(local)
+    } else {
+        Some(span)
+    }
+}
+
+/// The closure environment type records the source span of its parameter list.
+fn closure_parameter_span(body: &Body<'_>, place: &str) -> Option<SourceSpan> {
+    let (parameters, _) = signature(body)?;
+    let mut parameters = fields(parameters, ",");
+    let env = parameters.next()?.strip_prefix("_1: ")?;
+    let env = env
+        .strip_prefix("&mut ")
+        .or_else(|| env.strip_prefix('&'))
+        .unwrap_or(env);
+    let span = env.strip_prefix("{closure@")?.strip_suffix('}')?;
+    parameters
+        .filter_map(|parameter| parameter.split_once(": "))
+        .find(|(parameter, _)| *parameter == place)?;
+    SourceSpan::parse(span).filter(|span| !span.path.starts_with("/rustc/"))
+}
+
+fn body_at<'m, 'a>(mir: &'m Mir<'a>, line: usize) -> Option<&'m Body<'a>> {
+    let index = mir.bodies.partition_point(|body| body.lines.end <= line);
+    mir.bodies.get(index).filter(|body| body.lines.contains(&line))
+}
+
 fn finding_message(mir: &Mir<'_>, finding: &Finding) -> String {
     let ty = finding
         .ty
@@ -208,11 +247,7 @@ fn finding_message(mir: &Mir<'_>, finding: &Finding) -> String {
         .replace("value::Value", "Value");
     let operation = finding.operation.as_str();
     if matches!(operation, "drop" | "abandon") {
-        let index = mir.bodies.partition_point(|body| body.lines.end <= finding.line);
-        let mut names = mir
-            .bodies
-            .get(index)
-            .filter(|b| b.lines.contains(&finding.line))
+        let mut names = body_at(mir, finding.line)
             .into_iter()
             .flat_map(|b| &b.debug_names)
             .filter_map(|&(place, name)| (place == finding.place).then_some(name));
@@ -267,7 +302,7 @@ struct AnnotationSite<'a> {
 }
 
 impl<'a> AnnotationSite<'a> {
-    fn new(mir: &Mir<'_>, finding: &'a Finding) -> Option<Self> {
+    fn new(span: &SourceSpan, finding: &'a Finding) -> Option<Self> {
         let operation = match finding.operation.as_str() {
             "drop" | "abandon" => "drop",
             "unmodeled ownership transfer" => "transfer",
@@ -275,7 +310,6 @@ impl<'a> AnnotationSite<'a> {
             operation if explicit_discard(operation) => operation,
             _ => return None,
         };
-        let span = SourceSpan::parse(mir.source_span(finding.line)?)?;
         Some(Self {
             path: Path::new(&span.path).canonicalize().ok()?,
             line: span.line,

@@ -103,6 +103,23 @@ fn scan_modes() {
     let policy = "owned = ['OwnedException', 'Ticket']";
     let (explicit, _) = fixture.scan(&fixture.mir, policy, ScanMode::ExplicitDiscards, false);
     let (whole, _) = fixture.scan(&fixture.mir, policy, ScanMode::WholeCrate, false);
+    let (unwind, _) = fixture.scan(&fixture.mir, policy, ScanMode::WholeCrate, true);
+    assert!(unwind.iter().any(|finding| {
+        finding.function == "panic_on_wrapped_error"
+            && finding.operation == "drop"
+            && mir
+                .blocks
+                .iter()
+                .any(|block| block.cleanup && block.lines.contains(&finding.line))
+    }));
+
+    let (_, translate) = fixture.mir.split_once("\nfn translate(").unwrap();
+    let (translate, _) = translate.split_once("\n}\n").unwrap();
+    let isolated = format!("fn translate({translate}\n}}\n");
+    let (unverified, _) = fixture.scan(&isolated, "owned = ['OwnedException']", ScanMode::WholeCrate, false);
+    assert_eq!(unverified.len(), 1);
+    assert!(unverified[0].operation.contains("FromResidual"));
+
     assert!(
         explicit
             .iter()

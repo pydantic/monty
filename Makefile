@@ -146,8 +146,10 @@ lint-refcounts: ## Check Monty's reference-count ownership against MIR (requires
 		mir_dir=$$(mktemp -d); \
 		trap 'rm -rf "$$mir_dir"' EXIT; \
 		mir="$$mir_dir/monty.mir"; \
+		probes="$$mir_dir/probes.mir"; \
+		rustc +$(REFCOUNT_NIGHTLY) --edition=2024 --crate-type=lib -Zinline-mir=yes --emit=mir="$$probes" crates/monty-refcount-lint/probes.rs; \
 		cargo +$(REFCOUNT_NIGHTLY) rustc -p monty --lib --features memory-model-checks -- -Zmir-include-spans=yes --emit=mir="$$mir"; \
-		cargo +$(REFCOUNT_NIGHTLY) run --quiet --release -p monty-refcount-lint -- "$$mir"
+		cargo +$(REFCOUNT_NIGHTLY) run --quiet --release -p monty-refcount-lint -- "$$mir" --probes "$$probes"
 
 .PHONY: clippy-fix
 clippy-fix: ## Fix Rust code with clippy

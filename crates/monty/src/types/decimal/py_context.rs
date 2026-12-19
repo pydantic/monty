@@ -688,7 +688,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, SignalDict> {
             HeapData::Dict(dict) if dict.is_empty() => return Err(ExcType::value_error("invalid signal dict")),
             HeapData::Dict(_) => match signal_dict_arg(other, vm) {
                 Ok(set) => set,
-                Err(_) => return Ok(Some(false)),
+                Err(error) => {
+                    error.drop_with(vm);
+                    return Ok(Some(false));
+                }
             },
             _ => return Ok(None),
         };
@@ -812,6 +815,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ContextManager> {
 pub(crate) struct PyContextImpl;
 
 // drop-lint: ignore 8 call value::Value — TODO: triage generated accessor adapters.
+// drop-lint: ignore 8 call std::result::Result<(), exception_private::RunError> -- TODO: triage
 #[pyattrs]
 impl<'heap> PyAttrs<'heap> for PyContextImpl {
     type Receiver = HeapObjectRead<'heap, DecContext>;

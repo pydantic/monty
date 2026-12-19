@@ -14,7 +14,7 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, RunResult, SimpleException},
-    heap::DropGuard,
+    heap::{DropGuard, DropWithContext},
     types::{PyTrait, Type, iter::collect_iterable},
     value::Value,
 };
@@ -325,14 +325,18 @@ pub(crate) fn sumprod(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
             mem::replace(total, next).drop_with(vm);
         }
         if let Some(accumulator) = float_total {
-            if let Some((a, b)) = pair
-                && let Ok(Some((a, b))) = float_pair(a, b, vm)
-            {
-                let next = accumulator.add_product(a, b);
-                if next.hi.is_finite() {
-                    float_total = Some(next);
-                    float_used = true;
-                    continue;
+            if let Some((a, b)) = pair {
+                match float_pair(a, b, vm) {
+                    Ok(Some((a, b))) => {
+                        let next = accumulator.add_product(a, b);
+                        if next.hi.is_finite() {
+                            float_total = Some(next);
+                            float_used = true;
+                            continue;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => error.drop_with(vm),
                 }
             }
             float_total = None;

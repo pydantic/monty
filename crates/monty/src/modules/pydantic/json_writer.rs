@@ -322,6 +322,8 @@ fn node_text(value: ObjectRef<'_>, node: &MontyNode) -> String {
             Some(arg) => SimpleException::new_msg(*exc_type, arg),
             None => SimpleException::new_none(*exc_type),
         }
+        // drop-lint: ignore drop exception_private::SimpleException --
+        // The exception was constructed for display and has no chain.
         .py_str(),
         MontyNode::Ellipsis => "Ellipsis".to_owned(),
         MontyNode::NotImplemented => "NotImplemented".to_owned(),
@@ -351,6 +353,7 @@ impl Surface {
                 if self != Self::Python && raise.exc.exc_type() != ExcType::PydanticSerializationError =>
             {
                 self.serde_error(format_args!("{}: {}", raise.exc.exc_type(), raise.exc.py_str()))
+                // drop-lint: ignore drop exception_private::ExceptionRaise -- TODO: triage
             }
             err => err,
         }

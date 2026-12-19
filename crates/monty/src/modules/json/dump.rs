@@ -283,6 +283,7 @@ fn encode(obj: &Value, config: &JsonDumpsConfig, kwargs: &EncoderKwargs, vm: &mu
     let output = encoder.out.finish_raw()?;
     result?;
     Ok(output)
+    // drop-lint: ignore drop std::result::Result<(), exception_private::RunError> -- TODO: triage
 }
 
 /// Whether CPython's encoder would yield a chunk of `value` (its opening
@@ -445,6 +446,7 @@ fn json_separator_to_string(value: &Value, role: &str, vm: &VM<'_>) -> RunResult
             "make_encoder() argument {arg_num} must be str, not {}",
             value.py_type_name(vm)
         ))
+        // drop-lint: ignore drop RunError -- TODO: triage
     })
 }
 

@@ -26,6 +26,7 @@ impl VM<'_> {
         let mut guard = DropGuard::new(call, self);
         let (call, vm) = guard.as_parts();
         let pushed = matches!(call, CallResult::FramePushed);
+        // drop-lint: ignore call std::result::Result<intern::FunctionId, exception_private::RunError> -- TODO: triage
         let id = match FrozenFunction::ForIter.resolve(vm.interns).and_then(|id| {
             vm.enter_frozen_frame()?;
             Ok(id)

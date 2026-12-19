@@ -99,7 +99,10 @@ pub fn builtin_hasattr(vm: &mut VM<'_>, args: ArgValues) -> RunResult<CallResult
             other.drop_with(vm);
             return Err(RunError::internal("hasattr() lookup escaped its continuation"));
         }
-        Err(RunError::Exc(e)) if e.exc.exc_type() == ExcType::AttributeError => false,
+        Err(RunError::Exc(e)) if e.exc.exc_type() == ExcType::AttributeError => {
+            e.drop_with(vm);
+            false
+        }
         Err(e) => return Err(e),
     };
 

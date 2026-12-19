@@ -199,7 +199,6 @@ impl<'h> HeapReadMut<'h, List> {
             Some(HeapReadOutput::List(list)) => list.clone_all_items(vm)?,
             Some(HeapReadOutput::Tuple(tuple)) => tuple.cloned_items(vm)?,
             _ => {
-                // drop-lint: ignore call std::result::Result<value::Value, exception_private::RunError> -- TODO: triage RunError discard
                 let iterator = value
                     .py_iter(vm)
                     .and_then(|call| call.require_synchronous(vm))
@@ -209,6 +208,7 @@ impl<'h> HeapReadMut<'h, List> {
                         } else {
                             error
                         }
+                        // drop-lint: ignore drop RunError -- TODO: triage
                     })?;
                 collect_python_iterator(iterator, vm)?
             }

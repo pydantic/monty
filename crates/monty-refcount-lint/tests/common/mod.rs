@@ -5,11 +5,14 @@ use std::{
     sync::LazyLock,
 };
 
-use monty_refcount_lint::{Finding, Mir, ScanMode, report_findings, scan_checked_in};
+use monty_refcount_lint::{AdapterProbes, Finding, Mir, ScanMode, report_findings, scan_with_probes_in};
 use regex::Regex;
 use tempfile::TempDir;
 
 static IMPL_LOCATION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<impl at [^>]+>").unwrap());
+static PROBES: LazyLock<AdapterProbes> = LazyLock::new(|| {
+    AdapterProbes::from_mir(&Mir::parse(include_str!("../fixtures/std_adapters.mir")).unwrap()).unwrap()
+});
 
 pub struct Fixture {
     pub dir: TempDir,
@@ -34,7 +37,7 @@ impl Fixture {
     }
 
     pub fn scan(&self, text: &str, policy: &str, mode: ScanMode, unwind: bool) -> (Vec<Finding>, Vec<String>) {
-        scan_checked_in(&Mir::parse(text).unwrap(), policy, mode, unwind, &self.root).unwrap()
+        scan_with_probes_in(&Mir::parse(text).unwrap(), policy, mode, unwind, &self.root, &PROBES).unwrap()
     }
 
     pub fn findings(&self, policy: &str) -> String {
@@ -43,7 +46,7 @@ impl Fixture {
 
     pub fn describe(&self, text: &str, policy: &str, mode: ScanMode, unwind: bool) -> String {
         let mir = Mir::parse(text).unwrap();
-        let (findings, errors) = scan_checked_in(&mir, policy, mode, unwind, &self.root).unwrap();
+        let (findings, errors) = scan_with_probes_in(&mir, policy, mode, unwind, &self.root, &PROBES).unwrap();
         let root = format!("{}{MAIN_SEPARATOR}", self.root.display());
         let mut rows = findings
             .iter()

@@ -27,7 +27,7 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, ExceptionValue, RunError, RunResult, SimpleException},
     hash::{HashValue, identity_hash},
-    heap::{ContainsHeap, HeapData, HeapId, HeapItem, HeapObjectRead},
+    heap::{ContainsHeap, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead},
     identity::Identity,
     intern::StaticStrings,
     py_attrs::PyAttrs,
@@ -365,7 +365,9 @@ fn walk_step<'h>(this: &mut HeapObjectRead<'h, DirScan>, vm: &mut VM<'h>) -> Run
                     DirScan::Entry(_) | DirScan::Scandir(_) => unreachable!("walk_next is only called on a walk"),
                 };
                 defer_drop!(onerror, vm);
-                if !matches!(onerror, Value::None) {
+                if matches!(onerror, Value::None) {
+                    error.drop_with(vm);
+                } else {
                     let RunError::Exc(raise) = error else {
                         return Err(error);
                     };
@@ -443,6 +445,7 @@ fn descend_into_dirnames<'h>(
             };
             Ok(name.len() * 3 + relative.len() + spelled.len() + size_of::<WalkStep>())
         })
+        // drop-lint: ignore call Result<usize, RunError> -- TODO: triage
         .try_fold(0_usize, |total, size| size.map(|size| total.saturating_add(size)))?;
     vm.heap.tracker().check_allocation(total)?;
     let names: Vec<String> = items
@@ -724,6 +727,9 @@ impl ScanEffect {
             }
         };
         if let Err(err) = vm.heap.tracker().check_time() {
+            if let Err(exc) = reply {
+                exc.drop_with(vm);
+            }
             self.release(vm.heap);
             return Err(err.into());
         }
@@ -734,7 +740,7 @@ impl ScanEffect {
         };
         match self {
             Self::Scandir { spelled } => {
-                let tree = reply.map(tree).map_err(RunError::from)?;
+                let tree = tree(reply?);
                 if !tree.root().is_dir {
                     return Err(unlistable_error(tree.root(), &spelled));
                 }
@@ -775,7 +781,10 @@ impl ScanEffect {
             Self::Glob(setup) => {
                 let matches = match reply {
                     Ok(reply) => setup.matches(reply, vm.heap.tracker())?,
-                    Err(_) => Vec::new(),
+                    Err(exc) => {
+                        exc.drop_with(vm);
+                        Vec::new()
+                    }
                 };
                 vm.heap.tracker().check_time()?;
                 let total: usize = matches.iter().map(|path| path.len() + size_of::<Value>()).sum();
