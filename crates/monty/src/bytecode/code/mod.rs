@@ -108,6 +108,12 @@ impl Code {
         self.jit_regions.get(index)
     }
 
+    /// Returns the native-compiler state for calls of this code as a function.
+    #[cfg(feature = "jit")]
+    pub(crate) fn jit_entry(&self) -> Option<&Region> {
+        self.jit_regions.entry()
+    }
+
     /// Marks the code as compiled under `from __future__ import annotations`.
     #[must_use]
     pub(crate) fn with_future_annotations(mut self, future_annotations: bool) -> Self {

@@ -681,9 +681,6 @@ impl<'a, 'i> Compiler<'a, 'i> {
         for (slot, name) in func_def.free_var_slots.iter().zip(&func_def.free_var_names) {
             compiler.code.register_local_name(slot.as_u16(), *name);
         }
-        // Lets the native compiler take over calls of a hot function.
-        #[cfg(feature = "jit")]
-        compiler.code.emit_try_native()?;
         compiler.compile_block(&func_def.body)?;
 
         // Implicit return None if no explicit return

@@ -23,7 +23,9 @@ use std::{
     },
 };
 
-pub(crate) use translate::{Compiled, Iterating, Kind, Materialize, Observed, Query, Request, SlotKind, compile};
+pub(crate) use translate::{
+    Compiled, Iterating, Kind, Materialize, Observed, Query, Request, SlotKind, compile, type_tag,
+};
 
 /// Unboxed value types native code works with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -74,7 +76,8 @@ pub(crate) fn debug_enabled() -> bool {
     *DEBUG.get_or_init(|| env::var_os("MONTY_JIT_DEBUG").is_some())
 }
 
-/// Native-compiler state for every loop of one `Code`, indexed by `TryNative`'s operand.
+/// Native-compiler state for every loop of one `Code`, indexed by `TryNative`'s operand,
+/// followed by one entry for calls of the code as a function.
 ///
 /// Copies of a `Code` share it, so a clone of a program keeps what was compiled.
 #[derive(Default, Clone)]
@@ -82,11 +85,17 @@ pub(crate) struct Regions(Arc<[Region]>);
 
 impl Regions {
     pub(crate) fn new(count: u16) -> Self {
-        Self((0..count).map(|_| Region::default()).collect())
+        Self((0..=count).map(|_| Region::default()).collect())
+    }
+
+    /// State for entering the code natively when it is called as a function.
+    pub(crate) fn entry(&self) -> Option<&Region> {
+        self.0.last()
     }
 
     pub(crate) fn get(&self, index: u16) -> Option<&Region> {
-        self.0.get(usize::from(index))
+        // The last entry is the function entry's, which no `TryNative` operand names.
+        self.0.split_last()?.1.get(usize::from(index))
     }
 }
 

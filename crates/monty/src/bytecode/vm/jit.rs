@@ -12,32 +12,48 @@ use super::VM;
 use crate::{
     builtins::Builtins,
     heap::{HeapData, HeapId, HeapReadOutput},
+    intern::FunctionId,
     jit::{
-        self, Compiled, FUEL, Iterating, Kind, MAX_NATIVE_DEPTH, Materialize, Observed, POLL_INTERVAL, Query, Request,
-        SlotKind, SlotRef, Ty,
+        self, Compiled, FUEL, Iterating, Kind, MAX_NATIVE_DEPTH, Materialize, Observed, POLL_INTERVAL, Query, Region,
+        Request, SlotKind, SlotRef, Ty, type_tag,
     },
     types::{Range, RangeIterator, Tuple, Type, sequence::SequenceItems, tuple::TupleVec},
     value::Value,
 };
 
 impl VM<'_> {
-    /// Runs the loop or function at the just-fetched `TryNative` instruction natively when it is
-    /// hot and its live values have the compiled types, leaving the frame where native code left.
+    /// Runs the loop at the just-fetched `TryNative` instruction natively when it is hot and its
+    /// live values pass the compiled code's guards, leaving the frame where native code left.
     ///
     /// Otherwise does nothing, and the interpreter carries on with the bytecode.
+    #[inline]
     pub(super) fn try_native(&mut self, index: u16) {
-        let code = self.current_frame.code;
-        let Some(region) = code.jit_region(index) else { return };
-        if !region.is_hot() {
-            return;
+        if let Some(region) = self.current_frame.code.jit_region(index)
+            && region.is_hot()
+        {
+            // `fetch_u16` has already stepped over the three-byte instruction.
+            let header = self.current_frame.ip - 3;
+            self.run_native(region, header, Kind::Loop);
         }
-        // `fetch_u16` has already stepped over the three-byte instruction.
-        let header = self.current_frame.ip - 3;
-        // Only a function body starts with a `TryNative`; a loop's follows its setup code.
-        let kind = match self.current_frame.function_id {
-            Some(function) if header == 0 => Kind::Function(function),
-            _ => Kind::Loop,
-        };
+    }
+
+    /// Runs the function whose frame was just pushed natively when it is hot and its arguments
+    /// pass the guards, leaving the frame at a `ReturnValue` with the result on the stack.
+    #[inline]
+    pub(super) fn try_native_call(&mut self, function: FunctionId) {
+        if let Some(region) = self.current_frame.code.jit_entry()
+            && region.is_hot()
+        {
+            self.run_native(region, 0, Kind::Function(function));
+        }
+    }
+
+    /// Compiles `region` if it has no native code yet, then runs it if its guards pass.
+    ///
+    /// Kept out of line: its scratch buffer would otherwise enlarge the dispatch loop's frame.
+    #[inline(never)]
+    fn run_native(&mut self, region: &Region, header: usize, kind: Kind) {
+        let code = self.current_frame.code;
         let compile = || {
             jit::compile(&Request {
                 code,
@@ -267,6 +283,14 @@ impl VM<'_> {
             Materialize::Global(slot) => self.globals[usize::from(*slot)].clone_with_heap(self),
             Materialize::BuiltinRange => Value::Builtin(Builtins::Type(Type::Range)),
             Materialize::BuiltinLen => Value::Builtin(Builtins::Function(BuiltinsFunctions::Len)),
+            Materialize::Dynamic => {
+                let (tag, bits) = (word(), word());
+                let ty = [Ty::Int, Ty::Float, Ty::Bool, Ty::None]
+                    .into_iter()
+                    .find(|ty| type_tag(*ty) == tag)
+                    .unwrap_or(Ty::None);
+                scratch_value(ty, bits)
+            }
             Materialize::Slot(slot) => match self.slot_value(*slot) {
                 Some(value) => value.clone_with_heap(self),
                 None => Value::Undefined,
