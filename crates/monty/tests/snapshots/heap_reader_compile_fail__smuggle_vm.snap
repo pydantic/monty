@@ -9,7 +9,7 @@ error: lifetime may not live long enough
     |          ------                 - ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
     |          |                      |
     |          |                      return type of closure is VM<'2>
-    |          has type `&'1 mut heap::HeapReader<'1>`
+    |          has type `&'1 mut monty_heap::HeapReader<'1, _>`
     |
     = note: requirement occurs because of the type `VM<'_>`, which makes the generic argument `'_` invariant
     = note: the struct `VM<'h>` is invariant over the parameter `'h`

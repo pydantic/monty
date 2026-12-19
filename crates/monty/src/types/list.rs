@@ -56,7 +56,7 @@ impl<'h> ListBuilder<'h> {
     /// Checks growth after producing the item, so the check includes its allocations.
     pub(crate) fn push(&mut self, value: Value, heap: &mut HeapReader<'h>) -> RunResult<()> {
         let value = DropGuard::new(value, heap);
-        // drop-lint: ignore transfer heap_traits::DropGuard<'_, heap::HeapReader<'_>, value::Value> --
+        // drop-lint: ignore transfer heap_traits::DropGuard<'_, monty_heap::HeapReader<'_, heap_data::HeapData>, value::Value> --
         // Reservation failure drops the closure and its guard; on success the vector takes the value.
         self.items.push_with(|| Ok(value.into_inner()))
     }

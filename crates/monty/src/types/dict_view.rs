@@ -7,7 +7,10 @@ use crate::{
     bytecode::{CallResult, VM},
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    heap::{DropGuard, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput, HeapReader},
+    heap::{
+        DropGuard, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead, HeapReadOutput, HeapReader,
+        HeapReaderExt,
+    },
     py_attrs::PyAttrs,
     types::{
         Dict, LazyHeapSet, PyTrait, Set, Tuple, Type, TypeRef,

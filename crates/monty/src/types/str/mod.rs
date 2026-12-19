@@ -31,7 +31,7 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, checked_type_error},
     hash::{HashValue, hash_python_str},
-    heap::{DropGuard, DropWithContext, Heap, HeapObjectRead, HeapReader},
+    heap::{DropGuard, DropWithContext, Heap, HeapObjectRead, HeapReader, HeapReaderExt},
     identity::Identity,
     intern::{StaticStrings, StringId},
     percent_format::percent_format,

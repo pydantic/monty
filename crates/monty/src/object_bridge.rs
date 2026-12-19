@@ -21,7 +21,7 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::{ExceptionValue, RunError, RunResult, SimpleException},
-    heap::{DropGuard, DropWithContext, HeapData, HeapId, HeapReadOutput, HeapReader},
+    heap::{DropGuard, DropWithContext, HeapData, HeapExt, HeapId, HeapReadOutput, HeapReader, HeapReaderExt},
     intern::StringId,
     modules::dataclasses,
     types::{

@@ -149,7 +149,7 @@ mod tests {
     use super::*;
     use crate::{
         defer_drop,
-        heap::TrackedHeap,
+        heap::{HeapReaderExt, TrackedHeap},
         identity::Identity,
         intern::CompileInterns,
         run::{Program, SessionTables},

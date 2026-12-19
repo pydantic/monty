@@ -170,7 +170,11 @@ mod tests {
     use monty_types::ResourceTracker;
 
     use super::*;
-    use crate::{heap::TrackedHeap, types::HeapStr, value::Value};
+    use crate::{
+        heap::{HeapReaderExt, TrackedHeap},
+        types::HeapStr,
+        value::Value,
+    };
 
     #[test]
     fn inline_strings_bypass_the_cache() {

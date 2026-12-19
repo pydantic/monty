@@ -19,7 +19,7 @@ use crate::{
     frozen::FrozenFunction,
     heap::{
         ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapRead,
-        HeapReadMut, HeapReadOutput, HeapReader,
+        HeapReadMut, HeapReadOutput, HeapReader, HeapReaderExt,
     },
     intern::{FunctionId, Interns, StaticStrings, StringId},
     modules::{
@@ -2167,7 +2167,7 @@ mod tests {
 
     use super::{Dict, DictKind};
     use crate::{
-        heap::{DropWithContext, TrackedHeap},
+        heap::{DropWithContext, HeapReaderExt, TrackedHeap},
         run::{Program, SessionTables},
         types::List,
     };

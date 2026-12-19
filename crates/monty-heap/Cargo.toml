@@ -1,0 +1,31 @@
+[package]
+name = "monty-heap"
+readme = "README.md"
+version = { workspace = true }
+license = { workspace = true }
+rust-version = { workspace = true }
+edition = { workspace = true }
+authors = { workspace = true }
+description = "Reference-counted, cycle-collected paged arena shared by Monty's sandbox interpreters"
+keywords = ["heap", "arena", "refcount", "sandbox"]
+categories = { workspace = true }
+repository = { workspace = true }
+
+[dependencies]
+monty-types = { workspace = true }
+serde = { workspace = true }
+
+[dev-dependencies]
+minicbor-serde = { workspace = true }
+
+[features]
+# Per-entry reference counts, live-entry counts and leak detection for the
+# interpreters' reference-counting tests.
+ref-count-return = ["test-hooks"]
+# Collects on every GC-tracked allocation and tears the heap down on drop.
+memory-model-checks = []
+# `disable_gc` / `enable_gc`, for tests that time a single collection.
+test-hooks = []
+
+[lints]
+workspace = true

@@ -266,7 +266,7 @@ fn datetime_clone_is_borrowed(mir: &Mir<'_>) -> bool {
         "jiff::civil::DateTime",
         "std::option::Option<i32>",
         "std::option::Option<std::string::String>",
-        "std::option::Option<heap::HeapId>",
+        "std::option::Option<monty_heap::HeapId>",
     ];
     let places: HashMap<_, _> = types
         .iter()

@@ -2376,11 +2376,13 @@ dependencies = [
  "libm",
  "memchr",
  "minicbor-serde",
+ "monty-heap",
  "monty-macros",
  "monty-types",
  "num-bigint",
  "num-integer",
  "num-traits",
+ "ref-cast",
  "ruff_python_ast",
  "ruff_python_codegen",
  "ruff_python_parser",
@@ -2489,6 +2491,15 @@ dependencies = [
  "libfuzzer-sys",
  "monty",
  "monty-types",
+]
+
+[[package]]
+name = "monty-heap"
+version = "1.8.0-beta.2"
+dependencies = [
+ "minicbor-serde",
+ "monty-types",
+ "serde",
 ]
 
 [[package]]
@@ -3733,6 +3744,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
 dependencies = [
  "bitflags 2.13.2",
+]
+
+[[package]]
+name = "ref-cast"
+version = "1.0.27"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e440fb4e4b4147295338efb76001ab9e4efc0e5839df2c47fc5ac2381d365c3"
+dependencies = [
+ "ref-cast-impl",
+]
+
+[[package]]
+name = "ref-cast-impl"
+version = "1.0.27"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92ecd8964f8453721699a1ed72037b0db49ce2f5a5138486ee89bed6f67cdf3a"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]

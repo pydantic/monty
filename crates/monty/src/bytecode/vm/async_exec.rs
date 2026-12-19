@@ -1472,6 +1472,7 @@ impl<'h> VM<'h> {
         }
         let value = value.clone_with_heap(self.heap);
         let task = task.get_mut(self.heap);
+        // drop-lint: ignore drop asyncio::TaskFutureState -- checked Pending above, which owns no references.
         task.state = TaskFutureState::Completed(value);
         mem::take(&mut task.awaiters)
     }
