@@ -12,7 +12,7 @@ use oxc_ast::ast::{
     AssignmentTarget, AssignmentTargetMaybeDefault, AssignmentTargetProperty, BindingPattern, Expression, PropertyKey,
 };
 
-use super::{Compiler, atom_operand, expr::Member, symbol_of};
+use super::{Compiler, expr::Member, symbol_of};
 use crate::{
     bytecode::Opcode,
     error::CompileError,
@@ -104,7 +104,7 @@ impl<'c> Compiler<'c> {
                 match self.compile_member_target(member)? {
                     Member::Static(atom) => {
                         self.builder().emit(Opcode::Swap)?;
-                        self.builder().emit_u16(Opcode::SetProp, atom)?;
+                        self.builder().emit_atom(Opcode::SetProp, atom)?;
                     }
                     Member::Computed => {
                         self.builder().emit(Opcode::Rot3)?;
@@ -131,7 +131,7 @@ impl<'c> Compiler<'c> {
                         AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(ident) => {
                             let atom = self.intern_str(ident.binding.name.as_str());
                             excluded.push(atom);
-                            self.builder().emit_u16(Opcode::GetProp, atom_operand(atom)?)?;
+                            self.builder().emit_atom(Opcode::GetProp, atom)?;
                             if let Some(init) = &ident.init {
                                 self.emit_default(init, Some(atom))?;
                             }
@@ -215,7 +215,7 @@ impl<'c> Compiler<'c> {
             self.emit_number(f64::from(index))?;
             return self.builder().emit(Opcode::GetElem);
         }
-        self.builder().emit_u16(Opcode::GetProp, atom_operand(atom)?)
+        self.builder().emit_atom(Opcode::GetProp, atom)
     }
 
     /// The atom of a non-computed pattern key (an identifier or literal).
@@ -264,7 +264,7 @@ impl<'c> Compiler<'c> {
                 self.emit_number(f64::from(index))?;
                 self.builder().emit(Opcode::DeleteElem)?;
             } else {
-                self.builder().emit_u16(Opcode::DeleteProp, atom_operand(*atom)?)?;
+                self.builder().emit_atom(Opcode::DeleteProp, *atom)?;
             }
             self.builder().emit(Opcode::Pop)?;
         }
@@ -273,8 +273,7 @@ impl<'c> Compiler<'c> {
 
     fn emit_require_coercible(&mut self, first_key: Option<AtomId>) -> Result<(), CompileError> {
         let atom = first_key.unwrap_or(StaticAtom::Empty.id());
-        self.builder()
-            .emit_u16(Opcode::RequireObjectCoercible, atom_operand(atom)?)
+        self.builder().emit_atom(Opcode::RequireObjectCoercible, atom)
     }
 
     /// `GetIterator` naming the initializer when the pattern has one.
@@ -283,6 +282,6 @@ impl<'c> Compiler<'c> {
             Some(expression) => self.callee_text(expression),
             None => StaticAtom::Empty.id(),
         };
-        self.builder().emit_u16(Opcode::GetIterator, atom_operand(atom)?)
+        self.builder().emit_atom(Opcode::GetIterator, atom)
     }
 }

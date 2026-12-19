@@ -10,7 +10,7 @@ use oxc_ast::ast::{
 use oxc_span::GetSpan;
 use oxc_syntax::symbol::{SymbolFlags, SymbolId};
 
-use super::{Compiler, FunctionBody, FunctionSpec, Place, Resolved, atom_operand, scope_of, symbol_of};
+use super::{Compiler, FunctionBody, FunctionSpec, Place, Resolved, scope_of, symbol_of};
 use crate::{
     builtins::regexp_error_message,
     bytecode::{JumpLabel, Opcode},
@@ -25,7 +25,7 @@ use crate::{
 /// The object (and key) of a member expression, pushed for the operation that follows.
 pub(super) enum Member {
     /// `obj` is on the stack; the property name is this atom.
-    Static(u16),
+    Static(AtomId),
     /// `obj key` are on the stack.
     Computed,
 }
@@ -160,7 +160,7 @@ impl<'c> Compiler<'c> {
             | Expression::PrivateFieldExpression(_) => {
                 let member = expr.to_member_expression();
                 match self.compile_member_target(member)? {
-                    Member::Static(atom) => self.builder().emit_u16(Opcode::GetProp, atom),
+                    Member::Static(atom) => self.builder().emit_atom(Opcode::GetProp, atom),
                     Member::Computed => self.builder().emit(Opcode::GetElem),
                 }
             }
@@ -214,7 +214,8 @@ impl<'c> Compiler<'c> {
     /// checked for the dead zone in a derived constructor.
     pub(super) fn emit_this(&mut self) -> Result<(), CompileError> {
         let derived = self.in_derived_constructor();
-        let this_atom = atom_operand(self.intern_str("this"))?;
+        let this_atom = self.intern_str("this");
+        let this_atom = self.builder().atom_operand(this_atom)?;
         match self.resolve_this()? {
             None => self.builder().emit(Opcode::LoadUndefined),
             Some(Place::Local(slot)) if derived => {
@@ -253,9 +254,7 @@ impl<'c> Compiler<'c> {
     fn emit_global_load(&mut self, ident: &IdentifierReference<'c>, tolerant: bool) -> Result<(), CompileError> {
         let resolved = self.resolve_unbound(ident.name.as_str());
         match resolved.place {
-            Place::Global if tolerant => self
-                .builder()
-                .emit_u16(Opcode::LoadGlobalTypeof, atom_operand(resolved.name)?),
+            Place::Global if tolerant => self.builder().emit_atom(Opcode::LoadGlobalTypeof, resolved.name),
             _ => self.emit_load(resolved),
         }
     }
@@ -377,7 +376,7 @@ impl<'c> Compiler<'c> {
                 self.emit_optional_link(member.optional, 1)?;
                 self.locate(member.span);
                 let atom = self.intern_str(member.property.name.as_str());
-                Ok(Member::Static(atom_operand(atom)?))
+                Ok(Member::Static(atom))
             }
             MemberExpression::ComputedMemberExpression(member) => {
                 self.compile_member_object(&member.object)?;
@@ -427,8 +426,8 @@ impl<'c> Compiler<'c> {
                 let on_super = matches!(member.object(), Expression::Super(_));
                 let member_kind = self.compile_member_target(member)?;
                 match member_kind {
-                    Member::Static(atom) if on_super => self.builder().emit_u16(Opcode::GetProp, atom)?,
-                    Member::Static(atom) => self.builder().emit_u16(Opcode::GetPropKeep, atom)?,
+                    Member::Static(atom) if on_super => self.builder().emit_atom(Opcode::GetProp, atom)?,
+                    Member::Static(atom) => self.builder().emit_atom(Opcode::GetPropKeep, atom)?,
                     Member::Computed if on_super => self.builder().emit(Opcode::GetElem)?,
                     Member::Computed => self.builder().emit(Opcode::GetElemKeep)?,
                 }
@@ -461,8 +460,7 @@ impl<'c> Compiler<'c> {
             Expression::Identifier(ident) if self.is_unbound_global(ident) => {
                 // an undeclared name that is called becomes a host function
                 let resolved = self.resolve_unbound(ident.name.as_str());
-                self.builder()
-                    .emit_u16(Opcode::LoadGlobalCallable, atom_operand(resolved.name)?)?;
+                self.builder().emit_atom(Opcode::LoadGlobalCallable, resolved.name)?;
                 self.emit_optional_link(call.optional, 1)?;
                 self.builder().emit(Opcode::LoadUndefined)?;
             }
@@ -590,7 +588,7 @@ impl<'c> Compiler<'c> {
             member => {
                 let member = member.to_member_expression();
                 match self.compile_member_target(member)? {
-                    Member::Static(atom) => self.builder().emit_u16(Opcode::GetProp, atom),
+                    Member::Static(atom) => self.builder().emit_atom(Opcode::GetProp, atom),
                     Member::Computed => self.builder().emit(Opcode::GetElem),
                 }
             }
@@ -603,7 +601,7 @@ impl<'c> Compiler<'c> {
     /// Deletes a member: `true` unless the property is non-configurable.
     fn compile_delete(&mut self, member: &'c MemberExpression<'c>) -> Result<(), CompileError> {
         match self.compile_member_target(member)? {
-            Member::Static(atom) => self.builder().emit_u16(Opcode::DeleteProp, atom),
+            Member::Static(atom) => self.builder().emit_atom(Opcode::DeleteProp, atom),
             Member::Computed => self.builder().emit(Opcode::DeleteElem),
         }
     }
@@ -701,7 +699,7 @@ impl<'c> Compiler<'c> {
                 };
                 let atom = match target {
                     Member::Static(atom) => atom,
-                    Member::Computed => 0,
+                    Member::Computed => StaticAtom::Empty.id(),
                 };
                 // `obj [key]` on the stack
                 match assignment.operator {
@@ -762,10 +760,10 @@ impl<'c> Compiler<'c> {
     }
 
     /// Emits a property opcode with its atom operand when it takes one.
-    fn emit_member_op(&mut self, op: Opcode, atom: u16) -> Result<(), CompileError> {
+    fn emit_member_op(&mut self, op: Opcode, atom: AtomId) -> Result<(), CompileError> {
         match op {
             Opcode::GetPropKeep | Opcode::SetProp | Opcode::GetProp | Opcode::DeleteProp => {
-                self.builder().emit_u16(op, atom)
+                self.builder().emit_atom(op, atom)
             }
             _ => self.builder().emit(op),
         }
@@ -799,7 +797,12 @@ impl<'c> Compiler<'c> {
                 let target = self.compile_member_target(member)?;
                 let (get_keep, set, rot, atom) = match target {
                     Member::Static(atom) => (Opcode::GetPropKeep, Opcode::SetProp, Opcode::Rot3, atom),
-                    Member::Computed => (Opcode::GetElemKeep, Opcode::SetElem, Opcode::Rot4, 0),
+                    Member::Computed => (
+                        Opcode::GetElemKeep,
+                        Opcode::SetElem,
+                        Opcode::Rot4,
+                        StaticAtom::Empty.id(),
+                    ),
                 };
                 self.emit_member_op(get_keep, atom)?;
                 // `obj [key] value` → `result obj [key] new`
@@ -946,8 +949,10 @@ impl<'c> Compiler<'c> {
             let message = regexp_error_message(pattern, &flags, &error);
             return Err(CompileError::syntax(message, (lit.span.start, lit.span.end)));
         }
-        let pattern = atom_operand(self.intern_units(pattern_units.into_iter()))?;
-        let flags = atom_operand(self.intern_str(&flags))?;
+        let pattern = self.intern_units(pattern_units.into_iter());
+        let pattern = self.builder().atom_operand(pattern)?;
+        let flags = self.intern_str(&flags);
+        let flags = self.builder().atom_operand(flags)?;
         self.builder().emit_u16_u16(Opcode::MakeRegExp, pattern, flags)
     }
 
@@ -961,8 +966,7 @@ impl<'c> Compiler<'c> {
             None => self.builder().emit(Opcode::LoadUndefined)?,
         }
         if yield_expr.delegate {
-            self.builder()
-                .emit_u16(Opcode::GetIterator, atom_operand(StaticAtom::Empty.id())?)?;
+            self.builder().emit_atom(Opcode::GetIterator, StaticAtom::Empty.id())?;
             self.builder().emit(Opcode::LoadUndefined)?;
             self.builder().emit_i8(Opcode::LoadInt, 0)?;
             let top = self.builder().target()?;
@@ -1018,7 +1022,7 @@ impl<'c> Compiler<'c> {
                             let id = self.compile_function_as(function, name, FunctionKind::Method)?;
                             self.emit_method(id)?;
                             match key {
-                                LiteralKey::Static(atom) => self.builder().emit_u16(Opcode::DefineOwn, atom)?,
+                                LiteralKey::Static(atom) => self.builder().emit_atom(Opcode::DefineOwn, atom)?,
                                 LiteralKey::Index(index) => {
                                     self.emit_number(f64::from(index))?;
                                     self.builder().emit(Opcode::Swap)?;
@@ -1033,8 +1037,8 @@ impl<'c> Compiler<'c> {
                         }
                         PropertyKind::Init => match key {
                             LiteralKey::Static(atom) => {
-                                self.compile_expression_named(&property.value, Some(AtomId::from_u16(atom)))?;
-                                self.builder().emit_u16(Opcode::DefineOwn, atom)?;
+                                self.compile_expression_named(&property.value, Some(atom))?;
+                                self.builder().emit_atom(Opcode::DefineOwn, atom)?;
                             }
                             LiteralKey::Index(index) => {
                                 self.emit_number(f64::from(index))?;
@@ -1054,7 +1058,7 @@ impl<'c> Compiler<'c> {
                             let id = self.compile_function_as(function, name, FunctionKind::Method)?;
                             self.emit_method(id)?;
                             match key {
-                                LiteralKey::Static(atom) => self.emit_atom(AtomId::from_u16(atom))?,
+                                LiteralKey::Static(atom) => self.emit_atom(atom)?,
                                 LiteralKey::Index(index) => self.emit_number(f64::from(index))?,
                                 LiteralKey::Computed(expr) => self.compile_expression(expr)?,
                             }
@@ -1071,7 +1075,7 @@ impl<'c> Compiler<'c> {
 
     /// `MakeMethod` on the object at the top of the stack.
     pub(super) fn emit_method(&mut self, id: FunctionId) -> Result<(), CompileError> {
-        let operand = id.as_u16().ok_or(CompileError::TooManyConstants)?;
+        let operand = self.builder().function_operand(id)?;
         self.builder().emit_u16(Opcode::MakeMethod, operand)
     }
 
@@ -1096,14 +1100,14 @@ impl<'c> Compiler<'c> {
         if let Some(index) = self.interns.atom(atom).as_array_index() {
             return Ok(LiteralKey::Index(index));
         }
-        Ok(LiteralKey::Static(atom_operand(atom)?))
+        Ok(LiteralKey::Static(atom))
     }
 }
 
 /// A literal's property key: a known name, a canonical array index, or an
 /// expression to evaluate.
 enum LiteralKey<'c> {
-    Static(u16),
+    Static(AtomId),
     Index(u32),
     Computed(&'c Expression<'c>),
 }
@@ -1112,7 +1116,7 @@ impl LiteralKey<'_> {
     /// The name a method or accessor defined under this key gets.
     fn name_hint(&self) -> AtomId {
         match self {
-            Self::Static(atom) => AtomId::from_u16(*atom),
+            Self::Static(atom) => *atom,
             Self::Index(_) | Self::Computed(_) => StaticAtom::Empty.id(),
         }
     }

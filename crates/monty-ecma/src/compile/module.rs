@@ -14,7 +14,7 @@ use oxc_ast::ast::{
 };
 use oxc_syntax::symbol::SymbolId;
 
-use super::{CompileTarget, Compiler, Place, atom_operand, symbol_of};
+use super::{CompileTarget, Compiler, Place, symbol_of};
 use crate::{
     bytecode::Opcode,
     error::CompileError,
@@ -131,7 +131,7 @@ impl<'c> Compiler<'c> {
                     } else {
                         // the dead zone until the declaration runs
                         self.builder().emit(Opcode::LoadHole)?;
-                        self.builder().emit_u16(Opcode::ExportValue, atom_operand(default)?)?;
+                        self.builder().emit_atom(Opcode::ExportValue, default)?;
                     }
                 }
                 _ => {}
@@ -151,8 +151,8 @@ impl<'c> Compiler<'c> {
                     let specifiers = import.specifiers.iter().flatten();
                     for specifier in specifiers.clone() {
                         if let Some(Some(imported)) = self.imports.get(&symbol_of(specifier.local())?).copied() {
-                            self.builder()
-                                .emit_u16_u16(Opcode::ImportCheck, atom_operand(imported)?, source)?;
+                            let imported = self.builder().atom_operand(imported)?;
+                            self.builder().emit_u16_u16(Opcode::ImportCheck, imported, source)?;
                         }
                     }
                     for specifier in specifiers {
@@ -169,14 +169,11 @@ impl<'c> Compiler<'c> {
                         for specifier in &export.specifiers {
                             let local = self.export_name(&specifier.local);
                             let exported = self.export_name(&specifier.exported);
-                            self.builder()
-                                .emit_u16_u16(Opcode::ImportCheck, atom_operand(local)?, source)?;
+                            let local = self.builder().atom_operand(local)?;
+                            let exported = self.builder().atom_operand(exported)?;
+                            self.builder().emit_u16_u16(Opcode::ImportCheck, local, source)?;
                             self.builder().emit(Opcode::Dup)?;
-                            self.builder().emit_u16_u16(
-                                Opcode::ExportFrom,
-                                atom_operand(local)?,
-                                atom_operand(exported)?,
-                            )?;
+                            self.builder().emit_u16_u16(Opcode::ExportFrom, local, exported)?;
                         }
                     }
                     self.builder().emit(Opcode::Pop)?;
@@ -189,7 +186,7 @@ impl<'c> Compiler<'c> {
                         (None, true) => self.builder().emit(Opcode::ExportStar)?,
                         (Some(name), true) => {
                             let name = self.export_name(name);
-                            self.builder().emit_u16(Opcode::ExportValue, atom_operand(name)?)?;
+                            self.builder().emit_atom(Opcode::ExportValue, name)?;
                         }
                     }
                 }
@@ -220,12 +217,12 @@ impl<'c> Compiler<'c> {
                 resolved.import = None;
                 self.emit_load(resolved)?;
                 match imported {
-                    Some(imported) => self.builder().emit_u16_u16(
-                        Opcode::ExportFrom,
-                        atom_operand(imported)?,
-                        atom_operand(exported)?,
-                    )?,
-                    None => self.builder().emit_u16(Opcode::ExportValue, atom_operand(exported)?)?,
+                    Some(imported) => {
+                        let imported = self.builder().atom_operand(imported)?;
+                        let exported = self.builder().atom_operand(exported)?;
+                        self.builder().emit_u16_u16(Opcode::ExportFrom, imported, exported)?;
+                    }
+                    None => self.builder().emit_atom(Opcode::ExportValue, exported)?,
                 }
             }
         }
@@ -245,8 +242,8 @@ impl<'c> Compiler<'c> {
         let Place::Cell(slot) = self.resolve_symbol(symbol)?.place else {
             return Err(CompileError::internal("an exported binding outside a cell"));
         };
-        self.builder()
-            .emit_u16_u16(Opcode::ExportCell, slot, atom_operand(name)?)
+        let name = self.builder().atom_operand(name)?;
+        self.builder().emit_u16_u16(Opcode::ExportCell, slot, name)
     }
 
     /// `export default` at its position in the body.
@@ -272,7 +269,7 @@ impl<'c> Compiler<'c> {
             }
         }
         match self.target {
-            CompileTarget::Module => self.builder().emit_u16(Opcode::ExportValue, atom_operand(default)?),
+            CompileTarget::Module => self.builder().emit_atom(Opcode::ExportValue, default),
             CompileTarget::Feed => self.builder().emit(Opcode::Pop),
         }
     }

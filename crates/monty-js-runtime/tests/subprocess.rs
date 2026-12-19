@@ -234,6 +234,17 @@ fn a_rejected_feed_declares_nothing() {
 }
 
 #[test]
+fn runtime_keys_do_not_use_up_the_compiler_operands() {
+    let mut child = ChildProc::spawn();
+    child.create_repl();
+    child.feed_complete("const o = {}; for (let i = 0; i < 70000; i++) o['k' + i] = i");
+    assert_eq!(
+        child.feed_complete("const brandNewName = 1; brandNewName"),
+        MontyObject::int(1)
+    );
+}
+
+#[test]
 fn type_checking_is_refused_on_configure() {
     let mut child = ChildProc::spawn();
     child.send(pb::client_request::Kind::Configure(pb::Configure {

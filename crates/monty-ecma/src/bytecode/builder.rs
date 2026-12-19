@@ -1,13 +1,15 @@
 //! Emits bytecode: operand encoding, forward/backward jumps, source
 //! locations, exception ranges and operand stack-depth tracking.
 
+use ahash::AHashMap;
+
 use crate::{
     bytecode::{
         code::{CalleeEntry, Code, ExceptionEntry, LocationEntry},
         op::{Opcode, OperandShape},
     },
     error::CompileError,
-    intern::AtomId,
+    intern::{AtomId, FunctionId},
     value::Constant,
 };
 
@@ -23,6 +25,10 @@ pub(crate) struct CodeBuilder {
     locations: Vec<LocationEntry>,
     handlers: Vec<ExceptionEntry>,
     callees: Vec<CalleeEntry>,
+    /// The atom and function operand tables, with indexes for deduplication.
+    atoms: Vec<AtomId>,
+    atom_index: AHashMap<AtomId, u16>,
+    functions: Vec<FunctionId>,
     /// The callee text the next call instruction is recorded under.
     pending_callee: Option<AtomId>,
     /// Current operand stack depth, `None` after an unconditional jump or
@@ -59,6 +65,9 @@ impl CodeBuilder {
             locations: Vec::new(),
             handlers: Vec::new(),
             callees: Vec::new(),
+            atoms: Vec::new(),
+            atom_index: AHashMap::new(),
+            functions: Vec::new(),
             pending_callee: None,
             depth: Some(0),
             max_depth: 0,
@@ -262,7 +271,33 @@ impl CodeBuilder {
             handlers: self.handlers,
             callees: self.callees,
             max_stack: self.max_depth,
+            atoms: self.atoms,
+            functions: self.functions,
         }
+    }
+
+    /// The operand naming `atom` in this body.
+    pub fn atom_operand(&mut self, atom: AtomId) -> Result<u16, CompileError> {
+        if let Some(index) = self.atom_index.get(&atom) {
+            return Ok(*index);
+        }
+        let index = u16::try_from(self.atoms.len()).map_err(|_| CompileError::TooManyConstants)?;
+        self.atoms.push(atom);
+        self.atom_index.insert(atom, index);
+        Ok(index)
+    }
+
+    /// Emits an instruction whose operand is an atom.
+    pub fn emit_atom(&mut self, op: Opcode, atom: AtomId) -> Result<(), CompileError> {
+        let operand = self.atom_operand(atom)?;
+        self.emit_u16(op, operand)
+    }
+
+    /// The operand naming function `id` in this body.
+    pub fn function_operand(&mut self, id: FunctionId) -> Result<u16, CompileError> {
+        let index = u16::try_from(self.functions.len()).map_err(|_| CompileError::TooManyConstants)?;
+        self.functions.push(id);
+        Ok(index)
     }
 
     fn write_op(&mut self, op: Opcode) {

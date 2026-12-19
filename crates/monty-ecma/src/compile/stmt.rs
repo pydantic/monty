@@ -14,7 +14,7 @@ use oxc_ast::ast::{
 use oxc_span::GetSpan;
 use oxc_syntax::scope::ScopeId;
 
-use super::{CompileTarget, Compiler, Control, atom_operand, scope_of, symbol_of};
+use super::{CompileTarget, Compiler, Control, scope_of, symbol_of};
 use crate::{
     bytecode::{Opcode, Target},
     error::CompileError,
@@ -133,7 +133,7 @@ impl<'c> Compiler<'c> {
                 self.compile_expression(&statement.right)?;
                 // the not-iterable error names the expression, as V8 does
                 let text = self.callee_text(&statement.right);
-                self.builder().emit_u16(Opcode::GetIterator, atom_operand(text)?)?;
+                self.builder().emit_atom(Opcode::GetIterator, text)?;
                 self.compile_iteration_loop(scope, &statement.left, &statement.body, label)
             }
             Statement::ForInStatement(statement) => {

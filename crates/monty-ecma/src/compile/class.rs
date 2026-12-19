@@ -6,7 +6,7 @@ use oxc_ast::ast::{Class, ClassElement, Expression, MethodDefinitionKind, Proper
 use oxc_span::Span;
 use oxc_syntax::scope::ScopeId;
 
-use super::{Compiler, atom_operand, scope_of, symbol_of};
+use super::{Compiler, scope_of, symbol_of};
 use crate::{
     bytecode::Opcode,
     error::CompileError,
@@ -80,7 +80,7 @@ impl<'c> Compiler<'c> {
                     self.emit_method(id)?;
                     match method.kind {
                         MethodDefinitionKind::Method => match key {
-                            ClassKey::Static(atom) => self.builder().emit_u16(Opcode::DefineMethod, atom)?,
+                            ClassKey::Static(atom) => self.builder().emit_atom(Opcode::DefineMethod, atom)?,
                             ClassKey::Index(index) => {
                                 self.emit_number(f64::from(index))?;
                                 self.builder().emit(Opcode::Swap)?;
@@ -95,7 +95,7 @@ impl<'c> Compiler<'c> {
                         },
                         MethodDefinitionKind::Get | MethodDefinitionKind::Set => {
                             match key {
-                                ClassKey::Static(atom) => self.emit_atom(AtomId::from_u16(atom))?,
+                                ClassKey::Static(atom) => self.emit_atom(atom)?,
                                 ClassKey::Index(index) => self.emit_number(f64::from(index))?,
                                 ClassKey::Computed(expr) => self.compile_expression(expr)?,
                             }
@@ -137,8 +137,7 @@ impl<'c> Compiler<'c> {
             .collect();
         if !fields.is_empty() {
             self.builder().emit(Opcode::Dup)?;
-            self.builder()
-                .emit_u16(Opcode::GetProp, atom_operand(StaticAtom::Prototype.id())?)?;
+            self.builder().emit_atom(Opcode::GetProp, StaticAtom::Prototype.id())?;
             self.push_function(FunctionKind::Method, scope, StaticAtom::Empty.id(), class.span);
             self.bind_implicit_slots(scope)?;
             for field in fields {
@@ -213,8 +212,7 @@ impl<'c> Compiler<'c> {
     fn push_method_home(&mut self, is_static: bool) -> Result<(), CompileError> {
         self.builder().emit(Opcode::Dup)?;
         if !is_static {
-            self.builder()
-                .emit_u16(Opcode::GetProp, atom_operand(StaticAtom::Prototype.id())?)?;
+            self.builder().emit_atom(Opcode::GetProp, StaticAtom::Prototype.id())?;
         }
         Ok(())
     }
@@ -285,7 +283,7 @@ impl<'c> Compiler<'c> {
     /// `this value` → `this`: defines a field as an own enumerable property.
     fn emit_define_field(&mut self, key: &ClassKey<'c>) -> Result<(), CompileError> {
         match *key {
-            ClassKey::Static(atom) => self.builder().emit_u16(Opcode::DefineOwn, atom),
+            ClassKey::Static(atom) => self.builder().emit_atom(Opcode::DefineOwn, atom),
             ClassKey::Index(index) => {
                 self.emit_number(f64::from(index))?;
                 self.builder().emit(Opcode::Swap)?;
@@ -321,13 +319,13 @@ impl<'c> Compiler<'c> {
         if let Some(index) = self.interns.atom(atom).as_array_index() {
             return Ok(ClassKey::Index(index));
         }
-        Ok(ClassKey::Static(atom_operand(atom)?))
+        Ok(ClassKey::Static(atom))
     }
 }
 
 /// A class element's key.
 enum ClassKey<'c> {
-    Static(u16),
+    Static(AtomId),
     Index(u32),
     Computed(&'c Expression<'c>),
 }
@@ -336,7 +334,7 @@ impl ClassKey<'_> {
     /// The name a member defined under this key gets.
     fn name_hint(&self) -> AtomId {
         match self {
-            Self::Static(atom) => AtomId::from_u16(*atom),
+            Self::Static(atom) => *atom,
             Self::Index(_) | Self::Computed(_) => StaticAtom::Empty.id(),
         }
     }

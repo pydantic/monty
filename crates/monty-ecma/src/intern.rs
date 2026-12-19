@@ -21,18 +21,6 @@ impl AtomId {
     pub fn index(self) -> usize {
         self.0 as usize
     }
-
-    /// The id as a bytecode operand.
-    #[inline]
-    pub fn as_u16(self) -> Option<u16> {
-        u16::try_from(self.0).ok()
-    }
-
-    /// Rebuilds an id from a bytecode operand.
-    #[inline]
-    pub fn from_u16(operand: u16) -> Self {
-        Self(u32::from(operand))
-    }
 }
 
 /// Index of a symbol in [`Interns::symbols`].
@@ -58,16 +46,10 @@ impl FunctionId {
         self.0 as usize
     }
 
-    /// The id as a bytecode operand.
+    /// The id of table index `index`.
     #[inline]
-    pub fn as_u16(self) -> Option<u16> {
-        u16::try_from(self.0).ok()
-    }
-
-    /// Rebuilds an id from a bytecode operand.
-    #[inline]
-    pub fn from_u16(operand: u16) -> Self {
-        Self(u32::from(operand))
+    pub fn from_index(index: u32) -> Self {
+        Self(index)
     }
 }
 

@@ -316,7 +316,7 @@ impl<'c> Compiler<'c> {
         let state = self.funcs.pop().expect("a function is being compiled");
         let (captures, free_slots) = state.captures.iter().map(|c| (c.outer, c.inner)).unzip();
         Function {
-            id: FunctionId::from_u16(0),
+            id: FunctionId::from_index(0),
             name: state.name,
             code: state.builder.build(),
             param_count: state.param_count,
@@ -389,10 +389,11 @@ impl<'c> Compiler<'c> {
 
     /// Adds a finished function to the feed's table, returning its id.
     fn publish_function(&mut self, mut function: Function) -> Result<FunctionId, CompileError> {
-        let id = self.function_base as usize + self.functions.len();
-        let id = u16::try_from(id)
-            .map(FunctionId::from_u16)
-            .map_err(|_| CompileError::TooManyConstants)?;
+        let id = u32::try_from(self.functions.len())
+            .ok()
+            .and_then(|count| self.function_base.checked_add(count))
+            .map(FunctionId::from_index)
+            .ok_or(CompileError::TooManyConstants)?;
         function.id = id;
         self.functions.push(function);
         Ok(id)
@@ -553,7 +554,7 @@ impl<'c> Compiler<'c> {
                 } else if !flags.is_function() {
                     // a hoisted `var` exists (as `undefined`) before its declaration runs,
                     // keeping the value an earlier feed gave it
-                    let operand = atom_operand(name)?;
+                    let operand = self.builder().atom_operand(name)?;
                     self.builder().emit_u16(Opcode::LoadGlobalOrUndefined, operand)?;
                     self.builder().emit_u16(Opcode::DefineGlobal, operand)?;
                 }
@@ -633,7 +634,7 @@ impl<'c> Compiler<'c> {
                 self.locate(function.span);
                 self.emit_make_closure(id)?;
                 match self.target {
-                    CompileTarget::Module => self.builder().emit_u16(Opcode::ExportValue, atom_operand(default)?)?,
+                    CompileTarget::Module => self.builder().emit_atom(Opcode::ExportValue, default)?,
                     CompileTarget::Feed => self.builder().emit(Opcode::Pop)?,
                 }
                 continue;
@@ -812,7 +813,7 @@ impl<'c> Compiler<'c> {
     // === Emission helpers ===
 
     fn emit_load(&mut self, resolved: Resolved) -> Result<(), CompileError> {
-        let name = atom_operand(resolved.name)?;
+        let name = self.builder().atom_operand(resolved.name)?;
         match resolved.place {
             Place::Local(slot) if resolved.lexical => self.builder().emit_u16_u16(Opcode::LoadLocalChecked, slot, name),
             Place::Local(slot) => self.builder().emit_u16(Opcode::LoadLocal, slot),
@@ -824,7 +825,7 @@ impl<'c> Compiler<'c> {
             Place::Global => self.builder().emit_u16(Opcode::LoadGlobal, name),
         }?;
         match resolved.import {
-            Some(export) => self.builder().emit_u16(Opcode::ImportGet, atom_operand(export)?),
+            Some(export) => self.builder().emit_atom(Opcode::ImportGet, export),
             None => Ok(()),
         }
     }
@@ -833,9 +834,7 @@ impl<'c> Compiler<'c> {
     /// throws, and a top-level `var` must already exist.
     fn emit_store(&mut self, resolved: Resolved) -> Result<(), CompileError> {
         if resolved.is_const {
-            return self
-                .builder()
-                .emit_u16(Opcode::ThrowConstAssign, atom_operand(resolved.name)?);
+            return self.builder().emit_atom(Opcode::ThrowConstAssign, resolved.name);
         }
         if resolved.lexical && resolved.place != Place::Global {
             // assigning before the declaration runs is a `ReferenceError`
@@ -849,9 +848,7 @@ impl<'c> Compiler<'c> {
             Place::Local(slot) => self.builder().emit_u16(Opcode::StoreLocal, slot),
             Place::Cell(slot) => self.builder().emit_u16(Opcode::StoreCell, slot),
             Place::Script(index) => self.builder().emit_u16(Opcode::StoreScript, index_operand(index)?),
-            Place::Global => self
-                .builder()
-                .emit_u16(Opcode::StoreGlobal, atom_operand(resolved.name)?),
+            Place::Global => self.builder().emit_atom(Opcode::StoreGlobal, resolved.name),
         }
     }
 
@@ -862,14 +859,12 @@ impl<'c> Compiler<'c> {
             Place::Local(slot) => self.builder().emit_u16(Opcode::StoreLocal, slot),
             Place::Cell(slot) => self.builder().emit_u16(Opcode::StoreCell, slot),
             Place::Script(index) => self.builder().emit_u16(Opcode::StoreScript, index_operand(index)?),
-            Place::Global => self
-                .builder()
-                .emit_u16(Opcode::DefineGlobal, atom_operand(resolved.name)?),
+            Place::Global => self.builder().emit_atom(Opcode::DefineGlobal, resolved.name),
         }
     }
 
     fn emit_make_closure(&mut self, id: FunctionId) -> Result<(), CompileError> {
-        let operand = id.as_u16().ok_or(CompileError::TooManyConstants)?;
+        let operand = self.builder().function_operand(id)?;
         self.builder().emit_u16(Opcode::MakeClosure, operand)
     }
 
@@ -951,11 +946,6 @@ fn symbol_of(ident: &BindingIdentifier<'_>) -> Result<SymbolId, CompileError> {
         .symbol_id
         .get()
         .ok_or(CompileError::internal("binding not bound by semantic analysis"))
-}
-
-/// An atom as a 16-bit operand.
-fn atom_operand(atom: AtomId) -> Result<u16, CompileError> {
-    atom.as_u16().ok_or(CompileError::TooManyConstants)
 }
 
 /// A script-scope index as a 16-bit operand.

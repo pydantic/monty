@@ -662,7 +662,7 @@ impl<'p> Vm<'p> {
             }
             Opcode::LoadLocalChecked => {
                 let slot = self.operand_u16();
-                let name = AtomId::from_u16(self.operand_u16());
+                let name = self.operand_atom();
                 let value = self.local(slot).clone_with_heap(&self.session.heap);
                 if value == JsValue::Hole {
                     return Err(self.tdz_error(name));
@@ -688,7 +688,7 @@ impl<'p> Vm<'p> {
             }
             Opcode::LoadCellChecked => {
                 let slot = self.operand_u16();
-                let name = AtomId::from_u16(self.operand_u16());
+                let name = self.operand_atom();
                 let value = self.cell_value(slot);
                 if value == JsValue::Hole {
                     return Err(self.tdz_error(name));
@@ -720,7 +720,7 @@ impl<'p> Vm<'p> {
                 return Err(self.type_error("Assignment to constant variable."));
             }
             Opcode::LoadGlobal => {
-                let name = AtomId::from_u16(self.operand_u16());
+                let name = self.operand_atom();
                 let global = self.session.realm.global;
                 let Some(value) = self.get_own_or_inherited(global, PropertyKey::Atom(name))? else {
                     return self.name_lookup(name, false);
@@ -728,7 +728,7 @@ impl<'p> Vm<'p> {
                 self.stack.push(value);
             }
             Opcode::LoadGlobalTypeof => {
-                let name = AtomId::from_u16(self.operand_u16());
+                let name = self.operand_atom();
                 let global = self.session.realm.global;
                 let Some(value) = self.get_own_or_inherited(global, PropertyKey::Atom(name))? else {
                     return self.name_lookup(name, true);
@@ -736,7 +736,7 @@ impl<'p> Vm<'p> {
                 self.stack.push(value);
             }
             Opcode::LoadGlobalCallable => {
-                let name = AtomId::from_u16(self.operand_u16());
+                let name = self.operand_atom();
                 let global = self.session.realm.global;
                 let value = match self.get_own_or_inherited(global, PropertyKey::Atom(name))? {
                     Some(value) => value,
@@ -750,7 +750,7 @@ impl<'p> Vm<'p> {
                 self.stack.push(JsValue::Ref(id));
             }
             Opcode::LoadGlobalOrUndefined => {
-                let name = AtomId::from_u16(self.operand_u16());
+                let name = self.operand_atom();
                 let global = self.session.realm.global;
                 let value = self
                     .get_own_or_inherited(global, PropertyKey::Atom(name))?
@@ -758,7 +758,7 @@ impl<'p> Vm<'p> {
                 self.stack.push(value);
             }
             Opcode::StoreGlobal => {
-                let name = AtomId::from_u16(self.operand_u16());
+                let name = self.operand_atom();
                 let value = self.pop();
                 let global = self.session.realm.global;
                 if !self.has_property(global, PropertyKey::Atom(name)) {
@@ -768,14 +768,14 @@ impl<'p> Vm<'p> {
                 self.set(&JsValue::Ref(global), PropertyKey::Atom(name), value)?;
             }
             Opcode::DefineGlobal => {
-                let name = AtomId::from_u16(self.operand_u16());
+                let name = self.operand_atom();
                 let value = self.pop();
                 let global = self.session.realm.global;
                 self.set(&JsValue::Ref(global), PropertyKey::Atom(name), value)?;
             }
             Opcode::LoadScript => {
                 let index = usize::from(self.operand_u16());
-                let name = AtomId::from_u16(self.operand_u16());
+                let name = self.operand_atom();
                 let value = self.session.script.values[index].clone_with_heap(&self.session.heap);
                 if value == JsValue::Hole {
                     return Err(self.tdz_error(name));
@@ -934,21 +934,21 @@ impl<'p> Vm<'p> {
                 }
             }
             Opcode::GetProp => {
-                let name = AtomId::from_u16(self.operand_u16());
+                let name = self.operand_atom();
                 let object = self.pop();
                 let value = self.get(&object, PropertyKey::Atom(name));
                 object.drop_with(&mut self.session.heap);
                 self.stack.push(value?);
             }
             Opcode::GetPropKeep => {
-                let name = AtomId::from_u16(self.operand_u16());
+                let name = self.operand_atom();
                 let object = self.peek(0).clone_with_heap(&self.session.heap);
                 let value = self.get(&object, PropertyKey::Atom(name));
                 object.drop_with(&mut self.session.heap);
                 self.stack.push(value?);
             }
             Opcode::SetProp => {
-                let name = AtomId::from_u16(self.operand_u16());
+                let name = self.operand_atom();
                 let value = self.pop();
                 let object = self.pop();
                 let result = value.clone_with_heap(&self.session.heap);
@@ -990,7 +990,7 @@ impl<'p> Vm<'p> {
                 self.stack.push(result);
             }
             Opcode::DeleteProp => {
-                let name = AtomId::from_u16(self.operand_u16());
+                let name = self.operand_atom();
                 let object = self.pop();
                 let deleted = self.delete(&object, PropertyKey::Atom(name));
                 object.drop_with(&mut self.session.heap);
@@ -1006,7 +1006,7 @@ impl<'p> Vm<'p> {
                 self.stack.push(JsValue::Bool(deleted?));
             }
             Opcode::DefineOwn => {
-                let name = AtomId::from_u16(self.operand_u16());
+                let name = self.operand_atom();
                 let value = self.pop();
                 let JsValue::Ref(object) = self.peek(0) else {
                     return Err(self.internal_error("DefineOwn on a non-object"));
@@ -1048,7 +1048,7 @@ impl<'p> Vm<'p> {
                 self.define_accessor(object, key, function, flags & 1 != 0, flags & 2 == 0);
             }
             Opcode::DefineMethod => {
-                let name = AtomId::from_u16(self.operand_u16());
+                let name = self.operand_atom();
                 let function = self.pop();
                 let JsValue::Ref(object) = self.peek(0) else {
                     return Err(self.internal_error("DefineMethod on a non-object"));
@@ -1145,12 +1145,12 @@ impl<'p> Vm<'p> {
                 }
             }
             Opcode::MakeClosure => {
-                let id = FunctionId::from_u16(self.operand_u16());
+                let id = self.operand_function();
                 let closure = self.make_closure(id, None)?;
                 self.stack.push(closure);
             }
             Opcode::MakeMethod => {
-                let id = FunctionId::from_u16(self.operand_u16());
+                let id = self.operand_function();
                 let JsValue::Ref(home) = self.peek(0) else {
                     return Err(self.internal_error("MakeMethod without a home object"));
                 };
@@ -1177,8 +1177,8 @@ impl<'p> Vm<'p> {
                 self.stack.push(class);
             }
             Opcode::MakeRegExp => {
-                let pattern = AtomId::from_u16(self.operand_u16());
-                let flags = AtomId::from_u16(self.operand_u16());
+                let pattern = self.operand_atom();
+                let flags = self.operand_atom();
                 let source = self.session.interns.atom(pattern).clone();
                 let flags = self.session.interns.atom(flags).clone();
                 let regexp = regexp::create(self, source, &flags)?;
@@ -1253,11 +1253,11 @@ impl<'p> Vm<'p> {
                 return self.import_module(specifier);
             }
             Opcode::ImportGet => {
-                let name = AtomId::from_u16(self.operand_u16());
+                let name = self.operand_atom();
                 self.import_get(name)?;
             }
             Opcode::ImportCheck => {
-                let name = AtomId::from_u16(self.operand_u16());
+                let name = self.operand_atom();
                 let index = self.operand_u16();
                 let Constant::Atom(specifier) = self.code().constants[usize::from(index)] else {
                     return Err(self.internal_error("ImportCheck without a specifier"));
@@ -1266,16 +1266,16 @@ impl<'p> Vm<'p> {
             }
             Opcode::ExportCell => {
                 let slot = self.operand_u16();
-                let name = AtomId::from_u16(self.operand_u16());
+                let name = self.operand_atom();
                 self.export_slot(slot, name)?;
             }
             Opcode::ExportValue => {
-                let name = AtomId::from_u16(self.operand_u16());
+                let name = self.operand_atom();
                 self.export_value(name)?;
             }
             Opcode::ExportFrom => {
-                let name = AtomId::from_u16(self.operand_u16());
-                let exported = AtomId::from_u16(self.operand_u16());
+                let name = self.operand_atom();
+                let exported = self.operand_atom();
                 self.export_from(name, exported)?;
             }
             Opcode::ExportStar => self.export_star()?,
@@ -1306,7 +1306,7 @@ impl<'p> Vm<'p> {
             }
             Opcode::ThrowError => {
                 let kind = self.operand_u8();
-                let message = AtomId::from_u16(self.operand_u16());
+                let message = self.operand_atom();
                 let kind = ErrorKind::from_u8(kind).unwrap_or(ErrorKind::Error);
                 let message = self.session.interns.atom(message).to_string_lossy();
                 return Err(self.throw_error(kind, &message));
@@ -1317,7 +1317,7 @@ impl<'p> Vm<'p> {
             }
             Opcode::Rethrow => return Err(self.internal_error("Rethrow is not emitted")),
             Opcode::GetIterator => {
-                let name = AtomId::from_u16(self.operand_u16());
+                let name = self.operand_atom();
                 let iterable = self.pop();
                 let iterator = self.get_iterator_named(iterable, name)?;
                 self.stack.push(iterator);
@@ -1371,7 +1371,7 @@ impl<'p> Vm<'p> {
                 return Err(self.internal_error("CreateArguments is not emitted"));
             }
             Opcode::RequireObjectCoercible => {
-                let first = AtomId::from_u16(self.operand_u16());
+                let first = self.operand_atom();
                 if self.peek(0).is_nullish() {
                     let what = if *self.peek(0) == JsValue::Null {
                         "null"
@@ -1460,6 +1460,18 @@ impl<'p> Vm<'p> {
         let bytes = &frame.function.code.bytecode[frame.ip..frame.ip + 2];
         frame.ip += 2;
         u16::from_le_bytes([bytes[0], bytes[1]])
+    }
+
+    /// Reads an atom operand: an index into the running code's atom table.
+    fn operand_atom(&mut self) -> AtomId {
+        let index = usize::from(self.operand_u16());
+        self.frames.last().expect("frame").function.code.atoms[index]
+    }
+
+    /// Reads a function operand: an index into the running code's function table.
+    fn operand_function(&mut self) -> FunctionId {
+        let index = usize::from(self.operand_u16());
+        self.frames.last().expect("frame").function.code.functions[index]
     }
 
     fn operand_i16(&mut self) -> i16 {

@@ -647,7 +647,12 @@ impl Vm<'_> {
     pub fn key_to_value(&mut self, key: PropertyKey) -> JsValue {
         match key {
             PropertyKey::Atom(atom) => JsValue::Atom(atom),
-            PropertyKey::Index(index) => self.atom_value(&index.to_string()),
+            // a fresh string: interning every index ever listed would keep them all
+            PropertyKey::Index(index) => JsValue::Str(
+                self.session
+                    .heap
+                    .allocate(JsHeapData::String(JsString::from_str(&index.to_string()))),
+            ),
             PropertyKey::Symbol(symbol) => JsValue::Symbol(symbol),
         }
     }

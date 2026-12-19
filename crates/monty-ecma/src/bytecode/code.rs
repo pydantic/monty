@@ -2,7 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{intern::AtomId, value::Constant};
+use crate::{
+    intern::{AtomId, FunctionId},
+    value::Constant,
+};
 
 /// Bytecode plus the tables the VM consults around it.
 #[derive(Debug, Serialize, Deserialize)]
@@ -28,6 +31,13 @@ pub(crate) struct Code {
     /// The deepest operand stack the body reaches, so a frame can reserve it.
     #[serde(rename = "M")]
     pub max_stack: u16,
+    /// The session atoms the body names, indexed by its 16-bit atom operands,
+    /// so the operand budget is per function rather than per session.
+    #[serde(rename = "A")]
+    pub atoms: Vec<AtomId>,
+    /// The functions the body creates, indexed by `MakeClosure`/`MakeMethod`.
+    #[serde(rename = "F")]
+    pub functions: Vec<FunctionId>,
 }
 
 impl Code {
