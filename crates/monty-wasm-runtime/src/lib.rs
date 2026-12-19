@@ -11,7 +11,7 @@ use std::{cell::RefCell, collections::hash_map::RandomState, io, time::Instant};
 use monty_proto::{
     BudgetVec, DEFAULT_MAX_DECODE_BYTES, FrameError, MAX_FRAME_LEN, PROTOCOL_VERSION, WireArena, exceeds_max_frame_len,
     os_call_from_proto, pb,
-    worker::{EventSink, HandleOutcome, Worker, protocol_violation},
+    worker::{EventSink, HandleOutcome, PythonEngine, Worker as ProtoWorker, protocol_violation},
 };
 use monty_types::{
     CallArgs, ExcType, MONTY_VERSION, MontyException, MontyUuid, OsFunctionCall, memory_limit_with_headroom,
@@ -34,6 +34,9 @@ use bindings::exports::pydantic::monty::worker::{
     RandomSeed, RandomStart, Request, ResolveFuturesEvent, SleepMode, SourceRange, StackFrame, Status, TimeZone,
     TypeCheckFormat,
 };
+
+/// The Python protocol worker this component serves.
+type Worker = ProtoWorker<PythonEngine>;
 
 thread_local! {
     /// The session worker, retained for the lifetime of this component instance.

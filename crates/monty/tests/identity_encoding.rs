@@ -15,7 +15,13 @@ fn inline_identities_keep_legacy_numbers() {
         .copied()
         // Attribute access binds this hook to a fresh heap method, not an inline builtin.
         .filter(|name| *name != "object.__init_subclass__")
-        .chain(ExcType::VARIANTS.iter().copied())
+        // JavaScript classes are not Python names.
+        .chain(
+            ExcType::VARIANTS
+                .iter()
+                .copied()
+                .filter(|name| !name.parse::<ExcType>().is_ok_and(ExcType::is_javascript)),
+        )
         .chain([
             "bool",
             "int",

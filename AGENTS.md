@@ -216,9 +216,11 @@ subprocesses:
     New allocation forms must extend the adapter and its tests; codegen rejects
     unsupported maps, groups, generated boxes, `Bytes` fields and repeated enums
     (prost's enum accessors require infallible `push`).
-    `monty-proto` depends only on `monty-types` by default; its `worker` feature
-    (enabled by `monty-runtime`/`monty-wasm-runtime`) pulls in the full `monty`
-    interpreter for the `worker` state machine.
+    `monty-proto` depends only on `monty-types` by default; its `worker` feature adds the engine-neutral
+    `worker` state machine (`Worker<E: Engine>`) and its framed-stdio shell, and `worker-python`
+    (enabled by `monty-runtime`/`monty-wasm-runtime`) adds `PythonEngine`, which pulls in the full `monty` interpreter.
+    The worker owns the protocol (call ids, budgets, print pacing, streamed calls, dump envelopes);
+    the engine owns the language: feeding, resuming, type checking and dump contents.
     Its `grpc` feature (`monty_proto::grpc`, enabled by `monty-pool`) holds the remote transport's vocabulary:
     the `MontySession.Session` path, the opaque-bytes codec, and `Cause`, the `monty-cause` trailer a server ends a
     stream with. The remote transport is one HTTP/2 connection per pool and one bidirectional stream per session,

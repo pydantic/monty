@@ -9,10 +9,13 @@ use std::sync::atomic::Ordering;
 use monty_alloc::LimitedAllocator;
 use monty_proto::{
     FrameReader, PROTOCOL_VERSION, pb,
-    worker::{HandleOutcome, Worker, dispatch_frame},
+    worker::{HandleOutcome, PythonEngine, Worker as ProtoWorker, dispatch_frame},
     write_frame,
 };
 use monty_types::{BASELINE_MEMORY, MONTY_VERSION, memory_limit_with_headroom};
+
+/// The Python protocol worker these tests drive.
+type Worker = ProtoWorker<PythonEngine>;
 
 #[global_allocator]
 static ALLOCATOR: LimitedAllocator = LimitedAllocator;
