@@ -57,7 +57,7 @@ sha2 = { workspace = true }
 jiff = { workspace = true }
 speedate = "0.18.0"
 zmij = "1.0"
-jiter = { version = "0.19.0", features = ["num-bigint"] }
+jiter = { workspace = true, features = ["num-bigint"] }
 
 [features]
 # ref-count-return changes behavior to return information on reference counts to check they're correct
