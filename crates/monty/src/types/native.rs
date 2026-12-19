@@ -1512,16 +1512,22 @@ mod tests {
         }
     }
 
-    /// Every `ExcType` is exactly one exception class and back.
+    /// Every Python `ExcType` is exactly one exception class and back; the
+    /// JavaScript classes have none, since a host-raised one arrives as `RuntimeError`.
     #[test]
     fn exc_types_round_trip() {
+        let mut python_classes = 0;
         for name in ExcType::VARIANTS {
             let exc: ExcType = name.parse().unwrap();
+            if exc.is_javascript() {
+                continue;
+            }
+            python_classes += 1;
             assert_eq!(Type::from(exc).exc_type(), Some(exc));
             assert_eq!(Type::from(exc).name(), *name);
         }
         let exception_classes = Type::ALL.iter().filter(|ty| ty.exc_type().is_some()).count();
-        assert_eq!(exception_classes, ExcType::VARIANTS.len());
+        assert_eq!(exception_classes, python_classes);
     }
 
     /// Every host-side `MontyType` names one native type, under the same name.
