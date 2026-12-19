@@ -21,6 +21,9 @@ members = [
     "crates/monty-type-checking",
     "crates/monty-typeshed",
     "crates/monty-macros",
+    "crates/monty-ecma",
+    "crates/monty-js-runtime",
+    "crates/monty-js-datatest",
     "crates/fuzz",
 ]
 default-members = ["crates/monty-runtime"]
@@ -72,6 +75,7 @@ strip = false
 monty = { path = "crates/monty", version = "=1.8.0-beta.2" }
 monty-types = { path = "crates/monty-types", version = "=1.8.0-beta.2" }
 monty-heap = { path = "crates/monty-heap", version = "=1.8.0-beta.2" }
+monty-ecma = { path = "crates/monty-ecma", version = "=1.8.0-beta.2" }
 ref-cast = "1.0"
 monty-alloc = { path = "crates/monty-alloc", version = "=1.8.0-beta.2" }
 monty-fs = { path = "crates/monty-fs", version = "=1.8.0-beta.2" }
@@ -80,6 +84,22 @@ monty-proto = { path = "crates/monty-proto", version = "=1.8.0-beta.2" }
 monty-pool = { path = "crates/monty-pool", version = "=1.8.0-beta.2" }
 monty-type-checking = { path = "crates/monty-type-checking", version = "=1.8.0-beta.2" }
 monty-typeshed = { path = "crates/monty-typeshed", version = "=1.8.0-beta.2" }
+# The regular-expression engine monty-ecma's RegExp runs on, over UTF-16 code units
+quickjs-oxide-regexp = "0.5.0"
+# oxc: the JavaScript parser and AST for monty-ecma (the role ruff plays for Python)
+oxc_allocator = "0.155.0"
+oxc_ast = "0.155.0"
+oxc_ast_visit = "0.155.0"
+oxc_diagnostics = "0.155.0"
+oxc_parser = "0.155.0"
+oxc_semantic = "0.155.0"
+oxc_span = "0.155.0"
+oxc_str = "0.155.0"
+oxc_syntax = "0.155.0"
+# strips TypeScript types and lowers JSX before monty-ecma compiles a feed; the datatest harness also uses it
+# (with oxc_codegen) to produce the JavaScript Node runs for TSX cases
+oxc_transformer = "0.155.0"
+oxc_codegen = "0.155.0"
 # ruff, ty and related crates
 # TODO: we might wish to remove stacker and have custom protections against
 # stack overflow which don't rely on stack manipulation. (e.g. by limiting

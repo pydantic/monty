@@ -13,6 +13,9 @@ pub enum Language {
     /// JavaScript, the `monty-js` runtime.
     #[strum(serialize = "javascript", serialize = "js")]
     JavaScript,
+    /// TypeScript, also the `monty-js` runtime: types are stripped, not checked.
+    #[strum(serialize = "typescript", serialize = "ts")]
+    TypeScript,
 }
 
 impl Language {
@@ -27,7 +30,8 @@ impl Language {
     pub fn from_extension(extension: &str) -> Option<Self> {
         match extension {
             "py" => Some(Self::Python),
-            "js" | "mjs" | "cjs" => Some(Self::JavaScript),
+            "js" | "mjs" | "cjs" | "jsx" => Some(Self::JavaScript),
+            "ts" | "mts" | "cts" | "tsx" => Some(Self::TypeScript),
             _ => None,
         }
     }
