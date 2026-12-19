@@ -441,11 +441,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
         Ok(())
     }
 
-    /// Instances use rich comparison directly rather than the builtin equality adapter.
-    fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(None)
-    }
-
     fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
         if op == RichCompareOp::Ne {
             return match self.rich_ne(other, vm)? {

@@ -110,7 +110,10 @@ pub(crate) trait PyTrait<'h>: PyObjectIdentity {
     /// The default rich-comparison hook adapts it for `==` and `!=`. Instances
     /// override that hook to preserve arbitrary results. Containers compare
     /// elements with [`Value::py_eq`] and must bound recursion.
-    fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>>;
+    /// The default declines, leaving types without custom equality to identity.
+    fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
+        Ok(None)
+    }
 
     /// One side of Python's rich comparison protocol, returning an owned result.
     /// `NotImplemented` requests reflected dispatch; false does not.

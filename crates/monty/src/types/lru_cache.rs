@@ -373,10 +373,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, LruCache> {
         Type::LruCacheWrapper.into()
     }
 
-    fn py_eq_impl(&self, _: &Value, _: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(None)
-    }
-
     /// Cached functions hash by identity, as CPython's do — the wrapper defines
     /// neither `__eq__` nor `__hash__`.
     fn py_hash(&self, _: &mut VM<'h>) -> RunResult<Option<HashValue>> {

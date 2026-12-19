@@ -314,11 +314,6 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ReMatch> {
         Type::ReMatch.into()
     }
 
-    fn py_eq_impl(&self, _other: &Value, _vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        // Match objects use identity equality (handled before the heap read).
-        Ok(None)
-    }
-
     fn py_repr_fmt(&self, f: &mut impl Write, vm: &mut VM<'h>, _heap_ids: &mut LazyHeapSet) -> RunResult<()> {
         let m = self.get(vm.heap);
         let (start, end) = m.char_span(vm);
