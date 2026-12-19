@@ -129,6 +129,15 @@ impl ParsedSignature {
             .chain(self.kwargs.iter())
             .filter_map(|p| p.default.as_ref())
     }
+
+    /// Consuming counterpart of [`Self::default_exprs`] for preparation.
+    pub fn into_default_exprs(self) -> impl Iterator<Item = ExprLoc> {
+        self.pos_args
+            .into_iter()
+            .chain(self.args)
+            .chain(self.kwargs)
+            .filter_map(|p| p.default)
+    }
 }
 
 /// A raw (unprepared) function definition from the parser.
