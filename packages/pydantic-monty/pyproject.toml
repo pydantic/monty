@@ -40,6 +40,10 @@ dependencies = [
 
 [project.optional-dependencies]
 opentelemetry = ["pydantic-monty-client[opentelemetry]"]
+# the JavaScript worker: `pip install "pydantic-monty[js]"` enables `Monty(language='javascript')`
+js = [
+    "pydantic-monty-js-runtime==1.8.0b.2",
+]
 
 [project.scripts]
 # the `monty` binary comes from `pydantic-monty-runtime`, so without this the
@@ -62,3 +66,4 @@ bypass-selection = true
 # fetched from PyPI
 pydantic-monty-client = { workspace = true }
 pydantic-monty-runtime = { workspace = true }
+pydantic-monty-js-runtime = { workspace = true }

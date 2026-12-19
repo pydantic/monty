@@ -110,7 +110,9 @@ An import of a non-bundled name the mapping does not answer reads `<cwd>/name/__
 `os` handler, then the feed's mounts, and runs it as the module, once per session.
 
 This requires the `pydantic-monty-runtime` package, which is generally
-installed as part of the `pydantic-monty` meta-package.
+installed as part of the `pydantic-monty` meta-package. `Monty(language='javascript')`
+(or `'typescript'`) runs JavaScript or TypeScript instead and needs `pydantic-monty-js-runtime` (the `pydantic-monty[js]`
+extra); its binary is resolved the same way, with `MONTY_JS_BIN` in place of `MONTY_BIN`.
 
 `Monty(pre_warm=2)` and `AsyncMonty(pre_warm=2)` keep two idle workers ready beyond those checked out: each one a
 checkout takes is replaced in the background, and a checkout that finds none waits for one already spawning, or spawns
