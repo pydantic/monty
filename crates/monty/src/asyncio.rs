@@ -500,10 +500,10 @@ pub(crate) enum GatherState {
 impl<C: ContainsHeap> DropWithContext<C> for GatherState {
     fn drop_with(self, heap: &mut C) {
         match self {
-            GatherState::Pending => {}
-            GatherState::Completed(value) => value.drop_with(heap),
-            GatherState::Failed(err) => err.drop_with(heap),
-            GatherState::Awaited(awaited) => awaited.drop_with(heap),
+            Self::Pending => {}
+            Self::Completed(value) => value.drop_with(heap),
+            Self::Failed(err) => err.drop_with(heap),
+            Self::Awaited(awaited) => awaited.drop_with(heap),
         }
     }
 }

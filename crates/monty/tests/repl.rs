@@ -855,6 +855,14 @@ fn repl_progress_dump_load_roundtrip() {
 
     // With LoadGlobalCallable, ext_fn goes directly to FunctionCall
     let progress = repl.feed_start("ext_fn(20) + 22", vec![], PrintWriter::Stdout).unwrap();
+    let serialized = to_value(&progress).unwrap();
+    let snapshot = &serialized["FunctionCall"]["snapshot"];
+    let repl_fields = snapshot["repl"].as_object().unwrap();
+    let vm_fields = snapshot["vm_state"].as_object().unwrap();
+    for field in ["cwd", "random", "modules", "lazy_imports", "globals"] {
+        assert!(!repl_fields.contains_key(field), "duplicated field: {field}");
+        assert!(vm_fields.contains_key(field), "missing field: {field}");
+    }
 
     let loaded = round_trip_progress(&progress);
 

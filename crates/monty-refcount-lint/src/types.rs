@@ -40,7 +40,7 @@ pub(super) struct Owners {
     pub(super) guards: HashSet<String>,
     qualified: HashSet<String>,
     pub(super) payload_products: HashSet<String>,
-    compound: HashSet<String>,
+    pub(super) compound: HashSet<String>,
     pub(super) fieldless: HashSet<String>,
     pub(super) configured: HashSet<String>,
 }
@@ -498,6 +498,10 @@ pub(super) fn owner_name(ty: &str) -> Option<&str> {
         name = inner.split_once('<').map_or(inner, |(name, _)| name);
     }
     (!container(name) && TYPE_PATH.is_match(name)).then_some(name)
+}
+
+pub(super) fn is_type_path(ty: &str) -> bool {
+    TYPE_PATH.is_match(ty)
 }
 
 pub(super) fn same_spelling(left: &str, right: &str) -> bool {

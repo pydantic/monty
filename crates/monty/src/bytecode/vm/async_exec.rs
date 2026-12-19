@@ -396,7 +396,7 @@ impl<'h> VM<'h> {
             )
         };
 
-        let previous = std::mem::replace(&mut gather.get_mut(self.heap).state, next_state);
+        let previous = mem::replace(&mut gather.get_mut(self.heap).state, next_state);
         // drop-lint: allow std::mem::drop GatherState -- TODO: triage
         drop(previous);
         poll

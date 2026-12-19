@@ -5,6 +5,7 @@ use std::{collections::HashMap, error::Error, fmt, ops::Range};
 mod callees;
 mod flow;
 mod instances;
+mod layouts;
 mod obligations;
 mod ownership;
 mod ownership_proofs;
@@ -23,7 +24,7 @@ mod types;
 
 pub use policy::{Finding, report_findings};
 pub use probes::AdapterProbes;
-pub use scan::{ScanMode, scan, scan_checked, scan_with_probes};
+pub use scan::{ScanMode, scan, scan_checked, scan_checked_in, scan_with_probes, scan_with_probes_in};
 use syntax::{Invocation, parse_edges};
 pub use syntax::{Operand, OperandKind};
 pub use types::discover_context_owners;

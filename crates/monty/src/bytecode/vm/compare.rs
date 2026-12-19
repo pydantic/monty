@@ -5,7 +5,7 @@ use std::cmp::Ordering;
 use super::{CallResult, VM};
 use crate::{
     defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
+    exception_private::{RunError, RunResult},
     expressions::CmpOperator,
     heap::HeapReadOutput,
     truthiness::call_not,
@@ -14,121 +14,21 @@ use crate::{
 };
 
 impl VM<'_> {
-    /// Evaluates a comparison as a boolean without consuming its operands.
-    ///
-    /// Used by native comparison consumers that cannot suspend during truth testing.
+    /// Evaluates a comparison as a boolean for consumers that cannot suspend.
     #[inline]
     pub(crate) fn cmp_values(&mut self, op: CmpOperator, lhs: &Value, rhs: &Value) -> RunResult<bool> {
         match op {
-            CmpOperator::Eq | CmpOperator::NotEq => {
-                let result = lhs.py_rich_eq(rhs, self)?;
-                let is_equal = result.py_bool_sync(self);
-                result.drop_with(self);
-                let is_equal = is_equal?;
-                Ok(if op == CmpOperator::NotEq { !is_equal } else { is_equal })
-            }
+            CmpOperator::Eq => lhs.py_eq_operator(rhs, self),
+            CmpOperator::NotEq => lhs.py_ne_operator(rhs, self),
+            CmpOperator::Lt => lhs.py_lt_operator(rhs, self),
+            CmpOperator::LtE => lhs.py_le_operator(rhs, self),
+            CmpOperator::Gt => lhs.py_gt_operator(rhs, self),
+            CmpOperator::GtE => lhs.py_ge_operator(rhs, self),
             CmpOperator::Is => Ok(lhs.is(rhs)),
             CmpOperator::IsNot => Ok(!lhs.is(rhs)),
-            // `in` tests membership of the *left* operand in the right one.
             CmpOperator::In => rhs.py_contains(lhs, self),
             CmpOperator::NotIn => Ok(!rhs.py_contains(lhs, self)?),
-            CmpOperator::Lt | CmpOperator::LtE | CmpOperator::Gt | CmpOperator::GtE => self.cmp_ordering(op, lhs, rhs),
         }
-    }
-
-    /// Executes direct `==`, preserving an arbitrary value returned by `__eq__`.
-    pub(super) fn compare_eq(&mut self) -> Result<(), RunError> {
-        if self.compare_numeric(|ordering| ordering == Some(Ordering::Equal)) {
-            return Ok(());
-        }
-
-        let this = self;
-        let rhs = this.pop();
-        defer_drop!(rhs, this);
-        let lhs = this.pop();
-        defer_drop!(lhs, this);
-
-        let result = lhs.py_rich_eq(rhs, this)?;
-        this.push(result);
-        Ok(())
-    }
-
-    /// Executes direct `!=`; user `__ne__` dispatch is not yet supported.
-    pub(super) fn compare_ne(&mut self) -> RunResult<CallResult> {
-        if self.compare_numeric(|ordering| ordering != Some(Ordering::Equal)) {
-            return Ok(CallResult::Value(self.pop()));
-        }
-
-        let this = self;
-        let rhs = this.pop();
-        defer_drop!(rhs, this);
-        let lhs = this.pop();
-        defer_drop!(lhs, this);
-
-        let result = lhs.py_rich_eq(rhs, this)?;
-        call_not(result, this)
-    }
-
-    /// Direct membership preserves a user containment result until its truth test completes.
-    pub(super) fn compare_membership(&mut self, invert: bool) -> RunResult<CallResult> {
-        let this = self;
-        let container = this.pop();
-        defer_drop!(container, this);
-        let item = this.pop();
-        defer_drop!(item, this);
-        let raw = if let Some(HeapReadOutput::Instance(instance)) = container.read_heap(this) {
-            instance.contains_result(item, this)?
-        } else {
-            None
-        };
-        let result = match raw {
-            Some(result) => result,
-            None => Value::Bool(container.py_contains(item, this)?),
-        };
-        if invert {
-            call_not(result, this)
-        } else {
-            defer_drop!(result, this);
-            result.py_bool(this)
-        }
-    }
-
-    /// Evaluates an ordering comparison, preserving CPython's behavior for
-    /// unordered values such as `NaN` and incomparable operand types.
-    #[inline]
-    fn cmp_ordering(&mut self, op: CmpOperator, lhs: &Value, rhs: &Value) -> RunResult<bool> {
-        if let (Value::Int(a), Value::Int(b)) = (lhs, rhs) {
-            return Ok(match op {
-                CmpOperator::Lt => a < b,
-                CmpOperator::LtE => a <= b,
-                CmpOperator::Gt => a > b,
-                CmpOperator::GtE => a >= b,
-                _ => unreachable!("cmp_ordering reached with a non-ordering operator"),
-            });
-        }
-
-        // Partial orders such as Counter containment answer the operator itself.
-        // Native callers and bytecode comparisons share this dispatch.
-        if let Some(result) = lhs.py_cmp_op(rhs, op, self)? {
-            return Ok(result);
-        }
-
-        // The right operand may handle a comparison the left declines:
-        // dict_keys <= set is answered by set >= dict_keys.
-        let reflected_op = match op {
-            CmpOperator::Lt => CmpOperator::Gt,
-            CmpOperator::LtE => CmpOperator::GtE,
-            CmpOperator::Gt => CmpOperator::Lt,
-            CmpOperator::GtE => CmpOperator::LtE,
-            _ => unreachable!("cmp_ordering reached with a non-ordering operator"),
-        };
-        if let Some(result) = rhs.py_cmp_op(lhs, reflected_op, self)? {
-            return Ok(result);
-        }
-
-        lhs.py_cmp(rhs, self)?
-            .test_order(op)
-            .ok_or_else(|| ExcType::type_error_ordering(op.as_str(), &lhs.py_type_name(self), &rhs.py_type_name(self)))
     }
 
     /// Compares immediate int/float pairs without owning heap references.
@@ -153,13 +53,50 @@ impl VM<'_> {
         true
     }
 
-    /// Pops both operands and pushes a boolean comparison result.
-    /// The const operator lets dispatch specialize the implementation per opcode.
+    /// The truth test implied by the default `__ne__` can suspend independently of `__eq__`.
+    pub(super) fn compare_ne(&mut self) -> RunResult<CallResult> {
+        if self.compare_numeric(|ordering| ordering != Some(Ordering::Equal)) {
+            return Ok(CallResult::Value(self.pop()));
+        }
+        let this = self;
+        let rhs = this.pop();
+        defer_drop!(rhs, this);
+        let lhs = this.pop();
+        defer_drop!(lhs, this);
+        lhs.py_rich_ne_call(rhs, this)
+    }
+
+    /// Truth-tests `__contains__` after dispatch, so its result's truth hook can suspend.
+    pub(super) fn compare_membership(&mut self, invert: bool) -> RunResult<CallResult> {
+        let this = self;
+        let container = this.pop();
+        defer_drop!(container, this);
+        let item = this.pop();
+        defer_drop!(item, this);
+        let raw = if let Some(HeapReadOutput::Instance(instance)) = container.read_heap(this) {
+            instance.contains_result(item, this)?
+        } else {
+            None
+        };
+        let result = match raw {
+            Some(result) => result,
+            None => Value::Bool(container.py_contains(item, this)?),
+        };
+        if invert {
+            call_not(result, this)
+        } else {
+            defer_drop!(result, this);
+            result.py_bool(this)
+        }
+    }
+
+    /// Pops two operands and preserves rich comparison results.
+    /// The const operand specializes each opcode.
     fn compare_op<const OP: u8>(&mut self) -> Result<(), RunError> {
-        // Rejects a bad `OP` at compile time, which makes the `else` dead.
         const { assert!(CmpOperator::from_repr(OP).is_some(), "invalid CmpOperator operand") };
         let op = CmpOperator::from_repr(OP).expect("invalid CmpOperator operand");
         let handled = match op {
+            CmpOperator::Eq => self.compare_numeric(|ordering| ordering == Some(Ordering::Equal)),
             CmpOperator::Lt => self.compare_numeric(|ordering| ordering.is_some_and(Ordering::is_lt)),
             CmpOperator::LtE => self.compare_numeric(|ordering| ordering.is_some_and(Ordering::is_le)),
             CmpOperator::Gt => self.compare_numeric(|ordering| ordering.is_some_and(Ordering::is_gt)),
@@ -171,19 +108,25 @@ impl VM<'_> {
         }
 
         let this = self;
-
         let rhs = this.pop();
         defer_drop!(rhs, this);
         let lhs = this.pop();
         defer_drop!(lhs, this);
 
-        let result = this.cmp_values(op, lhs, rhs)?;
-        this.push(Value::Bool(result));
+        let result = match op {
+            CmpOperator::Eq => lhs.py_rich_eq(rhs, this)?,
+            CmpOperator::Lt => lhs.py_rich_lt(rhs, this)?,
+            CmpOperator::LtE => lhs.py_rich_le(rhs, this)?,
+            CmpOperator::Gt => lhs.py_rich_gt(rhs, this)?,
+            CmpOperator::GtE => lhs.py_rich_ge(rhs, this)?,
+            _ => Value::Bool(this.cmp_values(op, lhs, rhs)?),
+        };
+        this.push(result);
         Ok(())
     }
 }
 
-/// Defines a specialized entry point for each boolean comparison opcode.
+/// Defines a specialized entry point for each comparison opcode.
 macro_rules! compare_opcodes {
     ($($name:ident => $op:ident,)*) => {
         impl VM<'_> {
@@ -197,6 +140,7 @@ macro_rules! compare_opcodes {
 }
 
 compare_opcodes! {
+    compare_eq => Eq,
     compare_lt => Lt,
     compare_le => LtE,
     compare_gt => Gt,

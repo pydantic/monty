@@ -8,12 +8,15 @@ use regex::Regex;
 use super::{
     Body, BodyView, EdgeKind, Mir, Statement, StatementKind,
     flow::{NormalGraph, live_at_entry, local_mentions},
-    ownership_proofs::{checked_option_overwrites, exhausted_iterator_drops, raw_heap_handoffs},
-    places::{Facts, escaped, forget_place, paths_overlap, place_path, trackable_place},
+    ownership_proofs::{checked_option_overwrites, raw_heap_handoffs},
+    places::{
+        EmptyPlaces, Facts, ReceiverEffects, apply_return_effects, escaped, forget_place, forward_return_effects,
+        paths_overlap, place_path, remember_return_effect, return_effects, trackable_place,
+    },
     projections::{Projections, can_change_heap_payload, invalidate_index_projections, normalize},
     snapshot::Factories,
     storage::{SMALLVEC_INLINE_SIZE, Storage, bool_tag, local_lend, storage_effects, storage_return},
-    syntax::{fields, split_top_level},
+    syntax::{aggregate_fields, fields, split_top_level},
     tags::{OPTION_NONE, RuntimeTags},
     types::{
         Locals, is_local, locals as body_locals, operands, option_arg, place_type, regex, result_args, same_spelling,
@@ -49,7 +52,14 @@ pub(super) struct Analysis {
     pub(super) drop_tags: HashMap<usize, String>,
     pub(super) empty_moves: HashMap<usize, HashSet<String>>,
     pub(super) returns: Facts,
-    pub(super) local_receiver: bool,
+    pub(super) receiver_effects: ReceiverEffects,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ObserveReturn {
+    No,
+    All,
+    Receiver { product_arity: Option<usize>, tagged: bool },
 }
 
 struct Context<'a, 's> {
@@ -67,8 +77,7 @@ pub(super) fn reachable_blocks<'a>(
     locals: &Locals<'a>,
     tags: &RuntimeTags<'a>,
     defaults: &Factories<'a>,
-    entry_facts: Facts,
-    observe_return: bool,
+    observation: ObserveReturn,
 ) -> Option<Analysis> {
     let rewritten;
     let rewritten_locals;
@@ -82,7 +91,7 @@ pub(super) fn reachable_blocks<'a>(
     } else {
         (view, locals, &Projections::default())
     };
-    analyze(view, locals, tags, defaults, projections, entry_facts, observe_return)
+    analyze(view, locals, tags, defaults, projections, observation)
 }
 
 fn analyze<'a>(
@@ -91,14 +100,14 @@ fn analyze<'a>(
     tags: &RuntimeTags<'a>,
     defaults: &Factories<'a>,
     projections: &Projections,
-    entry_facts: Facts,
-    observe_return: bool,
+    observation: ObserveReturn,
 ) -> Option<Analysis> {
+    let observe_return = !matches!(observation, ObserveReturn::No);
     let mir = view.mir;
     let all = view.blocks();
     let graph = NormalGraph::new(view)?;
     let shared_tags = value_tag_borrows(view, locals);
-    let mut storage = storage_effects(view, &graph, locals, tags, defaults, &shared_tags);
+    let mut storage = storage_effects(view, &graph, locals, tags, &shared_tags);
     storage.projected.extend(projections.indexed.keys().map(String::as_str));
     let raw = if tags.raw_handoffs {
         raw_heap_handoffs(view, &graph, locals)
@@ -115,7 +124,7 @@ fn analyze<'a>(
     let live = live_at_entry(&graph, all, observe_return)?;
     let mut inputs: Vec<_> = (0..all.len()).map(|_| Inputs::default()).collect();
     let entry = graph.index(0)?;
-    let mut pending = VecDeque::from([(entry, inputs[entry].admit(entry_facts)?)]);
+    let mut pending = VecDeque::from([(entry, inputs[entry].admit(Facts::new())?)]);
     while let Some((index, incoming)) = pending.pop_front() {
         if !inputs[index].states.contains(&incoming) {
             continue;
@@ -175,11 +184,11 @@ fn analyze<'a>(
         drop_tags: HashMap::new(),
         empty_moves: HashMap::new(),
         returns: Facts::new(),
-        local_receiver: observe_return
-            && context.storage.projected.contains("_1")
-            && !escaped("_1", &context.storage.addresses, &context.storage.escaped_fields),
+        receiver_effects: ReceiverEffects::default(),
     };
     let mut returns: Option<Facts> = None;
+    let mut receiver = ReceiverReturns::default();
+    let local_receiver = context.storage.projected.contains("_1") && !context.escaped("_1");
     for (block, incoming) in all.iter().zip(inputs) {
         let mut incoming = incoming.states.into_iter();
         let Some(mut common) = incoming.next() else {
@@ -197,14 +206,20 @@ fn analyze<'a>(
             for statement in before {
                 context.flow_step(statement, &mut state);
             }
-            if observe_return && tail.text == "return;" {
-                if context.nonowning_place("_0", &state) {
-                    state.insert("immediate:_0".to_owned(), "yes".to_owned());
-                }
-                if let Some(previous) = &mut returns {
-                    previous.retain(|key, value| state.get(key) == Some(value));
-                } else {
-                    returns = Some(state.clone());
+            if tail.text == "return;" {
+                if let ObserveReturn::Receiver { product_arity, tagged } = observation {
+                    if local_receiver {
+                        receiver.observe(&context, &state, product_arity, tagged);
+                    }
+                } else if observe_return {
+                    if context.nonowning_place("_0", &state) {
+                        state.insert("immediate:_0".to_owned(), "yes".to_owned());
+                    }
+                    if let Some(previous) = &mut returns {
+                        previous.retain(|key, value| state.get(key) == Some(value));
+                    } else {
+                        returns = Some(state.clone());
+                    }
                 }
             }
             drop_place.is_some_and(|place| context.nonowning_place(place, &state))
@@ -241,11 +256,47 @@ fn analyze<'a>(
         }
     }
     if !observe_return {
-        exhausted_iterator_drops(mir, &graph, &mut analysis.empty_drops);
         checked_option_overwrites(mir, &graph, locals, &mut analysis.empty_drops);
     }
     analysis.returns = returns.unwrap_or_default();
+    analysis.receiver_effects = receiver.finish();
     Some(analysis)
+}
+
+/// Intersect the receiver facts across normal returns and, separately, across each result variant.
+#[derive(Default)]
+struct ReceiverReturns {
+    always: Option<EmptyPlaces>,
+    variants: [Option<EmptyPlaces>; 2],
+}
+
+impl ReceiverReturns {
+    fn observe(&mut self, context: &Context<'_, '_>, state: &Facts, arity: Option<usize>, tagged: bool) {
+        let intersect = |slot: &mut Option<EmptyPlaces>, facts: &Facts| {
+            let empty = context.empty_receiver_places(facts, arity);
+            if let Some(common) = slot {
+                common.retain(|place| empty.contains(place));
+            } else {
+                *slot = Some(empty);
+            }
+        };
+        intersect(&mut self.always, state);
+        if tagged {
+            for (tag, slot) in ["0", "1"].into_iter().zip(&mut self.variants) {
+                if !state.get("tag:_0").is_some_and(|known| excludes_tag(known, tag)) {
+                    let mut refined = state.clone();
+                    apply_return_effects(&mut refined, "_0", tag);
+                    intersect(slot, &refined);
+                }
+            }
+        }
+    }
+
+    fn finish(self) -> ReceiverEffects {
+        let always = self.always.unwrap_or_default();
+        let variants = self.variants.map(Option::unwrap_or_default);
+        ReceiverEffects { always, variants }
+    }
 }
 
 impl Inputs {
@@ -291,6 +342,7 @@ impl<'a> Context<'a, '_> {
                     |source| self.nonowning_place(source, facts),
                 );
                 let size = source.and_then(|source| facts.get(&format!("tag:size:{source}")).cloned());
+                let tag = source.and_then(|source| facts.get(&format!("tag:{source}")).cloned());
                 let ty = self.locals.get(place).copied().unwrap_or_default();
                 let tuple = self.tuple_facts(place, ty, value, facts);
                 forget_place(facts, place);
@@ -312,14 +364,31 @@ impl<'a> Context<'a, '_> {
                 if let Some(size) = size {
                     facts.insert(format!("tag:size:{place}"), size);
                 }
-                if option_arg(ty).is_some() && OPTION_NONE.is_match(value) {
-                    facts.insert(format!("tag:size:{place}"), "0".to_owned());
+                let mut tag = tag.or_else(|| self.tags.unit_variant_tag(ty, value).map(str::to_owned));
+                let option = option_arg(ty).is_some();
+                let result = result_args(ty).is_some();
+                if option || result {
+                    if let Some(source) = source {
+                        forward_return_effects(facts, source, place, None);
+                    }
+                    if option && OPTION_NONE.is_match(value) {
+                        facts.insert(format!("tag:size:{place}"), "0".to_owned());
+                        tag = Some("0".to_owned());
+                    } else if let Some((head, _)) = split_top_level(value, "(")
+                        && PAYLOAD_CONSTRUCTION.is_match(head)
+                    {
+                        if option && head.ends_with("::Some") || result && head.ends_with("::Err") {
+                            tag = Some("1".to_owned());
+                        } else if result && head.ends_with("::Ok") {
+                            tag = Some("0".to_owned());
+                        }
+                    }
                 }
-                if result_args(ty).is_some() && self.immediate_success(value, facts) {
+                if result && self.immediate_success(value, facts) {
                     facts.insert(format!("ok_immediate:{place}"), "yes".to_owned());
                 }
-                if let Some(tag) = self.tags.unit_variant_tag(ty, value) {
-                    facts.insert(format!("tag:{place}"), tag.to_owned());
+                if let Some(tag) = tag {
+                    facts.insert(format!("tag:{place}"), tag);
                 }
                 if let Some(scalar) = SCALAR.captures(value) {
                     let scalar = &scalar[1];
@@ -347,9 +416,7 @@ impl<'a> Context<'a, '_> {
                         facts.insert(format!("tag:{tag}"), "0".to_owned());
                     }
                     facts.insert(place.to_owned(), format!("tag:{tag}"));
-                    if let Some(iterator) = facts.get(&format!("next:{tag}")).cloned() {
-                        facts.insert(format!("next:{place}"), iterator);
-                    }
+                    forward_return_effects(facts, tag, place, None);
                 } else if let Some(values) = unsigned_binop(value, facts) {
                     if let Some(overflow) = values.1 {
                         facts.insert(format!("field0:{place}"), values.0);
@@ -411,9 +478,12 @@ impl<'a> Context<'a, '_> {
                 continue;
             };
             let field = format!("({dest}.{index}: {ty})");
-            for prefix in ["next:", "tag:"] {
-                if let Some(value) = before.get(&format!("{prefix}{source}")) {
-                    result.insert(format!("{prefix}{field}"), value.clone());
+            if let Some(tag) = before.get(&format!("tag:{source}")) {
+                result.insert(format!("tag:{field}"), tag.clone());
+            }
+            for (tag, effect) in return_effects(before, source) {
+                if !local_mentions(effect).any(|local| local == dest) {
+                    remember_return_effect(&mut result, &field, tag, effect.to_owned());
                 }
             }
             if self.nonowning_place(source, before) {
@@ -449,21 +519,20 @@ impl<'a> Context<'a, '_> {
         let Some(product) = self.tags.products.get(ty) else {
             return false;
         };
-        let Some((head, body)) = value
-            .split_once(" { ")
-            .and_then(|(head, body)| Some((head, body.strip_suffix(" }")?)))
-        else {
-            return false;
-        };
-        if !same_spelling(head, ty) {
+        if !value
+            .split_once(['(', ' '])
+            .is_some_and(|(head, _)| same_spelling(head, ty))
+        {
             return false;
         }
-        let named: HashMap<_, _> = fields(body, ",").filter_map(|field| field.split_once(": ")).collect();
-        product.iter().all(|(field, _, _)| {
-            named
-                .get(field)
-                .and_then(|value| operand(value))
-                .is_some_and(|place| is_local(place) && self.nonowning_place(place, facts))
+        let Some(fields) = aggregate_fields(value) else {
+            return false;
+        };
+        product.iter().all(|(field, index, _)| {
+            fields.get(*index).is_some_and(|(name, value)| {
+                field == name
+                    && operand(value).is_some_and(|place| is_local(place) && self.nonowning_place(place, facts))
+            })
         })
     }
 
@@ -549,31 +618,62 @@ impl<'a> Context<'a, '_> {
         let mut empty_tags = HashSet::new();
         for (index, (variant, slots)) in layout.iter().enumerate() {
             let prefix = format!("(({place} as {variant}).");
-            let mut empty_fields = HashSet::new();
-            for key in facts.keys() {
-                let Some(member) = key
-                    .strip_prefix("tag:")
-                    .or_else(|| key.strip_prefix("immediate:"))
-                    .or_else(|| key.strip_prefix("moved:"))
-                else {
-                    continue;
-                };
-                let member = member.strip_prefix("size:").unwrap_or(member);
-                let Some(slot) = member.strip_prefix(&prefix).and_then(|tail| MEMBER_SLOT.captures(tail)) else {
-                    continue;
-                };
-                let Ok(index) = slot[1].parse::<usize>() else {
-                    continue;
-                };
-                if facts.contains_key(&format!("moved:{member}")) || self.nonowning_place(member, facts) {
-                    empty_fields.insert(index);
-                }
-            }
+            let empty_fields = self.empty_fields(&prefix, facts);
             if (0..*slots).all(|slot| empty_fields.contains(&slot)) {
                 empty_tags.insert(index.to_string());
             }
         }
         tags_only(tag, &empty_tags.iter().map(String::as_str).collect(), layout.len())
+    }
+
+    fn empty_receiver_places(&self, facts: &Facts, arity: Option<usize>) -> EmptyPlaces {
+        let root = "(*_1)";
+        let whole = self.trackable(root)
+            && (self.nonowning_place(root, facts)
+                || arity.is_some_and(|arity| {
+                    let empty = self.empty_fields("((*_1).", facts);
+                    (0..arity).all(|slot| empty.contains(&slot))
+                }));
+        let mut empty: EmptyPlaces = facts
+            .keys()
+            .filter_map(|key| {
+                let place = key.strip_prefix("immediate:").or_else(|| key.strip_prefix("tag:"))?;
+                let place = place.strip_prefix("size:").unwrap_or(place);
+                // Downcast fields require a receiver-variant precondition, not just a return tag.
+                if !place.contains(" as ")
+                    && let Some(path) = place_path(place)
+                    && path.starts_with(&["_1", "*"])
+                    && path[2..].iter().all(|slot| !slot.starts_with('['))
+                    && self.trackable(place)
+                    && self.nonowning_place(place, facts)
+                {
+                    Some(place.to_owned())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if whole {
+            empty.insert(root.to_owned());
+        }
+        empty
+    }
+
+    fn empty_fields(&self, prefix: &str, facts: &Facts) -> HashSet<usize> {
+        facts
+            .keys()
+            .filter_map(|key| {
+                let member = key
+                    .strip_prefix("tag:")
+                    .or_else(|| key.strip_prefix("immediate:"))
+                    .or_else(|| key.strip_prefix("moved:"))?;
+                let member = member.strip_prefix("size:").unwrap_or(member);
+                let slot = MEMBER_SLOT.captures(member.strip_prefix(prefix)?)?;
+                self.nonowning_place(member, facts)
+                    .then(|| slot[1].parse().ok())
+                    .flatten()
+            })
+            .collect()
     }
 
     fn escaped(&self, place: &str) -> bool {
@@ -744,11 +844,7 @@ fn switch_storage_return(statement: &Statement<'_>, before: &Facts, state: &mut 
     let Some(condition) = state.get(test).cloned() else {
         return;
     };
-    if condition == "0"
-        && let Some(iterator) = before.get(&format!("next:{place}"))
-    {
-        state.insert(iterator.clone(), "0".to_owned());
-    }
+    apply_return_effects(state, place, &condition);
     if let Some((comparison, arguments)) = test.strip_prefix("tag:len_").and_then(|rest| rest.split_once(':'))
         && let Some((count, size)) = arguments.split_once(':')
         && (if comparison == "eq" {
@@ -763,10 +859,9 @@ fn switch_storage_return(statement: &Statement<'_>, before: &Facts, state: &mut 
         && matches!(condition.as_str(), "0" | "1" | "!0" | "!1")
     {
         let outcome = matches!(condition.as_str(), "1" | "!0");
-        state.insert(
-            format!("tag:{place}"),
-            bool_tag(outcome == (polarity == "1")).to_owned(),
-        );
+        let some = outcome == (polarity == "1");
+        state.insert(format!("tag:{place}"), bool_tag(some).to_owned());
+        apply_return_effects(state, place, bool_tag(some));
     }
     if matches!(condition.as_str(), "1" | "!0") {
         if let Some(place) = test.strip_prefix("tag:empty:") {

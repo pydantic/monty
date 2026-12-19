@@ -139,23 +139,19 @@ assert datetime.datetime(2024, 1, 1, 12, 0, tzinfo=datetime.timezone.utc) == dat
     2024, 1, 1, 13, 0, tzinfo=datetime.timezone(datetime.timedelta(hours=1))
 )
 
-# TODO(datetime): restore once compare/subtract error semantics are finalized without VM-specific branching.
-# try:
-#     aware < naive
-#     assert False, 'aware < naive should raise TypeError'
-# except TypeError as e:
-#     assert str(e) == "can't compare offset-naive and offset-aware datetimes", (
-#         'aware/naive ordering message should match CPython'
-#     )
-#
-# try:
-#     1 > 'x'
-#     assert False, 'int > str should raise TypeError'
-# except TypeError as e:
-#     assert str(e) == "'>' not supported between instances of 'int' and 'str'", (
-#         'ordering TypeError should include the actual operator'
-#     )
-#
+try:
+    aware < naive
+    assert False, 'aware < naive should raise TypeError'
+except TypeError as e:
+    assert str(e) == "can't compare offset-naive and offset-aware datetimes"
+
+try:
+    1 > 'x'
+    assert False, 'int > str should raise TypeError'
+except TypeError as e:
+    assert str(e) == "'>' not supported between instances of 'int' and 'str'"
+
+# TODO(datetime): restore once subtraction errors match CPython.
 # try:
 #     aware - naive
 #     assert False, 'aware - naive should raise TypeError'
@@ -1206,7 +1202,7 @@ assert repr(aware_rep_result) == 'datetime.datetime(2025, 6, 15, 12, 30, tzinfo=
 assert bool(datetime.date(2024, 1, 1))
 assert bool(datetime.date(1, 1, 1))
 
-# === date ordering comparisons (date.rs py_cmp) ===
+# === date ordering comparisons ===
 
 assert datetime.date(2024, 1, 1) < datetime.date(2024, 1, 2)
 assert datetime.date(2024, 1, 2) > datetime.date(2024, 1, 1)
@@ -1337,7 +1333,37 @@ except TypeError as e:
     else:
         assert str(e) == 'unsupported type for timedelta days component: str', f'td non-int days: {e}'
 
-# timedelta: kw_only milliseconds as wrong type — exercises the kw_only path
+# timedelta: all seven arguments accepted positionally
+assert datetime.timedelta(1, 2, 3, 4, 5, 6, 7) == datetime.timedelta(
+    days=1, seconds=2, microseconds=3, milliseconds=4, minutes=5, hours=6, weeks=7
+)
+assert datetime.timedelta(0, 0, 0, 500) == datetime.timedelta(milliseconds=500)
+assert datetime.timedelta(0, 0, 0, 0, 2) == datetime.timedelta(minutes=2)
+assert datetime.timedelta(0, 0, 0, 0, 0, 3) == datetime.timedelta(hours=3)
+assert datetime.timedelta(0, 0, 0, 0, 0, 0, 1) == datetime.timedelta(weeks=1)
+assert datetime.timedelta(1, 2, 3, 4, hours=6) == datetime.timedelta(
+    days=1, seconds=2, microseconds=3, milliseconds=4, hours=6
+)
+
+try:
+    datetime.timedelta(1, 2, 3, 4, 5, 6, 7, 8)
+    assert False, 'timedelta with 8 positional args should raise TypeError'
+except TypeError as e:
+    assert str(e) == 'timedelta() takes at most 7 arguments (8 given)'
+
+try:
+    datetime.timedelta(1, 2, 3, 4, 5, 6, 7, badkw=1)
+    assert False, 'timedelta with 8 total args should raise TypeError'
+except TypeError as e:
+    assert str(e) == 'timedelta() takes at most 7 arguments (8 given)'
+
+try:
+    datetime.timedelta(1, days=2)
+    assert False, 'timedelta with duplicate days should raise TypeError'
+except TypeError as e:
+    assert str(e) == "argument for timedelta() given by name ('days') and position (1)"
+
+# timedelta: milliseconds as wrong type via keyword argument
 try:
     datetime.timedelta(milliseconds=[1, 2])
     assert False, 'timedelta(milliseconds=non-int) should raise TypeError'
@@ -1476,7 +1502,7 @@ assert str(datetime.timedelta(seconds=1, microseconds=500)) == '0:00:01.000500'
 assert str(datetime.timedelta(microseconds=1)) == '0:00:00.000001'
 assert str(datetime.timedelta(days=1, microseconds=123456)) == '1 day, 0:00:00.123456'
 
-# === timedelta ordering comparisons (timedelta.rs py_cmp) ===
+# === timedelta ordering comparisons ===
 
 assert datetime.timedelta(days=1) < datetime.timedelta(days=2)
 assert datetime.timedelta(days=2) > datetime.timedelta(days=1)

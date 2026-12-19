@@ -19,6 +19,7 @@ use crate::{
     builtins::{Builtins, BuiltinsFunctions},
     bytecode::{CallResult, VM},
     codecs::Codec,
+    comparison::{RichCompareOp, compare_bytes},
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
@@ -376,6 +377,14 @@ impl<'h> PyTrait<'h> for PyBytes<'h> {
         match self {
             Self::Interned(id) => Value::InternBytes(*id).py_eq_impl(other, vm),
             Self::Heap(value) => Ok(eq_bytes(value.get(vm.heap).as_slice(), other, vm)),
+        }
+    }
+
+    fn py_richcompare_impl(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Value> {
+        if op.is_equality() {
+            Ok(op.equality_result(self.py_eq_impl(other, vm)?))
+        } else {
+            Ok(compare_bytes(self.as_slice(vm), other, op, vm))
         }
     }
 

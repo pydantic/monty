@@ -2592,6 +2592,7 @@ dependencies = [
 name = "monty-refcount-lint"
 version = "1.8.0-beta.2"
 dependencies = [
+ "insta",
  "proc-macro2",
  "regex",
  "serde",

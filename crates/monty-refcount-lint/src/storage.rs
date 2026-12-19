@@ -10,7 +10,10 @@ use super::{
     BodyView, Call, Mir, Operand, OperandKind, StatementKind,
     callees::{Bindings, sequence_try_into_array},
     flow::{NormalGraph, local_mentions},
-    places::{DIRECT_DEREF, EscapedFields, Facts, escaped, forget_place, place_path},
+    places::{
+        DIRECT_DEREF, EscapedFields, Facts, ReceiverEffects, escaped, forget_place, forward_return_effects, place_path,
+        remember_return_effect,
+    },
     snapshot::Factories,
     tags::RuntimeTags,
     types::{Locals, USIZE_CONST, generic, is_local, mutable_borrow, place_type, regex},
@@ -57,9 +60,13 @@ static LENGTH_PRESERVING_ITER: LazyLock<Regex> = LazyLock::new(|| {
 });
 static NEXT: LazyLock<Regex> = LazyLock::new(|| {
     regex(
-        r"\A<(?:(?:std::vec|std::collections::vec_deque|std::array)::(?:IntoIter|Drain)<.+>|(?:std::iter::)?Rev<std::vec::(?:IntoIter|Drain)<.+>>|(?:args::)?(?:ArgPosIter|KwargsValuesIter)) as (?:std::iter::)?Iterator>::next\z",
+        r"\A<(?:(?:std::vec|std::collections::vec_deque|std::array)::(?:IntoIter|Drain)<.+>|(?:std::iter::)?Rev<std::vec::(?:IntoIter|Drain)<.+>>) as (?:std::iter::)?Iterator>::next\z",
     )
 });
+// These iterators also yield exactly one item when their tracked length is nonzero.
+static COUNTED_LOCAL_NEXT: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"\A<(?:args::)?(?:ArgPosIter|KwargsValuesIter) as (?:std::iter::)?Iterator>::next\z"));
+static OPTION_MAP: LazyLock<Regex> = LazyLock::new(|| regex(r"\A(?:std::option::)?Option::<.+>::map::<.+>\z"));
 static PUSH_ONE: LazyLock<Regex> = LazyLock::new(|| {
     regex(
         r"\A(?:(?:std::vec::)?Vec|(?:smallvec::)?SmallVec|(?:std::collections::)?VecDeque)::<.+>::(?:push|push_back|push_front)\z",
@@ -85,7 +92,7 @@ pub(super) static SMALLVEC_INLINE_SIZE: LazyLock<Regex> =
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Effect {
-    Clear,
+    Summary,
     Element,
     GuardParts,
     TakeEntries,
@@ -168,7 +175,6 @@ pub(super) fn storage_effects<'a>(
     graph: &NormalGraph<'_, 'a>,
     locals: &Locals<'a>,
     tags: &RuntimeTags<'_>,
-    defaults: &Factories<'_>,
     shared_tags: &HashMap<&str, &str>,
 ) -> Storage<'a> {
     let mir = view.mir;
@@ -212,13 +218,7 @@ pub(super) fn storage_effects<'a>(
             });
         let element = VEC_INDEX.captures(callee);
         let first = operands.first().and_then(Operand::local);
-        let effect = if tags
-            .cleared_fields
-            .get(callee)
-            .is_some_and(|(ty, _)| first.and_then(|p| locals.get(p)).and_then(|ty| mutable_borrow(ty)) == Some(*ty))
-        {
-            Some(Effect::Clear)
-        } else if tags.rejects_ref.contains(callee) {
+        let effect = if tags.rejects_ref.contains(callee) {
             Some(Effect::RejectsRef)
         } else if NEXT.is_match(callee) {
             Some(Effect::Next)
@@ -243,29 +243,32 @@ pub(super) fn storage_effects<'a>(
         } else if let Some(call) = call
             && let Some(effect) = primitive_effect(mir, call, locals)
         {
-            match effect {
-                Effect::Swap => None, // Neither loan keeps its old element facts.
-                Effect::TakeDefault => {
-                    let ty = place_type(call.destination, locals);
-                    let empty = matches!(generic(&ty), Some(("std::vec::Vec" | "std::option::Option", _)))
-                        || ty == "bytecode::vm::module_cache::ModuleCache"
-                            && defaults.default("<ModuleCache as std::default::Default>::default");
-                    empty.then_some(Effect::Take)
-                }
-                _ => Some(effect),
-            }
+            (effect != Effect::Swap).then_some(effect) // Neither swap loan keeps its old facts.
+        } else if let Some(read) = STORAGE_READ.captures(callee) {
+            Some(match read.get(1).or_else(|| read.get(2)).map(|name| name.as_str()) {
+                Some("len") => Effect::Len,
+                Some("is_none") => Effect::IsNone,
+                Some("is_some") => Effect::IsSome,
+                _ => Effect::IsEmpty,
+            })
         } else {
-            STORAGE_READ.captures(callee).map(|read| {
-                match read.get(1).or_else(|| read.get(2)).map(|name| name.as_str()) {
-                    Some("len") => Effect::Len,
-                    Some("is_none") => Effect::IsNone,
-                    Some("is_some") => Effect::IsSome,
-                    _ => Effect::IsEmpty,
+            tags.receiver_effects.get(callee).map(|summary| {
+                if COUNTED_LOCAL_NEXT.is_match(callee)
+                    && (summary.always.contains("(*_1)") || summary.variants[0].contains("(*_1)"))
+                {
+                    Effect::Next
+                } else {
+                    Effect::Summary
                 }
             })
         };
         let effect = effect.filter(|effect| match effect {
-            Effect::Clear | Effect::Replace | Effect::ReplaceSome | Effect::Pop | Effect::Take => true,
+            Effect::Summary
+            | Effect::Replace
+            | Effect::ReplaceSome
+            | Effect::Pop
+            | Effect::Take
+            | Effect::TakeDefault => true,
             Effect::Insert => operands.len() == 3,
             Effect::Push | Effect::Drain | Effect::AppendSource | Effect::Remove | Effect::Element => {
                 operands.len() == 2
@@ -275,7 +278,16 @@ pub(super) fn storage_effects<'a>(
         });
         let direct = matches!(
             effect,
-            Some(Effect::Clear | Effect::Replace | Effect::ReplaceSome | Effect::Pop | Effect::Take | Effect::Push)
+            Some(
+                Effect::Summary
+                    | Effect::Replace
+                    | Effect::ReplaceSome
+                    | Effect::Pop
+                    | Effect::Take
+                    | Effect::TakeDefault
+                    | Effect::Push
+                    | Effect::Next
+            )
         );
         if let Some(first) = first
             && direct
@@ -431,22 +443,14 @@ pub(super) fn storage_return<'a>(
         let Some(root) = local_mentions(place).next() else {
             return;
         };
-        if *operation == Effect::Clear {
-            forget_place(state, place);
-        }
         if local_mentions(destination).any(|local| local == root) {
             forget_place(state, place);
             return;
         }
-        if *operation == Effect::Clear {
-            if let Some((_, places)) = tags.cleared_fields.get(callee) {
-                for old in places {
-                    let field = old.replace("(*_1)", place);
-                    if !escaped(&field, &storage.addresses, &storage.escaped_fields) {
-                        forget_place(state, &field);
-                        state.insert(format!("immediate:{field}"), "yes".to_owned());
-                    }
-                }
+        if *operation == Effect::Summary {
+            forget_place(state, place);
+            if let Some(summary) = tags.receiver_effects.get(callee) {
+                apply_receiver_summary(state, place, safe_destination.then_some(destination), summary, storage);
             }
             return;
         }
@@ -480,17 +484,10 @@ pub(super) fn storage_return<'a>(
                     state.insert(format!("tag:{destination}"), "0".to_owned());
                 }
             }
-            Effect::Replace | Effect::ReplaceSome => {
+            Effect::Replace | Effect::ReplaceSome | Effect::Take | Effect::TakeDefault => {
                 let replacement = args.get(1).map_or("", |arg| arg.text);
+                let ty = place_type(place, locals);
                 forget_place(state, place);
-                if tags.immediate_value(replacement) || old_value(1).is_some_and(|old| nonowner(old, before)) {
-                    state.insert(format!("immediate:{place}"), "yes".to_owned());
-                }
-                if *operation == Effect::ReplaceSome {
-                    state.insert(format!("tag:{place}"), "1".to_owned());
-                } else if let Some(tag) = tags.unit_variant_tag(&place_type(place, locals), replacement) {
-                    state.insert(format!("tag:{place}"), tag.to_owned());
-                }
                 if safe_destination {
                     if nonowner(place, before) {
                         state.insert(format!("immediate:{destination}"), "yes".to_owned());
@@ -498,19 +495,45 @@ pub(super) fn storage_return<'a>(
                     if let Some(old) = before.get(&format!("tag:{place}")) {
                         state.insert(format!("tag:{destination}"), old.clone());
                     }
+                    if !size.is_empty() {
+                        state.insert(format!("tag:size:{destination}"), size.to_owned());
+                    }
+                }
+                match operation {
+                    Effect::Take => {
+                        state.insert(key, "0".to_owned());
+                        state.insert(format!("tag:{place}"), "0".to_owned());
+                    }
+                    Effect::TakeDefault
+                        if matches!(generic(&ty), Some(("std::vec::Vec" | "std::option::Option", _))) =>
+                    {
+                        state.insert(key, "0".to_owned());
+                    }
+                    Effect::TakeDefault
+                        if defaults.default(&format!("<{ty} as std::default::Default>::default"))
+                            || ty == "bytecode::vm::module_cache::ModuleCache"
+                                && defaults.default("<ModuleCache as std::default::Default>::default") =>
+                    {
+                        state.insert(format!("immediate:{place}"), "yes".to_owned());
+                    }
+                    Effect::Replace | Effect::ReplaceSome => {
+                        if tags.immediate_value(replacement) || old_value(1).is_some_and(|old| nonowner(old, before)) {
+                            state.insert(format!("immediate:{place}"), "yes".to_owned());
+                        }
+                        if *operation == Effect::ReplaceSome {
+                            state.insert(format!("tag:{place}"), "1".to_owned());
+                        } else if let Some(tag) = tags.unit_variant_tag(&ty, replacement) {
+                            state.insert(format!("tag:{place}"), tag.to_owned());
+                        }
+                    }
+                    _ => (),
                 }
             }
-            Effect::Pop
-            | Effect::Take
-            | Effect::Next
-            | Effect::Push
-            | Effect::Drain
-            | Effect::AppendSource
-            | Effect::Remove => {
+            Effect::Pop | Effect::Next | Effect::Push | Effect::Drain | Effect::AppendSource | Effect::Remove => {
                 let exhaustion: Vec<_> = if *operation == Effect::Next {
                     state
                         .iter()
-                        .filter(|(name, value)| name.starts_with("next:") && **value == key)
+                        .filter(|(name, value)| name.starts_with("when:") && **value == key)
                         .map(|(key, value)| (key.clone(), value.clone()))
                         .collect()
                 } else {
@@ -518,7 +541,7 @@ pub(super) fn storage_return<'a>(
                 };
                 forget_place(state, place);
                 state.extend(exhaustion);
-                if matches!(operation, Effect::Take | Effect::Drain | Effect::AppendSource) {
+                if matches!(operation, Effect::Drain | Effect::AppendSource) {
                     state.insert(key.clone(), "0".to_owned());
                 } else if *operation == Effect::Push {
                     state.insert(
@@ -530,14 +553,14 @@ pub(super) fn storage_return<'a>(
                     state.insert(key.clone(), n.saturating_sub(1).to_string());
                 }
                 if safe_destination {
-                    if matches!(operation, Effect::Take | Effect::Drain) && n.is_some() {
+                    if *operation == Effect::Drain && n.is_some() {
                         state.insert(format!("tag:size:{destination}"), size.to_owned());
                     }
                     if matches!(operation, Effect::Pop | Effect::Next) {
                         if n.is_some() || size == "!0" {
                             state.insert(format!("tag:{destination}"), bool_tag(size != "0").to_owned());
                         }
-                        state.insert(format!("next:{destination}"), key);
+                        remember_return_effect(state, destination, "0", key);
                     }
                 }
             }
@@ -573,15 +596,19 @@ pub(super) fn storage_return<'a>(
             if old_value(0).is_some_and(|old| before.get(&format!("tag:size:{old}")).is_some_and(|size| size == "0")) {
                 state.insert(format!("tag:guard_empty:{destination}"), "yes".to_owned());
             }
-        } else if tags.empty_execution_constructor && callee == "ExecutionState::new" && args.len() == 2 {
-            if old_value(0).is_some_and(|old| before.get(&format!("tag:size:{old}")).is_some_and(|size| size == "0")) {
-                state.insert(format!("immediate:{destination}"), "yes".to_owned());
-            }
         } else if tags.immediate_successes.contains(callee) || RESULT_RESIDUAL.is_match(callee) {
             state.insert(format!("ok_immediate:{destination}"), "yes".to_owned());
         } else if RESULT_BRANCH.is_match(callee) && args.len() == 1 {
             if old_value(0).is_some_and(|old| before.contains_key(&format!("ok_immediate:{old}"))) {
                 state.insert(format!("continue_immediate:{destination}"), "yes".to_owned());
+            }
+        } else if OPTION_MAP.is_match(callee) && args.len() == 2 {
+            // On normal return, map preserves the discriminant and does not call its closure on None.
+            if let Some(source) = old_value(0) {
+                if let Some(tag) = state.get(&format!("tag:{source}")).cloned() {
+                    state.insert(format!("tag:{destination}"), tag);
+                }
+                forward_return_effects(state, source, destination, Some("0"));
             }
         } else if nonowning_sequence_call(mir, call, locals, tags, |source| nonowner(source, before)) {
             state.insert(format!("immediate:{destination}"), "yes".to_owned());
@@ -594,6 +621,33 @@ pub(super) fn storage_return<'a>(
                 && matches!(locals.get(destination), Some(&("Value" | "value::Value"))))
         {
             state.insert(format!("immediate:{destination}"), "yes".to_owned());
+        }
+    }
+}
+
+fn apply_receiver_summary(
+    state: &mut Facts,
+    receiver: &str,
+    result: Option<&str>,
+    summary: &ReceiverEffects,
+    storage: &Storage<'_>,
+) {
+    let rebase = |place: &str| {
+        let place = place.replace("(*_1)", receiver);
+        (!escaped(&place, &storage.addresses, &storage.escaped_fields)).then(|| format!("immediate:{place}"))
+    };
+    for place in &summary.always {
+        if let Some(effect) = rebase(place) {
+            state.insert(effect, "yes".to_owned());
+        }
+    }
+    if let Some(result) = result {
+        for (tag, places) in ["0", "1"].into_iter().zip(&summary.variants) {
+            for place in places.difference(&summary.always) {
+                if let Some(effect) = rebase(place) {
+                    remember_return_effect(state, result, tag, effect);
+                }
+            }
         }
     }
 }

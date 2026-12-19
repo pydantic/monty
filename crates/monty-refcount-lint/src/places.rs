@@ -1,5 +1,6 @@
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    iter::once,
     sync::LazyLock,
 };
 
@@ -20,6 +21,65 @@ pub(super) static DIRECT_DEREF: LazyLock<Regex> =
 
 pub(super) type Facts = BTreeMap<String, String>;
 pub(super) type EscapedFields<'a> = HashMap<&'a str, HashSet<Vec<&'a str>>>;
+pub(super) type EmptyPlaces = BTreeSet<String>;
+
+/// Receiver places proved non-owning on normal return, relative to `(*_1)`.
+#[derive(Default, PartialEq, Eq)]
+pub(super) struct ReceiverEffects {
+    pub(super) always: EmptyPlaces,
+    pub(super) variants: [EmptyPlaces; 2],
+}
+
+impl ReceiverEffects {
+    pub(super) fn merge(&mut self, other: &Self) -> bool {
+        let mut changed = false;
+        let ours = once(&mut self.always).chain(&mut self.variants);
+        let theirs = once(&other.always).chain(&other.variants);
+        for (ours, theirs) in ours.zip(theirs) {
+            let before = ours.len();
+            ours.extend(theirs.iter().cloned());
+            changed |= ours.len() != before;
+        }
+        changed
+    }
+}
+
+/// Key each effect separately so a result can refine multiple places and writes can invalidate them independently.
+pub(super) fn remember_return_effect(facts: &mut Facts, result: &str, tag: &str, effect: String) {
+    facts.insert(format!("when:{result}:{tag}:{effect}"), effect);
+}
+
+pub(super) fn return_effects<'a>(facts: &'a Facts, from: &str) -> impl Iterator<Item = (&'a str, &'a str)> + use<'a> {
+    let prefix = format!("when:{from}:");
+    let len = prefix.len();
+    facts
+        .range(prefix.clone()..)
+        .take_while(move |(key, _)| key.starts_with(&prefix))
+        .filter_map(move |(key, effect)| Some((key[len..].split_once(':')?.0, effect.as_str())))
+}
+
+pub(super) fn forward_return_effects(facts: &mut Facts, from: &str, to: &str, only_tag: Option<&str>) {
+    let forwarded: Vec<_> = return_effects(facts, from)
+        .filter(|(tag, _)| only_tag.is_none_or(|wanted| *tag == wanted))
+        .map(|(tag, effect)| (tag.to_owned(), effect.to_owned()))
+        .collect();
+    for (tag, effect) in forwarded {
+        remember_return_effect(facts, to, &tag, effect);
+    }
+}
+
+pub(super) fn apply_return_effects(facts: &mut Facts, result: &str, tag: &str) {
+    let prefix = format!("when:{result}:{tag}:");
+    let effects: Vec<_> = facts
+        .range(prefix.clone()..)
+        .take_while(|(key, _)| key.starts_with(&prefix))
+        .map(|(_, effect)| effect.clone())
+        .collect();
+    for effect in effects {
+        let value = if effect.starts_with("tag:size:") { "0" } else { "yes" };
+        facts.insert(effect, value.to_owned());
+    }
+}
 
 /// Separate static fields so an assignment preserves facts about siblings.
 pub(super) fn place_path(place: &str) -> Option<Vec<&str>> {
@@ -86,7 +146,9 @@ pub(super) fn forget_place(facts: &mut Facts, place: &str) {
         }
         paths_overlap(&path, &other)
     };
-    facts.retain(|key, value| !(overlaps(key) || value.starts_with("tag:") && overlaps(value)));
+    facts.retain(|key, value| {
+        !(overlaps(key) || (value.starts_with("tag:") || key.starts_with("when:")) && overlaps(value))
+    });
 }
 
 pub(super) fn paths_overlap(left: &[&str], right: &[&str]) -> bool {
