@@ -135,7 +135,11 @@ impl Engine for PythonEngine {
         self.type_check.is_some()
     }
 
-    fn create_repl(&mut self, config: &pb::Configure, settings: &SessionSettings) -> Self::Repl {
+    fn create_repl(
+        &mut self,
+        config: &pb::Configure,
+        settings: &SessionSettings,
+    ) -> Result<Self::Repl, MontyException> {
         let type_check_config = TypeCheckingConfig::from(config);
         // Destructured exhaustively on purpose: a new `Configure` field must
         // fail to compile here until the worker decides what to do with it.
@@ -188,7 +192,7 @@ impl Engine for PythonEngine {
         )
         .with_os_policy(settings.os_policy.clone());
         repl.set_legacy_binary_writes(settings.legacy_binary_writes);
-        Box::new(repl)
+        Ok(Box::new(repl))
     }
 
     /// Checks source nesting and requests missing host stubs before starting a feed.

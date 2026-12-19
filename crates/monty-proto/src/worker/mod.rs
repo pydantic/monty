@@ -598,7 +598,11 @@ impl<E: Engine> Worker<E> {
             return Err(Box::new(protocol_violation("session has not been configured")));
         };
         let settings = self.settings(&config);
-        let repl = self.engine.create_repl(&config, &settings);
+        let repl = match self.engine.create_repl(&config, &settings) {
+            Ok(repl) => repl,
+            // the configuration is dropped, so the host can configure a workable session
+            Err(exc) => return Err(Box::new(error_event_from(&exc))),
+        };
         self.script_name = settings.script_name;
         self.state = SessionState::Ready(repl);
         Ok(())
