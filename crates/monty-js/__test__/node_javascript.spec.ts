@@ -68,6 +68,18 @@ test('host functions and errors', async () => {
   )
   t.deepEqual(calls, [['a'], [new Map([['b', 1]])]])
   await t.throwsAsync(run('null.x'), { message: "TypeError: Cannot read properties of null (reading 'x')" })
+  // a host's JS error class reaches the sandbox as itself
+  const failing = () => {
+    throw new RangeError('too far')
+  }
+  t.is(
+    await run(
+      'let caught; try { failing() } catch (err) { caught = `${err.constructor.name}: ${err.message}` } caught',
+      {},
+      { externalLookup: { failing } },
+    ),
+    'RangeError: too far',
+  )
 })
 
 test('the default script name is main.js', async () => {

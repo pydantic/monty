@@ -43,7 +43,7 @@ import {
   ProtocolError,
   type SourceRange,
 } from './errors.js'
-import { PYTHON_EXC_NAMES } from './errors.js'
+import { JS_ONLY_EXC_NAMES, PYTHON_EXC_NAMES } from './errors.js'
 import { checkModuleName, ExternalModule, kindOf } from './externalModule.js'
 import { mountsToNative } from './mount.js'
 import type { MountDir } from './mountDir.js'
@@ -689,7 +689,7 @@ class TurnAnswerer {
       resolved = await this.hostEntry(call.functionName)
     } catch (err) {
       // Raise getter errors at the sandbox call.
-      const { excType, message } = jsErrorParts(err)
+      const { excType, message } = jsErrorParts(err, this.native)
       return this.native.resumeError(excType, message, onPrint)
     }
     if (resolved === undefined) {
@@ -708,7 +708,7 @@ class TurnAnswerer {
       const [args, kwargs] = restoreCallArgs(call, this.instances)
       returned = fn(...(buildCallArgs(args, kwargs) as never[]))
     } catch (err) {
-      const { excType, message } = jsErrorParts(err)
+      const { excType, message } = jsErrorParts(err, this.native)
       return this.native.resumeError(excType, message, onPrint)
     }
     return isThenable(returned)
@@ -828,7 +828,7 @@ class TurnAnswerer {
       }
       value = moduleValue(name, entry)
     } catch (err) {
-      const { excType, message } = jsErrorParts(err)
+      const { excType, message } = jsErrorParts(err, this.native)
       return this.native.resumeError(excType, message, onPrint)
     }
     return this.resumeWithValue(value, onPrint)
@@ -878,7 +878,7 @@ class TurnAnswerer {
           returned = await returned
         }
       } catch (err) {
-        const { excType, message } = jsErrorParts(err)
+        const { excType, message } = jsErrorParts(err, this.native)
         return MISSING_FILE_ERRORS.has(excType)
           ? { kind: 'moduleMissing' }
           : { kind: 'moduleReadError', excType, message }
@@ -920,7 +920,7 @@ class TurnAnswerer {
         }
       }
     } catch (err) {
-      const { excType, message } = jsErrorParts(err)
+      const { excType, message } = jsErrorParts(err, this.native)
       return this.native.resumeError(excType, message, onPrint)
     }
     return this.resumeWithValue(stubs, onPrint)
@@ -960,7 +960,7 @@ class TurnAnswerer {
       if (err instanceof AttrNotExposed) {
         return this.native.resumeError('AttributeError', err.message, onPrint)
       }
-      const { excType, message } = jsErrorParts(err)
+      const { excType, message } = jsErrorParts(err, this.native)
       return this.native.resumeError(excType, message, onPrint)
     }
     return isThenable(returned)
@@ -991,7 +991,7 @@ class TurnAnswerer {
       if (err instanceof AttrNotExposed) {
         return this.native.resumeNameLookup(null, null, onPrint)
       }
-      const { excType, message } = jsErrorParts(err)
+      const { excType, message } = jsErrorParts(err, this.native)
       return this.native.resumeNameLookupError(excType, message, onPrint)
     }
     // `resumeLazyAttr`, not `resumeNameLookup`: a native conversion failure
@@ -1009,7 +1009,7 @@ class TurnAnswerer {
     try {
       outbound = prepare(value, this.instances)
     } catch (err) {
-      const { excType, message } = jsErrorParts(err)
+      const { excType, message } = jsErrorParts(err, this.native)
       return this.native.resumeError(excType, message, onPrint)
     }
     return this.native.resumeReturn(outbound, onPrint)
@@ -1057,7 +1057,7 @@ class TurnAnswerer {
         returned = await returned
       }
     } catch (err) {
-      const { excType, message } = jsErrorParts(err)
+      const { excType, message } = jsErrorParts(err, this.native)
       return await this.native.resumeError(excType, message, onPrint)
     }
     if (returned === NOT_HANDLED) {
@@ -1100,7 +1100,7 @@ class TurnAnswerer {
     try {
       result = { callId, ok: true, value: prepare(await promise, this.instances) }
     } catch (err) {
-      const { excType, message } = jsErrorParts(err)
+      const { excType, message } = jsErrorParts(err, this.native)
       result = { callId, ok: false, excType, message }
     }
     return await this.native.resolveFutures([result], onPrint)
@@ -1154,11 +1154,11 @@ class TurnAnswerer {
           try {
             return { callId: f.callId, ok: true, value: prepare(outcome.ok, this.instances) }
           } catch (err) {
-            const { excType, message } = jsErrorParts(err)
+            const { excType, message } = jsErrorParts(err, this.native)
             return { callId: f.callId, ok: false, excType, message }
           }
         }
-        const { excType, message } = jsErrorParts(outcome.err)
+        const { excType, message } = jsErrorParts(outcome.err, this.native)
         return { callId: f.callId, ok: false, excType, message }
       })
     return await this.native.resolveFutures(results, onPrint)
@@ -1232,7 +1232,7 @@ class SnapshotDriver {
   }
 
   constructor(
-    private readonly native: NativeSession,
+    readonly native: NativeSession,
     /** The owning session's instance registry, shared so snapshot resumes see
      *  wrappers sent by earlier feeds. Read by the snapshot classes. */
     readonly instances: InstanceStore,
@@ -1330,7 +1330,7 @@ class SnapshotDriver {
   }
 
   async resumeError(err: unknown): Promise<Snapshot> {
-    const { excType, message } = jsErrorParts(err)
+    const { excType, message } = jsErrorParts(err, this.native)
     return this.advance((await this.native.resumeError(excType, message, this.onPrint)) as NativeTurn)
   }
 
@@ -1572,7 +1572,7 @@ export class FutureSnapshot extends SingleUse {
     this.claim()
     const native: NativeFutureResult[] = results.map((result) => {
       if ('error' in result) {
-        const { excType, message } = jsErrorParts(result.error)
+        const { excType, message } = jsErrorParts(result.error, this.driver.native)
         return { callId: result.callId, ok: false, excType, message }
       }
       // a prepare rejection is delivered as the future's error, like a sync
@@ -1580,7 +1580,7 @@ export class FutureSnapshot extends SingleUse {
       try {
         return { callId: result.callId, ok: true, value: prepare(result.value, this.driver.instances) }
       } catch (err) {
-        const { excType, message } = jsErrorParts(err)
+        const { excType, message } = jsErrorParts(err, this.driver.native)
         return { callId: result.callId, ok: false, excType, message }
       }
     })
@@ -1817,20 +1817,29 @@ function kwargsToRecord(pairs: [unknown, unknown][]): Record<string, unknown> {
   return kwargs
 }
 
+/** Native sessions whose worker runs JavaScript, so JS error classes cross by name. */
+const JAVASCRIPT_SESSIONS = new WeakSet<object>()
+
+/** Marks a native session as running JavaScript or TypeScript. */
+export function markJavaScriptSession(native: object): void {
+  JAVASCRIPT_SESSIONS.add(native)
+}
+
 /**
  * Maps a thrown JS value to the exception the sandbox re-raises. The JS
- * error's `name` is used when it matches a Python exception type (Python
- * code can catch `TypeError` from a JS `TypeError`); anything else becomes
- * `RuntimeError`.
+ * error's `name` is used when it matches an exception type the session
+ * knows (Python code can catch `TypeError` from a JS `TypeError`); anything
+ * else, and a JS-only class sent to a Python session, becomes `RuntimeError`.
  */
-function jsErrorParts(err: unknown): { excType: string; message: string } {
+function jsErrorParts(err: unknown, native: object): { excType: string; message: string } {
   if (err instanceof MontyError) {
     const { typeName, message } = err.exception
     return { excType: typeName, message }
   }
   if (err instanceof Error) {
-    const excType = PYTHON_EXC_NAMES.has(err.name) ? err.name : 'RuntimeError'
-    return { excType, message: err.message }
+    const known =
+      PYTHON_EXC_NAMES.has(err.name) && (!JS_ONLY_EXC_NAMES.has(err.name) || JAVASCRIPT_SESSIONS.has(native))
+    return { excType: known ? err.name : 'RuntimeError', message: err.message }
   }
   return { excType: 'RuntimeError', message: String(err) }
 }

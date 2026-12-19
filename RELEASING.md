@@ -37,7 +37,7 @@ Once the tag is pushed, CI will:
 - Publish to NPM (`@pydantic/monty` + the platform packages carrying the napi library, the `monty` and `monty-js`
     binaries, and the wasm build)
 - Publish the Rust crates to crates.io (`monty`, `monty-types`, `monty-alloc`, `monty-fs`, `monty-heap`, `monty-runtime`,
-    `monty-macros`, `monty-proto`, `monty-pool`, `monty-type-checking`, `monty-typeshed`, `monty-regexp`, `monty-ecma`,
+    `monty-macros`, `monty-proto`, `monty-pool`, `monty-type-checking`, `monty-typeshed`, `monty-ecma`,
     `monty-js-runtime`) via `cargo publish --workspace`
 
 `crates/monty-js/scripts/assemble-packages.mjs` stages the main npm package under `npm/main/`

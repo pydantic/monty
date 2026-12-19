@@ -606,3 +606,32 @@ test('get_type_hints of a host function is empty and never reaches os', async ()
   t.deepEqual(hints, new Map())
   t.deepEqual(osCalls, [])
 })
+
+test('a host JavaScript error class crosses to Python as RuntimeError', async () => {
+  const code = `
+names = []
+try:
+    plain()
+except RuntimeError as exc:
+    names.append(f'{type(exc).__name__}: {exc}')
+try:
+    ranged()
+except RuntimeError as exc:
+    names.append(f'{type(exc).__name__}: {exc}')
+try:
+    referenced()
+except RuntimeError as exc:
+    names.append(f'{type(exc).__name__}: {exc}')
+names`
+  function plain(): never {
+    throw new Error('a')
+  }
+  function ranged(): never {
+    throw new RangeError('b')
+  }
+  function referenced(): never {
+    throw new ReferenceError('c')
+  }
+  const result = await run(code, { externalLookup: { plain, ranged, referenced } })
+  t.deepEqual(result, ['RuntimeError: a', 'RuntimeError: b', 'RuntimeError: c'])
+})

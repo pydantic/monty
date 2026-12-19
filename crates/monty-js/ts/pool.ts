@@ -6,7 +6,7 @@
 
 import { availableParallelism } from 'node:os'
 import { NativePool } from '../native-addon.js'
-import { findMontyBinary, type Language } from './binary.js'
+import { findMontyBinary, type Language, usesJsWorker } from './binary.js'
 import { MontyConfigurationError, MontyConnectError, MontyRefusedError } from './errors.js'
 import type { StartTurn } from './native.js'
 import {
@@ -18,7 +18,7 @@ import {
   encodeOsPolicy,
   resolveMaxCheckouts,
 } from './options.js'
-import { enterSession, type ExternalModules, HostModules, MontySession } from './session.js'
+import { enterSession, type ExternalModules, HostModules, markJavaScriptSession, MontySession } from './session.js'
 import { captureTelemetryContext } from './telemetry.js'
 
 /** Options for [`Monty`]. */
@@ -235,6 +235,9 @@ export class Monty {
     const native = this.native.checkout(nativeCheckoutOptions(options, defaultScriptName(this.language)))
     const telemetryContext = captureTelemetryContext()
     await enterSession(native, telemetryContext)
+    if (usesJsWorker(this.language)) {
+      markJavaScriptSession(native)
+    }
     return new MontySession(native, modules)
   }
 

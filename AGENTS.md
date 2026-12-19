@@ -950,16 +950,18 @@ Workflow: write `assert_snapshot!(value, @"");`, then `cargo insta test --accept
 
 ## Python Package (`pydantic-monty`)
 
-Three PyPI distributions are built from this repo:
+Four PyPI distributions are built from this repo:
 
 - `pydantic-monty-client` (`crates/monty-python/`, Cargo package
     `pydantic-monty-client`) — the PyO3 bindings, i.e. the `pydantic_monty`
     module. It deliberately does **not** depend on the runtime, so it can be
     installed where the `monty` binary comes from a base image or system package.
 - `pydantic-monty-runtime` (`crates/monty-runtime/`) — the `monty` worker binary.
+- `pydantic-monty-js-runtime` (`crates/monty-js-runtime/`) — the `monty-js` worker binary for JavaScript and
+    TypeScript, installed with the `pydantic-monty[js]` extra.
 - `pydantic-monty` (`packages/pydantic-monty/`) — a hatchling metapackage with
-    no code, exactly pinning the other two. This is what users install. Its
-    version and both pins are rewritten from the Cargo workspace version by
+    no code, exactly pinning the client and the Python runtime (and the JS runtime through `[js]`). This is what users install. Its
+    version and pins are rewritten from the Cargo workspace version by
     `crates/monty-python/build.rs`; never edit them by hand.
 
 Execution always happens in `monty` worker subprocesses — there is no in-process execution API.

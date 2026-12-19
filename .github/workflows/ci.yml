@@ -1147,8 +1147,8 @@ jobs:
         run: |
           ls -lhR dist/
           count=$(find dist/ -maxdepth 1 -type f | wc -l)
-          echo "Found $count files; expected 100 (7 Python variants × 12 platforms + 12 runtime wheels + 2 sdists + 2 metapackage files)"
-          test "$count" -eq 100
+          echo "Found $count files; expected 113 (7 Python variants × 12 platforms + 12 runtime wheels + 12 JS runtime wheels + 3 sdists + 2 metapackage files)"
+          test "$count" -eq 113
 
       - uses: actions/setup-python@v7.1.0
         with:
@@ -1164,7 +1164,7 @@ jobs:
         run: |
           for whl in dist/*.whl; do unzip -qt "$whl"; done
           uv run --no-sync twine check --strict dist/*
-          uv run --no-sync scripts/check_licenses.py --sdist dist/pydantic_monty_runtime-*.tar.gz --wheels dist/pydantic_monty_runtime-*.whl
+          uv run --no-sync scripts/check_licenses.py --sdist dist/pydantic_monty_runtime-*.tar.gz dist/pydantic_monty_js_runtime-*.tar.gz --wheels dist/pydantic_monty_runtime-*.whl dist/pydantic_monty_js_runtime-*.whl
 
   # Release to PyPI
   release-python:

@@ -63,7 +63,7 @@ function detectMusl(): boolean {
 }
 
 /**
- * Resolves the `monty` binary path, throwing a descriptive error naming
+ * Resolves the worker binary path (`monty`, or `monty-js` for JavaScript), throwing a descriptive error naming
  * every location tried when nothing is found.
  */
 export function findMontyBinary(explicit?: string, language: Language = 'python'): string {
@@ -71,7 +71,7 @@ export function findMontyBinary(explicit?: string, language: Language = 'python'
   const envName = usesJsWorker(language) ? 'MONTY_JS_BIN' : 'MONTY_BIN'
   if (explicit !== undefined) {
     if (!existsSync(explicit)) {
-      throw new Error(`monty binary not found at binaryPath: ${explicit}`)
+      throw new Error(`${exe} binary not found at binaryPath: ${explicit}`)
     }
     return explicit
   }
@@ -105,7 +105,7 @@ export function findMontyBinary(explicit?: string, language: Language = 'python'
   tried.push('cargo workspace target/')
 
   throw new Error(
-    `could not locate the monty binary (tried: ${tried.join(', ')}). ` +
+    `could not locate the ${exe} binary (tried: ${tried.join(', ')}). ` +
       `Install the platform package, set ${envName}, or pass binaryPath.`,
   )
 }

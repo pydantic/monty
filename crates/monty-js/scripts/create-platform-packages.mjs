@@ -16,7 +16,9 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
-const { license } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+const { license: mainLicense } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+// `monty-js` also ships quickjs-oxide-regexp's Unicode data
+const license = `${mainLicense} AND Unicode-3.0`
 /** Native triples that ship a binary (kept in lockstep with `napi.targets`). */
 const NATIVE_TRIPLES = [
   'darwin-x64',

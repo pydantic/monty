@@ -50,6 +50,8 @@ def find_monty_binary(explicit: str | Path | None = None, language: str = 'pytho
     if explicit is not None:
         return str(explicit)
 
+    if language not in _RUNTIMES:
+        raise ValueError(f'unknown language {language!r}; expected one of {", ".join(_RUNTIMES)}')
     name, env_var, package = _RUNTIMES[language]
     if env := os.environ.get(env_var):
         return env
