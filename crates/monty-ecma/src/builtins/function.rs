@@ -72,15 +72,32 @@ pub(crate) fn array_like_to_vec(vm: &mut Vm<'_>, value: JsValue) -> RunResult<Ve
     if vm.is_array(&value) {
         return vm.array_to_vec(value);
     }
-    let length = vm.get_atom(&value, StaticAtom::Length.id())?;
-    let length = to_usize(vm.coerce_integer(&length)?);
-    let mut items = Vec::with_capacity(length.min(1024));
+    let mut items = Vec::new();
+    let outcome = collect_array_like(vm, &value, &mut items);
+    value.drop_with(&mut vm.session.heap);
+    match outcome {
+        Ok(()) => Ok(items),
+        Err(err) => {
+            for item in items {
+                item.drop_with(&mut vm.session.heap);
+            }
+            Err(err)
+        }
+    }
+}
+
+/// Pushes `value[0..length]` onto `items`.
+fn collect_array_like(vm: &mut Vm<'_>, value: &JsValue, items: &mut Vec<JsValue>) -> RunResult<()> {
+    let length_value = vm.get_atom(value, StaticAtom::Length.id())?;
+    let length = vm.coerce_integer(&length_value);
+    length_value.drop_with(&mut vm.session.heap);
+    let length = to_usize(length?);
+    items.reserve(length.min(1024));
     for index in 0..length {
         vm.tracker().check_growth(items.len(), items.capacity(), 16)?;
-        items.push(vm.get(&value, PropertyKey::Index(index_u32(index)))?);
+        items.push(vm.get(value, PropertyKey::Index(index_u32(index)))?);
     }
-    value.drop_with(&mut vm.session.heap);
-    Ok(items)
+    Ok(())
 }
 
 pub(super) fn proto_bind(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {

@@ -133,7 +133,8 @@ pub(super) fn from(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> R
     }
     require_callable(vm, map)?;
     let mut mapped = Vec::with_capacity(items.len());
-    for (index, item) in items.into_iter().enumerate() {
+    let mut items = items.into_iter().enumerate();
+    while let Some((index, item)) = items.next() {
         let result = vm.call(
             map.clone_with_heap(&vm.session.heap),
             JsValue::Undefined,
@@ -142,7 +143,7 @@ pub(super) fn from(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> R
         match result {
             Ok(value) => mapped.push(value),
             Err(err) => {
-                for value in mapped {
+                for value in mapped.into_iter().chain(items.map(|(_, item)| item)) {
                     value.drop_with(&mut vm.session.heap);
                 }
                 return Err(err);

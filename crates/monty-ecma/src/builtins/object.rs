@@ -124,26 +124,51 @@ pub(super) fn keys(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> R
 
 pub(super) fn values(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
     let object = object_arg(vm, args, "values")?;
-    let JsValue::Ref(id) = &object else { unreachable!() };
-    let mut values = Vec::new();
-    for (key, name) in enumerable_keys(vm, *id)? {
+    let values = map_enumerable(vm, &object, |vm, key, name| {
         name.drop_with(&mut vm.session.heap);
-        values.push(vm.get(&object, key)?);
-    }
+        vm.get(&object, key)
+    });
     object.drop_with(&mut vm.session.heap);
-    vm.new_array(values)
+    vm.new_array(values?)
 }
 
 pub(super) fn entries(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
     let object = object_arg(vm, args, "entries")?;
-    let JsValue::Ref(id) = &object else { unreachable!() };
-    let mut entries = Vec::new();
-    for (key, name) in enumerable_keys(vm, *id)? {
-        let value = vm.get(&object, key)?;
-        entries.push(vm.new_array(vec![name, value])?);
-    }
+    let entries = map_enumerable(vm, &object, |vm, key, name| match vm.get(&object, key) {
+        Ok(value) => vm.new_array(vec![name, value]),
+        Err(err) => {
+            name.drop_with(&mut vm.session.heap);
+            Err(err)
+        }
+    });
     object.drop_with(&mut vm.session.heap);
-    vm.new_array(entries)
+    vm.new_array(entries?)
+}
+
+/// One value per own enumerable key of `object` (an object), releasing what
+/// it built and the names it has not reached when `each` throws.
+fn map_enumerable(
+    vm: &mut Vm<'_>,
+    object: &JsValue,
+    mut each: impl FnMut(&mut Vm<'_>, PropertyKey, JsValue) -> RunResult<JsValue>,
+) -> RunResult<Vec<JsValue>> {
+    let JsValue::Ref(id) = object else {
+        return Ok(Vec::new());
+    };
+    let mut keys = enumerable_keys(vm, *id)?.into_iter();
+    let mut out = Vec::new();
+    while let Some((key, name)) = keys.next() {
+        match each(vm, key, name) {
+            Ok(value) => out.push(value),
+            Err(err) => {
+                for value in out.into_iter().chain(keys.map(|(_, name)| name)) {
+                    value.drop_with(&mut vm.session.heap);
+                }
+                return Err(err);
+            }
+        }
+    }
+    Ok(out)
 }
 
 pub(super) fn assign(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
@@ -151,8 +176,19 @@ pub(super) fn assign(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) ->
     let JsValue::Ref(target_id) = &target else {
         unreachable!()
     };
-    let target_id = *target_id;
-    for source in args.iter().skip(1) {
+    let outcome = assign_sources(vm, &target, *target_id, &args[1.min(args.len())..]);
+    match outcome {
+        Ok(()) => Ok(target),
+        Err(err) => {
+            target.drop_with(&mut vm.session.heap);
+            Err(err)
+        }
+    }
+}
+
+/// Copies each source's own enumerable properties onto `target`.
+fn assign_sources(vm: &mut Vm<'_>, target: &JsValue, target_id: HeapId, sources: &[JsValue]) -> RunResult<()> {
+    for source in sources {
         if source.is_nullish() {
             continue;
         }
@@ -160,14 +196,20 @@ pub(super) fn assign(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) ->
             vm.copy_data_properties(target_id, source)?;
             continue;
         };
-        for (index, (key, name)) in enumerable_keys(vm, *source_id)?.into_iter().enumerate() {
-            name.drop_with(&mut vm.session.heap);
+        let keys: Vec<PropertyKey> = enumerable_keys(vm, *source_id)?
+            .into_iter()
+            .map(|(key, name)| {
+                name.drop_with(&mut vm.session.heap);
+                key
+            })
+            .collect();
+        for (index, key) in keys.into_iter().enumerate() {
             vm.tracker().check_time_every(index)?;
             let value = vm.get(source, key)?;
-            vm.set(&target, key, value)?;
+            vm.set(target, key, value)?;
         }
     }
-    Ok(target)
+    Ok(())
 }
 
 pub(super) fn freeze(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {

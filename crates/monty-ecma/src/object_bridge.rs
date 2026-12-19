@@ -175,7 +175,8 @@ impl Exporter {
                 };
                 let mut keys = Vec::with_capacity(entries.len());
                 let mut pairs = Vec::with_capacity(entries.len());
-                for (key, value) in entries {
+                let mut entries = entries.into_iter();
+                while let Some((key, value)) = entries.next() {
                     let key_node = self.push(vm, &key);
                     let value_node = if is_map {
                         self.push(vm, &value).map(Some)
@@ -183,10 +184,15 @@ impl Exporter {
                         Ok(None)
                     };
                     vm.drop_all(key, vec![value]);
-                    let key_node = key_node?;
-                    match value_node? {
-                        Some(value_node) => pairs.push((key_node, value_node)),
-                        None => keys.push(key_node),
+                    match key_node.and_then(|key_node| value_node.map(|value_node| (key_node, value_node))) {
+                        Ok((key_node, Some(value_node))) => pairs.push((key_node, value_node)),
+                        Ok((key_node, None)) => keys.push(key_node),
+                        Err(err) => {
+                            for (key, value) in entries {
+                                vm.drop_all(key, vec![value]);
+                            }
+                            return Err(err);
+                        }
                     }
                 }
                 self.path.pop();

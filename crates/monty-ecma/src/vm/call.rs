@@ -173,6 +173,11 @@ impl Vm<'_> {
                 callee.drop_with(&mut self.session.heap);
                 Err(self.class_without_new(&function))
             }
+            Some(Callable::Closure { .. }) if self.reentrancy >= MAX_REENTRANCY => {
+                self.drop_all(this, args);
+                callee.drop_with(&mut self.session.heap);
+                Err(self.nested_overflow())
+            }
             Some(Callable::Closure { function, cells }) => self.enter_nested(|vm| {
                 let depth = vm.frames.len();
                 let is_async = function.kind.is_async();
@@ -195,6 +200,13 @@ impl Vm<'_> {
     /// decides the instance's prototype through a `super()` chain).
     pub fn construct_with(&mut self, callee: JsValue, args: Vec<JsValue>, new_target: JsValue) -> RunResult<JsValue> {
         match self.callable(&callee) {
+            Some(Callable::Closure { function, .. })
+                if function.kind.is_constructor() && self.reentrancy >= MAX_REENTRANCY =>
+            {
+                self.drop_all(callee, args);
+                new_target.drop_with(&mut self.session.heap);
+                Err(self.nested_overflow())
+            }
             Some(Callable::Closure { function, cells }) if function.kind.is_constructor() => self.enter_nested(|vm| {
                 let depth = vm.frames.len();
                 vm.push_construct_frame(function, &cells, callee, args, new_target)?;
@@ -521,14 +533,20 @@ impl Vm<'_> {
 
     /// Runs a nested dispatch loop for a call made from Rust, bounding how
     /// deep natives and compiled code may alternate.
+    /// Callers check `reentrancy` first so they can release what `body` would consume.
     pub(super) fn enter_nested<T>(&mut self, body: impl FnOnce(&mut Self) -> RunResult<T>) -> RunResult<T> {
         if self.reentrancy >= MAX_REENTRANCY {
-            return Err(self.range_error("Maximum call stack size exceeded"));
+            return Err(self.nested_overflow());
         }
         self.reentrancy += 1;
         let result = body(self);
         self.reentrancy -= 1;
         result
+    }
+
+    /// The error for nesting Rust-initiated calls past `MAX_REENTRANCY`.
+    pub(super) fn nested_overflow(&mut self) -> Throw {
+        self.range_error("Maximum call stack size exceeded")
     }
 
     /// The object a constructor call creates: `callee.prototype`, or

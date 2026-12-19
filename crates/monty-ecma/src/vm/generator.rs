@@ -10,7 +10,7 @@ use std::{mem, sync::Arc};
 
 use monty_types::ResourceError;
 
-use super::{Completion, Construct, Frame, Outcome, Vm};
+use super::{Completion, Construct, Frame, MAX_REENTRANCY, Outcome, Vm};
 use crate::{
     error::{RunResult, Throw},
     heap::{Coroutine, GeneratorState, HeapId, JsHeapData, JsObject, ObjectClass, SavedFrame},
@@ -48,6 +48,10 @@ impl Vm<'_> {
     /// parked frame to its next suspension point and returns the iterator
     /// result; a finished generator answers without running.
     pub(crate) fn resume_generator(&mut self, id: HeapId, mode: ResumeMode, value: JsValue) -> RunResult<JsValue> {
+        if self.reentrancy >= MAX_REENTRANCY {
+            value.drop_with(&mut self.session.heap);
+            return Err(self.nested_overflow());
+        }
         let Some(ObjectClass::Generator(state)) = self.object_mut(id).map(|o| &mut o.class) else {
             value.drop_with(&mut self.session.heap);
             return Err(self.internal_error("resuming a non-generator"));

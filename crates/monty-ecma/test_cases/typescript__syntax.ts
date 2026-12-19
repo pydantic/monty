@@ -61,7 +61,10 @@ class Square extends Shape {
 }
 class Tagged<T> implements Iterable<T> {
   declare tag: string;
-  constructor(private readonly items: T[]) {}
+  private readonly items: T[];
+  constructor(items: T[]) {
+    this.items = items;
+  }
   [Symbol.iterator](): Iterator<T> {
     return this.items[Symbol.iterator]();
   }

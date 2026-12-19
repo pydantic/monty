@@ -854,10 +854,10 @@ impl<'p> Vm<'p> {
                         "Cannot use 'in' operator to search for '{key_shown}' in {shown}"
                     )));
                 };
-                let key = self.coerce_key(lhs)?;
-                let found = self.has_property(object, key);
+                let key = self.coerce_key(lhs);
+                let found = key.map(|key| self.has_property(object, key));
                 rhs.drop_with(&mut self.session.heap);
-                self.stack.push(JsValue::Bool(found));
+                self.stack.push(JsValue::Bool(found?));
             }
             Opcode::Neg => {
                 let value = self.pop();
@@ -960,8 +960,8 @@ impl<'p> Vm<'p> {
                 let result = value.clone_with_heap(&self.session.heap);
                 let outcome = self.set(&object, PropertyKey::Atom(name), value);
                 object.drop_with(&mut self.session.heap);
-                outcome?;
                 self.stack.push(result);
+                outcome?;
             }
             Opcode::GetElem => {
                 let key = self.pop();
@@ -992,8 +992,8 @@ impl<'p> Vm<'p> {
                     }
                 };
                 object.drop_with(&mut self.session.heap);
-                outcome?;
                 self.stack.push(result);
+                outcome?;
             }
             Opcode::DeleteProp => {
                 let name = self.operand_atom();

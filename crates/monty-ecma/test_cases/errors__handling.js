@@ -85,5 +85,26 @@ console.log(String(custom));
 custom.message = '';
 console.log(String(custom), String(Object.assign(new Error(), { name: 'OnlyName' })));
 
+// === error paths release what they hold (checked by the ref-count build) ===
+const failures = [
+  () => { Object.freeze({}).x = {} },
+  () => { ({ set x(v) { throw new Error('setter') } }).x = {} },
+  () => { null.x = {} },
+  () => { const target = Object.freeze({}); target[{}] = {} },
+  () => ({ toString() { throw new Error('key') } }) in {},
+  () => { for (const x of { [Symbol.iterator]() { return { next() { return { get done() { throw new Error('done') } } } } } }) {} },
+  () => Array.from([{}, {}, {}], (x, i) => { if (i === 1) throw new Error('map'); return {} }),
+  () => Array.from({ length: 3, 0: {}, get 1() { throw new Error('index') }, 2: {} }),
+  () => Object.values({ a: {}, get b() { throw new Error('values') }, c: {} }),
+  () => Object.entries({ a: {}, get b() { throw new Error('entries') }, c: {} }),
+  () => Object.assign({}, { a: {}, get b() { throw new Error('assign') }, c: {} }),
+  () => JSON.parse('{"a":{"b":1},"c":[1]}', (k, v) => { if (k === 'b') throw new Error('reviver'); return v }),
+  () => JSON.stringify({ a: { toJSON() { throw new Error('toJSON') } }, b: {} }),
+  () => JSON.stringify([{}], () => { throw new Error('replacer') }),
+];
+for (const fail of failures) {
+  try { fail(); console.log('no throw') } catch (e) { console.log(e.constructor.name, e.message.split('\n')[0]) }
+}
+
 // === Uncaught at the end ===
 throw new TypeError('uncaught at top level');

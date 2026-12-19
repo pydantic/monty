@@ -950,21 +950,25 @@ impl Vm<'_> {
         }
         let next = self.get_atom(iterator, StaticAtom::Next.id())?;
         let result = self.call(next, iterator.clone_with_heap(&self.session.heap), Vec::new())?;
+        let value = self.unpack_iter_result(&result);
+        result.drop_with(&mut self.session.heap);
+        value
+    }
+
+    /// The value of an iterator result object (borrowed), `None` once it is done.
+    fn unpack_iter_result(&mut self, result: &JsValue) -> RunResult<Option<JsValue>> {
         if !result.is_object() {
-            let shown = self.inspect_short(&result)?;
-            result.drop_with(&mut self.session.heap);
+            let shown = self.inspect_short(result)?;
             return Err(self.type_error(&format!("Iterator result {shown} is not an object")));
         }
-        let done = self.get_atom(&result, StaticAtom::Done.id())?;
+        let done = self.get_atom(result, StaticAtom::Done.id())?;
         let is_done = self.to_boolean(&done);
         done.drop_with(&mut self.session.heap);
-        let value = if is_done {
-            None
+        if is_done {
+            Ok(None)
         } else {
-            Some(self.get_atom(&result, StaticAtom::Value.id())?)
-        };
-        result.drop_with(&mut self.session.heap);
-        Ok(value)
+            self.get_atom(result, StaticAtom::Value.id()).map(Some)
+        }
     }
 
     /// An iterator result object `{ value, done }`, consuming `value`.

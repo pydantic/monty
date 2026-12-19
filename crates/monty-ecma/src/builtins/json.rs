@@ -448,32 +448,50 @@ pub(super) fn parse(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> 
 
 /// `InternalizeJSONProperty`: applies the reviver bottom-up.
 fn revive(vm: &mut Vm<'_>, reviver: &JsValue, holder: &JsValue, key: JsValue) -> RunResult<JsValue> {
-    let property_key = vm.coerce_key(key.clone_with_heap(&vm.session.heap))?;
-    let value = vm.get(holder, property_key)?;
-    if let JsValue::Ref(id) = &value {
-        let id = *id;
-        let keys: Vec<PropertyKey> = if vm.is_array(&value) {
-            (0..vm.object(id).map_or(0, |o| o.elements.len()))
-                .map(|i| PropertyKey::Index(index_u32(i)))
-                .collect()
-        } else {
-            vm.own_keys(id, true)
-        };
-        for child_key in keys {
-            let child_name = vm.key_to_value(child_key);
-            let revived = revive(vm, reviver, &value, child_name)?;
-            if revived == JsValue::Undefined {
-                vm.delete(&value, child_key)?;
-            } else {
-                vm.define_data(id, child_key, revived);
-            }
+    let value = vm
+        .coerce_key(key.clone_with_heap(&vm.session.heap))
+        .and_then(|property_key| vm.get(holder, property_key));
+    let value = match value {
+        Ok(value) => value,
+        Err(err) => {
+            key.drop_with(&mut vm.session.heap);
+            return Err(err);
         }
+    };
+    if let Err(err) = revive_children(vm, reviver, &value) {
+        vm.drop_all(key, vec![value]);
+        return Err(err);
     }
     vm.call(
         reviver.clone_with_heap(&vm.session.heap),
         holder.clone_with_heap(&vm.session.heap),
         vec![key, value],
     )
+}
+
+/// Revives each property of `value` in place, deleting those the reviver maps to `undefined`.
+fn revive_children(vm: &mut Vm<'_>, reviver: &JsValue, value: &JsValue) -> RunResult<()> {
+    let JsValue::Ref(id) = value else {
+        return Ok(());
+    };
+    let id = *id;
+    let keys: Vec<PropertyKey> = if vm.is_array(value) {
+        (0..vm.object(id).map_or(0, |o| o.elements.len()))
+            .map(|i| PropertyKey::Index(index_u32(i)))
+            .collect()
+    } else {
+        vm.own_keys(id, true)
+    };
+    for child_key in keys {
+        let child_name = vm.key_to_value(child_key);
+        let revived = revive(vm, reviver, value, child_name)?;
+        if revived == JsValue::Undefined {
+            vm.delete(value, child_key)?;
+        } else {
+            vm.define_data(id, child_key, revived);
+        }
+    }
+    Ok(())
 }
 
 /// A recursive-descent JSON reader producing sandbox values.

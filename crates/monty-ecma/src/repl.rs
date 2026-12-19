@@ -488,7 +488,14 @@ fn throw_to_exception(vm: &mut Vm<'_>, throw: Throw) -> MontyException {
 
 /// An error's property as text, `None` when it is not a string.
 fn error_text(vm: &mut Vm<'_>, error: &JsValue, name: StaticAtom) -> Option<String> {
-    let value = vm.get_atom(error, name.id()).ok()?;
+    let value = match vm.get_atom(error, name.id()) {
+        Ok(value) => value,
+        Err(Throw::Value(thrown)) => {
+            thrown.drop_with(&mut vm.session.heap);
+            return None;
+        }
+        Err(_) => return None,
+    };
     let text = vm.string_of(&value).map(|s| s.to_string_lossy());
     value.drop_with(&mut vm.session.heap);
     text
