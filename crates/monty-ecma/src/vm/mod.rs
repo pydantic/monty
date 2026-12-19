@@ -9,6 +9,7 @@
 //! and `inspect.rs` (`console.log` formatting).
 
 pub(crate) mod call;
+mod fast;
 pub(crate) mod feed;
 pub(crate) mod generator;
 pub(crate) mod host;
@@ -238,7 +239,7 @@ impl<'p> Vm<'p> {
     /// `stop_depth` catches unwinds those frames and surfaces as `Err`.
     pub(super) fn run(&mut self, stop_depth: usize) -> RunResult<Outcome> {
         loop {
-            let delivery = match self.step() {
+            let delivery = match self.fast_step() {
                 Ok(Step::Continue) => continue,
                 Ok(Step::Return(value)) => self.finish_return(value).and_then(|value| self.leave_frame(value)),
                 Ok(Step::InitialYield) => self.create_generator().map(Delivery::Value),
