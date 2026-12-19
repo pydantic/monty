@@ -90,13 +90,12 @@ pub(crate) fn to_object(vm: &mut Vm<'_>, value: &JsValue) -> RunResult<JsValue> 
 
 /// The object an `Object.*` static operates on: primitives are boxed,
 /// nullish throws.
-fn object_arg(vm: &mut Vm<'_>, args: &[JsValue], method: &str) -> RunResult<JsValue> {
+fn object_arg(vm: &mut Vm<'_>, args: &[JsValue]) -> RunResult<JsValue> {
     let value = arg(args, 0);
     if value.is_nullish() {
         let what = if *value == JsValue::Null { "null" } else { "undefined" };
         return Err(vm.type_error(&format!("Cannot convert {what} to object")));
     }
-    let _ = method;
     to_object(vm, value)
 }
 
@@ -115,7 +114,7 @@ fn enumerable_keys(vm: &mut Vm<'_>, object: HeapId) -> RunResult<Vec<(PropertyKe
 }
 
 pub(super) fn keys(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
-    let object = object_arg(vm, args, "keys")?;
+    let object = object_arg(vm, args)?;
     let JsValue::Ref(id) = &object else { unreachable!() };
     let keys: Vec<JsValue> = enumerable_keys(vm, *id)?.into_iter().map(|(_, v)| v).collect();
     object.drop_with(&mut vm.session.heap);
@@ -123,7 +122,7 @@ pub(super) fn keys(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> R
 }
 
 pub(super) fn values(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
-    let object = object_arg(vm, args, "values")?;
+    let object = object_arg(vm, args)?;
     let values = map_enumerable(vm, &object, |vm, key, name| {
         name.drop_with(&mut vm.session.heap);
         vm.get(&object, key)
@@ -133,7 +132,7 @@ pub(super) fn values(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) ->
 }
 
 pub(super) fn entries(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
-    let object = object_arg(vm, args, "entries")?;
+    let object = object_arg(vm, args)?;
     let entries = map_enumerable(vm, &object, |vm, key, name| match vm.get(&object, key) {
         Ok(value) => vm.new_array(vec![name, value]),
         Err(err) => {
@@ -172,7 +171,7 @@ fn map_enumerable(
 }
 
 pub(super) fn assign(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
-    let target = object_arg(vm, args, "assign")?;
+    let target = object_arg(vm, args)?;
     let JsValue::Ref(target_id) = &target else {
         unreachable!()
     };
@@ -280,7 +279,7 @@ pub(super) fn create(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) ->
 }
 
 pub(super) fn get_prototype_of(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
-    let object = object_arg(vm, args, "getPrototypeOf")?;
+    let object = object_arg(vm, args)?;
     let JsValue::Ref(id) = &object else { unreachable!() };
     let proto = vm.get_prototype(*id);
     object.drop_with(&mut vm.session.heap);
@@ -479,7 +478,7 @@ pub(super) fn get_own_property_descriptor(
     args: &[JsValue],
     _: bool,
 ) -> RunResult<JsValue> {
-    let object = object_arg(vm, args, "getOwnPropertyDescriptor")?;
+    let object = object_arg(vm, args)?;
     let JsValue::Ref(id) = &object else { unreachable!() };
     let id = *id;
     let key = vm.coerce_key(arg(args, 1).clone_with_heap(&vm.session.heap))?;
@@ -495,7 +494,7 @@ pub(super) fn get_own_property_descriptors(
     args: &[JsValue],
     _: bool,
 ) -> RunResult<JsValue> {
-    let object = object_arg(vm, args, "getOwnPropertyDescriptors")?;
+    let object = object_arg(vm, args)?;
     let JsValue::Ref(id) = &object else { unreachable!() };
     let id = *id;
     let result = plain_object(vm);
@@ -564,7 +563,7 @@ fn define_field(vm: &mut Vm<'_>, descriptor: HeapId, name: &str, value: JsValue)
 
 /// `Object.getOwnPropertySymbols`.
 pub(super) fn get_own_property_symbols(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
-    let object = object_arg(vm, args, "getOwnPropertySymbols")?;
+    let object = object_arg(vm, args)?;
     let JsValue::Ref(id) = &object else { unreachable!() };
     let symbols: Vec<JsValue> = vm
         .own_keys(*id, false)
@@ -589,7 +588,7 @@ pub(super) fn define_properties(
     if !target.is_object() {
         return Err(vm.type_error("Object.defineProperties called on non-object"));
     }
-    let descriptors = object_arg(vm, &args[1.min(args.len())..], "defineProperties")?;
+    let descriptors = object_arg(vm, &args[1.min(args.len())..])?;
     let JsValue::Ref(descriptors_id) = &descriptors else {
         unreachable!()
     };
@@ -665,7 +664,7 @@ pub(super) fn is_extensible(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: b
 }
 
 pub(super) fn get_own_property_names(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
-    let object = object_arg(vm, args, "getOwnPropertyNames")?;
+    let object = object_arg(vm, args)?;
     let JsValue::Ref(id) = &object else { unreachable!() };
     let mut names: Vec<JsValue> = vm
         .own_keys(*id, false)
@@ -704,7 +703,7 @@ pub(super) fn from_entries(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bo
 }
 
 pub(super) fn has_own(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
-    let object = object_arg(vm, args, "hasOwn")?;
+    let object = object_arg(vm, args)?;
     let JsValue::Ref(id) = &object else { unreachable!() };
     let key = vm.coerce_key(arg(args, 1).clone_with_heap(&vm.session.heap))?;
     let found = vm.has_own_id(*id, key);

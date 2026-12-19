@@ -300,7 +300,6 @@ impl JsRepl {
     }
 
     /// Replaces the clock, sleep and random policies.
-    // TODO(os-policy): `Date`, `Math.random` and timers read these once they exist.
     #[must_use]
     pub fn with_os_policy(mut self, os_policy: OsPolicy) -> Self {
         self.session.os_policy = os_policy;
@@ -343,7 +342,6 @@ impl JsRepl {
         }
     }
 
-    /// Rejects a snippet before parsing: nothing to check yet beyond size.
     /// Rejects a snippet before anything parses it: one too large for the
     /// parser's offsets, or nested too deeply for the parser's stack.
     pub fn check_source(&self, code: &str) -> Result<(), MontyException> {

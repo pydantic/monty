@@ -5,7 +5,7 @@ use std::fmt;
 use monty_heap::HeapId;
 
 use crate::{
-    heap::{ContainsHeap, Heap},
+    heap::ContainsHeap,
     intern::{AtomId, SymbolId},
 };
 
@@ -173,7 +173,3 @@ impl fmt::Display for Constant {
         }
     }
 }
-
-/// Keeps the `Heap` alias in scope for the `ContainsHeap` bounds above.
-#[expect(dead_code, reason = "documents which heap the value belongs to")]
-type Owner = Heap;

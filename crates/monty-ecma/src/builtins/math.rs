@@ -204,8 +204,6 @@ pub(super) fn max(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> Ru
     Ok(JsValue::Number(result))
 }
 
-/// `Math.random`: a session-local xorshift generator.
-// TODO(os-policy): seed from `OsPolicy::random_start` as Python's `random` does.
 /// `Math.random()`: xorshift64 over a state seeded from the session's
 /// `OsPolicy` on the first draw (OS entropy, or the configured seed).
 pub(super) fn random(vm: &mut Vm<'_>, _: &JsValue, _: &[JsValue], _: bool) -> RunResult<JsValue> {
