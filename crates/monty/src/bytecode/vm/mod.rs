@@ -18,6 +18,8 @@ pub(super) use generator::GeneratorRole;
 pub(crate) use generator::{Generator, PyGeneratorImpl};
 mod import_star;
 mod iteration;
+#[cfg(feature = "jit")]
+mod jit;
 pub(crate) use iteration::compile_iteration_catcher;
 mod lazy_import;
 use lazy_import::LazyBinding;
@@ -2157,6 +2159,13 @@ impl<'h> VM<'h> {
                 // Special
                 Opcode::Nop => {
                     // No operation
+                }
+                Opcode::TryNative => {
+                    let index = self.current_frame.fetch_u16();
+                    #[cfg(feature = "jit")]
+                    self.try_native(index);
+                    #[cfg(not(feature = "jit"))]
+                    let _ = index;
                 }
                 // Module Operations
                 Opcode::LoadLazyImport => {

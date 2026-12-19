@@ -30,6 +30,7 @@ toml = { workspace = true, optional = true }
 pyo3-build-config = { workspace = true }
 
 [features]
+jit = ["monty/jit"]
 cpython-tests = ["dep:monty-type-checking", "dep:regex-syntax", "dep:serde", "dep:toml"]
 ref-count-return = ["monty/ref-count-return"]
 memory-model-checks = ["monty/memory-model-checks"]

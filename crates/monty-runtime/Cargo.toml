@@ -18,6 +18,8 @@ name = "monty"
 path = "src/main.rs"
 
 [features]
+# EXPERIMENTAL: see the `jit` feature of `monty`.
+jit = ["monty/jit"]
 default = ["standalone"]
 # The standalone CLI (`run.rs`) and its terminal stack. Drop it to build the
 # worker `monty subprocess` alone, which is all a pool ever spawns.
