@@ -307,7 +307,6 @@ impl<D: HeapObject> Heap<D> {
     /// # Panics
     /// Panics if the value ID is invalid or the value has already been freed.
     #[must_use]
-    #[cfg(feature = "ref-count-return")]
     pub fn get_refcount(&self, id: HeapId) -> usize {
         self.entries.get(id).refcount.get()
     }

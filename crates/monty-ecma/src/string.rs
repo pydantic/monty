@@ -11,21 +11,22 @@ use std::{
     hash::{Hash, Hasher},
 };
 
-/// An immutable JavaScript string.
+/// A JavaScript string. Values are immutable; only the VM's in-place append
+/// (`s += x` on an unshared string) grows one, so the buffers keep spare capacity.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) enum JsString {
     /// Every code unit is below 256.
     #[serde(rename = "L")]
-    Latin1(#[serde(with = "serde_bytes_compat")] Box<[u8]>),
+    Latin1(#[serde(with = "serde_bytes_compat")] Vec<u8>),
     /// At least one code unit is 256 or above.
     #[serde(rename = "U")]
-    Utf16(Box<[u16]>),
+    Utf16(Vec<u16>),
 }
 
 impl JsString {
     /// The empty string.
     pub fn empty() -> Self {
-        Self::Latin1(Box::new([]))
+        Self::Latin1(Vec::new())
     }
 
     /// Builds a string from UTF-16 code units, compacting to Latin-1 when possible.
@@ -33,7 +34,7 @@ impl JsString {
         if units.iter().all(|unit| *unit < 0x100) {
             // every unit fits a byte, which is the lossless path here
             #[expect(clippy::cast_possible_truncation, reason = "checked above")]
-            let bytes: Box<[u8]> = units.iter().map(|unit| *unit as u8).collect();
+            let bytes: Vec<u8> = units.iter().map(|unit| *unit as u8).collect();
             Self::Latin1(bytes)
         } else {
             Self::Utf16(units.into())
@@ -45,7 +46,7 @@ impl JsString {
         if text.is_ascii() {
             Self::Latin1(text.as_bytes().into())
         } else if text.chars().all(|c| (c as u32) < 0x100) {
-            let bytes: Box<[u8]> = text.chars().map(|c| c as u8).collect();
+            let bytes: Vec<u8> = text.chars().map(|c| c as u8).collect();
             Self::Latin1(bytes)
         } else {
             Self::Utf16(text.encode_utf16().collect())
@@ -63,6 +64,34 @@ impl JsString {
         match self {
             Self::Latin1(bytes) => bytes.len(),
             Self::Utf16(units) => units.len(),
+        }
+    }
+
+    /// The buffer size in bytes that appending `other` grows to, or `None` when it has room.
+    pub fn growth_bytes(&self, other: &Self) -> Option<usize> {
+        let needed = self.len() + other.len();
+        match (self, other) {
+            (Self::Latin1(bytes), Self::Latin1(_)) => {
+                (needed > bytes.capacity()).then(|| needed.max(bytes.capacity() * 2))
+            }
+            (Self::Utf16(units), _) => (needed > units.capacity()).then(|| needed.max(units.capacity() * 2) * 2),
+            // widening to UTF-16 copies into a fresh buffer
+            (Self::Latin1(_), Self::Utf16(_)) => Some(needed * 2),
+        }
+    }
+
+    /// Appends `other`, widening to UTF-16 when it holds a unit above 255.
+    /// Growth is amortized, so a loop of appends is linear.
+    pub fn append(&mut self, other: &Self) {
+        match (&mut *self, other) {
+            (Self::Latin1(bytes), Self::Latin1(more)) => bytes.extend_from_slice(more),
+            (Self::Utf16(units), _) => units.extend(other.units()),
+            (Self::Latin1(bytes), Self::Utf16(more)) => {
+                let mut units = Vec::with_capacity(bytes.len() + more.len());
+                units.extend(bytes.iter().map(|byte| u16::from(*byte)));
+                units.extend_from_slice(more);
+                *self = Self::Utf16(units);
+            }
         }
     }
 
@@ -190,7 +219,7 @@ impl From<&str> for JsString {
     }
 }
 
-/// Serializes `Box<[u8]>` as one byte string rather than one integer per byte.
+/// Serializes `Vec<u8>` as one byte string rather than one integer per byte.
 mod serde_bytes_compat {
     use serde::{Deserialize, Deserializer, Serializer};
 
@@ -198,8 +227,7 @@ mod serde_bytes_compat {
         serializer.serialize_bytes(bytes)
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Box<[u8]>, D::Error> {
-        let bytes: Vec<u8> = serde_bytes::ByteBuf::deserialize(deserializer)?.into_vec();
-        Ok(bytes.into_boxed_slice())
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+        Ok(serde_bytes::ByteBuf::deserialize(deserializer)?.into_vec())
     }
 }

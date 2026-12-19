@@ -274,6 +274,19 @@ impl Vm<'_> {
 
     /// `+`: string concatenation when either primitive is a string.
     fn add(&mut self, lhs: JsValue, rhs: JsValue) -> RunResult<JsValue> {
+        if let JsValue::Str(id) = lhs
+            && self.appends_in_place(id, &rhs)
+        {
+            let appended = self.append_to(id, &rhs);
+            rhs.drop_with(&mut self.session.heap);
+            return match appended {
+                Ok(()) => Ok(lhs),
+                Err(err) => {
+                    lhs.drop_with(&mut self.session.heap);
+                    Err(err)
+                }
+            };
+        }
         let (lhs, rhs) = match (lhs, rhs) {
             (lhs @ JsValue::Number(_), rhs @ JsValue::Number(_)) => (lhs, rhs),
             (lhs, rhs) => {
@@ -327,11 +340,74 @@ impl Vm<'_> {
             return Err(err);
         }
         self.tracker().check_allocation(total * 2)?;
-        let mut units: Vec<u16> = Vec::with_capacity(total);
+        let mut result = JsString::Latin1(Vec::with_capacity(total));
         for string in &strings {
-            units.extend(string.units());
+            result.append(string);
         }
-        self.alloc_string(JsString::from_units(&units))
+        self.alloc_string(result)
+    }
+
+    /// Whether `s + rhs` (`s` the string `id`) can append to `s` in place, as
+    /// `s += x` and `s = s + x` do in a loop: `rhs` converts without running code,
+    /// the next instruction stores into the binding `s` came from, and that binding
+    /// and this operand are the string's only references, so nothing can observe it.
+    fn appends_in_place(&self, id: HeapId, rhs: &JsValue) -> bool {
+        let primitive = matches!(
+            rhs,
+            JsValue::Str(_)
+                | JsValue::Atom(_)
+                | JsValue::Number(_)
+                | JsValue::Bool(_)
+                | JsValue::Undefined
+                | JsValue::Null
+        );
+        if !primitive || self.session.heap.get_refcount(id) != 2 {
+            return false;
+        }
+        // `add` runs only for the `Add` instruction, so `ip` is the one after it; an
+        // assignment keeps its value with a `Dup` before the store
+        let frame = self.frames.last().expect("a frame is running");
+        let bytecode = &frame.function.code.bytecode;
+        let mut ip = frame.ip;
+        if bytecode.get(ip).copied().and_then(Opcode::from_repr) == Some(Opcode::Dup) {
+            ip += 1;
+        }
+        let (Some(op), Some(&[low, high])) = (
+            bytecode.get(ip).copied().and_then(Opcode::from_repr),
+            bytecode.get(ip + 1..ip + 3),
+        ) else {
+            return false;
+        };
+        let operand = u16::from_le_bytes([low, high]);
+        let binding = match op {
+            Opcode::StoreLocal => Some(self.local(operand)),
+            Opcode::StoreScript => self.session.script.values.get(usize::from(operand)),
+            Opcode::StoreCell => match self.local(operand) {
+                JsValue::Ref(cell) => match self.session.heap.get(*cell) {
+                    JsHeapData::Cell(contents) => Some(contents),
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        };
+        matches!(binding, Some(JsValue::Str(held)) if *held == id)
+    }
+
+    /// Appends `rhs`'s string form to the string `id`, checking any buffer growth.
+    fn append_to(&mut self, id: HeapId, rhs: &JsValue) -> RunResult<()> {
+        let appended = self.coerce_string(rhs)?;
+        let JsHeapData::String(string) = self.session.heap.get(id) else {
+            return Err(self.internal_error("append to a non-string"));
+        };
+        if let Some(bytes) = string.growth_bytes(&appended) {
+            self.tracker().check_allocation(bytes)?;
+        }
+        let JsHeapData::String(string) = self.session.heap.get_mut(id) else {
+            return Err(self.internal_error("append to a non-string"));
+        };
+        string.append(&appended);
+        Ok(())
     }
 
     /// `<`, `<=`, `>`, `>=`, consuming both operands.
