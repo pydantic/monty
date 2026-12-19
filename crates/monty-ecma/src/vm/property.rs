@@ -228,16 +228,10 @@ impl Vm<'_> {
         };
         let id = *id;
         // a namespace is frozen: its exports change only through their own modules
-        if let Some(ObjectClass::Module(record)) = self.object(id).map(|o| &o.class) {
-            let exported = matches!(key, PropertyKey::Atom(name) if self.export_cell(record, name, 0).is_some());
+        if matches!(self.object(id).map(|o| &o.class), Some(ObjectClass::Module(_))) {
             value.drop_with(&mut self.session.heap);
             let shown = self.key_display(key);
-            let message = if exported {
-                format!("Cannot assign to read only property '{shown}' of object '[object Module]'")
-            } else {
-                format!("Cannot add property {shown}, object is not extensible")
-            };
-            return Err(self.type_error(&message));
+            return Err(self.type_error(&format!("Cannot assign to property '{shown}' of [object Module]")));
         }
         // a typed array's elements take numbers; a write past its end is dropped
         if let (Some(view), PropertyKey::Index(index)) = (self.typed_view(id), key) {
