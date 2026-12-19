@@ -134,7 +134,7 @@ Differences within the available builtins:
     `replace`/`search`/`split` protocol, so a custom matcher object works as it does in Node. Differences:
     an invalid pattern reports V8's `Invalid regular expression: /…/…: ` prefix followed by QuickJS's wording
     (`unexpected end` where V8 says `Unterminated character class`); `RegExp.escape`, `RegExp.prototype.compile`,
-    the legacy statics (`RegExp.$1`, `RegExp.lastMatch`) and `Symbol.species` are absent, so the results of
+    the legacy static properties (`RegExp.$1`, `RegExp.lastMatch`) and `Symbol.species` are absent, so the results of
     `split`/`matchAll` on a subclass are built with the builtin `RegExp`; a match that exhausts the backtracking
     stack throws `RangeError: Maximum call stack size exceeded` where V8 keeps going; and a pattern that runs past
     the feed's time limit ends the feed with the limit's error rather than returning.
