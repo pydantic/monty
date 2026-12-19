@@ -1012,6 +1012,8 @@ impl<'h> VM<'h> {
             call_offset,
             None,
         ))?;
+        #[cfg(feature = "jit")]
+        self.try_native_call(func_id);
 
         Ok(CallResult::FramePushed)
         // drop-lint: ignore 2 drop value::Value — TODO: triage refcount finding.

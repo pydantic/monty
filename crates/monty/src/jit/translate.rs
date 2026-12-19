@@ -54,7 +54,7 @@ const EXACT_FLOAT_INT: i64 = 1 << 53;
 /// Python functions one unit may compile, bounding compile time on deep call graphs.
 const MAX_DIRECT_FUNCTIONS: usize = 16;
 /// Compile attempts per unit while guessing the return types of recursive functions.
-const MAX_ATTEMPTS: usize = 6;
+const MAX_ATTEMPTS: usize = 12;
 
 /// Why something was not compiled; only reported under `MONTY_JIT_DEBUG`.
 type Reject = &'static str;
@@ -147,6 +147,8 @@ pub(crate) enum Materialize {
     BuiltinLen,
     /// A copy of a variable: a list or tuple native code was reading.
     Slot(SlotRef),
+    /// A [`type_tag`] word then a value word: the result of a function with several return types.
+    Dynamic,
 }
 
 /// Where native code leaves and what the VM must push before resuming there.
@@ -296,8 +298,28 @@ extern "C" fn seq_item(items: *const Value, len: i64, index: i64, out: *mut i64)
     }
 }
 
-/// The value [`seq_item`] returns for an item of type `ty`.
-fn type_tag(ty: Ty) -> i64 {
+/// The tag a direct function returns when it could not finish and changed nothing.
+const BAILED: i64 = -1;
+
+/// The bit for `ty` in a set of types.
+fn type_bit(ty: Ty) -> u8 {
+    match ty {
+        Ty::Int => 1,
+        Ty::Float => 2,
+        Ty::Bool => 4,
+        Ty::None => 8,
+    }
+}
+
+/// The type in a set of [`type_bit`]s that holds exactly one.
+fn single_type(types: u8) -> Option<Ty> {
+    [Ty::Int, Ty::Float, Ty::Bool, Ty::None]
+        .into_iter()
+        .find(|ty| type_bit(*ty) == types)
+}
+
+/// The value [`seq_item`] and direct functions return for a value of type `ty`.
+pub(crate) fn type_tag(ty: Ty) -> i64 {
     match ty {
         Ty::Int => 0,
         Ty::Float => 1,
@@ -687,6 +709,13 @@ enum StackValue {
     Tuple(Rc<[Self]>),
     /// The list or tuple in this entry of the unit's slots.
     Sequence(usize),
+    /// The result of a function with several return types: one of the types in the `types`
+    /// set, with its [`type_tag`] and its value as 64 bits.
+    Dynamic {
+        types: u8,
+        tag: Ssa,
+        bits: Ssa,
+    },
 }
 
 /// The shape of an operand-stack entry, which every predecessor of a block must agree on.
@@ -697,6 +726,7 @@ enum StackTy {
     RangeIter,
     Callable(Callee, u16),
     Sequence(usize),
+    Dynamic(u8),
 }
 
 /// How a variable is held in native code.
@@ -712,7 +742,8 @@ struct SlotVar {
 #[derive(Debug, Clone, Copy)]
 struct Direct {
     id: FuncId,
-    ret: Ty,
+    /// The types it returns, as a set of [`type_bit`]s.
+    ret: u8,
 }
 
 type DirectKey = (FunctionId, Vec<Ty>);
@@ -720,10 +751,13 @@ type DirectKey = (FunctionId, Vec<Ty>);
 /// What failed attempts at a unit learned, so the next attempt does not repeat them.
 #[derive(Default)]
 struct Hints {
-    /// Return types seen, for calls translated before any return of their callee.
-    returns: HashMap<DirectKey, Ty>,
+    /// Return types seen, as [`type_bit`]s, for calls translated before a return of their callee.
+    returns: HashMap<DirectKey, u8>,
     /// Functions that cannot be compiled, which callers leave to the interpreter.
     rejected: HashMap<DirectKey, Reject>,
+    /// Stack entries, by function, block and depth, that reach a block with different types
+    /// on different paths, with the set of those types.
+    widen: HashMap<(Option<DirectKey>, usize, usize), u8>,
 }
 
 /// One compile: the module, the slots its code reads from `scratch`, and its exits.
@@ -904,7 +938,6 @@ impl<'a> Unit<'a> {
             });
         }
         let direct = self.direct(function, &types)?;
-        let (_, body) = decode(request.code, request.header);
         let returns = cfg
             .instructions
             .iter()
@@ -926,27 +959,27 @@ impl<'a> Unit<'a> {
         }
         let callee = self.module.declare_func_in_func(direct.id, fb.func);
         let call = fb.ins().call(callee, &args);
-        let (status, value) = (fb.inst_results(call)[0], fb.inst_results(call)[1]);
+        let (tag, bits) = (fb.inst_results(call)[0], fb.inst_results(call)[1]);
         let bailed = fb.create_block();
         let returned = fb.create_block();
-        fb.ins().brif(status, bailed, &[], returned, &[]);
+        let failed = fb.ins().icmp_imm_s(IntCC::Equal, tag, BAILED);
+        fb.ins().brif(failed, bailed, &[], returned, &[]);
 
         // Exit `BAIL_EXIT`: nothing happened, so the interpreter runs the body from its start.
         fb.switch_to_block(bailed);
         self.exits.push(Exit {
-            resume: body,
+            resume: request.header,
             stack: Vec::new(),
         });
         let exit = fb.ins().iconst(I64, 0);
         fb.ins().return_(&[exit]);
 
         fb.switch_to_block(returned);
-        if direct.ret != Ty::None {
-            store_word(&mut fb, scratch, direct.ret, value, Compiled::EXIT_STACK);
-        }
+        store_word(&mut fb, scratch, Ty::Int, tag, Compiled::EXIT_STACK);
+        store_word(&mut fb, scratch, Ty::Int, bits, Compiled::EXIT_STACK + 1);
         self.exits.push(Exit {
             resume: returns,
-            stack: vec![Materialize::Value(direct.ret)],
+            stack: vec![Materialize::Dynamic],
         });
         let exit = fb.ins().iconst(I64, 1);
         fb.ins().return_(&[exit]);
@@ -975,15 +1008,13 @@ impl<'a> Unit<'a> {
         let cfg = Cfg::discover(&python.code, 0)?;
         // A recursive call is translated before the function's returns: guess, and retry the
         // whole unit if a return disagrees.
-        let ret = self.hints.returns.get(&key).copied().unwrap_or(Ty::Int);
+        let ret = self.hints.returns.get(&key).copied().unwrap_or(type_bit(Ty::Int));
         let mut signature = self.module.make_signature();
         signature.params.extend([AbiParam::new(I64), AbiParam::new(I64)]);
         signature
             .params
             .extend(types.iter().map(|ty| AbiParam::new(cranelift_type(*ty))));
-        signature
-            .returns
-            .extend([AbiParam::new(I64), AbiParam::new(cranelift_type(ret))]);
+        signature.returns.extend([AbiParam::new(I64), AbiParam::new(I64)]);
         let name = format!("f{}_{}", function.index(), self.direct.len());
         let id = self
             .module
@@ -1049,7 +1080,7 @@ enum Mode {
         live_in: u64,
     },
     /// A whole Python function called from native code, which bails instead of exiting.
-    Direct { key: DirectKey, ret: Ty, params: Vec<Ty> },
+    Direct { key: DirectKey, ret: u8, params: Vec<Ty> },
 }
 
 struct Translator<'u, 'a, 'f> {
@@ -1058,6 +1089,8 @@ struct Translator<'u, 'a, 'f> {
     cfg: Cfg,
     mode: Mode,
     scratch: Ssa,
+    /// The direct function being translated, `None` in a region: the scope of block offsets.
+    ctx: Option<DirectKey>,
     /// Native call depth of this function; the constant 0 in a region.
     depth: Ssa,
     /// Region: the block that copies registers back to `scratch`. Direct: the bail block.
@@ -1099,7 +1132,12 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
         };
         let leave_block = fb.create_block();
         fb.set_cold_block(leave_block);
+        let ctx = match &mode {
+            Mode::Region { .. } => None,
+            Mode::Direct { key, .. } => Some(key.clone()),
+        };
         Self {
+            ctx,
             unit,
             exit_index: fb.declare_var(I64),
             fuel: fb.declare_var(I64),
@@ -1255,10 +1293,10 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                 let exit = self.fb.use_var(self.exit_index);
                 self.fb.ins().return_(&[exit]);
             }
-            Mode::Direct { ret, .. } => {
-                let status = self.fb.ins().iconst(I64, 1);
-                let value = zero(&mut self.fb, *ret);
-                self.fb.ins().return_(&[status, value]);
+            Mode::Direct { .. } => {
+                let tag = self.fb.ins().iconst(I64, BAILED);
+                let bits = self.fb.ins().iconst(I64, 0);
+                self.fb.ins().return_(&[tag, bits]);
             }
         }
     }
@@ -1281,6 +1319,13 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                     stack.push(match *ty {
                         StackTy::Iter => StackValue::Iter,
                         StackTy::Sequence(index) => StackValue::Sequence(index),
+                        StackTy::Dynamic(types) => {
+                            let [tag, bits] = [1, 2].map(|role| {
+                                let var = self.stack_var(depth, role, I64);
+                                self.fb.use_var(var)
+                            });
+                            StackValue::Dynamic { types, tag, bits }
+                        }
                         StackTy::Callable(callee, slot) => StackValue::Callable(callee, slot),
                         StackTy::Value(ty) => {
                             let var = self.stack_var(depth, 0, cranelift_type(ty));
@@ -1304,6 +1349,17 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
     }
 
     fn instruction(&mut self, ip: usize, ins: Ins, next: usize) -> Result<(), Reject> {
+        // Only tests against `None` and of truth work on a value of several possible types.
+        let operands = match ins {
+            Ins::Dup | Ins::Store(_) | Ins::Neg | Ins::Pos | Ins::Invert => 1,
+            Ins::Rot2 | Ins::Binary(_) | Ins::Subscript => 2,
+            Ins::Rot3 => 3,
+            Ins::Call(count) | Ins::BuildTuple(count) => count,
+            _ => 0,
+        };
+        if !self.narrow(operands)? {
+            return Ok(());
+        }
         match ins {
             Ins::Nop | Ins::Hook => {}
             Ins::Pos => {
@@ -1391,10 +1447,9 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             Ins::Return => self.return_value()?,
             Ins::Binary(op) => self.binary(op)?,
             Ins::Compare(op) => self.compare(op)?,
-            Ins::Not | Ins::ToBool => match self.top()? {
-                StackValue::Value(ty, value) => {
+            Ins::Not | Ins::ToBool => match self.top_truth()? {
+                Some(truth) => {
                     self.pop()?;
-                    let truth = self.truth(ty, value);
                     let result = if ins == Ins::Not {
                         self.fb.ins().bxor_imm_s(truth, 1)
                     } else {
@@ -1402,7 +1457,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                     };
                     self.push(StackValue::Value(Ty::Bool, result));
                 }
-                _ => self.leave()?,
+                None => self.leave()?,
             },
             Ins::Neg => match self.top()? {
                 StackValue::Value(Ty::Int, value) => {
@@ -1619,11 +1674,19 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                 let mut call_args = vec![self.scratch, depth];
                 call_args.extend(args);
                 let call = self.fb.ins().call(callee, &call_args);
-                let (status, value) = (self.fb.inst_results(call)[0], self.fb.inst_results(call)[1]);
+                let (tag, bits) = (self.fb.inst_results(call)[0], self.fb.inst_results(call)[1]);
                 // The callee bailed having changed nothing: redo the call in the interpreter.
-                self.guard(status)?;
+                let bailed = self.fb.ins().icmp_imm_s(IntCC::Equal, tag, BAILED);
+                self.guard(bailed)?;
                 self.back_edges += usize::from(matches!(self.mode, Mode::Direct { .. }));
-                StackValue::Value(direct.ret, value)
+                match single_type(direct.ret) {
+                    Some(ty) => StackValue::Value(ty, self.unpack(ty, bits)),
+                    None => StackValue::Dynamic {
+                        types: direct.ret,
+                        tag,
+                        bits,
+                    },
+                }
             }
         };
         self.live()?.truncate(start);
@@ -1708,22 +1771,81 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             // A region leaves at the `ReturnValue` with the value on the stack.
             return self.leave();
         };
-        match self.top()? {
-            StackValue::Value(ty, value) if ty == ret => {
-                let status = self.fb.ins().iconst(I64, 0);
-                self.fb.ins().return_(&[status, value]);
-                self.stack = None;
-                Ok(())
+        let (types, tag, bits) = match self.top()? {
+            StackValue::Value(ty, value) => {
+                let tag = self.fb.ins().iconst(I64, type_tag(ty));
+                (type_bit(ty), tag, self.pack(ty, value))
             }
-            StackValue::Value(ty, _) => {
-                // The guess a recursive call may already have used was wrong.
-                if self.unit.hints.returns.insert(key, ty).is_some() {
-                    Err("function returns more than one type")
-                } else {
-                    Err(RETRY)
+            StackValue::Dynamic { types, tag, bits } => (types, tag, bits),
+            _ => return self.leave(),
+        };
+        if types & !ret == 0 {
+            self.fb.ins().return_(&[tag, bits]);
+            self.stack = None;
+            Ok(())
+        } else {
+            // Callers translated so far were compiled for fewer return types: start again.
+            *self.unit.hints.returns.entry(key).or_default() |= types;
+            Err(RETRY)
+        }
+    }
+
+    /// Makes the top `count` stack entries single-typed, leaving for the interpreter when a
+    /// value of several possible types is not of its one type other than `None`.
+    ///
+    /// Returns `false` when the instruction was handed to the interpreter instead.
+    fn narrow(&mut self, count: usize) -> Result<bool, Reject> {
+        let len = self.live()?.len();
+        for depth in len.saturating_sub(count)..len {
+            if let StackValue::Dynamic { types, tag, bits } = self.live()?[depth] {
+                let Some(ty) = single_type(types & !type_bit(Ty::None)) else {
+                    self.leave()?;
+                    return Ok(false);
+                };
+                let other = self.fb.ins().icmp_imm_s(IntCC::NotEqual, tag, type_tag(ty));
+                self.guard(other)?;
+                let value = self.unpack(ty, bits);
+                self.live()?[depth] = StackValue::Value(ty, value);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The Python truth of the top of the stack as an `i8`, if native code can compute it.
+    fn top_truth(&mut self) -> Result<Option<Ssa>, Reject> {
+        Ok(match self.top()? {
+            StackValue::Value(ty, value) => Some(self.truth(ty, value)),
+            StackValue::Dynamic { types, tag, bits } => match single_type(types & !type_bit(Ty::None)) {
+                // `None` is false; its bits are zero, which is false for every other type too.
+                Some(ty) => {
+                    let value = self.unpack(ty, bits);
+                    let truth = self.truth(ty, value);
+                    let is_none = self.fb.ins().icmp_imm_s(IntCC::Equal, tag, type_tag(Ty::None));
+                    let never = self.fb.ins().iconst(I8, 0);
+                    Some(self.fb.ins().select(is_none, never, truth))
                 }
-            }
-            _ => self.leave(),
+                None => None,
+            },
+            _ => None,
+        })
+    }
+
+    /// The 64 bits a direct function returns for a value of type `ty`.
+    fn pack(&mut self, ty: Ty, value: Ssa) -> Ssa {
+        match ty {
+            Ty::Int => value,
+            Ty::Float => self.fb.ins().bitcast(I64, MemFlagsData::new(), value),
+            Ty::Bool | Ty::None => self.fb.ins().uextend(I64, value),
+        }
+    }
+
+    /// The value of type `ty` a direct function returned as 64 bits.
+    fn unpack(&mut self, ty: Ty, bits: Ssa) -> Ssa {
+        match ty {
+            Ty::Int => bits,
+            Ty::Float => self.fb.ins().bitcast(F64, MemFlagsData::new(), bits),
+            Ty::Bool => self.fb.ins().ireduce(I8, bits),
+            Ty::None => self.fb.ins().iconst(I8, 0),
         }
     }
 
@@ -1848,6 +1970,25 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
 
     fn compare(&mut self, op: Compare) -> Result<(), Reject> {
         let stack = self.live()?;
+        // A value of several possible types against `None`: compare its type tag.
+        if let [.., StackValue::Dynamic { tag, .. }, StackValue::Value(Ty::None, _)]
+        | [.., StackValue::Value(Ty::None, _), StackValue::Dynamic { tag, .. }] = stack[..]
+            && let Some(cc) = match op {
+                Compare::Eq | Compare::Is => Some(IntCC::Equal),
+                Compare::Ne | Compare::IsNot => Some(IntCC::NotEqual),
+                _ => None,
+            }
+        {
+            let result = self.fb.ins().icmp_imm_s(cc, tag, type_tag(Ty::None));
+            self.pop()?;
+            self.pop()?;
+            self.push(StackValue::Value(Ty::Bool, result));
+            return Ok(());
+        }
+        if !self.narrow(2)? {
+            return Ok(());
+        }
+        let stack = self.live()?;
         let [.., StackValue::Value(lhs_ty, lhs), StackValue::Value(rhs_ty, rhs)] = stack[..] else {
             return self.leave();
         };
@@ -1916,13 +2057,12 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
     }
 
     fn jump_if(&mut self, ip: usize, when: bool, keep: bool, target: usize, next: usize) -> Result<(), Reject> {
-        let StackValue::Value(ty, value) = self.top()? else {
+        let Some(truth) = self.top_truth()? else {
             return self.leave();
         };
         if target <= ip {
             return Err("conditional back-edge");
         }
-        let truth = self.truth(ty, value);
         // The jumping edge sees the tested value only for the `...OrPop` forms.
         let taken = if keep {
             self.edge(target)?
@@ -2155,6 +2295,11 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                 Materialize::Range
             }
             StackValue::Sequence(index) => Materialize::Slot(self.unit.slots[*index].slot),
+            StackValue::Dynamic { tag, bits, .. } => {
+                put(self, Ty::Int, *tag)?;
+                put(self, Ty::Int, *bits)?;
+                Materialize::Dynamic
+            }
             StackValue::Callable(Callee::Function(_), slot) => Materialize::Global(*slot),
             StackValue::Callable(Callee::Range, _) => Materialize::BuiltinRange,
             StackValue::Callable(Callee::Len, _) => Materialize::BuiltinLen,
@@ -2174,9 +2319,17 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
         let stack = self.live()?.clone();
         let mut shape = Vec::with_capacity(stack.len());
         for (depth, value) in stack.iter().enumerate() {
+            let value = &self.widen(target, depth, value)?;
             shape.push(match value {
                 StackValue::Iter => StackTy::Iter,
                 StackValue::Sequence(index) => StackTy::Sequence(*index),
+                StackValue::Dynamic { types, tag, bits } => {
+                    for (role, value) in [(1, tag), (2, bits)] {
+                        let var = self.stack_var(depth, role, I64);
+                        self.fb.def_var(var, *value);
+                    }
+                    StackTy::Dynamic(*types)
+                }
                 StackValue::Callable(callee, slot) => StackTy::Callable(*callee, *slot),
                 StackValue::Value(ty, value) => {
                     let var = self.stack_var(depth, 0, cranelift_type(*ty));
@@ -2196,12 +2349,59 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             });
         }
         match self.edges.get(&target) {
-            Some(known) if *known != shape => Err("predecessors disagree on a block's operand stack"),
+            Some(known) if *known != shape => {
+                // Where paths bring different types to one stack entry, the next attempt
+                // carries it as a tagged value.
+                let types = |ty: &StackTy| match ty {
+                    StackTy::Value(ty) => Some(type_bit(*ty)),
+                    StackTy::Dynamic(types) => Some(*types),
+                    _ => None,
+                };
+                let mut widened = known.len() == shape.len();
+                for (depth, (old, new)) in known.iter().zip(&shape).enumerate() {
+                    match (types(old), types(new)) {
+                        _ if old == new => {}
+                        (Some(old), Some(new)) => {
+                            let key = (self.ctx.clone(), target, depth);
+                            *self.unit.hints.widen.entry(key).or_default() |= old | new;
+                        }
+                        _ => widened = false,
+                    }
+                }
+                if widened {
+                    Err(RETRY)
+                } else {
+                    Err("predecessors disagree on a block's operand stack")
+                }
+            }
             Some(_) => Ok(self.block(target)),
             None => {
                 self.edges.insert(target, shape);
                 Ok(self.block(target))
             }
+        }
+    }
+
+    /// Turns a stack entry into a tagged value if an earlier attempt found that the paths into
+    /// the block at `target` bring different types to it.
+    fn widen(&mut self, target: usize, depth: usize, value: &StackValue) -> Result<StackValue, Reject> {
+        let key = (self.ctx.clone(), target, depth);
+        let Some(wide) = self.unit.hints.widen.get(&key).copied() else {
+            return Ok(value.clone());
+        };
+        let (types, tag, bits) = match value {
+            StackValue::Value(ty, value) => {
+                let tag = self.fb.ins().iconst(I64, type_tag(*ty));
+                (type_bit(*ty), tag, self.pack(*ty, *value))
+            }
+            StackValue::Dynamic { types, tag, bits } => (*types, *tag, *bits),
+            other => return Ok(other.clone()),
+        };
+        if types & !wide == 0 {
+            Ok(StackValue::Dynamic { types: wide, tag, bits })
+        } else {
+            self.unit.hints.widen.insert(key, wide | types);
+            Err(RETRY)
         }
     }
 

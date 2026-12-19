@@ -155,6 +155,101 @@ except RecursionError:
     pass
 assert deep(35) == 35
 
+def opt(x):
+    return None if x % 3 == 0 else x
+
+def opt_f(x):
+    if x > 5:
+        return x * 0.5
+    return None
+
+def either(x):
+    if x % 2:
+        return x
+    return x * 1.5
+
+def chain(x):
+    return opt(x + 1)
+
+def flag(x):
+    if x > 3:
+        return True
+    return None
+
+def none_tests(n):
+    t = 0
+    for i in range(n):
+        if opt(i) is None:
+            t += 1
+        if opt(i) is not None:
+            t += 2
+        if opt(i) == None:
+            t += 4
+        if opt(i):
+            t += 8
+        if not opt(i):
+            t += 16
+    return t
+
+def stored(n):
+    t = 0
+    for i in range(n):
+        v = opt(i)
+        if v is None:
+            t += 1
+        else:
+            t += v
+    return t
+
+def or_default(n):
+    t = 0.0
+    for i in range(n):
+        t += opt_f(i) or 1.0
+        if chain(i) is None:
+            t += 0.25
+        if flag(i):
+            t += 100
+    return t
+
+def never_none(n):
+    t = 0
+    for i in range(n):
+        t += opt(i * 3 + 1) + 1
+    return t
+
+def int_or_float(n):
+    t = 0
+    for i in range(n):
+        t = t + either(i)
+    return t
+
+def rec(n):
+    if n == 0:
+        return None
+    r = rec(n - 1)
+    if r is None:
+        return 1
+    return r + 1
+
+# === Functions that return None or a value ===
+assert none_tests(50) == 687
+assert stored(50) == 834
+assert or_default(50) == 5215.0
+assert never_none(50) == 3775
+assert int_or_float(20) == 235.0
+assert rec(30) == 30
+assert opt(3) is None
+assert opt(4) == 4
+assert chain(2) is None
+assert chain(3) == 4
+try:
+    t = 0
+    for i in range(10):
+        t += opt(i)
+    assert False, 'expected TypeError'
+except TypeError as exc:
+    assert str(exc) == "unsupported operand type(s) for +=: 'int' and 'NoneType'"
+
 # === Rebinding a builtin the loop used ===
 range = lambda n: [n]
 try:
