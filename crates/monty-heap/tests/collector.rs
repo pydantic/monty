@@ -31,10 +31,12 @@ impl HeapObject for Node {
         vec![Self::Leaf]
     }
 
+    #[expect(unsafe_code, reason = "projects the payload of the variant it matched")]
     fn read<'a>(ptr: HeapPtr<'a, Self>, id: HeapId, reader: &HeapReader<'a, Self>) -> NodeRead<'a> {
         match ptr.data(reader) {
             Self::Leaf => NodeRead::Leaf,
-            Self::List(children) => NodeRead::List(ptr.project(id, reader, children)),
+            // SAFETY: `children` is the payload of the variant `data()` holds.
+            Self::List(children) => NodeRead::List(unsafe { ptr.project(id, reader, children) }),
         }
     }
 
@@ -260,15 +262,18 @@ fn guards_survive_allocation() {
     });
 }
 
-/// A projection only accepts a reference into the entry's own payload.
+/// Debug builds catch a projection of a reference outside the entry's payload.
 #[test]
+#[cfg(debug_assertions)]
 #[should_panic(expected = "the field is not part of this entry's payload")]
+#[expect(unsafe_code, reason = "breaks the projection contract to exercise the debug check")]
 fn projection_rejects_foreign_field() {
     let mut heap = Heap::new(16);
     let id = heap.allocate(Node::List(vec![]));
     with(&mut heap, |reader| {
         let elsewhere: Vec<HeapId> = Vec::new();
-        let _ = reader.read_ptr(id).project(id, reader, &elsewhere);
+        // SAFETY: none: this breaks the contract on purpose, and the debug check panics first.
+        let _ = unsafe { reader.read_ptr(id).project(id, reader, &elsewhere) };
     });
 }
 

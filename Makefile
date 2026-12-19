@@ -185,17 +185,19 @@ lint: lint-rs lint-py lint-md ## Lint the code with ruff, clippy and mdformat
 
 .PHONY: test-no-features
 test-no-features: ## Run rust tests without any features enabled
-	cargo test -p monty -p monty-fs -p monty-types
+	cargo test -p monty -p monty-heap -p monty-fs -p monty-types
 	cargo run -p monty-datatest
 
 .PHONY: test-memory-model-checks
 test-memory-model-checks: ## Run rust tests with memory-model-checks enabled - THIS IS EXTREMELY SLOW, SHOULD MOSTLY BE RUN IN CI OR IF ABSOLUTELY NECESSARY
 	cargo test -p monty --features "memory-model-checks test-hooks"
+	cargo test -p monty-heap --features "memory-model-checks test-hooks"
 	cargo run -p monty-datatest --features memory-model-checks
 
 .PHONY: test-ref-count-return
 test-ref-count-return: ## Run rust tests with ref-count-return enabled
 	cargo test -p monty --features ref-count-return
+	cargo test -p monty-heap --features ref-count-return
 	cargo run -p monty-datatest --features ref-count-return
 
 .PHONY: test-cases
@@ -227,6 +229,7 @@ test-pydantic: prepare-pydantic-tests ## Run the enabled upstream Pydantic cases
 .PHONY: miri
 miri: ## Run library inline tests under miri (particularly relevant for heap.rs)
 	cargo +nightly miri test -p monty --lib
+	cargo +nightly miri test -p monty-heap
 
 .PHONY: miri-test-cases
 miri-test-cases: ## Run library inline tests under miri (particularly relevant for heap.rs)
@@ -282,13 +285,13 @@ testcov: ## Run Rust tests with coverage, print table, and generate HTML report
 	@cargo llvm-cov --version > /dev/null 2>&1 || echo 'Please run: `cargo install cargo-llvm-cov`'
 	cargo llvm-cov clean --workspace
 	echo "coverage for `make test-no-features`"
-	cargo llvm-cov --no-report -p monty -p monty-fs -p monty-types
+	cargo llvm-cov --no-report -p monty -p monty-heap -p monty-fs -p monty-types
 	cargo llvm-cov run --no-report -p monty-datatest
 	echo "coverage for `make test-memory-model-checks`"
-	cargo llvm-cov --no-report -p monty --features memory-model-checks,test-hooks
+	cargo llvm-cov --no-report -p monty -p monty-heap --features memory-model-checks,test-hooks
 	cargo llvm-cov run --no-report -p monty-datatest --features memory-model-checks
 	echo "coverage for `make test-ref-count-return`"
-	cargo llvm-cov --no-report -p monty --features ref-count-return
+	cargo llvm-cov --no-report -p monty -p monty-heap --features ref-count-return
 	cargo llvm-cov run --no-report -p monty-datatest --features ref-count-return
 	echo "coverage for the type checker and proc macros"
 	cargo llvm-cov --no-report -p monty-type-checking -p monty-typeshed -p monty-macros

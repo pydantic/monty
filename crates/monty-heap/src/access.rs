@@ -2,9 +2,9 @@
 //! hands out and the projections that build them.
 //!
 //! A language crate wraps these handles in newtypes of its own so it can give them
-//! inherent methods. Wrappers must never expose a handle by value or by mutable
-//! reference: swapping capabilities would detach their pointers from the owners
-//! that keep their targets alive.
+//! inherent methods. Guards are held by value, but the capabilities inside them
+//! (`HeapReadMut`, `HeapRead`) must never be exposed by value or by mutable reference:
+//! swapping them would detach their pointers from the guards that keep targets alive.
 
 use std::{
     cell::Cell,
@@ -280,16 +280,18 @@ impl<'a, D: HeapObject> HeapPtr<'a, D> {
     /// The `&T` only locates the field; the guard's pointer is derived from the entry's
     /// `UnsafeCell` so it keeps `SharedReadWrite` permission for reads and writes.
     ///
-    /// # Panics
-    /// Panics if `field` does not lie inside this entry's payload.
+    /// # Safety
+    /// `field` must be the payload of the variant [`data`](Self::data) currently holds
+    /// (or a field of it), never the payload enum itself: the guard can replace what it
+    /// points to, which must not change the type of any location another guard reads.
     #[must_use]
-    pub fn project<T>(self, id: HeapId, reader: &HeapReader<'a, D>, field: &T) -> HeapObjectRead<'a, T> {
+    pub unsafe fn project<T>(self, id: HeapId, reader: &HeapReader<'a, D>, field: &T) -> HeapObjectRead<'a, T> {
         let entry = self.entry(reader);
         let base: *mut D = entry.data.0.get();
         let offset = field_offset(base, ptr::from_ref(field).cast::<u8>(), size_of::<T>());
         // SAFETY: The pointer is derived from the UnsafeCell's `*mut` via byte offset,
-        // preserving the `SharedReadWrite` permission; `field_offset` checked that a `T`
-        // at this offset lies within the payload.
+        // preserving the `SharedReadWrite` permission; the caller guarantees `field` is a
+        // variant payload inside this entry, so a `T` at this offset lies within it.
         let value = unsafe { NonNull::new_unchecked(base.byte_add(offset).cast::<T>()) };
         HeapObjectRead::new(id, value, entry)
     }
@@ -301,19 +303,25 @@ impl<'a, D: HeapObject> HeapPtr<'a, D> {
     /// `SharedReadOnly` provenance makes later writes UB, while the loaded pointer
     /// carries the box's own writeable provenance.
     ///
-    /// # Panics
-    /// Panics if `boxed` does not lie inside this entry's payload.
+    /// # Safety
+    /// As for [`project`](Self::project): `boxed` must be the boxed payload of the variant
+    /// [`data`](Self::data) currently holds.
     #[expect(
         clippy::borrowed_box,
         reason = "We intentionally take &Box<T> to signal this is for boxed payload variants; &T would lose that context"
     )]
     #[must_use]
-    pub fn project_boxed<T>(self, id: HeapId, reader: &HeapReader<'a, D>, boxed: &Box<T>) -> HeapObjectRead<'a, T> {
+    pub unsafe fn project_boxed<T>(
+        self,
+        id: HeapId,
+        reader: &HeapReader<'a, D>,
+        boxed: &Box<T>,
+    ) -> HeapObjectRead<'a, T> {
         let entry = self.entry(reader);
         let base: *mut D = entry.data.0.get();
         let offset = field_offset(base, ptr::from_ref(boxed).cast::<u8>(), size_of::<Box<T>>());
-        // SAFETY: `offset` locates the live `Box<T>` field within the payload (checked by
-        // `field_offset`), and the pointer to it is derived from the `UnsafeCell`'s `*mut`,
+        // SAFETY: `offset` locates the live `Box<T>` field within the payload (the caller's
+        // contract), and the pointer to it is derived from the `UnsafeCell`'s `*mut`,
         // preserving `SharedReadWrite` permission for the load. `Box<T>` with `T: Sized`
         // is represented as a single non-null pointer, so loading the field as `*mut T`
         // yields the box's data pointer with the provenance it was stored with.
@@ -324,12 +332,11 @@ impl<'a, D: HeapObject> HeapPtr<'a, D> {
 
 /// The byte offset of a `size`-byte field at `field` within the payload at `base`.
 ///
-/// Panics when the field lies outside the payload, which makes the projections sound
-/// to call from safe code.
+/// Debug builds check that the field lies inside the payload, as the projections' callers promise.
 fn field_offset<D>(base: *mut D, field: *const u8, size: usize) -> usize {
     let base_addr = base.addr();
     let field_addr = field.addr();
-    assert!(
+    debug_assert!(
         field_addr >= base_addr && field_addr + size <= base_addr + size_of::<D>(),
         "HeapPtr::project: the field is not part of this entry's payload"
     );
@@ -432,7 +439,8 @@ impl<'a, T: ?Sized> HeapRead<'a, T> {
         //    `dec_ref` or `collect_cycles` while the owner is borrowed through this HeapRead.
         //    The collector's `Scan` phase treats `readers > 0` as an external reference.
         //  - The payload type cannot change: `&mut D` needs `&mut Heap`, which the reader
-        //    holds and never exposes.
+        //    holds and never exposes, and `HeapPtr::project`'s callers promise to project
+        //    only variant payloads, whose replacement cannot retype another guard's target.
         //  - For protected external data and projections, borrowing this handle keeps the
         //    source borrow alive instead; their wrappers do not own a reader count.
         //  - The borrow on `HeapReader` excludes mutable payload borrows while the result lives.

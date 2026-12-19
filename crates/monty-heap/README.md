@@ -20,7 +20,7 @@ typed read handles and cycle collection.
 ## The `HeapObject` contract
 
 `HeapObject::for_each_child_id` and `HeapObject::dec_ref_ids` must report every owned reference with its multiplicity.
-Under-reporting a child lets the collector free a live object; over-reporting frees one twice.
+Over-reporting a child lets the collector or `dec_ref` free an object still in use, leaving dangling `HeapId`s that the reader checks turn into panics; under-reporting leaks it.
 `on_free` and `on_restore` maintain any weak indexes the interpreter keeps in `HeapObject::Extra`.
 
 ## Safety

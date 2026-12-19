@@ -141,6 +141,22 @@ pub struct Heap<D: HeapObject> {
     pub(crate) extra: D::Extra,
 }
 
+/// A read-only view of a heap's entries: it serializes and iterates, never allocates.
+pub struct HeapEntries<'a, D: HeapObject>(&'a StableHeap<HeapEntry<D>>);
+
+impl<'a, D: HeapObject> HeapEntries<'a, D> {
+    /// The live entries with their ids.
+    pub fn iter(&self) -> impl Iterator<Item = (HeapId, &'a HeapEntry<D>)> {
+        self.0.iter()
+    }
+}
+
+impl<D: HeapObject> serde::Serialize for HeapEntries<'_, D> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
 impl<D: HeapObject> Heap<D> {
     /// Creates an arena with capacity for `capacity` entries, holding the permanent entries.
     #[must_use]
@@ -200,10 +216,13 @@ impl<D: HeapObject> Heap<D> {
         })
     }
 
-    /// The entries, for dump serialization.
+    /// A read-only view of the entries, for dump serialization.
+    ///
+    /// The view cannot allocate: an entry added without [`restore`](Self::restore) could
+    /// carry a transient GC colour.
     #[must_use]
-    pub fn entries(&self) -> &StableHeap<HeapEntry<D>> {
-        &self.entries
+    pub fn entries(&self) -> HeapEntries<'_, D> {
+        HeapEntries(&self.entries)
     }
 
     /// Number of entries currently flagged as cycle candidates, for dump serialization.

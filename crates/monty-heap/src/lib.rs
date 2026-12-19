@@ -24,7 +24,7 @@ mod free_list;
 mod stable_heap;
 
 pub use access::{BorrowedHeapRead, BorrowedHeapReadMut, HeapObjectRead, HeapPtr, HeapRead, HeapReadMut, HeapReader};
-pub use arena::{Heap, HeapEntry};
+pub use arena::{Heap, HeapEntries, HeapEntry};
 pub use stable_heap::StableHeap;
 
 /// Unique identifier for values stored inside the heap arena.
@@ -54,8 +54,8 @@ impl HeapId {
 /// The payload a [`Heap`] stores: one value per entry, usually an enum over a
 /// language's object kinds.
 ///
-/// The child-id callbacks MUST report exactly the same ids: reporting fewer leaks,
-/// reporting more is a use-after-free.
+/// The child-id callbacks MUST report exactly the same ids: reporting fewer leaks, and
+/// reporting more frees an entry still referenced, leaving a dangling `HeapId`.
 pub trait HeapObject: Sized + fmt::Debug + Serialize + DeserializeOwned {
     /// Per-heap state beside the entries, such as singleton ids and weak indexes.
     type Extra: Default + fmt::Debug;

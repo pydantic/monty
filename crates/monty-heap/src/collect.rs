@@ -33,7 +33,7 @@ impl<D: HeapObject> Heap<D> {
                 // Resurrected to Black by `Scan` or never visited.
                 continue;
             }
-            debug_assert!(
+            assert!(
                 heap_entry.readers.get() == 0,
                 "collect_white: cannot free HeapId({}) with {} active reader(s)",
                 id.index(),

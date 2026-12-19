@@ -301,12 +301,16 @@ macro_rules! define_heap_read_support {
 crate::heap_data::heap_payloads!(define_heap_read_support);
 
 /// Projects a payload field into its typed guard, loading boxed payloads through their box.
+///
+/// Only `HeapObject::read` uses it, on the payload of the variant it matched from `data()`.
 macro_rules! heap_project {
     (inline $ptr:expr, $id:expr, $reader:expr, $value:expr) => {
-        $ptr.project($id, $reader, $value)
+        // SAFETY: `$value` is the payload of the variant `data()` holds.
+        unsafe { $ptr.project($id, $reader, $value) }
     };
     (boxed $ptr:expr, $id:expr, $reader:expr, $value:expr) => {
-        $ptr.project_boxed($id, $reader, $value)
+        // SAFETY: `$value` is the boxed payload of the variant `data()` holds.
+        unsafe { $ptr.project_boxed($id, $reader, $value) }
     };
 }
 
@@ -595,6 +599,7 @@ impl HeapObject for HeapData {
         vec![Self::Tuple(Tuple::default())]
     }
 
+    #[expect(unsafe_code, reason = "projects the payload of the variant it matched")]
     fn read<'a>(ptr: HeapPtr<'a>, id: HeapId, reader: &HeapReader<'a>) -> HeapReadOutput<'a> {
         macro_rules! read_heap_payload {
             ($(
@@ -764,7 +769,7 @@ impl ContainsHeap for TrackedHeap {
 impl serde::Serialize for TrackedHeap {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut state = serializer.serialize_struct("Heap", 6)?;
-        state.serialize_field("entries", self.heap.entries())?;
+        state.serialize_field("entries", &self.heap.entries())?;
         state.serialize_field("tracker", &self.tracker)?;
         state.serialize_field("purple_count", &self.heap.purple_count())?;
         state.serialize_field("allocations_since_gc", &self.heap.get_allocations_since_gc())?;
