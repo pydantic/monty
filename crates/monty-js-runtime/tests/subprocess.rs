@@ -468,6 +468,7 @@ fn idle_session_survives_a_dump_and_load() {
     child.create_repl();
     child.feed_complete("let total = 40; const re = /a(b)/; class Pt { constructor(x) { this.x = x; } } const pts = [new Pt(1), new Pt(2)];");
     child.feed_complete("function* gen() { yield total; } const g = gen(); const m = new Map([[1, 'one']]);");
+    child.feed_complete("const tag = Symbol.for('app.tag');");
     let state = dump(&mut child);
     drop(child);
 
@@ -479,6 +480,11 @@ fn idle_session_survives_a_dump_and_load() {
     assert_eq!(
         fresh.feed_complete("re.exec('xab')[1] + pts.map((p) => p.x).join() + g.next().value + m.get(1)"),
         MontyObject::string("b1,242one".to_owned())
+    );
+    // the registry is rebuilt from the loaded symbols
+    assert_eq!(
+        fresh.feed_complete("tag === Symbol.for('app.tag') && Symbol.keyFor(tag)"),
+        MontyObject::string("app.tag".to_owned())
     );
     let (_, event) = fresh.feed("undefinedName");
     assert!(matches!(event, pb::worker_event::Kind::NameLookup(_)), "{event:?}");

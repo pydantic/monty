@@ -64,6 +64,8 @@ pub(super) fn install(vm: &mut Vm<'_>, global: HeapId) {
     install_function(vm, symbol_prototype, NativeFn::SymbolProtoToString);
     install_getter(vm, symbol_prototype, "description", NativeFn::SymbolProtoDescription);
     let symbol = install_constructor(vm, global, NativeFn::Symbol, symbol_prototype);
+    install_function(vm, symbol, NativeFn::SymbolFor);
+    install_function(vm, symbol, NativeFn::SymbolKeyFor);
     for well_known in <WellKnownSymbol as strum::IntoEnumIterator>::iter() {
         let name: &'static str = well_known.into();
         install_value(vm, symbol, name, JsValue::Symbol(well_known.id()), PropFlags::NONE);
@@ -209,6 +211,25 @@ pub(super) fn symbol_constructor(
         other => Some(vm.coerce_string(other)?),
     };
     Ok(JsValue::Symbol(vm.session.interns.new_symbol(description)))
+}
+
+/// `Symbol.for(key)`: the one symbol the session registry holds for `key`.
+pub(super) fn symbol_for(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
+    let key = vm.coerce_string(arg(args, 0))?;
+    Ok(JsValue::Symbol(vm.session.interns.registered_symbol(key)))
+}
+
+/// `Symbol.keyFor(symbol)`: a registered symbol's key, else `undefined`.
+pub(super) fn symbol_key_for(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
+    let JsValue::Symbol(symbol) = arg(args, 0) else {
+        let shown = vm.inspect_short(arg(args, 0))?;
+        return Err(vm.type_error(&format!("{shown} is not a symbol")));
+    };
+    let info = vm.session.interns.symbol(*symbol);
+    match (info.registered, info.description.clone()) {
+        (true, Some(key)) => vm.alloc_string(key),
+        _ => Ok(JsValue::Undefined),
+    }
 }
 
 fn this_symbol(vm: &mut Vm<'_>, this: &JsValue, method: &str) -> RunResult<SymbolId> {

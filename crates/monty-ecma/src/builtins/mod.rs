@@ -207,6 +207,8 @@ natives! {
     BooleanProtoToString => ("toString", 0, false, number::boolean_to_string),
     BooleanProtoValueOf => ("valueOf", 0, false, number::boolean_value_of),
     Symbol => ("Symbol", 0, false, number::symbol_constructor),
+    SymbolFor => ("for", 1, false, number::symbol_for),
+    SymbolKeyFor => ("keyFor", 1, false, number::symbol_key_for),
     SymbolProtoToString => ("toString", 0, false, number::symbol_to_string),
     SymbolProtoDescription => ("description", 0, false, number::symbol_description),
     // Math

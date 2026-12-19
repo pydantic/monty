@@ -76,6 +76,9 @@ impl FunctionId {
 pub(crate) struct SymbolInfo {
     /// `Symbol("description")`'s argument, or the well-known name.
     pub description: Option<JsString>,
+    /// Whether `Symbol.for` created it, its description being the registry key.
+    #[serde(default)]
+    pub registered: bool,
 }
 
 /// Strings the engine itself names, interned at fixed ids when the table is
@@ -214,6 +217,9 @@ pub(crate) struct Interns {
     #[serde(skip)]
     atom_ids: AHashMap<JsString, AtomId>,
     symbols: Vec<SymbolInfo>,
+    /// `Symbol.for`'s registry, rebuilt from `symbols` after a load.
+    #[serde(skip)]
+    registry: AHashMap<JsString, SymbolId>,
     /// Shared with the frames running them, so a frame borrows no table that interning may grow.
     functions: Vec<Arc<Function>>,
     /// Every fed snippet, by feed index, for error previews and (later) a
@@ -230,6 +236,16 @@ impl Interns {
             .enumerate()
             .map(|(index, text)| (text.clone(), AtomId(u32::try_from(index).expect("atom count fits u32"))))
             .collect();
+        self.registry = self
+            .symbols
+            .iter()
+            .enumerate()
+            .filter(|(_, info)| info.registered)
+            .filter_map(|(index, info)| {
+                let id = SymbolId(u32::try_from(index).expect("symbol count fits u32"));
+                Some((info.description.clone()?, id))
+            })
+            .collect();
     }
 
     /// A table holding the static atoms and well-known symbols.
@@ -238,6 +254,7 @@ impl Interns {
             atoms: Vec::new(),
             atom_ids: AHashMap::new(),
             symbols: Vec::new(),
+            registry: AHashMap::new(),
             functions: Vec::new(),
             sources: Vec::new(),
         };
@@ -293,7 +310,21 @@ impl Interns {
     /// Creates a fresh symbol.
     pub fn new_symbol(&mut self, description: Option<JsString>) -> SymbolId {
         let id = SymbolId(u32::try_from(self.symbols.len()).expect("more than 2**32 symbols"));
-        self.symbols.push(SymbolInfo { description });
+        self.symbols.push(SymbolInfo {
+            description,
+            registered: false,
+        });
+        id
+    }
+
+    /// `Symbol.for(key)`: the registry's symbol for `key`, created on first use.
+    pub fn registered_symbol(&mut self, key: JsString) -> SymbolId {
+        if let Some(id) = self.registry.get(&key) {
+            return *id;
+        }
+        let id = self.new_symbol(Some(key.clone()));
+        self.symbols[id.index()].registered = true;
+        self.registry.insert(key, id);
         id
     }
 
