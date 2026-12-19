@@ -1,4 +1,4 @@
-// === Declarations, fields, methods, accessors and statics ===
+// === Declarations, fields, methods, accessors and static members ===
 class Point {
   static count = 0;
   tags = [];

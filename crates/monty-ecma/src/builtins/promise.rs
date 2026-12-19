@@ -200,7 +200,7 @@ fn settle_once(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], rejected: bool
     Ok(JsValue::Undefined)
 }
 
-// === Statics ===
+// === Static methods ===
 
 pub(super) fn resolve(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
     let value = arg(args, 0).clone_with_heap(&vm.session.heap);
