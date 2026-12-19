@@ -1,8 +1,8 @@
 # @pydantic/monty
 
-Run Python in Monty's sandbox from JavaScript or TypeScript.
+Run Python, or JavaScript and TypeScript, in Monty's sandbox from JavaScript or TypeScript.
 Node uses subprocess workers, or remote workers over gRPC with `MontyRemote`; `@pydantic/monty/wasm` uses
-Node worker threads or browser Web Workers.
+Node worker threads or browser Web Workers, and runs Python only.
 Requires Node.js 22.18 or later when running under Node.
 
 ```sh

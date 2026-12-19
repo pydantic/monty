@@ -5,6 +5,7 @@ the one bundled module that is not part of CPython's standard library.
 Other imports ask the host, which answers with a [host module](#host-modules) or the module's
 [`.py` file](#modules-from-files) from the working directory, and raise `ModuleNotFoundError` if it has neither.
 There is no `sys.path` or site-packages.
+The JavaScript sandbox has no modules at all (see [javascript.md](javascript.md)).
 
 `os.path` (also importable as `posixpath`) is the only native submodule.
 
