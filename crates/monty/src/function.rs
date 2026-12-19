@@ -1,3 +1,5 @@
+#[cfg(feature = "jit")]
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::{
     borrow::Cow,
     cell::OnceCell,
@@ -112,6 +114,10 @@ pub(crate) struct Function {
     /// than merely checked.
     #[serde(skip)]
     exact_positional_call: OnceCell<Option<ExactPositionalCall>>,
+    /// Cached [`Self::jit_fingerprint`].
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    jit_fingerprint: OnceCell<u64>,
     /// The compiled `__annotate__(format)` of an annotated `def` (PEP 649), run
     /// for `f.__annotations__` and `typing.get_type_hints()`; `None` when unannotated.
     #[serde(rename = "T", default, skip_serializing_if = "Option::is_none")]
@@ -171,6 +177,8 @@ impl Function {
             is_async,
             is_generator: false,
             exact_positional_call: OnceCell::new(),
+            #[cfg(feature = "jit")]
+            jit_fingerprint: OnceCell::new(),
             annotate: None,
             qualname_prefix: None,
             doc: None,
@@ -221,6 +229,31 @@ impl Function {
         *self
             .exact_positional_call
             .get_or_init(|| self.derive_exact_positional_call())
+    }
+
+    /// Hash of everything native code compiled from this function depends on.
+    ///
+    /// Sessions cloned from one program can give the same `FunctionId` to different functions,
+    /// while sharing compiled code, so callers of native code compare this and not the ID.
+    #[cfg(feature = "jit")]
+    pub(crate) fn jit_fingerprint(&self) -> u64 {
+        *self.jit_fingerprint.get_or_init(|| {
+            let mut hasher = DefaultHasher::new();
+            self.code.bytecode().hash(&mut hasher);
+            for constant in self.code.constants() {
+                match constant {
+                    Value::Int(value) => (0u8, *value).hash(&mut hasher),
+                    Value::Float(value) => (1u8, value.to_bits()).hash(&mut hasher),
+                    Value::Bool(value) => (2u8, *value).hash(&mut hasher),
+                    Value::None => 3u8.hash(&mut hasher),
+                    // Native code leaves before any instruction that loads another constant.
+                    _ => 4u8.hash(&mut hasher),
+                }
+            }
+            let plan = self.exact_positional_call().is_none();
+            (plan, self.is_async, self.signature.exact_positional_count()).hash(&mut hasher);
+            hasher.finish()
+        })
     }
 
     /// Derives the binder-free call plan from authoritative function metadata.

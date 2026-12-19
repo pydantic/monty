@@ -1,24 +1,30 @@
-//! VM side of the experimental native loop compiler: entering and leaving native code.
+//! VM side of the experimental native compiler: entering and leaving native code.
 //!
 //! See [`crate::jit`] for the design. This is the only code that moves values between the
 //! interpreter's boxed [`Value`]s and the scratch array native code works on.
 
-use std::mem;
+use std::{mem, ptr};
 
+use monty_types::{BuiltinsFunctions, ResourceError, ResourceTracker};
 use smallvec::{SmallVec, smallvec};
 
 use super::VM;
 use crate::{
-    heap::HeapReadOutput,
-    jit::{self, CompiledLoop, FUEL, Observed, SlotRef, Ty},
+    builtins::Builtins,
+    heap::{HeapData, HeapId, HeapReadOutput},
+    jit::{
+        self, Compiled, FUEL, Iterating, Kind, MAX_NATIVE_DEPTH, Materialize, Observed, POLL_INTERVAL, Query, Request,
+        SlotKind, SlotRef, Ty,
+    },
+    types::{Range, RangeIterator, Tuple, Type, sequence::SequenceItems, tuple::TupleVec},
     value::Value,
 };
 
 impl VM<'_> {
-    /// Runs the loop at the just-fetched `TryNative` instruction natively when it is hot and its
-    /// live values have the compiled types, leaving the frame at the offset native code returned.
+    /// Runs the loop or function at the just-fetched `TryNative` instruction natively when it is
+    /// hot and its live values have the compiled types, leaving the frame where native code left.
     ///
-    /// Otherwise does nothing, and the interpreter carries on with the loop's bytecode.
+    /// Otherwise does nothing, and the interpreter carries on with the bytecode.
     pub(super) fn try_native(&mut self, index: u16) {
         let code = self.current_frame.code;
         let Some(region) = code.jit_region(index) else { return };
@@ -27,35 +33,71 @@ impl VM<'_> {
         }
         // `fetch_u16` has already stepped over the three-byte instruction.
         let header = self.current_frame.ip - 3;
-        let compile = || jit::compile(code, header, self.range_state().is_some(), |slot| self.observe(slot));
+        // Only a function body starts with a `TryNative`; a loop's follows its setup code.
+        let kind = match self.current_frame.function_id {
+            Some(function) if header == 0 => Kind::Function(function),
+            _ => Kind::Loop,
+        };
+        let compile = || {
+            jit::compile(&Request {
+                code,
+                header,
+                kind,
+                interns: self.interns,
+                iterator: self.iterator_state().0,
+                observe: &|query| self.observe(query),
+            })
+        };
         let Some(compiled) = region.compiled(compile) else {
             return;
         };
 
-        let mut scratch: SmallVec<[i64; 32]> = smallvec![0; compiled.scratch_len()];
+        let mut scratch: SmallVec<[i64; 64]> = smallvec![0; compiled.scratch_len()];
         if !self.fill_scratch(&compiled, &mut scratch) {
             region.guard_failed();
             return;
         }
-        let resume = compiled.run(&mut scratch);
+        let exit = compiled.run(&mut scratch);
         self.apply_scratch(&compiled, &scratch);
-        self.current_frame.ip = resume;
+        self.push_exit_stack(&compiled.exits[exit].stack, &scratch);
+        self.current_frame.ip = compiled.exits[exit].resume;
 
-        let back_edges = FUEL - scratch[CompiledLoop::FUEL];
-        region.exited(back_edges);
-        if back_edges >= 16 {
-            // Native iterations bypass the dispatch countdown: check the limits right away.
+        let back_edges = FUEL - scratch[Compiled::FUEL];
+        let productive = if compiled.function_entry {
+            exit != Compiled::BAIL_EXIT
+        } else {
+            back_edges > 0
+        };
+        region.exited(productive);
+        if back_edges >= 16 || scratch[Compiled::POLL_FUEL] != POLL_INTERVAL {
+            // Native work bypasses the dispatch countdown: check the limits right away.
             self.dispatch_countdown = 1;
         }
     }
 
-    /// Reports the unboxed type a loop variable holds now, to specialise a compile.
-    fn observe(&self, slot: SlotRef) -> Observed {
-        match self.slot_value(slot) {
-            Some(Value::Int(_)) => Observed::Typed(Ty::Int),
-            Some(Value::Float(_)) => Observed::Typed(Ty::Float),
-            Some(Value::Bool(_)) => Observed::Typed(Ty::Bool),
-            _ => Observed::Other,
+    /// Reports what a variable holds now, to specialise a compile.
+    fn observe(&self, query: Query) -> Observed {
+        match query {
+            Query::Slot(slot) => match self.slot_value(slot) {
+                Some(Value::Int(_)) => Observed::Typed(Ty::Int),
+                Some(Value::Float(_)) => Observed::Typed(Ty::Float),
+                Some(Value::Bool(_)) => Observed::Typed(Ty::Bool),
+                Some(Value::None) => Observed::Typed(Ty::None),
+                Some(Value::Ref(id)) => match self.sequence_items(*id) {
+                    Some(items) => Observed::Sequence(items.first().and_then(value_type)),
+                    None => Observed::Other,
+                },
+                _ => Observed::Other,
+            },
+            Query::Callable { slot, name } => match self.globals.get(usize::from(slot)) {
+                Some(Value::DefFunction(function)) => Observed::Function(*function),
+                Some(Value::Undefined) => match self.builtin_for_name(name) {
+                    Some(Value::Builtin(Builtins::Type(Type::Range))) => Observed::BuiltinRange,
+                    Some(Value::Builtin(Builtins::Function(BuiltinsFunctions::Len))) => Observed::BuiltinLen,
+                    _ => Observed::Other,
+                },
+                _ => Observed::Other,
+            },
         }
     }
 
@@ -66,52 +108,107 @@ impl VM<'_> {
         }
     }
 
-    /// Returns `(next, step, remaining)` when the top of the operand stack is a `range` iterator.
-    fn range_state(&self) -> Option<(i64, i64, i64)> {
+    /// Returns what the iterator on top of the operand stack iterates, with the three
+    /// `ITER_*` words native code needs to advance it.
+    fn iterator_state(&self) -> (Iterating, [i64; 3]) {
+        let other = (Iterating::Other, [0; 3]);
         let Some(Value::Ref(id)) = self.stack.last() else {
-            return None;
+            return other;
         };
-        let HeapReadOutput::RangeIterator(iter) = self.heap.read(*id) else {
-            return None;
+        let (sequence, index) = match self.heap.read(*id) {
+            HeapReadOutput::RangeIterator(iter) => {
+                let (next, step, remaining) = iter.get(self.heap).native_state();
+                return match i64::try_from(remaining) {
+                    Ok(remaining) => (Iterating::Range, [next, remaining, step]),
+                    Err(_) => other,
+                };
+            }
+            HeapReadOutput::ListIterator(iter) => {
+                let iter = iter.get(self.heap);
+                (iter.list_id(), iter.native_index())
+            }
+            HeapReadOutput::TupleIterator(iter) => iter.get(self.heap).native_state(),
+            _ => return other,
         };
-        let (next, step, remaining) = iter.get(self.heap).native_state();
-        Some((next, step, i64::try_from(remaining).ok()?))
+        match (self.sequence_items(sequence), i64::try_from(index)) {
+            (Some(items), Ok(next)) => {
+                let (address, len) = slice_words(items);
+                (
+                    Iterating::Sequence(items.get(index).and_then(value_type)),
+                    [next, len, address],
+                )
+            }
+            _ => other,
+        }
     }
 
-    /// Copies the loop's inputs into `scratch`; `false` when a value has an unexpected type.
-    fn fill_scratch(&self, compiled: &CompiledLoop, scratch: &mut [i64]) -> bool {
-        scratch[CompiledLoop::FUEL] = FUEL;
+    /// The items of a list, tuple or named tuple.
+    fn sequence_items(&self, id: HeapId) -> Option<&[Value]> {
+        let items = match self.heap.get(id) {
+            HeapData::List(list) => Some(list.items()),
+            data => SequenceItems::from_tuple(data),
+        };
+        items.map(SequenceItems::as_slice)
+    }
+
+    /// Copies the native code's inputs into `scratch`; `false` when a slot fails its guard.
+    fn fill_scratch(&self, compiled: &Compiled, scratch: &mut [i64]) -> bool {
+        scratch[Compiled::FUEL] = FUEL;
+        scratch[Compiled::POLL_FUEL] = POLL_INTERVAL;
+        let tracker: &ResourceTracker = self.heap.tracker();
+        // Native code only hands this address back to `jit::translate::poll` during the call.
+        scratch[Compiled::TRACKER] = ptr::from_ref(tracker).addr().cast_signed() as i64;
+        // Frames the recursion limit still allows, found by asking about an impossible depth.
+        let limit = match tracker.check_recursion_depth(usize::MAX - 1) {
+            Err(ResourceError::Recursion { limit, .. }) => limit,
+            _ => usize::MAX,
+        };
+        let room = limit.saturating_sub(self.recursion_depth).min(MAX_NATIVE_DEPTH);
+        scratch[Compiled::DEPTH_LIMIT] = i64::try_from(room).unwrap_or(0);
         for (index, info) in compiled.slots.iter().enumerate() {
-            if info.live_in {
-                scratch[CompiledLoop::SLOTS + index] = match (self.slot_value(info.slot), info.ty) {
-                    (Some(Value::Int(value)), Ty::Int) => *value,
-                    (Some(Value::Float(value)), Ty::Float) => value.to_bits().cast_signed(),
-                    (Some(Value::Bool(value)), Ty::Bool) => i64::from(*value),
+            let word = Compiled::slot_word(index);
+            if let (SlotKind::Sequence, Some(Value::Ref(id))) = (info.kind, self.slot_value(info.slot)) {
+                let Some(items) = self.sequence_items(*id) else {
+                    return false;
+                };
+                (scratch[word], scratch[word + 1]) = slice_words(items);
+            } else if info.live_in {
+                scratch[word] = match (self.slot_value(info.slot), info.kind) {
+                    (Some(Value::Int(value)), SlotKind::Typed(Ty::Int)) => *value,
+                    (Some(Value::Float(value)), SlotKind::Typed(Ty::Float)) => value.to_bits().cast_signed(),
+                    (Some(Value::Bool(value)), SlotKind::Typed(Ty::Bool)) => i64::from(*value),
+                    (Some(Value::None), SlotKind::Typed(Ty::None)) | (Some(Value::Undefined), SlotKind::Unbound) => 0,
+                    (Some(Value::DefFunction(found)), SlotKind::Function(function, fingerprint))
+                        if *found == function
+                            && self.interns.get_function(function).jit_fingerprint() == fingerprint =>
+                    {
+                        0
+                    }
                     _ => return false,
                 };
             }
         }
-        if compiled.for_range {
-            let Some((next, step, remaining)) = self.range_state() else {
+        if compiled.iterator != Iterating::Other {
+            let (iterating, [next, remaining, step]) = self.iterator_state();
+            // Any range suits code compiled for a range; a sequence must yield the same type next.
+            if iterating != compiled.iterator {
                 return false;
-            };
-            scratch[CompiledLoop::ITER_NEXT] = next;
-            scratch[CompiledLoop::ITER_STEP] = step;
-            scratch[CompiledLoop::ITER_REMAINING] = remaining;
+            }
+            scratch[Compiled::ITER_NEXT] = next;
+            scratch[Compiled::ITER_REMAINING] = remaining;
+            scratch[Compiled::ITER_STEP] = step;
         }
         true
     }
 
     /// Copies what native code changed back into the frame, the globals and the range iterator.
-    fn apply_scratch(&mut self, compiled: &CompiledLoop, scratch: &[i64]) {
+    fn apply_scratch(&mut self, compiled: &Compiled, scratch: &[i64]) {
         for (index, info) in compiled.slots.iter().enumerate() {
-            if info.stored && (info.live_in || scratch[compiled.flag_index(index)] != 0) {
-                let word = scratch[CompiledLoop::SLOTS + index];
-                let value = match info.ty {
-                    Ty::Int => Value::Int(word),
-                    Ty::Float => Value::Float(f64::from_bits(word.cast_unsigned())),
-                    Ty::Bool => Value::Bool(word != 0),
-                };
+            let word = Compiled::slot_word(index);
+            if let (true, SlotKind::Typed(ty)) = (info.stored, info.kind)
+                && (info.live_in || scratch[word + 1] != 0)
+            {
+                let value = scratch_value(ty, scratch[word]);
                 let target = match info.slot {
                     SlotRef::Local(slot) => {
                         let index = self.current_frame.stack_base() + usize::from(slot);
@@ -123,13 +220,85 @@ impl VM<'_> {
                 old.drop_with(self);
             }
         }
-        if compiled.for_range
+        if compiled.iterator != Iterating::Other
             && let Some(Value::Ref(id)) = self.stack.last()
-            && let HeapReadOutput::RangeIterator(iter) = self.heap.read(*id)
         {
-            let remaining = usize::try_from(scratch[CompiledLoop::ITER_REMAINING]).unwrap_or(0);
-            iter.get_mut(self.heap)
-                .set_native_state(scratch[CompiledLoop::ITER_NEXT], remaining);
+            let next = scratch[Compiled::ITER_NEXT];
+            let index = usize::try_from(next).unwrap_or(0);
+            match self.heap.read(*id) {
+                HeapReadOutput::RangeIterator(iter) => {
+                    let remaining = usize::try_from(scratch[Compiled::ITER_REMAINING]).unwrap_or(0);
+                    iter.get_mut(self.heap).set_native_state(next, remaining);
+                }
+                HeapReadOutput::ListIterator(iter) => iter.get_mut(self.heap).set_native_index(index),
+                HeapReadOutput::TupleIterator(iter) => iter.get_mut(self.heap).set_native_index(index),
+                _ => {}
+            }
         }
+    }
+
+    /// Pushes the operand-stack values native code held in registers when it left.
+    fn push_exit_stack(&mut self, stack: &[Materialize], scratch: &[i64]) {
+        let mut words = scratch[Compiled::EXIT_STACK..].iter().copied();
+        for shape in stack {
+            let value = self.materialize(shape, &mut words);
+            self.push(value);
+        }
+    }
+
+    /// Builds one value from its description, taking its words from `words`.
+    fn materialize(&self, shape: &Materialize, words: &mut impl Iterator<Item = i64>) -> Value {
+        let mut word = || words.next().unwrap_or(0);
+        match shape {
+            Materialize::Value(Ty::None) => Value::None,
+            Materialize::Value(ty) => scratch_value(*ty, word()),
+            Materialize::RangeIter => {
+                let (next, step, remaining) = (word(), word(), word());
+                RangeIterator::allocate_native(next, step, usize::try_from(remaining).unwrap_or(0), self.heap)
+            }
+            Materialize::Range => {
+                let (start, stop, step) = (word(), word(), word());
+                Value::allocate(Range::new(start, stop, step), self.heap)
+            }
+            Materialize::Tuple(items) => {
+                let items: TupleVec = items.iter().map(|item| self.materialize(item, words)).collect();
+                Tuple::allocate(items, self.heap)
+            }
+            Materialize::Global(slot) => self.globals[usize::from(*slot)].clone_with_heap(self),
+            Materialize::BuiltinRange => Value::Builtin(Builtins::Type(Type::Range)),
+            Materialize::BuiltinLen => Value::Builtin(Builtins::Function(BuiltinsFunctions::Len)),
+            Materialize::Slot(slot) => match self.slot_value(*slot) {
+                Some(value) => value.clone_with_heap(self),
+                None => Value::Undefined,
+            },
+        }
+    }
+}
+
+/// The unboxed type of a value, if native code has one for it.
+fn value_type(value: &Value) -> Option<Ty> {
+    match value {
+        Value::Int(_) => Some(Ty::Int),
+        Value::Float(_) => Some(Ty::Float),
+        Value::Bool(_) => Some(Ty::Bool),
+        Value::None => Some(Ty::None),
+        _ => None,
+    }
+}
+
+/// The address and length of a sequence's items as the scratch words native code passes to
+/// `jit::translate::seq_item`, which only reads them while the VM leaves the heap alone.
+fn slice_words(items: &[Value]) -> (i64, i64) {
+    let address = items.as_ptr().addr().cast_signed() as i64;
+    (address, i64::try_from(items.len()).unwrap_or(0))
+}
+
+/// Boxes a scratch word native code wrote for a value of type `ty`.
+fn scratch_value(ty: Ty, word: i64) -> Value {
+    match ty {
+        Ty::Int => Value::Int(word),
+        Ty::Float => Value::Float(f64::from_bits(word.cast_unsigned())),
+        Ty::Bool => Value::Bool(word != 0),
+        Ty::None => Value::None,
     }
 }
