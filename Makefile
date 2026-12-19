@@ -195,10 +195,15 @@ test-memory-model-checks: ## Run rust tests with memory-model-checks enabled - T
 test-ref-count-return: ## Run rust tests with ref-count-return enabled
 	cargo test -p monty --features ref-count-return
 	cargo run -p monty-datatest --features ref-count-return
+	cargo run -p monty-js-datatest --features ref-count-return
 
 .PHONY: test-cases
 test-cases: ## Run Monty's test cases on both interpreters
 	cargo run -p monty-datatest
+
+.PHONY: test-js-cases
+test-js-cases: ## Run the JavaScript test cases against monty-ecma and Node
+	cargo run -p monty-js-datatest
 
 .PHONY: test-cpython
 test-cpython: prepare-cpython-tests ## Type-check and run the enabled upstream CPython suites

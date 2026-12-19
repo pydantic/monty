@@ -44,7 +44,9 @@ pub trait Engine: Default {
     fn type_checks(&self) -> bool;
 
     /// Builds the idle session the first feed or dump materializes.
-    fn create_repl(&mut self, config: &pb::Configure, settings: &SessionSettings) -> Self::Repl;
+    /// `Err` ends the turn with that exception, leaving the session unstarted.
+    fn create_repl(&mut self, config: &pb::Configure, settings: &SessionSettings)
+    -> Result<Self::Repl, MontyException>;
 
     /// Prepares and runs a snippet: it runs, waits on the host first, or is rejected.
     fn feed(&mut self, repl: Self::Repl, feed: FeedInput, script_name: &str, print: PrintWriter<'_>) -> FeedStep<Self>;
