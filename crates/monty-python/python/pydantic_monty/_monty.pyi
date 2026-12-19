@@ -11,6 +11,7 @@ from . import (
     AsyncSnapshot,
     ExternalResult,
     ExternalSettledResult,
+    Language,
     OsHandler,
     OSPolicy,
     PrintCallback,
@@ -762,6 +763,7 @@ class Monty:
     def __new__(
         cls,
         *,
+        language: Language = 'python',
         binary_path: str | Path | None = None,
         min_processes: int = 1,
         max_processes: int | None = None,
@@ -777,10 +779,17 @@ class Monty:
         Configure a worker pool; the workers are spawned by `with`.
 
         Arguments:
-            binary_path: Path to the `monty` CLI binary. When omitted it is
-                resolved from the `MONTY_BIN` environment variable, the
-                environment's scripts directory (where the `pydantic-monty-runtime`
-                dependency installs it), or `PATH`.
+            language: The language the workers run: `'python'` (the `monty`
+                binary), `'javascript'` or `'typescript'` (both the `monty-js`
+                binary, installed by the `pydantic-monty[js]` extra). Sessions
+                of a JavaScript pool default to the script name `main.js`, a
+                TypeScript pool to `main.ts`; a `script_name` ending in `.tsx`
+                or `.jsx` enables JSX for the session.
+            binary_path: Path to the worker binary. When omitted it is
+                resolved from the `MONTY_BIN` (or `MONTY_JS_BIN`) environment
+                variable, the environment's scripts directory (where the
+                `pydantic-monty-runtime` / `pydantic-monty-js-runtime` wheels
+                install it), or `PATH`.
             min_processes: Workers spawned eagerly, and a floor on live workers:
                 while the pool is open, background refills restore it after a
                 worker is recycled, crashes or is discarded.
@@ -813,7 +822,7 @@ class Monty:
     def checkout(
         self,
         *,
-        script_name: str = 'main.py',
+        script_name: str | None = None,
         limits: ResourceLimits | None = None,
         type_check: bool = False,
         type_check_stubs: str | None = None,
@@ -1133,6 +1142,7 @@ class AsyncMonty:
     def __new__(
         cls,
         *,
+        language: Language = 'python',
         binary_path: str | Path | None = None,
         min_processes: int = 1,
         max_processes: int | None = None,
@@ -1163,7 +1173,7 @@ class AsyncMonty:
     def checkout(
         self,
         *,
-        script_name: str = 'main.py',
+        script_name: str | None = None,
         limits: ResourceLimits | None = None,
         type_check: bool = False,
         type_check_stubs: str | None = None,
@@ -1333,7 +1343,7 @@ class AsyncMontyRemote:
     def checkout(
         self,
         *,
-        script_name: str = 'main.py',
+        script_name: str | None = None,
         limits: ResourceLimits | None = None,
         type_check: bool = False,
         type_check_stubs: str | None = None,

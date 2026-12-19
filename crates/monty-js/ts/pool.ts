@@ -6,7 +6,7 @@
 
 import { availableParallelism } from 'node:os'
 import { NativePool } from '../native-addon.js'
-import { findMontyBinary } from './binary.js'
+import { findMontyBinary, type Language } from './binary.js'
 import { MontyConfigurationError, MontyConnectError, MontyRefusedError } from './errors.js'
 import type { StartTurn } from './native.js'
 import {
@@ -25,7 +25,15 @@ import { captureTelemetryContext } from './telemetry.js'
 export interface MontyOptions {
   /** Clock for every session (default `'wall'`). CPU mode is Linux-only and requires a finite `requestTimeout`. */
   executionClock?: 'wall' | 'cpu'
-  /** Path to the `monty` binary; resolved automatically when omitted. */
+  /**
+   * The language the workers run: `'python'` (the `monty` binary, the
+   * default), `'javascript'` or `'typescript'` (both the `monty-js` binary).
+   * Sessions of a JavaScript pool default to the script name `main.js`, a
+   * TypeScript pool to `main.ts`; a `scriptName` ending in `.tsx` or `.jsx`
+   * enables JSX for the session.
+   */
+  language?: Language
+  /** Path to the worker binary; resolved automatically (for the language) when omitted. */
   binaryPath?: string
   /**
    * Workers spawned up front by `create()`, kept as a floor on live workers
@@ -184,15 +192,20 @@ export class Monty {
   private readonly native: NativePool
   private closed = false
 
-  private constructor(native: NativePool) {
+  /** The language this pool's workers run. */
+  readonly language: Language
+
+  private constructor(native: NativePool, language: Language) {
     this.native = native
+    this.language = language
   }
 
   /** Creates the pool and starts the larger of `minProcesses` and `preWarm` workers. */
   static async create(options: MontyOptions = {}): Promise<Monty> {
     const maxCheckoutsPerWorker = resolveMaxCheckouts(options.maxCheckoutsPerWorker)
+    const language = options.language ?? 'python'
     const native = new NativePool({
-      binaryPath: findMontyBinary(options.binaryPath),
+      binaryPath: findMontyBinary(options.binaryPath, language),
       minProcesses: options.minProcesses ?? 1,
       maxProcesses: options.maxProcesses ?? availableParallelism(),
       ...(options.preWarm !== undefined ? { preWarm: options.preWarm } : {}),
@@ -206,7 +219,7 @@ export class Monty {
       streamAsyncCalls: options.streamAsyncCalls ?? false,
     })
     await startPool(native)
-    return new Monty(native)
+    return new Monty(native, language)
   }
 
   /**
@@ -219,7 +232,7 @@ export class Monty {
       throw new Error('the pool is closed — create a new Monty pool')
     }
     const modules = new HostModules(options.externalModules)
-    const native = this.native.checkout(nativeCheckoutOptions(options))
+    const native = this.native.checkout(nativeCheckoutOptions(options, defaultScriptName(this.language)))
     const telemetryContext = captureTelemetryContext()
     await enterSession(native, telemetryContext)
     return new MontySession(native, modules)
@@ -273,10 +286,13 @@ export async function startPool(
  * Encodes checkout options as the native binding's fields; shared by `Monty`
  * and `MontyRemote`, which add their own transport-specific fields.
  */
-export function nativeCheckoutOptions(options: CheckoutOptions): Record<string, unknown> {
+export function nativeCheckoutOptions(
+  options: CheckoutOptions,
+  defaultScriptName = 'main.py',
+): Record<string, unknown> {
   const assertAnnotations = encodeAssertMessageAnnotations(options.assertMessageAnnotations)
   return {
-    scriptName: options.scriptName ?? 'main.py',
+    scriptName: options.scriptName ?? defaultScriptName,
     ...(options.limits !== undefined ? { limits: options.limits } : {}),
     typeCheck: options.typeCheck ?? false,
     ...(options.typeCheckStubs !== undefined ? { typeCheckStubs: options.typeCheckStubs } : {}),
@@ -330,4 +346,20 @@ function nativeOsPolicy(calls: EncodedOsPolicy): Record<string, unknown> {
   }
   if (calls.processTime !== undefined) fields.processTime = calls.processTime
   return fields
+}
+
+/**
+ * The script name a session reports when none is given. The `monty-js` worker
+ * parses a session as the dialect its script name's extension implies, so this
+ * is what makes a TypeScript pool run TypeScript.
+ */
+function defaultScriptName(language: Language): string {
+  switch (language) {
+    case 'javascript':
+      return 'main.js'
+    case 'typescript':
+      return 'main.ts'
+    default:
+      return 'main.py'
+  }
 }
