@@ -26,7 +26,7 @@ static ERROR: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 static MISSING: LazyLock<Regex> =
-    LazyLock::new(|| regex(r"\Aheap::_::_serde::__private\d+::de::missing_field::<.+>\z"));
+    LazyLock::new(|| regex(r"\A(?:\w+::)+_::_serde::__private\d+::de::missing_field::<.+>\z"));
 static OPTION_PREDICATE: LazyLock<Regex> =
     LazyLock::new(|| regex(r"\A(?:std::option::)?Option::<.+>::is_(?:some|none)\z"));
 static OPTION_NONE: LazyLock<Regex> = LazyLock::new(|| regex(r"\A(?:std::option::)?Option::<.+>::None\z"));

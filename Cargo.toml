@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/monty",
     "crates/monty-types",
+    "crates/monty-heap",
     "crates/monty-alloc",
     "crates/monty-fs",
     "crates/monty-runtime",
@@ -70,6 +71,8 @@ strip = false
 # incompatible `monty-types` (#981).
 monty = { path = "crates/monty", version = "=1.8.0-beta.2" }
 monty-types = { path = "crates/monty-types", version = "=1.8.0-beta.2" }
+monty-heap = { path = "crates/monty-heap", version = "=1.8.0-beta.2" }
+ref-cast = "1.0"
 monty-alloc = { path = "crates/monty-alloc", version = "=1.8.0-beta.2" }
 monty-fs = { path = "crates/monty-fs", version = "=1.8.0-beta.2" }
 monty-macros = { path = "crates/monty-macros", version = "=1.8.0-beta.2" }

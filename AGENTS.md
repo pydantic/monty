@@ -180,7 +180,7 @@ followed, even inside the mount (see `limitations/filesystem.md`) — do not
 check-then-use this removes.
 
 **Changes to `mount_table.rs` or `path_security.rs` require careful security
-review.** The `crates/monty/src/heap/` module and the mount boundary are the most security-critical
+review.** The `crates/monty-heap` crate, `crates/monty/src/heap/` and the mount boundary are the most security-critical
 code in the codebase.
 
 ## Subprocess isolation (`monty-proto`, `monty subprocess`, `monty-pool`)
@@ -388,8 +388,8 @@ Resolve filenames with `Interns::get_filename`; ordinary `get_str` only accepts 
 
 All heap-allocated Python objects (lists, dicts, strings, etc.) are stored in a paged arena (`Heap`). The `HeapReader` API provides **compile-time safe** access to heap data. This is the primary mechanism for reading and mutating heap objects throughout the codebase.
 
-**The `crates/monty/src/heap/` module is a critical safety boundary.** Its `mod.rs`, `stable_heap.rs` and `free_list.rs` contain `unsafe` code that underpins the soundness of the entire `HeapReader`/`HeapRead` system (pointer arithmetic, `UnsafeCell` access, reader-count invariants).
-Do NOT modify files under `crates/monty/src/heap/` without explicit user approval.
+**The `crates/monty-heap` crate and the `crates/monty/src/heap/` module are a critical safety boundary.** `monty-heap` holds the generic arena, read handles and collector, whose `unsafe` code underpins the soundness of the entire `HeapReader`/`HeapRead` system (pointer arithmetic, `UnsafeCell` access, reader-count invariants); `crates/monty/src/heap/` instantiates it for `HeapData` and forwards its field projections.
+Do NOT modify files under `crates/monty-heap/` or `crates/monty/src/heap/` without explicit user approval.
 Changes to this module require careful review of the safety invariants documented in the code comments.
 
 #### Core concepts
@@ -1051,7 +1051,7 @@ If you find yourself fighting the borrow checker around `clone_with_heap` or `al
 ### Cycle collection — Bacon–Rajan trial deletion
 
 Reference counting alone cannot reclaim cycles. Monty uses **Bacon–Rajan trial deletion**
-(`HeapReader::collect_cycles` in `crates/monty/src/heap/mod.rs`).
+(`HeapReader::collect_cycles` in `crates/monty-heap/src/collect.rs`).
 
 **Resource limits**: When a memory or time limit is exceeded, execution terminates with a `ResourceError`. No guarantees are made about the state of the heap or reference counts after a resource limit is exceeded. The heap may contain orphaned objects with incorrect refcounts. This is acceptable because resource exhaustion is a terminal error - the execution context should be discarded.
 

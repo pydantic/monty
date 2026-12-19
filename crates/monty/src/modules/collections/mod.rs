@@ -32,7 +32,7 @@ use crate::{
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::FrozenFunction,
-    heap::{DropGuard, DropWithContext},
+    heap::{DropGuard, DropWithContext, HeapReaderExt},
     intern::StaticStrings,
     types::{
         Dict, Module, NamedTupleClass, PyTrait, Type,

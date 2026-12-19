@@ -574,7 +574,7 @@ impl<'a> Context<'a, '_> {
             return true;
         }
         let ty = place_type(place, self.locals);
-        if ty == "HeapAllocation<'_, T>" && facts.contains_key(&format!("released:({place}.0: heap::HeapId)")) {
+        if ty == "HeapAllocation<'_, T>" && facts.contains_key(&format!("released:({place}.0: monty_heap::HeapId)")) {
             return true;
         }
         if self.tags.products.get(ty.as_ref()).is_some_and(|product| {

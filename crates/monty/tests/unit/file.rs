@@ -3,7 +3,7 @@ use monty_types::ResourceTracker;
 use super::*;
 use crate::{
     defer_drop_mut,
-    heap::TrackedHeap,
+    heap::{HeapReaderExt, TrackedHeap},
     intern::CompileInterns,
     run::{Program, SessionTables},
 };

@@ -545,7 +545,7 @@ and serialized bytes, not the Python source.
 
 If you are reviewing or contributing to Monty, two areas carry most of the weight:
 
-- `crates/monty/src/heap/` — the heap arena, free list and reference counting.
+- `crates/monty-heap` and `crates/monty/src/heap/` — the heap arena, free list, reference counting and cycle collection.
 - `crates/monty-fs/src/mount_table.rs` — the mount boundary: the `Dir` descriptor every filesystem operation runs
     against, with `path_security.rs` beside it holding the virtual-path policy.
 

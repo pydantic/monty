@@ -16,7 +16,7 @@ use crate::{
     comparison::RichCompareOp,
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunResult},
-    heap::{DropGuard, DropWithContext, HeapData, HeapObjectRead},
+    heap::{DropGuard, DropWithContext, HeapData, HeapObjectRead, HeapReaderExt},
     intern::StaticStrings,
     py_attrs::{self, MethodCall},
     py_value::PyValue,

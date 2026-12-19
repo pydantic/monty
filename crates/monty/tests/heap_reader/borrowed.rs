@@ -2,7 +2,7 @@
 
 use monty_types::ResourceTracker;
 
-use crate::heap::{Heap, HeapRead, HeapReadMut, HeapReader, HeapView};
+use crate::heap::{Heap, HeapRead, HeapReadMut, HeapReader, HeapReaderExt, HeapView};
 
 /// Local external data remains accessible across unrelated heap operations.
 #[test]

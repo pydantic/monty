@@ -18,6 +18,8 @@ use super::{
 static TASK_DROP: LazyLock<Regex> = LazyLock::new(|| regex(r"\Ascheduler::<impl at [^>]+>::drop_with\z"));
 static INTO_VALUE: LazyLock<Regex> = LazyLock::new(|| regex(r"\Avalue::<impl at [^>]+>::into_value\z"));
 static ALLOCATION: LazyLock<Regex> = LazyLock::new(|| regex(r"\Aheap::<impl at [^>]+>::(?:into_id|drop_with)\z"));
+/// The heap's own release of one reference.
+const DEC_REF: &str = "monty_heap::HeapReader::<'_, HeapData>::dec_ref";
 static READER_BORROW: LazyLock<Regex> =
     LazyLock::new(|| regex(r"\A_\d+ = &mut \(_1\.2: std::option::Option<heap::HeapObjectRead<'_, T>>\);\z"));
 
@@ -40,7 +42,7 @@ pub(super) fn raw_heap_handoffs(
             };
             let StatementKind::Assign {
                 place,
-                value: "copy ((_1 as Blocked).0: heap::HeapId)",
+                value: "copy ((_1 as Blocked).0: monty_heap::HeapId)",
             } = copy.kind
             else {
                 continue;
@@ -73,14 +75,14 @@ pub(super) fn raw_heap_handoffs(
             }
             if mir.call(release).is_some_and(|call| {
                 call.destination == "_0"
-                    && call.callee == "Heap::dec_ref"
+                    && call.callee == DEC_REF
                     && has_arguments(
                         mir,
                         call,
                         &[(OperandKind::Copy, heap_call.destination), (OperandKind::Copy, place)],
                     )
             }) {
-                result.insert(next, "moved:((_1 as Blocked).0: heap::HeapId)");
+                result.insert(next, "moved:((_1 as Blocked).0: monty_heap::HeapId)");
             }
         } else if receiver == "EitherStr" && INTO_VALUE.is_match(name) {
             let [copy, wrap, jump] = statements else {
@@ -88,7 +90,7 @@ pub(super) fn raw_heap_handoffs(
             };
             let StatementKind::Assign {
                 place,
-                value: "copy ((_1 as Heap).0: heap::HeapId)",
+                value: "copy ((_1 as Heap).0: monty_heap::HeapId)",
             } = copy.kind
             else {
                 continue;
@@ -114,7 +116,7 @@ pub(super) fn raw_heap_handoffs(
             if drop.dropped() == Some("_1")
                 && matches!(mir.return_target(drop).and_then(find), Some([ret]) if ret.text == "return;")
             {
-                result.insert(label, "moved:((_1 as Heap).0: heap::HeapId)");
+                result.insert(label, "moved:((_1 as Heap).0: monty_heap::HeapId)");
             }
         } else if receiver == "HeapAllocation<'_, T>" && ALLOCATION.is_match(name) {
             let released = if name.ends_with("::into_id") {
@@ -140,10 +142,10 @@ pub(super) fn raw_heap_handoffs(
                             || READER_BORROW.is_match(line.text)
                     })
             } else {
-                released_heap_field(mir, statements) == Some("(_1.0: heap::HeapId)")
+                released_heap_field(mir, statements) == Some("(_1.0: monty_heap::HeapId)")
             };
             if released {
-                result.insert(label, "released:(_1.0: heap::HeapId)");
+                result.insert(label, "released:(_1.0: monty_heap::HeapId)");
             }
         }
     }
@@ -169,7 +171,7 @@ pub(super) fn released_heap_field<'a>(mir: &Mir<'a>, rows: &[Statement<'a>]) -> 
         }
         let id = copied_local(value.strip_prefix("value::Value::Ref(")?.strip_suffix(')')?)?;
         copied_field(copies.last()?, id)?
-    } else if matches!(call.callee, "Heap::dec_ref" | "heap::Heap::dec_ref")
+    } else if call.callee == DEC_REF
         || call
             .callee
             .strip_prefix('<')
@@ -186,7 +188,7 @@ pub(super) fn released_heap_field<'a>(mir: &Mir<'a>, rows: &[Statement<'a>]) -> 
     } else {
         return None;
     };
-    (field.ends_with(": heap::HeapId)") && place_path(field).is_some()).then_some(field)
+    (field.ends_with(": monty_heap::HeapId)") && place_path(field).is_some()).then_some(field)
 }
 
 /// Resolve a local copied directly from a field in the preceding MIR statement.
