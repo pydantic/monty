@@ -461,6 +461,12 @@ impl RangeIterator {
         (self.next, self.step, self.remaining)
     }
 
+    /// Allocates the iterator native code was advancing in registers when it left.
+    #[cfg(feature = "jit")]
+    pub(crate) fn allocate_native(next: i64, step: i64, remaining: usize, heap: &Heap) -> Value {
+        Value::allocate(Self { next, step, remaining }, heap)
+    }
+
     /// Stores the position native code advanced the iterator to.
     #[cfg(feature = "jit")]
     pub(crate) fn set_native_state(&mut self, next: i64, remaining: usize) {

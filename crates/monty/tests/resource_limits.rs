@@ -792,7 +792,7 @@ fn time_limit_covers_csv_long_ordinary_fields() {
 /// counts towards the time limits, although the export follows the run loop.
 #[test]
 fn time_limit_covers_export_repr() {
-    let repr_class = "import functools\nclass R:\n    def __repr__(self):\n        for _ in range(10**7):\n            pass\n        return 'r'\n";
+    let repr_class = "import functools\nclass R:\n    def __repr__(self):\n        for _ in range(10**12):\n            pass\n        return 'r'\n";
     for tail in ["functools.partial(print, R())", "add(functools.partial(print, R()))"] {
         let code = format!("{repr_class}{tail}");
         let run = MontyRun::new(code, "test.py", vec![], CompileOptions::default()).unwrap();

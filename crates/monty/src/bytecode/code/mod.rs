@@ -130,6 +130,11 @@ impl Code {
     /// Returns the constant referenced by a `LoadConst` operand.
     /// Panics for an index not produced by this code's compiler.
     #[must_use]
+    #[cfg(feature = "jit")]
+    pub(crate) fn constants(&self) -> &[Value] {
+        &self.constants
+    }
+
     pub fn constant(&self, index: u16) -> &Value {
         &self.constants[usize::from(index)]
     }
@@ -190,9 +195,8 @@ impl Clone for Code {
             exception_table: self.exception_table.clone(),
             local_names: self.local_names.clone(),
             future_annotations: self.future_annotations,
-            // A copy starts cold and compiles for the values it sees.
             #[cfg(feature = "jit")]
-            jit_regions: Regions::new(self.jit_regions.len()),
+            jit_regions: self.jit_regions.clone(),
         }
     }
 }

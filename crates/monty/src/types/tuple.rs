@@ -585,6 +585,20 @@ impl TupleIterator {
         Self::allocate(TupleIteratorSource::NamedTuple(id), vm)
     }
 
+    /// The tuple iterated and the index of the next item, for native code that advances
+    /// the iterator itself.
+    #[cfg(feature = "jit")]
+    pub(crate) fn native_state(&self) -> (HeapId, usize) {
+        let (TupleIteratorSource::Tuple(id) | TupleIteratorSource::NamedTuple(id)) = self.source;
+        (id, self.index)
+    }
+
+    /// Stores the index native code advanced the iterator to.
+    #[cfg(feature = "jit")]
+    pub(crate) fn set_native_index(&mut self, index: usize) {
+        self.index = index;
+    }
+
     /// Returns the number of tuple items not yet yielded.
     pub(crate) fn size_hint(&self, heap: &Heap) -> usize {
         let len = match self.source {

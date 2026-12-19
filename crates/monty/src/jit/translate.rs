@@ -1,93 +1,212 @@
-//! Translates the bytecode reachable from a loop header into one Cranelift function.
+//! Translates bytecode into Cranelift functions.
 //!
-//! Two passes over the bytecode: [`Cfg::discover`] finds the reachable instructions, the block
-//! leaders and which variables are read before the loop writes them (*live-in*, so their type is
-//! guarded at entry); [`Translator`] then walks the instructions once in address order, simulating
-//! the operand stack with typed SSA values.
+//! A [`Unit`] is one compile: the function the VM calls plus every Python function that code
+//! calls natively, all in one `JITModule`. Two kinds of function are translated:
 //!
-//! Every native function has the signature `extern "C" fn(scratch: *mut i64) -> i64`. `scratch`
-//! is its only memory: the fuel counter, the `range` iterator's state, one value per variable and
-//! one "was assigned" flag per variable (see [`CompiledLoop`] for the layout). The return value is
-//! the bytecode offset to resume at.
+//! - A *region* ([`Mode::Region`]) is entered from a loop's `TryNative`. It keeps the frame's
+//!   variables in registers and can leave at any instruction: an [`Exit`] records the bytecode
+//!   offset to resume at and the operand-stack values the VM must push first.
+//! - A *direct* function ([`Mode::Direct`]) is a whole Python function with unboxed arguments,
+//!   called from other native code. It has no exits. Anything it cannot do returns a "bail"
+//!   status, every native caller passes that on, and the outermost region exits *before* the
+//!   call. That is sound because direct functions write nothing but their own locals.
+//!
+//! The function the VM calls has the signature `extern "C" fn(scratch: *mut i64) -> i64`.
+//! `scratch` is the only memory native code touches (see [`Compiled`] for the layout), and the
+//! result is an index into [`Compiled::exits`].
+
+#![expect(unsafe_code)]
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     mem,
+    rc::Rc,
+    sync::OnceLock,
 };
 
 use cranelift_codegen::{
+    Context,
     ir::{
-        AbiParam, Block, InstBuilder, MemFlagsData, Type, UserFuncName, Value as Ssa,
+        AbiParam, Block, InstBuilder, MemFlagsData, Signature, Type, UserFuncName, Value as Ssa,
         condcodes::{FloatCC, IntCC},
         types::{F64, I8, I64},
     },
+    isa::OwnedTargetIsa,
     settings::{self, Configurable},
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
-use cranelift_module::{Linkage, Module, default_libcall_names};
+use cranelift_module::{FuncId, Linkage, Module, default_libcall_names};
+use monty_types::{BuiltinsFunctions, ResourceTracker};
 
-use super::{SlotRef, Ty};
+use super::{POLL_INTERVAL, SlotRef, Ty};
 use crate::{
     bytecode::{Code, Opcode},
+    function::ExactPositionalCall,
+    intern::{FunctionId, Interns, StringId},
     value::Value,
 };
 
-/// Reachable instructions a region may hold before the compiler gives up on it.
+/// Reachable instructions one function may hold before the compiler gives up on it.
 const MAX_INSTRUCTIONS: usize = 4000;
 /// Largest magnitude an int may have for `float(int)` to be exact.
 const EXACT_FLOAT_INT: i64 = 1 << 53;
+/// Python functions one unit may compile, bounding compile time on deep call graphs.
+const MAX_DIRECT_FUNCTIONS: usize = 16;
+/// Compile attempts per unit while guessing the return types of recursive functions.
+const MAX_ATTEMPTS: usize = 6;
 
-/// Why a loop was not compiled; only reported under `MONTY_JIT_DEBUG`.
+/// Why something was not compiled; only reported under `MONTY_JIT_DEBUG`.
 type Reject = &'static str;
 
-/// What a variable held when its loop was compiled.
+/// A recursive call guessed a return type the function turned out not to have: compile again.
+const RETRY: Reject = "retry with a different return type";
+
+/// What the VM is asked about a variable when a unit is compiled.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Query {
+    /// The value in a slot.
+    Slot(SlotRef),
+    /// What a `LoadGlobalCallable` of this global slot and name would push.
+    Callable { slot: u16, name: StringId },
+}
+
+/// What a variable held when its unit was compiled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Observed {
     Typed(Ty),
+    /// A plain `def` function.
+    Function(FunctionId),
+    /// An unbound global whose name is the builtin `range`.
+    BuiltinRange,
+    /// An unbound global whose name is the builtin `len`.
+    BuiltinLen,
+    /// A list or tuple, with the type of its first item if native code can hold that.
+    Sequence(Option<Ty>),
     /// Unassigned, or a value native code has no representation for.
     Other,
 }
 
-/// A variable of a compiled loop and how the VM moves it in and out of `scratch`.
+/// What a compiled unit requires of a slot at entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SlotKind {
+    /// Not known yet: the region has not stored it.
+    Pending,
+    Typed(Ty),
+    /// A global that must still hold a function with this ID and
+    /// [fingerprint](crate::function::Function::jit_fingerprint), which native code calls directly.
+    Function(FunctionId, u64),
+    /// A global that must still be unbound, so its name means the builtin.
+    Unbound,
+    /// Must hold a list or tuple. Its scratch words are the address and count of its items,
+    /// which native code reads through [`seq_item`] and never writes.
+    Sequence,
+}
+
+/// The iterator on top of the operand stack when a `for` loop is entered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Iterating {
+    /// Nothing native code can advance.
+    Other,
+    Range,
+    /// A list or tuple iterator, with the type of its next item if native code can hold that.
+    Sequence(Option<Ty>),
+}
+
+/// A variable of a compiled unit and how the VM moves it in and out of `scratch`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SlotInfo {
     pub slot: SlotRef,
-    pub ty: Ty,
-    /// Read before written on some path: the VM checks its type and copies it in at entry.
+    pub kind: SlotKind,
+    /// The VM checks the slot against `kind` at entry, and copies a typed value in.
     pub live_in: bool,
-    /// Written by native code: the VM copies it back at exit, if its flag says it was assigned.
+    /// Written by the region: the VM copies it back at exit, if its flag says it was assigned.
     pub stored: bool,
+    /// Read from `scratch` by direct functions, so the region must not keep it in a register.
+    pinned: bool,
+    /// For a sequence: the item type its subscripts are compiled for.
+    elem: Option<Ty>,
 }
 
-/// Native code for one loop, with the layout the VM needs to call it.
+/// An operand-stack value the VM rebuilds when native code leaves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Materialize {
+    /// One scratch word, except `None` which needs none.
+    Value(Ty),
+    /// `next`, `step`, `remaining`: a `range` iterator native code held in registers.
+    RangeIter,
+    /// `start`, `stop`, `step` of a `range` not yet iterated.
+    Range,
+    /// The items of a tuple native code never allocated.
+    Tuple(Vec<Self>),
+    /// A copy of a global: the function a call was about to use.
+    Global(u16),
+    /// The builtin `range` type.
+    BuiltinRange,
+    /// The builtin `len` function.
+    BuiltinLen,
+    /// A copy of a variable: a list or tuple native code was reading.
+    Slot(SlotRef),
+}
+
+/// Where native code leaves and what the VM must push before resuming there.
+#[derive(Debug, Clone)]
+pub(crate) struct Exit {
+    pub resume: usize,
+    /// Bottom first; the words are consecutive from [`Compiled::EXIT_STACK`].
+    pub stack: Vec<Materialize>,
+}
+
+/// What a `TryNative` instruction heads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// A `for` or `while` loop.
+    Loop,
+    /// The start of this function's body.
+    Function(FunctionId),
+}
+
+/// Everything a compile needs from the VM.
+pub(crate) struct Request<'a> {
+    pub code: &'a Code,
+    /// Offset of the `TryNative` instruction.
+    pub header: usize,
+    pub kind: Kind,
+    pub interns: &'a Interns,
+    /// The iterator on top of the operand stack.
+    pub iterator: Iterating,
+    pub observe: &'a dyn Fn(Query) -> Observed,
+}
+
+/// Native code for one `TryNative` instruction, with the layout the VM needs to call it.
 ///
-/// `scratch` layout, in `i64` words: [`Self::FUEL`], the three `ITER_*` words of a `for` loop's
-/// range iterator, then one value per entry of `slots` from [`Self::SLOTS`], then one flag per
-/// entry (non-zero when native code assigned a slot that is not live-in).
-pub(crate) struct CompiledLoop {
+/// `scratch` is an array of `i64` words: a header (the named constants), [`Self::EXIT_WORDS`]
+/// words for the operand stack of the exit taken, then two words per entry of `slots`: its
+/// value and a flag that is non-zero when native code assigned a slot that is not live-in.
+pub(crate) struct Compiled {
     func: unsafe extern "C" fn(*mut i64) -> i64,
     pub slots: Vec<SlotInfo>,
-    /// Whether the loop is a `for` over the `range` iterator on top of the operand stack.
-    pub for_range: bool,
+    pub exits: Vec<Exit>,
+    /// What the region's `for` iterates, which says how the VM fills the `ITER_*` words:
+    /// for a sequence they are the index, the item count and the address of the items.
+    pub iterator: Iterating,
+    /// Whether this is a function entry, whose exit [`Self::BAIL_EXIT`] means nothing ran.
+    pub function_entry: bool,
     /// Owns the executable memory behind `func`; `None` only while dropping.
     module: Option<JITModule>,
 }
 
 // SAFETY: after `finalize_definitions` the module is never touched again except to free its
-// memory on drop, and the generated function has no state beyond the scratch array it is given.
-#[expect(unsafe_code)]
-unsafe impl Send for CompiledLoop {}
+// memory on drop, and the generated code has no state beyond the scratch array it is given.
+unsafe impl Send for Compiled {}
 // SAFETY: as above; `run` takes `&self` and the code it calls is immutable.
-#[expect(unsafe_code)]
-unsafe impl Sync for CompiledLoop {}
+unsafe impl Sync for Compiled {}
 
-impl Drop for CompiledLoop {
+impl Drop for Compiled {
     fn drop(&mut self) {
         if let Some(module) = self.module.take() {
             // SAFETY: `func` is the only pointer into the module's memory and it dies with `self`;
-            // `Region` hands the loop out behind an `Arc`, so no call can be in progress.
-            #[expect(unsafe_code)]
+            // `Region` hands the code out behind an `Arc`, so no call can be in progress.
             unsafe {
                 module.free_memory();
             }
@@ -95,74 +214,147 @@ impl Drop for CompiledLoop {
     }
 }
 
-impl CompiledLoop {
+impl Compiled {
+    /// Back-edges the region may still take; the VM sets it and reads how many were taken.
     pub(crate) const FUEL: usize = 0;
     pub(crate) const ITER_NEXT: usize = 1;
     pub(crate) const ITER_REMAINING: usize = 2;
     pub(crate) const ITER_STEP: usize = 3;
-    pub(crate) const SLOTS: usize = 4;
+    /// Calls and back-edges direct functions may take before polling the time limit.
+    pub(crate) const POLL_FUEL: usize = 4;
+    /// Address of the `ResourceTracker` the poll checks.
+    pub(crate) const TRACKER: usize = 5;
+    /// Native call depth at which direct functions bail, leaving room under the recursion limit.
+    pub(crate) const DEPTH_LIMIT: usize = 6;
+    /// Where [`seq_item`] writes the item it read.
+    pub(crate) const TEMP: usize = 7;
+    pub(crate) const EXIT_STACK: usize = 8;
+    pub(crate) const EXIT_WORDS: usize = 24;
+    pub(crate) const SLOTS: usize = Self::EXIT_STACK + Self::EXIT_WORDS;
+    /// The exit a function entry takes when its body bailed, having changed nothing.
+    pub(crate) const BAIL_EXIT: usize = 0;
 
     /// Words of scratch memory the native code reads and writes.
     pub(crate) fn scratch_len(&self) -> usize {
         Self::SLOTS + 2 * self.slots.len()
     }
 
-    /// Index of the "was assigned" flag of `slots[index]`.
-    pub(crate) fn flag_index(&self, index: usize) -> usize {
-        Self::SLOTS + self.slots.len() + index
+    /// Index of the value of `slots[index]`; its flag is the next word.
+    pub(crate) fn slot_word(index: usize) -> usize {
+        Self::SLOTS + 2 * index
     }
 
-    /// Runs the loop natively and returns the bytecode offset to resume at.
+    /// Runs the native code and returns the index in `exits` of the exit it took.
     pub(crate) fn run(&self, scratch: &mut [i64]) -> usize {
         assert!(scratch.len() >= self.scratch_len(), "jit scratch too small");
-        // SAFETY: `func` was generated by `Translator`, whose only memory accesses are loads and
-        // stores at constant offsets below `scratch_len()` words from this pointer.
-        #[expect(unsafe_code)]
-        let resume = unsafe { (self.func)(scratch.as_mut_ptr()) };
-        usize::try_from(resume).expect("jit returned a negative resume offset")
+        // SAFETY: `func` was generated by this module, whose only memory accesses are loads and
+        // stores at constant offsets below `scratch_len()` words from this pointer, and whose
+        // only calls out of generated code are `poll`, given the tracker address the VM stored in
+        // `scratch[TRACKER]`, and `seq_item`, given item addresses and counts the VM stored in
+        // `scratch`; the VM keeps both valid by not touching the heap until this returns.
+        let exit = unsafe { (self.func)(scratch.as_mut_ptr()) };
+        usize::try_from(exit).expect("jit returned a negative exit index")
     }
 }
 
-/// Compiles the loop whose `TryNative` instruction is at `header`, specialised to the types
-/// `observe` reports for its variables right now.
-pub(crate) fn compile(
-    code: &Code,
-    header: usize,
-    range_iterator: bool,
-    observe: impl Fn(SlotRef) -> Observed,
-) -> Option<CompiledLoop> {
-    let result = Cfg::discover(code, header).and_then(|cfg| {
-        if super::debug_enabled() {
-            eprintln!(
-                "jit: loop at {header}: slots {:?}, live-in {:#b}, leaders {:?}",
-                cfg.slots, cfg.live_in, cfg.leaders
-            );
-            for (ip, (ins, _)) in &cfg.instructions {
-                if *ins == Ins::Unsupported {
-                    let opcode = code.bytecode().get(*ip).and_then(|byte| Opcode::from_repr(*byte));
-                    eprintln!("jit:   {ip:4} Unsupported({opcode:?})");
-                } else {
-                    eprintln!("jit:   {ip:4} {ins:?}");
-                }
-            }
+/// Reports whether the time limit has passed; called by direct functions every
+/// [`POLL_INTERVAL`] calls and back-edges, since they never return to the interpreter's checks.
+///
+/// Returns non-zero to make native code bail, after which the interpreter's own check raises.
+extern "C" fn poll(tracker: *const ResourceTracker) -> i64 {
+    // SAFETY: native code passes `scratch[TRACKER]`, which the VM set to the address of its
+    // tracker immediately before calling `Compiled::run` and which outlives that call.
+    let tracker = unsafe { &*tracker };
+    i64::from(tracker.check_time().is_err())
+}
+
+/// Reads item `index` of a list or tuple for native code, which checks the returned
+/// [`type_tag`] against the type it was compiled for; negative indexes count from the end.
+///
+/// Returns -1 for an index out of range or an item native code cannot hold.
+extern "C" fn seq_item(items: *const Value, len: i64, index: i64, out: *mut i64) -> i64 {
+    let index = if index < 0 { index + len } else { index };
+    match usize::try_from(index) {
+        Ok(offset) if index < len => {
+            // SAFETY: `items` and `len` are a slice of a live list or tuple that the VM wrote to
+            // `scratch` before calling `Compiled::run`, and nothing changes the heap until that
+            // returns; `offset` is below `len`.
+            let item = unsafe { &*items.add(offset) };
+            let (ty, word) = match item {
+                Value::Int(value) => (Ty::Int, *value),
+                Value::Float(value) => (Ty::Float, value.to_bits().cast_signed()),
+                Value::Bool(value) => (Ty::Bool, i64::from(*value)),
+                Value::None => (Ty::None, 0),
+                _ => return -1,
+            };
+            // SAFETY: `out` is the address of `scratch[TEMP]`, which native code computed from
+            // the scratch pointer it was called with.
+            unsafe { *out = word };
+            type_tag(ty)
         }
-        if cfg.for_range && !range_iterator {
-            // Only `range` iterators can be advanced without the heap.
-            Err("for loop over something other than a range")
-        } else {
-            Translator::compile(&cfg, &observe)
+        _ => -1,
+    }
+}
+
+/// The value [`seq_item`] returns for an item of type `ty`.
+fn type_tag(ty: Ty) -> i64 {
+    match ty {
+        Ty::Int => 0,
+        Ty::Float => 1,
+        Ty::Bool => 2,
+        Ty::None => 3,
+    }
+}
+
+/// The host's Cranelift target, built once.
+fn host_isa() -> Result<OwnedTargetIsa, Reject> {
+    static ISA: OnceLock<Result<OwnedTargetIsa, Reject>> = OnceLock::new();
+    ISA.get_or_init(|| {
+        let mut flags = settings::builder();
+        for (name, value) in [
+            ("opt_level", "speed"),
+            ("use_colocated_libcalls", "false"),
+            ("is_pic", "false"),
+        ] {
+            flags.set(name, value).map_err(|_| "unsupported cranelift flag")?;
         }
-    });
+        cranelift_native::builder()
+            .map_err(|_| "host not supported by cranelift")?
+            .finish(settings::Flags::new(flags))
+            .map_err(|_| "cranelift target setup failed")
+    })
+    .clone()
+}
+
+/// Compiles native code for the `TryNative` instruction a request describes, specialised to the
+/// types its variables hold right now.
+pub(crate) fn compile(request: &Request<'_>) -> Option<Compiled> {
+    let mut hints = Hints::default();
+    let mut result = Err(RETRY);
+    for _ in 0..MAX_ATTEMPTS {
+        let (attempt, learned) = Unit::compile(request, hints);
+        hints = learned;
+        result = attempt;
+        if !matches!(result, Err(RETRY)) {
+            break;
+        }
+    }
+    let header = request.header;
     match result {
         Ok(compiled) => {
             if super::debug_enabled() {
-                eprintln!("jit: compiled loop at {header} ({} variables)", compiled.slots.len());
+                eprintln!(
+                    "jit: compiled {:?} at {header} ({} variables, {} exits)",
+                    request.kind,
+                    compiled.slots.len(),
+                    compiled.exits.len()
+                );
             }
             Some(compiled)
         }
         Err(reason) => {
             if super::debug_enabled() {
-                eprintln!("jit: rejected loop at {header}: {reason}");
+                eprintln!("jit: rejected {:?} at {header}: {reason}", request.kind);
             }
             None
         }
@@ -192,13 +384,15 @@ enum Compare {
     Le,
     Gt,
     Ge,
+    Is,
+    IsNot,
 }
 
 impl Compare {
     fn int_cc(self) -> IntCC {
         match self {
-            Self::Eq => IntCC::Equal,
-            Self::Ne => IntCC::NotEqual,
+            Self::Eq | Self::Is => IntCC::Equal,
+            Self::Ne | Self::IsNot => IntCC::NotEqual,
             Self::Lt => IntCC::SignedLessThan,
             Self::Le => IntCC::SignedLessThanOrEqual,
             Self::Gt => IntCC::SignedGreaterThan,
@@ -209,8 +403,8 @@ impl Compare {
     /// IEEE comparisons, which is what Python uses: every one but `!=` is false for NaN.
     fn float_cc(self) -> FloatCC {
         match self {
-            Self::Eq => FloatCC::Equal,
-            Self::Ne => FloatCC::NotEqual,
+            Self::Eq | Self::Is => FloatCC::Equal,
+            Self::Ne | Self::IsNot => FloatCC::NotEqual,
             Self::Lt => FloatCC::LessThan,
             Self::Le => FloatCC::LessThanOrEqual,
             Self::Gt => FloatCC::GreaterThan,
@@ -223,7 +417,7 @@ impl Compare {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Ins {
     Nop,
-    /// A `TryNative` hook: a no-op here, but never an offset to resume at.
+    /// A `TryNative` hook: a no-op here.
     Hook,
     Pop,
     Dup,
@@ -232,8 +426,21 @@ enum Ins {
     Int(i64),
     Float(f64),
     Bool(bool),
+    None,
     Load(SlotRef),
     Store(SlotRef),
+    /// `LoadGlobalCallable`: global slot and name.
+    Callable(u16, StringId),
+    /// `CallFunction` with this many positional arguments.
+    Call(usize),
+    BuildTuple(usize),
+    Unpack(usize),
+    GetIter,
+    Return,
+    /// `BinarySubscr`.
+    Subscript,
+    /// A call of the builtin `len` with one argument.
+    Len,
     Binary(Binary),
     Compare(Compare),
     Not,
@@ -248,7 +455,8 @@ enum Ins {
         keep: bool,
         target: usize,
     },
-    ForIter,
+    /// Push the iterator's next value, or pop it and jump when exhausted.
+    ForIter(usize),
     /// Anything else: native code leaves before it.
     Unsupported,
 }
@@ -278,12 +486,14 @@ fn decode(code: &Code, ip: usize) -> (Ins, usize) {
         Opcode::Rot3 => (Ins::Rot3, ip + 1),
         Opcode::LoadTrue => (Ins::Bool(true), ip + 1),
         Opcode::LoadFalse => (Ins::Bool(false), ip + 1),
+        Opcode::LoadNone => (Ins::None, ip + 1),
         Opcode::LoadSmallInt => (Ins::Int(i64::from(u8_at(ip + 1).cast_signed())), ip + 2),
         Opcode::LoadConst => {
             let ins = match code.constant(u16_at(ip + 1)) {
                 Value::Int(value) => Ins::Int(*value),
                 Value::Float(value) => Ins::Float(*value),
                 Value::Bool(value) => Ins::Bool(*value),
+                Value::None => Ins::None,
                 _ => Ins::Unsupported,
             };
             (ins, ip + 3)
@@ -298,6 +508,19 @@ fn decode(code: &Code, ip: usize) -> (Ins, usize) {
         Opcode::StoreLocalW => (Ins::Store(SlotRef::Local(u16_at(ip + 1))), ip + 3),
         Opcode::LoadGlobal => (Ins::Load(SlotRef::Global(u16_at(ip + 1))), ip + 3),
         Opcode::StoreGlobal => (Ins::Store(SlotRef::Global(u16_at(ip + 1))), ip + 3),
+        Opcode::LoadGlobalCallable => (
+            Ins::Callable(u16_at(ip + 1), StringId::from_index(u16_at(ip + 3))),
+            ip + 5,
+        ),
+        Opcode::CallFunction => (Ins::Call(usize::from(u8_at(ip + 1))), ip + 2),
+        Opcode::BuildTuple => (Ins::BuildTuple(usize::from(u16_at(ip + 1))), ip + 3),
+        Opcode::UnpackSequence => (Ins::Unpack(usize::from(u8_at(ip + 1))), ip + 2),
+        Opcode::GetIter => (Ins::GetIter, ip + 1),
+        Opcode::BinarySubscr => (Ins::Subscript, ip + 1),
+        Opcode::CallBuiltinFunction if (u8_at(ip + 1), u8_at(ip + 2)) == (BuiltinsFunctions::Len as u8, 1) => {
+            (Ins::Len, ip + 3)
+        }
+        Opcode::ReturnValue => (Ins::Return, ip + 1),
         Opcode::BinaryAdd | Opcode::InplaceAdd => (Ins::Binary(Binary::Add), ip + 1),
         Opcode::BinarySub | Opcode::InplaceSub => (Ins::Binary(Binary::Sub), ip + 1),
         Opcode::BinaryMul | Opcode::InplaceMul => (Ins::Binary(Binary::Mul), ip + 1),
@@ -315,6 +538,8 @@ fn decode(code: &Code, ip: usize) -> (Ins, usize) {
         Opcode::CompareLe => (Ins::Compare(Compare::Le), ip + 1),
         Opcode::CompareGt => (Ins::Compare(Compare::Gt), ip + 1),
         Opcode::CompareGe => (Ins::Compare(Compare::Ge), ip + 1),
+        Opcode::CompareIs => (Ins::Compare(Compare::Is), ip + 1),
+        Opcode::CompareIsNot => (Ins::Compare(Compare::IsNot), ip + 1),
         Opcode::UnaryNot => (Ins::Not, ip + 1),
         Opcode::UnaryNeg => (Ins::Neg, ip + 1),
         Opcode::UnaryPos => (Ins::Pos, ip + 1),
@@ -329,42 +554,46 @@ fn decode(code: &Code, ip: usize) -> (Ins, usize) {
             };
             (ins, ip + 3)
         }
-        Opcode::ForIter => (Ins::ForIter, ip + 3),
+        Opcode::ForIter => (Ins::ForIter(target()), ip + 3),
         _ => (Ins::Unsupported, ip),
     }
 }
 
-/// The instructions reachable from a loop header without passing an unsupported one.
+/// The instructions reachable from a start offset without passing an unsupported one.
 struct Cfg {
+    /// Where translation starts: a `TryNative` instruction, or offset 0 of a function.
     header: usize,
     /// Whether the header's first instruction is `ForIter`.
-    for_range: bool,
+    for_iter: bool,
     /// Reachable instructions by offset, each with the offset of its successor in address order.
     instructions: BTreeMap<usize, (Ins, usize)>,
     /// Offsets that start a basic block.
     leaders: BTreeSet<usize>,
-    /// Every variable the region loads or stores; a variable's index here is its scratch index.
+    /// Every variable the code loads or stores; a region's index here is its scratch index.
     slots: Vec<SlotRef>,
-    /// Bit `i` set when `slots[i]` may be loaded before the region stores it.
+    /// Bit `i` set when `slots[i]` may be loaded before the code stores it.
     live_in: u64,
+    /// Whether some path jumps back to the header.
+    loops_to_header: bool,
+    /// Whether the code holds a call or a backward jump, the work worth compiling a function for.
+    calls_or_loops: bool,
 }
 
 impl Cfg {
     /// Explores the bytecode from `header`, tracking per instruction which variables may still
-    /// hold their value from before the region was entered.
+    /// hold their value from before the code was entered.
     fn discover(code: &Code, header: usize) -> Result<Self, Reject> {
-        let (hook, body) = decode(code, header);
-        if hook != Ins::Hook {
-            return Err("no TryNative at the header");
-        }
-        let for_range = decode(code, body).0 == Ins::ForIter;
+        let (first, next) = decode(code, header);
+        let body = if first == Ins::Hook { next } else { header };
         let mut cfg = Self {
             header,
-            for_range,
+            for_iter: matches!(decode(code, body).0, Ins::ForIter(_)),
             instructions: BTreeMap::new(),
             leaders: BTreeSet::from([header]),
             slots: Vec::new(),
             live_in: 0,
+            loops_to_header: false,
+            calls_or_loops: false,
         };
         // Per offset, the variables that may be unwritten there; absent means not reached yet.
         let mut unwritten: BTreeMap<usize, u64> = BTreeMap::new();
@@ -376,23 +605,25 @@ impl Cfg {
                 None => incoming,
             };
             unwritten.insert(ip, mask);
-            let (mut ins, next) = decode(code, ip);
-            // Only the loop's own `ForIter` has a known iterator below it.
-            if ins == Ins::ForIter && ip != body {
-                ins = Ins::Unsupported;
-            }
+            let (ins, next) = decode(code, ip);
             cfg.instructions.insert(ip, (ins, next));
             if cfg.instructions.len() > MAX_INSTRUCTIONS {
-                return Err("region too large");
+                return Err("too many instructions");
             }
             match ins {
-                Ins::Unsupported => {}
+                Ins::Unsupported | Ins::Return => {}
                 Ins::Jump(target) => {
+                    cfg.loops_to_header |= target == header;
+                    cfg.calls_or_loops |= target <= ip;
                     cfg.leaders.insert(target);
                     worklist.push((target, mask));
                 }
                 Ins::JumpIf { target, .. } => {
                     cfg.leaders.extend([target, next]);
+                    worklist.extend([(target, mask), (next, mask)]);
+                }
+                Ins::ForIter(target) => {
+                    cfg.leaders.insert(target);
                     worklist.extend([(target, mask), (next, mask)]);
                 }
                 Ins::Load(slot) => {
@@ -403,7 +634,10 @@ impl Cfg {
                     mask &= !(1 << cfg.slot_index(slot)?);
                     worklist.push((next, mask));
                 }
-                _ => worklist.push((next, mask)),
+                _ => {
+                    cfg.calls_or_loops |= matches!(ins, Ins::Call(_));
+                    worklist.push((next, mask));
+                }
             }
         }
         Ok(cfg)
@@ -421,101 +655,262 @@ impl Cfg {
     }
 }
 
-/// An operand-stack entry during translation.
-#[derive(Debug, Clone, Copy)]
-enum StackValue {
-    /// The `for` loop's range iterator, which stays on the interpreter's stack.
-    Iter,
-    Value(Ty, Ssa),
+/// What a `LoadGlobalCallable` pushed, when native code knows how to call it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Callee {
+    Function(FunctionId),
+    Range,
+    Len,
 }
 
-/// The type of an operand-stack entry, for comparing the stacks of a block's predecessors.
+/// An operand-stack entry during translation.
+#[derive(Debug, Clone)]
+enum StackValue {
+    /// The region's `for` iterator, which stays on the interpreter's stack.
+    Iter,
+    Value(Ty, Ssa),
+    /// A `range` iterator that exists only as these three values.
+    RangeIter {
+        next: Ssa,
+        step: Ssa,
+        remaining: Ssa,
+    },
+    /// A `range` that exists only as these three values.
+    Range {
+        start: Ssa,
+        stop: Ssa,
+        step: Ssa,
+    },
+    /// The callee of a call being assembled, loaded from this global slot.
+    Callable(Callee, u16),
+    /// A tuple that exists only as its items.
+    Tuple(Rc<[Self]>),
+    /// The list or tuple in this entry of the unit's slots.
+    Sequence(usize),
+}
+
+/// The shape of an operand-stack entry, which every predecessor of a block must agree on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StackTy {
     Iter,
     Value(Ty),
+    RangeIter,
+    Callable(Callee, u16),
+    Sequence(usize),
 }
 
-/// Translation state at one point of a live block.
-#[derive(Debug, Clone)]
-struct State {
-    stack: Vec<StackValue>,
-    /// Offset of the last instruction boundary where the operand stack was as at region entry.
-    last_safe: Option<usize>,
-    /// Whether a variable or the iterator changed since `last_safe`, so resuming there is wrong.
-    dirty: bool,
-}
-
-/// What every predecessor of a block must agree on.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct EdgeState {
-    stack: Vec<StackTy>,
-    last_safe: Option<usize>,
-    dirty: bool,
-}
-
-/// How a region variable is held in native code.
+/// How a variable is held in native code.
 #[derive(Debug, Clone, Copy)]
 struct SlotVar {
     ty: Ty,
     value: Variable,
-    /// Run-time "was assigned" flag of a variable that is not live-in.
+    /// Run-time "was assigned" flag, for a variable not known to be assigned at entry.
     flag: Option<Variable>,
 }
 
-struct Translator<'a, 'f> {
-    cfg: &'a Cfg,
-    fb: FunctionBuilder<'f>,
-    scratch: Ssa,
-    exit_block: Block,
-    /// Bytecode offset the exit block returns.
-    exit_ip: Variable,
-    fuel: Variable,
-    iter_next: Variable,
-    iter_remaining: Variable,
-    iter_step: Variable,
-    /// Indexed like `cfg.slots`; `None` for a variable native code cannot hold (yet).
-    slot_vars: Vec<Option<SlotVar>>,
-    stored: Vec<bool>,
-    /// Variables known to be assigned at this point of the current block.
-    assigned_here: u64,
-    blocks: BTreeMap<usize, Block>,
-    edges: BTreeMap<usize, EdgeState>,
-    /// Leaders whose block has been translated, so a backward jump may target them.
-    translated: BTreeSet<usize>,
-    /// Variables carrying operand-stack entries across block boundaries, by depth and type.
-    stack_vars: Vec<(usize, Ty, Variable)>,
-    /// `None` in dead code, between an unconditional exit or jump and the next reached leader.
-    state: Option<State>,
+/// A Python function compiled for native callers with these argument types.
+#[derive(Debug, Clone, Copy)]
+struct Direct {
+    id: FuncId,
+    ret: Ty,
 }
 
-impl Translator<'_, '_> {
-    fn compile(cfg: &Cfg, observe: &impl Fn(SlotRef) -> Observed) -> Result<CompiledLoop, Reject> {
-        let mut flags = settings::builder();
-        for (name, value) in [
-            ("opt_level", "speed"),
-            ("use_colocated_libcalls", "false"),
-            ("is_pic", "false"),
-        ] {
-            flags.set(name, value).map_err(|_| "unsupported cranelift flag")?;
+type DirectKey = (FunctionId, Vec<Ty>);
+
+/// What failed attempts at a unit learned, so the next attempt does not repeat them.
+#[derive(Default)]
+struct Hints {
+    /// Return types seen, for calls translated before any return of their callee.
+    returns: HashMap<DirectKey, Ty>,
+    /// Functions that cannot be compiled, which callers leave to the interpreter.
+    rejected: HashMap<DirectKey, Reject>,
+}
+
+/// One compile: the module, the slots its code reads from `scratch`, and its exits.
+struct Unit<'a> {
+    request: &'a Request<'a>,
+    module: JITModule,
+    slots: Vec<SlotInfo>,
+    /// How many of `slots` belong to the region and are loaded into registers at entry.
+    region_slots: usize,
+    exits: Vec<Exit>,
+    direct: HashMap<DirectKey, Direct>,
+    hints: Hints,
+}
+
+impl<'a> Unit<'a> {
+    /// Makes one attempt at the request, returning the hints for the next one with the result.
+    fn compile(request: &'a Request<'a>, hints: Hints) -> (Result<Compiled, Reject>, Hints) {
+        let (isa, cfg) = match (host_isa(), Self::discover(request)) {
+            (Ok(isa), Ok(cfg)) => (isa, cfg),
+            (Err(reason), _) | (_, Err(reason)) => return (Err(reason), hints),
+        };
+        let module = JITModule::new(JITBuilder::with_isa(isa, default_libcall_names()));
+        let mut unit = Unit {
+            request,
+            module,
+            slots: Vec::new(),
+            region_slots: 0,
+            exits: Vec::new(),
+            direct: HashMap::new(),
+            hints,
+        };
+        let iterator = if request.kind == Kind::Loop && cfg.for_iter {
+            request.iterator
+        } else {
+            Iterating::Other
+        };
+        match unit.entry(cfg) {
+            Ok(func) => {
+                let compiled = Compiled {
+                    func,
+                    slots: unit.slots,
+                    exits: unit.exits,
+                    iterator,
+                    function_entry: matches!(request.kind, Kind::Function(_)),
+                    module: Some(unit.module),
+                };
+                (Ok(compiled), unit.hints)
+            }
+            Err(reason) => (Err(reason), unit.hints),
         }
-        let isa = cranelift_native::builder()
-            .map_err(|_| "host not supported by cranelift")?
-            .finish(settings::Flags::new(flags))
-            .map_err(|_| "cranelift target setup failed")?;
-        let mut module = JITModule::new(JITBuilder::with_isa(isa, default_libcall_names()));
-        let pointer = module.target_config().pointer_type();
-        if pointer != I64 {
+    }
+
+    /// Explores the request's bytecode and rejects what cannot pay for a Cranelift compile.
+    fn discover(request: &Request<'_>) -> Result<Cfg, Reject> {
+        let cfg = Cfg::discover(request.code, request.header)?;
+        if super::debug_enabled() {
+            eprintln!(
+                "jit: {:?} at {}: slots {:?}, live-in {:#b}",
+                request.kind, request.header, cfg.slots, cfg.live_in
+            );
+            for (ip, (ins, _)) in &cfg.instructions {
+                let opcode = request
+                    .code
+                    .bytecode()
+                    .get(*ip)
+                    .and_then(|byte| Opcode::from_repr(*byte));
+                eprintln!("jit:   {ip:4} {ins:?} ({opcode:?})");
+            }
+        }
+        match request.kind {
+            Kind::Loop if !cfg.loops_to_header => Err("no path back to the loop header"),
+            Kind::Loop if cfg.for_iter && matches!(request.iterator, Iterating::Other | Iterating::Sequence(None)) => {
+                Err("for loop over something native code cannot iterate")
+            }
+            Kind::Function(_) if !cfg.calls_or_loops => Err("function has no call or loop"),
+            _ => Ok(cfg),
+        }
+    }
+
+    /// Defines the function the VM calls and everything it calls, and returns its address.
+    fn entry(&mut self, cfg: Cfg) -> Result<unsafe extern "C" fn(*mut i64) -> i64, Reject> {
+        if self.module.target_config().pointer_type() != I64 {
             return Err("only 64-bit hosts are supported");
         }
-
-        let mut ctx = module.make_context();
-        ctx.func.signature.params.push(AbiParam::new(pointer));
+        let mut ctx = self.module.make_context();
+        ctx.func.signature.params.push(AbiParam::new(I64));
         ctx.func.signature.returns.push(AbiParam::new(I64));
-        let func_id = module
-            .declare_function("loop", Linkage::Local, &ctx.func.signature)
+        let entry = self
+            .module
+            .declare_function("entry", Linkage::Local, &ctx.func.signature)
             .map_err(|_| "cranelift declare failed")?;
-        ctx.func.name = UserFuncName::user(0, func_id.as_u32());
+        ctx.func.name = UserFuncName::user(0, entry.as_u32());
+        match self.request.kind {
+            Kind::Loop => self.region(&mut ctx, cfg)?,
+            Kind::Function(function) => self.function_entry(&mut ctx, function, &cfg)?,
+        }
+        self.define(entry, &mut ctx)?;
+        self.module
+            .finalize_definitions()
+            .map_err(|_| "cranelift finalize failed")?;
+        let pointer = self.module.get_finalized_function(entry);
+        // SAFETY: `pointer` is the entry of the function defined above, whose Cranelift signature
+        // is one pointer argument and one `i64` result in the platform C calling convention.
+        Ok(unsafe { mem::transmute::<*const u8, unsafe extern "C" fn(*mut i64) -> i64>(pointer) })
+    }
+
+    fn define(&mut self, id: FuncId, ctx: &mut Context) -> Result<(), Reject> {
+        if super::debug_enabled() {
+            eprintln!("{}", ctx.func.display());
+        }
+        self.module
+            .define_function(id, ctx)
+            .map_err(|_| "cranelift codegen failed")
+    }
+
+    /// Translates a loop region into the entry function.
+    fn region(&mut self, ctx: &mut Context, cfg: Cfg) -> Result<(), Reject> {
+        let observe = self.request.observe;
+        for (index, slot) in cfg.slots.iter().enumerate() {
+            // Only a typed live-in variable is known at entry; the rest take their first store's type.
+            let live_in = cfg.live_in & (1 << index) != 0;
+            let (kind, elem) = match observe(Query::Slot(*slot)) {
+                Observed::Typed(ty) if live_in => (SlotKind::Typed(ty), None),
+                Observed::Sequence(elem) if live_in => (SlotKind::Sequence, elem),
+                _ => (SlotKind::Pending, None),
+            };
+            self.slots.push(SlotInfo {
+                slot: *slot,
+                kind,
+                live_in: live_in && kind != SlotKind::Pending,
+                stored: false,
+                pinned: false,
+                elem,
+            });
+        }
+        self.region_slots = cfg.slots.len();
+        let mut builder_ctx = FunctionBuilderContext::new();
+        let fb = FunctionBuilder::new(&mut ctx.func, &mut builder_ctx);
+        let mode = Mode::Region {
+            iterator: if cfg.for_iter {
+                self.request.iterator
+            } else {
+                Iterating::Other
+            },
+            live_in: cfg.live_in,
+        };
+        let translator = Translator::new(self, fb, cfg, mode);
+        let back_edges = translator.translate()?;
+        if back_edges == 0 {
+            Err("no iteration can complete natively")
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Fills the entry function for a call of `function`: run its direct form on the frame's
+    /// arguments, then leave at a `ReturnValue` with the result, or at the body's start if it bailed.
+    fn function_entry(&mut self, ctx: &mut Context, function: FunctionId, cfg: &Cfg) -> Result<(), Reject> {
+        let request = self.request;
+        let Some(ExactPositionalCall::Sync(params)) = request.interns.get_function(function).exact_positional_call()
+        else {
+            return Err("function needs argument binding");
+        };
+        let mut types = Vec::with_capacity(params);
+        for index in 0..params {
+            let slot = SlotRef::Local(u16::try_from(index).map_err(|_| "too many parameters")?);
+            let Observed::Typed(ty) = (request.observe)(Query::Slot(slot)) else {
+                return Err("argument is not an int, float, bool or None");
+            };
+            types.push(ty);
+            self.slots.push(SlotInfo {
+                slot,
+                kind: SlotKind::Typed(ty),
+                live_in: true,
+                stored: false,
+                pinned: false,
+                elem: None,
+            });
+        }
+        let direct = self.direct(function, &types)?;
+        let (_, body) = decode(request.code, request.header);
+        let returns = cfg
+            .instructions
+            .iter()
+            .find(|(_, (ins, _))| *ins == Ins::Return)
+            .map(|(ip, _)| *ip)
+            .ok_or("function has no reachable return")?;
 
         let mut builder_ctx = FunctionBuilderContext::new();
         let mut fb = FunctionBuilder::new(&mut ctx.func, &mut builder_ctx);
@@ -523,212 +918,384 @@ impl Translator<'_, '_> {
         fb.append_block_params_for_function_params(entry);
         fb.switch_to_block(entry);
         let scratch = fb.block_params(entry)[0];
-        let exit_block = fb.create_block();
-        fb.set_cold_block(exit_block);
+        let depth = fb.ins().iconst(I64, 1);
+        let mut args = vec![scratch, depth];
+        for (index, ty) in types.iter().enumerate() {
+            let word = Compiled::slot_word(index);
+            args.push(load_word(&mut fb, scratch, *ty, word));
+        }
+        let callee = self.module.declare_func_in_func(direct.id, fb.func);
+        let call = fb.ins().call(callee, &args);
+        let (status, value) = (fb.inst_results(call)[0], fb.inst_results(call)[1]);
+        let bailed = fb.create_block();
+        let returned = fb.create_block();
+        fb.ins().brif(status, bailed, &[], returned, &[]);
 
-        let mut translator = Translator {
-            cfg,
-            exit_ip: fb.declare_var(I64),
+        // Exit `BAIL_EXIT`: nothing happened, so the interpreter runs the body from its start.
+        fb.switch_to_block(bailed);
+        self.exits.push(Exit {
+            resume: body,
+            stack: Vec::new(),
+        });
+        let exit = fb.ins().iconst(I64, 0);
+        fb.ins().return_(&[exit]);
+
+        fb.switch_to_block(returned);
+        if direct.ret != Ty::None {
+            store_word(&mut fb, scratch, direct.ret, value, Compiled::EXIT_STACK);
+        }
+        self.exits.push(Exit {
+            resume: returns,
+            stack: vec![Materialize::Value(direct.ret)],
+        });
+        let exit = fb.ins().iconst(I64, 1);
+        fb.ins().return_(&[exit]);
+        fb.seal_all_blocks();
+        fb.finalize(self.module.target_config());
+        Ok(())
+    }
+
+    /// Returns the direct form of `function` for these argument types, translating it first if
+    /// this unit has not yet.
+    fn direct(&mut self, function: FunctionId, types: &[Ty]) -> Result<Direct, Reject> {
+        let key = (function, types.to_vec());
+        if let Some(direct) = self.direct.get(&key) {
+            return Ok(*direct);
+        }
+        if self.direct.len() >= MAX_DIRECT_FUNCTIONS {
+            return Err("too many functions in one unit");
+        }
+        if let Some(reason) = self.hints.rejected.get(&key) {
+            return Err(reason);
+        }
+        let python = self.request.interns.get_function(function);
+        if python.exact_positional_call() != Some(ExactPositionalCall::Sync(types.len())) {
+            return Err("call needs argument binding");
+        }
+        let cfg = Cfg::discover(&python.code, 0)?;
+        // A recursive call is translated before the function's returns: guess, and retry the
+        // whole unit if a return disagrees.
+        let ret = self.hints.returns.get(&key).copied().unwrap_or(Ty::Int);
+        let mut signature = self.module.make_signature();
+        signature.params.extend([AbiParam::new(I64), AbiParam::new(I64)]);
+        signature
+            .params
+            .extend(types.iter().map(|ty| AbiParam::new(cranelift_type(*ty))));
+        signature
+            .returns
+            .extend([AbiParam::new(I64), AbiParam::new(cranelift_type(ret))]);
+        let name = format!("f{}_{}", function.index(), self.direct.len());
+        let id = self
+            .module
+            .declare_function(&name, Linkage::Local, &signature)
+            .map_err(|_| "cranelift declare failed")?;
+        let direct = Direct { id, ret };
+        self.direct.insert(key.clone(), direct);
+
+        let mut ctx = self.module.make_context();
+        ctx.func.signature = signature;
+        ctx.func.name = UserFuncName::user(0, id.as_u32());
+        let mut builder_ctx = FunctionBuilderContext::new();
+        let fb = FunctionBuilder::new(&mut ctx.func, &mut builder_ctx);
+        let mode = Mode::Direct {
+            key: key.clone(),
+            ret,
+            params: types.to_vec(),
+        };
+        let translated = Translator::new(self, fb, cfg, mode).translate();
+        match translated.and_then(|_| self.define(id, &mut ctx)) {
+            Ok(()) => Ok(direct),
+            Err(RETRY) => Err(RETRY),
+            // Other functions may already call the declaration: start the unit again without it.
+            Err(reason) => {
+                self.hints.rejected.insert(key, reason);
+                Err(RETRY)
+            }
+        }
+    }
+
+    /// Returns the scratch index of a global that native code requires to be `kind` at entry.
+    ///
+    /// `None` when the unit already treats the slot differently, or holds it in a register.
+    fn guarded_global(&mut self, slot: u16, kind: SlotKind, pin: bool) -> Option<usize> {
+        let slot = SlotRef::Global(slot);
+        if let Some(index) = self.slots.iter().position(|info| info.slot == slot) {
+            let info = &mut self.slots[index];
+            let usable = info.kind == kind && info.live_in && !(pin && info.stored);
+            info.pinned |= pin && usable;
+            usable.then_some(index)
+        } else {
+            self.slots.push(SlotInfo {
+                slot,
+                kind,
+                live_in: true,
+                stored: false,
+                pinned: pin,
+                elem: None,
+            });
+            Some(self.slots.len() - 1)
+        }
+    }
+}
+
+/// Which kind of function a [`Translator`] is filling.
+#[derive(Debug, Clone)]
+enum Mode {
+    /// A loop region entered from the VM, with exits.
+    Region {
+        /// What the loop's iterator, on the interpreter's stack below everything else, iterates.
+        iterator: Iterating,
+        /// Bit per region slot: may be read before the region writes it.
+        live_in: u64,
+    },
+    /// A whole Python function called from native code, which bails instead of exiting.
+    Direct { key: DirectKey, ret: Ty, params: Vec<Ty> },
+}
+
+struct Translator<'u, 'a, 'f> {
+    unit: &'u mut Unit<'a>,
+    fb: FunctionBuilder<'f>,
+    cfg: Cfg,
+    mode: Mode,
+    scratch: Ssa,
+    /// Native call depth of this function; the constant 0 in a region.
+    depth: Ssa,
+    /// Region: the block that copies registers back to `scratch`. Direct: the bail block.
+    leave_block: Block,
+    /// Region only: index of the exit the shared exit block returns.
+    exit_index: Variable,
+    fuel: Variable,
+    iter_next: Variable,
+    iter_remaining: Variable,
+    iter_step: Variable,
+    slot_vars: HashMap<SlotRef, SlotVar>,
+    /// Variables known to be assigned at this point of the current block.
+    assigned_here: HashSet<SlotRef>,
+    blocks: BTreeMap<usize, Block>,
+    edges: BTreeMap<usize, Vec<StackTy>>,
+    /// Leaders whose block has been translated, so a backward jump may target them.
+    translated: BTreeSet<usize>,
+    /// Variables carrying operand-stack entries across block boundaries, by depth and role.
+    stack_vars: HashMap<(usize, u8), Variable>,
+    /// `None` in dead code, between an unconditional exit or jump and the next reached leader.
+    stack: Option<Vec<StackValue>>,
+    /// Offset and operand stack at the start of the instruction being translated, which is
+    /// where a guard inside it resumes.
+    ins_ip: usize,
+    ins_stack: Vec<StackValue>,
+    /// Back-edges to the header translated so far.
+    back_edges: usize,
+}
+
+impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
+    fn new(unit: &'u mut Unit<'a>, mut fb: FunctionBuilder<'f>, cfg: Cfg, mode: Mode) -> Self {
+        let entry = fb.create_block();
+        fb.append_block_params_for_function_params(entry);
+        fb.switch_to_block(entry);
+        let scratch = fb.block_params(entry)[0];
+        let depth = match mode {
+            Mode::Region { .. } => fb.ins().iconst(I64, 0),
+            Mode::Direct { .. } => fb.block_params(entry)[1],
+        };
+        let leave_block = fb.create_block();
+        fb.set_cold_block(leave_block);
+        Self {
+            unit,
+            exit_index: fb.declare_var(I64),
             fuel: fb.declare_var(I64),
             iter_next: fb.declare_var(I64),
             iter_remaining: fb.declare_var(I64),
             iter_step: fb.declare_var(I64),
             fb,
+            cfg,
+            mode,
             scratch,
-            exit_block,
-            slot_vars: vec![None; cfg.slots.len()],
-            stored: vec![false; cfg.slots.len()],
-            assigned_here: 0,
+            depth,
+            leave_block,
+            slot_vars: HashMap::new(),
+            assigned_here: HashSet::new(),
             blocks: BTreeMap::new(),
             edges: BTreeMap::new(),
             translated: BTreeSet::new(),
-            stack_vars: Vec::new(),
-            state: None,
-        };
-        translator.prologue(observe)?;
-        translator.body()?;
-        let slots = translator.epilogue();
-        translator.fb.seal_all_blocks();
-        translator.fb.finalize(module.target_config());
-
-        if super::debug_enabled() {
-            eprintln!("{}", ctx.func.display());
+            stack_vars: HashMap::new(),
+            stack: None,
+            ins_ip: 0,
+            ins_stack: Vec::new(),
+            back_edges: 0,
         }
-        module
-            .define_function(func_id, &mut ctx)
-            .map_err(|_| "cranelift codegen failed")?;
-        module.finalize_definitions().map_err(|_| "cranelift finalize failed")?;
-        let pointer = module.get_finalized_function(func_id);
-        // SAFETY: `pointer` is the entry of the function defined above, whose Cranelift signature
-        // is one pointer argument and one `i64` result in the platform C calling convention.
-        #[expect(unsafe_code)]
-        let func = unsafe { mem::transmute::<*const u8, unsafe extern "C" fn(*mut i64) -> i64>(pointer) };
-        Ok(CompiledLoop {
-            func,
-            slots,
-            for_range: cfg.for_range,
-            module: Some(module),
-        })
     }
 
-    /// Fills the entry block: copies the fuel, iterator state and live-in variables out of
-    /// `scratch`, then enters the loop header.
-    fn prologue(&mut self, observe: &impl Fn(SlotRef) -> Observed) -> Result<(), Reject> {
-        for (var, index) in [
-            (self.fuel, CompiledLoop::FUEL),
-            (self.iter_next, CompiledLoop::ITER_NEXT),
-            (self.iter_remaining, CompiledLoop::ITER_REMAINING),
-            (self.iter_step, CompiledLoop::ITER_STEP),
-        ] {
-            let value = self.load_scratch(I64, index);
-            self.fb.def_var(var, value);
-        }
-        for (index, slot) in self.cfg.slots.iter().enumerate() {
-            if self.cfg.live_in & (1 << index) != 0
-                && let Observed::Typed(ty) = observe(*slot)
-            {
-                let value = match ty {
-                    Ty::Int => self.load_scratch(I64, CompiledLoop::SLOTS + index),
-                    Ty::Float => self.load_scratch(F64, CompiledLoop::SLOTS + index),
-                    Ty::Bool => {
-                        let word = self.load_scratch(I64, CompiledLoop::SLOTS + index);
-                        self.fb.ins().ireduce(I8, word)
+    /// Fills the function and returns how many back-edges to the header it holds.
+    fn translate(mut self) -> Result<usize, Reject> {
+        self.prologue()?;
+        self.body()?;
+        self.epilogue();
+        self.fb.seal_all_blocks();
+        let config = self.unit.module.target_config();
+        self.fb.finalize(config);
+        Ok(self.back_edges)
+    }
+
+    /// Fills the entry block, then enters the header.
+    fn prologue(&mut self) -> Result<(), Reject> {
+        let stack = match self.mode.clone() {
+            Mode::Region { iterator, .. } => {
+                for (var, index) in [
+                    (self.fuel, Compiled::FUEL),
+                    (self.iter_next, Compiled::ITER_NEXT),
+                    (self.iter_remaining, Compiled::ITER_REMAINING),
+                    (self.iter_step, Compiled::ITER_STEP),
+                ] {
+                    let value = load_word(&mut self.fb, self.scratch, Ty::Int, index);
+                    self.fb.def_var(var, value);
+                }
+                for index in 0..self.unit.region_slots {
+                    let info = self.unit.slots[index];
+                    if let (true, SlotKind::Typed(ty)) = (info.live_in, info.kind) {
+                        let value = load_word(&mut self.fb, self.scratch, ty, Compiled::slot_word(index));
+                        let var = self.fb.declare_var(cranelift_type(ty));
+                        self.fb.def_var(var, value);
+                        self.slot_vars.insert(
+                            info.slot,
+                            SlotVar {
+                                ty,
+                                value: var,
+                                flag: None,
+                            },
+                        );
                     }
-                };
-                let var = self.fb.declare_var(cranelift_type(ty));
-                self.fb.def_var(var, value);
-                self.slot_vars[index] = Some(SlotVar {
-                    ty,
-                    value: var,
-                    flag: None,
-                });
+                }
+                if iterator == Iterating::Other {
+                    Vec::new()
+                } else {
+                    vec![StackValue::Iter]
+                }
             }
-        }
-        let stack = if self.cfg.for_range {
-            vec![StackValue::Iter]
-        } else {
-            Vec::new()
+            Mode::Direct { params, .. } => {
+                let entry = self.fb.current_block().expect("prologue runs in the entry block");
+                for (index, ty) in params.iter().enumerate() {
+                    let value = self.fb.block_params(entry)[2 + index];
+                    let var = self.fb.declare_var(cranelift_type(*ty));
+                    self.fb.def_var(var, value);
+                    let slot = SlotRef::Local(u16::try_from(index).map_err(|_| "too many parameters")?);
+                    self.slot_vars.insert(
+                        slot,
+                        SlotVar {
+                            ty: *ty,
+                            value: var,
+                            flag: None,
+                        },
+                    );
+                }
+                // Bail rather than recurse past the limit; the interpreter raises RecursionError.
+                let limit = load_word(&mut self.fb, self.scratch, Ty::Int, Compiled::DEPTH_LIMIT);
+                let too_deep = self.fb.ins().icmp(IntCC::SignedGreaterThanOrEqual, self.depth, limit);
+                self.branch_to_leave(too_deep);
+                self.poll();
+                Vec::new()
+            }
         };
-        self.state = Some(State {
-            stack,
-            last_safe: None,
-            dirty: false,
-        });
-        // The region may hold code at lower addresses than its header (an enclosing loop),
-        // so enter the header explicitly rather than falling into the first block.
+        // The code may hold instructions at lower addresses than its header (an enclosing
+        // loop), so enter the header explicitly rather than falling into the first block.
+        self.stack = Some(stack);
         let header = self.edge(self.cfg.header)?;
         self.fb.ins().jump(header, &[]);
-        self.state = None;
+        self.stack = None;
         Ok(())
     }
 
     /// Translates every reachable instruction once, in address order.
     fn body(&mut self) -> Result<(), Reject> {
-        let cfg = self.cfg;
-        for (&ip, &(ins, next)) in &cfg.instructions {
-            if cfg.leaders.contains(&ip) {
+        let instructions: Vec<_> = self.cfg.instructions.iter().map(|(ip, ins)| (*ip, *ins)).collect();
+        for (ip, (ins, next)) in instructions {
+            if self.cfg.leaders.contains(&ip) {
                 self.start_block(ip)?;
             }
-            let Some(state) = &mut self.state else { continue };
-            if ins != Ins::Hook && state.stack.len() == usize::from(cfg.for_range) {
-                state.last_safe = Some(ip);
-                state.dirty = false;
-            }
+            let Some(stack) = &self.stack else { continue };
+            self.ins_ip = ip;
+            self.ins_stack.clone_from(stack);
             self.instruction(ip, ins, next)?;
             // Falling off the reachable instructions can only follow an exit or a jump.
-            if self.state.is_some() && !cfg.instructions.contains_key(&next) {
-                return Err("control falls out of the region");
+            if self.stack.is_some() && !self.cfg.instructions.contains_key(&next) {
+                return Err("control falls out of the translated code");
             }
         }
-        if self.state.is_some() {
-            Err("region does not end in an exit")
+        if self.stack.is_some() {
+            Err("code does not end in an exit")
         } else {
             Ok(())
         }
     }
 
-    /// Fills the shared exit block, which copies everything native code changed back to
-    /// `scratch`, and returns the variables the VM must move in and out.
-    fn epilogue(&mut self) -> Vec<SlotInfo> {
-        self.fb.switch_to_block(self.exit_block);
-        for (var, index) in [
-            (self.fuel, CompiledLoop::FUEL),
-            (self.iter_next, CompiledLoop::ITER_NEXT),
-            (self.iter_remaining, CompiledLoop::ITER_REMAINING),
-        ] {
-            let value = self.fb.use_var(var);
-            self.store_scratch(value, index);
-        }
-        let count = self.cfg.slots.len();
-        let mut slots = Vec::new();
-        for index in 0..count {
-            // A variable native code never held needs no place in the VM's copy loops, but
-            // keeps its scratch index so the offsets baked into the code stay valid.
-            let info = match self.slot_vars[index] {
-                Some(var) => {
-                    if self.stored[index] {
+    /// Fills the block every exit or bail goes through.
+    fn epilogue(&mut self) {
+        self.fb.switch_to_block(self.leave_block);
+        match &self.mode {
+            Mode::Region { .. } => {
+                for (var, index) in [
+                    (self.fuel, Compiled::FUEL),
+                    (self.iter_next, Compiled::ITER_NEXT),
+                    (self.iter_remaining, Compiled::ITER_REMAINING),
+                ] {
+                    let value = self.fb.use_var(var);
+                    store_word(&mut self.fb, self.scratch, Ty::Int, value, index);
+                }
+                for index in 0..self.unit.region_slots {
+                    let info = self.unit.slots[index];
+                    if let (true, Some(var)) = (info.stored, self.slot_vars.get(&info.slot).copied()) {
+                        let word = Compiled::slot_word(index);
                         let value = self.fb.use_var(var.value);
-                        let word = if var.ty == Ty::Bool {
-                            self.fb.ins().uextend(I64, value)
-                        } else {
-                            value
-                        };
-                        self.store_scratch(word, CompiledLoop::SLOTS + index);
+                        store_word(&mut self.fb, self.scratch, var.ty, value, word);
                         if let Some(flag) = var.flag {
                             let flag = self.fb.use_var(flag);
-                            let word = self.fb.ins().uextend(I64, flag);
-                            self.store_scratch(word, CompiledLoop::SLOTS + count + index);
+                            store_word(&mut self.fb, self.scratch, Ty::Bool, flag, word + 1);
                         }
                     }
-                    SlotInfo {
-                        slot: self.cfg.slots[index],
-                        ty: var.ty,
-                        live_in: var.flag.is_none(),
-                        stored: self.stored[index],
-                    }
                 }
-                None => SlotInfo {
-                    slot: self.cfg.slots[index],
-                    ty: Ty::Int,
-                    live_in: false,
-                    stored: false,
-                },
-            };
-            slots.push(info);
+                let exit = self.fb.use_var(self.exit_index);
+                self.fb.ins().return_(&[exit]);
+            }
+            Mode::Direct { ret, .. } => {
+                let status = self.fb.ins().iconst(I64, 1);
+                let value = zero(&mut self.fb, *ret);
+                self.fb.ins().return_(&[status, value]);
+            }
         }
-        let resume = self.fb.use_var(self.exit_ip);
-        self.fb.ins().return_(&[resume]);
-        slots
     }
 
     /// Ends the current block, if live, with a jump to the leader at `ip`, then continues in
-    /// that leader's block with the state its predecessors agreed on.
+    /// that leader's block with the stack its predecessors agreed on.
     fn start_block(&mut self, ip: usize) -> Result<(), Reject> {
-        if self.state.is_some() {
+        if self.stack.is_some() {
             let block = self.edge(ip)?;
             self.fb.ins().jump(block, &[]);
         }
-        self.assigned_here = 0;
-        self.state = match self.edges.get(&ip).cloned() {
+        self.assigned_here.clear();
+        self.stack = match self.edges.get(&ip).cloned() {
             Some(edge) => {
                 let block = self.block(ip);
                 self.fb.switch_to_block(block);
                 self.translated.insert(ip);
-                let mut stack = Vec::with_capacity(edge.stack.len());
-                for (depth, ty) in edge.stack.iter().enumerate() {
-                    stack.push(match ty {
+                let mut stack = Vec::with_capacity(edge.len());
+                for (depth, ty) in edge.iter().enumerate() {
+                    stack.push(match *ty {
                         StackTy::Iter => StackValue::Iter,
+                        StackTy::Sequence(index) => StackValue::Sequence(index),
+                        StackTy::Callable(callee, slot) => StackValue::Callable(callee, slot),
                         StackTy::Value(ty) => {
-                            let var = self.stack_var(depth, *ty);
-                            StackValue::Value(*ty, self.fb.use_var(var))
+                            let var = self.stack_var(depth, 0, cranelift_type(ty));
+                            StackValue::Value(ty, self.fb.use_var(var))
+                        }
+                        StackTy::RangeIter => {
+                            let [next, step, remaining] = [1, 2, 3].map(|role| {
+                                let var = self.stack_var(depth, role, I64);
+                                self.fb.use_var(var)
+                            });
+                            StackValue::RangeIter { next, step, remaining }
                         }
                     });
                 }
-                Some(State {
-                    stack,
-                    last_safe: edge.last_safe,
-                    dirty: edge.dirty,
-                })
+                Some(stack)
             }
             // Only reachable through code the translator turned into an exit.
             None => None,
@@ -738,34 +1305,34 @@ impl Translator<'_, '_> {
 
     fn instruction(&mut self, ip: usize, ins: Ins, next: usize) -> Result<(), Reject> {
         match ins {
-            Ins::Nop | Ins::Hook | Ins::Pos => {
-                if ins == Ins::Pos && !matches!(self.top()?, StackValue::Value(Ty::Int | Ty::Float, _)) {
+            Ins::Nop | Ins::Hook => {}
+            Ins::Pos => {
+                if !matches!(self.top()?, StackValue::Value(Ty::Int | Ty::Float, _)) {
                     self.leave()?;
                 }
             }
             Ins::Pop => match self.top()? {
-                // `break` pops the iterator; the interpreter must do that.
+                // `break` pops the region's iterator; the interpreter must do that.
                 StackValue::Iter => self.leave()?,
-                StackValue::Value(..) => {
+                _ => {
                     self.pop()?;
                 }
             },
-            Ins::Dup => {
-                let top = self.top()?;
-                if matches!(top, StackValue::Iter) {
-                    self.leave()?;
-                } else {
-                    self.push(top);
-                }
-            }
+            Ins::Dup => match self.top()? {
+                top @ StackValue::Value(..) => self.push(top),
+                _ => self.leave()?,
+            },
             Ins::Rot2 | Ins::Rot3 => {
                 let count = if ins == Ins::Rot2 { 2 } else { 3 };
-                let stack = &mut self.live()?.stack;
+                let stack = self.live()?;
                 let start = stack.len().checked_sub(count).ok_or("stack underflow")?;
-                if stack[start..].iter().any(|value| matches!(value, StackValue::Iter)) {
-                    self.leave()?;
-                } else {
+                if stack[start..]
+                    .iter()
+                    .all(|value| matches!(value, StackValue::Value(..)))
+                {
                     stack[start..].rotate_right(1);
+                } else {
+                    self.leave()?;
                 }
             }
             Ins::Int(value) => {
@@ -780,26 +1347,62 @@ impl Translator<'_, '_> {
                 let value = self.fb.ins().iconst(I8, i64::from(value));
                 self.push(StackValue::Value(Ty::Bool, value));
             }
+            Ins::None => {
+                let value = zero(&mut self.fb, Ty::None);
+                self.push(StackValue::Value(Ty::None, value));
+            }
             Ins::Load(slot) => self.load(slot)?,
             Ins::Store(slot) => self.store(slot)?,
+            Ins::Callable(slot, name) => self.callable(slot, name)?,
+            Ins::Call(args) => self.call(args)?,
+            Ins::BuildTuple(count) => {
+                let stack = self.live()?;
+                let start = stack.len().checked_sub(count).ok_or("stack underflow")?;
+                if stack[start..]
+                    .iter()
+                    .all(|value| matches!(value, StackValue::Value(..)))
+                {
+                    let items: Rc<[StackValue]> = stack.drain(start..).collect();
+                    self.push(StackValue::Tuple(items));
+                } else {
+                    self.leave()?;
+                }
+            }
+            Ins::Unpack(count) => match self.top()? {
+                StackValue::Tuple(items) if items.len() == count => {
+                    self.pop()?;
+                    // The first item ends up on top.
+                    for item in items.iter().rev() {
+                        self.push(item.clone());
+                    }
+                }
+                _ => self.leave()?,
+            },
+            Ins::GetIter => self.get_iter()?,
+            Ins::Subscript => self.subscript()?,
+            Ins::Len => match self.top()? {
+                StackValue::Sequence(index) => {
+                    self.pop()?;
+                    let len = load_word(&mut self.fb, self.scratch, Ty::Int, Compiled::slot_word(index) + 1);
+                    self.push(StackValue::Value(Ty::Int, len));
+                }
+                _ => self.leave()?,
+            },
+            Ins::Return => self.return_value()?,
             Ins::Binary(op) => self.binary(op)?,
             Ins::Compare(op) => self.compare(op)?,
-            Ins::Not => match self.top()? {
-                StackValue::Iter => self.leave()?,
+            Ins::Not | Ins::ToBool => match self.top()? {
                 StackValue::Value(ty, value) => {
                     self.pop()?;
                     let truth = self.truth(ty, value);
-                    let negated = self.fb.ins().bxor_imm_s(truth, 1);
-                    self.push(StackValue::Value(Ty::Bool, negated));
+                    let result = if ins == Ins::Not {
+                        self.fb.ins().bxor_imm_s(truth, 1)
+                    } else {
+                        truth
+                    };
+                    self.push(StackValue::Value(Ty::Bool, result));
                 }
-            },
-            Ins::ToBool => match self.top()? {
-                StackValue::Iter => self.leave()?,
-                StackValue::Value(ty, value) => {
-                    self.pop()?;
-                    let truth = self.truth(ty, value);
-                    self.push(StackValue::Value(Ty::Bool, truth));
-                }
+                _ => self.leave()?,
             },
             Ins::Neg => match self.top()? {
                 StackValue::Value(Ty::Int, value) => {
@@ -827,24 +1430,54 @@ impl Translator<'_, '_> {
             },
             Ins::Jump(target) => self.jump(ip, target)?,
             Ins::JumpIf { when, keep, target } => self.jump_if(ip, when, keep, target, next)?,
-            Ins::ForIter => self.for_iter()?,
+            Ins::ForIter(target) => self.for_iter(target)?,
             Ins::Unsupported => self.leave()?,
         }
         Ok(())
     }
 
     fn load(&mut self, slot: SlotRef) -> Result<(), Reject> {
-        let index = self.slot_index(slot);
-        match self.slot_vars[index] {
+        if matches!(self.mode, Mode::Region { .. })
+            && let Some(index) = self.unit.slots[..self.unit.region_slots]
+                .iter()
+                .position(|info| info.slot == slot && info.kind == SlotKind::Sequence)
+        {
+            self.push(StackValue::Sequence(index));
+            return Ok(());
+        }
+        if let (Mode::Direct { .. }, SlotRef::Global(global)) = (&self.mode, slot) {
+            // A direct function has no entry of its own to copy globals in at, and cannot
+            // change them, so it reads the copy the VM checked and put in `scratch`.
+            return match (self.unit.request.observe)(Query::Slot(slot)) {
+                Observed::Typed(ty) => match self.unit.guarded_global(global, SlotKind::Typed(ty), true) {
+                    Some(index) => {
+                        let value = load_word(&mut self.fb, self.scratch, ty, Compiled::slot_word(index));
+                        self.push(StackValue::Value(ty, value));
+                        Ok(())
+                    }
+                    None => self.leave(),
+                },
+                Observed::Sequence(elem) => match self.unit.guarded_global(global, SlotKind::Sequence, true) {
+                    Some(index) => {
+                        self.unit.slots[index].elem = elem;
+                        self.push(StackValue::Sequence(index));
+                        Ok(())
+                    }
+                    None => self.leave(),
+                },
+                _ => self.leave(),
+            };
+        }
+        match self.slot_vars.get(&slot).copied() {
             Some(var) => {
                 if let Some(flag) = var.flag
-                    && self.assigned_here & (1 << index) == 0
+                    && !self.assigned_here.contains(&slot)
                 {
                     // Not assigned on this path: the interpreter raises the unbound-name error.
                     let flag = self.fb.use_var(flag);
                     let unassigned = self.fb.ins().icmp_imm_s(IntCC::Equal, flag, 0);
                     self.guard(unassigned)?;
-                    self.assigned_here |= 1 << index;
+                    self.assigned_here.insert(slot);
                 }
                 let value = self.fb.use_var(var.value);
                 self.push(StackValue::Value(var.ty, value));
@@ -855,24 +1488,44 @@ impl Translator<'_, '_> {
     }
 
     fn store(&mut self, slot: SlotRef) -> Result<(), Reject> {
-        let index = self.slot_index(slot);
         let StackValue::Value(ty, value) = self.top()? else {
             return self.leave();
         };
-        let var = match self.slot_vars[index] {
-            Some(var) => var,
-            // A live-in variable that held something else when the loop was compiled.
-            None if self.cfg.live_in & (1 << index) != 0 => return self.leave(),
-            // First store, in address order, of a variable the loop always writes before reading.
-            None => {
-                let var = SlotVar {
-                    ty,
-                    value: self.fb.declare_var(cranelift_type(ty)),
-                    flag: Some(self.fb.declare_var(I8)),
-                };
-                self.slot_vars[index] = Some(var);
-                var
+        // Where a region's slot lives in `scratch`; a direct function's locals are registers only.
+        let region_index = match (&self.mode, slot) {
+            (Mode::Direct { .. }, SlotRef::Global(_)) => return self.leave(),
+            (Mode::Direct { .. }, SlotRef::Local(_)) => None,
+            (Mode::Region { .. }, _) => {
+                let index = self.unit.slots[..self.unit.region_slots]
+                    .iter()
+                    .position(|info| info.slot == slot)
+                    .ok_or("store to a slot discovery missed")?;
+                let info = self.unit.slots[index];
+                // A direct function reads this slot from `scratch`, or the slot has a
+                // non-value guard (a function): the interpreter does the store.
+                if info.pinned || !matches!(info.kind, SlotKind::Pending | SlotKind::Typed(_)) {
+                    return self.leave();
+                }
+                Some(index)
             }
+        };
+        let var = if let Some(var) = self.slot_vars.get(&slot).copied() {
+            var
+        } else {
+            // A live-in variable that held something else when the region was compiled.
+            if let (Some(index), Mode::Region { live_in, .. }) = (region_index, &self.mode)
+                && live_in & (1 << index) != 0
+            {
+                return self.leave();
+            }
+            // First store, in address order, of a variable written before it is read.
+            let var = SlotVar {
+                ty,
+                value: self.fb.declare_var(cranelift_type(ty)),
+                flag: Some(self.fb.declare_var(I8)),
+            };
+            self.slot_vars.insert(slot, var);
+            var
         };
         if var.ty == ty {
             self.pop()?;
@@ -881,9 +1534,12 @@ impl Translator<'_, '_> {
                 let one = self.fb.ins().iconst(I8, 1);
                 self.fb.def_var(flag, one);
             }
-            self.stored[index] = true;
-            self.assigned_here |= 1 << index;
-            self.live()?.dirty = true;
+            if let Some(index) = region_index {
+                let info = &mut self.unit.slots[index];
+                info.stored = true;
+                info.kind = SlotKind::Typed(ty);
+            }
+            self.assigned_here.insert(slot);
             Ok(())
         } else {
             // The variable changes type here; a later specialisation may suit it better.
@@ -891,8 +1547,188 @@ impl Translator<'_, '_> {
         }
     }
 
+    /// `LoadGlobalCallable`: push the callee if native code can call it.
+    fn callable(&mut self, slot: u16, name: StringId) -> Result<(), Reject> {
+        let (callee, kind) = match (self.unit.request.observe)(Query::Callable { slot, name }) {
+            Observed::Function(function) => {
+                let fingerprint = self.unit.request.interns.get_function(function).jit_fingerprint();
+                (Callee::Function(function), SlotKind::Function(function, fingerprint))
+            }
+            Observed::BuiltinRange => (Callee::Range, SlotKind::Unbound),
+            Observed::BuiltinLen => (Callee::Len, SlotKind::Unbound),
+            _ => return self.leave(),
+        };
+        if self.unit.guarded_global(slot, kind, false).is_some() {
+            self.push(StackValue::Callable(callee, slot));
+            Ok(())
+        } else {
+            self.leave()
+        }
+    }
+
+    fn call(&mut self, count: usize) -> Result<(), Reject> {
+        let stack = self.live()?;
+        let Some(start) = stack.len().checked_sub(count + 1) else {
+            return Err("stack underflow");
+        };
+        let StackValue::Callable(callee, _) = stack[start] else {
+            return self.leave();
+        };
+        if let (Callee::Len, [StackValue::Sequence(index)]) = (callee, &stack[start + 1..]) {
+            let word = Compiled::slot_word(*index) + 1;
+            let len = load_word(&mut self.fb, self.scratch, Ty::Int, word);
+            self.live()?.truncate(start);
+            self.push(StackValue::Value(Ty::Int, len));
+            return Ok(());
+        }
+        let mut types = Vec::with_capacity(count);
+        let mut args = Vec::with_capacity(count);
+        for value in &stack[start + 1..] {
+            let StackValue::Value(ty, value) = value else {
+                return self.leave();
+            };
+            types.push(*ty);
+            args.push(*value);
+        }
+        let result = match callee {
+            // `len` of anything but a sequence native code is reading.
+            Callee::Len => return self.leave(),
+            Callee::Range => {
+                if !(1..=3).contains(&count) || types.iter().any(|ty| *ty != Ty::Int) {
+                    return self.leave();
+                }
+                let (start, stop, step) = match args[..] {
+                    [stop] => (self.fb.ins().iconst(I64, 0), stop, self.fb.ins().iconst(I64, 1)),
+                    [start, stop] => (start, stop, self.fb.ins().iconst(I64, 1)),
+                    _ => (args[0], args[1], args[2]),
+                };
+                // `range(…, 0)` raises ValueError.
+                let zero_step = self.fb.ins().icmp_imm_s(IntCC::Equal, step, 0);
+                self.guard(zero_step)?;
+                StackValue::Range { start, stop, step }
+            }
+            Callee::Function(function) => {
+                let direct = match self.unit.direct(function, &types) {
+                    Ok(direct) => direct,
+                    Err(RETRY) => return Err(RETRY),
+                    // The callee cannot be compiled: the interpreter makes this call.
+                    Err(_) => return self.leave(),
+                };
+                let callee = self.unit.module.declare_func_in_func(direct.id, self.fb.func);
+                let depth = self.fb.ins().iadd_imm_s(self.depth, 1);
+                let mut call_args = vec![self.scratch, depth];
+                call_args.extend(args);
+                let call = self.fb.ins().call(callee, &call_args);
+                let (status, value) = (self.fb.inst_results(call)[0], self.fb.inst_results(call)[1]);
+                // The callee bailed having changed nothing: redo the call in the interpreter.
+                self.guard(status)?;
+                self.back_edges += usize::from(matches!(self.mode, Mode::Direct { .. }));
+                StackValue::Value(direct.ret, value)
+            }
+        };
+        self.live()?.truncate(start);
+        self.push(result);
+        Ok(())
+    }
+
+    /// `sequence[int]`, for a list or tuple whose items had a type native code holds.
+    fn subscript(&mut self) -> Result<(), Reject> {
+        let stack = self.live()?;
+        let [.., StackValue::Sequence(slot), StackValue::Value(Ty::Int, index)] = stack[..] else {
+            return self.leave();
+        };
+        let Some(ty) = self.unit.slots[slot].elem else {
+            return self.leave();
+        };
+        let word = Compiled::slot_word(slot);
+        let items = load_word(&mut self.fb, self.scratch, Ty::Int, word);
+        let len = load_word(&mut self.fb, self.scratch, Ty::Int, word + 1);
+        let item = self.seq_item(items, len, index, ty)?;
+        self.pop()?;
+        self.pop()?;
+        self.push(StackValue::Value(ty, item));
+        Ok(())
+    }
+
+    /// Calls [`seq_item`], leaving for the interpreter unless it read an item of type `ty`.
+    fn seq_item(&mut self, items: Ssa, len: Ssa, index: Ssa, ty: Ty) -> Result<Ssa, Reject> {
+        let mut signature = Signature::new(self.unit.module.isa().default_call_conv());
+        signature.params.extend([AbiParam::new(I64); 4]);
+        signature.returns.push(AbiParam::new(I64));
+        let signature = self.fb.import_signature(signature);
+        let address = seq_item as extern "C" fn(*const Value, i64, i64, *mut i64) -> i64 as usize;
+        let address = self.fb.ins().iconst(I64, i64::try_from(address).unwrap_or_default());
+        let out = self
+            .fb
+            .ins()
+            .iadd_imm_s(self.scratch, i64::from(scratch_offset(Compiled::TEMP)));
+        let call = self
+            .fb
+            .ins()
+            .call_indirect(signature, address, &[items, len, index, out]);
+        let tag = self.fb.inst_results(call)[0];
+        // Out of range, or an item of another type: the interpreter redoes the instruction.
+        let unexpected = self.fb.ins().icmp_imm_s(IntCC::NotEqual, tag, type_tag(ty));
+        self.guard(unexpected)?;
+        Ok(load_word(&mut self.fb, self.scratch, ty, Compiled::TEMP))
+    }
+
+    /// `GetIter` on a `range` native code built: compute its length as `range.__len__` does.
+    fn get_iter(&mut self) -> Result<(), Reject> {
+        let StackValue::Range { start, stop, step } = self.top()? else {
+            return self.leave();
+        };
+        let ascending = self.fb.ins().icmp_imm_s(IntCC::SignedGreaterThan, step, 0);
+        let low = self.fb.ins().select(ascending, start, stop);
+        let high = self.fb.ins().select(ascending, stop, start);
+        let non_empty = self.fb.ins().icmp(IntCC::SignedLessThan, low, high);
+        // The distance and the step's magnitude are taken as unsigned, so neither overflows.
+        let distance = self.fb.ins().isub(high, low);
+        let negated = self.fb.ins().ineg(step);
+        let magnitude = self.fb.ins().select(ascending, step, negated);
+        let last = self.fb.ins().iadd_imm_s(distance, -1);
+        let quotient = self.fb.ins().udiv(last, magnitude);
+        let count = self.fb.ins().iadd_imm_s(quotient, 1);
+        let zero = self.fb.ins().iconst(I64, 0);
+        let remaining = self.fb.ins().select(non_empty, count, zero);
+        // More than `i64::MAX` items: the interpreter decides what that means.
+        let too_long = self.fb.ins().icmp_imm_s(IntCC::SignedLessThan, remaining, 0);
+        self.guard(too_long)?;
+        self.pop()?;
+        self.push(StackValue::RangeIter {
+            next: start,
+            step,
+            remaining,
+        });
+        Ok(())
+    }
+
+    fn return_value(&mut self) -> Result<(), Reject> {
+        let Mode::Direct { key, ret, .. } = self.mode.clone() else {
+            // A region leaves at the `ReturnValue` with the value on the stack.
+            return self.leave();
+        };
+        match self.top()? {
+            StackValue::Value(ty, value) if ty == ret => {
+                let status = self.fb.ins().iconst(I64, 0);
+                self.fb.ins().return_(&[status, value]);
+                self.stack = None;
+                Ok(())
+            }
+            StackValue::Value(ty, _) => {
+                // The guess a recursive call may already have used was wrong.
+                if self.unit.hints.returns.insert(key, ty).is_some() {
+                    Err("function returns more than one type")
+                } else {
+                    Err(RETRY)
+                }
+            }
+            _ => self.leave(),
+        }
+    }
+
     fn binary(&mut self, op: Binary) -> Result<(), Reject> {
-        let stack = &self.live()?.stack;
+        let stack = self.live()?;
         let [.., StackValue::Value(lhs_ty, lhs), StackValue::Value(rhs_ty, rhs)] = stack[..] else {
             return self.leave();
         };
@@ -921,7 +1757,7 @@ impl Translator<'_, '_> {
                     Binary::Sub => self.fb.ins().ssub_overflow(lhs, rhs),
                     _ => self.fb.ins().smul_overflow(lhs, rhs),
                 };
-                // The result is a long int: the interpreter redoes the statement.
+                // The result is a long int: the interpreter redoes the operation.
                 self.guard(overflow)?;
                 value
             }
@@ -1011,15 +1847,22 @@ impl Translator<'_, '_> {
     }
 
     fn compare(&mut self, op: Compare) -> Result<(), Reject> {
-        let stack = &self.live()?.stack;
+        let stack = self.live()?;
         let [.., StackValue::Value(lhs_ty, lhs), StackValue::Value(rhs_ty, rhs)] = stack[..] else {
             return self.leave();
         };
+        let identity = matches!(op, Compare::Is | Compare::IsNot);
+        let equality = identity || matches!(op, Compare::Eq | Compare::Ne);
         let result = match (lhs_ty, rhs_ty) {
-            (Ty::Int, Ty::Int) => self.fb.ins().icmp(op.int_cc(), lhs, rhs),
-            (Ty::Bool, Ty::Bool) if matches!(op, Compare::Eq | Compare::Ne) => {
-                self.fb.ins().icmp(op.int_cc(), lhs, rhs)
+            // `None` equals and is only itself among the types native code holds.
+            (Ty::None, _) | (_, Ty::None) if equality => {
+                let same = (lhs_ty == rhs_ty) == matches!(op, Compare::Eq | Compare::Is);
+                self.fb.ins().iconst(I8, i64::from(same))
             }
+            // Identity of ints and floats is the interpreter's business.
+            _ if identity && lhs_ty != Ty::Bool => return self.leave(),
+            (Ty::Int, Ty::Int) => self.fb.ins().icmp(op.int_cc(), lhs, rhs),
+            (Ty::Bool, Ty::Bool) if equality => self.fb.ins().icmp(op.int_cc(), lhs, rhs),
             (Ty::Float, Ty::Float) => self.fb.ins().fcmp(op.float_cc(), lhs, rhs),
             // Python compares an int with a float exactly, which converting the int only
             // does while it is small enough to convert without rounding.
@@ -1040,19 +1883,18 @@ impl Translator<'_, '_> {
     }
 
     fn jump(&mut self, ip: usize, target: usize) -> Result<(), Reject> {
-        if target <= ip && self.live()?.stack.len() != usize::from(self.cfg.for_range) {
-            return Err("back-edge with values on the stack");
-        }
-        if target <= ip && !self.translated.contains(&target) {
+        if target > ip {
+            let block = self.edge(target)?;
+            self.fb.ins().jump(block, &[]);
+        } else if !self.translated.contains(&target) {
             // A jump to code before the header that nothing has reached yet: the back-edge of
             // an enclosing loop. The interpreter takes it, and that loop's own region may follow.
-            self.exit_to(target);
-            self.state = None;
-            return Ok(());
-        }
-        if target <= ip {
+            let stack = self.live()?.clone();
+            self.exit(target, &stack)?;
+        } else if matches!(self.mode, Mode::Region { .. }) {
             // A back-edge: spend fuel, and return to the interpreter when it runs out so the
             // loop cannot outrun the resource checks.
+            self.back_edges += usize::from(target == self.cfg.header);
             let fuel = self.fb.use_var(self.fuel);
             let fuel = self.fb.ins().iadd_imm_s(fuel, -1);
             self.fb.def_var(self.fuel, fuel);
@@ -1061,12 +1903,15 @@ impl Translator<'_, '_> {
             self.fb.set_cold_block(out_of_fuel);
             self.fb.ins().brif(fuel, block, &[], out_of_fuel, &[]);
             self.fb.switch_to_block(out_of_fuel);
-            self.exit_to(target);
+            let stack = self.live()?.clone();
+            self.exit(target, &stack)?;
         } else {
+            self.back_edges += 1;
+            self.poll();
             let block = self.edge(target)?;
             self.fb.ins().jump(block, &[]);
         }
-        self.state = None;
+        self.stack = None;
         Ok(())
     }
 
@@ -1094,33 +1939,73 @@ impl Translator<'_, '_> {
         } else {
             self.fb.ins().brif(truth, fallthrough, &[], taken, &[]);
         }
-        self.state = None;
+        self.stack = None;
         Ok(())
     }
 
-    /// Advances the range iterator, leaving at this `ForIter` once it is exhausted so the
-    /// interpreter pops it and takes the loop's exit.
-    fn for_iter(&mut self) -> Result<(), Reject> {
-        let remaining = self.fb.use_var(self.iter_remaining);
-        let exhausted = self.fb.ins().icmp_imm_s(IntCC::Equal, remaining, 0);
-        self.guard(exhausted)?;
-        let item = self.fb.use_var(self.iter_next);
-        let step = self.fb.use_var(self.iter_step);
+    fn for_iter(&mut self, target: usize) -> Result<(), Reject> {
+        match self.top()? {
+            // The region's own iterator: leave at this `ForIter` once it is exhausted, so the
+            // interpreter pops it and takes the loop's exit.
+            StackValue::Iter => {
+                if let Mode::Region {
+                    iterator: Iterating::Sequence(Some(ty)),
+                    ..
+                } = self.mode
+                {
+                    // `iter_next` is the index, `iter_remaining` the count, `iter_step` the items.
+                    let index = self.fb.use_var(self.iter_next);
+                    let len = self.fb.use_var(self.iter_remaining);
+                    let items = self.fb.use_var(self.iter_step);
+                    let exhausted = self.fb.ins().icmp(IntCC::SignedGreaterThanOrEqual, index, len);
+                    self.guard(exhausted)?;
+                    let item = self.seq_item(items, len, index, ty)?;
+                    let next = self.fb.ins().iadd_imm_s(index, 1);
+                    self.fb.def_var(self.iter_next, next);
+                    self.push(StackValue::Value(ty, item));
+                    return Ok(());
+                }
+                let remaining = self.fb.use_var(self.iter_remaining);
+                let exhausted = self.fb.ins().icmp_imm_s(IntCC::Equal, remaining, 0);
+                self.guard(exhausted)?;
+                let item = self.fb.use_var(self.iter_next);
+                let step = self.fb.use_var(self.iter_step);
+                let (next, remaining) = self.advance(item, step, remaining);
+                self.fb.def_var(self.iter_remaining, remaining);
+                self.fb.def_var(self.iter_next, next);
+                self.push(StackValue::Value(Ty::Int, item));
+                Ok(())
+            }
+            StackValue::RangeIter { next, step, remaining } => {
+                self.pop()?;
+                let done = self.edge(target)?;
+                let more = self.fb.create_block();
+                self.fb.ins().brif(remaining, more, &[], done, &[]);
+                self.fb.switch_to_block(more);
+                let item = next;
+                let (next, remaining) = self.advance(item, step, remaining);
+                self.push(StackValue::RangeIter { next, step, remaining });
+                self.push(StackValue::Value(Ty::Int, item));
+                Ok(())
+            }
+            _ => self.leave(),
+        }
+    }
+
+    /// Steps a range iterator as `RangeIterator` does: it never steps past the last value,
+    /// where the add could overflow.
+    fn advance(&mut self, item: Ssa, step: Ssa, remaining: Ssa) -> (Ssa, Ssa) {
         let remaining = self.fb.ins().iadd_imm_s(remaining, -1);
-        // Like `RangeIterator`, do not step past the last value, where the add could overflow.
         let stepped = self.fb.ins().iadd(item, step);
         let next = self.fb.ins().select(remaining, stepped, item);
-        self.fb.def_var(self.iter_remaining, remaining);
-        self.fb.def_var(self.iter_next, next);
-        self.live()?.dirty = true;
-        self.push(StackValue::Value(Ty::Int, item));
-        Ok(())
+        (next, remaining)
     }
 
     /// Converts a value to its Python truth as an `i8` 0 or 1.
     fn truth(&mut self, ty: Ty, value: Ssa) -> Ssa {
         match ty {
             Ty::Bool => value,
+            Ty::None => self.fb.ins().iconst(I8, 0),
             Ty::Int => self.fb.ins().icmp_imm_s(IntCC::NotEqual, value, 0),
             // NaN is truthy, and compares unequal to zero.
             Ty::Float => {
@@ -1150,86 +2035,174 @@ impl Translator<'_, '_> {
         Ok(self.fb.ins().fcvt_from_sint(F64, value))
     }
 
-    /// Branches to the interpreter when `fail` is non-zero, resuming at the last safe offset.
+    /// Counts one call or back-edge of a direct function, asking the VM whether the time limit
+    /// has passed every [`POLL_INTERVAL`] of them and bailing if it has.
+    fn poll(&mut self) {
+        let fuel = load_word(&mut self.fb, self.scratch, Ty::Int, Compiled::POLL_FUEL);
+        let fuel = self.fb.ins().iadd_imm_s(fuel, -1);
+        store_word(&mut self.fb, self.scratch, Ty::Int, fuel, Compiled::POLL_FUEL);
+        let ask = self.fb.create_block();
+        let carry_on = self.fb.create_block();
+        self.fb.set_cold_block(ask);
+        self.fb.ins().brif(fuel, carry_on, &[], ask, &[]);
+
+        self.fb.switch_to_block(ask);
+        let refill = self.fb.ins().iconst(I64, POLL_INTERVAL);
+        store_word(&mut self.fb, self.scratch, Ty::Int, refill, Compiled::POLL_FUEL);
+        let tracker = load_word(&mut self.fb, self.scratch, Ty::Int, Compiled::TRACKER);
+        let mut signature = Signature::new(self.unit.module.isa().default_call_conv());
+        signature.params.push(AbiParam::new(I64));
+        signature.returns.push(AbiParam::new(I64));
+        let signature = self.fb.import_signature(signature);
+        let address = poll as extern "C" fn(*const ResourceTracker) -> i64 as usize;
+        let address = self.fb.ins().iconst(I64, i64::try_from(address).unwrap_or_default());
+        let call = self.fb.ins().call_indirect(signature, address, &[tracker]);
+        let stop = self.fb.inst_results(call)[0];
+        self.fb.ins().brif(stop, self.leave_block, &[], carry_on, &[]);
+        self.fb.switch_to_block(carry_on);
+    }
+
+    /// Leaves for the interpreter when `fail` is non-zero, resuming at the start of the
+    /// instruction being translated.
     fn guard(&mut self, fail: Ssa) -> Result<(), Reject> {
-        let resume = self.safe_ip()?;
-        let leave = self.fb.create_block();
-        let stay = self.fb.create_block();
-        self.fb.set_cold_block(leave);
-        self.fb.ins().brif(fail, leave, &[], stay, &[]);
-        self.fb.switch_to_block(leave);
-        self.exit_to(resume);
-        self.fb.switch_to_block(stay);
-        Ok(())
-    }
-
-    /// Hands the current statement to the interpreter; the rest of the block is dead.
-    fn leave(&mut self) -> Result<(), Reject> {
-        let resume = self.safe_ip()?;
-        self.exit_to(resume);
-        self.state = None;
-        Ok(())
-    }
-
-    /// Ends the current block by returning `resume` through the shared exit block.
-    fn exit_to(&mut self, resume: usize) {
-        let resume = self.fb.ins().iconst(I64, i64::try_from(resume).unwrap_or(i64::MAX));
-        self.fb.def_var(self.exit_ip, resume);
-        self.fb.ins().jump(self.exit_block, &[]);
-    }
-
-    /// The offset the interpreter can resume at with the variables as they are now.
-    fn safe_ip(&mut self) -> Result<usize, Reject> {
-        let state = self.live()?;
-        if state.dirty {
-            Err("exit needed after a store in the same statement")
-        } else {
-            state.last_safe.ok_or("exit needed with no resume point")
+        match self.mode {
+            Mode::Direct { .. } => self.branch_to_leave(fail),
+            Mode::Region { .. } => {
+                let leave = self.fb.create_block();
+                let stay = self.fb.create_block();
+                self.fb.set_cold_block(leave);
+                self.fb.ins().brif(fail, leave, &[], stay, &[]);
+                self.fb.switch_to_block(leave);
+                let stack = self.ins_stack.clone();
+                self.exit(self.ins_ip, &stack)?;
+                self.fb.switch_to_block(stay);
+            }
         }
+        Ok(())
     }
 
-    /// Records the current state as an incoming edge of the leader at `target`, storing the
-    /// operand stack in the variables that block reads it from, and returns its block.
+    /// Branches to the leave block when `fail` is non-zero, without recording an exit.
+    fn branch_to_leave(&mut self, fail: Ssa) {
+        let stay = self.fb.create_block();
+        self.fb.ins().brif(fail, self.leave_block, &[], stay, &[]);
+        self.fb.switch_to_block(stay);
+    }
+
+    /// Hands the instruction being translated to the interpreter; the rest of the block is dead.
+    fn leave(&mut self) -> Result<(), Reject> {
+        match self.mode {
+            Mode::Direct { .. } => {
+                self.fb.ins().jump(self.leave_block, &[]);
+            }
+            Mode::Region { .. } => {
+                let stack = self.ins_stack.clone();
+                self.exit(self.ins_ip, &stack)?;
+            }
+        }
+        self.stack = None;
+        Ok(())
+    }
+
+    /// Ends the current block of a region by leaving at `resume` with `stack` for the VM to push.
+    fn exit(&mut self, resume: usize, stack: &[StackValue]) -> Result<(), Reject> {
+        if matches!(self.mode, Mode::Direct { .. }) {
+            return Err("exit from a direct function");
+        }
+        let mut word = Compiled::EXIT_STACK;
+        let mut shapes = Vec::with_capacity(stack.len());
+        for value in stack {
+            // The region's iterator is already on the interpreter's stack.
+            if !matches!(value, StackValue::Iter) {
+                shapes.push(self.materialize(value, &mut word)?);
+            }
+        }
+        let index = self.unit.exits.len();
+        self.unit.exits.push(Exit { resume, stack: shapes });
+        let index = self.fb.ins().iconst(I64, i64::try_from(index).unwrap_or_default());
+        self.fb.def_var(self.exit_index, index);
+        self.fb.ins().jump(self.leave_block, &[]);
+        Ok(())
+    }
+
+    /// Stores one operand-stack value's words from `*word` on and describes it for the VM.
+    fn materialize(&mut self, value: &StackValue, word: &mut usize) -> Result<Materialize, Reject> {
+        let mut put = |this: &mut Self, ty: Ty, value: Ssa| {
+            if *word >= Compiled::EXIT_STACK + Compiled::EXIT_WORDS {
+                Err("operand stack too deep to leave with")
+            } else {
+                store_word(&mut this.fb, this.scratch, ty, value, *word);
+                *word += 1;
+                Ok(())
+            }
+        };
+        Ok(match value {
+            StackValue::Iter => return Err("the region's iterator cannot be rebuilt"),
+            StackValue::Value(Ty::None, _) => Materialize::Value(Ty::None),
+            StackValue::Value(ty, value) => {
+                put(self, *ty, *value)?;
+                Materialize::Value(*ty)
+            }
+            StackValue::RangeIter { next, step, remaining } => {
+                for value in [next, step, remaining] {
+                    put(self, Ty::Int, *value)?;
+                }
+                Materialize::RangeIter
+            }
+            StackValue::Range { start, stop, step } => {
+                for value in [start, stop, step] {
+                    put(self, Ty::Int, *value)?;
+                }
+                Materialize::Range
+            }
+            StackValue::Sequence(index) => Materialize::Slot(self.unit.slots[*index].slot),
+            StackValue::Callable(Callee::Function(_), slot) => Materialize::Global(*slot),
+            StackValue::Callable(Callee::Range, _) => Materialize::BuiltinRange,
+            StackValue::Callable(Callee::Len, _) => Materialize::BuiltinLen,
+            StackValue::Tuple(items) => {
+                let mut shapes = Vec::with_capacity(items.len());
+                for item in items.iter() {
+                    shapes.push(self.materialize(item, word)?);
+                }
+                Materialize::Tuple(shapes)
+            }
+        })
+    }
+
+    /// Records the current stack as an incoming edge of the leader at `target`, storing it in
+    /// the variables that block reads it from, and returns the leader's block.
     fn edge(&mut self, target: usize) -> Result<Block, Reject> {
-        let state = self.live()?.clone();
-        let mut stack = Vec::with_capacity(state.stack.len());
-        for (depth, value) in state.stack.iter().enumerate() {
-            stack.push(match value {
+        let stack = self.live()?.clone();
+        let mut shape = Vec::with_capacity(stack.len());
+        for (depth, value) in stack.iter().enumerate() {
+            shape.push(match value {
                 StackValue::Iter => StackTy::Iter,
+                StackValue::Sequence(index) => StackTy::Sequence(*index),
+                StackValue::Callable(callee, slot) => StackTy::Callable(*callee, *slot),
                 StackValue::Value(ty, value) => {
-                    let var = self.stack_var(depth, *ty);
+                    let var = self.stack_var(depth, 0, cranelift_type(*ty));
                     self.fb.def_var(var, *value);
                     StackTy::Value(*ty)
                 }
+                StackValue::RangeIter { next, step, remaining } => {
+                    for (role, value) in [(1, next), (2, step), (3, remaining)] {
+                        let var = self.stack_var(depth, role, I64);
+                        self.fb.def_var(var, *value);
+                    }
+                    StackTy::RangeIter
+                }
+                StackValue::Range { .. } | StackValue::Tuple(_) => {
+                    return Err("range or tuple live across a branch");
+                }
             });
         }
-        // At a block whose stack is as at entry the resume point is reset before any use.
-        let at_safe_point = stack.len() == usize::from(self.cfg.for_range);
-        let edge = EdgeState {
-            stack,
-            last_safe: if at_safe_point { None } else { state.last_safe },
-            dirty: !at_safe_point && state.dirty,
-        };
-        let translated = self.translated.contains(&target);
-        match self.edges.get_mut(&target) {
-            Some(known) if known.stack != edge.stack => {
-                return Err("predecessors disagree on a block's operand stack");
-            }
-            // Arms of a conditional expression resume at different offsets. Their join has no
-            // single resume point, so it must reach the next statement without needing one.
-            Some(known) if *known != edge => {
-                if translated {
-                    return Err("back-edge disagrees on a block's resume point");
-                }
-                known.last_safe = None;
-                known.dirty = true;
-            }
-            Some(_) => {}
+        match self.edges.get(&target) {
+            Some(known) if *known != shape => Err("predecessors disagree on a block's operand stack"),
+            Some(_) => Ok(self.block(target)),
             None => {
-                self.edges.insert(target, edge);
+                self.edges.insert(target, shape);
+                Ok(self.block(target))
             }
         }
-        Ok(self.block(target))
     }
 
     fn block(&mut self, ip: usize) -> Block {
@@ -1242,56 +2215,73 @@ impl Translator<'_, '_> {
         }
     }
 
-    fn stack_var(&mut self, depth: usize, ty: Ty) -> Variable {
-        let known = self
-            .stack_vars
-            .iter()
-            .find(|(known_depth, known_ty, _)| *known_depth == depth && *known_ty == ty);
-        if let Some((_, _, var)) = known {
+    /// The variable carrying part `role` of the stack entry at `depth` between blocks.
+    fn stack_var(&mut self, depth: usize, role: u8, ty: Type) -> Variable {
+        // A depth holds different types on different paths, so the type is part of the key.
+        let role = role * 4
+            + match ty {
+                I64 => 0,
+                F64 => 1,
+                _ => 2,
+            };
+        if let Some(var) = self.stack_vars.get(&(depth, role)) {
             *var
         } else {
-            let var = self.fb.declare_var(cranelift_type(ty));
-            self.stack_vars.push((depth, ty, var));
+            let var = self.fb.declare_var(ty);
+            self.stack_vars.insert((depth, role), var);
             var
         }
     }
 
-    fn slot_index(&self, slot: SlotRef) -> usize {
-        self.cfg
-            .slots
-            .iter()
-            .position(|known| *known == slot)
-            .expect("discovery recorded every slot")
-    }
-
-    fn live(&mut self) -> Result<&mut State, Reject> {
-        self.state.as_mut().ok_or("instruction in dead code")
+    fn live(&mut self) -> Result<&mut Vec<StackValue>, Reject> {
+        self.stack.as_mut().ok_or("instruction in dead code")
     }
 
     fn top(&mut self) -> Result<StackValue, Reject> {
-        self.live()?.stack.last().copied().ok_or("stack underflow")
+        self.live()?.last().cloned().ok_or("stack underflow")
     }
 
     fn pop(&mut self) -> Result<StackValue, Reject> {
-        self.live()?.stack.pop().ok_or("stack underflow")
+        self.live()?.pop().ok_or("stack underflow")
     }
 
     fn push(&mut self, value: StackValue) {
-        if let Some(state) = &mut self.state {
-            state.stack.push(value);
+        if let Some(stack) = &mut self.stack {
+            stack.push(value);
         }
     }
+}
 
-    fn load_scratch(&mut self, ty: Type, index: usize) -> Ssa {
-        self.fb
-            .ins()
-            .load(ty, MemFlagsData::trusted(), self.scratch, scratch_offset(index))
+/// Loads scratch word `index` as a value of type `ty`.
+fn load_word(fb: &mut FunctionBuilder<'_>, scratch: Ssa, ty: Ty, index: usize) -> Ssa {
+    let offset = scratch_offset(index);
+    match ty {
+        Ty::Int => fb.ins().load(I64, MemFlagsData::trusted(), scratch, offset),
+        Ty::Float => fb.ins().load(F64, MemFlagsData::trusted(), scratch, offset),
+        Ty::Bool => {
+            let word = fb.ins().load(I64, MemFlagsData::trusted(), scratch, offset);
+            fb.ins().ireduce(I8, word)
+        }
+        Ty::None => zero(fb, Ty::None),
     }
+}
 
-    fn store_scratch(&mut self, value: Ssa, index: usize) {
-        self.fb
-            .ins()
-            .store(MemFlagsData::trusted(), value, self.scratch, scratch_offset(index));
+/// Stores a value of type `ty` as scratch word `index`.
+fn store_word(fb: &mut FunctionBuilder<'_>, scratch: Ssa, ty: Ty, value: Ssa, index: usize) {
+    let word = match ty {
+        Ty::Int | Ty::Float => value,
+        Ty::Bool | Ty::None => fb.ins().uextend(I64, value),
+    };
+    fb.ins()
+        .store(MemFlagsData::trusted(), word, scratch, scratch_offset(index));
+}
+
+/// A zero of the Cranelift type that holds `ty`, which is also the only value of `None`.
+fn zero(fb: &mut FunctionBuilder<'_>, ty: Ty) -> Ssa {
+    match ty {
+        Ty::Int => fb.ins().iconst(I64, 0),
+        Ty::Float => fb.ins().f64const(0.0),
+        Ty::Bool | Ty::None => fb.ins().iconst(I8, 0),
     }
 }
 
@@ -1304,6 +2294,6 @@ fn cranelift_type(ty: Ty) -> Type {
     match ty {
         Ty::Int => I64,
         Ty::Float => F64,
-        Ty::Bool => I8,
+        Ty::Bool | Ty::None => I8,
     }
 }

@@ -82,4 +82,10 @@ impl<'a> SequenceItems<'a> {
     pub(crate) fn cloned(self, heap: &HeapReader<'_>) -> impl DoubleEndedIterator<Item = Value> + ExactSizeIterator {
         self.map(|item| item.clone_with_heap(heap))
     }
+
+    /// The items as one slice, which native code reads through a helper.
+    #[cfg(feature = "jit")]
+    pub(crate) fn as_slice(self) -> &'a [Value] {
+        self.0
+    }
 }

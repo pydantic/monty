@@ -915,6 +915,18 @@ impl ListIterator {
         self.list
     }
 
+    /// Index of the next item, for native code that advances the iterator itself.
+    #[cfg(feature = "jit")]
+    pub(crate) fn native_index(&self) -> usize {
+        self.index
+    }
+
+    /// Stores the index native code advanced the iterator to.
+    #[cfg(feature = "jit")]
+    pub(crate) fn set_native_index(&mut self, index: usize) {
+        self.index = index;
+    }
+
     /// Returns the number of items remaining in the list's current contents.
     pub(crate) fn size_hint(&self, heap: &Heap) -> usize {
         let HeapData::List(list) = heap.get(self.list) else {

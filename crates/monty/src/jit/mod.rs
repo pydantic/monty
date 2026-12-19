@@ -1,17 +1,17 @@
-//! EXPERIMENTAL optimistic native compiler for hot int/float loops (`jit` feature).
+//! EXPERIMENTAL optimistic native compiler for hot numeric loops and functions (`jit` feature).
 //!
-//! The bytecode compiler puts a `TryNative` instruction at every loop header. Once a loop is hot,
-//! [`translate::compile`] turns the bytecode reachable from that header into one native function
-//! over unboxed `i64` / `f64` / `bool` values, specialised to the types the loop's variables held
-//! when it was compiled. The VM then enters that function from `TryNative` whenever the live
-//! values still have those types, and otherwise just runs the bytecode.
+//! The bytecode compiler puts a `TryNative` instruction at every loop header and at the start of
+//! every function body. Once one is hot, [`translate::compile`] turns the bytecode reachable from
+//! it into native code over unboxed `i64` / `f64` / `bool` / `None` values, specialised to the
+//! types its variables held when it was compiled. The VM enters that code from `TryNative`
+//! whenever the live values still pass its guards, and otherwise runs the bytecode.
 //!
-//! Native code never touches the heap or the VM. It reads and writes one scratch array, and
-//! returns the bytecode offset the interpreter must resume at. Anything it cannot do exactly as
-//! the interpreter would (an int leaving the `i64` range, division by zero, an opcode it does not
-//! translate, an unexpected type) is a *side exit* to the last instruction boundary where the
-//! operand stack was empty. The code in between is pure, so the interpreter can simply run it again
-//! and produce the long int or raise the exception itself.
+//! Native code writes only one scratch array. It reads list and tuple items through a helper,
+//! allocates nothing, and calls other compiled Python functions directly. Anything it cannot do
+//! exactly as the interpreter would (an int leaving the `i64` range, division by zero, an opcode
+//! it does not translate, an unexpected type) is an *exit*: it returns to the VM, which pushes
+//! the operand-stack values native code held and resumes at that instruction's bytecode.
+//! `range` objects, their iterators and tuples exist only as registers until an exit builds them.
 
 mod translate;
 
@@ -23,18 +23,19 @@ use std::{
     },
 };
 
-pub(crate) use translate::{CompiledLoop, Observed, compile};
+pub(crate) use translate::{Compiled, Iterating, Kind, Materialize, Observed, Query, Request, SlotKind, compile};
 
 /// Unboxed value types native code works with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Ty {
     Int,
     Float,
     Bool,
+    None,
 }
 
 /// A variable a loop reads or writes: a slot of the current frame or of the module globals.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum SlotRef {
     Local(u16),
     Global(u16),
@@ -42,6 +43,10 @@ pub(crate) enum SlotRef {
 
 /// Back-edges native code may take before returning so the interpreter can check its limits.
 pub(crate) const FUEL: i64 = 50_000;
+/// Calls and back-edges a natively called function may take between time-limit polls.
+pub(crate) const POLL_INTERVAL: i64 = 20_000;
+/// Deepest chain of native calls, whatever the recursion limit, to bound native stack use.
+pub(crate) const MAX_NATIVE_DEPTH: usize = 2000;
 
 /// `Region::hits` value of a loop the compiler has given up on.
 const DISABLED: u32 = u32::MAX;
@@ -70,17 +75,14 @@ pub(crate) fn debug_enabled() -> bool {
 }
 
 /// Native-compiler state for every loop of one `Code`, indexed by `TryNative`'s operand.
-#[derive(Default)]
-pub(crate) struct Regions(Box<[Region]>);
+///
+/// Copies of a `Code` share it, so a clone of a program keeps what was compiled.
+#[derive(Default, Clone)]
+pub(crate) struct Regions(Arc<[Region]>);
 
 impl Regions {
     pub(crate) fn new(count: u16) -> Self {
         Self((0..count).map(|_| Region::default()).collect())
-    }
-
-    /// Number of loops, which a copy of the `Code` needs fresh state for.
-    pub(crate) fn len(&self) -> u16 {
-        u16::try_from(self.0.len()).expect("region count came from a u16")
     }
 
     pub(crate) fn get(&self, index: u16) -> Option<&Region> {
@@ -110,7 +112,7 @@ pub(crate) struct Region {
 
 #[derive(Default)]
 struct RegionState {
-    compiled: Option<Arc<CompiledLoop>>,
+    compiled: Option<Arc<Compiled>>,
     /// Specialisations compiled so far.
     versions: u8,
 }
@@ -133,7 +135,7 @@ impl Region {
     /// Returns the loop's native code, calling `compile` if there is none yet.
     ///
     /// A failed compile, or one past the version limit, disables the loop for good.
-    pub(crate) fn compiled(&self, compile: impl FnOnce() -> Option<CompiledLoop>) -> Option<Arc<CompiledLoop>> {
+    pub(crate) fn compiled(&self, compile: impl FnOnce() -> Option<Compiled>) -> Option<Arc<Compiled>> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if state.compiled.is_none() {
             let compiled = if state.versions < MAX_VERSIONS { compile() } else { None };
@@ -155,13 +157,14 @@ impl Region {
         }
     }
 
-    /// Records how many iterations a native entry completed.
+    /// Records whether a native entry did useful work: completed a loop iteration, or ran a
+    /// function to its return.
     ///
-    /// A loop that keeps leaving at once has something native code cannot run on its hot path
+    /// A region that keeps leaving at once has something native code cannot run on its hot path
     /// and costs more than it saves, so it goes back to bytecode for good. (A change of type
     /// shows up as guard failures instead, which recompile.)
-    pub(crate) fn exited(&self, back_edges: i64) {
-        if back_edges > 0 {
+    pub(crate) fn exited(&self, productive: bool) {
+        if productive {
             self.unproductive.store(0, Ordering::Relaxed);
         } else if self.unproductive.fetch_add(1, Ordering::Relaxed) >= MAX_UNPRODUCTIVE {
             self.hits.store(DISABLED, Ordering::Relaxed);
