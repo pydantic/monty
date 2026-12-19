@@ -3288,6 +3288,12 @@ pub(crate) struct SimpleException {
     chain: Option<Box<ExceptionChain>>,
 }
 
+impl<C: ContainsHeap> DropWithContext<C> for SimpleException {
+    fn drop_with(self, ctx: &mut C) {
+        self.chain.drop_with(ctx);
+    }
+}
+
 /// `Clone` rebuilds the copy without its [`ExceptionChain`]: a raw `HeapId` copied
 /// out of the heap object would be a second, uncounted owner. The chain lives on the
 /// raised heap object, which `raise` reuses, so it is only lost where an exception is
@@ -3317,6 +3323,16 @@ pub(crate) struct ExceptionChain {
     context: Option<HeapId>,
     /// Set by `raise ... from`, hiding the context in a chained traceback.
     suppress_context: bool,
+}
+
+impl<C: ContainsHeap> DropWithContext<C> for ExceptionChain {
+    fn drop_with(self, ctx: &mut C) {
+        let Self { cause, context, .. } = self;
+        for id in cause.into_iter().chain(context) {
+            ctx.dec_ref(id);
+        }
+        // drop-lint: ignore drop ExceptionChain -- Both owned IDs were released above.
+    }
 }
 
 impl fmt::Display for SimpleException {
@@ -3595,6 +3611,12 @@ pub struct ExceptionRaise {
     pub hide_caret: bool,
 }
 
+impl<C: ContainsHeap> DropWithContext<C> for ExceptionRaise {
+    fn drop_with(self, ctx: &mut C) {
+        self.exc.drop_with(ctx);
+    }
+}
+
 impl From<SimpleException> for ExceptionRaise {
     fn from(exc: SimpleException) -> Self {
         Self {
@@ -3720,6 +3742,8 @@ impl ExceptionRaise {
         }
 
         MontyException::with_traceback(self.exc.exc_type, self.exc.arg, traceback).with_data(self.exc.data)
+        // drop-lint: ignore drop std::option::Option<std::boxed::Box<exception_private::ExceptionChain>> --
+        // TODO: triage
     }
 }
 
@@ -3812,17 +3836,10 @@ pub(crate) enum RunError {
 
 impl<C: ContainsHeap> DropWithContext<C> for RunError {
     fn drop_with(self, heap: &mut C) {
-        let exc = match self {
-            Self::Exc(raise) | Self::UncatchableExc(raise) => raise.exc,
-            Self::Internal(message) => {
-                drop(message);
-                return;
-            }
-        };
-        for id in exc.owned_chain_ids() {
-            heap.dec_ref(id);
+        match self {
+            Self::Exc(raise) | Self::UncatchableExc(raise) => raise.drop_with(heap),
+            Self::Internal(message) => drop(message),
         }
-        // drop-lint: ignore drop RunError -- The chain IDs were released above; Internal only owns text.
     }
 }
 
@@ -3912,7 +3929,6 @@ impl RunError {
             Self::Exc(exc) | Self::UncatchableExc(exc) => exc.into_python_exception(interns, source_for),
             Self::Internal(err) => MontyException::runtime_error(format!("Internal error in monty: {err}")),
         }
-        // drop-lint: ignore drop RunError -- TODO: triage
     }
 
     pub fn internal(msg: impl Into<Cow<'static, str>>) -> Self {

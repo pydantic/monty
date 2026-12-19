@@ -217,7 +217,6 @@ impl Input for PyInput {
                     self.error(ErrorType::FiniteNumber {}, vm)
                 } else if decimal.is_integer() {
                     // `int(decimal)`, which applies the sign and exponent (`Decimal('-1E+3')`).
-                    // drop-lint: ignore call std::result::Result<!, exception_private::RunError> -- TODO: triage
                     let int = decimal.to_integer(Rounding::Down, vm.heap.tracker())?;
                     Ok(Match::lax(bigint_value(int, vm.heap)))
                 } else {
@@ -343,16 +342,13 @@ impl Input for PyInput {
         }
         if !strict {
             if let Some(bytes) = self.temporal_bytes(vm) {
-                // drop-lint: ignore call std::result::Result<!, exception_private::RunError> -- TODO: triage
                 let parsed = bytes_as_timedelta(bytes, vm.heap)?;
                 return self.lax(parsed, vm);
             }
             if let Some(int) = self.as_int(vm) {
-                // drop-lint: ignore call std::result::Result<!, exception_private::RunError> -- TODO: triage
                 return self.lax(int_as_duration(int, vm.heap)?, vm);
             }
             if let Some(f) = self.as_f64(vm) {
-                // drop-lint: ignore call std::result::Result<!, exception_private::RunError> -- TODO: triage
                 return self.lax(float_as_duration(f, vm.heap)?, vm);
             }
         }

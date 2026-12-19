@@ -1247,7 +1247,6 @@ pub(crate) fn convert_frame_exit(result: RunResult<FrameExit>, vm: &mut VM<'_>) 
         }
         Err(err) => ConvertedExit::Error(err),
     }
-    // drop-lint: ignore drop Result<FrameExit, RunError> -- TODO: triage
 }
 
 /// Decides whether to snapshot or clean up the VM based on the converted exit.

@@ -26,8 +26,9 @@ use super::{
     syntax::{aggregate_fields, fields, split_top_level},
     tags::RuntimeTags,
     types::{
-        Locals, Owners, Ownership, aggregate_owners, basename, enum_owners, first_field, generic, is_local, locals,
-        mutable_borrow, operands, option_arg, place_type, regex, result_args, same_spelling, signature, type_tokens,
+        Locals, Owners, Ownership, Sum, aggregate_owners, basename, enum_owners, first_field, generic, is_local,
+        locals, mutable_borrow, operands, option_arg, place_type, regex, result_args, same_spelling, signature,
+        type_tokens,
     },
 };
 
@@ -450,11 +451,19 @@ impl<'m> Verifier<'m, '_> {
                 }
                 !(finding.operation == "drop"
                     && (flow.empty_drops.contains(&finding.line)
-                        || template
-                            .zip(flow.drop_tags.get(&finding.line))
-                            .is_some_and(|(formal, tag)| {
-                                Instance::unchanged_result_arm(body, &finding.place, tag, formal, locals, &self.owners)
-                            }))
+                        || flow.drop_tags.get(&finding.line).is_some_and(|tag| {
+                            self.plain_sum_arm(&finding.ty, tag)
+                                || template.is_some_and(|formal| {
+                                    Instance::unchanged_result_arm(
+                                        body,
+                                        &finding.place,
+                                        tag,
+                                        formal,
+                                        locals,
+                                        &self.owners,
+                                    )
+                                })
+                        }))
                     || finding.operation.starts_with("unmodeled ")
                         && flow
                             .empty_moves
@@ -462,6 +471,20 @@ impl<'m> Verifier<'m, '_> {
                             .is_some_and(|places| places.contains(finding.place.as_str())))
             });
         }
+    }
+
+    /// A known plain arm needs no cleanup, even if the other arm has opaque ownership.
+    fn plain_sum_arm(&self, ty: &str, tag: &str) -> bool {
+        let index = match tag {
+            "0" => 0,
+            "1" => 1,
+            _ => return false,
+        };
+        Sum::parse(ty).is_some_and(|sum| {
+            sum.arms()[index]
+                .1
+                .is_none_or(|payload| self.owners.classify(payload, false) == Ownership::Plain)
+        })
     }
 
     fn scan_body<'a>(
@@ -753,7 +776,13 @@ impl<'m> Verifier<'m, '_> {
                 }
                 if RESULT_RESIDUAL.is_match(callee)
                     && matches!(source.0, "!" | "Infallible" | "std::convert::Infallible")
-                    && result_args(destination).is_some_and(|result| result.1 == source.1)
+                    && result_args(destination).is_some_and(|(_, target)| {
+                        target == source.1
+                            || self
+                                .callees
+                                .as_ref()
+                                .is_some_and(|callees| callees.check_from(source.1, target, &self.owners))
+                    })
                 {
                     return true;
                 }

@@ -533,11 +533,14 @@ impl GraphExporter {
                 }
                 Err(RunError::Exc(exc)) => {
                     let ty = value.py_type_name(vm);
-                    MontyNode::Repr(format!("<{ty} object, error on repr(): {}>", exc.exc))
+                    let repr = format!("<{ty} object, error on repr(): {}>", exc.exc);
+                    exc.drop_with(vm);
+                    MontyNode::Repr(repr)
                 }
             }
         }
-        // drop-lint: ignore drop std::result::Result<value::Value, exception_private::RunError> -- TODO: triage RunError discard
+        // drop-lint: ignore drop std::result::Result<value::Value, exception_private::RunError> --
+        // The value and catchable error are released; an uncatchable error is stored in self.error.
     }
 
     /// The class node of a sandbox-defined class, generating and storing its

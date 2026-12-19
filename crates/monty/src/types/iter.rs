@@ -279,7 +279,6 @@ where
     } else {
         Ok(values_guard.into_inner())
     }
-    // drop-lint: ignore drop std::option::Option<exception_private::RunError> -- TODO: triage
 }
 
 /// Pulls at most `limit` items from an iterable, stopping early.

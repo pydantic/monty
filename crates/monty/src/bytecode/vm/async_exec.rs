@@ -487,8 +487,6 @@ impl<'h> VM<'h> {
             // A terminal error leaves refcounts undefined, so the handle is not released.
             Err(error) => Err(error),
         }
-        // drop-lint: ignore drop std::result::Result<std::task::Poll<value::Value>, exception_private::RunError> --
-        // TODO: triage
     }
 
     /// Gives a `create_task` handle its final state without running anything,

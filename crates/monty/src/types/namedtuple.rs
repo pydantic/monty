@@ -1077,8 +1077,6 @@ pub(crate) fn cmp_item_seqs(a: Vec<Value>, b: Vec<Value>, vm: &mut VM<'_>) -> Ru
     let (a_len, b_len) = (a.len(), b.len());
     let mut result = None;
     for (av, bv) in a.iter().zip(b.iter()) {
-        // drop-lint: ignore drop std::result::Result<types::py_trait::CmpOrder, exception_private::RunError> --
-        // TODO: triage
         match av.py_cmp(bv, vm) {
             Ok(CmpOrder::Ordered(Ordering::Equal)) => {}
             Ok(CmpOrder::Ordered(ord)) => {
@@ -1117,8 +1115,6 @@ pub(crate) fn cmp_item_seqs(a: Vec<Value>, b: Vec<Value>, vm: &mut VM<'_>) -> Ru
     // All compared pairs were equal, so the shorter sequence sorts first.
     result.unwrap_or_else(|| Ok(CmpOrder::Ordered(a_len.cmp(&b_len))))
     // drop-lint: ignore drop std::result::Result<bytecode::vm::recursion::RecursionToken, monty_types::ResourceError> -- The Ok path releases token after both vectors; MIR passes the zero-sized token as a constant.
-    // drop-lint: ignore drop std::result::Result<types::py_trait::CmpOrder, exception_private::RunError> --
-    // TODO: triage
 }
 
 /// Checks and reserves the full result buffer before cloning either operand.

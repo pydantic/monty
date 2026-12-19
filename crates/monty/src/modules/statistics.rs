@@ -21,7 +21,7 @@ use crate::{
     bytecode::VM,
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
-    heap::{DropGuard, HeapReadOutput},
+    heap::{DropGuard, DropWithContext, HeapReadOutput},
     intern::StaticStrings,
     modules::{ModuleFunctions, collections::counter_init, math},
     resource_checks::try_vec_with_capacity,
@@ -131,7 +131,10 @@ fn fmean(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         let mut data = DropGuard::new(data, vm);
         let (value, vm) = data.as_parts_mut();
         let length = match value.py_len_impl_sync(vm) {
-            Err(RunError::Exc(raise)) if Type::from(raise.exc.exc_type()).is_subclass_of(Type::TypeError) => None,
+            Err(RunError::Exc(raise)) if Type::from(raise.exc.exc_type()).is_subclass_of(Type::TypeError) => {
+                raise.drop_with(vm);
+                None
+            }
             result => result?,
         };
         let (data, vm) = data.into_parts();
@@ -150,7 +153,6 @@ fn fmean(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     } else {
         weighted_fmean(data, weights, vm)
     }
-    // drop-lint: ignore drop std::result::Result<std::option::Option<i64>, exception_private::RunError> -- TODO: triage
 }
 
 /// The arguments of `statistics.fmean(data, weights=None)`.
@@ -182,10 +184,10 @@ fn weighted_fmean(data: Value, weights: Value, vm: &mut VM<'_>) -> RunResult<Val
     let num = math::sumprod(vm, ArgValues::Two(data, weights_for_sum)).map_err(|err| match err {
         // CPython turns any `ValueError` from `sumprod` into this message, not only the length check.
         RunError::Exc(raise) if Type::from(raise.exc.exc_type()).is_subclass_of(Type::ValueError) => {
+            raise.drop_with(vm);
             ExcType::statistics_error("data and weights must be the same length")
         }
         err => err,
-        // drop-lint: ignore drop RunError -- TODO: triage
     })?;
     defer_drop!(num, vm);
     let weights_for_den = weights.clone_with_heap(vm.heap);

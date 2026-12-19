@@ -99,8 +99,6 @@ pub(crate) fn write_method(target: &Value, vm: &mut VM<'_>) -> RunResult<Option<
         Err(err) if err.is_catchable(ExcType::AttributeError) => Ok(None),
         Err(err) => Err(err),
     }
-    // drop-lint: ignore drop std::result::Result<bytecode::vm::call::CallResult, exception_private::RunError> --
-    // TODO: triage
 }
 
 /// `writer.writerow(row)`: formats `row` and returns whatever the target's `write()` returns.

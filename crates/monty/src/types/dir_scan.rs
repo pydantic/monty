@@ -27,7 +27,7 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, ExceptionValue, RunError, RunResult, SimpleException},
     hash::{HashValue, identity_hash},
-    heap::{ContainsHeap, HeapData, HeapId, HeapItem, HeapObjectRead},
+    heap::{ContainsHeap, DropWithContext, HeapData, HeapId, HeapItem, HeapObjectRead},
     identity::Identity,
     intern::StaticStrings,
     py_attrs::PyAttrs,
@@ -359,14 +359,15 @@ fn walk_step<'h>(this: &mut HeapObjectRead<'h, DirScan>, vm: &mut VM<'h>) -> Run
         let action = walk_mut(this, vm).step();
         match action {
             WalkAction::Done => return Ok(None),
-            // drop-lint: ignore drop exception_private::RunError -- TODO: triage
             WalkAction::Error(error) => {
                 let onerror = match this.get(vm.heap) {
                     DirScan::Walk(walk) => walk.onerror.clone_with_heap(vm.heap),
                     DirScan::Entry(_) | DirScan::Scandir(_) => unreachable!("walk_next is only called on a walk"),
                 };
                 defer_drop!(onerror, vm);
-                if !matches!(onerror, Value::None) {
+                if matches!(onerror, Value::None) {
+                    error.drop_with(vm);
+                } else {
                     let RunError::Exc(raise) = error else {
                         return Err(error);
                     };
@@ -374,7 +375,6 @@ fn walk_step<'h>(this: &mut HeapObjectRead<'h, DirScan>, vm: &mut VM<'h>) -> Run
                         vm.evaluate_function(onerror, ArgValues::One(ExceptionValue::allocate(raise.exc, vm.heap)))?;
                     result.drop_with(vm);
                 }
-                // drop-lint: ignore drop exception_private::RunError -- TODO: triage
             }
             WalkAction::Yield {
                 relative,
@@ -407,7 +407,6 @@ fn walk_step<'h>(this: &mut HeapObjectRead<'h, DirScan>, vm: &mut VM<'h>) -> Run
             }
         }
     }
-    // drop-lint: ignore drop exception_private::RunError -- TODO: triage
 }
 
 /// Queues the subdirectories still named in a top-down walk's yielded `dirnames`.
@@ -728,6 +727,9 @@ impl ScanEffect {
             }
         };
         if let Err(err) = vm.heap.tracker().check_time() {
+            if let Err(exc) = reply {
+                exc.drop_with(vm);
+            }
             self.release(vm.heap);
             return Err(err.into());
         }
@@ -738,7 +740,7 @@ impl ScanEffect {
         };
         match self {
             Self::Scandir { spelled } => {
-                let tree = reply.map(tree).map_err(RunError::from)?;
+                let tree = tree(reply?);
                 if !tree.root().is_dir {
                     return Err(unlistable_error(tree.root(), &spelled));
                 }
@@ -779,7 +781,10 @@ impl ScanEffect {
             Self::Glob(setup) => {
                 let matches = match reply {
                     Ok(reply) => setup.matches(reply, vm.heap.tracker())?,
-                    Err(_) => Vec::new(),
+                    Err(exc) => {
+                        exc.drop_with(vm);
+                        Vec::new()
+                    }
                 };
                 vm.heap.tracker().check_time()?;
                 let total: usize = matches.iter().map(|path| path.len() + size_of::<Value>()).sum();
@@ -789,8 +794,6 @@ impl ScanEffect {
                 Ok(Value::allocate(ListIterator::new(list), vm.heap))
             }
         }
-        // drop-lint: ignore drop Result<MontyObject, RunError> -- TODO: triage
-        // drop-lint: ignore drop monty_types::MontyObject -- TODO: triage
     }
 
     /// Drops what the effect owns when it will never be applied.

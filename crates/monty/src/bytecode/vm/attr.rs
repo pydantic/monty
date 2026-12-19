@@ -98,6 +98,7 @@ impl VM<'_> {
         match obj.py_getattr(&attr, this) {
             Ok(result) => Ok(result),
             Err(RunError::Exc(exc)) if exc.exc.exc_type() == ExcType::AttributeError => {
+                exc.drop_with(this);
                 this.import_file_attr(obj, name_id).unwrap_or_else(|| {
                     let module = this.import_target_name(module_id, obj, None);
                     Err(ExcType::cannot_import_name(
@@ -109,8 +110,6 @@ impl VM<'_> {
             }
             Err(e) => Err(e),
         }
-        // drop-lint: ignore drop std::result::Result<bytecode::vm::call::CallResult, exception_private::RunError> --
-        // TODO: triage
     }
 
     /// Replaces the stack top with the next submodule of a dotted import.
@@ -142,12 +141,11 @@ impl VM<'_> {
             }
             Ok(result) => Ok(result),
             Err(RunError::Exc(exc)) if exc.exc.exc_type() == ExcType::AttributeError => {
+                exc.drop_with(this);
                 Err(not_a_submodule(&name, is_builtin))
             }
             Err(e) => Err(e),
         }
-        // drop-lint: ignore drop std::result::Result<bytecode::vm::call::CallResult, exception_private::RunError> --
-        // TODO: triage
     }
 
     /// The name an import error gives for `path_id`, which is a relative import's dotted

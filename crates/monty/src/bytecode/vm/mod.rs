@@ -1683,8 +1683,6 @@ impl<'h> VM<'h> {
                 Opcode::StoreAttr => {
                     let name_idx = self.current_frame.fetch_u16();
                     let name_id = StringId::from_index(name_idx);
-                    // drop-lint: ignore drop std::result::Result<bytecode::vm::call::CallResult, exception_private::RunError> --
-                    // TODO: triage
                     match self.store_attr(name_id) {
                         Ok(CallResult::Value(value)) => value.drop_with(self),
                         Ok(CallResult::FramePushed) => self.current_frame_mut().result = FrameResult::Discard,
@@ -1726,8 +1724,6 @@ impl<'h> VM<'h> {
                         return Err(RunError::internal("ForIter: expected iterator ref on stack"));
                     };
                     let stack_base = self.stack.len();
-                    // drop-lint: ignore drop std::result::Result<std::option::Option<bytecode::vm::call::CallResult>, exception_private::RunError> --
-                    // TODO: triage
                     let result = PyValue::from_heap(heap_id, self.heap).py_next(self);
                     match result {
                         Ok(Some(CallResult::Value(item))) => self.push(item),
@@ -2008,8 +2004,6 @@ impl<'h> VM<'h> {
                         }
 
                         // Spawned task completed - handle task completion
-                        // drop-lint: ignore drop std::result::Result<bytecode::vm::AwaitResult, exception_private::RunError> --
-                        // TODO: triage
                         let result = self.handle_task_completion(value);
                         match result {
                             Ok(AwaitResult::ValueReady(v)) => {
@@ -2089,8 +2083,6 @@ impl<'h> VM<'h> {
                 }
                 // Async/Await
                 Opcode::Await => {
-                    // drop-lint: ignore drop std::result::Result<bytecode::vm::AwaitResult, exception_private::RunError> --
-                    // TODO: triage
                     let result = self.exec_get_awaitable(true);
                     match result {
                         Ok(AwaitResult::ValueReady(value)) => {
@@ -2167,12 +2159,6 @@ impl<'h> VM<'h> {
                 }
             }
         }
-        // drop-lint: ignore drop std::result::Result<bytecode::vm::call::CallResult, exception_private::RunError> --
-        // TODO: triage
-        // drop-lint: ignore drop std::result::Result<std::option::Option<bytecode::vm::call::CallResult>, exception_private::RunError> --
-        // TODO: triage
-        // drop-lint: ignore 2 drop std::result::Result<bytecode::vm::AwaitResult, exception_private::RunError> --
-        // TODO: triage
     }
 
     /// Loads the first module in an import: a top-level name or the package named by leading dots.
@@ -2380,8 +2366,6 @@ impl<'h> VM<'h> {
             }
             Err(err) => self.resume_with_exception(err),
         }
-        // drop-lint: ignore drop std::result::Result<os_dispatch::Reshaped, exception_private::RunError> --
-        // TODO: triage
     }
 
     /// `LoadThenCall` resume: installs the host content, then replays the call
@@ -2421,8 +2405,6 @@ impl<'h> VM<'h> {
             }
             Err(err) => self.resume_with_exception(err),
         }
-        // drop-lint: ignore drop std::result::Result<bytecode::vm::call::CallResult, exception_private::RunError> --
-        // TODO: triage
     }
 
     /// Yields the next call of a multi-step operation from `resume`: the VM is

@@ -111,6 +111,31 @@ fn scans_rustc_emitted_context_owners_and_discards() {
             .map(|f| f.operation.as_str())
             .collect::<Vec<_>>()
     };
+    assert_eq!(operations("panic_on_wrapped_error"), [] as [&str; 0]);
+    let unwind = scan(&mir, policy, ScanMode::WholeCrate, true).unwrap();
+    assert!(unwind.iter().any(|finding| {
+        finding.function == "panic_on_wrapped_error"
+            && finding.operation == "drop"
+            && mir
+                .blocks
+                .iter()
+                .any(|block| block.cleanup && block.lines.contains(&finding.line))
+    }));
+    assert_eq!(operations("discard_wrapped_error"), ["drop"]);
+    assert_eq!(operations("discard_opaque_success"), ["drop"]);
+
+    assert_eq!(operations("translate"), [] as [&str; 0]);
+    assert_eq!(operations("translate_and_discard"), [] as [&str; 0]);
+    assert!(whole_crate.iter().any(|finding| {
+        finding.function.ends_with("::from") && finding.operation == "std::mem::drop" && finding.ty == "OwnedException"
+    }));
+    let (_, translate) = text.split_once("\nfn translate(").unwrap();
+    let (translate, _) = translate.split_once("\n}\n").unwrap();
+    let isolated = format!("fn translate({translate}\n}}\n");
+    let unverified = scan(&Mir::parse(&isolated).unwrap(), policy, ScanMode::WholeCrate, false).unwrap();
+    assert_eq!(unverified.len(), 1);
+    assert!(unverified[0].operation.contains("FromResidual"));
+
     for function in [
         "swap_slots",
         "pop_owner",

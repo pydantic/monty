@@ -321,7 +321,6 @@ fn parse_json_number(
     if let Some(hook) = hook {
         let text = String::from_utf8_lossy(token).into_owned();
         let text = Value::from_str(text, vm.heap);
-        // drop-lint: ignore call std::result::Result<!, exception_private::RunError> -- TODO: triage
         return Ok(vm.evaluate_function(hook, ArgValues::One(text))?);
     }
     if is_integer {
@@ -364,10 +363,8 @@ fn parse_json_array(
     let mut values_guard = DropGuard::new(ListBuilder::new(tracker), vm);
     let (values, vm) = values_guard.as_parts_mut();
     loop {
-        // drop-lint: ignore call std::result::Result<!, exception_private::RunError> -- TODO: triage
         tracker.check_memory_time_every(values.len()).map_err(RunError::from)?;
         let value = parse_json_value_from_peek(next, jiter, depth + 1, cache, hooks, vm)?;
-        // drop-lint: ignore call std::result::Result<!, exception_private::RunError> -- TODO: triage
         values.push(value, vm.heap)?;
         let Some(peek) = jiter.array_step()? else {
             break;
@@ -412,7 +409,6 @@ fn parse_json_object(
             let mut key_guard = DropGuard::new(allocate_cached_string(key, cache, vm.heap), &mut *vm);
             let value = parse_json_value_from_peek(peek, jiter, depth + 1, cache, hooks, key_guard.ctx())?;
             let (key_value, vm) = key_guard.into_parts();
-            // drop-lint: ignore call std::result::Result<!, exception_private::RunError> -- TODO: triage
             if let Some(old_value) = dict.set_json_string_key(key_value, value, vm)? {
                 old_value.drop_with(vm);
             }

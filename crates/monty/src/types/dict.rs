@@ -1386,6 +1386,7 @@ impl<'h> HeapRead<'h, Dict> {
         let order = match counter_order(counts, vm) {
             Ok(order) => order,
             Err(RunError::Exc(raise)) if Type::from(raise.exc.exc_type()).is_subclass_of(Type::TypeError) => {
+                raise.drop_with(vm);
                 (0..pairs.len()).collect()
             }
             Err(err) => return Err(err),
@@ -1406,7 +1407,6 @@ impl<'h> HeapRead<'h, Dict> {
         }
         f.write_char('}')?;
         Ok(())
-        // drop-lint: ignore drop std::result::Result<std::vec::Vec<usize>, exception_private::RunError> -- TODO: triage
     }
 
     /// Snapshots pairs before callbacks such as Counter count comparisons can mutate the dict.

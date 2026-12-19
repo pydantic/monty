@@ -471,7 +471,6 @@ impl<E: TableEntry> PyHashTable<E> {
             Some(err) => Err(err),
             None => Ok(found.map(Slot)),
         }
-        // drop-lint: ignore drop std::option::Option<exception_private::RunError> -- TODO: triage
     }
 
     /// The slot of the entry [`find`](Self::find) would return.

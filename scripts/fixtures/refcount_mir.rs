@@ -76,6 +76,29 @@ pub fn discard_wrapped(wrapped: Wrapped) {
     drop(wrapped);
 }
 
+pub fn panic_on_wrapped_error(result: Result<&str, Wrapped>) -> &str {
+    match result {
+        Ok(text) => text,
+        Err(_) => unreachable!("expected a string"),
+    }
+}
+
+pub fn discard_wrapped_error(result: Result<&str, Wrapped>) -> &str {
+    match result {
+        Ok(text) => text,
+        Err(_) => "",
+    }
+}
+
+pub struct Opaque;
+
+pub fn discard_opaque_success(result: Result<Opaque, Wrapped>) {
+    match result {
+        Ok(_) => (),
+        Err(_) => unreachable!("expected a successful result"),
+    }
+}
+
 pub struct Detached;
 
 impl From<OwnedException> for Detached {
@@ -103,6 +126,11 @@ pub fn convert_and_discard(error: OwnedException) -> Discarded {
 }
 
 pub fn translate(result: Result<(), OwnedException>) -> Result<(), Detached> {
+    result?;
+    Ok(())
+}
+
+pub fn translate_and_discard(result: Result<(), OwnedException>) -> Result<(), Discarded> {
     result?;
     Ok(())
 }

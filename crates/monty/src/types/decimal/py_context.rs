@@ -688,9 +688,10 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, SignalDict> {
             HeapData::Dict(dict) if dict.is_empty() => return Err(ExcType::value_error("invalid signal dict")),
             HeapData::Dict(_) => match signal_dict_arg(other, vm) {
                 Ok(set) => set,
-                Err(_) => return Ok(Some(false)),
-                // drop-lint: ignore drop std::result::Result<types::decimal::context::Conditions, exception_private::RunError> --
-                // TODO: triage
+                Err(error) => {
+                    error.drop_with(vm);
+                    return Ok(Some(false));
+                }
             },
             _ => return Ok(None),
         };

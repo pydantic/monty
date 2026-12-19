@@ -291,8 +291,6 @@ impl Base<'_> {
                 }
             }
         }
-        // drop-lint: ignore drop std::result::Result<bytecode::vm::call::CallResult, exception_private::RunError> --
-        // TODO: triage
     }
 }
 

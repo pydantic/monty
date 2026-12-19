@@ -144,17 +144,17 @@ pub(crate) fn function_namespace(globals: Option<HeapId>, heap: &impl ContainsHe
     })
 }
 
-impl<C: ContainsHeap> DropWithContext<C> for Box<FrameNamespace> {
+impl<C: ContainsHeap> DropWithContext<C> for FrameNamespace {
     fn drop_with(self, ctx: &mut C) {
-        match *self {
-            FrameNamespace::Function { globals } => ctx.dec_ref(globals),
-            FrameNamespace::Snippet {
+        match self {
+            Self::Function { globals } => ctx.dec_ref(globals),
+            Self::Snippet {
                 globals,
                 locals,
                 missing,
                 ..
             }
-            | FrameNamespace::Annotate {
+            | Self::Annotate {
                 globals,
                 classdict: locals,
                 missing,

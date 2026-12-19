@@ -482,8 +482,6 @@ impl MontyRepl {
 
                         let mut run_result = vm.run_external();
                         loop {
-                            // drop-lint: ignore drop std::result::Result<bytecode::vm::FrameExit, exception_private::RunError> --
-                            // TODO: triage
                             run_result = match run_result {
                                 Ok(FrameExit::Return(value)) => {
                                     break vm
@@ -523,8 +521,6 @@ impl MontyRepl {
                 // so the whole namespace is kept; only the argument tuple goes.
                 mem::replace(&mut vm.globals[args_slot], Value::Undefined).drop_with(vm);
                 result
-                // drop-lint: ignore drop std::result::Result<bytecode::vm::FrameExit, exception_private::RunError> --
-                // TODO: triage
             },
         );
         self.global_names = executor.tables.global_names;

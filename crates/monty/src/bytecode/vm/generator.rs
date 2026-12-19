@@ -532,8 +532,6 @@ impl VM<'_> {
                 Err(ExcType::not_implemented("yield from: this iterator cannot suspend to the host").into())
             }
         }
-        // drop-lint: ignore drop std::result::Result<std::option::Option<bytecode::vm::call::CallResult>, exception_private::RunError> --
-        // TODO: triage
     }
 
     /// Ends a `yield from`: replaces the delegate with its result and steps past the

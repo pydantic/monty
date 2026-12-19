@@ -50,7 +50,11 @@ impl CaughtException {
 impl<C: ContainsHeap> DropWithContext<C> for CaughtException {
     fn drop_with(self, ctx: &mut C) {
         match self {
-            Self::Value(value) | Self::Frozen { value, .. } => value.drop_with(ctx),
+            Self::Value(value) => value.drop_with(ctx),
+            Self::Frozen { value, error } => {
+                error.drop_with(ctx);
+                value.drop_with(ctx);
+            }
         }
     }
 }
@@ -125,7 +129,6 @@ impl VM<'_> {
             }
             RunError::Internal(_) => error,
         }
-        // drop-lint: ignore drop RunError -- TODO: triage
     }
 
     /// Creates a RunError from a Value that should be an exception.
@@ -563,7 +566,8 @@ impl VM<'_> {
                 if let Some(kind) = kind {
                     let (stop, this) = exc_guard.into_parts();
                     let (runtime_error, replacement) = this.stop_iteration_runtime_error(stop, kind);
-                    // drop-lint: ignore 2 drop RunError -- TODO: triage
+                    // drop-lint: ignore drop RunError -- TODO: triage
+                    // drop-lint: ignore drop exception_private::ExceptionRaise -- TODO: triage
                     error = runtime_error;
                     exc_guard = DropGuard::new(replacement, this);
                     continue;
@@ -627,7 +631,8 @@ impl VM<'_> {
                 this.instruction_ip = offset as usize;
             }
         }
-        // drop-lint: ignore 2 drop RunError -- TODO: triage
+        // drop-lint: ignore drop RunError -- TODO: triage
+        // drop-lint: ignore drop exception_private::ExceptionRaise -- TODO: triage
     }
 
     /// Collects terminal-error traceback frames up to the next synchronous boundary.
