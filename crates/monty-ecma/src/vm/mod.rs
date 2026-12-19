@@ -625,7 +625,7 @@ impl<'p> Vm<'p> {
         let frame = self.frames.last_mut().expect("a frame is running");
         let code = &frame.function.code;
         frame.op_start = frame.ip;
-        let Some(op) = code.bytecode.get(frame.ip).copied().and_then(Opcode::from_repr) else {
+        let Some(op) = code.bytecode.get(frame.ip).copied().and_then(Opcode::decode) else {
             return Err(self.internal_error("invalid opcode"));
         };
         frame.ip += 1;
@@ -817,7 +817,10 @@ impl<'p> Vm<'p> {
             | Opcode::UShr => {
                 let rhs = self.pop();
                 let lhs = self.pop();
-                let result = self.binary(op, lhs, rhs)?;
+                let result = match (&lhs, &rhs) {
+                    (JsValue::Number(x), JsValue::Number(y)) => JsValue::Number(ops::arithmetic(op, *x, *y)),
+                    _ => self.binary(op, lhs, rhs)?,
+                };
                 self.stack.push(result);
             }
             Opcode::Eq | Opcode::Ne => {
@@ -839,7 +842,10 @@ impl<'p> Vm<'p> {
             Opcode::Lt | Opcode::Le | Opcode::Gt | Opcode::Ge => {
                 let rhs = self.pop();
                 let lhs = self.pop();
-                let result = self.compare(op, lhs, rhs)?;
+                let result = match (&lhs, &rhs) {
+                    (JsValue::Number(x), JsValue::Number(y)) => ops::compare_numbers(op, *x, *y),
+                    _ => self.compare(op, lhs, rhs)?,
+                };
                 self.stack.push(JsValue::Bool(result));
             }
             Opcode::InstanceOf => {
@@ -1486,10 +1492,12 @@ impl<'p> Vm<'p> {
 
     // === Operands and stack ===
 
+    #[inline]
     fn code(&self) -> &Code {
         &self.frames.last().expect("frame").function.code
     }
 
+    #[inline]
     fn operand_u8(&mut self) -> u8 {
         let frame = self.frames.last_mut().expect("frame");
         let byte = frame.function.code.bytecode[frame.ip];
@@ -1497,10 +1505,12 @@ impl<'p> Vm<'p> {
         byte
     }
 
+    #[inline]
     fn operand_i8(&mut self) -> i8 {
         i8::from_le_bytes([self.operand_u8()])
     }
 
+    #[inline]
     fn operand_u16(&mut self) -> u16 {
         let frame = self.frames.last_mut().expect("frame");
         let bytes = &frame.function.code.bytecode[frame.ip..frame.ip + 2];
@@ -1520,6 +1530,7 @@ impl<'p> Vm<'p> {
         self.frames.last().expect("frame").function.code.functions[index]
     }
 
+    #[inline]
     fn operand_i16(&mut self) -> i16 {
         let frame = self.frames.last_mut().expect("frame");
         let bytes = &frame.function.code.bytecode[frame.ip..frame.ip + 2];
@@ -1527,24 +1538,29 @@ impl<'p> Vm<'p> {
         i16::from_le_bytes([bytes[0], bytes[1]])
     }
 
+    #[inline]
     fn jump(&mut self, offset: i16) {
         let frame = self.frames.last_mut().expect("frame");
         frame.ip = frame.ip.wrapping_add_signed(isize::from(offset));
     }
 
+    #[inline]
     pub(crate) fn pop(&mut self) -> JsValue {
         self.stack.pop().expect("operand stack underflow")
     }
 
+    #[inline]
     fn peek(&self, depth: usize) -> &JsValue {
         &self.stack[self.stack.len() - 1 - depth]
     }
 
+    #[inline]
     fn local(&self, slot: u16) -> &JsValue {
         let base = self.frames.last().expect("frame").base;
         &self.stack[base + usize::from(slot)]
     }
 
+    #[inline]
     fn local_mut(&mut self, slot: u16) -> &mut JsValue {
         let base = self.frames.last().expect("frame").base;
         &mut self.stack[base + usize::from(slot)]

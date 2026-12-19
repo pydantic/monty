@@ -73,3 +73,11 @@ console.log(JSON.stringify(['a', 'b'], (key, value) => (typeof key === 'string' 
 
 // === toLocaleString (en-US) ===
 console.log([1234567.891, 5, -0.5, 1e21, 1.2345678901234567e25, -0, -0.0001, 0.0005, 1.0005, 2.5e-7, NaN, Infinity, -Infinity, 999.9999, -1234.5678, 0.1 + 0.2].map(x => x.toLocaleString()).join(' | '));
+
+// === Remainder ===
+// integral operands take an integer fast path; signs and zeros must match the float rules
+const remainders = [[7, 3], [-7, 3], [7, -3], [-7, -3], [-4, 2], [-0, 5], [0, -5], [5.5, 2], [-5.5, 2], [2 ** 53, 3], [2 ** 60, 7], [1, 0], [-1, 0], [Infinity, 2], [2, Infinity], [NaN, 1], [1e300, 7]];
+console.log(remainders.map(([x, y]) => Object.is(x % y, -0) ? '-0' : String(x % y)).join(' '));
+let accumulated = 0;
+for (let i = -50; i < 50; i++) accumulated += (i % 7) * (i - 3) - (i % -4);
+console.log(accumulated, 10 - 3 - 2, 2 ** 10 - 1, 7 / 2 - 1);
