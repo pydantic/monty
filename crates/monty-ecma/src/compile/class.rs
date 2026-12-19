@@ -60,6 +60,9 @@ impl<'c> Compiler<'c> {
         self.builder().emit(Opcode::MakeClass)?;
         // the class's name binding, visible to its methods and static elements
         if let Some(id) = &class.id {
+            if class.is_expression() {
+                self.self_names.insert(symbol_of(id)?);
+            }
             self.builder().emit(Opcode::Dup)?;
             let resolved = self.resolve_symbol(symbol_of(id)?)?;
             self.emit_initialize(resolved)?;
@@ -108,17 +111,9 @@ impl<'c> Compiler<'c> {
                     // `class proto` → `class`
                     self.builder().emit(Opcode::Pop)?;
                 }
-                ClassElement::PropertyDefinition(property) if property.r#static => {
-                    self.compile_static_field(
-                        scope,
-                        property.span,
-                        &property.key,
-                        property.computed,
-                        property.value.as_ref(),
-                    )?;
-                }
-                ClassElement::StaticBlock(block) => self.compile_static_block(block)?,
-                ClassElement::MethodDefinition(_) | ClassElement::PropertyDefinition(_) => {}
+                ClassElement::MethodDefinition(_)
+                | ClassElement::PropertyDefinition(_)
+                | ClassElement::StaticBlock(_) => {}
                 ClassElement::AccessorProperty(accessor) => {
                     return Err(CompileError::unsupported(
                         "accessor properties",
@@ -165,6 +160,22 @@ impl<'c> Compiler<'c> {
             self.builder().emit(Opcode::Swap)?;
             self.builder().emit(Opcode::Pop)?;
             self.builder().emit(Opcode::SetFieldInitializer)?;
+        }
+        // static fields and blocks run once the class is complete, so they can construct it
+        for element in &class.body.body {
+            match element {
+                ClassElement::PropertyDefinition(property) if property.r#static => {
+                    self.compile_static_field(
+                        scope,
+                        property.span,
+                        &property.key,
+                        property.computed,
+                        property.value.as_ref(),
+                    )?;
+                }
+                ClassElement::StaticBlock(block) => self.compile_static_block(block)?,
+                _ => {}
+            }
         }
         Ok(())
     }

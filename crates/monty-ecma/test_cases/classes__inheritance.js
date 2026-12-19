@@ -207,3 +207,25 @@ const derived = {
   },
 };
 console.log(derived.greet());
+
+// === super in constructors, arrows and static arrows ===
+class SuperBase { hi() { return 'base.hi' } static s() { return 'base.s' } }
+class SuperChild extends SuperBase {
+  constructor() { super(); this.k = super.hi() }
+  m() { return [1].map(() => super.hi()) }
+  static s() { return [1].map(() => super.s())[0] }
+}
+console.log(new SuperChild().k, new SuperChild().m(), SuperChild.s());
+
+// === static fields can construct the class ===
+class Singleton { side = 2; static unit = new Singleton() }
+console.log(Singleton.unit.side);
+
+// === a named class expression in a field ===
+class Holder { x = class Named {} }
+console.log(new Holder().x.name);
+
+// === a class or function expression's own name is constant ===
+const selfAssign = function h() { try { h = 1 } catch (e) { return e.constructor.name } };
+const SelfClass = class Inner { static f() { try { Inner = 1 } catch (e) { return e.constructor.name } } };
+console.log(selfAssign(), SelfClass.f());

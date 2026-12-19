@@ -131,3 +131,8 @@ console.log([...numbers()]);
 const compared = count < 5 && count > 1;
 const arrow = <A, B>(a: A, b: B): [A, B] => [a, b];
 console.log(compared, arrow('a', 1));
+
+// === declare describes host-provided values; it binds nothing ===
+declare const hostGiven: string;
+declare function hostEcho(a: number): number;
+console.log(typeof hostGiven, typeof hostEcho);

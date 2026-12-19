@@ -78,12 +78,6 @@ impl Analysis {
     pub fn function_facts(&self, scope: ScopeId) -> FunctionFacts {
         self.functions.get(&scope).copied().unwrap_or_default()
     }
-
-    /// The nearest enclosing scope (`scope` included) that is a function, a
-    /// class static block or the module.
-    pub fn function_scope(&self, scope: ScopeId) -> ScopeId {
-        function_scope(&self.scoping, scope, true)
-    }
 }
 
 /// Symbols read or written from inside a function nested in the one that declares them.

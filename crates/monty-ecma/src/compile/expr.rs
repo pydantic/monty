@@ -8,11 +8,12 @@ use oxc_ast::ast::{
     UnaryOperator, UpdateExpression, UpdateOperator, YieldExpression,
 };
 use oxc_span::GetSpan;
+use oxc_syntax::symbol::{SymbolFlags, SymbolId};
 
 use super::{Compiler, FunctionBody, FunctionSpec, Place, Resolved, atom_operand, scope_of, symbol_of};
 use crate::{
     builtins::regexp_error_message,
-    bytecode::Opcode,
+    bytecode::{JumpLabel, Opcode},
     error::CompileError,
     function::FunctionKind,
     intern::{AtomId, FunctionId, StaticAtom},
@@ -228,11 +229,7 @@ impl<'c> Compiler<'c> {
 
     /// Reads a variable: a binding, an implicit `arguments`, or a global.
     fn compile_identifier(&mut self, ident: &'c IdentifierReference<'c>) -> Result<(), CompileError> {
-        let symbol = ident
-            .reference_id
-            .get()
-            .and_then(|id| self.scoping().get_reference(id).symbol_id());
-        if let Some(symbol) = symbol {
+        if let Some(symbol) = self.reference_symbol(ident) {
             let resolved = self.resolve_symbol(symbol)?;
             return self.emit_load(resolved);
         }
@@ -266,20 +263,21 @@ impl<'c> Compiler<'c> {
     /// Whether an identifier names nothing declared in this feed or an
     /// earlier one: a `globalThis` property, or something the host provides.
     fn is_unbound_global(&mut self, ident: &IdentifierReference<'c>) -> bool {
-        let declared = ident
-            .reference_id
-            .get()
-            .is_some_and(|id| self.scoping().get_reference(id).symbol_id().is_some());
-        !declared && matches!(self.resolve_unbound(ident.name.as_str()).place, Place::Global)
+        self.reference_symbol(ident).is_none()
+            && matches!(self.resolve_unbound(ident.name.as_str()).place, Place::Global)
+    }
+
+    /// The binding a reference reads; `None` for a global, including a name
+    /// TypeScript `declare`s, which describes a value the host provides.
+    pub(super) fn reference_symbol(&self, ident: &IdentifierReference<'c>) -> Option<SymbolId> {
+        let scoping = self.scoping();
+        let symbol = scoping.get_reference(ident.reference_id.get()?).symbol_id()?;
+        (!scoping.symbol_flags(symbol).contains(SymbolFlags::Ambient)).then_some(symbol)
     }
 
     /// Resolves an identifier used as an assignment target.
     pub(super) fn resolve_reference(&mut self, ident: &IdentifierReference<'c>) -> Result<Resolved, CompileError> {
-        let symbol = ident
-            .reference_id
-            .get()
-            .and_then(|id| self.scoping().get_reference(id).symbol_id());
-        match symbol {
+        match self.reference_symbol(ident) {
             Some(symbol) => self.resolve_symbol(symbol),
             None => Ok(self.resolve_unbound(ident.name.as_str())),
         }
@@ -420,18 +418,27 @@ impl<'c> Compiler<'c> {
             let children = u8::try_from(call.arguments.len() - 2).expect("checked by is_jsx_factory_call");
             return self.builder().emit_u8(Opcode::JsxElement, children);
         }
-        match &call.callee {
-            Expression::StaticMemberExpression(_)
+        // `(o.f)()` still calls with `o` as `this`
+        match call.callee.without_parentheses() {
+            callee @ (Expression::StaticMemberExpression(_)
             | Expression::ComputedMemberExpression(_)
-            | Expression::PrivateFieldExpression(_) => {
-                let member = call.callee.to_member_expression();
+            | Expression::PrivateFieldExpression(_)) => {
+                let member = callee.to_member_expression();
                 let on_super = matches!(member.object(), Expression::Super(_));
-                match self.compile_member_target(member)? {
+                let member_kind = self.compile_member_target(member)?;
+                match member_kind {
                     Member::Static(atom) if on_super => self.builder().emit_u16(Opcode::GetProp, atom)?,
                     Member::Static(atom) => self.builder().emit_u16(Opcode::GetPropKeep, atom)?,
                     Member::Computed if on_super => self.builder().emit(Opcode::GetElem)?,
                     Member::Computed => self.builder().emit(Opcode::GetElemKeep)?,
                 }
+                // `o.m?.()` tests the method, above the operands kept for the call
+                let kept = match member_kind {
+                    _ if on_super => 1,
+                    Member::Static(_) => 2,
+                    Member::Computed => 3,
+                };
+                self.emit_optional_link(call.optional, kept)?;
                 if on_super {
                     // `super.m(...)` runs with the current `this`
                     self.emit_this()?;
@@ -443,7 +450,6 @@ impl<'c> Compiler<'c> {
                     // `obj fn` → `fn obj`
                     self.builder().emit(Opcode::Swap)?;
                 }
-                self.emit_optional_link(call.optional, 2)?;
             }
             Expression::Super(_) => return self.compile_super_call(call),
             Expression::Identifier(ident) if ident.name.as_str() == JSX_FACTORY && self.is_unbound_global(ident) => {
@@ -591,6 +597,20 @@ impl<'c> Compiler<'c> {
         };
         let exits = self.func().chains.pop().expect("chain pushed above");
         result?;
+        self.finish_chain(exits, Opcode::LoadUndefined)
+    }
+
+    /// Deletes a member: `true` unless the property is non-configurable.
+    fn compile_delete(&mut self, member: &'c MemberExpression<'c>) -> Result<(), CompileError> {
+        match self.compile_member_target(member)? {
+            Member::Static(atom) => self.builder().emit_u16(Opcode::DeleteProp, atom),
+            Member::Computed => self.builder().emit(Opcode::DeleteElem),
+        }
+    }
+
+    /// Ends an optional chain: each short-circuit exit drops what it kept and
+    /// pushes `short`'s value (`undefined`, or `true` for `delete`).
+    fn finish_chain(&mut self, exits: Vec<(JumpLabel, u16)>, short: Opcode) -> Result<(), CompileError> {
         if exits.is_empty() {
             return Ok(());
         }
@@ -610,7 +630,7 @@ impl<'c> Compiler<'c> {
             for _ in 0..count {
                 self.builder().emit(Opcode::Pop)?;
             }
-            self.builder().emit(Opcode::LoadUndefined)?;
+            self.builder().emit(short)?;
             to_done.push(self.builder().emit_jump(Opcode::Jump)?);
         }
         for label in to_done {
@@ -701,10 +721,12 @@ impl<'c> Compiler<'c> {
                         self.builder().patch_jump(short)?;
                         // drop the object (and key) under the kept value
                         if matches!(target, Member::Computed) {
+                            // `obj key value` → `value obj key`
                             self.builder().emit(Opcode::Rot3)?;
                             self.builder().emit(Opcode::Pop)?;
+                        } else {
+                            self.builder().emit(Opcode::Swap)?;
                         }
-                        self.builder().emit(Opcode::Swap)?;
                         self.builder().emit(Opcode::Pop)?;
                         return self.builder().patch_jump(done);
                     }
@@ -811,10 +833,7 @@ impl<'c> Compiler<'c> {
         match operator {
             UnaryOperator::Typeof => {
                 if let Expression::Identifier(ident) = argument
-                    && ident
-                        .reference_id
-                        .get()
-                        .is_none_or(|id| self.scoping().get_reference(id).symbol_id().is_none())
+                    && self.reference_symbol(ident).is_none()
                     && !matches!(ident.name.as_str(), "undefined" | "arguments")
                 {
                     self.emit_global_load(ident, true)?;
@@ -828,15 +847,17 @@ impl<'c> Compiler<'c> {
                 self.builder().emit(Opcode::Pop)?;
                 self.builder().emit(Opcode::LoadUndefined)
             }
-            UnaryOperator::Delete => match argument {
-                Expression::StaticMemberExpression(_)
+            UnaryOperator::Delete => match argument.without_parentheses() {
+                argument @ (Expression::StaticMemberExpression(_)
                 | Expression::ComputedMemberExpression(_)
-                | Expression::PrivateFieldExpression(_) => {
-                    let member = argument.to_member_expression();
-                    match self.compile_member_target(member)? {
-                        Member::Static(atom) => self.builder().emit_u16(Opcode::DeleteProp, atom),
-                        Member::Computed => self.builder().emit(Opcode::DeleteElem),
-                    }
+                | Expression::PrivateFieldExpression(_)) => self.compile_delete(argument.to_member_expression()),
+                Expression::ChainExpression(chain) if chain.expression.is_member_expression() => {
+                    // `delete o?.p` is `true` when `o` is nullish
+                    self.func().chains.push(Vec::new());
+                    let result = self.compile_delete(chain.expression.to_member_expression());
+                    let exits = self.func().chains.pop().expect("chain pushed above");
+                    result?;
+                    self.finish_chain(exits, Opcode::LoadTrue)
                 }
                 other => {
                     // deleting anything but a property evaluates it and yields `true`
@@ -892,8 +913,9 @@ impl<'c> Compiler<'c> {
     /// operand would overflow (concatenation is associative).
     fn bump_template(&mut self, pending: u8) -> Result<u8, CompileError> {
         if pending == u8::MAX {
+            // the pieces after the first fold into one, leaving two
             self.builder().emit_u8(Opcode::TemplateConcat, u8::MAX)?;
-            Ok(1)
+            Ok(2)
         } else {
             Ok(pending + 1)
         }

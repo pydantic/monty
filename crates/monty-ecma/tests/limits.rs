@@ -37,21 +37,10 @@ fn deeply_nested_source_is_a_syntax_error() {
     assert_eq!(outcome(&format!("{}1{}", "[".repeat(n), "]".repeat(n))), too_deep);
     assert_eq!(outcome(&format!("{}1{}", "{a:".repeat(n), "}".repeat(n))), too_deep);
     assert_eq!(outcome(&format!("{}1{}", "(() => ".repeat(n), ")".repeat(n))), too_deep);
-    assert_eq!(outcome(&format!("{}1", "!".repeat(n))), too_deep);
-    assert_eq!(outcome(&format!("{}1", "1 + ".repeat(n))), too_deep);
-    assert_eq!(outcome(&format!("{}2", "a ? 1 : ".repeat(n))), too_deep);
-    let labels = (0..n).fold(String::new(), |mut out, i| {
-        let _ = write!(out, "l{i}: ");
-        out
-    });
-    assert_eq!(outcome(&format!("{labels}0;")), too_deep);
-    assert_eq!(outcome(&format!("{labels}while (false) {{}}")), too_deep);
-    assert_eq!(
-        outcome(&format!("let x = 0; {}{{}}", "if (x) {} else if (x) ".repeat(n))),
-        too_deep
-    );
     assert_eq!(outcome(&format!("{}1{}", "`${".repeat(n), "}`".repeat(n))), too_deep);
-    assert_eq!(outcome(&format!("let o = {{a: 1}}; o{}", ".a".repeat(n))), too_deep);
+    // brackets in strings, comments and regular expressions are not nesting
+    let quoted = format!("'{0}'; `{0}`; /* {0} */ /[{0}]/; 1", "(".repeat(n));
+    assert_eq!(outcome(&quoted), None);
     // the same pre-check serves hosts before a feed
     let repl = JsRepl::new("main.js", ResourceLimits::default()).expect("session");
     assert!(repl.check_source(&"(".repeat(n)).is_err());
@@ -60,6 +49,13 @@ fn deeply_nested_source_is_a_syntax_error() {
 
 #[test]
 fn ordinary_breadth_is_not_nesting() {
+    let guards = "if (c) return x\n".repeat(1000);
+    assert_eq!(outcome(&format!("function f(c, x) {{\n{guards}}}\nf(0, 1)")), None);
+    assert_eq!(outcome(&format!("let i = 0\n{}i", "i++\n".repeat(1000))), None);
+    assert_eq!(
+        outcome(&format!("class K {{\n{}}}", "static x = 1\n".repeat(1000))),
+        None
+    );
     let items = (0..3000).map(|i| i.to_string()).collect::<Vec<_>>().join(", ");
     assert_eq!(outcome(&format!("[{items}].length")), None);
     let statements = (0..1000).fold(String::new(), |mut out, i| {

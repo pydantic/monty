@@ -133,3 +133,10 @@ for (let i = 0; i < 2000; i++) {
   total += addI(1) + new (Crate.bind(null, i))().v;
 }
 console.log(total);
+
+// === arguments alongside a rest parameter ===
+function withRest(a, ...r) { return [arguments.length, r.length] }
+console.log(withRest(1, 2, 3));
+
+// === assignment in the temporal dead zone ===
+try { tdz = 1; let tdz } catch (e) { console.log(e.constructor.name) }

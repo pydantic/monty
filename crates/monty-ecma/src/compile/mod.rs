@@ -85,6 +85,7 @@ pub(crate) fn compile(
         funcs: Vec::new(),
         imports: AHashMap::new(),
         forced_cells: AHashSet::new(),
+        self_names: AHashSet::new(),
     };
     if target == CompileTarget::Module && analysis.top_level_await {
         return Err(CompileError::unsupported(
@@ -135,6 +136,8 @@ struct Compiler<'c> {
     imports: AHashMap<SymbolId, Option<AtomId>>,
     /// A module's exported bindings, kept in cells for its namespace.
     forced_cells: AHashSet<SymbolId>,
+    /// The own names of function and class expressions, which assignment cannot change.
+    self_names: AHashSet<SymbolId>,
 }
 
 /// The emission state of one function.
@@ -196,7 +199,7 @@ enum CaptureKey {
 }
 
 /// Where a resolved name lives and how to access it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
     /// A plain frame slot.
     Local(u16),
@@ -355,6 +358,7 @@ impl<'c> Compiler<'c> {
         }
         self.declare_scope(scope, true)?;
         if let Some(symbol) = self_symbol {
+            self.self_names.insert(symbol);
             let slot = self.declare_symbol(symbol)?;
             self.func().self_slot = Some(slot.index);
         }
@@ -653,7 +657,7 @@ impl<'c> Compiler<'c> {
         let flags = scoping.symbol_flags(symbol);
         let is_import = self.imports.contains_key(&symbol);
         let lexical = flags.is_block_scoped() || flags.is_class();
-        let is_const = flags.is_const_variable() || is_import;
+        let is_const = flags.is_const_variable() || is_import || self.self_names.contains(&symbol);
         let name = self.intern_symbol_name(symbol);
         let declaring_scope = scoping.symbol_scope_id(symbol);
         let import = self.imports.get(&symbol).copied().flatten();
@@ -671,20 +675,16 @@ impl<'c> Compiler<'c> {
                 import,
             });
         }
-        let owner_function = self.analysis.function_scope(declaring_scope);
+        // the function that declared the slot: usually the scope's function, but a
+        // binding inside a class field initializer lives in the initializer's
         let owner_level = self
             .funcs
             .iter()
-            .rposition(|state| state.scope == owner_function)
-            .ok_or(CompileError::internal(
-                "binding declared outside the compiling functions",
-            ))?;
-        let own_slot = *self.funcs[owner_level]
-            .slots
-            .get(&symbol)
+            .rposition(|state| state.slots.contains_key(&symbol))
             .ok_or(CompileError::internal(
                 "binding referenced before its scope was declared",
             ))?;
+        let own_slot = self.funcs[owner_level].slots[&symbol];
         let place = if owner_level == self.funcs.len() - 1 {
             if own_slot.cell {
                 Place::Cell(own_slot.index)
@@ -836,6 +836,14 @@ impl<'c> Compiler<'c> {
             return self
                 .builder()
                 .emit_u16(Opcode::ThrowConstAssign, atom_operand(resolved.name)?);
+        }
+        if resolved.lexical && resolved.place != Place::Global {
+            // assigning before the declaration runs is a `ReferenceError`
+            self.emit_load(Resolved {
+                import: None,
+                ..resolved
+            })?;
+            self.builder().emit(Opcode::Pop)?;
         }
         match resolved.place {
             Place::Local(slot) => self.builder().emit_u16(Opcode::StoreLocal, slot),

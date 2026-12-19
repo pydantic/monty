@@ -382,16 +382,19 @@ impl Vm<'_> {
         }
     }
 
+    /// The home object of the running function: its own, or for an arrow, the
+    /// one it inherited from the method it was created in.
+    fn current_home_object(&self) -> Option<HeapId> {
+        let callee = self.frames.last()?.callee?;
+        match self.object(callee).map(|o| &o.class) {
+            Some(ObjectClass::Function(FunctionObject::Closure { home_object, .. })) => *home_object,
+            _ => None,
+        }
+    }
+
     /// `super.x`: the prototype of the running method's home object.
     pub(super) fn super_base(&mut self) -> RunResult<JsValue> {
-        let frame = self.frames.last().expect("frame");
-        let home = frame
-            .callee
-            .and_then(|callee| match self.object(callee).map(|o| &o.class) {
-                Some(ObjectClass::Function(FunctionObject::Closure { home_object, .. })) => *home_object,
-                _ => None,
-            });
-        let Some(home) = home else {
+        let Some(home) = self.current_home_object() else {
             return Err(self.syntax_error("'super' keyword unexpected here"));
         };
         Ok(match self.get_prototype(home) {
@@ -445,6 +448,14 @@ impl Vm<'_> {
         if let Some(proto_parent) = proto_parent {
             // `get_atom` lent us a reference to the parent's prototype
             self.session.heap.dec_ref(proto_parent);
+        }
+        // the constructor's `super.x` reads the parent prototype, through its own
+        if let Some(ObjectClass::Function(FunctionObject::Closure { home_object, .. })) =
+            self.object_mut(class).map(|o| &mut o.class)
+            && home_object.is_none()
+        {
+            *home_object = Some(*prototype_id);
+            self.session.heap.inc_ref(*prototype_id);
         }
         self.session.heap.inc_ref(class);
         self.define_with_flags(
@@ -613,17 +624,18 @@ impl Vm<'_> {
             }
         }
         let rest: Vec<JsValue> = args.collect();
-        if function.has_rest {
-            let array = self.new_array(rest)?;
-            self.stack[base + fixed] = array;
-        } else if let Some(slot) = function.arguments_slot {
+        if let Some(slot) = function.arguments_slot {
             // `arguments` sees every argument; fixed ones are copied, not aliased (strict mode)
             let mut all: Vec<JsValue> = (0..fixed)
                 .map(|i| self.stack[base + i].clone_with_heap(&self.session.heap))
                 .collect();
-            all.extend(rest);
+            all.extend(rest.iter().map(|value| value.clone_with_heap(&self.session.heap)));
             let arguments = self.new_arguments(all)?;
             self.stack[base + usize::from(slot)] = arguments;
+        }
+        if function.has_rest {
+            let array = self.new_array(rest)?;
+            self.stack[base + fixed] = array;
         } else {
             for value in rest {
                 value.drop_with(&mut self.session.heap);
@@ -674,6 +686,9 @@ impl Vm<'_> {
     /// Creates a closure of `id`, copying the current frame's cells it captures.
     pub(super) fn make_closure(&mut self, id: FunctionId, home_object: Option<HeapId>) -> RunResult<JsValue> {
         let function = Arc::clone(self.session.interns.function(id));
+        // an arrow's `super` is its enclosing method's
+        let home_object =
+            home_object.or_else(|| function.kind.is_arrow().then(|| self.current_home_object()).flatten());
         let base = self.frames.last().expect("frame").base;
         let mut cells = Vec::with_capacity(function.captures.len());
         for slot in &function.captures {
