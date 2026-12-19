@@ -30,6 +30,7 @@ fn start_external_call(worker: &mut Worker, code: &str) -> WireFunctionCall {
         async_functions: Vec::new().into(),
         stream_async_calls: false,
         resolve_type_check_imports: false,
+        external_names: Default::default(),
     }));
     let (bytes, _) = dispatch_frame(worker, &request);
     let (_, event) = split_turn(&bytes);
@@ -285,6 +286,7 @@ fn feed_with_cwd(worker: &mut Worker, code: &str, cwd: &str) -> (Vec<pb::Print>,
         async_functions: Vec::new().into(),
         stream_async_calls: false,
         resolve_type_check_imports: false,
+        external_names: Default::default(),
     }));
     let (bytes, outcome) = dispatch_frame(worker, &request);
     assert_eq!(outcome, HandleOutcome::Continue);
@@ -431,6 +433,7 @@ fn inputs_are_injected() {
         async_functions: Vec::new().into(),
         stream_async_calls: false,
         resolve_type_check_imports: false,
+        external_names: Default::default(),
     }));
     let (bytes, outcome) = dispatch_frame(&mut worker, &request);
     assert_eq!(outcome, HandleOutcome::Continue);
@@ -685,6 +688,7 @@ fn turn_events_carry_the_suspension_budget() {
         async_functions: Vec::new().into(),
         stream_async_calls: false,
         resolve_type_check_imports: false,
+        external_names: Default::default(),
     }));
     let (bytes, _) = dispatch_frame(&mut worker, &request);
     let events = decode_full_events(&bytes);
@@ -866,6 +870,7 @@ fn only_host_modules_of_a_type_checked_feed_are_asked_for() {
         async_functions: Vec::new().into(),
         stream_async_calls: false,
         resolve_type_check_imports: false,
+        external_names: Default::default(),
     }));
     let (bytes, _) = dispatch_frame(&mut worker, &request);
     assert_eq!(expect_import(split_turn(&bytes).1), "tools");
@@ -1222,6 +1227,7 @@ fn feed_inputs(worker: &mut Worker, code: &str, inputs: Vec<(&str, MontyObject)>
         async_functions: Vec::new().into(),
         stream_async_calls: true,
         resolve_type_check_imports: false,
+        external_names: Default::default(),
     }));
     decode_events(&dispatch_frame(worker, &request).0)
 }

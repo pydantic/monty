@@ -30,7 +30,7 @@ mod recursion;
 mod scheduler;
 mod snapshot_dump;
 
-use std::{hint::cold_path, mem, sync::Arc};
+use std::{collections::BTreeSet, hint::cold_path, mem, sync::Arc};
 
 pub(crate) use attr::PendingLookupEffect;
 pub(crate) use call::CallResult;
@@ -727,6 +727,7 @@ pub struct VMSnapshot {
     /// In-flight resume effect for the paused lazy attribute lookup, if any.
     /// See [`VM::pending_lookup_effect`].
     pending_lookup_effect: Option<PendingLookupEffect>,
+    externals: BTreeSet<String>,
 }
 
 impl VMSnapshot {
@@ -879,6 +880,8 @@ pub struct VM<'h> {
     /// [`pending_effect`](Self::pending_effect) once the lookup reaches
     /// the host; `None` for `obj.attr` and when nothing is in flight.
     pub(crate) pending_lookup_effect: Option<PendingLookupEffect>,
+    /// Host names that take precedence over builtin fallback in this feed.
+    externals: BTreeSet<String>,
 
     /// Current recursion depth — charged by non-frozen call frames and by nested
     /// data-structure traversals (`repr`/`eq`/`cmp`/`hash`, json, ...).
@@ -956,6 +959,7 @@ impl<'h> VM<'h> {
             json_string_cache: JsonStringCache::default(),
             pending_effect: None,
             pending_lookup_effect: None,
+            externals: BTreeSet::new(),
             recursion_depth: 0,
             capped_recursion_depth: 0,
             list_iteration_steps: 0,
@@ -1038,6 +1042,7 @@ impl<'h> VM<'h> {
             json_string_cache: JsonStringCache::default(),
             pending_effect: snapshot.pending_effect,
             pending_lookup_effect: snapshot.pending_lookup_effect,
+            externals: snapshot.externals,
             recursion_depth: current_frame_depth,
             capped_recursion_depth: 0,
             list_iteration_steps: 0,
@@ -1096,6 +1101,7 @@ impl<'h> VM<'h> {
             scheduler: mem::take(&mut self.scheduler),
             pending_effect: self.pending_effect.take(),
             pending_lookup_effect: self.pending_lookup_effect.take(),
+            externals: mem::take(&mut self.externals),
         }
     }
 
@@ -2861,7 +2867,7 @@ impl<'h> VM<'h> {
         let value = self.globals[slot as usize].clone_with_heap(self);
 
         if matches!(value, Value::Undefined) {
-            if let Some(builtin) = self.builtin_for_name(name_id) {
+            if let Some(builtin) = self.global_builtin(name_id) {
                 self.push(builtin);
                 return Ok(());
             }
@@ -2889,6 +2895,20 @@ impl<'h> VM<'h> {
             None => format!("<local {slot}>"),
         };
         ExcType::unbound_local_error(&name_str).into()
+    }
+
+    /// Name registration never requests or converts the host's values.
+    pub(crate) fn register_externals(&mut self, names: Vec<String>) {
+        self.externals.extend(names);
+    }
+
+    /// Only session globals can fall back to the host. An explicit globals
+    /// dictionary passed to eval or exec still sees the ordinary builtins.
+    fn global_builtin(&self, name_id: StringId) -> Option<Value> {
+        if self.externals.contains(self.interns.get_str(name_id)) {
+            return None;
+        }
+        self.builtin_for_name(name_id)
     }
 
     /// Returns the builtin value for a name, if the name happens to match a builtin.
@@ -2989,7 +3009,7 @@ impl<'h> VM<'h> {
                 // No name available — raise NameError directly
                 return Err(self.name_error(slot, None));
             };
-            if let Some(builtin) = self.builtin_for_name(name_id) {
+            if let Some(builtin) = self.global_builtin(name_id) {
                 self.push(builtin);
                 return Ok(None);
             }

@@ -83,6 +83,9 @@ async fn main() -> Result<(), PoolError> {
 }
 ```
 
+Call `Checkout::set_external_names` before a feed to offer host names ahead of builtins.
+Existing globals and inputs still win. The worker asks for values only when the code uses them.
+
 `ReplConfig` sets per-session `ResourceLimits`, type checking of every snippet, and `print_flush_interval`.
 The flush interval batches `print()` output; `Duration::ZERO` sends one event per completed line.
 Its `os_policy` sets the clock, timezone, initial random state and sleep policy for the session.

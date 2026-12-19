@@ -1937,6 +1937,7 @@ async fn a_subprocess_shutdown_dump_is_refused_on_the_raw_path() {
             async_functions: Vec::new().into(),
             stream_async_calls: false,
             resolve_type_check_imports: false,
+            external_names: Default::default(),
         })),
         ..pb::ClientRequest::default()
     };
@@ -1980,6 +1981,7 @@ async fn an_event_with_no_kind_is_refused_on_the_raw_path() {
             async_functions: Vec::new().into(),
             stream_async_calls: false,
             resolve_type_check_imports: false,
+            external_names: Default::default(),
         })),
         ..pb::ClientRequest::default()
     };
@@ -2027,6 +2029,7 @@ async fn a_fatal_error_on_the_raw_path_discards_the_worker() {
             async_functions: Vec::new().into(),
             stream_async_calls: false,
             resolve_type_check_imports: false,
+            external_names: Default::default(),
         })),
         ..pb::ClientRequest::default()
     };
@@ -2558,6 +2561,7 @@ async fn raw_feeds_of_an_opted_out_session_do_not_stream() {
             async_functions: vec!["f".to_owned()].into(),
             stream_async_calls: true,
             resolve_type_check_imports: false,
+            external_names: Default::default(),
         })),
         ..pb::ClientRequest::default()
     };
@@ -2722,6 +2726,7 @@ async fn raw_turns_forward_only_streamed_calls_within_the_suspension_limit() {
             async_functions: vec!["f".to_owned()].into(),
             stream_async_calls: true,
             resolve_type_check_imports: false,
+            external_names: Default::default(),
         })),
         ..pb::ClientRequest::default()
     };
@@ -3885,6 +3890,7 @@ async fn a_rewound_feed_clock_cannot_loosen_the_feed_backstop() {
             async_functions: Vec::new().into(),
             stream_async_calls: false,
             resolve_type_check_imports: false,
+            external_names: Default::default(),
         })),
         ..pb::ClientRequest::default()
     };
@@ -4005,6 +4011,7 @@ async fn a_raw_feed_restarts_the_client_feed_clock() {
             async_functions: Vec::new().into(),
             stream_async_calls: false,
             resolve_type_check_imports: false,
+            external_names: Default::default(),
         })),
         ..pb::ClientRequest::default()
     };

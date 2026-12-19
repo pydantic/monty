@@ -117,7 +117,10 @@ Both put host values in front of the sandbox, but they differ in *when*:
 | Missing name | not applicable                   | `NameError` in the sandbox    |
 
 A name present in both is served by the eager `inputs` binding.
-Lookup only runs for undefined names; it does not override builtins.
+The worker receives the names in `external_lookup` at the start of each feed.
+Existing globals take precedence, including values saved by earlier lookups.
+Host names shadow builtins, so a host function named `len` handles `len(items)`.
+Use `import builtins` and `builtins.len(items)` to call the original builtin.
 See [host-function proxies](limitations/host-values.md#host-function-proxies) for caching and rebinding rules.
 
 Pass host functions through `external_lookup`.

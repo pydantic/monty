@@ -151,6 +151,7 @@ pub(crate) fn feed_start_sync(
         turn,
         code,
         inputs,
+        external_names,
         mounts,
         cwd,
         skip_type_check,
@@ -174,6 +175,7 @@ pub(crate) fn feed_start_sync(
         turn_fn(move |c, p| {
             Box::pin(async move {
                 // every call suspends, so each one reaches a snapshot
+                c.set_external_names(external_names);
                 c.set_async_functions(None);
                 c.feed_with(code, inputs, mounts, cwd.as_deref(), skip_type_check, turn, p)
                     .await
@@ -195,6 +197,7 @@ pub(crate) fn feed_start_async(
         turn,
         code,
         inputs,
+        external_names,
         mounts,
         cwd,
         skip_type_check,
@@ -218,6 +221,7 @@ pub(crate) fn feed_start_async(
             turn_fn(move |c, p| {
                 Box::pin(async move {
                     // every call suspends, so each one reaches a snapshot
+                    c.set_external_names(external_names);
                     c.set_async_functions(None);
                     c.feed_with(code, inputs, mounts, cwd.as_deref(), skip_type_check, turn, p)
                         .await
