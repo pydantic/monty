@@ -55,11 +55,9 @@ fn commands_files_and_the_type_checker_share_implicit_imports() {
 }
 
 #[test]
-fn repl_without_a_script_uses_implicit_imports() {
+fn lines_typed_into_the_repl_use_implicit_imports() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_monty"))
-        // `--cwd` keeps an allocation alive: with no retained argument the CLI's allocator
-        // check fails at startup on Windows, where nothing else is allocated by then.
-        .args(["--implicit-imports", "--cwd", "/work"])
+        .args(["--implicit-imports", "-i", "-c", "x = 40"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -68,11 +66,10 @@ fn repl_without_a_script_uses_implicit_imports() {
         .stdin
         .take()
         .unwrap()
-        .write_all(b"print(json.loads('40') + 2)\nexit\n")
+        .write_all(b"print(json.loads(str(x)) + 2)\nexit\n")
         .unwrap();
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success());
-    // The banner carries the version, so only the printed result is compared.
     assert_eq!(String::from_utf8_lossy(&output.stdout).lines().last(), Some("42"));
 }
 
