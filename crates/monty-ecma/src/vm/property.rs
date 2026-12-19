@@ -852,7 +852,7 @@ impl Vm<'_> {
     }
 
     /// Whether an object value has a callable `Symbol.iterator`.
-    fn is_iterable_object(&mut self, value: &JsValue) -> bool {
+    pub fn is_iterable_object(&mut self, value: &JsValue) -> bool {
         let JsValue::Ref(_) = value else {
             return false;
         };

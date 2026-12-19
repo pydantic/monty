@@ -301,6 +301,8 @@ pub(crate) enum ObjectClass {
         done: bool,
     },
     Generator(Box<GeneratorState>),
+    /// What an iterator helper (`map`, `filter`, `Iterator.from`...) returns.
+    IteratorHelper(Box<IteratorHelper>),
     Promise(Box<PromiseData>),
     /// An async function's activation (never user-visible): its parked frame
     /// and the promise (an owned reference) its return settles.
@@ -319,6 +321,41 @@ pub(crate) enum ObjectClass {
     },
     /// An ES module's namespace object.
     Module(Box<ModuleRecord>),
+}
+
+/// The state of a lazy iterator helper; every value is owned.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct IteratorHelper {
+    pub kind: HelperKind,
+    /// The iterator the helper pulls from.
+    pub underlying: JsValue,
+    /// The mapper or predicate; `undefined` for `take`, `drop` and `Iterator.from`.
+    pub callback: JsValue,
+    /// `flatMap`'s current inner iterator, `undefined` between them.
+    pub inner: JsValue,
+    /// Values pulled so far (the callback's index argument).
+    pub counter: f64,
+    /// `take`'s or `drop`'s count.
+    pub limit: f64,
+    pub done: bool,
+}
+
+impl IteratorHelper {
+    fn values(&self) -> impl Iterator<Item = &JsValue> {
+        [&self.underlying, &self.callback, &self.inner].into_iter()
+    }
+}
+
+/// Which iterator helper an [`IteratorHelper`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum HelperKind {
+    Map,
+    Filter,
+    Take,
+    Drop,
+    FlatMap,
+    /// `Iterator.from` wrapping an iterator that does not inherit `Iterator.prototype`.
+    Wrap,
 }
 
 /// A module's exports, each read through to the binding it names, so an
@@ -742,6 +779,7 @@ impl ObjectClass {
             Self::MapIterator { map, .. } => on_child(*map),
             Self::RegExpStringIterator { regexp, .. } => on_child(*regexp),
             Self::Generator(state) => state.for_each_child(on_child),
+            Self::IteratorHelper(helper) => helper.values().filter_map(JsValue::heap_id).for_each(on_child),
             Self::Promise(data) => data.for_each_child(on_child),
             Self::Coroutine(coroutine) => {
                 on_child(coroutine.promise);
@@ -766,6 +804,7 @@ impl ObjectClass {
             Self::MapIterator { map, .. } => stack.push(*map),
             Self::RegExpStringIterator { regexp, .. } => stack.push(*regexp),
             Self::Generator(state) => state.dec_ref_ids(stack),
+            Self::IteratorHelper(helper) => stack.extend(helper.values().filter_map(JsValue::heap_id)),
             Self::Promise(data) => data.dec_ref_ids(stack),
             Self::Coroutine(coroutine) => {
                 stack.push(coroutine.promise);

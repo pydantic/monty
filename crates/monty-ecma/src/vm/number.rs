@@ -1,6 +1,6 @@
 //! Number ↔ string conversions with ECMAScript's exact formatting rules.
 
-use std::{fmt::Write, str};
+use std::{fmt::Write, iter, str};
 
 /// `Number::toString()` (ECMA-262 `Number::toString(x, 10)`): the shortest
 /// digit string that round-trips, in positional notation for exponents in
@@ -260,6 +260,45 @@ pub(crate) fn to_uint32(value: f64) -> u32 {
 }
 
 /// `Number.prototype.toFixed(digits)`: ties round up, on the exact value.
+/// `Number.prototype.toLocaleString` for `en-US`: the value rounded to three
+/// fraction digits, trailing zeros dropped and the integer digits grouped.
+pub(crate) fn to_locale_string(value: f64) -> String {
+    if value.is_nan() {
+        return "NaN".to_owned();
+    }
+    if value.is_infinite() {
+        return if value < 0.0 { "-∞" } else { "∞" }.to_owned();
+    }
+    // Intl rounds the shortest decimal form, which Rust's `Display` prints without an exponent
+    let shortest = format!("{}", value.abs());
+    let (integer, fraction) = shortest.split_once('.').unwrap_or((&shortest, ""));
+    let mut digits: Vec<u8> = integer
+        .bytes()
+        .chain(fraction.bytes().chain(iter::repeat(b'0')).take(3))
+        .collect();
+    if fraction.as_bytes().get(3).is_some_and(|d| *d >= b'5') {
+        increment_digits(&mut digits);
+    }
+    let (integer, fraction) = digits.split_at(digits.len() - 3);
+    let integer = str::from_utf8(integer).expect("ascii digits");
+    let fraction = str::from_utf8(fraction).expect("ascii digits").trim_end_matches('0');
+    let mut out = String::with_capacity(shortest.len() + integer.len() / 3 + 2);
+    if value.is_sign_negative() {
+        out.push('-');
+    }
+    for (index, digit) in integer.chars().enumerate() {
+        if index > 0 && (integer.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    if !fraction.is_empty() {
+        out.push('.');
+        out.push_str(fraction);
+    }
+    out
+}
+
 pub(crate) fn to_fixed(value: f64, digits: usize) -> String {
     if !value.is_finite() || value.abs() >= 1e21 {
         return number_to_string(value);

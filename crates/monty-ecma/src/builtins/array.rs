@@ -3,8 +3,8 @@
 use std::{iter, mem};
 
 use super::{
-    NativeFn, arg, install_constructor, install_function, install_symbol_function, integer_arg, raw_object,
-    relative_index, require_callable,
+    NativeFn, arg, function::collect_array_like, install_constructor, install_function, install_symbol_function,
+    integer_arg, raw_object, relative_index, require_callable,
 };
 use crate::{
     error::RunResult,
@@ -156,6 +156,34 @@ pub(super) fn from(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> R
 pub(super) fn of(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
     let items: Vec<JsValue> = args.iter().map(|a| a.clone_with_heap(&vm.session.heap)).collect();
     vm.new_array(items)
+}
+
+/// Whether `this` is a receiver other than an array that a reading method
+/// treats as array-like: any object or string.
+pub(super) fn is_array_like(vm: &Vm<'_>, this: &JsValue) -> bool {
+    match this {
+        JsValue::Ref(id) => vm
+            .object(*id)
+            .is_some_and(|o| !matches!(o.class, ObjectClass::Array | ObjectClass::Arguments)),
+        JsValue::Atom(_) | JsValue::Str(_) => true,
+        _ => false,
+    }
+}
+
+/// Runs a reading method on a copy of an array-like receiver's elements;
+/// callbacks see the copy as their third argument.
+pub(super) fn on_array_like(vm: &mut Vm<'_>, native: NativeFn, this: &JsValue, args: &[JsValue]) -> RunResult<JsValue> {
+    let mut items = Vec::new();
+    if let Err(err) = collect_array_like(vm, this, &mut items) {
+        for item in items {
+            item.drop_with(&mut vm.session.heap);
+        }
+        return Err(err);
+    }
+    let copy = vm.new_array(items)?;
+    let result = native.implementation()(vm, &copy, args, false);
+    copy.drop_with(&mut vm.session.heap);
+    result
 }
 
 /// The array a method was called on.

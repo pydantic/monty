@@ -233,3 +233,35 @@ for (const attempt of attempts) {
     console.log(err.constructor.name + ': ' + err.message);
   }
 }
+
+// === Iterator helpers ===
+{
+const t = (f) => { try { console.log(JSON.stringify(f())); } catch (e) { console.log(e.constructor.name, e.message); } };
+const it = () => [1, 2, 3].values();
+t(() => Iterator.prototype.map.call(1, x => x));
+t(() => it().map(1));
+t(() => it().take(-1));
+t(() => it().take(NaN));
+t(() => it().drop('x'));
+t(() => it().take(Infinity).toArray());
+t(() => it().reduce((a, b) => a + b));
+t(() => [].values().reduce((a, b) => a + b));
+t(() => it().flatMap(x => x).toArray());
+t(() => it().flatMap(x => 'ab').toArray());
+t(() => new Iterator());
+t(() => Iterator());
+t(() => { class C extends Iterator { next() { return { done: true }; } } return [new C() instanceof Iterator, new C().toArray()]; });
+t(() => Object.prototype.toString.call(it().map(x => x)));
+t(() => Iterator.from(1));
+t(() => Iterator.from('ab').toArray());
+t(() => { const o = { i: 0, next() { return { done: this.i > 1, value: this.i++ }; } }; return Iterator.from(o).map(x => x * 10).toArray(); });
+t(() => { let closed = 0; const src = { next() { return { value: 1, done: false }; }, return() { closed++; return {}; } }; const h = Iterator.from(src).map(x => x); h.next(); h.return(); return [closed, h.next()]; });
+t(() => { let closed = 0; const src = { next() { return { value: 1, done: false }; }, return() { closed++; return {}; }, __proto__: Iterator.prototype }; src.take(2).toArray(); return [closed, src.some(x => x === 1), closed]; });
+t(() => { function* g() { yield 1; yield 2; yield 3; } return [g().drop(1).toArray(), g().filter(x => x & 1).map((x, i) => [x, i]).toArray(), g().find(x => x > 1), g().every(x => x < 9)]; });
+t(() => { const out = []; it().forEach((x, i) => out.push(x * i)); return out; });
+t(() => typeof Iterator.prototype[Symbol.iterator]);
+t(() => it().map(x => { throw new Error('cb ' + x); }).next());
+t(() => { const h = [1, 2].values().flatMap(x => { if (x === 2) throw new Error('inner'); return [x, x]; }); return [h.next().value, h.next().value, h.next().value]; });
+t(() => [1, 2, 3].values().reduce((a, b) => { throw new Error('reduce ' + a); }));
+t(() => [1, 2].values().toArray().length);
+}

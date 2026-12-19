@@ -36,3 +36,26 @@ const growingSet = new Set([1, 2, 3]);
 const seen = [];
 growingSet.forEach(v => { seen.push(v); if (v === 1) { growingSet.delete(2); growingSet.add(9) } });
 console.log(visits, seen);
+
+// === Set methods (ES2025) ===
+{
+const t = (f) => { try { console.log(JSON.stringify(f())); } catch (e) { console.log(e.constructor.name, e.message); } };
+t(() => new Set().union(1));
+t(() => new Set().union({}));
+t(() => new Set().union({ size: -1, has() {}, keys() {} }));
+t(() => new Set().union({ size: 1, has: 1, keys() {} }));
+t(() => new Set().union({ size: 1, has() {}, keys: 1 }));
+t(() => new Set().union({ size: 1, has() {}, keys() { return 1; } }));
+t(() => Set.prototype.union.call({}, new Set()));
+t(() => [...new Set([3,1,2]).intersection(new Set([2,3]))]);
+t(() => [...new Set([3,1]).intersection(new Set([2,1,3]))]);
+t(() => [...new Set([1,2,3]).difference(new Set([9,1,2,8]))]);
+t(() => [...new Set([1,2,3]).difference(new Set([3]))]);
+t(() => [...new Set([-0, 1]).union(new Set([0, NaN]))]);
+t(() => [new Set([1,2]).isDisjointFrom(new Set([3])), new Set([1]).isDisjointFrom(new Set([3, 1, 4])), new Set([1,2]).isSupersetOf(new Set([2,3]))]);
+t(() => [...new Set([1, 2]).symmetricDifference(new Set([2, 3]))]);
+t(() => [new Set([1]).isSubsetOf(new Set([1, 2])), new Set([1, 2]).isSupersetOf(new Set([1])), new Set([1]).isSubsetOf(new Set([2]))]);
+t(() => [...new Set([1, 2]).union(new Map([[3, 'x']]))]);
+t(() => new Set([1]).union({ size: 1, has() {}, keys() { throw new Error('keys failed'); } }));
+t(() => new Set([1, 2]).isSubsetOf({ size: 5, has(v) { if (v === 2) throw new Error('has failed'); return true; }, keys() {} }));
+}

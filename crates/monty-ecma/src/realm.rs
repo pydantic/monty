@@ -41,6 +41,10 @@ pub(crate) struct Realm {
     pub set_iterator_prototype: HeapId,
     pub regexp_prototype: HeapId,
     pub regexp_string_iterator_prototype: HeapId,
+    /// The prototype of the iterators `map`, `filter`, `take`... return.
+    pub iterator_helper_prototype: HeapId,
+    /// `Iterator`, which `Iterator.prototype.constructor`'s getter returns.
+    pub iterator_constructor: HeapId,
     pub generator_prototype: HeapId,
     /// `%GeneratorFunction.prototype%`: the prototype of every `function*` object.
     pub generator_function_prototype: HeapId,
@@ -98,6 +102,8 @@ impl Realm {
             self.set_iterator_prototype,
             self.regexp_prototype,
             self.regexp_string_iterator_prototype,
+            self.iterator_helper_prototype,
+            self.iterator_constructor,
             self.generator_prototype,
             self.generator_function_prototype,
             self.promise_prototype,
@@ -148,6 +154,8 @@ impl Realm {
             set_iterator_prototype: zero,
             regexp_prototype: zero,
             regexp_string_iterator_prototype: zero,
+            iterator_helper_prototype: zero,
+            iterator_constructor: zero,
             generator_prototype: zero,
             generator_function_prototype: zero,
             promise_prototype: zero,

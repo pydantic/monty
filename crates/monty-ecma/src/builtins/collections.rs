@@ -6,14 +6,15 @@
 use std::mem;
 
 use super::{
-    NativeFn, arg, install_constructor, install_function, install_getter, install_tag, raw_object, require_callable,
+    NativeFn, arg, install_constructor, install_function, install_getter, install_tag, key, raw_object,
+    require_callable,
 };
 use crate::{
     error::RunResult,
     heap::{HeapId, IterKind, MapData, MapEntry, ObjectClass, PropFlags, PropertyKey},
     intern::WellKnownSymbol,
     value::JsValue,
-    vm::Vm,
+    vm::{Vm, number::number_to_string},
 };
 
 /// Which collection a native belongs to, for its receiver checks and messages.
@@ -86,6 +87,13 @@ pub(super) fn install(vm: &mut Vm<'_>, global: HeapId) {
         NativeFn::SetProtoClear,
         NativeFn::SetProtoForEach,
         NativeFn::SetProtoEntries,
+        NativeFn::SetProtoUnion,
+        NativeFn::SetProtoIntersection,
+        NativeFn::SetProtoDifference,
+        NativeFn::SetProtoSymmetricDifference,
+        NativeFn::SetProtoIsSubsetOf,
+        NativeFn::SetProtoIsSupersetOf,
+        NativeFn::SetProtoIsDisjointFrom,
     ] {
         install_function(vm, set_prototype, native);
     }
@@ -560,6 +568,305 @@ pub(super) fn set_values(vm: &mut Vm<'_>, this: &JsValue, _: &[JsValue], _: bool
 pub(super) fn set_entries(vm: &mut Vm<'_>, this: &JsValue, _: &[JsValue], _: bool) -> RunResult<JsValue> {
     let id = receiver(vm, this, Kind::Set, "entries")?;
     Ok(iterator(vm, id, Kind::Set, IterKind::Entries))
+}
+
+// === Set methods (ES2025) ===
+
+/// A set-like argument: the `size`, `has` and `keys` the set methods read.
+struct SetLike {
+    object: JsValue,
+    size: f64,
+    has: JsValue,
+    keys: JsValue,
+}
+
+impl SetLike {
+    /// Reads `other`'s parts in the spec's order, with V8's errors.
+    fn read(vm: &mut Vm<'_>, other: &JsValue, method: &str) -> RunResult<Self> {
+        if !other.is_object() {
+            return Err(vm.type_error(&format!("Set.prototype.{method} argument must be an object")));
+        }
+        let size_key = key(vm, "size");
+        let raw_size = vm.get(other, size_key)?;
+        let size = vm.coerce_number(&raw_size);
+        raw_size.drop_with(&mut vm.session.heap);
+        let size = size?;
+        if size.is_nan() {
+            return Err(vm.type_error("The .size property is NaN"));
+        }
+        let size = size.trunc();
+        if size < 0.0 {
+            let shown = number_to_string(size);
+            return Err(vm.range_error(&format!("'{shown}' is an invalid size")));
+        }
+        let has = Self::method(vm, other, "has")?;
+        let keys = match Self::method(vm, other, "keys") {
+            Ok(keys) => keys,
+            Err(err) => {
+                has.drop_with(&mut vm.session.heap);
+                return Err(err);
+            }
+        };
+        let object = other.clone_with_heap(&vm.session.heap);
+        Ok(Self {
+            object,
+            size,
+            has,
+            keys,
+        })
+    }
+
+    fn method(vm: &mut Vm<'_>, other: &JsValue, name: &str) -> RunResult<JsValue> {
+        let name_key = key(vm, name);
+        let method = vm.get(other, name_key)?;
+        if vm.is_callable(&method) {
+            Ok(method)
+        } else {
+            method.drop_with(&mut vm.session.heap);
+            Err(vm.type_error(&format!("string \"{name}\" is not a function")))
+        }
+    }
+
+    /// `other.has(value)`, coerced to a boolean.
+    fn has(&self, vm: &mut Vm<'_>, value: &JsValue) -> RunResult<bool> {
+        let result = vm.call(
+            self.has.clone_with_heap(&vm.session.heap),
+            self.object.clone_with_heap(&vm.session.heap),
+            vec![value.clone_with_heap(&vm.session.heap)],
+        )?;
+        let found = vm.to_boolean(&result);
+        result.drop_with(&mut vm.session.heap);
+        Ok(found)
+    }
+
+    /// Feeds each of `other.keys()` to `visit` until it returns false, which
+    /// closes the iterator.
+    fn each_key(
+        &self,
+        vm: &mut Vm<'_>,
+        mut visit: impl FnMut(&mut Vm<'_>, JsValue) -> RunResult<bool>,
+    ) -> RunResult<()> {
+        let iterator = vm.call(
+            self.keys.clone_with_heap(&vm.session.heap),
+            self.object.clone_with_heap(&vm.session.heap),
+            Vec::new(),
+        )?;
+        if !iterator.is_object() {
+            iterator.drop_with(&mut vm.session.heap);
+            return Err(vm.type_error("Result of the keys method is not an object"));
+        }
+        let outcome = loop {
+            match vm.iterator_next(&iterator) {
+                Ok(Some(value)) => match visit(vm, value) {
+                    Ok(true) => {}
+                    Ok(false) => break vm.iterator_close(&iterator),
+                    Err(err) => break Err(err),
+                },
+                Ok(None) => break Ok(()),
+                Err(err) => break Err(err),
+            }
+        };
+        iterator.drop_with(&mut vm.session.heap);
+        outcome
+    }
+
+    fn release(self, vm: &mut Vm<'_>) {
+        vm.drop_all(self.object, vec![self.has, self.keys]);
+    }
+}
+
+/// The set operations that build a new set.
+#[derive(Clone, Copy)]
+enum SetOp {
+    Union,
+    Intersection,
+    Difference,
+    SymmetricDifference,
+}
+
+/// The set comparisons that answer a boolean.
+#[derive(Clone, Copy)]
+enum SetTest {
+    Subset,
+    Superset,
+    Disjoint,
+}
+
+pub(super) fn set_union(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
+    set_operation(vm, this, arg(args, 0), SetOp::Union, "union")
+}
+
+pub(super) fn set_intersection(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
+    set_operation(vm, this, arg(args, 0), SetOp::Intersection, "intersection")
+}
+
+pub(super) fn set_difference(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
+    set_operation(vm, this, arg(args, 0), SetOp::Difference, "difference")
+}
+
+pub(super) fn set_symmetric_difference(
+    vm: &mut Vm<'_>,
+    this: &JsValue,
+    args: &[JsValue],
+    _: bool,
+) -> RunResult<JsValue> {
+    set_operation(
+        vm,
+        this,
+        arg(args, 0),
+        SetOp::SymmetricDifference,
+        "symmetricDifference",
+    )
+}
+
+pub(super) fn set_is_subset_of(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
+    set_test(vm, this, arg(args, 0), SetTest::Subset, "isSubsetOf")
+}
+
+pub(super) fn set_is_superset_of(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
+    set_test(vm, this, arg(args, 0), SetTest::Superset, "isSupersetOf")
+}
+
+pub(super) fn set_is_disjoint_from(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
+    set_test(vm, this, arg(args, 0), SetTest::Disjoint, "isDisjointFrom")
+}
+
+/// Builds the result of a set operation, walking whichever side the spec
+/// picks by size so the result's order matches V8's.
+fn set_operation(vm: &mut Vm<'_>, this: &JsValue, other: &JsValue, op: SetOp, method: &str) -> RunResult<JsValue> {
+    let id = receiver(vm, this, Kind::Set, method)?;
+    let other = SetLike::read(vm, other, method)?;
+    let result = construct(vm, Kind::Set, &[], true);
+    let outcome = result.and_then(|result| {
+        let JsValue::Ref(out) = result else {
+            unreachable!("a new set")
+        };
+        match fill_set(vm, id, out, &other, op) {
+            Ok(()) => Ok(result),
+            Err(err) => {
+                result.drop_with(&mut vm.session.heap);
+                Err(err)
+            }
+        }
+    });
+    other.release(vm);
+    outcome
+}
+
+fn fill_set(vm: &mut Vm<'_>, id: HeapId, out: HeapId, other: &SetLike, op: SetOp) -> RunResult<()> {
+    let this_size = data(vm, id).live as f64;
+    let walk_this = this_size <= other.size;
+    if !matches!(op, SetOp::Intersection) {
+        copy_keys(vm, id, out)?;
+    }
+    match op {
+        SetOp::Union => other.each_key(vm, |vm, key| add_owned(vm, out, key)),
+        SetOp::SymmetricDifference => other.each_key(vm, |vm, key| {
+            if find(vm, id, &key).is_some() {
+                remove(vm, out, &key);
+                key.drop_with(&mut vm.session.heap);
+                Ok(true)
+            } else {
+                add_owned(vm, out, key)
+            }
+        }),
+        SetOp::Intersection if walk_this => each_own_key(vm, id, |vm, key| {
+            if other.has(vm, &key)? {
+                add_owned(vm, out, key)
+            } else {
+                key.drop_with(&mut vm.session.heap);
+                Ok(true)
+            }
+        }),
+        SetOp::Intersection => other.each_key(vm, |vm, key| {
+            if find(vm, id, &key).is_some() {
+                add_owned(vm, out, key)
+            } else {
+                key.drop_with(&mut vm.session.heap);
+                Ok(true)
+            }
+        }),
+        SetOp::Difference if walk_this => each_own_key(vm, id, |vm, key| {
+            let found = other.has(vm, &key);
+            if matches!(found, Ok(true)) {
+                remove(vm, out, &key);
+            }
+            key.drop_with(&mut vm.session.heap);
+            found.map(|_| true)
+        }),
+        SetOp::Difference => other.each_key(vm, |vm, key| {
+            remove(vm, out, &key);
+            key.drop_with(&mut vm.session.heap);
+            Ok(true)
+        }),
+    }
+}
+
+/// Answers a set comparison, stopping at the first element that decides it.
+fn set_test(vm: &mut Vm<'_>, this: &JsValue, other: &JsValue, test: SetTest, method: &str) -> RunResult<JsValue> {
+    let id = receiver(vm, this, Kind::Set, method)?;
+    let other = SetLike::read(vm, other, method)?;
+    let this_size = data(vm, id).live as f64;
+    let mut answer = true;
+    let outcome = match test {
+        SetTest::Subset if this_size > other.size => {
+            answer = false;
+            Ok(())
+        }
+        SetTest::Superset if this_size < other.size => {
+            answer = false;
+            Ok(())
+        }
+        SetTest::Subset => each_own_key(vm, id, |vm, key| {
+            let found = other.has(vm, &key);
+            key.drop_with(&mut vm.session.heap);
+            answer = found?;
+            Ok(answer)
+        }),
+        SetTest::Superset => other.each_key(vm, |vm, key| {
+            answer = find(vm, id, &key).is_some();
+            key.drop_with(&mut vm.session.heap);
+            Ok(answer)
+        }),
+        SetTest::Disjoint if this_size <= other.size => each_own_key(vm, id, |vm, key| {
+            let found = other.has(vm, &key);
+            key.drop_with(&mut vm.session.heap);
+            answer = !found?;
+            Ok(answer)
+        }),
+        SetTest::Disjoint => other.each_key(vm, |vm, key| {
+            answer = find(vm, id, &key).is_none();
+            key.drop_with(&mut vm.session.heap);
+            Ok(answer)
+        }),
+    };
+    other.release(vm);
+    outcome.map(|()| JsValue::Bool(answer))
+}
+
+/// Visits this set's keys live, as `forEach` does, until `visit` returns false.
+fn each_own_key(
+    vm: &mut Vm<'_>,
+    id: HeapId,
+    mut visit: impl FnMut(&mut Vm<'_>, JsValue) -> RunResult<bool>,
+) -> RunResult<()> {
+    let mut index = 0;
+    while let Some((key, value)) = next_entry(vm, id, &mut index) {
+        value.drop_with(&mut vm.session.heap);
+        if !visit(vm, key)? {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn copy_keys(vm: &mut Vm<'_>, from: HeapId, to: HeapId) -> RunResult<()> {
+    each_own_key(vm, from, |vm, key| add_owned(vm, to, key))
+}
+
+/// Adds an owned key to a set; always continues.
+fn add_owned(vm: &mut Vm<'_>, set: HeapId, key: JsValue) -> RunResult<bool> {
+    set_value(vm, set, Kind::Set, key, JsValue::Undefined).map(|()| true)
 }
 
 // === WeakMap and WeakSet ===

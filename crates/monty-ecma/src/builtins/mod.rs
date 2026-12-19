@@ -15,6 +15,7 @@ mod error;
 mod function;
 mod generator;
 mod global;
+mod iterator;
 mod json;
 pub(crate) mod jsx;
 mod math;
@@ -164,6 +165,22 @@ natives! {
     ArrayProtoToString => ("toString", 0, false, array::to_string),
     ArrayIteratorNext => ("next", 0, false, array::iterator_next),
     IteratorProtoIterator => ("[Symbol.iterator]", 0, false, array::iterator_self),
+    Iterator => ("Iterator", 0, true, iterator::constructor),
+    IteratorFrom => ("from", 1, false, iterator::from),
+    IteratorProtoConstructor => ("get constructor", 0, false, iterator::constructor_getter),
+    IteratorProtoMap => ("map", 1, false, iterator::map),
+    IteratorProtoFilter => ("filter", 1, false, iterator::filter),
+    IteratorProtoTake => ("take", 1, false, iterator::take),
+    IteratorProtoDrop => ("drop", 1, false, iterator::drop),
+    IteratorProtoFlatMap => ("flatMap", 1, false, iterator::flat_map),
+    IteratorProtoReduce => ("reduce", 1, false, iterator::reduce),
+    IteratorProtoToArray => ("toArray", 0, false, iterator::to_array),
+    IteratorProtoForEach => ("forEach", 1, false, iterator::for_each),
+    IteratorProtoSome => ("some", 1, false, iterator::some),
+    IteratorProtoEvery => ("every", 1, false, iterator::every),
+    IteratorProtoFind => ("find", 1, false, iterator::find),
+    IteratorHelperNext => ("next", 0, false, iterator::helper_next),
+    IteratorHelperReturn => ("return", 0, false, iterator::helper_return),
     // String
     String => ("String", 1, true, string::constructor),
     StringFromCharCode => ("fromCharCode", 1, false, string::from_char_code),
@@ -211,6 +228,7 @@ natives! {
     NumberProtoToPrecision => ("toPrecision", 1, false, number::to_precision),
     NumberProtoToExponential => ("toExponential", 1, false, number::to_exponential),
     NumberProtoValueOf => ("valueOf", 0, false, number::value_of),
+    NumberProtoToLocaleString => ("toLocaleString", 0, false, number::to_locale_string),
     Boolean => ("Boolean", 1, true, number::boolean_constructor),
     BooleanProtoToString => ("toString", 0, false, number::boolean_to_string),
     BooleanProtoValueOf => ("valueOf", 0, false, number::boolean_value_of),
@@ -331,6 +349,13 @@ natives! {
     SetProtoForEach => ("forEach", 1, false, collections::set_for_each),
     SetProtoValues => ("values", 0, false, collections::set_values),
     SetProtoEntries => ("entries", 0, false, collections::set_entries),
+    SetProtoUnion => ("union", 1, false, collections::set_union),
+    SetProtoIntersection => ("intersection", 1, false, collections::set_intersection),
+    SetProtoDifference => ("difference", 1, false, collections::set_difference),
+    SetProtoSymmetricDifference => ("symmetricDifference", 1, false, collections::set_symmetric_difference),
+    SetProtoIsSubsetOf => ("isSubsetOf", 1, false, collections::set_is_subset_of),
+    SetProtoIsSupersetOf => ("isSupersetOf", 1, false, collections::set_is_superset_of),
+    SetProtoIsDisjointFrom => ("isDisjointFrom", 1, false, collections::set_is_disjoint_from),
     WeakMap => ("WeakMap", 0, true, collections::weak_map),
     WeakMapProtoGet => ("get", 1, false, collections::weak_map_get),
     WeakMapProtoSet => ("set", 2, false, collections::weak_map_set),
@@ -450,6 +475,7 @@ natives! {
     UriError => ("URIError", 1, true, error::uri_error),
     AggregateError => ("AggregateError", 2, true, error::aggregate_error),
     ErrorProtoToString => ("toString", 0, false, error::proto_to_string),
+    ErrorCaptureStackTrace => ("captureStackTrace", 2, false, error::capture_stack_trace),
     // JSX
     Jsx => ("jsx", 2, false, jsx::jsx),
     RenderToString => ("renderToString", 1, false, jsx::render_to_string),
@@ -470,7 +496,47 @@ pub(crate) fn dispatch(
     args: &[JsValue],
     construct: bool,
 ) -> RunResult<JsValue> {
-    native.implementation()(vm, this, args, construct)
+    if native.reads_array_like() && array::is_array_like(vm, this) {
+        array::on_array_like(vm, native, this, args)
+    } else {
+        native.implementation()(vm, this, args, construct)
+    }
+}
+
+impl NativeFn {
+    /// An `Array.prototype` method that only reads its receiver, so it also
+    /// runs on an array-like one (`arguments`-style objects, strings).
+    fn reads_array_like(self) -> bool {
+        matches!(
+            self,
+            Self::ArrayProtoSlice
+                | Self::ArrayProtoIndexOf
+                | Self::ArrayProtoLastIndexOf
+                | Self::ArrayProtoIncludes
+                | Self::ArrayProtoJoin
+                | Self::ArrayProtoMap
+                | Self::ArrayProtoFilter
+                | Self::ArrayProtoForEach
+                | Self::ArrayProtoReduce
+                | Self::ArrayProtoReduceRight
+                | Self::ArrayProtoFind
+                | Self::ArrayProtoFindIndex
+                | Self::ArrayProtoFindLast
+                | Self::ArrayProtoFindLastIndex
+                | Self::ArrayProtoSome
+                | Self::ArrayProtoEvery
+                | Self::ArrayProtoFlat
+                | Self::ArrayProtoFlatMap
+                | Self::ArrayProtoAt
+                | Self::ArrayProtoToSorted
+                | Self::ArrayProtoToReversed
+                | Self::ArrayProtoToSpliced
+                | Self::ArrayProtoWith
+                | Self::ArrayProtoKeys
+                | Self::ArrayProtoValues
+                | Self::ArrayProtoEntries
+        )
+    }
 }
 
 /// The `i`th argument, `undefined` when absent.
@@ -500,6 +566,7 @@ pub(crate) fn create_realm(vm: &mut Vm<'_>) {
     number::install(vm, global);
     error::install(vm, global);
     collections::install(vm, global);
+    iterator::install(vm, global);
     regexp::install(vm, global);
     generator::install(vm, global);
     promise::install(vm, global);

@@ -106,5 +106,16 @@ for (const fail of failures) {
   try { fail(); console.log('no throw') } catch (e) { console.log(e.constructor.name, e.message.split('\n')[0]) }
 }
 
+// === Error.captureStackTrace ===
+{
+  class AppError extends Error { constructor(m) { super(m); this.name = 'AppError'; Error.captureStackTrace(this, AppError); } }
+  const err = new AppError('boom');
+  console.log(err.stack.split('\n')[0], Object.keys(err).includes('stack'), err instanceof AppError);
+  const plain = {};
+  Error.captureStackTrace(plain);
+  console.log(typeof plain.stack, plain.stack.split('\n')[0]);
+  try { Error.captureStackTrace(1); } catch (e) { console.log(e.constructor.name, e.message); }
+}
+
 // === Uncaught at the end ===
 throw new TypeError('uncaught at top level');

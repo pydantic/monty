@@ -102,3 +102,16 @@ console.log(toSpliced.toSpliced(shrinking(toSpliced), 2, 'x'));
 const unsorted = [3, 1, 2];
 try { unsorted.sort(() => { throw new Error('x') }) } catch {}
 console.log(unsorted);
+
+// === reading methods accept array-likes ===
+{
+const like = { length: 3, 0: 'a', 1: 'b', 2: 'c' };
+const ap = Array.prototype;
+console.log(ap.slice.call(like, 1), ap.map.call(like, s => s.toUpperCase()), ap.join.call(like, '-'), ap.indexOf.call(like, 'b'));
+console.log(ap.filter.call('hello', c => c !== 'l').join(''), ap.reduce.call('abc', (acc, c) => c + acc, ''), ap.includes.call({ length: 1, 0: NaN }, NaN));
+console.log(ap.some.call(like, s => s === 'c'), ap.every.call(like, s => s < 'd'), ap.find.call(like, s => s > 'a'), ap.at.call(like, -1));
+console.log((function () { return ap.slice.call(arguments, 1); })(1, 2, 3), [...ap.entries.call(like)], ap.toReversed.call(like));
+try { ap.map.call({ get length() { throw new Error('length getter'); } }, x => x); } catch (err) { console.log(err.message); }
+try { ap.map.call({ length: 1, get 0() { throw new Error('element getter'); } }, x => x); } catch (err) { console.log(err.message); }
+try { ap.map.call(like, () => { throw new Error('callback'); }); } catch (err) { console.log(err.message); }
+}

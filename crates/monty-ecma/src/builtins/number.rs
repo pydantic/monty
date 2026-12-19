@@ -28,6 +28,7 @@ pub(super) fn install(vm: &mut Vm<'_>, global: HeapId) {
         NativeFn::NumberProtoToPrecision,
         NativeFn::NumberProtoToExponential,
         NativeFn::NumberProtoValueOf,
+        NativeFn::NumberProtoToLocaleString,
     ] {
         install_function(vm, number_prototype, native);
     }
@@ -142,6 +143,14 @@ pub(super) fn to_fixed(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], _: boo
         return Err(vm.range_error("toFixed() digits argument must be between 0 and 100"));
     }
     let text = number::to_fixed(value, to_usize(digits));
+    vm.alloc_string(JsString::from(text.as_str()))
+}
+
+/// `toLocaleString` in `en-US` whatever locale it is given: grouped
+/// thousands and at most three fraction digits.
+pub(super) fn to_locale_string(vm: &mut Vm<'_>, this: &JsValue, _: &[JsValue], _: bool) -> RunResult<JsValue> {
+    let value = this_number(vm, this, "toLocaleString")?;
+    let text = number::to_locale_string(value);
     vm.alloc_string(JsString::from(text.as_str()))
 }
 

@@ -70,3 +70,6 @@ console.log(Math.imul(3, 4), Math.imul(0xffffffff, 5), Math.clz32(1), Math.clz32
 // === array replacers keep only the listed names ===
 console.log(JSON.stringify({ a: 1, b: 2, c: 3 }, ['a', 'c']), JSON.stringify({ 1: 'x', b: { 1: 'y', z: 2 } }, [1, 'b']), JSON.stringify([{ a: 1, b: 2 }], ['b', 'b']));
 console.log(JSON.stringify(['a', 'b'], (key, value) => (typeof key === 'string' ? value : 'number key')));
+
+// === toLocaleString (en-US) ===
+console.log([1234567.891, 5, -0.5, 1e21, 1.2345678901234567e25, -0, -0.0001, 0.0005, 1.0005, 2.5e-7, NaN, Infinity, -Infinity, 999.9999, -1234.5678, 0.1 + 0.2].map(x => x.toLocaleString()).join(' | '));

@@ -215,7 +215,13 @@ impl Vm<'_> {
             Some(Callable::Native(native)) if native.is_constructor() => {
                 let subclassed = new_target != callee;
                 callee.drop_with(&mut self.session.heap);
-                let result = self.call_native(native, JsValue::Undefined, args, true);
+                // a subclassed native sees `new.target` as `this`; a direct `new` sees `undefined`
+                let this = if subclassed {
+                    new_target.clone_with_heap(&self.session.heap)
+                } else {
+                    JsValue::Undefined
+                };
+                let result = self.call_native(native, this, args, true);
                 if !subclassed {
                     new_target.drop_with(&mut self.session.heap);
                     return result;

@@ -31,6 +31,7 @@ pub(super) fn install(vm: &mut Vm<'_>, global: HeapId) {
         PropFlags::HIDDEN,
     );
     let error = install_constructor(vm, global, NativeFn::Error, error_prototype);
+    install_function(vm, error, NativeFn::ErrorCaptureStackTrace);
     for (kind, native) in [
         (ErrorKind::TypeError, NativeFn::TypeError),
         (ErrorKind::RangeError, NativeFn::RangeError),
@@ -163,6 +164,19 @@ fn construct_error(
 }
 
 /// `Error.prototype.toString`: `name: message`.
+/// `Error.captureStackTrace(target)`: gives `target` a `stack` holding its
+/// `name: message` line; Monty records no frames there.
+pub(super) fn capture_stack_trace(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
+    let target = arg(args, 0);
+    let JsValue::Ref(id) = target else {
+        return Err(vm.type_error("invalid_argument"));
+    };
+    let id = *id;
+    let stack = proto_to_string(vm, target, &[], false)?;
+    vm.define_with_flags(id, PropertyKey::Atom(StaticAtom::Stack.id()), stack, PropFlags::HIDDEN);
+    Ok(JsValue::Undefined)
+}
+
 pub(super) fn proto_to_string(vm: &mut Vm<'_>, this: &JsValue, _: &[JsValue], _: bool) -> RunResult<JsValue> {
     if !this.is_object() {
         return Err(vm.type_error("Error.prototype.toString requires that 'this' be an Object"));

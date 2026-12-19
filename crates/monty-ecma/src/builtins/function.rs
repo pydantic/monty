@@ -87,7 +87,7 @@ pub(crate) fn array_like_to_vec(vm: &mut Vm<'_>, value: JsValue) -> RunResult<Ve
 }
 
 /// Pushes `value[0..length]` onto `items`.
-fn collect_array_like(vm: &mut Vm<'_>, value: &JsValue, items: &mut Vec<JsValue>) -> RunResult<()> {
+pub(super) fn collect_array_like(vm: &mut Vm<'_>, value: &JsValue, items: &mut Vec<JsValue>) -> RunResult<()> {
     let length_value = vm.get_atom(value, StaticAtom::Length.id())?;
     let length = vm.coerce_integer(&length_value);
     length_value.drop_with(&mut vm.session.heap);

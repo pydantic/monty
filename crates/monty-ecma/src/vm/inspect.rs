@@ -176,6 +176,7 @@ impl Vm<'_> {
                 (name.to_owned(), ["{", "}"], false, false)
             }
             ObjectClass::StringIterator { .. } => ("Object [String Iterator]".to_owned(), ["{", "}"], false, false),
+            ObjectClass::IteratorHelper(_) => ("Object [Iterator Helper]".to_owned(), ["{", "}"], false, false),
             ObjectClass::RegExp(data) => (regexp::to_string(data), ["{", "}"], false, false),
             ObjectClass::RegExpStringIterator { .. } => {
                 ("Object [RegExp String Iterator]".to_owned(), ["{", "}"], false, false)
