@@ -54,3 +54,11 @@ for (const attempt of [() => (1).toString(1), () => (1).toFixed(-1), () => (1).t
 // === Number formatting edge cases ===
 console.log(0.000001, 0.0000001, 123456789012345678901234567890, 2 ** 53, 2 ** 53 + 1, 1 / 3, 100 / 3, 5e-324, 1.7976931348623157e308);
 console.log(-1e-7, 1e21 - 1, 999999999999999900000, 0.1 * 3, 4.35 * 100, 1.1 + 2.2, 3 * 1.1, 1e16 + 1, 2 ** 31, 2 ** 64);
+
+// === Remainder ===
+// integral operands take an integer fast path; signs and zeros must match the float rules
+const remainders = [[7, 3], [-7, 3], [7, -3], [-7, -3], [-4, 2], [-0, 5], [0, -5], [5.5, 2], [-5.5, 2], [2 ** 53, 3], [2 ** 60, 7], [1, 0], [-1, 0], [Infinity, 2], [2, Infinity], [NaN, 1], [1e300, 7]];
+console.log(remainders.map(([x, y]) => Object.is(x % y, -0) ? '-0' : String(x % y)).join(' '));
+let accumulated = 0;
+for (let i = -50; i < 50; i++) accumulated += (i % 7) * (i - 3) - (i % -4);
+console.log(accumulated, 10 - 3 - 2, 2 ** 10 - 1, 7 / 2 - 1);
