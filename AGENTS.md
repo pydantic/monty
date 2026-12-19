@@ -306,7 +306,8 @@ Monty runs JavaScript as a second language behind the same wire protocol and poo
     `subprocess.rs` serves the protocol through the shared `monty_proto::worker::stdio` loop, `run.rs` is a
     `node`-style standalone runner (`monty-js file.js`, `monty-js -e code`). Host calls suspend as `FunctionCall`,
     `NameLookup` and `ResolveFutures` (`vm/host.rs`: the interpreter parks without its print sink), the clock under
-    `DateTimeSource::CallHost` as an `OsCall`, and idle or suspended sessions dump through `dump.rs` (CBOR behind a
+    `DateTimeSource::CallHost` as an `OsCall`, module sources as a `ReadText` `OsCall` (`vm/module.rs`: each module is
+    read once per session and kept in `Session.modules`), and idle or suspended sessions dump through `dump.rs` (CBOR behind a
     `MONTYJS` header with its own `DUMP_VERSION`); other OS calls and type checking are refused until the engine
     grows them; the CPU execution clock is refused too. TypeScript is erased, never checked.
 - Bindings: `Monty(language='javascript' | 'typescript')` / `AsyncMonty(...)` in Python and

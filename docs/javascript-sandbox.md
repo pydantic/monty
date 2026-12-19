@@ -202,6 +202,53 @@ Capitalised tags that the snippet does not declare are host functions, so a host
     console.log(tree, html)
     ```
 
+## Modules
+
+A snippet can `import` from files under a [mount](filesystem.md), and `import()` loads one dynamically.
+Each module is read once per session and stays loaded for later feeds; a feed's relative specifiers resolve against
+its script name's directory.
+TypeScript's conventions work: `./util.js` finds `util.ts`, and `./util` tries each extension, then `util/index.ts`.
+Bare package specifiers are not resolved, so a dependency has to be bundled or copied into the mount.
+
+=== "Python"
+
+    ```python
+    import tempfile
+    from pathlib import Path
+
+    from pydantic_monty import Monty, MountDir
+
+    with tempfile.TemporaryDirectory() as tmp:
+        Path(tmp, 'tax.ts').write_text('export const rate: number = 0.2;')
+        with MountDir(host_path=tmp, virtual_path='/app', mode='read-only') as mount:
+            with Monty(language='typescript') as pool:
+                with pool.checkout(script_name='/app/main.ts') as session:
+                    code = "import { rate } from './tax.js'; 100 * (1 + rate)"
+                    print(session.feed_run(code, mount=mount))
+                    #> 120
+    ```
+
+=== "TypeScript"
+
+    ```ts
+    import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+    import { tmpdir } from 'node:os'
+    import { join } from 'node:path'
+
+    import { Monty } from '@pydantic/monty'
+    import { MountDir } from '@pydantic/monty/node'
+
+    const tmp = mkdtempSync(join(tmpdir(), 'monty-'))
+    writeFileSync(join(tmp, 'tax.ts'), 'export const rate: number = 0.2;')
+    {
+      using mount = new MountDir({ hostPath: tmp, virtualPath: '/app', mode: 'read-only' })
+      await using pool = await Monty.create({ language: 'typescript' })
+      await using session = await pool.checkout({ scriptName: '/app/main.ts' })
+      console.log(await session.feedRun("import { rate } from './tax.js'; 100 * (1 + rate)", { mount }))
+    }
+    rmSync(tmp, { recursive: true })
+    ```
+
 ## Limits, clocks and snapshots
 
 [Resource limits](resource-limits.md) apply unchanged: memory, feed and turn durations, recursion depth and

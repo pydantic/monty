@@ -11,8 +11,6 @@ The engine is at an early stage, so most entries are features that are not imple
 - Every feed is parsed as a strict-mode ES module: sloppy-mode-only syntax (`with`, legacy octal literals, duplicate
     parameter names, `delete identifier`) is a `SyntaxError`, `this` at the top level is `undefined`, and a function
     called without a receiver sees `this === undefined`.
-- `import` and `export` declarations are a `SyntaxError` ("module declarations is not supported"); `import()`,
-    `import.meta` and `require` do not exist.
 - Top-level `var` and function declarations become `globalThis` properties, and top-level `let`, `const` and `class`
     bindings persist across feeds in a session-wide scope; a later feed may redeclare one, which replaces the binding
     instead of raising the `SyntaxError` a module would.
@@ -32,7 +30,31 @@ The engine is at an early stage, so most entries are features that are not imple
     `ReferenceError`, `SyntaxError`, `EvalError`, `URIError`, `AggregateError`) and its `message`; a thrown non-error
     value is reported as `Error` with the message `Uncaught <value>`.
 - Stack traces (`Error.prototype.stack`) use V8's `    at name (file:line:column)` shape with the feed's script name
-    as the file, and show at most ten frames.
+    (or the module's path) as the file, and show at most ten frames.
+
+## Modules
+
+A feed or module can `import` and `export`, and `import()` loads a module dynamically.
+The engine reads each module once per session with an OS `ReadText` call, which the pool answers from the feed's
+mounts, so modules live under a [mount](../filesystem.md); there is no other module source.
+
+- Specifiers resolve against the importing module's path; a feed resolves against its script name's directory, `/`
+    for a bare name like `main.js`. Bare specifiers (packages, `node:` modules) fail with `Cannot find package`, and
+    `require` and `import.meta` do not exist.
+- Where Node requires the exact file name, the engine falls back as TypeScript's bundler resolution does: a `.js`,
+    `.jsx`, `.mjs` or `.cjs` specifier also tries the `.ts`, `.tsx`, `.mts` or `.cts` file it stands for, and a
+    specifier with no extension tries `.ts`, `.tsx`, `.js`, `.jsx`, `.mts` and `.mjs`, then the directory's
+    `index` file. Each candidate tried is one host round trip.
+- A module's dialect follows its extension, as a feed's does.
+- An import of a name the module does not export fails once that module has run, where Node fails before any module
+    of the graph runs.
+- A module whose body throws stays loaded: importing it again gives its partly initialised namespace instead of the
+    error.
+- Top-level `await` works in feeds but not in an imported module (`SyntaxError`).
+- `import()` of a module that is still evaluating (an import cycle) resolves at once with its partial namespace.
+- Import attributes (`with { type: 'json' }`) are ignored, and JSON or other non-JavaScript modules cannot be loaded.
+- A feed's import bindings are session-wide like its `const`s, so a later feed sees them and may redeclare them.
+- The `monty-js` command-line runner has no mounts, so an import there fails as not found.
 
 ## Language features not implemented
 
@@ -87,7 +109,6 @@ under Node.
     (`constructor(private x: number)`), `import x = require()`, `export =`, and the angle-bracket assertion `<T>expr`.
     A namespace holding only types, a `declare`d declaration and a type-only import or export are erased.
 - `export as namespace X` is reported as `SyntaxError: Unexpected token 'export'`, as Node does.
-- A value `import` or `export` remains unsupported ("module declarations is not supported"), as in JavaScript.
 - Decorators and `accessor` fields are unsupported in both dialects; Node reports them as a plain `SyntaxError`.
 - JSX elements lower to calls of the realm's `jsx` function with the classic shape `jsx(type, props, ...children)`;
     the `jsx`, `Fragment` and `renderToString` globals are also callable directly. A script-level `jsx` binding does
@@ -114,20 +135,32 @@ Available: `globalThis`, `undefined`, `NaN`, `Infinity`, `parseInt`, `parseFloat
 (`log`, `info`, `debug` to stdout; `error`, `warn` to stderr), `Object`, `Function.prototype` (`call`, `apply`,
 `bind`, `toString`), `Array`, `String`, `Number`, `Boolean`, `Symbol` (with the well-known symbols), `Map`, `Set`,
 `WeakMap`, `WeakSet`, `RegExp`, `Promise`, `queueMicrotask`, `setTimeout`/`setInterval`/`setImmediate` and their
-`clear*` counterparts, `Date`, `Math`, `JSON` and the `Error` family.
+`clear*` counterparts, `Date`, `Math`, `JSON`, the `Error` family, `ArrayBuffer`, the typed arrays (`Int8Array`,
+`Uint8Array`, `Uint8ClampedArray`, `Int16Array`, `Uint16Array`, `Int32Array`, `Uint32Array`, `Float32Array`,
+`Float64Array`), `TextEncoder` and `TextDecoder`.
 
-Not available: `WeakRef`, `FinalizationRegistry`, `Proxy`, `Reflect`,
-`ArrayBuffer` and the typed arrays, `TextEncoder`/`TextDecoder`, `structuredClone`, `encodeURIComponent` and its
-relatives, `Intl`, `Atomics`, `globalThis.process` and every Node module.
+Not available: `WeakRef`, `FinalizationRegistry`, `Proxy`, `Reflect`, `DataView`, `SharedArrayBuffer`,
+`BigInt64Array`/`BigUint64Array`, `Float16Array`, `structuredClone`, `encodeURIComponent` and its relatives, `atob`/`btoa`,
+`URL`, `Intl`, `Atomics`, `MessageChannel`, `globalThis.process` and every Node module.
 
 Differences within the available builtins:
+
+- An `ArrayBuffer` can neither be resized (`maxByteLength`) nor detached (`transfer`), and typed arrays do not accept
+    a `SharedArrayBuffer`.
+
+- `TextDecoder` knows UTF-8, UTF-16LE and windows-1252 (and their labels); other encodings are a `RangeError`.
+    `decode(..., { stream: true })` keeps no state between calls.
+
+- `Symbol.for` keys are kept per session, and a dump keeps them.
 
 - `Array.prototype` lacks `group` and the locale methods; `String.prototype` lacks `localeCompare` with locales
     (it compares code units), `substr`, `anchor` and the other HTML methods. `String.prototype.normalize` uses the
     Unicode 17 tables vendored with the regexp engine rather than the host's ICU.
+
 - When coercing an index argument runs code that shrinks the array (`a.splice({ valueOf() { a.length = 1; return 0; } }, 5)`),
     `splice` and `copyWithin` work on the shrunk array, where Node keeps the length it read first and leaves holes;
     `fill`, `with` and `toSpliced` match Node.
+
 - `RegExp` is QuickJS's ECMAScript engine, from the `quickjs-oxide-regexp` crate: all flags (`dgimsuvy`), named groups,
     lookbehind, Unicode property escapes and `v`-mode set operations work, and `String.prototype.match`,
     `matchAll`, `replace`, `replaceAll`, `search` and `split` dispatch through the `Symbol.match`/`matchAll`/
@@ -138,26 +171,36 @@ Differences within the available builtins:
     `split`/`matchAll` on a subclass are built with the builtin `RegExp`; a match that exhausts the backtracking
     stack throws `RangeError: Maximum call stack size exceeded` where V8 keeps going; and a pattern that runs past
     the feed's time limit ends the feed with the limit's error rather than returning.
+
 - `WeakMap` and `WeakSet` hold their keys strongly: a key stays alive as long as the collection does, since the
     sandbox has no finalization. `console.log` prints them as Node does, `WeakMap { <items unknown> }`.
+
 - A `Map` or `Set` keeps a tombstone for each deleted entry until it is cleared, so a collection with heavy
     insert/delete churn uses memory proportional to the insertions, within the memory limit.
+
 - `Object.freeze` on an array moves its elements into named properties to make them read-only; the array keeps
     reporting `Array.isArray(a) === true` and `a.length`, but later `push` calls append to a separate element store.
+
 - Arrays are always dense: assigning an index more than 1 048 576 past the end throws a `RangeError`
     ("Array index too sparse") instead of creating a sparse array, and `length` can grow by at most that much at once.
+
 - `for…in` snapshots the enumerable keys before the first iteration, so keys added or deleted during the loop do not
     affect it.
+
 - A `for…of` loop does not call the iterator's `return()` when the body throws (it does on `break` and `return`),
     and array destructuring does not call it when a `next()` call throws.
+
 - The not-iterable error of a destructuring declaration names the initializer as V8's call printer renders it
     (`{}`, `null`, an identifier) and falls back to `(intermediate value)` for other expressions; V8 prints the full
     source text.
+
 - `Symbol.toPrimitive` is consulted, but `Symbol.toStringTag`, `Symbol.hasInstance`, `Symbol.species`,
     `Symbol.isConcatSpreadable` and `Symbol.unscopables` have no effect.
+
 - `Math.random()` is a session-local xorshift generator seeded on the first draw from `OsPolicy.random_start`: OS
     entropy for `System`, and for `CallHost` too (the sandbox does not ask the host for entropy); a `Seed` gives a
     reproducible sequence that is not CPython's or V8's.
+
 - `Date` reads its clock from `OsPolicy.datetime` (`System`, a `Fixed` instant, or `CallHost`, which suspends with
     an `OsCall` the host answers as `time.time()`, so `Date.now()` and `new Date()` under `CallHost` work only when
     called from the dispatch loop, not from a builtin's callback) and its local zone from `OsPolicy.timezone`
@@ -166,17 +209,22 @@ Differences within the available builtins:
     `toLocaleDateString` and `toLocaleTimeString` take no arguments and use fixed en-US shapes (`10/19/2026`,
     `10:16:11 PM`); `toString` names the zone from the policy (`Coordinated Universal Time` for UTC, the zone's
     abbreviation otherwise, where V8 prints ICU's long name); `getYear`, `setYear` and `toGMTString` are absent.
+
 - `Number.prototype.toString(radix)` prints at most 52 fractional digits for a non-integer; V8 prints the shortest
     representation that round-trips.
+
 - `Function.prototype.toString` returns the function's source text for compiled functions and
     `function name() { [native code] }` for builtins; the `name` of a function defined by `defineProperty` or in a
     computed-key position is the empty string.
+
 - `console.log` follows Node's `util.inspect` with its defaults (depth 2, 100 array items, 10 000 string
     characters, 80-column line breaking) and `%s %d %i %f %j %o %O %c %%` directives; colours, `Map`/`Set`/class
     instances (which do not exist), `Proxy` and `WeakMap` output are not reproduced, and a boxed `Symbol` prints as
     `[Symbol: Symbol(x)]`.
+
 - `JSON.parse` reports V8's messages and positions; a quoted preview of the input shows the whole text up to 40
     characters, else a 20-character window around the error.
+
 - `JSON.stringify` has no `BigInt` to reject and treats a boxed primitive as its primitive; the `indent` argument
     is honoured up to 10 characters.
 
@@ -185,21 +233,23 @@ Differences within the available builtins:
 The sandbox exchanges values with the host as the same graph the Python worker uses, so the mapping is lossy in
 both directions:
 
-| JavaScript                                | Host value (`MontyObject`)                                          |
-| ----------------------------------------- | ------------------------------------------------------------------- |
-| `undefined`, `null`                       | `None`                                                              |
-| integral number in the safe range, `-0`   | `int` (`-0` becomes `0`)                                            |
-| other numbers                             | `float`                                                             |
-| string                                    | `str` (a lone surrogate becomes U+FFFD)                             |
-| array, `arguments`                        | `list`                                                              |
-| plain object                              | `dict` with `str` keys, own enumerable properties, insertion order  |
-| `Error`                                   | exception of the nearest builtin class with its `message`           |
-| boxed primitive                           | the primitive                                                       |
-| `Date`                                    | an aware `datetime` in UTC (`Invalid Date` becomes a `repr` string) |
-| function, symbol, iterator, anything else | `repr` string                                                       |
+| JavaScript                                       | Host value (`MontyObject`)                                          |
+| ------------------------------------------------ | ------------------------------------------------------------------- |
+| `undefined`, `null`                              | `None`                                                              |
+| integral number in the safe range, `-0`          | `int` (`-0` becomes `0`)                                            |
+| other numbers                                    | `float`                                                             |
+| string                                           | `str` (a lone surrogate becomes U+FFFD)                             |
+| array, `arguments`                               | `list`                                                              |
+| `ArrayBuffer`, `Uint8Array`, `Uint8ClampedArray` | `bytes` (a view's own bytes)                                        |
+| other typed arrays                               | `list` of numbers                                                   |
+| plain object                                     | `dict` with `str` keys, own enumerable properties, insertion order  |
+| `Error`                                          | exception of the nearest builtin class with its `message`           |
+| boxed primitive                                  | the primitive                                                       |
+| `Date`                                           | an aware `datetime` in UTC (`Invalid Date` becomes a `repr` string) |
+| function, symbol, iterator, anything else        | `repr` string                                                       |
 
 Inputs convert the other way: `list`, `tuple`, `set`, `frozenset` and named tuples become arrays, `dict` becomes a
-plain object (keys converted with `ToPropertyKey`), `bytes` becomes an array of numbers, `int`s beyond the double
+plain object (keys converted with `ToPropertyKey`), `bytes` becomes a `Uint8Array`, `int`s beyond the double
 range lose precision, `datetime` and `date` become `Date` objects (a naive `datetime` is read as UTC), `time`/`timedelta`/`complex`/`Path`
 become their string representation,
 exceptions become `Error` objects, and a shared sub-object is shared again in the sandbox.
@@ -226,5 +276,5 @@ Differences from the Python worker:
 Dumps (`Dump`/`Load`) capture an idle session or a feed suspended on the host, including parked generators,
 promises and timers; the format is the sandbox's own (`MONTYJS` magic, a CBOR body) and is not readable by the
 Python worker or vice versa.
-OS calls other than the clock (sleeps, the filesystem) end the turn with an error; type checking
+The engine's only OS calls are the clock and module reads; there is no filesystem API, and type checking
 (`Configure.type_check`) is refused.
