@@ -32,7 +32,7 @@ use crate::{
     object_bridge::MontyObjectExt,
     os_dispatch::{PreConversionEffect, value_to_owned_string},
     types::{
-        Bytes, Module, Property, PyTrait, Type, TypeRef,
+        Bytes, Module, Property, Type,
         dir_scan::{scandir_call, walk_call},
         property::ZeroArgOsProperty,
     },
@@ -797,20 +797,6 @@ fn dir_fd_specified(value: &Value, vm: &VM<'_>) -> RunResult<bool> {
 /// `OverflowError`. The value itself is ignored — Monty does not model POSIX
 /// permission bits.
 pub(crate) fn check_mode(value: &Value, vm: &mut VM<'_>) -> RunResult<()> {
-    match value {
-        Value::Bool(_) => Ok(()),
-        Value::Int(mode) => i32::try_from(*mode).map(|_| ()).map_err(|_| ExcType::overflow_c_int()),
-        _ => match value.py_type_heap(vm.heap) {
-            // Big ints (`LongInt`) are outside i64, so far outside C int.
-            TypeRef::Native(Type::Int) => Err(ExcType::overflow_c_int()),
-            other => {
-                if let Some(index) = value.py_index_impl_sync(vm)? {
-                    defer_drop!(index, vm);
-                    check_mode(index, vm)
-                } else {
-                    Err(ExcType::type_error_not_integer(&other.name(vm.heap, vm.interns)))
-                }
-            }
-        },
-    }
+    let mode = value.as_int_with_overflow(vm, ExcType::overflow_c_int)?;
+    i32::try_from(mode).map(|_| ()).map_err(|_| ExcType::overflow_c_int())
 }

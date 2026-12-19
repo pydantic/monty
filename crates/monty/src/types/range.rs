@@ -264,7 +264,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Range> {
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        let Some(other) = other.read_as::<Range>(vm.heap) else {
+        let Some(other) = other.read_exact::<Range>(vm.heap) else {
             return Ok(None);
         };
         let a = self.get(vm.heap);

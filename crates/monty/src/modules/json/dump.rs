@@ -14,8 +14,7 @@ use crate::{
     defer_drop, defer_drop_mut,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     fstring::FormatFloat,
-    heap::{ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapRead, HeapReader},
-    py_value::PyValue,
+    heap::{ContainsHeap, DropGuard, DropWithContext, Heap, HeapData, HeapId, HeapRead, HeapReadOutput, HeapReader},
     sorting::{apply_permutation, sort_indices},
     string_builder::StringBuilder,
     types::{Dict, PyTrait, TypeRef, sequence::SequenceItems},
@@ -368,13 +367,13 @@ fn apply_bool_flag(flags: u8, bit: u8, value: &Value, vm: &mut VM<'_>) -> RunRes
 /// any other value becomes CPython's `' ' * indent`: integers give that many
 /// spaces (none when zero or negative) and other types raise its `TypeError`.
 fn parse_indent_value(value: &Value, vm: &mut VM<'_>) -> RunResult<Option<String>> {
-    match value.py_value(vm) {
-        PyValue::None => Ok(None),
-        PyValue::Bool(value) => spaces_from_indent_count(i64::from(value), vm),
-        PyValue::Int(integer) => {
+    match *value {
+        Value::None => Ok(None),
+        Value::Bool(value) => spaces_from_indent_count(i64::from(value), vm),
+        _ if let Some(integer) = value.as_py_int(vm) => {
             spaces_from_indent_count(integer.to_i64(vm).ok_or_else(ExcType::overflow_index_sized_int)?, vm)
         }
-        PyValue::Str(value) => Ok(Some(value.as_str(vm).to_owned())),
+        _ if let Some(value) = value.as_str(vm) => Ok(Some(value.to_owned())),
         _ => Err(ExcType::type_error_sequence_repeat(value.py_type_name(vm))),
     }
 }
@@ -501,56 +500,59 @@ impl<'h> Encoder<'_, 'h> {
     /// Handles immediate primitives directly and delegates to type-specific
     /// helpers for strings, long integers, lists, tuples, and dicts.
     fn serialize_value(&mut self, value: &Value, depth: usize) -> RunResult<()> {
-        let view = value.py_value(self.vm);
-        match view {
-            PyValue::None => Ok(self.out.push_str("null")?),
-            PyValue::Bool(true) => Ok(self.out.push_str("true")?),
-            PyValue::Bool(false) => Ok(self.out.push_str("false")?),
-            PyValue::Int(integer) => integer.write_decimal(&mut self.out, self.vm),
-            PyValue::Float(value) => self.serialize_float(value),
-            PyValue::Str(string) => {
-                write_json_string(string.as_str(self.vm), &mut self.out, self.config.ensure_ascii())
+        match *value {
+            Value::None => Ok(self.out.push_str("null")?),
+            Value::Bool(true) => Ok(self.out.push_str("true")?),
+            Value::Bool(false) => Ok(self.out.push_str("false")?),
+            Value::Float(value) => self.serialize_float(value),
+            _ if let Some(text) = value.as_str(self.vm) => {
+                write_json_string(text, &mut self.out, self.config.ensure_ascii())
             }
-            PyValue::List(list) => self.with_entered_container(list.id(), |enc| {
-                let iter = list.iter(enc.vm)?;
-                defer_drop_mut!(iter, enc);
-                enc.serialize_array(depth, |enc, depth, index| {
-                    if let Some(item) = iter.next(enc.vm)? {
-                        enc.serialize_array_item(item, depth, index)?;
-                        Ok(true)
+            _ if let Some(integer) = value.as_py_int(self.vm) => integer.write_decimal(&mut self.out, self.vm),
+            _ => match value.read_heap(self.vm) {
+                Some(HeapReadOutput::List(list)) => self.with_entered_container(list.id(), |enc| {
+                    let iter = list.iter(enc.vm)?;
+                    defer_drop_mut!(iter, enc);
+                    enc.serialize_array(depth, |enc, depth, index| {
+                        if let Some(item) = iter.next(enc.vm)? {
+                            enc.serialize_array_item(item, depth, index)?;
+                            Ok(true)
+                        } else {
+                            Ok(false)
+                        }
+                    })
+                }),
+                Some(HeapReadOutput::Tuple(tuple)) => self.with_entered_container(tuple.id(), |enc| {
+                    let iter = tuple.iter(enc.vm)?;
+                    defer_drop_mut!(iter, enc);
+                    enc.serialize_array(depth, |enc, depth, index| {
+                        if let Some(item) = iter.next(enc.vm)? {
+                            enc.serialize_array_item(item, depth, index)?;
+                            Ok(true)
+                        } else {
+                            Ok(false)
+                        }
+                    })
+                }),
+                Some(HeapReadOutput::Dict(dict)) => {
+                    // Dict pre-materializes entries because `sort_keys` and
+                    // `skipkeys` need to mutate the entries vector before output.
+                    let sort_keys = if self.config.deferred_flags {
+                        !dict.get(self.vm.heap).is_empty() && self.kwargs.sort_keys.py_bool_sync(self.vm)?
                     } else {
-                        Ok(false)
-                    }
-                })
-            }),
-            PyValue::Tuple(tuple) => self.with_entered_container(tuple.id(), |enc| {
-                let iter = tuple.iter(enc.vm)?;
-                defer_drop_mut!(iter, enc);
-                enc.serialize_array(depth, |enc, depth, index| {
-                    if let Some(item) = iter.next(enc.vm)? {
-                        enc.serialize_array_item(item, depth, index)?;
-                        Ok(true)
-                    } else {
-                        Ok(false)
-                    }
-                })
-            }),
-            PyValue::Dict(dict) => {
-                let sort_keys = if self.config.deferred_flags {
-                    !dict.get(self.vm.heap).is_empty() && self.kwargs.sort_keys.py_bool_sync(self.vm)?
-                } else {
-                    self.config.sort_keys()
-                };
-                let entries = self.collect_dict_entries(&dict);
-                let this = self;
-                defer_drop_mut!(entries, this);
-                // Need to explicitly acquire a recursion token for the dict as we don't go
-                // via the default dict iterator.
-                let token = this.vm.recursion_token()?;
-                defer_drop!(token, this);
-                this.with_entered_container(dict.id(), |enc| enc.serialize_dict(entries, depth, sort_keys))
-            }
-            _ => self.serialize_fallback(value, depth),
+                        self.config.sort_keys()
+                    };
+                    let entries = self.collect_dict_entries(&dict);
+                    let this = self;
+                    defer_drop_mut!(entries, this);
+                    // Need to explicitly acquire a recursion token for the dict as we don't go
+                    // via the default dict iterator.
+                    let token = this.vm.recursion_token()?;
+                    defer_drop!(token, this);
+                    this.with_entered_container(dict.id(), |enc| enc.serialize_dict(entries, depth, sort_keys))
+                }
+                _ => self.serialize_fallback(value, depth),
+            },
         }
     }
 
@@ -688,18 +690,17 @@ impl<'h> Encoder<'_, 'h> {
 
     /// Serializes a dict key by applying CPython's JSON key coercions.
     fn write_json_key(&mut self, key: &Value) -> RunResult<()> {
-        let value = key.py_value(self.vm);
-        if let PyValue::Str(value) = value {
-            return write_json_string(value.as_str(self.vm), &mut self.out, self.config.ensure_ascii());
+        if let Some(value) = key.as_str(self.vm) {
+            return write_json_string(value, &mut self.out, self.config.ensure_ascii());
         }
 
         self.out.push('"')?;
-        match value {
-            PyValue::None => self.out.push_str("null")?,
-            PyValue::Bool(true) => self.out.push_str("true")?,
-            PyValue::Bool(false) => self.out.push_str("false")?,
-            PyValue::Int(integer) => integer.write_decimal(&mut self.out, self.vm)?,
-            PyValue::Float(value) => self.serialize_float(value)?,
+        match *key {
+            Value::None => self.out.push_str("null")?,
+            Value::Bool(true) => self.out.push_str("true")?,
+            Value::Bool(false) => self.out.push_str("false")?,
+            _ if let Some(integer) = key.as_py_int(self.vm) => integer.write_decimal(&mut self.out, self.vm)?,
+            Value::Float(value) => self.serialize_float(value)?,
             _ => return Err(ExcType::json_invalid_key_error(&key.py_type_name(self.vm))),
         }
         Ok(self.out.push('"')?)
@@ -799,10 +800,9 @@ fn skip_disallowed_dict_keys(entries: &mut Vec<(Value, Value)>, vm: &mut VM<'_>)
 /// CPython accepts strings, integers, floats, booleans, and `None`, then
 /// coerces the non-string cases to JSON strings during output.
 fn is_json_key_allowed(value: &Value, vm: &VM<'_>) -> bool {
-    matches!(
-        value.py_value(vm),
-        PyValue::None | PyValue::Bool(_) | PyValue::Int(_) | PyValue::Float(_) | PyValue::Str(_)
-    )
+    matches!(value, Value::None | Value::Bool(_) | Value::Float(_))
+        || value.as_py_int(vm).is_some()
+        || value.as_str(vm).is_some()
 }
 
 /// Writes a Rust string as a JSON string token.

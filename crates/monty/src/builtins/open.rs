@@ -18,7 +18,6 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     os_dispatch::{PostConversionEffect, value_as_path_str},
-    py_value::PyValue,
     types::{
         PyTrait, Type,
         file::{FileMode, FileName, extract_str_payload},
@@ -135,10 +134,10 @@ struct OpenArgs {
 /// CPython, even though full PathLike support is limited to the variants
 /// listed above.
 fn extract_path_string(value: &Value, vm: &VM<'_>) -> RunResult<String> {
-    let path = match value.py_value(vm) {
-        PyValue::Str(text) => Some(text.as_str(vm).to_owned()),
-        PyValue::Bytes(bytes) => decode_utf8_path(bytes.as_slice(vm))?.map(str::to_owned),
-        _ => value_as_path_str(value, vm.heap, vm.interns).map(str::to_owned),
+    let path = if let Some(bytes) = value.as_bytes(vm) {
+        decode_utf8_path(bytes)?.map(str::to_owned)
+    } else {
+        value_as_path_str(value, vm.heap, vm.interns).map(str::to_owned)
     };
     path.ok_or_else(|| path_type_error(value, vm))
 }

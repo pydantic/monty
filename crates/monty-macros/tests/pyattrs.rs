@@ -9,7 +9,6 @@ use crate::{
     exception_private::RunResult,
     intern::StaticStrings,
     py_attrs::{PyAttrs, PyAttrs as NativeAttrs},
-    py_value::PyValue,
     types::TypeRef,
     value::Value,
 };
@@ -23,7 +22,11 @@ mod args {
 }
 mod value {
     #[derive(Debug, PartialEq)]
-    pub struct Value(pub i64);
+    pub enum Value {
+        Int(i64),
+        Big(&'static str),
+        Float(f64),
+    }
 }
 mod exception_private {
     pub type RunResult<T> = Result<T, &'static str>;
@@ -63,13 +66,6 @@ mod bytecode {
         }
     }
 }
-mod py_value {
-    use super::*;
-    pub enum PyValue<'h> {
-        Int(PyInt<'h>),
-        Float(f64),
-    }
-}
 mod py_attrs {
     use super::*;
     /// Adapts both infallible and fallible native accessors to the table signature.
@@ -97,8 +93,8 @@ mod py_attrs {
         pub entries: &'static [(StaticStrings, AttrDef)],
         pub lookup: fn(StaticStrings) -> Option<AttrDef>,
     }
-    type Getter = for<'h> fn(&mut PyValue<'h>, &mut VM<'h>) -> RunResult<Value>;
-    type Setter = for<'h> fn(&mut PyValue<'h>, Value, &mut VM<'h>) -> RunResult<()>;
+    type Getter = for<'h> fn(&Value, &mut VM<'h>) -> RunResult<Value>;
+    type Setter = for<'h> fn(&Value, Value, &mut VM<'h>) -> RunResult<()>;
 
     #[derive(Clone, Copy)]
     pub enum DescriptorKind {
@@ -108,7 +104,7 @@ mod py_attrs {
 
     #[derive(Clone, Copy)]
     pub enum AttrDef {
-        Method(for<'h> fn(&mut PyValue<'h>, ArgValues, &mut VM<'h>) -> RunResult<bytecode::CallResult>),
+        Method(for<'h> fn(&Value, ArgValues, &mut VM<'h>) -> RunResult<bytecode::CallResult>),
         ClassMethod(for<'h> fn(TypeRef, ArgValues, &mut VM<'h>) -> RunResult<bytecode::CallResult>),
         StaticMethod(fn(ArgValues, &mut VM<'_>) -> RunResult<bytecode::CallResult>),
         Value(fn(&mut VM<'_>) -> Value),
@@ -135,6 +131,15 @@ enum PyInt<'h> {
     Small(i64),
     Big(&'h str),
 }
+impl PyInt<'_> {
+    fn from_value(value: &Value, _: &VM<'_>) -> Option<Self> {
+        match value {
+            Value::Int(n) => Some(Self::Small(*n)),
+            Value::Big(s) => Some(Self::Big(s)),
+            Value::Float(_) => None,
+        }
+    }
+}
 struct IntegerMethods;
 #[pyattrs]
 impl<'h> NativeAttrs<'h> for IntegerMethods {
@@ -146,7 +151,7 @@ impl<'h> NativeAttrs<'h> for IntegerMethods {
         reason = "callable adapters require a fallible handler signature"
     )]
     fn representation(integer: &PyInt<'_>, _: Arguments, _: &mut VM<'_>) -> AttributeResult {
-        Ok(Value(match integer {
+        Ok(Value::Int(match integer {
             PyInt::Small(value) => *value,
             PyInt::Big(digits) => i64::try_from(digits.len()).unwrap(),
         }))
@@ -163,12 +168,12 @@ impl PyAttrs<'_> for FloatMethods {
         reason = "callable adapters require a fallible handler signature"
     )]
     fn count(_: f64, _: ArgValues, _: &mut VM<'_>) -> RunResult<bytecode::CallResult> {
-        Ok(bytecode::CallResult(Value(7)))
+        Ok(bytecode::CallResult(Value::Int(7)))
     }
     #[cfg(not(test))]
     #[pyvalue(Disabled)]
     fn disabled(_: &mut VM<'_>) -> Value {
-        Value(0)
+        Value::Int(0)
     }
     #[cfg(test)]
     #[pyclassmethod(FromNumber)]
@@ -177,7 +182,7 @@ impl PyAttrs<'_> for FloatMethods {
         reason = "callable adapters require a fallible handler signature"
     )]
     fn make(_: StaticStrings, class: TypeRef, _: ArgValues, _: &mut VM<'_>) -> RunResult<bytecode::CallResult> {
-        Ok(bytecode::CallResult(Value(i64::try_from(class.0.len()).unwrap())))
+        Ok(bytecode::CallResult(Value::Int(i64::try_from(class.0.len()).unwrap())))
     }
     #[pystaticmethod(Parse)]
     fn parse(_: ArgValues, _: &mut VM<'_>) -> RunResult<Value> {
@@ -191,22 +196,22 @@ impl PyAttrs<'_> for FloatMethods {
     #[cfg(test)]
     #[pyget(Size, member, set = set_size)]
     fn size(_: f64, _: &mut VM<'_>) -> Value {
-        Value(3)
+        Value::Int(3)
     }
 
     #[pyget(InstanceValue, instance_only)]
     fn instance_value(_: f64, _: &mut VM<'_>) -> Value {
-        Value(1)
+        Value::Int(1)
     }
 
     #[pyget(Other)]
     fn other(_: f64, _: &mut VM<'_>) -> Value {
-        Value(0)
+        Value::Int(0)
     }
 
     #[pyvalue(Min)]
     fn minimum(_: &mut VM<'_>) -> Value {
-        Value(-1)
+        Value::Int(-1)
     }
 }
 
@@ -218,7 +223,7 @@ impl PyAttrs<'_> for ValueOnly {
 
     #[pyvalue(Min)]
     fn minimum(_: &mut VM<'_>) -> Value {
-        Value(-2)
+        Value::Int(-2)
     }
 }
 
@@ -227,7 +232,7 @@ fn values_do_not_require_a_native_receiver() {
     let Some(py_attrs::AttrDef::Value(get)) = (ValueOnly::TABLE.lookup)(StaticStrings::Min) else {
         panic!("value missing");
     };
-    assert_eq!(get(&mut VM(PhantomData)), Value(-2));
+    assert_eq!(get(&mut VM(PhantomData)), Value::Int(-2));
 }
 
 #[test]
@@ -265,16 +270,10 @@ fn pairs_getter_and_setter_in_one_entry() {
             ..
         }))
     ));
-    assert_eq!(get(&mut PyValue::Float(1.0), &mut vm), Ok(Value(3)));
-    assert_eq!(
-        get(&mut PyValue::Int(PyInt::Small(1)), &mut vm),
-        Err("invalid receiver")
-    );
-    assert_eq!(set(&mut PyValue::Float(1.0), Value(4), &mut vm), Ok(()));
-    assert_eq!(
-        set(&mut PyValue::Int(PyInt::Small(1)), Value(4), &mut vm),
-        Err("invalid receiver")
-    );
+    assert_eq!(get(&Value::Float(1.0), &mut vm), Ok(Value::Int(3)));
+    assert_eq!(get(&Value::Int(1), &mut vm), Err("invalid receiver"));
+    assert_eq!(set(&Value::Float(1.0), Value::Int(4), &mut vm), Ok(()));
+    assert_eq!(set(&Value::Int(1), Value::Int(4), &mut vm), Err("invalid receiver"));
 }
 
 #[test]
@@ -283,24 +282,12 @@ fn explicit_names_and_both_integer_representations() {
     let Some(py_attrs::AttrDef::Method(call)) = (IntegerMethods::TABLE.lookup)(StaticStrings::Count) else {
         panic!("method missing")
     };
+    assert_eq!(call(&Value::Int(42), ArgValues, &mut vm).unwrap().0, Value::Int(42));
     assert_eq!(
-        call(&mut PyValue::Int(PyInt::Small(42)), ArgValues, &mut vm).unwrap().0,
-        Value(42)
+        call(&Value::Big("18446744073709551616"), ArgValues, &mut vm).unwrap().0,
+        Value::Int(20)
     );
-    assert_eq!(
-        call(
-            &mut PyValue::Int(PyInt::Big("18446744073709551616")),
-            ArgValues,
-            &mut vm
-        )
-        .unwrap()
-        .0,
-        Value(20)
-    );
-    assert_eq!(
-        call(&mut PyValue::Float(0.0), ArgValues, &mut vm),
-        Err("invalid receiver")
-    );
+    assert_eq!(call(&Value::Float(0.0), ArgValues, &mut vm), Err("invalid receiver"));
 }
 
 #[test]
@@ -310,11 +297,11 @@ fn call_results_class_receivers_and_values() {
     let Some(py_attrs::AttrDef::Method(call)) = (FloatMethods::TABLE.lookup)(StaticStrings::Count) else {
         panic!("method missing")
     };
-    assert_eq!(call(&mut PyValue::Float(1.0), ArgValues, &mut vm).unwrap().0, Value(7));
+    assert_eq!(call(&Value::Float(1.0), ArgValues, &mut vm).unwrap().0, Value::Int(7));
     let Some(py_attrs::AttrDef::ClassMethod(call)) = (FloatMethods::TABLE.lookup)(StaticStrings::FromNumber) else {
         panic!("classmethod missing")
     };
-    assert_eq!(call(TypeRef("float"), ArgValues, &mut vm).unwrap().0, Value(5));
+    assert_eq!(call(TypeRef("float"), ArgValues, &mut vm).unwrap().0, Value::Int(5));
     let Some(py_attrs::AttrDef::StaticMethod(call)) = (FloatMethods::TABLE.lookup)(StaticStrings::Parse) else {
         panic!("staticmethod missing")
     };
@@ -322,5 +309,5 @@ fn call_results_class_receivers_and_values() {
     let Some(py_attrs::AttrDef::Value(get)) = (FloatMethods::TABLE.lookup)(StaticStrings::Min) else {
         panic!("value missing")
     };
-    assert_eq!(get(&mut vm), Value(-1));
+    assert_eq!(get(&mut vm), Value::Int(-1));
 }

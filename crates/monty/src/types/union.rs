@@ -273,7 +273,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Union> {
 
     /// Two unions are equal when they have the same members in any order.
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        let Some(other) = other.read_as::<Union>(vm.heap) else {
+        let Some(other) = other.read_exact::<Union>(vm.heap) else {
             return Ok(None);
         };
         let args = self.get(vm.heap).args(vm.heap);
@@ -340,7 +340,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Union> {
         let vm = &mut *guard;
         let args = self.get(vm.heap).args(vm.heap);
         defer_drop!(args, vm);
-        let Some(args) = args.read_as::<Tuple>(vm.heap) else {
+        let Some(args) = args.read_exact::<Tuple>(vm.heap) else {
             unreachable!("Union::args is always a tuple")
         };
         let count = args.get(vm.heap).as_slice().len();

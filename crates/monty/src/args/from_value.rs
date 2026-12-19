@@ -307,7 +307,7 @@ fn resolve_index_dunder(value: Value, vm: &mut VM<'_>) -> Result<Value, FromValu
     match value.py_index_impl_sync(vm) {
         Ok(Some(index)) => {
             value.drop_with(vm);
-            Ok(index)
+            Ok(index.into_value())
         }
         Ok(None) => Ok(value),
         Err(err) => {

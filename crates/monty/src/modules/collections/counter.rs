@@ -19,12 +19,11 @@ use crate::{
     heap::{DropGuard, DropWithContext, HeapData, HeapObjectRead},
     intern::StaticStrings,
     py_attrs::{self, MethodCall},
-    py_value::PyValue,
     resource_checks::check_repeat_size,
     sorting::{py_eq_item, py_lt, sort_indices, sort_indices_by},
     types::{
         Dict, List, PyTrait, Tuple, Type, dict::dict_update, iter::collect_owned_iterable, key_hash::plain_hash,
-        str::PyStr,
+        long_int::PyInt, str::PyStr,
     },
     value::{VALUE_SIZE, Value},
 };
@@ -90,7 +89,7 @@ pub(crate) fn call_unbound<'h>(
     }
     let ((receiver, args), vm) = pending.into_parts();
     defer_drop!(receiver, vm);
-    call(&mut receiver.py_value(vm), args, vm)
+    call(receiver, args, vm)
 }
 
 /// Adds (or subtracts) `delta` from two counts, with CPython's operator wording
@@ -425,10 +424,10 @@ pub(crate) fn counter_most_common<'h>(
     let limit = {
         let n_arg = args.get_zero_one_arg("most_common", vm.heap)?;
         defer_drop!(n_arg, vm);
-        match n_arg.as_ref().map(|value| value.py_value(vm)) {
-            None | Some(PyValue::None) => None,
-            Some(PyValue::Int(integer)) => Some(integer.collection_limit(vm)),
-            Some(PyValue::Bool(value)) => Some(usize::from(value)),
+        match n_arg.as_ref() {
+            None | Some(Value::None) => None,
+            Some(n) if let Some(integer) = PyInt::from_value(n, vm) => Some(integer.collection_limit(vm)),
+            Some(Value::Bool(value)) => Some(usize::from(*value)),
             Some(other) => return Err(ExcType::type_error_not_integer(&other.py_type_name(vm))),
         }
     };
@@ -964,7 +963,7 @@ fn counter_bump_all<'h>(
 /// CPython's `AttributeError: 'X' object has no attribute 'items'` — the failure
 /// `c += other` / `-=` / `|=` hit when `other.items()` has no `.items()`.
 fn counter_require_mapping<'h>(rhs: &Value, vm: &VM<'h>) -> RunResult<HeapObjectRead<'h, Dict>> {
-    rhs.read_as::<Dict>(vm.heap)
+    rhs.read_exact::<Dict>(vm.heap)
         .ok_or_else(|| ExcType::attribute_error(rhs.py_type_name(vm), "items"))
 }
 

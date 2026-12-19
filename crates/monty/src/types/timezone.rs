@@ -286,7 +286,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TimeZone> {
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        let Some(other) = other.read_as::<TimeZone>(vm.heap) else {
+        let Some(other) = other.read_exact::<TimeZone>(vm.heap) else {
             return Ok(None);
         };
         Ok(Some(

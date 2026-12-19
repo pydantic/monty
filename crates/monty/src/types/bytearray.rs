@@ -17,9 +17,8 @@ use crate::{
     intern::StaticStrings,
     percent_format::percent_format_bytes,
     py_attrs::PyAttrs,
-    py_value::PyValue,
     types::{
-        BytesIterator, LazyHeapSet, PyTrait, Slice, Type, TypeRef,
+        BytesIterator, Instance, LazyHeapSet, PyTrait, Slice, Type, TypeRef,
         bytes::{
             ByteSequence, byte_value, bytes_fromhex, bytes_maketrans, bytes_repr_fmt, collect_iterator, copy_buffer,
             encode_text, fill_repeated, try_bytes_from_size,
@@ -173,9 +172,10 @@ impl<'h> HeapReadMut<'h, ByteArray> {
             return Err(ExcType::value_error_slice_step_zero());
         }
         // Slice assignment rejects indexable objects without invoking either protocol.
-        let invalid = match value.py_value(vm) {
-            PyValue::Int(_) | PyValue::Bool(_) | PyValue::Str(_) => true,
-            PyValue::Instance(obj) => class_defines(obj.get(vm.heap).class(), "__index__", vm),
+        let invalid = match value {
+            Value::Bool(_) => true,
+            _ if value.as_py_int(vm).is_some() || value.as_str(vm).is_some() => true,
+            _ if let Some(obj) = value.get_as::<Instance>(vm.heap) => class_defines(obj.class(), "__index__", vm),
             _ => false,
         };
         if invalid {
@@ -356,7 +356,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ByteArray> {
 
     /// Repeats for integer or `__index__` counts without replacing the receiver.
     fn py_imul_impl(&mut self, other: &Value, vm: &mut VM<'h>) -> RunResult<bool> {
-        let Some(count) = other.py_value(vm).repeat_count(vm)? else {
+        let Some(count) = other.repeat_count(vm)? else {
             return Ok(false);
         };
         // `__index__` can resize the receiver; budget against its length after conversion.
@@ -417,8 +417,8 @@ impl<'h> HeapObjectRead<'h, ByteArray> {
     fn extend(&self, args: ArgValues, vm: &mut VM<'h>) -> RunResult<Value> {
         let value = args.get_one_arg("bytearray.extend", vm.heap)?;
         defer_drop!(value, vm);
-        if let PyValue::Str(text) = value.py_value(vm) {
-            if text.as_str(vm).is_empty() {
+        if let Some(text) = value.as_str(vm) {
+            if text.is_empty() {
                 return Ok(Value::None);
             }
             return Err(ExcType::type_error("expected iterable of integers; got: 'str'"));

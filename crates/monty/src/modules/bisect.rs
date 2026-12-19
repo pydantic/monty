@@ -53,14 +53,12 @@ fn convert_hi(value: &Value, vm: &mut VM<'_>) -> RunResult<i64> {
     };
     // The index protocol validated an integer; only overflow can fail here.
     // CPython names the original object, including a user __index__ provider.
-    let result = index.as_int(vm).map_err(|_| {
+    index.into_i64(vm).ok_or_else(|| {
         ExcType::overflow_error(format!(
             "cannot fit '{}' into an index-sized integer",
             value.py_type_name(vm)
         ))
-    });
-    index.drop_with(vm);
-    result
+    })
 }
 
 // Separate derives preserve each function's name in Clinic binding errors.
@@ -130,7 +128,7 @@ pub(super) fn call(vm: &mut VM<'_>, function: BisectFunctions, args: ArgValues) 
             return Err(ExcType::attribute_error(a.py_type_name(vm), "insert"));
         };
         let argument = x.clone_with_heap(vm);
-        let result = a.py_value(vm).py_call_attr(
+        let result = a.call_attr(
             vm,
             &PyStr::Interned(vm.interns.intern_static(StaticStrings::Insert)),
             ArgValues::Two(Value::Int(index), argument),

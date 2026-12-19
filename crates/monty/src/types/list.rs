@@ -24,7 +24,6 @@ use crate::{
     },
     modules::copy::{Memo, PyDeepCopy, deep_copy},
     py_attrs::PyAttrs,
-    py_value::PyValue,
     resource_checks::{check_repeat_size, check_value_buffer_growth, repeated_len, try_vec_with_capacity},
     sorting::parse_and_sort,
     types::{
@@ -648,9 +647,11 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
             return self.setitem_slice(&slice, value, vm);
         }
 
-        let index = match key.py_value(vm) {
-            PyValue::Int(integer) => integer.to_i64(vm).ok_or_else(ExcType::index_error_int_too_large)?,
-            PyValue::Bool(value) => i64::from(value),
+        let index = match *key {
+            _ if let Some(integer) = key.as_py_int(vm) => {
+                integer.to_i64(vm).ok_or_else(ExcType::index_error_int_too_large)?
+            }
+            Value::Bool(value) => i64::from(value),
             _ => {
                 let key_type = key.py_type_name(vm);
                 return Err(ExcType::type_error_indices(Type::List, &key_type));
@@ -699,7 +700,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        let Some(other) = other.read_as::<List>(vm.heap) else {
+        let Some(other) = other.read_exact::<List>(vm.heap) else {
             return Ok(None);
         };
         if self.get(vm.heap).items.len() != other.get(vm.heap).items.len() {
@@ -736,7 +737,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
     }
 
     fn py_add_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let Some(other) = other.read_as::<List>(vm.heap) else {
+        let Some(other) = other.read_exact::<List>(vm.heap) else {
             return Ok(None);
         };
         // The guard releases our clones if cloning `other` hits the memory limit.
@@ -748,7 +749,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
     }
 
     fn py_mul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let Some(count) = other.py_value(vm).repeat_count(vm)? else {
+        let Some(count) = other.repeat_count(vm)? else {
             return Ok(None);
         };
         let len = self.get(vm.heap).len();
@@ -833,7 +834,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, List> {
 
     /// Repeats for integer or `__index__` counts, retaining identity and shared elements.
     fn py_imul_impl(&mut self, other: &Value, vm: &mut VM<'h>) -> RunResult<bool> {
-        let Some(count) = other.py_value(vm).repeat_count(vm)? else {
+        let Some(count) = other.repeat_count(vm)? else {
             return Ok(false);
         };
 

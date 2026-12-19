@@ -73,7 +73,6 @@ use crate::{
         release_pending_effect, resolve_call_paths, urandom_reply_error,
     },
     parse::CodeRange,
-    py_value::PyValue,
     run::{Program, SessionTables, VmEnv},
     types::{
         Dict, PyTrait, SessionRandom,
@@ -1730,7 +1729,7 @@ impl<'h> VM<'h> {
                         return Err(RunError::internal("ForIter: expected iterator ref on stack"));
                     };
                     let stack_base = self.stack.len();
-                    let result = PyValue::from_heap(heap_id, self.heap).py_next(self);
+                    let result = self.heap.read(heap_id).py_next(self);
                     match result {
                         Ok(Some(CallResult::Value(item))) => self.push(item),
                         Ok(Some(call)) => handle_call_result!(self, self.catch_deferred_iteration(call, stack_base)),

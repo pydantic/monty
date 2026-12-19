@@ -16,6 +16,7 @@ use super::{CallFrame, VM, exceptions::CaughtException, namespace::function_name
 use crate::{
     args::ArgValues,
     bytecode::{CallResult, FrameExit},
+    defer_drop,
     exception_private::{ExcType, ExcTypeExt, ExceptionValue, RunError, RunResult, SimpleException},
     hash::{HashValue, identity_hash},
     heap::{
@@ -24,7 +25,6 @@ use crate::{
     },
     intern::{FunctionId, Interns, StaticStrings},
     py_attrs::PyAttrs,
-    py_value::PyValue,
     types::{LazyHeapSet, PyTrait, Type, TypeRef, py_trait::PyObjectIdentity, str::PyStr},
     value::Value,
 };
@@ -494,15 +494,16 @@ impl VM<'_> {
         };
         self.current_frame.ip = self.instruction_ip;
         let advanced = if matches!(sent, Value::None) {
-            PyValue::from_heap(id, self.heap).py_next(self)
+            self.heap.read(id).py_next(self)
         } else if matches!(self.heap.read(id), HeapReadOutput::Generator(_)) {
             self.resume_generator(id, sent)
         } else {
             // As in CPython, other delegates receive a sent value through their own `send`.
             let send = PyStr::Interned(self.interns.intern_static(StaticStrings::Send));
-            PyValue::from_heap(id, self.heap)
-                .py_call_attr(self, &send, ArgValues::One(sent))
-                .map(Some)
+            let delegate = self.peek().clone_with_heap(self.heap);
+            let this = &mut *self;
+            defer_drop!(delegate, this);
+            delegate.call_attr(this, &send, ArgValues::One(sent)).map(Some)
         };
         match advanced {
             Ok(Some(CallResult::Value(value))) => Ok(self.yield_to_caller(value)),
@@ -579,10 +580,7 @@ impl ExceptionValue {
     /// The `StopIteration` a generator's `return value` raises: no arguments for
     /// `None`, else the value itself, also as the message when it is a string.
     pub(crate) fn stop_iteration(value: Value, vm: &mut VM<'_>) -> Self {
-        let message = match value.py_value(vm) {
-            PyValue::Str(string) => Some(string.as_str(vm).to_owned()),
-            _ => None,
-        };
+        let message = value.as_str(vm).map(str::to_owned);
         let value = if matches!(value, Value::None) {
             None
         } else {

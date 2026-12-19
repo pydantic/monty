@@ -54,10 +54,10 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
     let method_entry = |name: &syn::Ident, call: TokenStream, projection: &TokenStream| {
         quote! {
             crate::py_attrs::AttrDef::Method(|this, args, vm| {
-                let Some(receiver) = (#projection) else {
-                    return crate::py_attrs::invalid_receiver(crate::intern::StaticStrings::#name, args, vm);
-                };
-                (#call).map(Into::into)
+                match #projection {
+                    Some(receiver) => (#call).map(Into::into),
+                    None => crate::py_attrs::invalid_receiver(crate::intern::StaticStrings::#name, args, vm),
+                }
             })
         }
     };
@@ -120,11 +120,10 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
                             .unwrap_or_else(|| quote!(Some(crate::py_attrs::DescriptorKind::GetSet)));
                         let set = if let Some(setter) = options.setter {
                             quote!(Some(|this, value, vm| {
-                                let Some(receiver) = (#projection) else {
+                                match #projection {None=>{
                                     crate::heap::DropWithContext::drop_with(value, vm);
                                     return Err(crate::py_attrs::invalid_receiver_error(#key));
-                                };
-                                crate::py_attrs::IntoAttrResult::into_attr_result(<#owner>::#setter(receiver, value, vm))
+                                }, Some(receiver)=>crate::py_attrs::IntoAttrResult::into_attr_result(<#owner>::#setter(receiver, value, vm))}
                             }))
                         } else {
                             quote!(None)
@@ -132,10 +131,9 @@ pub(crate) fn expand(args: TokenStream, mut input: ItemImpl) -> syn::Result<Toke
                         quote!(crate::py_attrs::AttrDef::Accessor(crate::py_attrs::Accessor {
                             descriptor: #descriptor,
                             get: |this, vm| {
-                                let Some(receiver) = (#projection) else {
+                                match #projection {None=>{
                                     return Err(crate::py_attrs::invalid_receiver_error(#key));
-                                };
-                                crate::py_attrs::IntoAttrResult::into_attr_result(<#owner>::#handler(receiver, vm))
+                                }, Some(receiver)=>crate::py_attrs::IntoAttrResult::into_attr_result(<#owner>::#handler(receiver, vm))}
                             },
                             set: #set,
                         }))
@@ -326,10 +324,11 @@ fn project_receiver(ty: &Type) -> syn::Result<TokenStream> {
     };
     let segment = path.path.segments.last().expect("type paths are nonempty");
     let (variant, value) = match segment.ident.to_string().as_str() {
-        "PyValue" => return Ok(quote!(Some(this))),
-        "PyStr" => (quote!(Str), quote!(value)),
-        "PyBytes" => (quote!(Bytes), quote!(value)),
-        "PyInt" => (quote!(Int), quote!(value)),
+        "Value" => return Ok(quote!(Some(this))),
+        "PyStr" | "PyBytes" | "PyInt" => {
+            let name = &segment.ident;
+            return Ok(quote!(#name::from_value(this, vm).as_mut()));
+        }
         "f64" => (quote!(Float), quote!(*value)),
         "NativeMethod" => (quote!(NativeMethod), quote!(*value)),
         "bool" => (quote!(Bool), quote!(*value)),
@@ -345,13 +344,13 @@ fn project_receiver(ty: &Type) -> syn::Result<TokenStream> {
                     _ => None,
                 })
                 .ok_or_else(|| syn::Error::new_spanned(ty, "expected a heap payload type"))?;
-            return Ok(quote!(<#native as crate::py_value::PyValuePayload>::from_py_value(this)));
+            return Ok(quote!(this.read_exact::<#native>(vm.heap).as_mut()));
         }
         _ => return Err(syn::Error::new_spanned(ty, "unsupported native receiver type")),
     };
     Ok(quote! {
         match this {
-            crate::py_value::PyValue::#variant(value) => Some(#value),
+            crate::value::Value::#variant(value) => Some(#value),
             _ => None,
         }
     })

@@ -134,7 +134,7 @@ fn load_then_call(
     let Some(file) = args
         .first_positional()
         .or_else(|| file_keyword.and_then(|name| args.keyword(name, vm.heap, vm.interns)))
-        .and_then(|value| value.read_as::<OpenFile>(vm.heap))
+        .and_then(|value| value.read_exact::<OpenFile>(vm.heap))
         .filter(|file| file.needs_buffer_load(vm))
     else {
         return Err(args);

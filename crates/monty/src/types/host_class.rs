@@ -155,7 +155,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClass> {
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        let Some(other) = other.read_as::<HostClass>(vm.heap) else {
+        let Some(other) = other.read_exact::<HostClass>(vm.heap) else {
             return Ok(None);
         };
         // Equal only for the same class (one type entry per class uuid, so the
@@ -501,7 +501,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, HostClassType> {
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        let Some(other) = other.read_as::<HostClassType>(vm.heap) else {
+        let Some(other) = other.read_exact::<HostClassType>(vm.heap) else {
             return Ok(None);
         };
         // Same class identity — uuids are collision-free, so no name gate

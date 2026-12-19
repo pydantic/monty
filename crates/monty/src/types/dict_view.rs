@@ -697,7 +697,7 @@ impl SetLikeView {
 /// view, unless it is a larger keys or items view, which then probes this one.
 fn view_intersection(view: SetLikeView, other: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
     let len = view.len(vm);
-    if let Some(set) = other.read_as::<Set>(vm.heap)
+    if let Some(set) = other.read_exact::<Set>(vm.heap)
         && len <= set.get(vm.heap).len()
     {
         let view_value = view.to_value(vm);

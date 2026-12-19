@@ -21,7 +21,6 @@ use crate::{
     intern::StaticStrings,
     modules::collections,
     py_attrs::{self, AttrDef, NativeMethod, PyAttrs},
-    py_value::PyValue,
     types::{
         BoundMethod, GenericAlias, LongInt, PyTrait, Tuple, TypeRef,
         bytes::bytes_repr,
@@ -138,10 +137,10 @@ impl Type {
             .find_map(|owner| (owner.def().attrs?.lookup)(name).map(|definition| (owner, definition)))
     }
 
-    /// Calls registered methods on existing views, binding class methods to the receiver's class.
+    /// Calls registered methods on borrowed values, binding class methods to the receiver's class.
     pub(crate) fn call_attr<'h>(
         self,
-        obj: &mut PyValue<'h>,
+        obj: &Value,
         attr: &PyStr<'h>,
         args: ArgValues,
         vm: &mut VM<'h>,
@@ -428,10 +427,9 @@ pub(crate) fn int_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         None => int_convert(x, vm),
         Some(base) => {
             let base = int_base(base, vm)?;
-            match x.py_value(vm) {
-                PyValue::Str(value) => parse_int_from_str(value.as_str(vm), base, vm.heap),
-                PyValue::Bytes(value) => parse_int_from_bytes(value.as_slice(vm), base, vm.heap),
-                PyValue::ByteArray(value) => parse_int_from_bytes(value.get(vm.heap).as_slice(), base, vm.heap),
+            match x.as_str(vm) {
+                Some(value) => parse_int_from_str(value, base, vm.heap),
+                _ if let Some(bytes) = x.as_buffer(vm) => parse_int_from_bytes(bytes, base, vm.heap),
                 _ => Err(ExcType::type_error_int_non_string_with_base()),
             }
         }
@@ -441,14 +439,13 @@ pub(crate) fn int_init(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// `int(x)` with no base: numeric coercion plus base-10 str/bytes parsing.
 fn int_convert(x: &Value, vm: &mut VM<'_>) -> RunResult<Value> {
     if let Some(value) = x.py_int_impl(vm)? {
-        Ok(value)
+        Ok(value.into_value())
     } else if let Some(value) = x.py_index_impl_sync(vm)? {
-        Ok(value)
+        Ok(value.into_value())
     } else {
-        match x.py_value(vm) {
-            PyValue::Str(value) => parse_int_from_str(value.as_str(vm), 10, vm.heap),
-            PyValue::Bytes(value) => parse_int_from_bytes(value.as_slice(vm), 10, vm.heap),
-            PyValue::ByteArray(value) => parse_int_from_bytes(value.get(vm.heap).as_slice(), 10, vm.heap),
+        match x.as_str(vm) {
+            Some(value) => parse_int_from_str(value, 10, vm.heap),
+            _ if let Some(bytes) = x.as_buffer(vm) => parse_int_from_bytes(bytes, 10, vm.heap),
             _ => Err(ExcType::type_error_int_conversion(&x.py_type_name(vm))),
         }
     }

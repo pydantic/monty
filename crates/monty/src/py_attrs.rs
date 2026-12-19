@@ -12,7 +12,6 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult},
     heap::{DropGuard, DropWithContext},
     intern::{StaticStrings, StringId},
-    py_value::PyValue,
     types::{
         BoundMethod, PyTrait, Type, TypeRef,
         builtin_descriptor::{self, BuiltinDescriptor},
@@ -23,12 +22,12 @@ use crate::{
 
 /// The receiver is the bound class object, including when called through an instance.
 pub(crate) type ClassMethodCall = for<'h> fn(TypeRef, ArgValues, &mut VM<'h>) -> RunResult<CallResult>;
-/// A generated handler that borrows the concrete payload from a receiver view.
-pub(crate) type MethodCall = for<'h> fn(&mut PyValue<'h>, ArgValues, &mut VM<'h>) -> RunResult<CallResult>;
+/// A generated handler projects the receiver to the type required by its implementation.
+pub(crate) type MethodCall = for<'h> fn(&Value, ArgValues, &mut VM<'h>) -> RunResult<CallResult>;
 /// Reads an instance attribute synchronously and returns an owned value.
-pub(crate) type Getter = for<'h> fn(&mut PyValue<'h>, &mut VM<'h>) -> RunResult<Value>;
+pub(crate) type Getter = for<'h> fn(&Value, &mut VM<'h>) -> RunResult<Value>;
 /// Consumes the assigned value on both success and error.
-pub(crate) type Setter = for<'h> fn(&mut PyValue<'h>, Value, &mut VM<'h>) -> RunResult<()>;
+pub(crate) type Setter = for<'h> fn(&Value, Value, &mut VM<'h>) -> RunResult<()>;
 
 /// Adapts both infallible and fallible native accessors to the table signature.
 pub(crate) trait IntoAttrResult<T> {
@@ -110,20 +109,18 @@ impl Accessor {
         value: Option<Value>,
         vm: &mut VM<'h>,
     ) -> RunResult<()> {
-        match (self.set, value) {
-            // drop-lint: ignore call value::Value — TODO: triage refcount finding.
-            (Some(set), Some(value)) => set(&mut instance.py_value(vm), value, vm),
-            (_, value) => {
-                value.drop_with(vm);
-                Err(if matches!(self.descriptor, Some(DescriptorKind::Member)) {
-                    ExcType::attribute_error_readonly()
-                } else {
-                    ExcType::attribute_error_not_writable(attr.as_str(vm), owner.name())
-                })
+        if let Some(value) = value {
+            if let Some(set) = self.set {
+                // drop-lint: ignore call value::Value -- A generated setter consumes the assigned value on both paths.
+                return set(instance, value, vm);
             }
+            value.drop_with(vm);
         }
-        // drop-lint: ignore drop (std::option::Option<for<'a, 'b, 'c> fn(&'a mut py_value::PyValue<'b>, value::Value, &'c mut bytecode::vm::VM<'b>) -> std::result::Result<(), exception_private::RunError>>, std::option::Option<value::Value>) —
-        // TODO: triage refcount finding.
+        Err(if matches!(self.descriptor, Some(DescriptorKind::Member)) {
+            ExcType::attribute_error_readonly()
+        } else {
+            ExcType::attribute_error_not_writable(attr.as_str(vm), owner.name())
+        })
     }
 }
 
@@ -289,7 +286,7 @@ pub(crate) fn read_member<'h>(
     let receiver = match definition {
         AttrDef::StaticMethod(_) => return Some(Ok(NativeMethod::static_method(owner, key, vm))),
         AttrDef::Value(_) => return None,
-        AttrDef::Accessor(accessor) => return Some((accessor.get)(&mut instance.py_value(vm), vm)),
+        AttrDef::Accessor(accessor) => return Some((accessor.get)(instance, vm)),
         AttrDef::ClassMethod(_) => instance.py_class(vm).to_value(vm.heap),
         AttrDef::Method(_) => instance.clone_with_heap(vm),
     };
@@ -321,17 +318,14 @@ pub(crate) fn call_unbound<'h>(
     };
     let mut pending = DropGuard::new((receiver, args), vm);
     let ((receiver, args), vm) = pending.as_parts_mut();
-    // The guard owns the receiver until after the view drops.
-    let mut view = receiver.py_value(vm);
-    let receiver_type = view.py_type(vm);
-    check_receiver(owner, attr, receiver_type, &view, vm)?;
+    let receiver_type = receiver.py_type(vm);
+    check_receiver(owner, attr, receiver_type, receiver, vm)?;
     let args = mem::replace(args, ArgValues::Empty);
     if receiver_type == owner {
-        // The handler can use the native view already opened for the type check.
-        call(&mut view, args, vm)
+        call(receiver, args, vm)
     } else {
         // Inherited native methods may need an adapter for the receiver layout.
-        call_method(owner, &mut view, attr, call, args, vm)
+        call_method(owner, receiver, attr, call, args, vm)
     }
 }
 
@@ -363,7 +357,7 @@ pub(crate) fn check_receiver<'h>(
 /// A registered adapter can translate a different native layout, such as `bool` for `int` methods.
 pub(crate) fn call_method<'h>(
     owner: Type,
-    receiver: &mut PyValue<'h>,
+    receiver: &Value,
     attr: &PyStr<'h>,
     call: MethodCall,
     args: ArgValues,
@@ -380,7 +374,7 @@ pub(crate) fn call_method<'h>(
 
 /// Adapts a base descriptor to a native subtype with a different payload.
 pub(crate) type SubtypeCall =
-    for<'h> fn(&mut PyValue<'h>, &PyStr<'h>, MethodCall, ArgValues, &mut VM<'h>) -> RunResult<CallResult>;
+    for<'h> fn(&Value, &PyStr<'h>, MethodCall, ArgValues, &mut VM<'h>) -> RunResult<CallResult>;
 
 /// Reports a receiver whose concrete payload could not be projected for this handler.
 /// Releases the arguments because the handler never took ownership of them.

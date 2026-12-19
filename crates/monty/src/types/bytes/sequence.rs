@@ -63,7 +63,7 @@ pub(in crate::types) trait ByteSequence<'h> {
 
     /// Repeat into a single preallocated result buffer.
     fn repeat(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let Some(count) = other.py_value(vm).repeat_count(vm)? else {
+        let Some(count) = other.repeat_count(vm)? else {
             return Ok(None);
         };
         let bytes = self.as_bytes(vm);
@@ -118,7 +118,7 @@ pub(in crate::types) trait ByteSequence<'h> {
         match item.py_index_impl_sync(vm) {
             Ok(Some(index)) => {
                 defer_drop!(index, vm);
-                let byte = byte_value(index, vm)?;
+                let byte = checked_byte(index.saturating_i64(vm))?;
                 Ok(self.as_bytes(vm).contains(&byte))
             }
             // CPython falls back to a buffer probe when integer conversion raises.
@@ -127,7 +127,6 @@ pub(in crate::types) trait ByteSequence<'h> {
                 Ok(contains_subsequence(self.as_bytes(vm), needle, vm.heap.tracker())?)
             }
             Err(err) => Err(err),
-            // drop-lint: ignore 2 drop exception_private::RunError -- TODO: triage RunError discard
         }
     }
 
@@ -393,7 +392,7 @@ pub(in crate::types) trait ByteSequence<'h> {
         let single;
         let needle = if let Some(index) = sub.py_index_impl_sync(vm)? {
             defer_drop!(index, vm);
-            single = [byte_value(index, vm)?];
+            single = [checked_byte(index.saturating_i64(vm))?];
             &single[..]
         } else {
             sub.as_buffer(vm).ok_or_else(|| {
@@ -1117,7 +1116,9 @@ pub(in crate::types) fn fill_repeated(data: &mut Vec<u8>, total: usize) {
 
 /// Applies `__index__` and rejects values outside `0..=255`, including oversized integers.
 pub(in crate::types) fn byte_value(value: &Value, vm: &mut VM<'_>) -> RunResult<u8> {
-    let n = value.saturating_index(vm)?;
+    checked_byte(value.saturating_index(vm)?)
+}
+fn checked_byte(n: i64) -> RunResult<u8> {
     u8::try_from(n).map_err(|_| ExcType::value_error("byte must be in range(0, 256)"))
 }
 

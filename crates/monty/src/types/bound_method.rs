@@ -154,7 +154,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, BoundMethod> {
             if !matches!(bound.func, Value::NativeMethod(_)) {
                 let function = bound.func.clone_with_heap(vm.heap);
                 defer_drop!(function, vm);
-                return function.py_value(vm).py_call_attr(vm, attr, args);
+                return function.call_attr(vm, attr, args);
             }
         }
         let mut pending = DropGuard::new(args, vm);

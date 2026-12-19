@@ -125,7 +125,7 @@ pub(crate) fn new_group(source: Value, consumers: usize, vm: &mut VM<'_>) -> Tup
 /// `__copy__` for the same reason: the copies replay from the original's
 /// position rather than draining it.
 pub(crate) fn fork_group(tee: &Value, consumers: usize, vm: &mut VM<'_>) -> Option<TupleVec> {
-    let read = tee.read_as::<ItertoolsIter>(vm.heap)?;
+    let read = tee.read_exact::<ItertoolsIter>(vm.heap)?;
     let ItertoolsIter::Tee(existing) = read.get(vm.heap) else {
         return None;
     };

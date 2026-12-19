@@ -515,7 +515,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, ForwardRef> {
     /// owner, composed against the same globals (so a reference an evaluation
     /// made never equals a constructed one); `is_argument` is not compared, as in CPython.
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        let Some(other) = other.read_as::<ForwardRef>(vm.heap) else {
+        let Some(other) = other.read_exact::<ForwardRef>(vm.heap) else {
             return Ok(None);
         };
         // The owner may itself be a reference, so a deep chain recurses.

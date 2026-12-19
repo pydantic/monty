@@ -27,13 +27,15 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     fstring::{MAX_FLOAT_PRECISION, ParsedFormatSpec, Sign, TypeChar, format_float_e, format_float_f, format_float_g},
     heap::{ContainsHeap, DropWithContext, Heap, HeapData, HeapView},
-    py_value::PyValue,
     resource_checks::{check_estimated_size, check_repeat_size},
     string_builder::{BytesBuilder, StringBuilder},
     types::{
-        Bytes, LongInt, PyTrait, Type, bytes::bytes_repr_fmt, long_int::check_bits_str_digits_limit, str::StringRepr,
+        Bytes, PyTrait, Type,
+        bytes::bytes_repr_fmt,
+        long_int::{PyInt, check_bits_str_digits_limit},
+        str::StringRepr,
     },
-    value::{VALUE_SIZE, Value},
+    value::{Owned, VALUE_SIZE, Value},
 };
 
 /// Renders `template % args` for a `str` template.
@@ -808,12 +810,12 @@ fn star_operand<'h>(
         position: Some(cursor.next),
     };
     let overflow = || argument.error(ExcType::OverflowError, format_args!("too big for {field}"), vm);
-    match value.py_value(vm) {
-        PyValue::Int(integer) => integer
+    match *value {
+        _ if let Some(integer) = value.as_py_int(vm) => integer
             .to_i64(vm)
             .filter(|&n| n.unsigned_abs() <= max || (field == "precision" && n == i64::from(i32::MIN)))
             .ok_or_else(overflow),
-        PyValue::Bool(value) => Ok(i64::from(value)),
+        Value::Bool(value) => Ok(i64::from(value)),
         _ => Err(argument.error(
             ExcType::TypeError,
             format_args!("* requires int, not {}", value.py_type_name(vm)),
@@ -846,8 +848,21 @@ fn format_integer<T: Target>(
     argument: &FormatArgument,
     vm: &mut VM<'_>,
 ) -> RunResult<T::Output> {
+    if let Some(integer) = value.as_py_int(vm) {
+        return render_integer::<T>(&integer, base, conversion, spec, vm);
+    }
     let operand = integer_operand(value, conversion, argument, vm)?;
     defer_drop!(operand, vm);
+    render_integer::<T>(operand, base, conversion, spec, vm)
+}
+
+fn render_integer<'h, T: Target>(
+    operand: &PyInt<'h>,
+    base: u32,
+    conversion: u8,
+    spec: &Directive,
+    vm: &VM<'h>,
+) -> RunResult<T::Output> {
     // CPython checks this once the operand is an int, before rendering digits.
     if spec
         .precision
@@ -856,7 +871,11 @@ fn format_integer<T: Target>(
         return Err(SimpleException::new_msg(ExcType::OverflowError, "precision too large").into());
     }
     let uppercase = conversion == b'X';
-    let (negative, digits) = magnitude_digits(operand, base, uppercase, vm)?;
+    let (negative, digits) = operand.with_value(
+        vm,
+        |value| Ok((value < 0, small_digits(value.unsigned_abs(), base, uppercase))),
+        |value| long_digits(value, base, uppercase, vm.heap.tracker()),
+    )?;
     let digits = zero_extend(digits, spec.precision, vm.heap.tracker())?;
     let prefix = match (spec.alternate, base) {
         (true, 8) => "0o",
@@ -876,47 +895,29 @@ fn format_integer<T: Target>(
     )
 }
 
-/// Coerces an integer directive's operand: ints and bools as they are, floats
-/// truncated for the decimal directives only, other real numbers through `__int__`
-/// for those, anything else through `__index__`.
-fn integer_operand(value: &Value, conversion: u8, argument: &FormatArgument, vm: &mut VM<'_>) -> RunResult<Value> {
+/// Decimal directives try `__int__` before falling back to `__index__`.
+fn integer_operand<'h>(
+    value: &Value,
+    conversion: u8,
+    argument: &FormatArgument,
+    vm: &mut VM<'h>,
+) -> RunResult<Owned<PyInt<'h>>> {
     let decimal = matches!(conversion, b'd' | b'i' | b'u');
-    match value.py_value(vm) {
-        PyValue::Int(_) | PyValue::Bool(_) => Ok(value.clone_with_heap(vm.heap)),
-        PyValue::Float(value) if decimal => LongInt::value_from_f64(value, vm.heap),
-        // The decimal directives convert any real number through `__int__` (`Decimal`).
-        _ if decimal && let Some(int) = value.py_int_impl(vm)? => Ok(int),
-        _ => {
-            let requirement = if decimal { "a real number" } else { "an integer" };
-            value.py_index_impl_sync(vm)?.ok_or_else(|| {
-                argument.error(
-                    ExcType::TypeError,
-                    format_args!(
-                        "%{} requires {requirement}, not {}",
-                        char::from(conversion),
-                        value.py_type_name(vm)
-                    ),
-                    vm,
-                )
-            })
-        }
+    if decimal && let Some(integer) = value.py_int_impl(vm)? {
+        return Ok(integer);
     }
-}
-
-/// Renders an integer operand's magnitude in `base`, reporting whether it was negative.
-fn magnitude_digits(operand: &Value, base: u32, uppercase: bool, vm: &VM<'_>) -> RunResult<(bool, String)> {
-    match operand.py_value(vm) {
-        PyValue::Int(integer) => integer.with_value(
+    value.py_index_impl_sync(vm)?.ok_or_else(|| {
+        let requirement = if decimal { "a real number" } else { "an integer" };
+        argument.error(
+            ExcType::TypeError,
+            format_args!(
+                "%{} requires {requirement}, not {}",
+                char::from(conversion),
+                value.py_type_name(vm)
+            ),
             vm,
-            |value| Ok((value < 0, small_digits(value.unsigned_abs(), base, uppercase))),
-            |value| long_digits(value, base, uppercase, vm.heap.tracker()),
-        ),
-        PyValue::Bool(value) => Ok((false, u64::from(value).to_string())),
-        _ => Err(ExcType::type_error(format!(
-            "__index__ returned non-int (type {})",
-            operand.py_type_name(vm)
-        ))),
-    }
+        )
+    })
 }
 
 /// Digits of a machine-word magnitude in base 8, 10 or 16.
@@ -1026,12 +1027,14 @@ fn format_float<T: Target>(
 /// Renders a `str` `%c`: a one-character string as itself, otherwise an
 /// integer code point.
 fn char_text(value: &Value, argument: &FormatArgument, vm: &mut VM<'_>) -> RunResult<String> {
-    let range_error = || argument.error(ExcType::OverflowError, "%c argument not in range(0x110000)", vm);
-    match value.py_value(vm) {
-        PyValue::Int(integer) => integer.to_i64(vm).and_then(char_from_code).ok_or_else(range_error),
-        PyValue::Bool(value) => Ok(char::from(u8::from(value)).to_string()),
-        PyValue::Str(value) => {
-            let text = value.as_str(vm);
+    let range_error = |vm: &VM<'_>| argument.error(ExcType::OverflowError, "%c argument not in range(0x110000)", vm);
+    match *value {
+        _ if let Some(integer) = value.as_py_int(vm) => integer
+            .to_i64(vm)
+            .and_then(char_from_code)
+            .ok_or_else(|| range_error(vm)),
+        Value::Bool(value) => Ok(char::from(u8::from(value)).to_string()),
+        _ if let Some(text) = value.as_str(vm) => {
             let mut chars = text.chars();
             match (chars.next(), chars.next()) {
                 (Some(c), None) => Ok(c.to_string()),
@@ -1046,10 +1049,10 @@ fn char_text(value: &Value, argument: &FormatArgument, vm: &mut VM<'_>) -> RunRe
             }
         }
         _ => match value.py_index_impl_sync(vm)? {
-            Some(index) => {
-                defer_drop!(index, vm);
-                char_text(index, argument, vm)
-            }
+            Some(index) => index
+                .into_i64(vm)
+                .and_then(char_from_code)
+                .ok_or_else(|| range_error(vm)),
             None => Err(argument.error(
                 ExcType::TypeError,
                 format_args!(
@@ -1074,13 +1077,13 @@ fn char_from_code(code: i64) -> Option<String> {
 
 /// Renders `%c` from a one-byte buffer or an integer in `range(256)`.
 fn byte_char(value: &Value, argument: &FormatArgument, vm: &mut VM<'_>) -> RunResult<u8> {
-    match value.py_value(vm) {
-        PyValue::Int(integer) => integer
+    match *value {
+        _ if let Some(integer) = value.as_py_int(vm) => integer
             .to_i64(vm)
             .and_then(|i| u8::try_from(i).ok())
             .ok_or_else(|| argument.error(ExcType::OverflowError, "%c argument not in range(256)", vm)),
-        PyValue::Bool(value) => Ok(u8::from(value)),
-        _ if let Some(bytes) = value.as_buffer(vm) => match bytes {
+        Value::Bool(value) => Ok(u8::from(value)),
+        _ if let Some(buffer) = value.as_buffer(vm) => match buffer {
             [byte] => Ok(*byte),
             bytes => Err(argument.error(
                 ExcType::TypeError,
@@ -1093,10 +1096,10 @@ fn byte_char(value: &Value, argument: &FormatArgument, vm: &mut VM<'_>) -> RunRe
             )),
         },
         _ => match value.py_index_impl_sync(vm)? {
-            Some(index) => {
-                defer_drop!(index, vm);
-                byte_char(index, argument, vm)
-            }
+            Some(index) => index
+                .into_i64(vm)
+                .and_then(|i| u8::try_from(i).ok())
+                .ok_or_else(|| argument.error(ExcType::OverflowError, "%c argument not in range(256)", vm)),
             None => Err(argument.error(
                 ExcType::TypeError,
                 format_args!(

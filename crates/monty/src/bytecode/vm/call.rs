@@ -27,7 +27,6 @@ use crate::{
     modules::dataclasses,
     os_dispatch::{PendingEffect, release_pending_effect},
     py_attrs::AttrDef,
-    py_value::PyValue,
     resource_checks::check_estimated_size,
     types::{
         Dict, GenericAlias, Instance, PyTrait, Tuple, Type, TypeRef, descriptor,
@@ -407,7 +406,9 @@ impl<'h> VM<'h> {
                 data => {
                     // Native context managers can implement these hooks without a method table entry.
                     if matches!(name, StaticStrings::Enter | StaticStrings::Exit)
-                        && receiver.py_value(self).py_is_context_manager(self)
+                        && receiver
+                            .read_heap(self)
+                            .is_some_and(|obj| obj.py_is_context_manager(self))
                     {
                         return Some(Value::Undefined);
                     }
@@ -449,7 +450,7 @@ impl<'h> VM<'h> {
             Some(Value::PreparedMethod(PreparedMethod { call, .. })) => {
                 let vm = self;
                 defer_drop!(receiver, vm);
-                call(&mut receiver.py_value(vm), args, vm)
+                call(receiver, args, vm)
             }
             Some(Value::Undefined) => {
                 // Repeating host lookup here could select an attribute set by an argument.
@@ -620,8 +621,8 @@ impl<'h> VM<'h> {
         let args = args_slot.expect("dispatch_dunder returned None without taking args");
 
         defer_drop!(obj, this);
-        obj.py_value(this).py_call_attr(this, &attr, args)
-        // drop-lint: ignore drop std::option::Option<args::ArgValues> — TODO: triage refcount finding.
+        obj.call_attr(this, &attr, args)
+        // drop-lint: ignore drop std::option::Option<args::ArgValues> -- A successful dispatch_dunder takes the arguments.
     }
 
     /// Evaluates a function in a synchronous position that cannot suspend to the host.
@@ -777,7 +778,7 @@ impl<'h> VM<'h> {
     /// the same `TypeError` the rejected arm used to, so a value that is not
     /// callable is refused without a branch of its own.
     fn call_heap_callable(&mut self, heap_id: HeapId, args: ArgValues) -> Result<CallResult, RunError> {
-        PyValue::from_heap(heap_id, self.heap).py_call(args, self)
+        self.heap.read(heap_id).py_call(args, self)
     }
 
     /// Calls a function with unpacked args tuple and optional kwargs dict.
@@ -1597,7 +1598,7 @@ fn dispatch_dunder(
         StaticStrings::Enter => {
             let args = args.take().expect("dispatch_dunder called with empty args slot");
             args.check_zero_args("__enter__", vm.heap)
-                .and_then(|()| PyValue::from_heap(heap_id, vm.heap).py_enter(vm))
+                .and_then(|()| vm.heap.read(heap_id).py_enter(vm))
         }
         StaticStrings::Exit => {
             let args = args.take().expect("dispatch_dunder called with empty args slot");
@@ -1661,7 +1662,7 @@ fn dispatch_exit(heap_id: HeapId, vm: &mut VM<'_>, args: ArgValues) -> Result<Ca
         Value::Ref(id) => Some(*id),
         _ => None,
     };
-    PyValue::from_heap(heap_id, vm.heap).py_exit(vm, exc)
+    vm.heap.read(heap_id).py_exit(vm, exc)
 }
 
 /// What a Python function value is called with: its id, captured cells, owned

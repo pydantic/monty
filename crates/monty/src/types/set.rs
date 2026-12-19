@@ -20,7 +20,6 @@ use crate::{
     },
     modules::copy::{Memo, PyDeepCopy, deep_copy},
     py_attrs::PyAttrs,
-    py_value::PyValue,
     types::{
         LazyHeapSet, Type, TypeRef,
         hash_table::{CloneTableEntry, Live, PyHashTable, TableCursor, TableEntry, TableProbe, TableSource, TableWalk},
@@ -191,7 +190,7 @@ fn lookup_hash(value: &Value, vm: &mut VM<'_>) -> RunResult<u64> {
     match set_element_hash(value, vm) {
         Err(RunError::Exc(_))
             if let Value::Ref(id) = value
-                && let PyValue::Set(set) = PyValue::from_heap(*id, vm.heap) =>
+                && let HeapReadOutput::Set(set) = vm.heap.read(*id) =>
         {
             set.get(vm.heap).storage().members_hash(vm).map(HashValue::raw)
         }
@@ -459,46 +458,54 @@ impl<'h> HeapRead<'h, SetStorage> {
     /// Other iterables (including dict_values) are accepted by issubset/issuperset, but not by these operators.
     fn compare_operand(&self, other: &Value, op: RichCompareOp, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         match other.read_heap(vm) {
-            Some(view @ (HeapReadOutput::DictKeysView(_) | HeapReadOutput::DictItemsView(_))) => {
-                let view = PyValue::from(view);
-                let lhs_len = self.get(vm.heap).len();
-                let rhs_len = usize::try_from(view.py_len_impl_sync(vm)?.expect("dict views have a length"))
-                    .expect("dict view length fits usize");
-                let possible = match op {
-                    RichCompareOp::Lt => lhs_len < rhs_len,
-                    RichCompareOp::Le => lhs_len <= rhs_len,
-                    RichCompareOp::Gt => lhs_len > rhs_len,
-                    RichCompareOp::Ge => lhs_len >= rhs_len,
-                    _ => return Ok(None),
-                };
-                if !possible {
-                    return Ok(Some(false));
-                }
-
-                // Probe the view directly: an items view may contain unhashable values
-                // without preventing a set from being its subset.
-                if matches!(op, RichCompareOp::Lt | RichCompareOp::Le) {
-                    let iter = self.iter(vm)?;
-                    defer_drop_mut!(iter, vm);
-                    while let Some(elem) = iter.next(vm)? {
-                        if view.py_contains_impl(elem, vm)? != Some(true) {
-                            return Ok(Some(false));
-                        }
-                    }
-                    return Ok(Some(true));
-                }
-
-                let Some(storage) = get_storage_from_set_operand(other, vm)? else {
-                    return Ok(None);
-                };
-                defer_drop!(storage, vm);
-                self.compare_storage(&vm.heap.protect(storage), op, vm)
-            }
+            Some(HeapReadOutput::DictKeysView(view)) => self.compare_view(&view, other, op, vm),
+            Some(HeapReadOutput::DictItemsView(view)) => self.compare_view(&view, other, op, vm),
             Some(other) => other
                 .set_storage()
                 .map_or(Ok(None), |storage| self.compare_storage(&storage, op, vm)),
             None => Ok(None),
         }
+    }
+
+    fn compare_view(
+        &self,
+        view: &impl PyTrait<'h>,
+        other: &Value,
+        op: RichCompareOp,
+        vm: &mut VM<'h>,
+    ) -> RunResult<Option<bool>> {
+        let lhs_len = self.get(vm.heap).len();
+        let rhs_len = usize::try_from(view.py_len_impl_sync(vm)?.expect("dict views have a length"))
+            .expect("dict view length fits usize");
+        let possible = match op {
+            RichCompareOp::Lt => lhs_len < rhs_len,
+            RichCompareOp::Le => lhs_len <= rhs_len,
+            RichCompareOp::Gt => lhs_len > rhs_len,
+            RichCompareOp::Ge => lhs_len >= rhs_len,
+            _ => return Ok(None),
+        };
+        if !possible {
+            return Ok(Some(false));
+        }
+
+        // Probe the view directly: an items view may contain unhashable values
+        // without preventing a set from being its subset.
+        if matches!(op, RichCompareOp::Lt | RichCompareOp::Le) {
+            let iter = self.iter(vm)?;
+            defer_drop_mut!(iter, vm);
+            while let Some(elem) = iter.next(vm)? {
+                if view.py_contains_impl(elem, vm)? != Some(true) {
+                    return Ok(Some(false));
+                }
+            }
+            return Ok(Some(true));
+        }
+
+        let Some(storage) = get_storage_from_set_operand(other, vm)? else {
+            return Ok(None);
+        };
+        defer_drop!(storage, vm);
+        self.compare_storage(&vm.heap.protect(storage), op, vm)
     }
 
     /// Returns a stack-borrowed lending iterator over the set's elements in

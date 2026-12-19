@@ -430,7 +430,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TimeDelta> {
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        let Some(other) = other.read_as::<TimeDelta>(vm.heap) else {
+        let Some(other) = other.read_exact::<TimeDelta>(vm.heap) else {
             return Ok(None);
         };
         Ok(Some(
@@ -523,7 +523,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, TimeDelta> {
     }
 
     fn py_sub_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let Some(other) = other.read_as::<TimeDelta>(vm.heap) else {
+        let Some(other) = other.read_exact::<TimeDelta>(vm.heap) else {
             return Ok(None);
         };
         let total = total_microseconds(self.get(vm.heap)) - total_microseconds(other.get(vm.heap));

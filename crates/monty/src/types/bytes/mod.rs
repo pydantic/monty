@@ -9,7 +9,6 @@ use std::{array, cell::Cell, fmt::Write, mem, ops, str};
 pub(crate) use iterator::BytesIterator;
 use monty_macros::pyattrs;
 pub use monty_types::{bytes_repr, bytes_repr_fmt};
-use num_traits::ToPrimitive;
 pub(super) use search::contains_subsequence;
 pub(super) use sequence::{ByteSequence, byte_value, copy_buffer, fill_repeated};
 
@@ -30,10 +29,9 @@ use crate::{
     modules::ModuleFunctions,
     percent_format::percent_format_bytes,
     py_attrs::PyAttrs,
-    py_value::PyValue,
     resource_checks::{check_repeat_size, try_vec_with_capacity},
     string_builder::BytesBuilder,
-    types::{iter::checked_preallocation_hint, py_trait::PyObjectIdentity},
+    types::{ByteArray, iter::checked_preallocation_hint, py_trait::PyObjectIdentity},
     value::{Value, eq_bytes},
 };
 
@@ -166,17 +164,19 @@ impl Bytes {
         encoding: Option<&StrArg>,
         errors: Option<&StrArg>,
     ) -> RunResult<Option<Value>> {
-        match (source.py_value(vm), encoding, errors) {
-            (PyValue::Str(s), Some(encoding), errors) => {
-                let data = encode_text(s.as_str(vm), encoding, errors, vm)?;
+        match (source.as_str(vm), encoding, errors) {
+            (Some(s), Some(encoding), errors) => {
+                let data = encode_text(s, encoding, errors, vm)?;
                 return Ok(Some(Self::allocate(data, vm.heap)));
             }
-            (PyValue::ByteArray(data), None, None) => {
-                let bytes = copy_buffer(data.get(vm.heap).as_slice(), vm.heap)?;
+            (None, None, None) if let Some(data) = source.get_as::<ByteArray>(vm.heap) => {
+                let bytes = copy_buffer(data.as_slice(), vm.heap)?;
                 return Ok(Some(Self::allocate(bytes, vm.heap)));
             }
-            (PyValue::Bytes(_), None, None) => return Ok(Some(mem::replace(source, Value::Undefined))),
-            (PyValue::Str(_), None, _) => return Err(ExcType::type_error_string_without_encoding()),
+            (None, None, None) if source.as_bytes(vm).is_some() => {
+                return Ok(Some(mem::replace(source, Value::Undefined)));
+            }
+            (Some(_), None, _) => return Err(ExcType::type_error_string_without_encoding()),
             (_, Some(_), _) => return Err(ExcType::type_error_encoding_without_string()),
             (_, None, Some(_)) => return Err(ExcType::type_error_errors_without_string()),
             (_, None, None) => {}
@@ -263,15 +263,7 @@ pub(super) fn try_bytes_from_size(source: &Value, vm: &mut VM<'_>) -> RunResult<
                 Err(e) if e.is_catchable(ExcType::TypeError) => return Ok(None),
                 Err(e) => return Err(e),
             };
-            defer_drop!(index, vm);
-            match index {
-                Value::Int(n) => *n,
-                Value::Bool(b) => i64::from(*b),
-                _ => index
-                    .as_long_int(vm)
-                    .and_then(ToPrimitive::to_i64)
-                    .ok_or_else(ExcType::overflow_index_sized_int)?,
-            }
+            index.into_i64(vm).ok_or_else(ExcType::overflow_index_sized_int)?
         }
     };
     bytes_from_count(count, vm).map(Some)

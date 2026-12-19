@@ -21,8 +21,8 @@ use crate::{
         copy::{Memo, PyDeepCopy, deep_copy_attrs},
         dataclasses,
     },
-    types::str::PyStr,
-    value::Value,
+    types::{long_int::PyInt, str::PyStr},
+    value::{Owned, Value},
 };
 
 /// An instance of a user-defined class.
@@ -254,8 +254,8 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Instance> {
         instance_call_dunder_sync(self.id(), "__round__", arg, vm)
     }
 
-    fn py_int_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        call_int_dunder(self.id(), "__int__", vm)
+    fn py_int_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<Owned<PyInt<'h>>>> {
+        Ok(call_int_dunder(self.id(), "__int__", vm)?.map(|v| v.into_view(vm)))
     }
 
     fn py_float_impl(&self, vm: &mut VM<'h>) -> RunResult<Option<f64>> {

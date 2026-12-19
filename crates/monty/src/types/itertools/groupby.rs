@@ -192,7 +192,7 @@ pub(super) fn grouper_next<'h>(
     let target = grouper.target_key.clone_with_heap(vm.heap);
     defer_drop!(parent, vm);
     defer_drop!(target, vm);
-    let Some(parent) = parent.read_as::<ItertoolsIter>(vm.heap) else {
+    let Some(parent) = parent.read_exact::<ItertoolsIter>(vm.heap) else {
         unreachable!("a grouper's parent is always a groupby")
     };
 

@@ -25,7 +25,6 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     intern::StaticStrings,
     modules::{ModuleFunctions, binascii::hex_decode},
-    py_value::PyValue,
     resource_checks::check_estimated_size,
     types::{
         Bytes, Module, PyTrait,
@@ -390,10 +389,16 @@ fn call_decodebytes(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
 /// group, so the output length is always a multiple of five.
 fn call_b85encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let B85EncodeArgs { b, pad } = B85EncodeArgs::from_args(args, vm)?;
-    defer_drop!(b, vm);
     defer_drop!(pad, vm);
 
-    let input = PyBytes::from_value(b, vm).ok_or_else(|| ExcType::type_error_bytes_like(b.py_type_name(vm)))?;
+    let input = match b.try_into_view::<PyBytes>(vm) {
+        Ok(input) => input,
+        Err(value) => {
+            defer_drop!(value, vm);
+            return Err(ExcType::type_error_bytes_like(value.py_type_name(vm)));
+        }
+    };
+    defer_drop!(input, vm);
     let pad = pad.py_bool_sync(vm)?;
     let encoded = b85_encode(input.as_slice(vm), B85_ALPHABET, pad, vm.heap.tracker())?;
     Ok(Bytes::allocate(encoded, vm.heap))
@@ -445,13 +450,19 @@ fn call_a85encode(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
         pad,
         adobe,
     } = A85EncodeArgs::from_args(args, vm)?;
-    defer_drop!(b, vm);
     defer_drop!(foldspaces, vm);
     defer_drop!(wrapcol, vm);
     defer_drop!(pad, vm);
     defer_drop!(adobe, vm);
 
-    let input = PyBytes::from_value(b, vm).ok_or_else(|| ExcType::type_error_bytes_like(b.py_type_name(vm)))?;
+    let input = match b.try_into_view::<PyBytes>(vm) {
+        Ok(input) => input,
+        Err(value) => {
+            defer_drop!(value, vm);
+            return Err(ExcType::type_error_bytes_like(value.py_type_name(vm)));
+        }
+    };
+    defer_drop!(input, vm);
     let fold = foldspaces.py_bool_sync(vm)?;
     let width = a85_width(wrapcol, vm)?;
     let keep_padding = pad.py_bool_sync(vm)?;
@@ -1072,18 +1083,11 @@ fn a85_wrap(result: &[u8], width: usize, adobe: bool, tracker: &ResourceTracker)
 fn a85_width(wrapcol: &Value, vm: &mut VM<'_>) -> RunResult<usize> {
     let width = wrapcol.py_index_sync(vm)?;
     defer_drop!(width, vm);
-    match width {
-        Value::Bool(width) => Ok(usize::from(*width)),
-        Value::Int(width) if *width < 0 => Err(ExcType::value_error_negative_int()),
-        Value::Int(width) => usize::try_from(*width).map_err(|_| ExcType::overflow_c_size_t()),
-        _ => {
-            let width = width.as_long_int(vm).expect("py_index returned an integer");
-            if width.is_negative() {
-                Err(ExcType::value_error_negative_int())
-            } else {
-                width.to_usize().ok_or_else(ExcType::overflow_c_size_t)
-            }
-        }
+    let (negative, width) = width.with_value(vm, |n| (n < 0, n.to_usize()), |n| (n.is_negative(), n.to_usize()));
+    if negative {
+        Err(ExcType::value_error_negative_int())
+    } else {
+        width.ok_or_else(ExcType::overflow_c_size_t)
     }
 }
 
@@ -1212,13 +1216,13 @@ impl<'h> DecoderInput<'h> {
     }
 
     pub(super) fn new_described(value: &Value, vm: &VM<'h>, expected: &str) -> RunResult<Self> {
-        match value.py_value(vm) {
-            PyValue::Bytes(bytes) => Ok(Self::Bytes(bytes)),
-            PyValue::Str(text) => {
-                ascii_bytes(text.as_str(vm))?;
-                Ok(Self::Ascii(text))
-            }
-            _ => Err(decode_type_error(value, vm, expected)),
+        if let Some(bytes) = PyBytes::from_value(value, vm) {
+            Ok(Self::Bytes(bytes))
+        } else if let Some(text) = PyStr::from_value(value, vm) {
+            ascii_bytes(text.as_str(vm))?;
+            Ok(Self::Ascii(text))
+        } else {
+            Err(decode_type_error(value, vm, expected))
         }
     }
 

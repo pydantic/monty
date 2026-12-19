@@ -29,7 +29,6 @@ use crate::{
     intern::{Interns, StaticStrings},
     modules::time as time_module,
     py_attrs::PyAttrs,
-    py_value::PyValue,
     types::{
         LazyHeapSet, PyTrait, TimeDelta, TimeZone, Type, TypeRef,
         date::{self, StrftimeArgs},
@@ -440,18 +439,18 @@ pub(crate) fn timestamp_parts(
     rounding: TimestampRounding,
     vm: &mut VM<'_>,
 ) -> RunResult<Option<(i64, u32)>> {
-    match value.py_value(vm) {
-        PyValue::Bool(b) => Ok(Some((i64::from(b), 0))),
-        PyValue::Int(integer) => Ok(Some((
+    match *value {
+        Value::Bool(b) => Ok(Some((i64::from(b), 0))),
+        _ if let Some(integer) = value.as_py_int(vm) => Ok(Some((
             integer.to_i64(vm).ok_or_else(ExcType::timestamp_out_of_range)?,
             0,
         ))),
-        PyValue::Float(f) => split_float_timestamp(f, rounding).map(Some),
+        Value::Float(f) => split_float_timestamp(f, rounding).map(Some),
         _ => match value.py_index_impl_sync(vm)? {
-            Some(index) => {
-                defer_drop!(index, vm);
-                timestamp_parts(index, rounding, vm)
-            }
+            Some(index) => Ok(Some((
+                index.into_i64(vm).ok_or_else(ExcType::timestamp_out_of_range)?,
+                0,
+            ))),
             None => value
                 .py_float_impl(vm)?
                 .map(|value| split_float_timestamp(value, rounding))
@@ -1020,7 +1019,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DateTime> {
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        let Some(other) = other.read_as::<DateTime>(vm.heap) else {
+        let Some(other) = other.read_exact::<DateTime>(vm.heap) else {
             return Ok(None);
         };
         let a = self.get(vm.heap);
@@ -1106,7 +1105,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, DateTime> {
     }
 
     fn py_add_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let Some(other) = other.read_as::<TimeDelta>(vm.heap) else {
+        let Some(other) = other.read_exact::<TimeDelta>(vm.heap) else {
             return Ok(None);
         };
         let value = self.get(vm.heap).clone();

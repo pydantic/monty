@@ -222,6 +222,16 @@ macro_rules! define_heap_data {
         $(#[$meta:meta])*
         $variant:ident($storage:ident $payload:ty)
     ),* $(,)?) => {
+        /// Physical storage, independent of Python class or descriptor lookup.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub(crate) enum HeapKind { $($variant,)* }
+
+        impl HeapData {
+            pub(crate) fn kind(&self) -> HeapKind {
+                match self { $(Self::$variant(_) => HeapKind::$variant,)* }
+            }
+        }
+
         /// Every runtime value that can be stored in the heap arena.
         #[derive(Debug, serde::Serialize, serde::Deserialize)]
         pub(crate) enum HeapData {
@@ -586,7 +596,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Closure> {
     /// Two closures over the same `def` are equal only if they captured the
     /// same cells; the defaults play no part, as in CPython.
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(match other.read_as::<Closure>(vm.heap) {
+        Ok(match other.read_exact::<Closure>(vm.heap) {
             Some(other) => {
                 let this = self.get(vm.heap);
                 let other = other.get(vm.heap);
@@ -639,7 +649,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, FunctionDefaults> {
     /// Equal when they decorate the same `def`: with no captured scope, the
     /// defaults are all that could differ and CPython ignores those too.
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        Ok(match other.read_as::<FunctionDefaults>(vm.heap) {
+        Ok(match other.read_exact::<FunctionDefaults>(vm.heap) {
             Some(other) => Some(self.get(vm.heap).func_id == other.get(vm.heap).func_id),
             _ => None,
         })

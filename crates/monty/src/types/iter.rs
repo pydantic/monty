@@ -15,7 +15,6 @@ use crate::{
     hash::{HashValue, identity_hash},
     heap::{ContainsHeap, DropGuard, DropWithContext, HeapId, HeapItem, HeapObjectRead},
     py_attrs::PyAttrs,
-    py_value::PyValue,
     resource_checks::check_estimated_size,
     types::{Instance, PyTrait, Type, TypeRef},
     value::{VALUE_SIZE, Value, ValueRead},
@@ -25,7 +24,7 @@ pub(crate) struct IteratorMethods;
 
 #[pyattrs(pytrait_adapters(__iter__, __next__))]
 impl<'h> PyAttrs<'h> for IteratorMethods {
-    type Receiver = PyValue<'h>;
+    type Receiver = Value;
 }
 
 /// Validates a user `__iter__` result after any suspension in the method.
@@ -38,7 +37,7 @@ def __monty_iter(object, get_iter, validate):
 pub(crate) fn call_get_iter(args: ArgValues, vm: &mut VM<'_>) -> RunResult<CallResult> {
     let object = args.get_one_arg("get_iter", vm.heap)?;
     defer_drop!(object, vm);
-    let Some(instance) = object.read_as::<Instance>(vm.heap) else {
+    let Some(instance) = object.read_exact::<Instance>(vm.heap) else {
         unreachable!("only instances need frozen iterator validation")
     };
     instance.call_iter(vm)

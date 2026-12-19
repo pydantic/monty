@@ -217,7 +217,7 @@ fn protocol_get(id: HeapId, instance: &Value, owner: Option<&Value>, vm: &mut VM
         }
         BuiltinDescriptor::Accessor { owner, name, .. } => {
             let (_, accessor) = native_access(*owner, *name, instance, vm)?;
-            (accessor.get)(&mut instance.py_value(vm), vm).map(CallResult::Value)
+            (accessor.get)(instance, vm).map(CallResult::Value)
         }
         BuiltinDescriptor::Property { fget, .. } => {
             let function = fget.clone_with_heap(vm);

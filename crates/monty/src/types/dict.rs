@@ -910,7 +910,7 @@ impl Dict {
             if let Some(other_value) = source {
                 let mut source_guard = DropGuard::new(other_value, kwargs_guard.ctx());
                 let (source, vm) = source_guard.as_parts();
-                if let Some(source) = source.read_as::<Self>(vm.heap) {
+                if let Some(source) = source.read_exact::<Self>(vm.heap) {
                     // Reuse cached hashes without key callbacks; dict() discards Counter/defaultdict metadata.
                     let copy = source.copy_as(DictKind::plain(), vm)?;
                     mem::replace(dict, copy).drop_with(vm);
@@ -1465,7 +1465,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Dict> {
     }
 
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
-        let Some(other) = other.read_as::<Dict>(vm.heap) else {
+        let Some(other) = other.read_exact::<Dict>(vm.heap) else {
             return Ok(None);
         };
         // Two Counters compare as multisets (zero counts ignored); any
@@ -1481,7 +1481,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Dict> {
         if op.is_equality() {
             return Ok(op.equality_result(self.py_eq_impl(other, vm)?));
         }
-        let Some(other) = other.read_as::<Dict>(vm.heap) else {
+        let Some(other) = other.read_exact::<Dict>(vm.heap) else {
             return Ok(Value::NotImplemented);
         };
         if self.get(vm.heap).is_counter() && other.get(vm.heap).is_counter() {
@@ -1626,7 +1626,7 @@ impl<'h> HeapObjectRead<'h, Dict> {
     /// `TypeError`, matching CPython: `Counter.__add__` returns `NotImplemented`
     /// for a non-Counter, and a plain dict has no `+` of its own.
     fn counter_binary(&self, other: &Value, op: CounterOp, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let Some(other) = other.read_as::<Dict>(vm.heap) else {
+        let Some(other) = other.read_exact::<Dict>(vm.heap) else {
             return Ok(None);
         };
         if self.get(vm.heap).is_counter() && other.get(vm.heap).is_counter() {
@@ -1737,7 +1737,7 @@ fn dict_copy<'h>(dict: &HeapRead<'h, Dict>, kind: DictKind, vm: &mut VM<'h>) -> 
 /// first); otherwise the result is a plain dict, as `PyDict_Copy` of a
 /// Counter is, so `Counter | dict` and `dict | Counter` are plain dicts.
 fn dict_or<'h>(left: &HeapRead<'h, Dict>, right: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-    let Some(right_dict) = right.read_as::<Dict>(vm.heap) else {
+    let Some(right_dict) = right.read_exact::<Dict>(vm.heap) else {
         return Ok(None);
     };
     let left_len = left.get(vm.heap).len();

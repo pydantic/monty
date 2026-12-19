@@ -12,8 +12,7 @@ use crate::{
     exception_private::{ExcType, ExcTypeExt, RunResult},
     frozen::{FrozenFunction, FrozenFunctions},
     hash::{HashValue, identity_hash},
-    heap::{DropGuard, HeapId, HeapItem, HeapObjectRead},
-    py_value::PyValue,
+    heap::{DropGuard, HeapId, HeapItem, HeapObjectRead, HeapReadOutput},
     types::{LazyHeapSet, List, PyTrait, Type, TypeRef},
     value::Value,
 };
@@ -165,12 +164,13 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, MapFilter> {
                 iterators,
                 strict,
             } => {
-                let Some(sources) = iterators.read_as::<List>(vm.heap) else {
+                let Some(sources) = iterators.read_exact::<List>(vm.heap) else {
                     unreachable!("map owns a private list of source iterators")
                 };
                 let sources = sources.get(vm.heap).items();
                 if sources.len() == 1
-                    && let Some(mut iterator) = sources.map_item(0, |source| PyValue::native_iterator(source, vm))
+                    && let Some(mut iterator) =
+                        sources.map_item(0, |source| HeapReadOutput::native_iterator(source, vm))
                 {
                     let function = function.clone_with_heap(vm);
                     defer_drop!(function, vm);
@@ -198,7 +198,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, MapFilter> {
             }
             MapFilter::Filter { function, iterator } => {
                 if matches!(function, Value::None)
-                    && let Some(mut source) = PyValue::native_iterator(iterator, vm)
+                    && let Some(mut source) = HeapReadOutput::native_iterator(iterator, vm)
                 {
                     return filter_truthy(&mut source, vm).map(|item| item.map(CallResult::Value));
                 }
@@ -244,7 +244,7 @@ fn has_native_iter(value: &Value, vm: &VM<'_>) -> bool {
 
 /// Advances a non-recursive native source until it yields a truthy item.
 /// Poll limits even when an endlessly rejecting native source executes no bytecode.
-fn filter_truthy<'h>(iterator: &mut PyValue<'h>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
+fn filter_truthy<'h>(iterator: &mut HeapReadOutput<'h>, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
     let mut seen = 0;
     while let Some(item) = iterator.next_sync(vm)? {
         let mut item = DropGuard::new(item, vm);

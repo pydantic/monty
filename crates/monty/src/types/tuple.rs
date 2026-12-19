@@ -406,7 +406,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
     fn py_eq_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<bool>> {
         // A tuple equals another tuple; `tuple == namedtuple` is handled by the
         // reflected pass via `NamedTuple::py_eq_impl`.
-        let Some(other) = other.read_as::<Tuple>(vm.heap) else {
+        let Some(other) = other.read_exact::<Tuple>(vm.heap) else {
             return Ok(None);
         };
         if self.get(vm.heap).items.len() != other.get(vm.heap).items.len() {
@@ -441,7 +441,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
             return Ok(op.equality_result(self.py_eq_impl(other, vm)?));
         }
         // Named tuples handle mixed pairings on the reflected pass.
-        let Some(other) = other.read_as::<Tuple>(vm.heap) else {
+        let Some(other) = other.read_exact::<Tuple>(vm.heap) else {
             return Ok(Value::NotImplemented);
         };
         let a_len = self.get(vm.heap).items.len();
@@ -466,7 +466,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
     }
 
     fn py_add_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let Some(other) = other.read_as::<Tuple>(vm.heap) else {
+        let Some(other) = other.read_exact::<Tuple>(vm.heap) else {
             return Ok(None);
         };
         // The guard releases our clones if cloning `other` hits the memory limit.
@@ -478,7 +478,7 @@ impl<'h> PyTrait<'h> for HeapObjectRead<'h, Tuple> {
     }
 
     fn py_mul_impl(&self, other: &Value, vm: &mut VM<'h>) -> RunResult<Option<Value>> {
-        let Some(count) = other.py_value(vm).repeat_count(vm)? else {
+        let Some(count) = other.repeat_count(vm)? else {
             return Ok(None);
         };
         let len = self.get(vm.heap).as_slice().len();

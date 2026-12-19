@@ -518,7 +518,7 @@ fn dict_to_list<'h>(
 
 /// The row as a dict, or `None` when it is anything else (see [`dict_method_missing`]).
 fn row_dict<'h>(rowdict: &Value, vm: &VM<'h>) -> Option<HeapObjectRead<'h, Dict>> {
-    rowdict.read_as::<Dict>(vm.heap)
+    rowdict.read_exact::<Dict>(vm.heap)
 }
 
 /// The `AttributeError` CPython raises for a row that is not a mapping: `.keys()` is
@@ -531,7 +531,7 @@ fn dict_method_missing(rowdict: &Value, raise_on_extra: bool, vm: &VM<'_>) -> Ru
 /// `rowdict.keys() - self.fieldnames`: the `ValueError` for keys outside `known`, the set
 /// [`known_names`] built.
 fn check_extra_keys<'h>(dict: &HeapRead<'h, Dict>, known: &Value, vm: &mut VM<'h>) -> RunResult<()> {
-    let Some(known) = known.read_as::<Set>(vm.heap) else {
+    let Some(known) = known.read_exact::<Set>(vm.heap) else {
         unreachable!("known_names allocates a set")
     };
     let keys = dict_keys(dict, vm)?;
@@ -585,7 +585,7 @@ fn with_writer<'h, T>(
     vm: &mut VM<'h>,
     call: impl FnOnce(&HeapRead<'h, CsvObject>, &mut VM<'h>) -> RunResult<T>,
 ) -> RunResult<T> {
-    let Some(mut writer_obj) = writer.read_as::<CsvObject>(vm.heap) else {
+    let Some(mut writer_obj) = writer.read_exact::<CsvObject>(vm.heap) else {
         return Err(RunError::internal("DictWriter: writer is not a _csv.writer"));
     };
     call(&mut writer_obj, vm)
@@ -612,7 +612,7 @@ fn dict_writer_part<'h, T>(obj: &HeapRead<'h, CsvObject>, vm: &VM<'h>, part: imp
 /// The next record's fields from the wrapped `_csv.reader`, taken as a vector rather than
 /// through `next()` so no list is built and discarded per row.
 fn next_row(reader: &Value, vm: &mut VM<'_>) -> RunResult<Option<Vec<Value>>> {
-    let Some(reader_obj) = reader.read_as::<CsvObject>(vm.heap) else {
+    let Some(reader_obj) = reader.read_exact::<CsvObject>(vm.heap) else {
         return Err(RunError::internal("DictReader: reader is not a _csv.reader"));
     };
     super::reader::next_fields(&reader_obj, vm)
