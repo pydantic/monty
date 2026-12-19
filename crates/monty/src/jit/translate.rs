@@ -21,6 +21,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     mem,
     rc::Rc,
+    slice,
     sync::OnceLock,
 };
 
@@ -81,6 +82,8 @@ pub(crate) enum Observed {
     BuiltinRange,
     /// An unbound global whose name is the builtin `len`.
     BuiltinLen,
+    /// An unbound global whose name is the builtin `ord`.
+    BuiltinOrd,
     /// A list or tuple, with the type of its first item if native code can hold that.
     Sequence(Option<Ty>),
     /// Unassigned, or a value native code has no representation for.
@@ -111,6 +114,8 @@ pub(crate) enum Iterating {
     Range,
     /// A list or tuple iterator, with the type of its next item if native code can hold that.
     Sequence(Option<Ty>),
+    /// An iterator over an ASCII string.
+    Str,
 }
 
 /// A variable of a compiled unit and how the VM moves it in and out of `scratch`.
@@ -145,10 +150,14 @@ pub(crate) enum Materialize {
     BuiltinRange,
     /// The builtin `len` function.
     BuiltinLen,
+    /// The builtin `ord` function.
+    BuiltinOrd,
     /// A copy of a variable: a list or tuple native code was reading.
     Slot(SlotRef),
     /// A [`type_tag`] word then a value word: the result of a function with several return types.
     Dynamic,
+    /// The address and length of ASCII bytes the VM copies into a new string.
+    Str,
 }
 
 /// Where native code leaves and what the VM must push before resuming there.
@@ -183,8 +192,9 @@ pub(crate) struct Request<'a> {
 /// Native code for one `TryNative` instruction, with the layout the VM needs to call it.
 ///
 /// `scratch` is an array of `i64` words: a header (the named constants), [`Self::EXIT_WORDS`]
-/// words for the operand stack of the exit taken, then two words per entry of `slots`: its
-/// value and a flag that is non-zero when native code assigned a slot that is not live-in.
+/// words for the operand stack of the exit taken, then three words per entry of `slots`: its
+/// value, a flag that is non-zero when native code assigned a slot that is not live-in, and
+/// the length of a string value.
 pub(crate) struct Compiled {
     func: unsafe extern "C" fn(*mut i64) -> i64,
     pub slots: Vec<SlotInfo>,
@@ -238,12 +248,13 @@ impl Compiled {
 
     /// Words of scratch memory the native code reads and writes.
     pub(crate) fn scratch_len(&self) -> usize {
-        Self::SLOTS + 2 * self.slots.len()
+        Self::SLOTS + 3 * self.slots.len()
     }
 
-    /// Index of the value of `slots[index]`; its flag is the next word.
+    /// Index of the value of `slots[index]`. The next word is its flag, or a sequence's item
+    /// count; the one after is a string's length.
     pub(crate) fn slot_word(index: usize) -> usize {
-        Self::SLOTS + 2 * index
+        Self::SLOTS + 3 * index
     }
 
     /// Runs the native code and returns the index in `exits` of the exit it took.
@@ -298,6 +309,41 @@ extern "C" fn seq_item(items: *const Value, len: i64, index: i64, out: *mut i64)
     }
 }
 
+/// Orders two ASCII strings for native code: negative, zero or positive as `a` is less than,
+/// equal to or greater than `b`. Byte order is code point order for ASCII.
+extern "C" fn str_cmp(a: *const u8, a_len: i64, b: *const u8, b_len: i64) -> i64 {
+    // SAFETY: both are the address and length of bytes inside strings the VM borrowed for the
+    // duration of `Compiled::run`; native code only narrows them within their bounds.
+    let (a, b) = unsafe { (borrowed_bytes(a, a_len), borrowed_bytes(b, b_len)) };
+    a.cmp(b) as i64
+}
+
+/// Whether the ASCII string `needle` occurs in `haystack`, as 1 or 0, for native code.
+extern "C" fn str_contains(needle: *const u8, needle_len: i64, haystack: *const u8, haystack_len: i64) -> i64 {
+    // SAFETY: as in `str_cmp`.
+    let (needle, haystack) = unsafe {
+        (
+            borrowed_bytes(needle, needle_len),
+            borrowed_bytes(haystack, haystack_len),
+        )
+    };
+    let found = match needle {
+        [] => true,
+        [byte] => haystack.contains(byte),
+        _ => haystack.windows(needle.len()).any(|window| window == needle),
+    };
+    i64::from(found)
+}
+
+/// The bytes native code holds for a string.
+///
+/// # Safety
+/// `ptr` and `len` must be a range of bytes that stays valid and unchanged for `'a`.
+pub(crate) unsafe fn borrowed_bytes<'a>(ptr: *const u8, len: i64) -> &'a [u8] {
+    // SAFETY: the caller's contract.
+    unsafe { slice::from_raw_parts(ptr, usize::try_from(len).unwrap_or(0)) }
+}
+
 /// The tag a direct function returns when it could not finish and changed nothing.
 const BAILED: i64 = -1;
 
@@ -308,6 +354,7 @@ fn type_bit(ty: Ty) -> u8 {
         Ty::Float => 2,
         Ty::Bool => 4,
         Ty::None => 8,
+        Ty::Str => 16,
     }
 }
 
@@ -325,6 +372,7 @@ pub(crate) fn type_tag(ty: Ty) -> i64 {
         Ty::Float => 1,
         Ty::Bool => 2,
         Ty::None => 3,
+        Ty::Str => 4,
     }
 }
 
@@ -408,13 +456,15 @@ enum Compare {
     Ge,
     Is,
     IsNot,
+    In,
+    NotIn,
 }
 
 impl Compare {
     fn int_cc(self) -> IntCC {
         match self {
-            Self::Eq | Self::Is => IntCC::Equal,
-            Self::Ne | Self::IsNot => IntCC::NotEqual,
+            Self::Eq | Self::Is | Self::In => IntCC::Equal,
+            Self::Ne | Self::IsNot | Self::NotIn => IntCC::NotEqual,
             Self::Lt => IntCC::SignedLessThan,
             Self::Le => IntCC::SignedLessThanOrEqual,
             Self::Gt => IntCC::SignedGreaterThan,
@@ -425,8 +475,8 @@ impl Compare {
     /// IEEE comparisons, which is what Python uses: every one but `!=` is false for NaN.
     fn float_cc(self) -> FloatCC {
         match self {
-            Self::Eq | Self::Is => FloatCC::Equal,
-            Self::Ne | Self::IsNot => FloatCC::NotEqual,
+            Self::Eq | Self::Is | Self::In => FloatCC::Equal,
+            Self::Ne | Self::IsNot | Self::NotIn => FloatCC::NotEqual,
             Self::Lt => FloatCC::LessThan,
             Self::Le => FloatCC::LessThanOrEqual,
             Self::Gt => FloatCC::GreaterThan,
@@ -449,6 +499,8 @@ enum Ins {
     Float(f64),
     Bool(bool),
     None,
+    /// A string constant, by its index in the code's constants.
+    Str(u16),
     Load(SlotRef),
     Store(SlotRef),
     /// `LoadGlobalCallable`: global slot and name.
@@ -463,6 +515,8 @@ enum Ins {
     Subscript,
     /// A call of the builtin `len` with one argument.
     Len,
+    /// `ord()` of the value on top of the stack.
+    Ord,
     Binary(Binary),
     Compare(Compare),
     Not,
@@ -516,6 +570,7 @@ fn decode(code: &Code, ip: usize) -> (Ins, usize) {
                 Value::Float(value) => Ins::Float(*value),
                 Value::Bool(value) => Ins::Bool(*value),
                 Value::None => Ins::None,
+                Value::InternString(_) | Value::InlineString(_) => Ins::Str(u16_at(ip + 1)),
                 _ => Ins::Unsupported,
             };
             (ins, ip + 3)
@@ -539,6 +594,9 @@ fn decode(code: &Code, ip: usize) -> (Ins, usize) {
         Opcode::UnpackSequence => (Ins::Unpack(usize::from(u8_at(ip + 1))), ip + 2),
         Opcode::GetIter => (Ins::GetIter, ip + 1),
         Opcode::BinarySubscr => (Ins::Subscript, ip + 1),
+        Opcode::CallBuiltinFunction if (u8_at(ip + 1), u8_at(ip + 2)) == (BuiltinsFunctions::Ord as u8, 1) => {
+            (Ins::Ord, ip + 3)
+        }
         Opcode::CallBuiltinFunction if (u8_at(ip + 1), u8_at(ip + 2)) == (BuiltinsFunctions::Len as u8, 1) => {
             (Ins::Len, ip + 3)
         }
@@ -562,6 +620,8 @@ fn decode(code: &Code, ip: usize) -> (Ins, usize) {
         Opcode::CompareGe => (Ins::Compare(Compare::Ge), ip + 1),
         Opcode::CompareIs => (Ins::Compare(Compare::Is), ip + 1),
         Opcode::CompareIsNot => (Ins::Compare(Compare::IsNot), ip + 1),
+        Opcode::CompareIn => (Ins::Compare(Compare::In), ip + 1),
+        Opcode::CompareNotIn => (Ins::Compare(Compare::NotIn), ip + 1),
         Opcode::UnaryNot => (Ins::Not, ip + 1),
         Opcode::UnaryNeg => (Ins::Neg, ip + 1),
         Opcode::UnaryPos => (Ins::Pos, ip + 1),
@@ -683,6 +743,7 @@ enum Callee {
     Function(FunctionId),
     Range,
     Len,
+    Ord,
 }
 
 /// An operand-stack entry during translation.
@@ -709,6 +770,11 @@ enum StackValue {
     Tuple(Rc<[Self]>),
     /// The list or tuple in this entry of the unit's slots.
     Sequence(usize),
+    /// ASCII bytes borrowed from a string the interpreter keeps alive.
+    Str {
+        ptr: Ssa,
+        len: Ssa,
+    },
     /// The result of a function with several return types: one of the types in the `types`
     /// set, with its [`type_tag`] and its value as 64 bits.
     Dynamic {
@@ -727,6 +793,7 @@ enum StackTy {
     Callable(Callee, u16),
     Sequence(usize),
     Dynamic(u8),
+    Str,
 }
 
 /// How a variable is held in native code.
@@ -734,6 +801,8 @@ enum StackTy {
 struct SlotVar {
     ty: Ty,
     value: Variable,
+    /// A string's length.
+    extra: Option<Variable>,
     /// Run-time "was assigned" flag, for a variable not known to be assigned at entry.
     flag: Option<Variable>,
 }
@@ -924,8 +993,9 @@ impl<'a> Unit<'a> {
         let mut types = Vec::with_capacity(params);
         for index in 0..params {
             let slot = SlotRef::Local(u16::try_from(index).map_err(|_| "too many parameters")?);
-            let Observed::Typed(ty) = (request.observe)(Query::Slot(slot)) else {
-                return Err("argument is not an int, float, bool or None");
+            let ty = match (request.observe)(Query::Slot(slot)) {
+                Observed::Typed(ty) if ty != Ty::Str => ty,
+                _ => return Err("argument is not an int, float, bool or None"),
             };
             types.push(ty);
             self.slots.push(SlotInfo {
@@ -1049,7 +1119,11 @@ impl<'a> Unit<'a> {
     ///
     /// `None` when the unit already treats the slot differently, or holds it in a register.
     fn guarded_global(&mut self, slot: u16, kind: SlotKind, pin: bool) -> Option<usize> {
-        let slot = SlotRef::Global(slot);
+        self.guarded(SlotRef::Global(slot), kind, pin)
+    }
+
+    /// [`Self::guarded_global`] for any variable or constant.
+    fn guarded(&mut self, slot: SlotRef, kind: SlotKind, pin: bool) -> Option<usize> {
         if let Some(index) = self.slots.iter().position(|info| info.slot == slot) {
             let info = &mut self.slots[index];
             let usable = info.kind == kind && info.live_in && !(pin && info.stored);
@@ -1190,14 +1264,22 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                 for index in 0..self.unit.region_slots {
                     let info = self.unit.slots[index];
                     if let (true, SlotKind::Typed(ty)) = (info.live_in, info.kind) {
-                        let value = load_word(&mut self.fb, self.scratch, ty, Compiled::slot_word(index));
+                        let word = Compiled::slot_word(index);
+                        let value = load_word(&mut self.fb, self.scratch, ty, word);
                         let var = self.fb.declare_var(cranelift_type(ty));
                         self.fb.def_var(var, value);
+                        let extra = (ty == Ty::Str).then(|| {
+                            let len = load_word(&mut self.fb, self.scratch, Ty::Int, word + 2);
+                            let var = self.fb.declare_var(I64);
+                            self.fb.def_var(var, len);
+                            var
+                        });
                         self.slot_vars.insert(
                             info.slot,
                             SlotVar {
                                 ty,
                                 value: var,
+                                extra,
                                 flag: None,
                             },
                         );
@@ -1221,6 +1303,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                         SlotVar {
                             ty: *ty,
                             value: var,
+                            extra: None,
                             flag: None,
                         },
                     );
@@ -1284,6 +1367,10 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                         let word = Compiled::slot_word(index);
                         let value = self.fb.use_var(var.value);
                         store_word(&mut self.fb, self.scratch, var.ty, value, word);
+                        if let Some(extra) = var.extra {
+                            let len = self.fb.use_var(extra);
+                            store_word(&mut self.fb, self.scratch, Ty::Int, len, word + 2);
+                        }
                         if let Some(flag) = var.flag {
                             let flag = self.fb.use_var(flag);
                             store_word(&mut self.fb, self.scratch, Ty::Bool, flag, word + 1);
@@ -1319,6 +1406,13 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                     stack.push(match *ty {
                         StackTy::Iter => StackValue::Iter,
                         StackTy::Sequence(index) => StackValue::Sequence(index),
+                        StackTy::Str => {
+                            let [ptr, len] = [1, 2].map(|role| {
+                                let var = self.stack_var(depth, role, I64);
+                                self.fb.use_var(var)
+                            });
+                            StackValue::Str { ptr, len }
+                        }
                         StackTy::Dynamic(types) => {
                             let [tag, bits] = [1, 2].map(|role| {
                                 let var = self.stack_var(depth, role, I64);
@@ -1375,7 +1469,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                 }
             },
             Ins::Dup => match self.top()? {
-                top @ StackValue::Value(..) => self.push(top),
+                top @ (StackValue::Value(..) | StackValue::Str { .. }) => self.push(top),
                 _ => self.leave()?,
             },
             Ins::Rot2 | Ins::Rot3 => {
@@ -1384,7 +1478,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                 let start = stack.len().checked_sub(count).ok_or("stack underflow")?;
                 if stack[start..]
                     .iter()
-                    .all(|value| matches!(value, StackValue::Value(..)))
+                    .all(|value| matches!(value, StackValue::Value(..) | StackValue::Str { .. }))
                 {
                     stack[start..].rotate_right(1);
                 } else {
@@ -1407,6 +1501,13 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                 let value = zero(&mut self.fb, Ty::None);
                 self.push(StackValue::Value(Ty::None, value));
             }
+            Ins::Str(constant) => {
+                let slot = SlotRef::Const(self.ctx.as_ref().map(|key| key.0), constant);
+                match self.borrowed_str(slot) {
+                    Some(value) => self.push(value),
+                    None => self.leave()?,
+                }
+            }
             Ins::Load(slot) => self.load(slot)?,
             Ins::Store(slot) => self.store(slot)?,
             Ins::Callable(slot, name) => self.callable(slot, name)?,
@@ -1416,7 +1517,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                 let start = stack.len().checked_sub(count).ok_or("stack underflow")?;
                 if stack[start..]
                     .iter()
-                    .all(|value| matches!(value, StackValue::Value(..)))
+                    .all(|value| matches!(value, StackValue::Value(..) | StackValue::Str { .. }))
                 {
                     let items: Rc<[StackValue]> = stack.drain(start..).collect();
                     self.push(StackValue::Tuple(items));
@@ -1436,10 +1537,22 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             },
             Ins::GetIter => self.get_iter()?,
             Ins::Subscript => self.subscript()?,
+            Ins::Ord => match self.top()? {
+                StackValue::Str { ptr, len } => {
+                    let code = self.ord(ptr, len)?;
+                    self.pop()?;
+                    self.push(StackValue::Value(Ty::Int, code));
+                }
+                _ => self.leave()?,
+            },
             Ins::Len => match self.top()? {
                 StackValue::Sequence(index) => {
                     self.pop()?;
                     let len = load_word(&mut self.fb, self.scratch, Ty::Int, Compiled::slot_word(index) + 1);
+                    self.push(StackValue::Value(Ty::Int, len));
+                }
+                StackValue::Str { len, .. } => {
+                    self.pop()?;
                     self.push(StackValue::Value(Ty::Int, len));
                 }
                 _ => self.leave()?,
@@ -1504,6 +1617,13 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             // A direct function has no entry of its own to copy globals in at, and cannot
             // change them, so it reads the copy the VM checked and put in `scratch`.
             return match (self.unit.request.observe)(Query::Slot(slot)) {
+                Observed::Typed(Ty::Str) => match self.borrowed_str(slot) {
+                    Some(value) => {
+                        self.push(value);
+                        Ok(())
+                    }
+                    None => self.leave(),
+                },
                 Observed::Typed(ty) => match self.unit.guarded_global(global, SlotKind::Typed(ty), true) {
                     Some(index) => {
                         let value = load_word(&mut self.fb, self.scratch, ty, Compiled::slot_word(index));
@@ -1535,7 +1655,13 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                     self.assigned_here.insert(slot);
                 }
                 let value = self.fb.use_var(var.value);
-                self.push(StackValue::Value(var.ty, value));
+                match var.extra {
+                    Some(extra) => {
+                        let len = self.fb.use_var(extra);
+                        self.push(StackValue::Str { ptr: value, len });
+                    }
+                    None => self.push(StackValue::Value(var.ty, value)),
+                }
                 Ok(())
             }
             None => self.leave(),
@@ -1543,12 +1669,14 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
     }
 
     fn store(&mut self, slot: SlotRef) -> Result<(), Reject> {
-        let StackValue::Value(ty, value) = self.top()? else {
-            return self.leave();
+        let (ty, value, len) = match self.top()? {
+            StackValue::Value(ty, value) => (ty, value, None),
+            StackValue::Str { ptr, len } => (Ty::Str, ptr, Some(len)),
+            _ => return self.leave(),
         };
         // Where a region's slot lives in `scratch`; a direct function's locals are registers only.
         let region_index = match (&self.mode, slot) {
-            (Mode::Direct { .. }, SlotRef::Global(_)) => return self.leave(),
+            (Mode::Direct { .. }, SlotRef::Global(_) | SlotRef::Const(..)) => return self.leave(),
             (Mode::Direct { .. }, SlotRef::Local(_)) => None,
             (Mode::Region { .. }, _) => {
                 let index = self.unit.slots[..self.unit.region_slots]
@@ -1577,6 +1705,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             let var = SlotVar {
                 ty,
                 value: self.fb.declare_var(cranelift_type(ty)),
+                extra: len.map(|_| self.fb.declare_var(I64)),
                 flag: Some(self.fb.declare_var(I8)),
             };
             self.slot_vars.insert(slot, var);
@@ -1585,6 +1714,9 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
         if var.ty == ty {
             self.pop()?;
             self.fb.def_var(var.value, value);
+            if let (Some(extra), Some(len)) = (var.extra, len) {
+                self.fb.def_var(extra, len);
+            }
             if let Some(flag) = var.flag {
                 let one = self.fb.ins().iconst(I8, 1);
                 self.fb.def_var(flag, one);
@@ -1611,6 +1743,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             }
             Observed::BuiltinRange => (Callee::Range, SlotKind::Unbound),
             Observed::BuiltinLen => (Callee::Len, SlotKind::Unbound),
+            Observed::BuiltinOrd => (Callee::Ord, SlotKind::Unbound),
             _ => return self.leave(),
         };
         if self.unit.guarded_global(slot, kind, false).is_some() {
@@ -1629,6 +1762,17 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
         let StackValue::Callable(callee, _) = stack[start] else {
             return self.leave();
         };
+        if let (Callee::Len | Callee::Ord, [StackValue::Str { ptr, len }]) = (callee, &stack[start + 1..]) {
+            let (ptr, len) = (*ptr, *len);
+            let result = if callee == Callee::Len {
+                len
+            } else {
+                self.ord(ptr, len)?
+            };
+            self.live()?.truncate(start);
+            self.push(StackValue::Value(Ty::Int, result));
+            return Ok(());
+        }
         if let (Callee::Len, [StackValue::Sequence(index)]) = (callee, &stack[start + 1..]) {
             let word = Compiled::slot_word(*index) + 1;
             let len = load_word(&mut self.fb, self.scratch, Ty::Int, word);
@@ -1647,7 +1791,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
         }
         let result = match callee {
             // `len` of anything but a sequence native code is reading.
-            Callee::Len => return self.leave(),
+            Callee::Len | Callee::Ord => return self.leave(),
             Callee::Range => {
                 if !(1..=3).contains(&count) || types.iter().any(|ty| *ty != Ty::Int) {
                     return self.leave();
@@ -1697,6 +1841,20 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
     /// `sequence[int]`, for a list or tuple whose items had a type native code holds.
     fn subscript(&mut self) -> Result<(), Reject> {
         let stack = self.live()?;
+        if let [.., StackValue::Str { ptr, len }, StackValue::Value(Ty::Int, index)] = stack[..] {
+            // One character of an ASCII string is one byte; negative indexes count from the end.
+            let negative = self.fb.ins().icmp_imm_s(IntCC::SignedLessThan, index, 0);
+            let wrapped = self.fb.ins().iadd(index, len);
+            let offset = self.fb.ins().select(negative, wrapped, index);
+            let out_of_range = self.fb.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, offset, len);
+            self.guard(out_of_range)?;
+            let ptr = self.fb.ins().iadd(ptr, offset);
+            let len = self.fb.ins().iconst(I64, 1);
+            self.pop()?;
+            self.pop()?;
+            self.push(StackValue::Str { ptr, len });
+            return Ok(());
+        }
         let [.., StackValue::Sequence(slot), StackValue::Value(Ty::Int, index)] = stack[..] else {
             return self.leave();
         };
@@ -1711,6 +1869,38 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
         self.pop()?;
         self.push(StackValue::Value(ty, item));
         Ok(())
+    }
+
+    /// Pushes nothing, but returns the string in `slot` as borrowed bytes if it held an ASCII
+    /// string when the unit was compiled; the VM checks that again at every entry.
+    fn borrowed_str(&mut self, slot: SlotRef) -> Option<StackValue> {
+        if (self.unit.request.observe)(Query::Slot(slot)) != Observed::Typed(Ty::Str) {
+            return None;
+        }
+        let index = self.unit.guarded(slot, SlotKind::Typed(Ty::Str), true)?;
+        let word = Compiled::slot_word(index);
+        let ptr = load_word(&mut self.fb, self.scratch, Ty::Int, word);
+        let len = load_word(&mut self.fb, self.scratch, Ty::Int, word + 2);
+        Some(StackValue::Str { ptr, len })
+    }
+
+    /// The code point of a one-character ASCII string; `ord` of any other length raises
+    /// `TypeError`, which is left to the interpreter.
+    fn ord(&mut self, ptr: Ssa, len: Ssa) -> Result<Ssa, Reject> {
+        let wrong = self.fb.ins().icmp_imm_s(IntCC::NotEqual, len, 1);
+        self.guard(wrong)?;
+        Ok(self.fb.ins().uload8(I64, MemFlagsData::trusted(), ptr, 0))
+    }
+
+    /// Calls a Rust helper that takes four `i64`-sized arguments and returns an `i64`.
+    fn call_helper(&mut self, address: usize, args: &[Ssa; 4]) -> Ssa {
+        let mut signature = Signature::new(self.unit.module.isa().default_call_conv());
+        signature.params.extend([AbiParam::new(I64); 4]);
+        signature.returns.push(AbiParam::new(I64));
+        let signature = self.fb.import_signature(signature);
+        let address = self.fb.ins().iconst(I64, i64::try_from(address).unwrap_or_default());
+        let call = self.fb.ins().call_indirect(signature, address, args);
+        self.fb.inst_results(call)[0]
     }
 
     /// Calls [`seq_item`], leaving for the interpreter unless it read an item of type `ty`.
@@ -1815,6 +2005,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
     fn top_truth(&mut self) -> Result<Option<Ssa>, Reject> {
         Ok(match self.top()? {
             StackValue::Value(ty, value) => Some(self.truth(ty, value)),
+            StackValue::Str { len, .. } => Some(self.fb.ins().icmp_imm_s(IntCC::NotEqual, len, 0)),
             StackValue::Dynamic { types, tag, bits } => match single_type(types & !type_bit(Ty::None)) {
                 // `None` is false; its bits are zero, which is false for every other type too.
                 Some(ty) => {
@@ -1833,7 +2024,8 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
     /// The 64 bits a direct function returns for a value of type `ty`.
     fn pack(&mut self, ty: Ty, value: Ssa) -> Ssa {
         match ty {
-            Ty::Int => value,
+            // A string is two words and is never packed.
+            Ty::Int | Ty::Str => value,
             Ty::Float => self.fb.ins().bitcast(I64, MemFlagsData::new(), value),
             Ty::Bool | Ty::None => self.fb.ins().uextend(I64, value),
         }
@@ -1842,7 +2034,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
     /// The value of type `ty` a direct function returned as 64 bits.
     fn unpack(&mut self, ty: Ty, bits: Ssa) -> Ssa {
         match ty {
-            Ty::Int => bits,
+            Ty::Int | Ty::Str => bits,
             Ty::Float => self.fb.ins().bitcast(F64, MemFlagsData::new(), bits),
             Ty::Bool => self.fb.ins().ireduce(I8, bits),
             Ty::None => self.fb.ins().iconst(I8, 0),
@@ -1989,6 +2181,52 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             return Ok(());
         }
         let stack = self.live()?;
+        let string_result = match stack[..] {
+            [
+                ..,
+                StackValue::Str { ptr: lhs, len: lhs_len },
+                StackValue::Str { ptr: rhs, len: rhs_len },
+            ] => {
+                let args = [lhs, lhs_len, rhs, rhs_len];
+                Some(match op {
+                    Compare::Is | Compare::IsNot => return self.leave(),
+                    // `needle in haystack`: the haystack is the right operand.
+                    Compare::In | Compare::NotIn => {
+                        let address = str_contains as extern "C" fn(*const u8, i64, *const u8, i64) -> i64 as usize;
+                        let found = self.call_helper(address, &args);
+                        let cc = if op == Compare::In {
+                            IntCC::NotEqual
+                        } else {
+                            IntCC::Equal
+                        };
+                        self.fb.ins().icmp_imm_s(cc, found, 0)
+                    }
+                    _ => {
+                        let address = str_cmp as extern "C" fn(*const u8, i64, *const u8, i64) -> i64 as usize;
+                        let order = self.call_helper(address, &args);
+                        self.fb.ins().icmp_imm_s(op.int_cc(), order, 0)
+                    }
+                })
+            }
+            // A string is never `None`.
+            [.., StackValue::Str { .. }, StackValue::Value(Ty::None, _)]
+            | [.., StackValue::Value(Ty::None, _), StackValue::Str { .. }] => match op {
+                Compare::Eq | Compare::Is => Some(self.fb.ins().iconst(I8, 0)),
+                Compare::Ne | Compare::IsNot => Some(self.fb.ins().iconst(I8, 1)),
+                _ => return self.leave(),
+            },
+            _ => None,
+        };
+        if let Some(result) = string_result {
+            self.pop()?;
+            self.pop()?;
+            self.push(StackValue::Value(Ty::Bool, result));
+            return Ok(());
+        }
+        if matches!(op, Compare::In | Compare::NotIn) {
+            return self.leave();
+        }
+        let stack = self.live()?;
         let [.., StackValue::Value(lhs_ty, lhs), StackValue::Value(rhs_ty, rhs)] = stack[..] else {
             return self.leave();
         };
@@ -2089,6 +2327,24 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             // interpreter pops it and takes the loop's exit.
             StackValue::Iter => {
                 if let Mode::Region {
+                    iterator: Iterating::Str,
+                    ..
+                } = self.mode
+                {
+                    // `iter_next` is the byte index, `iter_remaining` the length, `iter_step` the bytes.
+                    let index = self.fb.use_var(self.iter_next);
+                    let len = self.fb.use_var(self.iter_remaining);
+                    let bytes = self.fb.use_var(self.iter_step);
+                    let exhausted = self.fb.ins().icmp(IntCC::SignedGreaterThanOrEqual, index, len);
+                    self.guard(exhausted)?;
+                    let ptr = self.fb.ins().iadd(bytes, index);
+                    let one = self.fb.ins().iconst(I64, 1);
+                    let next = self.fb.ins().iadd_imm_s(index, 1);
+                    self.fb.def_var(self.iter_next, next);
+                    self.push(StackValue::Str { ptr, len: one });
+                    return Ok(());
+                }
+                if let Mode::Region {
                     iterator: Iterating::Sequence(Some(ty)),
                     ..
                 } = self.mode
@@ -2146,7 +2402,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
         match ty {
             Ty::Bool => value,
             Ty::None => self.fb.ins().iconst(I8, 0),
-            Ty::Int => self.fb.ins().icmp_imm_s(IntCC::NotEqual, value, 0),
+            Ty::Int | Ty::Str => self.fb.ins().icmp_imm_s(IntCC::NotEqual, value, 0),
             // NaN is truthy, and compares unequal to zero.
             Ty::Float => {
                 let zero = self.fb.ins().f64const(0.0);
@@ -2300,9 +2556,15 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                 put(self, Ty::Int, *bits)?;
                 Materialize::Dynamic
             }
+            StackValue::Str { ptr, len } => {
+                put(self, Ty::Int, *ptr)?;
+                put(self, Ty::Int, *len)?;
+                Materialize::Str
+            }
             StackValue::Callable(Callee::Function(_), slot) => Materialize::Global(*slot),
             StackValue::Callable(Callee::Range, _) => Materialize::BuiltinRange,
             StackValue::Callable(Callee::Len, _) => Materialize::BuiltinLen,
+            StackValue::Callable(Callee::Ord, _) => Materialize::BuiltinOrd,
             StackValue::Tuple(items) => {
                 let mut shapes = Vec::with_capacity(items.len());
                 for item in items.iter() {
@@ -2323,6 +2585,13 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             shape.push(match value {
                 StackValue::Iter => StackTy::Iter,
                 StackValue::Sequence(index) => StackTy::Sequence(*index),
+                StackValue::Str { ptr, len } => {
+                    for (role, value) in [(1, ptr), (2, len)] {
+                        let var = self.stack_var(depth, role, I64);
+                        self.fb.def_var(var, *value);
+                    }
+                    StackTy::Str
+                }
                 StackValue::Dynamic { types, tag, bits } => {
                     for (role, value) in [(1, tag), (2, bits)] {
                         let var = self.stack_var(depth, role, I64);
@@ -2456,7 +2725,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
 fn load_word(fb: &mut FunctionBuilder<'_>, scratch: Ssa, ty: Ty, index: usize) -> Ssa {
     let offset = scratch_offset(index);
     match ty {
-        Ty::Int => fb.ins().load(I64, MemFlagsData::trusted(), scratch, offset),
+        Ty::Int | Ty::Str => fb.ins().load(I64, MemFlagsData::trusted(), scratch, offset),
         Ty::Float => fb.ins().load(F64, MemFlagsData::trusted(), scratch, offset),
         Ty::Bool => {
             let word = fb.ins().load(I64, MemFlagsData::trusted(), scratch, offset);
@@ -2469,7 +2738,7 @@ fn load_word(fb: &mut FunctionBuilder<'_>, scratch: Ssa, ty: Ty, index: usize) -
 /// Stores a value of type `ty` as scratch word `index`.
 fn store_word(fb: &mut FunctionBuilder<'_>, scratch: Ssa, ty: Ty, value: Ssa, index: usize) {
     let word = match ty {
-        Ty::Int | Ty::Float => value,
+        Ty::Int | Ty::Float | Ty::Str => value,
         Ty::Bool | Ty::None => fb.ins().uextend(I64, value),
     };
     fb.ins()
@@ -2479,7 +2748,7 @@ fn store_word(fb: &mut FunctionBuilder<'_>, scratch: Ssa, ty: Ty, value: Ssa, in
 /// A zero of the Cranelift type that holds `ty`, which is also the only value of `None`.
 fn zero(fb: &mut FunctionBuilder<'_>, ty: Ty) -> Ssa {
     match ty {
-        Ty::Int => fb.ins().iconst(I64, 0),
+        Ty::Int | Ty::Str => fb.ins().iconst(I64, 0),
         Ty::Float => fb.ins().f64const(0.0),
         Ty::Bool | Ty::None => fb.ins().iconst(I8, 0),
     }
@@ -2492,7 +2761,7 @@ fn scratch_offset(index: usize) -> i32 {
 
 fn cranelift_type(ty: Ty) -> Type {
     match ty {
-        Ty::Int => I64,
+        Ty::Int | Ty::Str => I64,
         Ty::Float => F64,
         Ty::Bool | Ty::None => I8,
     }

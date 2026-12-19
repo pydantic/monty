@@ -1,7 +1,7 @@
 //! EXPERIMENTAL optimistic native compiler for hot numeric loops and functions (`jit` feature).
 //!
-//! The bytecode compiler puts a `TryNative` instruction at every loop header and at the start of
-//! every function body. Once one is hot, [`translate::compile`] turns the bytecode reachable from
+//! The bytecode compiler puts a `TryNative` instruction at every loop header, and the call path
+//! checks every function entry. Once one is hot, [`translate::compile`] turns the bytecode reachable from
 //! it into native code over unboxed `i64` / `f64` / `bool` / `None` values, specialised to the
 //! types its variables held when it was compiled. The VM enters that code from `TryNative`
 //! whenever the live values still pass its guards, and otherwise runs the bytecode.
@@ -12,6 +12,11 @@
 //! it does not translate, an unexpected type) is an *exit*: it returns to the VM, which pushes
 //! the operand-stack values native code held and resumes at that instruction's bytecode.
 //! `range` objects, their iterators and tuples exist only as registers until an exit builds them.
+//!
+//! ASCII strings are read in place: native code holds the address and length of bytes the
+//! interpreter keeps alive for the call, so `len`, indexing, iteration, `ord`, comparison and
+//! `in` need no allocation. An exit copies a string native code still holds into a new `str`.
+//! Other strings fail the entry guard and run in the interpreter.
 
 mod translate;
 
@@ -24,8 +29,10 @@ use std::{
 };
 
 pub(crate) use translate::{
-    Compiled, Iterating, Kind, Materialize, Observed, Query, Request, SlotKind, compile, type_tag,
+    Compiled, Iterating, Kind, Materialize, Observed, Query, Request, SlotKind, borrowed_bytes, compile, type_tag,
 };
+
+use crate::intern::FunctionId;
 
 /// Unboxed value types native code works with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -34,6 +41,9 @@ pub(crate) enum Ty {
     Float,
     Bool,
     None,
+    /// An ASCII string as the address and length of its bytes, borrowed from the interpreter.
+    /// Only variables and operand-stack entries have this type; it takes two words.
+    Str,
 }
 
 /// A variable a loop reads or writes: a slot of the current frame or of the module globals.
@@ -41,6 +51,8 @@ pub(crate) enum Ty {
 pub(crate) enum SlotRef {
     Local(u16),
     Global(u16),
+    /// A constant of the frame's code, or of the given function's when native code called it.
+    Const(Option<FunctionId>, u16),
 }
 
 /// Back-edges native code may take before returning so the interpreter can check its limits.
