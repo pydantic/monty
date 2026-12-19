@@ -235,7 +235,8 @@ sandbox, so sandboxed code can catch it:
 If the sandbox does not catch it, `feed_run` raises [`MontyRuntimeError`][pydantic_monty.MontyRuntimeError] with the sandbox traceback.
 Only [the exception types Monty implements](limitations/index.md) can cross; the type name is what carries over, not your
 exception class.
-JavaScript uses `error.name`; an unrecognised name becomes `RuntimeError`.
+JavaScript uses `error.name`; an unrecognised name becomes `RuntimeError`, as does a JavaScript error class (`Error`,
+`RangeError`, …) thrown into a Python sandbox.
 Host tracebacks are not preserved.
 
 ## Async host functions

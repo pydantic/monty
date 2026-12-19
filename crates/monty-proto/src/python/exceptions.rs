@@ -69,6 +69,12 @@ pub fn exc_monty_to_py(py: Python<'_>, mut exc: MontyException) -> PyErr {
         ExcType::BlockingIOError => exceptions::PyBlockingIOError::new_err(msg),
         ExcType::TypeError => exceptions::PyTypeError::new_err(msg),
         ExcType::ValueError => exceptions::PyValueError::new_err(msg),
+        // JavaScript error classes cross as their closest Python builtin
+        ExcType::Error | ExcType::EvalError | ExcType::UriError | ExcType::AggregateError => {
+            exceptions::PyException::new_err(msg)
+        }
+        ExcType::ReferenceError => exceptions::PyNameError::new_err(msg),
+        ExcType::RangeError => exceptions::PyValueError::new_err(msg),
         ExcType::UnicodeDecodeError | ExcType::UnicodeEncodeError => unicode_error_to_py(py, exc_type, exc_data, msg),
         ExcType::JsonDecodeError => json_decode_error_to_py(py, exc_data, msg),
         ExcType::TomlDecodeError => toml_decode_error_to_py(py, exc_data, msg),
