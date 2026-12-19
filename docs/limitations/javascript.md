@@ -217,7 +217,7 @@ Differences within the available builtins:
 
 - `Error.captureStackTrace(target)` sets `target.stack` to `name: message` with no frames.
 
-- `Math` functions computed in Rust (`Math.atanh` and others) can differ from V8 in the last bit.
+- `Math`'s transcendental functions use the `libm` crate, a port of musl's fdlibm-derived routines, where V8 has its own fdlibm port, so results such as `Math.acos(0.604)` can differ from V8 in the last bit.
 
 - `Array.prototype.shift` and `delete` of an object property take time proportional to the size of the array or object.
 
