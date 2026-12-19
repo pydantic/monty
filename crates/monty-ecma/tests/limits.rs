@@ -1,8 +1,8 @@
 //! The guards that keep hostile shapes from overflowing the interpreter's
 //! own stack: deeply nested source, structures walked by builtins, and
-//! builtins calling each other.
+//! builtins calling each other; and the time limit reaching tight loops.
 
-use std::{fmt::Write, thread};
+use std::{fmt::Write, thread, time::Duration};
 
 use monty_ecma::{JsProgress, JsRepl};
 use monty_types::{NamedValues, PrintWriter, ResourceLimits};
@@ -130,4 +130,25 @@ fn deep_structures_are_rejected_not_overflowed() {
         None
     );
     assert_eq!(outcome("JSON.parse('['.repeat(100000) + ']'.repeat(100000))"), stack);
+}
+
+/// Loops built only from the dispatch loop's inline instructions still reach the time checkpoint.
+#[test]
+fn tight_loops_hit_the_time_limit() {
+    for code in [
+        "for (;;) {}",
+        "let i = 0; while (true) { i++; }",
+        "function spin() { let n = 0; while (n >= 0) { n = (n + 1) % 7; } } spin();",
+    ] {
+        let limits = ResourceLimits::default().max_feed_duration(Duration::from_millis(50));
+        let repl = JsRepl::new("main.js", limits).expect("session");
+        let JsProgress::Failed { error, .. } = repl.feed(code, &NamedValues::new(), PrintWriter::Disabled) else {
+            panic!("{code} should time out");
+        };
+        assert!(
+            error.summary().starts_with("TimeoutError"),
+            "{code}: {}",
+            error.summary()
+        );
+    }
 }
