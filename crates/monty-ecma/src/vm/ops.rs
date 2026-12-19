@@ -373,7 +373,7 @@ impl Vm<'_> {
             ip += 1;
         }
         let (Some(op), Some(&[low, high])) = (
-            bytecode.get(ip).copied().and_then(Opcode::from_repr),
+            bytecode.get(ip).copied().and_then(Opcode::decode),
             bytecode.get(ip + 1..ip + 3),
         ) else {
             return false;
@@ -537,13 +537,12 @@ pub(crate) fn js_remainder(x: f64, y: f64) -> f64 {
         #[expect(clippy::cast_possible_truncation, reason = "both are integers within 2^53")]
         let remainder = (x as i64 % y as i64) as f64;
         // `-4 % 2` and `-0 % 5` are `-0`
-        return if remainder == 0.0 && x.is_sign_negative() {
+        if remainder == 0.0 && x.is_sign_negative() {
             -0.0
         } else {
             remainder
-        };
-    }
-    if y == 0.0 || x.is_infinite() || x.is_nan() || y.is_nan() {
+        }
+    } else if y == 0.0 || x.is_infinite() || x.is_nan() || y.is_nan() {
         f64::NAN
     } else if y.is_infinite() {
         x

@@ -618,6 +618,9 @@ impl<'p> Vm<'p> {
     /// Executes one instruction of the top frame.
     #[expect(clippy::too_many_lines, reason = "the dispatch loop is one match over every opcode")]
     fn step(&mut self) -> RunResult<Step> {
+        // a limit error raised by the checkpoint points at this instruction
+        let frame = self.frames.last_mut().expect("a frame is running");
+        frame.op_start = frame.ip;
         self.ticks = self.ticks.wrapping_add(1);
         if self.ticks == CHECK_INTERVAL {
             self.ticks = 0;
@@ -625,7 +628,6 @@ impl<'p> Vm<'p> {
         }
         let frame = self.frames.last_mut().expect("a frame is running");
         let code = &frame.function.code;
-        frame.op_start = frame.ip;
         let Some(op) = code.bytecode.get(frame.ip).copied().and_then(Opcode::decode) else {
             return Err(self.internal_error("invalid opcode"));
         };

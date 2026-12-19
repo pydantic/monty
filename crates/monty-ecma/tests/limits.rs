@@ -5,7 +5,7 @@
 use std::{fmt::Write, thread, time::Duration};
 
 use monty_ecma::{JsProgress, JsRepl};
-use monty_types::{NamedValues, PrintWriter, ResourceLimits};
+use monty_types::{ExcType, NamedValues, PrintWriter, ResourceLimits};
 
 /// The stack the worker runs the interpreter on (`monty_proto::worker::stdio`);
 /// the guards are tuned for it, not for a test thread's 2 MiB.
@@ -145,10 +145,6 @@ fn tight_loops_hit_the_time_limit() {
         let JsProgress::Failed { error, .. } = repl.feed(code, &NamedValues::new(), PrintWriter::Disabled) else {
             panic!("{code} should time out");
         };
-        assert!(
-            error.summary().starts_with("TimeoutError"),
-            "{code}: {}",
-            error.summary()
-        );
+        assert_eq!(error.exc_type(), ExcType::TimeoutError, "{code}");
     }
 }

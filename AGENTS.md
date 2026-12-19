@@ -292,7 +292,7 @@ Monty runs JavaScript as a second language behind the same wire protocol and poo
     constructs Node's strip-only mode refuses, with Node's messages; `resolve.rs` derives which bindings closures
     capture; `compile/` emits the engine's own bytecode
     (`bytecode/op.rs`) with heap cells for captured bindings, fresh cells per `for (let …)` iteration and `finally`
-    blocks inlined on every exit path; `vm/` is the dispatch loop (`mod.rs`) plus the object model (`property.rs`),
+    blocks inlined on every exit path; `vm/` is the dispatch loop (`mod.rs`, with `fast.rs` running the common infallible instructions inline) plus the object model (`property.rs`),
     conversions and operators (`ops.rs`), calls and closures (`call.rs`), number formatting (`number.rs`) and a port of
     Node's `util.inspect` for `console.log` (`inspect.rs`); `builtins/` registers every native as a `NativeFn` variant
     (a stable id, so function objects serialize without addresses) and builds the realm, `builtins/jsx.rs` being the

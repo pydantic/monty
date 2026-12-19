@@ -31,7 +31,7 @@ dicts, `Set`s to sets, `Date`s to aware datetimes, and an uncaught error to the 
 - `compile/` — AST to bytecode: heap cells for captured bindings, fresh cells per `for (let …)` iteration,
   `finally` blocks inlined on every exit path.
 - `bytecode/` — the opcode set and the code builder.
-- `vm/` — the dispatch loop, object model, coercions and operators, calls, generators, promises and the job queue,
+- `vm/` — the dispatch loop (with `fast.rs`, an inline path for the common instructions that cannot throw), object model, coercions and operators, calls, generators, promises and the job queue,
   host suspensions, and a port of Node's `util.inspect` for `console.log`.
 - `builtins/` — every native as a `NativeFn` variant (a stable id, so function objects serialize without addresses):
   `Object`, `Function`, `Array`, `String`, `Number`, `Math`, `JSON`, `RegExp` (via [`quickjs-oxide-regexp`](https://crates.io/crates/quickjs-oxide-regexp)), `Map`/`Set`,
