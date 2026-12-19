@@ -1070,6 +1070,17 @@ fn a_repeated_import_rebinds_its_name() {
     insta::assert_snapshot!(expect_typing_error(event), @"main.py:1:1: error[missing-attribute] Module `math` has no member `loads`");
 }
 
+/// An older client omits `Configure.implicit_imports`, so its sessions keep explicit imports.
+#[test]
+fn omitted_implicit_imports_requires_explicit_imports() {
+    let mut worker = Worker::default();
+    configure(&mut worker, true);
+    let (_, event) = feed(&mut worker, "math.sqrt(4)");
+    insta::assert_snapshot!(expect_typing_error(event), @"main.py:1:1: error[unresolved-reference] Name `math` used when not defined");
+    let (_, event) = feed(&mut worker, "import math\nmath.sqrt(4)");
+    assert!(matches!(event, pb::worker_event::Kind::Complete(_)), "{event:?}");
+}
+
 #[test]
 fn a_committed_import_carries_into_the_next_feed() {
     let mut worker = Worker::default();

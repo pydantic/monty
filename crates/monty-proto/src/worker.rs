@@ -658,6 +658,7 @@ impl Worker {
             execution_clock,
             type_check,
             type_check_stubs,
+            implicit_imports,
             assert_message_annotations,
             // read above, through the accessor that validates the enum number
             type_check_format: _,
@@ -692,8 +693,9 @@ impl Worker {
             pending_module_files: BTreeMap::new(),
             cached_type_files: BTreeMap::new(),
         });
-        // Missing field means an older client; the feature defaults to on.
         let options = CompileOptions {
+            implicit_imports,
+            // Missing field means an older client; the feature defaults to on.
             assert_message_annotations: assert_message_annotations.map_or_else(
                 AssertMessageAnnotations::default,
                 AssertMessageAnnotations::from_max_bytes,
@@ -819,7 +821,7 @@ impl Worker {
         type_checked: bool,
         sink: &mut dyn EventSink,
     ) -> pb::WorkerEvent {
-        if type_checked && let Some(event) = self.type_check_feed(checked.code()) {
+        if type_checked && let Some(event) = self.type_check_feed(checked.code(), repl.options().implicit_imports) {
             self.state = SessionState::Ready(repl);
             self.discard_pending_snippet();
             return event;
@@ -1475,7 +1477,7 @@ impl Worker {
     }
 
     /// Checks against accumulated stubs and imports, returning an event on failure.
-    fn type_check_feed(&mut self, code: &str) -> Option<pb::WorkerEvent> {
+    fn type_check_feed(&mut self, code: &str, implicit_imports: bool) -> Option<pb::WorkerEvent> {
         let state = self.type_check.as_ref()?;
         let stubs =
             (!state.committed_stubs.is_empty()).then(|| SourceFile::new(&state.committed_stubs, "repl_type_stubs.pyi"));
@@ -1487,6 +1489,9 @@ impl Worker {
         let type_checker = self
             .type_checker
             .get_or_insert_with(|| self.warm_checker.take().unwrap_or_default());
+        if implicit_imports && let Err(err) = type_checker.enable_implicit_imports() {
+            return Some(protocol_violation(&format!("failed to enable implicit imports: {err}")));
+        }
         match type_checker.run_with_imports(
             &SourceFile::new(code, &self.script_name),
             &context,

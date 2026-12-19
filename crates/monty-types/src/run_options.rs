@@ -19,6 +19,11 @@ pub const SOURCE_SCAN_THRESHOLD: usize = 4 * 1024;
 /// fed to the session compiles the same way.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct CompileOptions {
+    /// Import an [`IMPLICIT_IMPORT_MODULES`](crate::IMPLICIT_IMPORT_MODULES) name on first use when it is unbound
+    /// and the host leaves it undefined; see `limitations/modules.md`.
+    /// Off for direct interpreter use; pools enable it by default.
+    #[serde(default)]
+    pub implicit_imports: bool,
     /// Give failed `assert` statements pytest-style introspected messages,
     /// deliberately diverging from CPython; see `limitations/assert.md`.
     /// On by default with a 120-byte operand-repr truncation.
@@ -32,6 +37,7 @@ pub struct CompileOptions {
 impl Default for CompileOptions {
     fn default() -> Self {
         Self {
+            implicit_imports: false,
             assert_message_annotations: AssertMessageAnnotations::default(),
             source_scan_threshold: SOURCE_SCAN_THRESHOLD,
         }

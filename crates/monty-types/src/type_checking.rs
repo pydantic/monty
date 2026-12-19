@@ -206,6 +206,34 @@ impl Display for ModuleStubError {
 
 impl Error for ModuleStubError {}
 
+/// Modules a session with implicit imports enabled imports on first use of their bare name.
+/// Every entry is in [`SANDBOX_MODULE_NAMES`], so an implicit import never reaches the host.
+pub const IMPLICIT_IMPORT_MODULES: &[&str] = &[
+    "asyncio",
+    "base64",
+    "bisect",
+    "collections",
+    "copy",
+    "csv",
+    "dataclasses",
+    "datetime",
+    "decimal",
+    "functools",
+    "hashlib",
+    "heapq",
+    "io",
+    "itertools",
+    "json",
+    "math",
+    "os",
+    "random",
+    "re",
+    "statistics",
+    "textwrap",
+    "time",
+    "typing",
+];
+
 /// Module names reserved by the sandbox, excluding the dotted name `os.path`.
 /// Imports of these names never reach the host, even when the runtime does not provide the module.
 /// Keep in sync with the runtime's `StandardLib` and the vendored modules in `crates/monty/stdlib/vendor.toml`.
@@ -266,9 +294,11 @@ pub const SANDBOX_MODULE_NAMES: &[&str] = &[
 ];
 
 /// Vendored typeshed modules outside [`SANDBOX_MODULE_NAMES`], including private dependencies,
-/// plus ty's `ty_extensions`. Hosts may provide these modules at runtime, but
-/// [`ModuleStub::new`] rejects their stubs to prevent shadowing the checker's definitions.
+/// plus ty's `ty_extensions` and the `__builtins__` file declaring the implicit-import modules. Hosts may provide
+/// these modules at runtime, but [`ModuleStub::new`] rejects their stubs to prevent shadowing the
+/// checker's definitions.
 pub const CHECKER_MODULE_NAMES: &[&str] = &[
+    "__builtins__",
     "__future__",
     "__main__",
     "_collections_abc",

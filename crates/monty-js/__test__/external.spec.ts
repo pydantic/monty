@@ -1,7 +1,7 @@
 import { test } from 'vitest'
 import { t } from './assertions.js'
 
-import { MontyRuntimeError, NOT_HANDLED } from '@pydantic/monty'
+import { MontyRuntimeError, MontyTypingError, NOT_HANDLED } from '@pydantic/monty'
 import { setupPool } from './helpers.js'
 
 const { run, pool } = setupPool()
@@ -605,4 +605,27 @@ test('get_type_hints of a host function is empty and never reaches os', async ()
   const hints = await run(code, { externalLookup: { fetch: () => null }, os })
   t.deepEqual(hints, new Map())
   t.deepEqual(osCalls, [])
+})
+
+// =============================================================================
+// Implicit imports
+// =============================================================================
+
+test('an implicit import serves a module name the host leaves undefined', async () => {
+  t.is(await run("math.sqrt(json.loads('81'))", { typeCheck: true }), 9)
+  t.is(await run('type(json).__name__', { externalLookup: { time: () => 42 } }), 'module')
+  const error = await t.throwsAsync(() => run('math.sqrt(9)', { implicitImports: false }), {
+    instanceOf: MontyRuntimeError,
+  })
+  t.is(error.message, "NameError: name 'math' is not defined")
+  const typingError = await t.throwsAsync(() => run('math.sqrt(9)', { implicitImports: false, typeCheck: true }), {
+    instanceOf: MontyTypingError,
+  })
+  t.true(typingError.message.includes('Name `math` used when not defined'), typingError.message)
+})
+
+test('externalLookup and inputs take precedence over implicit imports', async () => {
+  t.is(await run('time()', { externalLookup: { time: () => 42 } }), 42)
+  t.is(await run('time', { externalLookup: { time: 7 } }), 7)
+  t.is(await run('time', { inputs: { time: 7 } }), 7)
 })

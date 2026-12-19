@@ -1118,6 +1118,7 @@ where they are. Change one and you must change all of them:
 
 - **The importable stdlib module list** — `limitations/modules.md` (authoritative),
     `docs/limitations/index.md`.
+- **The implicit-import module list** — `monty_types::IMPLICIT_IMPORT_MODULES` (authoritative), `limitations/modules.md`.
 - **The start-latency numbers** — `ROWS` in `scripts/startup_latency_chart.py` (which renders
     `docs/img/startup-latency.svg`), `docs/index.md`, `docs/alternatives.md`, `README.md`.
     Re-measure with `scripts/startup_performance.py`, then update all four.

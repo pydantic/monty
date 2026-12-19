@@ -118,6 +118,8 @@ Both put host values in front of the sandbox, but they differ in *when*:
 
 A name present in both is served by the eager `inputs` binding.
 Lookup only runs for undefined names; it does not override builtins.
+It runs before an [implicit import](limitations/modules.md#implicit-imports), so a host value named `time` or `json` is served in
+place of the module.
 See [host-function proxies](limitations/host-values.md#host-function-proxies) for caching and rebinding rules.
 
 Pass host functions through `external_lookup`.

@@ -214,6 +214,7 @@ impl Recorder {
             script_name = script_name,
             monty_version = monty_version,
             type_check = c.type_check,
+            implicit_imports = c.implicit_imports,
             type_check_stubs = type_check_stubs,
             length_limit_exceeded = (script_name_cut | monty_version_cut | type_check_stubs_cut).then_some(true),
             assert_message_annotations = c.assert_message_annotations,

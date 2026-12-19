@@ -16,8 +16,8 @@
 use std::{str::FromStr, sync::Arc};
 
 use monty_types::{
-    ExcType, ExtFunctionResult, ImportArgs, MAX_SEARCH_DIRS, ModuleFile, OsFunctionCall, SANDBOX_MODULE_NAMES,
-    is_identifier,
+    ExcType, ExtFunctionResult, IMPLICIT_IMPORT_MODULES, ImportArgs, MAX_SEARCH_DIRS, ModuleFile, OsFunctionCall,
+    SANDBOX_MODULE_NAMES, is_identifier,
 };
 
 use super::{
@@ -120,6 +120,55 @@ struct FileParent {
 }
 
 impl VM<'_> {
+    /// Implicitly imports the module `name` for a global the host left undefined, binding it to `slot`
+    /// as `import name` would. Returns false, pushing nothing, when the session has no implicit
+    /// imports or `name` is not listed.
+    pub(crate) fn load_implicit_import(&mut self, slot: u16, name: &str) -> RunResult<bool> {
+        if self.env.options.implicit_imports && IMPLICIT_IMPORT_MODULES.contains(&name) {
+            match self.import_absolute(name, StaticStrings::from_str(name).ok())? {
+                CallResult::Value(module) => {
+                    self.push(module);
+                    self.bind_implicit_import(slot);
+                    Ok(true)
+                }
+                // A vendored module is on the stack already; its body's frame binds the slot on return.
+                CallResult::FramePushed => {
+                    self.current_frame_mut().result = FrameResult::ImplicitImport(slot);
+                    Ok(true)
+                }
+                other => {
+                    other.drop_with(self);
+                    Err(RunError::internal("unexpected implicit import result"))
+                }
+            }
+        } else {
+            Ok(false)
+        }
+    }
+
+    /// [`load_implicit_import`](Self::load_implicit_import) for a global name lookup that left the
+    /// VM loop where no host can answer it. Any other exit returns false.
+    pub(crate) fn load_implicit_import_for(&mut self, exit: &FrameExit) -> RunResult<bool> {
+        if let FrameExit::NameLookup {
+            name_id,
+            namespace_slot,
+            is_global: true,
+        } = exit
+        {
+            self.load_implicit_import(*namespace_slot, self.interns.get_str(*name_id))
+        } else {
+            Ok(false)
+        }
+    }
+
+    /// Binds the implicitly imported module on top of the stack to its global slot.
+    pub(super) fn bind_implicit_import(&mut self, slot: u16) {
+        if let Some(module) = self.stack.last() {
+            let module = module.clone_with_heap(self.heap);
+            self.set_global_slot(slot, module);
+        }
+    }
+
     /// `import name` for a name that is not a native module: the cached or
     /// vendored module, else the host's `import` call, searching [`SEARCH_PATH`].
     pub(super) fn import_top_level(&mut self, name: &str) -> RunResult<CallResult> {

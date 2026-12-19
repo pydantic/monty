@@ -5,7 +5,7 @@ use std::{
     mem,
 };
 
-use monty_types::{ModuleFile, ModuleStub, TypeCheckingConfig, TypeCheckingFormat};
+use monty_types::{IMPLICIT_IMPORT_MODULES, ModuleFile, ModuleStub, TypeCheckingConfig, TypeCheckingFormat};
 use ruff_db::{
     Db as _,
     diagnostic::{
@@ -28,6 +28,9 @@ use crate::{
     db::{MemoryDb, SRC_ROOT},
     import_files::package_dir,
 };
+
+/// ty reads project-level builtins from this file.
+const IMPLICIT_IMPORTS_PATH: &str = "/__builtins__.pyi";
 
 /// Snippet checked by [`TypeChecker::warm_up`].
 const WARM_UP_SOURCE: &str = include_str!("warm_up.py");
@@ -66,11 +69,28 @@ pub struct TypeCheckContext<'a> {
 pub struct TypeChecker {
     db: MemoryDb,
     next_revision: u128,
+    /// The project builtins file declaring the session's implicit-import modules, once enabled.
+    implicit_imports_file: Option<File>,
     /// Paths of file dependencies installed for the previous check.
     import_paths: Vec<SystemPathBuf>,
 }
 
 impl TypeChecker {
+    /// Declares [`IMPLICIT_IMPORT_MODULES`] as fallback names for every later check.
+    /// They are project builtins, so host stubs and the snippet's own bindings shadow them,
+    /// as the host's name lookup and assignments do at runtime.
+    pub fn enable_implicit_imports(&mut self) -> Result<(), String> {
+        if self.implicit_imports_file.is_none() {
+            let mut source = String::new();
+            for name in IMPLICIT_IMPORT_MODULES {
+                writeln!(source, "import {name} as {name}").map_err(to_string)?;
+            }
+            self.implicit_imports_file =
+                Some(self.write_root_file(&SystemPathBuf::from(IMPLICIT_IMPORTS_PATH), &source)?);
+        }
+        Ok(())
+    }
+
     /// Type check some python source code, checking if it's valid to run with monty.
     ///
     /// # Arguments
@@ -270,6 +290,12 @@ impl TypeChecker {
 
     /// Write a source file and invalidate cached queries for its path.
     fn write_root_file(&mut self, path: &SystemPathBuf, source: &str) -> Result<File, String> {
+        // Compare interned files, not strings, since the db normalises paths.
+        if let Some(implicit_imports) = self.implicit_imports_file
+            && self.db.files().try_system(&self.db, path) == Some(implicit_imports)
+        {
+            return Err(format!("path `{path}` is reserved for implicit imports"));
+        }
         self.db.write_file(path, source).map_err(to_string)?;
         self.bump_revisions(path);
 
