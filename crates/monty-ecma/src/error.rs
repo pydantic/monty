@@ -7,7 +7,11 @@
 
 use monty_types::{CodeLoc, ExcType, MontyException, ResourceError, StackFrame};
 
-use crate::{value::JsValue, vm::host::HostRequest};
+use crate::{
+    intern::{SourceLines, line_starts},
+    value::JsValue,
+    vm::host::HostRequest,
+};
 
 /// Why a snippet could not be compiled.
 #[derive(Debug)]
@@ -56,7 +60,12 @@ impl CompileError {
             Self::Internal(message) => (format!("internal compiler error: {message}"), None),
         };
         let traceback = span.map_or_default(|(start, end)| {
-            let mut frame = stack_frame(script_name, source, start, end, None);
+            let starts = line_starts(source);
+            let lines = SourceLines {
+                source,
+                starts: &starts,
+            };
+            let mut frame = stack_frame(script_name, lines, start, end, None);
             frame.hide_frame_name = true;
             vec![frame]
         });
@@ -71,6 +80,8 @@ pub(crate) enum Throw {
     Value(JsValue),
     /// A resource limit: terminal for the feed, uncatchable by `try`.
     Resource(ResourceError),
+    /// The host ended the feed (`AbortFeed`): terminal and uncatchable, like a resource limit.
+    Abort(Box<MontyException>),
     /// A builtin needs the host (the clock under `DateTimeSource::CallHost`):
     /// the dispatch loop suspends the feed and pushes the answer as the
     /// builtin's result. Anything but a builtin called straight from the loop
@@ -90,13 +101,13 @@ pub(crate) type RunResult<T> = Result<T, Throw>;
 /// A traceback frame for the byte range `start..end` of `source`.
 pub(crate) fn stack_frame(
     script_name: &str,
-    source: &str,
+    lines: SourceLines<'_>,
     start: u32,
     end: u32,
     frame_name: Option<String>,
 ) -> StackFrame {
-    let (start_loc, line) = locate(source, start);
-    let (end_loc, _) = locate(source, end);
+    let (start_loc, line) = locate(lines, start);
+    let (end_loc, _) = locate(lines, end);
     StackFrame {
         filename: script_name.to_owned(),
         start: start_loc,
@@ -113,15 +124,11 @@ pub(crate) fn stack_frame(
 /// Columns count characters, as CPython-style tracebacks do, and an offset
 /// past the end of the source lands on the last line. `CodeLoc::new` takes
 /// zero-based positions and reports them one-based.
-fn locate(source: &str, offset: u32) -> (CodeLoc, &str) {
-    let offset = (offset as usize).min(source.len());
-    let line_start = source[..offset].rfind('\n').map_or(0, |i| i + 1);
-    let line_end = source[offset..].find('\n').map_or(source.len(), |i| offset + i);
-    let line_index = source[..line_start].matches('\n').count();
-    let column = source[line_start..offset].chars().count();
+fn locate(lines: SourceLines<'_>, offset: u32) -> (CodeLoc, &str) {
+    let (line_index, column, line) = lines.locate(offset);
     let loc = CodeLoc::new(
         u32::try_from(line_index).unwrap_or(u32::MAX),
         u32::try_from(column).unwrap_or(u32::MAX),
     );
-    (loc, &source[line_start..line_end])
+    (loc, line)
 }

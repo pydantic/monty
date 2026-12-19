@@ -448,7 +448,7 @@ impl Renderer {
         };
         let tag_text = tag.to_string_lossy();
         self.push_str(vm, "<")?;
-        self.push_units(vm, tag.units())?;
+        self.push_units(vm, tag.len(), tag.units())?;
         let props_key = key(vm, "props");
         let props = vm.get(node, props_key)?;
         let inner_html = self.attributes(vm, &props);
@@ -459,7 +459,7 @@ impl Renderer {
             return Ok(());
         }
         if let Some(html) = inner_html {
-            self.push_units(vm, html.units())?;
+            self.push_units(vm, html.len(), html.units())?;
         } else {
             let children_key = key(vm, "children");
             let children = vm.get(node, children_key)?;
@@ -468,7 +468,7 @@ impl Renderer {
             rendered?;
         }
         self.push_str(vm, "</")?;
-        self.push_units(vm, tag.units())?;
+        self.push_units(vm, tag.len(), tag.units())?;
         self.push_str(vm, ">")
     }
 
@@ -533,18 +533,28 @@ impl Renderer {
     }
 
     fn push_str(&mut self, vm: &mut Vm<'_>, text: &str) -> RunResult<()> {
-        self.push_units(vm, text.encode_utf16())
+        self.push_units(vm, text.len(), text.encode_utf16())
     }
 
-    fn push_units(&mut self, vm: &mut Vm<'_>, units: impl Iterator<Item = u16>) -> RunResult<()> {
-        vm.tracker().check_growth(self.out.len(), self.out.capacity(), 2)?;
+    /// Appends `units`, of which there are at most `len`.
+    fn push_units(&mut self, vm: &mut Vm<'_>, len: usize, units: impl Iterator<Item = u16>) -> RunResult<()> {
+        vm.reserve_units(&mut self.out, len)?;
         self.out.extend(units);
         Ok(())
     }
 
     /// Text or attribute content with `&`, `<`, `>`, `"` and `'` escaped.
     fn push_escaped(&mut self, vm: &mut Vm<'_>, text: &JsString) -> RunResult<()> {
-        vm.tracker().check_growth(self.out.len(), self.out.capacity(), 2)?;
+        let escapes: usize = text
+            .units()
+            .map(|unit| match unit {
+                0x26 => 4,
+                0x3C | 0x3E => 3,
+                0x22 | 0x27 => 5,
+                _ => 0,
+            })
+            .sum();
+        vm.reserve_units(&mut self.out, text.len() + escapes)?;
         for unit in text.units() {
             match unit {
                 0x26 => self.out.extend("&amp;".encode_utf16()),
@@ -606,8 +616,9 @@ fn style_text(vm: &mut Vm<'_>, object: HeapId) -> RunResult<JsString> {
         if !units.is_empty() {
             units.push(u16::from(b';'));
         }
-        vm.tracker().check_growth(units.len(), units.capacity(), 2)?;
-        units.extend(css_property_name(&name).encode_utf16());
+        let property = css_property_name(&name);
+        vm.reserve_units(&mut units, property.len() + text.len() + 2)?;
+        units.extend(property.encode_utf16());
         units.push(u16::from(b':'));
         units.extend(text.units());
     }

@@ -4,7 +4,7 @@
 //! string literals — deduplicated so property lookup compares ids, not text.
 //! The tables are append-only; ids never move, so bytecode can hold them.
 
-use std::sync::Arc;
+use std::{iter, sync::Arc};
 
 use ahash::AHashMap;
 use monty_types::ResourceTracker;
@@ -228,11 +228,16 @@ pub(crate) struct Interns {
     /// The name each source runs under: a feed's script name or a module's path.
     #[serde(default)]
     source_names: Vec<String>,
+    /// Byte offset of each line's start, per source, so locating a frame does
+    /// not rescan the source.
+    #[serde(skip)]
+    line_starts: Vec<Vec<u32>>,
 }
 
 impl Interns {
     /// Rebuilds the string lookup a dump leaves out.
     pub fn restore_index(&mut self) {
+        self.line_starts = self.sources.iter().map(|source| line_starts(source)).collect();
         self.atom_ids = self
             .atoms
             .iter()
@@ -261,6 +266,7 @@ impl Interns {
             functions: Vec::new(),
             sources: Vec::new(),
             source_names: Vec::new(),
+            line_starts: Vec::new(),
         };
         for atom in <StaticAtom as strum::IntoEnumIterator>::iter() {
             let id = this.intern_untracked(JsString::from(atom.text()));
@@ -361,6 +367,7 @@ impl Interns {
     pub fn add_source(&mut self, source: &str, name: &str) -> usize {
         self.sources.push(Arc::from(source));
         self.source_names.push(name.to_owned());
+        self.line_starts.push(line_starts(source));
         self.sources.len() - 1
     }
 
@@ -373,10 +380,52 @@ impl Interns {
     pub fn source(&self, index: usize) -> Option<&Arc<str>> {
         self.sources.get(index)
     }
+
+    /// Source `index` with its line table, for locating offsets in it.
+    pub fn source_lines(&self, index: usize) -> Option<SourceLines<'_>> {
+        Some(SourceLines {
+            source: self.sources.get(index)?,
+            starts: self.line_starts.get(index)?,
+        })
+    }
 }
 
 impl Default for Interns {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// The byte offset of each line's start in `source`.
+pub(crate) fn line_starts(source: &str) -> Vec<u32> {
+    let newlines = source.bytes().enumerate().filter(|(_, b)| *b == b'\n');
+    iter::once(0)
+        .chain(newlines.map(|(i, _)| u32::try_from(i + 1).unwrap_or(u32::MAX)))
+        .collect()
+}
+
+/// A source with its line table.
+#[derive(Clone, Copy)]
+pub(crate) struct SourceLines<'a> {
+    pub source: &'a str,
+    pub starts: &'a [u32],
+}
+
+impl<'a> SourceLines<'a> {
+    /// The zero-based line and character column of a byte offset, with the
+    /// text of its line; an offset past the end lands on the last line.
+    pub fn locate(&self, offset: u32) -> (usize, usize, &'a str) {
+        let offset = (offset as usize).min(self.source.len());
+        let line = self
+            .starts
+            .partition_point(|start| *start as usize <= offset)
+            .saturating_sub(1);
+        let line_start = self.starts.get(line).map_or(0, |start| *start as usize);
+        let line_end = self
+            .starts
+            .get(line + 1)
+            .map_or(self.source.len(), |next| *next as usize - 1);
+        let column = self.source[line_start..offset].chars().count();
+        (line, column, &self.source[line_start..line_end])
     }
 }

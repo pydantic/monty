@@ -12,6 +12,9 @@ use crate::{
     value::JsValue,
 };
 
+/// The longest string V8 builds, in UTF-16 code units.
+pub(crate) const MAX_STRING_LENGTH: usize = (1 << 29) - 24;
+
 /// The hint `ToPrimitive` passes to an object's conversion methods.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Hint {
@@ -319,6 +322,15 @@ impl Vm<'_> {
         Ok(JsValue::Number(x + y))
     }
 
+    /// V8's `RangeError: Invalid string length` for a string longer than [`MAX_STRING_LENGTH`].
+    pub fn check_string_length(&mut self, len: usize) -> RunResult<()> {
+        if len > MAX_STRING_LENGTH {
+            Err(self.range_error("Invalid string length"))
+        } else {
+            Ok(())
+        }
+    }
+
     /// Concatenates `ToString` of every part (template literals, `+`).
     pub fn concat_strings(&mut self, parts: Vec<JsValue>) -> RunResult<JsValue> {
         let mut strings = Vec::with_capacity(parts.len());
@@ -339,8 +351,9 @@ impl Vm<'_> {
         if let Some(err) = failure {
             return Err(err);
         }
+        self.check_string_length(total)?;
         self.tracker().check_allocation(total * 2)?;
-        let mut result = JsString::Latin1(Vec::with_capacity(total));
+        let mut result = JsString::latin1(Vec::with_capacity(total));
         for string in &strings {
             result.append(string);
         }
@@ -400,7 +413,10 @@ impl Vm<'_> {
         let JsHeapData::String(string) = self.session.heap.get(id) else {
             return Err(self.internal_error("append to a non-string"));
         };
-        if let Some(bytes) = string.growth_bytes(&appended) {
+        let len = string.len().saturating_add(appended.len());
+        let growth = string.growth_bytes(&appended);
+        self.check_string_length(len)?;
+        if let Some(bytes) = growth {
             self.tracker().check_allocation(bytes)?;
         }
         let JsHeapData::String(string) = self.session.heap.get_mut(id) else {

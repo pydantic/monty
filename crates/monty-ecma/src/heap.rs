@@ -875,11 +875,15 @@ impl HeapObject for JsHeapData {
     where
         Self: 'a;
 
+    #[expect(unsafe_code, reason = "projects the payload of the variant it matched")]
     fn read<'a>(ptr: HeapPtr<'a>, id: HeapId, reader: &HeapReader<'a>) -> HeapReadOutput<'a> {
-        match ptr.data(reader) {
-            Self::String(value) => HeapReadOutput::String(ptr.project(id, reader, value)),
-            Self::Object(value) => HeapReadOutput::Object(ptr.project(id, reader, value)),
-            Self::Cell(value) => HeapReadOutput::Cell(ptr.project(id, reader, value)),
+        // SAFETY: each arm projects the payload of the variant `data()` holds.
+        unsafe {
+            match ptr.data(reader) {
+                Self::String(value) => HeapReadOutput::String(ptr.project(id, reader, value)),
+                Self::Object(value) => HeapReadOutput::Object(ptr.project(id, reader, value)),
+                Self::Cell(value) => HeapReadOutput::Cell(ptr.project(id, reader, value)),
+            }
         }
     }
 
@@ -970,6 +974,11 @@ impl Heap {
     pub fn collect_cycles(&mut self) -> usize {
         self.with(|reader| reader.collect_cycles())
     }
+
+    /// GC-tracked allocations since the last collection.
+    pub fn allocations_since_gc(&self) -> u32 {
+        self.arena.get_allocations_since_gc()
+    }
 }
 
 impl Deref for Heap {
@@ -989,7 +998,7 @@ impl DerefMut for Heap {
 impl Serialize for Heap {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut state = serializer.serialize_struct("Heap", 4)?;
-        state.serialize_field("entries", self.arena.entries())?;
+        state.serialize_field("entries", &self.arena.entries())?;
         state.serialize_field("tracker", &self.tracker)?;
         state.serialize_field("purple_count", &self.arena.purple_count())?;
         state.serialize_field("allocations_since_gc", &self.arena.get_allocations_since_gc())?;

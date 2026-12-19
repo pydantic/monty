@@ -267,7 +267,36 @@ pub(crate) struct ScriptScope {
     index: AHashMap<AtomId, u32>,
 }
 
+/// What compiling a feed may change in a [`ScriptScope`], to undo a rejected feed.
+pub(crate) struct ScriptCheckpoint {
+    len: usize,
+    consts: Vec<bool>,
+    imports: BTreeMap<u32, AtomId>,
+}
+
 impl ScriptScope {
+    /// Records the bindings before a compile.
+    pub fn checkpoint(&self) -> ScriptCheckpoint {
+        ScriptCheckpoint {
+            len: self.names.len(),
+            consts: self.names.iter().map(|(_, is_const)| *is_const).collect(),
+            imports: self.imports.clone(),
+        }
+    }
+
+    /// Forgets what a rejected compile declared: its new bindings are still holes.
+    pub fn rollback(&mut self, checkpoint: ScriptCheckpoint) {
+        for (name, _) in self.names.drain(checkpoint.len..) {
+            self.index.remove(&name);
+        }
+        debug_assert!(self.values[checkpoint.len..].iter().all(|v| matches!(v, JsValue::Hole)));
+        self.values.truncate(checkpoint.len);
+        for ((_, is_const), was_const) in self.names.iter_mut().zip(checkpoint.consts) {
+            *is_const = was_const;
+        }
+        self.imports = checkpoint.imports;
+    }
+
     /// Rebuilds the name lookup a dump leaves out.
     pub fn restore_index(&mut self) {
         self.index = self

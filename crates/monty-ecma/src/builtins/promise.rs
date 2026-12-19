@@ -477,7 +477,7 @@ pub(super) fn queue_microtask(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _:
     if !vm.is_callable(callback) {
         return Err(callback_error(vm, callback)?);
     }
-    vm.queue_callback(callback.clone_with_heap(&vm.session.heap));
+    vm.queue_callback(callback.clone_with_heap(&vm.session.heap))?;
     Ok(JsValue::Undefined)
 }
 

@@ -5,7 +5,7 @@ use std::{error::Error, fmt, sync::Arc};
 
 use monty_types::{
     CallArgs, ExcType, ExtFunctionResult, MontyException, MontyObject, NameLookupResult, NamedValues, OsFunctionCall,
-    OsPolicy, PrintWriter, ResourceError, ResourceLimits, ResourceTracker, SourceRange,
+    OsPolicy, PrintWriter, ResourceError, ResourceLimits, ResourceTracker, SourceRange, StackFrame,
 };
 use oxc_allocator::Allocator;
 use serde::{Deserialize, Serialize};
@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::heap::JsHeapData;
 use crate::{
     builtins,
-    compile::{CompileTarget, compile},
+    compile::{CompileTarget, CompiledFeed, compile},
     dialect::Dialect,
     error::Throw,
     heap::{Heap, HeapId, ObjectClass},
@@ -174,12 +174,9 @@ impl JsSuspension {
         self.resume(print, |vm| vm.apply_futures(results))
     }
 
-    /// Throws `exc` where the feed suspended.
+    /// Ends the feed with `exc`: no `catch` or `finally` runs.
     pub fn abort(self, exc: &MontyException, print: PrintWriter<'_>) -> JsProgress {
-        self.resume(print, |vm| {
-            let error = vm.exception_value(exc);
-            vm.throw_in_feed(error)
-        })
+        self.resume(print, |vm| vm.abort_feed(exc))
     }
 
     /// Drops the feed, keeping the session for the next one.
@@ -192,6 +189,7 @@ impl JsSuspension {
 
     fn resume(self, print: PrintWriter<'_>, apply: impl FnOnce(&mut Vm<'_>) -> Result<(), Throw>) -> JsProgress {
         let mut vm = self.vm.wake(print);
+        vm.tracker().on_turn_start();
         vm.tracker().on_execution_start();
         // an answer may lead straight to another request (the next file a module import tries)
         let outcome = match apply(&mut vm) {
@@ -360,28 +358,14 @@ impl JsRepl {
             let error = MontyException::new(ExcType::SyntaxError, Some("too many sources".to_owned()));
             return JsProgress::Failed { repl: self, error };
         };
-        let allocator = Allocator::default();
-        let compiled = match parse(&allocator, code, self.session.dialect, &script_name) {
-            Ok((program, scoping)) => {
-                let analysis = Analysis::new(&program, scoping);
-                compile(
-                    &program,
-                    &analysis,
-                    feed,
-                    CompileTarget::Feed,
-                    &mut self.session.interns,
-                    &mut self.session.script,
-                )
-            }
-            Err(err) => Err(err),
-        };
-        let compiled = match compiled {
+        // parsing and compiling count against the feed's limits like running does
+        self.session.heap.tracker.on_feed_start();
+        self.session.heap.tracker.on_execution_start();
+        let compiled = match self.compile_feed(code, feed, &script_name) {
             Ok(compiled) => compiled,
-            Err(err) => {
-                return JsProgress::Failed {
-                    repl: self,
-                    error: err.into_exception(&script_name, code),
-                };
+            Err(error) => {
+                self.session.heap.tracker.on_execution_stop();
+                return JsProgress::Failed { repl: self, error };
             }
         };
         for function in compiled.functions {
@@ -391,10 +375,42 @@ impl JsRepl {
         let module = Arc::clone(self.session.interns.function(module_id));
         self.session.script_name = script_name;
         let mut vm = Vm::new(self.session, print);
-        vm.tracker().on_feed_start();
-        vm.tracker().on_execution_start();
         let outcome = vm.import_inputs(inputs).and_then(|()| vm.start_feed(module));
         settle(vm, outcome)
+    }
+
+    /// Parses and compiles one feed, checking the limits after each pass. A
+    /// rejected feed leaves the script scope as it was.
+    fn compile_feed(&mut self, code: &str, feed: u32, script_name: &str) -> Result<CompiledFeed, MontyException> {
+        let tracker = &self.session.heap.tracker;
+        let allocator = Allocator::default();
+        let (program, scoping) = parse(&allocator, code, self.session.dialect, script_name)
+            .map_err(|err| err.into_exception(script_name, code))?;
+        tracker
+            .check_memory_time()
+            .map_err(|err| resource_exception(&err, Vec::new()))?;
+        let analysis = Analysis::new(&program, scoping);
+        let checkpoint = self.session.script.checkpoint();
+        let compiled = compile(
+            &program,
+            &analysis,
+            feed,
+            CompileTarget::Feed,
+            &mut self.session.interns,
+            &mut self.session.script,
+        )
+        .map_err(|err| err.into_exception(script_name, code))
+        .and_then(|compiled| {
+            let tracker = &self.session.heap.tracker;
+            tracker
+                .check_memory_time()
+                .map_err(|err| resource_exception(&err, Vec::new()))?;
+            Ok(compiled)
+        });
+        if compiled.is_err() {
+            self.session.script.rollback(checkpoint);
+        }
+        compiled
     }
 }
 
@@ -425,16 +441,22 @@ fn settle(mut vm: Vm<'_>, outcome: Result<FeedEnd, Throw>) -> JsProgress {
     }
 }
 
+/// A resource limit as the exception the host sees.
+fn resource_exception(err: &ResourceError, traceback: Vec<StackFrame>) -> MontyException {
+    let exc_type = match err {
+        ResourceError::Time { .. } => ExcType::TimeoutError,
+        ResourceError::Memory { .. } => ExcType::MemoryError,
+        ResourceError::Recursion { .. } => ExcType::RecursionError,
+    };
+    MontyException::with_traceback(exc_type, Some(err.to_string()), traceback)
+}
+
 fn throw_to_exception(vm: &mut Vm<'_>, throw: Throw) -> MontyException {
     let traceback = vm.take_traceback();
     match throw {
-        Throw::Resource(err) => {
-            let exc_type = match err {
-                ResourceError::Time { .. } => ExcType::TimeoutError,
-                ResourceError::Memory { .. } => ExcType::MemoryError,
-                ResourceError::Recursion { .. } => ExcType::RecursionError,
-            };
-            MontyException::with_traceback(exc_type, Some(err.to_string()), traceback)
+        Throw::Resource(err) => resource_exception(&err, traceback),
+        Throw::Abort(exc) => {
+            MontyException::with_traceback(exc.exc_type(), exc.message().map(str::to_owned), traceback)
         }
         Throw::Suspend(_) => MontyException::with_traceback(
             ExcType::RuntimeError,

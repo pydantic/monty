@@ -9,24 +9,31 @@ use std::{
     cmp::Ordering,
     fmt,
     hash::{Hash, Hasher},
+    sync::Arc,
 };
 
-/// A JavaScript string. Values are immutable; only the VM's in-place append
-/// (`s += x` on an unshared string) grows one, so the buffers keep spare capacity.
+/// A JavaScript string. Values are immutable and share their buffer, so a clone
+/// is O(1); only the VM's in-place append (`s += x` on an unshared string)
+/// grows one, so the buffers keep spare capacity.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) enum JsString {
     /// Every code unit is below 256.
     #[serde(rename = "L")]
-    Latin1(#[serde(with = "serde_bytes_compat")] Vec<u8>),
+    Latin1(#[serde(with = "serde_bytes_compat")] Arc<Vec<u8>>),
     /// At least one code unit is 256 or above.
     #[serde(rename = "U")]
-    Utf16(Vec<u16>),
+    Utf16(Arc<Vec<u16>>),
 }
 
 impl JsString {
     /// The empty string.
     pub fn empty() -> Self {
-        Self::Latin1(Vec::new())
+        Self::Latin1(Arc::default())
+    }
+
+    /// A Latin-1 string of `bytes`.
+    pub fn latin1(bytes: Vec<u8>) -> Self {
+        Self::Latin1(Arc::new(bytes))
     }
 
     /// Builds a string from UTF-16 code units, compacting to Latin-1 when possible.
@@ -35,21 +42,20 @@ impl JsString {
             // every unit fits a byte, which is the lossless path here
             #[expect(clippy::cast_possible_truncation, reason = "checked above")]
             let bytes: Vec<u8> = units.iter().map(|unit| *unit as u8).collect();
-            Self::Latin1(bytes)
+            Self::latin1(bytes)
         } else {
-            Self::Utf16(units.into())
+            Self::Utf16(Arc::new(units.into()))
         }
     }
 
     /// Builds a string from Rust text (which never holds a lone surrogate).
     pub fn from_str(text: &str) -> Self {
         if text.is_ascii() {
-            Self::Latin1(text.as_bytes().into())
+            Self::latin1(text.as_bytes().into())
         } else if text.chars().all(|c| (c as u32) < 0x100) {
-            let bytes: Vec<u8> = text.chars().map(|c| c as u8).collect();
-            Self::Latin1(bytes)
+            Self::latin1(text.chars().map(|c| c as u8).collect())
         } else {
-            Self::Utf16(text.encode_utf16().collect())
+            Self::Utf16(Arc::new(text.encode_utf16().collect()))
         }
     }
 
@@ -82,15 +88,16 @@ impl JsString {
 
     /// Appends `other`, widening to UTF-16 when it holds a unit above 255.
     /// Growth is amortized, so a loop of appends is linear.
+    /// A buffer shared with another clone is copied first.
     pub fn append(&mut self, other: &Self) {
         match (&mut *self, other) {
-            (Self::Latin1(bytes), Self::Latin1(more)) => bytes.extend_from_slice(more),
-            (Self::Utf16(units), _) => units.extend(other.units()),
+            (Self::Latin1(bytes), Self::Latin1(more)) => Arc::make_mut(bytes).extend_from_slice(more),
+            (Self::Utf16(units), _) => Arc::make_mut(units).extend(other.units()),
             (Self::Latin1(bytes), Self::Utf16(more)) => {
                 let mut units = Vec::with_capacity(bytes.len() + more.len());
                 units.extend(bytes.iter().map(|byte| u16::from(*byte)));
                 units.extend_from_slice(more);
-                *self = Self::Utf16(units);
+                *self = Self::Utf16(Arc::new(units));
             }
         }
     }
@@ -131,7 +138,8 @@ impl JsString {
         let end = end.min(self.len());
         let start = start.min(end);
         match self {
-            Self::Latin1(bytes) => Self::Latin1(bytes[start..end].into()),
+            _ if start == 0 && end == self.len() => self.clone(),
+            Self::Latin1(bytes) => Self::latin1(bytes[start..end].into()),
             Self::Utf16(units) => Self::from_units(&units[start..end]),
         }
     }
@@ -146,7 +154,7 @@ impl JsString {
             return None;
         }
         let mut value: u64 = 0;
-        for byte in bytes {
+        for byte in bytes.iter() {
             if !byte.is_ascii_digit() {
                 return None;
             }
@@ -221,13 +229,15 @@ impl From<&str> for JsString {
 
 /// Serializes `Vec<u8>` as one byte string rather than one integer per byte.
 mod serde_bytes_compat {
+    use std::sync::Arc;
+
     use serde::{Deserialize, Deserializer, Serializer};
 
-    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+    pub fn serialize<S: Serializer>(bytes: &Arc<Vec<u8>>, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_bytes(bytes)
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
-        Ok(serde_bytes::ByteBuf::deserialize(deserializer)?.into_vec())
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Arc<Vec<u8>>, D::Error> {
+        Ok(Arc::new(serde_bytes::ByteBuf::deserialize(deserializer)?.into_vec()))
     }
 }

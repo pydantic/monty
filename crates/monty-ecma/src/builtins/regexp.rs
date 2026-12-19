@@ -649,11 +649,11 @@ pub(super) fn symbol_replace(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], 
         }
         let replacement = replacement?;
         if whole.start >= next_source_position {
+            vm.reserve_units(&mut out, whole.start - next_source_position + replacement.len())?;
             out.extend_from_slice(&units[next_source_position..whole.start]);
             out.extend(replacement);
             next_source_position = whole.end;
         }
-        vm.tracker().check_growth(out.len(), out.capacity(), 2)?;
     }
     if next_source_position < units.len() {
         out.extend_from_slice(&units[next_source_position..]);

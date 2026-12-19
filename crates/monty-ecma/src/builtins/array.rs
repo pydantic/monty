@@ -375,6 +375,7 @@ fn join_elements(vm: &mut Vm<'_>, array: HeapId, separator: &JsString) -> RunRes
     let mut units: Vec<u16> = Vec::new();
     for index in 0..length {
         if index > 0 {
+            vm.reserve_units(&mut units, separator.len())?;
             units.extend(separator.units());
         }
         let item = element(vm, array, index);
@@ -384,7 +385,7 @@ fn join_elements(vm: &mut Vm<'_>, array: HeapId, separator: &JsString) -> RunRes
             let text = vm.coerce_string(&item);
             item.drop_with(&mut vm.session.heap);
             let text = text?;
-            vm.tracker().check_growth(units.len(), units.capacity(), 2)?;
+            vm.reserve_units(&mut units, text.len())?;
             units.extend(text.units());
         }
         vm.tracker().check_memory_time_every(index)?;

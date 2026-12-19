@@ -210,8 +210,16 @@ impl Vm<'_> {
     // === The job queue ===
 
     /// Queues a `queueMicrotask` callback (consumed).
-    pub(crate) fn queue_callback(&mut self, callback: JsValue) {
+    pub(crate) fn queue_callback(&mut self, callback: JsValue) -> RunResult<()> {
+        if let Err(err) = self
+            .tracker()
+            .check_growth(self.jobs.len(), self.jobs.capacity(), size_of::<Job>())
+        {
+            callback.drop_with(&mut self.session.heap);
+            return Err(err.into());
+        }
         self.jobs.push_back(Job::Callback(callback));
+        Ok(())
     }
 
     /// Starts one job: a reaction, a thenable adoption or a callback. Work

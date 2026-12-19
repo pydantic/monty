@@ -54,3 +54,6 @@ for (const attempt of [() => (1).toString(1), () => (1).toFixed(-1), () => (1).t
 // === Number formatting edge cases ===
 console.log(0.000001, 0.0000001, 123456789012345678901234567890, 2 ** 53, 2 ** 53 + 1, 1 / 3, 100 / 3, 5e-324, 1.7976931348623157e308);
 console.log(-1e-7, 1e21 - 1, 999999999999999900000, 0.1 * 3, 4.35 * 100, 1.1 + 2.2, 3 * 1.1, 1e16 + 1, 2 ** 31, 2 ** 64);
+
+// lone surrogates are escaped; pairs pass through
+console.log(JSON.stringify(['a' + String.fromCharCode(0xd800) + 'b', String.fromCharCode(0xd83d, 0xde00)]));

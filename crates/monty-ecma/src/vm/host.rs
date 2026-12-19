@@ -193,6 +193,7 @@ impl ParkedVm {
             module_async,
             feed_result,
             host_futures,
+            native_calls: 0,
         }
     }
 
@@ -219,6 +220,7 @@ impl Vm<'_> {
             ticks,
             reentrancy,
             native_depth,
+            native_calls: _,
             jobs,
             timers,
             timer_clock,
@@ -544,6 +546,11 @@ impl Vm<'_> {
                 Err(self.internal_error("unexpected delivery after a host throw"))
             }
         }
+    }
+
+    /// Ends the feed with the host's `exc`, past every `catch` and `finally`.
+    pub(crate) fn abort_feed(&mut self, exc: &MontyException) -> RunResult<()> {
+        self.handle_throw(Throw::Abort(Box::new(exc.clone())), 0).map(drop)
     }
 
     /// A host exception as a JavaScript error of the matching class.

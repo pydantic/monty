@@ -70,6 +70,9 @@ impl Exporter {
             JsValue::Bool(b) => MontyNode::Bool(*b),
             JsValue::Number(n) => number_node(*n),
             JsValue::Atom(_) | JsValue::Str(_) => {
+                // every exported string is a copy, outside the heap the limits see
+                let len = vm.string_of(value).expect("string").len();
+                vm.tracker().check_allocation(len.saturating_mul(3))?;
                 MontyNode::String(vm.string_of(value).expect("string").to_string_lossy())
             }
             JsValue::Symbol(symbol) => MontyNode::Repr(vm.key_display(PropertyKey::Symbol(*symbol))),

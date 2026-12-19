@@ -782,6 +782,11 @@ impl Vm<'_> {
             self.drop_all(this, args);
             return Err(self.range_error("Maximum call stack size exceeded"));
         }
+        self.native_calls = self.native_calls.wrapping_add(1);
+        if let Err(err) = self.tracker().check_time_every(self.native_calls) {
+            self.drop_all(this, args);
+            return Err(err.into());
+        }
         self.native_depth += 1;
         let result = dispatch(self, native, &this, &args, construct);
         self.native_depth -= 1;
@@ -862,11 +867,14 @@ impl Vm<'_> {
                 .code
                 .location(frame.op_start)
                 .unwrap_or((function.span.start, 0));
-            let (line, column) = self
-                .session
-                .interns
-                .source(function.span.feed as usize)
-                .map_or((1, 1), |source| line_column(source, start));
+            let (line, column) =
+                self.session
+                    .interns
+                    .source_lines(function.span.feed as usize)
+                    .map_or((1, 1), |lines| {
+                        let (line, column, _) = lines.locate(start);
+                        (line + 1, column + 1)
+                    });
             let fn_name = self.session.interns.atom(function.name).to_string_lossy();
             let file = self
                 .session
@@ -882,12 +890,4 @@ impl Vm<'_> {
         }
         text
     }
-}
-
-/// 1-based line and column of a byte offset.
-fn line_column(source: &str, offset: u32) -> (usize, usize) {
-    let offset = (offset as usize).min(source.len());
-    let line_start = source[..offset].rfind('\n').map_or(0, |i| i + 1);
-    let line = source[..line_start].matches('\n').count() + 1;
-    (line, source[line_start..offset].chars().count() + 1)
 }

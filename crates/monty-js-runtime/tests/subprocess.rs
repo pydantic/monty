@@ -225,6 +225,15 @@ fn syntax_error_names_the_feed() {
 }
 
 #[test]
+fn a_rejected_feed_declares_nothing() {
+    let mut child = ChildProc::spawn();
+    child.create_repl();
+    let (_, event) = child.feed("let q = 1; class Bad { #p }");
+    assert_eq!(expect_error(event).exc_type, "SyntaxError");
+    assert_eq!(child.feed_complete("let q = 2; q"), MontyObject::int(2));
+}
+
+#[test]
 fn type_checking_is_refused_on_configure() {
     let mut child = ChildProc::spawn();
     child.send(pb::client_request::Kind::Configure(pb::Configure {
@@ -276,6 +285,36 @@ fn memory_limit_too_small_for_the_realm_is_an_error_not_a_crash() {
     // the configuration was dropped, so the host can configure a workable session
     child.create_repl();
     assert_eq!(child.feed_complete("1 + 1"), MontyObject::int(2));
+}
+
+/// A session limited to 100 MB.
+fn create_repl_with_memory_limit(child: &mut ChildProc) {
+    child.create_repl_with(pb::Configure {
+        limits: Some(pb::ResourceLimits {
+            max_memory_bytes: Some(100_000_000),
+            ..Default::default()
+        }),
+        ..configure()
+    });
+}
+
+#[test]
+fn amplified_output_is_refused_before_it_is_built() {
+    let mut child = ChildProc::spawn();
+    create_repl_with_memory_limit(&mut child);
+    let (_, event) = child.feed("new Array(1e6).join('x'.repeat(10000))");
+    assert_eq!(expect_error(event).exc_type, "MemoryError");
+    let (_, event) = child.feed("'<'.repeat(2e7).replace(/</g, '&lt;'.repeat(100))");
+    assert_eq!(expect_error(event).exc_type, "MemoryError");
+}
+
+#[test]
+fn cyclic_garbage_does_not_exhaust_the_memory_limit() {
+    let mut child = ChildProc::spawn();
+    create_repl_with_memory_limit(&mut child);
+    // each function is a cycle with its prototype, holding the array it closes over
+    let code = "for (let i = 0; i < 20000; i++) { const b = new Array(2000).fill(0); const f = function () { return b } } 'ok'";
+    assert_eq!(child.feed_complete(code), MontyObject::string("ok"));
 }
 
 #[test]
@@ -448,6 +487,49 @@ fn host_clock_suspends_with_an_os_call() {
         error.message.as_deref(),
         Some("The host clock cannot be read from a callback run by a builtin")
     );
+}
+
+#[test]
+fn abort_feed_is_uncatchable() {
+    let mut child = ChildProc::spawn();
+    child.create_repl();
+    let code = "for (;;) { try { host() } catch { console.log('caught') } finally { console.log('finally') } }";
+    let (_, event) = child.feed(code);
+    expect_function_call(event);
+    child.send(pb::client_request::Kind::AbortFeed(pb::AbortFeed {
+        exception: Some(pb::RaisedException {
+            exc_type: "RuntimeError".to_owned(),
+            message: Some("cancelled".to_owned()),
+            ..Default::default()
+        }),
+    }));
+    let (prints, event) = child.recv_turn();
+    assert!(prints.is_empty(), "{prints:?}");
+    let error = expect_error(event);
+    assert_eq!(
+        (error.exc_type.as_str(), error.message.as_deref()),
+        ("RuntimeError", Some("cancelled"))
+    );
+}
+
+#[test]
+fn the_turn_budget_resets_at_each_resume() {
+    let mut child = ChildProc::spawn();
+    child.create_repl_with(pb::Configure {
+        limits: Some(pb::ResourceLimits {
+            max_turn_duration_micros: Some(400_000),
+            ..Default::default()
+        }),
+        ..configure()
+    });
+    // four turns of 150 ms: each fits the turn budget, together they do not
+    let code = "for (let i = 0; i < 4; i++) { const t = Date.now(); while (Date.now() - t < 150) {} host(i) } 'done'";
+    let (_, mut event) = child.feed(code);
+    for _ in 0..4 {
+        let call = expect_function_call(event);
+        (_, event) = child.resume_call(call.call_id, ExtFunctionResult::Return(MontyObject::none()));
+    }
+    assert_eq!(expect_complete(event), MontyObject::string("done"));
 }
 
 #[test]

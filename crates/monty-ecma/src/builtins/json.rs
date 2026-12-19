@@ -38,6 +38,7 @@ pub(super) fn stringify(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool)
         replacer,
         stack: Vec::new(),
         out: String::new(),
+        visited: 0,
     };
     let holder = vm.new_object();
     let JsValue::Ref(holder_id) = &holder else {
@@ -72,15 +73,34 @@ struct Serializer<'a> {
     /// The objects being serialized and the key each was reached through.
     stack: Vec<(HeapId, String)>,
     out: String,
+    /// Properties visited, for the amortized resource check.
+    visited: usize,
 }
 
 impl Serializer<'_> {
+    /// Preflights, then reserves, `additional` more bytes of output.
+    fn reserve(&mut self, vm: &mut Vm<'_>, additional: usize) -> RunResult<()> {
+        let len = self.out.len().saturating_add(additional);
+        vm.check_string_length(len)?;
+        if len > self.out.capacity() {
+            let capacity = len.max(self.out.capacity().saturating_mul(2));
+            vm.tracker().check_pending_allocation(capacity)?;
+            self.out.reserve(additional);
+        }
+        Ok(())
+    }
+
     /// `SerializeJSONProperty`: writes `holder[key]`, returning whether anything was written.
     fn value(&mut self, vm: &mut Vm<'_>, holder: &JsValue, key: JsValue, depth: usize) -> RunResult<bool> {
         // each nesting level recurses here, so the recursion limit applies to the structure too
         if depth > MAX_JSON_DEPTH {
             key.drop_with(&mut vm.session.heap);
             return Err(vm.range_error("Maximum call stack size exceeded"));
+        }
+        self.visited += 1;
+        if let Err(err) = vm.tracker().check_memory_time_every(self.visited) {
+            key.drop_with(&mut vm.session.heap);
+            return Err(err.into());
         }
         let property_key = vm.coerce_key(key.clone_with_heap(&vm.session.heap))?;
         let key_name = vm.key_display(property_key);
@@ -138,8 +158,9 @@ impl Serializer<'_> {
                 true
             }
             JsValue::Atom(_) | JsValue::Str(_) => {
-                let text = vm.string_of(&value).expect("string").to_string_lossy();
-                quote_json(&text, &mut self.out);
+                let text = vm.string_of(&value).expect("string");
+                self.reserve(vm, quoted_len(text.units()))?;
+                quote_json(text.units(), &mut self.out);
                 true
             }
             JsValue::Ref(id) if !vm.is_callable_id(*id) => {
@@ -232,7 +253,8 @@ impl Serializer<'_> {
             }
             self.newline(depth + 1);
             let name = vm.key_display(key);
-            quote_json(&name, &mut self.out);
+            self.reserve(vm, quoted_len(name.encode_utf16()))?;
+            quote_json(name.encode_utf16(), &mut self.out);
             self.out.push(':');
             if !self.indent.is_empty() {
                 self.out.push(' ');
@@ -279,9 +301,31 @@ fn constructor_name(vm: &mut Vm<'_>, id: HeapId) -> String {
 }
 
 /// Writes a JSON string literal.
-fn quote_json(text: &str, out: &mut String) {
+/// The length of `quote_json`'s output for `units`, so the output can be preflighted.
+fn quoted_len(units: impl Iterator<Item = u16>) -> usize {
+    let escaped: usize = char::decode_utf16(units)
+        .map(|c| match c {
+            Ok('"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}') => 2,
+            Ok(c) if (c as u32) < 0x20 => 6,
+            Ok(c) => c.len_utf8(),
+            Err(_) => 6,
+        })
+        .sum();
+    escaped + 2
+}
+
+/// Writes `units` as a JSON string literal; a lone surrogate is escaped, as
+/// well-formed `JSON.stringify` requires.
+fn quote_json(units: impl Iterator<Item = u16>, out: &mut String) {
     out.push('"');
-    for c in text.chars() {
+    for c in char::decode_utf16(units) {
+        let c = match c {
+            Ok(c) => c,
+            Err(err) => {
+                let _ = write!(out, "\\u{:04x}", err.unpaired_surrogate());
+                continue;
+            }
+        };
         match c {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),

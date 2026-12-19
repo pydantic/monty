@@ -148,24 +148,54 @@ pub(super) fn code_point_at(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], _
     })
 }
 
-/// The first index at or after `from` where `needle` occurs.
+/// The first index at or after `from` where `needle` occurs, in linear time.
 fn find_units(haystack: &[u16], needle: &[u16], from: usize) -> Option<usize> {
     if needle.is_empty() {
         return (from <= haystack.len()).then_some(from);
     }
-    if needle.len() > haystack.len() {
+    if needle.len() > haystack.len() || from > haystack.len() - needle.len() {
         return None;
     }
-    (from..=haystack.len() - needle.len()).find(|i| &haystack[*i..*i + needle.len()] == needle)
+    kmp_find(haystack[from..].iter().copied(), needle).map(|i| i + from)
 }
 
-/// The last index at or before `from` where `needle` occurs.
+/// The last index at or before `from` where `needle` occurs, in linear time.
 fn rfind_units(haystack: &[u16], needle: &[u16], from: usize) -> Option<usize> {
     if needle.len() > haystack.len() {
         return None;
     }
-    let last = (haystack.len() - needle.len()).min(from);
-    (0..=last).rev().find(|i| &haystack[*i..*i + needle.len()] == needle)
+    let end = (haystack.len() - needle.len()).min(from) + needle.len();
+    let reversed: Vec<u16> = needle.iter().rev().copied().collect();
+    kmp_find(haystack[..end].iter().rev().copied(), &reversed).map(|i| end - i - needle.len())
+}
+
+/// Knuth–Morris–Pratt: the offset of `needle`'s first occurrence in `haystack`.
+fn kmp_find(haystack: impl Iterator<Item = u16>, needle: &[u16]) -> Option<usize> {
+    // failure[i]: the length of the longest proper border of needle[..=i]
+    let mut failure = vec![0usize; needle.len()];
+    let mut border = 0;
+    for i in 1..needle.len() {
+        while border > 0 && needle[i] != needle[border] {
+            border = failure[border - 1];
+        }
+        if needle[i] == needle[border] {
+            border += 1;
+        }
+        failure[i] = border;
+    }
+    let mut matched = 0;
+    for (i, unit) in haystack.enumerate() {
+        while matched > 0 && unit != needle[matched] {
+            matched = failure[matched - 1];
+        }
+        if unit == needle[matched] {
+            matched += 1;
+            if matched == needle.len() {
+                return Some(i + 1 - needle.len());
+            }
+        }
+    }
+    None
 }
 
 pub(super) fn index_of(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
@@ -335,10 +365,11 @@ pub(super) fn repeat(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], _: bool)
         return Err(vm.range_error(&format!("Invalid count value: {shown}")));
     }
     let count = to_usize(count);
-    vm.tracker()
-        .check_allocation(string.len().saturating_mul(count).saturating_mul(2))?;
+    let len = string.len().saturating_mul(count);
+    vm.check_string_length(len)?;
+    vm.tracker().check_allocation(len.saturating_mul(2))?;
     let units = string.to_units();
-    let mut out = Vec::with_capacity(units.len() * count);
+    let mut out = Vec::with_capacity(len);
     for _ in 0..count {
         out.extend_from_slice(&units);
     }
@@ -356,6 +387,7 @@ fn pad(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], at_start: bool) -> Run
     if target <= string.len() || filler.is_empty() {
         return string_result(vm, string);
     }
+    vm.check_string_length(target)?;
     vm.tracker().check_allocation(target * 2)?;
     let missing = target - string.len();
     let padding: Vec<u16> = filler.iter().copied().cycle().take(missing).collect();
@@ -406,6 +438,7 @@ fn replace_impl(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], all: bool) ->
     let mut start = 0;
     let mut last_end = 0;
     while let Some(found) = find_units(&units, &pattern, start) {
+        vm.reserve_units(&mut out, found - last_end)?;
         out.extend_from_slice(&units[last_end..found]);
         if let Some(template) = &template {
             let context = MatchContext {
@@ -426,11 +459,12 @@ fn replace_impl(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], all: bool) ->
             )?;
             let text = vm.coerce_string(&result);
             result.drop_with(&mut vm.session.heap);
-            out.extend(text?.units());
+            let text = text?;
+            vm.reserve_units(&mut out, text.len())?;
+            out.extend(text.units());
         }
         last_end = found + pattern.len();
         start = if pattern.is_empty() { found + 1 } else { last_end };
-        vm.tracker().check_growth(out.len(), out.capacity(), 2)?;
         if !all || start > units.len() {
             break;
         }
@@ -485,13 +519,18 @@ pub(super) fn get_substitution(
         if next == dollar {
             out.push(dollar);
         } else if next == u16::from(b'&') {
+            vm.reserve_units(out, context.matched.len())?;
             out.extend_from_slice(context.matched);
         } else if next == u16::from(b'`') {
+            vm.reserve_units(out, context.position)?;
             out.extend_from_slice(&context.subject[..context.position]);
         } else if next == u16::from(b'\'') {
             let after = (context.position + context.matched.len()).min(context.subject.len());
+            vm.reserve_units(out, context.subject.len() - after)?;
             out.extend_from_slice(&context.subject[after..]);
         } else if let Some(first) = digit(next) {
+            // a capture is a slice of the subject
+            vm.reserve_units(out, context.subject.len())?;
             // `$nn` when that group exists, else `$n` and the second digit stays literal
             let two_digit = template
                 .get(i)
@@ -713,10 +752,11 @@ pub(super) fn normalize(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], _: bo
         },
     };
     // a decomposition can grow the string several times over
-    vm.tracker().check_allocation(string.len().saturating_mul(8))?;
+    // NFKD expands a code point to at most 18
+    vm.tracker().check_allocation(string.len().saturating_mul(18 * 2))?;
     let normalized = match &string {
-        JsString::Latin1(bytes) => unicode::normalize::normalize(&**bytes, form),
-        JsString::Utf16(units) => unicode::normalize::normalize(&**units, form),
+        JsString::Latin1(bytes) => unicode::normalize::normalize(bytes.as_slice(), form),
+        JsString::Utf16(units) => unicode::normalize::normalize(units.as_slice(), form),
     };
     match normalized {
         Ok(buffer) => string_result(vm, JsString::from_units(&buffer.to_utf16())),

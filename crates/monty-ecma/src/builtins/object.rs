@@ -92,20 +92,23 @@ fn object_arg(vm: &mut Vm<'_>, args: &[JsValue], method: &str) -> RunResult<JsVa
 }
 
 /// Own enumerable string keys as values.
-fn enumerable_keys(vm: &mut Vm<'_>, object: HeapId) -> Vec<(PropertyKey, JsValue)> {
-    vm.own_keys(object, true)
+fn enumerable_keys(vm: &mut Vm<'_>, object: HeapId) -> RunResult<Vec<(PropertyKey, JsValue)>> {
+    let keys = vm.own_keys(object, true);
+    // the key strings, and the array the caller builds from them
+    vm.tracker().check_allocation(keys.len().saturating_mul(64))?;
+    Ok(keys
         .into_iter()
         .map(|key| {
             let value = vm.key_to_value(key);
             (key, value)
         })
-        .collect()
+        .collect())
 }
 
 pub(super) fn keys(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
     let object = object_arg(vm, args, "keys")?;
     let JsValue::Ref(id) = &object else { unreachable!() };
-    let keys: Vec<JsValue> = enumerable_keys(vm, *id).into_iter().map(|(_, v)| v).collect();
+    let keys: Vec<JsValue> = enumerable_keys(vm, *id)?.into_iter().map(|(_, v)| v).collect();
     object.drop_with(&mut vm.session.heap);
     vm.new_array(keys)
 }
@@ -114,7 +117,7 @@ pub(super) fn values(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) ->
     let object = object_arg(vm, args, "values")?;
     let JsValue::Ref(id) = &object else { unreachable!() };
     let mut values = Vec::new();
-    for (key, name) in enumerable_keys(vm, *id) {
+    for (key, name) in enumerable_keys(vm, *id)? {
         name.drop_with(&mut vm.session.heap);
         values.push(vm.get(&object, key)?);
     }
@@ -126,7 +129,7 @@ pub(super) fn entries(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -
     let object = object_arg(vm, args, "entries")?;
     let JsValue::Ref(id) = &object else { unreachable!() };
     let mut entries = Vec::new();
-    for (key, name) in enumerable_keys(vm, *id) {
+    for (key, name) in enumerable_keys(vm, *id)? {
         let value = vm.get(&object, key)?;
         entries.push(vm.new_array(vec![name, value])?);
     }
@@ -148,8 +151,9 @@ pub(super) fn assign(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) ->
             vm.copy_data_properties(target_id, source)?;
             continue;
         };
-        for (key, name) in enumerable_keys(vm, *source_id) {
+        for (index, (key, name)) in enumerable_keys(vm, *source_id)?.into_iter().enumerate() {
             name.drop_with(&mut vm.session.heap);
+            vm.tracker().check_time_every(index)?;
             let value = vm.get(source, key)?;
             vm.set(&target, key, value)?;
         }

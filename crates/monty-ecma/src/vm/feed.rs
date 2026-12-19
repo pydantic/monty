@@ -61,6 +61,9 @@ impl Vm<'_> {
                 self.tracker().check_memory_time_every(jobs_run)?;
             } else if let Some(timer) = self.pop_timer() {
                 self.schedule_timer(timer)?;
+                // a native callback runs no bytecode, so nothing else polls the clock
+                jobs_run += 1;
+                self.tracker().check_memory_time_every(jobs_run)?;
             } else {
                 break;
             }

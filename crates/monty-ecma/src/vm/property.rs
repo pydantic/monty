@@ -3,6 +3,8 @@
 
 use std::mem;
 
+use ahash::AHashSet;
+
 use super::{
     Vm,
     number::{index_u32, to_usize},
@@ -1118,7 +1120,7 @@ impl Vm<'_> {
     /// and its prototypes, snapshotted up front. Consumes `object`.
     pub fn for_in_iterator(&mut self, object: JsValue) -> RunResult<JsValue> {
         let mut keys: Vec<JsValue> = Vec::new();
-        let mut seen: Vec<PropertyKey> = Vec::new();
+        let mut seen: AHashSet<PropertyKey> = AHashSet::new();
         let mut current = match &object {
             JsValue::Ref(id) => Some(*id),
             JsValue::Atom(_) | JsValue::Str(_) => {
@@ -1139,7 +1141,7 @@ impl Vm<'_> {
                     .object(id)
                     .and_then(|o| o.props.get(&key))
                     .is_none_or(|slot| slot.flags().enumerable());
-                seen.push(key);
+                seen.insert(key);
                 if enumerable {
                     let value = self.key_to_value(key);
                     keys.push(value);

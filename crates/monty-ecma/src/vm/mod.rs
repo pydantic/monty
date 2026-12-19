@@ -19,7 +19,7 @@ pub(crate) mod ops;
 pub(crate) mod promise;
 pub(crate) mod property;
 
-use std::{collections::VecDeque, mem, string::ToString, sync::Arc};
+use std::{collections::VecDeque, mem, sync::Arc};
 
 use monty_types::{MontyException, OsPolicy, PrintWriter, ResourceError, ResourceTracker, StackFrame};
 use serde::{Deserialize, Serialize};
@@ -39,11 +39,14 @@ use crate::{
         ContainsHeap, GeneratorState, Heap, HeapId, JsHeapData, JsObject, MapKey, PropFlags, PropertyKey, Settled,
         Target,
     },
-    intern::{AtomId, FunctionId, Interns, StaticAtom},
+    intern::{AtomId, FunctionId, Interns, SourceLines, StaticAtom},
     realm::{ErrorKind, Intrinsic, Realm, ScriptScope},
     string::JsString,
     value::{Constant, JsValue},
 };
+
+/// Allocations after which a checkpoint near the memory limit collects cycles.
+const PRESSURE_GC_ALLOCATIONS: u32 = 1024;
 
 /// Instructions between resource checkpoints (time, memory, GC).
 const CHECK_INTERVAL: u8 = 255;
@@ -101,6 +104,9 @@ pub(crate) struct Vm<'p> {
     /// Builtins on the Rust stack (a builtin calling `toString` calling a
     /// builtin…), bounded like nested runs are.
     native_depth: usize,
+    /// Builtin calls so far, for the amortized time check that covers builtins
+    /// calling builtins, which run no bytecode and so never reach a checkpoint.
+    native_calls: usize,
     /// The microtask queue: promise reactions and `queueMicrotask` callbacks.
     jobs: VecDeque<Job>,
     /// Pending timers, run in due order once the microtasks drain.
@@ -193,6 +199,7 @@ impl<'p> Vm<'p> {
             ticks: 0,
             reentrancy: 0,
             native_depth: 0,
+            native_calls: 0,
             jobs: VecDeque::new(),
             timers: Vec::new(),
             timer_clock: 0.0,
@@ -418,7 +425,7 @@ impl<'p> Vm<'p> {
         match throw {
             Throw::Value(value) => self.unwind(value, stop_depth),
             Throw::Suspend(_) => Err(self.internal_error("a suspension reached the throw handler")),
-            Throw::Resource(err) => {
+            terminal @ (Throw::Resource(_) | Throw::Abort(_)) => {
                 while self.frames.len() > stop_depth {
                     self.record_frame();
                     let (owner, completion) = self.pop_frame();
@@ -427,7 +434,7 @@ impl<'p> Vm<'p> {
                         self.session.heap.dec_ref(owner);
                     }
                 }
-                Err(Throw::Resource(err))
+                Err(terminal)
             }
         }
     }
@@ -579,20 +586,17 @@ impl<'p> Vm<'p> {
             .code
             .location(frame.op_start)
             .unwrap_or((function.span.start, function.span.end));
-        let source = self
-            .session
-            .interns
-            .source(function.span.feed as usize)
-            .map_or_default(ToString::to_string);
-        let name = self.session.interns.atom(function.name);
+        let interns = &self.session.interns;
+        let feed = function.span.feed as usize;
+        let name = interns.atom(function.name);
         let frame_name = (!name.is_empty()).then(|| name.to_string_lossy());
-        let script_name = self
-            .session
-            .interns
-            .source_name(function.span.feed as usize)
-            .map_or_else(|| self.session.script_name.clone(), str::to_owned);
-        self.traceback
-            .push(stack_frame(&script_name, &source, start, end, frame_name));
+        let script_name = interns.source_name(feed).unwrap_or(&self.session.script_name);
+        let lines = interns.source_lines(feed).unwrap_or(SourceLines {
+            source: "",
+            starts: &[0],
+        });
+        let frame = stack_frame(script_name, lines, start, end, frame_name);
+        self.traceback.push(frame);
     }
 
     /// Executes one instruction of the top frame.
@@ -1390,7 +1394,18 @@ impl<'p> Vm<'p> {
     /// The per-interval resource checkpoint: time and memory limits, then a
     /// cycle collection when the heap asks for one.
     fn checkpoint(&mut self) -> RunResult<()> {
+        // cyclic garbage (every function's prototype cycle) can hold the memory a
+        // limit check would fail on, so collect it first once usage nears the limit
+        if let Some(limit) = self.tracker().max_memory()
+            && self.session.heap.allocations_since_gc() >= PRESSURE_GC_ALLOCATIONS
+            && self.tracker().check_allocation(limit / 4).is_err()
+        {
+            self.session.heap.collect_cycles();
+        }
         self.tracker().check_memory_time()?;
+        // a promise reaction or timer queued past this point may double the queue
+        self.tracker()
+            .check_growth(self.jobs.len(), self.jobs.capacity(), size_of::<Job>())?;
         if self.print.wants_poll() {
             self.print.poll_flush().map_err(|exc| Self::print_failure(&exc))?;
         }
@@ -1407,6 +1422,20 @@ impl<'p> Vm<'p> {
             limit: 0,
             used: exc.message().map_or(0, str::len),
         })
+    }
+
+    /// Preflights, then reserves, room for `additional` more code units in a
+    /// string being built, so an amplifying builtin fails with `MemoryError` or
+    /// `RangeError: Invalid string length` before it allocates.
+    pub(crate) fn reserve_units(&mut self, units: &mut Vec<u16>, additional: usize) -> RunResult<()> {
+        let len = units.len().saturating_add(additional);
+        self.check_string_length(len)?;
+        if len > units.capacity() {
+            let capacity = len.max(units.capacity().saturating_mul(2));
+            self.tracker().check_pending_allocation(capacity.saturating_mul(2))?;
+            units.reserve(additional);
+        }
+        Ok(())
     }
 
     // === Operands and stack ===
