@@ -147,7 +147,7 @@ impl EventSink for StdoutSink {
 /// unrecoverable conditions detected by the shell — the worker exits right
 /// after.
 fn fatal<E: Engine>(worker: &Worker<E>, sink: &mut impl EventSink, message: &str) {
-    eprintln!("monty subprocess fatal error: {message}");
+    eprintln!("monty worker fatal error: {message}");
     let _ = sink.send(&worker.fatal_event(message));
 }
 

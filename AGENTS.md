@@ -33,10 +33,10 @@ are re-exported inline where they appear in `monty`'s public API (e.g.
 Code needing `MontyObject`, `MontyException`, `OsFunctionCall`, etc. must
 depend on `monty-types` directly.
 
-Host-side crates (`monty-fs`, `monty-pool`, `monty-proto` without its `worker`
+Host-side crates (`monty-fs`, `monty-pool`, `monty-proto` without its `worker-python`
 feature, `monty-python`, `monty-js`) MUST depend on `monty-types`, NOT `monty` —
 this keeps the interpreter out of their binaries. Only the worker side
-(`monty-runtime`, `monty-wasm-runtime`, `monty-proto` with `worker`) links the
+(`monty-runtime`, `monty-wasm-runtime`, `monty-proto` with `worker-python`) links the
 interpreter. Don't add a `monty` dependency to a host-side crate; if it needs a
 type, that type belongs in `monty-types`.
 
@@ -219,7 +219,7 @@ subprocesses:
     `monty-proto` depends only on `monty-types` by default; its `worker` feature adds the engine-neutral
     `worker` state machine (`Worker<E: Engine>`) and its framed-stdio shell, and `worker-python`
     (enabled by `monty-runtime`/`monty-wasm-runtime`) adds `PythonEngine`, which pulls in the full `monty` interpreter.
-    The worker owns the protocol (call ids, budgets, print pacing, streamed calls, dump envelopes);
+    The worker owns the protocol (call ids, budgets, print pacing, streamed calls);
     the engine owns the language: feeding, resuming, type checking and dump contents.
     Its `grpc` feature (`monty_proto::grpc`, enabled by `monty-pool`) holds the remote transport's vocabulary:
     the `MontySession.Session` path, the opaque-bytes codec, and `Cause`, the `monty-cause` trailer a server ends a

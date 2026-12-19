@@ -233,7 +233,7 @@ fn frames_are_identical(a: &StackFrame, b: &StackFrame) -> bool {
     a.filename == b.filename && a.start.line == b.start.line && a.frame_name == b.frame_name
 }
 
-/// Python exception types supported by the interpreter.
+/// Exception types supported by the interpreters: Python's, plus the JavaScript error classes.
 ///
 /// Uses strum derives for automatic `Display`, `FromStr`, and `Into<&'static str>` implementations.
 /// The string representation matches the variant name exactly (e.g., `ValueError` -> "ValueError"),
@@ -506,6 +506,12 @@ impl ExcType {
                 | Self::UriError
                 | Self::AggregateError
         )
+    }
+
+    /// The class a Python sandbox gives this exception: `RuntimeError` for a JavaScript one.
+    #[must_use]
+    pub fn python_class(self) -> Self {
+        if self.is_javascript() { Self::RuntimeError } else { self }
     }
 }
 /// Structured payload attached to exception types that carry more than a
