@@ -921,12 +921,11 @@ class MontySession:
                 referenced. An object appearing under two names, or twice
                 inside one value, is one sandbox object; a cyclic value
                 raises `ValueError`.
-            external_lookup: Host values resolving names the snippet leaves
-                undefined, lazily and on demand: a callable entry becomes a host
-                function the sandbox can call, any other value is converted and
-                returned directly when the name is read, and an absent name
-                raises `NameError`. The lazy counterpart to `inputs`; a name
-                present in both is served by the eager `inputs` binding.
+            external_lookup: Lazy host values and functions. Existing globals
+                and inputs take precedence over these names, which shadow
+                builtins. Reading a value saves it as a global until rebound
+                or deleted. Function proxies dispatch by name against the
+                current feed's lookup.
             print_callback: Receives the sandbox's `print()` output as
                 `(stream, text)`, or a `CollectStreams` / `CollectString`
                 collector. Defaults to the host process stdout/stderr.
@@ -1417,13 +1416,11 @@ class AsyncMontySession:
                 referenced. An object appearing under two names, or twice
                 inside one value, is one sandbox object; a cyclic value
                 raises `ValueError`.
-            external_lookup: Host values resolving names the snippet leaves
-                undefined, lazily and on demand: a callable entry (sync or a
-                coroutine function) becomes a host function the sandbox can call,
-                any other value is converted and returned directly when the name
-                is read, and an absent name raises `NameError`. The lazy
-                counterpart to `inputs`; a name present in both is served by the
-                eager `inputs` binding.
+            external_lookup: Lazy host values and functions. Existing globals
+                and inputs take precedence over these names, which shadow
+                builtins. Reading a value saves it as a global until rebound
+                or deleted. Function proxies dispatch by name against the
+                current feed's lookup.
             print_callback: Receives the sandbox's `print()` output as
                 `(stream, text)`, or a `CollectStreams` / `CollectString`
                 collector. Defaults to the host process stdout/stderr.

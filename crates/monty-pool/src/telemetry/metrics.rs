@@ -1150,6 +1150,7 @@ mod tests {
             async_functions: Vec::new().into(),
             stream_async_calls: false,
             resolve_type_check_imports: false,
+            external_names: Default::default(),
         }))
     }
 

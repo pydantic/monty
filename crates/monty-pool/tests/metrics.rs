@@ -654,6 +654,7 @@ async fn raw_turns_are_instrumented_like_typed_ones() {
             async_functions: Vec::new().into(),
             stream_async_calls: false,
             resolve_type_check_imports: false,
+            external_names: Default::default(),
         })),
         ..pb::ClientRequest::default()
     };

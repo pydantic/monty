@@ -520,6 +520,8 @@ pub struct Checkout {
     /// Names sent as `Feed.async_functions` with every later feed, or `None`
     /// to make calls to async host functions suspend; see [`Checkout::set_async_functions`].
     async_functions: Option<Vec<String>>,
+    /// Lazy host bindings for the next feed only.
+    external_names: Vec<String>,
     /// The session's `Configure.accepts_streamed_calls`: without it no feed asks the worker to stream.
     accepts_streamed_calls: bool,
     /// The handler the next feed adopts once accepted (see [`Checkout::set_streamed_call_handler`]).
@@ -943,6 +945,7 @@ impl Checkout {
             armed_deadline: None,
             restored_script_name: None,
             async_functions: Some(Vec::new()),
+            external_names: Vec::new(),
             accepts_streamed_calls,
             next_streamed_call_handler: None,
             feed_handler: None,
@@ -1150,6 +1153,7 @@ impl Checkout {
         options: TurnOptions,
         on_print: OnPrint<'_>,
     ) -> Result<TurnEvent, PoolError> {
+        let external_names = mem::take(&mut self.external_names);
         self.ensure_ready()?;
         if self.pending.is_some()
             || (self.budget.execution_clock == ExecutionClock::Cpu && self.budget.cpu_feed_suspended)
@@ -1187,6 +1191,7 @@ impl Checkout {
                 async_functions: self.async_functions.clone().unwrap_or_default().into(),
                 stream_async_calls: self.feed_handler.is_some(),
                 resolve_type_check_imports: self.feed_mounts.is_some(),
+                external_names: external_names.into(),
             }),
             options,
         );
@@ -1645,6 +1650,12 @@ impl Checkout {
     /// `StreamedCalls` ignores all of this and suspends on each call as before.
     pub fn set_async_functions(&mut self, names: Option<Vec<String>>) {
         self.async_functions = names;
+    }
+
+    /// Declares lazy host names for the next feed. They shadow builtins.
+    /// Existing globals, including previously resolved values and inputs, take precedence.
+    pub fn set_external_names(&mut self, names: Vec<String>) {
+        self.external_names = names;
     }
 
     /// Sets the handler that starts each streamed call of the next feed; without

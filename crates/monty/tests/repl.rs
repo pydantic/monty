@@ -33,6 +33,36 @@ fn repl_executes_only_new_code() {
 }
 
 #[test]
+fn external_names_survive_suspension_and_resolved_globals_persist() {
+    let (repl, _) = init_repl("def read(): return len + len");
+    let checked = repl.check_source("x + read()").unwrap();
+    let progress = repl
+        .feed_start_checked_with_externals(checked, vec![], vec!["len".to_owned()], PrintWriter::Disabled)
+        .unwrap();
+    let first = round_trip_progress(&progress).into_name_lookup().unwrap();
+    assert_eq!(first.name, "x");
+    let progress = first
+        .resume(NameLookupResult::Value(MontyObject::int(1)), PrintWriter::Disabled)
+        .unwrap();
+    let lookup = round_trip_progress(&progress).into_name_lookup().unwrap();
+    assert_eq!(lookup.name, "len");
+    let (next, output) = lookup
+        .resume(NameLookupResult::Value(MontyObject::int(2)), PrintWriter::Disabled)
+        .unwrap()
+        .into_complete()
+        .unwrap();
+    assert_eq!(output, MontyObject::int(5));
+    let repl = round_trip_repl(&next);
+    let checked = repl.check_source("len").unwrap();
+    let (_, value) = repl
+        .feed_start_checked_with_externals(checked, vec![], vec!["len".to_owned()], PrintWriter::Disabled)
+        .unwrap()
+        .into_complete()
+        .unwrap();
+    assert_eq!(value, MontyObject::int(2));
+}
+
+#[test]
 fn deletion_updates_existing_bindings_after_dump() {
     let (repl, _) =
         init_repl("items = [1, 2, 3]\nname = 'before'\ndef clear():\n    global name\n    del name, items[1:]");

@@ -98,13 +98,10 @@ export interface FeedOptions {
   /** Values bound as globals before the snippet runs. */
   inputs?: Record<string, unknown>
   /**
-   * Host values the sandbox may reference by an otherwise-undefined name,
-   * resolved lazily on demand: a function entry becomes a host function the
-   * sandbox can call (sync or async), any other value is converted and
-   * returned directly when the name is read, and an absent name raises
-   * `NameError`. The lazy counterpart to `inputs`, which eagerly binds every
-   * entry as a global whether or not it is referenced; a name in both is
-   * served by the eager `inputs` binding.
+   * Lazy host values and functions. Assignments, imports and inputs take
+   * precedence over these names, which shadow builtins.
+   * Reading a value saves it as a global until rebound or deleted.
+   * Function proxies dispatch by name against the current feed's lookup.
    */
   externalLookup?: Record<string, unknown>
   /** Receives `print()` output; defaults to the host process stdout/stderr. */
@@ -263,6 +260,7 @@ export class MontySession {
       {
         cwd: options.cwd,
         skipTypeCheck: options.skipTypeCheck ?? false,
+        externalNames: Object.getOwnPropertyNames(options.externalLookup ?? {}),
         asyncFunctions: asyncFunctionNames(options.externalLookup),
         // the native checkout keeps it for this feed's later turns and drops it with the session
         onStreamedCall,
@@ -343,6 +341,7 @@ export class MontySession {
       {
         cwd: options.cwd,
         skipTypeCheck: options.skipTypeCheck ?? false,
+        externalNames: Object.getOwnPropertyNames(options.externalLookup ?? {}),
         // no `asyncFunctions`: every call suspends, so each reaches a snapshot
         traceparent: captureTraceparent(),
       },

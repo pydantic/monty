@@ -24,6 +24,7 @@ use ruff_python_parser::{InterpolatedStringErrorType, LexicalErrorType, Mode, Pa
 
 use crate::{
     args::{ArgValues, KwargsValues},
+    builtins::Builtins,
     bytecode::{ExecutionState, FrameExit, VM, VMSnapshot},
     defer_drop,
     exception_private::{ExcTypeExt, RunError, RunResult},
@@ -32,7 +33,7 @@ use crate::{
     name_map::NameMap,
     object_bridge::{MontyGraphExt, MontyObjectExt},
     parse::{check_source_length, source_nesting_exception},
-    run::{CompileOptions, DEFAULT_CWD, Executor, Program, ReplSession, SessionTables},
+    run::{CompileOptions, DEFAULT_CWD, Executor, HostBindings, Program, ReplSession, SessionTables},
     run_progress::{
         ConvertedExit, ExtFunctionResult, LookupScope, NameLookupResult, check_snapshot_from_converted,
         convert_frame_exit, resume_host_lookup, resume_vm, resume_with_result,
@@ -267,6 +268,21 @@ impl MontyRepl {
         inputs: impl Into<NamedValues>,
         print: PrintWriter<'_>,
     ) -> Result<ReplProgress, Box<ReplStartError>> {
+        self.feed_start_checked_with_externals(code, inputs, Vec::new(), print)
+    }
+
+    /// Like [`Self::feed_start_checked`], with host names that shadow builtins.
+    /// Resolved values persist until rebound or deleted.
+    ///
+    /// # Errors
+    /// As [`Self::feed_start_checked`].
+    pub fn feed_start_checked_with_externals(
+        self,
+        code: CheckedSource<'_>,
+        inputs: impl Into<NamedValues>,
+        mut external_names: Vec<String>,
+        print: PrintWriter<'_>,
+    ) -> Result<ReplProgress, Box<ReplStartError>> {
         let code = code.0;
         let mut this = self;
         if code.is_empty() {
@@ -279,6 +295,9 @@ impl MontyRepl {
         let (input_values, names) = unstable::into_named_values_parts(inputs.into());
         let (input_names, input_ids): (Vec<_>, Vec<_>) = names.into_iter().unzip();
 
+        // Other unbound names already go to the host. Keep only builtin
+        // collisions in the VM and in any snapshots of this feed.
+        external_names.retain(|name| Builtins::value_from_name(name).is_some());
         let input_script_name = this.next_input_script_name();
         // Preserve this snippet's source (see `feed_run` for rationale).
         let code: Arc<str> = Arc::from(code);
@@ -295,7 +314,10 @@ impl MontyRepl {
             &input_script_name,
             &mut this.global_names,
             &mut this.interns,
-            &input_names,
+            HostBindings {
+                inputs: input_names,
+                externals: &external_names,
+            },
             this.options,
             session,
         ) {
@@ -313,6 +335,7 @@ impl MontyRepl {
                 let mut vm = VM::new(state, &mut executor.tables, &executor.program, reader, print.reborrow());
 
                 inject_inputs_into_vm(&executor.program, input_values, &input_ids, &mut vm)?;
+                vm.register_externals(external_names);
 
                 let vm_result = vm.run_external();
 
@@ -375,7 +398,10 @@ impl MontyRepl {
             &input_script_name,
             &mut self.global_names,
             &mut self.interns,
-            &input_names,
+            HostBindings {
+                inputs: input_names,
+                externals: &[],
+            },
             self.options,
             session,
         )?;

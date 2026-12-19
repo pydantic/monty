@@ -64,10 +64,11 @@ subprocess pools, on for remote ones), that decides whether its calls start with
 suspends (see [asyncio.md](asyncio.md#calls-to-async-host-functions-raise-at-the-await)).
 A sync and an async host function sharing one name are two distinct proxies (`f is g` is `False`), each keeping its own behaviour.
 
-Non-callable values resolved through `external_lookup` are cached in the sandbox namespace.
-Later host-side changes to that entry are not observed by reads of the cached value.
-Only undefined names trigger lookup: an entry named `len`, for example, does not override the builtin.
-Use `inputs` to bind such a name explicitly.
+Reading a name through `external_lookup` saves the result as a global.
+Later reads reuse that binding even if a subsequent feed supplies a different value.
+Use `inputs` or an assignment to replace it, or delete the binding to allow another lookup.
+For example, supplying `len` overrides the builtin, but an explicit `len = 3` still wins.
+A direct host call such as `f()` skips the name lookup and does not create a global.
 
 ## `decimal.Decimal`
 

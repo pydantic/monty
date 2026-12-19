@@ -260,6 +260,7 @@ pub struct NativeFeedOptions<'env> {
     pub cwd: Option<String>,
     /// Skip type checking for this feed even when the session enables it.
     pub skip_type_check: bool,
+    pub external_names: Vec<String>,
     /// `externalLookup` keys holding async functions, so a bare call to one
     /// starts without waiting; unset makes every call suspend, as `feedStart()`
     /// needs (see `Checkout::set_async_functions`).
@@ -652,6 +653,7 @@ impl NativeSession {
         let NativeFeedOptions {
             cwd,
             skip_type_check,
+            external_names,
             async_functions,
             on_streamed_call,
             traceparent,
@@ -665,6 +667,7 @@ impl NativeSession {
             on_print,
             outcome_fn(move |checkout, on_print| {
                 Box::pin(async move {
+                    checkout.set_external_names(external_names);
                     checkout.set_async_functions(async_functions);
                     checkout.set_streamed_call_handler(handler);
                     let outcome = checkout

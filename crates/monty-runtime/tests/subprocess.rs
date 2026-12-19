@@ -188,6 +188,7 @@ impl ChildProc {
             async_functions: Vec::new().into(),
             stream_async_calls: false,
             resolve_type_check_imports: false,
+            external_names: Default::default(),
         }));
         self.recv_turn()
     }
@@ -265,6 +266,7 @@ impl ChildProc {
             async_functions: Vec::new().into(),
             stream_async_calls: false,
             resolve_type_check_imports: false,
+            external_names: Default::default(),
         }));
         self.expect_death();
     }
@@ -476,6 +478,7 @@ fn first_feed(code: &str) -> pb::configure::First {
         async_functions: Vec::new().into(),
         stream_async_calls: false,
         resolve_type_check_imports: false,
+        external_names: Default::default(),
     })
 }
 
@@ -4831,6 +4834,7 @@ fn killed_worker_is_detected_as_eof() {
         async_functions: Vec::new().into(),
         stream_async_calls: false,
         resolve_type_check_imports: false,
+        external_names: Default::default(),
     }));
     thread::sleep(Duration::from_millis(200));
     child.child.kill().expect("kill");
