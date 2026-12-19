@@ -11,6 +11,9 @@ publish = false
 [features]
 default = ["local"]
 
+# EXPERIMENTAL: see the `jit` feature of `monty`.
+jit = ["monty/jit"]
+
 # CPython comparisons and flamegraphs are only needed for local benchmarks.
 local = ["dep:criterion", "dep:pprof", "dep:pyo3", "dep:pyo3-build-config"]
 

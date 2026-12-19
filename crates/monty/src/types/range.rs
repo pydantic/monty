@@ -454,6 +454,19 @@ impl RangeIterator {
     pub(crate) fn size_hint(&self) -> usize {
         self.remaining
     }
+
+    /// Returns `(next, step, remaining)` for native code to iterate without the heap.
+    #[cfg(feature = "jit")]
+    pub(crate) fn native_state(&self) -> (i64, i64, usize) {
+        (self.next, self.step, self.remaining)
+    }
+
+    /// Stores the position native code advanced the iterator to.
+    #[cfg(feature = "jit")]
+    pub(crate) fn set_native_state(&mut self, next: i64, remaining: usize) {
+        self.next = next;
+        self.remaining = remaining;
+    }
 }
 
 impl HeapItem for RangeIterator {

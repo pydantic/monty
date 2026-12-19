@@ -22,6 +22,8 @@ mod hash;
 mod heap_data;
 mod identity;
 mod intern;
+#[cfg(feature = "jit")]
+mod jit;
 mod modules;
 mod name_map;
 mod namespace;
