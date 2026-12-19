@@ -1186,6 +1186,9 @@ impl<'p> Vm<'p> {
             }
             Opcode::Call => {
                 let count = usize::from(self.operand_u8());
+                if self.call_closure_in_place(count) {
+                    return Ok(Step::Continue);
+                }
                 let start = self.stack.len() - count;
                 let args: Vec<JsValue> = self.stack.drain(start..).collect();
                 let this = self.pop();
