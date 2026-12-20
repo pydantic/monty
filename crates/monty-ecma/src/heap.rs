@@ -321,6 +321,25 @@ pub(crate) enum ObjectClass {
     },
     /// An ES module's namespace object.
     Module(Box<ModuleRecord>),
+    /// A `URL`.
+    Url(Box<UrlData>),
+    /// A `URLSearchParams`.
+    SearchParams(Box<SearchParamsData>),
+}
+
+/// A `URL`'s parsed record and its `searchParams` object (owned; `None` only
+/// while the URL is being built).
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct UrlData {
+    pub url: url::Url,
+    pub params: Option<HeapId>,
+}
+
+/// A `URLSearchParams`'s pairs and the `URL` whose query they mirror (owned).
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct SearchParamsData {
+    pub pairs: Vec<(String, String)>,
+    pub url: Option<HeapId>,
 }
 
 /// The state of a lazy iterator helper; every value is owned.
@@ -788,6 +807,8 @@ impl ObjectClass {
             Self::Map(data) | Self::Set(data) | Self::WeakMap(data) | Self::WeakSet(data) => {
                 data.for_each_child(on_child);
             }
+            Self::Url(data) => data.params.into_iter().for_each(on_child),
+            Self::SearchParams(data) => data.url.into_iter().for_each(on_child),
             _ => {}
         }
     }
@@ -811,6 +832,8 @@ impl ObjectClass {
                 coroutine.state.dec_ref_ids(stack);
             }
             Self::Map(data) | Self::Set(data) | Self::WeakMap(data) | Self::WeakSet(data) => data.dec_ref_ids(stack),
+            Self::Url(data) => stack.extend(data.params.take()),
+            Self::SearchParams(data) => stack.extend(data.url.take()),
             _ => {}
         }
     }

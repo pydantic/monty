@@ -32,6 +32,8 @@ jiff = { workspace = true }
 getrandom = "0.3"
 # fdlibm in Rust, as V8 uses, so `Math` results do not depend on the platform's libm
 libm = "0.2"
+# the WHATWG URL Standard, for `URL` and `URLSearchParams`
+url = { version = "2.5", features = ["serde"] }
 indexmap = { workspace = true, features = ["serde"] }
 minicbor-serde = { workspace = true }
 serde = { workspace = true }

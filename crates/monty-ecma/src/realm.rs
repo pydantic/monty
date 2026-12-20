@@ -59,6 +59,8 @@ pub(crate) struct Realm {
     pub typed_array_prototypes: [HeapId; 9],
     pub text_encoder_prototype: HeapId,
     pub text_decoder_prototype: HeapId,
+    pub url_prototype: HeapId,
+    pub url_search_params_prototype: HeapId,
     /// The `jsx` function JSX elements lower to (`Opcode::LoadIntrinsic`).
     pub jsx_function: HeapId,
     /// `Fragment`: the element type of `<>…</>`.
@@ -116,6 +118,8 @@ impl Realm {
             self.typed_array_prototype,
             self.text_encoder_prototype,
             self.text_decoder_prototype,
+            self.url_prototype,
+            self.url_search_params_prototype,
         ]
         .into_iter()
         .chain(self.typed_array_prototypes)
@@ -170,6 +174,8 @@ impl Realm {
             typed_array_prototypes: [zero; 9],
             text_encoder_prototype: zero,
             text_decoder_prototype: zero,
+            url_prototype: zero,
+            url_search_params_prototype: zero,
         }
     }
 

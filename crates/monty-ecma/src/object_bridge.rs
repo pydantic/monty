@@ -16,7 +16,7 @@ use monty_types::{
 };
 
 use crate::{
-    builtins::date,
+    builtins::{date, url},
     error::RunResult,
     heap::{ElementKind, HeapId, ObjectClass, PropertyKey},
     intern::StaticAtom,
@@ -113,6 +113,9 @@ impl Exporter {
             ObjectClass::BoxedBool(b) => Kind::Primitive(JsValue::Bool(*b)),
             ObjectClass::BoxedNumber(n) => Kind::Primitive(JsValue::Number(*n)),
             ObjectClass::BoxedString(s) => Kind::BoxedString(s.clone()),
+            ObjectClass::Url(_) => {
+                Kind::BoxedString(JsString::from_str(&url::host_string(&o.class).unwrap_or_default()))
+            }
             ObjectClass::Map(_) => Kind::Map,
             ObjectClass::Set(_) => Kind::Set,
             ObjectClass::Date(t) => Kind::Date(*t),

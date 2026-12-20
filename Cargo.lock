@@ -2620,6 +2620,7 @@ dependencies = [
  "serde",
  "serde_bytes",
  "strum",
+ "url",
 ]
 
 [[package]]
@@ -6054,6 +6055,7 @@ dependencies = [
  "idna",
  "percent-encoding",
  "serde",
+ "serde_derive",
 ]
 
 [[package]]

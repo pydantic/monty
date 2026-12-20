@@ -7,7 +7,7 @@ use std::fmt::Write;
 
 use super::{Vm, number::number_to_string};
 use crate::{
-    builtins::{date, regexp, text},
+    builtins::{date, regexp, text, url},
     error::RunResult,
     heap::{FunctionObject, HeapId, IterKind, JsObject, ObjectClass, PromiseState, PropertyKey, Slot},
     intern::{StaticAtom, WellKnownSymbol},
@@ -198,6 +198,8 @@ impl Vm<'_> {
                 false,
             ),
             ObjectClass::Module(_) => ("[Module: null prototype]".to_owned(), ["{", "}"], false, false),
+            ObjectClass::Url(_) => ("URL".to_owned(), ["{", "}"], false, false),
+            ObjectClass::SearchParams(_) => ("URLSearchParams".to_owned(), ["{", "}"], false, false),
             ObjectClass::Ordinary => (self.ordinary_prefix(id), ["{", "}"], false, false),
         };
         // a regexp or date without extra properties prints whole at any depth, like a primitive
@@ -230,6 +232,12 @@ impl Vm<'_> {
         self.format_buffer(id, &mut output);
         self.format_module(ctx, id, depth, &mut output)?;
         if let Some((_, entries)) = self.object(id).and_then(|o| text::inspect_entries(&o.class)) {
+            output.extend(entries);
+        }
+        if let Some(entries) = self
+            .object(id)
+            .and_then(|o| url::inspect_entries(self, &o.class, |s| format_string(s, 0)))
+        {
             output.extend(entries);
         }
         if is_array {
@@ -607,7 +615,11 @@ impl Vm<'_> {
         let entries = match &object.class {
             ObjectClass::Map(data) | ObjectClass::Set(data) => data.live,
             ObjectClass::TypedArray(view) => view.length,
-            ObjectClass::ArrayBuffer(_) | ObjectClass::TextEncoder | ObjectClass::TextDecoder { .. } => 1,
+            ObjectClass::ArrayBuffer(_)
+            | ObjectClass::TextEncoder
+            | ObjectClass::TextDecoder { .. }
+            | ObjectClass::Url(_) => 1,
+            ObjectClass::SearchParams(data) => data.pairs.len(),
             ObjectClass::Module(record) => self.export_names(record).len(),
             _ if is_array => object.elements.len(),
             _ => 0,

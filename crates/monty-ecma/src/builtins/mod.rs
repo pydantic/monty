@@ -26,6 +26,7 @@ pub(crate) mod regexp;
 mod string;
 pub(crate) mod text;
 pub(crate) mod typed_array;
+pub(crate) mod url;
 
 pub(crate) use regexp::regexp_error_message;
 use serde::{Deserialize, Serialize};
@@ -287,6 +288,52 @@ natives! {
     TextDecoderProtoEncoding => ("encoding", 0, false, text::decoder_encoding),
     TextDecoderProtoFatal => ("fatal", 0, false, text::decoder_fatal),
     TextDecoderProtoIgnoreBom => ("ignoreBOM", 0, false, text::decoder_ignore_bom),
+    // URL and URLSearchParams
+    Url => ("URL", 1, true, url::url_constructor),
+    UrlCanParse => ("canParse", 1, false, url::can_parse),
+    UrlParse => ("parse", 1, false, url::parse),
+    UrlProtoHref => ("href", 0, false, url::href),
+    UrlProtoSetHref => ("href", 1, false, url::set_href),
+    UrlProtoOrigin => ("origin", 0, false, url::origin),
+    UrlProtoProtocol => ("protocol", 0, false, url::protocol),
+    UrlProtoSetProtocol => ("protocol", 1, false, url::set_protocol),
+    UrlProtoUsername => ("username", 0, false, url::username),
+    UrlProtoSetUsername => ("username", 1, false, url::set_username),
+    UrlProtoPassword => ("password", 0, false, url::password),
+    UrlProtoSetPassword => ("password", 1, false, url::set_password),
+    UrlProtoHost => ("host", 0, false, url::host),
+    UrlProtoSetHost => ("host", 1, false, url::set_host),
+    UrlProtoHostname => ("hostname", 0, false, url::hostname),
+    UrlProtoSetHostname => ("hostname", 1, false, url::set_hostname),
+    UrlProtoPort => ("port", 0, false, url::port),
+    UrlProtoSetPort => ("port", 1, false, url::set_port),
+    UrlProtoPathname => ("pathname", 0, false, url::pathname),
+    UrlProtoSetPathname => ("pathname", 1, false, url::set_pathname),
+    UrlProtoSearch => ("search", 0, false, url::search),
+    UrlProtoSetSearch => ("search", 1, false, url::set_search),
+    UrlProtoSearchParams => ("searchParams", 0, false, url::search_params),
+    UrlProtoHash => ("hash", 0, false, url::hash),
+    UrlProtoSetHash => ("hash", 1, false, url::set_hash),
+    UrlProtoToString => ("toString", 0, false, url::url_to_string),
+    UrlProtoToJson => ("toJSON", 0, false, url::url_to_string),
+    UrlSearchParams => ("URLSearchParams", 0, true, url::search_params_constructor),
+    SearchParamsProtoAppend => ("append", 2, false, url::append),
+    SearchParamsProtoDelete => ("delete", 1, false, url::delete),
+    SearchParamsProtoGet => ("get", 1, false, url::get),
+    SearchParamsProtoGetAll => ("getAll", 1, false, url::get_all),
+    SearchParamsProtoHas => ("has", 1, false, url::has),
+    SearchParamsProtoSet => ("set", 2, false, url::set),
+    SearchParamsProtoSort => ("sort", 0, false, url::sort),
+    SearchParamsProtoForEach => ("forEach", 1, false, url::for_each),
+    SearchParamsProtoKeys => ("keys", 0, false, url::keys),
+    SearchParamsProtoValues => ("values", 0, false, url::values),
+    SearchParamsProtoEntries => ("entries", 0, false, url::entries),
+    SearchParamsProtoSize => ("size", 0, false, url::size),
+    SearchParamsProtoToString => ("toString", 0, false, url::params_to_string),
+    EncodeUriComponent => ("encodeURIComponent", 1, false, url::encode_uri_component),
+    EncodeUri => ("encodeURI", 1, false, url::encode_uri),
+    DecodeUriComponent => ("decodeURIComponent", 1, false, url::decode_uri_component),
+    DecodeUri => ("decodeURI", 1, false, url::decode_uri),
     SymbolFor => ("for", 1, false, number::symbol_for),
     SymbolKeyFor => ("keyFor", 1, false, number::symbol_key_for),
     SymbolProtoToString => ("toString", 0, false, number::symbol_to_string),
@@ -573,6 +620,7 @@ pub(crate) fn create_realm(vm: &mut Vm<'_>) {
     date::install(vm, global);
     typed_array::install(vm, global);
     text::install(vm, global);
+    url::install(vm, global);
     math::install(vm, global);
     json::install(vm, global);
     console::install(vm, global);

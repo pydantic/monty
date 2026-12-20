@@ -42,6 +42,8 @@ cyc.self = cyc;
 function strings(parts) { return parts; }
 const site = () => strings`a${1}b`;
 const first = site();
+const url = new URL('https://x.example/p?q=1');
+url.searchParams.append('r', '2');
 ";
 
 /// The host call the fixture is suspended on, with heap values in its arguments.
@@ -53,11 +55,11 @@ const FIXTURE_CHECK: &str = r"
   big, neg, f, s, xs.length, d.b[1], d[3], m.get('k').deep[0], st.has(2), u8[3], re.exec('xabb')[1],
   Symbol.keyFor(tag), Object.isFrozen(frozen), c.bump(), Counter.made, add5(1), gen.next().value,
   it.next().value, cyc.self.self.name, site() === first, answer,
+  (url.searchParams.set('q', '9'), url.href),
 ].join('|')
 ";
 
-const EXPECTED: &str =
-    "1152921504606847000|-7|3.5|héllo|6|3|int key|1|true|4|bb|fixture.tag|true|24|1|6|1|k|cyc|true|42";
+const EXPECTED: &str = "1152921504606847000|-7|3.5|héllo|6|3|int key|1|true|4|bb|fixture.tag|true|24|1|6|1|k|cyc|true|42|https://x.example/p?q=9&r=2";
 
 fn fixture_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/dump_v{DUMP_VERSION}.bin"))
