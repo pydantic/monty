@@ -103,24 +103,26 @@ See [importing host modules](../host-functions.md#importing-host-modules).
 
 ### Value conversion
 
-| Python              | JavaScript                                      |
-| ------------------- | ----------------------------------------------- |
-| `None`              | `null`                                          |
-| `bool`              | `boolean`                                       |
-| `int`               | `number` within ±2^53, otherwise `BigInt`       |
-| `float`             | `number`                                        |
-| `complex`           | `{ __monty_type__: 'Complex', real, imag }`     |
-| `decimal.Decimal`   | `{ __monty_type__: 'Decimal', value }`          |
-| `str`               | `string`                                        |
-| `bytes`             | `Buffer`                                        |
-| `list`              | `Array`                                         |
-| `tuple`             | `Array` with a non-enumerable `__tuple__: true` |
-| `dict`              | `Map`                                           |
-| `set` / `frozenset` | `Set`                                           |
-| `datetime` family   | marker objects carrying `__monty_type__`        |
-| builtin types       | `{ __monty_type__: 'Type', value }`             |
-| builtin functions   | `{ __monty_type__: 'BuiltinFunction', value }`  |
-| file handles        | `MontyFileHandle`                               |
+| Python               | JavaScript                                      |
+| -------------------- | ----------------------------------------------- |
+| `None`               | `null`                                          |
+| `bool`               | `boolean`                                       |
+| `int`                | `number` within ±2^53, otherwise `BigInt`       |
+| `float`              | `number`                                        |
+| `complex`            | `{ __monty_type__: 'Complex', real, imag }`     |
+| `decimal.Decimal`    | `{ __monty_type__: 'Decimal', value }`          |
+| `str`                | `string`                                        |
+| `bytes`              | `Buffer`                                        |
+| `list`               | `Array`                                         |
+| `tuple`              | `Array` with a non-enumerable `__tuple__: true` |
+| `dict`               | `Map`                                           |
+| `set` / `frozenset`  | `Set`                                           |
+| `datetime` family    | marker objects carrying `__monty_type__`        |
+| builtin types        | `{ __monty_type__: 'Type', value }`             |
+| builtin functions    | `{ __monty_type__: 'BuiltinFunction', value }`  |
+| file handles         | `MontyFileHandle`                               |
+| stat results (input) | `StatResult`                                    |
+| named tuples (input) | `MontyNamedTupleInput`                          |
 
 A `Decimal` marker's `value` is its exact canonical string (`'1.20'`, `'1E+5'`, `'NaN'`), never a `number`.
 That is `str(d)` under the default context; the exponent is always an uppercase `E`, whatever the context's `capitals`.

@@ -665,6 +665,12 @@ function prepareObject(value: object, store: InstanceStore): unknown {
   if (marker === 'Module') {
     throw new TypeError('raw Module markers are not accepted — supply the module through externalModules')
   }
+  if (marker === 'NamedTuple') {
+    const record = value as Record<string, unknown>
+    if (Array.isArray(record.values)) {
+      return namedTupleFrame(record)
+    }
+  }
   if (marker !== undefined) {
     return value
   }
@@ -734,6 +740,22 @@ function moduleFrame(module: HostModuleValue): Frame {
     put,
     () => marker,
   )
+}
+
+/** Opens a NamedTuple marker so nested values (such as ClassInstances) are walked. */
+function namedTupleFrame(record: Record<string, unknown>): Frame {
+  const rawValues = Array.from(record.values as unknown[])
+  const values = Array.from<unknown>({ length: rawValues.length })
+  const marker: Record<string, unknown> = {
+    __monty_type__: 'NamedTuple',
+    typeName: record.typeName,
+    fieldNames: record.fieldNames,
+    values,
+  }
+  const put = (index: number, walked: unknown): void => {
+    values[index] = walked
+  }
+  return new Frame(rawValues, put, () => marker)
 }
 
 /**
