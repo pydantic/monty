@@ -9,11 +9,14 @@
 //! - A *direct* function ([`Mode::Direct`]) is a whole Python function with unboxed arguments,
 //!   called from other native code. It has no exits. Anything it cannot do returns a "bail"
 //!   status, every native caller passes that on, and the outermost region exits *before* the
-//!   call. That is sound because direct functions write nothing but their own locals.
+//!   call. That is sound because direct functions write nothing but their own locals: an
+//!   instruction that would change a list or dict rejects the whole direct function.
 //!
 //! The function the VM calls has the signature `extern "C" fn(scratch: *mut i64) -> i64`.
-//! `scratch` is the only memory native code touches (see [`Compiled`] for the layout), and the
-//! result is an index into [`Compiled::exits`].
+//! Generated code itself loads and stores only in `scratch` (see [`Compiled`] for the layout);
+//! every other read or write is made by a helper it calls: the functions in this module, which
+//! read strings and fill the call's [`Arena`], and the VM's [`Helpers`], which read and change
+//! lists and dicts. The result is an index into [`Compiled::exits`].
 
 #![expect(unsafe_code)]
 
@@ -21,7 +24,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     mem,
     rc::Rc,
-    slice,
+    slice, str,
     sync::OnceLock,
 };
 
@@ -44,8 +47,13 @@ use super::{POLL_INTERVAL, SlotRef, Ty};
 use crate::{
     bytecode::{Code, Opcode},
     function::ExactPositionalCall,
-    intern::{FunctionId, Interns, StringId},
-    types::Dict,
+    heap::HeapId,
+    intern::{CompileInterns, FunctionId, Interns, StaticStrings, StringId},
+    types::{
+        Dict, Type as PyType,
+        str::native::{split, strip},
+        r#type::native_int_from_str,
+    },
     value::Value,
 };
 
@@ -85,8 +93,10 @@ pub(crate) enum Observed {
     BuiltinLen,
     /// An unbound global whose name is the builtin `ord`.
     BuiltinOrd,
-    /// A list or tuple, with the type of its first item if native code can hold that.
+    /// A tuple, with the type of its first item if native code can hold that.
     Sequence(Option<Ty>),
+    /// A list, likewise.
+    List(Option<Ty>),
     /// A dict, with the type of its first value if native code can hold that.
     Dict(Option<Ty>),
     /// Unassigned, or a value native code has no representation for.
@@ -105,10 +115,11 @@ pub(crate) enum SlotKind {
     /// A global that must still be unbound, so its name means the builtin.
     Unbound,
     /// Must hold a list or tuple. Its scratch words are the address and count of its items,
-    /// which native code reads through [`seq_item`] and never writes.
+    /// which native code reads through [`seq_item`]. A region may append to a list, after
+    /// which the VM rewrites both words.
     Sequence,
-    /// Must hold a dict. Its scratch words are the address of the `Dict` and its length; native
-    /// code reads it through [`dict_item`] and [`dict_contains`] and never writes.
+    /// Must hold a dict. Its scratch words are the address of the `Dict` and its length. Native
+    /// code reads it through helpers, and a region may store entries the same way.
     Dict,
 }
 
@@ -126,6 +137,7 @@ pub(crate) enum Iterating {
 
 /// A variable of a compiled unit and how the VM moves it in and out of `scratch`.
 #[derive(Debug, Clone, Copy)]
+#[expect(clippy::struct_excessive_bools, reason = "independent facts about one slot")]
 pub(crate) struct SlotInfo {
     pub slot: SlotRef,
     pub kind: SlotKind,
@@ -137,6 +149,8 @@ pub(crate) struct SlotInfo {
     pinned: bool,
     /// For a sequence: the item type its subscripts are compiled for.
     elem: Option<Ty>,
+    /// A sequence that must be a list, because native code calls a list method on it.
+    pub list: bool,
 }
 
 /// An operand-stack value the VM rebuilds when native code leaves.
@@ -164,6 +178,12 @@ pub(crate) enum Materialize {
     Dynamic,
     /// The address and length of ASCII bytes the VM copies into a new string.
     Str,
+    /// The target `PrepareCallAttr` pushes for this method of the value pushed just before.
+    Method(StringId),
+    /// The address and count of string pairs the VM copies into a new list of strings.
+    Strs,
+    /// As `Strs`, for the rest of a list being iterated: the VM pushes an iterator over it.
+    StrsIter,
 }
 
 /// Where native code leaves and what the VM must push before resuming there.
@@ -193,6 +213,116 @@ pub(crate) struct Request<'a> {
     /// The iterator on top of the operand stack.
     pub iterator: Iterating,
     pub observe: &'a dyn Fn(Query) -> Observed,
+    pub helpers: &'a Helpers,
+}
+
+/// Addresses of the VM's `extern "C"` helpers, each taking the scratch pointer first.
+///
+/// They are the only native calls that change the heap, and only regions make them: a direct
+/// function must be able to bail having changed nothing.
+pub(crate) struct Helpers {
+    /// `(scratch, slot, tag, bits, len) -> status`: appends a value to the list in a slot.
+    pub list_append: extern "C" fn(*mut i64, i64, i64, i64, i64) -> i64,
+    /// `(scratch, items, len, index) -> tag`: [`seq_item`] for a sequence of strings; the
+    /// address and length go to `TEMP` and `TEMP_LEN`.
+    pub seq_str_item: extern "C" fn(*mut i64, *const Value, i64, i64) -> i64,
+    /// `(scratch, slot, key tag, key bits, key len) -> tag`: looks an int or string key up in
+    /// the dict in a slot. -1 leaves it to the interpreter, -2 is a missing key and -3 a
+    /// value native code cannot hold.
+    pub dict_lookup: extern "C" fn(*mut i64, i64, i64, i64, i64) -> i64,
+    /// `(scratch, slot, key tag, bits, len, value tag, bits, len) -> status`: `dict[key] = value`.
+    pub dict_store: extern "C" fn(*mut i64, i64, i64, i64, i64, i64, i64, i64) -> i64,
+}
+
+/// Most bytes one native call may hold in strings and string lists it built.
+const ARENA_LIMIT: usize = 1 << 20;
+
+/// The strings and string lists native code builds during one [`Compiled::run`].
+///
+/// Native code holds their addresses, so a block never moves or is freed before the arena is
+/// dropped, which the VM does after copying what the exit kept. Once [`ARENA_LIMIT`] is
+/// reached allocation fails and native code leaves, which bounds this untracked memory.
+#[derive(Default)]
+pub(crate) struct Arena {
+    blocks: Vec<Box<[u64]>>,
+    bytes: usize,
+    /// Whole strings lent to native code, so one that leaves again is the same object.
+    lent: Vec<((i64, i64), Lent)>,
+    /// `lent[..indexed]` by address and length, built when the first string leaves.
+    index: HashMap<(i64, i64), Lent>,
+    indexed: usize,
+    /// Values a helper replaced, kept alive because native code may hold their bytes.
+    replaced: Vec<Value>,
+}
+
+impl Arena {
+    /// Records that the bytes at `address` are the whole of `string`; `false` when full.
+    pub(crate) fn lend(&mut self, address: i64, len: i64, string: Lent) -> bool {
+        let total = self.bytes + size_of::<((i64, i64), Lent)>();
+        let room = total <= ARENA_LIMIT;
+        if room {
+            self.bytes = total;
+            self.lent.push(((address, len), string));
+        }
+        room
+    }
+
+    /// The string whose whole contents are these bytes, if native code was lent it.
+    pub(crate) fn lent(&mut self, address: i64, len: i64) -> Option<Lent> {
+        self.index.extend(self.lent[self.indexed..].iter().copied());
+        self.indexed = self.lent.len();
+        self.index.get(&(address, len)).copied()
+    }
+
+    /// Keeps a value a helper took out of a container alive until the VM drops it.
+    pub(crate) fn keep(&mut self, value: Value) {
+        self.replaced.push(value);
+    }
+
+    /// The values [`Self::keep`] holds, for the VM to drop once native code has returned.
+    pub(crate) fn take_replaced(&mut self) -> Vec<Value> {
+        mem::take(&mut self.replaced)
+    }
+
+    /// Zeroed storage for `len` bytes, aligned for `i64`; `None` when the arena is full.
+    pub(crate) fn alloc(&mut self, len: usize) -> Option<&mut [u8]> {
+        let total = self.bytes.checked_add(len).filter(|total| *total <= ARENA_LIMIT)?;
+        let mut block = vec![0u64; len.div_ceil(8).max(1)].into_boxed_slice();
+        let start = block.as_mut_ptr().cast::<u8>();
+        self.blocks.push(block);
+        self.bytes = total;
+        // SAFETY: the block holds at least `len` bytes and its storage does not move when the
+        // box does; the borrow of `self` keeps it from being freed.
+        Some(unsafe { slice::from_raw_parts_mut(start, len) })
+    }
+
+    /// Copies `parts` end to end into new storage and returns its address, or 0 when full.
+    fn copy(&mut self, parts: &[&[u8]]) -> i64 {
+        let len = parts.iter().map(|part| part.len()).sum();
+        match self.alloc(len) {
+            Some(block) => {
+                let mut at = 0;
+                for part in parts {
+                    block[at..at + part.len()].copy_from_slice(part);
+                    at += part.len();
+                }
+                address_of(block.as_ptr())
+            }
+            None => 0,
+        }
+    }
+}
+
+/// A string a container lent to native code, which has an identity a copy would lose.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Lent {
+    Heap(HeapId),
+    Intern(StringId),
+}
+
+/// An address as native code holds it.
+fn address_of<T>(pointer: *const T) -> i64 {
+    pointer.expose_provenance().cast_signed() as i64
 }
 
 /// Native code for one `TryNative` instruction, with the layout the VM needs to call it.
@@ -246,7 +376,15 @@ impl Compiled {
     pub(crate) const DEPTH_LIMIT: usize = 6;
     /// Where [`seq_item`] writes the item it read.
     pub(crate) const TEMP: usize = 7;
-    pub(crate) const EXIT_STACK: usize = 8;
+    /// A second result word: the length of a string a helper returned.
+    pub(crate) const TEMP_LEN: usize = 8;
+    /// Address of the `VM`, for the helpers in [`Helpers`].
+    pub(crate) const VM: usize = 9;
+    /// Address of this `Compiled`, for the same helpers.
+    pub(crate) const UNIT: usize = 10;
+    /// Address of the [`Arena`] holding strings native code built.
+    pub(crate) const ARENA: usize = 11;
+    pub(crate) const EXIT_STACK: usize = 12;
     pub(crate) const EXIT_WORDS: usize = 24;
     pub(crate) const SLOTS: usize = Self::EXIT_STACK + Self::EXIT_WORDS;
     /// The exit a function entry takes when its body bailed, having changed nothing.
@@ -267,10 +405,10 @@ impl Compiled {
     pub(crate) fn run(&self, scratch: &mut [i64]) -> usize {
         assert!(scratch.len() >= self.scratch_len(), "jit scratch too small");
         // SAFETY: `func` was generated by this module, whose only memory accesses are loads and
-        // stores at constant offsets below `scratch_len()` words from this pointer, and whose
-        // only calls out of generated code are `poll`, given the tracker address the VM stored in
-        // `scratch[TRACKER]`, and `seq_item`, given item addresses and counts the VM stored in
-        // `scratch`; the VM keeps both valid by not touching the heap until this returns.
+        // stores at constant offsets below `scratch_len()` words from this pointer. Everything
+        // else is a call to a helper, given addresses the VM stored in `scratch` or that an
+        // earlier helper returned. The VM touches the heap only inside its own helpers, which
+        // rewrite the container words they invalidate before returning.
         let exit = unsafe { (self.func)(scratch.as_mut_ptr()) };
         usize::try_from(exit).expect("jit returned a negative exit index")
     }
@@ -371,6 +509,108 @@ extern "C" fn str_contains(needle: *const u8, needle_len: i64, haystack: *const 
     i64::from(found)
 }
 
+/// `a + b` for two ASCII strings: the address of the result in the arena, or 0 when it is full.
+extern "C" fn str_concat(arena: *mut Arena, a: *const u8, a_len: i64, b: *const u8, b_len: i64) -> i64 {
+    // SAFETY: `arena` is `scratch[ARENA]`, which the VM set to an arena it does not touch
+    // during the call; the strings are as in `str_cmp`.
+    let (arena, a, b) = unsafe { (&mut *arena, borrowed_bytes(a, a_len), borrowed_bytes(b, b_len)) };
+    arena.copy(&[a, b])
+}
+
+/// `str.lower()` for an ASCII string: the address of the result in the arena, or 0 when it is
+/// full. It is always a copy, as the method always returns a new string.
+extern "C" fn str_lower(arena: *mut Arena, text: *const u8, len: i64) -> i64 {
+    // SAFETY: as in `str_concat`.
+    let (arena, bytes) = unsafe { (&mut *arena, borrowed_bytes(text, len)) };
+    match arena.alloc(bytes.len()) {
+        Some(block) => {
+            block.copy_from_slice(bytes);
+            block.make_ascii_lowercase();
+            address_of(block.as_ptr())
+        }
+        None => 0,
+    }
+}
+
+/// `str.strip()` for an ASCII string: returns the new length and writes the new address to `out`.
+extern "C" fn str_strip(text: *const u8, len: i64, out: *mut i64) -> i64 {
+    // SAFETY: as in `str_cmp`; `out` is the address of `scratch[TEMP]`.
+    unsafe {
+        let stripped = strip(borrowed_str(text, len));
+        *out = address_of(stripped.as_ptr());
+        i64::try_from(stripped.len()).unwrap_or(0)
+    }
+}
+
+/// `text.startswith(affix)`, or `endswith` when `end` is non-zero, as 1 or 0.
+extern "C" fn str_affix(text: *const u8, len: i64, affix: *const u8, affix_len: i64, end: i64) -> i64 {
+    // SAFETY: as in `str_cmp`.
+    let (text, affix) = unsafe { (borrowed_bytes(text, len), borrowed_bytes(affix, affix_len)) };
+    i64::from(if end == 0 {
+        text.starts_with(affix)
+    } else {
+        text.ends_with(affix)
+    })
+}
+
+/// `int(text)` for an ASCII string: writes the value to `out` and returns 0, or returns -1
+/// when the interpreter must convert it or raise.
+extern "C" fn str_to_int(text: *const u8, len: i64, out: *mut i64) -> i64 {
+    // SAFETY: as in `str_strip`.
+    match native_int_from_str(unsafe { borrowed_str(text, len) }) {
+        Some(value) => {
+            // SAFETY: as in `str_strip`.
+            unsafe { *out = value };
+            0
+        }
+        None => -1,
+    }
+}
+
+/// `text.split(sep)`, or `text.split()` when `sep_len` is negative: writes the address of the
+/// parts' `(address, length)` pairs to `out` and returns their count. The parts borrow from
+/// `text`. Returns -1 for an empty separator or a full arena.
+extern "C" fn str_split(
+    arena: *mut Arena,
+    text: *const u8,
+    len: i64,
+    sep: *const u8,
+    sep_len: i64,
+    out: *mut i64,
+) -> i64 {
+    // SAFETY: as in `str_concat`.
+    let (arena, text) = unsafe { (&mut *arena, borrowed_str(text, len)) };
+    // SAFETY: as in `str_cmp`.
+    let sep = (sep_len >= 0).then(|| unsafe { borrowed_str(sep, sep_len) });
+    if sep == Some("") {
+        return -1;
+    }
+    let mut count = 0usize;
+    split(text, sep, |_| count += 1);
+    let Some(block) = arena.alloc(count * 16) else {
+        return -1;
+    };
+    let mut pairs = block.as_chunks_mut::<16>().0.iter_mut();
+    split(text, sep, |part| {
+        if let Some(pair) = pairs.next() {
+            pair[..8].copy_from_slice(&address_of(part.as_ptr()).to_ne_bytes());
+            pair[8..].copy_from_slice(&i64::try_from(part.len()).unwrap_or(0).to_ne_bytes());
+        }
+    });
+    // SAFETY: `out` is the address of `scratch[TEMP]`.
+    unsafe { *out = address_of(block.as_ptr()) };
+    i64::try_from(count).unwrap_or(-1)
+}
+
+/// The text native code holds for a string, which is always ASCII.
+///
+/// # Safety
+/// As [`borrowed_bytes`], and the bytes must be ASCII.
+unsafe fn borrowed_str<'a>(ptr: *const u8, len: i64) -> &'a str {
+    // SAFETY: the caller's contract; ASCII is valid UTF-8.
+    unsafe { str::from_utf8_unchecked(borrowed_bytes(ptr, len)) }
+}
+
 /// The bytes native code holds for a string.
 ///
 /// # Safety
@@ -391,6 +631,7 @@ fn type_bit(ty: Ty) -> u8 {
         Ty::Bool => 4,
         Ty::None => 8,
         Ty::Str => 16,
+        Ty::Strs => 32,
     }
 }
 
@@ -409,6 +650,7 @@ pub(crate) fn type_tag(ty: Ty) -> i64 {
         Ty::Bool => 2,
         Ty::None => 3,
         Ty::Str => 4,
+        Ty::Strs => 5,
     }
 }
 
@@ -434,8 +676,8 @@ fn host_isa() -> Result<OwnedTargetIsa, Reject> {
 
 /// Whether the bytecode alone allows native code for it: a loop needs a path back to its
 /// header made of instructions the translator knows, a function a call or a loop.
-pub(crate) fn worth_compiling(code: &Code, header: usize, kind: Kind) -> bool {
-    Cfg::discover(Bytecode::of(code), header, None).is_ok_and(|cfg| match kind {
+pub(crate) fn worth_compiling(code: &Code, interns: &Interns, header: usize, kind: Kind) -> bool {
+    Cfg::discover(Bytecode::of(code, interns), header, None).is_ok_and(|cfg| match kind {
         Kind::Loop => cfg.loops_to_header,
         Kind::Function(_) => cfg.calls_or_loops,
     })
@@ -443,8 +685,39 @@ pub(crate) fn worth_compiling(code: &Code, header: usize, kind: Kind) -> bool {
 
 /// Whether a loop the bytecode compiler has emitted all but the closing jump of can run an
 /// iteration natively. `bytes` ends where that jump will go and `header` is its `TryNative`.
-pub(crate) fn loop_can_run_natively(bytes: &[u8], constants: &[Value], header: usize) -> bool {
-    Cfg::discover(Bytecode { bytes, constants }, header, Some(bytes.len())).is_ok_and(|cfg| cfg.loops_to_header)
+pub(crate) fn loop_can_run_natively(bytes: &[u8], constants: &[Value], names: &dyn Names, header: usize) -> bool {
+    let code = Bytecode {
+        bytes,
+        constants,
+        names,
+    };
+    Cfg::discover(code, header, Some(bytes.len())).is_ok_and(|cfg| cfg.loops_to_header)
+}
+
+/// Looks up the text of a string ID, in a finished intern table or one still compiling.
+pub(crate) trait Names {
+    fn name(&self, id: StringId) -> &str;
+}
+
+impl Names for Interns {
+    fn name(&self, id: StringId) -> &str {
+        self.get_str(id)
+    }
+}
+
+impl Names for CompileInterns<'_> {
+    fn name(&self, id: StringId) -> &str {
+        self.get_str(id)
+    }
+}
+
+/// Whether native code can call a method of this name on some receiver. Any other method call
+/// is an instruction the translator does not know, so a loop that needs it keeps no hook.
+fn native_method(name: &str) -> bool {
+    matches!(
+        name,
+        "append" | "get" | "strip" | "lower" | "split" | "startswith" | "endswith"
+    )
 }
 
 /// The instructions and constants of a code object, finished or still being built.
@@ -452,13 +725,15 @@ pub(crate) fn loop_can_run_natively(bytes: &[u8], constants: &[Value], header: u
 struct Bytecode<'a> {
     bytes: &'a [u8],
     constants: &'a [Value],
+    names: &'a dyn Names,
 }
 
 impl<'a> Bytecode<'a> {
-    fn of(code: &'a Code) -> Self {
+    fn of(code: &'a Code, names: &'a Interns) -> Self {
         Self {
             bytes: code.bytecode(),
             constants: code.constants(),
+            names,
         }
     }
 }
@@ -584,6 +859,16 @@ enum Ins {
     Len,
     /// `ord()` of the value on top of the stack.
     Ord,
+    /// `PrepareCallAttr`: the method name.
+    Method(StringId),
+    /// `CallPreparedAttr` with this many positional arguments and no keywords.
+    CallMethod(usize),
+    /// `CallAttr`: the method name and how many positional arguments follow the receiver.
+    CallAttr(StringId, usize),
+    /// `int()` of the value on top of the stack.
+    IntOf,
+    /// `StoreSubscr`: the value, the container, then the key on top.
+    StoreSubscript,
     Binary(Binary),
     Compare(Compare),
     Not,
@@ -670,6 +955,20 @@ fn decode(code: Bytecode<'_>, ip: usize) -> (Ins, usize) {
         Opcode::CallBuiltinFunction if (u8_at(ip + 1), u8_at(ip + 2)) == (BuiltinsFunctions::Len as u8, 1) => {
             (Ins::Len, ip + 3)
         }
+        Opcode::CallAttr if native_method(code.names.name(StringId::from_index(u16_at(ip + 1)))) => (
+            Ins::CallAttr(StringId::from_index(u16_at(ip + 1)), usize::from(u8_at(ip + 3))),
+            ip + 4,
+        ),
+        Opcode::PrepareCallAttr if native_method(code.names.name(StringId::from_index(u16_at(ip + 1)))) => {
+            (Ins::Method(StringId::from_index(u16_at(ip + 1))), ip + 3)
+        }
+        Opcode::CallPreparedAttr if u8_at(ip + 4) == 0 => (Ins::CallMethod(usize::from(u8_at(ip + 3))), ip + 5),
+        Opcode::CallBuiltinType
+            if PyType::callable_from_u8(u8_at(ip + 1)) == Some(PyType::Int) && u8_at(ip + 2) == 1 =>
+        {
+            (Ins::IntOf, ip + 3)
+        }
+        Opcode::StoreSubscr => (Ins::StoreSubscript, ip + 1),
         Opcode::ReturnValue => (Ins::Return, ip + 1),
         Opcode::BinaryAdd | Opcode::InplaceAdd => (Ins::Binary(Binary::Add), ip + 1),
         Opcode::BinarySub | Opcode::InplaceSub => (Ins::Binary(Binary::Sub), ip + 1),
@@ -765,6 +1064,12 @@ impl Cfg {
             };
             unwritten.insert(ip, mask);
             let (ins, next) = decode(code, ip);
+            if ins == Ins::Unsupported && super::debug_enabled() {
+                eprintln!(
+                    "jit: unsupported at {ip}: {:?}",
+                    code.bytes.get(ip).and_then(|byte| Opcode::from_repr(*byte))
+                );
+            }
             cfg.instructions.insert(ip, (ins, next));
             if cfg.instructions.len() > MAX_INSTRUCTIONS {
                 return Err("too many instructions");
@@ -823,6 +1128,20 @@ enum Callee {
     Ord,
 }
 
+/// A method native code can call on a value it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Method {
+    /// `list.append`.
+    Append,
+    /// `dict.get`.
+    Get,
+    Strip,
+    Lower,
+    Split,
+    Startswith,
+    Endswith,
+}
+
 /// An operand-stack entry during translation.
 #[derive(Debug, Clone)]
 enum StackValue {
@@ -843,14 +1162,26 @@ enum StackValue {
     },
     /// The callee of a call being assembled, loaded from this global slot.
     Callable(Callee, u16),
+    /// The target of a method call being assembled; the receiver is the entry below.
+    Method(Method, StringId),
     /// A tuple that exists only as its items.
     Tuple(Rc<[Self]>),
     /// The list or tuple in this entry of the unit's slots.
     Sequence(usize),
-    /// ASCII bytes borrowed from a string the interpreter keeps alive.
+    /// ASCII bytes borrowed from a string the interpreter keeps alive, or in the call's arena.
     Str {
         ptr: Ssa,
         len: Ssa,
+    },
+    /// A list of strings native code built: `count` `(address, length)` pairs at `ptr`.
+    Strs {
+        ptr: Ssa,
+        count: Ssa,
+    },
+    /// An iterator over such a list: the address of the next pair and how many are left.
+    StrsIter {
+        next: Ssa,
+        remaining: Ssa,
     },
     /// The result of a function with several return types: one of the types in the `types`
     /// set, with its [`type_tag`] and its value as 64 bits.
@@ -861,6 +1192,13 @@ enum StackValue {
     },
 }
 
+impl StackValue {
+    /// Whether this is a value native code can copy, reorder and put in a tuple.
+    fn is_plain(&self) -> bool {
+        matches!(self, Self::Value(..) | Self::Str { .. } | Self::Strs { .. })
+    }
+}
+
 /// The shape of an operand-stack entry, which every predecessor of a block must agree on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StackTy {
@@ -868,9 +1206,12 @@ enum StackTy {
     Value(Ty),
     RangeIter,
     Callable(Callee, u16),
+    Method(Method, StringId),
     Sequence(usize),
     Dynamic(u8),
     Str,
+    Strs,
+    StrsIter,
 }
 
 /// How a variable is held in native code.
@@ -958,7 +1299,7 @@ impl<'a> Unit<'a> {
 
     /// Explores the request's bytecode and rejects what cannot pay for a Cranelift compile.
     fn discover(request: &Request<'_>) -> Result<Cfg, Reject> {
-        let cfg = Cfg::discover(Bytecode::of(request.code), request.header, None)?;
+        let cfg = Cfg::discover(Bytecode::of(request.code, request.interns), request.header, None)?;
         if super::debug_enabled() {
             eprintln!(
                 "jit: {:?} at {}: slots {:?}, live-in {:#b}",
@@ -1025,12 +1366,14 @@ impl<'a> Unit<'a> {
         for (index, slot) in cfg.slots.iter().enumerate() {
             // Only a typed live-in variable is known at entry; the rest take their first store's type.
             let live_in = cfg.live_in & (1 << index) != 0;
-            let (kind, elem) = match observe(Query::Slot(*slot)) {
+            let observed = observe(Query::Slot(*slot));
+            let (kind, elem) = match observed {
                 Observed::Typed(ty) if live_in => (SlotKind::Typed(ty), None),
-                Observed::Sequence(elem) if live_in => (SlotKind::Sequence, elem),
+                Observed::Sequence(elem) | Observed::List(elem) if live_in => (SlotKind::Sequence, elem),
                 Observed::Dict(elem) if live_in => (SlotKind::Dict, elem),
                 _ => (SlotKind::Pending, None),
             };
+            let list = matches!(observed, Observed::List(_));
             self.slots.push(SlotInfo {
                 slot: *slot,
                 kind,
@@ -1038,6 +1381,7 @@ impl<'a> Unit<'a> {
                 stored: false,
                 pinned: false,
                 elem,
+                list: live_in && list,
             });
         }
         self.region_slots = cfg.slots.len();
@@ -1083,6 +1427,7 @@ impl<'a> Unit<'a> {
                 stored: false,
                 pinned: false,
                 elem: None,
+                list: false,
             });
         }
         let direct = self.direct(function, &types)?;
@@ -1153,7 +1498,7 @@ impl<'a> Unit<'a> {
         if python.exact_positional_call() != Some(ExactPositionalCall::Sync(types.len())) {
             return Err("call needs argument binding");
         }
-        let cfg = Cfg::discover(Bytecode::of(&python.code), 0, None)?;
+        let cfg = Cfg::discover(Bytecode::of(&python.code, self.request.interns), 0, None)?;
         // A recursive call is translated before the function's returns: guess, and retry the
         // whole unit if a return disagrees.
         let ret = self.hints.returns.get(&key).copied().unwrap_or(type_bit(Ty::Int));
@@ -1215,6 +1560,7 @@ impl<'a> Unit<'a> {
                 stored: false,
                 pinned: pin,
                 elem: None,
+                list: false,
             });
             Some(self.slots.len() - 1)
         }
@@ -1484,12 +1830,25 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                     stack.push(match *ty {
                         StackTy::Iter => StackValue::Iter,
                         StackTy::Sequence(index) => StackValue::Sequence(index),
-                        StackTy::Str => {
-                            let [ptr, len] = [1, 2].map(|role| {
+                        StackTy::Str | StackTy::Strs | StackTy::StrsIter => {
+                            let [first, second] = [1, 2].map(|role| {
                                 let var = self.stack_var(depth, role, I64);
                                 self.fb.use_var(var)
                             });
-                            StackValue::Str { ptr, len }
+                            match *ty {
+                                StackTy::Str => StackValue::Str {
+                                    ptr: first,
+                                    len: second,
+                                },
+                                StackTy::Strs => StackValue::Strs {
+                                    ptr: first,
+                                    count: second,
+                                },
+                                _ => StackValue::StrsIter {
+                                    next: first,
+                                    remaining: second,
+                                },
+                            }
                         }
                         StackTy::Dynamic(types) => {
                             let [tag, bits] = [1, 2].map(|role| {
@@ -1499,6 +1858,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                             StackValue::Dynamic { types, tag, bits }
                         }
                         StackTy::Callable(callee, slot) => StackValue::Callable(callee, slot),
+                        StackTy::Method(method, name) => StackValue::Method(method, name),
                         StackTy::Value(ty) => {
                             let var = self.stack_var(depth, 0, cranelift_type(ty));
                             StackValue::Value(ty, self.fb.use_var(var))
@@ -1525,8 +1885,8 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
         let operands = match ins {
             Ins::Dup | Ins::Store(_) | Ins::Neg | Ins::Pos | Ins::Invert => 1,
             Ins::Rot2 | Ins::Binary(_) | Ins::Subscript => 2,
-            Ins::Rot3 => 3,
-            Ins::Call(count) | Ins::BuildTuple(count) => count,
+            Ins::Rot3 | Ins::StoreSubscript => 3,
+            Ins::Call(count) | Ins::BuildTuple(count) | Ins::CallMethod(count) | Ins::CallAttr(_, count) => count,
             _ => 0,
         };
         if !self.narrow(operands)? {
@@ -1547,17 +1907,14 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                 }
             },
             Ins::Dup => match self.top()? {
-                top @ (StackValue::Value(..) | StackValue::Str { .. }) => self.push(top),
+                top if top.is_plain() => self.push(top),
                 _ => self.leave()?,
             },
             Ins::Rot2 | Ins::Rot3 => {
                 let count = if ins == Ins::Rot2 { 2 } else { 3 };
                 let stack = self.live()?;
                 let start = stack.len().checked_sub(count).ok_or("stack underflow")?;
-                if stack[start..]
-                    .iter()
-                    .all(|value| matches!(value, StackValue::Value(..) | StackValue::Str { .. }))
-                {
+                if stack[start..].iter().all(StackValue::is_plain) {
                     stack[start..].rotate_right(1);
                 } else {
                     self.leave()?;
@@ -1590,13 +1947,13 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             Ins::Store(slot) => self.store(slot)?,
             Ins::Callable(slot, name) => self.callable(slot, name)?,
             Ins::Call(args) => self.call(args)?,
+            Ins::Method(name) => self.method(name)?,
+            Ins::CallMethod(args) => self.call_method(args)?,
+            Ins::CallAttr(name, args) => self.call_attr(name, args)?,
             Ins::BuildTuple(count) => {
                 let stack = self.live()?;
                 let start = stack.len().checked_sub(count).ok_or("stack underflow")?;
-                if stack[start..]
-                    .iter()
-                    .all(|value| matches!(value, StackValue::Value(..) | StackValue::Str { .. }))
-                {
+                if stack[start..].iter().all(StackValue::is_plain) {
                     let items: Rc<[StackValue]> = stack.drain(start..).collect();
                     self.push(StackValue::Tuple(items));
                 } else {
@@ -1629,12 +1986,14 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                     let len = load_word(&mut self.fb, self.scratch, Ty::Int, Compiled::slot_word(index) + 1);
                     self.push(StackValue::Value(Ty::Int, len));
                 }
-                StackValue::Str { len, .. } => {
+                StackValue::Str { len, .. } | StackValue::Strs { count: len, .. } => {
                     self.pop()?;
                     self.push(StackValue::Value(Ty::Int, len));
                 }
                 _ => self.leave()?,
             },
+            Ins::IntOf => self.int_of()?,
+            Ins::StoreSubscript => self.store_subscript()?,
             Ins::Return => self.return_value()?,
             Ins::Binary(op) => self.binary(op)?,
             Ins::Compare(op) => self.compare(op)?,
@@ -1710,7 +2069,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                     }
                     None => self.leave(),
                 },
-                observed @ (Observed::Sequence(elem) | Observed::Dict(elem)) => {
+                observed @ (Observed::Sequence(elem) | Observed::List(elem) | Observed::Dict(elem)) => {
                     let kind = if matches!(observed, Observed::Dict(_)) {
                         SlotKind::Dict
                     } else {
@@ -1719,6 +2078,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                     match self.unit.guarded_global(global, kind, true) {
                         Some(index) => {
                             self.unit.slots[index].elem = elem;
+                            self.unit.slots[index].list = matches!(observed, Observed::List(_));
                             self.push(StackValue::Sequence(index));
                             Ok(())
                         }
@@ -1740,12 +2100,16 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                     self.assigned_here.insert(slot);
                 }
                 let value = self.fb.use_var(var.value);
-                match var.extra {
-                    Some(extra) => {
+                match (var.extra, var.ty) {
+                    (Some(extra), Ty::Strs) => {
+                        let count = self.fb.use_var(extra);
+                        self.push(StackValue::Strs { ptr: value, count });
+                    }
+                    (Some(extra), _) => {
                         let len = self.fb.use_var(extra);
                         self.push(StackValue::Str { ptr: value, len });
                     }
-                    None => self.push(StackValue::Value(var.ty, value)),
+                    (None, _) => self.push(StackValue::Value(var.ty, value)),
                 }
                 Ok(())
             }
@@ -1757,6 +2121,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
         let (ty, value, len) = match self.top()? {
             StackValue::Value(ty, value) => (ty, value, None),
             StackValue::Str { ptr, len } => (Ty::Str, ptr, Some(len)),
+            StackValue::Strs { ptr, count } => (Ty::Strs, ptr, Some(count)),
             _ => return self.leave(),
         };
         // Where a region's slot lives in `scratch`; a direct function's locals are registers only.
@@ -1858,6 +2223,12 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             self.push(StackValue::Value(Ty::Int, result));
             return Ok(());
         }
+        if let (Callee::Len, [StackValue::Strs { count, .. }]) = (callee, &stack[start + 1..]) {
+            let count = *count;
+            self.live()?.truncate(start);
+            self.push(StackValue::Value(Ty::Int, count));
+            return Ok(());
+        }
         if let (Callee::Len, [StackValue::Sequence(index)]) = (callee, &stack[start + 1..]) {
             let word = Compiled::slot_word(*index) + 1;
             let len = load_word(&mut self.fb, self.scratch, Ty::Int, word);
@@ -1923,6 +2294,354 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
         Ok(())
     }
 
+    /// `PrepareCallAttr`: push the method if native code can call it on the receiver.
+    fn method(&mut self, name: StringId) -> Result<(), Reject> {
+        let receiver = self.top()?;
+        match self.resolve_method(name, &receiver)? {
+            Some(method) => {
+                self.push(StackValue::Method(method, name));
+                Ok(())
+            }
+            None => self.leave(),
+        }
+    }
+
+    /// The method `name` of `receiver`, if native code can call it.
+    fn resolve_method(&mut self, name: StringId, receiver: &StackValue) -> Result<Option<Method>, Reject> {
+        let method = match (self.unit.request.interns.static_string(name), receiver.clone()) {
+            (Some(StaticStrings::Append), StackValue::Sequence(slot)) if self.unit.slots[slot].list => {
+                if matches!(self.mode, Mode::Direct { .. }) {
+                    return Err("a direct function cannot change a list");
+                }
+                Method::Append
+            }
+            (Some(StaticStrings::Get), StackValue::Sequence(slot)) if self.unit.slots[slot].kind == SlotKind::Dict => {
+                Method::Get
+            }
+            (Some(StaticStrings::Strip), StackValue::Str { .. }) => Method::Strip,
+            (Some(StaticStrings::Lower), StackValue::Str { .. }) => Method::Lower,
+            (Some(StaticStrings::Split), StackValue::Str { .. }) => Method::Split,
+            (Some(StaticStrings::Startswith), StackValue::Str { .. }) => Method::Startswith,
+            (Some(StaticStrings::Endswith), StackValue::Str { .. }) => Method::Endswith,
+            _ => return Ok(None),
+        };
+        Ok(Some(method))
+    }
+
+    /// `CallAttr`: the receiver, then `count` arguments, with the method looked up by name.
+    fn call_attr(&mut self, name: StringId, count: usize) -> Result<(), Reject> {
+        let stack = self.live()?;
+        let Some(start) = stack.len().checked_sub(count + 1) else {
+            return Err("stack underflow");
+        };
+        let receiver = stack[start].clone();
+        let args = stack[start + 1..].to_vec();
+        let Some(method) = self.resolve_method(name, &receiver)? else {
+            return self.leave();
+        };
+        match self.invoke(method, receiver, &args)? {
+            Some(result) => {
+                self.live()?.truncate(start);
+                self.push(result);
+                Ok(())
+            }
+            None => self.leave(),
+        }
+    }
+
+    /// `CallPreparedAttr`: the receiver, its [`StackValue::Method`], then `count` arguments.
+    fn call_method(&mut self, count: usize) -> Result<(), Reject> {
+        let stack = self.live()?;
+        let Some(start) = stack.len().checked_sub(count + 2) else {
+            return Err("stack underflow");
+        };
+        let StackValue::Method(method, _) = stack[start + 1] else {
+            return self.leave();
+        };
+        let receiver = stack[start].clone();
+        let args = stack[start + 2..].to_vec();
+        match self.invoke(method, receiver, &args)? {
+            Some(result) => {
+                self.live()?.truncate(start);
+                self.push(result);
+                Ok(())
+            }
+            None => self.leave(),
+        }
+    }
+
+    /// Emits a call of `method` on `receiver` and returns its result, or `None` when the
+    /// interpreter must make the call.
+    fn invoke(
+        &mut self,
+        method: Method,
+        receiver: StackValue,
+        args: &[StackValue],
+    ) -> Result<Option<StackValue>, Reject> {
+        let result = match (method, receiver, args) {
+            (Method::Append, StackValue::Sequence(slot), [item]) => {
+                let Some((tag, bits, len)) = self.boxable(item) else {
+                    return Ok(None);
+                };
+                let slot = self.fb.ins().iconst(I64, i64::try_from(slot).unwrap_or_default());
+                let address = self.unit.request.helpers.list_append as usize;
+                let status = self.call_helper(address, &[self.scratch, slot, tag, bits, len]);
+                // Not a list any more, or out of memory: the interpreter redoes the call.
+                self.guard(status)?;
+                self.reload_iterator();
+                let none = zero(&mut self.fb, Ty::None);
+                StackValue::Value(Ty::None, none)
+            }
+            (Method::Get, StackValue::Sequence(slot), [key] | [key, _]) => {
+                match self.dict_get(slot, key, args.get(1))? {
+                    Some(value) => value,
+                    None => return Ok(None),
+                }
+            }
+            (Method::Strip, StackValue::Str { ptr, len }, []) => {
+                self.charge(len);
+                let out = self.temp_address();
+                let address = str_strip as extern "C" fn(*const u8, i64, *mut i64) -> i64 as usize;
+                let len = self.call_helper(address, &[ptr, len, out]);
+                let ptr = load_word(&mut self.fb, self.scratch, Ty::Int, Compiled::TEMP);
+                StackValue::Str { ptr, len }
+            }
+            (Method::Lower, StackValue::Str { ptr, len }, []) => {
+                self.charge(len);
+                let arena = load_word(&mut self.fb, self.scratch, Ty::Int, Compiled::ARENA);
+                let address = str_lower as extern "C" fn(*mut Arena, *const u8, i64) -> i64 as usize;
+                let ptr = self.call_helper(address, &[arena, ptr, len]);
+                self.guard_zero(ptr)?;
+                StackValue::Str { ptr, len }
+            }
+            (Method::Split, StackValue::Str { ptr, len }, [] | [StackValue::Str { .. }]) => {
+                let (sep, sep_len) = match args[..] {
+                    [StackValue::Str { ptr, len }] => (ptr, len),
+                    _ => (self.fb.ins().iconst(I64, 0), self.fb.ins().iconst(I64, -1)),
+                };
+                self.charge(len);
+                let arena = load_word(&mut self.fb, self.scratch, Ty::Int, Compiled::ARENA);
+                let out = self.temp_address();
+                let address =
+                    str_split as extern "C" fn(*mut Arena, *const u8, i64, *const u8, i64, *mut i64) -> i64 as usize;
+                let count = self.call_helper(address, &[arena, ptr, len, sep, sep_len, out]);
+                // An empty separator raises, and a full arena needs the interpreter's list.
+                let failed = self.fb.ins().icmp_imm_s(IntCC::SignedLessThan, count, 0);
+                self.guard(failed)?;
+                let ptr = load_word(&mut self.fb, self.scratch, Ty::Int, Compiled::TEMP);
+                StackValue::Strs { ptr, count }
+            }
+            (
+                Method::Startswith | Method::Endswith,
+                StackValue::Str { ptr, len },
+                [
+                    StackValue::Str {
+                        ptr: affix,
+                        len: affix_len,
+                    },
+                ],
+            ) => {
+                let end = self.fb.ins().iconst(I64, i64::from(method == Method::Endswith));
+                let address = str_affix as extern "C" fn(*const u8, i64, *const u8, i64, i64) -> i64 as usize;
+                let found = self.call_helper(address, &[ptr, len, *affix, *affix_len, end]);
+                let found = self.fb.ins().icmp_imm_s(IntCC::NotEqual, found, 0);
+                StackValue::Value(Ty::Bool, found)
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(result))
+    }
+
+    /// `dict.get(key)` or `dict.get(key, default)` for the dict in `slot`; `None` when the
+    /// interpreter must make the call.
+    fn dict_get(
+        &mut self,
+        slot: usize,
+        key: &StackValue,
+        default: Option<&StackValue>,
+    ) -> Result<Option<StackValue>, Reject> {
+        let default = match default {
+            Some(value @ (StackValue::Value(..) | StackValue::Str { .. })) => value.clone(),
+            Some(_) => return Ok(None),
+            None => StackValue::Value(Ty::None, zero(&mut self.fb, Ty::None)),
+        };
+        let default_ty = match default {
+            StackValue::Value(ty, _) => ty,
+            _ => Ty::Str,
+        };
+        // A dict that was empty when the unit was compiled: expect values like the default.
+        let elem = match self.unit.slots[slot].elem {
+            Some(elem) => elem,
+            None if default_ty != Ty::None => default_ty,
+            None => return Ok(None),
+        };
+        let Some(tag) = self.dict_lookup(slot, key) else {
+            return Ok(None);
+        };
+        let missing = self.fb.ins().icmp_imm_s(IntCC::Equal, tag, -2);
+        let other = self.fb.ins().icmp_imm_s(IntCC::NotEqual, tag, type_tag(elem));
+        let present = self.fb.ins().bxor_imm_s(missing, 1);
+        // Present with a value of another type, or undecided: the interpreter redoes the call.
+        let unexpected = self.fb.ins().band(present, other);
+        self.guard(unexpected)?;
+        Ok(match (self.dict_value(elem), default) {
+            (StackValue::Value(_, found), StackValue::Value(_, default)) if elem == default_ty => {
+                let value = self.fb.ins().select(missing, default, found);
+                Some(StackValue::Value(elem, value))
+            }
+            (StackValue::Value(..), StackValue::Value(_, default)) => {
+                let found_tag = self.fb.ins().iconst(I64, type_tag(elem));
+                let default_tag = self.fb.ins().iconst(I64, type_tag(default_ty));
+                let found = load_word(&mut self.fb, self.scratch, Ty::Int, Compiled::TEMP);
+                let default = self.pack(default_ty, default);
+                Some(StackValue::Dynamic {
+                    types: type_bit(elem) | type_bit(default_ty),
+                    tag: self.fb.ins().select(missing, default_tag, found_tag),
+                    bits: self.fb.ins().select(missing, default, found),
+                })
+            }
+            (
+                StackValue::Str { ptr, len },
+                StackValue::Str {
+                    ptr: other,
+                    len: other_len,
+                },
+            ) => Some(StackValue::Str {
+                ptr: self.fb.ins().select(missing, other, ptr),
+                len: self.fb.ins().select(missing, other_len, len),
+            }),
+            _ => None,
+        })
+    }
+
+    /// Calls the VM's dict lookup for an int or string key and returns its result tag, having
+    /// left the value in `TEMP`; `None` for a key native code does not look up.
+    fn dict_lookup(&mut self, slot: usize, key: &StackValue) -> Option<Ssa> {
+        if !matches!(key, StackValue::Value(Ty::Int, _) | StackValue::Str { .. }) {
+            return None;
+        }
+        let (tag, bits, len) = self.boxable(key)?;
+        let slot = self.fb.ins().iconst(I64, i64::try_from(slot).unwrap_or_default());
+        let address = self.unit.request.helpers.dict_lookup as usize;
+        Some(self.call_helper(address, &[self.scratch, slot, tag, bits, len]))
+    }
+
+    /// The value of type `ty` a lookup helper left in `TEMP` and `TEMP_LEN`.
+    fn dict_value(&mut self, ty: Ty) -> StackValue {
+        let value = load_word(&mut self.fb, self.scratch, ty, Compiled::TEMP);
+        if ty == Ty::Str {
+            let len = load_word(&mut self.fb, self.scratch, Ty::Int, Compiled::TEMP_LEN);
+            StackValue::Str { ptr: value, len }
+        } else {
+            StackValue::Value(ty, value)
+        }
+    }
+
+    /// `dict[key] = value` for a dict in a slot, an int or string key and a value a helper can box.
+    fn store_subscript(&mut self) -> Result<(), Reject> {
+        let stack = self.live()?;
+        let [.., value, StackValue::Sequence(slot), key] = &stack[..] else {
+            return self.leave();
+        };
+        let (value, slot, key) = (value.clone(), *slot, key.clone());
+        if self.unit.slots[slot].kind != SlotKind::Dict
+            || !matches!(key, StackValue::Value(Ty::Int, _) | StackValue::Str { .. })
+        {
+            return self.leave();
+        }
+        if matches!(self.mode, Mode::Direct { .. }) {
+            return Err("a direct function cannot change a dict");
+        }
+        let (Some((key_tag, key_bits, key_len)), Some((tag, bits, len))) = (self.boxable(&key), self.boxable(&value))
+        else {
+            return self.leave();
+        };
+        let index = self.fb.ins().iconst(I64, i64::try_from(slot).unwrap_or_default());
+        let address = self.unit.request.helpers.dict_store as usize;
+        let args = [self.scratch, index, key_tag, key_bits, key_len, tag, bits, len];
+        let status = self.call_helper(address, &args);
+        // Out of memory: the interpreter redoes the store and raises.
+        self.guard(status)?;
+        // A dict that was empty when the unit was compiled: expect values like this one.
+        let stored = match value {
+            StackValue::Value(ty, _) => ty,
+            _ => Ty::Str,
+        };
+        self.unit.slots[slot].elem.get_or_insert(stored);
+        let len = self.live()?.len();
+        self.live()?.truncate(len.saturating_sub(3));
+        Ok(())
+    }
+
+    /// `int(value)` for a string, an int or a bool.
+    fn int_of(&mut self) -> Result<(), Reject> {
+        let value = match self.top()? {
+            StackValue::Str { ptr, len } => {
+                self.charge(len);
+                let out = self.temp_address();
+                let address = str_to_int as extern "C" fn(*const u8, i64, *mut i64) -> i64 as usize;
+                let status = self.call_helper(address, &[ptr, len, out]);
+                // Not a plain decimal that fits an `i64`: the interpreter converts or raises.
+                self.guard(status)?;
+                load_word(&mut self.fb, self.scratch, Ty::Int, Compiled::TEMP)
+            }
+            StackValue::Value(Ty::Int, value) => value,
+            StackValue::Value(Ty::Bool, value) => self.fb.ins().uextend(I64, value),
+            _ => return self.leave(),
+        };
+        self.pop()?;
+        self.push(StackValue::Value(Ty::Int, value));
+        Ok(())
+    }
+
+    /// The address of `scratch[TEMP]`, where helpers write a result.
+    fn temp_address(&mut self) -> Ssa {
+        self.fb
+            .ins()
+            .iadd_imm_s(self.scratch, i64::from(scratch_offset(Compiled::TEMP)))
+    }
+
+    /// Leaves for the interpreter when `value` is zero: a helper could not allocate.
+    fn guard_zero(&mut self, value: Ssa) -> Result<(), Reject> {
+        let zero = self.fb.ins().icmp_imm_s(IntCC::Equal, value, 0);
+        self.guard(zero)
+    }
+
+    /// A value as the [`type_tag`], bits and string length a helper boxes it from.
+    fn boxable(&mut self, value: &StackValue) -> Option<(Ssa, Ssa, Ssa)> {
+        match *value {
+            StackValue::Value(ty, value) => {
+                let tag = self.fb.ins().iconst(I64, type_tag(ty));
+                let len = self.fb.ins().iconst(I64, 0);
+                Some((tag, self.pack(ty, value), len))
+            }
+            StackValue::Str { ptr, len } => {
+                // The helper hashes or copies the string.
+                self.charge(len);
+                let tag = self.fb.ins().iconst(I64, type_tag(Ty::Str));
+                Some((tag, ptr, len))
+            }
+            _ => None,
+        }
+    }
+
+    /// Reads the region's sequence iterator again after a helper that may have grown its list.
+    fn reload_iterator(&mut self) {
+        if let Mode::Region {
+            iterator: Iterating::Sequence(_),
+            ..
+        } = self.mode
+        {
+            for (var, index) in [
+                (self.iter_remaining, Compiled::ITER_REMAINING),
+                (self.iter_step, Compiled::ITER_STEP),
+            ] {
+                let value = load_word(&mut self.fb, self.scratch, Ty::Int, index);
+                self.fb.def_var(var, value);
+            }
+        }
+    }
+
     /// `sequence[int]`, for a list or tuple whose items had a type native code holds.
     fn subscript(&mut self) -> Result<(), Reject> {
         let stack = self.live()?;
@@ -1940,7 +2659,43 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             self.push(StackValue::Str { ptr, len });
             return Ok(());
         }
-        let [.., StackValue::Sequence(slot), StackValue::Value(Ty::Int, index)] = stack[..] else {
+        if let [.., StackValue::Strs { ptr, count }, StackValue::Value(Ty::Int, index)] = stack[..] {
+            let negative = self.fb.ins().icmp_imm_s(IntCC::SignedLessThan, index, 0);
+            let wrapped = self.fb.ins().iadd(index, count);
+            let offset = self.fb.ins().select(negative, wrapped, index);
+            let out_of_range = self.fb.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, offset, count);
+            self.guard(out_of_range)?;
+            let offset = self.fb.ins().imul_imm_s(offset, 16);
+            let pair = self.fb.ins().iadd(ptr, offset);
+            let ptr = self.fb.ins().load(I64, MemFlagsData::trusted(), pair, 0);
+            let len = self.fb.ins().load(I64, MemFlagsData::trusted(), pair, 8);
+            self.pop()?;
+            self.pop()?;
+            self.push(StackValue::Str { ptr, len });
+            return Ok(());
+        }
+        // A dict with a string key or string values: the VM's lookup resolves the strings.
+        let top_two = match &stack[..] {
+            [.., StackValue::Sequence(slot), key] => Some((*slot, key.clone())),
+            _ => None,
+        };
+        if let Some((slot, key)) = top_two
+            && self.unit.slots[slot].kind == SlotKind::Dict
+            && let Some(ty) = self.unit.slots[slot].elem
+            && (ty == Ty::Str || matches!(key, StackValue::Str { .. }))
+        {
+            let Some(tag) = self.dict_lookup(slot, &key) else {
+                return self.leave();
+            };
+            let unexpected = self.fb.ins().icmp_imm_s(IntCC::NotEqual, tag, type_tag(ty));
+            self.guard(unexpected)?;
+            let value = self.dict_value(ty);
+            self.pop()?;
+            self.pop()?;
+            self.push(value);
+            return Ok(());
+        }
+        let [.., StackValue::Sequence(slot), StackValue::Value(Ty::Int, index)] = self.live()?[..] else {
             return self.leave();
         };
         let Some(ty) = self.unit.slots[slot].elem else {
@@ -1958,14 +2713,14 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             // A missing key or a value of another type: the interpreter redoes the instruction.
             let unexpected = self.fb.ins().icmp_imm_s(IntCC::NotEqual, tag, type_tag(ty));
             self.guard(unexpected)?;
-            load_word(&mut self.fb, self.scratch, ty, Compiled::TEMP)
+            StackValue::Value(ty, load_word(&mut self.fb, self.scratch, ty, Compiled::TEMP))
         } else {
             let len = load_word(&mut self.fb, self.scratch, Ty::Int, word + 1);
             self.seq_item(items, len, index, ty)?
         };
         self.pop()?;
         self.pop()?;
-        self.push(StackValue::Value(ty, item));
+        self.push(item);
         Ok(())
     }
 
@@ -2002,7 +2757,14 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
     }
 
     /// Calls [`seq_item`], leaving for the interpreter unless it read an item of type `ty`.
-    fn seq_item(&mut self, items: Ssa, len: Ssa, index: Ssa, ty: Ty) -> Result<Ssa, Reject> {
+    fn seq_item(&mut self, items: Ssa, len: Ssa, index: Ssa, ty: Ty) -> Result<StackValue, Reject> {
+        if ty == Ty::Str {
+            let address = self.unit.request.helpers.seq_str_item as usize;
+            let tag = self.call_helper(address, &[self.scratch, items, len, index]);
+            let unexpected = self.fb.ins().icmp_imm_s(IntCC::NotEqual, tag, type_tag(ty));
+            self.guard(unexpected)?;
+            return Ok(self.dict_value(ty));
+        }
         let mut signature = Signature::new(self.unit.module.isa().default_call_conv());
         signature.params.extend([AbiParam::new(I64); 4]);
         signature.returns.push(AbiParam::new(I64));
@@ -2021,11 +2783,22 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
         // Out of range, or an item of another type: the interpreter redoes the instruction.
         let unexpected = self.fb.ins().icmp_imm_s(IntCC::NotEqual, tag, type_tag(ty));
         self.guard(unexpected)?;
-        Ok(load_word(&mut self.fb, self.scratch, ty, Compiled::TEMP))
+        Ok(StackValue::Value(
+            ty,
+            load_word(&mut self.fb, self.scratch, ty, Compiled::TEMP),
+        ))
     }
 
     /// `GetIter` on a `range` native code built: compute its length as `range.__len__` does.
     fn get_iter(&mut self) -> Result<(), Reject> {
+        if let StackValue::Strs { ptr, count } = self.top()? {
+            self.pop()?;
+            self.push(StackValue::StrsIter {
+                next: ptr,
+                remaining: count,
+            });
+            return Ok(());
+        }
         let StackValue::Range { start, stop, step } = self.top()? else {
             return self.leave();
         };
@@ -2103,7 +2876,9 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
     fn top_truth(&mut self) -> Result<Option<Ssa>, Reject> {
         Ok(match self.top()? {
             StackValue::Value(ty, value) => Some(self.truth(ty, value)),
-            StackValue::Str { len, .. } => Some(self.fb.ins().icmp_imm_s(IntCC::NotEqual, len, 0)),
+            StackValue::Str { len, .. } | StackValue::Strs { count: len, .. } => {
+                Some(self.fb.ins().icmp_imm_s(IntCC::NotEqual, len, 0))
+            }
             StackValue::Dynamic { types, tag, bits } => match single_type(types & !type_bit(Ty::None)) {
                 // `None` is false; its bits are zero, which is false for every other type too.
                 Some(ty) => {
@@ -2123,7 +2898,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
     fn pack(&mut self, ty: Ty, value: Ssa) -> Ssa {
         match ty {
             // A string is two words and is never packed.
-            Ty::Int | Ty::Str => value,
+            Ty::Int | Ty::Str | Ty::Strs => value,
             Ty::Float => self.fb.ins().bitcast(I64, MemFlagsData::new(), value),
             Ty::Bool | Ty::None => self.fb.ins().uextend(I64, value),
         }
@@ -2132,7 +2907,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
     /// The value of type `ty` a direct function returned as 64 bits.
     fn unpack(&mut self, ty: Ty, bits: Ssa) -> Ssa {
         match ty {
-            Ty::Int | Ty::Str => bits,
+            Ty::Int | Ty::Str | Ty::Strs => bits,
             Ty::Float => self.fb.ins().bitcast(F64, MemFlagsData::new(), bits),
             Ty::Bool => self.fb.ins().ireduce(I8, bits),
             Ty::None => self.fb.ins().iconst(I8, 0),
@@ -2141,6 +2916,24 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
 
     fn binary(&mut self, op: Binary) -> Result<(), Reject> {
         let stack = self.live()?;
+        if let [
+            ..,
+            StackValue::Str { ptr: lhs, len: lhs_len },
+            StackValue::Str { ptr: rhs, len: rhs_len },
+        ] = stack[..]
+            && op == Binary::Add
+        {
+            let arena = load_word(&mut self.fb, self.scratch, Ty::Int, Compiled::ARENA);
+            let address = str_concat as extern "C" fn(*mut Arena, *const u8, i64, *const u8, i64) -> i64 as usize;
+            let ptr = self.call_helper(address, &[arena, lhs, lhs_len, rhs, rhs_len]);
+            self.guard_zero(ptr)?;
+            let len = self.fb.ins().iadd(lhs_len, rhs_len);
+            self.charge(len);
+            self.pop()?;
+            self.pop()?;
+            self.push(StackValue::Str { ptr, len });
+            return Ok(());
+        }
         let [.., StackValue::Value(lhs_ty, lhs), StackValue::Value(rhs_ty, rhs)] = stack[..] else {
             return self.leave();
         };
@@ -2279,6 +3072,30 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             return Ok(());
         }
         // `key in dict` for an int key: the dict is the right operand.
+        let str_key = match &self.live()?[..] {
+            [.., key @ StackValue::Str { .. }, StackValue::Sequence(slot)] => Some((key.clone(), *slot)),
+            _ => None,
+        };
+        if let Some((key, slot)) = str_key
+            && matches!(op, Compare::In | Compare::NotIn)
+            && self.unit.slots[slot].kind == SlotKind::Dict
+        {
+            let Some(tag) = self.dict_lookup(slot, &key) else {
+                return self.leave();
+            };
+            let undecided = self.fb.ins().icmp_imm_s(IntCC::Equal, tag, -1);
+            self.guard(undecided)?;
+            let cc = if op == Compare::In {
+                IntCC::NotEqual
+            } else {
+                IntCC::Equal
+            };
+            let result = self.fb.ins().icmp_imm_s(cc, tag, -2);
+            self.pop()?;
+            self.pop()?;
+            self.push(StackValue::Value(Ty::Bool, result));
+            return Ok(());
+        }
         if let [.., StackValue::Value(Ty::Int, key), StackValue::Sequence(slot)] = self.live()?[..]
             && matches!(op, Compare::In | Compare::NotIn)
             && self.unit.slots[slot].kind == SlotKind::Dict
@@ -2307,6 +3124,12 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                 StackValue::Str { ptr: rhs, len: rhs_len },
             ] => {
                 let args = [lhs, lhs_len, rhs, rhs_len];
+                // A comparison reads at most the left string; a search reads the right one.
+                self.charge(if matches!(op, Compare::In | Compare::NotIn) {
+                    rhs_len
+                } else {
+                    lhs_len
+                });
                 Some(match op {
                     Compare::Is | Compare::IsNot => return self.leave(),
                     // `needle in haystack`: the haystack is the right operand.
@@ -2399,7 +3222,9 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             let block = self.edge(target)?;
             let out_of_fuel = self.fb.create_block();
             self.fb.set_cold_block(out_of_fuel);
-            self.fb.ins().brif(fuel, block, &[], out_of_fuel, &[]);
+            // String work is charged to the fuel too, so it can pass zero.
+            let more = self.fb.ins().icmp_imm_s(IntCC::SignedGreaterThan, fuel, 0);
+            self.fb.ins().brif(more, block, &[], out_of_fuel, &[]);
             self.fb.switch_to_block(out_of_fuel);
             let stack = self.live()?.clone();
             self.exit(target, &stack)?;
@@ -2477,7 +3302,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                     let item = self.seq_item(items, len, index, ty)?;
                     let next = self.fb.ins().iadd_imm_s(index, 1);
                     self.fb.def_var(self.iter_next, next);
-                    self.push(StackValue::Value(ty, item));
+                    self.push(item);
                     return Ok(());
                 }
                 let remaining = self.fb.use_var(self.iter_remaining);
@@ -2503,6 +3328,20 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                 self.push(StackValue::Value(Ty::Int, item));
                 Ok(())
             }
+            StackValue::StrsIter { next, remaining } => {
+                self.pop()?;
+                let done = self.edge(target)?;
+                let more = self.fb.create_block();
+                self.fb.ins().brif(remaining, more, &[], done, &[]);
+                self.fb.switch_to_block(more);
+                let ptr = self.fb.ins().load(I64, MemFlagsData::trusted(), next, 0);
+                let len = self.fb.ins().load(I64, MemFlagsData::trusted(), next, 8);
+                let next = self.fb.ins().iadd_imm_s(next, 16);
+                let remaining = self.fb.ins().iadd_imm_s(remaining, -1);
+                self.push(StackValue::StrsIter { next, remaining });
+                self.push(StackValue::Str { ptr, len });
+                Ok(())
+            }
             _ => self.leave(),
         }
     }
@@ -2521,7 +3360,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
         match ty {
             Ty::Bool => value,
             Ty::None => self.fb.ins().iconst(I8, 0),
-            Ty::Int | Ty::Str => self.fb.ins().icmp_imm_s(IntCC::NotEqual, value, 0),
+            Ty::Int | Ty::Str | Ty::Strs => self.fb.ins().icmp_imm_s(IntCC::NotEqual, value, 0),
             // NaN is truthy, and compares unequal to zero.
             Ty::Float => {
                 let zero = self.fb.ins().f64const(0.0);
@@ -2559,7 +3398,8 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
         let ask = self.fb.create_block();
         let carry_on = self.fb.create_block();
         self.fb.set_cold_block(ask);
-        self.fb.ins().brif(fuel, carry_on, &[], ask, &[]);
+        let more = self.fb.ins().icmp_imm_s(IntCC::SignedGreaterThan, fuel, 0);
+        self.fb.ins().brif(more, carry_on, &[], ask, &[]);
 
         self.fb.switch_to_block(ask);
         let refill = self.fb.ins().iconst(I64, POLL_INTERVAL);
@@ -2575,6 +3415,24 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
         let stop = self.fb.inst_results(call)[0];
         self.fb.ins().brif(stop, self.leave_block, &[], carry_on, &[]);
         self.fb.switch_to_block(carry_on);
+    }
+
+    /// Charges work on `len` bytes of a string to the fuel that returns control to the VM's
+    /// resource checks: one unit, the cost of a back-edge, per 256 bytes.
+    fn charge(&mut self, len: Ssa) {
+        let cost = self.fb.ins().ushr_imm_u(len, 8);
+        match self.mode {
+            Mode::Region { .. } => {
+                let fuel = self.fb.use_var(self.fuel);
+                let fuel = self.fb.ins().isub(fuel, cost);
+                self.fb.def_var(self.fuel, fuel);
+            }
+            Mode::Direct { .. } => {
+                let fuel = load_word(&mut self.fb, self.scratch, Ty::Int, Compiled::POLL_FUEL);
+                let fuel = self.fb.ins().isub(fuel, cost);
+                store_word(&mut self.fb, self.scratch, Ty::Int, fuel, Compiled::POLL_FUEL);
+            }
+        }
     }
 
     /// Leaves for the interpreter when `fail` is non-zero, resuming at the start of the
@@ -2675,15 +3533,31 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                 put(self, Ty::Int, *bits)?;
                 Materialize::Dynamic
             }
-            StackValue::Str { ptr, len } => {
-                put(self, Ty::Int, *ptr)?;
-                put(self, Ty::Int, *len)?;
-                Materialize::Str
+            StackValue::Str {
+                ptr: first,
+                len: second,
+            }
+            | StackValue::Strs {
+                ptr: first,
+                count: second,
+            }
+            | StackValue::StrsIter {
+                next: first,
+                remaining: second,
+            } => {
+                put(self, Ty::Int, *first)?;
+                put(self, Ty::Int, *second)?;
+                match value {
+                    StackValue::Str { .. } => Materialize::Str,
+                    StackValue::Strs { .. } => Materialize::Strs,
+                    _ => Materialize::StrsIter,
+                }
             }
             StackValue::Callable(Callee::Function(_), slot) => Materialize::Global(*slot),
             StackValue::Callable(Callee::Range, _) => Materialize::BuiltinRange,
             StackValue::Callable(Callee::Len, _) => Materialize::BuiltinLen,
             StackValue::Callable(Callee::Ord, _) => Materialize::BuiltinOrd,
+            StackValue::Method(_, name) => Materialize::Method(*name),
             StackValue::Tuple(items) => {
                 let mut shapes = Vec::with_capacity(items.len());
                 for item in items.iter() {
@@ -2704,12 +3578,27 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             shape.push(match value {
                 StackValue::Iter => StackTy::Iter,
                 StackValue::Sequence(index) => StackTy::Sequence(*index),
-                StackValue::Str { ptr, len } => {
-                    for (role, value) in [(1, ptr), (2, len)] {
+                StackValue::Str {
+                    ptr: first,
+                    len: second,
+                }
+                | StackValue::Strs {
+                    ptr: first,
+                    count: second,
+                }
+                | StackValue::StrsIter {
+                    next: first,
+                    remaining: second,
+                } => {
+                    for (role, value) in [(1, first), (2, second)] {
                         let var = self.stack_var(depth, role, I64);
                         self.fb.def_var(var, *value);
                     }
-                    StackTy::Str
+                    match value {
+                        StackValue::Str { .. } => StackTy::Str,
+                        StackValue::Strs { .. } => StackTy::Strs,
+                        _ => StackTy::StrsIter,
+                    }
                 }
                 StackValue::Dynamic { types, tag, bits } => {
                     for (role, value) in [(1, tag), (2, bits)] {
@@ -2719,6 +3608,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                     StackTy::Dynamic(*types)
                 }
                 StackValue::Callable(callee, slot) => StackTy::Callable(*callee, *slot),
+                StackValue::Method(method, name) => StackTy::Method(*method, *name),
                 StackValue::Value(ty, value) => {
                     let var = self.stack_var(depth, 0, cranelift_type(*ty));
                     self.fb.def_var(var, *value);
@@ -2844,7 +3734,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
 fn load_word(fb: &mut FunctionBuilder<'_>, scratch: Ssa, ty: Ty, index: usize) -> Ssa {
     let offset = scratch_offset(index);
     match ty {
-        Ty::Int | Ty::Str => fb.ins().load(I64, MemFlagsData::trusted(), scratch, offset),
+        Ty::Int | Ty::Str | Ty::Strs => fb.ins().load(I64, MemFlagsData::trusted(), scratch, offset),
         Ty::Float => fb.ins().load(F64, MemFlagsData::trusted(), scratch, offset),
         Ty::Bool => {
             let word = fb.ins().load(I64, MemFlagsData::trusted(), scratch, offset);
@@ -2857,7 +3747,7 @@ fn load_word(fb: &mut FunctionBuilder<'_>, scratch: Ssa, ty: Ty, index: usize) -
 /// Stores a value of type `ty` as scratch word `index`.
 fn store_word(fb: &mut FunctionBuilder<'_>, scratch: Ssa, ty: Ty, value: Ssa, index: usize) {
     let word = match ty {
-        Ty::Int | Ty::Float | Ty::Str => value,
+        Ty::Int | Ty::Float | Ty::Str | Ty::Strs => value,
         Ty::Bool | Ty::None => fb.ins().uextend(I64, value),
     };
     fb.ins()
@@ -2867,7 +3757,7 @@ fn store_word(fb: &mut FunctionBuilder<'_>, scratch: Ssa, ty: Ty, value: Ssa, in
 /// A zero of the Cranelift type that holds `ty`, which is also the only value of `None`.
 fn zero(fb: &mut FunctionBuilder<'_>, ty: Ty) -> Ssa {
     match ty {
-        Ty::Int | Ty::Str => fb.ins().iconst(I64, 0),
+        Ty::Int | Ty::Str | Ty::Strs => fb.ins().iconst(I64, 0),
         Ty::Float => fb.ins().f64const(0.0),
         Ty::Bool | Ty::None => fb.ins().iconst(I8, 0),
     }
@@ -2880,7 +3770,7 @@ fn scratch_offset(index: usize) -> i32 {
 
 fn cranelift_type(ty: Ty) -> Type {
     match ty {
-        Ty::Int | Ty::Str => I64,
+        Ty::Int | Ty::Str | Ty::Strs => I64,
         Ty::Float => F64,
         Ty::Bool | Ty::None => I8,
     }
