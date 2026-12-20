@@ -129,7 +129,7 @@ The [system sleep cap](security/architecture.md#waiting) is separate from `reque
 ### CPU execution clock
 
 The default execution clock is wall time.
-CPU mode counts time spent executing rather than time spent waiting to be scheduled, and is supported by Linux subprocess workers only.
+CPU mode counts time spent executing rather than time spent waiting to be scheduled, and is supported by Linux subprocess workers only; the JavaScript worker refuses it.
 If the worker loses access to its CPU clock during execution, it charges elapsed time for the affected interval.
 A snapshot must be resumed with the same clock; legacy snapshots use wall time.
 
@@ -200,6 +200,9 @@ Requests for those files count toward `max_suspensions`.
     Python's [`OSAccess`][pydantic_monty.OSAccess] defaults to a 50 MB cap on in-memory files and a 1 MiB cap per entropy request.
     Custom host callbacks must apply their own limits.
 - **Format-specific limits:** [JSON](limitations/json.md) and [TOML](limitations/tomllib.md) nesting limits apply independently of `max_recursion_depth`.
+- **The JavaScript sandbox's own caps.** The settings above apply to a `language='javascript'` pool, but
+    the engine's structural caps differ from the Python ones listed here (500 levels of source nesting, 512 for
+    `JSON`, 200 nested native calls); they are on the [JavaScript limitations page](limitations/javascript.md).
 
 ## After a limit fires
 
