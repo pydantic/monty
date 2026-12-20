@@ -670,6 +670,7 @@ impl Vm<'_> {
         // parameters
         let formals = usize::from(function.formal_count);
         let fixed = if function.has_rest { formals - 1 } else { formals };
+        let passed = args.len();
         let mut args = args.into_iter();
         for slot in 0..fixed {
             if let Some(arg) = args.next() {
@@ -679,7 +680,7 @@ impl Vm<'_> {
         let rest: Vec<JsValue> = args.collect();
         if let Some(slot) = function.arguments_slot {
             // `arguments` sees every argument; fixed ones are copied, not aliased (strict mode)
-            let mut all: Vec<JsValue> = (0..fixed)
+            let mut all: Vec<JsValue> = (0..fixed.min(passed))
                 .map(|i| self.stack[base + i].clone_with_heap(&self.session.heap))
                 .collect();
             all.extend(rest.iter().map(|value| value.clone_with_heap(&self.session.heap)));

@@ -136,7 +136,12 @@ console.log(total);
 
 // === arguments alongside a rest parameter ===
 function withRest(a, ...r) { return [arguments.length, r.length] }
-console.log(withRest(1, 2, 3));
+console.log(withRest(1, 2, 3), withRest());
+
+// === arguments counts only what was passed, not the declared parameters ===
+function twoParams(key, value) { return [arguments.length, Array.from(arguments)] }
+class WithMethod { data(key, value) { return arguments.length } }
+console.log(twoParams(), twoParams('k'), twoParams('k', 'v', 'extra'), new WithMethod().data('only'));
 
 // === assignment in the temporal dead zone ===
 try { tdz = 1; let tdz } catch (e) { console.log(e.constructor.name) }
