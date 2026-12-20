@@ -684,6 +684,17 @@ from pathlib import Path
 }
 
 #[test]
+fn read_text_result_translates_universal_newlines() {
+    let code = r"
+from pathlib import Path
+Path('/tmp/hello.txt').read_text()
+";
+    let (func, _, result) = run_oscall_with_result(code, MontyObject::string("x\r\ny\rz".to_owned()));
+    assert_eq!(func, "Path.read_text");
+    assert_eq!(result, MontyObject::string("x\ny\nz".to_owned()));
+}
+
+#[test]
 fn read_bytes_result_used() {
     let code = r"
 from pathlib import Path
