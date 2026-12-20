@@ -12,20 +12,24 @@ use smallvec::{SmallVec, smallvec};
 
 use super::{FrameExit, FrameResult, VM, call::CallResult};
 use crate::{
+    args::ArgValues,
     builtins::Builtins,
     bytecode::{Code, Opcode},
     defer_drop,
     exception_private::{RunError, RunResult},
     heap::{HeapData, HeapId, HeapReadOutput},
+    heap_traits::DropWithContext,
     intern::{FunctionId, StringId},
     jit::{
-        self, Action, Arena, Compiled, FUEL, Helpers, Iterating, Kind, Lent, MAX_NATIVE_DEPTH, Materialize, Observed,
-        POLL_INTERVAL, Query, Region, Request, SITE_DONE, SITE_EXHAUSTED, SITE_LEFT, SITE_REFUSED, Site, SlotInfo,
-        SlotKind, SlotRef, Ty, type_tag,
+        self, Action, Arena, Builtin, Compiled, FUEL, Helpers, Iterating, Kind, Lent, MAX_NATIVE_DEPTH, Materialize,
+        Observed, POLL_INTERVAL, Query, Region, Request, SITE_DONE, SITE_EXHAUSTED, SITE_LEFT, SITE_REFUSED, Site,
+        SlotInfo, SlotKind, SlotRef, Ty, type_tag,
     },
+    modules::{ModuleFunctions, math::MathFunctions, random::RandomFunctions},
     py_value::PyValue,
     types::{
-        Dict, HeapStr, List, PyTrait, Range, RangeIterator, Tuple, Type, sequence::SequenceItems, tuple::TupleVec,
+        Dict, HeapStr, List, PyTrait, Range, RangeIterator, Tuple, Type, random::RandomTarget, sequence::SequenceItems,
+        tuple::TupleVec,
     },
     value::Value,
 };
@@ -37,7 +41,21 @@ static HELPERS: Helpers = Helpers {
     dict_lookup,
     dict_store,
     site,
+    pair_item,
+    module_call,
+    list_store,
+    nested_item,
+    nested_store,
 };
+
+/// The builtins native code has its own code for, with the value each name resolves to.
+const BUILTINS: [(Builtin, Builtins); 5] = [
+    (Builtin::Int, Builtins::Type(Type::Int)),
+    (Builtin::Float, Builtins::Type(Type::Float)),
+    (Builtin::Abs, Builtins::Function(BuiltinsFunctions::Abs)),
+    (Builtin::Min, Builtins::Function(BuiltinsFunctions::Min)),
+    (Builtin::Max, Builtins::Function(BuiltinsFunctions::Max)),
+];
 
 /// How the interpreter continues after a site that native code could not carry on from.
 pub(super) enum Outcome {
@@ -203,6 +221,7 @@ impl VM<'_> {
         }
 
         let back_edges = FUEL - scratch[Compiled::FUEL];
+        compiled.count_run(exit, back_edges);
         let productive = if compiled.function_entry {
             exit != Compiled::BAIL_EXIT
         } else {
@@ -234,12 +253,31 @@ impl VM<'_> {
                 Some(Value::Undefined) | None => Observed::Other,
                 Some(_) => Observed::Object,
             },
+            Query::ModuleFn { slot, name, pure } => match self.module_function(slot, self.interns.get_str(name)) {
+                Some((ty, effect_free)) if effect_free || !pure => Observed::ModuleFn(ty),
+                _ => Observed::Other,
+            },
+            Query::Nested(slot) => {
+                let first = |value: &Value| match value {
+                    Value::Ref(id) => self.sequence_items(*id).and_then(<[Value]>::first),
+                    _ => None,
+                };
+                self.slot_value(slot)
+                    .and_then(first)
+                    .and_then(first)
+                    .and_then(|item| self.native_type(item))
+                    .map_or(Observed::Other, Observed::Typed)
+            }
             Query::Callable { slot, name } => match self.globals.get(usize::from(slot)) {
                 Some(Value::DefFunction(function)) => Observed::Function(*function),
                 Some(Value::Undefined) => match self.builtin_for_name(name) {
                     Some(Value::Builtin(Builtins::Type(Type::Range))) => Observed::BuiltinRange,
                     Some(Value::Builtin(Builtins::Function(BuiltinsFunctions::Len))) => Observed::BuiltinLen,
                     Some(Value::Builtin(Builtins::Function(BuiltinsFunctions::Ord))) => Observed::BuiltinOrd,
+                    Some(Value::Builtin(builtin)) => BUILTINS
+                        .iter()
+                        .find(|(_, value)| *value == builtin)
+                        .map_or(Observed::Other, |(native, _)| Observed::Builtin(*native)),
                     _ => Observed::Other,
                 },
                 _ => Observed::Other,
@@ -306,10 +344,14 @@ impl VM<'_> {
         match (self.sequence_items(sequence), i64::try_from(index)) {
             (Some(items), Ok(next)) => {
                 let (address, len) = slice_words(items);
-                (
-                    Iterating::Sequence(items.get(index).and_then(|item| self.native_type(item))),
-                    [next, len, address],
-                )
+                let iterating = match items.get(index) {
+                    Some(item) => match (self.native_type(item), self.pair_types(item)) {
+                        (None, Some((first, second))) => Iterating::Pairs(first, second),
+                        (ty, _) => Iterating::Sequence(ty),
+                    },
+                    None => Iterating::Sequence(None),
+                };
+                (iterating, [next, len, address])
             }
             _ => other,
         }
@@ -579,7 +621,7 @@ impl VM<'_> {
                 (scratch[word], scratch[word + 1]) = words;
             }
         }
-        if let Iterating::Sequence(_) = compiled.iterator {
+        if let Iterating::Sequence(_) | Iterating::Pairs(..) = compiled.iterator {
             let (_, [_, remaining, step]) = self.iterator_state();
             scratch[Compiled::ITER_REMAINING] = remaining;
             scratch[Compiled::ITER_STEP] = step;
@@ -759,6 +801,10 @@ impl VM<'_> {
             Materialize::BuiltinRange => Value::Builtin(Builtins::Type(Type::Range)),
             Materialize::BuiltinLen => Value::Builtin(Builtins::Function(BuiltinsFunctions::Len)),
             Materialize::BuiltinOrd => Value::Builtin(Builtins::Function(BuiltinsFunctions::Ord)),
+            Materialize::Builtin(native) => BUILTINS
+                .iter()
+                .find(|(candidate, _)| candidate == native)
+                .map_or(Value::None, |(_, value)| Value::Builtin(*value)),
             Materialize::Str => {
                 let (address, len) = (word(), word());
                 self.str_value(compiled, scratch, address, len)
@@ -818,7 +864,9 @@ unsafe fn unit<'a>(scratch: *mut i64) -> (&'a Compiled, &'a mut [i64]) {
 extern "C" fn site(scratch: *mut i64, index: i64) -> i64 {
     // SAFETY: native code passes the scratch pointer it was called with.
     let (vm, compiled, _) = unsafe { context(scratch) };
-    match usize::try_from(index).ok().and_then(|index| compiled.sites.get(index)) {
+    let index = usize::try_from(index).unwrap_or(usize::MAX);
+    compiled.count_site(index);
+    match compiled.sites.get(index) {
         Some(site) => vm.site(scratch, compiled, site),
         None => SITE_REFUSED,
     }
@@ -852,6 +900,39 @@ extern "C" fn seq_str_item(scratch: *mut i64, items: *const Value, len: i64, ind
             // which `refresh_scratch` rewrites whenever a helper changes a list.
             let item = unsafe { &*items.add(offset) };
             vm.write_native(item, scratch)
+        }
+        _ => -1,
+    }
+}
+
+/// Reads both items of the pair at `index` of a list or tuple for native code: the first goes
+/// to `TEMP` and the second to `TEMP_LEN`.
+///
+/// Returns 16 times the first item's [`type_tag`] plus the second's, or -1 when the item is
+/// not a pair of numbers, bools or `None`.
+extern "C" fn pair_item(scratch: *mut i64, items: *const Value, len: i64, index: i64) -> i64 {
+    // SAFETY: native code passes the scratch pointer it was called with.
+    let (vm, _, scratch) = unsafe { context(scratch) };
+    let Some(offset) = usize::try_from(index).ok().filter(|_| index < len) else {
+        return -1;
+    };
+    // SAFETY: `items` and `len` are the slice of a live list or tuple from `scratch`, which
+    // `refresh_scratch` rewrites whenever a helper changes a list.
+    let item = unsafe { &*items.add(offset) };
+    let Some((first, second)) = vm.pair(item) else {
+        return -1;
+    };
+    let word = |value: &Value| match value {
+        Value::Int(value) => Some((Ty::Int, *value)),
+        Value::Float(value) => Some((Ty::Float, value.to_bits().cast_signed())),
+        Value::Bool(value) => Some((Ty::Bool, i64::from(*value))),
+        Value::None => Some((Ty::None, 0)),
+        _ => None,
+    };
+    match (word(first), word(second)) {
+        (Some((first_ty, first)), Some((second_ty, second))) => {
+            (scratch[Compiled::TEMP], scratch[Compiled::TEMP_LEN]) = (first, second);
+            16 * type_tag(first_ty) + type_tag(second_ty)
         }
         _ => -1,
     }
@@ -945,6 +1026,145 @@ extern "C" fn list_append(scratch: *mut i64, slot: i64, tag: i64, bits: i64, len
     }
 }
 
+/// Calls attribute `name` of the module in `slots[slot]` with `count` unboxed arguments and
+/// reports the result as [`dict_lookup`] does.
+///
+/// Returns -1 having called nothing unless the attribute is still a function
+/// [`VM::module_function`] accepts; an error from a call is dropped, and the interpreter
+/// raises it by making the call again.
+extern "C" fn module_call(
+    scratch: *mut i64,
+    slot: i64,
+    name: i64,
+    count: i64,
+    first_tag: i64,
+    first: i64,
+    second_tag: i64,
+    second: i64,
+) -> i64 {
+    // SAFETY: native code passes the scratch pointer it was called with.
+    let (vm, compiled, scratch) = unsafe { context(scratch) };
+    let info = usize::try_from(slot).ok().and_then(|slot| compiled.slots.get(slot));
+    let name = u16::try_from(name).map(StringId::from_index).ok();
+    let (Some(info), Some(name)) = (info, name) else {
+        return -1;
+    };
+    let Some(function) = vm.module_function_value(info.slot, vm.interns.get_str(name)) else {
+        return -1;
+    };
+    if function == ModuleFunctions::Random(RandomFunctions::Random) && count == 0 {
+        // The generator is seeded, so the draw cannot suspend; this skips the dispatch
+        // that moves the generator out of the VM and back.
+        let value = Value::Float(vm.random.module.rng().random());
+        return vm.write_native(&value, scratch);
+    }
+    let args = match count {
+        0 => ArgValues::Empty,
+        1 => ArgValues::One(vm.native_value(compiled, scratch, first_tag, first, 0)),
+        _ => ArgValues::Two(
+            vm.native_value(compiled, scratch, first_tag, first, 0),
+            vm.native_value(compiled, scratch, second_tag, second, 0),
+        ),
+    };
+    match function.call(vm, args) {
+        Ok(CallResult::Value(value)) => {
+            let tag = vm.write_native(&value, scratch);
+            value.drop_with(vm);
+            tag
+        }
+        Ok(other) => {
+            other.drop_with(vm);
+            -1
+        }
+        Err(_) => -1,
+    }
+}
+
+/// `list[index] = value` for the list in `slots[slot]` and a value native code holds unboxed.
+///
+/// Returns 0, or -1 having changed nothing when the interpreter must do the store.
+extern "C" fn list_store(scratch: *mut i64, slot: i64, index: i64, tag: i64, bits: i64) -> i64 {
+    // SAFETY: native code passes the scratch pointer it was called with.
+    let (vm, compiled, scratch) = unsafe { context(scratch) };
+    let info = usize::try_from(slot).ok().and_then(|slot| compiled.slots.get(slot));
+    let Some(Value::Ref(id)) = info.and_then(|info| vm.slot_value(info.slot)) else {
+        return -1;
+    };
+    let value = vm.native_value(compiled, scratch, tag, bits, 0);
+    vm.store_item(*id, index, value)
+}
+
+/// Reads `slots[slot][outer][inner]` for native code, as [`dict_lookup`] reports a value.
+extern "C" fn nested_item(scratch: *mut i64, slot: i64, outer: i64, inner: i64) -> i64 {
+    // SAFETY: native code passes the scratch pointer it was called with.
+    let (vm, compiled, scratch) = unsafe { context(scratch) };
+    let item = vm
+        .nested_row(compiled, slot, outer)
+        .and_then(|row| vm.sequence_items(row))
+        .and_then(|items| item_at(items, inner));
+    match item {
+        Some(item) => vm.write_native(item, scratch),
+        None => -1,
+    }
+}
+
+/// `slots[slot][outer][inner] = value`, with the results of [`list_store`].
+extern "C" fn nested_store(scratch: *mut i64, slot: i64, outer: i64, inner: i64, tag: i64, bits: i64) -> i64 {
+    // SAFETY: native code passes the scratch pointer it was called with.
+    let (vm, compiled, scratch) = unsafe { context(scratch) };
+    let Some(row) = vm.nested_row(compiled, slot, outer) else {
+        return -1;
+    };
+    let value = vm.native_value(compiled, scratch, tag, bits, 0);
+    vm.store_item(row, inner, value)
+}
+
+/// The result type of a module function native code calls with unboxed numbers, and whether
+/// it has no effect. These take at most two positional numbers and never suspend.
+fn native_module_function(function: ModuleFunctions) -> Option<(Ty, bool)> {
+    use MathFunctions as M;
+    match function {
+        ModuleFunctions::Random(RandomFunctions::Random) => Some((Ty::Float, false)),
+        ModuleFunctions::Math(M::Floor | M::Ceil | M::Trunc) => Some((Ty::Int, true)),
+        ModuleFunctions::Math(
+            M::Sqrt
+            | M::Cbrt
+            | M::Pow
+            | M::Exp
+            | M::Exp2
+            | M::Expm1
+            | M::Log
+            | M::Log1p
+            | M::Log2
+            | M::Log10
+            | M::Fabs
+            | M::Sin
+            | M::Cos
+            | M::Tan
+            | M::Asin
+            | M::Acos
+            | M::Atan
+            | M::Atan2
+            | M::Sinh
+            | M::Cosh
+            | M::Tanh
+            | M::Hypot
+            | M::Fmod
+            | M::Degrees
+            | M::Radians
+            | M::Copysign,
+        ) => Some((Ty::Float, true)),
+        _ => None,
+    }
+}
+
+/// Item `index` of a list or tuple's items; negative indexes count from the end.
+fn item_at(items: &[Value], index: i64) -> Option<&Value> {
+    let len = i64::try_from(items.len()).ok()?;
+    let index = if index < 0 { index + len } else { index };
+    usize::try_from(index).ok().and_then(|index| items.get(index))
+}
+
 /// The address and length of a slice as the scratch words native code holds for it.
 fn slice_words<T>(items: &[T]) -> (i64, i64) {
     let address = items.as_ptr().expose_provenance().cast_signed() as i64;
@@ -988,6 +1208,86 @@ impl VM<'_> {
                 SITE_DONE
             }
             Action::Step { .. } | Action::ForIter | Action::Truth { .. } => self.site_run(ptr, compiled, site),
+        }
+    }
+
+    /// The two items of a list or tuple of length two.
+    fn pair<'a>(&'a self, value: &Value) -> Option<(&'a Value, &'a Value)> {
+        let Value::Ref(id) = value else {
+            return None;
+        };
+        match self.sequence_items(*id)? {
+            [first, second] => Some((first, second)),
+            _ => None,
+        }
+    }
+
+    /// The types of a pair's items, when both are numbers, bools or `None`.
+    fn pair_types(&self, value: &Value) -> Option<(Ty, Ty)> {
+        let (first, second) = self.pair(value)?;
+        match (self.native_type(first)?, self.native_type(second)?) {
+            (Ty::Str | Ty::Strs, _) | (_, Ty::Str | Ty::Strs) => None,
+            types => Some(types),
+        }
+    }
+
+    /// The function that is attribute `name` of the module in `slot`, if native code may call
+    /// it now: one of [`Self::module_function`], and for `random` only once it is seeded,
+    /// since seeding can suspend for host entropy.
+    fn module_function_value(&self, slot: SlotRef, name: &str) -> Option<ModuleFunctions> {
+        let Some(Value::Ref(id)) = self.slot_value(slot) else {
+            return None;
+        };
+        let HeapData::Module(module) = self.heap.get(*id) else {
+            return None;
+        };
+        let Some(Value::ModuleFunction(function)) = module.peek_attr(name, self) else {
+            return None;
+        };
+        let callable = match function {
+            ModuleFunctions::Random(RandomFunctions::Random) => RandomTarget::Global.is_seeded(self),
+            ModuleFunctions::Math(_) => true,
+            _ => false,
+        };
+        (callable && native_module_function(*function).is_some()).then_some(*function)
+    }
+
+    /// The result type of attribute `name` of the module in `slot` when native code can call
+    /// it, and whether the call has no effect.
+    fn module_function(&self, slot: SlotRef, name: &str) -> Option<(Ty, bool)> {
+        let Some(Value::Ref(id)) = self.slot_value(slot) else {
+            return None;
+        };
+        let HeapData::Module(module) = self.heap.get(*id) else {
+            return None;
+        };
+        match module.peek_attr(name, self) {
+            Some(Value::ModuleFunction(function)) => native_module_function(*function),
+            _ => None,
+        }
+    }
+
+    /// The list or tuple that is item `outer` of the sequence in `slots[slot]`.
+    fn nested_row(&self, compiled: &Compiled, slot: i64, outer: i64) -> Option<HeapId> {
+        let info = usize::try_from(slot).ok().and_then(|slot| compiled.slots.get(slot))?;
+        let Some(Value::Ref(id)) = self.slot_value(info.slot) else {
+            return None;
+        };
+        match item_at(self.sequence_items(*id)?, outer) {
+            Some(Value::Ref(row)) => Some(*row),
+            _ => None,
+        }
+    }
+
+    /// `list[index] = value` for an unboxed value; -1 having changed nothing when `id` is not
+    /// a list or the index is out of range.
+    fn store_item(&mut self, id: HeapId, index: i64, value: Value) -> i64 {
+        let HeapReadOutput::List(mut list) = self.heap.read(id) else {
+            return -1;
+        };
+        match list.py_setitem(Value::Int(index), value, self) {
+            Ok(()) => 0,
+            Err(_) => -1,
         }
     }
 
