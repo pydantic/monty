@@ -14,7 +14,14 @@ The engine is at an early stage, so most entries are features that are not imple
     instead of raising the `SyntaxError` a module would.
 - A feed's inputs are bound as `let` bindings in that scope, not as `globalThis` properties, so later feeds see them
     and the snippet may assign to them.
-- `eval` is not defined (`ReferenceError`), and `Function()` and `new Function` throw an `EvalError`.
+- `eval` runs its source at global scope even when called directly, so the code never sees the caller's local
+    variables: a name that is not global is a `ReferenceError`, and a local that shadows a global reads the global.
+    Its `var` and function declarations become globals and its `let`, `const` and `class` stay local, as for an indirect
+    `eval`. The result is the value of the last top-level expression statement only, so `eval('if (x) { 1 }')` is
+    `undefined`.
+- `eval`'d code and functions built by `Function`, `AsyncFunction` or `GeneratorFunction` are still strict, except
+    that their ordinary functions take a nullish `this` as `globalThis` (so `Function('return this')()` finds the
+    global object) unless the source contains `"use strict"`.
 - The completion value of the last top-level expression statement is the feed's result, as a REPL would report it.
 - Syntax errors carry oxc's wording (`Unexpected token`) rather than V8's, and the `SyntaxError` names the whole
     feed.
@@ -153,13 +160,13 @@ Available: `globalThis`, `undefined`, `NaN`, `Infinity`, `parseInt`, `parseFloat
 `timeLog` and `timeEnd` to stdout; `error`, `warn`, `assert` and `trace` to stderr), `Object`, `Function.prototype` (`call`, `apply`,
 `bind`, `toString`), `Array`, `String`, `Number`, `Boolean`, `Symbol` (with the well-known symbols), `Map`, `Set`,
 `WeakMap`, `WeakSet`, `RegExp`, `Promise`, `queueMicrotask`, `setTimeout`/`setInterval`/`setImmediate` and their
-`clear*` counterparts, `Date`, `Math`, `JSON`, `Iterator` (with the iterator helpers), the `Error` family, `ArrayBuffer`, the typed arrays (`Int8Array`,
+`clear*` counterparts, `eval`, `Function` (with the `AsyncFunction` and `GeneratorFunction` constructors), `Date`, `Math`, `JSON`, `Iterator` (with the iterator helpers), the `Error` family, `ArrayBuffer`, the typed arrays (`Int8Array`,
 `Uint8Array`, `Uint8ClampedArray`, `Int16Array`, `Uint16Array`, `Int32Array`, `Uint32Array`, `Float32Array`,
 `Float64Array`), `TextEncoder`, `TextDecoder`, `URL`, `URLSearchParams`, `encodeURIComponent`, `encodeURI`,
 `decodeURIComponent`, `decodeURI`, `atob`, `btoa`, `structuredClone`, `crypto` (`randomUUID` and `getRandomValues`),
 `performance` (`now`), `DOMException`, `Proxy` (with `Proxy.revocable`) and `Reflect`.
 
-Not available: `eval`, `WeakRef`, `FinalizationRegistry`, `DataView`, `SharedArrayBuffer`,
+Not available: `WeakRef`, `FinalizationRegistry`, `DataView`, `SharedArrayBuffer`,
 `BigInt64Array`/`BigUint64Array`, `Float16Array`, `Intl`, `Atomics`, `MessageChannel`, `fetch`, `AbortController`,
 `Blob`, `crypto.subtle`, `globalThis.process` and every Node module.
 
@@ -330,7 +337,7 @@ stored on `globalThis`, so the same name is not asked again in that session, and
 Differences from the Python worker:
 
 - A host function called from a callback that a builtin is running (`[1, 2].map((x) => host(x))`,
-    `arr.sort((a, b) => host(a, b))`, a generator driven by `for…of`) throws a `TypeError`
+    `arr.sort((a, b) => host(a, b))`, a generator driven by `for…of`, the top level of `eval`'d code) throws a `TypeError`
     (`Host function 'host' cannot be called from a callback run by a builtin`), because the interpreter cannot
     suspend while the builtin is on the native stack. Promise reactions, `await` continuations and timer callbacks
     run from the dispatch loop and can suspend. Prefer `await` on host functions that return futures.
