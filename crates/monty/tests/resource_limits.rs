@@ -3178,6 +3178,30 @@ fn bytes_iterable_respects_max_memory() {
     assert_eq!(err.exc_type(), ExcType::MemoryError);
 }
 
+/// Only decoded bytes need space, even when the input is much larger than the budget.
+#[test]
+fn bytes_fromhex_checks_output_growth() {
+    for prefix in ["", "b"] {
+        for (pair, expected) in [
+            ("aa", Some(ExcType::MemoryError)),
+            ("  ", None),
+            ("gg", Some(ExcType::ValueError)),
+        ] {
+            // Build equally sized inputs before applying the limit to the decoder.
+            let mut repl = MontyRepl::new("test.py", ResourceTracker::default(), CompileOptions::default());
+            let setup = format!("encoded = {prefix}'{pair}' * 16_384");
+            repl.feed_run(&setup, vec![], PrintWriter::Disabled).unwrap();
+            *repl.tracker_mut() = ResourceTracker::new(ResourceLimits::default().max_memory(4096));
+
+            let result = repl.feed_run("bytes.fromhex(encoded)", vec![], PrintWriter::Disabled);
+            match expected {
+                Some(error) => assert_eq!(result.unwrap_err().exc_type(), error, "{setup}"),
+                None => assert_eq!(result.unwrap(), MontyObject::bytes(vec![]), "{setup}"),
+            }
+        }
+    }
+}
+
 /// Amplifying tabs with a large `tabsize` checks buffer growth and halts with MemoryError.
 #[test]
 fn bytes_expandtabs_respects_max_memory() {
