@@ -5,10 +5,12 @@ def fib(n):
         return n
     return fib(n - 1) + fib(n - 2)
 
+
 def ffib(n):
     if n <= 1:
         return n * 1.5
     return ffib(n - 1) + ffib(n - 2)
+
 
 def mixed(n):
     if n <= 0:
@@ -17,30 +19,36 @@ def mixed(n):
         return 1.5
     return mixed(n - 1) + mixed(n - 2)
 
+
 def none_or(n):
     if n % 3 == 0:
         return None
     return n
+
 
 def is_even(n):
     if n == 0:
         return True
     return is_odd(n - 1)
 
+
 def is_odd(n):
     if n == 0:
         return False
     return is_even(n - 1)
+
 
 def deep(n):
     if n == 0:
         return 0
     return 1 + deep(n - 1)
 
+
 def big(n):
     if n == 0:
         return 2**62
     return big(n - 1) * 2
+
 
 def grid(n, m):
     t = 0
@@ -51,11 +59,13 @@ def grid(n, m):
             t -= j
     return t
 
+
 def swap(n):
     a, b = 0, 1
     for _ in range(n):
         a, b = b, a + b
     return a
+
 
 def triple(n):
     a, b, c = 1, 2, 3
@@ -65,15 +75,20 @@ def triple(n):
         i += 1
     return (a, b, c)
 
+
 G = 7
+
+
 def uses_global(n):
     t = 0
     for i in range(n):
         t += G * i
     return t
 
+
 def helper(x, y):
     return x * y + G
+
 
 def calls(n):
     t = 0
@@ -84,6 +99,7 @@ def calls(n):
         if none_or(i) is not None:
             t -= 2
     return t
+
 
 def brk(n):
     t = 0
@@ -96,12 +112,14 @@ def brk(n):
             t += 1000
     return t
 
+
 def zero_step(n):
     t = 0
     for i in range(n):
         for j in range(0, 10, i - 5):
             t += j
     return t
+
 
 # === Recursive functions ===
 assert fib(22) == 17711
@@ -155,26 +173,32 @@ except RecursionError:
     pass
 assert deep(35) == 35
 
+
 def opt(x):
     return None if x % 3 == 0 else x
+
 
 def opt_f(x):
     if x > 5:
         return x * 0.5
     return None
 
+
 def either(x):
     if x % 2:
         return x
     return x * 1.5
 
+
 def chain(x):
     return opt(x + 1)
+
 
 def flag(x):
     if x > 3:
         return True
     return None
+
 
 def none_tests(n):
     t = 0
@@ -191,6 +215,7 @@ def none_tests(n):
             t += 16
     return t
 
+
 def stored(n):
     t = 0
     for i in range(n):
@@ -200,6 +225,7 @@ def stored(n):
         else:
             t += v
     return t
+
 
 def or_default(n):
     t = 0.0
@@ -211,17 +237,20 @@ def or_default(n):
             t += 100
     return t
 
+
 def never_none(n):
     t = 0
     for i in range(n):
         t += opt(i * 3 + 1) + 1
     return t
 
+
 def int_or_float(n):
     t = 0
     for i in range(n):
         t = t + either(i)
     return t
+
 
 def rec(n):
     if n == 0:
@@ -230,6 +259,7 @@ def rec(n):
     if r is None:
         return 1
     return r + 1
+
 
 # === Functions that return None or a value ===
 assert none_tests(50) == 687

@@ -6,11 +6,13 @@ def total(xs):
         t += x
     return t
 
+
 def dot(xs, ys):
     t = 0.0
     for i in range(len(xs)):
         t += xs[i] * ys[i]
     return t
+
 
 def last(xs, n):
     t = 0
@@ -20,11 +22,13 @@ def last(xs, n):
         i += 1
     return t
 
+
 def oob(xs):
     t = 0
     for i in range(10):
         t += xs[i]
     return t
+
 
 def grow(xs):
     t = 0
@@ -34,7 +38,10 @@ def grow(xs):
             xs.append(100)
     return t
 
+
 TABLE = (3, 1, 4, 1, 5, 9, 2, 6)
+
+
 def use_table(n):
     t = 0
     for i in range(n):
@@ -42,8 +49,10 @@ def use_table(n):
         t %= 1000003
     return t
 
+
 def lookup(i):
     return TABLE[i] * 2
+
 
 def call_lookup(n):
     t = 0
