@@ -157,13 +157,23 @@ Available: `globalThis`, `undefined`, `NaN`, `Infinity`, `parseInt`, `parseFloat
 `Uint8Array`, `Uint8ClampedArray`, `Int16Array`, `Uint16Array`, `Int32Array`, `Uint32Array`, `Float32Array`,
 `Float64Array`), `TextEncoder`, `TextDecoder`, `URL`, `URLSearchParams`, `encodeURIComponent`, `encodeURI`,
 `decodeURIComponent`, `decodeURI`, `atob`, `btoa`, `structuredClone`, `crypto` (`randomUUID` and `getRandomValues`),
-`performance` (`now`) and `DOMException`.
+`performance` (`now`), `DOMException`, `Proxy` (with `Proxy.revocable`) and `Reflect`.
 
-Not available: `eval`, `WeakRef`, `FinalizationRegistry`, `Proxy`, `Reflect`, `DataView`, `SharedArrayBuffer`,
+Not available: `eval`, `WeakRef`, `FinalizationRegistry`, `DataView`, `SharedArrayBuffer`,
 `BigInt64Array`/`BigUint64Array`, `Float16Array`, `Intl`, `Atomics`, `MessageChannel`, `fetch`, `AbortController`,
 `Blob`, `crypto.subtle`, `globalThis.process` and every Node module.
 
 Differences within the available builtins:
+
+- `Proxy` does not check trap invariants: a trap may report a value, key list or descriptor that contradicts a
+    non-configurable or non-extensible target, where V8 throws a `TypeError`.
+
+- `instanceof`, `Array.isArray` and the keys a proxy shows when it crosses to the host come from the target without
+    running traps; a revoked proxy is not an array rather than a `TypeError`.
+
+- An `Array.prototype` method called on a proxy reads `length` and every element through the traps first, runs on a
+    copy and then writes the changed elements and `length` back through `set` (and `deleteProperty` for removed
+    elements), so the traps fire in a different order than in V8 and a callback's third argument is the copy.
 
 - An `ArrayBuffer` can neither be resized (`maxByteLength`) nor detached (`transfer`), and typed arrays do not accept
     a `SharedArrayBuffer`.
