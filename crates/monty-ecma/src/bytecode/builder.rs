@@ -392,6 +392,7 @@ impl Opcode {
             | Self::LoadThis
             | Self::LoadSuperBase
             | Self::PushException
+            | Self::PrivateName
             | Self::ImportModule => 1,
             Self::StoreLocal
             | Self::StoreCell

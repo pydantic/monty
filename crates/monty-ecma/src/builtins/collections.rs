@@ -176,6 +176,26 @@ fn data<'a>(vm: &'a Vm<'_>, id: HeapId) -> &'a MapData {
     }
 }
 
+/// An empty `Map` or `Set` (one owned reference).
+pub(crate) fn new_collection(vm: &mut Vm<'_>, is_map: bool) -> HeapId {
+    let (proto, class) = if is_map {
+        (vm.session.realm.map_prototype, ObjectClass::Map(Box::default()))
+    } else {
+        (vm.session.realm.set_prototype, ObjectClass::Set(Box::default()))
+    };
+    vm.new_class_object(proto, class)
+}
+
+/// Stores `key => value` in a `Map`, or `key` in a `Set`, consuming both.
+pub(crate) fn insert(vm: &mut Vm<'_>, id: HeapId, is_map: bool, key: JsValue, value: JsValue) -> RunResult<()> {
+    if is_map {
+        set_value(vm, id, Kind::Map, key, value)
+    } else {
+        value.drop_with(&mut vm.session.heap);
+        set_value(vm, id, Kind::Set, key, JsValue::Undefined)
+    }
+}
+
 /// `new Map(iterable?)` / `new Set(iterable?)` / the weak variants.
 fn construct(vm: &mut Vm<'_>, kind: Kind, args: &[JsValue], construct: bool) -> RunResult<JsValue> {
     if !construct {

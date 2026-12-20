@@ -2,11 +2,12 @@
 //! the constructor, static fields and blocks run at definition time, and
 //! instance fields collected into one initializer the constructor runs.
 
-use oxc_ast::ast::{Class, ClassElement, Expression, MethodDefinitionKind, PropertyKey, StaticBlock};
+use ahash::AHashMap;
+use oxc_ast::ast::{Class, ClassElement, Expression, MethodDefinition, MethodDefinitionKind, PropertyKey, StaticBlock};
 use oxc_span::Span;
 use oxc_syntax::scope::ScopeId;
 
-use super::{Compiler, scope_of, symbol_of};
+use super::{Compiler, PrivateEnv, PrivateName, scope_of, symbol_of};
 use crate::{
     bytecode::Opcode,
     error::CompileError,
@@ -37,6 +38,7 @@ impl<'c> Compiler<'c> {
             .or(name)
             .unwrap_or(StaticAtom::Empty.id());
         self.declare_scope(scope, false)?;
+        self.declare_private_names(class)?;
         // heritage, then the constructor, then `MakeClass` joins them
         let parent = class.heritage.as_ref().map(|heritage| &heritage.expression);
         let derived = parent.is_some();
@@ -72,8 +74,12 @@ impl<'c> Compiler<'c> {
             match element {
                 ClassElement::MethodDefinition(method) if method.kind != MethodDefinitionKind::Constructor => {
                     self.locate(method.span);
+                    if let PropertyKey::PrivateIdentifier(ident) = &method.key {
+                        self.compile_private_method(method, ident.name.as_str())?;
+                        continue;
+                    }
                     self.push_method_home(method.r#static)?;
-                    let key = self.class_key(&method.key, method.computed)?;
+                    let key = self.class_key(&method.key, method.computed);
                     let method_name = key.name_hint();
                     let function_kind = FunctionKind::Method;
                     let id = self.compile_function_as(&method.value, method_name, function_kind)?;
@@ -92,12 +98,14 @@ impl<'c> Compiler<'c> {
                                 self.builder().emit(Opcode::Swap)?;
                                 self.builder().emit(Opcode::DefineMethodElem)?;
                             }
+                            ClassKey::Private(_) => unreachable!("private methods compile separately"),
                         },
                         MethodDefinitionKind::Get | MethodDefinitionKind::Set => {
                             match key {
                                 ClassKey::Static(atom) => self.emit_atom(atom)?,
                                 ClassKey::Index(index) => self.emit_number(f64::from(index))?,
                                 ClassKey::Computed(expr) => self.compile_expression(expr)?,
+                                ClassKey::Private(_) => unreachable!("private methods compile separately"),
                             }
                             self.builder().emit(Opcode::Swap)?;
                             let mut flags = ACCESSOR_HIDDEN;
@@ -135,18 +143,27 @@ impl<'c> Compiler<'c> {
                 _ => None,
             })
             .collect();
-        if !fields.is_empty() {
+        let class_level = self.funcs.len() - 1;
+        let private_methods: Vec<PrivateName> = self.private_envs.last().map_or_else(Vec::new, |env| {
+            env.names
+                .values()
+                .filter(|entry| entry.method.is_some() || entry.getter.is_some() || entry.setter.is_some())
+                .copied()
+                .collect()
+        });
+        if !fields.is_empty() || !private_methods.is_empty() {
             self.builder().emit(Opcode::Dup)?;
             self.builder().emit_atom(Opcode::GetProp, StaticAtom::Prototype.id())?;
             self.push_function(FunctionKind::Method, scope, StaticAtom::Empty.id(), class.span);
             self.bind_implicit_slots(scope)?;
+            // private methods are installed before any field initializer runs
+            for entry in private_methods {
+                self.emit_install_private_method(class_level, entry)?;
+            }
             for field in fields {
-                if let PropertyKey::PrivateIdentifier(_) = &field.key {
-                    return Err(CompileError::unsupported("private fields", Self::span_of(field)));
-                }
                 self.locate(field.span);
                 self.emit_this()?;
-                let key = self.class_key(&field.key, field.computed)?;
+                let key = self.class_key(&field.key, field.computed);
                 self.emit_field_value(field.value.as_ref(), &key)?;
                 self.emit_define_field(&key)?;
                 self.builder().emit(Opcode::Pop)?;
@@ -176,7 +193,111 @@ impl<'c> Compiler<'c> {
                 _ => {}
             }
         }
+        self.private_envs.pop();
         Ok(())
+    }
+
+    /// Creates the class body's private names, each a fresh symbol in its own
+    /// cell, plus cells for the instance methods and accessors every instance
+    /// receives. Each evaluation of the class creates new names.
+    fn declare_private_names(&mut self, class: &'c Class<'c>) -> Result<(), CompileError> {
+        let mut names: AHashMap<AtomId, PrivateName> = AHashMap::new();
+        for element in &class.body.body {
+            let (key, kind, is_static) = match element {
+                ClassElement::PropertyDefinition(property) => (&property.key, None, property.r#static),
+                ClassElement::MethodDefinition(method) => (&method.key, Some(method.kind), method.r#static),
+                _ => continue,
+            };
+            let PropertyKey::PrivateIdentifier(ident) = key else {
+                continue;
+            };
+            let atom = self.intern_str(&format!("#{}", ident.name));
+            let mut entry = if let Some(entry) = names.get(&atom) {
+                *entry
+            } else {
+                let slot = self.alloc_slot()?;
+                self.builder().emit_u16(Opcode::BuildCell, slot)?;
+                self.builder().emit_atom(Opcode::PrivateName, atom)?;
+                self.builder().emit_u16(Opcode::StoreCell, slot)?;
+                PrivateName {
+                    symbol: slot,
+                    ..PrivateName::default()
+                }
+            };
+            let cell = match kind {
+                _ if is_static => None,
+                Some(MethodDefinitionKind::Method) => Some(&mut entry.method),
+                Some(MethodDefinitionKind::Get) => Some(&mut entry.getter),
+                Some(MethodDefinitionKind::Set) => Some(&mut entry.setter),
+                _ => None,
+            };
+            if let Some(cell) = cell
+                && cell.is_none()
+            {
+                let slot = self.alloc_slot()?;
+                self.builder().emit_u16(Opcode::BuildCell, slot)?;
+                *cell = Some(slot);
+            }
+            names.insert(atom, entry);
+        }
+        let level = self.funcs.len() - 1;
+        self.private_envs.push(PrivateEnv { level, names });
+        Ok(())
+    }
+
+    /// `class` → `class`: a private method or accessor. A static one is
+    /// defined on the class; an instance one is stored in its cell for the
+    /// field initializer to copy onto each instance.
+    fn compile_private_method(&mut self, method: &'c MethodDefinition<'c>, name: &str) -> Result<(), CompileError> {
+        let atom = self.intern_str(&format!("#{name}"));
+        let (level, entry) = self
+            .lookup_private(atom)
+            .ok_or(CompileError::internal("private method without a declared name"))?;
+        self.push_method_home(method.r#static)?;
+        let id = self.compile_function_as(&method.value, atom, FunctionKind::Method)?;
+        self.emit_method(id)?;
+        // `class home fn`
+        if method.r#static {
+            self.emit_private_cell(level, entry.symbol)?;
+            self.builder().emit(Opcode::Swap)?;
+            match method.kind {
+                MethodDefinitionKind::Get => self.builder().emit_u8(Opcode::DefineAccessor, ACCESSOR_HIDDEN)?,
+                MethodDefinitionKind::Set => self
+                    .builder()
+                    .emit_u8(Opcode::DefineAccessor, ACCESSOR_HIDDEN | ACCESSOR_SETTER)?,
+                _ => self.builder().emit(Opcode::DefineMethodElem)?,
+            }
+        } else {
+            let cell = match method.kind {
+                MethodDefinitionKind::Get => entry.getter,
+                MethodDefinitionKind::Set => entry.setter,
+                _ => entry.method,
+            }
+            .ok_or(CompileError::internal("private method without a cell"))?;
+            self.builder().emit_u16(Opcode::StoreCell, cell)?;
+        }
+        self.builder().emit(Opcode::Pop)
+    }
+
+    /// Copies an instance private method or accessor onto `this`.
+    fn emit_install_private_method(&mut self, level: usize, entry: PrivateName) -> Result<(), CompileError> {
+        self.emit_this()?;
+        if let Some(method) = entry.method {
+            self.emit_private_cell(level, entry.symbol)?;
+            self.emit_private_cell(level, method)?;
+            self.builder().emit(Opcode::DefineMethodElem)?;
+        }
+        for (cell, flags) in [
+            (entry.getter, ACCESSOR_HIDDEN),
+            (entry.setter, ACCESSOR_HIDDEN | ACCESSOR_SETTER),
+        ] {
+            if let Some(cell) = cell {
+                self.emit_private_cell(level, entry.symbol)?;
+                self.emit_private_cell(level, cell)?;
+                self.builder().emit_u8(Opcode::DefineAccessor, flags)?;
+            }
+        }
+        self.builder().emit(Opcode::Pop)
     }
 
     /// The constructor a class without one gets: empty, or forwarding every
@@ -227,15 +348,12 @@ impl<'c> Compiler<'c> {
         computed: bool,
         value: Option<&'c Expression<'c>>,
     ) -> Result<(), CompileError> {
-        if let PropertyKey::PrivateIdentifier(_) = key {
-            return Err(CompileError::unsupported("private fields", Self::span_of(key)));
-        }
         self.builder().emit(Opcode::Dup)?;
         self.push_function(FunctionKind::Method, scope, StaticAtom::Empty.id(), span);
         self.bind_implicit_slots(scope)?;
         self.locate(span);
         self.emit_this()?;
-        let key = self.class_key(key, computed)?;
+        let key = self.class_key(key, computed);
         self.emit_field_value(value, &key)?;
         self.emit_define_field(&key)?;
         self.builder().emit(Opcode::Return)?;
@@ -283,6 +401,14 @@ impl<'c> Compiler<'c> {
     /// `this value` → `this`: defines a field as an own enumerable property.
     fn emit_define_field(&mut self, key: &ClassKey<'c>) -> Result<(), CompileError> {
         match *key {
+            ClassKey::Private(atom) => {
+                let (level, entry) = self
+                    .lookup_private(atom)
+                    .ok_or(CompileError::internal("private field without a declared name"))?;
+                self.emit_private_cell(level, entry.symbol)?;
+                self.builder().emit(Opcode::Swap)?;
+                self.builder().emit(Opcode::DefineOwnElem)
+            }
             ClassKey::Static(atom) => self.builder().emit_atom(Opcode::DefineOwn, atom),
             ClassKey::Index(index) => {
                 self.emit_number(f64::from(index))?;
@@ -300,9 +426,9 @@ impl<'c> Compiler<'c> {
     }
 
     /// Classifies a class element's key.
-    fn class_key(&mut self, key: &'c PropertyKey<'c>, computed: bool) -> Result<ClassKey<'c>, CompileError> {
+    fn class_key(&mut self, key: &'c PropertyKey<'c>, computed: bool) -> ClassKey<'c> {
         if computed {
-            return Ok(ClassKey::Computed(key.to_expression()));
+            return ClassKey::Computed(key.to_expression());
         }
         let atom = match key {
             PropertyKey::StaticIdentifier(ident) => self.intern_str(ident.name.as_str()),
@@ -311,15 +437,15 @@ impl<'c> Compiler<'c> {
                 let text = number_to_string(lit.value);
                 self.intern_str(&text)
             }
-            PropertyKey::PrivateIdentifier(_) => {
-                return Err(CompileError::unsupported("private fields", Self::span_of(key)));
+            PropertyKey::PrivateIdentifier(ident) => {
+                return ClassKey::Private(self.intern_str(&format!("#{}", ident.name)));
             }
-            other => return Ok(ClassKey::Computed(other.to_expression())),
+            other => return ClassKey::Computed(other.to_expression()),
         };
         if let Some(index) = self.interns.atom(atom).as_array_index() {
-            return Ok(ClassKey::Index(index));
+            return ClassKey::Index(index);
         }
-        Ok(ClassKey::Static(atom))
+        ClassKey::Static(atom)
     }
 }
 
@@ -328,13 +454,15 @@ enum ClassKey<'c> {
     Static(AtomId),
     Index(u32),
     Computed(&'c Expression<'c>),
+    /// A private name, `#x`.
+    Private(AtomId),
 }
 
 impl ClassKey<'_> {
     /// The name a member defined under this key gets.
     fn name_hint(&self) -> AtomId {
         match self {
-            Self::Static(atom) => *atom,
+            Self::Static(atom) | Self::Private(atom) => *atom,
             Self::Index(_) | Self::Computed(_) => StaticAtom::Empty.id(),
         }
     }

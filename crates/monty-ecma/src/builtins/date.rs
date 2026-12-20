@@ -643,6 +643,8 @@ pub(crate) fn from_host_seconds(vm: &mut Vm<'_>, seconds: f64, answer: &OsAnswer
             let text = to_string_value(vm, t);
             vm.alloc_string(text)?
         }
+        OsAnswer::PerformanceNow => JsValue::Number(super::web::since_origin(vm, seconds * 1000.0)),
+        OsAnswer::ConsoleTimer(timer) => super::console::finish_timer(vm, timer, seconds * 1000.0)?,
         OsAnswer::Module(_) => return Err(vm.internal_error("a clock answer for a module read")),
     })
 }

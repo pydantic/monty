@@ -608,6 +608,7 @@ impl Vm<'_> {
             match key {
                 PropertyKey::Index(index) => indices.push(*index),
                 PropertyKey::Atom(_) => strings.push(*key),
+                PropertyKey::Symbol(symbol) if self.session.interns.is_private(*symbol) => {}
                 PropertyKey::Symbol(_) => symbols.push(*key),
             }
         }

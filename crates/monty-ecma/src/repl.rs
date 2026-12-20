@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "ref-count-return")]
 use crate::heap::JsHeapData;
 use crate::{
-    builtins,
+    builtins::{self, console::ConsoleState},
     compile::{CompileTarget, CompiledFeed, compile},
     dialect::Dialect,
     error::Throw,
@@ -273,6 +273,8 @@ impl JsRepl {
             next_call_id: 1,
             os_policy: OsPolicy::default(),
             modules: ModuleRegistry::new(),
+            console: ConsoleState::default(),
+            time_origin: None,
         };
         let mut vm = Vm::new(session, PrintWriter::Disabled);
         builtins::create_realm(&mut vm);

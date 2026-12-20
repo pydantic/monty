@@ -213,17 +213,19 @@ fn assign_sources(vm: &mut Vm<'_>, target: &JsValue, target_id: HeapId, sources:
 
 pub(super) fn freeze(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
     let value = arg(args, 0);
-    if let JsValue::Ref(id) = value
-        && let Some(object) = vm.object_mut(*id)
-    {
-        object.extensible = false;
-        for slot in object.props.values_mut() {
-            match slot {
-                Slot::Data { flags, .. } => *flags = flags.read_only().sealed(),
-                Slot::Accessor { flags, .. } => *flags = flags.sealed(),
+    if let JsValue::Ref(id) = value {
+        let private = vm.private_keys(*id);
+        if let Some(object) = vm.object_mut(*id) {
+            object.extensible = false;
+            for (key, slot) in &mut object.props {
+                match slot {
+                    _ if private.contains(key) => {}
+                    Slot::Data { flags, .. } => *flags = flags.read_only().sealed(),
+                    Slot::Accessor { flags, .. } => *flags = flags.sealed(),
+                }
             }
+            object.frozen_elements = true;
         }
-        object.frozen_elements = true;
     }
     Ok(value.clone_with_heap(&vm.session.heap))
 }
@@ -232,7 +234,8 @@ pub(super) fn is_frozen(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool)
     let frozen = match arg(args, 0) {
         JsValue::Ref(id) => vm.object(*id).is_some_and(|object| {
             !object.extensible
-                && object.props.values().all(|slot| match slot {
+                && object.props.iter().all(|(key, slot)| match slot {
+                    _ if vm.is_private_key(*key) => true,
                     Slot::Data { flags, .. } => !flags.writable() && !flags.configurable(),
                     Slot::Accessor { flags, .. } => !flags.configurable(),
                 })
@@ -620,13 +623,16 @@ pub(super) fn define_properties(
 /// `Object.seal`: no new properties, none deletable; values stay writable.
 pub(super) fn seal(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
     let value = arg(args, 0);
-    if let JsValue::Ref(id) = value
-        && let Some(object) = vm.object_mut(*id)
-    {
-        object.extensible = false;
-        for slot in object.props.values_mut() {
-            match slot {
-                Slot::Data { flags, .. } | Slot::Accessor { flags, .. } => *flags = flags.sealed(),
+    if let JsValue::Ref(id) = value {
+        let private = vm.private_keys(*id);
+        if let Some(object) = vm.object_mut(*id) {
+            object.extensible = false;
+            for (key, slot) in &mut object.props {
+                if !private.contains(key) {
+                    match slot {
+                        Slot::Data { flags, .. } | Slot::Accessor { flags, .. } => *flags = flags.sealed(),
+                    }
+                }
             }
         }
     }
@@ -637,7 +643,10 @@ pub(super) fn is_sealed(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool)
     let sealed = match arg(args, 0) {
         JsValue::Ref(id) => vm.object(*id).is_some_and(|object| {
             !object.extensible
-                && object.props.values().all(|slot| !slot.flags().configurable())
+                && object
+                    .props
+                    .iter()
+                    .all(|(key, slot)| vm.is_private_key(*key) || !slot.flags().configurable())
                 && object.elements.is_empty()
         }),
         _ => true,

@@ -189,7 +189,12 @@ impl<'c> Compiler<'c> {
                 self.builder().emit(Opcode::ImportDynamic)
             }
             Expression::ImportMeta(_) => Err(CompileError::unsupported("import.meta", Self::span_of(expr))),
-            Expression::PrivateInExpression(_) => Err(CompileError::unsupported("private fields", Self::span_of(expr))),
+            Expression::PrivateInExpression(private_in) => {
+                self.emit_private_symbol(private_in.left.name.as_str(), Self::span_of(&private_in.left))?;
+                self.compile_expression(&private_in.right)?;
+                self.locate(private_in.span);
+                self.builder().emit(Opcode::In)
+            }
             // a JSX dialect lowers elements to `JSX_FACTORY` calls before compilation
             Expression::JSXElement(_) | Expression::JSXFragment(_) => {
                 Err(CompileError::unsupported("JSX", Self::span_of(expr)))
@@ -384,7 +389,12 @@ impl<'c> Compiler<'c> {
                 Ok(Member::Computed)
             }
             MemberExpression::PrivateFieldExpression(member) => {
-                Err(CompileError::unsupported("private fields", Self::span_of(&**member)))
+                // the private name's symbol is the key; the VM's element opcodes give it private semantics
+                self.compile_member_object(&member.object)?;
+                self.emit_optional_link(member.optional, 1)?;
+                self.emit_private_symbol(member.field.name.as_str(), Self::span_of(&member.field))?;
+                self.locate(member.span);
+                Ok(Member::Computed)
             }
         }
     }
@@ -458,7 +468,7 @@ impl<'c> Compiler<'c> {
                 if on_super {
                     // `super.m(...)` runs with the current `this`
                     self.emit_this()?;
-                } else if matches!(member, MemberExpression::ComputedMemberExpression(_)) {
+                } else if matches!(member_kind, Member::Computed) {
                     // `obj key fn` → `fn obj key` → `fn obj`
                     self.builder().emit(Opcode::Rot3)?;
                     self.builder().emit(Opcode::Pop)?;

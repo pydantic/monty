@@ -38,6 +38,10 @@ struct Context {
     indentation: usize,
     /// Depth of the most recently formatted object (Node's `ctx.currentDepth`).
     current_depth: usize,
+    /// Elements and entries shown before `... n more items` (Node's `maxArrayLength`).
+    max_array_length: usize,
+    /// Node's `breakLength`: a wider object breaks onto several lines.
+    break_length: usize,
 }
 
 impl Vm<'_> {
@@ -65,15 +69,40 @@ impl Vm<'_> {
     }
 
     fn inspect_with(&mut self, value: &JsValue, show_hidden: bool) -> RunResult<String> {
+        let depth = if show_hidden { 4 } else { MAX_DEPTH };
+        self.inspect_options(value, show_hidden, depth, MAX_ARRAY_LENGTH, BREAK_LENGTH, true)
+    }
+
+    /// `util.inspect(value, { depth })`, what `console.dir` prints (strings quoted).
+    pub fn inspect_depth(&mut self, value: &JsValue, depth: usize) -> RunResult<String> {
+        self.inspect_options(value, false, depth, MAX_ARRAY_LENGTH, BREAK_LENGTH, false)
+    }
+
+    /// One `console.table` cell: depth 0, three elements at most, on one line.
+    pub fn inspect_table_cell(&mut self, value: &JsValue) -> RunResult<String> {
+        self.inspect_options(value, false, 0, 3, usize::MAX, false)
+    }
+
+    fn inspect_options(
+        &mut self,
+        value: &JsValue,
+        show_hidden: bool,
+        max_depth: usize,
+        max_array_length: usize,
+        break_length: usize,
+        raw_strings: bool,
+    ) -> RunResult<String> {
         let mut ctx = Context {
             show_hidden,
-            max_depth: if show_hidden { 4 } else { MAX_DEPTH },
+            max_depth,
             seen: Vec::new(),
             circular: Vec::new(),
             indentation: 0,
             current_depth: 0,
+            max_array_length,
+            break_length,
         };
-        self.format_value(&mut ctx, value, 0, true)
+        self.format_value(&mut ctx, value, 0, raw_strings)
     }
 
     /// A one-line description for error messages (`x is not a function`).
@@ -243,7 +272,7 @@ impl Vm<'_> {
         if is_array {
             let view = self.typed_view(id);
             let len = view.map_or_else(|| self.object(id).map_or(0, |o| o.elements.len()), |v| v.length);
-            let shown = len.min(MAX_ARRAY_LENGTH);
+            let shown = len.min(ctx.max_array_length);
             let mut holes = 0usize;
             for index in 0..shown {
                 self.tracker().check_memory_time_every(index)?;
@@ -431,7 +460,7 @@ impl Vm<'_> {
         let total = entries.len();
         for (shown, (key, value)) in entries.into_iter().enumerate() {
             self.tracker().check_memory_time_every(shown)?;
-            if shown >= MAX_ARRAY_LENGTH {
+            if shown >= ctx.max_array_length {
                 key.drop_with(&mut self.session.heap);
                 value.drop_with(&mut self.session.heap);
                 continue;
@@ -467,8 +496,8 @@ impl Vm<'_> {
             value.drop_with(&mut self.session.heap);
             output.push(text?);
         }
-        if total > MAX_ARRAY_LENGTH {
-            let remaining = total - MAX_ARRAY_LENGTH;
+        if total > ctx.max_array_length {
+            let remaining = total - ctx.max_array_length;
             output.push(format!(
                 "... {remaining} more item{}",
                 if remaining == 1 { "" } else { "s" }
@@ -725,7 +754,7 @@ fn reduce_to_single_string(
     }
     if ctx.current_depth - depth < COMPACT && entries == output.len() {
         let start = output.len() + ctx.indentation + braces[0].len() + base.len() + 10;
-        if is_below_break_length(&output, start, base) {
+        if is_below_break_length(&output, start, base, ctx.break_length) {
             let joined = output.join(", ");
             if !joined.contains('\n') {
                 let prefix = if base.is_empty() {
@@ -751,14 +780,14 @@ fn reduce_to_single_string(
     )
 }
 
-fn is_below_break_length(output: &[String], start: usize, base: &str) -> bool {
+fn is_below_break_length(output: &[String], start: usize, base: &str, break_length: usize) -> bool {
     let mut total = output.len() + start;
-    if total + output.len() > BREAK_LENGTH {
+    if total + output.len() > break_length {
         return false;
     }
     for entry in output {
         total += entry.chars().count();
-        if total > BREAK_LENGTH {
+        if total > break_length {
             return false;
         }
     }
@@ -789,7 +818,7 @@ fn group_array_elements(ctx: &Context, output: Vec<String>) -> Vec<String> {
         max_length = max_length.max(*len);
     }
     let actual_max = max_length + separator_space;
-    if actual_max * 3 + ctx.indentation < BREAK_LENGTH
+    if actual_max * 3 + ctx.indentation < ctx.break_length
         && (total_length as f64 / actual_max as f64 > 5.0 || max_length <= 6)
     {
         let approx_char_heights = 2.5;
@@ -797,7 +826,7 @@ fn group_array_elements(ctx: &Context, output: Vec<String>) -> Vec<String> {
         let biased_max = (actual_max as f64 - 3.0 - average_bias).max(1.0);
         let columns = ((approx_char_heights * biased_max * output_length as f64).sqrt() / biased_max)
             .round()
-            .min(((BREAK_LENGTH - ctx.indentation) / actual_max) as f64)
+            .min(((ctx.break_length - ctx.indentation) / actual_max) as f64)
             .min((COMPACT * 4) as f64)
             .min(15.0) as usize;
         if columns <= 1 {

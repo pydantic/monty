@@ -86,6 +86,7 @@ pub(crate) fn compile(
         imports: AHashMap::new(),
         forced_cells: AHashSet::new(),
         self_names: AHashSet::new(),
+        private_envs: Vec::new(),
     };
     if target == CompileTarget::Module && analysis.top_level_await {
         return Err(CompileError::unsupported(
@@ -138,6 +139,8 @@ struct Compiler<'c> {
     forced_cells: AHashSet<SymbolId>,
     /// The own names of function and class expressions, which assignment cannot change.
     self_names: AHashSet<SymbolId>,
+    /// The private names of the class bodies being compiled, innermost last.
+    private_envs: Vec<PrivateEnv>,
 }
 
 /// The emission state of one function.
@@ -196,6 +199,25 @@ enum CaptureKey {
     This(ScopeId),
     Arguments(ScopeId),
     NewTarget(ScopeId),
+    /// A class's private-name cell: the declaring function's level and slot.
+    Private(usize, u16),
+}
+
+/// The private names one class body declares.
+struct PrivateEnv {
+    /// The function compiling the class, which owns the cells.
+    level: usize,
+    names: AHashMap<AtomId, PrivateName>,
+}
+
+/// The cells behind one private name: its symbol and, for an instance
+/// method or accessor, the functions each instance receives.
+#[derive(Debug, Clone, Copy, Default)]
+struct PrivateName {
+    symbol: u16,
+    method: Option<u16>,
+    getter: Option<u16>,
+    setter: Option<u16>,
 }
 
 /// Where a resolved name lives and how to access it.
@@ -724,6 +746,36 @@ impl<'c> Compiler<'c> {
                 import: None,
             },
         }
+    }
+
+    /// Pushes the symbol of the private name `#name`, resolved through the enclosing class bodies.
+    pub(super) fn emit_private_symbol(&mut self, name: &str, span: (u32, u32)) -> Result<(), CompileError> {
+        let atom = self.intern_str(&format!("#{name}"));
+        let Some((level, entry)) = self.lookup_private(atom) else {
+            return Err(CompileError::syntax(
+                format!("Private field '#{name}' must be declared in an enclosing class"),
+                span,
+            ));
+        };
+        self.emit_private_cell(level, entry.symbol)
+    }
+
+    /// The innermost class body declaring `atom` (`#x`).
+    fn lookup_private(&self, atom: AtomId) -> Option<(usize, PrivateName)> {
+        self.private_envs
+            .iter()
+            .rev()
+            .find_map(|env| env.names.get(&atom).map(|entry| (env.level, *entry)))
+    }
+
+    /// Loads a private-name cell owned by the function at `level`.
+    fn emit_private_cell(&mut self, level: usize, slot: u16) -> Result<(), CompileError> {
+        let slot = if level == self.funcs.len() - 1 {
+            slot
+        } else {
+            self.thread_capture(CaptureKey::Private(level, slot), level, slot)?
+        };
+        self.builder().emit_u16(Opcode::LoadCell, slot)
     }
 
     /// Makes the cell in `owner_level`'s slot `owner_slot` available in the

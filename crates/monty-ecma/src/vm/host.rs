@@ -22,7 +22,7 @@ use super::{
     promise::{Job, Timer},
 };
 use crate::{
-    builtins::date,
+    builtins::{console::ConsoleTimer, date},
     error::{RunResult, Throw},
     heap::{FunctionObject, HeapId, PropertyKey},
     intern::{AtomId, FunctionId},
@@ -77,6 +77,10 @@ pub(crate) enum OsAnswer {
     DateString,
     /// An `import`: the module's text.
     Module(Box<ModuleLoad>),
+    /// `performance.now()`: milliseconds since the session's first reading.
+    PerformanceNow,
+    /// A `console.time` family call.
+    ConsoleTimer(Box<ConsoleTimer>),
 }
 
 /// The interpreter without its print sink, as a suspended feed keeps it

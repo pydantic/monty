@@ -9,7 +9,7 @@
 
 mod array;
 mod collections;
-mod console;
+pub(crate) mod console;
 pub(crate) mod date;
 mod error;
 mod function;
@@ -27,6 +27,7 @@ mod string;
 pub(crate) mod text;
 pub(crate) mod typed_array;
 pub(crate) mod url;
+pub(crate) mod web;
 
 pub(crate) use regexp::regexp_error_message;
 use serde::{Deserialize, Serialize};
@@ -83,6 +84,18 @@ natives! {
     ConsoleWarn => ("warn", 0, false, console::error),
     ConsoleInfo => ("info", 0, false, console::log),
     ConsoleDebug => ("debug", 0, false, console::log),
+    ConsoleTrace => ("trace", 0, false, console::trace),
+    ConsoleAssert => ("assert", 0, false, console::assert),
+    ConsoleDir => ("dir", 0, false, console::dir),
+    ConsoleTable => ("table", 1, false, console::table),
+    ConsoleCount => ("count", 0, false, console::count),
+    ConsoleCountReset => ("countReset", 0, false, console::count_reset),
+    ConsoleGroup => ("group", 0, false, console::group),
+    ConsoleGroupCollapsed => ("groupCollapsed", 0, false, console::group),
+    ConsoleGroupEnd => ("groupEnd", 0, false, console::group_end),
+    ConsoleTime => ("time", 0, false, console::time),
+    ConsoleTimeLog => ("timeLog", 0, false, console::time_log),
+    ConsoleTimeEnd => ("timeEnd", 0, false, console::time_end),
     // Object
     Object => ("Object", 1, true, object::constructor),
     ObjectKeys => ("keys", 1, false, object::keys),
@@ -198,6 +211,7 @@ natives! {
     StringProtoEndsWith => ("endsWith", 1, false, string::ends_with),
     StringProtoSlice => ("slice", 2, false, string::slice),
     StringProtoSubstring => ("substring", 2, false, string::substring),
+    StringProtoSubstr => ("substr", 2, false, string::substr),
     StringProtoToUpperCase => ("toUpperCase", 0, false, string::to_upper_case),
     StringProtoToLowerCase => ("toLowerCase", 0, false, string::to_lower_case),
     StringProtoTrim => ("trim", 0, false, string::trim),
@@ -330,6 +344,14 @@ natives! {
     SearchParamsProtoEntries => ("entries", 0, false, url::entries),
     SearchParamsProtoSize => ("size", 0, false, url::size),
     SearchParamsProtoToString => ("toString", 0, false, url::params_to_string),
+    // web platform globals
+    Atob => ("atob", 1, false, web::atob),
+    Btoa => ("btoa", 1, false, web::btoa),
+    StructuredClone => ("structuredClone", 1, false, web::structured_clone),
+    CryptoGetRandomValues => ("getRandomValues", 1, false, web::get_random_values),
+    CryptoRandomUuid => ("randomUUID", 0, false, web::random_uuid),
+    PerformanceNow => ("now", 0, false, web::performance_now),
+    DomException => ("DOMException", 0, true, web::dom_exception_constructor),
     EncodeUriComponent => ("encodeURIComponent", 1, false, url::encode_uri_component),
     EncodeUri => ("encodeURI", 1, false, url::encode_uri),
     DecodeUriComponent => ("decodeURIComponent", 1, false, url::decode_uri_component),
@@ -621,6 +643,7 @@ pub(crate) fn create_realm(vm: &mut Vm<'_>) {
     typed_array::install(vm, global);
     text::install(vm, global);
     url::install(vm, global);
+    web::install(vm, global);
     math::install(vm, global);
     json::install(vm, global);
     console::install(vm, global);

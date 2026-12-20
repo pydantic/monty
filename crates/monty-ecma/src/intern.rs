@@ -61,6 +61,9 @@ pub(crate) struct SymbolInfo {
     /// Whether `Symbol.for` created it, its description being the registry key.
     #[serde(default)]
     pub registered: bool,
+    /// A class's private name (`#x`): never listed among an object's keys.
+    #[serde(default)]
+    pub private: bool,
 }
 
 /// Strings the engine itself names, interned at fixed ids when the table is
@@ -308,8 +311,21 @@ impl Interns {
         self.symbols.push(SymbolInfo {
             description,
             registered: false,
+            private: false,
         });
         id
+    }
+
+    /// A fresh private name for one evaluation of a class body.
+    pub fn new_private_symbol(&mut self, description: JsString) -> SymbolId {
+        let id = self.new_symbol(Some(description));
+        self.symbols[id.0 as usize].private = true;
+        id
+    }
+
+    /// Whether `id` is a class's private name.
+    pub fn is_private(&self, id: SymbolId) -> bool {
+        self.symbols[id.0 as usize].private
     }
 
     /// `Symbol.for(key)`: the registry's symbol for `key`, created on first use.

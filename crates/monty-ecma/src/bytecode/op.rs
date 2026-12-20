@@ -305,6 +305,8 @@ pub(crate) enum Opcode {
     /// `import(specifier)`: pop the specifier and push a promise of the
     /// module's namespace, reading and running the module if it is new.
     ImportDynamic = 167,
+    /// Push a fresh private name for a class body. Operand: u16 name atom (`#x`).
+    PrivateName = 168,
 }
 
 /// How many operand bytes follow an opcode.
@@ -428,6 +430,7 @@ impl Opcode {
             | Self::RequireObjectCoercible
             | Self::ImportModule
             | Self::ImportGet
+            | Self::PrivateName
             | Self::ExportValue => OperandShape::U16,
             Self::Jump
             | Self::JumpIfFalse

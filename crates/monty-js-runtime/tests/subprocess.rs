@@ -244,7 +244,7 @@ fn an_unhandled_rejection_keeps_its_frames_and_name() {
 fn a_rejected_feed_declares_nothing() {
     let mut child = ChildProc::spawn();
     child.create_repl();
-    let (_, event) = child.feed("let q = 1; class Bad { #p }");
+    let (_, event) = child.feed("let q = 1; const big = 1n");
     assert_eq!(expect_error(event).exc_type, "SyntaxError");
     assert_eq!(child.feed_complete("let q = 2; q"), MontyObject::int(2));
 }

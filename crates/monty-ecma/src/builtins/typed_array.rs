@@ -63,7 +63,7 @@ impl ElementKind {
         }
     }
 
-    fn index(self) -> usize {
+    pub(crate) fn index(self) -> usize {
         KINDS.iter().position(|kind| *kind == self).expect("listed kind")
     }
 
@@ -242,7 +242,7 @@ impl Vm<'_> {
         }
     }
 
-    fn buffer_bytes_mut(&mut self, buffer: HeapId) -> &mut [u8] {
+    pub(crate) fn buffer_bytes_mut(&mut self, buffer: HeapId) -> &mut [u8] {
         match self.object_mut(buffer).map(|o| &mut o.class) {
             Some(ObjectClass::ArrayBuffer(data)) => &mut data.bytes,
             _ => &mut [],

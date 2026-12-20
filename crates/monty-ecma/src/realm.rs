@@ -61,6 +61,7 @@ pub(crate) struct Realm {
     pub text_decoder_prototype: HeapId,
     pub url_prototype: HeapId,
     pub url_search_params_prototype: HeapId,
+    pub dom_exception_prototype: HeapId,
     /// The `jsx` function JSX elements lower to (`Opcode::LoadIntrinsic`).
     pub jsx_function: HeapId,
     /// `Fragment`: the element type of `<>…</>`.
@@ -120,6 +121,7 @@ impl Realm {
             self.text_decoder_prototype,
             self.url_prototype,
             self.url_search_params_prototype,
+            self.dom_exception_prototype,
         ]
         .into_iter()
         .chain(self.typed_array_prototypes)
@@ -176,6 +178,7 @@ impl Realm {
             text_decoder_prototype: zero,
             url_prototype: zero,
             url_search_params_prototype: zero,
+            dom_exception_prototype: zero,
         }
     }
 

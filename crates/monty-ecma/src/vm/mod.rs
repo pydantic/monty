@@ -16,6 +16,7 @@ pub(crate) mod inspect;
 pub(crate) mod module;
 pub(crate) mod number;
 pub(crate) mod ops;
+mod private;
 pub(crate) mod promise;
 pub(crate) mod property;
 
@@ -30,7 +31,7 @@ use self::{
     promise::{Job, Timer},
 };
 use crate::{
-    builtins::{jsx, regexp},
+    builtins::{console::ConsoleState, jsx, regexp},
     bytecode::{Code, Opcode},
     dialect::Dialect,
     error::{RunResult, Throw, stack_frame},
@@ -77,6 +78,12 @@ pub(crate) struct Session {
     /// The ES modules imported so far, by path (each namespace owned).
     #[serde(default)]
     pub modules: module::ModuleRegistry,
+    /// `console`'s counters, timers and group indentation.
+    #[serde(default)]
+    pub console: ConsoleState,
+    /// The first `performance.now()` reading, in milliseconds since the epoch.
+    #[serde(default)]
+    pub time_origin: Option<f64>,
 }
 
 impl Session {
@@ -844,6 +851,12 @@ impl<'p> Vm<'p> {
             Opcode::In => {
                 let rhs = self.pop();
                 let lhs = self.pop();
+                if let Some(symbol) = self.private_symbol(&lhs) {
+                    let found = self.private_has(&rhs, symbol);
+                    rhs.drop_with(&mut self.session.heap);
+                    self.stack.push(JsValue::Bool(found?));
+                    return Ok(Step::Continue);
+                }
                 let JsValue::Ref(object) = rhs else {
                     let key_shown = self.display_key_value(&lhs);
                     lhs.drop_with(&mut self.session.heap);
@@ -966,16 +979,20 @@ impl<'p> Vm<'p> {
             Opcode::GetElem => {
                 let key = self.pop();
                 let object = self.pop();
-                let key = self.coerce_key_for(&object, key);
-                let value = key.and_then(|key| self.get(&object, key));
+                let value = match self.private_symbol(&key) {
+                    Some(symbol) => self.private_get(&object, symbol),
+                    None => self.coerce_key_for(&object, key).and_then(|key| self.get(&object, key)),
+                };
                 object.drop_with(&mut self.session.heap);
                 self.stack.push(value?);
             }
             Opcode::GetElemKeep => {
                 let key = self.peek(0).clone_with_heap(&self.session.heap);
                 let object = self.peek(1).clone_with_heap(&self.session.heap);
-                let key = self.coerce_key_for(&object, key);
-                let value = key.and_then(|key| self.get(&object, key));
+                let value = match self.private_symbol(&key) {
+                    Some(symbol) => self.private_get(&object, symbol),
+                    None => self.coerce_key_for(&object, key).and_then(|key| self.get(&object, key)),
+                };
                 object.drop_with(&mut self.session.heap);
                 self.stack.push(value?);
             }
@@ -984,16 +1001,25 @@ impl<'p> Vm<'p> {
                 let key = self.pop();
                 let object = self.pop();
                 let result = value.clone_with_heap(&self.session.heap);
-                let outcome = match self.coerce_key_for(&object, key) {
-                    Ok(key) => self.set(&object, key, value),
-                    Err(err) => {
-                        value.drop_with(&mut self.session.heap);
-                        Err(err)
-                    }
+                let outcome = match self.private_symbol(&key) {
+                    Some(symbol) => self.private_set(&object, symbol, value),
+                    None => match self.coerce_key_for(&object, key) {
+                        Ok(key) => self.set(&object, key, value),
+                        Err(err) => {
+                            value.drop_with(&mut self.session.heap);
+                            Err(err)
+                        }
+                    },
                 };
                 object.drop_with(&mut self.session.heap);
                 self.stack.push(result);
                 outcome?;
+            }
+            Opcode::PrivateName => {
+                let name = self.operand_atom();
+                let description = self.session.interns.atom(name).clone();
+                let symbol = self.session.interns.new_private_symbol(description);
+                self.stack.push(JsValue::Symbol(symbol));
             }
             Opcode::DeleteProp => {
                 let name = self.operand_atom();
@@ -1027,6 +1053,10 @@ impl<'p> Vm<'p> {
                     return Err(self.internal_error("DefineOwnElem on a non-object"));
                 };
                 let object = *object;
+                if let Some(symbol) = self.private_symbol(&key) {
+                    self.private_define(object, symbol, value, false)?;
+                    return Ok(Step::Continue);
+                }
                 let key = match self.coerce_key(key) {
                     Ok(key) => key,
                     Err(err) => {
@@ -1069,6 +1099,10 @@ impl<'p> Vm<'p> {
                     return Err(self.internal_error("DefineMethodElem on a non-object"));
                 };
                 let object = *object;
+                if let Some(symbol) = self.private_symbol(&key) {
+                    self.private_define(object, symbol, function, true)?;
+                    return Ok(Step::Continue);
+                }
                 let key = match self.coerce_key(key) {
                     Ok(key) => key,
                     Err(err) => {

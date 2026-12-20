@@ -36,6 +36,7 @@ pub(super) fn install(vm: &mut Vm<'_>, global: HeapId) {
         NativeFn::StringProtoEndsWith,
         NativeFn::StringProtoSlice,
         NativeFn::StringProtoSubstring,
+        NativeFn::StringProtoSubstr,
         NativeFn::StringProtoToUpperCase,
         NativeFn::StringProtoToLowerCase,
         NativeFn::StringProtoTrim,
@@ -381,6 +382,24 @@ pub(super) fn substring(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], _: bo
     let start = to_usize(integer_arg(vm, args, 0, 0.0)?.min(length));
     let end = to_usize(integer_arg(vm, args, 1, length)?.min(length));
     string_result(vm, string.slice(start.min(end), start.max(end)))
+}
+
+/// `substr(start, length)`: the legacy form of `slice` taking a length.
+pub(super) fn substr(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
+    let string = this_string(vm, this, "substr")?;
+    let size = string.len() as f64;
+    let start = integer_arg(vm, args, 0, 0.0)?;
+    let start = if start < 0.0 {
+        (size + start).max(0.0)
+    } else {
+        start.min(size)
+    };
+    let length = integer_arg(vm, args, 1, size)?.clamp(0.0, size);
+    let end = (start + length).min(size);
+    if start >= end {
+        return string_result(vm, JsString::empty());
+    }
+    string_result(vm, string.slice(to_usize(start), to_usize(end)))
 }
 
 pub(super) fn to_upper_case(vm: &mut Vm<'_>, this: &JsValue, _: &[JsValue], _: bool) -> RunResult<JsValue> {
