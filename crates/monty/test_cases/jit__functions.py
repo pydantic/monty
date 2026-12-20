@@ -76,18 +76,18 @@ def triple(n):
     return (a, b, c)
 
 
-G = 7
+gain = 7
 
 
 def uses_global(n):
     t = 0
     for i in range(n):
-        t += G * i
+        t += gain * i
     return t
 
 
 def helper(x, y):
-    return x * y + G
+    return x * y + gain
 
 
 def calls(n):
@@ -150,7 +150,7 @@ assert triple(50) == (2314273, 1746993, 3065759)
 
 # === Globals read by compiled functions ===
 assert uses_global(1000) == 3496500
-G = 2.5
+gain = 2.5
 assert uses_global(1000) == 1248750.0
 
 # === Calls from loops, None identity ===

@@ -39,19 +39,19 @@ def grow(xs):
     return t
 
 
-TABLE = (3, 1, 4, 1, 5, 9, 2, 6)
+table = (3, 1, 4, 1, 5, 9, 2, 6)
 
 
 def use_table(n):
     t = 0
     for i in range(n):
-        t = t * 3 + TABLE[i % 8]
+        t = t * 3 + table[i % 8]
         t %= 1000003
     return t
 
 
 def lookup(i):
-    return TABLE[i] * 2
+    return table[i] * 2
 
 
 def call_lookup(n):
@@ -105,7 +105,7 @@ assert grow([3, 3, 3]) == 309
 # === global sequences, read from loops and from called functions ===
 assert use_table(1000) == 453130
 assert call_lookup(1000) == 7750
-TABLE = [1.5] * 8
+table = [1.5] * 8
 assert use_table(1000) == 304912.0
 assert call_lookup(1000) == 3000.0
 
