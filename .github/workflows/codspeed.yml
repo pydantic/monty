@@ -44,7 +44,7 @@ jobs:
           save-if: ${{ env.SAVE_CI_CACHE }}
 
       - name: Build native release worker
-        run: cargo build --release --locked --no-default-features -p monty-runtime
+        run: cargo build --release --locked --no-default-features --features jit -p monty-runtime
 
       - uses: actions/upload-artifact@v7.0.2
         with:
@@ -100,7 +100,7 @@ jobs:
       - name: Build benchmarks
         env:
           MODE: ${{ matrix.mode }}
-        run: cargo codspeed build -m "$MODE" -p monty-bench --profile codspeed --no-default-features --features codspeed
+        run: cargo codspeed build -m "$MODE" -p monty-bench --profile codspeed --no-default-features --features codspeed,jit
 
       # Disable ASLR for benchmark processes and their worker children.
       - name: Run benchmarks
@@ -141,7 +141,7 @@ jobs:
         with:
           target: aarch64
           manylinux: manylinux_2_28
-          args: --release --locked --no-default-features --out dist
+          args: --release --locked --no-default-features --features jit --out dist
           rust-toolchain: stable
           working-directory: crates/monty-runtime
 
@@ -199,7 +199,7 @@ jobs:
 
       # Keep production codegen and symbols for CodSpeed's flamegraphs.
       - name: Build benchmarks
-        run: cargo codspeed build -m walltime -p monty-bench --profile codspeed --no-default-features --features codspeed
+        run: cargo codspeed build -m walltime -p monty-bench --profile codspeed --no-default-features --features codspeed,jit
 
       # Fixed malloc thresholds prevent earlier benchmarks from changing later costs.
       # Disable ASLR for benchmark processes and their worker children.
