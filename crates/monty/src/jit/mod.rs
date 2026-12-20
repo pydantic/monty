@@ -29,7 +29,8 @@ use std::{
 };
 
 pub(crate) use translate::{
-    Compiled, Iterating, Kind, Materialize, Observed, Query, Request, SlotKind, borrowed_bytes, compile, type_tag,
+    Compiled, Iterating, Kind, Materialize, Observed, Query, Request, SlotKind, borrowed_bytes, compile,
+    loop_can_run_natively, type_tag, worth_compiling,
 };
 
 use crate::intern::FunctionId;
@@ -64,6 +65,10 @@ pub(crate) const MAX_NATIVE_DEPTH: usize = 2000;
 
 /// `Region::hits` value of a loop the compiler has given up on.
 const DISABLED: u32 = u32::MAX;
+
+/// The execution count at which a region's bytecode is checked for anything worth compiling.
+/// Code that runs only once is never checked; a loop that cannot run natively stops counting.
+const PROBE_AT: u32 = 1;
 /// Specialisations tried per loop before giving up on it.
 const MAX_VERSIONS: u8 = 3;
 /// Entry type mismatches after which a loop is recompiled for the types it now sees.
@@ -139,7 +144,8 @@ struct RegionState {
 }
 
 impl Region {
-    /// Counts one execution of the loop header and reports whether the loop is hot.
+    /// Counts one execution of the loop header or function entry and reports whether the VM
+    /// should call `run_native`: once early, to probe the bytecode, then every time once hot.
     #[inline]
     pub(crate) fn is_hot(&self) -> bool {
         let hits = self.hits.load(Ordering::Relaxed);
@@ -147,10 +153,20 @@ impl Region {
             false
         } else if hits < hot_threshold() {
             self.hits.store(hits + 1, Ordering::Relaxed);
-            false
+            hits == PROBE_AT
         } else {
             true
         }
+    }
+
+    /// Whether the region is still counting executions, so the VM was called to probe it.
+    pub(crate) fn probing(&self) -> bool {
+        self.hits.load(Ordering::Relaxed) < hot_threshold()
+    }
+
+    /// Stops the VM from counting or entering this region again.
+    pub(crate) fn disable(&self) {
+        self.hits.store(DISABLED, Ordering::Relaxed);
     }
 
     /// Returns the loop's native code, calling `compile` if there is none yet.

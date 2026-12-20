@@ -56,6 +56,12 @@ impl VM<'_> {
     #[inline(never)]
     fn run_native(&mut self, region: &Region, header: usize, kind: Kind) {
         let code = self.current_frame.code;
+        if region.probing() {
+            if !jit::worth_compiling(code, header, kind) {
+                region.disable();
+            }
+            return;
+        }
         let compile = || {
             jit::compile(&Request {
                 code,
@@ -101,9 +107,10 @@ impl VM<'_> {
                 Some(Value::Bool(_)) => Observed::Typed(Ty::Bool),
                 Some(Value::None) => Observed::Typed(Ty::None),
                 Some(value) if self.ascii_str(value).is_some() => Observed::Typed(Ty::Str),
-                Some(Value::Ref(id)) => match self.sequence_items(*id) {
-                    Some(items) => Observed::Sequence(items.first().and_then(value_type)),
-                    None => Observed::Other,
+                Some(Value::Ref(id)) => match (self.heap.get(*id), self.sequence_items(*id)) {
+                    (HeapData::Dict(dict), _) => Observed::Dict(dict.first_value().and_then(value_type)),
+                    (_, Some(items)) => Observed::Sequence(items.first().and_then(value_type)),
+                    _ => Observed::Other,
                 },
                 _ => Observed::Other,
             },
@@ -215,6 +222,16 @@ impl VM<'_> {
                     return false;
                 };
                 (scratch[word], scratch[word + 1]) = slice_words(items);
+            } else if info.kind == SlotKind::Dict {
+                let Some(Value::Ref(id)) = self.slot_value(info.slot) else {
+                    return false;
+                };
+                let HeapData::Dict(dict) = self.heap.get(*id) else {
+                    return false;
+                };
+                // Native code only hands this address back to `dict_item` and `dict_contains`.
+                scratch[word] = ptr::from_ref(dict).expose_provenance().cast_signed() as i64;
+                scratch[word + 1] = i64::try_from(dict.len()).unwrap_or(0);
             } else if let (SlotKind::Typed(Ty::Str), true) = (info.kind, info.live_in) {
                 let Some(text) = self.slot_value(info.slot).and_then(|value| self.ascii_str(value)) else {
                     return false;
@@ -262,7 +279,7 @@ impl VM<'_> {
                 && (info.live_in || scratch[word + 1] != 0)
             {
                 let value = if ty == Ty::Str {
-                    self.copy_str(scratch[word], scratch[word + 2])
+                    self.str_value(compiled, scratch[word], scratch[word + 2])
                 } else {
                     scratch_value(ty, scratch[word])
                 };
@@ -273,7 +290,7 @@ impl VM<'_> {
         let pushed: SmallVec<[Value; 8]> = compiled.exits[exit]
             .stack
             .iter()
-            .map(|shape| self.materialize(shape, &mut words))
+            .map(|shape| self.materialize(compiled, shape, &mut words))
             .collect();
 
         for (slot, value) in stored {
@@ -309,6 +326,22 @@ impl VM<'_> {
         }
     }
 
+    /// The string native code holds as `address` and `len`: the value it was read from if it
+    /// is a whole string in one of the unit's slots, which keeps its identity, else a copy.
+    fn str_value(&self, compiled: &Compiled, address: i64, len: i64) -> Value {
+        compiled
+            .slots
+            .iter()
+            .filter(|info| info.live_in && info.kind == SlotKind::Typed(Ty::Str))
+            .filter_map(|info| self.slot_value(info.slot))
+            .find(|value| {
+                value
+                    .as_str(self)
+                    .is_some_and(|text| slice_words(text.as_bytes()) == (address, len))
+            })
+            .map_or_else(|| self.copy_str(address, len), |value| value.clone_with_heap(self.heap))
+    }
+
     /// Copies ASCII bytes native code borrowed into a new string.
     fn copy_str(&self, address: i64, len: i64) -> Value {
         // SAFETY: native code only produces sub-ranges of strings this VM lent it for the call
@@ -323,7 +356,7 @@ impl VM<'_> {
     }
 
     /// Builds one value from its description, taking its words from `words`.
-    fn materialize(&self, shape: &Materialize, words: &mut impl Iterator<Item = i64>) -> Value {
+    fn materialize(&self, compiled: &Compiled, shape: &Materialize, words: &mut impl Iterator<Item = i64>) -> Value {
         let mut word = || words.next().unwrap_or(0);
         match shape {
             Materialize::Value(Ty::None) => Value::None,
@@ -337,7 +370,10 @@ impl VM<'_> {
                 Value::allocate(Range::new(start, stop, step), self.heap)
             }
             Materialize::Tuple(items) => {
-                let items: TupleVec = items.iter().map(|item| self.materialize(item, words)).collect();
+                let items: TupleVec = items
+                    .iter()
+                    .map(|item| self.materialize(compiled, item, words))
+                    .collect();
                 Tuple::allocate(items, self.heap)
             }
             Materialize::Global(slot) => self.globals[usize::from(*slot)].clone_with_heap(self),
@@ -346,7 +382,7 @@ impl VM<'_> {
             Materialize::BuiltinOrd => Value::Builtin(Builtins::Function(BuiltinsFunctions::Ord)),
             Materialize::Str => {
                 let (address, len) = (word(), word());
-                self.copy_str(address, len)
+                self.str_value(compiled, address, len)
             }
             Materialize::Dynamic => {
                 let (tag, bits) = (word(), word());

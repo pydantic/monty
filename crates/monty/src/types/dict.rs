@@ -9,6 +9,8 @@ use monty_macros::pyattrs;
 use serde::ser::SerializeStruct;
 
 use super::{DictItemsView, DictKeysView, DictValuesView, LazyHeapSet, PyTrait, repr::repr_should_truncate};
+#[cfg(feature = "jit")]
+use crate::hash::HashValue;
 use crate::{
     args::{ArgValues, FromArgs, KwargsValues},
     builtins::Builtins,
@@ -538,6 +540,35 @@ impl<'h> HeapRead<'h, Dict> {
 }
 
 impl Dict {
+    /// Looks up an int key for native code, which has no VM to compare keys with.
+    ///
+    /// `Err(())` means an entry with the key's hash is neither an int nor a bool, so only the
+    /// interpreter can decide whether it equals the key.
+    #[cfg(feature = "jit")]
+    pub(crate) fn get_int_native(&self, key: i64) -> Result<Option<&Value>, ()> {
+        let hash = HashValue::new(key.cast_unsigned()).raw();
+        let mut undecided = false;
+        let slot = self.table.find(hash, |entry| match &entry.key {
+            Value::Int(candidate) => *candidate == key,
+            Value::Bool(candidate) => i64::from(*candidate) == key,
+            _ => {
+                undecided = true;
+                false
+            }
+        });
+        if undecided {
+            Err(())
+        } else {
+            Ok(slot.map(|slot| &self.table.entry(&slot).value))
+        }
+    }
+
+    /// The value of the first entry, which the JIT takes as a hint of the dict's value type.
+    #[cfg(feature = "jit")]
+    pub(crate) fn first_value(&self) -> Option<&Value> {
+        self.iter().next().map(|(_, value)| value)
+    }
+
     /// Gets a value from the dict by string key name (immutable lookup).
     ///
     /// This is an O(1) lookup that doesn't require mutable heap access.
