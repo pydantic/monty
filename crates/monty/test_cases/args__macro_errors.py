@@ -280,6 +280,18 @@ try:
 except TypeError as e:
     assert str(e) == 'groupdict() takes at most 1 argument (2 given)', f'py-atmost-total-3: {e}'
 
+try:
+    re.compile('a').findall('a', 0, 1, 2)
+    assert False, 'expected too many arguments'
+except TypeError as e:
+    assert str(e) == 'findall() takes at most 3 arguments (4 given)'
+
+try:
+    re.compile('a').finditer(b'', pos=None)
+    assert False, 'invalid pos should precede the subject type error'
+except TypeError as e:
+    assert str(e) == "'NoneType' object cannot be interpreted as an integer"
+
 # === at_most_total: the all-keyword pivot ===
 # Both C parsers say "keyword argument" when the call passed no positionals
 # at all (the `nargs == 0` branch in vgetargskeywords /
