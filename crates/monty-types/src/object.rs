@@ -1469,6 +1469,10 @@ pub enum MontyType {
     /// `decimal.Decimal`, qualified the way CPython's `tp_name` is.
     #[strum(serialize = "decimal.Decimal")]
     Decimal,
+    /// The lazy builtin `zip` iterator type.
+    Zip,
+    /// The lazy builtin `enumerate` iterator type.
+    Enumerate,
 }
 
 impl fmt::Display for MontyType {

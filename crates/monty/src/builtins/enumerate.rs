@@ -1,54 +1,50 @@
-//! Implementation of the enumerate() builtin function.
+//! Argument binding for the lazy `enumerate` iterator.
 
 use crate::{
     args::ArgValues,
     bytecode::VM,
-    defer_drop,
-    exception_private::{ExcType, ExcTypeExt, RunResult, SimpleException},
-    heap::{DropGuard, DropWithContext},
-    types::{List, Tuple},
+    exception_private::{ExcType, ExcTypeExt, RunResult},
+    heap::{DropGuard, DropWithContext, HeapReadOutput},
+    types::itertools::{Enumerate, ItertoolsIter},
     value::Value,
 };
 
-/// Implementation of the enumerate() builtin function.
-///
-/// Returns a list of (index, value) tuples.
-/// Note: In Python this returns an iterator, but we return a list for simplicity.
+/// `enumerate(iterable, start=0)`: checks `start` and resolves the iterator
+/// without drawing an item.
 pub fn builtin_enumerate(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     let (iterable, start) = extract_enumerate_args(args, vm)?;
-    // Guard `start` before building the iterator: a non-iterable `iterable`
-    // errors out of `py_iter`, and a heap-backed start must not leak.
-    defer_drop!(start, vm);
-    let iter = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
-    defer_drop!(iter, vm);
-    let mut iter = iter.read(vm);
+    // CPython converts `start` before it asks for the iterator.
+    let mut iterable_guard = DropGuard::new(iterable, vm);
+    let index = start_index(start, iterable_guard.ctx())?;
+    let (iterable, vm) = iterable_guard.into_parts();
+    let mut index_guard = DropGuard::new(index, vm);
+    let vm = index_guard.ctx();
+    let source = iterable.into_py_iter(vm)?.require_synchronous(vm)?;
+    let (index, vm) = index_guard.into_parts();
+    Ok(Value::allocate(
+        ItertoolsIter::Enumerate(Enumerate::new(source, index)),
+        vm.heap,
+    ))
+}
 
-    // Get start index (default 0)
-    let mut index: i64 = match start {
-        Some(Value::Int(n)) => *n,
-        Some(Value::Bool(b)) => i64::from(*b),
-        Some(v) => {
-            let type_name = v.py_type_name(vm);
-            return Err(SimpleException::new_msg(
-                ExcType::TypeError,
-                format!("'{type_name}' object cannot be interpreted as an integer"),
-            )
-            .into());
+/// The first index: `0` by default, else `start`, which must be an `int`.
+fn start_index(start: Option<Value>, vm: &mut VM<'_>) -> RunResult<Value> {
+    match start {
+        None => Ok(Value::Int(0)),
+        Some(Value::Bool(start)) => Ok(Value::Int(i64::from(start))),
+        Some(start @ Value::Int(_)) => Ok(start),
+        Some(start) => {
+            if let Value::Ref(id) = &start
+                && matches!(vm.heap.read(*id), HeapReadOutput::LongInt(_))
+            {
+                Ok(start)
+            } else {
+                let error = ExcType::type_error_not_integer(&start.py_type_name(vm));
+                start.drop_with(vm);
+                Err(error)
+            }
         }
-        None => 0,
-    };
-
-    let result: Vec<Value> = Vec::new();
-    let mut result_guard = DropGuard::new(result, vm);
-    let (result, vm) = result_guard.as_parts_mut();
-
-    while let Some(item) = iter.py_next(vm)? {
-        result.push(Tuple::two([Value::Int(index), item], vm.heap));
-        index += 1;
     }
-
-    let (result, vm) = result_guard.into_parts();
-    Ok(List::allocate(result, vm.heap))
 }
 
 /// Extracts `enumerate(iterable, start=0)` arguments, faithfully mirroring

@@ -12,7 +12,7 @@ mod callable;
 mod chr;
 mod delattr;
 mod divmod;
-mod enumerate;
+pub(crate) mod enumerate;
 pub(crate) mod eval_exec;
 pub(crate) mod filter;
 mod format;
@@ -44,7 +44,7 @@ mod setattr;
 mod sorted;
 mod sum;
 pub(crate) mod type_;
-mod zip;
+pub(crate) mod zip;
 
 use std::{fmt, fmt::Write, str::FromStr};
 

@@ -250,6 +250,8 @@ PROXIED_TYPES: list[tuple[str, str]] = [
     ('type(iter(lambda: 0, 0))', 'callable_iterator'),
     ('type(map(abs, []))', 'map'),
     ('type(filter(None, []))', 'filter'),
+    ('type(zip())', 'zip'),
+    ('type(enumerate([]))', 'enumerate'),
     ('type(itertools.chain([1]))', 'itertools.chain'),
     ('functools.partial', 'functools.partial'),
     ('type(sys.version_info)', 'namedtuple'),
