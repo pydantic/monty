@@ -840,7 +840,7 @@ class Monty:
                 [common standard library modules](https://pydantic.dev/docs/monty/limitations/modules/#import-prelude)
                 such as `json` and `math`, each loaded on first use of its name.
                 `inputs` and assignments rebind those names, but `external_lookup`
-                is not asked for a name the prelude bound.
+                is not asked for a name while its prelude binding stands.
                 Set to `False` to require explicit imports. A restored session
                 keeps the bindings of its dump.
             limits: Resource limits enforced inside the worker, plus `max_suspensions`,

@@ -77,8 +77,9 @@ Blocking callbacks block the event loop; see [async host functions](https://pyda
 
 By default a session of any pool, local or remote, starts with an [import prelude](https://pydantic.dev/docs/monty/limitations/modules/#import-prelude):
 modules such as `json` are bound by `lazy import` and load on first use of their name.
-`inputs` and assignments rebind those names; `external_lookup` is not asked for them.
+`inputs` and assignments rebind those names; while a prelude binding stands, `external_lookup` is not asked for that name.
 Pass `checkout(import_prelude=False)` to require explicit imports.
+A worker or remote server older than the option ignores it, so its sessions require explicit imports.
 
 ## Host decode budget
 

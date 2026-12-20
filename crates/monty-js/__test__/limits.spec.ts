@@ -84,6 +84,15 @@ test('an allocation refused at an interpreter checkpoint leaves the session usab
   t.is(await session.feedRun('1 + 1'), 2)
 })
 
+test('a memory limit is enforced and survived with the import prelude', async () => {
+  const maxMemory = 1024 * 1024
+  await using session = await pool().checkout({ limits: { maxMemory } })
+  const error = await t.throwsAsync(() => session.feedRun('[str(i) for i in range(131_072)]'), isRuntimeError)
+  // no pinned figure: the prelude's bindings are part of what is counted
+  t.is(error.exception.typeName, 'MemoryError')
+  t.is(await session.feedRun("json.loads('1') + 1"), 2)
+})
+
 test('memory limit accepts values above u32 max', async () => {
   t.is(await run('1 + 1', { limits: { maxMemory: 2 ** 33 } }), 2)
 })

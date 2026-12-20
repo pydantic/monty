@@ -94,7 +94,7 @@ export interface CheckoutOptions {
    * Start the session with a `lazy import` of
    * [common modules](https://pydantic.dev/docs/monty/limitations/modules/#import-prelude) such as `json`, each loaded
    * on first use of its name (default true). `inputs` and assignments rebind those names; `externalLookup` is not
-   * asked for them. Set to false to require explicit imports.
+   * asked for a name while its prelude binding stands. Set to false to require explicit imports.
    */
   importPrelude?: boolean
   /** Global type-checking stubs. Supply module stubs through `ExternalModule.stubs` in `externalModules`. */

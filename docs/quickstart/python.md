@@ -88,7 +88,7 @@ with Monty() as pool:
         #> 9.0
 ```
 
-Assignments and `inputs` rebind those names, but `external_lookup` is not asked for a name the prelude bound.
+Assignments and `inputs` rebind those names, but `external_lookup` is not asked for a name while its prelude binding stands.
 Pass `pool.checkout(import_prelude=False)` to require explicit imports.
 
 ## Getting values in

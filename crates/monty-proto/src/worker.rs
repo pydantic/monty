@@ -1652,6 +1652,12 @@ fn error_event(exc_type: ExcType, message: &str) -> pb::WorkerEvent {
 }
 
 /// Preserves the exception's traceback in the error event.
+fn error_event_from(exc: &MontyException) -> pb::WorkerEvent {
+    event(pb::worker_event::Kind::Error(pb::Error {
+        exception: Some(exc.into()),
+    }))
+}
+
 /// One `statement` line per [`IMPORT_PRELUDE_MODULES`] entry: the session's prelude with
 /// `lazy import`, or the checker's view of it with `import`.
 fn import_prelude_source(statement: &str) -> String {
@@ -1663,12 +1669,6 @@ fn import_prelude_source(statement: &str) -> String {
         source.push('\n');
     }
     source
-}
-
-fn error_event_from(exc: &MontyException) -> pb::WorkerEvent {
-    event(pb::worker_event::Kind::Error(pb::Error {
-        exception: Some(exc.into()),
-    }))
 }
 
 /// Stamps `tracker`'s timing and client-enforced limits onto an event. Called

@@ -68,7 +68,7 @@ await using session = await pool.checkout()
 console.log(await session.feedRun("math.sqrt(json.loads('81'))")) // 9
 ```
 
-Assignments and `inputs` rebind those names, but `externalLookup` is not asked for a name the prelude bound.
+Assignments and `inputs` rebind those names, but `externalLookup` is not asked for a name while its prelude binding stands.
 Pass `pool.checkout({ importPrelude: false })` to require explicit imports.
 
 ## Getting values in

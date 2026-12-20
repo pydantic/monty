@@ -119,7 +119,8 @@ Both put host values in front of the sandbox, but they differ in *when*:
 A name present in both is served by the eager `inputs` binding.
 Lookup only runs for undefined names; it does not override builtins.
 The session's [import prelude](limitations/modules.md#import-prelude) binds names such as `time` and `json`, so lookup
-is not asked for them; pass such a value through `inputs`, or check the session out without the prelude.
+is not asked for them while those bindings stand.
+Pass such a value through `inputs`, or check the session out without the prelude.
 See [host-function proxies](limitations/host-values.md#host-function-proxies) for caching and rebinding rules.
 
 Pass host functions through `external_lookup`.
