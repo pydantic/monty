@@ -8,13 +8,16 @@
 use monty::{Dump, MIN_SUPPORTED_DUMP_VERSION, MontyRepl, ReplProgress, SessionRef, dump};
 use monty_proto::{
     FrameReader, PROTOCOL_VERSION, WireArena, WireFunctionCall, named_values_to_proto, pb,
-    worker::{HandleOutcome, Worker, dispatch_frame},
+    worker::{HandleOutcome, PythonEngine, Worker as ProtoWorker, dispatch_frame},
     write_frame,
 };
 use monty_types::{
     CompileOptions, ExcType, ExecutionClock, IMPORT_STUBS_CALL_ID, MONTY_VERSION, MontyException, MontyObject,
     MontyUuid, NamedValues, PrintWriter, ResourceLimits, ResourceTracker, unstable,
 };
+
+/// The Python protocol worker these tests drive.
+type Worker = ProtoWorker<PythonEngine>;
 
 /// Starts a feed with `f` already bound, leaving the worker at its first external call.
 fn start_external_call(worker: &mut Worker, code: &str) -> WireFunctionCall {

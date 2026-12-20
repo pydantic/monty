@@ -20,10 +20,10 @@ name = "monty_proto"
 [dependencies]
 monty-types = { workspace = true }
 num-bigint = { workspace = true }
-# Optional: the worker feature's `Worker` state machine drives the interpreter
+# Optional: the worker-python feature's `PythonEngine` drives the interpreter
 monty = { workspace = true, optional = true }
 prost = { workspace = true }
-# Optional: used with the worker feature
+# Optional: used with the worker-python feature
 monty-type-checking = { workspace = true, optional = true }
 # Optional: powers the `python` feature's Python ↔ MontyObject conversion layer
 pyo3 = { workspace = true, optional = true, features = ["num-bigint"] }
@@ -52,27 +52,29 @@ python = ["dep:pyo3", "dep:strum"]
 # the status a server ends a stream with. Off by default so the stdio-only
 # runtime never links tonic.
 grpc = ["dep:tonic", "dep:bytes", "dep:strum"]
-# Enables the `worker` module: the `Worker` state machine that drives
-# the interpreter. Off by default so host-side consumers (monty-pool, the
-# bindings) never link the interpreter itself.
+# Enables the `worker` module: the engine-neutral `Worker` state machine and
+# its stdio shell. Off by default so host-side consumers (monty-pool, the
+# bindings) never link a worker.
 # `tzdb-bundled` so every worker resolves zone names; native binaries add `tzdb` for the OS copy.
-worker = ["dep:monty", "dep:monty-type-checking", "monty-types/tzdb-bundled"]
+worker = ["monty-types/tzdb-bundled"]
+# Adds `worker::PythonEngine`, which links the interpreter and the type checker.
+worker-python = ["worker", "dep:monty", "dep:monty-type-checking"]
 
 [[bin]]
 name = "generate-proto"
 path = "src/bin/generate.rs"
 required-features = ["generate"]
 
-# The `Worker` state-machine tests drive `worker::dispatch_frame`, which only
-# exists with the `worker` feature; run with `cargo test --features worker`.
+# The `Worker` state-machine tests drive `worker::dispatch_frame` with the Python
+# engine; run with `cargo test --features worker-python`.
 [[test]]
 name = "dispatch"
-required-features = ["worker"]
+required-features = ["worker-python"]
 
 # Installs `monty-alloc` as its global allocator, so it needs a test binary of its own.
 [[test]]
 name = "warm_baseline"
-required-features = ["worker"]
+required-features = ["worker-python"]
 
 [dev-dependencies]
 allocation-counter = "0.8"

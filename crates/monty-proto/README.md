@@ -140,7 +140,9 @@ and keeps the session.
 ## Worker state machine
 
 The `worker` cargo feature (off by default) adds the `worker` module: the
-transport-agnostic worker state machine, shared by the native `monty subprocess`
+transport-agnostic state machine `Worker<E: Engine>` and the framed-stdio shell
+native worker binaries run. The worker owns the protocol; an `Engine` runs the language.
+The `worker-python` feature adds `PythonEngine`, shared by the native `monty subprocess`
 worker and the wasm worker. It links the `monty` interpreter, so only
 worker-side crates enable it.
 

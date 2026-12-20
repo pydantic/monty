@@ -767,7 +767,7 @@ impl MontyTypeExt for MontyType {
             Self::DictValues => Type::DictValues,
             Self::Set => Type::Set,
             Self::FrozenSet => Type::FrozenSet,
-            Self::Exception(exc_type) => Type::from(*exc_type),
+            Self::Exception(exc_type) => Type::from(exc_type.python_class()),
             Self::Function => Type::Function,
             Self::BuiltinFunction => Type::BuiltinFunction,
             Self::Cell => Type::Cell,
@@ -1078,9 +1078,10 @@ fn import_node(
                 Ok(Value::allocate(tz, vm.heap))
             }
         }
-        MontyNode::Exception { exc_type, arg } => {
-            Ok(ExceptionValue::allocate(SimpleException::new(exc_type, arg), vm.heap))
-        }
+        MontyNode::Exception { exc_type, arg } => Ok(ExceptionValue::allocate(
+            SimpleException::new(exc_type.python_class(), arg),
+            vm.heap,
+        )),
         // A sandbox class the host hands back resolves to the class object
         // itself; a host class resolves to its single `HostClassType` entry,
         // and calling it (or a classmethod on it) suspends to the host, whose

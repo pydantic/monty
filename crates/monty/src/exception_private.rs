@@ -3343,7 +3343,7 @@ impl fmt::Display for SimpleException {
 impl From<MontyException> for SimpleException {
     fn from(mut exc: MontyException) -> Self {
         Self {
-            exc_type: exc.exc_type(),
+            exc_type: exc.exc_type().python_class(),
             data: exc.take_data(),
             arg: exc.into_message(),
             chain: None,

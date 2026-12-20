@@ -429,6 +429,32 @@ fn input_exception_no_arg() {
     assert_eq!(result, MontyObject::exception(ExcType::TypeError, None));
 }
 
+/// A JavaScript error class from a host arrives as `RuntimeError`, which `except` catches.
+#[test]
+fn input_javascript_exception_is_a_runtime_error() {
+    let code = "try:\n    raise x\nexcept RuntimeError as e:\n    r = (type(e).__name__, str(e))\nr";
+    let mut ex = MontyRun::new(
+        code.to_owned(),
+        "test.py",
+        vec!["x".to_owned()],
+        CompileOptions::default(),
+    )
+    .unwrap();
+    let result = ex
+        .run_no_limits(vec![MontyObject::exception(
+            ExcType::RangeError,
+            Some("too big".to_string()),
+        )])
+        .unwrap();
+    assert_eq!(
+        result,
+        MontyObject::tuple(vec![
+            MontyObject::string("RuntimeError"),
+            MontyObject::string("too big")
+        ])
+    );
+}
+
 #[test]
 fn input_exception_in_list() {
     let mut ex = MontyRun::new(

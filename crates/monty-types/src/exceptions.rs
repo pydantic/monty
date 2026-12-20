@@ -233,7 +233,7 @@ fn frames_are_identical(a: &StackFrame, b: &StackFrame) -> bool {
     a.filename == b.filename && a.start.line == b.start.line && a.frame_name == b.frame_name
 }
 
-/// Python exception types supported by the interpreter.
+/// Exception types supported by the interpreters: Python's, plus the JavaScript error classes.
 ///
 /// Uses strum derives for automatic `Display`, `FromStr`, and `Into<&'static str>` implementations.
 /// The string representation matches the variant name exactly (e.g., `ValueError` -> "ValueError"),
@@ -245,7 +245,7 @@ fn frames_are_identical(a: &StackFrame, b: &StackFrame) -> bool {
 /// `pydantic_monty/__init__.py`. Both are hand-written, so `monty-proto`'s `exc_type_bridges` test
 /// reads them and pins them here — adding a variant without wiring the bridges fails that test.
 /// Explicit discriminants are permanent exception-class identity codes; never change or reuse them.
-#[monty_macros::explicit_discriminants(checksum = 0xabea_d4c9_ab1a_a19f)]
+#[monty_macros::explicit_discriminants(checksum = 0x2601_4c0f_4ce6_824d)]
 #[derive(
     Debug,
     Clone,
@@ -362,6 +362,23 @@ pub enum ExcType {
     SyntaxError = 35,
     TypeError = 36,
 
+    // --- JavaScript error classes ---
+    // Uncaught errors from a JavaScript sandbox name their nearest builtin class;
+    // `TypeError` and `SyntaxError` are shared with Python. They are not Python builtins.
+    /// JavaScript's base `Error`, and any user subclass of it.
+    Error = 63,
+    /// JavaScript `ReferenceError`: an undeclared name or a binding read in its temporal dead zone.
+    ReferenceError = 64,
+    /// JavaScript `RangeError`: a value outside its allowed range, or stack exhaustion.
+    RangeError = 65,
+    /// JavaScript `EvalError`.
+    EvalError = 66,
+    /// JavaScript `URIError`.
+    #[strum(serialize = "URIError")]
+    UriError = 67,
+    /// JavaScript `AggregateError`.
+    AggregateError = 68,
+
     // --- Module-specific exception types ---
 
     // --- re module ---
@@ -474,6 +491,28 @@ pub enum ExcType {
     /// schema for.
     #[strum(serialize = "pydantic.errors.PydanticSchemaGenerationError")]
     PydanticSchemaGenerationError = 61,
+}
+
+impl ExcType {
+    /// Whether this is a JavaScript-only error class, which Python builtins never expose.
+    #[must_use]
+    pub fn is_javascript(self) -> bool {
+        matches!(
+            self,
+            Self::Error
+                | Self::ReferenceError
+                | Self::RangeError
+                | Self::EvalError
+                | Self::UriError
+                | Self::AggregateError
+        )
+    }
+
+    /// The class a Python sandbox gives this exception: `RuntimeError` for a JavaScript one.
+    #[must_use]
+    pub fn python_class(self) -> Self {
+        if self.is_javascript() { Self::RuntimeError } else { self }
+    }
 }
 /// Structured payload attached to exception types that carry more than a
 /// message: CPython's unicode and json decode errors, and pydantic's
