@@ -22,7 +22,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    env, mem,
+    env, mem, ptr,
     rc::Rc,
     slice, str,
     sync::{
@@ -34,7 +34,8 @@ use std::{
 use cranelift_codegen::{
     Context,
     ir::{
-        AbiParam, Block, InstBuilder, MemFlagsData, Signature, Type, UserFuncName, Value as Ssa,
+        AbiParam, Block, InstBuilder, InstructionData, MemFlagsData, Opcode as IrOpcode, Signature, Type, UserFuncName,
+        Value as Ssa, ValueDef,
         condcodes::{FloatCC, IntCC},
         types::{F64, I8, I64},
     },
@@ -54,7 +55,10 @@ use crate::{
     intern::{FunctionId, Interns, StaticStrings, StringId},
     types::{
         Dict, Type as PyType,
-        str::native::{split, strip},
+        str::{
+            InlineStr,
+            native::{split, strip},
+        },
         r#type::native_int_from_str,
     },
     value::{Value, float_pow},
@@ -114,7 +118,7 @@ pub(crate) enum Observed {
     /// An unbound global whose name is this builtin.
     Builtin(Builtin),
     /// A module function native code calls through [`Helpers::module_call`], with its result type.
-    ModuleFn(Ty),
+    ModuleFn(Ty, Option<(Intrinsic, i64)>),
     /// A tuple, with the type of its first item if native code can hold that.
     Sequence(Option<Ty>),
     /// A list, likewise.
@@ -148,6 +152,18 @@ pub(crate) enum SlotKind {
     /// Holds any assigned value, which stays in the frame: native code reads and writes it
     /// through the VM's [`Site`] helper.
     Obj,
+}
+
+/// A module function native code emits itself, with no call into the VM except for a draw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Intrinsic {
+    Sqrt,
+    Fabs,
+    Floor,
+    Ceil,
+    Trunc,
+    /// `random.random()`: one call to [`Helpers::random_next`].
+    Random,
 }
 
 /// The iterator on top of the operand stack when a `for` loop is entered.
@@ -185,6 +201,9 @@ pub(crate) struct SlotInfo {
     elem: Option<Ty>,
     /// A sequence that must be a list, because native code calls a list method on it.
     pub list: bool,
+    /// An object slot whose scratch word the VM keeps as the code of the bundled module it
+    /// holds, or 0: native code checks it before an [`Intrinsic`].
+    pub bundled: bool,
 }
 
 /// An operand-stack value the VM rebuilds when native code leaves.
@@ -341,6 +360,9 @@ pub(crate) struct Helpers {
     /// `(scratch) -> tags`: advances the `zip` or `enumerate` being iterated and leaves its
     /// pair as `pair_item` does; -1, with nothing advanced, when the interpreter must.
     pub lazy_pair: extern "C" fn(*mut i64) -> i64,
+    /// `(scratch) -> status`: draws `random.random()` from the seeded module generator into
+    /// `TEMP` as float bits; -1 with nothing drawn when it is not seeded.
+    pub random_next: extern "C" fn(*mut i64) -> i64,
     /// `(scratch, slot, name, count, tag, bits, tag, bits) -> tag`: calls attribute `name` of
     /// the module in a slot with up to two unboxed arguments, leaving the result as
     /// `dict_lookup` does; -1 when nothing was called and the interpreter must make the call.
@@ -663,6 +685,103 @@ extern "C" fn poll(tracker: *const ResourceTracker) -> i64 {
     // tracker immediately before calling `Compiled::run` and which outlives that call.
     let tracker = unsafe { &*tracker };
     i64::from(tracker.check_time().is_err())
+}
+
+/// Where native code finds the tag and payload of a [`Value`] it reads or writes in place.
+///
+/// `Value` has no fixed layout, so [`value_layout`] reads this one from sample values.
+#[derive(Clone, Copy)]
+struct ValueLayout {
+    /// Offset of the byte that tells the variants apart.
+    tag: i32,
+    /// The tag byte and payload offset of each variant native code holds unboxed.
+    int: (u8, i32),
+    float: (u8, i32),
+    bool: (u8, i32),
+    none: u8,
+}
+
+impl ValueLayout {
+    /// The tag of `ty`'s variant; strings have several representations and none here.
+    fn tag_of(self, ty: Ty) -> Option<u8> {
+        match ty {
+            Ty::Int => Some(self.int.0),
+            Ty::Float => Some(self.float.0),
+            Ty::Bool => Some(self.bool.0),
+            Ty::None => Some(self.none),
+            Ty::Str | Ty::Strs => None,
+        }
+    }
+}
+
+/// The layout of the [`Value`] variants native code holds unboxed, or `None` when this build's
+/// `Value` is not laid out as [`probe_value_layout`] requires: item access then uses helpers.
+fn value_layout() -> Option<ValueLayout> {
+    static LAYOUT: OnceLock<Option<ValueLayout>> = OnceLock::new();
+    *LAYOUT.get_or_init(probe_value_layout)
+}
+
+/// Finds the tag byte of [`Value`] and the payload offsets of its numeric variants.
+///
+/// An inline string has no padding and is as large as `Value`, so the enum's tag is a niche
+/// in one of its bytes: the one byte that differs between `''` and `'\0'`, which is
+/// initialised in every variant. Each other variant is one value of that byte.
+fn probe_value_layout() -> Option<ValueLayout> {
+    const SIZE: usize = size_of::<Value>();
+    if size_of::<InlineStr>() != SIZE || align_of::<InlineStr>() != 1 {
+        return None;
+    }
+    let bytes = |text: &str| {
+        let value = Value::InlineString(InlineStr::new(text)?);
+        // SAFETY: an inline string fills the whole `Value` and has no padding (checked
+        // above), so all `SIZE` bytes are initialised.
+        Some(unsafe { *ptr::from_ref(&value).cast::<[u8; SIZE]>() })
+    };
+    let (empty, nul) = (bytes("")?, bytes("\0")?);
+    let mut differing = (0..SIZE).filter(|&at| empty[at] != nul[at]);
+    let (tag, None) = (differing.next()?, differing.next()) else {
+        return None;
+    };
+    let tag_of = |value: &Value| {
+        // SAFETY: `tag` is inside the value, and the byte holding the enum's niche is
+        // initialised whichever variant is stored.
+        unsafe { *ptr::from_ref(value).cast::<u8>().add(tag) }
+    };
+    let offset = |value: &Value, payload: usize, size: usize| {
+        let offset = payload.checked_sub(ptr::from_ref(value).addr())?;
+        // A payload over the tag byte would mean the tag is not what tells this variant apart.
+        (offset + size <= SIZE && !(offset..offset + size).contains(&tag)).then(|| i32::try_from(offset).ok())?
+    };
+    let (int, float, bool, none) = (Value::Int(0), Value::Float(0.0), Value::Bool(false), Value::None);
+    let (Value::Int(int_payload), Value::Float(float_payload), Value::Bool(bool_payload)) = (&int, &float, &bool)
+    else {
+        return None;
+    };
+    let layout = ValueLayout {
+        tag: i32::try_from(tag).ok()?,
+        int: (tag_of(&int), offset(&int, ptr::from_ref(int_payload).addr(), 8)?),
+        float: (tag_of(&float), offset(&float, ptr::from_ref(float_payload).addr(), 8)?),
+        bool: (tag_of(&bool), offset(&bool, ptr::from_ref(bool_payload).addr(), 1)?),
+        none: tag_of(&none),
+    };
+    // The four tags must differ from each other and from the other variants sampled here.
+    let others = [
+        Value::Undefined,
+        Value::Ellipsis,
+        Value::NotImplemented,
+        Value::Bool(true),
+        Value::Int(-1),
+        Value::Float(f64::NAN),
+    ];
+    let tags = [layout.int.0, layout.float.0, layout.bool.0, layout.none];
+    let distinct = tags.iter().enumerate().all(|(at, tag)| !tags[..at].contains(tag));
+    let consistent = tag_of(&others[3]) == layout.bool.0
+        && tag_of(&others[4]) == layout.int.0
+        && tag_of(&others[5]) == layout.float.0
+        && others[..3].iter().all(|other| !tags.contains(&tag_of(other)))
+        && !tags.contains(&empty[tag])
+        && !tags.contains(&nul[tag]);
+    (distinct && consistent).then_some(layout)
 }
 
 /// Reads item `index` of a list or tuple for native code, which checks the returned
@@ -1631,7 +1750,7 @@ enum Method {
     Startswith,
     Endswith,
     /// A function of a module, with its result type and name.
-    Module(Ty, StringId),
+    Module(Ty, StringId, Option<(Intrinsic, i64)>),
 }
 
 /// An operand-stack entry during translation.
@@ -1928,6 +2047,7 @@ impl<'a> Unit<'a> {
                 pinned: false,
                 elem,
                 list: live_in && list,
+                bundled: false,
             });
         }
         self.region_slots = cfg.slots.len();
@@ -1974,6 +2094,7 @@ impl<'a> Unit<'a> {
                 pinned: false,
                 elem: None,
                 list: false,
+                bundled: false,
             });
         }
         let direct = self.direct(function, &types)?;
@@ -2107,6 +2228,7 @@ impl<'a> Unit<'a> {
                 pinned: pin,
                 elem: None,
                 list: false,
+                bundled: false,
             });
             Some(self.slots.len() - 1)
         }
@@ -3031,7 +3153,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                     pure: matches!(self.mode, Mode::Direct { .. }),
                 };
                 match (self.unit.request.observe)(query) {
-                    Observed::ModuleFn(ty) => Method::Module(ty, name),
+                    Observed::ModuleFn(ty, intrinsic) => Method::Module(ty, name, intrinsic),
                     _ => return Ok(None),
                 }
             }
@@ -3143,8 +3265,58 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                 let ptr = load_word(&mut self.fb, self.scratch, Ty::Int, Compiled::TEMP);
                 StackValue::Strs { ptr, count }
             }
+            (Method::Module(_, _, Some((intrinsic, module))), StackValue::Var(slot), _)
+                if matches!(
+                    (intrinsic, args),
+                    (Intrinsic::Random, []) | (_, [StackValue::Value(Ty::Float | Ty::Int, _)])
+                ) && (intrinsic == Intrinsic::Random) == args.is_empty() =>
+            {
+                // Rebound since the unit was compiled: the interpreter makes the call.
+                self.unit.slots[slot].bundled = true;
+                let found = load_word(&mut self.fb, self.scratch, Ty::Int, Compiled::slot_word(slot));
+                let rebound = self.fb.ins().icmp_imm_s(IntCC::NotEqual, found, module);
+                self.guard(rebound)?;
+                match (intrinsic, args) {
+                    (Intrinsic::Random, _) => {
+                        let address = self.unit.request.helpers.random_next as usize;
+                        let status = self.call_helper(address, &[self.scratch]);
+                        self.guard(status)?;
+                        self.dict_value(Ty::Float)
+                    }
+                    // `floor`, `ceil` and `trunc` of an int are the int.
+                    (Intrinsic::Floor | Intrinsic::Ceil | Intrinsic::Trunc, [StackValue::Value(Ty::Int, value)]) => {
+                        StackValue::Value(Ty::Int, *value)
+                    }
+                    (_, [StackValue::Value(ty, value)]) => {
+                        let value = if *ty == Ty::Int {
+                            self.fb.ins().fcvt_from_sint(F64, *value)
+                        } else {
+                            *value
+                        };
+                        match intrinsic {
+                            Intrinsic::Sqrt => {
+                                // A negative input raises `ValueError`; NaN compares false and stays.
+                                let zero = self.fb.ins().f64const(0.0);
+                                let negative = self.fb.ins().fcmp(FloatCC::LessThan, value, zero);
+                                self.guard(negative)?;
+                                StackValue::Value(Ty::Float, self.fb.ins().sqrt(value))
+                            }
+                            Intrinsic::Fabs => StackValue::Value(Ty::Float, self.fb.ins().fabs(value)),
+                            _ => {
+                                let rounded = match intrinsic {
+                                    Intrinsic::Floor => self.fb.ins().floor(value),
+                                    Intrinsic::Ceil => self.fb.ins().ceil(value),
+                                    _ => self.fb.ins().trunc(value),
+                                };
+                                StackValue::Value(Ty::Int, self.float_to_int(rounded)?)
+                            }
+                        }
+                    }
+                    _ => return Ok(None),
+                }
+            }
             (
-                Method::Module(ty, name),
+                Method::Module(ty, name, _),
                 StackValue::Var(slot),
                 [] | [StackValue::Value(..)] | [StackValue::Value(..), StackValue::Value(..)],
             ) => {
@@ -3302,6 +3474,20 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             if matches!(self.mode, Mode::Direct { .. }) {
                 return Err("a direct function cannot change a list");
             }
+            // Write in place when the item replaced holds no reference, as in a list of numbers.
+            if let (None, Some(layout)) = (outer, value_layout().filter(|layout| layout.tag_of(ty).is_some())) {
+                let word = Compiled::slot_word(slot);
+                let items = load_word(&mut self.fb, self.scratch, Ty::Int, word);
+                let len = load_word(&mut self.fb, self.scratch, Ty::Int, word + 1);
+                let address = self.item_address(items, len, index)?;
+                let plain = self.holds_no_reference(layout, address);
+                let reference = self.fb.ins().icmp_imm_s(IntCC::Equal, plain, 0);
+                self.guard(reference)?;
+                self.store_item(layout, address, ty, value);
+                let len = self.live()?.len();
+                self.live()?.truncate(len.saturating_sub(3));
+                return Ok(());
+            }
             let tag = self.fb.ins().iconst(I64, type_tag(ty));
             let bits = self.pack(ty, value);
             let slot = self.fb.ins().iconst(I64, i64::try_from(slot).unwrap_or_default());
@@ -3367,20 +3553,37 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             }
             StackValue::Value(Ty::Int, value) => value,
             StackValue::Value(Ty::Bool, value) => self.fb.ins().uextend(I64, value),
-            StackValue::Value(Ty::Float, value) => {
-                // NaN, an infinity or a long int: the interpreter converts or raises.
-                let magnitude = self.fb.ins().fabs(value);
-                let limit = self.fb.ins().f64const(4_611_686_018_427_387_904.0);
-                let fits = self.fb.ins().fcmp(FloatCC::LessThan, magnitude, limit);
-                let too_big = self.fb.ins().bxor_imm_s(fits, 1);
-                self.guard(too_big)?;
-                self.fb.ins().fcvt_to_sint_sat(I64, value)
-            }
+            StackValue::Value(Ty::Float, value) => self.float_to_int(value)?,
             _ => return self.leave(),
         };
         self.pop()?;
         self.push(StackValue::Value(Ty::Int, value));
         Ok(())
+    }
+
+    /// A float truncated to an `i64`; NaN, an infinity or a magnitude of 2^62 or more leaves
+    /// for the interpreter, which converts to a long int or raises.
+    fn float_to_int(&mut self, value: Ssa) -> Result<Ssa, Reject> {
+        let magnitude = self.fb.ins().fabs(value);
+        let limit = self.fb.ins().f64const(4_611_686_018_427_387_904.0);
+        let fits = self.fb.ins().fcmp(FloatCC::LessThan, magnitude, limit);
+        let too_big = self.fb.ins().bxor_imm_s(fits, 1);
+        self.guard(too_big)?;
+        Ok(self.fb.ins().fcvt_to_sint_sat(I64, value))
+    }
+
+    /// The integer `value` is a literal for, if it is one.
+    fn int_constant(&self, value: Ssa) -> Option<i64> {
+        let ValueDef::Result(instruction, _) = self.fb.func.dfg.value_def(value) else {
+            return None;
+        };
+        match self.fb.func.dfg.insts[instruction] {
+            InstructionData::UnaryImm {
+                opcode: IrOpcode::Iconst,
+                imm,
+            } => Some(imm.bits()),
+            _ => None,
+        }
     }
 
     /// The address of `scratch[TEMP]`, where helpers write a result.
@@ -3580,7 +3783,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             _ => return false,
         };
         let query = Query::ModuleFn { slot, name, pure: true };
-        matches!((self.unit.request.observe)(query), Observed::ModuleFn(_))
+        matches!((self.unit.request.observe)(query), Observed::ModuleFn(..))
     }
 
     /// Whether the two instructions after the one being translated push one value without
@@ -3633,8 +3836,76 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
         self.fb.inst_results(call)[0]
     }
 
-    /// Calls [`seq_item`], leaving for the interpreter unless it read an item of type `ty`.
+    /// The address of item `index` of the `len` values at `items`, with a negative index
+    /// counted from the end; leaves for the interpreter when it is out of range.
+    fn item_address(&mut self, items: Ssa, len: Ssa, index: Ssa) -> Result<Ssa, Reject> {
+        let wrapped = self.fb.ins().iadd(index, len);
+        let negative = self.fb.ins().icmp_imm_s(IntCC::SignedLessThan, index, 0);
+        let index = self.fb.ins().select(negative, wrapped, index);
+        // Unsigned, so an index still negative is out of range too.
+        let outside = self.fb.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, index, len);
+        self.guard(outside)?;
+        let size = i64::try_from(size_of::<Value>()).unwrap_or_default();
+        let offset = self.fb.ins().imul_imm_s(index, size);
+        Ok(self.fb.ins().iadd(items, offset))
+    }
+
+    /// Reads the value of type `ty` at `address`, leaving for the interpreter when the
+    /// [`Value`] there is of another type.
+    fn load_item(&mut self, layout: ValueLayout, address: Ssa, ty: Ty, expected: u8) -> Result<Ssa, Reject> {
+        // The list is live and nothing else runs while native code does: the VM rewrites
+        // the address in `scratch` after anything that can move or change the items.
+        let flags = MemFlagsData::trusted();
+        let tag = self.fb.ins().uload8(I64, flags, address, layout.tag);
+        let unexpected = self.fb.ins().icmp_imm_s(IntCC::NotEqual, tag, i64::from(expected));
+        self.guard(unexpected)?;
+        Ok(match ty {
+            Ty::Int => self.fb.ins().load(I64, flags, address, layout.int.1),
+            Ty::Float => self.fb.ins().load(F64, flags, address, layout.float.1),
+            Ty::Bool => self.fb.ins().load(I8, flags, address, layout.bool.1),
+            Ty::None | Ty::Str | Ty::Strs => zero(&mut self.fb, Ty::None),
+        })
+    }
+
+    /// Whether the [`Value`] at `address` is a number, bool or `None`, which a store may
+    /// overwrite without releasing anything.
+    fn holds_no_reference(&mut self, layout: ValueLayout, address: Ssa) -> Ssa {
+        let tag = self.fb.ins().uload8(I64, MemFlagsData::trusted(), address, layout.tag);
+        let mut plain = self.fb.ins().iconst(I8, 0);
+        for expected in [layout.int.0, layout.float.0, layout.bool.0, layout.none] {
+            let found = self.fb.ins().icmp_imm_s(IntCC::Equal, tag, i64::from(expected));
+            plain = self.fb.ins().bor(plain, found);
+        }
+        plain
+    }
+
+    /// Writes `value` of type `ty` over the [`Value`] at `address`, which must hold no reference.
+    ///
+    /// The address comes from a shared borrow of the list's items that ended before native
+    /// code ran; no Rust reference to them is live during the write.
+    fn store_item(&mut self, layout: ValueLayout, address: Ssa, ty: Ty, value: Ssa) {
+        let flags = MemFlagsData::trusted();
+        let (tag, payload) = match ty {
+            Ty::Int => (layout.int.0, Some(layout.int.1)),
+            Ty::Float => (layout.float.0, Some(layout.float.1)),
+            Ty::Bool => (layout.bool.0, Some(layout.bool.1)),
+            Ty::None | Ty::Str | Ty::Strs => (layout.none, None),
+        };
+        let tag = self.fb.ins().iconst(I8, i64::from(tag));
+        self.fb.ins().store(flags, tag, address, layout.tag);
+        if let Some(offset) = payload {
+            self.fb.ins().store(flags, value, address, offset);
+        }
+    }
+
+    /// Reads an item of type `ty`, leaving for the interpreter when the index is out of
+    /// range or the item is of another type. Strings go through [`Helpers::seq_str_item`].
     fn seq_item(&mut self, items: Ssa, len: Ssa, index: Ssa, ty: Ty) -> Result<StackValue, Reject> {
+        if let Some((layout, expected)) = value_layout().and_then(|layout| Some((layout, layout.tag_of(ty)?))) {
+            let address = self.item_address(items, len, index)?;
+            let value = self.load_item(layout, address, ty, expected)?;
+            return Ok(StackValue::Value(ty, value));
+        }
         if ty == Ty::Str {
             let address = self.unit.request.helpers.seq_str_item as usize;
             let tag = self.call_helper(address, &[self.scratch, items, len, index]);
@@ -3890,6 +4161,17 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                 self.guard(overflow)?;
                 value
             }
+            // A literal exponent of 2 or 3 is one or two multiplications.
+            Binary::Pow if matches!(self.int_constant(rhs), Some(2 | 3)) => {
+                let (mut value, overflow) = self.fb.ins().smul_overflow(lhs, lhs);
+                self.guard(overflow)?;
+                if self.int_constant(rhs) == Some(3) {
+                    let (cube, overflow) = self.fb.ins().smul_overflow(value, lhs);
+                    self.guard(overflow)?;
+                    value = cube;
+                }
+                value
+            }
             Binary::Pow => {
                 let out = self.temp_address();
                 let address = int_pow as extern "C" fn(i64, i64, *mut i64) -> i64 as usize;
@@ -3921,8 +4203,20 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
         if !matches!(op, Binary::Add | Binary::Sub | Binary::Mul | Binary::Div | Binary::Pow) {
             return Ok(None);
         }
+        // `x ** 2` is one correctly rounded multiplication, as `pow` is for a square; a cube
+        // would round twice and can differ from `pow` in the last bit.
+        let square = op == Binary::Pow && rhs_ty == Ty::Int && self.int_constant(rhs) == Some(2);
         let lhs = self.as_float(lhs_ty, lhs);
         let rhs = self.as_float(rhs_ty, rhs);
+        if square {
+            let value = self.fb.ins().fmul(lhs, lhs);
+            // An overflow raises `OverflowError`, which the interpreter does.
+            let magnitude = self.fb.ins().fabs(value);
+            let infinity = self.fb.ins().f64const(f64::INFINITY);
+            let infinite = self.fb.ins().fcmp(FloatCC::Equal, magnitude, infinity);
+            self.guard(infinite)?;
+            return Ok(Some(StackValue::Value(Ty::Float, value)));
+        }
         if op == Binary::Pow {
             let (base, exp) = (self.pack(Ty::Float, lhs), self.pack(Ty::Float, rhs));
             let out = self.temp_address();

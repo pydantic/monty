@@ -123,6 +123,16 @@ impl Module {
     }
 
     /// A file module's namespace dict (borrowed); `None` for bundled and host modules.
+    /// The interned name of a bundled module, whose attributes cannot be rebound; `None` for
+    /// a host or file module.
+    #[cfg(feature = "jit")]
+    pub(crate) fn bundled_name(&self) -> Option<StringId> {
+        match (&self.name, &self.id, &self.file) {
+            (ModuleName::Interned(name), None, None) => Some(*name),
+            _ => None,
+        }
+    }
+
     pub fn namespace(&self) -> Option<HeapId> {
         self.file.as_ref().map(|file| file.namespace)
     }

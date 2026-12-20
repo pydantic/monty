@@ -21,9 +21,9 @@ use crate::{
     heap_traits::DropWithContext,
     intern::{FunctionId, StringId},
     jit::{
-        self, Action, Arena, Builtin, Compiled, FUEL, Helpers, Iterating, Kind, Lent, MAX_NATIVE_DEPTH, Materialize,
-        Observed, POLL_INTERVAL, Query, Region, Request, SITE_DONE, SITE_EXHAUSTED, SITE_LEFT, SITE_REFUSED, Site,
-        SlotInfo, SlotKind, SlotRef, Ty, type_tag,
+        self, Action, Arena, Builtin, Compiled, FUEL, Helpers, Intrinsic, Iterating, Kind, Lent, MAX_NATIVE_DEPTH,
+        Materialize, Observed, POLL_INTERVAL, Query, Region, Request, SITE_DONE, SITE_EXHAUSTED, SITE_LEFT,
+        SITE_REFUSED, Site, SlotInfo, SlotKind, SlotRef, Ty, type_tag,
     },
     modules::{ModuleFunctions, math::MathFunctions, random::RandomFunctions},
     py_value::PyValue,
@@ -43,6 +43,7 @@ static HELPERS: Helpers = Helpers {
     site,
     pair_item,
     lazy_pair,
+    random_next,
     module_call,
     list_store,
     nested_item,
@@ -267,10 +268,20 @@ impl VM<'_> {
                 Some(Value::Undefined) | None => Observed::Other,
                 Some(_) => Observed::Object,
             },
-            Query::ModuleFn { slot, name, pure } => match self.module_function(slot, self.interns.get_str(name)) {
-                Some((ty, effect_free)) if effect_free || !pure => Observed::ModuleFn(ty),
-                _ => Observed::Other,
-            },
+            Query::ModuleFn { slot, name, pure } => {
+                let name = self.interns.get_str(name);
+                match self.module_function(slot, name) {
+                    Some((ty, effect_free)) if effect_free || !pure => {
+                        let module = self.bundled_code(slot);
+                        let intrinsic = self
+                            .module_function_value(slot, name)
+                            .and_then(intrinsic)
+                            .filter(|_| module != 0);
+                        Observed::ModuleFn(ty, intrinsic.map(|intrinsic| (intrinsic, module)))
+                    }
+                    _ => Observed::Other,
+                }
+            }
             Query::Nested(slot) => {
                 let first = |value: &Value| match value {
                     Value::Ref(id) => self.sequence_items(*id).and_then(<[Value]>::first),
@@ -555,7 +566,13 @@ impl VM<'_> {
                 {
                     0
                 }
-                (Some(value), SlotKind::Obj) if !matches!(value, Value::Undefined) => 0,
+                (Some(value), SlotKind::Obj) if !matches!(value, Value::Undefined) => {
+                    if info.bundled {
+                        self.bundled_code(info.slot)
+                    } else {
+                        0
+                    }
+                }
                 _ => return false,
             };
         }
@@ -629,6 +646,31 @@ impl VM<'_> {
                 self.sequence_items(*id).map(slice_words)
             }
             _ => None,
+        }
+    }
+
+    /// A non-zero code for the bundled module in `slot`, whose attributes cannot be rebound;
+    /// 0 for anything else.
+    fn bundled_code(&self, slot: SlotRef) -> i64 {
+        let Some(Value::Ref(id)) = self.slot_value(slot) else {
+            return 0;
+        };
+        match self.heap.get(*id) {
+            HeapData::Module(module) => module
+                .bundled_name()
+                .and_then(|name| i64::try_from(name.index()).ok())
+                .map_or(0, |name| name + 1),
+            _ => 0,
+        }
+    }
+
+    /// Writes the module code of every slot native code checks before an intrinsic, after a
+    /// site ran code that may have rebound one.
+    fn refresh_modules(&self, compiled: &Compiled, scratch: &mut [i64]) {
+        for (index, info) in compiled.slots.iter().enumerate() {
+            if info.bundled {
+                scratch[Compiled::slot_word(index)] = self.bundled_code(info.slot);
+            }
         }
     }
 
@@ -896,10 +938,17 @@ extern "C" fn site(scratch: *mut i64, index: i64) -> i64 {
     let (vm, compiled, _) = unsafe { context(scratch) };
     let index = usize::try_from(index).unwrap_or(usize::MAX);
     compiled.count_site(index);
-    match compiled.sites.get(index) {
-        Some(site) => vm.site(scratch, compiled, site),
-        None => SITE_REFUSED,
+    let Some(site) = compiled.sites.get(index) else {
+        return SITE_REFUSED;
+    };
+    let status = vm.site(scratch, compiled, site);
+    if status == SITE_DONE || status == SITE_EXHAUSTED {
+        // Any site may have rebound a module: a store does, and so can code a step runs.
+        // SAFETY: the site has returned, so nothing else refers to the scratch words.
+        let (vm, compiled, words) = unsafe { context(scratch) };
+        vm.refresh_modules(compiled, words);
     }
+    status
 }
 
 /// The arena of the native call `scratch` belongs to.
@@ -1196,6 +1245,34 @@ extern "C" fn nested_store(scratch: *mut i64, slot: i64, outer: i64, inner: i64,
     };
     let value = vm.native_value(compiled, scratch, tag, bits, 0);
     vm.store_item(row, inner, value)
+}
+
+/// The instruction sequence native code emits for a module function, if it has one.
+fn intrinsic(function: ModuleFunctions) -> Option<Intrinsic> {
+    match function {
+        ModuleFunctions::Random(RandomFunctions::Random) => Some(Intrinsic::Random),
+        ModuleFunctions::Math(MathFunctions::Sqrt) => Some(Intrinsic::Sqrt),
+        ModuleFunctions::Math(MathFunctions::Fabs) => Some(Intrinsic::Fabs),
+        ModuleFunctions::Math(MathFunctions::Floor) => Some(Intrinsic::Floor),
+        ModuleFunctions::Math(MathFunctions::Ceil) => Some(Intrinsic::Ceil),
+        ModuleFunctions::Math(MathFunctions::Trunc) => Some(Intrinsic::Trunc),
+        _ => None,
+    }
+}
+
+/// Draws `random.random()` for native code, which has checked that the name still means the
+/// bundled module: the float's bits go to `TEMP`.
+///
+/// Returns -1 with nothing drawn when the generator is not seeded, since seeding can suspend.
+extern "C" fn random_next(scratch: *mut i64) -> i64 {
+    // SAFETY: native code passes the scratch pointer it was called with.
+    let (vm, _, scratch) = unsafe { context(scratch) };
+    if RandomTarget::Global.is_seeded(vm) {
+        scratch[Compiled::TEMP] = vm.random.module.rng().random().to_bits().cast_signed();
+        0
+    } else {
+        -1
+    }
 }
 
 /// The result type of a module function native code calls with unboxed numbers, and whether

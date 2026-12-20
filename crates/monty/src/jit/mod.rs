@@ -39,8 +39,8 @@ use std::{
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 pub(crate) use translate::{
-    Action, Arena, Builtin, Compiled, Helpers, Iterating, Kind, Lent, Materialize, Observed, Query, Request, SITE_DONE,
-    SITE_EXHAUSTED, SITE_LEFT, SITE_REFUSED, Site, SlotInfo, SlotKind, borrowed_bytes, compile, type_tag,
+    Action, Arena, Builtin, Compiled, Helpers, Intrinsic, Iterating, Kind, Lent, Materialize, Observed, Query, Request,
+    SITE_DONE, SITE_EXHAUSTED, SITE_LEFT, SITE_REFUSED, Site, SlotInfo, SlotKind, borrowed_bytes, compile, type_tag,
     worth_compiling,
 };
 

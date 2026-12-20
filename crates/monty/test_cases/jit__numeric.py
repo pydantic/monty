@@ -465,3 +465,168 @@ def three_way(xs, ys):
 
 
 assert three_way(XS, YS) == 632392944562.5
+
+
+# === Stores over items that are not numbers ===
+def overwrite(items, n):
+    for i in range(n):
+        items[i % len(items)] = i * 0.5
+    return items[:3], items[-1]
+
+
+assert overwrite(['a', 'b', 'c'] * 700, 3000) == ([1050.0, 1050.5, 1051.0], 1049.5)
+assert overwrite([None] * 2100, 3000) == ([1050.0, 1050.5, 1051.0], 1049.5)
+assert overwrite([[1], (2,), {3: 4}] * 700, 3000) == ([1050.0, 1050.5, 1051.0], 1049.5)
+
+
+def keeps_shared(n):
+    shared = ['kept']
+    items = [shared] * n
+    for i in range(n):
+        items[i] = i
+    return shared, items[0], items[-1]
+
+
+assert keeps_shared(3000) == (['kept'], 0, 2999)
+
+
+def negative_store(items, n):
+    done = 0
+    try:
+        for i in range(1, n):
+            items[-i] = True
+            done += 1
+    except IndexError as exc:
+        return done, items[0], str(exc)
+    return done, items[0], None
+
+
+assert negative_store([0] * 2500, 3000) == (2500, True, 'list assignment index out of range')
+
+
+# === math and random emitted inline ===
+def inline_math(n):
+    total = 0.0
+    count = 0
+    for i in range(n):
+        x = i * 0.37 - 300.0
+        total += math.sqrt(abs(x)) + math.fabs(x) + math.sqrt(i) + math.fabs(-i)
+        count += math.floor(x) + math.ceil(x) + math.trunc(x) + math.floor(i) + math.ceil(-i)
+    return total, count, math.sqrt(-0.0), math.fabs(-0.0)
+
+
+assert inline_math(3000) == (5646005.218247643, 2292652, -0.0, 0.0)
+
+
+def rounding_errors(value, n):
+    try:
+        for i in range(n):
+            if i == n - 1:
+                return math.floor(value), math.ceil(value), math.trunc(value)
+            math.floor(1.5)
+    except (ValueError, OverflowError) as exc:
+        return str(exc)
+    return None
+
+
+assert rounding_errors(float('nan'), 3000) == 'cannot convert float NaN to integer'
+assert rounding_errors(float('inf'), 3000) == 'cannot convert float infinity to integer'
+assert rounding_errors(1e30, 3000) == (
+    1000000000000000019884624838656,
+    1000000000000000019884624838656,
+    1000000000000000019884624838656,
+)
+assert rounding_errors(-(2.0**62), 3000) == (-4611686018427387904, -4611686018427387904, -4611686018427387904)
+assert rounding_errors(-0.5, 3000) == (-1, 0, 0)
+
+
+def nan_root(n):
+    total = 0.0
+    for i in range(n):
+        total += math.sqrt(float('nan') if i == n - 1 else 1.0)
+    return str(total)
+
+
+assert nan_root(3000) == 'nan'
+
+
+class FakeModule:
+    def sqrt(self, x):
+        return -1.0
+
+    def random(self):
+        return 5.0
+
+
+def swap_modules():
+    global math, random
+    math = FakeModule()
+    random = FakeModule()
+
+
+def root(x):
+    return math.sqrt(x)
+
+
+def rebound_in_a_call(n):
+    global math, random
+    real_math, real_random = math, random
+    roots = 0.0
+    called = 0.0
+    draws = 0.0
+    for i in range(n):
+        if i == 2000:
+            swap_modules()
+        roots += math.sqrt(4.0)
+        called += root(9.0)
+        draws += random.random()
+    math, random = real_math, real_random
+    return roots, called, draws > 5000.0
+
+
+assert rebound_in_a_call(3000) == (3000.0, 5000.0, True)
+assert math.sqrt(16.0) == 4.0
+
+
+# === Literal squares and cubes ===
+def small_powers(n):
+    ints = 0
+    floats = 0.0
+    cubes = 0
+    for i in range(n):
+        x = i * 0.731 - 500.0
+        ints += i**2 + (-i) ** 3
+        floats += x**2 + i**2 * 0.5
+        cubes += (i - 1500) ** 3
+    return ints, floats, cubes
+
+
+assert small_powers(3000) == (-20227506749500, 6766191392.680503, -3375000000)
+
+
+def power_overflow(n, big):
+    out = []
+    for i in range(n):
+        value = big if i == n - 1 else i
+        out.append(value**2 if i % 2 else value**3)
+    return out[-3:]
+
+
+assert power_overflow(3000, 3037000500) == [8982009, 26946035992, 9223372037000250000]
+assert power_overflow(3001, 2097152) == [26946035992, 8994001, 9223372036854775808]
+
+
+def float_square_edges(n):
+    try:
+        for i in range(n):
+            (1e200 if i == n - 1 else 1.5) ** 2
+        raised = False
+    except OverflowError:
+        raised = True
+    total = 0.0
+    for i in range(n):
+        total += (float('nan') if i == n - 1 else 2.0) ** 2
+    return raised, str(total), (-0.0) ** 2, float('inf') ** 2 == float('inf')
+
+
+assert float_square_edges(3000) == (True, 'nan', 0.0, True)
