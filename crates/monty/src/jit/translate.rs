@@ -25,7 +25,10 @@ use std::{
     env, mem,
     rc::Rc,
     slice, str,
-    sync::OnceLock,
+    sync::{
+        OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use cranelift_codegen::{
@@ -54,7 +57,7 @@ use crate::{
         str::native::{split, strip},
         r#type::native_int_from_str,
     },
-    value::Value,
+    value::{Value, float_pow},
 };
 
 /// Reachable instructions one function may hold before the compiler gives up on it.
@@ -79,6 +82,21 @@ pub(crate) enum Query {
     Slot(SlotRef),
     /// What a `LoadGlobalCallable` of this global slot and name would push.
     Callable { slot: u16, name: StringId },
+    /// The first item of the first item of the list or tuple in a slot.
+    Nested(SlotRef),
+    /// Attribute `name` of the module in a slot, if native code can call it; `pure` asks
+    /// only for functions with no effect, which may be called twice.
+    ModuleFn { slot: SlotRef, name: StringId, pure: bool },
+}
+
+/// A builtin native code has its own code for, besides `range`, `len` and `ord`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Builtin {
+    Int,
+    Float,
+    Abs,
+    Min,
+    Max,
 }
 
 /// What a variable held when its unit was compiled.
@@ -93,6 +111,10 @@ pub(crate) enum Observed {
     BuiltinLen,
     /// An unbound global whose name is the builtin `ord`.
     BuiltinOrd,
+    /// An unbound global whose name is this builtin.
+    Builtin(Builtin),
+    /// A module function native code calls through [`Helpers::module_call`], with its result type.
+    ModuleFn(Ty),
     /// A tuple, with the type of its first item if native code can hold that.
     Sequence(Option<Ty>),
     /// A list, likewise.
@@ -138,6 +160,10 @@ pub(crate) enum Iterating {
     Sequence(Option<Ty>),
     /// An iterator over an ASCII string.
     Str,
+    /// A list or tuple iterator whose next item is a list or tuple of two values of these
+    /// types, as `zip` and `enumerate` build; native code reads both items when the loop
+    /// unpacks them.
+    Pairs(Ty, Ty),
 }
 
 /// A variable of a compiled unit and how the VM moves it in and out of `scratch`.
@@ -177,6 +203,7 @@ pub(crate) enum Materialize {
     BuiltinLen,
     /// The builtin `ord` function.
     BuiltinOrd,
+    Builtin(Builtin),
     /// A copy of a variable: a list or tuple native code was reading.
     Slot(SlotRef),
     /// A [`type_tag`] word then a value word: the result of a function with several return types.
@@ -305,6 +332,20 @@ pub(crate) struct Helpers {
     pub dict_store: extern "C" fn(*mut i64, i64, i64, i64, i64, i64, i64, i64) -> i64,
     /// `(scratch, site) -> SITE_*`: performs [`Compiled::sites`]`[site]`.
     pub site: extern "C" fn(*mut i64, i64) -> i64,
+    /// `(scratch, items, len, index) -> tags`: reads the two items of the pair at `index` into
+    /// `TEMP` and `TEMP_LEN`, returning 16 times the first [`type_tag`] plus the second, or -1.
+    pub pair_item: extern "C" fn(*mut i64, *const Value, i64, i64) -> i64,
+    /// `(scratch, slot, name, count, tag, bits, tag, bits) -> tag`: calls attribute `name` of
+    /// the module in a slot with up to two unboxed arguments, leaving the result as
+    /// `dict_lookup` does; -1 when nothing was called and the interpreter must make the call.
+    pub module_call: extern "C" fn(*mut i64, i64, i64, i64, i64, i64, i64, i64) -> i64,
+    /// `(scratch, slot, index, tag, bits) -> status`: `list[index] = value` for the list in a slot.
+    pub list_store: extern "C" fn(*mut i64, i64, i64, i64, i64) -> i64,
+    /// `(scratch, slot, outer, inner) -> tag`: reads `slot[outer][inner]` into `TEMP`, as
+    /// `dict_lookup` does; -1 leaves it to the interpreter.
+    pub nested_item: extern "C" fn(*mut i64, i64, i64, i64) -> i64,
+    /// `(scratch, slot, outer, inner, tag, bits) -> status`: `slot[outer][inner] = value`.
+    pub nested_store: extern "C" fn(*mut i64, i64, i64, i64, i64, i64) -> i64,
 }
 
 /// Most bytes one native call may hold in strings and string lists it built.
@@ -438,8 +479,64 @@ pub(crate) struct Compiled {
     pub iterator: Iterating,
     /// Whether this is a function entry, whose exit [`Self::BAIL_EXIT`] means nothing ran.
     pub function_entry: bool,
+    /// Run-time counts, kept only under `MONTY_JIT_DEBUG` and printed when the unit is dropped.
+    stats: Option<Box<Stats>>,
     /// Owns the executable memory behind `func`; `None` only while dropping.
     module: Option<JITModule>,
+}
+
+/// How often a unit was entered, and left by each exit, and called each site.
+struct Stats {
+    label: String,
+    entries: AtomicU64,
+    back_edges: AtomicU64,
+    /// A description and a count per exit, then per site.
+    exits: Vec<(String, AtomicU64)>,
+    sites: Vec<(String, AtomicU64)>,
+}
+
+impl Stats {
+    fn new(request: &Request<'_>, exits: &[Exit], sites: &[Site]) -> Self {
+        let opcode = |ip: usize| {
+            request
+                .code
+                .bytecode()
+                .get(ip)
+                .and_then(|byte| Opcode::from_repr(*byte))
+        };
+        Self {
+            label: format!("{:?} at {}", request.kind, request.header),
+            entries: AtomicU64::new(0),
+            back_edges: AtomicU64::new(0),
+            exits: exits
+                .iter()
+                .map(|exit| (format!("{} {:?}", exit.resume, opcode(exit.resume)), AtomicU64::new(0)))
+                .collect(),
+            sites: sites
+                .iter()
+                .map(|site| {
+                    (
+                        format!("{} {:?} {:?}", site.ip, opcode(site.ip), site.action),
+                        AtomicU64::new(0),
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    fn print(&self) {
+        let entries = self.entries.load(Ordering::Relaxed);
+        let back_edges = self.back_edges.load(Ordering::Relaxed);
+        eprintln!("jit: ran {}: {entries} entries, {back_edges} back-edges", self.label);
+        for (kind, counts) in [("exit to", &self.exits), ("site at", &self.sites)] {
+            for (what, count) in counts {
+                let count = count.load(Ordering::Relaxed);
+                if count > 0 {
+                    eprintln!("jit:   {count:>10} {kind} {what}");
+                }
+            }
+        }
+    }
 }
 
 // SAFETY: after `finalize_definitions` the module is never touched again except to free its
@@ -450,6 +547,9 @@ unsafe impl Sync for Compiled {}
 
 impl Drop for Compiled {
     fn drop(&mut self) {
+        if let Some(stats) = &self.stats {
+            stats.print();
+        }
         if let Some(module) = self.module.take() {
             // SAFETY: `func` is the only pointer into the module's memory and it dies with `self`;
             // `Region` hands the code out behind an `Arc`, so no call can be in progress.
@@ -489,6 +589,28 @@ impl Compiled {
     pub(crate) const SLOTS: usize = Self::EXIT_STACK + Self::EXIT_WORDS;
     /// The exit a function entry takes when its body bailed, having changed nothing.
     pub(crate) const BAIL_EXIT: usize = 0;
+
+    /// Records one run that left by `exit` after `back_edges` iterations, for the debug report.
+    pub(crate) fn count_run(&self, exit: usize, back_edges: i64) {
+        if let Some(stats) = &self.stats {
+            stats.entries.fetch_add(1, Ordering::Relaxed);
+            stats
+                .back_edges
+                .fetch_add(back_edges.cast_unsigned(), Ordering::Relaxed);
+            if let Some((_, count)) = stats.exits.get(exit) {
+                count.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Records one call of site `index`, for the debug report.
+    pub(crate) fn count_site(&self, index: usize) {
+        if let Some(stats) = &self.stats
+            && let Some((_, count)) = stats.sites.get(index)
+        {
+            count.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 
     /// Words of scratch memory the native code reads and writes.
     pub(crate) fn scratch_len(&self) -> usize {
@@ -542,6 +664,37 @@ extern "C" fn seq_item(items: *const Value, len: i64, index: i64, out: *mut i64)
             unsafe { write_item(item, out) }
         }
         _ => -1,
+    }
+}
+
+/// `base ** exp` for floats passed as their bits. Returns 0 with the result's bits in `out`,
+/// or -1 where the interpreter raises or produces a `complex`, see `float_pow_value`.
+extern "C" fn float_pow_bits(base: i64, exp: i64, out: *mut i64) -> i64 {
+    let (base, exp) = (
+        f64::from_bits(base.cast_unsigned()),
+        f64::from_bits(exp.cast_unsigned()),
+    );
+    let complex = base < 0.0 && base.is_finite() && exp.is_finite() && exp.fract() != 0.0;
+    match float_pow(base, exp) {
+        Ok(result) if !complex => {
+            // SAFETY: `out` is the address of `scratch[TEMP]`.
+            unsafe { *out = result.to_bits().cast_signed() };
+            0
+        }
+        _ => -1,
+    }
+}
+
+/// `base ** exp` for ints. Returns 0 with the result in `out`, or -1 for a negative exponent
+/// or a result that does not fit an `i64`.
+extern "C" fn int_pow(base: i64, exp: i64, out: *mut i64) -> i64 {
+    match u32::try_from(exp).ok().and_then(|exp| base.checked_pow(exp)) {
+        Some(result) => {
+            // SAFETY: `out` is the address of `scratch[TEMP]`.
+            unsafe { *out = result };
+            0
+        }
+        None => -1,
     }
 }
 
@@ -817,6 +970,43 @@ fn native_method(name: &str) -> bool {
     matches!(
         name,
         "append" | "get" | "strip" | "lower" | "split" | "startswith" | "endswith"
+    ) || module_function(name)
+}
+
+/// Whether `name` is a `math` or `random` function native code calls through a helper.
+fn module_function(name: &str) -> bool {
+    matches!(
+        name,
+        "random"
+            | "sqrt"
+            | "cbrt"
+            | "pow"
+            | "exp"
+            | "exp2"
+            | "expm1"
+            | "log"
+            | "log1p"
+            | "log2"
+            | "log10"
+            | "fabs"
+            | "sin"
+            | "cos"
+            | "tan"
+            | "asin"
+            | "acos"
+            | "atan"
+            | "atan2"
+            | "sinh"
+            | "cosh"
+            | "tanh"
+            | "hypot"
+            | "fmod"
+            | "degrees"
+            | "radians"
+            | "copysign"
+            | "floor"
+            | "ceil"
+            | "trunc"
     )
 }
 
@@ -886,6 +1076,7 @@ enum Binary {
     Xor,
     LShift,
     RShift,
+    Pow,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -935,6 +1126,7 @@ enum Ins {
     Hook,
     Pop,
     Dup,
+    Dup2,
     Rot2,
     Rot3,
     Int(i64),
@@ -1014,6 +1206,7 @@ fn decode(code: Bytecode<'_>, ip: usize) -> (Ins, usize) {
         Opcode::TryNative => (Ins::Hook, ip + 3),
         Opcode::Pop => (Ins::Pop, ip + 1),
         Opcode::Dup => (Ins::Dup, ip + 1),
+        Opcode::Dup2 => (Ins::Dup2, ip + 1),
         Opcode::Rot2 => (Ins::Rot2, ip + 1),
         Opcode::Rot3 => (Ins::Rot3, ip + 1),
         Opcode::LoadTrue => (Ins::Bool(true), ip + 1),
@@ -1083,6 +1276,7 @@ fn decode(code: Bytecode<'_>, ip: usize) -> (Ins, usize) {
         Opcode::BinaryAnd | Opcode::InplaceAnd => (Ins::Binary(Binary::And), ip + 1),
         Opcode::BinaryOr | Opcode::InplaceOr => (Ins::Binary(Binary::Or), ip + 1),
         Opcode::BinaryXor | Opcode::InplaceXor => (Ins::Binary(Binary::Xor), ip + 1),
+        Opcode::BinaryPow | Opcode::InplacePow => (Ins::Binary(Binary::Pow), ip + 1),
         Opcode::BinaryLShift | Opcode::InplaceLShift => (Ins::Binary(Binary::LShift), ip + 1),
         Opcode::BinaryRShift | Opcode::InplaceRShift => (Ins::Binary(Binary::RShift), ip + 1),
         Opcode::CompareEq => (Ins::Compare(Compare::Eq), ip + 1),
@@ -1409,10 +1603,20 @@ impl Cfg {
     }
 }
 
-/// The iterator kind native code advances itself: a sequence of objects goes through the VM.
-fn native_iterator(iterator: Iterating) -> Iterating {
-    match iterator {
+/// The iterator kind native code advances itself for a region: a sequence of objects goes
+/// through the VM, as do pairs the loop does not unpack at once.
+fn native_iterator(request: &Request<'_>, cfg: &Cfg) -> Iterating {
+    if request.kind != Kind::Loop || !cfg.for_iter {
+        return Iterating::Other;
+    }
+    let after = |ip: usize| cfg.instructions.get(&ip).map(|(_, next)| *next);
+    // The header is the hook, then `ForIter`.
+    let unpacked = after(cfg.header)
+        .and_then(after)
+        .is_some_and(|ip| matches!(cfg.instructions.get(&ip), Some((Ins::Unpack(2), _))) && !cfg.leaders.contains(&ip));
+    match request.iterator {
         Iterating::Sequence(None) => Iterating::Other,
+        Iterating::Pairs(..) if !unpacked => Iterating::Other,
         other => other,
     }
 }
@@ -1424,6 +1628,7 @@ enum Callee {
     Range,
     Len,
     Ord,
+    Builtin(Builtin),
 }
 
 /// A method native code can call on a value it holds.
@@ -1438,6 +1643,8 @@ enum Method {
     Split,
     Startswith,
     Endswith,
+    /// A function of a module, with its result type and name.
+    Module(Ty, StringId),
 }
 
 /// An operand-stack entry during translation.
@@ -1495,6 +1702,15 @@ enum StackValue {
     Var(usize),
     /// This constant of the code, which native code cannot hold unboxed.
     Const(u16),
+    /// Item `index` of the sequence in this entry of the unit's slots, itself a list or tuple
+    /// whose items had type `ty`. It is only read once the next subscript uses it: an exit
+    /// before that resumes at `resume`, the subscript that produced it.
+    Item {
+        slot: usize,
+        index: Ssa,
+        ty: Ty,
+        resume: usize,
+    },
 }
 
 impl StackValue {
@@ -1616,18 +1832,16 @@ impl<'a> Unit<'a> {
             direct: HashMap::new(),
             hints,
         };
-        let iterator = if request.kind == Kind::Loop && cfg.for_iter {
-            native_iterator(request.iterator)
-        } else {
-            Iterating::Other
-        };
+        let iterator = native_iterator(request, &cfg);
         match unit.entry(cfg) {
             Ok(func) => {
                 let containers = (0..unit.slots.len())
                     .filter(|index| matches!(unit.slots[*index].kind, SlotKind::Sequence | SlotKind::Dict))
                     .collect();
+                let stats = super::debug_enabled().then(|| Box::new(Stats::new(request, &unit.exits, &unit.sites)));
                 let compiled = Compiled {
                     func,
+                    stats,
                     containers,
                     slots: unit.slots,
                     exits: unit.exits,
@@ -1733,11 +1947,7 @@ impl<'a> Unit<'a> {
         let mut builder_ctx = FunctionBuilderContext::new();
         let fb = FunctionBuilder::new(&mut ctx.func, &mut builder_ctx);
         let mode = Mode::Region {
-            iterator: if cfg.for_iter {
-                native_iterator(self.request.iterator)
-            } else {
-                Iterating::Other
-            },
+            iterator: native_iterator(self.request, &cfg),
             live_in: cfg.live_in,
         };
         let translator = Translator::new(self, fb, cfg, mode);
@@ -2260,7 +2470,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
         // Only tests against `None` and of truth work on a value of several possible types.
         let operands = match ins {
             Ins::Dup | Ins::Store(_) | Ins::Neg | Ins::Pos | Ins::Invert => 1,
-            Ins::Rot2 | Ins::Binary(_) | Ins::Subscript => 2,
+            Ins::Dup2 | Ins::Rot2 | Ins::Binary(_) | Ins::Subscript => 2,
             Ins::Rot3 | Ins::StoreSubscript => 3,
             Ins::Call(count) | Ins::BuildTuple(count) | Ins::CallMethod(count) | Ins::CallAttr(_, count) => count,
             _ => 0,
@@ -2287,6 +2497,17 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                 top if top.is_plain() => self.push(top),
                 _ => self.leave()?,
             },
+            Ins::Dup2 => match &self.live()?[..] {
+                [.., first, second]
+                    if [first, second]
+                        .iter()
+                        .all(|value| matches!(value, StackValue::Value(..) | StackValue::Sequence(_))) =>
+                {
+                    let pair = [first.clone(), second.clone()];
+                    self.live()?.extend(pair);
+                }
+                _ => self.leave()?,
+            },
             Ins::Rot2 | Ins::Rot3 => {
                 let count = if ins == Ins::Rot2 { 2 } else { 3 };
                 let stack = self.live()?;
@@ -2299,7 +2520,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                 if on_stack <= 1
                     && stack[start..]
                         .iter()
-                        .all(|value| value.is_plain() || matches!(value, StackValue::Obj))
+                        .all(|value| value.is_plain() || matches!(value, StackValue::Obj | StackValue::Sequence(_)))
                 {
                     stack[start..].rotate_right(1);
                 } else {
@@ -2496,6 +2717,16 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                         None => self.leave(),
                     }
                 }
+                // A module, when the next instruction calls one of its functions natively.
+                Observed::Object if self.module_call_follows(slot) => {
+                    match self.unit.guarded_global(global, SlotKind::Obj, true) {
+                        Some(index) => {
+                            self.push(StackValue::Var(index));
+                            Ok(())
+                        }
+                        None => self.leave(),
+                    }
+                }
                 _ => self.leave(),
             };
         }
@@ -2633,6 +2864,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             Observed::BuiltinRange => (Callee::Range, SlotKind::Unbound),
             Observed::BuiltinLen => (Callee::Len, SlotKind::Unbound),
             Observed::BuiltinOrd => (Callee::Ord, SlotKind::Unbound),
+            Observed::Builtin(builtin) => (Callee::Builtin(builtin), SlotKind::Unbound),
             _ => return self.leave(),
         };
         if self.unit.guarded_global(slot, kind, false).is_some() {
@@ -2675,6 +2907,11 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             self.push(StackValue::Value(Ty::Int, len));
             return Ok(());
         }
+        if (callee, count) == (Callee::Builtin(Builtin::Int), 1) {
+            // `int_of` converts the top of the stack, where the callee is in the way.
+            stack.remove(start);
+            return self.int_of();
+        }
         let mut types = Vec::with_capacity(count);
         let mut args = Vec::with_capacity(count);
         for value in &stack[start + 1..] {
@@ -2687,6 +2924,10 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
         let result = match callee {
             // `len` of anything but a sequence native code is reading.
             Callee::Len | Callee::Ord => return self.leave(),
+            Callee::Builtin(builtin) => match self.builtin(builtin, &types, &args)? {
+                Some(result) => result,
+                None => return self.leave(),
+            },
             Callee::Range => {
                 if !(1..=3).contains(&count) || types.iter().any(|ty| *ty != Ty::Int) {
                     return self.leave();
@@ -2706,7 +2947,12 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                     Ok(direct) => direct,
                     Err(RETRY) => return Err(RETRY),
                     // The callee cannot be compiled: the interpreter makes this call.
-                    Err(_) => return self.leave(),
+                    Err(reason) => {
+                        if super::debug_enabled() {
+                            eprintln!("jit: callee {function:?} not compiled: {reason}");
+                        }
+                        return self.leave();
+                    }
                 };
                 let callee = self.unit.module.declare_func_in_func(direct.id, self.fb.func);
                 let depth = self.fb.ins().iadd_imm_s(self.depth, 1);
@@ -2731,6 +2977,34 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
         self.live()?.truncate(start);
         self.push(result);
         Ok(())
+    }
+
+    /// `float`, `abs`, `min` and `max` of unboxed numbers; `None` leaves the call to the interpreter.
+    fn builtin(&mut self, builtin: Builtin, types: &[Ty], args: &[Ssa]) -> Result<Option<StackValue>, Reject> {
+        let result = match (builtin, types, args) {
+            (Builtin::Float, [ty @ (Ty::Int | Ty::Float)], [value]) => {
+                StackValue::Value(Ty::Float, self.as_float(*ty, *value))
+            }
+            (Builtin::Abs, [Ty::Int], [value]) => {
+                // `abs(i64::MIN)` is a long int.
+                let overflow = self.fb.ins().icmp_imm_s(IntCC::Equal, *value, i64::MIN);
+                self.guard(overflow)?;
+                StackValue::Value(Ty::Int, self.fb.ins().iabs(*value))
+            }
+            (Builtin::Abs, [Ty::Float], [value]) => StackValue::Value(Ty::Float, self.fb.ins().fabs(*value)),
+            (Builtin::Min | Builtin::Max, [ty @ (Ty::Int | Ty::Float), other], [first, second]) if ty == other => {
+                // The first argument wins unless the second is strictly smaller, or larger.
+                let replace = match (builtin, ty) {
+                    (Builtin::Min, Ty::Int) => self.fb.ins().icmp(IntCC::SignedLessThan, *second, *first),
+                    (_, Ty::Int) => self.fb.ins().icmp(IntCC::SignedGreaterThan, *second, *first),
+                    (Builtin::Min, _) => self.fb.ins().fcmp(FloatCC::LessThan, *second, *first),
+                    _ => self.fb.ins().fcmp(FloatCC::GreaterThan, *second, *first),
+                };
+                StackValue::Value(*ty, self.fb.ins().select(replace, *second, *first))
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(result))
     }
 
     /// `PrepareCallAttr`: push the method if native code can call it on the receiver.
@@ -2762,6 +3036,18 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             (Some(StaticStrings::Split), StackValue::Str { .. }) => Method::Split,
             (Some(StaticStrings::Startswith), StackValue::Str { .. }) => Method::Startswith,
             (Some(StaticStrings::Endswith), StackValue::Str { .. }) => Method::Endswith,
+            (_, StackValue::Var(slot)) => {
+                let query = Query::ModuleFn {
+                    slot: self.unit.slots[slot].slot,
+                    name,
+                    // A direct function may bail after the call, and the interpreter redo it.
+                    pure: matches!(self.mode, Mode::Direct { .. }),
+                };
+                match (self.unit.request.observe)(query) {
+                    Observed::ModuleFn(ty) => Method::Module(ty, name),
+                    _ => return Ok(None),
+                }
+            }
             _ => return Ok(None),
         };
         Ok(Some(method))
@@ -2871,6 +3157,34 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                 StackValue::Strs { ptr, count }
             }
             (
+                Method::Module(ty, name),
+                StackValue::Var(slot),
+                [] | [StackValue::Value(..)] | [StackValue::Value(..), StackValue::Value(..)],
+            ) => {
+                let zero = self.fb.ins().iconst(I64, 0);
+                let mut words = [zero; 4];
+                for (index, value) in args.iter().enumerate() {
+                    let Some((tag, bits, _)) = self.boxable(value) else {
+                        return Ok(None);
+                    };
+                    (words[2 * index], words[2 * index + 1]) = (tag, bits);
+                }
+                let slot = self.fb.ins().iconst(I64, i64::try_from(slot).unwrap_or_default());
+                let name = self
+                    .fb
+                    .ins()
+                    .iconst(I64, i64::try_from(name.index()).unwrap_or_default());
+                let count = self.fb.ins().iconst(I64, i64::try_from(args.len()).unwrap_or_default());
+                let address = self.unit.request.helpers.module_call as usize;
+                let [first_tag, first, second_tag, second] = words;
+                let call = [self.scratch, slot, name, count, first_tag, first, second_tag, second];
+                let tag = self.call_helper(address, &call);
+                // Rebound, an error, or a result of another type: the interpreter makes the call.
+                let unexpected = self.fb.ins().icmp_imm_s(IntCC::NotEqual, tag, type_tag(ty));
+                self.guard(unexpected)?;
+                self.dict_value(ty)
+            }
+            (
                 Method::Startswith | Method::Endswith,
                 StackValue::Str { ptr, len },
                 [
@@ -2978,6 +3292,46 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
 
     /// `dict[key] = value` for a dict in a slot, an int or string key and a value a helper can box.
     fn store_subscript(&mut self) -> Result<(), Reject> {
+        let stack = self.live()?.clone();
+        // `list[int] = value` and `rows[int][int] = value`, for a value held unboxed.
+        let target = match &stack[..] {
+            [
+                ..,
+                StackValue::Value(ty, value),
+                StackValue::Sequence(slot),
+                StackValue::Value(Ty::Int, index),
+            ] if self.unit.slots[*slot].kind == SlotKind::Sequence && self.unit.slots[*slot].list => {
+                Some((*ty, *value, *slot, None, *index))
+            }
+            [
+                ..,
+                StackValue::Value(ty, value),
+                StackValue::Item { slot, index, .. },
+                StackValue::Value(Ty::Int, inner),
+            ] => Some((*ty, *value, *slot, Some(*index), *inner)),
+            _ => None,
+        };
+        if let Some((ty, value, slot, outer, index)) = target {
+            if matches!(self.mode, Mode::Direct { .. }) {
+                return Err("a direct function cannot change a list");
+            }
+            let tag = self.fb.ins().iconst(I64, type_tag(ty));
+            let bits = self.pack(ty, value);
+            let slot = self.fb.ins().iconst(I64, i64::try_from(slot).unwrap_or_default());
+            let helpers = self.unit.request.helpers;
+            let status = match outer {
+                Some(outer) => self.call_helper(
+                    helpers.nested_store as usize,
+                    &[self.scratch, slot, outer, index, tag, bits],
+                ),
+                None => self.call_helper(helpers.list_store as usize, &[self.scratch, slot, index, tag, bits]),
+            };
+            // Out of range or no longer a list: the interpreter redoes the store and raises.
+            self.guard(status)?;
+            let len = self.live()?.len();
+            self.live()?.truncate(len.saturating_sub(3));
+            return Ok(());
+        }
         let stack = self.live()?;
         let [.., value, StackValue::Sequence(slot), key] = &stack[..] else {
             return self.leave();
@@ -3026,6 +3380,15 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             }
             StackValue::Value(Ty::Int, value) => value,
             StackValue::Value(Ty::Bool, value) => self.fb.ins().uextend(I64, value),
+            StackValue::Value(Ty::Float, value) => {
+                // NaN, an infinity or a long int: the interpreter converts or raises.
+                let magnitude = self.fb.ins().fabs(value);
+                let limit = self.fb.ins().f64const(4_611_686_018_427_387_904.0);
+                let fits = self.fb.ins().fcmp(FloatCC::LessThan, magnitude, limit);
+                let too_big = self.fb.ins().bxor_imm_s(fits, 1);
+                self.guard(too_big)?;
+                self.fb.ins().fcvt_to_sint_sat(I64, value)
+            }
             _ => return self.leave(),
         };
         self.pop()?;
@@ -3067,7 +3430,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
     /// Reads the region's sequence iterator again after a helper that may have grown its list.
     fn reload_iterator(&mut self) {
         if let Mode::Region {
-            iterator: Iterating::Sequence(_),
+            iterator: Iterating::Sequence(_) | Iterating::Pairs(..),
             ..
         } = self.mode
         {
@@ -3095,6 +3458,46 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             if indexed {
                 self.coerce(0, Ty::Int)?;
             }
+        }
+        let stack = self.live()?;
+        if let [
+            ..,
+            StackValue::Item { slot, index, ty, .. },
+            StackValue::Value(Ty::Int, inner),
+        ] = stack[..]
+        {
+            let slot = self.fb.ins().iconst(I64, i64::try_from(slot).unwrap_or_default());
+            let address = self.unit.request.helpers.nested_item as usize;
+            let tag = self.call_helper(address, &[self.scratch, slot, index, inner]);
+            // Out of range, not a sequence, or an item of another type.
+            let unexpected = self.fb.ins().icmp_imm_s(IntCC::NotEqual, tag, type_tag(ty));
+            self.guard(unexpected)?;
+            let value = self.dict_value(ty);
+            self.pop()?;
+            self.pop()?;
+            self.push(value);
+            return Ok(());
+        }
+        let rows = match stack[..] {
+            [.., StackValue::Sequence(slot), StackValue::Value(Ty::Int, index)] => Some((slot, index)),
+            _ => None,
+        };
+        if let Some((slot, index)) = rows
+            && self.unit.slots[slot].kind == SlotKind::Sequence
+            && self.unit.slots[slot].elem.is_none()
+            && self.nested_use_follows()
+            && let Observed::Typed(ty) = (self.unit.request.observe)(Query::Nested(self.unit.slots[slot].slot))
+        {
+            let resume = self.ins_ip;
+            self.pop()?;
+            self.pop()?;
+            self.push(StackValue::Item {
+                slot,
+                index,
+                ty,
+                resume,
+            });
+            return Ok(());
         }
         let stack = self.live()?;
         if let [.., StackValue::Str { ptr, len }, StackValue::Value(Ty::Int, index)] = stack[..] {
@@ -3174,6 +3577,41 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
         self.pop()?;
         self.push(item);
         Ok(())
+    }
+
+    /// Whether `slot` holds a module and the instruction after this load looks up one of its
+    /// functions that native code calls and that has no effect.
+    fn module_call_follows(&self, slot: SlotRef) -> bool {
+        let next = self.cfg.instructions.get(&self.ins_ip).map(|(_, next)| *next);
+        let name = match next.and_then(|at| {
+            self.cfg
+                .instructions
+                .get(&at)
+                .filter(|_| !self.cfg.leaders.contains(&at))
+        }) {
+            Some((Ins::Method(name) | Ins::CallAttr(name, 0), _)) => *name,
+            _ => return false,
+        };
+        let query = Query::ModuleFn { slot, name, pure: true };
+        matches!((self.unit.request.observe)(query), Observed::ModuleFn(_))
+    }
+
+    /// Whether the two instructions after the one being translated push one value without
+    /// side effects and then subscript, or store through a subscript, with it.
+    fn nested_use_follows(&self) -> bool {
+        let at = |ip: usize| {
+            self.cfg
+                .instructions
+                .get(&ip)
+                .filter(|_| !self.cfg.leaders.contains(&ip))
+        };
+        // `BinarySubscr` is one byte.
+        match at(self.ins_ip + 1) {
+            Some((Ins::Int(_) | Ins::Load(_), next)) => {
+                matches!(at(*next), Some((Ins::Subscript | Ins::StoreSubscript, _)))
+            }
+            _ => false,
+        }
     }
 
     /// Pushes nothing, but returns the string in `slot` as borrowed bytes if it held an ASCII
@@ -3465,6 +3903,14 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                 self.guard(overflow)?;
                 value
             }
+            Binary::Pow => {
+                let out = self.temp_address();
+                let address = int_pow as extern "C" fn(i64, i64, *mut i64) -> i64 as usize;
+                let status = self.call_helper(address, &[lhs, rhs, out]);
+                // A negative exponent gives a float and an overflow a long int.
+                self.guard(status)?;
+                load_word(&mut self.fb, self.scratch, Ty::Int, Compiled::TEMP)
+            }
             Binary::RShift => {
                 let negative = self.fb.ins().icmp_imm_s(IntCC::SignedLessThan, rhs, 0);
                 self.guard(negative)?;
@@ -3485,11 +3931,21 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
         rhs_ty: Ty,
         rhs: Ssa,
     ) -> Result<Option<StackValue>, Reject> {
-        if !matches!(op, Binary::Add | Binary::Sub | Binary::Mul | Binary::Div) {
+        if !matches!(op, Binary::Add | Binary::Sub | Binary::Mul | Binary::Div | Binary::Pow) {
             return Ok(None);
         }
         let lhs = self.as_float(lhs_ty, lhs);
         let rhs = self.as_float(rhs_ty, rhs);
+        if op == Binary::Pow {
+            let (base, exp) = (self.pack(Ty::Float, lhs), self.pack(Ty::Float, rhs));
+            let out = self.temp_address();
+            let address = float_pow_bits as extern "C" fn(i64, i64, *mut i64) -> i64 as usize;
+            let status = self.call_helper(address, &[base, exp, out]);
+            // An error, or a complex result: the interpreter redoes the operation.
+            self.guard(status)?;
+            let value = load_word(&mut self.fb, self.scratch, Ty::Float, Compiled::TEMP);
+            return Ok(Some(StackValue::Value(Ty::Float, value)));
+        }
         let value = match op {
             Binary::Add => self.fb.ins().fadd(lhs, rhs),
             Binary::Sub => self.fb.ins().fsub(lhs, rhs),
@@ -3801,6 +4257,35 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                     return Ok(());
                 }
                 if let Mode::Region {
+                    iterator: Iterating::Pairs(first, second),
+                    ..
+                } = self.mode
+                {
+                    let index = self.fb.use_var(self.iter_next);
+                    let len = self.fb.use_var(self.iter_remaining);
+                    let items = self.fb.use_var(self.iter_step);
+                    let exhausted = self.fb.ins().icmp(IntCC::SignedGreaterThanOrEqual, index, len);
+                    self.guard(exhausted)?;
+                    let address = self.unit.request.helpers.pair_item as usize;
+                    let tags = self.call_helper(address, &[self.scratch, items, len, index]);
+                    // Not a pair of these types: the interpreter takes this item.
+                    let expected = 16 * type_tag(first) + type_tag(second);
+                    let unexpected = self.fb.ins().icmp_imm_s(IntCC::NotEqual, tags, expected);
+                    self.guard(unexpected)?;
+                    let pair = [
+                        StackValue::Value(first, load_word(&mut self.fb, self.scratch, first, Compiled::TEMP)),
+                        StackValue::Value(
+                            second,
+                            load_word(&mut self.fb, self.scratch, second, Compiled::TEMP_LEN),
+                        ),
+                    ];
+                    let next = self.fb.ins().iadd_imm_s(index, 1);
+                    self.fb.def_var(self.iter_next, next);
+                    // `native_iterator` checked that the next instruction unpacks it.
+                    self.push(StackValue::Tuple(Rc::new(pair)));
+                    return Ok(());
+                }
+                if let Mode::Region {
                     iterator: Iterating::Sequence(Some(ty)),
                     ..
                 } = self.mode
@@ -3994,8 +4479,12 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
     /// Has the VM run the instruction being translated: through a site, after which native
     /// code carries on, or else by leaving for the interpreter.
     fn leave(&mut self) -> Result<(), Reject> {
+        let nested = self
+            .ins_stack
+            .iter()
+            .any(|value| matches!(value, StackValue::Item { .. }));
         match (self.step_effect.take(), &self.mode) {
-            (Some(effect), Mode::Region { .. }) if self.in_loop() => {
+            (Some(effect), Mode::Region { .. }) if self.in_loop() && !nested => {
                 self.stack = Some(self.ins_stack.clone());
                 self.step(effect)
             }
@@ -4023,6 +4512,18 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
     fn exit(&mut self, resume: usize, stack: &[StackValue]) -> Result<(), Reject> {
         if matches!(self.mode, Mode::Direct { .. }) {
             return Err("exit from a direct function");
+        }
+        // A nested item not yet read: resume at the subscript that produced it, which the
+        // interpreter redoes along with the loads that followed.
+        let rewritten = stack.iter().position(|value| matches!(value, StackValue::Item { .. }));
+        if let Some(at) = rewritten
+            && let StackValue::Item {
+                slot, index, resume, ..
+            } = stack[at]
+        {
+            let mut before = stack[..at].to_vec();
+            before.extend([StackValue::Sequence(slot), StackValue::Value(Ty::Int, index)]);
+            return self.exit(resume, &before);
         }
         let mut word = Compiled::EXIT_STACK;
         let mut shapes = Vec::with_capacity(stack.len());
@@ -4058,6 +4559,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             StackValue::Obj => Materialize::OnStack,
             StackValue::Var(index) => Materialize::Slot(self.unit.slots[*index].slot),
             StackValue::Const(index) => Materialize::Slot(SlotRef::Const(None, *index)),
+            StackValue::Item { .. } => return Err("a nested item cannot be rebuilt"),
             StackValue::Value(Ty::None, _) => Materialize::Value(Ty::None),
             StackValue::Value(ty, value) => {
                 put(self, *ty, *value)?;
@@ -4105,6 +4607,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             StackValue::Callable(Callee::Range, _) => Materialize::BuiltinRange,
             StackValue::Callable(Callee::Len, _) => Materialize::BuiltinLen,
             StackValue::Callable(Callee::Ord, _) => Materialize::BuiltinOrd,
+            StackValue::Callable(Callee::Builtin(builtin), _) => Materialize::Builtin(*builtin),
             StackValue::Method(_, name) => Materialize::Method(*name),
             StackValue::Tuple(items) => {
                 let mut shapes = Vec::with_capacity(items.len());
@@ -4160,6 +4663,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                 StackValue::Obj => StackTy::Obj,
                 StackValue::Var(index) => StackTy::Var(*index),
                 StackValue::Const(index) => StackTy::Const(*index),
+                StackValue::Item { .. } => return Err("a nested item at a jump"),
                 StackValue::Value(ty, value) => {
                     let var = self.stack_var(depth, 0, cranelift_type(*ty));
                     self.fb.def_var(var, *value);

@@ -1,0 +1,382 @@
+# Cases for the experimental native compiler's numeric paths: list stores, lists of lists,
+# `**`, builtins on numbers, `math` and `random` calls, and loops over pairs.
+# They run in every build; `MONTY_JIT_THRESHOLD=2` with the `jit` feature compiles them.
+import math
+import random
+
+
+# === Storing into a list ===
+def fill(n):
+    flags = [True] * n
+    for i in range(0, n, 3):
+        flags[i] = False
+    for i in range(1, 50):
+        flags[-i] = None
+    counts = [0] * 7
+    for i in range(n):
+        counts[i % 7] += 1
+    return flags[:5], flags[-3:], counts
+
+
+assert fill(3000) == ([False, True, True, False, True], [None, None, None], [429, 429, 429, 429, 428, 428, 428])
+
+
+def store_changes_type(n):
+    items = [0] * 10
+    total = 0.0
+    for i in range(n):
+        items[i % 10] = i * 0.5
+        total += items[(i + 3) % 10]
+    return total, items[3]
+
+
+assert store_changes_type(3000) == (2238764.0, 1496.5)
+
+
+def store_out_of_range(items, n):
+    done = 0
+    try:
+        for i in range(n):
+            items[i] = i
+            done += 1
+    except IndexError as exc:
+        return done, str(exc)
+    return done, None
+
+
+assert store_out_of_range([0] * 2500, 3000) == (2500, 'list assignment index out of range')
+
+
+def store_in_tuple(items, n):
+    done = 0
+    try:
+        for i in range(n):
+            if i > 2000:
+                items[i] = 1
+            done += items[i]
+    except TypeError as exc:
+        return done, str(exc)
+    return done, None
+
+
+assert store_in_tuple((1,) * 3000, 3000) == (2001, "'tuple' object does not support item assignment")
+
+
+# === Lists of lists ===
+def multiply(a, b, size):
+    out = [[0.0] * size for _ in range(size)]
+    for i in range(size):
+        for j in range(size):
+            total = 0.0
+            for k in range(size):
+                total += a[i][k] * b[k][j]
+            out[i][j] = total
+    return out
+
+
+SIZE = 16
+A = [[(i + j) % 7 + 0.5 for j in range(SIZE)] for i in range(SIZE)]
+B = [[(i * j) % 5 + 0.25 for j in range(SIZE)] for i in range(SIZE)]
+C = multiply(A, B, SIZE)
+assert C[3][5] == 14.25
+assert C[-1][-1] == 13.25
+assert sum(sum(row) for row in C) == 23532.0
+
+
+def ragged(rows, n):
+    total = 0
+    try:
+        for i in range(n):
+            total += rows[i % 4][i % 5]
+    except IndexError as exc:
+        return total, str(exc)
+    return total, None
+
+
+assert ragged([[1, 2, 3, 4, 5]] * 4, 3000) == (9000, None)
+assert ragged([[1, 2, 3, 4, 5], [1, 2, 3, 4, 5], [1, 2, 3], [1, 2, 3, 4, 5]], 3000) == (40, 'list index out of range')
+
+
+def rows_of_other_things(rows, n):
+    total = 0.0
+    for i in range(n):
+        total += rows[i % 3][1]
+    return total
+
+
+assert rows_of_other_things([[1, 2], (3, 4.5), {1: 7}], 3000) == 13500.0
+
+
+def nested_store(grid, n):
+    for i in range(n):
+        grid[i % 3][i % 4] = i
+        grid[-1][-1] = grid[0][0] + 1
+    return grid
+
+
+assert nested_store([[0] * 4 for _ in range(3)], 3000) == [
+    [2988, 2997, 2994, 2991],
+    [2992, 2989, 2998, 2995],
+    [2996, 2993, 2990, 2989],
+]
+
+
+def nested_store_in_tuple(grid, n):
+    done = 0
+    try:
+        for i in range(n):
+            grid[i % 2][0] = i
+            done += 1
+    except TypeError as exc:
+        return done, str(exc)
+    return done, None
+
+
+assert nested_store_in_tuple([[0], [0]], 3000) == (3000, None)
+assert nested_store_in_tuple([[0], (0,)], 3000) == (1, "'tuple' object does not support item assignment")
+
+
+# === Power ===
+def powers(n):
+    total = 0.0
+    ints = 0
+    for i in range(1, n):
+        x = i * 0.001
+        total += x**2 + x**0.5 + 2**x + i**-1
+        ints += i**2 + (-3) ** (i % 5)
+    return total, ints
+
+
+assert powers(3000) == (22561.67864696584, 8995537099)
+
+
+def cube(x):
+    return x**3 - 2.0 * x
+
+
+def integrate(n):
+    total = 0.0
+    for i in range(n):
+        total += cube(i * 0.001)
+    return total
+
+
+assert integrate(3000) == 11239.50224999999
+
+
+def power_errors(base, exp, n):
+    last = None
+    try:
+        for i in range(n):
+            last = (base - i) ** exp
+    except ZeroDivisionError as exc:
+        return str(exc)
+    except OverflowError:
+        # The message is the platform's text for `ERANGE`.
+        return 'overflow'
+    return last
+
+
+assert power_errors(2500.0, -1, 3000) == 'zero to a negative power'
+assert power_errors(1e300, 2, 3000) == 'overflow'
+assert power_errors(2500, 30, 3000) == 2499**30 * 0 + (2500 - 2999) ** 30
+assert power_errors(-8.0, 0.5, 1200) == (-1207.0) ** 0.5
+
+
+# === Builtins on numbers ===
+def conversions(n):
+    total = 0
+    acc = 0.0
+    for i in range(n):
+        x = i * 0.37 - 500.0
+        total += int(x) + abs(i - 1500) + min(i, 2000) + max(i, 7)
+        acc += abs(x) + min(x, 3.0) + max(x, -3.0) + float(i)
+    return total, acc
+
+
+assert conversions(3000) == (10911826, 5504454.640000001)
+
+
+def int_of_special(values):
+    out = []
+    for value in values * 400:
+        try:
+            out.append(int(value))
+        except (ValueError, OverflowError) as exc:
+            out.append(str(exc))
+    return out[:6]
+
+
+assert int_of_special([1.9, -1.9, 1e30, float('nan'), float('inf'), 2.0**62]) == [
+    1,
+    -1,
+    1000000000000000019884624838656,
+    'cannot convert float NaN to integer',
+    'cannot convert float infinity to integer',
+    4611686018427387904,
+]
+
+
+def min_max_nan(values):
+    lows = []
+    highs = []
+    nan = float('nan')
+    for value in values * 400:
+        lows.append(min(value, nan) == value)
+        highs.append(max(nan, value) != value)
+    return lows[:2], highs[:2], min(0.0, -0.0), abs(-0.0)
+
+
+assert min_max_nan([1.5, -2.5]) == ([True, True], [True, True], 0.0, 0.0)
+
+
+def abs_overflow(n):
+    value = -(2**63) + n
+    out = 0
+    for i in range(n + 1):
+        out = abs(value - i)
+    return out
+
+
+assert abs_overflow(1500) == 2**63
+
+
+def hundred(value):
+    return 100
+
+
+def shadowed(n):
+    global abs
+    total = 0
+    for i in range(n):
+        if i == 2000:
+            abs = hundred
+        total += abs(-5)
+    return total
+
+
+assert shadowed(3000) == 5 * 2000 + 100 * 1000
+
+
+# === Module functions ===
+def distances(n):
+    total = 0.0
+    floors = 0
+    for i in range(n):
+        x = i * 0.01 + 1.0
+        total += math.sqrt(x * x + 4.0) + math.log(x) + math.sin(x) + math.atan2(x, 2.0) + math.pow(x, 1.5)
+        floors += math.floor(x * 1.7) + math.ceil(-x)
+    return total, floors
+
+
+assert distances(3000) == (274216.9208983209, 33576)
+
+
+def hypotenuse(x, y):
+    return math.sqrt(x * x + y * y)
+
+
+def through_function(n):
+    total = 0.0
+    for i in range(n):
+        total += hypotenuse(i * 0.5, 3.0)
+    return total
+
+
+assert through_function(3000) == 2249318.2099685944
+
+
+def domain_error(n):
+    try:
+        for i in range(n):
+            math.sqrt(2500.5 - i)
+    except ValueError as exc:
+        return str(exc)
+    return None
+
+
+assert domain_error(3000) == 'expected a nonnegative input, got -0.5'
+
+
+class Fake:
+    def sqrt(self, x):
+        return -1.0
+
+
+def rebound(n):
+    global math
+    total = 0.0
+    real = math
+    for i in range(n):
+        if i == 2000:
+            math = Fake()
+        total += math.sqrt(4.0)
+    math = real
+    return total
+
+
+assert rebound(3000) == 2 * 2000 - 1000
+assert math.sqrt(9.0) == 3.0
+
+
+def estimate(n):
+    inside = 0
+    for _ in range(n):
+        x = random.random()
+        y = random.random()
+        if x * x + y * y < 1.0:
+            inside += 1
+    return inside
+
+
+random.seed(12345)
+assert estimate(5000) == 3934
+assert random.random() == 0.4553124128624343
+
+
+# === Loops over pairs ===
+def fit(xs, ys):
+    sx = 0.0
+    sxy = 0.0
+    for x, y in zip(xs, ys):
+        sx += x
+        sxy += x * y
+    weighted = 0.0
+    for i, x in enumerate(xs):
+        weighted += i * x
+    return sx, sxy, weighted
+
+
+XS = [i / 8.0 for i in range(3000)]
+YS = [i * 0.25 for i in range(3000)]
+assert fit(XS, YS) == (562312.5, 281109390.625, 1124437562.5)
+
+
+def odd_pairs(pairs):
+    total = 0
+    seen = []
+    try:
+        for a, b in pairs:
+            total += a
+            if b is None:
+                seen.append(a)
+    except (ValueError, TypeError) as exc:
+        return total, seen[:2], str(exc)
+    return total, seen[:2], None
+
+
+PAIRS = [(1, 2.5), [3, 4.5], (5, None), (True, 1)] * 500
+assert odd_pairs(PAIRS) == (5000, [5, 5], None)
+assert odd_pairs(PAIRS + [(1, 2, 3)]) == (5000, [5, 5], 'too many values to unpack (expected 2, got 3)')
+assert odd_pairs(PAIRS + [7]) == (5000, [5, 5], 'cannot unpack non-iterable int object')
+assert odd_pairs(PAIRS + [('a', 2)])[2] == "unsupported operand type(s) for +=: 'int' and 'str'"
+
+
+def kept_pairs(pairs):
+    last = None
+    for pair in pairs:
+        last = pair
+    return last is pairs[-1]
+
+
+assert kept_pairs(PAIRS)
