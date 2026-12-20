@@ -16,7 +16,9 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
-const { license } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+const { license: mainLicense } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+// `monty-js` also ships quickjs-oxide-regexp's Unicode data
+const license = `${mainLicense} AND Unicode-3.0`
 /** Native triples that ship a binary (kept in lockstep with `napi.targets`). */
 const NATIVE_TRIPLES = [
   'darwin-x64',
@@ -35,10 +37,13 @@ for (const triple of NATIVE_TRIPLES) {
     process.exit(1)
   }
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
-  const binary = triple.startsWith('win32') ? 'monty.exe' : 'monty'
-  if (!manifest.files.includes(binary)) {
-    manifest.files.push(binary)
+  const suffix = triple.startsWith('win32') ? '.exe' : ''
+  for (const binary of [`monty${suffix}`, `monty-js${suffix}`]) {
+    if (!manifest.files.includes(binary)) {
+      manifest.files.push(binary)
+    }
   }
+  const binary = `monty${suffix} and monty-js${suffix}`
   // keep the binary unpacked under yarn PnP so it can be spawned
   manifest.preferUnplugged = true
   manifest.license = license

@@ -13,7 +13,7 @@ make lint-rs
 
 This will update `Cargo.lock`, sync `package.json`/`package-lock.json` (via `crates/monty-js/build.rs`),
 and sync the `pydantic-monty` metapackage's version and its exact pins on
-`pydantic-monty-client`/`pydantic-monty-runtime` (via `crates/monty-python/build.rs`).
+`pydantic-monty-client`/`pydantic-monty-runtime`/`pydantic-monty-js-runtime` (via `crates/monty-python/build.rs`).
 
 ## 2. Commit and Push a new branch
 
@@ -32,10 +32,13 @@ Once the PR is merged, create a release in the GitHub UI with a tag matching the
 Once the tag is pushed, CI will:
 
 - Build wheels for all platforms
-- Publish to PyPI (`pydantic-monty-client` wheels, `pydantic-monty-runtime` wheels,
-    and the `pydantic-monty` metapackage that pins both)
-- Publish to NPM (`@pydantic/monty` + the platform packages carrying the napi library, the `monty` binary, and the wasm build)
-- Publish the Rust crates to crates.io (`monty`, `monty-types`, `monty-alloc`, `monty-fs`, `monty-runtime`, `monty-macros`, `monty-proto`, `monty-pool`, `monty-type-checking`, `monty-typeshed`) via `cargo publish --workspace`
+- Publish to PyPI (`pydantic-monty-client` wheels, `pydantic-monty-runtime` wheels, `pydantic-monty-js-runtime`
+    wheels, and the `pydantic-monty` metapackage that pins the first two and offers the third as the `js` extra)
+- Publish to NPM (`@pydantic/monty` + the platform packages carrying the napi library, the `monty` and `monty-js`
+    binaries, and the wasm build)
+- Publish the Rust crates to crates.io (`monty`, `monty-types`, `monty-alloc`, `monty-fs`, `monty-heap`, `monty-runtime`,
+    `monty-macros`, `monty-proto`, `monty-pool`, `monty-type-checking`, `monty-typeshed`, `monty-ecma`,
+    `monty-js-runtime`) via `cargo publish --workspace`
 
 `crates/monty-js/scripts/assemble-packages.mjs` stages the main npm package under `npm/main/`
 and adds exact platform `optionalDependencies` there before packing.

@@ -70,6 +70,7 @@ RULES: list[tuple[str, Category]] = [
     ('Makefile', OTHER),
     ('**/LICENSE', OTHER),
     ('**/NOTICE', OTHER),
+    ('**/LICENSES/*', OTHER),
     ('crates/monty/stdlib/vendor.toml', OTHER),
     ('crates/monty-typeshed/vendor.toml', OTHER),
     ('crates/monty-proto/tests/oracle/**', OTHER),

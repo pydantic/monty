@@ -15,12 +15,13 @@ use std::{
     collections::BTreeMap,
     fmt::{self, Write},
     mem,
+    path::Path,
 };
 
 use logfire::{Logfire, set_local_logfire};
 use monty_proto::{Traceparent, WireArena, WireFunctionCall, pb, pb::os_call::Call};
 use monty_types::{
-    DEFAULT_MAX_SUSPENSIONS, MontyUuid, SourceRange, bytes_repr,
+    DEFAULT_MAX_SUSPENSIONS, Language, MontyUuid, SourceRange, bytes_repr,
     unstable::{MontyNode, NodeId},
 };
 use opentelemetry::{
@@ -124,6 +125,8 @@ pub(crate) struct Recorder {
     exporter: Option<TelemetryContext>,
     /// Scoped dispatcher installed only while this recorder emits telemetry.
     logfire: Option<Logfire>,
+    /// The language feeds run, from the session's script name as the worker reads it.
+    language: Language,
 }
 
 impl Recorder {
@@ -143,6 +146,7 @@ impl Recorder {
             adapter_context: None,
             exporter: None,
             logfire: None,
+            language: Language::Python,
         }
     }
 
@@ -197,6 +201,7 @@ impl Recorder {
     /// alone or carried by its first request.
     pub(crate) fn begin_session(&mut self, c: &pb::Configure) {
         let _logfire = self.logfire.clone().map(set_local_logfire);
+        self.language = language_of(&c.script_name);
         let adapter_parent = self.adapter_context.take().and_then(TelemetryContext::into_parent);
         // a stale session (impossible via the checkout state machine, but
         // cheap to be safe against) is closed by the overwrite
@@ -315,11 +320,11 @@ impl Recorder {
                     parent: &parent.local,
                     "run code",
                     code = &code,
-                    code.language = "python",
+                    code.language = self.language.name(),
                     // the proposed `sandbox.*` conventions: which attribute
                     // holds the executed code, and its language
                     sandbox.execution.code.attribute = "code",
-                    sandbox.execution.language = "python",
+                    sandbox.execution.language = self.language.name(),
                     inputs = inputs,
                     skip_type_check = f.skip_type_check,
                     // the session span is not this span's parent when the caller named one
@@ -431,6 +436,7 @@ impl Recorder {
         // only a `Load` reply carries this: the session span already exists with
         // the `Configure` name, so the dump's name goes on the load span
         if let (Some(script_name), Some(load)) = (&event.restored_script_name, &self.turn) {
+            self.language = language_of(script_name);
             let (script_name, cut) = truncate_str(script_name);
             load.record("script_name", script_name.as_str());
             if cut {
@@ -1443,6 +1449,16 @@ fn print_stream(stream: i32) -> &'static str {
 
 // tests live here rather than in `tests/` because `Recorder` is crate-private:
 // recording is a side effect of the worker, not part of the pool's public API
+/// The language a script name's extension selects, Python when it names none;
+/// the JavaScript worker picks its dialect the same way.
+fn language_of(script_name: &str) -> Language {
+    Path::new(script_name)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .and_then(Language::from_extension)
+        .unwrap_or(Language::Python)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Mutex, PoisonError};
@@ -1662,6 +1678,37 @@ mod tests {
         assert_eq!(attr(call, "sandbox.code.offset.start"), Some(0.into()));
         assert_eq!(attr(call, "sandbox.code.offset.end"), Some(7.into()));
         assert!(logs.get_emitted_logs().unwrap().is_empty());
+    }
+
+    /// A feed's language comes from the session's script name, as the worker reads it.
+    #[test]
+    fn a_feed_is_labelled_with_its_session_language() {
+        let (logfire, spans, _logs) = test_logfire();
+        let _guard = set_local_logfire(logfire);
+        let mut recorder = Recorder::new(None);
+        for script_name in ["main.ts", "job-123"] {
+            recorder.begin_turn(&request(pb::client_request::Kind::Configure(pb::Configure {
+                script_name: script_name.to_owned(),
+                ..Default::default()
+            })));
+            recorder.begin_turn(&feed(None));
+            recorder.event(&event(pb::worker_event::Kind::Complete(pb::Complete::from(
+                MontyObject::int(1),
+            ))));
+            recorder.begin_turn(&request(pb::client_request::Kind::Reset(pb::Reset {})));
+        }
+        let spans = spans.get_finished_spans().unwrap();
+        let languages: Vec<_> = spans
+            .iter()
+            .filter(|span| span.name == "run code")
+            .filter_map(|span| {
+                span.attributes
+                    .iter()
+                    .find(|kv| kv.key.as_str() == "sandbox.execution.language")
+                    .map(|kv| kv.value.to_string())
+            })
+            .collect();
+        assert_eq!(languages, ["typescript", "python"]);
     }
 
     fn feed(traceparent: Option<&str>) -> pb::ClientRequest {

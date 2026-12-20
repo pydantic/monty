@@ -388,6 +388,16 @@ export class ProtocolError extends Error {
   }
 }
 
+/** The JavaScript error classes in `PYTHON_EXC_NAMES`; a Python worker sees each as `RuntimeError`. */
+export const JS_ONLY_EXC_NAMES: ReadonlySet<string> = new Set([
+  'Error',
+  'ReferenceError',
+  'RangeError',
+  'EvalError',
+  'URIError',
+  'AggregateError',
+])
+
 /**
  * Every exception type name monty's `ExcType` can parse (the native binding
  * parses the name; unknown names fall back to `RuntimeError`). Kept in
