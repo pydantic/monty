@@ -29,7 +29,7 @@ test('runtime error does not kill the session', async () => {
       error.display(),
       [
         'Traceback (most recent call last):',
-        '  File "<python-input-1>", line 1, in <module>',
+        '  File "<python-input-2>", line 1, in <module>',
         '    1 / 0',
         '    ~~~~~',
         'ZeroDivisionError: division by zero',

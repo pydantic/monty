@@ -220,9 +220,9 @@ def test_cross_snippet_traceback_resolves_against_defining_snippet(session: Mont
     # REPL tracebacks must resolve each frame against the source text of the
     # snippet that actually produced the CodeRange byte offsets — not the
     # snippet that happens to be executing when the exception fires. The
-    # function below is defined in snippet 0 (`<python-input-0>`), called
-    # from snippet 1 (`<python-input-1>`); the raise-site frame needs to
-    # point back at snippet 0's source for line/column/source_line.
+    # function below is defined in the first snippet (`<python-input-1>`, as
+    # the import prelude took input 0), called from the second; the raise-site
+    # frame needs to point back at the first's source for line/column/source_line.
     session.feed_run("def f():\n    raise ValueError('boom')")
     with pytest.raises(MontyRuntimeError) as exc_info:
         session.feed_run('f()')
@@ -230,7 +230,7 @@ def test_cross_snippet_traceback_resolves_against_defining_snippet(session: Mont
     assert [f.dict() for f in frames] == snapshot(
         [
             {
-                'filename': '<python-input-1>',
+                'filename': '<python-input-2>',
                 'line': 1,
                 'column': 1,
                 'end_line': 1,
@@ -239,7 +239,7 @@ def test_cross_snippet_traceback_resolves_against_defining_snippet(session: Mont
                 'source_line': 'f()',
             },
             {
-                'filename': '<python-input-0>',
+                'filename': '<python-input-1>',
                 'line': 2,
                 'column': 11,
                 'end_line': 2,

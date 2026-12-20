@@ -124,7 +124,7 @@ the string.
     const code = 'x = 1\ny = greet(x)'
     const snapshot = await session.feedStart(code)
     if (!(snapshot instanceof FunctionSnapshot)) throw new Error('expected a function call')
-    const { start, end } = snapshot.position // { filename: '<python-input-0>', start: 10, end: 18 }
+    const { start, end } = snapshot.position // { filename: '<python-input-1>', start: 10, end: 18 }
     console.log(new TextDecoder().decode(new TextEncoder().encode(code).subarray(start, end))) // 'greet(x)'
     ```
 
@@ -347,6 +347,7 @@ Calling a loader after a feed or a previous load is rejected before restoration,
 
 - **The dump carries its own configuration.** `script_name` and type-check state come from the dump, not from the
     `checkout()` that restored it.
+    So do the [import prelude](limitations/modules.md#import-prelude)'s bindings, which are session globals.
     The worker caps each restored resource limit at the restoring `checkout()` limit; stricter dump limits remain in
     effect.
     The execution clock must match the snapshot; a mismatched load fails. Snapshots without a clock use wall time.

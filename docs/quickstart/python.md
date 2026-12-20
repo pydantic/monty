@@ -74,6 +74,23 @@ with Monty() as pool:
 
 When the `with` block on the session exits, the worker goes back to the pool and the session state is gone.
 
+## Import prelude
+
+A session starts with a lazy import of [common modules](../limitations/modules.md#import-prelude), so code that
+forgets `import json` still runs:
+
+```python
+from pydantic_monty import Monty
+
+with Monty() as pool:
+    with pool.checkout() as session:
+        print(session.feed_run("math.sqrt(json.loads('81'))"))
+        #> 9.0
+```
+
+Assignments and `inputs` rebind those names, but `external_lookup` is not asked for a name the prelude bound.
+Pass `pool.checkout(import_prelude=False)` to require explicit imports.
+
 ## Getting values in
 
 There are two ways to give the sandbox values from the host.

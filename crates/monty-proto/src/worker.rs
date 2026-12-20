@@ -33,10 +33,10 @@ use monty_type_checking::{
 };
 use monty_types::{
     AssertMessageAnnotations, CHECKER_MODULE_NAMES, CompileOptions, ExcType, ExecutionClock, ExtFunctionResult,
-    IMPORT_STUBS_CALL_ID, ModuleFile, ModuleStub, MontyException, MontyObject, NamedValues, OsFunctionCall, OsPolicy,
-    PrintStream, PrintWriter, PrintWriterCallback, ResourceLimits, ResourceTracker, SANDBOX_MODULE_NAMES,
-    SOURCE_SCAN_THRESHOLD, SourceRange, TypeCheckState, TypeCheckingConfig, measure_into_baseline,
-    release_from_baseline,
+    IMPORT_PRELUDE_MODULES, IMPORT_STUBS_CALL_ID, ModuleFile, ModuleStub, MontyException, MontyObject, NamedValues,
+    OsFunctionCall, OsPolicy, PrintStream, PrintWriter, PrintWriterCallback, ResourceLimits, ResourceTracker,
+    SANDBOX_MODULE_NAMES, SOURCE_SCAN_THRESHOLD, SourceRange, TypeCheckState, TypeCheckingConfig,
+    measure_into_baseline, release_from_baseline,
 };
 
 use super::{
@@ -659,6 +659,7 @@ impl Worker {
             type_check,
             type_check_stubs,
             assert_message_annotations,
+            import_prelude,
             // read above, through the accessor that validates the enum number
             type_check_format: _,
             type_check_color: _,
@@ -685,7 +686,12 @@ impl Worker {
             committed_stubs: type_check_stubs.unwrap_or_default(),
             pending_snippet: None,
             config: type_check_config,
-            committed_imports: String::new(),
+            // The checker sees the prelude as imports committed by an earlier snippet.
+            committed_imports: if import_prelude {
+                import_prelude_source("import")
+            } else {
+                String::new()
+            },
             pending_imports: String::new(),
             asked_modules: Vec::new(),
             offered_modules: BTreeSet::new(),
@@ -712,8 +718,21 @@ impl Worker {
         )
         .with_os_policy(self.os_policy.clone());
         repl.set_legacy_binary_writes(self.legacy_binary_writes);
+        // Lazy imports bind the names without loading a module, so the prelude cannot suspend or print.
+        let prelude = if import_prelude {
+            repl.feed_run(
+                &import_prelude_source("lazy import"),
+                NamedValues::default(),
+                PrintWriter::Disabled,
+            )
+        } else {
+            Ok(MontyObject::none())
+        };
         self.state = SessionState::Ready(Box::new(repl));
-        Ok(())
+        match prelude {
+            Ok(_) => Ok(()),
+            Err(exc) => Err(Box::new(error_event_from(&exc))),
+        }
     }
 
     /// Checks source nesting and requests missing host stubs before starting a feed.
@@ -1633,6 +1652,19 @@ fn error_event(exc_type: ExcType, message: &str) -> pb::WorkerEvent {
 }
 
 /// Preserves the exception's traceback in the error event.
+/// One `statement` line per [`IMPORT_PRELUDE_MODULES`] entry: the session's prelude with
+/// `lazy import`, or the checker's view of it with `import`.
+fn import_prelude_source(statement: &str) -> String {
+    let mut source = String::new();
+    for module in IMPORT_PRELUDE_MODULES {
+        source.push_str(statement);
+        source.push(' ');
+        source.push_str(module);
+        source.push('\n');
+    }
+    source
+}
+
 fn error_event_from(exc: &MontyException) -> pb::WorkerEvent {
     event(pb::worker_event::Kind::Error(pb::Error {
         exception: Some(exc.into()),

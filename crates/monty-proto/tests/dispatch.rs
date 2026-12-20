@@ -697,9 +697,15 @@ fn turn_events_carry_the_suspension_budget() {
 // ---------------------------------------------------------------------------
 
 fn configure(worker: &mut Worker, type_check: bool) {
+    configure_with_prelude(worker, type_check, false);
+}
+
+/// [`configure`] with `Configure.import_prelude`, which pool clients set by default.
+fn configure_with_prelude(worker: &mut Worker, type_check: bool, import_prelude: bool) {
     let request = frame_request(pb::client_request::Kind::Configure(pb::Configure {
         script_name: "main.py".to_owned(),
         type_check,
+        import_prelude,
         type_check_format: pb::TypeCheckFormat::Concise.into(),
         monty_version: MONTY_VERSION.to_owned(),
         protocol_version: PROTOCOL_VERSION,
@@ -1068,6 +1074,44 @@ fn a_repeated_import_rebinds_its_name() {
     assert!(matches!(event, pb::worker_event::Kind::Complete(_)), "{event:?}");
     let (_, event) = feed(&mut worker, "m.loads('4')");
     insta::assert_snapshot!(expect_typing_error(event), @"main.py:1:1: error[missing-attribute] Module `math` has no member `loads`");
+}
+
+/// The prelude binds its modules without loading them, and the checker resolves the same names.
+#[test]
+fn the_import_prelude_binds_lazy_modules() {
+    let mut worker = Worker::default();
+    configure_with_prelude(&mut worker, true, true);
+    let (_, event) = feed(
+        &mut worker,
+        "import sys\n'json' in sys.modules, 'json' in sys.lazy_modules",
+    );
+    assert_eq!(
+        expect_complete(event),
+        MontyObject::tuple([MontyObject::bool(false), MontyObject::bool(true)])
+    );
+    let (_, event) = feed(&mut worker, "math.sqrt(json.loads('81'))");
+    assert_eq!(expect_complete(event), MontyObject::float(9.0));
+    let (_, event) = feed(&mut worker, "'json' in sys.modules, 'json' in sys.lazy_modules");
+    assert_eq!(
+        expect_complete(event),
+        MontyObject::tuple([MontyObject::bool(true), MontyObject::bool(false)])
+    );
+    let (_, event) = feed(&mut worker, "math.sqrt('4')");
+    insta::assert_snapshot!(expect_typing_error(event), @r#"main.py:1:11: error[invalid-argument-type] Argument to function `sqrt` is incorrect: Expected `SupportsFloat | SupportsIndex`, found `Literal["4"]`"#);
+    // a later binding shadows the prelude's, for the checker as at runtime
+    let (_, event) = feed(&mut worker, "json = 5\njson + 1");
+    assert_eq!(expect_complete(event), MontyObject::int(6));
+}
+
+/// An older client omits `Configure.import_prelude`, so its sessions keep explicit imports.
+#[test]
+fn omitted_import_prelude_requires_explicit_imports() {
+    let mut worker = Worker::default();
+    configure(&mut worker, true);
+    let (_, event) = feed(&mut worker, "math.sqrt(4)");
+    insta::assert_snapshot!(expect_typing_error(event), @"main.py:1:1: error[unresolved-reference] Name `math` used when not defined");
+    let (_, event) = feed(&mut worker, "import math\nmath.sqrt(4)");
+    assert!(matches!(event, pb::worker_event::Kind::Complete(_)), "{event:?}");
 }
 
 #[test]

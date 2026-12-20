@@ -206,6 +206,34 @@ impl Display for ModuleStubError {
 
 impl Error for ModuleStubError {}
 
+/// Modules a session's import prelude binds with `lazy import`, so each loads on first use of its name.
+/// Every entry is in [`SANDBOX_MODULE_NAMES`], so a prelude import never reaches the host.
+pub const IMPORT_PRELUDE_MODULES: &[&str] = &[
+    "asyncio",
+    "base64",
+    "bisect",
+    "collections",
+    "copy",
+    "csv",
+    "dataclasses",
+    "datetime",
+    "decimal",
+    "functools",
+    "hashlib",
+    "heapq",
+    "io",
+    "itertools",
+    "json",
+    "math",
+    "os",
+    "random",
+    "re",
+    "statistics",
+    "textwrap",
+    "time",
+    "typing",
+];
+
 /// Module names reserved by the sandbox, excluding the dotted name `os.path`.
 /// Imports of these names never reach the host, even when the runtime does not provide the module.
 /// Keep in sync with the runtime's `StandardLib` and the vendored modules in `crates/monty/stdlib/vendor.toml`.

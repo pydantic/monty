@@ -68,6 +68,10 @@ takes the whole process down.
 That is the entire reason `monty-pool` exists: the crash kills a worker, the pool notices and replaces it, and your
 process is untouched.
 
+A pool session starts with an [import prelude](../limitations/modules.md#import-prelude) that loads common modules
+such as `json` on first use, unless `ReplConfig::import_prelude` is false.
+The in-process interpreter runs no prelude.
+
 ## Running untrusted code with `monty-pool`
 
 ```rust,no_run

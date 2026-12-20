@@ -234,7 +234,7 @@ test('display traceback', async () => {
   t.is(
     error.display('traceback'),
     `Traceback (most recent call last):
-  File "<python-input-0>", line 1, in <module>
+  File "<python-input-1>", line 1, in <module>
     1 / 0
     ~~~~~
 ZeroDivisionError: division by zero`,
@@ -253,7 +253,7 @@ test('runtime display', async () => {
   t.is(
     error.display('traceback'),
     `Traceback (most recent call last):
-  File "<python-input-0>", line 1, in <module>
+  File "<python-input-1>", line 1, in <module>
     raise ValueError("test message")
 ValueError: test message`,
   )
@@ -287,13 +287,13 @@ outer()
   t.is(
     error.display('traceback'),
     `Traceback (most recent call last):
-  File "<python-input-0>", line 7, in <module>
+  File "<python-input-1>", line 7, in <module>
     outer()
     ~~~~~~~
-  File "<python-input-0>", line 5, in outer
+  File "<python-input-1>", line 5, in outer
     inner()
     ~~~~~~~
-  File "<python-input-0>", line 2, in inner
+  File "<python-input-1>", line 2, in inner
     raise ValueError('error')
 ValueError: error`,
   )
@@ -311,7 +311,7 @@ outer()
   const error = await t.throwsAsync(() => run(code), isRuntimeError)
   t.deepEqual(error.traceback(), [
     {
-      filename: '<python-input-0>',
+      filename: '<python-input-1>',
       line: 7,
       column: 1,
       endLine: 7,
@@ -320,7 +320,7 @@ outer()
       sourceLine: 'outer()',
     },
     {
-      filename: '<python-input-0>',
+      filename: '<python-input-1>',
       line: 5,
       column: 5,
       endLine: 5,
@@ -329,7 +329,7 @@ outer()
       sourceLine: '    inner()',
     },
     {
-      filename: '<python-input-0>',
+      filename: '<python-input-1>',
       line: 2,
       column: 11,
       endLine: 2,
@@ -409,7 +409,7 @@ test('MontyRuntimeError display()', async () => {
   t.is(
     traceback,
     `Traceback (most recent call last):
-  File "<python-input-0>", line 1, in <module>
+  File "<python-input-1>", line 1, in <module>
     1 / 0
     ~~~~~
 ZeroDivisionError: division by zero`,

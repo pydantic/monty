@@ -83,6 +83,9 @@ async fn main() -> Result<(), PoolError> {
 }
 ```
 
+`ReplConfig::import_prelude` defaults to true: the worker runs a prelude of `lazy import` statements when it creates
+the session, so common modules such as `json` load on first use of their name. Set it to false to require explicit imports.
+
 `ReplConfig` sets per-session `ResourceLimits`, type checking of every snippet, and `print_flush_interval`.
 The flush interval batches `print()` output; `Duration::ZERO` sends one event per completed line.
 Its `os_policy` sets the clock, timezone, initial random state and sleep policy for the session.

@@ -209,7 +209,7 @@ def test_standard_components_receive_errors():
     assert error.log_record.attributes is not None
     assert error.log_record.attributes['exc_type'] == snapshot('ZeroDivisionError')
     assert error.log_record.attributes['exc_message'] == snapshot('division by zero')
-    assert error.log_record.attributes['traceback'] == snapshot('<python-input-0>:1 in <module>')
+    assert error.log_record.attributes['traceback'] == snapshot('<python-input-1>:1 in <module>')
 
 
 def test_concurrent_checkouts_do_not_deadlock_components():
@@ -339,7 +339,7 @@ async def test_eager_coroutine_result_is_recorded_on_the_call_span(fail: bool):
     assert call.attributes['return_value'] == ('raise ValueError: failed' if fail else 42)
     assert {k: v for k, v in call.attributes.items() if k.startswith('sandbox.')} == snapshot(
         {
-            'sandbox.code.file.path': '<python-input-0>',
+            'sandbox.code.file.path': '<python-input-1>',
             'sandbox.code.offset.start': 29,
             'sandbox.code.offset.end': 36,
         }

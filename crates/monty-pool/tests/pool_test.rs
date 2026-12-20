@@ -4204,7 +4204,7 @@ async fn an_import_is_answered_by_the_host() {
     };
     assert_snapshot!(exc.to_string(), @r#"
     Traceback (most recent call last):
-      File "<python-input-1>", line 1, in <module>
+      File "<python-input-2>", line 1, in <module>
         import nope
     ModuleNotFoundError: No module named 'nope'
     "#);
