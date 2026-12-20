@@ -1919,6 +1919,26 @@ struct RsplitArgs {
     maxsplit: Value,
 }
 
+/// The string operations the native compiler shares with the methods above, so both agree.
+#[cfg(feature = "jit")]
+pub(crate) mod native {
+    use super::is_space;
+
+    /// `str.strip()` with no argument.
+    pub(crate) fn strip(text: &str) -> &str {
+        text.trim_matches(is_space)
+    }
+
+    /// Calls `part` with each item of `str.split(sep)`, or of `str.split()` for `None`.
+    /// There is no `maxsplit`, and `sep` must not be empty.
+    pub(crate) fn split<'s>(text: &'s str, sep: Option<&str>, part: impl FnMut(&'s str)) {
+        match sep {
+            Some(sep) => text.split(sep).for_each(part),
+            None => text.split(is_space).filter(|part| !part.is_empty()).for_each(part),
+        }
+    }
+}
+
 /// Builds the result directly from the split iterator, without buffering slices.
 fn split_parts<'h>(
     s: &PyStr<'h>,

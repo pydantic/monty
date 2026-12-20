@@ -1,4 +1,4 @@
-//! EXPERIMENTAL optimistic native compiler for hot numeric loops and functions (`jit` feature).
+//! EXPERIMENTAL optimistic native compiler for hot loops and functions (`jit` feature).
 //!
 //! The bytecode compiler puts a `TryNative` instruction at every loop header, and the call path
 //! checks every function entry. Once one is hot, [`translate::compile`] turns the bytecode reachable from
@@ -6,17 +6,21 @@
 //! types its variables held when it was compiled. The VM enters that code from `TryNative`
 //! whenever the live values still pass its guards, and otherwise runs the bytecode.
 //!
-//! Native code writes only one scratch array. It reads list and tuple items through a helper,
-//! allocates nothing, and calls other compiled Python functions directly. Anything it cannot do
+//! Generated code writes only one scratch array and calls other compiled Python functions
+//! directly. It reads list, tuple and dict items through helpers; in a loop region, helpers in
+//! the VM also append to lists and store dict entries. Anything it cannot do
 //! exactly as the interpreter would (an int leaving the `i64` range, division by zero, an opcode
 //! it does not translate, an unexpected type) is an *exit*: it returns to the VM, which pushes
 //! the operand-stack values native code held and resumes at that instruction's bytecode.
 //! `range` objects, their iterators and tuples exist only as registers until an exit builds them.
 //!
 //! ASCII strings are read in place: native code holds the address and length of bytes the
-//! interpreter keeps alive for the call, so `len`, indexing, iteration, `ord`, comparison and
-//! `in` need no allocation. An exit copies a string native code still holds into a new `str`.
-//! Other strings fail the entry guard and run in the interpreter.
+//! interpreter keeps alive for the call, so `len`, indexing, iteration, `ord`, comparison,
+//! `in`, `strip`, `startswith`, `endswith` and `int()` need no allocation. `+`, `lower` and
+//! `split` build their results in an arena that lasts for one native call and holds at most
+//! 1 MiB, which the resource tracker does not count. An exit returns the original object for
+//! a whole string that came from a variable or container, and copies any other string into a
+//! new `str`. Other strings fail the entry guard and run in the interpreter.
 
 mod translate;
 
@@ -29,8 +33,8 @@ use std::{
 };
 
 pub(crate) use translate::{
-    Compiled, Iterating, Kind, Materialize, Observed, Query, Request, SlotKind, borrowed_bytes, compile,
-    loop_can_run_natively, type_tag, worth_compiling,
+    Arena, Compiled, Helpers, Iterating, Kind, Lent, Materialize, Observed, Query, Request, SlotInfo, SlotKind,
+    borrowed_bytes, compile, loop_can_run_natively, type_tag, worth_compiling,
 };
 
 use crate::intern::FunctionId;
@@ -45,6 +49,9 @@ pub(crate) enum Ty {
     /// An ASCII string as the address and length of its bytes, borrowed from the interpreter.
     /// Only variables and operand-stack entries have this type; it takes two words.
     Str,
+    /// A list of ASCII strings native code built: the address and count of its
+    /// `(address, length)` pairs, which live in the call's `Arena`. Two words, like `Str`.
+    Strs,
 }
 
 /// A variable a loop reads or writes: a slot of the current frame or of the module globals.

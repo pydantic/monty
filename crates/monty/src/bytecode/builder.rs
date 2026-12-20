@@ -10,7 +10,11 @@ use super::{
 };
 #[cfg(feature = "jit")]
 use crate::jit;
-use crate::{intern::StringId, parse::CodeRange, value::Value};
+use crate::{
+    intern::{CompileInterns, StringId},
+    parse::CodeRange,
+    value::Value,
+};
 
 /// Builder for emitting bytecode during compilation.
 ///
@@ -309,13 +313,14 @@ impl CodeBuilder {
     ///
     /// With the `jit` feature, a loop no iteration of which can run natively jumps past its
     /// `TryNative`, so only entering the loop executes that instruction.
-    pub fn emit_loop_back(&mut self, start: JumpTarget) -> Result<(), CompileError> {
+    #[cfg_attr(not(feature = "jit"), expect(unused_variables))]
+    pub fn emit_loop_back(&mut self, start: JumpTarget, interns: &CompileInterns<'_>) -> Result<(), CompileError> {
         #[cfg(feature = "jit")]
         let start = match start.0 {
             Some(target)
                 if self.current_stack_depth.is_some()
                     && self.bytecode.get(target.offset.0) == Some(&(Opcode::TryNative as u8))
-                    && !jit::loop_can_run_natively(&self.bytecode, &self.constants, target.offset.0) =>
+                    && !jit::loop_can_run_natively(&self.bytecode, &self.constants, interns, target.offset.0) =>
             {
                 JumpTarget(Some(JumpTargetInner {
                     offset: Offset(target.offset.0 + 3),
