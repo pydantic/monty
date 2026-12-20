@@ -28,10 +28,10 @@ use crate::{
     defer_drop,
     exception_private::{ExcTypeExt, RunError, RunResult},
     heap::{DropWithContext, Heap, HeapData, TrackedHeap},
-    intern::{Interns, StringId},
+    intern::{CompileInterns, Interns, StringId},
     name_map::NameMap,
     object_bridge::{MontyGraphExt, MontyObjectExt},
-    parse::{check_source_length, source_nesting_exception},
+    parse::{ParseError, check_source_length, parse_with_interner, source_nesting_exception},
     run::{CompileOptions, DEFAULT_CWD, Executor, Program, ReplSession, SessionTables},
     run_progress::{
         ConvertedExit, ExtFunctionResult, LookupScope, NameLookupResult, check_snapshot_from_converted,
@@ -141,6 +141,32 @@ impl MontyRepl {
     pub fn check_source<'a>(&self, code: &'a str) -> Result<CheckedSource<'a>, MontyException> {
         source_nesting_exception(code, &self.script_name, self.options.source_scan_threshold)?;
         Ok(CheckedSource(code))
+    }
+
+    /// Rejects a snippet that does not parse, before a host type-checks it.
+    ///
+    /// Type checking runs before the feed compiles the snippet, so without this
+    /// a syntax error would surface only as a type checker `invalid-syntax`
+    /// diagnostic, mixed with diagnostics from the recovered AST. The returned
+    /// exception is the one the feed's compiler would raise for the same source.
+    ///
+    /// Unsupported syntax is left to the feed, whose type check already takes
+    /// precedence over the compile error. A syntax error consumes the snippet's
+    /// input name, as a failed feed does.
+    ///
+    /// # Errors
+    /// A located `SyntaxError` if `code` does not parse.
+    pub fn check_syntax(&mut self, code: &str) -> Result<(), MontyException> {
+        let script_name = self.next_script_name();
+        let mut interns = Interns::new(code);
+        let mut overlay = CompileInterns::direct(&mut interns);
+        match parse_with_interner(code, &script_name, &mut overlay, self.future_annotations) {
+            Ok(_) | Err(ParseError::NotImplemented { .. }) => Ok(()),
+            Err(error @ ParseError::Syntax { .. }) => {
+                self.next_input_script_name();
+                Err(error.into_python_exc(&script_name, code))
+            }
+        }
     }
 
     /// Replaces the default clock, sleep and random initialization policies
