@@ -380,3 +380,88 @@ def kept_pairs(pairs):
 
 
 assert kept_pairs(PAIRS)
+
+
+# === Loops over zip and enumerate ===
+def lazy_pairs(xs, ys):
+    total = 0.0
+    for x, y in zip(tuple(xs), ys):
+        total += x - y
+    count = 0
+    for i, x in enumerate(xs, 5):
+        count += i
+        total += x
+    # the shorter source ends the loop, and the longer one has lost an item
+    longer = iter(xs)
+    for a, b in zip(longer, ys[:1500]):
+        total += a * b
+    return total, count, next(longer)
+
+
+assert lazy_pairs(XS, YS) == (35121101.5625, 4513500, 187.625)
+
+
+def strict_zip(xs, ys):
+    total = 0.0
+    try:
+        for x, y in zip(xs, ys, strict=True):
+            total += x + y
+    except ValueError as exc:
+        return total, str(exc)
+    return total, None
+
+
+assert strict_zip(XS, YS) == (1686937.5, None)
+assert strict_zip(XS, YS[:2000]) == (749625.0, 'zip() argument 2 is shorter than argument 1')
+assert strict_zip(XS[:2000], YS) == (749625.0, 'zip() argument 2 is longer than argument 1')
+
+
+def growing(n):
+    items = [1.0]
+    total = 0.0
+    for i, x in enumerate(items):
+        if i < n:
+            items.append(x + 1.0)
+        total += i * x
+    return total, len(items)
+
+
+assert growing(3000) == (9009002000.0, 3001)
+
+
+def mixed_sources(n):
+    ints = list(range(n))
+    mixed = [i * 0.5 for i in range(n)]
+    mixed[n // 2] = 'x'
+    total = 0.0
+    try:
+        for a, b in zip(ints, mixed):
+            total += a + b
+    except TypeError as exc:
+        return total, str(exc)
+    return total, None
+
+
+assert mixed_sources(3000) == (1686375.0, "unsupported operand type(s) for +: 'int' and 'str'")
+
+
+def big_count(xs):
+    last = 0
+    for i, x in enumerate(xs, 2**63 - 2000):
+        last = i
+    return last
+
+
+assert big_count(XS) == 2**63 + 999
+
+
+def three_way(xs, ys):
+    total = 0.0
+    for x, y, z in zip(xs, ys, xs):
+        total += x + y + z
+    for i, (x, y) in enumerate(zip(xs, ys)):
+        total += i * x * y
+    return total
+
+
+assert three_way(XS, YS) == 632392944562.5

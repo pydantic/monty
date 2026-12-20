@@ -28,8 +28,8 @@ use crate::{
     modules::{ModuleFunctions, math::MathFunctions, random::RandomFunctions},
     py_value::PyValue,
     types::{
-        Dict, HeapStr, List, PyTrait, Range, RangeIterator, Tuple, Type, random::RandomTarget, sequence::SequenceItems,
-        tuple::TupleVec,
+        Dict, HeapStr, List, PyTrait, Range, RangeIterator, Tuple, Type, itertools::ItertoolsIter,
+        random::RandomTarget, sequence::SequenceItems, tuple::TupleVec,
     },
     value::Value,
 };
@@ -42,6 +42,7 @@ static HELPERS: Helpers = Helpers {
     dict_store,
     site,
     pair_item,
+    lazy_pair,
     module_call,
     list_store,
     nested_item,
@@ -330,6 +331,12 @@ impl VM<'_> {
                 (iter.list_id(), iter.native_index())
             }
             HeapReadOutput::TupleIterator(iter) => iter.get(self.heap).native_state(),
+            HeapReadOutput::Itertools(_) => {
+                return match self.lazy_pair(*id) {
+                    Some(pair) => (Iterating::Lazy(pair.types.0, pair.types.1), [0; 3]),
+                    None => other,
+                };
+            }
             HeapReadOutput::StringIterator(iter) => {
                 return match iter.get(self.heap).native_suffix(self) {
                     Some(text) => {
@@ -922,20 +929,69 @@ extern "C" fn pair_item(scratch: *mut i64, items: *const Value, len: i64, index:
     let Some((first, second)) = vm.pair(item) else {
         return -1;
     };
-    let word = |value: &Value| match value {
-        Value::Int(value) => Some((Ty::Int, *value)),
-        Value::Float(value) => Some((Ty::Float, value.to_bits().cast_signed())),
-        Value::Bool(value) => Some((Ty::Bool, i64::from(*value))),
-        Value::None => Some((Ty::None, 0)),
-        _ => None,
-    };
-    match (word(first), word(second)) {
+    match (native_word(first), native_word(second)) {
         (Some((first_ty, first)), Some((second_ty, second))) => {
             (scratch[Compiled::TEMP], scratch[Compiled::TEMP_LEN]) = (first, second);
             16 * type_tag(first_ty) + type_tag(second_ty)
         }
         _ => -1,
     }
+}
+
+/// A number, bool or `None` as the type and word native code holds it as.
+fn native_word(value: &Value) -> Option<(Ty, i64)> {
+    match value {
+        Value::Int(value) => Some((Ty::Int, *value)),
+        Value::Float(value) => Some((Ty::Float, value.to_bits().cast_signed())),
+        Value::Bool(value) => Some((Ty::Bool, i64::from(*value))),
+        Value::None => Some((Ty::None, 0)),
+        _ => None,
+    }
+}
+
+/// The next item of a `zip` or `enumerate` source, see [`VM::source_item`].
+struct SourceItem {
+    ty: Ty,
+    word: i64,
+    /// The source iterator and the index it has after yielding the item.
+    cursor: (HeapId, usize),
+}
+
+/// The next pair of a `zip` or `enumerate`, see [`VM::lazy_pair`].
+struct LazyPair {
+    types: (Ty, Ty),
+    words: (i64, i64),
+    /// An `enumerate`'s index after this pair.
+    count: Option<i64>,
+    /// The source iterators to advance, with their new indexes.
+    sources: [Option<(HeapId, usize)>; 2],
+}
+
+/// Advances the `zip` or `enumerate` the native loop iterates, which is the value below the
+/// native code's part of the stack: the pair goes to `TEMP` and `TEMP_LEN`.
+///
+/// Returns the pair's type tags as [`pair_item`] does, or -1 with nothing advanced.
+extern "C" fn lazy_pair(scratch: *mut i64) -> i64 {
+    // SAFETY: native code passes the scratch pointer it was called with.
+    let (vm, _, scratch) = unsafe { context(scratch) };
+    let id = match vm.jit.bottom.checked_sub(1).and_then(|top| vm.stack.get(top)) {
+        Some(Value::Ref(id)) => *id,
+        _ => return -1,
+    };
+    let Some(pair) = vm.lazy_pair(id) else {
+        return -1;
+    };
+    for (iterator, index) in pair.sources.into_iter().flatten() {
+        vm.set_source_index(iterator, index);
+    }
+    if let Some(count) = pair.count
+        && let HeapReadOutput::Itertools(iter) = vm.heap.read(id)
+        && let ItertoolsIter::Enumerate(enumerate) = iter.get_mut(vm.heap)
+    {
+        enumerate.set_native_index(count);
+    }
+    (scratch[Compiled::TEMP], scratch[Compiled::TEMP_LEN]) = pair.words;
+    16 * type_tag(pair.types.0) + type_tag(pair.types.1)
 }
 
 /// Looks an int or string key up in the dict in `slots[slot]`: the value goes to `TEMP` and
@@ -1209,6 +1265,71 @@ impl VM<'_> {
                 SITE_DONE
             }
             Action::Step { .. } | Action::ForIter | Action::Truth { .. } => self.site_run(ptr, compiled, site),
+        }
+    }
+
+    /// The pair the `zip` or `enumerate` at `id` yields next, when native code can take it:
+    /// a `zip` of two list or tuple iterators or an `enumerate` of one, none of them spent,
+    /// with items that are numbers, bools or `None`.
+    fn lazy_pair(&self, id: HeapId) -> Option<LazyPair> {
+        let HeapData::Itertools(iter) = self.heap.get(id) else {
+            return None;
+        };
+        match iter {
+            ItertoolsIter::Zip(zip) => {
+                let [first, second] = zip.native_sources() else {
+                    return None;
+                };
+                let (first, second) = (self.source_item(first)?, self.source_item(second)?);
+                Some(LazyPair {
+                    types: (first.ty, second.ty),
+                    words: (first.word, second.word),
+                    count: None,
+                    sources: [Some(first.cursor), Some(second.cursor)],
+                })
+            }
+            ItertoolsIter::Enumerate(enumerate) => {
+                let (source, index) = enumerate.native_state();
+                let Value::Int(index) = *index else {
+                    return None;
+                };
+                let item = self.source_item(source)?;
+                Some(LazyPair {
+                    types: (Ty::Int, item.ty),
+                    words: (index, item.word),
+                    count: Some(index.checked_add(1)?),
+                    sources: [Some(item.cursor), None],
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// The next item of a list or tuple iterator as a native word, and where the iterator
+    /// stands after yielding it.
+    fn source_item(&self, source: &Value) -> Option<SourceItem> {
+        let Value::Ref(iterator) = *source else {
+            return None;
+        };
+        let (sequence, index) = match self.heap.get(iterator) {
+            HeapData::ListIterator(iter) => (iter.list_id(), iter.native_index()),
+            HeapData::TupleIterator(iter) => iter.native_state(),
+            _ => return None,
+        };
+        let (ty, word) = native_word(self.sequence_items(sequence)?.get(index)?)?;
+        Some(SourceItem {
+            ty,
+            word,
+            cursor: (iterator, index + 1),
+        })
+    }
+
+    /// Moves a list or tuple iterator to `index`.
+    fn set_source_index(&mut self, iterator: HeapId, index: usize) {
+        match self.heap.read(iterator) {
+            HeapReadOutput::ListIterator(iter) => iter.get_mut(self.heap).set_native_index(index),
+            HeapReadOutput::TupleIterator(iter) => iter.get_mut(self.heap).set_native_index(index),
+            _ => {}
         }
     }
 

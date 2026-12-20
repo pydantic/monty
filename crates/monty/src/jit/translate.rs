@@ -164,6 +164,9 @@ pub(crate) enum Iterating {
     /// types, as `zip` and `enumerate` build; native code reads both items when the loop
     /// unpacks them.
     Pairs(Ty, Ty),
+    /// A `zip` of two list or tuple iterators, or an `enumerate` of one, whose next pair has
+    /// these types. The VM advances the sources; no tuple is built when the loop unpacks it.
+    Lazy(Ty, Ty),
 }
 
 /// A variable of a compiled unit and how the VM moves it in and out of `scratch`.
@@ -335,6 +338,9 @@ pub(crate) struct Helpers {
     /// `(scratch, items, len, index) -> tags`: reads the two items of the pair at `index` into
     /// `TEMP` and `TEMP_LEN`, returning 16 times the first [`type_tag`] plus the second, or -1.
     pub pair_item: extern "C" fn(*mut i64, *const Value, i64, i64) -> i64,
+    /// `(scratch) -> tags`: advances the `zip` or `enumerate` being iterated and leaves its
+    /// pair as `pair_item` does; -1, with nothing advanced, when the interpreter must.
+    pub lazy_pair: extern "C" fn(*mut i64) -> i64,
     /// `(scratch, slot, name, count, tag, bits, tag, bits) -> tag`: calls attribute `name` of
     /// the module in a slot with up to two unboxed arguments, leaving the result as
     /// `dict_lookup` does; -1 when nothing was called and the interpreter must make the call.
@@ -1616,7 +1622,7 @@ fn native_iterator(request: &Request<'_>, cfg: &Cfg) -> Iterating {
         .is_some_and(|ip| matches!(cfg.instructions.get(&ip), Some((Ins::Unpack(2), _))) && !cfg.leaders.contains(&ip));
     match request.iterator {
         Iterating::Sequence(None) => Iterating::Other,
-        Iterating::Pairs(..) if !unpacked => Iterating::Other,
+        Iterating::Pairs(..) | Iterating::Lazy(..) if !unpacked => Iterating::Other,
         other => other,
     }
 }
@@ -4254,6 +4260,28 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                     let next = self.fb.ins().iadd_imm_s(index, 1);
                     self.fb.def_var(self.iter_next, next);
                     self.push(StackValue::Str { ptr, len: one });
+                    return Ok(());
+                }
+                if let Mode::Region {
+                    iterator: Iterating::Lazy(first, second),
+                    ..
+                } = self.mode
+                {
+                    let address = self.unit.request.helpers.lazy_pair as usize;
+                    let tags = self.call_helper(address, &[self.scratch]);
+                    // Spent, or not a pair of these types: the interpreter takes this step.
+                    let expected = 16 * type_tag(first) + type_tag(second);
+                    let unexpected = self.fb.ins().icmp_imm_s(IntCC::NotEqual, tags, expected);
+                    self.guard(unexpected)?;
+                    let pair = [
+                        StackValue::Value(first, load_word(&mut self.fb, self.scratch, first, Compiled::TEMP)),
+                        StackValue::Value(
+                            second,
+                            load_word(&mut self.fb, self.scratch, second, Compiled::TEMP_LEN),
+                        ),
+                    ];
+                    // `native_iterator` checked that the next instruction unpacks it.
+                    self.push(StackValue::Tuple(Rc::new(pair)));
                     return Ok(());
                 }
                 if let Mode::Region {
