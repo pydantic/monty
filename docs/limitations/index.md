@@ -162,9 +162,9 @@ Each links to the page that owns it, which is where the full account lives:
     empty `AssertionError`.
     Turn it off with `assert_message_annotations=False` on `checkout()`
     ([assert.md](assert.md)).
-- **`enumerate`, `zip` and `reversed` are eager**, not lazy.
-    So `enumerate(itertools.count())` runs until a resource limit trips ([builtins.md](builtins.md)).
-    `map` and `filter` are lazy. Their callbacks can suspend when driven by `list()` or `for`.
+- **`reversed` is eager**, not lazy: it returns a list ([builtins.md](builtins.md)).
+    `enumerate`, `zip`, `map` and `filter` are lazy.
+    `map` and `filter` callbacks can suspend when driven by `list()` or `for`; `zip` and `enumerate` sources cannot.
     `sorted()` runs those callbacks synchronously ([iter.md](iter.md)).
 - **`re` is backed by Rust's `fancy-regex`**, not CPython's engine.
     The implemented functions accept `str` and `bytes`, but `finditer` returns a list ([re.md](re.md)).
