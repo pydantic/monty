@@ -33,8 +33,9 @@ use std::{
 };
 
 pub(crate) use translate::{
-    Arena, Compiled, Helpers, Iterating, Kind, Lent, Materialize, Observed, Query, Request, SlotInfo, SlotKind,
-    borrowed_bytes, compile, loop_can_run_natively, type_tag, worth_compiling,
+    Action, Arena, Compiled, Helpers, Iterating, Kind, Lent, Materialize, Observed, Query, Request, SITE_DONE,
+    SITE_EXHAUSTED, SITE_LEFT, SITE_REFUSED, Site, SlotInfo, SlotKind, borrowed_bytes, compile, loop_can_run_natively,
+    type_tag, worth_compiling,
 };
 
 use crate::intern::FunctionId;

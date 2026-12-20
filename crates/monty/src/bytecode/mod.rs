@@ -22,6 +22,8 @@ mod vm;
 pub(crate) use builder::CodeBuilder;
 pub use code::Code;
 pub use compiler::Compiler;
+#[cfg(feature = "jit")]
+pub(crate) use op::FORMAT_VALUE_HAS_SPEC;
 #[cfg(test)]
 pub(crate) use op::opcode_operand_shapes_fingerprint;
 pub(crate) use op::{

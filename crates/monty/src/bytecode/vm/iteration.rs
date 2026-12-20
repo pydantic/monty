@@ -22,6 +22,14 @@ use crate::{
 impl VM<'_> {
     /// Insert a catcher *below* the advancement so its own exception handlers see errors first.
     /// A pushed advancement may already own exception handlers restored from a generator.
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn catch_deferred_iteration(&mut self, call: CallResult, stack_base: usize) -> RunResult<CallResult> {
         let mut guard = DropGuard::new(call, self);
         let (call, vm) = guard.as_parts();

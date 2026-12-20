@@ -211,6 +211,14 @@ impl<'h> VM<'h> {
     ///
     /// Pops the callable and arguments from the stack, calls the function,
     /// and returns the result.
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn exec_call_function(&mut self, arg_count: usize) -> Result<CallResult, RunError> {
         let callable_index = self.stack.len() - arg_count - 1;
         if let Value::DefFunction(func_id) = self.stack[callable_index]
@@ -230,6 +238,14 @@ impl<'h> VM<'h> {
     ///
     /// Calls a builtin function directly without stack manipulation for the callable.
     /// This is an optimization that avoids constant pool lookup and stack manipulation.
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn exec_call_builtin_function(
         &mut self,
         builtin_id: u8,
@@ -248,6 +264,14 @@ impl<'h> VM<'h> {
     ///
     /// Calls a builtin type constructor directly without stack manipulation for the callable.
     /// This is an optimization for type constructors like `list()`, `int()`, `str()`.
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn exec_call_builtin_type(&mut self, type_id: u8, arg_count: usize) -> Result<CallResult, RunError> {
         // Convert u8 to Type via callable_from_u8
         if let Some(t) = Type::callable_from_u8(type_id) {
@@ -263,6 +287,14 @@ impl<'h> VM<'h> {
     /// Reads `kw_count` keyword name operands from the instruction stream,
     /// pops the keyword values, positional args, and callable from the stack,
     /// builds the appropriate `ArgValues`, and calls the function.
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn exec_call_function_kw(&mut self, pos_count: usize, kw_count: usize) -> Result<CallResult, RunError> {
         // Pop keyword values (TOS is last kwarg value)
         let kw_values = self.pop_n(kw_count);
@@ -331,6 +363,14 @@ impl<'h> VM<'h> {
     }
 
     /// Save the implicit first argument below the target, even when a getter suspends.
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn prepare_dynamic_call_attr(&mut self, name: StringId) -> RunResult<CallResult> {
         let attr = PyStr::Interned(name);
         let receiver = self.peek();
@@ -481,6 +521,14 @@ impl<'h> VM<'h> {
     ///
     /// Pops the object and arguments from the stack, calls the attribute,
     /// and returns a `CallResult` which may indicate an OS or external call.
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn exec_call_attr(&mut self, name_id: StringId, arg_count: usize) -> Result<CallResult, RunError> {
         let args = self.pop_n_args(arg_count);
         let obj = self.pop();
@@ -489,6 +537,14 @@ impl<'h> VM<'h> {
 
     /// `CallPreparedAttr` shares the inline keyword encoding of `CallAttrKw` from older dumps.
     /// Only the prepared form has a target between the receiver and the arguments.
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn exec_call_attr_kw(
         &mut self,
         name_id: StringId,

@@ -10,16 +10,23 @@ use std::{mem, ptr, slice};
 use monty_types::{BuiltinsFunctions, ResourceError, ResourceTracker};
 use smallvec::{SmallVec, smallvec};
 
-use super::{VM, call::CallResult};
+use super::{FrameExit, FrameResult, VM, call::CallResult};
 use crate::{
     builtins::Builtins,
+    bytecode::{Code, Opcode},
+    defer_drop,
+    exception_private::{RunError, RunResult},
     heap::{HeapData, HeapId, HeapReadOutput},
-    intern::FunctionId,
+    intern::{FunctionId, StringId},
     jit::{
-        self, Arena, Compiled, FUEL, Helpers, Iterating, Kind, Lent, MAX_NATIVE_DEPTH, Materialize, Observed,
-        POLL_INTERVAL, Query, Region, Request, SlotInfo, SlotKind, SlotRef, Ty, type_tag,
+        self, Action, Arena, Compiled, FUEL, Helpers, Iterating, Kind, Lent, MAX_NATIVE_DEPTH, Materialize, Observed,
+        POLL_INTERVAL, Query, Region, Request, SITE_DONE, SITE_EXHAUSTED, SITE_LEFT, SITE_REFUSED, Site, SlotInfo,
+        SlotKind, SlotRef, Ty, type_tag,
     },
-    types::{Dict, HeapStr, List, Range, RangeIterator, Tuple, Type, sequence::SequenceItems, tuple::TupleVec},
+    py_value::PyValue,
+    types::{
+        Dict, HeapStr, List, PyTrait, Range, RangeIterator, Tuple, Type, sequence::SequenceItems, tuple::TupleVec,
+    },
     value::Value,
 };
 
@@ -29,21 +36,89 @@ static HELPERS: Helpers = Helpers {
     seq_str_item,
     dict_lookup,
     dict_store,
+    site,
 };
+
+/// How the interpreter continues after a site that native code could not carry on from.
+pub(super) enum Outcome {
+    /// The site raised: the dispatch loop routes the error through the frames. Boxed, like
+    /// `Suspend`, so that the common outcomes of a site are small to pass around.
+    Raise(Box<RunError>),
+    /// The frame resumes at this offset, not at the exit's.
+    Resume(usize),
+    /// A callee's frame is current, and returns to after the site's instruction.
+    Transferred,
+    /// The call must suspend for the host.
+    Suspend(Box<CallResult>),
+}
+
+/// How one site ended inside the VM.
+enum Stepped {
+    Done,
+    /// The truth an [`Action::Truth`] computed.
+    Truth(bool),
+    /// A `ForIter` popped its exhausted iterator; the offset is where its loop ends.
+    Exhausted(usize),
+    Left(Outcome),
+}
+
+/// The native call in progress, saved and restored around a nested one.
+#[derive(Default)]
+pub(super) struct JitState<'h> {
+    /// Address of the scratch array while a site runs code that may push a frame, else 0.
+    scratch: usize,
+    /// Set once [`VM::jit_sync_globals`] has run for the site in progress.
+    synced: bool,
+    /// Where the native frame's locals start in the stack.
+    base: usize,
+    /// Stack length on entry: values a site left for native code are above it.
+    bottom: usize,
+    code: Option<&'h Code>,
+    outcome: Option<Outcome>,
+    /// How the last native call of this frame ended, for [`VM::native_left`].
+    left: Option<Outcome>,
+    /// The stack above `bottom` has one entry per value of the exit taken, see [`VM::expand`].
+    expanded: bool,
+}
 
 impl VM<'_> {
     /// Runs the loop at the just-fetched `TryNative` instruction natively when it is hot and its
     /// live values pass the compiled code's guards, leaving the frame where native code left.
     ///
     /// Otherwise does nothing, and the interpreter carries on with the bytecode.
+    ///
+    /// Returns `true` when a site raised or began a call that suspends: the dispatch loop
+    /// must then call [`Self::native_left`]. Kept to a flag so the loop's frame stays small.
     #[inline]
-    pub(super) fn try_native(&mut self, index: u16) {
+    pub(super) fn try_native(&mut self, index: u16) -> bool {
         if let Some(region) = self.current_frame.code.jit_region(index)
             && region.is_hot()
         {
             // `fetch_u16` has already stepped over the three-byte instruction.
             let header = self.current_frame.ip - 3;
-            self.run_native(region, header, Kind::Loop);
+            self.enter_loop(region, header)
+        } else {
+            false
+        }
+    }
+
+    /// Runs a hot loop natively and records how it ended. Out of line, so that the dispatch
+    /// loop holds only the hotness test.
+    #[inline(never)]
+    fn enter_loop(&mut self, region: &Region, header: usize) -> bool {
+        self.jit.left = self.run_native(region, header, Kind::Loop);
+        matches!(self.jit.left, Some(Outcome::Raise(_) | Outcome::Suspend(_)))
+    }
+
+    /// Finishes what [`Self::try_native`] reported, as the dispatch loop would for the
+    /// instruction the site ran: the error to route, or the exit of a call that suspends.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn native_left(&mut self) -> RunResult<Option<FrameExit>> {
+        match self.jit.left.take() {
+            Some(Outcome::Raise(error)) => Err(*error),
+            Some(Outcome::Suspend(result)) => self.suspend_call_result(*result),
+            _ => Ok(None),
         }
     }
 
@@ -54,7 +129,8 @@ impl VM<'_> {
         if let Some(region) = self.current_frame.code.jit_entry()
             && region.is_hot()
         {
-            self.run_native(region, 0, Kind::Function(function));
+            // A direct function has no sites, so there is nothing to continue from.
+            let _ = self.run_native(region, 0, Kind::Function(function));
         }
     }
 
@@ -62,14 +138,29 @@ impl VM<'_> {
     ///
     /// Kept out of line: its scratch buffer would otherwise enlarge the dispatch loop's frame.
     #[inline(never)]
-    fn run_native(&mut self, region: &Region, header: usize, kind: Kind) {
+    fn run_native(&mut self, region: &Region, header: usize, kind: Kind) -> Option<Outcome> {
         let code = self.current_frame.code;
         if region.probing() {
             if !jit::worth_compiling(code, self.interns, header, kind) {
                 region.disable();
             }
-            return;
+            return None;
         }
+        let state = JitState {
+            base: self.current_frame.stack_base(),
+            bottom: self.stack.len(),
+            code: Some(code),
+            ..JitState::default()
+        };
+        // A site may run Python code that enters native code again.
+        let saved = mem::replace(&mut *self.jit, state);
+        let outcome = self.run_compiled(region, header, kind, code);
+        *self.jit = saved;
+        outcome
+    }
+
+    /// The body of [`Self::run_native`], with `self.jit` describing this frame.
+    fn run_compiled(&mut self, region: &Region, header: usize, kind: Kind, code: &Code) -> Option<Outcome> {
         let compile = || {
             jit::compile(&Request {
                 code,
@@ -81,27 +172,35 @@ impl VM<'_> {
                 helpers: &HELPERS,
             })
         };
-        let Some(compiled) = region.compiled(compile) else {
-            return;
-        };
+        let compiled = region.compiled(compile)?;
 
         let mut scratch: SmallVec<[i64; 64]> = smallvec![0; compiled.scratch_len()];
-        if !self.fill_scratch(&compiled, &mut scratch) {
-            region.guard_failed();
-            return;
-        }
         // Strings native code builds; dropped once `apply_scratch` has copied what the exit kept.
-        let mut arena = Arena::default();
+        // With sites, Python code can free or move what native code borrows, so it is pinned.
+        let mut arena = Arena::new(!compiled.sites.is_empty());
         scratch[Compiled::ARENA] = ptr::from_mut(&mut arena).expose_provenance().cast_signed() as i64;
+        if !self.fill_scratch(&compiled, &mut scratch) {
+            for value in arena.take_replaced() {
+                value.drop_with(self);
+            }
+            region.guard_failed();
+            return None;
+        }
         scratch[Compiled::UNIT] = ptr::from_ref::<Compiled>(&compiled).expose_provenance().cast_signed() as i64;
         // Taken last: the helpers use this pointer while `self` is otherwise unused, until `run` returns.
         scratch[Compiled::VM] = ptr::from_mut(self).expose_provenance().cast_signed() as i64;
         let exit = compiled.run(&mut scratch);
+        let outcome = self.jit.outcome.take();
         self.apply_scratch(&compiled, exit, &scratch);
         for value in arena.take_replaced() {
             value.drop_with(self);
         }
-        self.current_frame.ip = compiled.exits[exit].resume;
+        match outcome {
+            None => self.current_frame.ip = compiled.exits[exit].resume,
+            Some(Outcome::Resume(ip)) => self.current_frame.ip = ip,
+            // The site left the frames as the interpreter's own instruction would have.
+            Some(Outcome::Raise(_) | Outcome::Transferred | Outcome::Suspend(_)) => {}
+        }
 
         let back_edges = FUEL - scratch[Compiled::FUEL];
         let productive = if compiled.function_entry {
@@ -114,6 +213,7 @@ impl VM<'_> {
             // Native work bypasses the dispatch countdown: check the limits right away.
             self.dispatch_countdown = 1;
         }
+        outcome
     }
 
     /// Reports what a variable holds now, to specialise a compile.
@@ -129,9 +229,10 @@ impl VM<'_> {
                     (HeapData::Dict(dict), _) => Observed::Dict(dict.first_value().and_then(|v| self.native_type(v))),
                     (HeapData::List(_), Some(items)) => Observed::List(items.first().and_then(|v| self.native_type(v))),
                     (_, Some(items)) => Observed::Sequence(items.first().and_then(|v| self.native_type(v))),
-                    _ => Observed::Other,
+                    _ => Observed::Object,
                 },
-                _ => Observed::Other,
+                Some(Value::Undefined) | None => Observed::Other,
+                Some(_) => Observed::Object,
             },
             Query::Callable { slot, name } => match self.globals.get(usize::from(slot)) {
                 Some(Value::DefFunction(function)) => Observed::Function(*function),
@@ -148,10 +249,13 @@ impl VM<'_> {
 
     fn slot_value(&self, slot: SlotRef) -> Option<&Value> {
         match slot {
-            SlotRef::Local(slot) => self.stack.get(self.current_frame.stack_base() + usize::from(slot)),
+            SlotRef::Local(slot) => self.stack.get(self.jit.base + usize::from(slot)),
             SlotRef::Global(slot) => self.globals.get(usize::from(slot)),
             SlotRef::Const(function, index) => {
-                let code = function.map_or(self.current_frame.code, |id| &self.interns.get_function(id).code);
+                let code = match function {
+                    Some(id) => &self.interns.get_function(id).code,
+                    None => self.jit.code?,
+                };
                 code.constants().get(usize::from(index))
             }
         }
@@ -248,7 +352,16 @@ impl VM<'_> {
                         (scratch[Compiled::TEMP], scratch[Compiled::TEMP_LEN]) = slice_words(block);
                         return type_tag(Ty::Str);
                     }
-                    Value::Ref(id) => Lent::Heap(*id),
+                    Value::Ref(id) => {
+                        if arena.pins() {
+                            if !arena.has_room() {
+                                return -1;
+                            }
+                            self.heap.inc_ref(*id);
+                            arena.keep(Value::Ref(*id));
+                        }
+                        Lent::Heap(*id)
+                    }
                     Value::InternString(id) => Lent::Intern(*id),
                     _ => return -3,
                 };
@@ -315,31 +428,8 @@ impl VM<'_> {
         let room = limit.saturating_sub(self.recursion_depth).min(MAX_NATIVE_DEPTH);
         scratch[Compiled::DEPTH_LIMIT] = i64::try_from(room).unwrap_or(0);
         for (index, info) in compiled.slots.iter().enumerate() {
-            let word = Compiled::slot_word(index);
-            if matches!(info.kind, SlotKind::Sequence | SlotKind::Dict) {
-                let Some(words) = self.container_words(info) else {
-                    return false;
-                };
-                (scratch[word], scratch[word + 1]) = words;
-            } else if let (SlotKind::Typed(Ty::Str), true) = (info.kind, info.live_in) {
-                let Some(text) = self.slot_value(info.slot).and_then(|value| self.ascii_str(value)) else {
-                    return false;
-                };
-                (scratch[word], scratch[word + 2]) = slice_words(text.as_bytes());
-            } else if info.live_in {
-                scratch[word] = match (self.slot_value(info.slot), info.kind) {
-                    (Some(Value::Int(value)), SlotKind::Typed(Ty::Int)) => *value,
-                    (Some(Value::Float(value)), SlotKind::Typed(Ty::Float)) => value.to_bits().cast_signed(),
-                    (Some(Value::Bool(value)), SlotKind::Typed(Ty::Bool)) => i64::from(*value),
-                    (Some(Value::None), SlotKind::Typed(Ty::None)) | (Some(Value::Undefined), SlotKind::Unbound) => 0,
-                    (Some(Value::DefFunction(found)), SlotKind::Function(function, fingerprint))
-                        if *found == function
-                            && self.interns.get_function(function).jit_fingerprint() == fingerprint =>
-                    {
-                        0
-                    }
-                    _ => return false,
-                };
+            if !self.fill_slot(info, Compiled::slot_word(index), scratch, info.live_in) {
+                return false;
             }
         }
         if compiled.iterator != Iterating::Other {
@@ -353,6 +443,112 @@ impl VM<'_> {
             scratch[Compiled::ITER_STEP] = step;
         }
         true
+    }
+
+    /// Writes the scratch words of one slot from the variable, which holds a value when
+    /// `assigned`; `false` when it fails the slot's guard.
+    fn fill_slot(&self, info: &SlotInfo, word: usize, scratch: &mut [i64], assigned: bool) -> bool {
+        if matches!(info.kind, SlotKind::Sequence | SlotKind::Dict) {
+            let Some(words) = self.container_words(info) else {
+                return false;
+            };
+            (scratch[word], scratch[word + 1]) = words;
+        } else if let (SlotKind::Typed(Ty::Str), true) = (info.kind, assigned) {
+            let Some(value) = self.slot_value(info.slot) else {
+                return false;
+            };
+            let Some(text) = self.ascii_str(value) else {
+                return false;
+            };
+            let mut words = slice_words(text.as_bytes());
+            // SAFETY: `scratch` belongs to the call in progress.
+            let arena = unsafe { arena(scratch) };
+            if arena.pins() {
+                match value {
+                    // Its bytes are in the frame, which moves when a site grows the stack.
+                    Value::InlineString(_) => {
+                        let Some(block) = arena.alloc(text.len()) else {
+                            return false;
+                        };
+                        block.copy_from_slice(text.as_bytes());
+                        words = slice_words(block);
+                    }
+                    // Code a site runs can rebind a global while native code holds its bytes.
+                    Value::Ref(id) if matches!(info.slot, SlotRef::Global(_)) => {
+                        self.heap.inc_ref(*id);
+                        arena.keep(Value::Ref(*id));
+                    }
+                    _ => {}
+                }
+            }
+            (scratch[word], scratch[word + 2]) = words;
+        } else if assigned {
+            scratch[word] = match (self.slot_value(info.slot), info.kind) {
+                (Some(Value::Int(value)), SlotKind::Typed(Ty::Int)) => *value,
+                (Some(Value::Float(value)), SlotKind::Typed(Ty::Float)) => value.to_bits().cast_signed(),
+                (Some(Value::Bool(value)), SlotKind::Typed(Ty::Bool)) => i64::from(*value),
+                (Some(Value::None), SlotKind::Typed(Ty::None)) | (Some(Value::Undefined), SlotKind::Unbound) => 0,
+                (Some(Value::DefFunction(found)), SlotKind::Function(function, fingerprint))
+                    if *found == function && self.interns.get_function(function).jit_fingerprint() == fingerprint =>
+                {
+                    0
+                }
+                (Some(value), SlotKind::Obj) if !matches!(value, Value::Undefined) => 0,
+                _ => return false,
+            };
+        }
+        true
+    }
+
+    /// Whether a typed slot holds a value: it was live on entry or native code has stored it.
+    fn slot_assigned(info: &SlotInfo, index: usize, scratch: &[i64]) -> bool {
+        info.live_in || (info.stored && scratch[Compiled::slot_word(index) + 1] != 0)
+    }
+
+    /// Writes the module's globals with the typed values native code holds for them, before
+    /// code a site called can read them. Called wherever a frame is pushed.
+    pub(crate) fn jit_sync_globals(&mut self) {
+        let address = mem::take(&mut self.jit.scratch);
+        if address == 0 {
+            return;
+        }
+        self.jit.synced = true;
+        // SAFETY: a site stored the scratch address of the native call that called it. That
+        // call is suspended in the site, which holds no reference to the words meanwhile.
+        let (compiled, scratch) = unsafe { unit(ptr::with_exposed_provenance_mut(address)) };
+        for (index, info) in compiled.slots.iter().enumerate() {
+            if let (SlotRef::Global(slot), SlotKind::Typed(ty), true) = (info.slot, info.kind, info.stored)
+                && Self::slot_assigned(info, index, scratch)
+            {
+                let value = self.typed_value(compiled, scratch, ty, Compiled::slot_word(index));
+                let old = mem::replace(&mut self.globals[usize::from(slot)], value);
+                // Native code may hold the bytes of the string this replaces.
+                // SAFETY: `scratch` belongs to the call in progress.
+                unsafe { arena(scratch) }.keep(old);
+            }
+        }
+    }
+
+    /// Reads every global slot again after code a site called may have changed the globals.
+    /// `false` when one no longer passes its guard, so native code cannot carry on.
+    fn refill_globals(&self, compiled: &Compiled, scratch: &mut [i64]) -> bool {
+        compiled.slots.iter().enumerate().all(|(index, info)| {
+            let assigned = match info.kind {
+                SlotKind::Typed(_) => Self::slot_assigned(info, index, scratch),
+                _ => info.live_in,
+            };
+            !matches!(info.slot, SlotRef::Global(_))
+                || self.fill_slot(info, Compiled::slot_word(index), scratch, assigned)
+        })
+    }
+
+    /// The value of a typed slot whose words start at `word`.
+    fn typed_value(&self, compiled: &Compiled, scratch: &[i64], ty: Ty, word: usize) -> Value {
+        match ty {
+            Ty::Str => self.str_value(compiled, scratch, scratch[word], scratch[word + 2]),
+            Ty::Strs => self.strs_value(compiled, scratch, scratch[word], scratch[word + 2]),
+            _ => scratch_value(ty, scratch[word]),
+        }
     }
 
     /// The two scratch words of a slot that must hold a list, tuple or dict: where its items
@@ -377,9 +573,9 @@ impl VM<'_> {
     /// Writes the words of every container again, after a helper changed one of them: a list
     /// that grew has moved, and another slot or the loop's iterator may hold the same list.
     fn refresh_scratch(&self, compiled: &Compiled, scratch: &mut [i64]) {
-        for (index, info) in compiled.slots.iter().enumerate() {
-            if let Some(words) = self.container_words(info) {
-                let word = Compiled::slot_word(index);
+        for index in &compiled.containers {
+            if let Some(words) = self.container_words(&compiled.slots[*index]) {
+                let word = Compiled::slot_word(*index);
                 (scratch[word], scratch[word + 1]) = words;
             }
         }
@@ -411,16 +607,15 @@ impl VM<'_> {
     fn apply_scratch(&mut self, compiled: &Compiled, exit: usize, scratch: &[i64]) {
         let mut stored: SmallVec<[(SlotRef, Value); 8]> = SmallVec::new();
         for (index, info) in compiled.slots.iter().enumerate() {
-            let word = Compiled::slot_word(index);
-            if let (true, SlotKind::Typed(ty)) = (info.stored, info.kind)
-                && (info.live_in || scratch[word + 1] != 0)
+            // A set bit: the VM's value is newer than the one native code holds.
+            let kept = index < 64 && scratch[Compiled::KEEP] & (1 << index) != 0;
+            if let (true, SlotKind::Typed(ty), false) = (info.stored, info.kind, kept)
+                && Self::slot_assigned(info, index, scratch)
             {
-                let value = match ty {
-                    Ty::Str => self.str_value(compiled, scratch, scratch[word], scratch[word + 2]),
-                    Ty::Strs => self.strs_value(compiled, scratch, scratch[word], scratch[word + 2]),
-                    _ => scratch_value(ty, scratch[word]),
-                };
-                stored.push((info.slot, value));
+                stored.push((
+                    info.slot,
+                    self.typed_value(compiled, scratch, ty, Compiled::slot_word(index)),
+                ));
             }
         }
         let mut words = scratch[Compiled::EXIT_STACK..].iter().copied();
@@ -431,19 +626,10 @@ impl VM<'_> {
             .collect();
 
         for (slot, value) in stored {
-            let target = match slot {
-                SlotRef::Local(slot) => {
-                    let index = self.current_frame.stack_base() + usize::from(slot);
-                    &mut self.stack[index]
-                }
-                SlotRef::Global(slot) => &mut self.globals[usize::from(slot)],
-                SlotRef::Const(..) => unreachable!("native code never stores to a constant"),
-            };
-            let old = mem::replace(target, value);
-            old.drop_with(self);
+            self.store_slot(slot, value);
         }
         if compiled.iterator != Iterating::Other
-            && let Some(Value::Ref(id)) = self.stack.last()
+            && let Some(Value::Ref(id)) = self.jit.bottom.checked_sub(1).and_then(|top| self.stack.get(top))
         {
             let next = scratch[Compiled::ITER_NEXT];
             let index = usize::try_from(next).unwrap_or(0);
@@ -458,18 +644,54 @@ impl VM<'_> {
                 _ => {}
             }
         }
+        // Values the sites left on the stack go between the ones the exit describes. A callee's
+        // frame, if a site pushed one, is above them and goes back where it was.
+        let start = self.jit.bottom.min(self.stack.len());
+        let above: SmallVec<[Value; 8]> = self.stack.drain(start..).collect();
+        let mut above = above.into_iter();
+        let expanded = mem::take(&mut self.jit.expanded);
         for (value, shape) in pushed.into_iter().zip(&compiled.exits[exit].stack) {
-            match shape {
-                // The receiver is the value just pushed, as `PrepareCallAttr` left it.
-                Materialize::Method(name) if self.try_prepare_call_attr(*name) => {}
-                // `value` is a new list that nothing else refers to.
-                Materialize::StrsIter => match value.into_py_iter(self) {
-                    Ok(CallResult::Value(iterator)) => self.push(iterator),
-                    _ => unreachable!("a list's iterator is created without running code"),
-                },
-                _ => self.push(value),
+            if matches!(shape, Materialize::OnStack) {
+                if let Some(value) = above.next() {
+                    self.push(value);
+                }
+            } else {
+                if expanded {
+                    // The `Undefined` standing in for this value.
+                    above.next();
+                }
+                self.push_shape(value, shape);
             }
         }
+        self.stack.extend(above);
+    }
+
+    /// Pushes a value [`Self::materialize`] built for `shape`.
+    fn push_shape(&mut self, value: Value, shape: &Materialize) {
+        match shape {
+            // The receiver is the value just pushed, as `PrepareCallAttr` left it.
+            Materialize::Method(name) if self.try_prepare_call_attr(*name) => {}
+            // `value` is a new list that nothing else refers to.
+            Materialize::StrsIter => match value.into_py_iter(self) {
+                Ok(CallResult::Value(iterator)) => self.push(iterator),
+                _ => unreachable!("a list's iterator is created without running code"),
+            },
+            _ => self.push(value),
+        }
+    }
+
+    /// Replaces the value of a local of the native frame or of a global.
+    fn store_slot(&mut self, slot: SlotRef, value: Value) {
+        let target = match slot {
+            SlotRef::Local(slot) => {
+                let index = self.jit.base + usize::from(slot);
+                &mut self.stack[index]
+            }
+            SlotRef::Global(slot) => &mut self.globals[usize::from(slot)],
+            SlotRef::Const(..) => unreachable!("native code never stores to a constant"),
+        };
+        let old = mem::replace(target, value);
+        old.drop_with(self);
     }
 
     /// The string native code holds as `address` and `len`: the value it was read from if it
@@ -553,8 +775,9 @@ impl VM<'_> {
                     .unwrap_or(Ty::None);
                 scratch_value(ty, bits)
             }
-            // Pushed by `apply_scratch`, which needs the receiver on the stack first.
-            Materialize::Method(_) => Value::Undefined,
+            // Pushed by `push_shape`, which needs the receiver on the stack first; a value on
+            // the stack is already where it belongs.
+            Materialize::Method(_) | Materialize::OnStack => Value::Undefined,
             Materialize::Slot(slot) => match self.slot_value(*slot) {
                 Some(value) => value.clone_with_heap(self),
                 None => Value::Undefined,
@@ -574,6 +797,30 @@ unsafe fn context<'a, 'h>(scratch: *mut i64) -> (&'a mut VM<'h>, &'a Compiled, &
         let compiled = &*ptr::with_exposed_provenance::<Compiled>(address(*scratch.add(Compiled::UNIT)));
         let vm = &mut *ptr::with_exposed_provenance_mut::<VM<'h>>(address(*scratch.add(Compiled::VM)));
         (vm, compiled, slice::from_raw_parts_mut(scratch, compiled.scratch_len()))
+    }
+}
+
+/// The running unit and its scratch words.
+///
+/// # Safety
+/// As [`context`], or `scratch` must belong to a native call suspended in a site, with no
+/// other reference to its words live.
+unsafe fn unit<'a>(scratch: *mut i64) -> (&'a Compiled, &'a mut [i64]) {
+    // SAFETY: `run_native` stored the unit's address and keeps the unit alive until `run`
+    // returns; the caller vouches for the words.
+    unsafe {
+        let compiled = &*ptr::with_exposed_provenance::<Compiled>(address(*scratch.add(Compiled::UNIT)));
+        (compiled, slice::from_raw_parts_mut(scratch, compiled.scratch_len()))
+    }
+}
+
+/// Performs site `index` of the running unit for native code, see [`Site`].
+extern "C" fn site(scratch: *mut i64, index: i64) -> i64 {
+    // SAFETY: native code passes the scratch pointer it was called with.
+    let (vm, compiled, _) = unsafe { context(scratch) };
+    match usize::try_from(index).ok().and_then(|index| compiled.sites.get(index)) {
+        Some(site) => vm.site(scratch, compiled, site),
+        None => SITE_REFUSED,
     }
 }
 
@@ -712,5 +959,668 @@ fn scratch_value(ty: Ty, word: i64) -> Value {
         Ty::Bool => Value::Bool(word != 0),
         // Strings and string lists take two words and are copied by the VM.
         Ty::None | Ty::Str | Ty::Strs => Value::None,
+    }
+}
+
+impl VM<'_> {
+    /// Performs one site, returning its `SITE_*` status.
+    ///
+    /// `ptr` is the scratch array of the native call; no reference to its words is held while
+    /// Python code may run, since [`Self::jit_sync_globals`] reads them then.
+    fn site(&mut self, ptr: *mut i64, compiled: &Compiled, site: &Site) -> i64 {
+        // SAFETY: native code passed the scratch pointer it was called with.
+        let (_, scratch) = unsafe { unit(ptr) };
+        match site.action {
+            Action::Unbox => self.site_unbox(site, scratch),
+            Action::Drop => {
+                self.pop().drop_with(self);
+                SITE_DONE
+            }
+            Action::Store(slot) => {
+                let value = self.site_operand(compiled, site, scratch);
+                self.store_slot(compiled.slots[slot].slot, value);
+                SITE_DONE
+            }
+            Action::Pin(above) => {
+                let value = self.site_operand(compiled, site, scratch);
+                let at = self.stack.len() - above;
+                self.stack.insert(at, value);
+                SITE_DONE
+            }
+            Action::Step { .. } | Action::ForIter | Action::Truth { .. } => self.site_run(ptr, compiled, site),
+        }
+    }
+
+    /// The one operand of a site, taken off the stack or built from the scratch words.
+    fn site_operand(&mut self, compiled: &Compiled, site: &Site, scratch: &[i64]) -> Value {
+        match site.operands.first() {
+            Some(Materialize::OnStack) => self.pop(),
+            Some(shape) => {
+                let mut words = scratch[Compiled::EXIT_STACK..].iter().copied();
+                self.materialize(compiled, scratch, shape, &mut words)
+            }
+            None => Value::None,
+        }
+    }
+
+    /// [`Action::Unbox`]: moves an object to the scratch words if it has the wanted type.
+    fn site_unbox(&mut self, site: &Site, scratch: &mut [i64]) -> i64 {
+        let on_stack = matches!(site.operands.first(), Some(Materialize::OnStack));
+        let value = match site.operands.first() {
+            Some(Materialize::OnStack) => self.stack.last(),
+            Some(Materialize::Slot(slot)) => self.slot_value(*slot),
+            _ => None,
+        };
+        let (Some(value), Some(Some(ty))) = (value, site.results.first()) else {
+            return SITE_REFUSED;
+        };
+        // A bool is not unboxed as an int: `True + 1` is the interpreter's to get right.
+        if self.native_type(value) != Some(*ty) || self.write_native(value, scratch) != type_tag(*ty) {
+            return SITE_REFUSED;
+        }
+        scratch[Compiled::EXIT_STACK] = scratch[Compiled::TEMP];
+        scratch[Compiled::EXIT_STACK + 1] = scratch[Compiled::TEMP_LEN];
+        if on_stack {
+            // `write_native` pinned or copied a string, so the bytes outlive this value.
+            self.pop().drop_with(self);
+        }
+        SITE_DONE
+    }
+
+    /// A site that may run Python code: a bytecode instruction, an iterator step or a truth test.
+    fn site_run(&mut self, ptr: *mut i64, compiled: &Compiled, site: &Site) -> i64 {
+        // These sites do the interpreter's work, so they share its countdown to the checkpoint
+        // that polls the limits and the collector. Nothing is in flight here: every value
+        // native code holds is unboxed or kept alive by a slot, the stack or the arena.
+        self.dispatch_countdown = self.dispatch_countdown.wrapping_sub(1);
+        if self.dispatch_countdown == 0 {
+            self.instruction_ip = site.ip;
+            let check_limits = self.heap.tracker().has_memory_time_limit();
+            let poll_print = self.print_writer.wants_poll();
+            if self.dispatch_checkpoint(check_limits, poll_print).is_err() {
+                // The dispatch loop finds the same error at once and raises it from there.
+                self.dispatch_countdown = 1;
+                return SITE_REFUSED;
+            }
+        }
+        let layout = matches!(site.action, Action::Step { layout: true, .. } | Action::ForIter);
+        // An iterator can be a builtin bound to a list, as in `iter(items.pop, None)`.
+        let mutates = matches!(site.action, Action::Step { mutates: true, .. } | Action::ForIter);
+        let is_on_stack = |shape: &&Materialize| matches!(shape, Materialize::OnStack);
+        if matches!(site.action, Action::Step { .. }) {
+            if self.reads_namespace(site) {
+                return SITE_REFUSED;
+            }
+            // SAFETY: as in `site`; the words are not used once the instruction starts.
+            let (_, scratch) = unsafe { unit(ptr) };
+            self.push_operands(compiled, site, scratch, layout);
+        } else if layout {
+            self.expand(&site.below);
+        }
+        // Where the stack ends once the operands are gone.
+        let floor = self.jit.bottom
+            + if layout {
+                site.below.len()
+            } else {
+                site.below.iter().filter(is_on_stack).count()
+            };
+        let region_iterator = self.stack.len() == self.jit.bottom;
+        self.jit.scratch = ptr.expose_provenance();
+        self.jit.synced = false;
+        let result = match site.action {
+            Action::ForIter => self.site_for_iter(site.ip),
+            Action::Truth { keep } => self.site_truth(compiled, site, ptr, keep),
+            _ => self.step(site.ip),
+        };
+        self.jit.scratch = 0;
+        let ran_code = mem::take(&mut self.jit.synced);
+        // SAFETY: as in `site`; whatever ran has returned.
+        let (_, scratch) = unsafe { unit(ptr) };
+        let result = match result {
+            Ok(Stepped::Done) if layout => {
+                self.compact(&site.below);
+                self.typed_results(site, scratch)
+            }
+            Ok(Stepped::Done) => self.typed_results(site, scratch),
+            Ok(Stepped::Exhausted(target)) if region_iterator => Stepped::Left(Outcome::Resume(target)),
+            Ok(Stepped::Exhausted(target)) => {
+                self.compact(&site.below[..site.below.len() - 1]);
+                Stepped::Exhausted(target)
+            }
+            Ok(other) => other,
+            Err(error) => {
+                for value in self.stack.drain(floor..) {
+                    value.drop_with(self.heap);
+                }
+                Stepped::Left(Outcome::Raise(Box::new(error)))
+            }
+        };
+        let mut continues = !matches!(result, Stepped::Left(_));
+        if continues && ran_code && !self.refill_globals(compiled, scratch) {
+            // The globals are now ahead of native code: keep them, and do not carry on.
+            for (index, info) in compiled.slots.iter().enumerate().take(64) {
+                if matches!(info.slot, SlotRef::Global(_)) {
+                    scratch[Compiled::KEEP] |= 1 << index;
+                }
+            }
+            continues = false;
+        }
+        match result {
+            Stepped::Left(outcome) => {
+                self.jit.expanded = layout && !matches!(outcome, Outcome::Resume(_));
+                self.jit.outcome = Some(outcome);
+                SITE_LEFT
+            }
+            Stepped::Truth(truth) if !continues => {
+                let ip = self.finish_jump(compiled, site, scratch, truth);
+                self.jit.outcome = Some(Outcome::Resume(ip));
+                SITE_LEFT
+            }
+            Stepped::Exhausted(target) if !continues => {
+                self.jit.outcome = Some(Outcome::Resume(target));
+                SITE_LEFT
+            }
+            Stepped::Done if !continues => {
+                self.jit.outcome = Some(Outcome::Resume(self.current_frame.ip));
+                SITE_LEFT
+            }
+            Stepped::Done => {
+                if mutates || ran_code {
+                    self.refresh_scratch(compiled, scratch);
+                }
+                SITE_DONE
+            }
+            Stepped::Truth(truth) => {
+                scratch[Compiled::EXIT_STACK] = i64::from(truth);
+                if ran_code {
+                    self.refresh_scratch(compiled, scratch);
+                }
+                SITE_DONE
+            }
+            Stepped::Exhausted(_) => {
+                self.refresh_scratch(compiled, scratch);
+                SITE_EXHAUSTED
+            }
+        }
+    }
+
+    /// Moves the results a site wants unboxed from the stack to the scratch words. If one
+    /// has another type they all stay on the stack and the frame resumes after the instruction.
+    fn typed_results(&mut self, site: &Site, scratch: &mut [i64]) -> Stepped {
+        if site.results.iter().all(Option::is_none) {
+            return Stepped::Done;
+        }
+        let leave = Stepped::Left(Outcome::Resume(self.current_frame.ip));
+        let Some(start) = self.stack.len().checked_sub(site.results.len()) else {
+            return leave;
+        };
+        let typed = |index: usize| site.results[index].map(|ty| (index, ty));
+        if (0..site.results.len())
+            .filter_map(typed)
+            .any(|(index, ty)| self.native_type(&self.stack[start + index]) != Some(ty))
+        {
+            return leave;
+        }
+        for (index, ty) in (0..site.results.len()).filter_map(typed) {
+            // Fails only when the arena cannot pin or copy a string.
+            if self.write_native(&self.stack[start + index], scratch) != type_tag(ty) {
+                return leave;
+            }
+            let word = Compiled::EXIT_STACK + 2 * index;
+            scratch[word] = scratch[Compiled::TEMP];
+            scratch[word + 1] = scratch[Compiled::TEMP_LEN];
+        }
+        // Move the results that stay down, in order, then drop the unboxed ones above them.
+        let mut kept = start;
+        for (index, result) in site.results.iter().enumerate() {
+            if result.is_none() {
+                self.stack.swap(kept, start + index);
+                kept += 1;
+            }
+        }
+        for value in self.stack.drain(kept..) {
+            value.drop_with(self.heap);
+        }
+        Stepped::Done
+    }
+
+    /// Whether the site calls a builtin that reads the frame's variables, which native code
+    /// holds in registers: `locals()`, `eval()` or `exec()`.
+    fn reads_namespace(&self, site: &Site) -> bool {
+        let reads = |builtin| {
+            matches!(
+                builtin,
+                BuiltinsFunctions::Locals | BuiltinsFunctions::Eval | BuiltinsFunctions::Exec
+            )
+        };
+        let bytecode = self.current_frame.bytecode;
+        match Opcode::from_repr(bytecode[site.ip]) {
+            Some(Opcode::CallBuiltinFunction) => BuiltinsFunctions::from_repr(bytecode[site.ip + 1]).is_some_and(reads),
+            Some(Opcode::CallFunction | Opcode::CallFunctionKw) => {
+                let on_stack = site
+                    .operands
+                    .iter()
+                    .filter(|shape| matches!(shape, Materialize::OnStack))
+                    .count();
+                let callee = match site.operands.first() {
+                    Some(Materialize::OnStack) => self.stack.get(self.stack.len() - on_stack),
+                    Some(Materialize::Global(slot)) => self.globals.get(usize::from(*slot)),
+                    Some(Materialize::Slot(slot)) => self.slot_value(*slot),
+                    _ => None,
+                };
+                matches!(callee, Some(Value::Builtin(Builtins::Function(builtin))) if reads(*builtin))
+            }
+            _ => false,
+        }
+    }
+
+    /// Puts the operands of a step on the stack in the interpreter's order: the ones already
+    /// there stay, the rest are built from the scratch words. With `layout`, the stack below
+    /// them gets the interpreter's shape first.
+    fn push_operands(&mut self, compiled: &Compiled, site: &Site, scratch: &[i64], layout: bool) {
+        let on_stack = site
+            .operands
+            .iter()
+            .filter(|shape| matches!(shape, Materialize::OnStack))
+            .count();
+        let below_ready = !layout || site.below.iter().all(|shape| matches!(shape, Materialize::OnStack));
+        if on_stack == site.operands.len() && below_ready {
+            return;
+        }
+        // Operands already on the stack below every other operand can stay where they are.
+        let settled = if below_ready {
+            site.operands
+                .iter()
+                .take_while(|shape| matches!(shape, Materialize::OnStack))
+                .count()
+        } else {
+            0
+        };
+        let mut words = scratch[Compiled::EXIT_STACK..].iter().copied();
+        let simple = |shape: &Materialize| !matches!(shape, Materialize::Method(_) | Materialize::StrsIter);
+        if below_ready && site.operands.iter().all(simple) {
+            // Build the rest above the ones on the stack, then move each down to its place.
+            let first = self.stack.len() - (on_stack - settled);
+            for (at, shape) in (first..).zip(&site.operands[settled..]) {
+                if !matches!(shape, Materialize::OnStack) {
+                    let value = self.materialize(compiled, scratch, shape, &mut words);
+                    self.push(value);
+                    let top = self.stack.len() - 1;
+                    self.stack[at..=top].rotate_right(1);
+                }
+            }
+            return;
+        }
+        let at = self.stack.len() - (on_stack - settled);
+        let taken: SmallVec<[Value; 8]> = self.stack.drain(at..).collect();
+        let mut taken = taken.into_iter();
+        if layout {
+            self.expand(&site.below);
+        }
+        for shape in &site.operands[settled..] {
+            if matches!(shape, Materialize::OnStack) {
+                if let Some(value) = taken.next() {
+                    self.push(value);
+                }
+            } else {
+                let value = self.materialize(compiled, scratch, shape, &mut words);
+                self.push_shape(value, shape);
+            }
+        }
+    }
+
+    /// Gives the stack above the native frame's entry length one entry per value of `below`,
+    /// as the interpreter has: `Undefined` stands in for each value native code still holds.
+    /// A frame pushed above them then has the stack it expects.
+    fn expand(&mut self, below: &[Materialize]) {
+        if below.iter().all(|shape| matches!(shape, Materialize::OnStack)) {
+            return;
+        }
+        let existing: SmallVec<[Value; 8]> = self.stack.drain(self.jit.bottom..).collect();
+        let mut existing = existing.into_iter();
+        for shape in below {
+            let value = match shape {
+                Materialize::OnStack => existing.next().unwrap_or(Value::Undefined),
+                _ => Value::Undefined,
+            };
+            self.push(value);
+        }
+        self.stack.extend(existing);
+    }
+
+    /// Undoes [`Self::expand`], keeping what is above the entries of `below`.
+    fn compact(&mut self, below: &[Materialize]) {
+        if below.iter().all(|shape| matches!(shape, Materialize::OnStack)) {
+            return;
+        }
+        let entries: SmallVec<[Value; 8]> = self.stack.drain(self.jit.bottom..).collect();
+        for (index, value) in entries.into_iter().enumerate() {
+            if below
+                .get(index)
+                .is_none_or(|shape| matches!(shape, Materialize::OnStack))
+            {
+                self.push(value);
+            }
+        }
+    }
+
+    /// [`Action::ForIter`]: advances the iterator on top of the stack as `ForIter` does.
+    fn site_for_iter(&mut self, ip: usize) -> RunResult<Stepped> {
+        self.instruction_ip = ip;
+        self.current_frame.ip = ip + 1;
+        let offset = self.current_frame.fetch_i16();
+        let Value::Ref(heap_id) = *self.peek() else {
+            return Err(RunError::internal("ForIter: expected iterator ref on stack"));
+        };
+        let stack_base = self.stack.len();
+        // Bound first: the iterator's reader must be released before an arm drops the iterator.
+        let result = PyValue::from_heap(heap_id, self.heap).py_next(self);
+        match result {
+            Ok(Some(CallResult::Value(item))) => {
+                self.push(item);
+                Ok(Stepped::Done)
+            }
+            Ok(Some(call)) => {
+                let result = self.catch_deferred_iteration(call, stack_base)?;
+                Ok(self.stepped(result))
+            }
+            Err(error) if !error.is_stop_iteration() => Err(error),
+            Ok(None) | Err(_) => {
+                self.pop().drop_with(self);
+                let target = self
+                    .current_frame
+                    .ip
+                    .checked_add_signed(offset.into())
+                    .expect("jump resulted in negative or overflowing IP");
+                Ok(Stepped::Exhausted(target))
+            }
+        }
+    }
+
+    /// [`Action::Truth`]: the truth of the operand, as a conditional jump computes it.
+    fn site_truth(&mut self, compiled: &Compiled, site: &Site, ptr: *mut i64, keep: bool) -> RunResult<Stepped> {
+        self.instruction_ip = site.ip;
+        let truth = if matches!(site.operands.first(), Some(Materialize::OnStack)) {
+            let truth = self.peek_truth_sync()?;
+            if !keep {
+                self.pop().drop_with(self);
+            }
+            truth
+        } else {
+            // SAFETY: as in `site`; the words are not used once the value is built.
+            let (_, scratch) = unsafe { unit(ptr) };
+            let this = self;
+            let value = this.site_operand(compiled, site, scratch);
+            defer_drop!(value, this);
+            value.py_bool_sync(this)?
+        };
+        Ok(Stepped::Truth(truth))
+    }
+
+    /// Completes the conditional jump of an [`Action::Truth`] site that native code cannot
+    /// carry on from, returning where the frame resumes.
+    fn finish_jump(&mut self, compiled: &Compiled, site: &Site, scratch: &[i64], truth: bool) -> usize {
+        self.current_frame.ip = site.ip + 1;
+        let offset = self.current_frame.fetch_i16();
+        let opcode = Opcode::from_repr(self.current_frame.bytecode[site.ip]);
+        let jump = truth == matches!(opcode, Some(Opcode::JumpIfTrue | Opcode::JumpIfTrueOrPop));
+        let on_stack = matches!(site.operands.first(), Some(Materialize::OnStack));
+        let stays = jump && matches!(opcode, Some(Opcode::JumpIfTrueOrPop | Opcode::JumpIfFalseOrPop));
+        match (on_stack, stays) {
+            // `site_truth` left it there only for the `OrPop` forms.
+            (true, false) if matches!(site.action, Action::Truth { keep: true }) => self.pop().drop_with(self),
+            (false, true) => {
+                let value = self.site_operand(compiled, site, scratch);
+                self.push(value);
+            }
+            _ => {}
+        }
+        if jump {
+            self.current_frame
+                .ip
+                .checked_add_signed(offset.into())
+                .expect("jump resulted in negative or overflowing IP")
+        } else {
+            self.current_frame.ip
+        }
+    }
+
+    /// What native code does about the result of a call the interpreter would dispatch on.
+    fn stepped(&mut self, result: CallResult) -> Stepped {
+        match result {
+            CallResult::Value(value) => {
+                self.push(value);
+                Stepped::Done
+            }
+            CallResult::FramePushed | CallResult::CallerRestored => Stepped::Left(Outcome::Transferred),
+            other => Stepped::Left(Outcome::Suspend(Box::new(other))),
+        }
+    }
+
+    /// Runs the instruction at `ip` on the operands on the stack, as the dispatch loop does.
+    ///
+    /// Each arm repeats the loop's own, for the instructions `step_effect` lists.
+    fn step(&mut self, ip: usize) -> RunResult<Stepped> {
+        self.instruction_ip = ip;
+        self.current_frame.ip = ip + 1;
+        let opcode = Opcode::from_repr(self.current_frame.bytecode[ip]).expect("invalid opcode in bytecode");
+        let call = match opcode {
+            Opcode::Pop => {
+                self.pop().drop_with(self);
+                return Ok(Stepped::Done);
+            }
+            Opcode::Dup => {
+                let value = self.peek().clone_with_heap(self.heap);
+                self.push(value);
+                return Ok(Stepped::Done);
+            }
+            Opcode::Dup2 => {
+                let len = self.stack.len();
+                let first = self.stack[len - 2].clone_with_heap(self.heap);
+                let second = self.stack[len - 1].clone_with_heap(self.heap);
+                self.push(first);
+                self.push(second);
+                return Ok(Stepped::Done);
+            }
+            Opcode::Rot2 => {
+                let len = self.stack.len();
+                self.stack.swap(len - 1, len - 2);
+                return Ok(Stepped::Done);
+            }
+            Opcode::Rot3 => {
+                let len = self.stack.len();
+                self.stack[len - 3..].rotate_right(1);
+                return Ok(Stepped::Done);
+            }
+            Opcode::BinaryAdd => self.binary_add().map(|()| None),
+            Opcode::BinarySub => self.binary_sub().map(|()| None),
+            Opcode::BinaryMul => self.binary_mult().map(|()| None),
+            Opcode::BinaryDiv | Opcode::InplaceDiv => self.binary_div().map(|()| None),
+            Opcode::BinaryFloorDiv | Opcode::InplaceFloorDiv => self.binary_floordiv().map(|()| None),
+            Opcode::BinaryMod | Opcode::InplaceMod => self.binary_mod().map(|()| None),
+            Opcode::BinaryPow | Opcode::InplacePow => self.binary_pow().map(|()| None),
+            Opcode::BinaryAnd => self.binary_and().map(|()| None),
+            Opcode::BinaryOr => self.binary_or().map(|()| None),
+            Opcode::BinaryXor => self.binary_xor().map(|()| None),
+            Opcode::BinaryLShift | Opcode::InplaceLShift => self.binary_lshift().map(|()| None),
+            Opcode::BinaryRShift | Opcode::InplaceRShift => self.binary_rshift().map(|()| None),
+            Opcode::BinaryMatMul => self.binary_matmul().map(|()| None),
+            Opcode::InplaceAdd => self.inplace_add().map(|()| None),
+            Opcode::InplaceSub => self.inplace_sub().map(|()| None),
+            Opcode::InplaceMul => self.inplace_mult().map(|()| None),
+            Opcode::InplaceAnd => self.inplace_and().map(|()| None),
+            Opcode::InplaceOr => self.inplace_or().map(|()| None),
+            Opcode::InplaceXor => self.inplace_xor().map(|()| None),
+            Opcode::CompareEq => self.compare_eq().map(|()| None),
+            Opcode::CompareNe => self.compare_ne().map(Some),
+            Opcode::CompareLt => self.compare_lt().map(|()| None),
+            Opcode::CompareLe => self.compare_le().map(|()| None),
+            Opcode::CompareGt => self.compare_gt().map(|()| None),
+            Opcode::CompareGe => self.compare_ge().map(|()| None),
+            Opcode::CompareIs => self.compare_is().map(|()| None),
+            Opcode::CompareIsNot => self.compare_is_not().map(|()| None),
+            Opcode::CompareIn => self.compare_membership(false).map(Some),
+            Opcode::CompareNotIn => self.compare_membership(true).map(Some),
+            Opcode::ToBool => {
+                let value = self.pop();
+                let result = value.py_bool(self);
+                value.drop_with(self);
+                result.map(Some)
+            }
+            Opcode::UnaryNot => {
+                let value = self.peek_truth_sync()?;
+                self.pop().drop_with(self);
+                self.push(Value::Bool(!value));
+                Ok(None)
+            }
+            Opcode::UnaryNeg => self.unary_neg().map(|()| None),
+            Opcode::UnaryPos => self.unary_pos().map(|()| None),
+            Opcode::UnaryInvert => self.unary_invert().map(|()| None),
+            Opcode::BuildList => {
+                let count = usize::from(self.current_frame.fetch_u16());
+                self.build_list(count);
+                Ok(None)
+            }
+            Opcode::BuildTuple => {
+                let count = usize::from(self.current_frame.fetch_u16());
+                self.build_tuple(count);
+                Ok(None)
+            }
+            Opcode::BuildDict => {
+                let count = usize::from(self.current_frame.fetch_u16());
+                self.build_dict(count).map(|()| None)
+            }
+            Opcode::BuildSet => {
+                let count = usize::from(self.current_frame.fetch_u16());
+                self.build_set(count).map(|()| None)
+            }
+            Opcode::FormatValue => {
+                let flags = self.current_frame.fetch_u8();
+                self.format_value(flags).map(|()| None)
+            }
+            Opcode::BuildFString => {
+                let count = usize::from(self.current_frame.fetch_u16());
+                self.build_fstring(count).map(|()| None)
+            }
+            Opcode::BuildSlice => self.build_slice().map(|()| None),
+            Opcode::ListAppend => {
+                let depth = usize::from(self.current_frame.fetch_u8());
+                self.list_append(depth).map(|()| None)
+            }
+            Opcode::SetAdd => {
+                let depth = usize::from(self.current_frame.fetch_u8());
+                self.set_add(depth).map(|()| None)
+            }
+            Opcode::DictSetItem => {
+                let depth = usize::from(self.current_frame.fetch_u8());
+                self.dict_set_item(depth).map(|()| None)
+            }
+            Opcode::BinarySubscr => {
+                let index = self.pop();
+                let obj = self.pop();
+                let result = obj.py_getitem(&index, self);
+                obj.drop_with(self);
+                index.drop_with(self);
+                result.map(|value| Some(CallResult::Value(value)))
+            }
+            Opcode::StoreSubscr => {
+                let index = self.pop();
+                let mut obj = self.pop();
+                let value = self.pop();
+                let result = obj.py_setitem(index, value, self);
+                obj.drop_with(self);
+                result.map(|()| None)
+            }
+            Opcode::DeleteSubscr => {
+                let index = self.pop();
+                let obj = self.pop();
+                let result = obj.py_delitem(index, self);
+                obj.drop_with(self);
+                result.map(|()| None)
+            }
+            Opcode::UnpackSequence => {
+                let count = usize::from(self.current_frame.fetch_u8());
+                self.unpack_sequence(count).map(|()| None)
+            }
+            Opcode::UnpackEx => {
+                let (before, after) = self.current_frame.fetch_u8_u8();
+                self.unpack_ex(usize::from(before), usize::from(after)).map(|()| None)
+            }
+            Opcode::GetIter => {
+                let value = self.pop();
+                value.into_py_iter(self).map(Some)
+            }
+            Opcode::PrepareCallAttr => {
+                let name = StringId::from_index(self.current_frame.fetch_u16());
+                if self.try_prepare_call_attr(name) {
+                    Ok(None)
+                } else {
+                    self.prepare_dynamic_call_attr(name).map(Some)
+                }
+            }
+            Opcode::LoadAttr => {
+                let name = StringId::from_index(self.current_frame.fetch_u16());
+                self.load_attr(name).map(Some)
+            }
+            Opcode::StoreAttr => {
+                let name = StringId::from_index(self.current_frame.fetch_u16());
+                return match self.store_attr(name)? {
+                    CallResult::Value(value) => {
+                        value.drop_with(self);
+                        Ok(Stepped::Done)
+                    }
+                    CallResult::FramePushed => {
+                        self.current_frame_mut().result = FrameResult::Discard;
+                        Ok(Stepped::Left(Outcome::Transferred))
+                    }
+                    other => Err(self.unsupported_call_result(other)),
+                };
+            }
+            Opcode::LoadGlobalCallable => {
+                let (slot, name) = self.current_frame.fetch_u16_u16();
+                self.load_global_callable(slot, StringId::from_index(name))
+                    .map(|()| None)
+            }
+            Opcode::CallFunction => {
+                let args = usize::from(self.current_frame.fetch_u8());
+                self.exec_call_function(args).map(Some)
+            }
+            Opcode::CallBuiltinFunction => {
+                let (builtin, args) = self.current_frame.fetch_u8_u8();
+                self.exec_call_builtin_function(builtin, usize::from(args)).map(Some)
+            }
+            Opcode::CallBuiltinType => {
+                let (type_id, args) = self.current_frame.fetch_u8_u8();
+                self.exec_call_builtin_type(type_id, usize::from(args)).map(Some)
+            }
+            Opcode::CallFunctionKw => {
+                let (pos, kw) = self.current_frame.fetch_u8_u8();
+                self.exec_call_function_kw(usize::from(pos), usize::from(kw)).map(Some)
+            }
+            Opcode::CallAttr => {
+                let (name, args) = self.current_frame.fetch_u16_u8();
+                self.exec_call_attr(StringId::from_index(name), usize::from(args))
+                    .map(Some)
+            }
+            Opcode::CallAttrKw | Opcode::CallPreparedAttr => {
+                let (name, pos, kw) = self.current_frame.fetch_u16_u8_u8();
+                self.exec_call_attr_kw(
+                    StringId::from_index(name),
+                    usize::from(pos),
+                    usize::from(kw),
+                    opcode == Opcode::CallPreparedAttr,
+                )
+                .map(Some)
+            }
+            _ => {
+                return Err(RunError::internal(
+                    "jit: a site for an instruction that cannot be stepped",
+                ));
+            }
+        };
+        Ok(match call? {
+            Some(result) => self.stepped(result),
+            None => Stepped::Done,
+        })
     }
 }

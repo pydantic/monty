@@ -11,22 +11,54 @@ use crate::{
 
 impl VM<'_> {
     /// Unary minus (`-x`).
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn unary_neg(&mut self) -> Result<(), RunError> {
         self.unary_op(PyTrait::py_neg_impl, "-")
     }
 
     /// Unary plus (`+x`) — an identity for numbers, but not for `bool`
     /// (`+True` is `1`) or a `Counter` (which drops its non-positive counts).
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn unary_pos(&mut self) -> Result<(), RunError> {
         self.unary_op(PyTrait::py_pos_impl, "+")
     }
 
     /// Bitwise inversion (`~x`).
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn unary_invert(&mut self) -> Result<(), RunError> {
         self.unary_op(PyTrait::py_invert_impl, "~")
     }
 
     /// Binary addition.
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn binary_add(&mut self) -> Result<(), RunError> {
         if self.binary_numeric(i64::checked_add, |lhs, rhs| lhs + rhs, |lhs, rhs| lhs + rhs) {
             return Ok(());
@@ -36,6 +68,14 @@ impl VM<'_> {
     }
 
     /// Binary subtraction.
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn binary_sub(&mut self) -> Result<(), RunError> {
         if self.binary_numeric(i64::checked_sub, |lhs, rhs| lhs - rhs, |lhs, rhs| lhs - rhs) {
             return Ok(());
@@ -45,6 +85,14 @@ impl VM<'_> {
     }
 
     /// Binary multiplication.
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn binary_mult(&mut self) -> Result<(), RunError> {
         if self.binary_numeric(i64::checked_mul, |lhs, rhs| lhs * rhs, |lhs, rhs| lhs * rhs) {
             return Ok(());
@@ -54,6 +102,14 @@ impl VM<'_> {
     }
 
     /// Tries in-place multiplication, then binary fallback; reflected results may replace the operand.
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn inplace_mult(&mut self) -> Result<(), RunError> {
         self.inplace_op(PyTrait::py_imul_impl, |lhs, rhs, vm| lhs.py_mul(rhs, vm))
     }
@@ -106,21 +162,53 @@ impl VM<'_> {
     }
 
     /// Binary `&`.
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn binary_and(&mut self) -> Result<(), RunError> {
         self.binary_op(|lhs, rhs, vm| lhs.py_and(rhs, vm))
     }
 
     /// Binary `|`.
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn binary_or(&mut self) -> Result<(), RunError> {
         self.binary_op(|lhs, rhs, vm| lhs.py_or(rhs, vm))
     }
 
     /// Binary `^`.
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn binary_xor(&mut self) -> Result<(), RunError> {
         self.binary_op(|lhs, rhs, vm| lhs.py_xor(rhs, vm))
     }
 
     /// Set symmetric difference mutates the left operand before binary fallback.
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn inplace_xor(&mut self) -> Result<(), RunError> {
         self.inplace_op(PyTrait::py_ixor_impl, |lhs, rhs, vm| lhs.py_xor(rhs, vm))
     }
@@ -141,6 +229,14 @@ impl VM<'_> {
     /// mutate through `py_iadd_impl` and keep their identity, so an alias sees
     /// the update; immutable ones fall back to ordinary addition. Uses lazy type
     /// capture: only calls `py_type()` in error paths.
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn inplace_add(&mut self) -> Result<(), RunError> {
         if self.binary_numeric(i64::checked_add, |lhs, rhs| lhs + rhs, |lhs, rhs| lhs + rhs) {
             return Ok(());
@@ -162,6 +258,14 @@ impl VM<'_> {
     }
 
     /// `-=` — an in-place mutation (a `Counter` subtracts counts), or binary `-`.
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn inplace_sub(&mut self) -> Result<(), RunError> {
         if self.binary_numeric(i64::checked_sub, |lhs, rhs| lhs - rhs, |lhs, rhs| lhs - rhs) {
             return Ok(());
@@ -171,16 +275,40 @@ impl VM<'_> {
     }
 
     /// `&=` — an in-place mutation (a `Counter` intersects counts), or binary `&`.
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn inplace_and(&mut self) -> Result<(), RunError> {
         self.inplace_op(PyTrait::py_iand_impl, |lhs, rhs, vm| lhs.py_and(rhs, vm))
     }
 
     /// `|=` — an in-place mutation (a `Counter` unions counts), or binary `|`.
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn inplace_or(&mut self) -> Result<(), RunError> {
         self.inplace_op(PyTrait::py_ior_impl, |lhs, rhs, vm| lhs.py_or(rhs, vm))
     }
 
     /// Binary matrix multiplication (`@` operator).
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn binary_matmul(&mut self) -> Result<(), RunError> {
         self.binary_op(|lhs, rhs, vm| lhs.py_matmul(rhs, vm))
     }

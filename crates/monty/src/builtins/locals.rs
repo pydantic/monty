@@ -10,5 +10,7 @@ use crate::{args::ArgValues, bytecode::VM, exception_private::RunResult, value::
 /// the namespace dict the snippet runs in. See `limitations/eval_exec.md`.
 pub fn builtin_locals(vm: &mut VM<'_>, args: ArgValues) -> RunResult<Value> {
     args.check_zero_args("locals", vm.heap)?;
+    #[cfg(feature = "jit")]
+    vm.jit_sync_globals();
     vm.locals_dict()
 }

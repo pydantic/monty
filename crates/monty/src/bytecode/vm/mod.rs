@@ -835,6 +835,11 @@ pub struct VM<'h> {
     /// Wraps every 256 instructions across nested `run()` calls. Not snapshotted.
     dispatch_countdown: u8,
 
+    /// The native call in progress, if any. Not snapshotted: native code never suspends.
+    /// Boxed so that the fields the dispatch loop uses keep their places.
+    #[cfg(feature = "jit")]
+    jit: Box<jit::JitState<'h>>,
+
     /// Scheduler for task management and call ID allocation.
     ///
     /// Always present — owns `next_call_id` (used by both sync and async paths)
@@ -952,6 +957,8 @@ impl<'h> VM<'h> {
             exception_stack: Vec::new(),
             instruction_ip: 0,
             dispatch_countdown: 0,
+            #[cfg(feature = "jit")]
+            jit: Box::default(),
             scheduler: Scheduler::new(),
             ext_function_load_ip: None, // Set by LoadGlobalCallable
             module_code: &program.module_code,
@@ -1034,6 +1041,8 @@ impl<'h> VM<'h> {
             exception_stack: snapshot.exception_stack,
             instruction_ip: snapshot.instruction_ip,
             dispatch_countdown: 0,
+            #[cfg(feature = "jit")]
+            jit: Box::default(),
             scheduler: snapshot.scheduler,
             module_code: &program.module_code,
             ext_function_load_ip: None,
@@ -2163,7 +2172,13 @@ impl<'h> VM<'h> {
                 Opcode::TryNative => {
                     let index = self.current_frame.fetch_u16();
                     #[cfg(feature = "jit")]
-                    self.try_native(index);
+                    if self.try_native(index) {
+                        match self.native_left() {
+                            Ok(None) => {}
+                            Ok(Some(exit)) => return Ok(exit),
+                            Err(error) => catch!(self, error),
+                        }
+                    }
                     #[cfg(not(feature = "jit"))]
                     let _ = index;
                 }
@@ -2632,6 +2647,9 @@ impl<'h> VM<'h> {
 
     /// Installs a frame after any required recursion reservation.
     fn push_admitted_frame(&mut self, frame: CallFrame<'h>) {
+        // Code about to run may read globals whose values native code still holds.
+        #[cfg(feature = "jit")]
+        self.jit_sync_globals();
         let caller = mem::replace(&mut self.current_frame, frame);
         self.suspended_frames.push(caller);
     }
