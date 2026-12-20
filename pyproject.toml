@@ -227,6 +227,9 @@ exclude = [
     "crates/monty/test_cases/try_finally__control_flow.py",
     # basedpyright does not yet parse the Python 3.15 `lazy` keyword
     "crates/monty/test_cases/import__lazy.py",
+    # adds to a call result that is `int | None` by inference and never `None` at
+    # runtime, the case the JIT compiles for the observed type
+    "crates/monty/test_cases/jit__functions.py",
     # `import *` in a function is the SyntaxError under test
     "crates/monty/test_cases/import__star_function.py",
     # break/continue outside loop tests intentionally test error handling
