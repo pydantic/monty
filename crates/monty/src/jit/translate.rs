@@ -22,7 +22,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    mem,
+    env, mem,
     rc::Rc,
     slice, str,
     sync::OnceLock,
@@ -45,7 +45,7 @@ use monty_types::{BuiltinsFunctions, ResourceTracker};
 
 use super::{POLL_INTERVAL, SlotRef, Ty};
 use crate::{
-    bytecode::{Code, Opcode},
+    bytecode::{Code, FORMAT_VALUE_HAS_SPEC, Opcode},
     function::ExactPositionalCall,
     heap::HeapId,
     intern::{CompileInterns, FunctionId, Interns, StaticStrings, StringId},
@@ -99,7 +99,9 @@ pub(crate) enum Observed {
     List(Option<Ty>),
     /// A dict, with the type of its first value if native code can hold that.
     Dict(Option<Ty>),
-    /// Unassigned, or a value native code has no representation for.
+    /// Any other assigned value, which native code only holds as an object.
+    Object,
+    /// Unassigned.
     Other,
 }
 
@@ -121,6 +123,9 @@ pub(crate) enum SlotKind {
     /// Must hold a dict. Its scratch words are the address of the `Dict` and its length. Native
     /// code reads it through helpers, and a region may store entries the same way.
     Dict,
+    /// Holds any assigned value, which stays in the frame: native code reads and writes it
+    /// through the VM's [`Site`] helper.
+    Obj,
 }
 
 /// The iterator on top of the operand stack when a `for` loop is entered.
@@ -184,7 +189,73 @@ pub(crate) enum Materialize {
     Strs,
     /// As `Strs`, for the rest of a list being iterated: the VM pushes an iterator over it.
     StrsIter,
+    /// A value a [`Site`] left on the interpreter's stack, in the same order as here.
+    OnStack,
 }
+
+/// What the VM does for native code at a [`Site`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Action {
+    /// Runs the bytecode instruction at the site's offset on the operands. `layout` is set
+    /// when the instruction may push a frame or address the stack by depth, so the stack
+    /// below the operands must have the interpreter's layout. `mutates` is set when it can
+    /// change a list or dict without running Python code.
+    Step { layout: bool, mutates: bool },
+    /// Advances the iterator on top of the stack as `ForIter` does.
+    ForIter,
+    /// The truth of the operand, in `TEMP`; with `keep` an operand on the stack stays there.
+    Truth { keep: bool },
+    /// Moves the operand to `TEMP` if it has the type of the one result, else refuses.
+    Unbox,
+    /// Stores the operand in this entry of the unit's slots.
+    Store(usize),
+    /// Puts the operand on the stack below this many values already there.
+    Pin(usize),
+    /// Discards the operand.
+    Drop,
+}
+
+/// A place where native code calls the VM to work on values it cannot hold unboxed.
+///
+/// Native code writes the words of `operands` from [`Compiled::EXIT_STACK`], as for an exit,
+/// and calls [`Helpers::site`]. The result says how the site ended, see the `SITE_*` constants.
+#[derive(Debug, Clone)]
+pub(crate) struct Site {
+    /// Offset of the instruction being translated.
+    pub ip: usize,
+    pub action: Action,
+    /// The operand-stack entries the action consumes, bottom first.
+    pub operands: Vec<Materialize>,
+    /// The entries below them, bottom first, without the region's own iterator.
+    pub below: Vec<Materialize>,
+    /// What the action leaves, bottom first. `None` stays on the interpreter's stack. A value
+    /// of the given type goes to the two words of its index from [`Compiled::EXIT_STACK`];
+    /// when one has another type they all stay on the stack and native code leaves.
+    pub results: Vec<Option<Ty>>,
+}
+
+/// How many instructions of native work a region needs for each of its sites. Measured on
+/// `pyperformance_nbody`: a site takes about as long as 3.6 interpreted instructions and
+/// replaces one or two, while a native operation replaces two or three.
+/// `MONTY_JIT_SITE_COST` overrides it; 0 compiles every loop, to test the sites.
+fn site_cost() -> usize {
+    static COST: OnceLock<usize> = OnceLock::new();
+    *COST.get_or_init(|| {
+        env::var("MONTY_JIT_SITE_COST")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(2)
+    })
+}
+
+/// The site finished and native code carries on.
+pub(crate) const SITE_DONE: i64 = 0;
+/// Nothing changed and the interpreter must run the instruction.
+pub(crate) const SITE_REFUSED: i64 = 2;
+/// The VM recorded how to continue; native code leaves with the stack below the operands.
+pub(crate) const SITE_LEFT: i64 = 3;
+/// `ForIter` found its iterator exhausted and popped it.
+pub(crate) const SITE_EXHAUSTED: i64 = 4;
 
 /// Where native code leaves and what the VM must push before resuming there.
 #[derive(Debug, Clone)]
@@ -232,6 +303,8 @@ pub(crate) struct Helpers {
     pub dict_lookup: extern "C" fn(*mut i64, i64, i64, i64, i64) -> i64,
     /// `(scratch, slot, key tag, bits, len, value tag, bits, len) -> status`: `dict[key] = value`.
     pub dict_store: extern "C" fn(*mut i64, i64, i64, i64, i64, i64, i64, i64) -> i64,
+    /// `(scratch, site) -> SITE_*`: performs [`Compiled::sites`]`[site]`.
+    pub site: extern "C" fn(*mut i64, i64) -> i64,
 }
 
 /// Most bytes one native call may hold in strings and string lists it built.
@@ -253,6 +326,8 @@ pub(crate) struct Arena {
     indexed: usize,
     /// Values a helper replaced, kept alive because native code may hold their bytes.
     replaced: Vec<Value>,
+    /// Whether the VM keeps each heap string it lends alive, see [`Self::new`].
+    pins: bool,
 }
 
 impl Arena {
@@ -276,7 +351,26 @@ impl Arena {
 
     /// Keeps a value a helper took out of a container alive until the VM drops it.
     pub(crate) fn keep(&mut self, value: Value) {
+        self.bytes += size_of::<Value>();
         self.replaced.push(value);
+    }
+
+    /// An arena for one native call. With `pins`, the VM keeps every heap string it lends
+    /// alive until the call ends, for units whose sites can free them.
+    pub(crate) fn new(pins: bool) -> Self {
+        Self {
+            pins,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn pins(&self) -> bool {
+        self.pins
+    }
+
+    /// Whether the arena may still [`Self::keep`] a value by choice.
+    pub(crate) fn has_room(&self) -> bool {
+        self.bytes < ARENA_LIMIT
     }
 
     /// The values [`Self::keep`] holds, for the VM to drop once native code has returned.
@@ -335,6 +429,10 @@ pub(crate) struct Compiled {
     func: unsafe extern "C" fn(*mut i64) -> i64,
     pub slots: Vec<SlotInfo>,
     pub exits: Vec<Exit>,
+    pub sites: Vec<Site>,
+    /// Indexes of the slots holding a list, tuple or dict, whose words the VM rewrites after
+    /// anything that may have changed one.
+    pub containers: Vec<usize>,
     /// What the region's `for` iterates, which says how the VM fills the `ITER_*` words:
     /// for a sequence they are the index, the item count and the address of the items.
     pub iterator: Iterating,
@@ -384,7 +482,9 @@ impl Compiled {
     pub(crate) const UNIT: usize = 10;
     /// Address of the [`Arena`] holding strings native code built.
     pub(crate) const ARENA: usize = 11;
-    pub(crate) const EXIT_STACK: usize = 12;
+    /// Bit per slot the VM already holds the current value of: an exit must not write it back.
+    pub(crate) const KEEP: usize = 12;
+    pub(crate) const EXIT_STACK: usize = 13;
     pub(crate) const EXIT_WORDS: usize = 24;
     pub(crate) const SLOTS: usize = Self::EXIT_STACK + Self::EXIT_WORDS;
     /// The exit a function entry takes when its body bailed, having changed nothing.
@@ -678,7 +778,7 @@ fn host_isa() -> Result<OwnedTargetIsa, Reject> {
 /// header made of instructions the translator knows, a function a call or a loop.
 pub(crate) fn worth_compiling(code: &Code, interns: &Interns, header: usize, kind: Kind) -> bool {
     Cfg::discover(Bytecode::of(code, interns), header, None).is_ok_and(|cfg| match kind {
-        Kind::Loop => cfg.loops_to_header,
+        Kind::Loop => cfg.loops_to_header && cfg.work,
         Kind::Function(_) => cfg.calls_or_loops,
     })
 }
@@ -691,7 +791,7 @@ pub(crate) fn loop_can_run_natively(bytes: &[u8], constants: &[Value], names: &d
         constants,
         names,
     };
-    Cfg::discover(code, header, Some(bytes.len())).is_ok_and(|cfg| cfg.loops_to_header)
+    Cfg::discover(code, header, Some(bytes.len())).is_ok_and(|cfg| cfg.loops_to_header && cfg.work)
 }
 
 /// Looks up the text of a string ID, in a finished intern table or one still compiling.
@@ -865,6 +965,10 @@ enum Ins {
     CallMethod(usize),
     /// `CallAttr`: the method name and how many positional arguments follow the receiver.
     CallAttr(StringId, usize),
+    /// A constant native code cannot hold unboxed.
+    Const(u16),
+    /// An instruction the VM runs for native code, see [`step_effect`].
+    Step,
     /// `int()` of the value on top of the stack.
     IntOf,
     /// `StoreSubscr`: the value, the container, then the key on top.
@@ -926,7 +1030,7 @@ fn decode(code: Bytecode<'_>, ip: usize) -> (Ins, usize) {
                 Value::Bool(value) => Ins::Bool(*value),
                 Value::None => Ins::None,
                 Value::InternString(_) | Value::InlineString(_) => Ins::Str(u16_at(ip + 1)),
-                _ => Ins::Unsupported,
+                _ => Ins::Const(u16_at(ip + 1)),
             };
             (ins, ip + 3)
         }
@@ -1006,11 +1110,177 @@ fn decode(code: Bytecode<'_>, ip: usize) -> (Ins, usize) {
             (ins, ip + 3)
         }
         Opcode::ForIter => (Ins::ForIter(target()), ip + 3),
-        _ => (Ins::Unsupported, ip),
+        _ => match step_effect(code, ip) {
+            Some(effect) => (Ins::Step, ip + effect.len),
+            None => (Ins::Unsupported, ip),
+        },
     }
 }
 
+impl Ins {
+    /// Whether native code may do this without the VM, which is what makes a loop worth
+    /// compiling: arithmetic, comparisons, subscripts and the calls it has its own code for.
+    fn is_work(self) -> bool {
+        matches!(
+            self,
+            Self::Binary(_)
+                | Self::Compare(_)
+                | Self::Subscript
+                | Self::StoreSubscript
+                | Self::Neg
+                | Self::Invert
+                | Self::Len
+                | Self::Ord
+                | Self::IntOf
+                | Self::Call(_)
+                | Self::CallMethod(_)
+                | Self::CallAttr(..)
+        )
+    }
+}
+
+/// How the instruction at `ip` changes the operand stack when the VM runs it for native code.
+#[derive(Debug, Clone, Copy)]
+#[expect(clippy::struct_excessive_bools, reason = "independent facts about one instruction")]
+struct Effect {
+    pops: usize,
+    pushes: usize,
+    /// It may push a frame, so the stack below its operands needs the interpreter's layout.
+    layout: bool,
+    /// It addresses the stack by depth, so values below its operands must really be there.
+    exact: bool,
+    /// Its one result is a bool unless a class says otherwise, so native code takes it unboxed.
+    truth: bool,
+    /// It can change a list or dict without running Python code.
+    mutates: bool,
+    /// Bytes the instruction takes.
+    len: usize,
+}
+
+/// The stack effect of an instruction a [`Site`] can run, `None` for any other.
+///
+/// This is every instruction whose handler works on the operand stack alone and either
+/// finishes, raises, or returns a `CallResult` the VM can act on after native code has left.
+fn step_effect(code: Bytecode<'_>, ip: usize) -> Option<Effect> {
+    let bytes = code.bytes;
+    let opcode = bytes.get(ip).and_then(|byte| Opcode::from_repr(*byte))?;
+    let u8_at = |at: usize| usize::from(bytes.get(at).copied().unwrap_or(0));
+    let u16_at = |at: usize| u8_at(at) | (u8_at(at + 1) << 8);
+    let effect = |pops: usize, pushes: usize, len: usize| Effect {
+        pops,
+        pushes,
+        layout: false,
+        exact: false,
+        truth: false,
+        mutates: false,
+        len,
+    };
+    let mutating = |pops: usize, pushes: usize, len: usize| Effect {
+        mutates: true,
+        ..effect(pops, pushes, len)
+    };
+    let call = |pops: usize, pushes: usize, len: usize| Effect {
+        layout: true,
+        ..mutating(pops, pushes, len)
+    };
+    let exact = |pops: usize, len: usize| Effect {
+        exact: true,
+        ..call(pops, 0, len)
+    };
+    Some(match opcode {
+        Opcode::Pop => effect(1, 0, 1),
+        Opcode::Dup => effect(1, 2, 1),
+        Opcode::Dup2 => effect(2, 4, 1),
+        Opcode::Rot2 => effect(2, 2, 1),
+        Opcode::Rot3 => effect(3, 3, 1),
+        Opcode::BinaryAdd
+        | Opcode::BinarySub
+        | Opcode::BinaryMul
+        | Opcode::BinaryDiv
+        | Opcode::BinaryFloorDiv
+        | Opcode::BinaryMod
+        | Opcode::BinaryPow
+        | Opcode::BinaryAnd
+        | Opcode::BinaryOr
+        | Opcode::BinaryXor
+        | Opcode::BinaryLShift
+        | Opcode::BinaryRShift
+        | Opcode::BinaryMatMul
+        | Opcode::BinarySubscr => effect(2, 1, 1),
+        Opcode::InplaceAdd
+        | Opcode::InplaceSub
+        | Opcode::InplaceMul
+        | Opcode::InplaceDiv
+        | Opcode::InplaceFloorDiv
+        | Opcode::InplaceMod
+        | Opcode::InplacePow
+        | Opcode::InplaceAnd
+        | Opcode::InplaceOr
+        | Opcode::InplaceXor
+        | Opcode::InplaceLShift
+        | Opcode::InplaceRShift => mutating(2, 1, 1),
+        Opcode::CompareEq
+        | Opcode::CompareLt
+        | Opcode::CompareLe
+        | Opcode::CompareGt
+        | Opcode::CompareGe
+        | Opcode::CompareIs
+        | Opcode::CompareIsNot => Effect {
+            truth: true,
+            ..effect(2, 1, 1)
+        },
+        Opcode::CompareNe | Opcode::CompareIn | Opcode::CompareNotIn => Effect {
+            truth: true,
+            ..call(2, 1, 1)
+        },
+        Opcode::UnaryNot => Effect {
+            truth: true,
+            ..effect(1, 1, 1)
+        },
+        Opcode::ToBool => Effect {
+            truth: true,
+            ..call(1, 1, 1)
+        },
+        Opcode::UnaryNeg | Opcode::UnaryPos | Opcode::UnaryInvert => effect(1, 1, 1),
+        Opcode::GetIter => call(1, 1, 1),
+        Opcode::StoreSubscr => mutating(3, 0, 1),
+        Opcode::DeleteSubscr => mutating(2, 0, 1),
+        Opcode::BuildList | Opcode::BuildTuple | Opcode::BuildSet | Opcode::BuildFString => {
+            effect(u16_at(ip + 1), 1, 3)
+        }
+        Opcode::BuildDict => effect(2 * u16_at(ip + 1), 1, 3),
+        Opcode::BuildSlice => effect(3, 1, 1),
+        Opcode::FormatValue => effect(
+            1 + usize::from(u8_at(ip + 1) & usize::from(FORMAT_VALUE_HAS_SPEC) != 0),
+            1,
+            2,
+        ),
+        Opcode::ListAppend | Opcode::SetAdd => exact(1, 2),
+        Opcode::DictSetItem => exact(2, 2),
+        Opcode::UnpackSequence => effect(1, u8_at(ip + 1), 2),
+        Opcode::UnpackEx => effect(1, u8_at(ip + 1) + u8_at(ip + 2) + 1, 3),
+        Opcode::LoadAttr => call(1, 1, 3),
+        Opcode::StoreAttr => call(2, 0, 3),
+        Opcode::PrepareCallAttr => call(1, 2, 3),
+        Opcode::LoadGlobalCallable => effect(0, 1, 5),
+        Opcode::CallFunction => call(u8_at(ip + 1) + 1, 1, 2),
+        Opcode::CallBuiltinFunction | Opcode::CallBuiltinType => call(u8_at(ip + 2), 1, 3),
+        Opcode::CallFunctionKw => {
+            let (pos, kw) = (u8_at(ip + 1), u8_at(ip + 2));
+            call(1 + pos + kw, 1, 3 + 2 * kw)
+        }
+        Opcode::CallAttr => call(u8_at(ip + 3) + 1, 1, 4),
+        Opcode::CallAttrKw | Opcode::CallPreparedAttr => {
+            let (pos, kw) = (u8_at(ip + 3), u8_at(ip + 4));
+            let receiver = if opcode == Opcode::CallPreparedAttr { 2 } else { 1 };
+            call(receiver + pos + kw, 1, 5 + 2 * kw)
+        }
+        _ => return None,
+    })
+}
+
 /// The instructions reachable from a start offset without passing an unsupported one.
+#[expect(clippy::struct_excessive_bools, reason = "independent facts about one loop")]
 struct Cfg {
     /// Where translation starts: a `TryNative` instruction, or offset 0 of a function.
     header: usize,
@@ -1026,6 +1296,12 @@ struct Cfg {
     live_in: u64,
     /// Whether some path jumps back to the header.
     loops_to_header: bool,
+    /// Whether the loop body has enough instructions native code can do itself to pay for
+    /// the ones it would call the VM for, see [`site_cost`].
+    work: bool,
+    /// Offset of the last jump back to the header: the loop body ends there, and code after
+    /// it is only translated until the first instruction native code cannot do itself.
+    loop_end: usize,
     /// Whether the code holds a call or a backward jump, the work worth compiling a function for.
     calls_or_loops: bool,
 }
@@ -1047,6 +1323,8 @@ impl Cfg {
             slots: Vec::new(),
             live_in: 0,
             loops_to_header: false,
+            work: false,
+            loop_end: end.unwrap_or(0),
             calls_or_loops: false,
         };
         // Per offset, the variables that may be unwritten there; absent means not reached yet.
@@ -1077,7 +1355,10 @@ impl Cfg {
             match ins {
                 Ins::Unsupported | Ins::Return => {}
                 Ins::Jump(target) => {
-                    cfg.loops_to_header |= target == header;
+                    if target == header {
+                        cfg.loops_to_header = true;
+                        cfg.loop_end = cfg.loop_end.max(ip);
+                    }
                     cfg.calls_or_loops |= target <= ip;
                     cfg.leaders.insert(target);
                     worklist.push((target, mask));
@@ -1104,6 +1385,15 @@ impl Cfg {
                 }
             }
         }
+        let (mut work, mut sites) = (0, 0);
+        // A function entry has no loop: its range is empty.
+        let body = header..cfg.loop_end.max(header) + 1;
+        for (ins, _) in cfg.instructions.range(body).map(|(_, entry)| entry) {
+            work += usize::from(ins.is_work());
+            sites += usize::from(matches!(ins, Ins::Step | Ins::Const(_)));
+        }
+        // The bytecode compiler decides from this whether a loop gets a hook at all.
+        cfg.work = work > 0 && work >= site_cost() * sites;
         Ok(cfg)
     }
 
@@ -1116,6 +1406,14 @@ impl Cfg {
             }
             None => Err("more than 64 variables"),
         }
+    }
+}
+
+/// The iterator kind native code advances itself: a sequence of objects goes through the VM.
+fn native_iterator(iterator: Iterating) -> Iterating {
+    match iterator {
+        Iterating::Sequence(None) => Iterating::Other,
+        other => other,
     }
 }
 
@@ -1190,12 +1488,36 @@ enum StackValue {
         tag: Ssa,
         bits: Ssa,
     },
+    /// A value on the interpreter's stack, where a [`Site`] left it. These are in the same
+    /// order there as here.
+    Obj,
+    /// The value of this entry of the unit's slots, an [`SlotKind::Obj`] variable, read when used.
+    Var(usize),
+    /// This constant of the code, which native code cannot hold unboxed.
+    Const(u16),
 }
 
 impl StackValue {
     /// Whether this is a value native code can copy, reorder and put in a tuple.
     fn is_plain(&self) -> bool {
-        matches!(self, Self::Value(..) | Self::Str { .. } | Self::Strs { .. })
+        matches!(
+            self,
+            Self::Value(..) | Self::Str { .. } | Self::Strs { .. } | Self::Var(_) | Self::Const(_)
+        )
+    }
+
+    /// Whether this is an object native code only knows by where the VM keeps it.
+    fn is_boxed(&self) -> bool {
+        matches!(self, Self::Obj | Self::Var(_) | Self::Const(_))
+    }
+
+    /// The type a boxed operand is unboxed to when this is the other operand.
+    fn natural_ty(&self) -> Option<Ty> {
+        match self {
+            Self::Value(ty @ (Ty::Int | Ty::Float), _) => Some(*ty),
+            Self::Str { .. } => Some(Ty::Str),
+            _ => None,
+        }
     }
 }
 
@@ -1212,12 +1534,17 @@ enum StackTy {
     Str,
     Strs,
     StrsIter,
+    Obj,
+    Var(usize),
+    Const(u16),
 }
 
 /// How a variable is held in native code.
 #[derive(Debug, Clone, Copy)]
 struct SlotVar {
     ty: Ty,
+    /// Index of the unit slot whose scratch words hold the variable, instead of registers.
+    home: Option<usize>,
     value: Variable,
     /// A string's length.
     extra: Option<Variable>,
@@ -1245,6 +1572,11 @@ struct Hints {
     /// Stack entries, by function, block and depth, that reach a block with different types
     /// on different paths, with the set of those types.
     widen: HashMap<(Option<DirectKey>, usize, usize), u8>,
+    /// The region has sites, so its typed globals live in `scratch`, where the VM can read
+    /// and replace them if a site runs Python code.
+    home_globals: bool,
+    /// Variables of the region that hold values of several types and so stay in the frame.
+    obj_slots: HashSet<SlotRef>,
 }
 
 /// One compile: the module, the slots its code reads from `scratch`, and its exits.
@@ -1255,6 +1587,11 @@ struct Unit<'a> {
     /// How many of `slots` belong to the region and are loaded into registers at entry.
     region_slots: usize,
     exits: Vec<Exit>,
+    sites: Vec<Site>,
+    /// What each region slot held when the unit was compiled.
+    observed: Vec<Observed>,
+    /// Instructions translated to native work rather than to a site or an exit.
+    native_ops: usize,
     direct: HashMap<DirectKey, Direct>,
     hints: Hints,
 }
@@ -1273,20 +1610,28 @@ impl<'a> Unit<'a> {
             slots: Vec::new(),
             region_slots: 0,
             exits: Vec::new(),
+            sites: Vec::new(),
+            observed: Vec::new(),
+            native_ops: 0,
             direct: HashMap::new(),
             hints,
         };
         let iterator = if request.kind == Kind::Loop && cfg.for_iter {
-            request.iterator
+            native_iterator(request.iterator)
         } else {
             Iterating::Other
         };
         match unit.entry(cfg) {
             Ok(func) => {
+                let containers = (0..unit.slots.len())
+                    .filter(|index| matches!(unit.slots[*index].kind, SlotKind::Sequence | SlotKind::Dict))
+                    .collect();
                 let compiled = Compiled {
                     func,
+                    containers,
                     slots: unit.slots,
                     exits: unit.exits,
+                    sites: unit.sites,
                     iterator,
                     function_entry: matches!(request.kind, Kind::Function(_)),
                     module: Some(unit.module),
@@ -1316,9 +1661,6 @@ impl<'a> Unit<'a> {
         }
         match request.kind {
             Kind::Loop if !cfg.loops_to_header => Err("no path back to the loop header"),
-            Kind::Loop if cfg.for_iter && matches!(request.iterator, Iterating::Other | Iterating::Sequence(None)) => {
-                Err("for loop over something native code cannot iterate")
-            }
             Kind::Function(_) if !cfg.calls_or_loops => Err("function has no call or loop"),
             _ => Ok(cfg),
         }
@@ -1368,12 +1710,15 @@ impl<'a> Unit<'a> {
             let live_in = cfg.live_in & (1 << index) != 0;
             let observed = observe(Query::Slot(*slot));
             let (kind, elem) = match observed {
+                _ if self.hints.obj_slots.contains(slot) => (SlotKind::Obj, None),
                 Observed::Typed(ty) if live_in => (SlotKind::Typed(ty), None),
                 Observed::Sequence(elem) | Observed::List(elem) if live_in => (SlotKind::Sequence, elem),
                 Observed::Dict(elem) if live_in => (SlotKind::Dict, elem),
+                Observed::Object if live_in => (SlotKind::Obj, None),
                 _ => (SlotKind::Pending, None),
             };
             let list = matches!(observed, Observed::List(_));
+            self.observed.push(observed);
             self.slots.push(SlotInfo {
                 slot: *slot,
                 kind,
@@ -1389,7 +1734,7 @@ impl<'a> Unit<'a> {
         let fb = FunctionBuilder::new(&mut ctx.func, &mut builder_ctx);
         let mode = Mode::Region {
             iterator: if cfg.for_iter {
-                self.request.iterator
+                native_iterator(self.request.iterator)
             } else {
                 Iterating::Other
             },
@@ -1399,6 +1744,10 @@ impl<'a> Unit<'a> {
         let back_edges = translator.translate()?;
         if back_edges == 0 {
             Err("no iteration can complete natively")
+        } else if self.sites.len() * site_cost() > self.native_ops {
+            // A site costs several interpreted instructions, so a loop made mostly of them
+            // runs slower natively than in the interpreter.
+            Err("too little of the loop runs natively")
         } else {
             Ok(())
         }
@@ -1616,6 +1965,10 @@ struct Translator<'u, 'a, 'f> {
     ins_stack: Vec<StackValue>,
     /// Back-edges to the header translated so far.
     back_edges: usize,
+    /// How the VM can run the instruction being translated, until native code or a site does.
+    step_effect: Option<Effect>,
+    /// Set while only the shape of a stack value is wanted, so `materialize` stores no words.
+    dry: bool,
 }
 
 impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
@@ -1658,6 +2011,8 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             ins_ip: 0,
             ins_stack: Vec::new(),
             back_edges: 0,
+            step_effect: None,
+            dry: false,
         }
     }
 
@@ -1689,19 +2044,25 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                     let info = self.unit.slots[index];
                     if let (true, SlotKind::Typed(ty)) = (info.live_in, info.kind) {
                         let word = Compiled::slot_word(index);
-                        let value = load_word(&mut self.fb, self.scratch, ty, word);
+                        let home = self.homed(info.slot).then_some(index);
                         let var = self.fb.declare_var(cranelift_type(ty));
-                        self.fb.def_var(var, value);
+                        if home.is_none() {
+                            let value = load_word(&mut self.fb, self.scratch, ty, word);
+                            self.fb.def_var(var, value);
+                        }
                         let extra = (ty == Ty::Str).then(|| {
-                            let len = load_word(&mut self.fb, self.scratch, Ty::Int, word + 2);
                             let var = self.fb.declare_var(I64);
-                            self.fb.def_var(var, len);
+                            if home.is_none() {
+                                let len = load_word(&mut self.fb, self.scratch, Ty::Int, word + 2);
+                                self.fb.def_var(var, len);
+                            }
                             var
                         });
                         self.slot_vars.insert(
                             info.slot,
                             SlotVar {
                                 ty,
+                                home,
                                 value: var,
                                 extra,
                                 flag: None,
@@ -1709,10 +2070,11 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                         );
                     }
                 }
-                if iterator == Iterating::Other {
-                    Vec::new()
-                } else {
+                let _ = iterator;
+                if self.cfg.for_iter {
                     vec![StackValue::Iter]
+                } else {
+                    Vec::new()
                 }
             }
             Mode::Direct { params, .. } => {
@@ -1726,6 +2088,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                         slot,
                         SlotVar {
                             ty: *ty,
+                            home: None,
                             value: var,
                             extra: None,
                             flag: None,
@@ -1759,7 +2122,15 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             let Some(stack) = &self.stack else { continue };
             self.ins_ip = ip;
             self.ins_stack.clone_from(stack);
+            self.step_effect = match self.mode {
+                Mode::Region { .. } => step_effect(Bytecode::of(self.unit.request.code, self.unit.request.interns), ip),
+                Mode::Direct { .. } => None,
+            };
             self.instruction(ip, ins, next)?;
+            // Still set: neither a site nor the interpreter was asked to run the instruction.
+            if ins.is_work() && self.step_effect.is_some() {
+                self.unit.native_ops += 1;
+            }
             // Falling off the reachable instructions can only follow an exit or a jump.
             if self.stack.is_some() && !self.cfg.instructions.contains_key(&next) {
                 return Err("control falls out of the translated code");
@@ -1787,7 +2158,9 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                 }
                 for index in 0..self.unit.region_slots {
                     let info = self.unit.slots[index];
-                    if let (true, Some(var)) = (info.stored, self.slot_vars.get(&info.slot).copied()) {
+                    if let (true, Some(var)) = (info.stored, self.slot_vars.get(&info.slot).copied())
+                        && var.home.is_none()
+                    {
                         let word = Compiled::slot_word(index);
                         let value = self.fb.use_var(var.value);
                         store_word(&mut self.fb, self.scratch, var.ty, value, word);
@@ -1859,6 +2232,9 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                         }
                         StackTy::Callable(callee, slot) => StackValue::Callable(callee, slot),
                         StackTy::Method(method, name) => StackValue::Method(method, name),
+                        StackTy::Obj => StackValue::Obj,
+                        StackTy::Var(index) => StackValue::Var(index),
+                        StackTy::Const(index) => StackValue::Const(index),
                         StackTy::Value(ty) => {
                             let var = self.stack_var(depth, 0, cranelift_type(ty));
                             StackValue::Value(ty, self.fb.use_var(var))
@@ -1901,7 +2277,8 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             }
             Ins::Pop => match self.top()? {
                 // `break` pops the region's iterator; the interpreter must do that.
-                StackValue::Iter => self.leave()?,
+                StackValue::Iter => self.exit_here()?,
+                StackValue::Obj => self.leave()?,
                 _ => {
                     self.pop()?;
                 }
@@ -1914,7 +2291,16 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                 let count = if ins == Ins::Rot2 { 2 } else { 3 };
                 let stack = self.live()?;
                 let start = stack.len().checked_sub(count).ok_or("stack underflow")?;
-                if stack[start..].iter().all(StackValue::is_plain) {
+                // Values on the interpreter's stack keep their order there if only one moves.
+                let on_stack = stack[start..]
+                    .iter()
+                    .filter(|value| matches!(value, StackValue::Obj))
+                    .count();
+                if on_stack <= 1
+                    && stack[start..]
+                        .iter()
+                        .all(|value| value.is_plain() || matches!(value, StackValue::Obj))
+                {
                     stack[start..].rotate_right(1);
                 } else {
                     self.leave()?;
@@ -1938,11 +2324,17 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             }
             Ins::Str(constant) => {
                 let slot = SlotRef::Const(self.ctx.as_ref().map(|key| key.0), constant);
-                match self.borrowed_str(slot) {
-                    Some(value) => self.push(value),
-                    None => self.leave()?,
+                match (self.borrowed_str(slot), &self.mode) {
+                    (Some(value), _) => self.push(value),
+                    (None, Mode::Region { .. }) if self.in_loop() => self.push(StackValue::Const(constant)),
+                    (None, _) => self.exit_here()?,
                 }
             }
+            Ins::Const(constant) => match self.mode {
+                Mode::Region { .. } if self.in_loop() => self.push(StackValue::Const(constant)),
+                _ => self.exit_here()?,
+            },
+            Ins::Step => self.leave()?,
             Ins::Load(slot) => self.load(slot)?,
             Ins::Store(slot) => self.store(slot)?,
             Ins::Callable(slot, name) => self.callable(slot, name)?,
@@ -1953,7 +2345,11 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             Ins::BuildTuple(count) => {
                 let stack = self.live()?;
                 let start = stack.len().checked_sub(count).ok_or("stack underflow")?;
-                if stack[start..].iter().all(StackValue::is_plain) {
+                // A tuple holds its items' values, so not a variable that may be stored to.
+                if stack[start..]
+                    .iter()
+                    .all(|value| value.is_plain() && !matches!(value, StackValue::Var(_)))
+                {
                     let items: Rc<[StackValue]> = stack.drain(start..).collect();
                     self.push(StackValue::Tuple(items));
                 } else {
@@ -2036,7 +2432,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             Ins::Jump(target) => self.jump(ip, target)?,
             Ins::JumpIf { when, keep, target } => self.jump_if(ip, when, keep, target, next)?,
             Ins::ForIter(target) => self.for_iter(target)?,
-            Ins::Unsupported => self.leave()?,
+            Ins::Unsupported => self.exit_here()?,
         }
         Ok(())
     }
@@ -2049,6 +2445,21 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
         {
             self.push(StackValue::Sequence(index));
             return Ok(());
+        }
+        if let (Mode::Region { live_in, .. }, Some(index)) = (&self.mode, self.region_slot(slot)) {
+            let info = &mut self.unit.slots[index];
+            // Read before its first store in address order, though always assigned by then:
+            // its type is not known here, so it stays in the frame.
+            if info.kind == SlotKind::Pending && live_in & (1 << index) == 0 && !info.pinned {
+                info.kind = SlotKind::Obj;
+            }
+            if info.kind == SlotKind::Obj {
+                if !self.in_loop() {
+                    return self.exit_here();
+                }
+                self.push(StackValue::Var(index));
+                return Ok(());
+            }
         }
         if let (Mode::Direct { .. }, SlotRef::Global(global)) = (&self.mode, slot) {
             // A direct function has no entry of its own to copy globals in at, and cannot
@@ -2090,34 +2501,61 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
         }
         match self.slot_vars.get(&slot).copied() {
             Some(var) => {
-                if let Some(flag) = var.flag
-                    && !self.assigned_here.contains(&slot)
-                {
+                if var.flag.is_some() && !self.assigned_here.contains(&slot) {
                     // Not assigned on this path: the interpreter raises the unbound-name error.
-                    let flag = self.fb.use_var(flag);
+                    let flag = self.var_part(var, 1);
                     let unassigned = self.fb.ins().icmp_imm_s(IntCC::Equal, flag, 0);
                     self.guard(unassigned)?;
                     self.assigned_here.insert(slot);
                 }
-                let value = self.fb.use_var(var.value);
+                let value = self.var_part(var, 0);
                 match (var.extra, var.ty) {
-                    (Some(extra), Ty::Strs) => {
-                        let count = self.fb.use_var(extra);
+                    (Some(_), Ty::Strs) => {
+                        let count = self.var_part(var, 2);
                         self.push(StackValue::Strs { ptr: value, count });
                     }
-                    (Some(extra), _) => {
-                        let len = self.fb.use_var(extra);
+                    (Some(_), _) => {
+                        let len = self.var_part(var, 2);
                         self.push(StackValue::Str { ptr: value, len });
                     }
                     (None, _) => self.push(StackValue::Value(var.ty, value)),
                 }
                 Ok(())
             }
-            None => self.leave(),
+            None => self.exit_here(),
         }
     }
 
     fn store(&mut self, slot: SlotRef) -> Result<(), Reject> {
+        if let (Mode::Region { live_in, .. }, Some(index)) = (&self.mode, self.region_slot(slot)) {
+            let (live_in, info, top) = (live_in & (1 << index) != 0, self.unit.slots[index], self.top()?);
+            let object = top.is_boxed() || matches!(top, StackValue::Sequence(_) | StackValue::Tuple(_));
+            match info.kind {
+                _ if !self.in_loop() && (object || info.kind == SlotKind::Obj) => return self.exit_here(),
+                SlotKind::Obj => return self.store_obj(index),
+                // A variable of one type so far takes an object only if it has that type.
+                SlotKind::Typed(ty) if top.is_boxed() && !info.pinned => {
+                    if !self.coerce(0, ty)? {
+                        // It holds `None` or a list of strings at times and objects at
+                        // others: compile again with the variable left in the frame.
+                        self.unit.hints.obj_slots.insert(slot);
+                        return Err(RETRY);
+                    }
+                }
+                SlotKind::Pending if object && !live_in && !info.pinned && !self.slot_vars.contains_key(&slot) => {
+                    // Its value from the last iteration says what type to expect.
+                    let expected = match self.unit.observed[index] {
+                        Observed::Typed(ty) if top.is_boxed() && ty != Ty::Strs => Some(ty),
+                        _ => None,
+                    };
+                    if !matches!(expected, Some(ty) if self.coerce(0, ty)?) {
+                        self.unit.slots[index].kind = SlotKind::Obj;
+                        return self.store_obj(index);
+                    }
+                }
+                _ => {}
+            }
+        }
         let (ty, value, len) = match self.top()? {
             StackValue::Value(ty, value) => (ty, value, None),
             StackValue::Str { ptr, len } => (Ty::Str, ptr, Some(len)),
@@ -2154,6 +2592,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             // First store, in address order, of a variable written before it is read.
             let var = SlotVar {
                 ty,
+                home: region_index.filter(|_| self.homed(slot)),
                 value: self.fb.declare_var(cranelift_type(ty)),
                 extra: len.map(|_| self.fb.declare_var(I64)),
                 flag: Some(self.fb.declare_var(I8)),
@@ -2163,13 +2602,13 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
         };
         if var.ty == ty {
             self.pop()?;
-            self.fb.def_var(var.value, value);
-            if let (Some(extra), Some(len)) = (var.extra, len) {
-                self.fb.def_var(extra, len);
+            self.set_var_part(var, 0, value);
+            if let (Some(_), Some(len)) = (var.extra, len) {
+                self.set_var_part(var, 2, len);
             }
-            if let Some(flag) = var.flag {
+            if var.flag.is_some() {
                 let one = self.fb.ins().iconst(I8, 1);
-                self.fb.def_var(flag, one);
+                self.set_var_part(var, 1, one);
             }
             if let Some(index) = region_index {
                 let info = &mut self.unit.slots[index];
@@ -2644,6 +3083,19 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
 
     /// `sequence[int]`, for a list or tuple whose items had a type native code holds.
     fn subscript(&mut self) -> Result<(), Reject> {
+        // An object used to index something native code reads is taken to be an int.
+        if let [.., container, index] = &self.live()?[..]
+            && index.is_boxed()
+        {
+            let indexed = match *container {
+                StackValue::Str { .. } | StackValue::Strs { .. } => true,
+                StackValue::Sequence(slot) => self.unit.slots[slot].kind == SlotKind::Sequence,
+                _ => false,
+            };
+            if indexed {
+                self.coerce(0, Ty::Int)?;
+            }
+        }
         let stack = self.live()?;
         if let [.., StackValue::Str { ptr, len }, StackValue::Value(Ty::Int, index)] = stack[..] {
             // One character of an ASCII string is one byte; negative indexes count from the end.
@@ -2915,6 +3367,7 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
     }
 
     fn binary(&mut self, op: Binary) -> Result<(), Reject> {
+        self.coerce_pair()?;
         let stack = self.live()?;
         if let [
             ..,
@@ -3052,6 +3505,12 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
     }
 
     fn compare(&mut self, op: Compare) -> Result<(), Reject> {
+        if matches!(
+            op,
+            Compare::Eq | Compare::Ne | Compare::Lt | Compare::Le | Compare::Gt | Compare::Ge
+        ) {
+            self.coerce_pair()?;
+        }
         let stack = self.live()?;
         // A value of several possible types against `None`: compare its type tag.
         if let [.., StackValue::Dynamic { tag, .. }, StackValue::Value(Ty::None, _)]
@@ -3239,12 +3698,50 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
     }
 
     fn jump_if(&mut self, ip: usize, when: bool, keep: bool, target: usize, next: usize) -> Result<(), Reject> {
-        let Some(truth) = self.top_truth()? else {
-            return self.leave();
-        };
         if target <= ip {
             return Err("conditional back-edge");
         }
+        let top = self.top()?;
+        if top.is_boxed() && matches!(self.mode, Mode::Region { .. }) {
+            // The VM computes the truth; a value on its stack is dropped where the jump pops it.
+            let on_stack = matches!(top, StackValue::Obj);
+            let truth = self.boxed_truth(keep && on_stack)?;
+            let taken = if keep {
+                self.edge(target)?
+            } else {
+                self.pop()?;
+                self.edge(target)?
+            };
+            let dropped = keep && on_stack;
+            let fallthrough = if dropped {
+                self.fb.create_block()
+            } else {
+                if keep {
+                    self.pop()?;
+                }
+                self.edge(next)?
+            };
+            if when {
+                self.fb.ins().brif(truth, taken, &[], fallthrough, &[]);
+            } else {
+                self.fb.ins().brif(truth, fallthrough, &[], taken, &[]);
+            }
+            if dropped {
+                // The value the jump would have kept is still on the interpreter's stack.
+                self.fb.switch_to_block(fallthrough);
+                let stack = self.live()?.clone();
+                let (operand, below) = stack.split_last().ok_or("stack underflow")?;
+                self.emit_site(Action::Drop, slice::from_ref(operand), below, Vec::new(), &stack, None)?;
+                self.pop()?;
+                let block = self.edge(next)?;
+                self.fb.ins().jump(block, &[]);
+            }
+            self.stack = None;
+            return Ok(());
+        }
+        let Some(truth) = self.top_truth()? else {
+            return self.exit_here();
+        };
         // The jumping edge sees the tested value only for the `...OrPop` forms.
         let taken = if keep {
             self.edge(target)?
@@ -3270,6 +3767,21 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             // The region's own iterator: leave at this `ForIter` once it is exhausted, so the
             // interpreter pops it and takes the loop's exit.
             StackValue::Iter => {
+                if let Mode::Region {
+                    iterator: Iterating::Other,
+                    ..
+                } = self.mode
+                {
+                    // The VM advances the iterator; once exhausted it pops it and says where
+                    // the interpreter resumes.
+                    let len = self.live()?.len();
+                    self.settle(len)?;
+                    let stack = self.live()?.clone();
+                    let results = self.result_hints(self.ins_ip + 3, 1);
+                    self.emit_site(Action::ForIter, &[], &stack, results.clone(), &stack, None)?;
+                    self.push_results(&results);
+                    return Ok(());
+                }
                 if let Mode::Region {
                     iterator: Iterating::Str,
                     ..
@@ -3342,7 +3854,25 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                 self.push(StackValue::Str { ptr, len });
                 Ok(())
             }
-            _ => self.leave(),
+            StackValue::Obj if matches!(self.mode, Mode::Region { .. }) => {
+                let len = self.live()?.len();
+                self.settle(len)?;
+                let stack = self.live()?.clone();
+                let mut done = stack.clone();
+                done.pop();
+                let results = self.result_hints(self.ins_ip + 3, 1);
+                self.emit_site(
+                    Action::ForIter,
+                    &[],
+                    &stack,
+                    results.clone(),
+                    &stack,
+                    Some((target, done)),
+                )?;
+                self.push_results(&results);
+                Ok(())
+            }
+            _ => self.exit_here(),
         }
     }
 
@@ -3461,8 +3991,21 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
         self.fb.switch_to_block(stay);
     }
 
-    /// Hands the instruction being translated to the interpreter; the rest of the block is dead.
+    /// Has the VM run the instruction being translated: through a site, after which native
+    /// code carries on, or else by leaving for the interpreter.
     fn leave(&mut self) -> Result<(), Reject> {
+        match (self.step_effect.take(), &self.mode) {
+            (Some(effect), Mode::Region { .. }) if self.in_loop() => {
+                self.stack = Some(self.ins_stack.clone());
+                self.step(effect)
+            }
+            _ => self.exit_here(),
+        }
+    }
+
+    /// Hands the instruction being translated to the interpreter; the rest of the block is dead.
+    fn exit_here(&mut self) -> Result<(), Reject> {
+        self.step_effect = None;
         match self.mode {
             Mode::Direct { .. } => {
                 self.fb.ins().jump(self.leave_block, &[]);
@@ -3500,7 +4043,9 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
     /// Stores one operand-stack value's words from `*word` on and describes it for the VM.
     fn materialize(&mut self, value: &StackValue, word: &mut usize) -> Result<Materialize, Reject> {
         let mut put = |this: &mut Self, ty: Ty, value: Ssa| {
-            if *word >= Compiled::EXIT_STACK + Compiled::EXIT_WORDS {
+            if this.dry {
+                Ok(())
+            } else if *word >= Compiled::EXIT_STACK + Compiled::EXIT_WORDS {
                 Err("operand stack too deep to leave with")
             } else {
                 store_word(&mut this.fb, this.scratch, ty, value, *word);
@@ -3510,6 +4055,9 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
         };
         Ok(match value {
             StackValue::Iter => return Err("the region's iterator cannot be rebuilt"),
+            StackValue::Obj => Materialize::OnStack,
+            StackValue::Var(index) => Materialize::Slot(self.unit.slots[*index].slot),
+            StackValue::Const(index) => Materialize::Slot(SlotRef::Const(None, *index)),
             StackValue::Value(Ty::None, _) => Materialize::Value(Ty::None),
             StackValue::Value(ty, value) => {
                 put(self, *ty, *value)?;
@@ -3609,6 +4157,9 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
                 }
                 StackValue::Callable(callee, slot) => StackTy::Callable(*callee, *slot),
                 StackValue::Method(method, name) => StackTy::Method(*method, *name),
+                StackValue::Obj => StackTy::Obj,
+                StackValue::Var(index) => StackTy::Var(*index),
+                StackValue::Const(index) => StackTy::Const(*index),
                 StackValue::Value(ty, value) => {
                     let var = self.stack_var(depth, 0, cranelift_type(*ty));
                     self.fb.def_var(var, *value);
@@ -3709,6 +4260,366 @@ impl<'u, 'a, 'f> Translator<'u, 'a, 'f> {
             self.stack_vars.insert((depth, role), var);
             var
         }
+    }
+
+    /// Whether the instruction being translated is in the loop body. Code after the loop gets
+    /// no sites: one would move the region's globals out of registers for the whole loop.
+    fn in_loop(&self) -> bool {
+        self.ins_ip <= self.cfg.loop_end
+    }
+
+    /// The index of a variable among the region's slots.
+    fn region_slot(&self, slot: SlotRef) -> Option<usize> {
+        self.unit.slots[..self.unit.region_slots]
+            .iter()
+            .position(|info| info.slot == slot)
+    }
+
+    /// Whether a region keeps this variable in `scratch` rather than in a register.
+    fn homed(&self, slot: SlotRef) -> bool {
+        self.unit.hints.home_globals && matches!(self.mode, Mode::Region { .. }) && matches!(slot, SlotRef::Global(_))
+    }
+
+    /// Reads part of a variable: 0 its value, 1 its "was assigned" flag, 2 a string's length.
+    fn var_part(&mut self, var: SlotVar, part: usize) -> Ssa {
+        let ty = match part {
+            0 => var.ty,
+            1 => Ty::Bool,
+            _ => Ty::Int,
+        };
+        match (var.home, part) {
+            (Some(index), _) => load_word(&mut self.fb, self.scratch, ty, Compiled::slot_word(index) + part),
+            (None, 0) => self.fb.use_var(var.value),
+            (None, 1) => self.fb.use_var(var.flag.expect("variable has a flag")),
+            (None, _) => self.fb.use_var(var.extra.expect("variable has a length")),
+        }
+    }
+
+    /// Writes part of a variable, see [`Self::var_part`].
+    fn set_var_part(&mut self, var: SlotVar, part: usize, value: Ssa) {
+        let ty = match part {
+            0 => var.ty,
+            1 => Ty::Bool,
+            _ => Ty::Int,
+        };
+        match (var.home, part) {
+            (Some(index), _) => store_word(&mut self.fb, self.scratch, ty, value, Compiled::slot_word(index) + part),
+            (None, 0) => self.fb.def_var(var.value, value),
+            (None, 1) => self.fb.def_var(var.flag.expect("variable has a flag"), value),
+            (None, _) => self.fb.def_var(var.extra.expect("variable has a length"), value),
+        }
+    }
+
+    /// Emits a call of the VM's site helper for `action` on `operands`, with `below` under
+    /// them, and continues only where it reports [`SITE_DONE`].
+    ///
+    /// `refused` is the stack to leave with at this instruction when nothing was done.
+    /// `exhausted` is where a `ForIter` goes, and with what stack, when its iterator ends.
+    fn emit_site(
+        &mut self,
+        action: Action,
+        operands: &[StackValue],
+        below: &[StackValue],
+        results: Vec<Option<Ty>>,
+        refused: &[StackValue],
+        exhausted: Option<(usize, Vec<StackValue>)>,
+    ) -> Result<(), Reject> {
+        if !matches!(self.mode, Mode::Region { .. }) {
+            return Err("site in a direct function");
+        }
+        // The VM reads and replaces typed globals in `scratch` if the site runs Python code.
+        if !self.unit.hints.home_globals && self.cfg.slots.iter().any(|slot| matches!(slot, SlotRef::Global(_))) {
+            self.unit.hints.home_globals = true;
+            return Err(RETRY);
+        }
+        let mut word = Compiled::EXIT_STACK;
+        let mut shapes = Vec::with_capacity(operands.len());
+        for value in operands {
+            shapes.push(self.materialize(value, &mut word)?);
+        }
+        self.dry = true;
+        let mut below_shapes = Vec::with_capacity(below.len());
+        for value in below.iter().filter(|value| !matches!(value, StackValue::Iter)) {
+            let shape = self.materialize(value, &mut word);
+            below_shapes.push(shape);
+        }
+        self.dry = false;
+        let below_shapes = below_shapes.into_iter().collect::<Result<Vec<_>, _>>()?;
+        let index = self.unit.sites.len();
+        self.unit.sites.push(Site {
+            ip: self.ins_ip,
+            action,
+            operands: shapes,
+            below: below_shapes,
+            results,
+        });
+        let index = self.fb.ins().iconst(I64, i64::try_from(index).unwrap_or_default());
+        let address = self.unit.request.helpers.site as usize;
+        let status = self.call_helper(address, &[self.scratch, index]);
+        self.reload_iterator();
+        let done = self.fb.ins().icmp_imm_s(IntCC::Equal, status, SITE_DONE);
+        let [carry_on, other, refuse, rest] = [(); 4].map(|()| self.fb.create_block());
+        for block in [other, refuse, rest] {
+            self.fb.set_cold_block(block);
+        }
+        self.fb.ins().brif(done, carry_on, &[], other, &[]);
+        self.fb.switch_to_block(other);
+        let refusing = self.fb.ins().icmp_imm_s(IntCC::Equal, status, SITE_REFUSED);
+        self.fb.ins().brif(refusing, refuse, &[], rest, &[]);
+        self.fb.switch_to_block(refuse);
+        self.exit(self.ins_ip, refused)?;
+        self.fb.switch_to_block(rest);
+        if let Some((target, stack)) = exhausted {
+            let [ended, left] = [(); 2].map(|()| self.fb.create_block());
+            self.fb.set_cold_block(left);
+            let ending = self.fb.ins().icmp_imm_s(IntCC::Equal, status, SITE_EXHAUSTED);
+            self.fb.ins().brif(ending, ended, &[], left, &[]);
+            self.fb.switch_to_block(ended);
+            let saved = self.stack.replace(stack);
+            let block = self.edge(target)?;
+            self.fb.ins().jump(block, &[]);
+            self.stack = saved;
+            self.fb.switch_to_block(left);
+        }
+        // The VM recorded what happens next; it needs the stack below the operands.
+        self.exit(self.ins_ip, below)?;
+        self.fb.switch_to_block(carry_on);
+        Ok(())
+    }
+
+    /// Reads typed result `index` of the site just called.
+    fn site_result(&mut self, index: usize, ty: Ty) -> StackValue {
+        let word = Compiled::EXIT_STACK + 2 * index;
+        let value = load_word(&mut self.fb, self.scratch, ty, word);
+        match ty {
+            Ty::Str => {
+                let len = load_word(&mut self.fb, self.scratch, Ty::Int, word + 1);
+                StackValue::Str { ptr: value, len }
+            }
+            _ => StackValue::Value(ty, value),
+        }
+    }
+
+    /// Has the VM run the instruction being translated on the operands it takes.
+    fn step(&mut self, effect: Effect) -> Result<(), Reject> {
+        let len = self.live()?.len();
+        let start = len.checked_sub(effect.pops).ok_or("stack underflow")?;
+        if self.live()?[start..]
+            .iter()
+            .any(|value| matches!(value, StackValue::Iter))
+        {
+            return self.exit_here();
+        }
+        if effect.exact {
+            // The instruction finds its target by depth, so everything below must be there.
+            for index in 0..start {
+                if self.live()?[index].is_boxed() || matches!(self.live()?[index], StackValue::Sequence(_)) {
+                    self.pin(index)?;
+                }
+            }
+        }
+        self.settle(start)?;
+        let stack = self.live()?.clone();
+        let (below, operands) = stack.split_at(start);
+        let results = if effect.truth {
+            vec![Some(Ty::Bool)]
+        } else {
+            self.result_hints(self.ins_ip + effect.len, effect.pushes)
+        };
+        let action = Action::Step {
+            layout: effect.layout,
+            mutates: effect.mutates,
+        };
+        self.emit_site(action, operands, below, results.clone(), &stack, None)?;
+        self.live()?.truncate(start);
+        self.push_results(&results);
+        Ok(())
+    }
+
+    /// Pushes what the site just called left: its typed results from the scratch words, the
+    /// others as values on the interpreter's stack.
+    fn push_results(&mut self, results: &[Option<Ty>]) {
+        for (index, result) in results.iter().enumerate() {
+            let value = match result {
+                Some(ty) => self.site_result(index, *ty),
+                None => StackValue::Obj,
+            };
+            self.push(value);
+        }
+    }
+
+    /// The types to ask of the `count` values a site pushes, bottom first: that of the
+    /// variable each is stored to straight away, where native code expects one.
+    fn result_hints(&self, mut ip: usize, count: usize) -> Vec<Option<Ty>> {
+        let mut hints = vec![None; count];
+        // Two scratch words per result.
+        if 2 * count > Compiled::EXIT_WORDS {
+            return hints;
+        }
+        // The top value is stored first.
+        for hint in hints.iter_mut().rev() {
+            match self.cfg.instructions.get(&ip) {
+                Some((Ins::Store(slot), next)) if !self.cfg.leaders.contains(&ip) => {
+                    *hint = self.store_hint(*slot);
+                    ip = *next;
+                }
+                _ => break,
+            }
+        }
+        hints
+    }
+
+    /// The type native code holds a region variable as, if a store of an object should be
+    /// unboxed to it: the type it has, or had when last seen if it is not yet stored.
+    fn store_hint(&self, slot: SlotRef) -> Option<Ty> {
+        let Mode::Region { live_in, .. } = &self.mode else {
+            return None;
+        };
+        let index = self.region_slot(slot)?;
+        let info = &self.unit.slots[index];
+        let ty = match info.kind {
+            SlotKind::Typed(ty) => ty,
+            SlotKind::Pending if live_in & (1 << index) == 0 && !self.slot_vars.contains_key(&slot) => {
+                match self.unit.observed[index] {
+                    Observed::Typed(ty) => ty,
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        (!info.pinned && matches!(ty, Ty::Int | Ty::Float | Ty::Bool | Ty::Str)).then_some(ty)
+    }
+
+    /// Puts each of the first `count` stack entries that reads a global when used on the
+    /// interpreter's stack: code the next site runs may rebind the global.
+    fn settle(&mut self, count: usize) -> Result<(), Reject> {
+        for index in 0..count {
+            let (StackValue::Var(slot) | StackValue::Sequence(slot)) = self.live()?[index] else {
+                continue;
+            };
+            if matches!(self.unit.slots[slot].slot, SlotRef::Global(_)) {
+                self.pin(index)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Puts the object stack entry `index` refers to on the interpreter's stack, so that it
+    /// no longer depends on the variable it was read from.
+    fn pin(&mut self, index: usize) -> Result<(), Reject> {
+        let stack = self.live()?.clone();
+        if matches!(stack[index], StackValue::Obj) {
+            return Ok(());
+        }
+        let above = stack[index + 1..]
+            .iter()
+            .filter(|value| matches!(value, StackValue::Obj))
+            .count();
+        self.emit_site(
+            Action::Pin(above),
+            slice::from_ref(&stack[index]),
+            &stack[..index],
+            Vec::new(),
+            &stack,
+            None,
+        )?;
+        self.live()?[index] = StackValue::Obj;
+        // The interpreter's stack changed, so this is where a later guard resumes from.
+        let stack = self.live()?.clone();
+        self.ins_stack = stack;
+        Ok(())
+    }
+
+    /// Unboxes the object `depth` entries from the top as a `ty`, leaving for the interpreter
+    /// when it is anything else. `false` when the entry is not an object native code can take.
+    fn coerce(&mut self, depth: usize, ty: Ty) -> Result<bool, Reject> {
+        let stack = self.live()?.clone();
+        let Some(index) = stack.len().checked_sub(depth + 1) else {
+            return Err("stack underflow");
+        };
+        let entry = &stack[index];
+        let buried = stack[index + 1..].iter().any(|value| matches!(value, StackValue::Obj));
+        if !entry.is_boxed()
+            || (matches!(entry, StackValue::Obj) && buried)
+            || !matches!(self.mode, Mode::Region { .. })
+            || !matches!(ty, Ty::Int | Ty::Float | Ty::Bool | Ty::Str)
+        {
+            return Ok(false);
+        }
+        self.emit_site(
+            Action::Unbox,
+            slice::from_ref(entry),
+            &stack[..index],
+            vec![Some(ty)],
+            &stack,
+            None,
+        )?;
+        let value = self.site_result(0, ty);
+        self.live()?[index] = value;
+        let stack = self.live()?.clone();
+        self.ins_stack = stack;
+        Ok(true)
+    }
+
+    /// Where one of the top two entries is an object and the other a number or string,
+    /// unboxes the object as the same type.
+    fn coerce_pair(&mut self) -> Result<(), Reject> {
+        if let [.., lhs, rhs] = &self.live()?[..] {
+            match (lhs.is_boxed(), rhs.is_boxed(), lhs.natural_ty(), rhs.natural_ty()) {
+                (true, false, _, Some(ty)) => {
+                    self.coerce(1, ty)?;
+                }
+                (false, true, Some(ty), _) => {
+                    self.coerce(0, ty)?;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// The truth of the object on top of the stack, which the VM computes. With `keep` the
+    /// object stays on the interpreter's stack.
+    fn boxed_truth(&mut self, keep: bool) -> Result<Ssa, Reject> {
+        let len = self.live()?.len();
+        self.settle(len - 1)?;
+        let stack = self.live()?.clone();
+        let (operand, below) = stack.split_last().ok_or("stack underflow")?;
+        self.emit_site(
+            Action::Truth { keep },
+            slice::from_ref(operand),
+            below,
+            vec![Some(Ty::Bool)],
+            &stack,
+            None,
+        )?;
+        Ok(load_word(&mut self.fb, self.scratch, Ty::Bool, Compiled::EXIT_STACK))
+    }
+
+    /// Stores the top of the stack in a variable that stays in the frame.
+    fn store_obj(&mut self, index: usize) -> Result<(), Reject> {
+        // An entry that reads this variable when used must take its value first.
+        let len = self.live()?.len();
+        for entry in 0..len.saturating_sub(1) {
+            if matches!(self.live()?[entry], StackValue::Var(var) if var == index) {
+                self.pin(entry)?;
+            }
+        }
+        let stack = self.live()?.clone();
+        let (operand, below) = stack.split_last().ok_or("stack underflow")?;
+        if matches!(operand, StackValue::Iter) {
+            return self.exit_here();
+        }
+        self.emit_site(
+            Action::Store(index),
+            slice::from_ref(operand),
+            below,
+            Vec::new(),
+            &stack,
+            None,
+        )?;
+        self.pop()?;
+        Ok(())
     }
 
     fn live(&mut self) -> Result<&mut Vec<StackValue>, Reject> {

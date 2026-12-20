@@ -75,6 +75,14 @@ impl VM<'_> {
     /// Loads an attribute from an object and pushes it onto the stack.
     ///
     /// Returns an AttributeError if the attribute doesn't exist.
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn load_attr(&mut self, name_id: StringId) -> Result<CallResult, RunError> {
         let this = self;
 
@@ -197,6 +205,14 @@ impl VM<'_> {
     /// Stores a value as an attribute on an object.
     ///
     /// Returns an AttributeError if the attribute cannot be set.
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn store_attr(&mut self, name_id: StringId) -> Result<CallResult, RunError> {
         let this = self;
 

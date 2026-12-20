@@ -25,6 +25,14 @@ use crate::{
 
 impl VM<'_> {
     /// Builds an f-string by concatenating n string parts from the stack.
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn build_fstring(&mut self, count: usize) -> Result<(), RunError> {
         if count == 1 {
             return Ok(());
@@ -64,6 +72,14 @@ impl VM<'_> {
     /// Formats a value for f-string interpolation.
     ///
     /// See `Opcode::FormatValue` for the flag layout.
+    #[cfg_attr(
+        all(feature = "jit", not(debug_assertions)),
+        inline(always),
+        expect(
+            clippy::inline_always,
+            reason = "the JIT is a second caller; keeps it inlined in the dispatch loop"
+        )
+    )]
     pub(super) fn format_value(&mut self, flags: u8) -> Result<(), RunError> {
         let this = self;
         let conversion = flags & 0x03;
