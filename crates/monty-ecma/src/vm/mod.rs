@@ -9,6 +9,7 @@
 //! and `inspect.rs` (`console.log` formatting).
 
 pub(crate) mod call;
+pub(crate) mod eval;
 pub(crate) mod feed;
 pub(crate) mod generator;
 pub(crate) mod host;
@@ -1124,6 +1125,10 @@ impl<'p> Vm<'p> {
             Opcode::LoadSuperBase => {
                 let base = self.super_base()?;
                 self.stack.push(base);
+            }
+            Opcode::SuperProp => {
+                let flags = self.operand_u8();
+                self.super_prop(flags)?;
             }
             Opcode::CopyDataProperties => {
                 let source = self.pop();

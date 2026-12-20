@@ -14,7 +14,7 @@ use oxc_ast::ast::{
 
 use super::{Compiler, expr::Member, symbol_of};
 use crate::{
-    bytecode::Opcode,
+    bytecode::{Opcode, super_prop},
     error::CompileError,
     intern::{AtomId, StaticAtom},
     vm::number::number_to_string,
@@ -110,6 +110,13 @@ impl<'c> Compiler<'c> {
                         self.builder().emit(Opcode::Rot3)?;
                         self.builder().emit(Opcode::Rot3)?;
                         self.builder().emit(Opcode::SetElem)?;
+                    }
+                    Member::Super => {
+                        // `value base key this` → `base key this value`
+                        for _ in 0..3 {
+                            self.builder().emit(Opcode::Rot4)?;
+                        }
+                        self.builder().emit_u8(Opcode::SuperProp, super_prop::SET)?;
                     }
                 }
                 self.builder().emit(Opcode::Pop)

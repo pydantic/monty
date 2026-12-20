@@ -307,6 +307,21 @@ pub(crate) enum Opcode {
     ImportDynamic = 167,
     /// Push a fresh private name for a class body. Operand: u16 name atom (`#x`).
     PrivateName = 168,
+    /// A `super` property with the current `this` as receiver: `base key this`
+    /// (plus the value for a write). Operand: u8 [`super_prop`] flags.
+    SuperProp = 169,
+}
+
+/// [`Opcode::SuperProp`] flags: a plain read pops `base key this` and pushes the value.
+pub(crate) mod super_prop {
+    /// Read, keeping `base key this` under the value (compound assignment).
+    pub const KEEP: u8 = 1;
+    /// Write: `base key this value` → `value`.
+    pub const SET: u8 = 2;
+    /// With `SET`: `base key this result value` → `result` (postfix update).
+    pub const UNDER: u8 = 4;
+    /// `delete super.x`: throws a `ReferenceError`.
+    pub const DELETE: u8 = 8;
 }
 
 /// How many operand bytes follow an opcode.
@@ -399,7 +414,7 @@ impl Opcode {
             Self::LoadInt | Self::IncDec => OperandShape::I8,
             Self::DefineAccessor | Self::TemplateConcat | Self::Call | Self::New | Self::Yield => OperandShape::U8,
             Self::LoadIntrinsic | Self::JsxElement => OperandShape::U8,
-            Self::SuperCall => OperandShape::U8,
+            Self::SuperCall | Self::SuperProp => OperandShape::U8,
             Self::LoadConst
             | Self::LoadLocal
             | Self::StoreLocal

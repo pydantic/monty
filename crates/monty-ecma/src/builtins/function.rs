@@ -5,11 +5,11 @@ use crate::{
     error::RunResult,
     heap::{FunctionObject, HeapId, ObjectClass, PropFlags, PropertyKey},
     intern::StaticAtom,
-    realm::ErrorKind,
     string::JsString,
     value::JsValue,
     vm::{
         Vm,
+        eval::FunctionSource,
         number::{index_u32, to_usize},
     },
 };
@@ -32,11 +32,47 @@ pub(super) fn install(vm: &mut Vm<'_>, global: HeapId, prototype: HeapId) {
     );
     super::install_value(vm, prototype, "length", JsValue::Number(0.0), PropFlags::CONFIGURABLE);
     install_constructor(vm, global, NativeFn::Function, prototype);
+    install_function(vm, global, NativeFn::Eval);
 }
 
-/// `new Function(...)` compiles source at runtime, which the sandbox does not offer.
-pub(super) fn constructor(vm: &mut Vm<'_>, _: &JsValue, _: &[JsValue], _: bool) -> RunResult<JsValue> {
-    Err(vm.throw_error(ErrorKind::EvalError, "Code generation from strings is not supported"))
+/// `Function(...params, body)`, with or without `new`.
+pub(super) fn constructor(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
+    from_source(vm, FunctionSource::Normal, args)
+}
+
+/// `AsyncFunction(...params, body)`, reached as `(async () => {}).constructor`.
+pub(super) fn async_constructor(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
+    from_source(vm, FunctionSource::Async, args)
+}
+
+/// `GeneratorFunction(...params, body)`, reached as `(function* () {}).constructor`.
+pub(super) fn generator_constructor(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
+    from_source(vm, FunctionSource::Generator, args)
+}
+
+/// Joins the parameter strings and compiles the body.
+fn from_source(vm: &mut Vm<'_>, kind: FunctionSource, args: &[JsValue]) -> RunResult<JsValue> {
+    let (body, params) = args
+        .split_last()
+        .map_or((None, &[][..]), |(body, params)| (Some(body), params));
+    let mut joined = Vec::with_capacity(params.len());
+    for param in params {
+        joined.push(vm.coerce_string(param)?.to_string_lossy());
+    }
+    let body = match body {
+        Some(body) => vm.coerce_string(body)?.to_string_lossy(),
+        None => String::new(),
+    };
+    vm.function_from_source(kind, &joined.join(","), &body)
+}
+
+/// The global `eval`: compiles a string at global scope and returns its
+/// completion value; any other value is returned as it is.
+pub(super) fn eval(vm: &mut Vm<'_>, _: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {
+    match vm.string_of(arg(args, 0)) {
+        Some(source) => vm.eval_script(&source.to_string_lossy()),
+        None => Ok(arg(args, 0).clone_with_heap(&vm.session.heap)),
+    }
 }
 
 pub(super) fn proto_call(vm: &mut Vm<'_>, this: &JsValue, args: &[JsValue], _: bool) -> RunResult<JsValue> {

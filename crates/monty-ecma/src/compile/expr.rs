@@ -13,7 +13,7 @@ use oxc_syntax::symbol::{SymbolFlags, SymbolId};
 use super::{Compiler, FunctionBody, FunctionSpec, Place, Resolved, scope_of, symbol_of};
 use crate::{
     builtins::regexp_error_message,
-    bytecode::{JumpLabel, Opcode},
+    bytecode::{JumpLabel, Opcode, super_prop},
     error::CompileError,
     function::FunctionKind,
     intern::{AtomId, FunctionId, StaticAtom},
@@ -28,6 +28,8 @@ pub(super) enum Member {
     Static(AtomId),
     /// `obj key` are on the stack.
     Computed,
+    /// `super`'s base, the key and `this` are on the stack, for [`Opcode::SuperProp`].
+    Super,
 }
 
 impl<'c> Compiler<'c> {
@@ -162,6 +164,7 @@ impl<'c> Compiler<'c> {
                 match self.compile_member_target(member)? {
                     Member::Static(atom) => self.builder().emit_atom(Opcode::GetProp, atom),
                     Member::Computed => self.builder().emit(Opcode::GetElem),
+                    Member::Super => self.builder().emit_u8(Opcode::SuperProp, 0),
                 }
             }
             Expression::ClassExpression(class) => self.compile_class(class, name),
@@ -373,6 +376,25 @@ impl<'c> Compiler<'c> {
 
     /// Pushes a member expression's object (and computed key).
     pub(super) fn compile_member_target(&mut self, member: &'c MemberExpression<'c>) -> Result<Member, CompileError> {
+        if matches!(member.object(), Expression::Super(_)) {
+            self.compile_member_object(member.object())?;
+            match member {
+                MemberExpression::StaticMemberExpression(member) => {
+                    let atom = self.intern_str(member.property.name.as_str());
+                    self.emit_atom(atom)?;
+                }
+                MemberExpression::ComputedMemberExpression(member) => self.compile_expression(&member.expression)?,
+                MemberExpression::PrivateFieldExpression(member) => {
+                    return Err(CompileError::syntax(
+                        "Unexpected private field",
+                        Self::span_of(&member.field),
+                    ));
+                }
+            }
+            self.emit_this()?;
+            self.locate(member.span());
+            return Ok(Member::Super);
+        }
         match member {
             MemberExpression::StaticMemberExpression(member) => {
                 self.compile_member_object(&member.object)?;
@@ -453,14 +475,13 @@ impl<'c> Compiler<'c> {
                 let on_super = matches!(member.object(), Expression::Super(_));
                 let member_kind = self.compile_member_target(member)?;
                 match member_kind {
-                    Member::Static(atom) if on_super => self.builder().emit_atom(Opcode::GetProp, atom)?,
                     Member::Static(atom) => self.builder().emit_atom(Opcode::GetPropKeep, atom)?,
-                    Member::Computed if on_super => self.builder().emit(Opcode::GetElem)?,
                     Member::Computed => self.builder().emit(Opcode::GetElemKeep)?,
+                    Member::Super => self.builder().emit_u8(Opcode::SuperProp, 0)?,
                 }
                 // `o.m?.()` tests the method, above the operands kept for the call
                 let kept = match member_kind {
-                    _ if on_super => 1,
+                    Member::Super => 1,
                     Member::Static(_) => 2,
                     Member::Computed => 3,
                 };
@@ -651,6 +672,7 @@ impl<'c> Compiler<'c> {
                 match self.compile_member_target(member)? {
                     Member::Static(atom) => self.builder().emit_atom(Opcode::GetProp, atom),
                     Member::Computed => self.builder().emit(Opcode::GetElem),
+                    Member::Super => self.builder().emit_u8(Opcode::SuperProp, 0),
                 }
             }
         };
@@ -664,6 +686,7 @@ impl<'c> Compiler<'c> {
         match self.compile_member_target(member)? {
             Member::Static(atom) => self.builder().emit_atom(Opcode::DeleteProp, atom),
             Member::Computed => self.builder().emit(Opcode::DeleteElem),
+            Member::Super => self.builder().emit_u8(Opcode::SuperProp, super_prop::DELETE),
         }
     }
 
@@ -757,10 +780,12 @@ impl<'c> Compiler<'c> {
                 let (get_keep, set) = match target {
                     Member::Static(_) => (Opcode::GetPropKeep, Opcode::SetProp),
                     Member::Computed => (Opcode::GetElemKeep, Opcode::SetElem),
+                    Member::Super => (Opcode::SuperProp, Opcode::SuperProp),
                 };
-                let atom = match target {
-                    Member::Static(atom) => atom,
-                    Member::Computed => StaticAtom::Empty.id(),
+                let (atom, get_flags, set_flags) = match target {
+                    Member::Static(atom) => (atom, 0, 0),
+                    Member::Computed => (StaticAtom::Empty.id(), 0, 0),
+                    Member::Super => (StaticAtom::Empty.id(), super_prop::KEEP, super_prop::SET),
                 };
                 // `obj [key]` on the stack
                 match assignment.operator {
@@ -770,34 +795,41 @@ impl<'c> Compiler<'c> {
                     AssignmentOperator::LogicalOr
                     | AssignmentOperator::LogicalAnd
                     | AssignmentOperator::LogicalNullish => {
-                        self.emit_member_op(get_keep, atom)?;
+                        self.emit_member_op(get_keep, atom, get_flags)?;
                         // `obj [key] value`: keep the value and jump, or drop it and assign
                         let short = self.builder().emit_jump(logical_assignment_jump(assignment.operator))?;
                         self.compile_expression(&assignment.right)?;
                         self.locate(assignment.span);
-                        self.emit_member_op(set, atom)?;
+                        self.emit_member_op(set, atom, set_flags)?;
                         let done = self.builder().emit_jump(Opcode::Jump)?;
                         self.builder().patch_jump(short)?;
                         // drop the object (and key) under the kept value
-                        if matches!(target, Member::Computed) {
-                            // `obj key value` → `value obj key`
-                            self.builder().emit(Opcode::Rot3)?;
-                            self.builder().emit(Opcode::Pop)?;
-                        } else {
-                            self.builder().emit(Opcode::Swap)?;
+                        match target {
+                            Member::Computed => {
+                                // `obj key value` → `value obj key`
+                                self.builder().emit(Opcode::Rot3)?;
+                                self.builder().emit(Opcode::Pop)?;
+                            }
+                            Member::Super => {
+                                // `base key this value` → `value base key this`
+                                self.builder().emit(Opcode::Rot4)?;
+                                self.builder().emit(Opcode::Pop)?;
+                                self.builder().emit(Opcode::Pop)?;
+                            }
+                            Member::Static(_) => self.builder().emit(Opcode::Swap)?,
                         }
                         self.builder().emit(Opcode::Pop)?;
                         return self.builder().patch_jump(done);
                     }
                     operator => {
-                        self.emit_member_op(get_keep, atom)?;
+                        self.emit_member_op(get_keep, atom, get_flags)?;
                         self.compile_expression(&assignment.right)?;
                         self.locate(assignment.span);
                         self.builder().emit(compound_opcode(operator))?;
                     }
                 }
                 self.locate(assignment.span);
-                self.emit_member_op(set, atom)
+                self.emit_member_op(set, atom, set_flags)
             }
             AssignmentTarget::ArrayAssignmentTarget(_) | AssignmentTarget::ObjectAssignmentTarget(_) => {
                 if assignment.operator != AssignmentOperator::Assign {
@@ -820,12 +852,14 @@ impl<'c> Compiler<'c> {
         }
     }
 
-    /// Emits a property opcode with its atom operand when it takes one.
-    fn emit_member_op(&mut self, op: Opcode, atom: AtomId) -> Result<(), CompileError> {
+    /// Emits a property opcode with its operand: the atom of a named
+    /// property, or the flags of [`Opcode::SuperProp`].
+    fn emit_member_op(&mut self, op: Opcode, atom: AtomId, flags: u8) -> Result<(), CompileError> {
         match op {
             Opcode::GetPropKeep | Opcode::SetProp | Opcode::GetProp | Opcode::DeleteProp => {
                 self.builder().emit_atom(op, atom)
             }
+            Opcode::SuperProp => self.builder().emit_u8(op, flags),
             _ => self.builder().emit(op),
         }
     }
@@ -856,16 +890,31 @@ impl<'c> Compiler<'c> {
             | SimpleAssignmentTarget::PrivateFieldExpression(_) => {
                 let member = update.argument.to_member_expression();
                 let target = self.compile_member_target(member)?;
+                if matches!(target, Member::Super) {
+                    // `base key this old` → the new value, or the old one with `UNDER`
+                    self.builder().emit_u8(Opcode::SuperProp, super_prop::KEEP)?;
+                    let flags = if update.prefix {
+                        self.builder().emit_i8(Opcode::IncDec, delta)?;
+                        super_prop::SET
+                    } else {
+                        self.builder().emit(Opcode::Plus)?;
+                        self.builder().emit(Opcode::Dup)?;
+                        self.builder().emit_i8(Opcode::IncDec, delta)?;
+                        super_prop::SET | super_prop::UNDER
+                    };
+                    self.locate(update.span);
+                    return self.builder().emit_u8(Opcode::SuperProp, flags);
+                }
                 let (get_keep, set, rot, atom) = match target {
                     Member::Static(atom) => (Opcode::GetPropKeep, Opcode::SetProp, Opcode::Rot3, atom),
-                    Member::Computed => (
+                    Member::Computed | Member::Super => (
                         Opcode::GetElemKeep,
                         Opcode::SetElem,
                         Opcode::Rot4,
                         StaticAtom::Empty.id(),
                     ),
                 };
-                self.emit_member_op(get_keep, atom)?;
+                self.emit_member_op(get_keep, atom, 0)?;
                 // `obj [key] value` → `result obj [key] new`
                 if update.prefix {
                     self.builder().emit_i8(Opcode::IncDec, delta)?;
@@ -878,7 +927,7 @@ impl<'c> Compiler<'c> {
                     self.builder().emit_i8(Opcode::IncDec, delta)?;
                 }
                 self.locate(update.span);
-                self.emit_member_op(set, atom)?;
+                self.emit_member_op(set, atom, 0)?;
                 self.builder().emit(Opcode::Pop)
             }
             SimpleAssignmentTarget::TSAsExpression(_)

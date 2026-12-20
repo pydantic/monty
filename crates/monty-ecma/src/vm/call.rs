@@ -697,6 +697,11 @@ impl Vm<'_> {
         }
         // implicit bindings
         match function.this_slot {
+            Some(slot) if function.sloppy_this && this.is_nullish() => {
+                let global = self.session.realm.global;
+                self.session.heap.inc_ref(global);
+                self.stack[base + usize::from(slot)] = JsValue::Ref(global);
+            }
             Some(slot) => self.stack[base + usize::from(slot)] = this,
             None => this.drop_with(&mut self.session.heap),
         }

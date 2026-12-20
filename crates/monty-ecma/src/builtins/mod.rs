@@ -130,8 +130,9 @@ natives! {
     ObjectProtoPropertyIsEnumerable => ("propertyIsEnumerable", 1, false, object::proto_property_is_enumerable),
     // Function
     Function => ("Function", 1, true, function::constructor),
-    AsyncFunction => ("AsyncFunction", 1, true, function::constructor),
-    GeneratorFunction => ("GeneratorFunction", 1, true, function::constructor),
+    AsyncFunction => ("AsyncFunction", 1, true, function::async_constructor),
+    GeneratorFunction => ("GeneratorFunction", 1, true, function::generator_constructor),
+    Eval => ("eval", 1, false, function::eval),
     FunctionProtoCall => ("call", 1, false, function::proto_call),
     FunctionProtoApply => ("apply", 2, false, function::proto_apply),
     FunctionProtoBind => ("bind", 1, false, function::proto_bind),

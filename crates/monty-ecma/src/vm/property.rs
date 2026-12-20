@@ -12,9 +12,11 @@ use super::{
 };
 use crate::{
     builtins::regexp,
+    bytecode::super_prop,
     error::{RunResult, Throw},
     heap::{HeapId, IterKind, JsHeapData, JsObject, ObjectClass, PropFlags, PropertyKey, Slot},
     intern::{AtomId, StaticAtom, WellKnownSymbol},
+    realm::ErrorKind,
     string::JsString,
     value::JsValue,
 };
@@ -1240,5 +1242,76 @@ impl Vm<'_> {
         let iterator = self.array_iterator(array_id, IterKind::Values);
         array.drop_with(&mut self.session.heap);
         Ok(iterator)
+    }
+}
+
+impl Vm<'_> {
+    /// [`Opcode::SuperProp`]: a `super` property read or written with the
+    /// current `this` as receiver, so accessors and new properties see the instance.
+    pub(super) fn super_prop(&mut self, flags: u8) -> RunResult<()> {
+        if flags & super_prop::DELETE != 0 {
+            return Err(self.throw_error(ErrorKind::ReferenceError, "Unsupported reference to 'super'"));
+        }
+        if flags & super_prop::SET != 0 {
+            let value = self.pop();
+            let result = if flags & super_prop::UNDER != 0 {
+                Some(self.pop())
+            } else {
+                None
+            };
+            let this = self.pop();
+            let key = self.pop();
+            let base = self.pop();
+            let stored = value.clone_with_heap(&self.session.heap);
+            let outcome = match (self.coerce_key(key), &base) {
+                (Ok(key), JsValue::Ref(id)) => self.set_with_receiver(*id, key, value, &this),
+                // a null base: the write throws as it would on `null`
+                (Ok(key), _) => {
+                    value.drop_with(&mut self.session.heap);
+                    self.set(&base, key, JsValue::Undefined)
+                }
+                (Err(err), _) => {
+                    value.drop_with(&mut self.session.heap);
+                    Err(err)
+                }
+            };
+            self.drop_all(base, vec![this]);
+            match outcome {
+                Ok(()) => {
+                    self.stack.push(match result {
+                        Some(result) => {
+                            stored.drop_with(&mut self.session.heap);
+                            result
+                        }
+                        None => stored,
+                    });
+                    Ok(())
+                }
+                Err(err) => {
+                    self.drop_all(stored, result.into_iter().collect());
+                    Err(err)
+                }
+            }
+        } else {
+            let len = self.stack.len();
+            let (base, key, this) = if flags & super_prop::KEEP != 0 {
+                (
+                    self.stack[len - 3].clone_with_heap(&self.session.heap),
+                    self.stack[len - 2].clone_with_heap(&self.session.heap),
+                    self.stack[len - 1].clone_with_heap(&self.session.heap),
+                )
+            } else {
+                let this = self.pop();
+                let key = self.pop();
+                (self.pop(), key, this)
+            };
+            let value = self.coerce_key(key).and_then(|key| match &base {
+                JsValue::Ref(id) => self.get_from(*id, key, &this),
+                _ => self.get(&base, key),
+            });
+            self.drop_all(base, vec![this]);
+            self.stack.push(value?);
+            Ok(())
+        }
     }
 }

@@ -6,7 +6,7 @@ use ahash::AHashMap;
 use crate::{
     bytecode::{
         code::{CalleeEntry, Code, ExceptionEntry, LocationEntry},
-        op::{Opcode, OperandShape},
+        op::{Opcode, OperandShape, super_prop},
     },
     error::CompileError,
     intern::{AtomId, FunctionId},
@@ -467,6 +467,7 @@ impl Opcode {
             Self::JumpIfNullishKeep => 0,
             // `count` values become one array / string
             Self::NewArray | Self::TemplateConcat => 1 - operand,
+            Self::SuperProp => super_prop_effect(operand),
             // callee, this and `argc` arguments become one result
             Self::Call | Self::JsxElement => -1 - operand,
             Self::CallSpread => -2,
@@ -514,5 +515,17 @@ impl Opcode {
 impl Default for CodeBuilder {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// [`Opcode::SuperProp`]'s stack effect for its flags.
+fn super_prop_effect(flags: i32) -> i32 {
+    let flags = u8::try_from(flags).unwrap_or(0);
+    if flags & super_prop::SET != 0 {
+        if flags & super_prop::UNDER != 0 { -4 } else { -3 }
+    } else if flags & super_prop::KEEP != 0 {
+        1
+    } else {
+        -2
     }
 }

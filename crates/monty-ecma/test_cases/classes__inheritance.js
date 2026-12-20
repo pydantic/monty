@@ -229,3 +229,37 @@ console.log(new Holder().x.name);
 const selfAssign = function h() { try { h = 1 } catch (e) { return e.constructor.name } };
 const SelfClass = class Inner { static f() { try { Inner = 1 } catch (e) { return e.constructor.name } } };
 console.log(selfAssign(), SelfClass.f());
+
+// === super properties use the current this as receiver ===
+class SuperP { constructor() { this.nodes = [1, 2]; this._v = 0; } get names() { return this.nodes.length; } get v() { return this._v; } set v(x) { this._v = x; } m() { return 'P.m:' + this.nodes.length; } }
+class SuperB extends SuperP {}
+class SuperI extends SuperB { get names() { const names = super.names; return names * 10; } }
+console.log(new SuperI().names);
+class SuperJ extends SuperP {
+  get names() { return super.names + 1; }
+  bump() { super.v = 5; super.v += 2; super.v++; ++super.v; const post = super.v--; return [post, this._v, super.v, Object.keys(this)]; }
+  data() { super.fresh = 'on instance'; return [Object.hasOwn(this, 'fresh'), Object.hasOwn(SuperP.prototype, 'fresh')]; }
+  logical() { super.v ||= 9; super.missing ??= 'filled'; super.v &&= 4; return [this._v, this.missing]; }
+  computed() { const k = 'names'; return super[k] + super['m'](); }
+  destructure() { [super.v] = [42]; ({ a: super.other } = { a: 'o' }); return [this._v, this.other]; }
+  del() { try { delete super.v; } catch (e) { return e.constructor.name + ': ' + e.message; } }
+}
+const super_j = new SuperJ();
+console.log(super_j.names, super_j.bump(), super_j.data(), super_j.logical(), super_j.computed(), super_j.destructure(), super_j.del());
+const super_proto = { greet() { return 'hi ' + this.name; }, get who() { return this.name; } };
+const super_obj = { __proto__: super_proto, name: 'obj', greet() { return super.greet() + '!'; }, get who() { return 'who:' + super.who; } };
+console.log(super_obj.greet(), super_obj.who);
+class SuperF { static s() { return 'static ' + this.name; } static get g() { return this.name; } }
+class SuperG extends SuperF { static s() { return super.s(); } static get g() { return 'g:' + super.g; } }
+console.log(SuperG.s(), SuperG.g);
+class SuperFrozen { get x() { return 1; } }
+class SuperFX extends SuperFrozen { setX() { 'use strict'; try { super.x = 2; } catch (e) { return e.constructor.name; } return 'no error'; } }
+console.log(new SuperFX().setX());
+
+// === a super key that throws releases the value being written ===
+class SuperKeyBase { set v(x) {} }
+class SuperKeyChild extends SuperKeyBase {
+  w() { const bad = { toString() { throw new Error('key'); } }; try { super[bad] = { big: [1, 2, 3] }; } catch (e) { return e.message; } }
+  r() { try { return super[{ toString() { throw new Error('rk'); } }]; } catch (e) { return e.message; } }
+}
+console.log(new SuperKeyChild().w(), new SuperKeyChild().r());

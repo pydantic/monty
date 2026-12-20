@@ -64,6 +64,10 @@ pub(crate) struct Function {
     /// Where the function is in its feed's source, for stack traces.
     #[serde(rename = "P")]
     pub span: SourceSpan,
+    /// Sloppy-mode `this`: a nullish receiver becomes `globalThis`. Set only
+    /// for functions compiled by `eval` or the `Function` constructors.
+    #[serde(rename = "Y", default)]
+    pub sloppy_this: bool,
 }
 
 /// A binding that lives in a cell from the moment the frame is set up: the

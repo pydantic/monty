@@ -6,4 +6,4 @@ mod op;
 
 pub(crate) use builder::{CodeBuilder, JumpLabel, Target};
 pub(crate) use code::Code;
-pub(crate) use op::Opcode;
+pub(crate) use op::{Opcode, super_prop};

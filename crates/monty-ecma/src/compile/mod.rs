@@ -58,6 +58,10 @@ pub(crate) enum CompileTarget {
     /// An imported module: top-level bindings belong to the body, which takes
     /// the module's namespace as its one argument and returns it.
     Module,
+    /// Indirect `eval` and `new Function` source: top-level `var`s and
+    /// functions are globals, lexical bindings stay local, and the body
+    /// returns its completion value.
+    Eval,
 }
 
 /// Compiles an analysed program.
@@ -88,11 +92,20 @@ pub(crate) fn compile(
         self_names: AHashSet::new(),
         private_envs: Vec::new(),
     };
-    if target == CompileTarget::Module && analysis.top_level_await {
-        return Err(CompileError::unsupported(
-            "top-level await in an imported module",
-            (program.span.start, program.span.start),
-        ));
+    if analysis.top_level_await {
+        let at = (program.span.start, program.span.start);
+        match target {
+            CompileTarget::Module => {
+                return Err(CompileError::unsupported("top-level await in an imported module", at));
+            }
+            CompileTarget::Eval => {
+                return Err(CompileError::syntax(
+                    "await is only valid in async functions and the top level bodies of modules",
+                    at,
+                ));
+            }
+            CompileTarget::Feed => {}
+        }
     }
     compiler.collect_module_items(program)?;
     let module_scope = scope_of(&program.scope_id)?;
@@ -358,6 +371,7 @@ impl<'c> Compiler<'c> {
                 start: state.span.start,
                 end: state.span.end,
             },
+            sloppy_this: false,
         }
     }
 
@@ -567,12 +581,19 @@ impl<'c> Compiler<'c> {
     /// a captured one is wrapped into a cell at call time instead. Module
     /// scope bindings live outside the frame and need nothing here.
     fn declare_scope(&mut self, scope: ScopeId, function_entry: bool) -> Result<(), CompileError> {
-        if self.target == CompileTarget::Feed && scope == self.module_scope() {
-            for symbol in self.scope_symbols(scope) {
+        let mut symbols = self.scope_symbols(scope);
+        if self.target != CompileTarget::Module && scope == self.module_scope() {
+            let mut lexical_symbols = Vec::new();
+            for symbol in symbols {
                 let flags = self.scoping().symbol_flags(symbol);
                 let name = self.intern_symbol_name(symbol);
                 if flags.is_block_scoped() || flags.is_class() {
-                    self.script.declare(name, flags.is_const_variable());
+                    if self.target == CompileTarget::Feed {
+                        self.script.declare(name, flags.is_const_variable());
+                    } else {
+                        // an eval's lexical bindings are its own
+                        lexical_symbols.push(symbol);
+                    }
                 } else if !flags.is_function() {
                     // a hoisted `var` exists (as `undefined`) before its declaration runs,
                     // keeping the value an earlier feed gave it
@@ -581,9 +602,9 @@ impl<'c> Compiler<'c> {
                     self.builder().emit_u16(Opcode::DefineGlobal, operand)?;
                 }
             }
-            return Ok(());
+            symbols = lexical_symbols;
         }
-        for symbol in self.scope_symbols(scope) {
+        for symbol in symbols {
             let already_bound = self.func().slots.contains_key(&symbol);
             let slot = self.declare_symbol(symbol)?;
             let flags = self.scoping().symbol_flags(symbol);
@@ -657,7 +678,7 @@ impl<'c> Compiler<'c> {
                 self.emit_make_closure(id)?;
                 match self.target {
                     CompileTarget::Module => self.builder().emit_atom(Opcode::ExportValue, default)?,
-                    CompileTarget::Feed => self.builder().emit(Opcode::Pop)?,
+                    CompileTarget::Feed | CompileTarget::Eval => self.builder().emit(Opcode::Pop)?,
                 }
                 continue;
             };
@@ -684,6 +705,15 @@ impl<'c> Compiler<'c> {
         let name = self.intern_symbol_name(symbol);
         let declaring_scope = scoping.symbol_scope_id(symbol);
         let import = self.imports.get(&symbol).copied().flatten();
+        if self.target == CompileTarget::Eval && declaring_scope == self.module_scope() && !lexical {
+            return Ok(Resolved {
+                place: Place::Global,
+                name,
+                lexical: false,
+                is_const,
+                import: None,
+            });
+        }
         if self.target == CompileTarget::Feed && declaring_scope == self.module_scope() {
             let place = match import {
                 Some(export) => Place::Script(self.script.declare_import(name, export)),

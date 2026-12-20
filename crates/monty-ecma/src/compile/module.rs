@@ -270,7 +270,7 @@ impl<'c> Compiler<'c> {
         }
         match self.target {
             CompileTarget::Module => self.builder().emit_atom(Opcode::ExportValue, default),
-            CompileTarget::Feed => self.builder().emit(Opcode::Pop),
+            CompileTarget::Feed | CompileTarget::Eval => self.builder().emit(Opcode::Pop),
         }
     }
 

@@ -59,7 +59,7 @@ impl<'c> Compiler<'c> {
         if !self.builder().is_dead() {
             // a module's value is its namespace, in slot 0
             let result = match self.target {
-                CompileTarget::Feed => completion,
+                CompileTarget::Feed | CompileTarget::Eval => completion,
                 CompileTarget::Module => 0,
             };
             self.builder().emit_u16(Opcode::LoadLocal, result)?;
