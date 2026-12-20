@@ -257,7 +257,7 @@ jobs:
         env:
           MONTY_FS_SOAK: '1'
         run: |
-          cargo llvm-cov --no-report -p monty -p monty-heap -p monty-fs -p monty-types
+          cargo llvm-cov --no-report -p monty -p monty-heap -p monty-fs -p monty-types -p monty-fixture
           cargo llvm-cov run --no-report -p monty-datatest
 
       - name: Test with memory model checks
@@ -274,7 +274,7 @@ jobs:
       - name: Test filesystem and shared types on macOS and Windows
         if: runner.os != 'Linux'
         run: |
-          cargo test -p monty-heap -p monty-fs -p monty-types
+          cargo test -p monty-heap -p monty-fs -p monty-types -p monty-fixture
           MONTY_FS_SOAK=1 cargo test -p monty-fs --test mount_confinement
 
       - name: Generate interpreter coverage reports
@@ -374,7 +374,7 @@ jobs:
       - run: cargo build -p monty-pool --example cpu-test-worker --target-dir target/llvm-cov-target
         if: runner.os == 'Linux'
       - name: Test the subprocess stack
-        run: cargo ${{ runner.os == 'Linux' && 'llvm-cov --no-report' || 'test' }} -p monty-proto -p monty-runtime -p monty-pool -p monty-pgo --features monty-pool/telemetry
+        run: cargo ${{ runner.os == 'Linux' && 'llvm-cov --no-report' || 'test' }} -p monty-proto -p monty-runtime -p monty-pool -p monty-pgo -p monty-ecma -p monty-js-runtime --features monty-pool/telemetry
         env:
           MONTY_TEST_BIN: ${{ github.workspace }}/target/debug/monty${{ runner.os == 'Windows' && '.exe' || '' }}
       - name: Test Rust documentation examples
@@ -1250,6 +1250,16 @@ jobs:
       # the workers the JS client drives
       - name: Build the monty binary
         run: cargo build -p monty-runtime
+
+      # the JavaScript engine's cases, each run through monty-ecma and through the newest Node
+      - name: Differential JavaScript cases
+        if: matrix.node == '26'
+        run: cargo run -p monty-js-datatest
+
+      # the same cases with the heap's leak detector: a feed must leave no unreachable entry
+      - name: Differential JavaScript cases with leak detection
+        if: matrix.node == '26'
+        run: cargo run -p monty-js-datatest --features ref-count-return
 
       # debug napi build + TypeScript; tests and the smoke test load it
       - name: Build

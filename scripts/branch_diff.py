@@ -80,6 +80,8 @@ RULES: list[tuple[str, Category]] = [
     ('crates/monty/test_cases/**', TEST),
     ('crates/monty-bench/**', TEST),
     ('crates/monty-datatest/**', TEST),
+    ('crates/monty-ecma/test_cases/**', TEST),
+    ('crates/monty-js-datatest/**', TEST),
     ('crates/monty-doctest/**', TEST),
     ('crates/fuzz/**', TEST),
     ('crates/monty-js/__test__/**', TEST),
