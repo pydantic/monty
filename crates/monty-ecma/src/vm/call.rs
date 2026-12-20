@@ -14,7 +14,7 @@ use crate::{
     },
     error::{RunResult, Throw},
     function::{Function, FunctionKind},
-    heap::{FunctionObject, HeapId, JsHeapData, ObjectClass, PropFlags, PropertyKey},
+    heap::{FunctionObject, Heap, HeapId, JsHeapData, ObjectClass, PropFlags, PropertyKey},
     intern::{AtomId, FunctionId, StaticAtom, WellKnownSymbol},
     realm::ErrorKind,
     string::JsString,
@@ -695,7 +695,81 @@ impl Vm<'_> {
                 value.drop_with(&mut self.session.heap);
             }
         }
-        // implicit bindings
+        if let Some((_, cells)) = closure {
+            place_cells(&mut self.stack, &self.session.heap, &function, base, cells);
+        }
+        let invocation = Invocation {
+            this,
+            new_target,
+            construct,
+        };
+        self.enter_frame(function, closure.map(|(callee, _)| callee), base, invocation);
+        Ok(())
+    }
+
+    /// `Call n` to a plain closure, the common case, without collecting the
+    /// arguments: they stay on the operand stack and become the frame's first
+    /// locals. Returns `false`, touching nothing, when the call needs the
+    /// general path (natives, rest parameters, `arguments`, limits reached).
+    pub(super) fn call_closure_in_place(&mut self, count: usize) -> bool {
+        let args_start = self.stack.len() - count;
+        let JsValue::Ref(callee_id) = self.stack[args_start - 2] else {
+            return false;
+        };
+        let JsHeapData::Object(object) = self.session.heap.get(callee_id) else {
+            return false;
+        };
+        let ObjectClass::Function(FunctionObject::Closure { func, .. }) = &object.class else {
+            return false;
+        };
+        let function = self.session.interns.function(*func);
+        let plain = matches!(
+            function.kind,
+            FunctionKind::Normal | FunctionKind::Arrow | FunctionKind::Method
+        );
+        if !plain
+            || function.has_rest
+            || function.arguments_slot.is_some()
+            || self.tracker().check_recursion_depth(self.frames.len() + 1).is_err()
+            || self
+                .tracker()
+                .check_allocation((usize::from(function.locals) + usize::from(function.code.max_stack)) * 16)
+                .is_err()
+        {
+            return false;
+        }
+        let function = Arc::clone(function);
+        let base = args_start - 2;
+        let mut receiver = self.stack.drain(base..args_start);
+        let (callee, this) = (receiver.next().expect("callee"), receiver.next().expect("this"));
+        drop(receiver);
+        let fixed = usize::from(function.formal_count);
+        if count > fixed {
+            for extra in self.stack.drain(base + fixed..) {
+                extra.drop_with(&mut self.session.heap);
+            }
+        }
+        self.stack
+            .resize_with(base + usize::from(function.locals), || JsValue::Undefined);
+        let JsHeapData::Object(object) = self.session.heap.get(callee_id) else {
+            unreachable!("checked above")
+        };
+        if let ObjectClass::Function(FunctionObject::Closure { cells, .. }) = &object.class {
+            place_cells(&mut self.stack, &self.session.heap, &function, base, cells);
+        }
+        self.enter_frame(function, Some(&callee), base, Invocation::call(this));
+        callee.drop_with(&mut self.session.heap);
+        true
+    }
+
+    /// Fills a frame's implicit slots (`this`, the function itself,
+    /// `new.target`), wraps its captured own bindings in cells and pushes it.
+    fn enter_frame(&mut self, function: Arc<Function>, callee: Option<&JsValue>, base: usize, invocation: Invocation) {
+        let Invocation {
+            this,
+            new_target,
+            construct,
+        } = invocation;
         match function.this_slot {
             Some(slot) if function.sloppy_this && this.is_nullish() => {
                 let global = self.session.realm.global;
@@ -705,17 +779,11 @@ impl Vm<'_> {
             Some(slot) => self.stack[base + usize::from(slot)] = this,
             None => this.drop_with(&mut self.session.heap),
         }
-        if let (Some(slot), Some((callee, _))) = (function.self_slot, closure) {
+        if let (Some(slot), Some(callee)) = (function.self_slot, callee) {
             self.stack[base + usize::from(slot)] = callee.clone_with_heap(&self.session.heap);
         }
         if let Some(slot) = function.new_target_slot {
             self.stack[base + usize::from(slot)] = new_target.clone_with_heap(&self.session.heap);
-        }
-        if let Some((_, cells)) = closure {
-            for (cell, slot) in cells.iter().zip(&function.free_slots) {
-                self.session.heap.inc_ref(*cell);
-                self.stack[base + usize::from(*slot)] = JsValue::Ref(*cell);
-            }
         }
         for entry in &function.entry_cells {
             let index = base + usize::from(entry.slot);
@@ -723,10 +791,11 @@ impl Vm<'_> {
             let cell = self.session.heap.allocate(JsHeapData::Cell(seed));
             self.stack[index] = JsValue::Ref(cell);
         }
-        let callee = closure.and_then(|(callee, _)| callee.heap_id());
+        let callee = callee.and_then(JsValue::heap_id);
         if let Some(callee) = callee {
             self.session.heap.inc_ref(callee);
         }
+        let locals = usize::from(function.locals);
         self.frames.push(Frame {
             function,
             ip: 0,
@@ -739,7 +808,6 @@ impl Vm<'_> {
             generator: None,
             completion: Completion::Deliver,
         });
-        Ok(())
     }
 
     /// Creates a closure of `id`, copying the current frame's cells it captures.
@@ -968,5 +1036,13 @@ impl Vm<'_> {
             };
         }
         text
+    }
+}
+
+/// Puts a closure's captured cells into the free-variable slots of a frame at `base`.
+fn place_cells(stack: &mut [JsValue], heap: &Heap, function: &Function, base: usize, cells: &[HeapId]) {
+    for (cell, slot) in cells.iter().zip(&function.free_slots) {
+        heap.inc_ref(*cell);
+        stack[base + usize::from(*slot)] = JsValue::Ref(*cell);
     }
 }

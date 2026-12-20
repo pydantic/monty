@@ -324,6 +324,28 @@ pub(crate) mod super_prop {
     pub const DELETE: u8 = 8;
 }
 
+impl Opcode {
+    /// Decodes an opcode byte through a table built at compile time, which the
+    /// dispatch loop reads faster than `from_repr`'s `match`.
+    #[inline]
+    pub fn decode(byte: u8) -> Option<Self> {
+        DECODE[usize::from(byte)]
+    }
+}
+
+/// Every byte's opcode, `None` for bytes that name none.
+static DECODE: [Option<Opcode>; 256] = {
+    let mut table = [None; 256];
+    let mut byte = 0;
+    while byte < 256 {
+        #[expect(clippy::cast_possible_truncation, reason = "byte is below 256")]
+        let opcode = Opcode::from_repr(byte as u8);
+        table[byte] = opcode;
+        byte += 1;
+    }
+    table
+};
+
 /// How many operand bytes follow an opcode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OperandShape {

@@ -145,3 +145,26 @@ console.log(twoParams(), twoParams('k'), twoParams('k', 'v', 'extra'), new WithM
 
 // === assignment in the temporal dead zone ===
 try { tdz = 1; let tdz } catch (e) { console.log(e.constructor.name) }
+
+// === Arguments on the operand stack ===
+// plain closure calls keep their arguments in place; extras, missing ones and captures must behave
+function inPair(a, b) { return [a, b]; }
+console.log(inPair(1), inPair(1, 2), inPair(1, 2, 3, { dropped: true }));
+function inCaptures(x) { return () => x * 2; }
+console.log(inCaptures(21)());
+const inNamed = function self(n) { return n <= 0 ? 'done' : self(n - 1); };
+console.log(inNamed(5));
+const inCounter = { count: 0, bump(by) { this.count += by; return this.count; } };
+inCounter.bump(2);
+console.log(inCounter.bump(3));
+function inOuter(a) {
+  const arrow = (b) => this === undefined && a + b;
+  return arrow(1, 99);
+}
+console.log(inOuter(41));
+function inDeep(n) { return inDeep(n + 1); }
+try { inDeep(0); } catch (err) { console.log(err.constructor.name, err.message); }
+function inSum(a, b, c) { return a + b + c; }
+let inTotal = 0;
+for (let i = 0; i < 1000; i++) inTotal += inSum(i, i, inSum(1, 2, 3));
+console.log(inTotal, inSum('a', 'b'));
