@@ -11,6 +11,8 @@ use monty_types::{
 pub use monty_types::{CompileOptions, OsPolicy};
 use ruff_python_stdlib::identifiers::is_identifier;
 
+#[cfg(feature = "ref-count-return")]
+use crate::heap::HeapReaderExt;
 use crate::{
     bytecode::{Code, CodeBuilder, Compiler, ExecutionState, FrameExit, Opcode, SuspendedExecution, VM},
     defer_drop_mut,

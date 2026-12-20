@@ -28,7 +28,7 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunResult},
     hash::{HashValue, hash_f64, hash_python_long_int, identity_hash},
-    heap::{DropWithContext, HeapData, HeapId, HeapObjectRead},
+    heap::{DropWithContext, HeapData, HeapId, HeapObjectRead, HeapReaderExt},
     intern::StaticStrings,
     py_attrs::PyAttrs,
     py_value::PyValue,

@@ -19,7 +19,7 @@ use crate::{
     defer_drop,
     exception_private::{ExcType, ExcTypeExt, RunError, RunResult, SimpleException},
     hash::HashValue,
-    heap::{Heap, HeapData, HeapId, HeapItem, HeapObjectRead},
+    heap::{Heap, HeapData, HeapId, HeapItem, HeapObjectRead, HeapReaderExt},
     intern::Interns,
     py_attrs::PyAttrs,
     types::{

@@ -257,24 +257,24 @@ jobs:
         env:
           MONTY_FS_SOAK: '1'
         run: |
-          cargo llvm-cov --no-report -p monty -p monty-fs -p monty-types
+          cargo llvm-cov --no-report -p monty -p monty-heap -p monty-fs -p monty-types
           cargo llvm-cov run --no-report -p monty-datatest
 
       - name: Test with memory model checks
         run: |
-          cargo ${{ runner.os == 'Linux' && 'llvm-cov --no-report' || 'test' }} -p monty --features memory-model-checks,test-hooks
+          cargo ${{ runner.os == 'Linux' && 'llvm-cov --no-report' || 'test' }} -p monty -p monty-heap --features memory-model-checks,test-hooks
           cargo ${{ runner.os == 'Linux' && 'llvm-cov run --no-report' || 'run' }} -p monty-datatest --features memory-model-checks
 
       - name: Test with reference-count return checks
         if: runner.os == 'Linux'
         run: |
-          cargo llvm-cov --no-report -p monty --features ref-count-return
+          cargo llvm-cov --no-report -p monty -p monty-heap --features ref-count-return
           cargo llvm-cov run --no-report -p monty-datatest --features ref-count-return
 
       - name: Test filesystem and shared types on macOS and Windows
         if: runner.os != 'Linux'
         run: |
-          cargo test -p monty-fs -p monty-types
+          cargo test -p monty-heap -p monty-fs -p monty-types
           MONTY_FS_SOAK=1 cargo test -p monty-fs --test mount_confinement
 
       - name: Generate interpreter coverage reports

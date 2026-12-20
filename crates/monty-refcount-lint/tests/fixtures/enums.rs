@@ -5,11 +5,11 @@ impl Ticket {
     }
 }
 
-pub mod heap {
+pub mod monty_heap {
     #[derive(Clone, Copy)]
     pub struct HeapId(pub u32);
 }
-use heap::HeapId;
+use monty_heap::HeapId;
 pub fn id(value: u32) -> HeapId {
     HeapId(value)
 }
